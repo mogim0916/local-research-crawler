@@ -1,0 +1,23 @@
+# Reference configuration for official tunnel-client v0.0.21.
+# No tunnel is created by this file. Supply CONTROL_PLANE_TUNNEL_ID and the
+# runtime key through the process environment. Never put literal keys here.
+# windows/run-tunnel.ps1 uses equivalent validated CLI flags; it deliberately
+# does not load arbitrary profiles or this editable reference file.
+config_version: 1
+control_plane:
+  base_url: https://api.openai.com
+  api_key: env:CONTROL_PLANE_API_KEY
+mcp:
+  server_urls:
+    - channel: main
+      url: http://127.0.0.1:8765/mcp/
+  extra_headers:
+    Authorization: env:CRAWLER_UPSTREAM_AUTHORIZATION
+  oauth_discovery: disabled
+  startup_wait_timeout: 10s
+  max_concurrent_requests: 4
+health:
+  listen_addr: 127.0.0.1:0
+log:
+  level: info
+  format: json

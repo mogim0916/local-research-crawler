@@ -1,0 +1,71 @@
+{
+  "schema_version": "concentration-family-taxonomy-1",
+  "checked_at": "2026-11-30",
+  "scope": "Two bounded decisions for expansion concentration accounting: the documented Springer Nature portfolio and the HAL repository bucket for records without publisher assertions.",
+  "reviewed_against": {
+    "path": "docs/research/expansion/snapshots/20261130T122606Z.jsonl",
+    "sha256": "7d5d98d421f7799312bfe5f1adc3930d87ff0474d085f8be844e7faa41a9a006",
+    "rows": 2303
+  },
+  "parent_evidence": {
+    "path": "docs/research/expansion/source-family-aliases.json",
+    "sha256": "0f467262007884eedc3299b3c47b96693433df30f89b6705f1ad76f5b68f323e"
+  },
+  "publisher_assertion_bases": ["primary_body_publisher_metadata", "provider_asserted_publisher"],
+  "unknown_publisher_labels": ["unknown", "n/a", "not available", "not specified"],
+  "portfolio": {
+    "family": "springer_nature",
+    "publisher_host_suffixes": ["springernature.com", "springer.com", "nature.com", "biomedcentral.com", "springeropen.com"],
+    "exact_alias_rules": [
+      {
+        "id": "unambiguous_portfolio_publishers",
+        "labels": ["Springer Nature", "Nature Portfolio", "Nature Publishing Group", "BioMed Central", "Palgrave Macmillan"],
+        "corroboration": "publisher_assertion",
+        "evidence_urls": [
+          "https://www.springernature.com/gp/products-solutions/17557102",
+          "https://group.springernature.com/gp/group/media/press-releases/archive-2015/springer-nature-created-following-merger-completion/12000210"
+        ]
+      },
+      {
+        "id": "short_bmc_publisher_label",
+        "labels": ["BMC"],
+        "corroboration": "primary_body_or_group_host",
+        "evidence_urls": ["https://www.springernature.com/gp/products-solutions/17557102"]
+      },
+      {
+        "id": "documented_springer_international_publishing_name",
+        "labels": ["Springer International Publishing", "Springer International Publishing AG"],
+        "corroboration": "publisher_assertion",
+        "evidence_urls": ["https://link.springer.com/book/10.1007/978-3-319-54849-4"]
+      },
+      {
+        "id": "short_or_historical_springer_labels",
+        "labels": ["Springer", "Nature", "Springer Berlin / Heidelberg", "Springer-Verlag"],
+        "corroboration": "publisher_group_host",
+        "evidence_urls": [
+          "https://www.springernature.com/gp/products-solutions/17557102",
+          "https://www.springernature.com/gp/imprint/610056"
+        ]
+      }
+    ]
+  },
+  "hal": {
+    "repository": "hal",
+    "unresolved_publisher_bucket": "hal_unknown",
+    "portal_host_suffix": "hal.science",
+    "exact_legacy_hosts": ["hal-lara.archives-ouvertes.fr"],
+    "evidence_urls": [
+      "https://about.hal.science/en/",
+      "https://about.hal.science/en/legal-notice/",
+      "https://about.hal.science/en/publishing-workflow/",
+      "https://wiki.ccsd.cnrs.fr/wikis/hal/images/a/ac/Synth%C3%A8se_CasuHAL_Avril_2021.pdf"
+    ]
+  },
+  "limits": [
+    "A portfolio tag records evidence about the asserted publisher brand as of the review date. It leaves the legal entity, ownership on publication date, journal-specific publishing contract and title transfers unresolved.",
+    "Exact asserted labels outside this bounded map produce provisional publisher-label buckets. Their independence and common ownership remain unresolved.",
+    "HAL portals share a repository. The hal_unknown bucket measures unresolved publisher coverage across those portals.",
+    "An official group host can corroborate an explicit publisher assertion. DOI prefixes, platform presence, portal names and uncorroborated host names cannot establish publisher ownership.",
+    "Cap flags describe the supplied finite cohort. Incomplete ownership classification prevents certification of the publisher concentration cap."
+  ]
+}

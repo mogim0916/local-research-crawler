@@ -1,0 +1,242 @@
+"""Compact archive-tool responses without changing saved pages or review evidence."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+
+
+ARCHIVE_RESPONSE_MAX_BYTES = 48 * 1024
+_HEAD_BYTES = 6 * 1024
+_HEAD_CONTENT_BYTES = 5 * 1024
+_CITATION_FIELDS = (
+    "url", "title", "engine", "cached", "authors", "published_at", "identifiers", "capture_id",
+)
+_BODY_FIELDS = (
+    "final_url", "canonical_url", "doi", "pmid", "pmcid", "publisher", "journal", "volume", "issue",
+    "page_count", "fetched_at", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
+    "acquisition_source", "api_source_url", "identity_provenance", "source_provenance",
+    "title_provenance", "author_provenance", "date_provenance", "date_precision", "access_provenance",
+    "bibliographic_identity", "bibliographic_provenance", "publication_date_provenance",
+    "license", "license_url", "license_provenance", "permissions", "body_text_chars",
+    "body_paragraph_count", "body_source_paragraph_count", "body_prose_segment_count", "body_hash",
+    "body_prose_hash", "body_text_provenance", "body_paragraph_count_provenance",
+)
+_SIGNAL_FIELDS = (
+    "full_text", "body_present", "body_usable", "metadata_only", "is_retracted", "retracted",
+    "content_scope", "body_presence", "extraction_status", "extraction_scope", "retraction_status",
+    "publication_status", "publication_role", "publication_type", "work_type", "article_type",
+    "body_usable_reasons",
+)
+_QUALITY_PRIORITY = (
+    "body_usable", "status", "source_reviewed", "model_reviewed",
+    "full_text_body_present", "method", "visual_content_verified", "visual_content_preserved",
+    "math_layout_verified", "bibliographic_metadata_verified", "body_usable_reasons",
+)
+_COLLECTION_COUNTS = {
+    "authors": "author_count", "sections": "section_count", "references": "reference_count",
+    "tables": "table_count", "figures": "figure_count", "math": "math_count", "images": "image_count",
+    "resources": "resource_count", "links": "link_count", "source_links": "source_link_count",
+    "source_assets": "source_asset_count", "warnings": "warnings_count",
+    "publication_status_claims": "publication_status_claims_count",
+    "publication_update_relations": "publication_update_relations_count",
+}
+_JSON = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+_POINTER_ESCAPE = re.compile(r"~[01]")
+_INVALID_POINTER_ESCAPE = re.compile(r"~(?![01])")
+_ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
+_RETRACTION_LABELS = {
+    "retraction", "retracted", "retraction_notice", "retracted publication", "retraction of publication",
+    "partial_retraction", "retractionin", "retractionof", "withdrawal", "withdrawn",
+}
+_OTHER_PUBLICATION_LABELS = {
+    "addendum", "clarification", "corrected", "correction", "correction_notice", "erratum",
+    "expression-of-concern", "expression_of_concern", "expression of concern", "removal",
+    "reinstatement", "update", "updated",
+}
+
+
+def _size(value: object) -> int:
+    return len(_JSON.encode(value).encode("utf-8"))
+
+
+def _put_if_fits(target: dict, key: str, value: object, budget: int) -> bool:
+    if isinstance(value, (str, list, dict)) and len(value) > budget:
+        return False
+    if _size(target | {key: value}) > budget:
+        return False
+    target[key] = copy.deepcopy(value)
+    return True
+
+
+def _pointer_token(key: str) -> str:
+    return key.replace("~", "~0").replace("/", "~1")
+
+
+def _field_value(page: dict, field: str) -> object:
+    if not field:
+        return page  # The empty JSON Pointer selects the complete stored object.
+    if field.startswith("/"):
+        if _INVALID_POINTER_ESCAPE.search(field):
+            raise ValueError("Invalid archive field pointer. Escape '~' as ~0 and '/' within keys as ~1.")
+        tokens = [_POINTER_ESCAPE.sub(lambda match: "~" if match[0] == "~0" else "/", token)
+                  for token in field[1:].split("/")]
+    else:
+        tokens = [field]
+    value: object = page
+    for token in tokens:
+        if isinstance(value, dict) and token in value:
+            value = value[token]
+        elif (isinstance(value, list) and _ARRAY_INDEX.fullmatch(token)
+              and len(token) <= len(str(len(value))) and int(token) < len(value)):
+            value = value[int(token)]
+        else:
+            raise ValueError(f"Archive field does not exist: {field!r}")
+    return value
+
+
+def _publication_signals(page: dict) -> dict:
+    claims = page.get("publication_status_claims") or []
+    records = [item for key in ("publication_status_claims", "publication_update_relations", "publication_dates")
+               for item in (page.get(key) or []) if isinstance(item, dict)]
+    sources = [page, page.get("source_provenance") or {}, *records]
+    labels = {value.casefold() for source in sources if isinstance(source, dict)
+              for key in ("type", "article_type", "publication_role", "publication_status", "date_type", "value")
+              if isinstance(value := source.get(key), str)}
+    signals = {}
+    if retraction_labels := labels & _RETRACTION_LABELS:
+        # A notice or an update relation does not by itself establish article status.
+        signals["retraction_related_labels"] = sorted(retraction_labels)
+    if other_labels := labels & _OTHER_PUBLICATION_LABELS:
+        signals["other_update_labels"] = sorted(other_labels)
+    for value, key in ((True, "retraction_claim_present"), (False, "non_retraction_claim_present")):
+        if any(isinstance(claim, dict) and claim.get("is_retracted") is value for claim in claims):
+            signals[key] = True
+    return signals
+
+
+def _quality_summary(quality: dict) -> dict:
+    summary: dict = {}
+    findings = quality.get("reviewed_extraction_findings") or []
+    if ("reviewed_extraction_hold" in (quality.get("body_usable_reasons") or [])
+            or any(isinstance(finding, dict) and finding.get("decision") == "hold_extraction"
+                   for finding in findings)):
+        summary["reviewed_extraction_hold_present"] = True
+    for key in dict.fromkeys((*_QUALITY_PRIORITY, *quality)):
+        if key not in quality:
+            continue
+        value = quality[key]
+        if isinstance(value, (dict, list)) and key != "body_usable_reasons":
+            _put_if_fits(summary, f"{key}_count", len(value), 1536)
+        else:
+            _put_if_fits(summary, key, value, 1536)
+    return summary
+
+
+def _warning_excerpt(warnings: list, quality: object) -> list:
+    findings = (quality.get("reviewed_extraction_findings") or []) if isinstance(quality, dict) else []
+    review_reasons = {reason for finding in findings if isinstance(finding, dict)
+                      and isinstance(reason := finding.get("reason"), str)}
+    order = sorted(range(len(warnings)), key=lambda index: not (
+        isinstance(warnings[index], str) and warnings[index] in review_reasons))
+    indices = []
+    excerpt: list = []
+    for index in order:
+        warning = warnings[index]
+        if isinstance(warning, str) and len(warning) > 1024:
+            continue
+        if _size(excerpt + [warning]) <= 1024:
+            excerpt.append(warning)
+            indices.append(index)
+    return [warnings[index] for index in sorted(indices)]
+
+
+def _body_header(page: dict) -> dict:
+    header: dict = {"view": "body"}
+    partial_paths: list[str] = []
+    if signals := _publication_signals(page):
+        header["publication_signals"] = signals
+    for key in _SIGNAL_FIELDS:
+        if key in page:
+            _put_if_fits(header, key, page[key], 1536)
+    if isinstance(page.get("quality"), dict):
+        quality = _quality_summary(page["quality"])
+        _put_if_fits(header, "quality", quality, _HEAD_CONTENT_BYTES)
+        if quality != page["quality"]:
+            partial_paths.extend(f"/quality/{_pointer_token(key)}" for key, value in page["quality"].items()
+                                 if key not in quality or quality[key] != value)
+    warnings = page.get("warnings")
+    if isinstance(warnings, list):
+        excerpt = _warning_excerpt(warnings, page.get("quality"))
+        _put_if_fits(header, "warnings", excerpt, _HEAD_CONTENT_BYTES)
+        if excerpt != warnings:
+            partial_paths.append("/warnings")
+        if len(excerpt) < len(warnings):
+            header["warnings_truncated"] = True
+    for key in _CITATION_FIELDS:
+        if key in page:
+            _put_if_fits(header, key, page[key], _HEAD_CONTENT_BYTES)
+    for field, count_key in _COLLECTION_COUNTS.items():
+        value = page.get(field)
+        count = page.get(count_key, len(value) if isinstance(value, list) else None)
+        if type(count) is int:
+            _put_if_fits(header, count_key, count, _HEAD_CONTENT_BYTES)
+        truncated_key = f"{field}_truncated"
+        if type(page.get(truncated_key)) is bool and truncated_key not in header:
+            _put_if_fits(header, truncated_key, page[truncated_key], _HEAD_CONTENT_BYTES)
+    for key in _BODY_FIELDS:
+        if key in page:
+            _put_if_fits(header, key, page[key], _HEAD_CONTENT_BYTES)
+
+    paths = list(dict.fromkeys((*partial_paths, *(f"/{_pointer_token(key)}" for key in page
+                                                 if key not in header and key != "markdown"))))
+    header.update(metadata_omitted=bool(paths), metadata_field_count=len(paths),
+                  metadata_fields=[], metadata_fields_truncated=bool(paths))
+    for path in paths:
+        if not _put_if_fits(header, "metadata_fields", header["metadata_fields"] + [path], _HEAD_BYTES):
+            break
+    header["metadata_fields_truncated"] = len(header["metadata_fields"]) < len(paths)
+    return header
+
+
+def _slice_response(header: dict, key: str, text: str, offset: int, max_chars: int) -> dict:
+    total = len(text)
+
+    def response(end: int) -> dict:
+        return header | {key: text[offset:end], "content_chars": total, "offset": offset,
+                         "next_offset": end if end < total else None, "truncated": end < total}
+
+    end = min(total, offset + max_chars)
+    result = response(end)
+    if _size(result) <= ARCHIVE_RESPONSE_MAX_BYTES:
+        return result
+    low, high = offset, end - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _size(response(middle)) <= ARCHIVE_RESPONSE_MAX_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    return response(low)
+
+
+def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_000,
+                             *, field: str | None = None) -> dict:
+    """Return an excerpt with a 48 KiB ceiling on compact UTF-8 structured JSON.
+
+    Offsets count characters in the chosen representation. Default excerpts
+    slice Markdown. Field excerpts are compact JSON text and can be joined then
+    parsed to recover the exact stored value, including arrays and large strings.
+    Transport wrappers may encode the structured result more than once.
+    """
+    if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
+        raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
+    header = _body_header(page)
+    if field is None:
+        return _slice_response(header, "markdown", page["markdown"], offset, max_chars)
+    if not isinstance(field, str) or len(field) > 4096:
+        raise ValueError("field must be an archive key or a JSON Pointer of at most 4096 characters.")
+    value = _field_value(page, field)
+    header.update(view="field", field=field, encoding="json")
+    return _slice_response(header, "value_json", _JSON.encode(value), offset, max_chars)

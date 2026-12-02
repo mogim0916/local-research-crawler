@@ -1,0 +1,71 @@
+{
+  "scope": "Roles used for this development session; reference for future model-assisted collection, not an automatic runtime pipeline",
+  "source_selection": {"model": "gpt-6.1-sol", "reasoning_effort": "xhigh"},
+  "collection": {"model": "gpt-6.1-sol", "reasoning_effort": "medium"},
+  "quality_review": {
+    "model": "gpt-6-astra", "reasoning_effort": "max", "reviewer_count": 8,
+    "disciplines": ["psychology_and_cognitive_science", "mathematics_and_statistics",
+      "computer_science_and_ai", "philosophy", "education", "natural_sciences",
+      "social_sciences_and_economics", "writing_and_language"],
+    "scope": "All-row automated diagnostics plus explicit model source comparisons and defect rechecks; not a claim that every symbol in every document was model-verified."
+  },
+  "collection_contract": [
+    "Select URLs from the source catalogue; distinguish user evidence from recommendations.",
+    "Use the local crawler tools and preserve source URL, timestamp and extraction warnings.",
+    "For course pages, inspect resources; do not assume a short overview contains the whole course.",
+    "Do not bypass login, robots or access restrictions; report unavailable sources."
+  ],
+  "review_contract": [
+    "Compare sampled original HTML or PDF to the extracted content, not just the summary.",
+    "Check title, authors, date provenance, section coverage, resource links and truncation.",
+    "Treat figures, equations and PDF reading order as requiring original visual verification.",
+    "Record accepted text use, failures and unverified features separately.",
+    "Do not label every future collection as model reviewed because a sample passed."
+  ],
+  "expansion": {
+    "target_unique_main_text": 7000,
+    "target_authoritative_source_candidates_minimum": 100,
+    "expanded_user_scope": ["scholarly literature", "universities and scholarly institutions", "news media", "public government and institutional records"],
+    "optimization_objectives": [
+      "Measure and improve latency, memory and repeated work without weakening access policies or source integrity.",
+      "Improve relevance, source coverage, work/version deduplication, classification and extraction fidelity; preserve failures and evidence.",
+      "Count verified implementation, source access, structural full text and semantic review separately."
+    ],
+    "discipline_target": 875,
+    "metadata_counts_as_main_text": false,
+    "preserve_previous_corpus": true,
+    "plan": "docs/research/expansion/source-plan.json",
+    "review_contract": "docs/research/expansion/reviews/evaluation-contract.json",
+    "agent_roster": "configs/evaluation-agents.json",
+    "collector": "scripts/collect_expansion_corpus.py",
+    "status": "in_progress"
+  },
+  "optimization": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high",
+    "roles": ["optimize_performance", "optimize_quality", "news_body_optimization", "learning_body_optimization", "scholarly_body_optimization"],
+    "independent_evaluation": "Existing eight gpt-6-astra max discipline reviewers remain the evaluators; optimization engineers do not increase that count."
+  },
+  "runtime": {
+    "automatic_model_calls": false,
+    "python_crawler_requires_model_api_key": false,
+    "local_client": "Codex",
+    "cloud_clients_requested": ["Codex Cloud", "ChatGPT cloud"],
+    "cloud_archive_plan": "Share the existing local PC archive through an authenticated private connection; the PC must remain running.",
+    "cloud_verification_required": "Verify authentication and actual tool calls separately in both requested clients; local HTTP tests do not prove cloud connectivity.",
+    "cloud_connection_status": "verified_archive_tools_in_chatgpt_and_codex_cloud",
+    "cloud_verification_evidence": "docs/research/expansion/verification/cloud-connection-completion-20261201.json",
+    "cloud_verified_operations": {
+      "chatgpt_chat": ["search_archive", "read_archive"],
+      "chatgpt_web_work": ["list_sources", "search_archive", "read_archive", "search_literature"],
+      "codex_cloud": ["list_sources", "search_archive", "read_archive"]
+    },
+    "codex_cloud_environment_verified": {
+      "kind": "codex", "host_id": "durable", "cwd": "/workspace",
+      "provider": "cloud", "observed_phase": "running", "connectivity": "connected"
+    },
+    "cloud_verification_scope": "ChatGPT Chat/Work and the explicitly selected Codex Cloud environment were verified separately. This does not certify every tool or a new full-text acquisition in each client.",
+    "cloud_runtime_requirements": ["Local PC remains on", "Authenticated HTTP server remains running", "Private tunnel client remains running under pwsh"],
+    "cloud_automatic_startup_configured": false
+  }
+}

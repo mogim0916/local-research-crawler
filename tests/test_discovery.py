@@ -1,0 +1,400 @@
+"""Web discovery stays metadata-only, scoped honestly, and bounded under cancellation."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+import types
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+
+from local_crawler.discovery import WebDiscovery
+
+
+class NoBodyFetcher:
+    async def fetch(self, *args, **kwargs):
+        raise AssertionError("Discovery must not fetch result-page bodies")
+
+
+def result(url="https://example.edu/article", title="A research article", **fields):
+    return {"href": url, "title": title, "body": "A useful search result.", **fields}
+
+
+def mocked_engine(monkeypatch, discovery, rows):
+    calls = []
+
+    async def search(query, limit):
+        calls.append((query, limit))
+        return rows
+
+    monkeypatch.setattr(discovery, "_search_ddgs", search)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_results_normalize_urls_and_deduplicate(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    mocked_engine(
+        monkeypatch,
+        discovery,
+        [
+            result("https://EXAMPLE.edu/article?utm_source=tracking#part"),
+            result("https://example.edu/article", "Same URL duplicate"),
+            result("https://example.edu/article?ref=meaningful", "A distinct referenced page"),
+            result("file:///private.txt", "Local file is not a web result"),
+            result("javascript:alert(1)", "Script URL"),
+            result("https://user:password@example.edu/private", "Credentials URL"),
+            {"href": "https://example.edu/untitled", "body": "No title"},
+        ],
+    )
+    found = await discovery.search("research", limit=10)
+    assert found["status"] == "ok"
+    assert found["metadata_only"] is True
+    assert found["query"] == "research"
+    assert found["category"] == "all"
+    assert found["source_engine"] == "ddgs"
+    urls = [item["url"] for item in found["results"]]
+    assert urls.count("https://example.edu/article") == 1
+    assert "https://example.edu/article?ref=meaningful" in urls
+    assert all(urlsplit(url).scheme in {"http", "https"} for url in urls)
+    assert all(urlsplit(url).username is None for url in urls)
+    for item in found["results"]:
+        assert item["metadata_only"] is True
+        assert item["content_read"] is False
+        assert "markdown" not in item
+        assert item["source_engine"] == "ddgs"
+
+
+@pytest.mark.asyncio
+async def test_explicit_domains_enforce_hostname_boundaries(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(
+        monkeypatch,
+        discovery,
+        [
+            result("https://example.edu/article", "Exact host"),
+            result("https://dept.example.edu/notes", "Subdomain"),
+            result("https://example.edu.evil.test/deceptive", "Suffix bait"),
+            result("https://notexample.edu/deceptive", "Prefix bait"),
+            result("https://elsewhere.test/?target=example.edu", "Query bait"),
+        ],
+    )
+    found = await discovery.search("research", domains=["EXAMPLE.edu", "example.edu."])
+    assert found["requested_domains"] == ["example.edu"]
+    assert {item["url"] for item in found["results"]} == {
+        "https://example.edu/article",
+        "https://dept.example.edu/notes",
+    }
+    assert "site:example.edu" in found["effective_query"]
+    assert calls[0][0] == found["effective_query"]
+
+
+@pytest.mark.asyncio
+async def test_domains_use_idna_normalization(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    mocked_engine(monkeypatch, discovery, [result("https://xn--bcher-kva.de/article")])
+    found = await discovery.search("research", domains=["BÜCHER.DE"])
+    assert found["requested_domains"] == ["xn--bcher-kva.de"]
+    assert len(found["results"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "domain",
+    [
+        "https://example.edu",
+        "example.edu/path",
+        "*.edu",
+        "example.edu:443",
+        "example.edu?x=1",
+        "example.edu#part",
+        "site:example.edu",
+        "example.edu OR evil.test",
+        "127.0.0.1",
+        "::1",
+        "2130706433",
+        "localhost",
+        "example..edu",
+        "-example.edu",
+        "example-.edu",
+        "exa_mple.edu",
+        "example.edu\nevil.test",
+        "example.edu\\evil",
+        "",
+    ],
+)
+async def test_unsafe_domain_inputs_are_rejected_without_search(monkeypatch, domain):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [])
+    with pytest.raises(ValueError):
+        await discovery.search("research", domains=[domain])
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"query": ""},
+        {"query": "x" * 501},
+        {"query": "line\nbreak"},
+        {"query": "x", "limit": 0},
+        {"query": "x", "limit": 21},
+        {"query": "x", "limit": True},
+        {"query": "x", "domains": "example.edu"},
+        {"query": "x", "domains": [1]},
+        {"query": "x", "domains": [f"domain{i}.edu" for i in range(11)]},
+        {"query": "x", "category": "unknown"},
+    ],
+)
+async def test_invalid_search_options_are_rejected_without_network(monkeypatch, kwargs):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [])
+    with pytest.raises(ValueError):
+        await discovery.search(**kwargs)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["university", "government", "news"])
+async def test_category_is_an_explicit_non_exhaustive_search_hint_not_a_hidden_filter(
+    monkeypatch, category
+):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [result("https://outside-seed.example/resource")])
+    found = await discovery.search("research", category=category)
+    assert found["category"] == category
+    assert found["requested_domains"] == []
+    assert found["category_sources"]
+    assert isinstance(found["scope_note"], str) and found["scope_note"].strip()
+    assert found["effective_query"] != found["query"]
+    assert calls[0][0] == found["effective_query"]
+    assert found["results"][0]["url"] == "https://outside-seed.example/resource"
+    assert found["results"][0]["category"] == category
+
+
+@pytest.mark.asyncio
+async def test_publication_date_uses_explicit_provider_metadata_not_snippet_or_footer(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    mocked_engine(
+        monkeypatch,
+        discovery,
+        [
+            result("https://example.edu/known", "Known date", date="2024-03-17"),
+            result(
+                "https://example.edu/unknown",
+                "Unknown date",
+                body="Published 2026-11-30. Copyright 2025.",
+            ),
+            result("https://example.edu/relative", "Relative provider value", date="3 days ago"),
+            result("https://example.edu/invalid", "Impossible provider value", date="2024-99-99"),
+        ],
+    )
+    found = await discovery.search("research")
+    rows = {urlsplit(row["url"]).path: row for row in found["results"]}
+    assert rows["/known"]["published_at"].startswith("2024-03-17")
+    assert rows["/known"]["publication_date_source"]
+    for name in ("/unknown", "/relative", "/invalid"):
+        assert rows[name]["published_at"] is None
+    assert rows["/unknown"]["publication_date_source"] is None
+    # An unusable explicit field may remain as provenance; it must not turn
+    # into an inferred publication date or be mistaken for snippet evidence.
+    for name in ("/relative", "/invalid"):
+        assert rows[name]["publication_date_source"] == "date"
+    assert rows["/relative"]["publication_date_raw"] == "3 days ago"
+    assert rows["/invalid"]["publication_date_raw"] == "2024-99-99"
+
+
+@pytest.mark.asyncio
+async def test_engine_failure_is_not_reported_as_successful_empty_search(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+
+    async def fail(*args):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(discovery, "_search_ddgs", fail)
+    found = await discovery.search("research")
+    assert found["status"] == "error"
+    assert found["results"] == []
+    assert found["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_full_mode_without_search_endpoint_is_unconfigured():
+    found = await WebDiscovery(NoBodyFetcher(), profile="full").search("research")
+    assert found["status"] == "unconfigured"
+    assert found["results"] == []
+    assert found["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_ddgs_text_parameters_match_documented_api(monkeypatch):
+    seen = {}
+
+    class FakeDDGS:
+        def __init__(self, **kwargs):
+            seen["constructor"] = kwargs
+
+        def text(self, query, **kwargs):
+            seen["query"] = query
+            seen["kwargs"] = kwargs
+            return [result()]
+
+    module = types.ModuleType("ddgs")
+    module.DDGS = FakeDDGS
+    monkeypatch.setitem(sys.modules, "ddgs", module)
+    found = await WebDiscovery(NoBodyFetcher()).search("science research", limit=20)
+    assert seen["constructor"]["timeout"] == 10
+    assert seen["query"] == found["effective_query"]
+    assert seen["kwargs"]["max_results"] == 60
+    assert found["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_searxng_general_search_is_bounded_and_does_not_follow_redirects(monkeypatch):
+    observed = []
+
+    def handler(request):
+        observed.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "url": "https://example.edu/article",
+                        "title": "A source",
+                        "content": "A useful snippet",
+                        "publishedDate": "2024-04-15",
+                    }
+                ]
+            },
+        )
+
+    original = httpx.AsyncClient
+
+    def mocked_client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return original(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("local_crawler.discovery.httpx.AsyncClient", mocked_client)
+    found = await WebDiscovery(
+        NoBodyFetcher(), profile="full", searxng_url="http://127.0.0.1:8080"
+    ).search("science")
+    assert found["status"] == "ok"
+    assert found["source_engine"] == "searxng"
+    assert observed[0].url.path == "/search"
+    assert observed[0].url.params["q"] == found["effective_query"]
+    assert observed[0].url.params["format"] == "json"
+    assert observed[0].url.params.get("categories") in {None, "general"}
+    assert found["results"][0]["published_at"].startswith("2024-04-15")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,body", [(302, b""), (200, b"x" * (2 * 1024 * 1024 + 1))], ids=["redirect", "oversized"]
+)
+async def test_searxng_redirect_and_oversized_response_are_explicit_errors(
+    monkeypatch, status, body
+):
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            status, content=body, headers={"location": "http://outside.example"}
+        )
+    )
+    monkeypatch.setattr(
+        "local_crawler.discovery.httpx.AsyncClient",
+        lambda **kwargs: original(transport=transport, **kwargs),
+    )
+    found = await WebDiscovery(
+        NoBodyFetcher(), profile="full", searxng_url="http://127.0.0.1:8080"
+    ).search("science")
+    assert found["status"] == "error"
+    assert found["results"] == []
+    assert found["warnings"]
+
+
+async def wait_until(predicate, timeout=2):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+
+def blocking_ddgs(monkeypatch):
+    release = threading.Event()
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0, "started": 0}
+
+    class FakeDDGS:
+        def __init__(self, **kwargs):
+            pass
+
+        def text(self, query, **kwargs):
+            with lock:
+                state["active"] += 1
+                state["started"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            try:
+                release.wait(3)
+                return [result()]
+            finally:
+                with lock:
+                    state["active"] -= 1
+
+    module = types.ModuleType("ddgs")
+    module.DDGS = FakeDDGS
+    monkeypatch.setitem(sys.modules, "ddgs", module)
+    return release, state
+
+
+@pytest.mark.asyncio
+async def test_timeout_does_not_release_global_slots_while_workers_still_run(monkeypatch):
+    release, state = blocking_ddgs(monkeypatch)
+    monkeypatch.setattr("local_crawler.discovery._SEARCH_TIMEOUT", 0.05)
+    first = WebDiscovery(NoBodyFetcher())
+    second = WebDiscovery(NoBodyFetcher())
+    tasks = [asyncio.create_task(first.search("one")), asyncio.create_task(second.search("two"))]
+    try:
+        await wait_until(lambda: state["started"] == 2)
+        expired = await asyncio.gather(*tasks)
+        assert all(answer["status"] == "error" and answer["warnings"] for answer in expired)
+        assert state["active"] == 2
+        busy = await WebDiscovery(NoBodyFetcher()).search("third")
+        assert busy["status"] == "error"
+        assert state["started"] == 2
+        assert state["peak"] == 2
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await wait_until(lambda: state["active"] == 0)
+    # Completion, not the caller's earlier timeout, makes capacity available.
+    await asyncio.sleep(0.01)
+    recovered = await first.search("after completion")
+    assert recovered["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_cancellation_cannot_bypass_global_worker_limit(monkeypatch):
+    release, state = blocking_ddgs(monkeypatch)
+    monkeypatch.setattr("local_crawler.discovery._SEARCH_TIMEOUT", 2)
+    tasks = [
+        asyncio.create_task(WebDiscovery(NoBodyFetcher()).search(f"query{i}")) for i in range(2)
+    ]
+    try:
+        await wait_until(lambda: state["started"] == 2)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert state["active"] == 2
+        busy = await WebDiscovery(NoBodyFetcher()).search("third")
+        assert busy["status"] == "error"
+        assert state["started"] == 2
+        assert state["peak"] == 2
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await wait_until(lambda: state["active"] == 0)

@@ -1,0 +1,398 @@
+"""Run real installed-entrypoint MCP smoke checks over STDIO and loopback TCP.
+
+Uses an isolated temporary project and cached synthetic document, with no remote
+website access. The HTTP token exists only in process memory and child env.
+All Windows children are hidden and their process trees are reaped on exit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+from datetime import UTC, datetime
+
+import httpx
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+
+from local_crawler.archive import Archive
+from local_crawler.server import TOOL_NAMES
+
+FIXTURE_URL = "https://research.example/transport-fixture"
+FIXTURE_TEXT = (
+    "# Transport fixture\n\ntransportfixture validates archived text over real processes."
+)
+FIXTURE_RESOURCE = "https://research.example/lecture-notes.pdf"
+ROOT = Path(__file__).resolve().parents[1]
+HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+async def spawn(command: list[str], cwd: Path, env: dict[str, str], *, stdio=False):
+    return await asyncio.create_subprocess_exec(
+        *command,
+        cwd=str(cwd),
+        env=env,
+        stdin=asyncio.subprocess.PIPE if stdio else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE if stdio else asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=HIDDEN,
+        limit=1024 * 1024,
+    )
+
+
+async def reap(process, *, graceful_stdio=False) -> None:
+    if process.returncode is not None:
+        return
+    if graceful_stdio and process.stdin:
+        process.stdin.close()
+        try:
+            await asyncio.wait_for(process.wait(), 8)
+            return
+        except TimeoutError:
+            pass
+    if os.name == "nt":
+        # Console-script launchers can have a Python child. Kill the known tree
+        # while its parent is still alive, then wait for the tracked process.
+        killer = await asyncio.create_subprocess_exec(
+            "taskkill",
+            "/PID",
+            str(process.pid),
+            "/T",
+            "/F",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            creationflags=HIDDEN,
+        )
+        await asyncio.wait_for(killer.wait(), 10)
+    else:
+        process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), 8)
+    except TimeoutError:
+        process.kill()
+        await asyncio.wait_for(process.wait(), 5)
+
+
+def unwrap(result: dict):
+    require(not result.get("isError", False), "MCP tool returned an error")
+    structured = result.get("structuredContent")
+    if structured is not None:
+        return structured.get("result", structured)
+    return json.loads(result["content"][0]["text"])
+
+
+class StdioRPC:
+    def __init__(self, process):
+        self.process = process
+        self.next_id = 0
+        self.messages_received = 0
+
+    async def request(self, method: str, params: dict) -> dict:
+        self.next_id += 1
+        message = {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
+        self.process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        await self.process.stdin.drain()
+        async with asyncio.timeout(30):
+            while True:
+                line = await self.process.stdout.readline()
+                require(bool(line), "STDIO closed before a JSON-RPC response")
+                response = json.loads(line)
+                self.messages_received += 1
+                if response.get("id") == self.next_id:
+                    require("error" not in response, "STDIO JSON-RPC returned an error")
+                    return response["result"]
+
+    async def initialized(self):
+        self.process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        await self.process.stdin.drain()
+
+    async def tool(self, name: str, arguments: dict):
+        return unwrap(await self.request("tools/call", {"name": name, "arguments": arguments}))
+
+
+async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) -> dict:
+    process = await spawn(command + ["--transport", "stdio"], outside, env, stdio=True)
+    try:
+        rpc = StdioRPC(process)
+        initialized = await rpc.request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "local-crawler-subprocess-smoke", "version": "1.0"},
+            },
+        )
+        await rpc.initialized()
+        listed = await rpc.request("tools/list", {})
+        names = sorted(tool["name"] for tool in listed["tools"])
+        require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
+        require(len(names) == 15, "Expected fifteen MCP tools")
+        for tool in listed["tools"]:
+            if tool["name"] in {"search_literature", "resolve_paper", "read_paper"}:
+                require("refresh" in tool["inputSchema"]["properties"],
+                        "STDIO research metadata refresh parameter missing")
+        hits = await rpc.tool("search_archive", {"query": "transportfixture"})
+        require(hits[0]["url"] == FIXTURE_URL, "STDIO archive search failed")
+        page = await rpc.tool("read_archive", {"url": FIXTURE_URL})
+        require(page["markdown"] == FIXTURE_TEXT, "STDIO archive read failed")
+        cached = await rpc.tool("scrape_url", {"url": FIXTURE_URL})
+        require(cached["cached"] is True, "STDIO did not use archive cache")
+        sources = await rpc.tool("list_sources", {"limit": 2})
+        require(bool(sources["sources"]), "STDIO packaged source catalogue missing")
+        resources = await rpc.tool("discover_resources", {"url": FIXTURE_URL})
+        require(
+            resources["resources"][0]["url"] == FIXTURE_RESOURCE, "STDIO resource listing failed"
+        )
+        summary = {
+            "status": "passed",
+            "protocol_version": initialized["protocolVersion"],
+            "tool_count": len(names),
+            "tools": names,
+            "archive_search": True,
+            "archive_read": True,
+            "cached_scrape": True,
+            "source_catalogue": True,
+            "resource_listing": True,
+            "stdout_jsonrpc_only": True,
+            "messages_received": rpc.messages_received,
+        }
+    finally:
+        await reap(process, graceful_stdio=True)
+    summary["subprocess_reaped"] = process.returncode is not None
+    return summary
+
+
+def available_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def socket_closed(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def http_client_factory(**kwargs):
+    kwargs.update(trust_env=False, follow_redirects=False)
+    return httpx.AsyncClient(**kwargs)
+
+
+async def http_check(command: list[str], outside: Path, env: dict[str, str], token: str) -> dict:
+    port = available_port()
+    origin = f"http://127.0.0.1:{port}"
+    headers = {"Authorization": f"Bearer {token}"}
+    process = await spawn(
+        command + ["--transport", "http", "--host", "127.0.0.1", "--port", str(port)],
+        outside,
+        env,
+    )
+    try:
+        async with httpx.AsyncClient(base_url=origin, trust_env=False, timeout=3) as rest:
+            async with asyncio.timeout(30):
+                while True:
+                    require(process.returncode is None, "HTTP subprocess exited during startup")
+                    try:
+                        ready = await rest.get("/health", headers=headers)
+                        if ready.status_code == 200:
+                            break
+                    except httpx.ConnectError:
+                        pass
+                    await asyncio.sleep(0.2)
+            require(len(ready.json()["tools"]) == 15, "HTTP health tool count mismatch")
+            for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
+                require(
+                    (await rest.get(endpoint)).status_code == 401,
+                    "HTTP authentication was bypassed",
+                )
+            invalid = await rest.get("/health", headers={"Authorization": "Bearer invalid"})
+            require(invalid.status_code == 401, "Incorrect HTTP token accepted")
+            hits = await rest.post(
+                "/api/archive/search", headers=headers, json={"query": "transportfixture"}
+            )
+            require(hits.json()[0]["url"] == FIXTURE_URL, "REST archive search failed")
+            resources = await rest.post(
+                "/api/resources", headers=headers, json={"url": FIXTURE_URL}
+            )
+            require(
+                resources.json()["resources"][0]["url"] == FIXTURE_RESOURCE,
+                "REST resource listing failed",
+            )
+            sources = await rest.post("/api/sources", headers=headers, json={"limit": 2})
+            require(bool(sources.json()["sources"]), "REST source catalogue missing")
+            denied = await rest.post(
+                "/api/document", headers=headers, json={"url_or_path": "private.pdf"}
+            )
+            require(denied.status_code == 400, "HTTP local file path was accepted")
+            oversized = await rest.post("/api/scrape", headers=headers, content=b"x" * 65537)
+            require(oversized.status_code == 413, "HTTP oversized body was accepted")
+            browser = await rest.get(
+                "/health", headers=headers | {"Origin": "https://untrusted.example"}
+            )
+            require(browser.status_code == 403, "HTTP browser origin was accepted")
+        transport = StreamableHttpTransport(
+            origin + "/mcp/",
+            headers=headers,
+            httpx_client_factory=http_client_factory,
+        )
+        async with Client(transport, timeout=15, init_timeout=15) as mcp:
+            listed = await mcp.list_tools()
+            require(
+                sorted(tool.name for tool in listed) == sorted(TOOL_NAMES),
+                "HTTP MCP catalogue mismatch",
+            )
+            for tool in listed:
+                if tool.name in {"search_literature", "resolve_paper", "read_paper"}:
+                    require("refresh" in tool.inputSchema["properties"],
+                            "HTTP research metadata refresh parameter missing")
+            hits = await mcp.call_tool("search_archive", {"query": "transportfixture"})
+            require(
+                hits.structured_content["result"][0]["url"] == FIXTURE_URL,
+                "HTTP MCP archive search failed",
+            )
+            page = await mcp.call_tool("read_archive", {"url": FIXTURE_URL})
+            require(page.data["markdown"] == FIXTURE_TEXT, "HTTP MCP archive read failed")
+            resources = await mcp.call_tool("discover_resources", {"url": FIXTURE_URL})
+            require(
+                resources.structured_content["resources"][0]["url"] == FIXTURE_RESOURCE,
+                "HTTP MCP resource listing failed",
+            )
+            denied = await mcp.call_tool(
+                "parse_document", {"url_or_path": "private.pdf"}, raise_on_error=False
+            )
+            require(denied.is_error, "HTTP MCP local file boundary failed")
+        summary = {
+            "status": "passed",
+            "binding": "127.0.0.1",
+            "ephemeral_port": True,
+            "real_tcp_socket": True,
+            "tool_count": len(listed),
+            "bearer_required": True,
+            "incorrect_bearer_rejected": True,
+            "rest_archive_search": True,
+            "rest_source_catalogue": True,
+            "rest_resource_listing": True,
+            "mcp_initialized": True,
+            "mcp_archive_search": True,
+            "mcp_archive_read": True,
+            "mcp_resource_listing": True,
+            "local_files_rejected_rest_and_mcp": True,
+            "oversized_request_rejected": True,
+            "browser_origin_rejected": True,
+        }
+    finally:
+        await reap(process)
+    require(socket_closed(port), "HTTP child left the listening socket open")
+    summary["subprocess_reaped"] = process.returncode is not None
+    summary["port_closed_after_cleanup"] = True
+    return summary
+
+
+async def run() -> dict:
+    entrypoint = Path(sys.executable).parent / (
+        "local-crawler.exe" if os.name == "nt" else "local-crawler"
+    )
+    require(entrypoint.is_file(), "Install the package into this interpreter environment first")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("CRAWLER_") and key not in {"MCP_BEARER_TOKEN", "SEARXNG_URL"}
+    }
+    token = secrets.token_urlsafe(48)
+    env.update(PYTHONUTF8="1", MCP_BEARER_TOKEN=token)
+    with tempfile.TemporaryDirectory(prefix="local-crawler-transport-smoke-") as directory:
+        temp_root = Path(directory).resolve()
+        require(
+            temp_root.is_relative_to(Path(tempfile.gettempdir()).resolve()),
+            "Unexpected temporary root",
+        )
+        project = temp_root / "fixture-project"
+        outside = temp_root / "outside-project"
+        project.mkdir()
+        outside.mkdir()
+        (project / "inbox").mkdir()
+        (project / ".env").write_text(
+            "CRAWLER_PROFILE=lite\nCRAWLER_DB_PATH=state/archive.db\n", encoding="utf-8"
+        )
+        Archive(project / "state/archive.db").save(
+            {
+                "url": FIXTURE_URL,
+                "final_url": FIXTURE_URL,
+                "title": "Transport fixture",
+                "markdown": FIXTURE_TEXT,
+                "engine": "synthetic-transport-fixture",
+                "published_at": None,
+                "resources": [{"url": FIXTURE_RESOURCE, "kind": "pdf", "title": "Lecture notes"}],
+                "resource_count": 1,
+                "warnings": [],
+            }
+        )
+        command = [str(entrypoint), "--project-dir", str(project)]
+        doctor = await spawn(command + ["doctor"], outside, env, stdio=True)
+        try:
+            stdout, _ = await asyncio.wait_for(doctor.communicate(), 30)
+            require(doctor.returncode == 0, "Installed CLI doctor failed")
+            result = json.loads(stdout)
+            require(
+                Path(result["database"]) == project / "state/archive.db",
+                "--project-dir did not load fixture .env",
+            )
+            require(result["http_token_configured"], "Child environment token not detected")
+        finally:
+            await reap(doctor)
+        stdio_report = await stdio_check(command, outside, env)
+        http_report = await http_check(command, outside, env, token)
+        return {
+            "status": "passed",
+            "completed_at_utc": datetime.now(UTC).isoformat(),
+            "python": sys.version.split()[0],
+            "package_version": result["version"],
+            "installed_entrypoint": entrypoint.name,
+            "launched_from_outside_project": True,
+            "project_dir_argument_and_dotenv": True,
+            "fixture_isolated_from_user_archive": True,
+            "remote_website_requests": 0,
+            "token_generated_ephemerally_not_recorded": True,
+            "windows_children_hidden": os.name == "nt",
+            "stdio": stdio_report,
+            "http": http_report,
+        }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "docs/transport-smoke.json")
+    args = parser.parse_args()
+    report = asyncio.run(run())
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        json.dumps(
+            {
+                "status": report["status"],
+                "stdio": report["stdio"]["status"],
+                "http": report["http"]["status"],
+                "tool_count": report["http"]["tool_count"],
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

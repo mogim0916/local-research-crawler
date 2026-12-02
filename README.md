@@ -1,0 +1,121 @@
+# Local Research Crawler
+
+논문·대학 학습 자료·기사·정부 공개 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. CLI, 로컬 MCP(STDIO), 인증된 HTTP MCP를 제공합니다.
+
+모델에게 “전두엽과 도덕적 추론의 관련성을 조사해줘”처럼 질문하면 모델이 검색어와 자료원을 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다.
+
+## 다른 컴퓨터에서 시작하기
+
+Git과 Python **3.11–3.13**이 필요합니다. Windows 실행 스크립트는 PowerShell 7(`pwsh`)을 사용합니다. 비공개 저장소에 접근할 수 있는 GitHub 계정으로 인증한 뒤 복제하세요.
+
+```text
+git clone https://github.com/mogim0916/local-research-crawler.git
+cd local-research-crawler
+```
+
+### Windows
+
+```powershell
+pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe'
+.\.venv\Scripts\python.exe -m local_crawler doctor
+.\.venv\Scripts\python.exe -m local_crawler sources --limit 3
+```
+
+`-Python`에는 설치된 Python 실행 파일 경로를 넣습니다. 설정 스크립트는 `.venv`와 로컬 `.env`를 만들고, `.env`가 없을 때 HTTP용 임의 토큰을 생성합니다. 기존 설정은 덮어쓰지 않습니다. 개발용 검사는 추가로 설치합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+### Linux / macOS
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+cp -n .env.example .env
+python -m local_crawler doctor
+python -m local_crawler sources --limit 3
+```
+
+Windows 전용 `requirements-windows.lock`은 Linux/macOS에서 사용하지 않습니다. HTTP를 켤 때는 `.env`에 새 `MCP_BEARER_TOKEN`을 설정하세요. STDIO는 HTTP 토큰이 필요하지 않습니다.
+
+명령은 저장소 루트에서 실행합니다. 다른 위치에서 실행할 때는 `python -m local_crawler --project-dir <저장소 경로> ...`를 사용하세요. 기본 보관함은 그 경로의 `data/archive.db`, 로컬 문서 입력 폴더는 `inbox/`입니다.
+
+## 모델에 도구 연결하기
+
+### 로컬 Codex
+
+Codex CLI가 설치되어 있고 PATH에서 실행될 때 Windows에서 다음을 실행합니다.
+
+```powershell
+pwsh -File .\windows\register-codex.ps1
+```
+
+다른 운영체제에서는 MCP 실행 명령을 해당 가상환경의 Python으로 등록합니다.
+
+```bash
+codex mcp add local-research-crawler --env PYTHONUTF8=1 -- "$PWD/.venv/bin/python" -m local_crawler --project-dir "$PWD" --transport stdio
+```
+
+### HTTP와 클라우드
+
+```powershell
+pwsh -File .\windows\run-http.ps1
+```
+
+HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다. MCP 경로는 `/mcp/`입니다. ChatGPT와 Codex Cloud에서 로컬 보관함을 사용하려면 별도로 구성한 비공개 터널을 실행합니다. [연결과 재시작 안내](docs/CLOUD_CONNECTION.md)를 참고하세요.
+
+**코드 복제만으로 기존 터널·키·클라우드 플러그인·보관함이 옮겨지지는 않습니다.** 이 저장소는 자동 시작 서비스나 계정 측 터널 생성을 실행하지 않습니다.
+
+## 검색과 읽기
+
+```text
+python -m local_crawler literature "ventromedial prefrontal cortex moral judgment" --sources pubmed europepmc --limit 5
+python -m local_crawler read-paper "10.1016/j.neuron.2010.03.003"
+python -m local_crawler public-documents "education" --sources worldbank federalregister --limit 5
+```
+
+| 목적 | MCP 도구 |
+| --- | --- |
+| 여러 학술 색인 검색 | `search_literature` |
+| arXiv 검색 | `search_papers` |
+| 논문 식별자와 원문 후보 확인 | `resolve_paper` |
+| 선택한 논문 원문 읽기·보관 | `read_paper` |
+| 대학·언론·정부 사이트 발견 | `search_web` |
+| 기사 검색·선택적 본문 수집 | `search_news` |
+| SEC 회사별 공시 목록 | `search_filings` |
+| World Bank·Federal Register 문서 검색 | `search_public_documents` |
+| 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
+| 작은 문서 하위 경로 수집 | `crawl_docs` |
+| 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
+| 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
+
+학술 색인은 arXiv·PubMed·Europe PMC·Crossref·OpenAlex를 지원합니다. 대학·정부·언론의 일반 검색과 본문 추출은 자료원의 공개 범위와 접근 조건에 따라 달라집니다. 142개 자료원 카탈로그는 후보 목록이며 전부의 수집 성공을 뜻하지 않습니다.
+
+검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다.
+
+## 설정과 자료 이동
+
+`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+
+새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
+
+인증값, `data/`, `inbox/`, `.tools/`, 대량 연구 산출물은 Git에서 제외합니다. 원래 개발 PC의 상세 연구 기록은 로컬에 남겨 두었습니다. 패키지의 자료원 카탈로그와 검토 판정 JSON은 프로그램에 포함됩니다. 여기에 있는 과거 증거 경로는 참고 기록이며 새 PC에서 같은 원문 파일이 존재한다는 뜻은 아닙니다.
+
+## 검증과 유지보수
+
+```text
+python -m ruff check src tests
+python -m pytest -q
+```
+
+GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 빌드를 수행합니다. 로컬 대량 수집 자료가 필요한 회귀는 자료가 없으면 skip되며, 일반 검사는 외부 사이트 대량 수집을 시작하지 않습니다. 변경은 브랜치와 Pull Request로 검토할 수 있습니다.
+
+[개발 안내](docs/DEVELOPMENT.md) · [기여와 리뷰](CONTRIBUTING.md) · [분과별 평가자 구성](configs/evaluation-agents.json)
+
+## 추출의 한계
+
+HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, JS 브라우저 렌더링, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어 기준이며 의미 검색이나 한국어 형태소 분석을 제공하지 않습니다.
+
+확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.

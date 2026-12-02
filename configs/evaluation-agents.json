@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "execution": "Development-time Codex collaboration subagents. This manifest does not start background model API calls.",
+  "creation": {
+    "tool": "collaboration.spawn_agent",
+    "fork_turns": "none",
+    "reuse_existing_agents": "Use followup_task with the retained task name so model and reasoning settings persist.",
+    "reviewer_count": 8
+  },
+  "source_selection": {"task_name": "personal_sources", "model": "gpt-6.1-sol", "reasoning_effort": "xhigh"},
+  "collection": {"task_name": "source_collection", "model": "gpt-6.1-sol", "reasoning_effort": "medium"},
+  "optimization_engineers": [
+    {"task_name": "optimize_performance", "model": "gpt-6.2-sol", "reasoning_effort": "high", "scope": "Measured speed, memory, caching and repeated-work reduction; independent evaluation by existing eight reviewers."},
+    {"task_name": "optimize_quality", "model": "gpt-6.2-sol", "reasoning_effort": "high", "scope": "Relevance, source/work identity, classification and quality improvements; independent evaluation by existing eight reviewers."},
+    {"task_name": "news_body_optimization", "model": "gpt-6.2-sol", "reasoning_effort": "high", "scope": "User-requested news article body extraction and source-specific fidelity fixes; independent evaluation by existing eight reviewers."},
+    {"task_name": "learning_body_optimization", "model": "gpt-6.2-sol", "reasoning_effort": "high", "scope": "User-requested university and learning-source body extraction and fidelity fixes; independent evaluation by existing eight reviewers."},
+    {"task_name": "scholarly_body_optimization", "model": "gpt-6.2-sol", "reasoning_effort": "high", "scope": "User-requested scholarly body extraction, source metadata and fidelity fixes; independent evaluation by existing eight reviewers."}
+  ],
+  "reviewers": [
+    {"task_name": "source_quality", "discipline": "psychology", "model": "gpt-6-astra", "reasoning_effort": "max", "also": "aggregate eight reviews"},
+    {"task_name": "review_math", "discipline": "mathematics", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_cs", "discipline": "computer_science", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_philosophy", "discipline": "philosophy", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_education", "discipline": "education", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_natural_sciences", "discipline": "natural_sciences", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_social_sciences", "discipline": "social_sciences", "model": "gpt-6-astra", "reasoning_effort": "max"},
+    {"task_name": "review_writing_language", "discipline": "writing_language", "model": "gpt-6-astra", "reasoning_effort": "max"}
+  ],
+  "review_task_template": "Read docs/research/expansion/reviews/evaluation-contract.json. Review only your assigned discipline, preserving earlier evidence. Freeze independent topic queries before examining results, keep identifier lookup separate, and then compare original source artifacts against actual saved output. Record deterministic coverage, manually reviewed IDs, exact PDF pages, confirmed defects, unresolved limits and parser/source hashes separately. Never equate a plan, a successful fetch, or a metadata record with verified full text. Do not modify product code; send reproducible defects to the responsible implementer and recheck fixed artifacts. Write your discipline report under docs/research/expansion/reviews. Coordinate the final evidence revision with source_quality.",
+  "completion_requires": [
+    "Actual attempted searches and actual corpus artifacts, with failures retained",
+    "All-row deterministic diagnostics plus eight discipline-specific source comparisons",
+    "Reported source, genre, language, time and discipline coverage with remaining gaps",
+    "Confirmed defects corrected or explicitly marked unsupported; no claim of all semantic errors eliminated"
+  ]
+}
