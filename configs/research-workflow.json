@@ -38,7 +38,10 @@
     "review_contract": "docs/research/expansion/reviews/evaluation-contract.json",
     "agent_roster": "configs/evaluation-agents.json",
     "collector": "scripts/collect_expansion_corpus.py",
-    "status": "in_progress"
+    "status": "initial_delivery_complete_with_documented_limits",
+    "status_as_of": "2026-12-02",
+    "status_note": "Initial expansion delivered 7254 retained main-text representatives; source-family and discipline balance not certified. Maintenance continues; this does not start another collection.",
+    "current_state": "docs/CURRENT_STATE.md"
   },
   "optimization": {
     "model": "gpt-6.2-sol",

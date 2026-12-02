@@ -55,6 +55,6 @@ CI는 비밀값과 대량 코퍼스 없는 새 checkout에서 Windows·Ubuntu / 
 
 `scripts/collect_expansion_corpus.py` 등은 대량 네트워크 호출과 로컬 기록을 만들 수 있는 개발 도구다. clone 직후의 일반 설치·검증 과정에 포함하지 않는다. 각 명령의 `--help`, 입력 manifest, 출력 경로, 요청 제한과 중단 조건을 먼저 확인한다. 기존 증거를 대상으로 재처리 기본 명령을 실행하지 않는다.
 
-개발 원본·보관 DB·실험 산출물은 Git에서 제외하며 작은 정책 taxonomy만 예외로 포함한다. `.env`, 키, 터널 인증값을 코드·로그·PR에 넣지 않는다. 새 fixture의 출처와 변형 범위는 [fixture NOTICE](../tests/fixtures/NOTICE.md)에 기록한다.
+개발 원본·보관 DB·실험 산출물은 Git에서 제외하며 작은 정책 taxonomy와 평가 계약만 예외로 포함한다. `.env`, 키, 터널 인증값을 코드·로그·PR에 넣지 않는다. 새 fixture의 출처와 변형 범위는 [fixture NOTICE](../tests/fixtures/NOTICE.md)에 기록한다.
 
 코드 수정 후에는 [기여와 리뷰 안내](../CONTRIBUTING.md)에 따라 브랜치에서 PR을 만든다. 필요한 검사만 실행하고 이미 통과한 대량 코퍼스 검증을 단순 문서 변경 때문에 반복하지 않는다.

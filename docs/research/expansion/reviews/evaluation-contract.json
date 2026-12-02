@@ -1,0 +1,292 @@
+{
+  "schema_version": "expansion-evaluation-contract-1.1",
+  "created_at": "2026-11-30",
+  "owner": "source_quality",
+  "status": "evaluation_plan_not_results",
+  "scope": "Topic-first scholarly discovery, full-main-text acquisition and eight-discipline quality review. Preserve v1 manifests, raw files and reports.",
+  "targets": {
+    "total_unique_eligible_main_text_works": 7000,
+    "target_per_primary_discipline": 875,
+    "disciplines": [
+      "psychology",
+      "mathematics",
+      "computer_science",
+      "philosophy",
+      "education",
+      "natural_sciences",
+      "social_sciences",
+      "writing_language"
+    ],
+    "target_is_achieved": false,
+    "source_family_max_of_total_target": 0.2,
+    "source_family_max_works": 1400,
+    "source_family_denominator": "7000 target unique eligible works; also report share of the currently achieved corpus separately",
+    "single_course_max_target": 40,
+    "policy_authority": "Parent confirmed 2026-11-30: publisher/source-family cap, separate discovery provider and content host; openly document temporary stage imbalance, never relabel to evade caps.",
+    "discipline_accounting": "Assign one primary discipline for quota counts, plus any secondary tags. Cross-discipline reviewer coverage may overlap but must not be summed as unique works.",
+    "prior_corpus_accounting": "Reclassify each v1 item under this contract. Prior parse success is not automatic MAIN TEXT eligibility; course homepages, resource wrappers and abstract records count zero. A qualifying unchanged body can count once with v1 lineage.",
+    "collection_channel_soft_targets": {
+      "academic": 4000,
+      "university_learning": 1500,
+      "government_public": 1000,
+      "news_media": 500
+    },
+    "channel_target_policy": "Soft portfolio targets across the full corpus; do not force irrelevant documents into a discipline or equate channel targets with achieved counts. One primary genre/channel for counting, additional tags allowed.",
+    "discipline_target_policy": "875 remains a balancing target; report shortfall or justified subject distribution instead of inserting unrelated government/news material."
+  },
+  "orthogonal_states": {
+    "discovery": [
+      "not_run",
+      "found",
+      "no_results",
+      "provider_unavailable",
+      "request_failed"
+    ],
+    "bibliographic_identity": [
+      "unverified",
+      "provider_asserted",
+      "primary_record_verified",
+      "conflict"
+    ],
+    "acquisition": [
+      "not_attempted",
+      "raw_saved",
+      "blocked",
+      "not_available",
+      "size_limit",
+      "failed"
+    ],
+    "content_role": [
+      "main_text",
+      "abstract",
+      "metadata",
+      "landing_page",
+      "course_index",
+      "supplement",
+      "reference_list",
+      "code",
+      "interstitial",
+      "unknown"
+    ],
+    "full_text_eligibility": [
+      "eligible",
+      "ineligible",
+      "needs_review",
+      "not_assessed"
+    ],
+    "deterministic_audit": [
+      "not_run",
+      "completed_no_signal",
+      "completed_with_signals",
+      "audit_error"
+    ],
+    "source_model_review": [
+      "not_reviewed",
+      "sampled_source_output_comparison",
+      "anomaly_adjudicated",
+      "blocked"
+    ],
+    "scientific_claim_verification": [
+      "not_assessed",
+      "limited_claim_checked"
+    ]
+  },
+  "counting_rules": {
+    "eligible_main_text": [
+      "The artifact contains the substantive body of an independently identifiable work, not only its citation, abstract, references, download notice or resource links.",
+      "The selected work's boundaries are identifiable. Main argument/procedure/result sections or equivalent genre-specific body are present; no detected major omitted region or unrecoverable truncation remains.",
+      "Raw bytes and extraction are saved with independent hashes, final URL, capture time, parser revision and declared content role.",
+      "No login/challenge/error page, known wrong-work body or unresolved identity conflict is counted.",
+      "Eligibility is a documented structural/content judgment. It does not mean every sentence, equation or image has been verified by a model. Suspected partial bodies are needs_review and excluded until adjudicated."
+    ],
+    "eligible_genres_if_substantive": [
+      "research_article",
+      "review_article",
+      "scholarly_essay",
+      "independent_book_chapter",
+      "lecture_transcript",
+      "substantive_course_chapter",
+      "scholarly_preprint",
+      "news_article",
+      "government_report",
+      "official_public_document",
+      "company_regulatory_filing"
+    ],
+    "separate_counters": [
+      "metadata_records",
+      "abstract_records",
+      "landing_or_index_pages",
+      "supplements",
+      "standalone_code_files",
+      "unique_eligible_main_text_works",
+      "unique_eligible_peer_reviewed_articles",
+      "unique_eligible_preprints",
+      "unavailable_or_failed",
+      "needs_review",
+      "unique_eligible_university_learning_works",
+      "unique_eligible_government_public_works",
+      "unique_eligible_news_articles"
+    ],
+    "code_policy": "Preserve and test real code, but count it in a separate code counter; do not quietly substitute standalone code files for scholarly MAIN TEXT targets.",
+    "article_variants": "A preprint, accepted manuscript, version of record, translation, repository mirror or revised extraction of the same intellectual work remains one work for this target. Keep each artifact/version and its provenance. Split only when a documented editorial or substantive-work decision establishes distinct works.",
+    "collections_and_chapters": "Do not turn every page or section into a new work. Count a chapter independently only when the source identifies it as a distinct chapter/work; never count both the full book and the same chapters as additional unique target works.",
+    "identity_keys": [
+      "normalized DOI with provider assertions retained",
+      "PMID/PMCID crosswalk",
+      "arXiv base ID plus explicit version field",
+      "provider work IDs and canonical URLs",
+      "title/author/year corroboration for unresolved IDs",
+      "raw and normalized-body hashes as duplicate signals"
+    ],
+    "identity_limits": "Different hashes do not prove different works. Equal boilerplate text does not prove the same work. Near-duplicate or conflicting-ID merges require evidence; preserve the original records.",
+    "news_syndication": "Mirrors and syndicated copies of the same story count once. Related reporting on the same event may be distinct work when byline, publisher, content and editorial provenance support it; do not merge solely by topic or title. Live-blog entries are not silently promoted to separate articles.",
+    "government_versions": "Retain accession/document IDs, issuer/agency identity and explicit amendment or correction relations. For target work counting, an original filing and its amendment are linked versions by default; do not silently overwrite the original or inflate the count. Distinct reporting periods may be distinct works."
+  },
+  "source_diversity": {
+    "store_separately": [
+      "discovery_provider",
+      "acquisition_provider",
+      "content_host",
+      "publisher",
+      "source_family_id",
+      "source_family_basis",
+      "course_id",
+      "primary_source_genre",
+      "government_agency",
+      "issuer_id",
+      "news_origin_publisher",
+      "syndication_relation"
+    ],
+    "family_definition": "Group the publisher or institution/content collection responsible for the work consistently across repository mirrors and subdomains. Use an explicit taxonomy with evidence; a PMC or arXiv mirror must not erase an identified publisher family.",
+    "index_overlap": "PubMed and Europe PMC are overlapping discovery sources, not independent works. Crossref/OpenAlex metadata may point to exactly the same DOI and body.",
+    "unknown_family": "Keep unknown and its reason visible; do not distribute unknown items among invented families. Report the unknown count and cap assessment uncertainty.",
+    "concentration_reporting": "Report actual achieved counts and shares by family, host, discipline, genre, course and year band. Publish unmet targets or temporary imbalance rather than claiming 7000 or balanced coverage.",
+    "government_family": "Keep content publisher/agency and issuer identity separate. Company variation within SEC-hosted material is useful issuer diversity but does not automatically create a new publisher/source family for evading the 1400 cap."
+  },
+  "search_evaluation": {
+    "separate_test_modes": [
+      "unseeded_topic_query",
+      "explicit_identifier_lookup",
+      "source_body_acquisition",
+      "offline_extraction_replay"
+    ],
+    "topic_queries": "Freeze each discipline's 8-12 queries before evaluating. Retain original user-language query, explicit English/keyword reformulation, provider query, date filters and query revision. Direct known-item seeds must not enter an unseeded topical-result ranking.",
+    "known_items": "Verify title/author/year/identifier against primary records with URLs and date; an exact DOI/PMID lookup is not evidence of unseeded topical recall. Report item rank only when independently returned in the topical run.",
+    "provider_assertions": "Expected provider relevance is a plan, not proof that its API is usable or that its index contains an item. Record authentication, quota, timeout and no-result states separately.",
+    "relevance_scale": {
+      "0": "off-topic or wrong sense",
+      "1": "background or indirect relation",
+      "2": "directly addresses topic and requested population/design",
+      "3": "direct evidence or a clearly relevant synthesis with the necessary methods/argument"
+    },
+    "ranking_review": "Grade the first 10 unique results of each frozen query plus all known-item mismatches; retain per-provider rank before fusion and final rank. If fewer than 10 are returned, state the actual denominator.",
+    "metrics": [
+      "provider availability by attempted query",
+      "precision at 10 with explicit judged denominator",
+      "known-item hit and reciprocal rank, separately for eligible providers",
+      "duplicate rate before/after fusion",
+      "metadata-to-eligible-body conversion",
+      "wrong-work and abstract-only false-success rate",
+      "latency and request/failure counts"
+    ],
+    "metric_limits": "A small known-item benchmark is not exhaustive recall. Do not combine unavailable-provider failures with semantic no-results. Coverage counts and retrieval rankings do not establish scientific correctness.",
+    "recent_arm": "Include a separately marked recent-date reformulation for selected topics; classic known items validate identity and retrieval without becoming a claim of current literature completeness.",
+    "public_document_arm": "Keep the initial academic query freeze valid. Add a separately named and hashed small news/government/university query arm for relevant disciplines; do not mix its denominators with the initial academic benchmark or delay that run."
+  },
+  "all_row_deterministic_checks": [
+    "Manifest validity, unique row IDs, existing raw/output paths, SHA256 agreement, parser revision, capture time, redirects and MIME/body agreement.",
+    "Identifier/title provenance and work/version linkage; declared genre and body role; duplicate and near-duplicate signals.",
+    "Section order and end-of-body evidence appropriate to HTML/JATS/PDF/text. Do not impose IMRAD headings on philosophy or theoretical papers.",
+    "Abstract-vs-body duplication, login/challenge boilerplate, suspiciously short or repeated bodies, source content missing after the abstract.",
+    "Replacement characters, C0 controls, encoding anomalies, equation/MathML/TeX and sup/sub markers, tables, figure captions, footnotes, reference links and supplements.",
+    "For JATS, preserve body, back matter, inline links, table notes, cross-references and section hierarchy; distinguish external supplementary bytes from links only.",
+    "For PDF, page count and page-marker coverage, empty/image-only pages, multi-column reading order signals and extraction limits. A zero-glyph-error count does not validate mathematics or figures.",
+    "Archive round-trip, Unicode/line-ending integrity, explicit pagination and reconstruction for long bodies; search snippets must not replace stored full text."
+  ],
+  "model_review_protocol": {
+    "reviewer_roster": "Keep the existing eight Astra Max discipline reviewers; source_quality additionally aggregates. Collection and implementation roles remain separate; no new runtime model API orchestration is implied.",
+    "actual_source_comparison_required": "Each reviewer must open saved source bytes or render the relevant PDF page and compare with the saved extraction. A plan, hash match, source domain or model name alone is not completed source review.",
+    "minimum_sampling": "Review each observed source-template/content-format/genre family, every confirmed anomaly family, identity conflicts and false-success candidates, plus a reproducibly selected sample of rows without signals. Increase sampling when a template failure is found.",
+    "normal_sample_selection": "Record the seed, strata and selected IDs before manual review; use a stable hash of run ID plus work ID rather than choosing only attractive successes. Initial working minimum: 3 normal eligible works per observed template-format stratum when available; this is a sampling plan, not a guarantee.",
+    "anomaly_tracking": "Every automated signal receives either a direct per-item disposition or an explicit representative-template disposition with the affected IDs and a full mechanical check of the asserted invariant. Do not describe the latter as manual reading of every item.",
+    "pdf_views": "Record document ID and exact physical page numbers rendered. Preserve reusable visual evidence if raw bytes and extracted text are unchanged; never call spot checks a full PDF visual audit.",
+    "review_evidence": [
+      "source locator or PDF page",
+      "extracted locator",
+      "specific expected/observed difference",
+      "severity",
+      "upstream-versus-extractor origin",
+      "fix/replay result",
+      "remaining uncertainty"
+    ],
+    "claim_boundary": "Keep verified bibliographic identity, mechanically checked extraction, sampled semantic fidelity, visual review and scientific claim evaluation as separate fields. Runtime source_reviewed remains false unless the exact artifact/revision has an explicitly linked review with defined scope.",
+    "genre_strata": "In addition to source template, format and discipline, stratify by academic, university/learning, government/public and news/media genre. Social-science reviewer leads SEC issuer/form/period cases; writing reviewer and relevant numeric/table reviewers cross-check selected examples."
+  },
+  "replay_and_freeze": {
+    "capture_manifest": "Append-only JSONL capture events; retain failed and metadata-only rows. Snapshot a finite manifest with SHA256 and row count before each review batch.",
+    "reparse_manifest": "Write a separate replay JSONL/JSON with original_capture_id, unchanged raw path/hash, original_output_path/hash, new output path/hash, parser source digest, configuration digest and replay timestamp. Never overwrite v1 or baseline extracts.",
+    "atomicity": "A row is committed only after artifact bytes and hashes are durable. Single writer or equivalent append coordination; reviewers consume a frozen snapshot, not a half-written live line.",
+    "run_metadata": [
+      "run_id",
+      "manifest_sha256",
+      "collection_revision",
+      "extraction_revision",
+      "configuration_sha256",
+      "eligibility_policy_version",
+      "source_family_taxonomy_version",
+      "query_plan_hashes"
+    ],
+    "finalization": "All eight final reports identify the same frozen replay manifest and extraction revision. The aggregate cites report hashes and coverage, counts only eligible unique works, and lists unreviewed cases and unmet targets."
+  },
+  "blocking_findings": [
+    "Wrong work or conflicting identity presented as verified",
+    "Metadata/abstract/login falsely counted as full body",
+    "Missing major body sections or silent parser truncation",
+    "Meaning-changing numeric/negation/code/table corruption without disclosure",
+    "Raw/output/review hash or revision mismatch",
+    "News teaser/paywall or filing index counted as a complete body",
+    "Wrong issuer, reporting period, table-unit scaling or amendment identity presented as source verified"
+  ],
+  "disclosed_limits_not_automatic_blockers": [
+    "Unavailable licensed body",
+    "Explicit parser/size/OCR failure excluded from counts",
+    "Unreviewed image meaning or PDF mathematical layout",
+    "Bibliographic property provenance known but truth unverified",
+    "Source-side errors faithfully retained",
+    "Provider outage or authentication limitation explicitly reported"
+  ],
+  "completion_boundary": "Do not declare the expansion complete from plans alone. Require actual saved corpus, all-row diagnostics, actual eight-discipline sampled source/output review, and an honest achieved-versus-target report.",
+  "updated_for": "2026-11-30 user expansion: academic, university/learning, government/public documents, news/media",
+  "genre_checks": {
+    "academic": [
+      "Preserve research article, review, preprint, commentary, correction and retraction labels where the source states them; a DOI or university domain does not imply peer review.",
+      "Metadata identity, source authority, extraction fidelity and scientific claim validity are distinct judgments."
+    ],
+    "university_learning": [
+      "Separate substantial chapter/transcript/lecture content from course index, staff biography and resource wrapper.",
+      "Retain course/institution identity, version or term, author/instructor role, readings and media links without inferring the user is enrolled."
+    ],
+    "news_media": [
+      "Require the complete article body for MAIN TEXT; headline/deck, search snippet, paywall teaser, login or wire preview alone is not an eligible article.",
+      "Preserve original publication time, update/correction time and timezone as separate explicitly sourced fields; do not replace publication with page crawl time or footer year.",
+      "Retain byline, publisher, wire attribution, article type such as reporting/opinion/sponsored material, and explicit corrections when present.",
+      "Preserve quotation attribution, negation, chronology, linked underlying study/public record and captions. A report about a study is not that study and has no inferred peer-reviewed status.",
+      "Paywall/access limitations remain explicit. A source verification flag means identity/provenance within a specified scope, not that the reporting is true or complete.",
+      "Keep changed article snapshots separate with their captured timestamps; do not silently mix a prior headline with a later body."
+    ],
+    "government_public": [
+      "Preserve responsible agency or issuer, document identifier, document type, issue/adoption/effective/reporting dates according to the source labels; do not collapse them to one date.",
+      "Distinguish official document, public-comment submission, press release, statistical report, regulation, dataset landing page and secondary explanation.",
+      "Retain main document, appendix and exhibit boundaries; a link to an exhibit or data download does not mean those bytes were acquired.",
+      "Government hosting establishes provenance, not peer review or scientific correctness; scientific/legal interpretation remains unassessed unless explicitly reviewed."
+    ],
+    "sec_company_filings": [
+      "Match issuer name and stable issuer identifier to the selected filing, not a cited issuer or a search-result neighbor.",
+      "Keep form type, filing/accession identifier, filing/acceptance timestamp, report period and fiscal year distinct; do not infer them from the title or filename alone.",
+      "Preserve original/amendment relation and the exact primary document versus exhibits; a filing index without the primary document is not MAIN TEXT.",
+      "Compare visible financial tables with extracted row/column labels, period headers, currency/unit scale, parentheses/negative signs, footnotes and missing values.",
+      "Inline XBRL facts require their contexts, periods, units, scales and signs. Do not treat an isolated number or hidden duplicate fact as the visible table result.",
+      "Retain material table or figure fidelity limitations rather than reporting clean text as financially verified content. No investment recommendation is implied."
+    ]
+  }
+}
