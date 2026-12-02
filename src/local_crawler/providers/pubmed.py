@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import math
 import re
 import threading
 import time
@@ -55,33 +56,71 @@ _COMMENTS_CORRECTIONS_TYPES = {
 class PubMedProviderError(RuntimeError):
     """Sanitized upstream failure, with machine-readable retry information."""
 
-    def __init__(self, provider: str, code: str, *, status_code: int | None = None):
+    def __init__(self, provider: str, code: str, *, status_code: int | None = None,
+                 retry_after_seconds: int | None = None):
         self.provider = provider
         self.code = code
         self.status_code = status_code
-        self.retryable = code in {"rate_limited", "upstream_unavailable", "network_error"}
+        self.retry_after_seconds = retry_after_seconds
+        self.retryable = code in {"rate_limited", "upstream_unavailable", "network_error", "cooling_down"}
         super().__init__(f"{provider}: {code}" + (f" (HTTP {status_code})" if status_code else ""))
 
     def as_dict(self) -> dict:
-        return {"provider": self.provider, "code": self.code,
+        data = {"provider": self.provider, "code": self.code,
                 "status_code": self.status_code, "retryable": self.retryable}
+        if self.retry_after_seconds is not None:
+            data["retry_after_seconds"] = self.retry_after_seconds
+        return data
+
+
+# Failures that suggest the upstream is hanging or overloaded. Rejections of our
+# own request (4xx) and malformed bodies say nothing about upstream health.
+_COOLDOWN_CODES = frozenset({"network_error", "upstream_unavailable", "rate_limited"})
+
+
+class _GateCoolingDown(Exception):
+    def __init__(self, remaining: float):
+        self.remaining = remaining
+        super().__init__("gate is cooling down")
 
 
 class _RequestGate:
-    """Process-global, cross-event-loop gate; no more than one active request."""
+    """Process-global, cross-event-loop gate; no more than one active request.
 
-    def __init__(self, interval: float, *, clock=time.monotonic, sleep=asyncio.sleep):
+    A nonzero ``cooldown`` lets callers mark the upstream as failing so that
+    later requests fail fast instead of each waiting out another timeout.
+    """
+
+    def __init__(self, interval: float, *, cooldown: float = 0.0, clock=time.monotonic,
+                 sleep=asyncio.sleep):
         self.interval = interval
+        self.cooldown = cooldown
         self.clock = clock
         self.sleep = sleep
         self.lock = threading.Lock()
         self.next_allowed = 0.0
+        self.cooling_until = 0.0
+
+    def cooldown_remaining(self) -> float:
+        return max(0.0, self.cooling_until - self.clock())
+
+    def start_cooldown(self) -> None:
+        if self.cooldown > 0:
+            self.cooling_until = max(self.cooling_until, self.clock() + self.cooldown)
+
+    def reset_cooldown(self) -> None:
+        self.cooling_until = 0.0
 
     @asynccontextmanager
-    async def turn(self):
+    async def turn(self, *, refuse_while_cooling: bool = False):
         while not self.lock.acquire(blocking=False):
             await self.sleep(0.02)
+        requested = False
         try:
+            # A request queued behind a failing one must not start another wait.
+            if refuse_while_cooling and (left := self.cooldown_remaining()) > 0:
+                raise _GateCoolingDown(left)
+            requested = True
             while (remaining := self.next_allowed - self.clock()) > 0:
                 await self.sleep(remaining)
             yield
@@ -89,12 +128,13 @@ class _RequestGate:
             # NCBI permits <=3 requests/s without a key. Waiting after completion
             # is conservative and also spaces failed attempts. Separate processes
             # must share one server or coordinate their IP-wide request budget.
-            self.next_allowed = self.clock() + self.interval
+            if requested:
+                self.next_allowed = self.clock() + self.interval
             self.lock.release()
 
 
-_NCBI_GATE = _RequestGate(0.34)
-_EPMC_GATE = _RequestGate(1.0)
+_NCBI_GATE = _RequestGate(0.34, cooldown=30.0)
+_EPMC_GATE = _RequestGate(1.0, cooldown=60.0)
 
 
 class _PlainText(HTMLParser):
@@ -162,10 +202,22 @@ def _envelope(provider: str, results: list, warnings: list | None = None, **extr
     return {"results": results, "warnings": warnings or [], "source_engine": provider, **extra}
 
 
-async def _request(fetcher, url: str, base: str, provider: str, gate: _RequestGate) -> bytes:
+def _cooling_error(provider: str, remaining: float) -> PubMedProviderError:
+    return PubMedProviderError(provider, "cooling_down", retry_after_seconds=max(1, math.ceil(remaining)))
+
+
+def _classify(exc: Exception, provider: str) -> PubMedProviderError:
+    status = getattr(exc, "status_code", None)
+    code = ("rate_limited" if status == 429 else "upstream_unavailable" if status and status >= 500
+            else "request_rejected" if status else "network_error")
+    # Never propagate raw URLs, exception messages, upstream error strings,
+    # contact addresses, or configured credentials through the public API.
+    return PubMedProviderError(provider, code, status_code=status)
+
+
+async def _fetch_checked(fetcher, url: str, base: str, provider: str) -> bytes:
     try:
-        async with gate.turn():
-            response = await fetcher.fetch(url, respect_robots=False, scope_prefix=base)
+        response = await fetcher.fetch(url, respect_robots=False, scope_prefix=base)
         status = getattr(response, "status_code", 200)
         if status == 429:
             raise PubMedProviderError(provider, "rate_limited", status_code=429)
@@ -178,12 +230,28 @@ async def _request(fetcher, url: str, base: str, provider: str, gate: _RequestGa
     except PubMedProviderError:
         raise
     except Exception as exc:
-        status = getattr(exc, "status_code", None)
-        code = ("rate_limited" if status == 429 else "upstream_unavailable" if status and status >= 500
-                else "request_rejected" if status else "network_error")
-        # Never propagate raw URLs, exception messages, upstream error strings,
-        # contact addresses, or configured credentials through the public API.
-        raise PubMedProviderError(provider, code, status_code=status) from None
+        raise _classify(exc, provider) from None
+
+
+async def _request(fetcher, url: str, base: str, provider: str, gate: _RequestGate) -> bytes:
+    try:
+        if (remaining := gate.cooldown_remaining()) > 0:
+            raise _cooling_error(provider, remaining)
+        try:
+            async with gate.turn(refuse_while_cooling=True):
+                try:
+                    return await _fetch_checked(fetcher, url, base, provider)
+                except PubMedProviderError as exc:
+                    # Mark inside the turn so a queued request sees the cooldown.
+                    if exc.code in _COOLDOWN_CODES:
+                        gate.start_cooldown()
+                    raise
+        except _GateCoolingDown as cooling:
+            raise _cooling_error(provider, cooling.remaining) from None
+    except PubMedProviderError:
+        raise
+    except Exception as exc:
+        raise _classify(exc, provider) from None
 
 
 def _json(content: bytes, provider: str) -> dict:
