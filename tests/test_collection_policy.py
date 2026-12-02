@@ -119,8 +119,11 @@ def test_mock_scheduler_same_work_serializes_and_falls_back(monkeypatch, primary
     from types import SimpleNamespace
     import local_crawler.service as service_module
 
+    # A clean clone has no data directory; create only the scratch parent here.
+    sandbox_data = c.ROOT / "data"
+    sandbox_data.mkdir(exist_ok=True)
     # Validate the disposable test directory before its context-managed cleanup.
-    with tempfile.TemporaryDirectory(prefix="collector-policy-test-", dir=c.ROOT / "data") as directory:
+    with tempfile.TemporaryDirectory(prefix="collector-policy-test-", dir=sandbox_data) as directory:
         root = Path(directory).resolve()
         assert root.is_relative_to((c.ROOT / "data").resolve())
         data, docs = root / "data", root / "docs"

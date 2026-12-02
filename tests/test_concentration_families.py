@@ -80,11 +80,26 @@ def test_cap_uses_retained_work_rows_and_flags_without_removing_any_rows():
     assert all("concentration_family" not in r for r in rows)
 
 
-def test_cli_checks_input_hashes_and_writes_a_separate_reproducible_view(tmp_path):
+def test_cli_checks_input_hashes_and_writes_a_separate_reproducible_view(tmp_path, monkeypatch):
     manifest = tmp_path / "frozen.jsonl"
     manifest.write_text(json.dumps(row("record", "BMC"), ensure_ascii=False) + "\n", encoding="utf-8")
     source = manifest.read_bytes()
-    args = [manifest, postprocess.digest(source), TAXONOMY, postprocess.digest(TAXONOMY.read_bytes()),
+
+    # Exercise evidence integrity without depending on the private research corpus.
+    monkeypatch.setattr(postprocess, "ROOT", tmp_path)
+    taxonomy = json.loads(TAXONOMY.read_bytes())
+    anchors = {
+        "parent_evidence": ("aliases.json", b'{"scope":"synthetic test evidence"}\n'),
+        "reviewed_against": ("snapshot.jsonl", source),
+    }
+    for key, (name, payload) in anchors.items():
+        (tmp_path / name).write_bytes(payload)
+        taxonomy[key] = {"path": name, "sha256": postprocess.digest(payload)}
+    taxonomy["reviewed_against"]["rows"] = 1
+    taxonomy_path = tmp_path / "taxonomy.json"
+    taxonomy_path.write_text(json.dumps(taxonomy), encoding="utf-8")
+    args = [manifest, postprocess.digest(source), taxonomy_path,
+            postprocess.digest(taxonomy_path.read_bytes()),
             "retained-works"]
     output = tmp_path / "derived"
     preview = postprocess.run(*args)
@@ -93,8 +108,16 @@ def test_cli_checks_input_hashes_and_writes_a_separate_reproducible_view(tmp_pat
     assert manifest.read_bytes() == source
     assert (output / "summary.json").exists()
     assert report["output_manifest"]["sha256"] == postprocess.digest((output / "manifest.jsonl").read_bytes())
+    assert all(report["inputs"][key] == taxonomy[key] for key in anchors)
     with pytest.raises(FileExistsError):
         postprocess.run(*args, output=output)
+    for name, payload in anchors.values():
+        anchor_path = tmp_path / name
+        anchor_path.write_bytes(payload + b" ")
+        with pytest.raises(ValueError, match="SHA-256 mismatch") as error:
+            postprocess.run(*args)
+        assert str(anchor_path) in str(error.value)
+        anchor_path.write_bytes(payload)
     manifest.write_bytes(source + b" ")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         postprocess.run(*args)
