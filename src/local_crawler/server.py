@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
 from .config import Settings
+from .network import diagnose_dns, proxy_environment_configured
 from .service import CrawlerService
 from .research import ArxivSearchError
 
@@ -29,6 +30,25 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
               "search_public_documents", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources")
+
+# Official API hosts the literature providers call; `doctor --network` checks DNS only.
+DOCTOR_DNS_HOSTS = ("api.crossref.org", "api.openalex.org", "export.arxiv.org",
+                    "eutils.ncbi.nlm.nih.gov", "www.ebi.ac.uk")
+
+
+async def network_report() -> dict:
+    """DNS-only diagnosis: no HTTP request is made and no address is printed."""
+    dns = await diagnose_dns(DOCTOR_DNS_HOSTS)
+    proxy = proxy_environment_configured()
+    if all(item["status"] == "ok" for item in dns):
+        note = "DNS resolved to public addresses for every checked host. No HTTP request was made."
+    elif proxy:
+        note = ("DNS failed or was non-public for some hosts while a proxy is set in the environment. "
+                "This crawler connects directly with DNS pinning and does not use HTTP(S) proxies; "
+                "proxy-only networks are unsupported.")
+    else:
+        note = "DNS failed or was non-public for some hosts. No HTTP request was made."
+    return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
 def build_mcp(service: CrawlerService) -> FastMCP:
@@ -311,7 +331,9 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("doctor", help="Check local configuration without making network requests")
+    doctor = commands.add_parser("doctor", help="Check local configuration; --network also checks DNS only")
+    doctor.add_argument("--network", action="store_true",
+                        help="Also resolve official API hostnames (DNS only, no HTTP requests)")
     sources = commands.add_parser("sources")
     sources.add_argument("topic", nargs="?", default="")
     sources.add_argument("--limit", type=int, default=20)
@@ -389,14 +411,17 @@ def main() -> None:
     settings = Settings.from_env()
     try:
         if args.command == "doctor":
-            print(json.dumps({"version": __version__, "python": sys.version.split()[0],
-                              "profile": settings.profile, "database": str(settings.db_path),
-                              "document_root": str(settings.document_root),
-                              "http_token_configured": len(settings.bearer_token) >= 32,
-                              "openalex_key_configured": bool(settings.openalex_api_key),
-                              "scholarly_contact_configured": bool(settings.scholarly_contact_email),
-                              "sec_contact_configured": bool(settings.sec_contact_email),
-                              "tools": list(TOOL_NAMES)}, ensure_ascii=False, indent=2))
+            report = {"version": __version__, "python": sys.version.split()[0],
+                      "profile": settings.profile, "database": str(settings.db_path),
+                      "document_root": str(settings.document_root),
+                      "http_token_configured": len(settings.bearer_token) >= 32,
+                      "openalex_key_configured": bool(settings.openalex_api_key),
+                      "scholarly_contact_configured": bool(settings.scholarly_contact_email),
+                      "sec_contact_configured": bool(settings.sec_contact_email),
+                      "tools": list(TOOL_NAMES)}
+            if args.network:
+                report["network"] = asyncio.run(network_report())
+            print(json.dumps(report, ensure_ascii=False, indent=2))
             return
         if args.command:
             async def run():

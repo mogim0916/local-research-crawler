@@ -16,7 +16,7 @@ from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 
 from .archive import Archive
-from .config import Settings
+from .config import MIB, Settings
 from .documents import parse_document_bytes
 from .extraction import extract_html_page as _html_page
 from .network import SafeFetcher, normalize_url, url_in_scope
@@ -69,7 +69,9 @@ class CrawlerService:
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
                                               sec_contact_email=settings.sec_contact_email)
-        self._parse_sem = asyncio.Semaphore(1)
+        # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
+        self._document_sem = asyncio.Semaphore(1)
+        self._text_sem = asyncio.Semaphore(1)
         self.news = NewsSearch(self.fetcher, self.scrape_url, profile=settings.profile,
                                searxng_url=settings.searxng_url, rss_urls=settings.rss_urls)
         self.arxiv = ArxivSearch(self.fetcher)
@@ -87,7 +89,8 @@ class CrawlerService:
             await self.fetcher.aclose()
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
-                      document_only: bool = False) -> dict:
+                      document_only: bool = False, *, fallback_title: str | None = None,
+                      fallback_title_provenance: str | None = None) -> dict:
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
         if mode == "dynamic":
@@ -118,12 +121,14 @@ class CrawlerService:
         suffix = _document_suffix(response.url, response.content_type, response.content)
         if document_only and not suffix:
             raise ValueError("URL is not a supported PDF or DOCX document.")
-        async with self._parse_sem:
-            if suffix:
-                page = await asyncio.to_thread(parse_document_bytes, response.content, suffix)
-                page.setdefault("published_at", None)
-                page.setdefault("authors", [])
-            else:
+        if suffix:
+            async with self._document_sem:
+                page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
+                                               max_input_bytes=self.settings.max_download_bytes)
+            page.setdefault("published_at", None)
+            page.setdefault("authors", [])
+        else:
+            async with self._text_sem:
                 mime = response.content_type.split(";", 1)[0].lower()
                 if mime in {"application/xml", "text/xml", "application/jats+xml"} or api_scope or pmc_id:
                     parser = extract_pmc_efetch if pmc_id else extract_jats
@@ -145,7 +150,12 @@ class CrawlerService:
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
         if not page.get("title"):
-            page["title"] = Path(urlsplit(response.url).path).name or response.url
+            if fallback_title:
+                # Only when the document has no title of its own; never overrides one.
+                page["title"] = fallback_title
+                page["title_provenance"] = fallback_title_provenance
+            else:
+                page["title"] = Path(urlsplit(response.url).path).name or response.url
         page = annotate_reviewed_page(page)
         self.archive.save(page, fetched_at=fetched_at.timestamp())
         return page
@@ -181,9 +191,10 @@ class CrawlerService:
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)
         if len(data) > self.settings.max_download_bytes:
-            raise ValueError("Document exceeds the 10 MiB input limit.")
-        async with self._parse_sem:
-            page = await asyncio.to_thread(parse_document_bytes, data, path.suffix.lower())
+            raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
+        async with self._document_sem:
+            page = await asyncio.to_thread(parse_document_bytes, data, path.suffix.lower(),
+                                           max_input_bytes=self.settings.max_download_bytes)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
         fetched_at = datetime.now(timezone.utc)
@@ -347,6 +358,20 @@ class CrawlerService:
         identifier = identifier.strip()
         candidates = []
         resolved = None
+        resolve_fallback = False
+
+        def from_resolution(resolution):
+            found = []
+            for paper in (resolution or {}).get("results", []):
+                if pmcid := (paper.get("identifiers") or {}).get("pmcid"):
+                    found.append(({"url": pmc_fulltext_url(pmcid), "format": "jats"}, paper))
+                for candidate in paper.get("fulltext_urls", []):
+                    if isinstance(candidate, dict) and candidate.get("url"):
+                        found.append((candidate, paper))
+            priority = {"jats": 0, "xml": 0, "jats_xml": 0, "pdf": 1, "html": 2}
+            found.sort(key=lambda item: priority.get(item[0].get("format", ""), 3))
+            return found
+
         # Recognized identifier URLs should be resolved before reading a landing
         # page which might contain only an abstract. Other URLs are explicit reads.
         parts = urlsplit(identifier)
@@ -366,26 +391,40 @@ class CrawlerService:
                 # direct PMCID reads need not wait for discovery indexes first.
                 candidates.append(({"url": pmc_fulltext_url(normalized.split(":", 1)[1]),
                                     "format": "jats"}, None))
+                # Some PMC records (letters, scans) have no XML body; resolve only if needed.
+                resolve_fallback = True
             else:
                 resolved = await self.resolve_paper(identifier, sources=sources, refresh=refresh)
-            for paper in (resolved or {}).get("results", []):
-                if pmcid := (paper.get("identifiers") or {}).get("pmcid"):
-                    candidates.append(({"url": pmc_fulltext_url(pmcid), "format": "jats"}, paper))
-                for candidate in paper.get("fulltext_urls", []):
-                    if isinstance(candidate, dict) and candidate.get("url"):
-                        candidates.append((candidate, paper))
-            priority = {"jats": 0, "xml": 0, "jats_xml": 0, "pdf": 1, "html": 2}
-            candidates.sort(key=lambda item: priority.get(item[0].get("format", ""), 3))
-        attempts, seen = [], set()
+                candidates.extend(from_resolution(resolved))
+        attempts, seen, warnings_extra = [], set(), []
         pending = deque(candidates)
-        while pending and len(attempts) < 3:
+        while True:
+            if not pending and resolve_fallback and len(attempts) < 3:
+                resolve_fallback = False
+                try:
+                    resolved = await self.resolve_paper(identifier, sources=sources, refresh=refresh)
+                    pending.extend(from_resolution(resolved))
+                except Exception as exc:
+                    warnings_extra.append("Metadata resolution fallback failed "
+                                          f"({type(exc).__name__}); no further candidates were found.")
+            if not pending or len(attempts) >= 3:
+                break
             candidate, paper = pending.popleft()
             try:
                 url = normalize_url(candidate["url"])
                 if url in seen:
                     continue
                 seen.add(url)
-                page = await self._scrape(url, "static", ttl_hours)
+                extra = {}
+                if isinstance(title := (paper or {}).get("title"), str) and title.strip():
+                    # The archive's FTS weights titles, so a titleless PDF should carry the
+                    # resolved bibliographic title instead of its file name.
+                    names = [n for n in ((paper.get("sources") or [paper.get("source_engine")]))
+                             if isinstance(n, str) and n]
+                    extra = {"fallback_title": title.strip(),
+                             "fallback_title_provenance": "Resolved scholarly metadata"
+                             + (f" ({', '.join(names)})" if names else "")}
+                page = await self._scrape(url, "static", ttl_hours, **extra)
                 if page.get("full_text") is False or (page.get("quality") or {}).get("body_usable") is False:
                     metadata_only = page.get("content_scope") in {
                         "abstract_metadata_or_references", "cover_metadata_only",
@@ -415,7 +454,8 @@ class CrawlerService:
                 attempts.append({"url": candidate["url"], "status": "unavailable", "error": str(exc)})
         return {"status": "unavailable", "paper": None, "document": None,
                 "resolution": resolved, "attempts": attempts, "body_presence": "not_read",
-                "warnings": ["No usable full article body was read. Metadata, abstracts and unusable extractions are not full text."]}
+                "warnings": ["No usable full article body was read. Metadata, abstracts and unusable extractions are not full text.",
+                             *warnings_extra]}
 
     def search_archive(self, query: str, limit: int = 10) -> list[dict]:
         """Search saved text offline with FTS5; return source links, excerpts and extraction warnings."""

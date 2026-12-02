@@ -1,11 +1,16 @@
 """Service integration tests with real extraction/storage and a bounded fake web."""
 
+import asyncio
+import threading
 from html import escape
+from io import BytesIO
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 from test_documents import make_pdf
 
-from local_crawler.config import Settings
+from local_crawler import service as service_module
+from local_crawler.config import MIB, Settings
 from local_crawler.network import CrawlerNetworkError, FetchResult, normalize_url, url_in_scope
 from local_crawler.service import CrawlerService
 
@@ -293,3 +298,125 @@ async def test_service_closes_injected_fetcher(service):
     crawler, fetcher = service
     await crawler.aclose()
     assert fetcher.closed is True
+
+
+def padded_pdf(size: int) -> bytes:
+    # Trailing bytes after %%EOF keep the PDF valid but make it larger than a limit.
+    content = make_pdf("Sized research text")
+    return content + b"\n%" + b"0" * (size - len(content) - 2)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, 10 * MIB), ("", 10 * MIB), ("  ", 10 * MIB), ("1", MIB), ("64", 64 * MIB), (" 40 ", 40 * MIB),
+])
+def test_download_limit_from_env(monkeypatch, tmp_path, raw, expected):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRAWLER_MAX_DOWNLOAD_MB", raising=False)
+    if raw is not None:
+        monkeypatch.setenv("CRAWLER_MAX_DOWNLOAD_MB", raw)
+    assert Settings.from_env().max_download_bytes == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "65", "-1", "1.5", "ten", "1e1", "+5", "\u0663"])
+def test_invalid_download_limit_is_rejected_clearly(monkeypatch, tmp_path, raw):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CRAWLER_MAX_DOWNLOAD_MB", raw)
+    with pytest.raises(ValueError, match="CRAWLER_MAX_DOWNLOAD_MB must be an integer from 1 to 64"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("size", [0, MIB - 1, 65 * MIB, 1.5 * MIB, True])
+def test_settings_reject_download_size_outside_supported_range(size):
+    with pytest.raises(ValueError, match="1 to 64 MiB"):
+        Settings(max_download_bytes=size)
+
+
+async def test_configured_limit_reaches_url_parsing_and_message(tmp_path):
+    fetcher = FakeFetcher()
+    url = "https://example.com/big.pdf"
+    fetcher.add(url, padded_pdf(MIB + 1), "application/pdf")
+    small = CrawlerService(Settings(db_path=tmp_path / "small.db", max_download_bytes=MIB), fetcher=fetcher)
+    with pytest.raises(ValueError, match=r"Document exceeds the 1 MiB input limit\."):
+        await small._scrape(url, "static", 24)
+    # The default 10 MiB would have accepted the same bytes, so the setting is what gates this read.
+    default = CrawlerService(Settings(db_path=tmp_path / "default.db"), fetcher=fetcher)
+    assert "Sized research text" in (await default._scrape(url, "static", 24))["markdown"]
+
+
+async def test_input_beyond_old_ten_mib_limit_is_parsed_when_configured(tmp_path):
+    fetcher = FakeFetcher()
+    url = "https://example.com/large.pdf"
+    fetcher.add(url, padded_pdf(10 * MIB + 1024), "application/pdf")
+    crawler = CrawlerService(Settings(db_path=tmp_path / "a.db", max_download_bytes=12 * MIB), fetcher=fetcher)
+    assert "Sized research text" in (await crawler._scrape(url, "static", 24))["markdown"]
+
+
+async def test_inbox_uses_configured_limit_in_message_and_parser(tmp_path):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "big.pdf").write_bytes(padded_pdf(MIB + 1))
+    small = CrawlerService(Settings(db_path=tmp_path / "s.db", document_root=inbox, max_download_bytes=MIB),
+                           fetcher=FakeFetcher())
+    with pytest.raises(ValueError, match=r"exceeds the 1 MiB input limit"):
+        await small.parse_document("big.pdf")
+    larger = CrawlerService(Settings(db_path=tmp_path / "l.db", document_root=inbox, max_download_bytes=12 * MIB),
+                            fetcher=FakeFetcher())
+    assert "Sized research text" in (await larger.parse_document("big.pdf"))["markdown"]
+    (inbox / "huge.pdf").write_bytes(padded_pdf(10 * MIB + 1024))
+    assert "Sized research text" in (await larger.parse_document("huge.pdf"))["markdown"]
+
+
+def titleless_pdf(text: str) -> bytes:
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf(text))))
+    writer.add_metadata({"/Title": ""})
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+async def test_fallback_title_applies_only_to_titleless_documents(service):
+    crawler, fetcher = service
+    bare, titled, page = ("https://example.com/files/1706.03762v7", "https://example.com/files/titled.pdf",
+                          "https://example.com/files/page")
+    fetcher.add(bare, titleless_pdf("Body without a title"), "application/pdf")
+    fetcher.add(titled, make_pdf("Body with a title"), "application/pdf")
+    fetcher.add(page, article_html(marker="Own HTML title"))
+    kwargs = {"fallback_title": "Resolved Title", "fallback_title_provenance": "Resolved scholarly metadata (arxiv)"}
+    read = await crawler._scrape(bare, "static", 24, **kwargs)
+    assert (read["title"], read["title_provenance"]) == ("Resolved Title", "Resolved scholarly metadata (arxiv)")
+    assert crawler.archive.get(bare, 3600)["title"] == "Resolved Title"
+    assert (await crawler._scrape(titled, "static", 24, **kwargs))["title"] == "Research sample"
+    assert "Resolved" not in (await crawler._scrape(page, "static", 24, **kwargs))["title"]
+
+
+async def test_titleless_document_without_fallback_keeps_file_name(service):
+    crawler, fetcher = service
+    url = "https://example.com/files/1706.03762v7"
+    fetcher.add(url, titleless_pdf("Body without a title"), "application/pdf")
+    assert (await crawler._scrape(url, "static", 24))["title"] == "1706.03762v7"
+
+
+async def test_slow_pdf_parse_does_not_block_html_extraction(service, monkeypatch):
+    crawler, fetcher = service
+    pdf_url, html_url = "https://example.com/slow.pdf", "https://example.com/quick"
+    fetcher.add(pdf_url, make_pdf("Slow document text"), "application/pdf")
+    fetcher.add(html_url, article_html())
+    started, release = threading.Event(), threading.Event()
+    real_parse = service_module.parse_document_bytes
+
+    def slow_parse(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(service_module, "parse_document_bytes", slow_parse)
+    slow = asyncio.create_task(crawler._scrape(pdf_url, "static", 24))
+    try:
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        quick = await asyncio.wait_for(crawler._scrape(html_url, "static", 24), 5)
+        assert "연구 자료" in quick["title"]
+        assert not slow.done()
+    finally:
+        release.set()
+    assert "Slow document text" in (await slow)["markdown"]

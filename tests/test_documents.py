@@ -254,10 +254,27 @@ def test_invalid_inputs(content, suffix, pattern):
         parse_document_bytes(content, suffix)
 
 
-def test_input_limit(monkeypatch):
-    monkeypatch.setattr(documents, "MAX_INPUT_BYTES", 3)
-    with pytest.raises(DocumentParseError, match="input limit"):
-        parse_document_bytes(b"%PDF-1.7", ".pdf")
+def test_input_limit_states_the_configured_size():
+    content = make_pdf("Limit text") + b"\n%" + b"0" * (2 * 1024 * 1024)
+    with pytest.raises(DocumentParseError, match=r"Document exceeds the 2 MiB input limit\."):
+        parse_document_bytes(content, ".pdf", max_input_bytes=2 * 1024 * 1024)
+    assert "Limit text" in parse_document_bytes(content, ".pdf", max_input_bytes=3 * 1024 * 1024)["markdown"]
+
+
+def test_default_input_limit_is_ten_mib(monkeypatch):
+    assert documents.MAX_INPUT_BYTES == 10 * 1024 * 1024
+    with pytest.raises(DocumentParseError, match="10 MiB input limit"):
+        parse_document_bytes(b"%PDF-1.7" + b"0" * documents.MAX_INPUT_BYTES, ".pdf")
+
+
+def test_configured_input_limit_sets_declared_stream_limit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(documents, "_extract_pdf",
+                        lambda content: seen.append(get_configuration().maximum_declared_stream_length) or
+                        {"markdown": "text", "title": "", "authors": []})
+    parse_document_bytes(b"%PDF-synthetic", ".pdf", max_input_bytes=40 * 1024 * 1024)
+    parse_document_bytes(b"%PDF-synthetic", ".pdf")
+    assert seen == [40 * 1024 * 1024, documents.MAX_INPUT_BYTES]
 
 
 def test_docx_compressed_expansion_limit(monkeypatch):

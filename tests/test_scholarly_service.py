@@ -326,3 +326,133 @@ def test_optional_scholarly_secrets_not_exposed_in_config_repr():
     assert "private-key" not in repr(settings)
     assert "private@example.test" not in repr(settings)
     assert "sec-private@example.test" not in repr(settings)
+
+
+def _titleless_pdf(text, title=""):
+    from io import BytesIO
+    from pypdf import PdfReader, PdfWriter
+    from test_documents import make_pdf
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf(text))))
+    writer.add_metadata({"/Title": title})
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+async def _read_resolved_pdf(crawler, pdf_bytes, url="https://arxiv.org/pdf/1706.03762v7"):
+    record = {"title": "Attention Is All You Need", "sources": ["arxiv", "crossref"],
+              "fulltext_urls": [{"url": url, "format": "pdf"}]}
+
+    async def resolve(identifier, sources=None, *, refresh=False):
+        return {"results": [record]}
+
+    crawler.scholarly.resolve = resolve
+    crawler.fetcher.responses[url] = FetchResult(url, pdf_bytes, "application/pdf", 200)
+    return await crawler.read_paper("arXiv:1706.03762"), url
+
+
+async def test_titleless_pdf_is_archived_with_resolved_paper_title(crawler):
+    result, url = await _read_resolved_pdf(crawler, _titleless_pdf("Scaled attention body text"))
+    assert result["status"] == "read"
+    assert result["document"]["title"] == "Attention Is All You Need"
+    assert result["document"]["title_provenance"] == "Resolved scholarly metadata (arxiv, crossref)"
+    assert crawler.archive.get(url, 3600)["title"] == "Attention Is All You Need"
+    assert crawler.search_archive("attention")[0]["title"] == "Attention Is All You Need"
+
+
+async def test_embedded_pdf_title_is_not_replaced_by_resolved_title(crawler):
+    result, _ = await _read_resolved_pdf(crawler, _titleless_pdf("Embedded title body", "Embedded PDF Title"))
+    assert result["document"]["title"] == "Embedded PDF Title"
+    assert result["document"]["title_provenance"] == "PDF metadata /Title"
+
+
+async def test_direct_pdf_url_without_metadata_keeps_file_name_title(crawler):
+    url = "https://publisher.example/files/1706.03762v7"
+    crawler.fetcher.responses[url] = FetchResult(url, _titleless_pdf("Direct read body"), "application/pdf", 200)
+    result = await crawler.read_paper(url)
+    assert result["status"] == "read"
+    assert result["document"]["title"] == "1706.03762v7"
+    assert result["document"].get("title_provenance") is None
+
+
+PMC_JATS = pmc_fulltext_url("PMC3953898")
+LETTER_PDF = "https://pmc.example/articles/PMC3953898/letter.pdf"
+
+
+def _fallback_crawler(crawler, results, calls):
+    from test_pmc_fulltext import article, envelope
+
+    async def resolve(identifier, sources=None, *, refresh=False):
+        calls.append((identifier, sources, refresh))
+        if isinstance(results, Exception):
+            raise results
+        return results
+
+    crawler.scholarly.resolve = resolve
+    return article, envelope
+
+
+async def test_pmcid_without_xml_body_falls_back_to_resolved_candidates(crawler):
+    calls = []
+    resolution = {"results": [{"title": "A letter", "identifiers": {"pmcid": "PMC3953898"},
+                               "fulltext_urls": [{"url": LETTER_PDF, "format": "pdf"},
+                                                 {"url": PMC_JATS, "format": "jats"}]}]}
+    _fallback_crawler(crawler, resolution, calls)
+    crawler.fetcher.responses[PMC_JATS] = ValueError("PMC XML has no body.")
+    crawler.fetcher.responses[LETTER_PDF] = FetchResult(
+        LETTER_PDF, _titleless_pdf("Letter body observation"), "application/pdf", 200)
+    result = await crawler.read_paper("PMC3953898", sources=["europepmc"], refresh=True)
+    assert result["status"] == "read"
+    assert result["document"]["url"] == LETTER_PDF
+    assert result["document"]["title"] == "A letter"
+    assert [(a["url"], a["status"]) for a in result["attempts"]] == [(PMC_JATS, "unavailable"), (LETTER_PDF, "read")]
+    assert result["resolution"] is resolution
+    assert calls == [("PMC3953898", ["europepmc"], True)]
+    # The JATS URL from the resolution was deduplicated, not fetched twice.
+    assert [call[0] for call in crawler.fetcher.calls].count(PMC_JATS) == 1
+
+
+async def test_pmcid_resolution_failure_keeps_honest_unavailable(crawler):
+    calls = []
+    _fallback_crawler(crawler, RuntimeError("secret upstream detail"), calls)
+    crawler.fetcher.responses[PMC_JATS] = ValueError("PMC XML has no body.")
+    result = await crawler.read_paper("PMC3953898")
+    assert result["status"] == "unavailable"
+    assert result["document"] is None
+    assert [a["status"] for a in result["attempts"]] == ["unavailable"]
+    assert result["resolution"] is None
+    assert "RuntimeError" in " ".join(result["warnings"])
+    assert "secret upstream detail" not in repr(result)
+    assert len(calls) == 1
+
+
+async def test_pmcid_empty_resolution_stays_unavailable_with_resolution_reported(crawler):
+    calls = []
+    _fallback_crawler(crawler, {"results": []}, calls)
+    crawler.fetcher.responses[PMC_JATS] = ValueError("PMC XML has no body.")
+    result = await crawler.read_paper("PMC3953898")
+    assert result["status"] == "unavailable"
+    assert result["resolution"] == {"results": []}
+    assert len(result["attempts"]) == 1 and len(calls) == 1
+
+
+async def test_successful_pmc_xml_does_not_trigger_resolution(crawler):
+    calls = []
+    article, envelope = _fallback_crawler(crawler, {"results": []}, calls)
+    url = pmc_fulltext_url("PMC4383902")
+    crawler.fetcher.responses[url] = FetchResult(url, envelope(article()), "application/xml", 200)
+    result = await crawler.read_paper("PMC4383902")
+    assert result["status"] == "read"
+    assert calls == []
+    assert result["resolution"] is None
+
+
+async def test_pmcid_fallback_respects_three_attempt_cap(crawler):
+    calls = []
+    urls = [f"https://pmc.example/alt/{i}.pdf" for i in range(4)]
+    _fallback_crawler(crawler, {"results": [{"fulltext_urls": [{"url": u, "format": "pdf"} for u in urls]}]}, calls)
+    crawler.fetcher.responses[PMC_JATS] = ValueError("PMC XML has no body.")
+    result = await crawler.read_paper("PMC3953898")
+    assert result["status"] == "unavailable"
+    assert [a["url"] for a in result["attempts"]] == [PMC_JATS, *urls[:2]]

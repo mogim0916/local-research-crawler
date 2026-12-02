@@ -66,25 +66,31 @@ _WORD_FILENAME_TITLE = re.compile(r"Microsoft Word\s+-\s+.+\.docx", re.IGNORECAS
 _DOCX_MATERIAL_TEXT_MIN_CHARS = 40
 
 
+def _mib(size: int) -> str:
+    mib = size / (1024 * 1024)
+    return f"{mib:g} MiB" if mib >= 1 else f"{size} byte" + ("" if size == 1 else "s")
+
+
 class DocumentParseError(ValueError):
     """The input cannot be safely converted by the lightweight parser."""
 
 
-def parse_document_bytes(content: bytes, suffix: str) -> dict:
+def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
     """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
     documents raise rather than returning an apparent successful empty result.
+    ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
     if suffix not in {".pdf", ".docx"}:
         raise DocumentParseError("Only .pdf and .docx documents are supported in Lite mode.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
-    if len(content) > MAX_INPUT_BYTES:
-        raise DocumentParseError("Document exceeds the 10 MiB input limit.")
+    if len(content) > max_input_bytes:
+        raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.")
     try:
-        result = _parse_pdf(content) if suffix == ".pdf" else _parse_docx(content)
+        result = _parse_pdf(content, max_input_bytes) if suffix == ".pdf" else _parse_docx(content)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -100,13 +106,13 @@ def parse_document_bytes(content: bytes, suffix: str) -> dict:
         raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
 
 
-def _parse_pdf(content: bytes) -> dict:
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
     from pypdf import apply_configuration
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
     # exit (including errors), so concurrent parses never alter global limits.
     with apply_configuration(
-        maximum_declared_stream_length=MAX_INPUT_BYTES,
+        maximum_declared_stream_length=max_input_bytes,
         array_based_stream_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         zlib_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         lzw_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,

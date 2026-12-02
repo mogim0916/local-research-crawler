@@ -5,7 +5,9 @@ import time
 import httpx
 import pytest
 
-from local_crawler.network import CrawlerNetworkError, SafeFetcher, normalize_url, url_in_scope
+from local_crawler.network import (
+    CrawlerNetworkError, SafeFetcher, diagnose_dns, normalize_url, proxy_environment_configured, url_in_scope,
+)
 
 
 PUBLIC_IP = "93.184.216.34"
@@ -205,26 +207,171 @@ async def test_robots_cache_single_flight_and_ttl():
         assert robots_requests == 2
 
 
+def crawl_delay_handler(requests, delay, *, redirect_first=False, page_sleep=0.0):
+    async def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text=f"User-agent: *\nCrawl-delay: {delay}\n")
+        if redirect_first and request.url.path == "/a":
+            return httpx.Response(302, headers={"location": "/b"})
+        await asyncio.sleep(page_sleep)
+        return httpx.Response(200, text="ok")
+
+    return handler
+
+
 @pytest.mark.asyncio
-async def test_crawl_delay_beyond_total_limit_fails_fast_and_keeps_pacing():
+async def test_crawl_delay_longer_than_timeout_is_waited_outside_the_network_budget():
+    requests = []
+    # The 0.3s Crawl-delay exceeds the 0.2s network budget but not the pacing allowance.
+    async with make_fetcher(crawl_delay_handler(requests, 0.3), timeout=0.2, max_pacing_wait=1.0) as fetcher:
+        started = time.monotonic()
+        result = await fetcher.fetch("https://example.com/article")
+        assert time.monotonic() - started >= 0.28
+    assert result.content == b"ok" and requests == ["/robots.txt", "/article"]
+
+
+@pytest.mark.asyncio
+async def test_actual_request_time_is_still_bounded_after_a_paced_wait():
+    requests = []
+    handler = crawl_delay_handler(requests, 0.1, page_sleep=0.4)
+    async with make_fetcher(handler, timeout=0.15, max_pacing_wait=1.0) as fetcher:
+        started = time.monotonic()
+        with pytest.raises(CrawlerNetworkError, match="total time limit"):
+            await fetcher.fetch("https://example.com/article")
+        assert time.monotonic() - started < 0.35
+
+
+@pytest.mark.asyncio
+async def test_crawl_delay_beyond_pacing_allowance_fails_fast_and_keeps_pacing():
+    requests = []
+    async with make_fetcher(crawl_delay_handler(requests, 0.3), timeout=0.5, max_pacing_wait=0.1) as fetcher:
+        started = time.monotonic()
+        with pytest.raises(CrawlerNetworkError, match=r"asks for a 0s wait.*beyond the 0s left of this request's 0\.1s pacing allowance.*not sent"):
+            await fetcher.fetch("https://example.com/article")
+        assert time.monotonic() - started < 0.2
+        assert requests == ["/robots.txt"]
+        await asyncio.sleep(0.3)
+        result = await fetcher.fetch("https://example.com/article")
+    assert result.content == b"ok" and requests == ["/robots.txt", "/article"]
+
+
+@pytest.mark.asyncio
+async def test_pacing_allowance_is_cumulative_within_one_fetch():
+    requests = []
+    handler = crawl_delay_handler(requests, 0.15, redirect_first=True)
+    async with make_fetcher(handler, timeout=0.3, max_pacing_wait=0.2) as fetcher:
+        # The first hop spends 0.15s of the 0.2s allowance; the same-host redirect needs 0.15s more.
+        with pytest.raises(CrawlerNetworkError, match=r"asks for a 0s wait.*beyond the 0s left of this request's 0\.2s pacing allowance"):
+            await fetcher.fetch("https://example.com/a")
+    assert requests == ["/robots.txt", "/a"]
+
+
+@pytest.mark.asyncio
+async def test_pacing_allowance_is_not_shared_between_fetches():
+    requests = []
+    async with make_fetcher(crawl_delay_handler(requests, 0.15), timeout=0.2, max_pacing_wait=0.2) as fetcher:
+        await fetcher.fetch("https://example.com/one")
+        await fetcher.fetch("https://example.com/two")
+    assert requests == ["/robots.txt", "/one", "/two"]
+
+
+@pytest.mark.asyncio
+async def test_api_pacing_still_counts_against_its_flat_timeout():
     requests = []
 
     def handler(request):
         requests.append(request.url.path)
-        if request.url.path == "/robots.txt":
-            return httpx.Response(200, text="User-agent: *\nCrawl-delay: 0.6\n")
         return httpx.Response(200, text="ok")
 
-    async with make_fetcher(handler, timeout=0.4) as fetcher:
+    # A large pacing allowance must not change the API route's contract.
+    async with make_fetcher(handler, interval=0.6, timeout=0.4, max_pacing_wait=5.0) as fetcher:
+        await fetcher.fetch_api("https://api.openalex.org/works/W1")
         started = time.monotonic()
-        # Sleeping 0.6s would only end in a generic total-time error.
-        with pytest.raises(CrawlerNetworkError, match=r"asks for a 1s wait.*request was not sent"):
-            await fetcher.fetch("https://example.com/article")
+        with pytest.raises(CrawlerNetworkError, match=r"longer than the 0\.4s request limit.*not sent"):
+            await fetcher.fetch_api("https://api.openalex.org/works/W2")
         assert time.monotonic() - started < 0.3
-        assert requests == ["/robots.txt"]
-        await asyncio.sleep(0.65)
-        result = await fetcher.fetch("https://example.com/article")
-    assert result.content == b"ok" and requests == ["/robots.txt", "/article"]
+    assert requests == ["/works/W1"]
+
+
+@pytest.mark.parametrize("value", [-1.0, float("nan"), float("inf")])
+def test_invalid_pacing_allowance_is_rejected(value):
+    with pytest.raises(ValueError):
+        SafeFetcher(max_pacing_wait=value)
+
+
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+def clear_proxy_env(monkeypatch):
+    for name in PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_proxy_environment_configured_detects_any_non_empty_variable(monkeypatch):
+    clear_proxy_env(monkeypatch)
+    assert not proxy_environment_configured()
+    monkeypatch.setenv("https_proxy", "  ")
+    assert not proxy_environment_configured()
+    for name in PROXY_VARS:
+        clear_proxy_env(monkeypatch)
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+        assert proxy_environment_configured(), name
+
+
+@pytest.mark.asyncio
+async def test_dns_failure_mentions_unsupported_proxy_without_leaking_its_value(monkeypatch):
+    async def failing(host, port):
+        raise OSError("name resolution failed")
+
+    clear_proxy_env(monkeypatch)
+    async with make_fetcher(lambda _: httpx.Response(200), resolver=failing) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="could not be resolved") as plain:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+        assert "proxy" not in str(plain.value)
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid:3128")
+        with pytest.raises(CrawlerNetworkError, match="could not be resolved") as hinted:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+    message = str(hinted.value)
+    assert "proxy-only networks are unsupported" in message
+    assert "secret" not in message and "proxy.invalid" not in message
+
+
+@pytest.mark.asyncio
+async def test_non_public_destination_message_has_no_proxy_hint(monkeypatch):
+    async def private(host, port):
+        return ["10.0.0.1"]
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    async with make_fetcher(lambda _: httpx.Response(200), resolver=private) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="non-public") as error:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+    assert "proxy" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_diagnose_dns_classifies_hosts_without_reporting_addresses():
+    async def resolver(host, port):
+        assert port == 443
+        if host == "ok.example":
+            return [PUBLIC_IP, "2606:2800:220:1:248:1893:25c8:1946"]
+        if host == "private.example":
+            return [PUBLIC_IP, "192.168.0.1"]
+        if host == "empty.example":
+            return []
+        if host == "slow.example":
+            await asyncio.sleep(1)
+        raise OSError("boom")
+
+    hosts = ["ok.example", "private.example", "empty.example", "missing.example", "slow.example"]
+    report = await diagnose_dns(hosts, resolver, timeout=0.05)
+    assert report == [
+        {"host": "ok.example", "status": "ok", "address_count": 2},
+        {"host": "private.example", "status": "non_public", "address_count": 2},
+        {"host": "empty.example", "status": "unresolved", "address_count": 0},
+        {"host": "missing.example", "status": "unresolved", "address_count": 0},
+        {"host": "slow.example", "status": "unresolved", "address_count": 0},
+    ]
 
 
 class ChunkStream(httpx.AsyncByteStream):

@@ -9,8 +9,10 @@ Keepalive is disabled so a shared IP cannot reuse another hostname's TLS session
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import math
+import os
 import posixpath
 import re
 import time
@@ -29,6 +31,12 @@ ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
+_PROXY_ENV_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+def proxy_environment_configured() -> bool:
+    """Whether a proxy variable is set. Only presence is reported, never a value."""
+    return any(os.environ.get(name, "").strip() for name in _PROXY_ENV_NAMES)
 
 
 def sec_user_agent(contact_email: str) -> str:
@@ -66,6 +74,19 @@ class _HostState:
     robots_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     next_request: float = 0.0
     users: int = 0
+
+
+@dataclass
+class _FetchClock:
+    """Per-`fetch` state that lets robots pacing waits sit outside the network budget."""
+    timeout_cm: asyncio.Timeout
+    pacing_left: float
+
+
+# Set only by `fetch` (public-web path); API routes keep one flat budget.
+_fetch_clock: contextvars.ContextVar[_FetchClock | None] = contextvars.ContextVar(
+    "local_crawler_fetch_clock", default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -159,6 +180,27 @@ async def _resolve(host: str, port: int) -> Sequence[str]:
     return list(dict.fromkeys(str(record[4][0]) for record in records))
 
 
+async def diagnose_dns(
+    hosts: Sequence[str], resolver: Resolver | None = None, *, timeout: float = 5.0,
+) -> list[dict]:
+    """Resolve each host and classify it, using no HTTP and reporting no addresses."""
+    resolve = resolver or _resolve
+
+    async def one(host: str) -> dict:
+        try:
+            async with asyncio.timeout(timeout):
+                addresses = list(await resolve(host, 443))
+        except (OSError, ValueError, TimeoutError):
+            return {"host": host, "status": "unresolved", "address_count": 0}
+        if not addresses:
+            status = "unresolved"
+        else:
+            status = "ok" if all(_is_public(address) for address in addresses) else "non_public"
+        return {"host": host, "status": status, "address_count": len(addresses)}
+
+    return list(await asyncio.gather(*(one(host) for host in hosts)))
+
+
 async def _dispose_owned_transport(
     transport: httpx.AsyncBaseTransport, bootstrap_stream: httpcore.AsyncNetworkStream | None,
 ) -> None:
@@ -194,10 +236,14 @@ async def _close_owned_transport(
 class SafeFetcher:
     """A reusable, loop-bound fetcher. Use one per crawler service instance.
 
-    `timeout` bounds a complete redirect chain including robots checks and
-    queued/rate-limited work. The injected resolver and transport are for tests;
-    callers cannot choose them through MCP or REST parameters. An injected
-    transport remains shared and is closed by its caller.
+    `timeout` bounds a public-web `fetch` redirect chain, including robots
+    checks and time spent queued for a host's request lock, but not the
+    robots-mandated pacing sleeps: those extend the deadline, bounded in total by
+    `max_pacing_wait` per call. Worst-case `fetch` latency is therefore about
+    `timeout + max_pacing_wait` plus host-lock queueing. API routes keep one flat
+    `timeout` that includes their pacing waits. The injected resolver and
+    transport are for tests; callers cannot choose them through MCP or REST
+    parameters. An injected transport remains shared and is closed by its caller.
     """
 
     def __init__(
@@ -212,16 +258,18 @@ class SafeFetcher:
         robots_ttl: float = 3600.0,
         max_redirects: int = 5,
         sec_contact_email: str = "",
+        max_pacing_wait: float = 30.0,
     ):
         if max_bytes < 1 or not 1 <= concurrency <= 64 or max_redirects < 0:
             raise ValueError("Invalid network resource limit.")
-        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl)):
+        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl, max_pacing_wait)):
             raise ValueError("Network timing limits must be finite.")
-        if interval < 0 or timeout <= 0 or robots_ttl <= 0:
+        if interval < 0 or timeout <= 0 or robots_ttl <= 0 or max_pacing_wait < 0:
             raise ValueError("Invalid network timing limit.")
         self.max_bytes = max_bytes
         self.interval = interval
         self.timeout = timeout
+        self.max_pacing_wait = max_pacing_wait
         self.robots_ttl = robots_ttl
         self.max_redirects = max_redirects
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
@@ -313,7 +361,13 @@ class SafeFetcher:
         try:
             addresses = await self._resolver(host, port)
         except (OSError, ValueError) as exc:
-            raise CrawlerNetworkError("Hostname could not be resolved.", url=url) from exc
+            message = "Hostname could not be resolved."
+            if proxy_environment_configured():
+                message += (
+                    " A proxy is configured in the environment, but this crawler connects directly "
+                    "with DNS pinning and does not use HTTP(S) proxies; proxy-only networks are unsupported."
+                )
+            raise CrawlerNetworkError(message, url=url) from exc
         if not addresses or any(not _is_public(address) for address in addresses):
             raise CrawlerNetworkError("Blocked non-public destination.", url=url)
         # Prefer IPv4 because some Windows hosts advertise IPv6 without connectivity.
@@ -337,10 +391,27 @@ class SafeFetcher:
         authenticated_failure = None
         try:
             async with state.request_lock:
+                # Time queued on the lock above still counts against the network
+                # budget, so latency stays bounded; only the pacing sleep is excluded.
                 wait = max(0.0, state.next_request - time.monotonic())
-                if wait >= self.timeout:
-                    # A robots Crawl-delay at or above the total limit would only
-                    # sleep into a generic timeout. Keep the host's pacing slot.
+                clock = _fetch_clock.get()
+                if clock is not None:
+                    if wait > clock.pacing_left:
+                        # Fail fast rather than sleep past the allowance. Keep the
+                        # host's pacing slot so a later retry still honours it.
+                        raise CrawlerNetworkError(
+                            f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
+                            f"request, beyond the {max(clock.pacing_left, 0.0):.0f}s left of this "
+                            f"request's {self.max_pacing_wait:g}s pacing allowance. "
+                            "Retry after that delay; the request was not sent.",
+                            url=url,
+                        )
+                    if wait:
+                        clock.pacing_left -= wait
+                        clock.timeout_cm.reschedule(clock.timeout_cm.when() + wait)
+                elif wait >= self.timeout:
+                    # API routes have no pacing allowance: a wait at or above the
+                    # total limit would only sleep into a generic timeout.
                     raise CrawlerNetworkError(
                         f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
                         f"request, longer than the {self.timeout:g}s request limit. "
@@ -468,11 +539,15 @@ class SafeFetcher:
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.")
         try:
-            async with asyncio.timeout(self.timeout):
-                result = await self._chain(
-                    url, respect_robots=respect_robots, max_bytes=self.max_bytes,
-                    scope_prefix=scope_prefix,
-                )
+            async with asyncio.timeout(self.timeout) as timeout_cm:
+                token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
+                try:
+                    result = await self._chain(
+                        url, respect_robots=respect_robots, max_bytes=self.max_bytes,
+                        scope_prefix=scope_prefix,
+                    )
+                finally:
+                    _fetch_clock.reset(token)
                 if not 200 <= result.status_code < 300:
                     raise CrawlerNetworkError(
                         f"HTTP {result.status_code} while fetching resource.",
