@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import ssl
 import time
 
 import httpx
@@ -345,6 +346,137 @@ async def test_non_public_destination_message_has_no_proxy_hint(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     async with make_fetcher(lambda _: httpx.Response(200), resolver=private) as fetcher:
         with pytest.raises(CrawlerNetworkError, match="non-public") as error:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+    assert "proxy" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_diagnose_dns_tcp_check_classifies_and_never_reports_addresses():
+    attempts = []
+
+    async def resolver(host, port):
+        if host == "ok.example":
+            return ["2606:2800:220:1:248:1893:25c8:1946", PUBLIC_IP]
+        if host == "blocked.example":
+            return [PUBLIC_IP]
+        if host == "slow.example":
+            return [PUBLIC_IP]
+        if host == "private.example":
+            return ["10.0.0.1"]
+        raise OSError("boom")
+
+    async def connector(address, port):
+        attempts.append((address, port))
+
+    tls_attempts = []
+
+    async def tls_probe(host, address, port):
+        tls_attempts.append((host, address, port))
+
+    hosts = ["ok.example", "private.example", "missing.example"]
+    report = await diagnose_dns(hosts, resolver, check_connect=True, connector=connector, tls_probe=tls_probe)
+    assert report == [
+        {"host": "ok.example", "status": "ok", "address_count": 2, "tcp": "ok", "tls": "ok"},
+        {"host": "private.example", "status": "non_public", "address_count": 1, "tcp": "skipped", "tls": "skipped"},
+        {"host": "missing.example", "status": "unresolved", "address_count": 0, "tcp": "skipped", "tls": "skipped"},
+    ]
+    assert attempts == [(PUBLIC_IP, 443)]  # IPv4 preferred; skipped hosts are never contacted
+    assert tls_attempts == [("ok.example", PUBLIC_IP, 443)]  # SNI host, same pinned address
+    assert "2606" not in str(report)
+
+    async def refuse(address, port):
+        raise ConnectionRefusedError
+
+    async def hang(address, port):
+        await asyncio.sleep(1)
+
+    refused = (await diagnose_dns(["blocked.example"], resolver, check_connect=True, connector=refuse,
+                                  tls_probe=tls_probe))[0]
+    assert (refused["tcp"], refused["tls"]) == ("failed", "skipped")
+    assert (await diagnose_dns(["slow.example"], resolver, check_connect=True, connector=hang,
+                               tls_probe=tls_probe, timeout=0.05))[0]["tcp"] == "failed"
+    # Without the opt-in the DNS-only output keeps its original shape.
+    assert "tcp" not in (await diagnose_dns(["blocked.example"], resolver))[0]
+
+
+@pytest.mark.asyncio
+async def test_diagnose_dns_tls_probe_classifies_certificate_and_other_failures():
+    async def resolver(host, port):
+        return [PUBLIC_IP]
+
+    async def connector(address, port):
+        pass
+
+    async def probe(host, address, port):
+        if host == "intercepted.example":
+            raise ssl.SSLCertVerificationError(1, "self-signed certificate in certificate chain")
+        if host == "reset.example":
+            raise ssl.SSLError("handshake failure")
+        if host == "hang.example":
+            await asyncio.sleep(1)
+
+    hosts = ["ok.example", "intercepted.example", "reset.example", "hang.example"]
+    report = await diagnose_dns(hosts, resolver, check_connect=True, connector=connector,
+                                tls_probe=probe, timeout=0.05)
+    assert [item["tls"] for item in report] == ["ok", "untrusted_certificate", "failed", "failed"]
+    assert "self-signed" not in str(report)
+
+
+@pytest.mark.asyncio
+async def test_connect_failure_mentions_proxy_only_when_configured_and_never_its_value(monkeypatch):
+    def handler(request):
+        raise httpx.ConnectError("secret-detail")
+
+    clear_proxy_env(monkeypatch)
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match=r"HTTP request failed \(ConnectError\)\.") as plain:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+        assert "proxy" not in str(plain.value)
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid:3128")
+        with pytest.raises(CrawlerNetworkError, match="proxy-only networks are unsupported") as hinted:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+        with pytest.raises(CrawlerNetworkError, match="proxy-only networks are unsupported") as authed:
+            await fetcher.fetch_api("https://api.openalex.org/works", authorization="Bearer tok")
+    for error in (hinted.value, authed.value):
+        assert "secret" not in str(error) and "proxy.invalid" not in str(error) and "tok" not in str(error)
+    assert authed.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_certificate_verification_failure_gets_specific_message_without_details(monkeypatch):
+    def handler(request):
+        # Nest the error as httpx/httpcore do: ConnectError <- ... <- SSLCertVerificationError.
+        try:
+            raise ssl.SSLCertVerificationError(1, "self-signed certificate in certificate chain")
+        except ssl.SSLCertVerificationError as inner:
+            wrapper = OSError("wrap")
+            wrapper.__cause__ = inner
+            raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] secret-detail") from wrapper
+
+    clear_proxy_env(monkeypatch)
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match=r"TLS certificate verification failed; a TLS-intercepting") as plain:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+        assert "proxy-only" not in str(plain.value)
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid:3128")
+        with pytest.raises(CrawlerNetworkError, match="proxy-only networks are unsupported") as hinted:
+            await fetcher.fetch("https://example.com/a", respect_robots=False)
+        with pytest.raises(CrawlerNetworkError, match="TLS certificate verification failed") as authed:
+            await fetcher.fetch_api("https://api.openalex.org/works", authorization="Bearer tok")
+    for error in (plain.value, hinted.value, authed.value):
+        text = str(error)
+        assert "self-signed" not in text and "secret" not in text and "proxy.invalid" not in text and "tok" not in text
+    assert authed.value.__cause__ is None and authed.value.__context__ is None
+
+
+@pytest.mark.asyncio
+async def test_non_connect_http_error_gets_no_proxy_hint(monkeypatch):
+    def handler(request):
+        raise httpx.ReadError("x")
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match=r"ReadError") as error:
             await fetcher.fetch("https://example.com/a", respect_robots=False)
     assert "proxy" not in str(error.value)
 

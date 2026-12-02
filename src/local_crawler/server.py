@@ -21,7 +21,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
-from .config import Settings
+from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .service import CrawlerService
 from .research import ArxivSearchError
@@ -31,21 +31,39 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_public_documents", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources")
 
-# Official API hosts the literature providers call; `doctor --network` checks DNS only.
+# Official API hosts the literature providers call; `doctor --network` checks DNS, TCP and TLS only.
 DOCTOR_DNS_HOSTS = ("api.crossref.org", "api.openalex.org", "export.arxiv.org",
                     "eutils.ncbi.nlm.nih.gov", "www.ebi.ac.uk")
 
 
 async def network_report() -> dict:
-    """DNS-only diagnosis: no HTTP request is made and no address is printed."""
-    dns = await diagnose_dns(DOCTOR_DNS_HOSTS)
+    """DNS, TCP and TLS-handshake diagnosis: no HTTP is sent and no address is printed."""
+    dns = await diagnose_dns(DOCTOR_DNS_HOSTS, check_connect=True)
     proxy = proxy_environment_configured()
-    if all(item["status"] == "ok" for item in dns):
-        note = "DNS resolved to public addresses for every checked host. No HTTP request was made."
+    dns_ok = all(item["status"] == "ok" for item in dns)
+    tcp_failed = any(item["tcp"] == "failed" for item in dns)
+    unsupported = ("This crawler connects directly with DNS pinning and does not use HTTP(S) proxies; "
+                   "proxy-only networks are unsupported.")
+    untrusted = any(item["tls"] == "untrusted_certificate" for item in dns)
+    if untrusted:
+        note = ("A TLS-intercepting proxy or security software appears to re-sign connections on this "
+                "network. This crawler deliberately does not trust such certificates, so its requests "
+                "will fail here.")
+        if proxy:
+            note += " A proxy is also set in the environment. " + unsupported
+    elif dns_ok and not tcp_failed and all(item["tls"] == "ok" for item in dns):
+        note = ("DNS resolved to public addresses, TCP connected and the TLS handshake verified for every "
+                "checked host. No HTTP request was made.")
+    elif dns_ok and not tcp_failed:
+        note = "DNS and TCP worked, but the TLS handshake failed for some hosts. No HTTP request was made."
+    elif dns_ok and proxy:
+        note = ("DNS resolved, but direct TCP connections appear blocked while a proxy is set in the "
+                "environment. " + unsupported)
+    elif dns_ok:
+        note = "DNS resolved, but direct TCP connections failed for some hosts. No HTTP request was made."
     elif proxy:
         note = ("DNS failed or was non-public for some hosts while a proxy is set in the environment. "
-                "This crawler connects directly with DNS pinning and does not use HTTP(S) proxies; "
-                "proxy-only networks are unsupported.")
+                + unsupported)
     else:
         note = "DNS failed or was non-public for some hosts. No HTTP request was made."
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
@@ -331,9 +349,9 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     commands = parser.add_subparsers(dest="command")
-    doctor = commands.add_parser("doctor", help="Check local configuration; --network also checks DNS only")
+    doctor = commands.add_parser("doctor", help="Check local configuration; --network also checks DNS, TCP and TLS only, no HTTP")
     doctor.add_argument("--network", action="store_true",
-                        help="Also resolve official API hostnames (DNS only, no HTTP requests)")
+                        help="Also resolve official API hostnames and test TCP and TLS (DNS, TCP and TLS only, no HTTP)")
     sources = commands.add_parser("sources")
     sources.add_argument("topic", nargs="?", default="")
     sources.add_argument("--limit", type=int, default=20)
@@ -414,6 +432,7 @@ def main() -> None:
             report = {"version": __version__, "python": sys.version.split()[0],
                       "profile": settings.profile, "database": str(settings.db_path),
                       "document_root": str(settings.document_root),
+                      "max_download_mb": settings.max_download_bytes // MIB,
                       "http_token_configured": len(settings.bearer_token) >= 32,
                       "openalex_key_configured": bool(settings.openalex_api_key),
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),

@@ -15,6 +15,7 @@ import math
 import os
 import posixpath
 import re
+import ssl
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -32,6 +33,23 @@ REDIRECT_CODES = {301, 302, 303, 307, 308}
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 _PROXY_ENV_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+_PROXY_UNSUPPORTED = (
+    " A proxy is configured in the environment, but this crawler connects directly "
+    "with DNS pinning and does not use HTTP(S) proxies; proxy-only networks are unsupported."
+)
+
+
+def _caused_by_certificate_failure(exc: BaseException) -> bool:
+    """Whether a certificate verification failure sits a few levels down the chain."""
+    for _ in range(6):
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            return False
+    return False
 
 
 def proxy_environment_configured() -> bool:
@@ -180,23 +198,85 @@ async def _resolve(host: str, port: int) -> Sequence[str]:
     return list(dict.fromkeys(str(record[4][0]) for record in records))
 
 
+async def _tcp_connect(address: str, port: int) -> None:
+    """Open and immediately close a plain TCP connection: no TLS, no bytes sent."""
+    _, writer = await asyncio.open_connection(address, port)
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:
+        pass
+
+
+def _tls_prober() -> Callable[[str, str, int], Awaitable[None]]:
+    # Same context type SafeFetcher uses, so a certificate it rejects fails here too.
+    context = httpx.create_ssl_context(trust_env=False)
+
+    async def probe(host: str, address: str, port: int) -> None:
+        _, writer = await asyncio.open_connection(address, port, ssl=context, server_hostname=host)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+
+    return probe
+
+
 async def diagnose_dns(
     hosts: Sequence[str], resolver: Resolver | None = None, *, timeout: float = 5.0,
+    check_connect: bool = False, connector: Callable[[str, int], Awaitable[None]] | None = None,
+    tls_probe: Callable[[str, str, int], Awaitable[None]] | None = None,
 ) -> list[dict]:
-    """Resolve each host and classify it, using no HTTP and reporting no addresses."""
+    """Resolve each host and classify it, using no HTTP and reporting no addresses.
+
+    With `check_connect`, a host whose DNS status is "ok" also gets a plain TCP
+    connection test to its first public address (IPv4 preferred, as `_public_ip`
+    does), reported as "tcp": "ok" | "failed". After TCP succeeds, a TLS
+    handshake with SNI and the fetcher's certificate verification is reported as
+    "tls": "ok" | "untrusted_certificate" | "failed". Each is "skipped" when the
+    step before it was not ok. No bytes are sent after the handshake.
+    """
     resolve = resolver or _resolve
+    connect = connector or _tcp_connect
+    probe = tls_probe
+
+    if check_connect and probe is None:
+        probe = _tls_prober()
 
     async def one(host: str) -> dict:
         try:
             async with asyncio.timeout(timeout):
                 addresses = list(await resolve(host, 443))
         except (OSError, ValueError, TimeoutError):
-            return {"host": host, "status": "unresolved", "address_count": 0}
-        if not addresses:
+            addresses = []
             status = "unresolved"
         else:
-            status = "ok" if all(_is_public(address) for address in addresses) else "non_public"
-        return {"host": host, "status": status, "address_count": len(addresses)}
+            if not addresses:
+                status = "unresolved"
+            else:
+                status = "ok" if all(_is_public(address) for address in addresses) else "non_public"
+        report = {"host": host, "status": status, "address_count": len(addresses)}
+        if check_connect:
+            report["tcp"] = report["tls"] = "skipped"
+            if status == "ok":
+                address = next((item for item in addresses if ":" not in item), addresses[0])
+                try:
+                    async with asyncio.timeout(timeout):
+                        await connect(address, 443)
+                    report["tcp"] = "ok"
+                except (OSError, ValueError, TimeoutError):
+                    report["tcp"] = "failed"
+            if report["tcp"] == "ok":
+                try:
+                    async with asyncio.timeout(timeout):
+                        await probe(host, address, 443)
+                    report["tls"] = "ok"
+                except ssl.SSLCertVerificationError:
+                    report["tls"] = "untrusted_certificate"
+                except (OSError, ValueError, TimeoutError):
+                    report["tls"] = "failed"
+        return report
 
     return list(await asyncio.gather(*(one(host) for host in hosts)))
 
@@ -363,10 +443,7 @@ class SafeFetcher:
         except (OSError, ValueError) as exc:
             message = "Hostname could not be resolved."
             if proxy_environment_configured():
-                message += (
-                    " A proxy is configured in the environment, but this crawler connects directly "
-                    "with DNS pinning and does not use HTTP(S) proxies; proxy-only networks are unsupported."
-                )
+                message += _PROXY_UNSUPPORTED
             raise CrawlerNetworkError(message, url=url) from exc
         if not addresses or any(not _is_public(address) for address in addresses):
             raise CrawlerNetworkError("Blocked non-public destination.", url=url)
@@ -460,12 +537,23 @@ class SafeFetcher:
                         finally:
                             await response.aclose()
         except httpx.HTTPError as exc:
+            message = f"HTTP request failed ({type(exc).__name__})."
+            if _caused_by_certificate_failure(exc):
+                message = (
+                    "HTTP request failed (TLS certificate verification failed; a TLS-intercepting "
+                    "proxy or security software may be on this network)."
+                )
+                if proxy_environment_configured():
+                    message += _PROXY_UNSUPPORTED
+            elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and proxy_environment_configured():
+                # Direct TCP is often blocked on proxy-only networks; say why this can't work.
+                message += _PROXY_UNSUPPORTED
             if authorization or declared_agent != USER_AGENT:
                 # An upstream exception may retain the request, including headers.
                 # Raise outside this except block to avoid retaining it as context.
-                authenticated_failure = f"HTTP request failed ({type(exc).__name__})."
+                authenticated_failure = message
             else:
-                raise CrawlerNetworkError(f"HTTP request failed ({type(exc).__name__}).", url=url) from exc
+                raise CrawlerNetworkError(message, url=url) from exc
         finally:
             state.users -= 1
         raise CrawlerNetworkError(authenticated_failure, url=url)

@@ -38,10 +38,10 @@
 
 ## 2026-12-02 클라우드 점검 (브랜치 `claude/eager-ramanujan-xjhc14`)
 
-- **변경:** ① PDF form XObject 한도를 pypdf 기본값(쪽당 5,000회·스트림 200만 토큰)으로 맞추고, 반복 form 파싱을 문서당 32 MiB로 제한했다. 기존 200회 한도는 표본 arXiv 논문 7편 중 4편(1406.2661·1706.03762·2010.11929·2106.09685)을 통째로 거부했고, 3KB 악성 PDF가 단일 파서 세마포어를 10분 넘게 점유했다(수정 후 약 29초 내 명확한 실패). ② 남은 robots 대기가 총 요청 한도(20초) 이상이면 요청을 보내지 않고 원인·재시도 안내로 즉시 실패한다(PLOS `Crawl-delay: 30`에서 항상 오해성 시간 초과였음). ③ trafilatura가 `authority-control` 등에서 추정한 가짜 저자(위키백과 "Authority control databases GND")를 제거한다.
-- **검증:** 클라우드 Linux/Python 3.13에서 ruff 통과, pytest **1,349 passed, 42 skipped**(새 회귀 5개 포함), `scripts/smoke_transports.py` 통과. 프록시 경유 실측(DNS 고정은 시험용으로 우회): Crossref·OpenAlex·Europe PMC·arXiv 검색, DOI→PMC JATS 읽기, arXiv PDF 읽기, World Bank·Federal Register 검색, OCW `discover_resources`·`crawl_docs`. skip된 원문 회귀와 Windows는 미검증이다.
-- **운영·자료:** 운영 보관함·실행 서버는 건드리지 않았고 main 미반영이다. 반영 시 서버 재시작이 필요하다. 기존 보관 행의 잘못된 `authors`는 재수집 전까지 남는다.
-- **남은 일(제안, 미구현):** 한국어 FTS가 조사 붙은 어형을 못 찾음(`전두엽`↛`전두엽이`, 접두 검색 등 검토). `read_paper` PDF 보관 제목이 파일명(`1706.03762v7`)으로 남음. arxiv.org `Crawl-delay: 15` 때문에 PDF당 약 16초이며 다운로드엔 약 5초만 남음. 10 MiB 다운로드 한도(예: 2112.10752 40.8MB)는 환경변수로 조정 불가. Europe PMC 지연 시 resolve가 직렬 게이트로 약 40초까지 늘어남. 프록시 전용 네트워크에서는 DNS 고정 설계상 동작하지 않고 `doctor`가 이를 알리지 않음.
+- **변경(커밋 `b6b3d62` 이후 브랜치 이력):** PDF form 한도를 pypdf 기본값으로 맞추고 반복 form 파싱을 문서당 32 MiB로 제한(표본 arXiv 7편 중 4편 거부·3KB 악성 PDF 10분+ 점유 해소). robots 대기는 요청당 30초까지 20초 네트워크 예산과 별도이며 초과 시 보내지 않고 즉시 안내. 가짜 저자(`authority-control`) 제거. 보관함 검색은 낱말 일치 후 접두 일치(`match`)로 한국어 조사 대응. `CRAWLER_MAX_DOWNLOAD_MB`(1–64). `read_paper` PDF 제목에 해석된 논문 제목·출처 기록, PMCID 본문 없음 시 해석 후보로 재시도, PDF와 HTML 파싱 게이트 분리. NCBI 30초·Europe PMC 60초 장애 쿨다운(`cooling_down`). 뉴스 경고는 오류 유형만·`status`/`sources` 추가, ddgs 실패 시 설정된 SearXNG로 대체. Federal Register 차단 리다이렉트 감지, PLOS 빈 `Figures` 제목 제거. `doctor --network`(DNS·TCP·TLS, HTTP 없음)와 프록시·TLS 가로채기 오류 안내.
+- **검증:** 클라우드 Linux/Python 3.13에서 ruff 통과, pytest **1,447 passed, 42 skipped**, `scripts/smoke_transports.py` 통과. 시험용 프록시 하니스(DNS 고정 우회) 실측: arXiv 1706.03762 읽기 17.2초·제목 "Attention Is All You Need", PLOS 첫 요청 성공(31초, 그중 30초는 Crawl-delay), Europe PMC 무응답 시 DOI resolve 41→20초, 표본 PDF 7편 모두 읽힘. 이 샌드박스는 TLS를 재서명해 실제 크롤러 직접 연결은 실패하며 `doctor --network`가 `untrusted_certificate`로 정확히 보고한다. skip된 원문 회귀·Windows·Federal Register 실제 차단 페이지는 미검증이다.
+- **운영·자료:** 운영 보관함·실행 서버는 건드리지 않았고 main 미반영이다. 반영 시 서버 재시작이 필요하다. 기존 보관 행의 잘못된 `authors`·파일명 제목은 재수집 전까지 남는다. 코드 변경으로 `scripts/replay_expansion_corpus.py`의 기존 수집 재사용 증명은 설계대로 거부되므로 재처리가 필요하면 새로 실행한다.
+- **남은 일:** 합성어 중간 검색(`전전두피질`)은 trigram 색인과 운영 DB 이전이 필요해 미구현. 프록시·TLS 가로채기 네트워크 지원은 주소 보호를 약화하므로 의도적으로 미지원. 복수형↛단수형(`transformers`↛`Transformer`)은 접두 일치 한계. JATS/PMC XML 자체 10 MiB 상한은 설정과 별개.
 
 ## 다음 작업
 
