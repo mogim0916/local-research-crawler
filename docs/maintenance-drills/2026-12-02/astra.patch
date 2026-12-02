@@ -1,0 +1,272 @@
+diff --git a/README.md b/README.md
+index 5859a39..f51e9cb 100644
+--- a/README.md
++++ b/README.md
+@@ -91,12 +91,23 @@ python -m local_crawler public-documents "education" --sources worldbank federal
+ | 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
+ | 작은 문서 하위 경로 수집 | `crawl_docs` |
+ | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
++| 보관 문서 수·Markdown 전체 글자 수·추출 엔진별 문서 수 | `archive_stats` |
+ | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
+ 
+ 학술 색인은 arXiv·PubMed·Europe PMC·Crossref·OpenAlex를 지원합니다. 대학·정부·언론의 일반 검색과 본문 추출은 자료원의 공개 범위와 접근 조건에 따라 달라집니다. 142개 자료원 카탈로그는 후보 목록이며 전부의 수집 성공을 뜻하지 않습니다.
+ 
+ 검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다.
+ 
++## 보관함 통계
++
++`python -m local_crawler --project-dir "<프로젝트 폴더>" stats`를 실행하면 외부 접속 없이 보관함의 규모를 확인할 수 있습니다. Python 서비스와 MCP에서는 인자 없이 `archive_stats`를 호출합니다. REST에서는 Bearer 인증을 붙여 `POST /api/archive/stats`에 JSON 본문 `{}`를 보냅니다.
++
++```json
++{"document_count": 3, "markdown_chars": 12050, "by_engine": {"jats": 1, "pdf": 2}}
++```
++
++저장된 URL 하나를 문서 한 건으로 세며, 같은 URL을 다시 저장하면 최신 본문만 집계합니다. 글자 수는 저장된 Markdown 전체에 Python의 `len`을 적용한 합계입니다. 엔진 이름은 정렬되어 반환됩니다. 빈 보관함의 응답은 `{"document_count": 0, "markdown_chars": 0, "by_engine": {}}`입니다. CLI에서 설정한 DB가 아직 없으면 같은 결과를 반환하며 DB 파일과 상위 폴더를 만들지 않습니다.
++
+ ## 설정과 자료 이동
+ 
+ `.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+diff --git a/docs/CURRENT_STATE.md b/docs/CURRENT_STATE.md
+index 89f9c45..8c66326 100644
+--- a/docs/CURRENT_STATE.md
++++ b/docs/CURRENT_STATE.md
+@@ -6,7 +6,15 @@
+ 
+ 탐구 주제를 받은 모델이 학술 색인·대학·언론·정부 자료를 선택해 검색하고, 실제 읽은 원문을 로컬에 보관하도록 돕는 프로그램이다. 최초 확장 전달은 마쳤으며 유지보수와 기능 개선은 계속한다.
+ 
+-현재 요청은 **대화를 모르는 새 세션도 유지보수할 수 있도록 인계 문서를 만들고 실제 수정 실험으로 검증하기**다. 별도 복제본·가상환경에서 GPT-6.2 Sol High와 GPT-6.2 Astra High에게 같은 요청을 한 번씩 맡길 예정이다. 실험 결과는 운영 코드에 자동 반영하지 않는다. 원문·검토 기록 보존은 사용자 확정 요구다.
++이 복제본에서 맡은 인계 실험은 **보관함 통계를 외부 접속 없이 조회하는 기능**이다. 2026-12-02 GPT-6.2 Astra가 Windows / Python 3.12.14, `main`의 `ff34de06`에서 변경·검증했다. 변경은 이 실험 복제본의 작업 트리에 있다. 운영 반영과 다른 실험의 결과는 별도로 확인한다.
++
++### 이번 통계 기능과 검증
++
++- CLI가 `stats`를 알 수 없는 명령으로 거부하는 것을 먼저 재현했다. 이제 `python -m local_crawler --project-dir "<프로젝트 폴더>" stats`, 서비스·MCP의 `archive_stats()`, Bearer 인증 `POST /api/archive/stats`(본문 `{}`)에서 같은 집계를 읽는다. [사용 예](../README.md#보관함-통계)
++- [archive.py](../src/local_crawler/archive.py)는 SQLite를 읽기 전용으로 열고 단일 조회에서 URL별 저장 본문을 한 행씩 읽는다. Python의 `len`으로 전체 Markdown을 세고 추출 엔진 이름을 정렬한다. [service.py](../src/local_crawler/service.py)와 [server.py](../src/local_crawler/server.py)가 각 진입점을 연결한다. CLI는 DB가 없으면 저장소 초기화 없이 빈 통계를 반환한다.
++- 합성 자료로 URL 교체, 6만 자 초과 본문, NUL·결합 문자·이모지, 여분의 FTS 행, 읽기 전후 DB 변경 버전·저널 모드, 빈 보관함과 DB 상위 폴더 미생성, 경로별 응답 일치, Bearer·Origin 거부를 검사했다. MCP는 메모리 내 클라이언트, REST는 TestClient, CLI는 별도 프로세스에서 호출했다.
++- `python -m pytest -q -W error::pytest.PytestUnhandledThreadExceptionWarning tests/test_archive.py tests/test_archive_response_transports.py tests/test_transports.py tests/test_service.py`를 전용 임시 디렉터리에서 실행해 **76 passed, 0 skipped, 의존성 경고 4건**을 확인했다. 변경된 Python 파일의 Ruff와 `git diff --check`도 통과했다.
++- 집계 시간은 읽는 본문 전체 크기에 비례한다. 실험 범위는 합성 자료까지이며 운영 보관함 성능과 배포된 클라이언트는 미검증이다. 운영 자료 변경·서버 재시작·커밋·푸시는 수행하지 않았다.
+ 
+ ## 코드와 검증 기준
+ 
+@@ -21,7 +29,7 @@
+ 
+ | 항목 | 확인한 범위 |
+ | --- | --- |
+-| 인터페이스 | CLI, MCP STDIO, Bearer 인증 HTTP MCP/REST; 도구 15개 |
++| 인터페이스 | 이전 운영 관측에서 도구 15개. 이번 복제본은 통계를 포함해 16개 |
+ | 학술 검색 | arXiv, PubMed, Europe PMC, Crossref, OpenAlex; 식별자 확인과 선택한 원문 읽기 별도 |
+ | 다른 자료 | 대학·정부·언론 일반 검색, 뉴스/RSS, SEC 회사별 공시, World Bank·Federal Register |
+ | 본문 | HTML·텍스트·PDF·DOCX·JATS, 자료 링크 발견, SQLite FTS5 검색·구간 읽기 |
+diff --git a/src/local_crawler/archive.py b/src/local_crawler/archive.py
+index 8b7cb05..d27cea0 100644
+--- a/src/local_crawler/archive.py
++++ b/src/local_crawler/archive.py
+@@ -9,7 +9,7 @@ import re
+ import sqlite3
+ import time
+ import unicodedata
+-from contextlib import contextmanager
++from contextlib import closing, contextmanager
+ from pathlib import Path
+ from typing import Callable, Iterable, Iterator
+ 
+@@ -24,6 +24,21 @@ _INSERT_PAGE = """
+ _INSERT_FTS = "INSERT INTO archive_fts (url, title, markdown) VALUES (?, ?, ?)"
+ 
+ 
++def read_archive_stats(path: Path) -> dict:
++    """Count full stored pages without initializing or updating the archive."""
++    path = path.expanduser().resolve()
++    by_engine = {}
++    markdown_chars = 0
++    if path.exists():
++        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=15.0)) as connection:
++            for engine, markdown in connection.execute("SELECT engine, markdown FROM archive_pages"):
++                by_engine[engine] = by_engine.get(engine, 0) + 1
++                # SQLite length(TEXT) stops at the first embedded NUL.
++                markdown_chars += len(markdown)
++    return {"document_count": sum(by_engine.values()), "markdown_chars": markdown_chars,
++            "by_engine": dict(sorted(by_engine.items()))}
++
++
+ def _archive_fetched_at(fetched_at: float | None) -> float:
+     if fetched_at is None:
+         fetched_at = time.time()
+diff --git a/src/local_crawler/server.py b/src/local_crawler/server.py
+index 47e8717..665b067 100644
+--- a/src/local_crawler/server.py
++++ b/src/local_crawler/server.py
+@@ -21,6 +21,7 @@ from fastmcp import FastMCP
+ from pydantic import BaseModel, ConfigDict, Field
+ 
+ from . import __version__
++from .archive import read_archive_stats
+ from .config import Settings
+ from .service import CrawlerService
+ from .research import ArxivSearchError
+@@ -28,7 +29,7 @@ from .research import ArxivSearchError
+ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
+               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
+               "search_public_documents", "parse_document",
+-              "search_archive", "read_archive", "list_sources", "discover_resources")
++              "search_archive", "read_archive", "archive_stats", "list_sources", "discover_resources")
+ 
+ 
+ def build_mcp(service: CrawlerService) -> FastMCP:
+@@ -282,6 +283,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
+     async def document(body: DocumentInput):
+         return await service.parse_document(**body.model_dump())
+ 
++    @app.post("/api/archive/stats", operation_id="archive_stats")
++    def stats(body: Input):
++        return service.archive_stats()
++
+     @app.post("/api/archive/search", operation_id="search_archive")
+     async def archive(body: ArchiveInput):
+         return service.search_archive(**body.model_dump())
+@@ -312,6 +317,7 @@ def main() -> None:
+     parser.add_argument("--port", type=int, default=8765)
+     commands = parser.add_subparsers(dest="command")
+     commands.add_parser("doctor", help="Check local configuration without making network requests")
++    commands.add_parser("stats", help="Count archived documents and Markdown characters offline")
+     sources = commands.add_parser("sources")
+     sources.add_argument("topic", nargs="?", default="")
+     sources.add_argument("--limit", type=int, default=20)
+@@ -388,6 +394,9 @@ def main() -> None:
+         os.chdir(args.project_dir.resolve())
+     settings = Settings.from_env()
+     try:
++        if args.command == "stats":
++            print(json.dumps(read_archive_stats(settings.db_path), ensure_ascii=False, indent=2))
++            return
+         if args.command == "doctor":
+             print(json.dumps({"version": __version__, "python": sys.version.split()[0],
+                               "profile": settings.profile, "database": str(settings.db_path),
+diff --git a/src/local_crawler/service.py b/src/local_crawler/service.py
+index 5e34eab..c8d0749 100644
+--- a/src/local_crawler/service.py
++++ b/src/local_crawler/service.py
+@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
+ from defusedxml import ElementTree
+ from trafilatura.utils import decode_file
+ 
+-from .archive import Archive
++from .archive import Archive, read_archive_stats
+ from .config import Settings
+ from .documents import parse_document_bytes
+ from .extraction import extract_html_page as _html_page
+@@ -417,6 +417,10 @@ class CrawlerService:
+                 "resolution": resolved, "attempts": attempts, "body_presence": "not_read",
+                 "warnings": ["No usable full article body was read. Metadata, abstracts and unusable extractions are not full text."]}
+ 
++    def archive_stats(self) -> dict:
++        """Count archived URLs, full Markdown characters and documents per extraction engine offline."""
++        return read_archive_stats(self.archive.path)
++
+     def search_archive(self, query: str, limit: int = 10) -> list[dict]:
+         """Search saved text offline with FTS5; return source links, excerpts and extraction warnings."""
+         return self.archive.search(query, limit)
+diff --git a/tests/test_archive.py b/tests/test_archive.py
+index 8d5a535..f9e3a6e 100644
+--- a/tests/test_archive.py
++++ b/tests/test_archive.py
+@@ -4,7 +4,7 @@ import sqlite3
+ 
+ import pytest
+ 
+-from local_crawler.archive import Archive
++from local_crawler.archive import Archive, read_archive_stats
+ 
+ 
+ @pytest.fixture
+@@ -36,6 +36,28 @@ def test_cache_round_trip_preserves_metadata_and_does_not_mutate_input(archive):
+     assert archive.get(original["url"], 0) is None
+ 
+ 
++def test_stats_count_stored_text_and_preserve_pages_index_and_schema(tmp_path):
++    # Keep the archive in DELETE mode to detect accidental WAL initialization.
++    archive = Archive(tmp_path / "자료 #1.db", fresh_stage=True)
++    assert read_archive_stats(archive.path) == {"document_count": 0, "markdown_chars": 0, "by_engine": {}}
++    full_text = "가🌷e\u0301\x00뒤\n" * 10000
++    archive.save(page(text="superseded"))
++    archive.save({**page(text=full_text), "engine": "zeta"}, fetched_at=11)
++    archive.save({**page(url="file:///one.pdf", text="𐐷"), "engine": "alpha"}, fetched_at=12)
++    archive.save({**page(url="https://example.com/two", text="ab"), "engine": "alpha"}, fetched_at=13)
++    with sqlite3.connect(archive.path) as connection:
++        connection.execute("INSERT INTO archive_fts VALUES ('extra', 'index only', 'ignore')")
++        connection.commit()
++        # data_version detects commits from another connection, including schema writes.
++        before = connection.execute("PRAGMA data_version").fetchone()
++        result = read_archive_stats(archive.path)
++        assert connection.execute("PRAGMA data_version").fetchone() == before
++        assert connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
++    assert result == {"document_count": 3, "markdown_chars": len(full_text) + 3,
++                      "by_engine": {"alpha": 2, "zeta": 1}}
++    assert list(result["by_engine"]) == ["alpha", "zeta"]
++
++
+ def test_cache_ttl_is_measured_from_save_and_expired_pages_remain_searchable(archive, monkeypatch):
+     monkeypatch.setattr("local_crawler.archive.time.time", lambda: 1000.0)
+     archive.save(page())
+diff --git a/tests/test_archive_response_transports.py b/tests/test_archive_response_transports.py
+index dd6850f..ed08631 100644
+--- a/tests/test_archive_response_transports.py
++++ b/tests/test_archive_response_transports.py
+@@ -96,3 +96,37 @@ def test_cli_field_matches_rest_value(saved_service, tmp_path):
+         "read", URL, "--field", "/tables/0/id",
+     ], env=env, capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
+     assert json.loads(json.loads(result.stdout)["value_json"]) == "table/1"
++
++
++def _cli_stats(project_dir, db_path):
++    result = subprocess.run([
++        sys.executable, "-m", "local_crawler", "--project-dir", str(project_dir), "stats",
++    ], env=os.environ | {"CRAWLER_DB_PATH": str(db_path)}, capture_output=True, timeout=30, check=True)
++    return json.loads(result.stdout)
++
++
++def test_cli_stats_missing_relative_db_creates_no_directory(tmp_path):
++    assert _cli_stats(tmp_path, "missing/archive.db") == {
++        "document_count": 0, "markdown_chars": 0, "by_engine": {},
++    }
++    assert not (tmp_path / "missing").exists()
++
++
++@pytest.mark.asyncio
++async def test_stats_same_across_service_cli_rest_and_mcp(saved_service, tmp_path):
++    expected = {"document_count": 1, "markdown_chars": len("An archived finding. " * 50),
++                "by_engine": {"jats": 1}}
++    assert saved_service.archive_stats() == expected
++    assert _cli_stats(tmp_path, "archive.db") == expected
++    headers = {"Authorization": f"Bearer {TOKEN}"}
++    path = "/api/archive/stats"
++    with TestClient(create_http_app(saved_service.settings, saved_service)) as client:
++        response = client.post(path, json={}, headers=headers)
++        assert response.status_code == 200
++        assert response.json() == expected
++        assert client.post(path, json={"limit": 1}, headers=headers).status_code == 422
++        assert client.post(path, json={}, headers=headers | {"Origin": "https://example.org"}).status_code == 403
++    async with Client(build_mcp(saved_service)) as client:
++        schema = next(t.inputSchema for t in await client.list_tools() if t.name == "archive_stats")
++        assert schema["properties"] == {}
++        assert (await client.call_tool("archive_stats", {})).data == expected
+diff --git a/tests/test_transports.py b/tests/test_transports.py
+index e41bb5c..2c8390e 100644
+--- a/tests/test_transports.py
++++ b/tests/test_transports.py
+@@ -57,7 +57,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
+     async with Client(build_mcp(service)) as client:
+         available = await client.list_tools()
+         assert {tool.name for tool in available} == set(TOOL_NAMES)
+-        assert len(available) == 15
++        assert len(available) == 16
+         empty = await client.call_tool("search_archive", {"query": "science"})
+         assert empty.data == []
+         scraped = await client.call_tool("scrape_url", {"url": ARTICLE_URL, "mode": "static"})
+@@ -92,6 +92,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
+         ("POST", "/api/public-documents/search"),
+         ("POST", "/api/document"),
+         ("POST", "/api/archive/search"),
++        ("POST", "/api/archive/stats"),
+         ("POST", "/api/archive/read"),
+     ],
+ )

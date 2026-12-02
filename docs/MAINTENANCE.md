@@ -33,7 +33,7 @@
 | 저장·FTS·import·새 자료 보호 | `archive.py` | `test_archive.py`, `test_persistent_*import*.py`; 본문·시각·대상 밖 행·FTS 보존 |
 | 긴 응답·필드 구간·경고 누락 | `response_projection.py`, `service.py` | `test_response_projection.py`, `test_archive_response_transports.py`; offset·경고·전체 객체 보존 |
 | 검토 보류가 적용되지 않음 | `review_registry.py`, `reviewed_extractions.json`, `corpus_review_overlay.py` | `test_corpus_review_overlay.py`; 정확한 URL·Markdown SHA256 연결 확인 |
-| MCP 도구 명세·HTTP·터널 | `server.py`, `config.py`, `windows/run-*.ps1` | `test_transports.py`; HTTP 확인과 실제 원격 호출은 [연결 안내](CLOUD_CONNECTION.md) 참조 |
+| MCP 도구 명세·HTTP·터널 | `server.py`, `config.py`, `windows/run-*.ps1` | `test_transports.py`, `scripts/smoke_transports.py`; HTTP 확인과 실제 원격 호출은 [연결 안내](CLOUD_CONNECTION.md) 참조 |
 
 일반 문의·문서 수정 때문에 전체 코퍼스 검사나 외부 요청을 다시 실행하지 않는다.
 변경에 맞는 최소 회귀를 먼저 선택한다. 통과 뒤 추가 검사는 새 실패나 미해결 위험이 있을 때만 넓힌다.
@@ -70,6 +70,7 @@ CI의 코드 revision·운영체제·Python 버전·pass/skip을 남긴다. 자�
 
 ### 서버·터널 수정
 
+- 도구 추가·삭제 시 `TOOL_NAMES`, CLI/REST 연결, 입력 명세, 사용 안내와 도구 개수를 가정한 검사를 함께 찾는다. `scripts/smoke_transports.py`는 별도 합성 보관함으로 실제 STDIO·루프백 HTTP를 검사한다. pytest만 통과했다고 이 진단이 자동 통과한 것은 아니다.
 - 코드 파일 수정은 실행 중인 HTTP·STDIO 서버의 자동 hot reload를 뜻하지 않는다. 프로세스별 시작 revision을 확인한다.
 - 재시작이 필요하면 이 작업의 포트·소유 프로세스를 확인하고 해당 프로세스만 다룬다. 서버·터널을 중복 실행하지 않는다.
 - PowerShell 7(`pwsh`)을 쓰고 HTTP 인증·도구 명세·기존 본문을 확인한 뒤 필요한 원격 클라이언트에서 실제 호출한다.
@@ -103,3 +104,10 @@ CI의 코드 revision·운영체제·Python 버전·pass/skip을 남긴다. 자�
 ```
 
 이 기록만으로 후속 작업을 시작할 수 있어야 한다. 확인한 성공과 아직 남은 일을 구체적으로 적고 재수집·재시험으로 대화 맥락을 복원하려 하지 않는다.
+
+## 인계 자체를 검증하기
+
+[2026-12-02 실험](maintenance-drills/2026-12-02/REPORT.md)에는 이전 대화 없이 수행한 두 모델의 동일 요청·원 제출 패치·독립 검사와 발견한 누락을 보존했다.
+같은 커밋에서 별도 clone·가상환경을 만들고, 요청과 수용 기준을 먼저 고정한 뒤 이전 대화 없이 맡긴다. 운영 `.env`·DB를 복제하지 않으며 작업 중 한쪽에만 힌트를 주지 않는다.
+작성자 시험 외에 독립 수용 검사와 변경에 해당하는 기존 진단을 대조한다. 발견된 실패도 보존하고 필요한 안내를 본 문서에 반영한다. 실험 성공만으로 운영에 병합하거나 모델 전체의 성능 순위를 정하지 않는다.
+인계에는 **과거 운영 검증 / 이번 후보 검증 / 실제 배포 여부**를 구분한다. 과거 CI는 새 변경을 검증하지 않았다고 명시하고, 실패한 검사와 아직 미검증인 경로를 다음 행동과 함께 남긴다.

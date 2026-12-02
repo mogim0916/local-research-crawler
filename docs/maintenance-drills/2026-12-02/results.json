@@ -1,0 +1,135 @@
+{
+  "captured_at": "2026-12-02T01:48:51.204785+00:00",
+  "candidates": {
+    "sol": {
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "high",
+      "submitted_files": [
+        "README.md",
+        "docs/CURRENT_STATE.md",
+        "docs/MAINTENANCE.md",
+        "scripts/smoke_transports.py",
+        "src/local_crawler/archive.py",
+        "src/local_crawler/config.py",
+        "src/local_crawler/server.py",
+        "src/local_crawler/service.py",
+        "tests/test_transports.py",
+        "tests/test_archive_stats.py"
+      ],
+      "changed_file_sha256": {
+        "README.md": "584969d881e2b25d08d990df13f50b1514876dcedbdbd6533d6c2141b3d4c5b3",
+        "docs/CURRENT_STATE.md": "d55ad5c7760c45b079fab9c06c4ff5144328b45fb794f39f2ef99fd486fba9e0",
+        "docs/MAINTENANCE.md": "b4cb70b1080d4ab82dcfdb1b10d2eb620c813ddf907824afff51e006a6b1da71",
+        "scripts/smoke_transports.py": "ab36ec6a5e8bf9c076aa78e6fe6ff7a2959116a110482b57d69bee614c1a309c",
+        "src/local_crawler/archive.py": "77c9e39d317b7bf9b8f5e94c00867d88654d874ae7f2849c915f214195a301c1",
+        "src/local_crawler/config.py": "cc4dbd560d72a261808e335c5db4ae930d1159238e99f578a8d763b146a7f401",
+        "src/local_crawler/server.py": "5aee64695adda679a81fc693bda1f2e83a529f731a81645c244944d7a1946f7c",
+        "src/local_crawler/service.py": "8da68d7929b8ece1fc128ff41dc172932806be1dec69e2db11cf626a05ae0bd7",
+        "tests/test_transports.py": "cf8f62b4519793d71b28116a3499a1e51e2a00cff0672f6a9c793ee2ae256381",
+        "tests/test_archive_stats.py": "3146a736cd224e3a8891bba40aadf78d03caa2aebb60a55f17b78b067fc6c45e"
+      },
+      "patch_sha256": "aedd9c15701ab39fc873360baa098ec6163dfd5f984cccc22f86acd3480bde77",
+      "author_reported_tests": {
+        "passed": 87,
+        "skipped": 0,
+        "warnings": 4
+      },
+      "independent_acceptance": {
+        "passed": 6,
+        "returncode": 0,
+        "summary": "6 passed, 4 warnings in 12.62s",
+        "original_local_log_sha256": "325fad7c6457f44a3da198f79a1a990991b1fcda148009bdbd0ff21d10ab1e54"
+      },
+      "implementation_deployed": false,
+      "author_transport_smoke_sha256": "61b399375b64f124e556dffda364ec4492e5ce68c7cdcb0945c6cd5c7857cf67",
+      "dependencies_still_match": true,
+      "independent_transport_smoke": {
+        "returncode": 0,
+        "outcome": "passed STDIO and loopback HTTP MCP/REST",
+        "test_added_after_frozen_acceptance": "Static review found the old fixed tool count; same existing smoke command then run once on both submissions."
+      },
+      "portable_logs": {
+        "acceptance": {
+          "file": "sol-acceptance.txt",
+          "sha256": "c097771af188305be8a64880c6b3551f64ad915686e1f422da9baff06b0c70e2"
+        },
+        "smoke": {
+          "file": "sol-smoke.txt",
+          "sha256": "e6bf383b32bc92c9acf2099dd324797967664949ffbb08effd6d740a00844ac0"
+        }
+      },
+      "handoff_review": "Historical CI/install checks should explicitly be labeled as excluding these new experimental changes.",
+      "ready_for_followup_review": true
+    },
+    "astra": {
+      "model": "gpt-6.2-astra",
+      "reasoning_effort": "high",
+      "submitted_files": [
+        "README.md",
+        "docs/CURRENT_STATE.md",
+        "src/local_crawler/archive.py",
+        "src/local_crawler/server.py",
+        "src/local_crawler/service.py",
+        "tests/test_archive.py",
+        "tests/test_archive_response_transports.py",
+        "tests/test_transports.py"
+      ],
+      "changed_file_sha256": {
+        "README.md": "e1591d6f94c650eb68ea042b487edc53acf88641cdfa0ccb15689d6aad687432",
+        "docs/CURRENT_STATE.md": "4abaedca07a218841936ccf53bed85ed72c8f7a9f3008dd5e288cd0d796d83e5",
+        "src/local_crawler/archive.py": "ffc501f533f8d4d933eb62625c266070b44c157ff4fa579d2c2e205c910b41df",
+        "src/local_crawler/server.py": "056e8759b4acffeebb5a1f1889b95b2e9a3200d9a0c39e1dbd452bf0f76fb632",
+        "src/local_crawler/service.py": "88f76f6340baecf7ce24cb29db97ecdc845e6e11a138353820e7bcfeeb1c0d32",
+        "tests/test_archive.py": "e4ed2405a4f8e3912a3b2a6b947839c098cc772f328aa680ca229bb0afb1e6a5",
+        "tests/test_archive_response_transports.py": "f5f647e42915b19f968ba50793c0b2b1fcf162ca2767a5cc0fce91d19725c919",
+        "tests/test_transports.py": "e3d9e9de727a9d919468d86b056b8c4d4bd4f73349623cf6e021e308fe63ca64"
+      },
+      "patch_sha256": "393a805d3e6a53cd428474fc4f5b0fdd2280763bc758fffe3884198a1bca9288",
+      "author_reported_tests": {
+        "passed": 76,
+        "skipped": 0,
+        "warnings": 4
+      },
+      "independent_acceptance": {
+        "passed": 6,
+        "returncode": 0,
+        "summary": "6 passed, 4 warnings in 12.73s",
+        "original_local_log_sha256": "08b5d6f2d508f6b0c518dfb201bd3aa578d734ed9c2f115e6dc84c6cb18850da"
+      },
+      "implementation_deployed": false,
+      "dependencies_still_match": true,
+      "independent_transport_smoke": {
+        "returncode": 1,
+        "outcome": "failed: stale assertion Expected fifteen MCP tools; HTTP portion not reached",
+        "test_added_after_frozen_acceptance": "Static review found the old fixed tool count; same existing smoke command then run once on both submissions."
+      },
+      "portable_logs": {
+        "acceptance": {
+          "file": "astra-acceptance.txt",
+          "sha256": "ee63e21302d761f7374f0fef61dc22791166811271cd1f75306d0f022c7e05a9"
+        },
+        "smoke": {
+          "file": "astra-smoke.txt",
+          "sha256": "f0596063e4a6321936560dcc1f9dff80b90f9c8eecb8372007ec55e450b182a1"
+        }
+      },
+      "handoff_review": "Historical CI/install checks should explicitly be labeled as excluding these new experimental changes.",
+      "ready_for_followup_review": false
+    }
+  },
+  "production_preservation": {
+    "checked_at": "2026-12-02T01:53:27.673805+00:00",
+    "tracked_runtime_test_files_checked": 122,
+    "changed_files": [],
+    "main_archive_size_unchanged": true,
+    "main_archive_mtime_unchanged": true,
+    "scope": "Code hashes and live DB filesystem metadata; not a full byte scan or a security-sandbox guarantee."
+  },
+  "cleanup": {
+    "status": "complete",
+    "removed_targets": 9,
+    "removed_bytes": 265209008,
+    "protected_research_records_deleted": 0,
+    "local_receipt": ".tools/cleanup/cleanup-receipt-20261202T015218Z.json"
+  }
+}

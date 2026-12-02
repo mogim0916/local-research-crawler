@@ -1,0 +1,30 @@
+<experiment-root>\astra\venv\Lib\site-packages\fastmcp\server\auth\providers\jwt.py:10: AuthlibDeprecationWarning: authlib.jose module is deprecated, please use joserfc instead.
+It will be compatible before version 2.0.0.
+  from authlib.jose import JsonWebKey, JsonWebToken
+<experiment-root>\astra\venv\Lib\site-packages\authlib\integrations\httpx_client\assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.
+  from ._compat import httpx2
+<experiment-root>\astra\venv\Lib\site-packages\urllib3\contrib\socks.py:50: DependencyWarning: SOCKS support in urllib3 requires the installation of optional dependencies: specifically, PySocks.  For more information, see https://urllib3.readthedocs.io/en/latest/advanced-usage.html#socks-proxies
+  warnings.warn(
+Traceback (most recent call last):
+  File "<experiment-root>\astra\repo\scripts\smoke_transports.py", line 398, in <module>
+    main()
+  File "<experiment-root>\astra\repo\scripts\smoke_transports.py", line 380, in main
+    report = asyncio.run(run())
+             ^^^^^^^^^^^^^^^^^^
+  File "<user-profile>\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "<user-profile>\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<user-profile>\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "<experiment-root>\astra\repo\scripts\smoke_transports.py", line 357, in run
+    stdio_report = await stdio_check(command, outside, env)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<experiment-root>\astra\repo\scripts\smoke_transports.py", line 142, in stdio_check
+    require(len(names) == 15, "Expected fifteen MCP tools")
+  File "<experiment-root>\astra\repo\scripts\smoke_transports.py", line 40, in require
+    raise AssertionError(message)
+AssertionError: Expected fifteen MCP tools
