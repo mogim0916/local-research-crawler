@@ -7,3 +7,5 @@
 *.ps1 text eol=lf
 # Preserve source whitespace and bytes in extraction regression inputs.
 tests/fixtures/*.html -text -whitespace
+# Retain hashed experiment evidence and the significant whitespace in saved patches.
+docs/maintenance-drills/** -text -whitespace
