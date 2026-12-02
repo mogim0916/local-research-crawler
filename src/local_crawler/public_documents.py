@@ -23,6 +23,7 @@ from .providers.pubmed import _RequestGate
 
 WORLDBANK_API = "https://search.worldbank.org/api/v3/wds"
 FEDERAL_REGISTER_API = "https://www.federalregister.gov/api/v1/documents.json"
+_FR_UNBLOCK_HOST = "unblock.federalregister.gov"
 _WB_GATE = _RequestGate(1.0)
 _FR_GATE = _RequestGate(1.0)
 _MAX_JSON_BYTES = 5 * 1024 * 1024
@@ -182,6 +183,14 @@ async def _json(fetcher, endpoint, params, gate, result):
             raise ValueError("Expected a JSON object")
         return payload
     except CrawlerNetworkError as exc:
+        if (urlsplit(exc.url).hostname or "").lower() == _FR_UNBLOCK_HOST:
+            # Cloud/datacenter IPs are redirected to the unblock page; say so instead of a scope error.
+            result.update(status="error")
+            result["errors"].append({"provider": result["source_engine"], "code": "blocked_by_source",
+                                     "status_code": None, "retryable": False})
+            result["warnings"].append("The source redirected to its unblock page (automated access from "
+                                      "this network is blocked); this is not an empty result set.")
+            return None
         code = exc.status_code if type(exc.status_code) is int else None
         reason = "rate_limited" if code == 429 else "http_error" if code else "network_error"
         result.update(status="error")

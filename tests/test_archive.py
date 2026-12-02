@@ -186,3 +186,84 @@ def test_archive_can_be_used_from_worker_threads(archive):
     assert len(archive.search("미분", 50)) == 12
     # A newly constructed instance sees the same persisted database.
     assert len(Archive(archive.path).search("미분", 50)) == 12
+
+
+def _titled(url, title, text):
+    document = page(url, text)
+    document["title"] = title
+    return document
+
+
+def test_prefix_fallback_finds_korean_particles_and_inflections(archive):
+    archive.save(_titled("https://example.com/a", "전두엽과 기억", "배경 설명"))
+    archive.save(page("https://example.com/b", "연구는 전두엽이 판단을 돕는다고 본다"))
+    archive.save(page("https://example.com/c", "공리주의적 접근과 도덕 판단"))
+    archive.save(page("https://example.com/d", "Researchers' notes on memory"))
+    for query, urls in [("전두엽", {"https://example.com/a", "https://example.com/b"}),
+                        ("공리주의", {"https://example.com/c"}),
+                        ("researcher", {"https://example.com/d"})]:
+        results = archive.search(query)
+        assert {result["url"] for result in results} == urls
+        assert {result["match"] for result in results} == {"prefix"}
+
+
+def test_exact_matches_come_first_and_are_not_duplicated(archive):
+    archive.save(page("https://example.com/prefix", "전두엽이 활동한다"))
+    archive.save(page("https://example.com/exact", "전두엽 연구"))
+    results = archive.search("전두엽")
+    assert [(r["url"], r["match"]) for r in results] == [
+        ("https://example.com/exact", "exact"), ("https://example.com/prefix", "prefix")]
+    # Exact-only results never trigger duplicates or a prefix label.
+    assert [r["match"] for r in archive.search("전두엽 연구")] == ["exact"]
+
+
+def test_prefix_fallback_applies_per_term_in_multi_term_and(archive):
+    archive.save(page("https://example.com/a", "전두엽이 도덕 판단을 돕는다"))
+    archive.save(page("https://example.com/b", "전두엽이 기억을 돕는다"))
+    results = archive.search("전두엽 도덕")
+    assert [(r["url"], r["match"]) for r in results] == [("https://example.com/a", "prefix")]
+    # A term that does not qualify (short Latin) must still match whole words only.
+    archive.save(page("https://example.com/c", "AIdriven systems and 전두엽이"))
+    assert archive.search("전두엽 ai") == []
+
+
+def test_limit_is_respected_across_exact_and_prefix_phases(archive):
+    for index in range(3):
+        archive.save(page(f"https://example.com/exact{index}", "공통 검색"))
+        archive.save(page(f"https://example.com/prefix{index}", "공통의 검색"))
+    results = archive.search("공통", limit=4)
+    assert [r["match"] for r in results] == ["exact"] * 3 + ["prefix"]
+    assert len({r["url"] for r in results}) == 4
+    assert len(archive.search("공통", limit=50)) == 6
+    assert [r["match"] for r in archive.search("공통", limit=3)] == ["exact"] * 3
+
+
+def test_prefix_fallback_keeps_operator_like_input_neutral(archive):
+    archive.save(page("https://example.com/a", "NEAR OR 전두엽이 title x"))
+    # `*` and operators in user input are stripped to literal words; never a prefix wildcard.
+    for query in ["NEAR OR *", '"a" OR b*', "title:x", "abcd* OR", '전두엽* NEAR(a b)', "전두엽\" OR \"x"]:
+        results = archive.search(query)
+        assert all(r["match"] in {"exact", "prefix"} for r in results)
+    assert archive.search('"a" OR b*') == []
+    assert archive.search("전두엽* OR 없는단어") == []
+    assert [r["match"] for r in archive.search("title:x")] == ["exact"]
+    # `ab*` is just the short word `ab`, not a wildcard for `abcdef`.
+    archive.save(page("https://example.com/b", "abcdef"))
+    assert archive.search("ab*") == []
+    assert archive.search("ab") == []
+
+
+def test_short_non_hangul_terms_do_not_use_prefix_matching(archive):
+    archive.save(page("https://example.com/a", "air aircraft aisle"))
+    assert archive.search("ai") == []
+    assert archive.search("air") != []  # exact whole-word match is unaffected
+    assert [r["match"] for r in archive.search("aircr")] == ["prefix"]
+    assert archive.search("ais") == []
+
+
+def test_two_character_korean_terms_qualify_for_prefix(archive):
+    archive.save(page("https://example.com/a", "도덕적 판단"))
+    results = archive.search("도덕")
+    assert [(r["url"], r["match"]) for r in results] == [("https://example.com/a", "prefix")]
+    # One Hangul character is still too broad.
+    assert archive.search("도") == []

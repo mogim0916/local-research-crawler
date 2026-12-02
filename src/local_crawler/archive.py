@@ -24,6 +24,15 @@ _INSERT_PAGE = """
 _INSERT_FTS = "INSERT INTO archive_fts (url, title, markdown) VALUES (?, ?, ?)"
 
 
+_HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
+
+
+def _allows_prefix(term: str) -> bool:
+    """Short Latin words would match too broadly, but one Hangul syllable of
+    stem plus a particle is already specific, so Hangul needs only 2 characters."""
+    return len(term) >= (2 if _HANGUL.search(term) else 4)
+
+
 def _archive_fetched_at(fetched_at: float | None) -> float:
     if fetched_at is None:
         fetched_at = time.time()
@@ -293,7 +302,17 @@ class Archive:
         return count
 
     def search(self, query: str, limit: int = 10) -> list[dict]:
-        """Search literal words with AND semantics, never raw FTS query syntax."""
+        """Search literal words with AND semantics, never raw FTS query syntax.
+
+        The index keeps Korean particles and endings attached to words (the
+        `unicode61` tokenizer does not split them), so a search runs in two
+        phases. Phase 1 matches whole words and tags results `"match": "exact"`.
+        If that leaves room under `limit`, phase 2 retries with prefix matching
+        for terms that are long enough (any Hangul term of 2+ characters,
+        otherwise 4+ characters) so `전두엽` finds `전두엽이` and `researcher`
+        finds `Researchers`. Those extra results come after all exact ones,
+        never repeat a URL, and are tagged `"match": "prefix"`.
+        """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
             raise ValueError("limit must be an integer from 1 to 50.")
         if not isinstance(query, str) or len(query) > 512:
@@ -305,27 +324,50 @@ class Archive:
             raise ValueError("query must contain at most 32 words.")
         # Quotes neutralize FTS operators (OR, NEAR, NOT, etc.). Removing
         # punctuation before quoting also makes arbitrary user prose safe.
-        expression = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
+        quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT p.url, p.title, p.published_at, p.engine,
-                    json_extract(p.payload, '$.title_provenance') AS title_provenance,
-                    json_extract(p.payload, '$.quality') AS quality_json,
-                    json_extract(p.payload, '$.warnings') AS warnings_json,
-                    snippet(archive_fts, 2, '[', ']', '…', 32) AS excerpt
-                FROM archive_fts
-                JOIN archive_pages AS p ON p.url = archive_fts.url
-                WHERE archive_fts MATCH ?
-                ORDER BY bm25(archive_fts, 0.0, 5.0, 1.0), p.url
-                LIMIT ?
-                """,
-                (expression, limit),
-            ).fetchall()
+            results = self._search_rows(connection, " AND ".join(quoted), limit, (), "exact")
+            if len(results) < limit and any(_allows_prefix(term) for term in terms):
+                # The star is appended by code outside the quotes, so user input
+                # can never contribute a `*` or any other FTS operator.
+                expression = " AND ".join(
+                    f"{phrase}*" if _allows_prefix(term) else phrase
+                    for term, phrase in zip(terms, quoted)
+                )
+                results += self._search_rows(
+                    connection, expression, limit - len(results),
+                    tuple(result["url"] for result in results), "prefix",
+                )
+        return results
+
+    @staticmethod
+    def _search_rows(connection, expression, limit, exclude_urls, match):
+        # Infix matches inside Korean compounds (`전전두피질` within
+        # `복내측전전두피질`) are intentionally out of scope: they would need a
+        # trigram index and a migration of the operator's live archive.
+        exclusion = ""
+        if exclude_urls:
+            exclusion = f"AND archive_fts.url NOT IN ({','.join('?' * len(exclude_urls))})"
+        rows = connection.execute(
+            f"""
+            SELECT p.url, p.title, p.published_at, p.engine,
+                json_extract(p.payload, '$.title_provenance') AS title_provenance,
+                json_extract(p.payload, '$.quality') AS quality_json,
+                json_extract(p.payload, '$.warnings') AS warnings_json,
+                snippet(archive_fts, 2, '[', ']', '…', 32) AS excerpt
+            FROM archive_fts
+            JOIN archive_pages AS p ON p.url = archive_fts.url
+            WHERE archive_fts MATCH ? {exclusion}
+            ORDER BY bm25(archive_fts, 0.0, 5.0, 1.0), p.url
+            LIMIT ?
+            """,
+            (expression, *exclude_urls, limit),
+        ).fetchall()
         results = []
         for row in rows:
             result = dict(row)
             result["quality"] = json.loads(result.pop("quality_json") or "null")
             result["warnings"] = json.loads(result.pop("warnings_json") or "[]")
+            result["match"] = match
             results.append(result)
         return results

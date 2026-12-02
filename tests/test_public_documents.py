@@ -240,3 +240,18 @@ async def test_client_paging_limit_does_not_claim_no_more_results():
 
 def test_invalid_timestamp_not_reduced_to_plausible_date():
     assert public._date("2010-12-01T99:00:00Z") is None
+
+
+async def test_federal_register_unblock_redirect_is_reported_as_blocked_by_source():
+    # CrawlerNetworkError.url carries the redirect target that left the API scope.
+    scope_error = CrawlerNetworkError("URL or redirect left the requested crawl scope.",
+                                      url="https://unblock.federalregister.gov/")
+    value = await public.FederalRegister(Fetcher(scope_error)).search("education")
+    assert value["status"] == "error" and value["results"] == []
+    assert value["errors"] == [{"provider": "federalregister", "code": "blocked_by_source",
+                                "status_code": None, "retryable": False}]
+    assert "unblock" in " ".join(value["warnings"]) and "not an empty result" in " ".join(value["warnings"])
+    # An ordinary scope error keeps the generic network_error code.
+    other = CrawlerNetworkError("URL or redirect left the requested crawl scope.", url="https://example.com/")
+    value = await public.FederalRegister(Fetcher(other)).search("education")
+    assert value["errors"][0]["code"] == "network_error"

@@ -291,6 +291,12 @@ def _authors(root, meta) -> list[str]:
 
 
 def _check_interstitial(root, url: str) -> None:
+    if (urlsplit(url).hostname or "").lower() == "unblock.federalregister.gov":
+        # Cloud/datacenter networks are redirected here instead of to the document.
+        raise ExtractionError(
+            "The Federal Register redirected to its unblock page (automated access from this network "
+            "is blocked); no document was extracted. Try the govinfo.gov PDF listed in fulltext_urls "
+            "or another network.")
     title = _SPACE.sub(" ", " ".join(root.xpath("//title/text()"))).strip().lower()
     visible = _text(root)[:20_000]
     challenge = bool(root.xpath('//*[@id="challenge-form" or starts-with(@id,"cf-chl-")]'
@@ -1194,6 +1200,11 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     except (etree.ParserError, ValueError) as exc:
         raise ExtractionError("HTML could not be parsed.") from exc
     _check_interstitial(root, url)
+    if (urlsplit(url).hostname or "").lower() == "journals.plos.org":
+        # The thumbnail carousel renders as an empty "Figures" heading; drop only that heading and
+        # keep the carousel images so the image inventory (and its "Figure N" alt text) is unchanged.
+        for heading in root.xpath('//*[@id="figure-carousel-section"]/h2'):
+            heading.drop_tree()
     scholarly_landing = classify_scholarly_landing(root, url)
     meta = trafilatura.extract_metadata(decoded, default_url=url)
     titles = _meta_values(root, {"citation_title"})
