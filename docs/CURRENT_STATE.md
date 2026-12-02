@@ -36,6 +36,13 @@
 | 설치·이전 검증 | `.tools/github/repository-delivery-20261202.json` |
 | 상세 운영 문서의 보존본 | `.tools/repository-originals-20261202/` |
 
+## 2026-12-02 클라우드 점검 (브랜치 `claude/eager-ramanujan-xjhc14`)
+
+- **변경:** ① PDF form XObject 한도를 pypdf 기본값(쪽당 5,000회·스트림 200만 토큰)으로 맞추고, 반복 form 파싱을 문서당 32 MiB로 제한했다. 기존 200회 한도는 표본 arXiv 논문 7편 중 4편(1406.2661·1706.03762·2010.11929·2106.09685)을 통째로 거부했고, 3KB 악성 PDF가 단일 파서 세마포어를 10분 넘게 점유했다(수정 후 약 29초 내 명확한 실패). ② 남은 robots 대기가 총 요청 한도(20초) 이상이면 요청을 보내지 않고 원인·재시도 안내로 즉시 실패한다(PLOS `Crawl-delay: 30`에서 항상 오해성 시간 초과였음). ③ trafilatura가 `authority-control` 등에서 추정한 가짜 저자(위키백과 "Authority control databases GND")를 제거한다.
+- **검증:** 클라우드 Linux/Python 3.13에서 ruff 통과, pytest **1,349 passed, 42 skipped**(새 회귀 5개 포함), `scripts/smoke_transports.py` 통과. 프록시 경유 실측(DNS 고정은 시험용으로 우회): Crossref·OpenAlex·Europe PMC·arXiv 검색, DOI→PMC JATS 읽기, arXiv PDF 읽기, World Bank·Federal Register 검색, OCW `discover_resources`·`crawl_docs`. skip된 원문 회귀와 Windows는 미검증이다.
+- **운영·자료:** 운영 보관함·실행 서버는 건드리지 않았고 main 미반영이다. 반영 시 서버 재시작이 필요하다. 기존 보관 행의 잘못된 `authors`는 재수집 전까지 남는다.
+- **남은 일(제안, 미구현):** 한국어 FTS가 조사 붙은 어형을 못 찾음(`전두엽`↛`전두엽이`, 접두 검색 등 검토). `read_paper` PDF 보관 제목이 파일명(`1706.03762v7`)으로 남음. arxiv.org `Crawl-delay: 15` 때문에 PDF당 약 16초이며 다운로드엔 약 5초만 남음. 10 MiB 다운로드 한도(예: 2112.10752 40.8MB)는 환경변수로 조정 불가. Europe PMC 지연 시 resolve가 직렬 게이트로 약 40초까지 늘어남. 프록시 전용 네트워크에서는 DNS 고정 설계상 동작하지 않고 `doctor`가 이를 알리지 않음.
+
 ## 다음 작업
 
 새 요청의 범위에 맞춰 [유지보수 안내](MAINTENANCE.md)에서 진입점을 찾는다. 자동 시작·별도 서버 배포·추가 형식은 후속 후보이며 자동 실행할 작업 목록이 아니다. 현재 문서 정리는 운영 기능이나 배포를 바꾸지 않았다.

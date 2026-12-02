@@ -337,7 +337,17 @@ class SafeFetcher:
         authenticated_failure = None
         try:
             async with state.request_lock:
-                await asyncio.sleep(max(0.0, state.next_request - time.monotonic()))
+                wait = max(0.0, state.next_request - time.monotonic())
+                if wait >= self.timeout:
+                    # A robots Crawl-delay at or above the total limit would only
+                    # sleep into a generic timeout. Keep the host's pacing slot.
+                    raise CrawlerNetworkError(
+                        f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
+                        f"request, longer than the {self.timeout:g}s request limit. "
+                        "Retry after that delay; the request was not sent.",
+                        url=url,
+                    )
+                await asyncio.sleep(wait)
                 async with self._semaphore:
                     policy = self._robots.get(_origin(url))
                     delay = max(self.interval, policy.delay if policy else 0.0)

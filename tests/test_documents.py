@@ -100,30 +100,31 @@ def test_pdf_compressed_stream_limit_restores_configuration(monkeypatch):
     assert len(PdfReader(BytesIO(buffer.getvalue())).pages[0].get_contents().get_data()) > 64
 
 
-def make_form_pdf(invocations: int) -> bytes:
-    writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf("Page prefix"))))
-    page = writer.pages[0]
-    form = DecodedStreamObject()
-    form.update({NameObject("/Type"): NameObject("/XObject"),
-                 NameObject("/Subtype"): NameObject("/Form"),
-                 NameObject("/BBox"): ArrayObject([NumberObject(v) for v in [0, 0, 612, 792]]),
-                 NameObject("/Resources"): page["/Resources"]})
-    form.set_data(b"BT /F1 12 Tf 72 700 Td (Repeated form text) Tj ET")
-    form_ref = writer._add_object(form)
-    page[NameObject("/Resources")] = DictionaryObject({
-        **page["/Resources"],
-        NameObject("/XObject"): DictionaryObject({NameObject("/Form1"): form_ref}),
-    })
-    stream = DecodedStreamObject()
-    stream.set_data(page.get_contents().get_data() + b"\n/Form1 Do" * invocations)
-    page[NameObject("/Contents")] = stream
+def make_form_pdf(invocations: int, *, pages: int = 1, padding: int = 0) -> bytes:
+    """Each page draws one shared-per-page form; padding adds inert graphics operators."""
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf(*["Page prefix"] * pages))))
+    for page in writer.pages:
+        form = DecodedStreamObject()
+        form.update({NameObject("/Type"): NameObject("/XObject"),
+                     NameObject("/Subtype"): NameObject("/Form"),
+                     NameObject("/BBox"): ArrayObject([NumberObject(v) for v in [0, 0, 612, 792]]),
+                     NameObject("/Resources"): page["/Resources"]})
+        form.set_data(b"BT /F1 12 Tf 72 700 Td (Repeated form text) Tj ET" + b"\nq Q" * padding)
+        form_ref = writer._add_object(form)
+        page[NameObject("/Resources")] = DictionaryObject({
+            **page["/Resources"],
+            NameObject("/XObject"): DictionaryObject({NameObject("/Form1"): form_ref}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(page.get_contents().get_data() + b"\n/Form1 Do" * invocations)
+        page[NameObject("/Contents")] = stream
     buffer = BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
 
 
 def test_pdf_form_limit_rejects_partial_text_even_when_logging_disabled(monkeypatch):
-    content = make_form_pdf(201)
+    content = make_form_pdf(documents.MAX_PDF_FORM_INVOCATIONS_PER_PAGE + 1)
     monkeypatch.setattr(logging.getLogger("pypdf._page"), "disabled", True)
     # The public parser returns text after dropping the final form; the crawler
     # must reject this result instead of counting it as a complete document.
@@ -136,7 +137,8 @@ def test_pdf_form_limit_rejects_partial_text_even_when_logging_disabled(monkeypa
 
 
 def test_pdf_form_boundary_matches_public_parser_and_concurrent_failure_is_isolated():
-    good, limited = make_form_pdf(200), make_form_pdf(201)
+    cap = documents.MAX_PDF_FORM_INVOCATIONS_PER_PAGE
+    good, limited = make_form_pdf(cap), make_form_pdf(cap + 1)
     expected = PdfReader(BytesIO(good)).pages[0].extract_text().strip()
     with ThreadPoolExecutor(max_workers=2) as executor:
         failed = executor.submit(parse_document_bytes, limited, ".pdf")
@@ -145,7 +147,38 @@ def test_pdf_form_boundary_matches_public_parser_and_concurrent_failure_is_isola
             failed.result()
         result = successful.result()
     assert result["markdown"] == f"## Page 1\n\n{expected}"
-    assert result["markdown"].count("Repeated form text") == 200
+    assert result["markdown"].count("Repeated form text") == cap
+
+
+def test_pdf_figure_scale_form_count_is_readable():
+    # Real papers draw attention maps and plots as ~1,000 small forms per page;
+    # the former 200-form cap rejected those documents entirely.
+    result = parse_document_bytes(make_form_pdf(1200), ".pdf")
+    assert result["markdown"].count("Repeated form text") == 1200
+
+
+def test_pdf_repeated_heavy_form_is_bounded_per_document(monkeypatch):
+    # pypdf re-parses a form at every invocation. Each page stays under the
+    # per-page count cap, but the second page exhausts the document budget.
+    content = make_form_pdf(4, pages=2, padding=200)
+    form_bytes = len(PdfReader(BytesIO(content)).pages[0]["/Resources"]["/XObject"]["/Form1"].get_data())
+    monkeypatch.setattr(documents, "MAX_PDF_FORM_PARSE_BYTES", form_bytes * 6)
+    parsed = []
+    original = documents._extract_pdf_page
+
+    def counting(page, number, budget):
+        try:
+            return original(page, number, budget)
+        finally:
+            parsed.append((number, budget.parsed_bytes))
+
+    monkeypatch.setattr(documents, "_extract_pdf_page", counting)
+    with pytest.raises(DocumentParseError, match="page 2: form XObject content exceeds"):
+        parse_document_bytes(content, ".pdf")
+    # Counting stops at the first form beyond the budget; nothing is parsed after it.
+    assert parsed == [(1, form_bytes * 4), (2, form_bytes * 7)]
+    monkeypatch.setattr(documents, "MAX_PDF_FORM_PARSE_BYTES", form_bytes * 8)
+    assert parse_document_bytes(content, ".pdf")["markdown"].count("Repeated form text") == 8
 
 
 def test_pdf_nested_form_decoder_limit_cannot_silently_drop_text(monkeypatch):

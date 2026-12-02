@@ -254,13 +254,40 @@ def _publication_dates_compatible(first: str, second: str) -> bool:
         return first == second
 
 
+# Trafilatura's generic byline markers match class/id substrings, so markers
+# such as Wikipedia's "authority-control" navbox become an author.
+_AUTHOR_PREFIX_WORD = re.compile(r"author(?=i[stz])", re.I)
+
+
+def _heuristic_author(root, author: str) -> str | None:
+    """Recheck a byline guess without words like authority/authorize as markers."""
+    def marked(node) -> bool:
+        return isinstance(node.tag, str) and any(
+            _AUTHOR_PREFIX_WORD.search(node.get(attribute, "")) for attribute in ("class", "id"))
+
+    if not any(marked(node) for node in root.iter()):
+        return author
+    from trafilatura.metadata import extract_author
+
+    if extract_author(root) != author:
+        return author  # Metadata or JSON-LD supplied it, not the byline heuristic.
+    clean = copy.deepcopy(root)
+    for node in clean.iter():
+        if marked(node):
+            for attribute in ("class", "id"):
+                if value := node.get(attribute):
+                    node.set(attribute, _AUTHOR_PREFIX_WORD.sub("auth-", value))
+    return extract_author(clean)
+
+
 def _authors(root, meta) -> list[str]:
     explicit = _meta_values(root, {"citation_author"})
     if not explicit:
         explicit = _meta_values(root, {"author", "article:author", "dc.creator"})
     if explicit:
         return list(dict.fromkeys(value for _, value in explicit))[:50]
-    return [meta.author] if meta and meta.author else []
+    author = _heuristic_author(root, meta.author) if meta and meta.author else None
+    return [author] if author else []
 
 
 def _check_interstitial(root, url: str) -> None:

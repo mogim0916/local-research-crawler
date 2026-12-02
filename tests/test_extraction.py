@@ -39,6 +39,28 @@ def test_citation_authors_are_preferred_and_unique_without_loss():
     assert result["title"] == "Paper title"
 
 
+AUTHORITY_NAVBOX = ('<div role="navigation" class="navbox authority-control">'
+                    '<div class="navbox-title">Authority control databases</div>'
+                    '<ul><li>National</li><li>GND</li></ul></div>')
+
+
+def test_authority_control_navbox_is_not_a_byline():
+    # Observed on Wikipedia: trafilatura matched "author" inside "authority-control".
+    raw = document(f"<main><h1>Web crawler</h1><p>{ARTICLE}</p>{AUTHORITY_NAVBOX}</main>")
+    assert extract_html_page(raw, "https://en.wikipedia.org/wiki/Web_crawler")["authors"] == []
+
+
+def test_visible_byline_survives_authority_marker_recheck():
+    body = (f'<article><h1>Web crawler</h1><p class="author">Jane Researcher</p><p>{ARTICLE}</p>'
+            f"{AUTHORITY_NAVBOX}</article>")
+    result = extract_html_page(document(body), "https://example.com/article")
+    assert result["authors"] == ["Jane Researcher"]
+    json_ld = ('<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", '
+               '"author": {"@type": "Person", "name": "Ada Example"}}</script>')
+    raw = document(f"<main><p>{ARTICLE}</p>{AUTHORITY_NAVBOX}</main>", json_ld)
+    assert extract_html_page(raw, "https://example.com/ld")["authors"] == ["Ada Example"]
+
+
 def test_footer_url_and_modified_dates_are_never_publication_dates():
     head = '<meta property="article:modified_time" content="2026-11-30">'
     raw = document(f"<article><p>{ARTICLE}</p></article><footer>Copyright 2026-11-30</footer>", head)

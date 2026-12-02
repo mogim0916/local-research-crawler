@@ -205,6 +205,28 @@ async def test_robots_cache_single_flight_and_ttl():
         assert robots_requests == 2
 
 
+@pytest.mark.asyncio
+async def test_crawl_delay_beyond_total_limit_fails_fast_and_keeps_pacing():
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nCrawl-delay: 0.6\n")
+        return httpx.Response(200, text="ok")
+
+    async with make_fetcher(handler, timeout=0.4) as fetcher:
+        started = time.monotonic()
+        # Sleeping 0.6s would only end in a generic total-time error.
+        with pytest.raises(CrawlerNetworkError, match=r"asks for a 1s wait.*request was not sent"):
+            await fetcher.fetch("https://example.com/article")
+        assert time.monotonic() - started < 0.3
+        assert requests == ["/robots.txt"]
+        await asyncio.sleep(0.65)
+        result = await fetcher.fetch("https://example.com/article")
+    assert result.content == b"ok" and requests == ["/robots.txt", "/article"]
+
+
 class ChunkStream(httpx.AsyncByteStream):
     def __init__(self, chunks):
         self.chunks = chunks
