@@ -97,9 +97,15 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다.
 
+`search_archive`는 낱말 전체가 일치하는 결과를 먼저 보여 주고, 남는 자리를 접두 일치로 채웁니다. 그래서 `전두엽`으로 “전두엽이”를 찾을 수 있으며 각 결과의 `match`가 `exact`·`prefix`를 구분합니다. 합성어 중간(“복내측전전두피질” 속 `전전두피질`)은 찾지 않습니다.
+
+사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
+
 ## 설정과 자료 이동
 
-`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+
+`CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. 큰 PDF를 읽을 때만 늘리세요. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시를 쓰지 않으므로, 프록시로만 외부에 나갈 수 있는 네트워크에서는 동작하지 않습니다.
 
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
@@ -118,6 +124,6 @@ GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 
 
 ## 추출의 한계
 
-HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, JS 브라우저 렌더링, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어 기준이며 의미 검색이나 한국어 형태소 분석을 제공하지 않습니다.
+HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, JS 브라우저 렌더링, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
 
 확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.

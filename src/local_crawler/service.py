@@ -206,7 +206,10 @@ class CrawlerService:
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",
                           limit: int = 8, fetch_body: bool = True) -> dict:
-        """Find current news articles using search and configured RSS; optionally archive bodies."""
+        """Find current news articles using search and configured RSS; optionally archive bodies.
+
+        status and sources tell a failed engine apart from an empty result.
+        """
         return await self.news.search(query, time_range, limit, fetch_body)
 
     async def search_web(
@@ -458,7 +461,11 @@ class CrawlerService:
                              *warnings_extra]}
 
     def search_archive(self, query: str, limit: int = 10) -> list[dict]:
-        """Search saved text offline with FTS5; return source links, excerpts and extraction warnings."""
+        """Search saved text offline with FTS5; return source links, excerpts and extraction warnings.
+
+        Whole-word matches come first, then prefix matches that tolerate Korean particles and
+        endings; each result is marked `match`. Substrings inside compound words are not matched.
+        """
         return self.archive.search(query, limit)
 
     def list_sources(self, topic: str = "", limit: int = 20, offset: int = 0) -> dict:
