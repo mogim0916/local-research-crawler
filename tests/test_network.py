@@ -568,8 +568,37 @@ async def test_per_domain_spacing_and_global_concurrency():
         urls = ["https://example.com/a", "https://example.com/b", "https://other.example/a", "https://third.example/a"]
         await asyncio.gather(*(fetcher.fetch(url, respect_robots=False) for url in urls))
     same_host = [stamp for host, stamp in starts if host == "example.com"]
-    assert same_host[1] - same_host[0] >= 0.025
+    # time.monotonic() is quantized (~15.6 ms on Windows), so allow one tick of slack.
+    slack = max(0.005, time.get_clock_info("monotonic").resolution)
+    assert same_host[1] - same_host[0] >= 0.03 - slack
     assert peak == 2
+
+
+@pytest.mark.asyncio
+async def test_host_pacing_survives_early_sleep_wakeups(monkeypatch):
+    # Windows' loop clock resolution lets asyncio.sleep return before time.monotonic()
+    # reaches the target; simulate that by waking at half the requested delay.
+    real_sleep = asyncio.sleep
+    sleeps = []
+
+    async def early_sleep(delay, *args):
+        sleeps.append(delay)
+        await real_sleep(delay / 2 if delay > 0 else delay)
+
+    starts = []
+
+    def handler(request):
+        starts.append(time.monotonic())
+        return httpx.Response(200, text="ok")
+
+    async with make_fetcher(handler, interval=0.2) as fetcher:
+        await fetcher.fetch("https://example.com/a", respect_robots=False)
+        next_request = fetcher._host_state("example.com").next_request
+        monkeypatch.setattr(asyncio, "sleep", early_sleep)
+        await fetcher.fetch("https://example.com/b", respect_robots=False)
+    assert len(starts) == 2
+    assert any(delay > 0 for delay in sleeps)
+    assert starts[1] >= next_request
 
 
 @pytest.mark.asyncio

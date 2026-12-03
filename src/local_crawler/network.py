@@ -501,7 +501,15 @@ class SafeFetcher:
                         "Retry after that delay; the request was not sent.",
                         url=url,
                     )
-                await asyncio.sleep(wait)
+                # asyncio.sleep can wake before time.monotonic() reaches the target (the
+                # Windows loop clock resolution is ~15.6 ms), which would shorten the
+                # host's interval or Crawl-delay. Sleep until the target is really reached.
+                target = state.next_request
+                if wait:
+                    while (remaining := target - time.monotonic()) > 0:
+                        await asyncio.sleep(remaining)
+                else:
+                    await asyncio.sleep(0)
                 async with self._semaphore:
                     policy = self._robots.get(_origin(url))
                     delay = max(self.interval, policy.delay if policy else 0.0)
