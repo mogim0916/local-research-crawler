@@ -253,6 +253,11 @@ def _fulltexts(item: dict) -> list[dict]:
             continue
         is_open = location.get("is_oa") is True
         license_name = _text(location.get("license"), 200)
+        # Where the copy lives and which version it is help read_paper order candidates
+        # (repository copies and published versions first); they are descriptive only.
+        source = location.get("source")
+        host_type = (_text(source.get("type"), 40) or "").lower() if isinstance(source, dict) else ""
+        version = _text(location.get("version"), 40)
         candidates = [(_safe_url(location.get("pdf_url")), "pdf")]
         # A generic landing page alone is not evidence of a readable full text.
         if is_open:
@@ -269,6 +274,10 @@ def _fulltexts(item: dict) -> list[dict]:
             }
             if license_name:
                 link["license"] = license_name
+            if host_type:
+                link["host_type"] = host_type
+            if version:
+                link["version"] = version
             result.append(link)
     oa = item.get("open_access")
     if isinstance(oa, dict) and oa.get("is_oa") is True:

@@ -15,6 +15,13 @@ from local_crawler.pmc_fulltext import pmc_fulltext_url
 
 
 API = "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12345/fullTextXML"
+# read_paper accepts a PDF as the article only with real body evidence: >= 2 pages, >= 6,000 chars.
+BODY = "The participants completed the task and their responses were recorded in sessions. " * 40
+
+
+def body_pdf(marker: str) -> bytes:
+    from test_documents import make_pdf
+    return make_pdf(f"{marker} {BODY}", BODY)
 TOKEN = "scholarly-test-token-with-at-least-32-characters"
 JATS = b'''<?xml version="1.0"?><article><front><article-meta>
 <article-id pub-id-type="doi">10.1000/test</article-id>
@@ -134,13 +141,12 @@ async def test_metadata_without_fulltext_remains_unavailable(crawler):
 
 async def test_html_metadata_record_follows_only_validated_article_file(crawler):
     from test_scholarly_landing import KOREA, _korea
-    from test_documents import make_pdf
     from local_crawler.extraction import extract_html_page
 
     raw = _korea()
     pdf, = extract_html_page(raw, KOREA)["scholarly_landing"]["full_text_links"]
     crawler.fetcher.responses[KOREA] = FetchResult(KOREA, raw, "text/html", 200)
-    crawler.fetcher.responses[pdf] = FetchResult(pdf, make_pdf("Actual article body observation"), "application/pdf", 200)
+    crawler.fetcher.responses[pdf] = FetchResult(pdf, body_pdf("Actual article body observation"), "application/pdf", 200)
     result = await crawler.read_paper(KOREA)
     assert result["status"] == "read"
     assert [item["status"] for item in result["attempts"]] == ["metadata_only", "read"]
@@ -182,23 +188,22 @@ async def test_landing_followups_are_unique_and_share_the_three_attempt_budget(c
 
 async def test_metadata_candidate_does_not_stop_other_resolved_bodies(crawler):
     landing = "https://publisher.example/article"
+    body = "https://publisher.example/article-full"
 
     async def resolve(identifier, sources=None, *, refresh=False):
         return {"results": [{"fulltext_urls": [{"url": landing, "format": "html"},
-                                                {"url": API, "format": "html"}]}]}
-
-    original = crawler._scrape
+                                                {"url": body, "format": "html"}]}]}
 
     async def scrape(url, mode, ttl_hours):
         if url == landing:
             return {"full_text": False, "content_scope": "abstract_metadata_or_references"}
-        return await original(url, mode, ttl_hours)
+        return {"engine": "trafilatura", "markdown": "Observed body. " * 700, "url": url}
 
     crawler.scholarly.resolve = resolve
     crawler._scrape = scrape
     result = await crawler.read_paper("doi:10.1000/test")
     assert [item["status"] for item in result["attempts"]] == ["metadata_only", "read"]
-    assert result["document"]["url"] == API
+    assert result["document"]["url"] == body
 
 
 async def test_known_unusable_extraction_is_not_successfully_read(crawler):
@@ -391,9 +396,7 @@ def test_optional_scholarly_secrets_not_exposed_in_config_repr():
 def _titleless_pdf(text, title=""):
     from io import BytesIO
     from pypdf import PdfReader, PdfWriter
-    from test_documents import make_pdf
-
-    writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf(text))))
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(body_pdf(text))))
     writer.add_metadata({"/Title": title})
     buffer = BytesIO()
     writer.write(buffer)
@@ -466,7 +469,10 @@ async def test_pmcid_without_xml_body_falls_back_to_resolved_candidates(crawler)
     assert result["status"] == "read"
     assert result["document"]["url"] == LETTER_PDF
     assert result["document"]["title"] == "A letter"
-    assert [(a["url"], a["status"]) for a in result["attempts"]] == [(PMC_JATS, "unavailable"), (LETTER_PDF, "read")]
+    # Official PMC routes first (EFetch, Europe PMC, PMC dataset listing), then the resolved PDF.
+    attempts = [(a["url"], a["status"]) for a in result["attempts"]]
+    assert attempts[0] == (PMC_JATS, "unavailable")
+    assert attempts[-1] == (LETTER_PDF, "read")
     assert result["resolution"] is resolution
     assert calls == [("PMC3953898", ["europepmc"], True)]
     # The JATS URL from the resolution was deduplicated, not fetched twice.
@@ -480,7 +486,8 @@ async def test_pmcid_resolution_failure_keeps_honest_unavailable(crawler):
     result = await crawler.read_paper("PMC3953898")
     assert result["status"] == "unavailable"
     assert result["document"] is None
-    assert [a["status"] for a in result["attempts"]] == ["unavailable"]
+    assert all(a["status"] == "unavailable" for a in result["attempts"])
+    assert result["attempts"][0]["url"] == PMC_JATS
     assert result["resolution"] is None
     assert "RuntimeError" in " ".join(result["warnings"])
     assert "secret upstream detail" not in repr(result)
@@ -494,7 +501,8 @@ async def test_pmcid_empty_resolution_stays_unavailable_with_resolution_reported
     result = await crawler.read_paper("PMC3953898")
     assert result["status"] == "unavailable"
     assert result["resolution"] == {"results": []}
-    assert len(result["attempts"]) == 1 and len(calls) == 1
+    assert len(calls) == 1
+    assert [a["route"] for a in result["attempts"]][:3] == ["pmc_efetch", "europepmc_fulltext", "pmc_dataset"]
 
 
 async def test_successful_pmc_xml_does_not_trigger_resolution(crawler):
@@ -508,11 +516,14 @@ async def test_successful_pmc_xml_does_not_trigger_resolution(crawler):
     assert result["resolution"] is None
 
 
-async def test_pmcid_fallback_respects_three_attempt_cap(crawler):
+async def test_pmcid_fallback_respects_six_attempt_cap(crawler):
     calls = []
-    urls = [f"https://pmc.example/alt/{i}.pdf" for i in range(4)]
+    urls = [f"https://pmc.example/alt/{i}.pdf" for i in range(6)]
     _fallback_crawler(crawler, {"results": [{"fulltext_urls": [{"url": u, "format": "pdf"} for u in urls]}]}, calls)
     crawler.fetcher.responses[PMC_JATS] = ValueError("PMC XML has no body.")
     result = await crawler.read_paper("PMC3953898")
     assert result["status"] == "unavailable"
-    assert [a["url"] for a in result["attempts"]] == [PMC_JATS, *urls[:2]]
+    assert len(result["attempts"]) == 6
+    # EFetch, Europe PMC and the PMC dataset listing come first, then resolved candidates.
+    assert [a["url"] for a in result["attempts"]][3:] == urls[:3]
+    assert "Stopped after 6 attempts" in " ".join(result["warnings"])

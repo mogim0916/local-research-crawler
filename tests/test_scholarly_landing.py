@@ -221,3 +221,42 @@ def test_kagedu_keeps_full_body_and_the_back_references_within_known_journal_dom
     assert "An author (2025)." in result["markdown"]
     assert "Site menu" not in result["markdown"]
     assert "scholarly_landing" not in result
+
+
+# --- read_paper full-text evidence gate --------------------------------------------------------
+
+def _gate():
+    from local_crawler import scholarly_landing as gate
+    return gate
+
+
+def test_section_headings_recognize_english_and_korean_structure_but_not_abstract():
+    gate = _gate()
+    text = "## Abstract\n\n1. Introduction\n\n**Materials and Methods**\n\n### 3.1 Results\n\nDISCUSSION\n\n참고문헌\n\nⅡ. 연구방법"
+    assert gate.section_headings(text) == ["introduction", "methods", "results", "discussion", "references"]
+    assert gate.section_headings("A paragraph that merely mentions the methods used in the results.") == []
+    assert "discussion" in gate.section_headings("## Results and Discussion")
+
+
+def test_gate_accepts_only_with_evidence_and_never_flags_landing_pages_as_full_text():
+    gate = _gate()
+    body = "word " * 1700  # ~8,500 characters
+    sections = "\n\n".join(f"## {name}\n\n" + "text " * 200 for name in
+                           ("Introduction", "Methods", "Results", "Discussion"))
+    assert gate.assess_fulltext_body({"full_text": True, "markdown": "x"})["evidence"] == "structured_article_body"
+    assert gate.assess_fulltext_body({"engine": "x", "markdown": body})["evidence"] == "html_long_body"
+    assert gate.assess_fulltext_body({"engine": "x", "markdown": sections})["evidence"] == "html_section_headings"
+    short = gate.assess_fulltext_body({"engine": "x", "markdown": "Abstract. " * 130})
+    assert short["accepted"] is False and short["reason"] == "insufficient_body_evidence"
+    assert short["reviewable"] is False
+    pdf = {"engine": "pypdf", "markdown": body[:7000], "page_count": 3}
+    assert gate.assess_fulltext_body(pdf)["evidence"] == "pdf_pages_and_text"
+    assert gate.assess_fulltext_body({**pdf, "page_count": 1})["accepted"] is False
+    assert gate.assess_fulltext_body({"engine": "pypdf", "markdown": sections, "page_count": 1})["evidence"] \
+        == "pdf_section_structure"
+    # Adapter-recognized landing pages and flagged extractions never pass, even when long.
+    landing = gate.assess_fulltext_body({"engine": "x", "markdown": body, "scholarly_landing": {"template": "t"}})
+    assert landing["accepted"] is False and landing["kind"] == "metadata_only"
+    flagged = gate.assess_fulltext_body({"engine": "pypdf", "markdown": body, "page_count": 5,
+                                         "quality": {"body_usable": False}})
+    assert flagged["accepted"] is False and flagged["kind"] == "needs_review"

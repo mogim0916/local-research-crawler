@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import importlib
 import re
-from collections import deque
+import time
 from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,7 +31,10 @@ from .jats import extract_jats
 from .discovery import WebDiscovery
 from .filings import SecFilings
 from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
-                           fetch_pmc_fulltext, extract_pmc_efetch)
+                           fetch_pmc_fulltext, extract_pmc_efetch, normalize_pmcid,
+                           europepmc_fulltext_url, pmc_html_url, pmc_dataset_list_url,
+                           pmc_dataset_versions, pmc_dataset_object_url)
+from .scholarly_landing import assess_fulltext_body
 from .public_documents import WorldBankDocuments, FederalRegister
 from .source_public_text import extract_official_plain_text
 from .sources import list_sources
@@ -55,13 +59,210 @@ def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
     return result
 
 
-def _official_jats_scope(url: str) -> str | None:
-    """The documented Europe PMC OA full-text API, not a generic robots exception."""
-    if re.fullmatch(
-        r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/PMC[1-9][0-9]*/fullTextXML", url
-    ):
+_EUROPE_PMC_FULLTEXT = re.compile(
+    r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/PMC[1-9][0-9]*/fullTextXML")
+
+
+def is_official_api_scope(url: str) -> str | None:
+    """Return the documented official API prefix that ``url`` falls under, else None.
+
+    Only an in-code allowlist qualifies: the Europe PMC full-text API plus the prefixes in
+    ``fulltext_sources.OFFICIAL_API_SCOPES`` (https only). Such a URL is read as an API
+    (robots exemption limited to that prefix); user input never adds a scope.
+    """
+    if not isinstance(url, str):
+        return None
+    if _EUROPE_PMC_FULLTEXT.fullmatch(url):
         return url
+    module = _fulltext_sources_module()
+    scopes = getattr(module, "OFFICIAL_API_SCOPES", ()) or ()
+    for prefix in scopes.values() if isinstance(scopes, dict) else scopes:
+        if (isinstance(prefix, str) and prefix.startswith("https://") and url.startswith("https://")
+                and url_in_scope(url, prefix)):
+            return prefix
     return None
+
+
+def _official_jats_scope(url: str) -> str | None:  # kept for existing callers
+    return url if _EUROPE_PMC_FULLTEXT.fullmatch(url) else None
+
+
+def _fulltext_sources_module():
+    """W3b's official-API candidate module, if present (optional import)."""
+    try:
+        return importlib.import_module(".fulltext_sources", __package__)
+    except ImportError:
+        return None
+
+
+# --- read_paper candidate policy -------------------------------------------------------------
+# Up to six distinct candidates are attempted, never past a wall-clock budget. Time spent waiting
+# for robots.txt Crawl-delay is bounded by SafeFetcher and is not given an allowance of its own;
+# the budget is only checked between attempts, so one slow fetch can overrun it by its own limit.
+READ_MAX_ATTEMPTS = 6
+READ_BUDGET_SECONDS = 75.0
+# Asking an official-source module for extra candidates must not stall reading.
+OFFICIAL_CANDIDATES_TIMEOUT_SECONDS = 20.0
+
+_TIER_REQUESTED, _TIER_OFFICIAL, _TIER_REPOSITORY, _TIER_PUBLISHER_PDF = -1, 0, 1, 2
+_TIER_HTML, _TIER_LANDING = 3, 4
+_TIER_NAMES = {-1: "requested", 0: "official_api", 1: "repository_pdf", 2: "publisher_pdf",
+               3: "html", 4: "doi_landing"}
+_DOI_HOSTS = {"doi.org", "dx.doi.org", "www.doi.org"}
+_REPOSITORY_HOST_PARTS = (
+    "arxiv.org", "rxiv.org", "osf.io", "zenodo.org", "hal.science", "hal.archives-ouvertes.fr",
+    "europepmc.org", "ncbi.nlm.nih.gov", "files.eric.ed.gov", "core.ac.uk", "figshare.com",
+    "repositor", "dspace", "eprints", "escholarship", "scholarworks", "digitalcommons", "ssoar.info",
+    "hdl.handle.net", "oapen.org", "opus.", "pure.", "archive.org", "philarchive.org", "pmc-oa-opendata",
+)
+_BLOCKED_STATUSES = {401, 403, 429}
+_VERSION_RANK = {"publishedversion": 0, "acceptedversion": 1, "submittedversion": 2}
+
+
+def _canonical_http_url(url: str) -> str:
+    """normalize_url plus https for DOI hosts (doi.org only, never dx.doi.org over http)."""
+    clean = normalize_url(url)
+    parts = urlsplit(clean)
+    if (parts.hostname or "").lower() in _DOI_HOSTS:
+        clean = urlunsplit(("https", "doi.org", parts.path, parts.query, ""))
+    return clean
+
+
+def _dedupe_key(url: str) -> str:
+    """Scheme-insensitive key so http/https twins and arXiv .pdf/versionless forms collapse."""
+    parts = urlsplit(_canonical_http_url(url))
+    host = (parts.hostname or "").lower()
+    path = parts.path.rstrip("/")
+    if host.endswith("arxiv.org") and path.startswith("/pdf/"):
+        path = re.sub(r"\.pdf$", "", path)
+        path = re.sub(r"v[0-9]+$", "", path)
+    return f"{host}{path}?{parts.query}"
+
+
+def _url_variants(url: str) -> list[str]:
+    """DOI links always use https://doi.org; other http URLs try https first, then http once."""
+    clean = _canonical_http_url(url)
+    parts = urlsplit(clean)
+    if parts.scheme == "http" and (parts.hostname or "").lower() not in _DOI_HOSTS:
+        upgraded = urlunsplit(("https", parts.netloc.removesuffix(":80"), parts.path, parts.query, ""))
+        return [normalize_url(upgraded), clean]
+    return [clean]
+
+
+def _arxiv_pdf_from_abs(url: str) -> str:
+    parts = urlsplit(url)
+    if (parts.hostname or "").lower() in {"arxiv.org", "www.arxiv.org"} and parts.path.startswith("/abs/"):
+        return urlunsplit(("https", "arxiv.org", "/pdf/" + parts.path[5:], "", ""))
+    return url
+
+
+def _is_repository_host(host: str) -> bool:
+    return any(part in host for part in _REPOSITORY_HOST_PARTS)
+
+
+def _classify_candidate(url: str, fmt: str, *, api_scope: str | None = None,
+                        host_type: str | None = None) -> int:
+    """Tier: official structured API < repository PDF < publisher PDF < HTML < DOI landing page."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    fmt = (fmt or "").lower()
+    if api_scope or fmt in {"jats", "jats_xml"}:
+        return _TIER_OFFICIAL
+    if host in _DOI_HOSTS:
+        return _TIER_LANDING
+    is_pdf = fmt == "pdf" or parts.path.lower().endswith(".pdf") or (
+        host.endswith("arxiv.org") and parts.path.startswith("/pdf/"))
+    if is_pdf:
+        return _TIER_REPOSITORY if (host_type == "repository" or _is_repository_host(host)) \
+            else _TIER_PUBLISHER_PDF
+    return _TIER_HTML
+
+
+def _candidate(url: str, fmt: str, *, paper=None, route: str, tier: int | None = None, sub: int = 0,
+               access: str | None = None, license_name=None, version: str | None = None,
+               host_type: str | None = None, official: dict | None = None) -> dict | None:
+    """Candidate record. Official-API status comes only from our own allowlist, never from the caller."""
+    try:
+        clean = _canonical_http_url(_arxiv_pdf_from_abs(normalize_url(url)))
+    except ValueError:
+        return None
+    if urlsplit(clean).scheme not in {"http", "https"}:
+        return None
+    legacy = re.fullmatch(r"https://(?:www\.)?ncbi\.nlm\.nih\.gov/pmc/articles/(?:PMC)?([1-9][0-9]{0,11})/?", clean)
+    if legacy:
+        # The legacy NCBI path is disallowed by robots.txt; the same article lives on the PMC host.
+        clean = pmc_html_url(legacy[1])
+    scope = is_official_api_scope(clean)
+    if fmt == "pdf" or urlsplit(clean).path.lower().endswith(".pdf"):
+        fmt = "pdf"
+    return {"url": clean, "format": fmt or "unknown", "paper": paper, "route": route, "sub": sub,
+            "official": official,
+            "tier": _classify_candidate(clean, fmt, api_scope=scope, host_type=host_type)
+            if tier is None else tier,
+            "open": access == "open", "licensed": bool(license_name),
+            "version_rank": _VERSION_RANK.get((version or "").lower(), 3)}
+
+
+def _candidate_order(candidate: dict, position: int) -> tuple:
+    return (candidate["tier"], candidate["sub"], not candidate["open"], not candidate["licensed"],
+            candidate["version_rank"], position)
+
+
+def _pmc_routes(pmcid: str, paper=None) -> list[dict]:
+    """Official PMC routes in the order tried: EFetch, Europe PMC, PMC datasets, then article HTML."""
+    pmcid = normalize_pmcid(pmcid)
+    europe = europepmc_fulltext_url(pmcid)
+    found = [
+        _candidate(pmc_fulltext_url(pmcid), "jats", paper=paper, route="pmc_efetch", sub=0),
+        _candidate(europe, "jats", paper=paper, route="europepmc_fulltext", sub=1),
+        _candidate(pmc_dataset_list_url(pmcid), "jats", paper=paper, route="pmc_dataset", sub=2),
+        _candidate(pmc_html_url(pmcid), "html", paper=paper, route="pmc_html", sub=-1),
+    ]
+    found[2]["pmcid"] = pmcid
+    found[2]["expand"] = "pmc_dataset"
+    return [item for item in found if item]
+
+
+class _OfficialFetchError(ValueError):
+    """Sanitized failure of an official-source fetch (no URL, key or upstream text)."""
+
+    def __init__(self, code: str, status_code: int | None = None):
+        super().__init__(f"Official source request failed ({code}).")
+        self.code, self.status_code, self.url = code, status_code, ""
+
+
+_OFFICIAL_BLOCK_CODES = {"forbidden", "unauthorized", "rate_limited", "invalid_key"}
+
+
+def _failure_reason(exc: BaseException) -> str:
+    if isinstance(exc, _OfficialFetchError):
+        return "blocked" if exc.code in _OFFICIAL_BLOCK_CODES else exc.code
+    text = str(exc).lower()
+    code = getattr(exc, "status_code", None)
+    if "robots" in text and code is None:
+        return "robots_disallowed" if "disallow" in text else "robots_unavailable"
+    if code in _BLOCKED_STATUSES or re.search(r"http (401|403|429)\b", text) \
+            or "bot challenge" in text or "access-denied" in text or "verification page" in text:
+        return "blocked"
+    if code in {404, 410} or re.search(r"http (404|410)\b", text):
+        return "not_found"
+    if "time limit" in text or "timed out" in text or "pacing" in text:
+        return "timeout"
+    if "metadata or an abstract" in text or "no full article body" in text:
+        return "no_body_in_source"
+    return "unavailable"
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _attempt_summary(attempts: list[dict]) -> str:
+    counts: dict[str, int] = {}
+    for attempt in attempts:
+        label = attempt.get("reason") or attempt.get("status")
+        counts[label] = counts.get(label, 0) + 1
+    return ", ".join(f"{count} {label}" for label, count in counts.items())
 
 
 class CrawlerService:
@@ -102,7 +303,7 @@ class CrawlerService:
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
-                      fallback_title_provenance: str | None = None) -> dict:
+                      fallback_title_provenance: str | None = None, fetch_override=None) -> dict:
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
         dynamic = mode == "dynamic"
@@ -123,13 +324,17 @@ class CrawlerService:
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
             return cached
-        api_scope = _official_jats_scope(clean)
+        api_scope = is_official_api_scope(clean)
         pmc_id = pmcid_from_fulltext_url(clean)
         rendered = None
         if dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
             rendered = await self.browser.render(clean)
             response = FetchResult(rendered.final_url, rendered.html, "text/html; charset=utf-8", 200)
+        elif fetch_override is not None:
+            # Official-source candidates (Springer OA, OSF, CORE) are fetched by their own module,
+            # which adds keys and follows only its documented redirects. Parsing is unchanged.
+            response = await fetch_override()
         elif pmc_id:
             response = await fetch_pmc_fulltext(self.fetcher, clean)
         elif api_scope:
@@ -152,7 +357,8 @@ class CrawlerService:
         else:
             async with self._text_sem:
                 mime = response.content_type.split(";", 1)[0].lower()
-                if mime in {"application/xml", "text/xml", "application/jats+xml"} or api_scope or pmc_id:
+                if (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
+                        or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = await asyncio.to_thread(parser, response.content, response.url)
                     if not page.get("full_text"):
@@ -448,32 +654,107 @@ class CrawlerService:
     ) -> dict:
         """Read and archive a selected scholarly identifier or public full-text URL.
 
-        Identifiers are resolved through official indexes. Up to three distinct
-        full-text candidates are attempted, preferring structured JATS to PDF.
-        Returned metadata, actually read document and failed attempts remain
-        separate. Access restrictions are reported; abstracts are not full text.
-        Long documents stay complete in the archive; use read_archive for chunks.
-        refresh bypasses metadata cache; ttl_hours=0 also refetches document bytes.
+        Identifiers are resolved through official indexes; every resolved location is a
+        candidate. Official structured APIs (PMC/Europe PMC JATS) come first, then repository
+        PDFs, publisher PDFs, publisher HTML and DOI landing pages last, tried until one is
+        accepted (up to 6 attempts or about 75 seconds). Text counts as the full article only with
+        evidence (JATS body; a multi-page PDF with enough text; HTML with article sections or a
+        long body). Abstracts, landing pages and short or unstructured text are not "read": they
+        yield needs_review or unavailable, with each attempt and reason listed. robots.txt and
+        HTTP 403/429 blocks are respected and never bypassed. Long documents stay complete in the
+        archive; use read_archive for chunks. refresh bypasses metadata cache; ttl_hours=0 also
+        refetches document bytes.
         """
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
         identifier = identifier.strip()
-        candidates = []
+        started = _monotonic()
         resolved = None
         resolve_fallback = False
+        pending: list[dict] = []
+        queued: set[str] = set()
+        warnings_extra: list[str] = []
+        official_sources: list[dict] = []
+        counter = iter(range(10**9))
 
-        def from_resolution(resolution):
+        def add(found) -> None:
+            for candidate in found:
+                if not candidate:
+                    continue
+                key = _dedupe_key(candidate["url"])
+                if key in queued:
+                    continue
+                queued.add(key)
+                candidate["position"] = next(counter)
+                pending.append(candidate)
+            pending.sort(key=lambda item: _candidate_order(item, item["position"]))
+
+        def from_resolution(resolution) -> list[dict]:
             found = []
             for paper in (resolution or {}).get("results", []):
-                if pmcid := (paper.get("identifiers") or {}).get("pmcid"):
-                    found.append(({"url": pmc_fulltext_url(pmcid), "format": "jats"}, paper))
-                for candidate in paper.get("fulltext_urls", []):
-                    if isinstance(candidate, dict) and candidate.get("url"):
-                        found.append((candidate, paper))
-            priority = {"jats": 0, "xml": 0, "jats_xml": 0, "pdf": 1, "html": 2}
-            found.sort(key=lambda item: priority.get(item[0].get("format", ""), 3))
+                if not isinstance(paper, dict):
+                    continue
+                ids = paper.get("identifiers") if isinstance(paper.get("identifiers"), dict) else {}
+                aliases = paper.get("identifier_aliases") if isinstance(
+                    paper.get("identifier_aliases"), dict) else {}
+                for kind in ("pmcid", "arxiv"):
+                    values = [ids.get(kind), *(aliases.get(kind) if isinstance(aliases.get(kind), list) else [])]
+                    for value in list(dict.fromkeys(v for v in values if isinstance(v, str) and v))[:2]:
+                        try:
+                            if kind == "pmcid":
+                                found.extend(_pmc_routes(value, paper))
+                            elif re.fullmatch(r"[A-Za-z0-9./-]{4,40}", value):
+                                found.append(_candidate(f"https://arxiv.org/pdf/{value}", "pdf", paper=paper,
+                                                        route="arxiv", access="open"))
+                        except ValueError:
+                            continue
+                for location in paper.get("fulltext_urls") or []:
+                    if isinstance(location, dict) and isinstance(location.get("url"), str):
+                        found.append(_candidate(
+                            location["url"], str(location.get("format") or ""), paper=paper,
+                            route=str(location.get("source") or "resolved")[:40],
+                            access=location.get("access"), license_name=location.get("license"),
+                            version=location.get("version"), host_type=location.get("host_type")))
+                if paper.get("open_access") is not False:
+                    # A landing page is the last resort and only counts if it shows an article body.
+                    doi = paper.get("doi") or ids.get("doi")
+                    if isinstance(doi, str) and doi.startswith("10."):
+                        found.append(_candidate("https://doi.org/" + doi, "html", paper=paper,
+                                                route="doi_landing"))
+                    elif isinstance(paper.get("landing_url"), str):
+                        found.append(_candidate(paper["landing_url"], "html", paper=paper,
+                                                route="landing_url"))
+            return found
+
+        async def official_candidates(resolution) -> list[dict]:
+            module = _fulltext_sources_module()
+            lookup = getattr(module, "official_fulltext_lookup", None)
+            legacy = getattr(module, "official_fulltext_candidates", None)
+            if lookup is None and legacy is None:
+                return []
+            found = []
+            for paper in [p for p in (resolution or {}).get("results", []) if isinstance(p, dict)][:3]:
+                try:
+                    if lookup is not None:
+                        outcome = await asyncio.wait_for(lookup(self.fetcher, self.settings, paper),
+                                                         OFFICIAL_CANDIDATES_TIMEOUT_SECONDS)
+                        rows = outcome.get("candidates") or []
+                        official_sources.extend(r for r in outcome.get("sources") or [] if isinstance(r, dict))
+                    else:
+                        rows = await asyncio.wait_for(legacy(self.fetcher, self.settings, paper),
+                                                      OFFICIAL_CANDIDATES_TIMEOUT_SECONDS)
+                except Exception as exc:
+                    warnings_extra.append("Official full-text source lookup failed "
+                                          f"({type(exc).__name__}); other candidates were still tried.")
+                    continue
+                for row in rows if isinstance(rows, list) else []:
+                    if isinstance(row, dict) and isinstance(row.get("url"), str):
+                        found.append(_candidate(
+                            row["url"], str(row.get("format") or ""), paper=paper,
+                            route=str(row.get("provider") or "official_source")[:40], access="open",
+                            license_name=row.get("license"), official=row))
             return found
 
         # Recognized identifier URLs should be resolved before reading a landing
@@ -486,76 +767,178 @@ class CrawlerService:
                 direct_url = False
             except ValueError:
                 pass
-        if direct_url or _official_jats_scope(identifier):
-            candidates.append(({"url": identifier, "format": "unknown"}, None))
+        if direct_url or is_official_api_scope(identifier):
+            add([_candidate(identifier, "unknown", route="requested_url", tier=_TIER_REQUESTED)])
         else:
             normalized = normalize_identifier(identifier)
             if normalized.startswith("pmcid:"):
                 # The full-text API includes the article's actual metadata;
                 # direct PMCID reads need not wait for discovery indexes first.
-                candidates.append(({"url": pmc_fulltext_url(normalized.split(":", 1)[1]),
-                                    "format": "jats"}, None))
-                # Some PMC records (letters, scans) have no XML body; resolve only if needed.
+                add(_pmc_routes(normalized.split(":", 1)[1]))
+                # Letters and scans may have no XML body anywhere official; resolve only if needed.
                 resolve_fallback = True
             else:
                 resolved = await self.resolve_paper(identifier, sources=sources, refresh=refresh)
-                candidates.extend(from_resolution(resolved))
-        attempts, seen, warnings_extra = [], set(), []
-        pending = deque(candidates)
+                add(from_resolution(resolved))
+                add(await official_candidates(resolved))
+        attempts: list[dict] = []
+        reviewable: list[tuple] = []
+        blocked_hosts: set[str] = set()
+        tried = 0
+        stopped = None
         while True:
-            if not pending and resolve_fallback and len(attempts) < 3:
+            if tried >= READ_MAX_ATTEMPTS:
+                stopped = "attempt_cap" if pending or resolve_fallback else None
+                break
+            if resolve_fallback and (not pending or pending[0]["tier"] >= _TIER_REPOSITORY):
                 resolve_fallback = False
                 try:
                     resolved = await self.resolve_paper(identifier, sources=sources, refresh=refresh)
-                    pending.extend(from_resolution(resolved))
+                    add(from_resolution(resolved))
+                    add(await official_candidates(resolved))
                 except Exception as exc:
                     warnings_extra.append("Metadata resolution fallback failed "
                                           f"({type(exc).__name__}); no further candidates were found.")
-            if not pending or len(attempts) >= 3:
+            if not pending:
                 break
-            candidate, paper = pending.popleft()
-            try:
-                url = normalize_url(candidate["url"])
-                if url in seen:
+            if _monotonic() - started >= READ_BUDGET_SECONDS:
+                stopped = "time_budget"
+                break
+            candidate = pending.pop(0)
+            paper = candidate.get("paper")
+            tier_name = _TIER_NAMES[candidate["tier"]]
+
+            def record(url, status, **fields):
+                entry = {"url": url[:400], "status": status, "tier": tier_name, "route": candidate["route"]}
+                entry.update({key: value for key, value in fields.items() if value not in (None, [], "")})
+                attempts.append(entry)
+
+            host = (urlsplit(candidate["url"]).hostname or "").lower()
+            if host in blocked_hosts:
+                record(candidate["url"], "unavailable", reason="host_blocked_earlier",
+                       error="Skipped: this host already refused automated access during this read.")
+                continue
+            if candidate.get("expand") == "pmc_dataset":
+                tried += 1
+                try:
+                    listing = await self.fetcher.fetch(candidate["url"])
+                    versions = pmc_dataset_versions(listing.content, candidate["pmcid"])
+                except (ValueError, OSError) as exc:
+                    reason = _failure_reason(exc)
+                    record(candidate["url"], "unavailable", reason=reason, error=str(exc)[:300])
+                    if reason == "blocked":
+                        blocked_hosts.add(host)
                     continue
-                seen.add(url)
-                extra = {}
-                if isinstance(title := (paper or {}).get("title"), str) and title.strip():
-                    # The archive's FTS weights titles, so a titleless PDF should carry the
-                    # resolved bibliographic title instead of its file name.
-                    names = [n for n in ((paper.get("sources") or [paper.get("source_engine")]))
-                             if isinstance(n, str) and n]
-                    extra = {"fallback_title": title.strip(),
-                             "fallback_title_provenance": "Resolved scholarly metadata"
-                             + (f" ({', '.join(names)})" if names else "")}
-                page = await self._scrape(url, "static", ttl_hours, **extra)
-                if page.get("full_text") is False or (page.get("quality") or {}).get("body_usable") is False:
-                    metadata_only = page.get("content_scope") in {
-                        "abstract_metadata_or_references", "cover_metadata_only",
-                    }
-                    attempts.append({"url": url, "status": "metadata_only" if metadata_only else "needs_review",
-                                     "engine": page.get("engine"),
-                                     "content_scope": page.get("content_scope"),
-                                     "body_usable_reasons": (page.get("quality") or {}).get("body_usable_reasons", []),
-                                     "warnings": list(page.get("warnings", []))})
-                    # Only source-adapter-validated links for this exact article
-                    # are eligible, never arbitrary page links or search results.
-                    # Every follow-up still uses normal URL/robots/fetch limits.
-                    links = (page.get("scholarly_landing") or {}).get("full_text_links", [])
-                    for target in reversed(links[:3]):
-                        if isinstance(target, str):
-                            pending.appendleft(({"url": target, "format": "pdf"}, paper))
+                if not versions:
+                    record(candidate["url"], "unavailable", reason="not_in_pmc_dataset",
+                           error="The PMC article datasets list no version of this PMCID "
+                                 "(not in the open-access or author-manuscript sets).")
                     continue
-                attempts.append({"url": url, "status": "read", "engine": page.get("engine")})
-                warnings = list(page.get("warnings", []))
-                body_presence = "structured_article_body" if page.get("full_text") is True else "unverified"
-                if body_presence == "unverified":
-                    warnings.append("Document text was read; completeness of the article body is not structurally verified.")
-                return {"status": "read", "paper": paper, "document": _bounded_page(page),
-                        "attempts": attempts, "resolution": resolved,
-                        "body_presence": body_presence, "warnings": warnings}
-            except (ValueError, OSError) as exc:
-                attempts.append({"url": candidate["url"], "status": "unavailable", "error": str(exc)})
+                tried -= 1  # a successful listing is a lookup, not a read attempt
+                for version in versions[:2]:
+                    add([_candidate(pmc_dataset_object_url(candidate["pmcid"], version, "xml"), "jats",
+                                    paper=paper, route="pmc_dataset_xml", sub=3),
+                         _candidate(pmc_dataset_object_url(candidate["pmcid"], version, "pdf"), "pdf",
+                                    paper=paper, route="pmc_dataset_pdf", tier=_TIER_REPOSITORY, sub=-5)])
+                continue
+            tried += 1
+            extra = {}
+            if isinstance(title := (paper or {}).get("title"), str) and title.strip():
+                # The archive's FTS weights titles, so a titleless PDF should carry the
+                # resolved bibliographic title instead of its file name.
+                names = [n for n in ((paper.get("sources") or [paper.get("source_engine")]))
+                         if isinstance(n, str) and n]
+                extra = {"fallback_title": title.strip(),
+                         "fallback_title_provenance": "Resolved scholarly metadata"
+                         + (f" ({', '.join(names)})" if names else "")}
+            page = used = None
+            module = _fulltext_sources_module() if candidate.get("official") else None
+            fetch_official = getattr(module, "fetch_official_candidate", None)
+            if fetch_official is not None:
+                async def fetch_override(row=candidate["official"]):
+                    try:
+                        return await fetch_official(self.fetcher, self.settings, row)
+                    except Exception as exc:  # OfficialSourceError: sanitized code only
+                        code = getattr(exc, "code", None)
+                        raise _OfficialFetchError(code if isinstance(code, str) else "network_error",
+                                                  getattr(exc, "status_code", None)) from None
+
+                extra["fetch_override"] = fetch_override
+            for variant in _url_variants(candidate["url"]):
+                try:
+                    page = await self._scrape(variant, "static", ttl_hours, **extra)
+                    used = variant
+                    break
+                except (ValueError, OSError) as exc:
+                    reason = _failure_reason(exc)
+                    record(variant, "unavailable", reason=reason, error=str(exc)[:300])
+                    if reason in {"blocked", "robots_disallowed", "robots_unavailable"}:
+                        # Never retry a refusing host another way; a 403/429 also ends this host.
+                        if reason == "blocked":
+                            # The refusing host is where a redirect ended (e.g. the publisher
+                            # behind doi.org), not necessarily the host we asked.
+                            blocked_hosts.add((urlsplit(getattr(exc, "url", "") or variant).hostname
+                                               or host).lower())
+                        break
+            if page is None:
+                continue
+            verdict = assess_fulltext_body(page)
+            if not verdict["accepted"]:
+                if verdict["reason"] == "bot_challenge_page":
+                    blocked_hosts.add((urlsplit(used).hostname or host).lower())
+                record(used, "metadata_only" if verdict["kind"] == "metadata_only" else "needs_review",
+                       engine=page.get("engine"), content_scope=page.get("content_scope"),
+                       reason=verdict["reason"], chars=verdict["chars"],
+                       body_usable_reasons=(page.get("quality") or {}).get("body_usable_reasons", []),
+                       warnings=list(page.get("warnings", [])))
+                if verdict["reviewable"] and verdict["reason"] == "insufficient_body_evidence":
+                    reviewable.append((verdict["chars"], page, verdict, candidate))
+                # Only source-adapter-validated links for this exact article
+                # are eligible, never arbitrary page links or search results.
+                # Every follow-up still uses normal URL/robots/fetch limits.
+                links = (page.get("scholarly_landing") or {}).get("full_text_links", [])
+                add([_candidate(target, "pdf", paper=paper, route="validated_landing_link",
+                                tier=_TIER_REPOSITORY, sub=-10)
+                     for target in links[:3] if isinstance(target, str)])
+                continue
+            record(used, "read", engine=page.get("engine"), chars=verdict["chars"])
+            warnings = list(page.get("warnings", []))
+            body_presence = "structured_article_body" if verdict["kind"] == "structured" else "unverified"
+            if body_presence == "unverified":
+                warnings.append("Document text was read; completeness of the article body is not structurally verified.")
+            return {"status": "read", "paper": paper, "document": _bounded_page(page),
+                    "attempts": attempts, "resolution": resolved,
+                    "body_presence": body_presence, "body_evidence": verdict["evidence"],
+                    "route": candidate["route"], "tier": tier_name, "warnings": warnings}
+        if resolved is not None and not resolved.get("results"):
+            warnings_extra.append("Identifier resolution returned no records "
+                                  f"(status: {str(resolved.get('status') or 'unknown')[:20]}); a provider failure "
+                                  "or an unindexed identifier left no full-text candidates.")
+        summary = _attempt_summary(attempts)
+        if stopped == "attempt_cap":
+            warnings_extra.append(f"Stopped after {READ_MAX_ATTEMPTS} attempts; untried candidates remain.")
+        elif stopped == "time_budget":
+            warnings_extra.append(f"Stopped after the {READ_BUDGET_SECONDS:g}-second read budget; "
+                                  "untried candidates remain.")
+        if summary:
+            warnings_extra.append("Attempts: " + summary + ".")
+        official_notes = [
+            f"{row.get('source')}: {row.get('status')}"
+            + (f" ({row['reason']})" if row.get("reason") and row.get("status") in {"unconfigured", "rate_limited"}
+               else "")
+            for row in official_sources if row.get("status") not in {"candidate", "skipped"}][:6]
+        if official_notes:
+            warnings_extra.append("Official open-access sources: " + "; ".join(official_notes) + ".")
+        if reviewable:
+            chars, page, verdict, candidate = max(reviewable, key=lambda item: item[0])
+            return {"status": "needs_review", "paper": candidate.get("paper"), "document": _bounded_page(page),
+                    "attempts": attempts, "resolution": resolved, "body_presence": "insufficient_evidence",
+                    "route": candidate["route"], "tier": _TIER_NAMES[candidate["tier"]],
+                    "warnings": [
+                        f"Text was extracted ({chars} characters, {len(verdict['sections'])} article-section "
+                        "headings) but is too short or unstructured to confirm as the full article. It may be a "
+                        "short letter or commentary, a partial page or a landing page. It is archived for "
+                        "inspection (read_archive) and is NOT reported as a read full text.", *warnings_extra]}
         return {"status": "unavailable", "paper": None, "document": None,
                 "resolution": resolved, "attempts": attempts, "body_presence": "not_read",
                 "warnings": ["No usable full article body was read. Metadata, abstracts and unusable extractions are not full text.",

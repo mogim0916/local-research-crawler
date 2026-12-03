@@ -558,3 +558,22 @@ async def test_location_dois_become_explicit_aliases_of_the_work():
     assert record["identifier_aliases"] == {"doi": ["10.1234/study.1", "10.48550/arxiv.1706.03762"]}
     plain = (await OpenAlexProvider(FakeFetcher({"results": [work("W2")]})).search("x"))["results"][0]
     assert "identifier_aliases" not in plain
+
+
+@pytest.mark.asyncio
+async def test_every_location_becomes_a_candidate_with_host_type_and_version():
+    item = work()
+    item["locations"] = [
+        {"is_oa": True, "pdf_url": "https://repo.example/a.pdf", "landing_page_url": "https://repo.example/a",
+         "version": "acceptedVersion", "license": "cc-by", "source": {"type": "repository"}},
+        {"is_oa": False, "pdf_url": "https://paywalled.example/b.pdf", "landing_page_url": "https://paywalled.example/b",
+         "version": "publishedVersion", "source": {"type": "journal"}},
+    ]
+    result = await OpenAlexProvider(FakeFetcher({"results": [item]})).search("science")
+    links = {link["url"]: link for link in result["results"][0]["fulltext_urls"]}
+    assert links["https://repo.example/a.pdf"]["host_type"] == "repository"
+    assert links["https://repo.example/a.pdf"]["version"] == "acceptedVersion"
+    assert links["https://repo.example/a"]["format"] == "landing-page"
+    assert links["https://paywalled.example/b.pdf"]["access"] == "unknown"
+    assert links["https://paywalled.example/b.pdf"]["host_type"] == "journal"
+    assert "https://paywalled.example/b" not in links  # a closed landing page is no full-text evidence
