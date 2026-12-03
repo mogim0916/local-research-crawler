@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <apiMessage>This XML was provided by Springer Nature</apiMessage>
+  <query>doi:10.1007/s00000-000-0000-0</query>
+  <result>
+    <total>0</total>
+    <start>1</start>
+    <pageLength>10</pageLength>
+    <recordsDisplayed>0</recordsDisplayed>
+  </result>
+  <records/>
+</response>

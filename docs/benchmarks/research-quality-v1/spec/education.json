@@ -1,0 +1,136 @@
+{
+  "discipline": "education",
+  "reviewer_notes": "Education researchers need the canonical reviews and meta-analyses next to current empirical work, and they need to see study design and effect-size context rather than opinion pieces. Much of the core literature sits behind SAGE, Taylor & Francis and Elsevier paywalls, so finding legitimate green copies (PMC, working-paper servers, university repositories) and saying honestly when none exists matters a great deal. Korean classroom and policy research is published mostly in Korean in KCI journals and must be findable alongside the international work.",
+  "topic_queries": [
+    {
+      "id": "edu-q1",
+      "query": "formative assessment feedback student learning",
+      "language": "en",
+      "intent": "Find the foundational reviews and meta-analyses on how classroom formative assessment and teacher feedback affect student learning.",
+      "relevance_rubric": {
+        "2": "Directly studies or reviews formative assessment, assessment for learning, or feedback given to learners in educational settings and its effect on learning or achievement (reviews, meta-analyses, empirical classroom studies, or theory of formative assessment).",
+        "1": "Related background: assessment in general (summative testing, grading policy, assessment literacy), feedback in workplaces or the psychology lab, self-regulated learning or peer assessment without a learning-outcome focus.",
+        "0": "Off-topic: 'feedback' in control systems, machine learning, or electronics, or 'assessment' in clinical or environmental contexts; education papers with no assessment or feedback focus."
+      },
+      "landmarks": [
+        {"title": "Assessment and Classroom Learning", "first_author": "Black", "year": 1998, "doi": "10.1080/0969595980050102", "verified": true},
+        {"title": "The Power of Feedback", "first_author": "Hattie", "year": 2007, "doi": "10.3102/003465430298487", "verified": true},
+        {"title": "Focus on Formative Feedback", "first_author": "Shute", "year": 2008, "doi": "10.3102/0034654307313795", "verified": true},
+        {"title": "The Power of Feedback Revisited: A Meta-Analysis of Educational Feedback Research", "first_author": "Wisniewski", "year": 2020, "doi": "10.3389/fpsyg.2019.03087", "verified": true}
+      ]
+    },
+    {
+      "id": "edu-q2",
+      "query": "active learning undergraduate STEM student performance",
+      "language": "en",
+      "intent": "Find the evidence (meta-analyses and key controlled studies) on whether active-learning instruction improves exam performance and reduces failure and achievement gaps in undergraduate science, engineering and mathematics compared with lecturing.",
+      "relevance_rubric": {
+        "2": "Empirical study, meta-analysis or review comparing active, interactive-engagement or student-centred instruction with traditional lecture in post-secondary STEM, reporting learning, exam, failure-rate or equity outcomes.",
+        "1": "Related: active-learning implementation guides, faculty adoption studies, K-12 STEM inquiry learning, flipped classrooms or peer instruction without outcome comparisons, student attitudes toward active learning.",
+        "0": "Off-topic: 'active learning' in machine learning (query-selection or labeling strategies), robotics or physics, or general higher-education papers unrelated to instructional method."
+      },
+      "landmarks": [
+        {"title": "Active learning increases student performance in science, engineering, and mathematics", "first_author": "Freeman", "year": 2014, "doi": "10.1073/pnas.1319030111", "verified": true},
+        {"title": "Active learning narrows achievement gaps for underrepresented students in undergraduate science, technology, engineering, and math", "first_author": "Theobald", "year": 2020, "doi": "10.1073/pnas.1916903117", "verified": true},
+        {"title": "Does Active Learning Work? A Review of the Research", "first_author": "Prince", "year": 2004, "doi": "10.1002/j.2168-9830.2004.tb00809.x", "verified": true},
+        {"title": "Interactive-engagement versus traditional methods: A six-thousand-student survey of mechanics test data for introductory physics courses", "first_author": "Hake", "year": 1998, "doi": "10.1119/1.18809", "verified": true}
+      ]
+    },
+    {
+      "id": "edu-q3",
+      "query": "effect size benchmarks education interventions randomized trials",
+      "language": "en",
+      "intent": "Find methodological work on how to interpret effect sizes from education interventions and RCTs: empirical benchmarks, how study design inflates effects, and how informative large trials are.",
+      "relevance_rubric": {
+        "2": "Methodological paper or empirical synthesis on interpreting, benchmarking or comparing effect sizes in education research, or on how design features (sample size, researcher-made measures, study type) or trial power affect estimated effects in education.",
+        "1": "Related: general effect-size or meta-analysis methodology outside education, or individual education RCTs and evaluations that report effect sizes without discussing their interpretation; statistical power guidance for cluster-randomized trials.",
+        "0": "Off-topic: substantive studies in medicine or psychology that merely report an effect size, or education papers with no methodological or quantitative-evidence focus."
+      },
+      "landmarks": [
+        {"title": "Interpreting Effect Sizes of Education Interventions", "first_author": "Kraft", "year": 2020, "doi": "10.3102/0013189x20912798", "verified": true},
+        {"title": "Empirical Benchmarks for Interpreting Effect Sizes in Research", "first_author": "Hill", "year": 2008, "doi": "10.1111/j.1750-8606.2008.00061.x", "verified": true},
+        {"title": "How Methodological Features Affect Effect Sizes in Education", "first_author": "Cheung", "year": 2016, "doi": "10.3102/0013189x16656615", "verified": true},
+        {"title": "Rigorous Large-Scale Educational RCTs Are Often Uninformative: Should We Be Concerned?", "first_author": "Lortie-Forgues", "year": 2019, "doi": "10.3102/0013189x19832850", "verified": true}
+      ]
+    },
+    {
+      "id": "edu-q4",
+      "query": "generative AI ChatGPT education student learning",
+      "language": "en",
+      "intent": "Find current (2023+) research on large language models and generative AI in teaching and learning: opportunities and risks, and empirical evidence on effects on student learning, with the pre-ChatGPT review of AI in education as background.",
+      "relevance_rubric": {
+        "2": "Research, review or empirical study on generative AI, LLMs or ChatGPT used by students or teachers, or on AI in education more broadly, that addresses learning, assessment, academic integrity or instruction.",
+        "1": "Related: general AI-in-education or intelligent-tutoring-system work before LLMs, AI-literacy policy documents, LLM benchmark performance on exams without a teaching or learning angle.",
+        "0": "Off-topic: LLM technical papers (architecture, training) or AI applications in medicine, business or industry with no educational context."
+      },
+      "landmarks": [
+        {"title": "ChatGPT for good? On opportunities and challenges of large language models for education", "first_author": "Kasneci", "year": 2023, "doi": "10.1016/j.lindif.2023.102274", "verified": true},
+        {"title": "Generative AI without guardrails can harm learning: Evidence from high school mathematics", "first_author": "Bastani", "year": 2025, "doi": "10.1073/pnas.2422633122", "verified": true},
+        {"title": "Systematic review of research on artificial intelligence applications in higher education – where are the educators?", "first_author": "Zawacki-Richter", "year": 2019, "doi": "10.1186/s41239-019-0171-0", "verified": true}
+      ]
+    },
+    {
+      "id": "edu-q5",
+      "query": "플립드 러닝 거꾸로 학습 효과",
+      "language": "ko",
+      "intent": "한국 학교·대학 수업에서 플립드 러닝(거꾸로 학습·거꾸로 교실)의 교수설계 모형과 학습동기·자기효능감·학업성취 효과를 다룬 국내(KCI) 연구와 대표적인 국제 리뷰를 찾는다.",
+      "relevance_rubric": {
+        "2": "플립드 러닝, 거꾸로 학습, 거꾸로 교실 또는 역진행 수업의 설계 모형, 수업 사례, 효과(성취·동기·자기효능감·참여)를 직접 다룬 연구나 메타분석·리뷰(국내 또는 국제).",
+        "1": "관련 배경: 블렌디드 러닝, 동영상 강의·온라인 선수학습, 학습자 중심·능동 학습 일반, 플립드 러닝을 부분적으로만 언급하는 원격수업 연구.",
+        "0": "무관: 교수방법과 관련 없는 교육 연구, 또는 'flip'·'거꾸로'가 다른 뜻으로 쓰인 비교육 분야 자료."
+      },
+      "landmarks": [
+        {"title": "플립드 러닝(Flipped Learning) 교수학습 설계모형 탐구 (Research on Developing Instructional Design Models for Flipped Learning)", "first_author": "Lee", "year": 2013, "doi": "10.14400/jdpm.2013.11.12.83", "verified": true},
+        {"title": "대학에서의 거꾸로 학습(Flipped learning) 사례 설계 및 효과성 연구: 학습동기와 자아효능감을 중심으로 (A case study of Flipped Learning at College: Focused on Effects of Motivation and Self-efficacy)", "first_author": "Kim", "year": 2014, "doi": "10.17232/kset.30.3.467", "verified": true},
+        {"title": "거꾸로 교실(Flipped classroom)의 교실사회학적 의미 분석", "first_author": "Lee", "year": 2014, "verified": false},
+        {"title": "The flipped classroom: A review of its advantages and challenges", "first_author": "Akçayır", "year": 2018, "doi": "10.1016/j.compedu.2018.07.021", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "edu-f1", "doi": "10.3389/fpsyg.2019.03087", "title": "The Power of Feedback Revisited: A Meta-Analysis of Educational Feedback Research", "year": 2020,
+     "publisher": "Frontiers Media", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA on Frontiers (HTML full text and PDF). A long meta-analysis with many tables; tests structured body extraction from a large publisher HTML page."},
+    {"id": "edu-f2", "doi": "10.1186/s41239-019-0171-0", "title": "Systematic review of research on artificial intelligence applications in higher education – where are the educators?", "year": 2019,
+     "publisher": "Springer Nature", "oa_status": "diamond",
+     "expected": "readable", "why": "SpringerOpen journal (CC BY). The DOI redirects to link.springer.com, which answered plain curl with HTTP 429 during design. Tests the Springer OA route and honest handling of rate limiting rather than an empty or abstract-only result."},
+    {"id": "edu-f3", "doi": "10.3390/educsci13070692", "title": "Shaping the Future of Education: Exploring the Potential and Consequences of AI and ChatGPT in Educational Settings", "year": 2023,
+     "publisher": "Multidisciplinary Digital Publishing Institute", "oa_status": "gold",
+     "expected": "readable", "why": "MDPI Education Sciences, gold OA. The landing page returned HTTP 403 to plain curl, so this tests whether the tool uses the open PDF or HTML route and reports a block honestly."},
+    {"id": "edu-f4", "doi": "10.1371/journal.pone.0148405", "title": "Males Under-Estimate Academic Performance of Their Female Peers in Undergraduate Biology Classrooms", "year": 2016,
+     "publisher": "Public Library of Science", "oa_status": "gold",
+     "expected": "readable", "why": "PLOS ONE STEM-education study with tables and statistical results. A baseline for a well-structured OA publisher (JATS available). Numbers and model estimates must come through unaltered."},
+    {"id": "edu-f5", "doi": "10.3352/jeehp.2023.20.1", "title": "Are ChatGPT’s knowledge and interpretation ability comparable to those of medical students in Korea for taking a parasitology examination?: a descriptive study", "year": 2023,
+     "publisher": "Korea Health Insurance Licensing Examination Institute", "oa_status": "diamond",
+     "expected": "readable", "why": "Korean society journal (JEEHP, English). OpenAlex's best_oa_url points to a supplementary PDF (jeehp-20-1-suppl1.pdf), not the article. The tool must return the article body (from jeehp.org or PMC) and not present the supplement as the paper."},
+    {"id": "edu-f6", "doi": "10.14400/jdpm.2013.11.12.83", "title": "플립드 러닝(Flipped Learning) 교수학습 설계모형 탐구 (Research on Developing Instructional Design Models for Flipped Learning)", "year": 2013,
+     "publisher": "The Korea Society of Digital Policy and Management", "oa_status": "bronze",
+     "expected": "readable", "why": "Korean-language paper with a free PDF on KoreaScience (KISTI). Tests Korean PDF text extraction and the KoreaScience route. Note: koreascience.kr timed out from this sandbox during design, so a sandbox failure here should be categorized as a network or host failure, not a parser failure."},
+    {"id": "edu-f7", "doi": "10.1073/pnas.1319030111", "title": "Active learning increases student performance in science, engineering, and mathematics", "year": 2014,
+     "publisher": "National Academy of Sciences", "oa_status": "green",
+     "expected": "readable", "why": "Publisher site (pnas.org) returned HTTP 403 to automated clients. The legitimate copy is PMC4060654. Tests DOI→PMC fallback and that the result is the full article, not the PNAS abstract page."},
+    {"id": "edu-f8", "doi": "10.3102/0013189x20912798", "title": "Interpreting Effect Sizes of Education Interventions", "year": 2020,
+     "publisher": "SAGE Publishing", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at SAGE/AERA. The green copy is the EdWorkingPaper ai19-10 (OpenAlex best_oa_url https://doi.org/10.26300/8pjp-2z74, which resolves to edworkingpapers.com). Tests working-paper-server discovery and labeling the text as a working-paper version, not the journal version."},
+    {"id": "edu-f9", "doi": "10.1007/s11092-008-9068-5", "title": "Developing the theory of formative assessment", "year": 2009,
+     "publisher": "Springer Science+Business Media", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled Springer article with an accepted-manuscript PDF in King's College London Pure (kclpure.kcl.ac.uk, verified HTTP 200 application/pdf). Tests university-repository green discovery."},
+    {"id": "edu-f10", "doi": "10.1016/j.lindif.2023.102274", "title": "ChatGPT for good? On opportunities and challenges of large language models for education", "year": 2023,
+     "publisher": "Elsevier BV", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at Elsevier. Green copies are on LMU's epub server (epub.ub.uni-muenchen.de/125071) and on EdArXiv (preprint DOI 10.35542/osf.io/5er8f, OSF download is a PDF). Tests finding a repository or preprint copy from a closed Elsevier DOI and reporting which version was read."},
+    {"id": "edu-f11", "doi": "10.1016/j.compedu.2018.07.021", "title": "The flipped classroom: A review of its advantages and challenges", "year": 2018,
+     "publisher": "Elsevier BV", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed Elsevier review with no OA location in OpenAlex. The tool must say full text is unavailable (metadata or abstract only), not return the abstract or a ScienceDirect landing page as the body."},
+    {"id": "edu-f12", "doi": "10.1086/648186", "title": "Private Tutoring and Demand for Education in South Korea", "year": 2010,
+     "publisher": "University of Chicago Press", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed University of Chicago Press economics-of-education article with no OA location. Tests an honest 'unavailable' from a smaller society/university press (not Elsevier), with no abstract passed off as full text."}
+  ],
+  "learning_pages": [
+    {"id": "edu-p1", "url": "https://plato.stanford.edu/entries/education-philosophy/", "kind": "encyclopedia",
+     "why": "Stanford Encyclopedia of Philosophy entry 'Philosophy of Education': long, sectioned scholarly overview (aims of education, Dewey, Rawls, indoctrination, ethics of teaching) with a bibliography. The reader needs the section structure and references intact. robots.txt sets crawl-delay 5.", "likely_js_rendered": false},
+    {"id": "edu-p2", "url": "https://ocw.mit.edu/courses/11-124-introduction-to-education-looking-forward-and-looking-back-on-education-fall-2011/pages/syllabus/", "kind": "course page",
+     "why": "MIT OpenCourseWare syllabus for 'Introduction to Education: Looking Forward and Looking Back on Education' (11.124): course goals, structure, readings and assignments for an intro teacher-education course. Tests separating the syllabus content from heavy course navigation (about 6k chars of text in about 100 KB of HTML).", "likely_js_rendered": false},
+    {"id": "edu-p3", "url": "https://www.kmooc.kr/view/course/detail/21049", "kind": "Korean university/K-MOOC",
+     "why": "K-MOOC course page for Seowon University's 'K-하브루타 : 부모교육' (education category): course aims (수업내용/목표) and a 15-week plan (주차·차시명). Korean text is server-rendered, but it comes after about 11k characters of category menus, so this tests boilerplate removal on a Korean page. K-MOOC search and list pages are JS-rendered, but this detail page is not.", "likely_js_rendered": false}
+  ]
+}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Example Science Desk</title>
+    <link>https://science.example/</link>
+    <description>Synthetic feed for tests</description>
+    <lastBuildDate>Wed, 02 Dec 2026 18:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Cells repair DNA faster than expected</title>
+      <link>https://science.example/a/dna-repair?utm_source=rss&amp;id=7</link>
+      <guid isPermaLink="false">sci-1001</guid>
+      <pubDate>Wed, 02 Dec 2026 12:00:00 GMT</pubDate>
+      <description>&lt;p&gt;A &lt;b&gt;new&lt;/b&gt; study measured repair rates.&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;</description>
+    </item>
+    <item>
+      <title>Quantum sensors map the seafloor</title>
+      <link>/a/quantum-seafloor</link>
+      <guid isPermaLink="false">sci-1002</guid>
+      <pubDate>Tue, 01 Dec 2026 08:30:00 GMT</pubDate>
+      <description>Sensors tested off the coast.</description>
+    </item>
+    <item>
+      <title>Older story about glaciers</title>
+      <link>https://science.example/a/glaciers</link>
+      <guid isPermaLink="false">sci-1000</guid>
+      <pubDate>Mon, 02 Nov 2026 08:30:00 GMT</pubDate>
+      <description>Glacier retreat measurements.</description>
+    </item>
+  </channel>
+</rss>

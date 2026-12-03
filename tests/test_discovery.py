@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 import types
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from local_crawler.discovery import WebDiscovery
+from local_crawler.discovery import WebDiscovery, _Busy
 
 
 class NoBodyFetcher:
@@ -220,6 +221,97 @@ async def test_engine_failure_is_not_reported_as_successful_empty_search(monkeyp
     assert found["status"] == "error"
     assert found["results"] == []
     assert found["warnings"]
+
+
+SEARX_URL = "http://searx.internal.example:8080"
+SECRET = "https://www.bing.com/search?q=x&key=SECRET-TOKEN Proxy-Authorization: Basic abc"
+
+
+def failing_engine(exc):
+    async def fail(query, limit):
+        raise exc
+
+    return fail
+
+
+def counting_engine(rows):
+    calls = []
+
+    async def search(query, limit):
+        calls.append((query, limit))
+        return rows
+
+    return search, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc,reason",
+    [
+        (RuntimeError(SECRET), "RuntimeError"),
+        (TimeoutError(), "timeout"),
+        (_Busy(SECRET), "busy"),
+    ],
+)
+async def test_lite_falls_back_to_configured_searxng_and_labels_it(monkeypatch, exc, reason):
+    discovery = WebDiscovery(NoBodyFetcher(), searxng_url=SEARX_URL)
+    searx, calls = counting_engine([result("https://example.edu/from-searx")])
+    monkeypatch.setattr(discovery, "_search_ddgs", failing_engine(exc))
+    monkeypatch.setattr(discovery, "_search_searxng", searx)
+    found = await discovery.search("research")
+    assert found["status"] == "ok"
+    assert found["source_engine"] == "searxng"
+    assert [item["source_engine"] for item in found["results"]] == ["searxng"]
+    assert len(calls) == 1
+    assert any(f"ddgs failed ({reason})" in w and "SearXNG fallback" in w for w in found["warnings"])
+    rendered = json.dumps(found)
+    assert "SECRET-TOKEN" not in rendered and "searx.internal" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_lite_fallback_failure_reports_both_failure_types_without_leaks(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher(), searxng_url=SEARX_URL)
+    monkeypatch.setattr(discovery, "_search_ddgs", failing_engine(RuntimeError(SECRET)))
+    monkeypatch.setattr(
+        discovery, "_search_searxng", failing_engine(httpx.ConnectError(f"{SEARX_URL} refused"))
+    )
+    found = await discovery.search("research")
+    assert found["status"] == "error"
+    assert found["results"] == []
+    text = " ".join(found["warnings"])
+    assert "RuntimeError" in text and "ConnectError" in text
+    rendered = json.dumps(found)
+    assert "SECRET-TOKEN" not in rendered and "searx.internal" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_lite_without_searxng_gives_actionable_hint_and_no_fallback(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    searx, calls = counting_engine([result()])
+    monkeypatch.setattr(discovery, "_search_ddgs", failing_engine(RuntimeError(SECRET)))
+    monkeypatch.setattr(discovery, "_search_searxng", searx)
+    found = await discovery.search("research")
+    assert found["status"] == "error"
+    assert found["source_engine"] == "ddgs"
+    assert calls == []
+    warning = found["warnings"][0]
+    assert "RuntimeError" in warning
+    assert "SEARXNG_URL" in warning and "search_literature" in warning
+    assert "search_public_documents" in warning
+    assert "SECRET-TOKEN" not in json.dumps(found)
+
+
+@pytest.mark.asyncio
+async def test_full_profile_failure_is_unchanged_no_fallback_or_hint(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher(), profile="full", searxng_url=SEARX_URL)
+    ddgs, ddgs_calls = counting_engine([result()])
+    monkeypatch.setattr(discovery, "_search_ddgs", ddgs)
+    monkeypatch.setattr(discovery, "_search_searxng", failing_engine(RuntimeError(SECRET)))
+    found = await discovery.search("research")
+    assert found["status"] == "error" and found["source_engine"] == "searxng"
+    assert ddgs_calls == []
+    assert len(found["warnings"]) == 1 and "SEARXNG_URL" not in found["warnings"][0]
+    assert "fallback_error_code" not in found
 
 
 @pytest.mark.asyncio

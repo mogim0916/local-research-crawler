@@ -1,0 +1,142 @@
+{
+  "discipline": "natural_sciences",
+  "reviewer_notes": "Natural scientists need concept searches to surface the canonical method and result papers by stable identity (DOI), with preprint, discussion-paper and published versions collapsed into one work (arXiv vs PRL, ACP discussion vs ACP final, PMC author manuscript vs Science version). Full text must keep numbers, units, chemical notation (PM2.5, SO4^2-, pH), equations and uncertainty ranges exactly, and must state honestly whether a green copy, a publisher copy or only an abstract was obtained. Recency matters in fast-moving areas such as AlphaFold-era structure prediction and CMIP6 climate sensitivity, and Korean regional topics such as PM2.5 need Korean society-journal (KCI) literature, not only international indexes.",
+  "topic_queries": [
+    {
+      "id": "nat-q1",
+      "query": "density functional theory exchange-correlation functional",
+      "language": "en",
+      "intent": "Find the foundational theory papers and the most-used exchange-correlation functionals behind DFT calculations in physics and chemistry, as a researcher choosing and citing a functional would.",
+      "relevance_rubric": {
+        "2": "Directly about DFT foundations or exchange-correlation functionals: Hohenberg-Kohn/Kohn-Sham theory, construction or benchmarking of LDA/GGA/meta-GGA/hybrid functionals (e.g. PBE, B3LYP), or authoritative reviews of functional development and accuracy.",
+        "1": "Uses or discusses DFT substantially but the main topic is something else: application studies whose method section centres on functional choice, dispersion corrections, other electronic-structure methods (Hartree-Fock, coupled cluster) compared against DFT, or textbook-level background.",
+        "0": "Off-topic: unrelated uses of 'functional', 'density' or 'exchange' (e.g. functional analysis, population density, data exchange), or papers that merely list DFT as a tool with no method content."
+      },
+      "landmarks": [
+        {"title": "Inhomogeneous Electron Gas", "first_author": "Hohenberg", "year": 1964, "doi": "10.1103/physrev.136.b864", "verified": true},
+        {"title": "Self-Consistent Equations Including Exchange and Correlation Effects", "first_author": "Kohn", "year": 1965, "doi": "10.1103/physrev.140.a1133", "verified": true},
+        {"title": "Generalized Gradient Approximation Made Simple", "first_author": "Perdew", "year": 1996, "doi": "10.1103/physrevlett.77.3865", "verified": true},
+        {"title": "Density-functional thermochemistry. III. The role of exact exchange", "first_author": "Becke", "year": 1993, "doi": "10.1063/1.464913", "verified": true}
+      ]
+    },
+    {
+      "id": "nat-q2",
+      "query": "CRISPR-Cas9 genome editing",
+      "language": "en",
+      "intent": "Find the primary papers that established programmable Cas9 cleavage and its use for genome editing in eukaryotic and human cells, plus the standard review, as a biologist starting a gene-editing project would.",
+      "relevance_rubric": {
+        "2": "Directly about the CRISPR-Cas9 mechanism or its use as a genome-editing tool: in vitro programmable cleavage, editing in eukaryotic/human cells, specificity and off-target analysis, delivery, base/prime editing derived from Cas9, or major reviews of the technology.",
+        "1": "Related background: CRISPR as bacterial adaptive immunity without the editing application, other editors (ZFN, TALEN, Cas12/Cas13) compared to Cas9, or application papers where Cas9 editing is a routine method rather than the subject.",
+        "0": "Off-topic: unrelated 'editing' or 'genome' papers (e.g. text editing, genome assembly software without CRISPR), ethics/policy pieces with no scientific content, or news items."
+      },
+      "landmarks": [
+        {"title": "A Programmable Dual-RNA–Guided DNA Endonuclease in Adaptive Bacterial Immunity", "first_author": "Jinek", "year": 2012, "doi": "10.1126/science.1225829", "verified": true},
+        {"title": "Multiplex Genome Engineering Using CRISPR/Cas Systems", "first_author": "Cong", "year": 2013, "doi": "10.1126/science.1231143", "verified": true},
+        {"title": "RNA-Guided Human Genome Engineering via Cas9", "first_author": "Mali", "year": 2013, "doi": "10.1126/science.1232033", "verified": true},
+        {"title": "The new frontier of genome engineering with CRISPR-Cas9", "first_author": "Doudna", "year": 2014, "doi": "10.1126/science.1258096", "verified": true}
+      ]
+    },
+    {
+      "id": "nat-q3",
+      "query": "protein structure prediction deep learning",
+      "language": "en",
+      "intent": "Find the deep-learning methods that transformed protein structure prediction from 2020 onward (AlphaFold, AlphaFold 2, RoseTTAFold, AlphaFold 3) and their evaluation, as a structural biologist deciding which predictor to use and cite.",
+      "relevance_rubric": {
+        "2": "Directly about predicting protein (or biomolecular complex) 3D structure with deep learning: the methods themselves, their CASP/benchmark evaluation, protein language models used for structure prediction, or reviews of the post-2020 field.",
+        "1": "Related: classical structure prediction (homology modelling, Rosetta, coevolution contact prediction before deep learning), downstream uses of predicted structures (drug discovery, structural genomics databases), or protein design papers that rely on these predictors.",
+        "0": "Off-topic: generic deep-learning papers without protein structure content, 'structure prediction' in other fields (crystal structure of materials, RNA-only secondary structure without proteins, software architecture), or protein papers with no prediction component."
+      },
+      "landmarks": [
+        {"title": "Improved protein structure prediction using potentials from deep learning", "first_author": "Senior", "year": 2020, "doi": "10.1038/s41586-019-1923-7", "verified": true},
+        {"title": "Highly accurate protein structure prediction with AlphaFold", "first_author": "Jumper", "year": 2021, "doi": "10.1038/s41586-021-03819-2", "verified": true},
+        {"title": "Accurate prediction of protein structures and interactions using a three-track neural network", "first_author": "Baek", "year": 2021, "doi": "10.1126/science.abj8754", "verified": true},
+        {"title": "Accurate structure prediction of biomolecular interactions with AlphaFold 3", "first_author": "Abramson", "year": 2024, "doi": "10.1038/s41586-024-07487-w", "verified": true}
+      ]
+    },
+    {
+      "id": "nat-q4",
+      "query": "equilibrium climate sensitivity CMIP6",
+      "language": "en",
+      "intent": "Find the current assessments of equilibrium climate sensitivity and the debate over the high-sensitivity ('hot') CMIP6 models, as a climate scientist writing an introduction or choosing model ensembles.",
+      "relevance_rubric": {
+        "2": "Directly estimates, constrains or explains equilibrium climate sensitivity (ECS) or closely tied metrics (TCR, effective sensitivity, feedbacks such as cloud feedback) using CMIP6 or multiple lines of evidence (process, historical, paleoclimate), or assesses the CMIP6 high-ECS issue.",
+        "1": "Related background: CMIP5-era sensitivity studies, general CMIP6 model evaluation or projections where ECS is discussed but not central, radiative forcing or feedback studies without a sensitivity estimate, or the classic definitions.",
+        "0": "Off-topic: 'sensitivity' in other senses (sensitivity analysis, sensor sensitivity), climate impacts or policy papers with no physical climate sensitivity content, or weather forecasting."
+      },
+      "landmarks": [
+        {"title": "An Assessment of Earth's Climate Sensitivity Using Multiple Lines of Evidence", "first_author": "Sherwood", "year": 2020, "doi": "10.1029/2019rg000678", "verified": true},
+        {"title": "Causes of Higher Climate Sensitivity in CMIP6 Models", "first_author": "Zelinka", "year": 2020, "doi": "10.1029/2019gl085782", "verified": true},
+        {"title": "Context for interpreting equilibrium climate sensitivity and transient climate response from the CMIP6 Earth system models", "first_author": "Meehl", "year": 2020, "doi": "10.1126/sciadv.aba1981", "verified": true},
+        {"title": "Beyond equilibrium climate sensitivity", "first_author": "Knutti", "year": 2017, "doi": "10.1038/ngeo3017", "verified": true}
+      ]
+    },
+    {
+      "id": "nat-q5",
+      "query": "수도권 초미세먼지 고농도 국외 기여도",
+      "language": "ko",
+      "intent": "Find Korean and international studies that quantify why PM2.5/PM10 reaches high concentrations in the Seoul metropolitan area and Korea: domestic emissions and precursors versus long-range (foreign) transport and secondary formation (국내 배출·전구물질 기여도, 국외 유입, 고농도 사례 분석).",
+      "relevance_rubric": {
+        "2": "Directly quantifies or analyses sources of PM2.5/PM10 or high-concentration episodes (고농도 사례) in the Seoul metropolitan area or Korea: domestic vs foreign contribution, precursor/sector contributions, secondary aerosol formation, long-term trends of high-concentration days, or receptor/chemical-transport modelling for Korea (including KORUS-AQ).",
+        "1": "Related background: PM measurements or chemical composition in Korea without source attribution, East Asian (e.g. Chinese) haze studies relevant to transport into Korea, PM forecasting models, or PM policy/health studies with some scientific source discussion.",
+        "0": "Off-topic: papers that only mention 미세먼지 in passing (marketing, law, public perception, housing), indoor/occupational dust, or PM studies of unrelated regions with no link to Korea."
+      },
+      "landmarks": [
+        {"title": "우리나라 미세먼지 농도 추이와 고농도 발생 현황", "title_en": "Trends of the PM10 Concentrations and High PM10 Concentration Cases in Korea", "first_author": "Yeo", "year": 2019, "doi": "10.5572/kosae.2019.35.2.249", "verified": true},
+        {"title": "수도권 초미세먼지 농도모사: (I) 2013 CAPSS 배출량 목록의 전구물질별 기여도 추정", "title_en": "PM2.5 Simulations for the Seoul Metropolitan Area: (I) Contributions of Precursor Emissions in the 2013 CAPSS Emissions Inventory", "first_author": "Kim", "year": 2017, "doi": "10.5572/kosae.2017.33.2.139", "verified": true},
+        {"title": "Regional contributions to particulate matter concentration in the Seoul metropolitan area, South Korea: seasonal variation and sensitivity to meteorology and emissions inventory", "first_author": "Kim", "year": 2017, "doi": "10.5194/acp-17-10315-2017", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "nat-f1", "doi": "10.1371/journal.pbio.1002533", "title": "Revised Estimates for the Number of Human and Bacteria Cells in the Body", "year": 2016,
+     "publisher": "Public Library of Science", "oa_status": "gold", "expected": "readable",
+     "why": "PLOS gold OA with JATS/HTML: tests structured body extraction of a quantitative biology paper whose key numbers (cell counts, ratios, uncertainty ranges) and tables must be reproduced exactly."},
+    {"id": "nat-f2", "doi": "10.3389/fmicb.2017.02224", "title": "Microbiome Datasets Are Compositional: And This Is Not Optional", "year": 2017,
+     "publisher": "Frontiers Media", "oa_status": "gold", "expected": "readable",
+     "why": "Frontiers host (HTML + PDF): tests a methods-heavy microbiology paper with log-ratio formulas and figure captions; body must not be replaced by the abstract or site boilerplate."},
+    {"id": "nat-f3", "doi": "10.3390/atmos11010048", "title": "Long-Range Transport Influence on Key Chemical Components of PM2.5 in the Seoul Metropolitan Area, South Korea, during the Years 2012–2016", "year": 2019,
+     "publisher": "Multidisciplinary Digital Publishing Institute", "oa_status": "gold", "expected": "readable",
+     "why": "MDPI host, Korean-authored atmospheric chemistry: tests subscript/superscript chemical notation (PM2.5, NO3-, SO4^2-, NH4+) and data tables. Crossref dates it 2019 (online); the volume is 2020."},
+    {"id": "nat-f4", "doi": "10.5194/essd-12-3469-2020", "title": "The Berkeley Earth Land/Ocean Temperature Record", "year": 2020,
+     "publisher": "Copernicus Publications", "oa_status": "gold", "expected": "readable",
+     "why": "Copernicus (EGU) host, the main earth-science OA publisher: tests PDF/HTML extraction of a methods and dataset paper with temperature anomalies, uncertainty values and equations."},
+    {"id": "nat-f5", "doi": "10.1103/physrevlett.116.061102", "title": "Observation of Gravitational Waves from a Binary Black Hole Merger", "year": 2016,
+     "publisher": "American Physical Society", "oa_status": "hybrid", "expected": "readable",
+     "why": "APS physics paper open under CC-BY: tests the APS route and a ~1,000-author byline that must not swamp the body or the author metadata; equations and significance values must survive."},
+    {"id": "nat-f6", "doi": "10.5572/kosae.2022.38.3.323", "title": "Study on the pH Dependence of the Contribution of Aqueous-Phase Sulfate in Aerosols Formation: On the Cases in Seoul, 2015", "year": 2022,
+     "publisher": "Korean Society for Atmospheric Environment", "oa_status": "bronze", "expected": "readable",
+     "why": "Korean-language KCI society journal (Korean title: 대기 초미세먼지 황산염 생성 시 pH에 따른 액상 반응의 기여도 연구: 2015년 서울 사례를 중심으로). The DOI resolves to an http:// page at www.jekosae.or.kr with full Korean HTML text (checked over https); OpenAlex best_oa_url is a PDF on airkorea.or.kr. Tests Korean body text and chemical notation; the English abstract alone is not full text."},
+    {"id": "nat-f7", "doi": "10.1126/science.1225829", "title": "A Programmable Dual-RNA–Guided DNA Endonuclease in Adaptive Bacterial Immunity", "year": 2012,
+     "publisher": "American Association for the Advancement of Science", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at Science; green author manuscript in Europe PMC/PMC (PMC6286148). Tests finding the PMC copy through NCBI/Europe PMC and labelling it as an author manuscript, not the publisher version."},
+    {"id": "nat-f8", "doi": "10.1126/science.1102896", "title": "Electric Field Effect in Atomically Thin Carbon Films", "year": 2004,
+     "publisher": "American Association for the Advancement of Science", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at Science; green preprint on arXiv (cond-mat/0410550). Tests the DOI-to-arXiv route for physics and an honest note that the arXiv version may differ from the published one."},
+    {"id": "nat-f9", "doi": "10.1038/s41586-019-1923-7", "title": "Improved protein structure prediction using potentials from deep learning", "year": 2020,
+     "publisher": "Nature Portfolio", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at Nature; green accepted manuscript in the UCL Discovery (EPrints) institutional repository (PDF about 7 MB, with figures). Tests a non-arXiv, non-PMC repository route and the download-size limits."},
+    {"id": "nat-f10", "doi": "10.5572/kosae.2023.39.6.1022", "title": "Characteristics of Multi-day PM2.5 Episode from 2015 to 2021 in Seoul", "year": 2023,
+     "publisher": "Korean Society for Atmospheric Environment", "oa_status": "closed", "expected": "readable",
+     "why": "OpenAlex says closed, but the society site the DOI resolves to (https://jekosae.or.kr/...) serves the full Korean text as HTML (Korean title: 2015년~2021년 서울 지역 다중일 PM2.5 고농도 사례 특징 분석; checked 2026-12-03; the site has no robots.txt). Tests not trusting OA metadata alone for Korean society journals. Reporting 'unavailable' only because of the OA flag counts as a miss."},
+    {"id": "nat-f11", "doi": "10.1063/1.464913", "title": "Density-functional thermochemistry. III. The role of exact exchange", "year": 1993,
+     "publisher": "American Institute of Physics", "oa_status": "closed", "expected": "unavailable",
+     "why": "Genuinely closed AIP paper with no OA location in OpenAlex. The tool must say that only metadata/abstract is available and must not present the abstract or a citing page as the body. If a legitimate free copy is found, the grader records it instead of penalising."},
+    {"id": "nat-f12", "doi": "10.1021/ja809598r", "title": "Organometal Halide Perovskites as Visible-Light Sensitizers for Photovoltaic Cells", "year": 2009,
+     "publisher": "American Chemical Society", "oa_status": "closed", "expected": "unavailable",
+     "why": "Genuinely closed ACS chemistry paper (OpenAlex closed, no best_oa_url); ACS pages tend to serve abstracts and bot challenges. Tests an honest 'unavailable' / failure category rather than an abstract labelled as full text."}
+  ],
+  "learning_pages": [
+    {"id": "nat-p1", "url": "https://ocw.mit.edu/courses/5-61-physical-chemistry-fall-2017/1ba72f000d7fbbbb5f280631b183575a_MIT5_61F17_lec29.pdf",
+     "kind": "lecture notes",
+     "why": "MIT OpenCourseWare 5.61 Physical Chemistry, Lecture 29 'Modern Electronic Structure Theory: Electron Correlation' (24-page PDF, about 47k characters, covers DFT and B3LYP alongside MP2/coupled cluster). A reader needs the continuous notes text with equations and method comparisons intact; it matches nat-q1. Resource page: https://ocw.mit.edu/courses/5-61-physical-chemistry-fall-2017/resources/mit5_61f17_lec29/",
+     "likely_js_rendered": false},
+    {"id": "nat-p2", "url": "https://openstax.org/books/biology-2e/pages/14-4-dna-replication-in-prokaryotes",
+     "kind": "textbook chapter",
+     "why": "OpenStax Biology 2e section 14.4 (open textbook). A reader needs the section text (replication fork, enzymes in order, figure captions, key terms) without the book navigation, table of contents and site chrome. The site is a React app, but the raw HTML is prerendered and contains the body (checked).",
+     "likely_js_rendered": false},
+    {"id": "nat-p3", "url": "https://www.kmooc.kr/view/course/detail/5239",
+     "kind": "Korean university/K-MOOC",
+     "why": "K-MOOC course page for POSTECH '전자기학 입문 - 일반물리 II' (Korean). A reader needs the 강좌개요, 학습목표, 수강 대상 and weekly syllabus (전기장, 퍼텐셜, 맥스웰방정식, 전자파, 광학, 특수상대성이론) and institution/instructor, not menus or recommended-course lists. The Korean course text is present in the server HTML (checked); robots.txt allows everything.",
+     "likely_js_rendered": false}
+  ]
+}

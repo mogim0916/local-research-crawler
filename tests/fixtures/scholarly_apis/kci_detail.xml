@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaData>
+  <inputData><apiCode>articleDetail</apiCode><id>ART009000001</id></inputData>
+  <outputData>
+    <record>
+      <journalInfo journal-id="SER000000001">
+        <issn>0000-0000</issn>
+        <journal-name>한국독서교육학회지</journal-name>
+        <publisher-name>한국독서교육학회</publisher-name>
+        <pub-year>2021</pub-year>
+        <pub-mon>03</pub-mon>
+      </journalInfo>
+      <articleInfo article-id="ART009000001">
+        <article-language>한국어</article-language>
+        <title-group>
+          <article-title lang="original">다문화 학급의 독해 교육 효과 분석</article-title>
+          <article-title lang="english">Analysis of reading instruction in multicultural classes</article-title>
+        </title-group>
+        <author-group>
+          <author author-division="1"><name>홍길동</name><name-eng>Gil-dong Hong</name-eng><institution>테스트대학교</institution></author>
+        </author-group>
+        <abstract lang="original">상세 응답의 초록은 abstract-group 없이 articleInfo 아래에 놓인다.</abstract>
+        <keyword-group><keyword>독해</keyword><keyword>다문화</keyword></keyword-group>
+        <doi>10.12345/KJRE.2021.12.1.101</doi>
+        <citation-count kci="7" wos="0">7</citation-count>
+      </articleInfo>
+    </record>
+  </outputData>
+</MetaData>

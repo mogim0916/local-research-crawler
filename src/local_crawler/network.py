@@ -9,13 +9,16 @@ Keepalive is disabled so a shared IP cannot reuse another hostname's TLS session
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import math
+import os
 import posixpath
 import re
+import ssl
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
@@ -29,6 +32,35 @@ ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
+# Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
+# A fixed table in code, never configuration or tool input.
+_KEYED_API_SCOPES = {("api.semanticscholar.org", "/graph/v1/"): "x-api-key"}
+_API_KEY_VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}")
+_API_SECRET_QUERY_NAMES = {"api_key", "apikey", "access_token", "authorization", "token", "key",
+                           "x-api-key", "x_api_key"}
+_PROXY_ENV_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+_PROXY_UNSUPPORTED = (
+    " A proxy is configured in the environment, but this crawler connects directly "
+    "with DNS pinning and does not use HTTP(S) proxies; proxy-only networks are unsupported."
+)
+
+
+def _caused_by_certificate_failure(exc: BaseException) -> bool:
+    """Whether a certificate verification failure sits a few levels down the chain."""
+    for _ in range(6):
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            return False
+    return False
+
+
+def proxy_environment_configured() -> bool:
+    """Whether a proxy variable is set. Only presence is reported, never a value."""
+    return any(os.environ.get(name, "").strip() for name in _PROXY_ENV_NAMES)
 
 
 def sec_user_agent(contact_email: str) -> str:
@@ -66,6 +98,19 @@ class _HostState:
     robots_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     next_request: float = 0.0
     users: int = 0
+
+
+@dataclass
+class _FetchClock:
+    """Per-`fetch` state that lets robots pacing waits sit outside the network budget."""
+    timeout_cm: asyncio.Timeout
+    pacing_left: float
+
+
+# Set only by `fetch` (public-web path); API routes keep one flat budget.
+_fetch_clock: contextvars.ContextVar[_FetchClock | None] = contextvars.ContextVar(
+    "local_crawler_fetch_clock", default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -159,6 +204,89 @@ async def _resolve(host: str, port: int) -> Sequence[str]:
     return list(dict.fromkeys(str(record[4][0]) for record in records))
 
 
+async def _tcp_connect(address: str, port: int) -> None:
+    """Open and immediately close a plain TCP connection: no TLS, no bytes sent."""
+    _, writer = await asyncio.open_connection(address, port)
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:
+        pass
+
+
+def _tls_prober() -> Callable[[str, str, int], Awaitable[None]]:
+    # Same context type SafeFetcher uses, so a certificate it rejects fails here too.
+    context = httpx.create_ssl_context(trust_env=False)
+
+    async def probe(host: str, address: str, port: int) -> None:
+        _, writer = await asyncio.open_connection(address, port, ssl=context, server_hostname=host)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+
+    return probe
+
+
+async def diagnose_dns(
+    hosts: Sequence[str], resolver: Resolver | None = None, *, timeout: float = 5.0,
+    check_connect: bool = False, connector: Callable[[str, int], Awaitable[None]] | None = None,
+    tls_probe: Callable[[str, str, int], Awaitable[None]] | None = None,
+) -> list[dict]:
+    """Resolve each host and classify it, using no HTTP and reporting no addresses.
+
+    With `check_connect`, a host whose DNS status is "ok" also gets a plain TCP
+    connection test to its first public address (IPv4 preferred, as `_public_ip`
+    does), reported as "tcp": "ok" | "failed". After TCP succeeds, a TLS
+    handshake with SNI and the fetcher's certificate verification is reported as
+    "tls": "ok" | "untrusted_certificate" | "failed". Each is "skipped" when the
+    step before it was not ok. No bytes are sent after the handshake.
+    """
+    resolve = resolver or _resolve
+    connect = connector or _tcp_connect
+    probe = tls_probe
+
+    if check_connect and probe is None:
+        probe = _tls_prober()
+
+    async def one(host: str) -> dict:
+        try:
+            async with asyncio.timeout(timeout):
+                addresses = list(await resolve(host, 443))
+        except (OSError, ValueError, TimeoutError):
+            addresses = []
+            status = "unresolved"
+        else:
+            if not addresses:
+                status = "unresolved"
+            else:
+                status = "ok" if all(_is_public(address) for address in addresses) else "non_public"
+        report = {"host": host, "status": status, "address_count": len(addresses)}
+        if check_connect:
+            report["tcp"] = report["tls"] = "skipped"
+            if status == "ok":
+                address = next((item for item in addresses if ":" not in item), addresses[0])
+                try:
+                    async with asyncio.timeout(timeout):
+                        await connect(address, 443)
+                    report["tcp"] = "ok"
+                except (OSError, ValueError, TimeoutError):
+                    report["tcp"] = "failed"
+            if report["tcp"] == "ok":
+                try:
+                    async with asyncio.timeout(timeout):
+                        await probe(host, address, 443)
+                    report["tls"] = "ok"
+                except ssl.SSLCertVerificationError:
+                    report["tls"] = "untrusted_certificate"
+                except (OSError, ValueError, TimeoutError):
+                    report["tls"] = "failed"
+        return report
+
+    return list(await asyncio.gather(*(one(host) for host in hosts)))
+
+
 async def _dispose_owned_transport(
     transport: httpx.AsyncBaseTransport, bootstrap_stream: httpcore.AsyncNetworkStream | None,
 ) -> None:
@@ -194,10 +322,14 @@ async def _close_owned_transport(
 class SafeFetcher:
     """A reusable, loop-bound fetcher. Use one per crawler service instance.
 
-    `timeout` bounds a complete redirect chain including robots checks and
-    queued/rate-limited work. The injected resolver and transport are for tests;
-    callers cannot choose them through MCP or REST parameters. An injected
-    transport remains shared and is closed by its caller.
+    `timeout` bounds a public-web `fetch` redirect chain, including robots
+    checks and time spent queued for a host's request lock, but not the
+    robots-mandated pacing sleeps: those extend the deadline, bounded in total by
+    `max_pacing_wait` per call. Worst-case `fetch` latency is therefore about
+    `timeout + max_pacing_wait` plus host-lock queueing. API routes keep one flat
+    `timeout` that includes their pacing waits. The injected resolver and
+    transport are for tests; callers cannot choose them through MCP or REST
+    parameters. An injected transport remains shared and is closed by its caller.
     """
 
     def __init__(
@@ -212,16 +344,18 @@ class SafeFetcher:
         robots_ttl: float = 3600.0,
         max_redirects: int = 5,
         sec_contact_email: str = "",
+        max_pacing_wait: float = 30.0,
     ):
         if max_bytes < 1 or not 1 <= concurrency <= 64 or max_redirects < 0:
             raise ValueError("Invalid network resource limit.")
-        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl)):
+        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl, max_pacing_wait)):
             raise ValueError("Network timing limits must be finite.")
-        if interval < 0 or timeout <= 0 or robots_ttl <= 0:
+        if interval < 0 or timeout <= 0 or robots_ttl <= 0 or max_pacing_wait < 0:
             raise ValueError("Invalid network timing limit.")
         self.max_bytes = max_bytes
         self.interval = interval
         self.timeout = timeout
+        self.max_pacing_wait = max_pacing_wait
         self.robots_ttl = robots_ttl
         self.max_redirects = max_redirects
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
@@ -313,7 +447,10 @@ class SafeFetcher:
         try:
             addresses = await self._resolver(host, port)
         except (OSError, ValueError) as exc:
-            raise CrawlerNetworkError("Hostname could not be resolved.", url=url) from exc
+            message = "Hostname could not be resolved."
+            if proxy_environment_configured():
+                message += _PROXY_UNSUPPORTED
+            raise CrawlerNetworkError(message, url=url) from exc
         if not addresses or any(not _is_public(address) for address in addresses):
             raise CrawlerNetworkError("Blocked non-public destination.", url=url)
         # Prefer IPv4 because some Windows hosts advertise IPv6 without connectivity.
@@ -321,7 +458,7 @@ class SafeFetcher:
 
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
-        user_agent: str | None = None,
+        user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
     ) -> tuple[FetchResult, str | None]:
         original = httpx.URL(url)
         declared_agent = USER_AGENT
@@ -337,7 +474,42 @@ class SafeFetcher:
         authenticated_failure = None
         try:
             async with state.request_lock:
-                await asyncio.sleep(max(0.0, state.next_request - time.monotonic()))
+                # Time queued on the lock above still counts against the network
+                # budget, so latency stays bounded; only the pacing sleep is excluded.
+                wait = max(0.0, state.next_request - time.monotonic())
+                clock = _fetch_clock.get()
+                if clock is not None:
+                    if wait > clock.pacing_left:
+                        # Fail fast rather than sleep past the allowance. Keep the
+                        # host's pacing slot so a later retry still honours it.
+                        raise CrawlerNetworkError(
+                            f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
+                            f"request, beyond the {max(clock.pacing_left, 0.0):.0f}s left of this "
+                            f"request's {self.max_pacing_wait:g}s pacing allowance. "
+                            "Retry after that delay; the request was not sent.",
+                            url=url,
+                        )
+                    if wait:
+                        clock.pacing_left -= wait
+                        clock.timeout_cm.reschedule(clock.timeout_cm.when() + wait)
+                elif wait >= self.timeout:
+                    # API routes have no pacing allowance: a wait at or above the
+                    # total limit would only sleep into a generic timeout.
+                    raise CrawlerNetworkError(
+                        f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
+                        f"request, longer than the {self.timeout:g}s request limit. "
+                        "Retry after that delay; the request was not sent.",
+                        url=url,
+                    )
+                # asyncio.sleep can wake before time.monotonic() reaches the target (the
+                # Windows loop clock resolution is ~15.6 ms), which would shorten the
+                # host's interval or Crawl-delay. Sleep until the target is really reached.
+                target = state.next_request
+                if wait:
+                    while (remaining := target - time.monotonic()) > 0:
+                        await asyncio.sleep(remaining)
+                else:
+                    await asyncio.sleep(0)
                 async with self._semaphore:
                     policy = self._robots.get(_origin(url))
                     delay = max(self.interval, policy.delay if policy else 0.0)
@@ -352,6 +524,7 @@ class SafeFetcher:
                             "Accept-Encoding": "identity",
                             "Accept": "text/html,application/pdf,application/xml,text/plain,*/*;q=0.8",
                             **({"Authorization": authorization} if authorization else {}),
+                            **(extra_headers or {}),
                         },
                         extensions={
                             "sni_hostname": original.host,
@@ -379,12 +552,23 @@ class SafeFetcher:
                         finally:
                             await response.aclose()
         except httpx.HTTPError as exc:
-            if authorization or declared_agent != USER_AGENT:
+            message = f"HTTP request failed ({type(exc).__name__})."
+            if _caused_by_certificate_failure(exc):
+                message = (
+                    "HTTP request failed (TLS certificate verification failed; a TLS-intercepting "
+                    "proxy or security software may be on this network)."
+                )
+                if proxy_environment_configured():
+                    message += _PROXY_UNSUPPORTED
+            elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and proxy_environment_configured():
+                # Direct TCP is often blocked on proxy-only networks; say why this can't work.
+                message += _PROXY_UNSUPPORTED
+            if authorization or extra_headers or declared_agent != USER_AGENT:
                 # An upstream exception may retain the request, including headers.
                 # Raise outside this except block to avoid retaining it as context.
-                authenticated_failure = f"HTTP request failed ({type(exc).__name__})."
+                authenticated_failure = message
             else:
-                raise CrawlerNetworkError(f"HTTP request failed ({type(exc).__name__}).", url=url) from exc
+                raise CrawlerNetworkError(message, url=url) from exc
         finally:
             state.users -= 1
         raise CrawlerNetworkError(authenticated_failure, url=url)
@@ -458,11 +642,15 @@ class SafeFetcher:
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.")
         try:
-            async with asyncio.timeout(self.timeout):
-                result = await self._chain(
-                    url, respect_robots=respect_robots, max_bytes=self.max_bytes,
-                    scope_prefix=scope_prefix,
-                )
+            async with asyncio.timeout(self.timeout) as timeout_cm:
+                token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
+                try:
+                    result = await self._chain(
+                        url, respect_robots=respect_robots, max_bytes=self.max_bytes,
+                        scope_prefix=scope_prefix,
+                    )
+                finally:
+                    _fetch_clock.reset(token)
                 if not 200 <= result.status_code < 300:
                     raise CrawlerNetworkError(
                         f"HTTP {result.status_code} while fetching resource.",
@@ -472,6 +660,68 @@ class SafeFetcher:
                 return result
         except TimeoutError as exc:
             raise CrawlerNetworkError("Request exceeded its total time limit.", url=url) from exc
+
+    async def assert_public_host(self, url: str) -> None:
+        """Raise CrawlerNetworkError unless every address of the URL's host is public.
+
+        Public form of the check `fetch` applies before each hop, for callers that
+        cannot route their traffic through `fetch` (the optional browser renderer).
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        await self._public_ip(url)
+
+    async def check_robots(self, url: str) -> None:
+        """Raise CrawlerNetworkError unless the host is public and robots.txt allows the URL.
+
+        Same policy, cache and pacing allowance as the first hop of `fetch`, but no page
+        is requested. The optional browser renderer calls it before it navigates.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        clean = normalize_url(url)
+        try:
+            async with asyncio.timeout(self.timeout) as timeout_cm:
+                token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
+                try:
+                    await self._check_robots(clean)
+                finally:
+                    _fetch_clock.reset(token)
+        except TimeoutError as exc:
+            raise CrawlerNetworkError("Request exceeded its total time limit.", url=clean) from exc
+
+    @staticmethod
+    def _checked_api_url(url: str):
+        """Normalize an API URL after rejecting traversal and ambiguous encodings.
+
+        Checks the original spelling before HTTPX can normalize dot segments and
+        decodes repeatedly to catch encoded traversal without accepting an
+        unbounded or ambiguous encoding chain. Returns (clean URL, split parts).
+        """
+        path = urlsplit(url).path
+        for _ in range(5):
+            decoded = unquote(path)
+            if decoded == path:
+                break
+            path = decoded
+        else:
+            raise CrawlerNetworkError("API path is excessively encoded.")
+        if ("\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path)
+                or any(part in {".", ".."} for part in path.split("/"))):
+            raise CrawlerNetworkError("API path contains an invalid segment.")
+        clean = normalize_url(url)
+        return clean, urlsplit(clean)
+
+    @staticmethod
+    def _reject_secret_query(parts, names: set[str], message: str) -> None:
+        for key, _ in parse_qsl(parts.query, keep_blank_values=True):
+            for _ in range(5):
+                decoded = unquote(key)
+                if decoded == key:
+                    break
+                key = decoded
+            if key.lower() in names:
+                raise CrawlerNetworkError(message)
 
     async def fetch_api(self, url: str, *, authorization: str | None = None) -> FetchResult:
         """Read the fixed OpenAlex works API, optionally with a bearer header.
@@ -490,36 +740,14 @@ class SafeFetcher:
         ):
             raise CrawlerNetworkError("API authorization must be a valid bearer header.")
 
-        # Check the original spelling before HTTPX can normalize dot segments.
-        # Decode repeatedly to catch encoded traversal without accepting an
-        # unbounded or ambiguous encoding chain.
         try:
-            path = urlsplit(url).path
-            for _ in range(5):
-                decoded = unquote(path)
-                if decoded == path:
-                    break
-                path = decoded
-            else:
-                raise CrawlerNetworkError("API path is excessively encoded.")
-            if ("\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path)
-                    or any(part in {".", ".."} for part in path.split("/"))):
-                raise CrawlerNetworkError("API path contains an invalid segment.")
-            clean = normalize_url(url)
-            parts = urlsplit(clean)
+            clean, parts = self._checked_api_url(url)
             if (_origin(clean) != ("https", "api.openalex.org", 443)
                     or not (parts.path == "/works" or parts.path.startswith("/works/")
                             and len(parts.path) > len("/works/"))):
                 raise CrawlerNetworkError("Only the HTTPS OpenAlex works API is permitted.")
-            secret_names = {"api_key", "apikey", "access_token", "authorization", "token"}
-            for key, _ in parse_qsl(parts.query, keep_blank_values=True):
-                for _ in range(5):
-                    decoded = unquote(key)
-                    if decoded == key:
-                        break
-                    key = decoded
-                if key.lower() in secret_names:
-                    raise CrawlerNetworkError("API credentials must be sent in the bearer header.")
+            self._reject_secret_query(parts, {"api_key", "apikey", "access_token", "authorization", "token"},
+                                      "API credentials must be sent in the bearer header.")
         except (ValueError, TypeError) as exc:
             if isinstance(exc, CrawlerNetworkError):
                 raise
@@ -544,6 +772,67 @@ class SafeFetcher:
             pass
         # As for authenticated HTTP errors, avoid retaining the cancelled
         # request's exception chain on the error returned to a provider.
+        raise CrawlerNetworkError("API request exceeded its total time limit.", url=clean)
+
+    async def fetch_api_keyed(
+        self, url: str, *, header_name: str, header_value: str, scope_prefix: str,
+    ) -> FetchResult:
+        """Read one allow-listed keyed API, sending the key in its documented header only.
+
+        Only an https origin and path prefix from a fixed in-code table are accepted
+        (currently Semantic Scholar's Graph API with ``x-api-key``); ``scope_prefix``
+        must name that entry and ``url`` must lie inside it. Any other header name,
+        a value that is not a plain ASCII token, a key-like query parameter, or a
+        redirect is refused. No robots check (API route, as ``fetch_api``). The key
+        never appears in an error or in the retained exception chain.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        try:
+            if not isinstance(header_name, str) or not isinstance(scope_prefix, str):
+                raise CrawlerNetworkError("Keyed API request is not permitted.")
+            prefix = urlsplit(scope_prefix)
+            expected = (prefix.hostname, prefix.path) if (
+                prefix.scheme == "https" and prefix.port in {None, 443} and not prefix.query
+                and not prefix.fragment and prefix.username is None and prefix.password is None
+            ) else None
+            allowed_header = _KEYED_API_SCOPES.get(expected) if expected else None
+            if allowed_header is None:
+                raise CrawlerNetworkError("Keyed API requests are permitted only for fixed official API scopes.")
+            if header_name != allowed_header:
+                raise CrawlerNetworkError("This API does not accept the requested key header.")
+            if not isinstance(header_value, str) or not _API_KEY_VALUE.fullmatch(header_value):
+                raise CrawlerNetworkError("API key must be a plain ASCII token.")
+            clean, parts = self._checked_api_url(url)
+            if (parts.scheme != "https" or parts.hostname != expected[0] or parts.port not in {None, 443}
+                    or parts.username is not None or parts.password is not None
+                    or not parts.path.startswith(expected[1])
+                    or len(parts.path) == len(expected[1])):
+                raise CrawlerNetworkError("URL is outside the permitted keyed API scope.")
+            self._reject_secret_query(parts, _API_SECRET_QUERY_NAMES,
+                                      "API credentials must be sent in the key header.")
+        except (ValueError, TypeError) as exc:
+            if isinstance(exc, CrawlerNetworkError):
+                raise
+            raise CrawlerNetworkError("Invalid API URL.") from None
+
+        try:
+            async with asyncio.timeout(self.timeout):
+                result, _ = await self._request_once(
+                    clean, self.max_bytes, extra_headers={allowed_header: header_value},
+                )
+                if result.status_code in REDIRECT_CODES:
+                    raise CrawlerNetworkError(
+                        "API redirects are disabled.", url=clean, status_code=result.status_code,
+                    )
+                if not 200 <= result.status_code < 300:
+                    raise CrawlerNetworkError(
+                        f"HTTP {result.status_code} while fetching API resource.",
+                        url=clean, status_code=result.status_code,
+                    )
+                return result
+        except TimeoutError:
+            pass
         raise CrawlerNetworkError("API request exceeded its total time limit.", url=clean)
 
     async def fetch_sec_api(self, url: str, *, contact_email: str = "") -> FetchResult:

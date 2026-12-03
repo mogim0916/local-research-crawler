@@ -39,6 +39,28 @@ def test_citation_authors_are_preferred_and_unique_without_loss():
     assert result["title"] == "Paper title"
 
 
+AUTHORITY_NAVBOX = ('<div role="navigation" class="navbox authority-control">'
+                    '<div class="navbox-title">Authority control databases</div>'
+                    '<ul><li>National</li><li>GND</li></ul></div>')
+
+
+def test_authority_control_navbox_is_not_a_byline():
+    # Observed on Wikipedia: trafilatura matched "author" inside "authority-control".
+    raw = document(f"<main><h1>Web crawler</h1><p>{ARTICLE}</p>{AUTHORITY_NAVBOX}</main>")
+    assert extract_html_page(raw, "https://en.wikipedia.org/wiki/Web_crawler")["authors"] == []
+
+
+def test_visible_byline_survives_authority_marker_recheck():
+    body = (f'<article><h1>Web crawler</h1><p class="author">Jane Researcher</p><p>{ARTICLE}</p>'
+            f"{AUTHORITY_NAVBOX}</article>")
+    result = extract_html_page(document(body), "https://example.com/article")
+    assert result["authors"] == ["Jane Researcher"]
+    json_ld = ('<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", '
+               '"author": {"@type": "Person", "name": "Ada Example"}}</script>')
+    raw = document(f"<main><p>{ARTICLE}</p>{AUTHORITY_NAVBOX}</main>", json_ld)
+    assert extract_html_page(raw, "https://example.com/ld")["authors"] == ["Ada Example"]
+
+
 def test_footer_url_and_modified_dates_are_never_publication_dates():
     head = '<meta property="article:modified_time" content="2026-11-30">'
     raw = document(f"<article><p>{ARTICLE}</p></article><footer>Copyright 2026-11-30</footer>", head)
@@ -777,3 +799,25 @@ def test_explicit_update_without_publication_does_not_become_publication():
     result = extract_html_page(raw, "https://example.com/article")
     assert result["published_at"] is None and result["date_provenance"] is None
     assert result["updated_at"] == "2025-12-16T11:00:18+00:00"
+
+
+def test_federal_register_unblock_redirect_is_not_archived_as_the_document():
+    # Synthetic stand-in for the unblock page cloud networks are redirected to.
+    raw = document(f"<main><h1>Access notice</h1><p>{ARTICLE}</p></main>", title="Federal Register")
+    with pytest.raises(ExtractionError, match="unblock page"):
+        extract_html_page(raw, "https://unblock.federalregister.gov/")
+    # Same HTML on another host is unaffected (the check is host-scoped).
+    assert extract_html_page(raw, "https://example.com/notice")["markdown"]
+
+
+def test_plos_empty_figures_heading_is_removed_only_on_plos_and_carousel_images_stay():
+    # Synthetic reduction of the journals.plos.org figure carousel above the article body.
+    body = ('<div class="article-content"><div id="figure-carousel-section"><h2>Figures</h2>'
+            '<div id="figure-carousel"><img src="article/figure/image?id=x.g001" alt="Figure 1"></div></div>'
+            f'<div class="abstract"><h2>Abstract</h2><p>{ARTICLE}</p></div></div>')
+    url = "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0000001"
+    result = extract_html_page(document(body, title="Sample article"), url)
+    assert "Figures" not in result["markdown"] and "## Abstract" in result["markdown"]
+    assert any(image["alt"] == "Figure 1" and image["src"].endswith("x.g001") for image in result["images"])
+    other = extract_html_page(document(body, title="Sample article"), "https://example.com/article")
+    assert "Figures" in other["markdown"]

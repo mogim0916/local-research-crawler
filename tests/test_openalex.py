@@ -244,7 +244,7 @@ async def test_resolve_rejects_unsafe_or_unsupported_identifiers_without_network
         {"query": "a" * 501},
         {"query": "a\nb"},
         {"query": "x", "limit": True},
-        {"query": "x", "limit": 51},
+        {"query": "x", "limit": 101},
         {"query": "x", "year_from": True},
         {"query": "x", "year_to": 10000},
         {"query": "x", "year_from": 2025, "year_to": 2024},
@@ -460,3 +460,133 @@ async def test_untrusted_biomedical_identifier_urls_are_omitted():
     ).search("science")
     assert "pmid" not in result["results"][0]["identifiers"]
     assert "pmcid" not in result["results"][0]["identifiers"]
+
+
+# --------------------------------------------- larger pools, citations and the most-cited request
+
+class SplitFetcher:
+    """Answers the relevance request and the most-cited request (sort=cited_by_count) separately."""
+
+    def __init__(self, main=None, classics=None, *, main_error=None, classics_error=None):
+        self.main, self.classics = main, classics
+        self.main_error, self.classics_error = main_error, classics_error
+        self.calls = []
+
+    async def fetch_api(self, url, **kwargs):
+        self.calls.append(url)
+        is_classics = "sort=cited_by_count" in url
+        error = self.classics_error if is_classics else self.main_error
+        if error:
+            raise error
+        return SimpleNamespace(content=json.dumps(self.classics if is_classics else self.main).encode())
+
+
+@pytest.mark.asyncio
+async def test_search_selects_cited_by_count_and_keeps_citations_and_venue():
+    item = work("W1", cited_by_count=2694)
+    item["primary_location"]["source"] = {"display_name": "Proceedings of the National Academy of Sciences"}
+    fetcher = FakeFetcher({"results": [item, work("W2")]})
+    response = await OpenAlexProvider(fetcher).search("working memory", limit=60)
+    query = parse_qs(urlsplit(fetcher.calls[0][1]).query)
+    assert "cited_by_count" in query["select"][0].split(",")
+    assert query["per_page"] == ["60"] and len(fetcher.calls) == 1
+    first, second = response["results"]
+    assert first["cited_by"] == 2694 and first["venue"].startswith("Proceedings")
+    assert "cited_by" not in second and "venue" not in second
+
+
+@pytest.mark.asyncio
+async def test_classics_request_filters_title_abstract_sorts_by_citations_and_keeps_year_filters():
+    fetcher = SplitFetcher({"results": [work("W1")]},
+                           {"results": [work("W1"), work("W2", cited_by_count=900)]})
+    response = await OpenAlexProvider(fetcher).search(
+        "working memory, training | transfer", limit=30, year_from=2005, classics=10)
+    assert len(fetcher.calls) == 2
+    main, classics = (parse_qs(urlsplit(u).query) for u in fetcher.calls)
+    assert "sort" not in main and main["search"] == ["working memory, training | transfer"]
+    assert classics["sort"] == ["cited_by_count:desc"] and classics["per_page"] == ["10"]
+    clauses = classics["filter"][0].split(",")
+    assert clauses[0] == "title_and_abstract.search:working memory training transfer"
+    assert "from_publication_date:2005-01-01" in clauses and "search" not in classics
+    assert [r["id"] for r in response["results"]] == ["openalex:W1", "openalex:W2"]
+    assert "rank_group" not in response["results"][0]
+    assert response["results"][1]["rank_group"] == "classics"
+    assert response["status"] == "ok" and response["warnings"] == []
+
+
+@pytest.mark.asyncio
+async def test_failed_classics_request_is_a_warning_not_a_failure_and_main_failure_is_not_hidden():
+    only_main = SplitFetcher({"results": [work("W1")]}, classics_error=CrawlerNetworkError("x", status_code=429))
+    response = await OpenAlexProvider(only_main).search("topic", limit=5, classics=10)
+    assert [r["id"] for r in response["results"]] == ["openalex:W1"]
+    assert response["warnings"] == ["OpenAlex most-cited request failed (HTTP 429)."]
+    only_classics = SplitFetcher(main_error=CrawlerNetworkError("x", status_code=503),
+                                 classics={"results": [work("W2")]})
+    response = await OpenAlexProvider(only_classics).search("topic", limit=5, classics=10)
+    assert [r["id"] for r in response["results"]] == ["openalex:W2"]
+    assert response["warnings"] == ["OpenAlex request failed (HTTP 503)."]
+    both = SplitFetcher(main_error=CrawlerNetworkError("x", status_code=503),
+                        classics_error=CrawlerNetworkError("x", status_code=503))
+    failed = await OpenAlexProvider(both).search("topic", limit=5, classics=10)
+    assert failed["status"] == "error" and failed["results"] == []
+    empty = SplitFetcher({"results": []}, classics_error=CrawlerNetworkError("x"))
+    assert (await OpenAlexProvider(empty).search("topic", classics=5))["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_classics_respect_open_access_and_year_bounds_and_default_is_one_request():
+    fetcher = SplitFetcher({"results": []}, {"results": [work("W1", publication_year=1990,
+                                                              publication_date="1990-01-01")]})
+    response = await OpenAlexProvider(fetcher).search("topic", year_from=2000, classics=5)
+    assert response["results"] == [] and len(fetcher.calls) == 2
+    assert response["warnings"] == ["OpenAlex omitted 1 malformed or filter-mismatched records."]
+    single = SplitFetcher({"results": []})
+    await OpenAlexProvider(single).search("topic")
+    assert len(single.calls) == 1
+    for bad in (-1, 26, True, "5"):
+        with pytest.raises(ValueError):
+            await OpenAlexProvider(single).search("topic", classics=bad)
+
+
+@pytest.mark.asyncio
+async def test_location_dois_become_explicit_aliases_of_the_work():
+    item = work("W1", locations=[
+        {"doi": "https://doi.org/10.48550/arXiv.1706.03762", "is_oa": True,
+         "landing_page_url": "http://arxiv.org/abs/1706.03762", "version": "submittedVersion"},
+        {"doi": "https://doi.org/10.1234/Study.1", "is_oa": False}])
+    record = (await OpenAlexProvider(FakeFetcher({"results": [item]})).search("x"))["results"][0]
+    assert record["identifier_aliases"] == {"doi": ["10.1234/study.1", "10.48550/arxiv.1706.03762"]}
+    plain = (await OpenAlexProvider(FakeFetcher({"results": [work("W2")]})).search("x"))["results"][0]
+    assert "identifier_aliases" not in plain
+
+
+@pytest.mark.asyncio
+async def test_every_location_becomes_a_candidate_with_host_type_and_version():
+    item = work()
+    item["locations"] = [
+        {"is_oa": True, "pdf_url": "https://repo.example/a.pdf", "landing_page_url": "https://repo.example/a",
+         "version": "acceptedVersion", "license": "cc-by", "source": {"type": "repository"}},
+        {"is_oa": False, "pdf_url": "https://paywalled.example/b.pdf", "landing_page_url": "https://paywalled.example/b",
+         "version": "publishedVersion", "source": {"type": "journal"}},
+    ]
+    result = await OpenAlexProvider(FakeFetcher({"results": [item]})).search("science")
+    links = {link["url"]: link for link in result["results"][0]["fulltext_urls"]}
+    assert links["https://repo.example/a.pdf"]["host_type"] == "repository"
+    assert links["https://repo.example/a.pdf"]["version"] == "acceptedVersion"
+    assert links["https://repo.example/a"]["format"] == "landing-page"
+    assert links["https://paywalled.example/b.pdf"]["access"] == "unknown"
+    assert links["https://paywalled.example/b.pdf"]["host_type"] == "journal"
+    assert "https://paywalled.example/b" not in links  # a closed landing page is no full-text evidence
+
+
+@pytest.mark.asyncio
+async def test_incomplete_abstract_warning_is_informational_and_marked_for_callers():
+    item = work("W123", abstract_inverted_index={"A": [0], "bad": [True, -1]})
+    response = await OpenAlexProvider(FakeFetcher({"results": [item]})).search("science", limit=1)
+    note = "Some OpenAlex abstracts were incomplete or exceeded reconstruction limits."
+    assert response["status"] == "ok" and response["results"]
+    assert response["warnings"] == [note] and response["info_warnings"] == [note]
+    clean = await OpenAlexProvider(FakeFetcher({"results": [work()]})).search("science", limit=1)
+    assert clean["warnings"] == [] and "info_warnings" not in clean
+    resolved = await OpenAlexProvider(FakeFetcher(item)).resolve("W123")
+    assert resolved["status"] == "ok" and resolved["info_warnings"] == resolved["warnings"]

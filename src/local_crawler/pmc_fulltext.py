@@ -5,10 +5,22 @@ https://pmc.ncbi.nlm.nih.gov/tools/oai/
 https://pmc.ncbi.nlm.nih.gov/about/new-in-pmc/#2025-03-05
 https://www.ncbi.nlm.nih.gov/books/NBK25499/#chapter4.EFetch
 
-E-Utilities is an explicitly permitted machine-access service. This module does
-not fetch ordinary PMC article pages or bypass their access restrictions. The
-API may return no body for an ineligible article. Availability through the API
-is not a declaration that every article has the same open-access license.
+E-Utilities is an explicitly permitted machine-access service. The API may
+return no body for an ineligible article. Availability through the API is not a
+declaration that every article has the same open-access license.
+
+Fallback routes when EFetch has no body (helpers only build URLs; callers fetch):
+
+* Europe PMC ``fullTextXML`` (documented REST API; see ``service.is_official_api_scope``).
+* The PMC Article Datasets on AWS, checked 2026-12-03 at
+  https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/ and the bucket's README.txt. The legacy PMC OA
+  web service (``/pmc/utils/oa/oa.fcgi``) answers HTTP 404 and the FTP article datasets were
+  removed in August 2026, so this bucket is the documented programmatic route to the OA subset
+  and author-manuscript (TDM) full text: JATS XML and, where licenses permit, the PDF. The
+  bucket has no robots.txt (HTTP 404), so the ordinary robots-respecting fetch applies.
+* ``pmc.ncbi.nlm.nih.gov/articles/PMC.../`` article HTML, which that host's robots.txt allows
+  (Crawl-delay 1). The old ``www.ncbi.nlm.nih.gov/pmc/articles/`` paths are disallowed and are
+  never used.
 """
 
 from __future__ import annotations
@@ -24,6 +36,12 @@ from .jats import MAX_INPUT_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, extract_jats
 PMC_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 _PMCID = re.compile(r"(?:PMC)?([1-9][0-9]{0,11})", re.IGNORECASE)
 _ID_TYPES = {"pmc", "pmcaid", "pmcid"}
+
+
+PMC_DATASET_BASE = "https://pmc-oa-opendata.s3.amazonaws.com/"
+EUROPE_PMC_FULLTEXT_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest/"
+_S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+_DATASET_PREFIX = re.compile(r"PMC([1-9][0-9]{0,11})\.([1-9][0-9]{0,3})/")
 
 
 class PmcFullTextError(ValueError):
@@ -188,3 +206,44 @@ class PmcFullText:
         url = pmc_fulltext_url(pmcid)
         response = await fetch_pmc_fulltext(self.fetcher, url)
         return extract_pmc_efetch(response.content, url)
+
+
+def europepmc_fulltext_url(pmcid: str) -> str:
+    """Europe PMC's documented full-text XML endpoint for one PMCID."""
+    return f"{EUROPE_PMC_FULLTEXT_BASE}{normalize_pmcid(pmcid)}/fullTextXML"
+
+
+def pmc_html_url(pmcid: str) -> str:
+    """The article page on pmc.ncbi.nlm.nih.gov; robots.txt there allows /articles/."""
+    return f"https://pmc.ncbi.nlm.nih.gov/articles/{normalize_pmcid(pmcid)}/"
+
+
+def pmc_dataset_list_url(pmcid: str) -> str:
+    """S3 ListObjectsV2 request for the versions of one PMCID (documented in the bucket README)."""
+    return PMC_DATASET_BASE + "?" + urlencode({
+        "list-type": "2", "prefix": normalize_pmcid(pmcid) + ".", "delimiter": "/"})
+
+
+def pmc_dataset_versions(listing: bytes, pmcid: str, *, limit: int = 3) -> list[int]:
+    """Version numbers (ascending) of ``pmcid`` named in a ListObjectsV2 XML response."""
+    from defusedxml import ElementTree
+
+    expected = normalize_pmcid(pmcid)
+    try:
+        root = ElementTree.fromstring(listing)
+    except Exception as exc:  # defusedxml raises several parser/forbidden-entity types
+        raise PmcFullTextError("PMC dataset listing was not valid XML.") from exc
+    versions = set()
+    for node in root.iter(_S3_NS + "Prefix"):
+        match = _DATASET_PREFIX.fullmatch((node.text or "").strip())
+        if match and "PMC" + match[1] == expected:
+            versions.add(int(match[2]))
+    return sorted(versions)[:limit]
+
+
+def pmc_dataset_object_url(pmcid: str, version: int, kind: str) -> str:
+    """Object URL inside one dataset version; ``kind`` is ``xml`` or ``pdf``."""
+    if kind not in {"xml", "pdf"} or isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("Unsupported PMC dataset object.")
+    name = f"{normalize_pmcid(pmcid)}.{version}"
+    return f"{PMC_DATASET_BASE}{name}/{name}.{kind}"

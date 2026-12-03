@@ -1,0 +1,149 @@
+{
+ "total": 1832,
+ "offset": 0,
+ "next": 3,
+ "data": [
+  {
+   "paperId": "0123456789abcdef0123456789abcdef01234567",
+   "externalIds": {
+    "DOI": "10.1234/Example.Reading.2021",
+    "ArXiv": "2101.00001",
+    "PubMed": "33000001",
+    "PubMedCentral": "7000001",
+    "MAG": "1",
+    "CorpusId": 900001
+   },
+   "url": "https://www.semanticscholar.org/paper/0123456789abcdef0123456789abcdef01234567",
+   "title": "Adaptive reading instruction for multilingual classrooms",
+   "abstract": "We test an adaptive instruction schedule in 24 classrooms and report effects on comprehension (d = 0.31, 95% CI [0.12, 0.50]) without a reduction in fluency.",
+   "venue": "Journal of Example Education",
+   "publicationVenue": {
+    "id": "aaaa",
+    "name": "Journal of Example Education",
+    "type": "journal"
+   },
+   "year": 2021,
+   "citationCount": 42,
+   "isOpenAccess": true,
+   "openAccessPdf": {
+    "url": "https://repo.example.org/papers/reading-2021.pdf",
+    "status": "GREEN",
+    "license": "CCBY",
+    "disclaimer": "Notice: verify license at the source."
+   },
+   "publicationTypes": [
+    "JournalArticle",
+    "Review"
+   ],
+   "publicationDate": "2021-03-05",
+   "journal": {
+    "name": "Journal of Example Education",
+    "pages": "1-20"
+   },
+   "authors": [
+    {
+     "authorId": "1",
+     "name": "Ada Researcher"
+    },
+    {
+     "authorId": "2",
+     "name": "김연구"
+    },
+    {
+     "authorId": "3",
+     "name": "Coauthor 3"
+    },
+    {
+     "authorId": "4",
+     "name": "Coauthor 4"
+    },
+    {
+     "authorId": "5",
+     "name": "Coauthor 5"
+    },
+    {
+     "authorId": "6",
+     "name": "Coauthor 6"
+    },
+    {
+     "authorId": "7",
+     "name": "Coauthor 7"
+    },
+    {
+     "authorId": "8",
+     "name": "Coauthor 8"
+    },
+    {
+     "authorId": "9",
+     "name": "Coauthor 9"
+    },
+    {
+     "authorId": "10",
+     "name": "Coauthor 10"
+    },
+    {
+     "authorId": "11",
+     "name": "Coauthor 11"
+    },
+    {
+     "authorId": "12",
+     "name": "Coauthor 12"
+    },
+    {
+     "authorId": "13",
+     "name": "Coauthor 13"
+    },
+    {
+     "authorId": "14",
+     "name": "Coauthor 14"
+    }
+   ]
+  },
+  {
+   "paperId": "89abcdef0123456789abcdef0123456789abcdef",
+   "externalIds": {
+    "DOI": "https://doi.org/10.5555/NoCase.7"
+   },
+   "url": "https://www.semanticscholar.org/paper/89abcdef0123456789abcdef0123456789abcdef",
+   "title": "A paper without abstract or access",
+   "abstract": null,
+   "venue": "",
+   "year": 2019,
+   "citationCount": 0,
+   "isOpenAccess": false,
+   "openAccessPdf": null,
+   "publicationTypes": null,
+   "publicationDate": null,
+   "journal": null,
+   "authors": []
+  },
+  {
+   "paperId": "not-a-valid-id",
+   "title": "Malformed record is skipped"
+  },
+  {
+   "paperId": "fedcba9876543210fedcba9876543210fedcba98",
+   "externalIds": {},
+   "title": "Preprint with only Semantic Scholar identity",
+   "abstract": "Short.",
+   "year": 2023,
+   "citationCount": 3,
+   "isOpenAccess": true,
+   "openAccessPdf": {
+    "url": "https://example.org/a.pdf",
+    "status": "GOLD",
+    "license": null
+   },
+   "publicationTypes": [
+    "Conference"
+   ],
+   "publicationDate": "2023-13-45",
+   "authors": [
+    {
+     "authorId": null,
+     "name": "Solo Author"
+    }
+   ]
+  }
+ ]
+}

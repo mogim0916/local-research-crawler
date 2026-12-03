@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <apiMessage>This XML was provided by Springer Nature</apiMessage>
+  <query>doi:10.1186/s12345-020-00001-x</query>
+  <result>
+    <total>1</total>
+    <start>1</start>
+    <pageLength>10</pageLength>
+    <recordsDisplayed>1</recordsDisplayed>
+  </result>
+  <records>
+    <article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:ali="http://www.niso.org/schemas/ali/1.0/" article-type="research-article" dtd-version="1.2">
+      <front>
+        <journal-meta>
+          <journal-title-group><journal-title>Synthetic Journal of Examples</journal-title></journal-title-group>
+        </journal-meta>
+        <article-meta>
+          <article-id pub-id-type="doi">10.1186/s12345-020-00001-x</article-id>
+          <title-group><article-title>A synthetic open access article</article-title></title-group>
+          <permissions>
+            <license license-type="open-access" xlink:href="https://creativecommons.org/licenses/by/4.0/">
+              <ali:license_ref>https://creativecommons.org/licenses/by/4.0/</ali:license_ref>
+              <license-p>Synthetic license paragraph.</license-p>
+            </license>
+          </permissions>
+        </article-meta>
+      </front>
+      <body><sec><title>Introduction</title><p>Synthetic body text. The effect was not significant (p = 0.50).</p></sec></body>
+    </article>
+  </records>
+</response>

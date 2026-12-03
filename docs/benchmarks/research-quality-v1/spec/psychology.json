@@ -1,0 +1,137 @@
+{
+  "discipline": "psychology",
+  "reviewer_notes": "Psychology and cognitive-science researchers need peer-reviewed empirical work, meta-analyses and canonical theory papers from the core publishers (APA, SAGE, Elsevier, Wiley, Taylor & Francis, Nature), plus PsyArXiv preprints and Korean KCI journals, ranked so that the central works come before look-alike hits from physics, machine learning or medicine that share vocabulary (free energy, predictive coding, CBT, replication). Full text must keep statistics exactly as printed (test statistics, effect sizes, confidence intervals, p-values, tables) and must say whether a copy is a preprint, an accepted manuscript or the version of record; an abstract or landing page must never be reported as full text.",
+  "topic_queries": [
+    {
+      "id": "psy-q1",
+      "query": "predictive processing free energy principle perception",
+      "language": "en",
+      "intent": "Find the theoretical foundations and key reviews of predictive coding / predictive processing and the free-energy principle as accounts of perception, brain function and cognition.",
+      "relevance_rubric": {
+        "2": "Main subject is predictive coding, predictive processing, the free-energy principle or active inference as a theory of perception, cognition or brain function: theory papers, reviews, critiques, or empirical tests in perception/neuroscience.",
+        "1": "Related background: Bayesian-brain or Bayesian models of perception, hierarchical generative models in neuroscience, reward/prediction-error learning, philosophy-of-mind work that discusses prediction only in passing.",
+        "0": "Off-topic: predictive coding as a signal/image/video compression method, 'free energy' in physics, chemistry, thermodynamics or protein folding, machine-learning predictors with no claim about minds or brains, predictive validity of tests."
+      },
+      "landmarks": [
+        {"title": "The free-energy principle: a unified brain theory?", "first_author": "Friston", "year": 2010, "doi": "10.1038/nrn2787", "verified": true},
+        {"title": "Whatever next? Predictive brains, situated agents, and the future of cognitive science", "first_author": "Clark", "year": 2013, "doi": "10.1017/S0140525X12000477", "verified": true},
+        {"title": "Predictive coding in the visual cortex: a functional interpretation of some extra-classical receptive-field effects", "first_author": "Rao", "year": 1999, "doi": "10.1038/4580", "verified": true},
+        {"title": "A theory of cortical responses", "first_author": "Friston", "year": 2005, "doi": "10.1098/rstb.2005.1622", "verified": true}
+      ]
+    },
+    {
+      "id": "psy-q2",
+      "query": "replication crisis psychology preregistration",
+      "language": "en",
+      "intent": "Find the core evidence that many psychological findings fail to replicate, why (questionable research practices, flexible analysis), and the reforms proposed (preregistration, registered reports, open science).",
+      "relevance_rubric": {
+        "2": "Directly addresses replicability or reproducibility of psychological/behavioural science, questionable research practices or p-hacking, large-scale replication projects (e.g. Reproducibility Project, Many Labs), or reforms such as preregistration, registered reports and open data in research.",
+        "1": "Related metascience in other fields (biomedicine, economics, neuroscience), general critiques of p-values, statistical power or significance thresholds not framed around replication, open-science infrastructure descriptions.",
+        "0": "Off-topic: DNA or viral replication, software build reproducibility, clinical-trial registration rules unrelated to research credibility, voter or product registration."
+      },
+      "landmarks": [
+        {"title": "Estimating the reproducibility of psychological science", "first_author": "Open Science Collaboration", "year": 2015, "doi": "10.1126/science.aac4716", "verified": true},
+        {"title": "False-Positive Psychology", "first_author": "Simmons", "year": 2011, "doi": "10.1177/0956797611417632", "verified": true},
+        {"title": "The preregistration revolution", "first_author": "Nosek", "year": 2018, "doi": "10.1073/pnas.1708274114", "verified": true},
+        {"title": "A manifesto for reproducible science", "first_author": "Munafò", "year": 2017, "doi": "10.1038/s41562-016-0021", "verified": true}
+      ]
+    },
+    {
+      "id": "psy-q3",
+      "query": "social media use adolescent mental health",
+      "language": "en",
+      "intent": "Find empirical evidence and reviews, including 2020+ longitudinal and cohort work, on whether adolescents' social media or digital technology use is associated with depression, anxiety or well-being, and how large the effect is.",
+      "relevance_rubric": {
+        "2": "Empirical study, meta-analysis or review on social media, screen time or digital technology use and adolescent (roughly 10-19 years) depression, anxiety, suicidality or well-being.",
+        "1": "Related: the same question in children, college students or adults; internet/gaming/smartphone addiction; cyberbullying; screen time and sleep; policy commentary on youth and technology.",
+        "0": "Off-topic: social media marketing or politics, machine-learning detection of depression from posts with no question about effects of use, general adolescent mental health with no technology exposure."
+      },
+      "landmarks": [
+        {"title": "The association between adolescent well-being and digital technology use", "first_author": "Orben", "year": 2019, "doi": "10.1038/s41562-018-0506-1", "verified": true},
+        {"title": "Increases in Depressive Symptoms, Suicide-Related Outcomes, and Suicide Rates Among U.S. Adolescents After 2010 and Links to Increased New Media Screen Time", "first_author": "Twenge", "year": 2018, "doi": "10.1177/2167702617723376", "verified": true},
+        {"title": "Annual Research Review: Adolescent mental health in the digital age: facts, fears, and future directions", "first_author": "Odgers", "year": 2020, "doi": "10.1111/jcpp.13190", "verified": true},
+        {"title": "Windows of developmental sensitivity to social media", "first_author": "Orben", "year": 2022, "doi": "10.1038/s41467-022-29296-3", "verified": true}
+      ]
+    },
+    {
+      "id": "psy-q4",
+      "query": "internet-delivered CBT depression anxiety meta-analysis",
+      "language": "en",
+      "intent": "Find meta-analyses and key evidence on the efficacy of internet-delivered or computerised cognitive behavioural therapy for depression and anxiety disorders, including comparisons with face-to-face therapy.",
+      "relevance_rubric": {
+        "2": "Meta-analysis, systematic review or randomised trial of internet-, computer- or app-delivered CBT (guided or unguided) for depression or anxiety disorders.",
+        "1": "Related: internet CBT for other conditions (insomnia, pain, tinnitus), face-to-face CBT meta-analyses, adherence/implementation of digital mental health, videoconference psychotherapy.",
+        "0": "Off-topic: 'CBT' as computer-based training/testing or cone-beam CT, internet technology papers without a psychological treatment, depression pharmacology only."
+      },
+      "landmarks": [
+        {"title": "Computer Therapy for the Anxiety and Depressive Disorders Is Effective, Acceptable and Practical Health Care: A Meta-Analysis", "first_author": "Andrews", "year": 2010, "doi": "10.1371/journal.pone.0013196", "verified": true},
+        {"title": "Computer therapy for the anxiety and depression disorders is effective, acceptable and practical health care: An updated meta-analysis", "first_author": "Andrews", "year": 2018, "doi": "10.1016/j.janxdis.2018.01.001", "verified": true},
+        {"title": "Internet-based vs. face-to-face cognitive behavior therapy for psychiatric and somatic disorders: an updated systematic review and meta-analysis", "first_author": "Carlbring", "year": 2018, "doi": "10.1080/16506073.2017.1401115", "verified": true},
+        {"title": "Internet-Based and Other Computerized Psychological Treatments for Adult Depression: A Meta-Analysis", "first_author": "Andersson", "year": 2009, "doi": "10.1080/16506070903318960", "verified": true}
+      ]
+    },
+    {
+      "id": "psy-q5",
+      "query": "자기자비 우울",
+      "language": "ko",
+      "intent": "Find Korean research on self-compassion (자기자비) and depression or psychological health: the Korean scale validation, the Korean meta-analysis, and mediation/moderation studies, plus the original international scale paper.",
+      "relevance_rubric": {
+        "2": "Korean or international study whose main subject is self-compassion (자기자비/자기-자비) in relation to depression or psychological health: Korean SCS validation, meta-analyses, mediation/moderation studies, or self-compassion interventions with depressive or distress outcomes.",
+        "1": "Related: self-compassion with other outcomes (stress, burnout, well-being, nursing workforce), mindfulness or self-criticism and depression without the self-compassion construct, compassion-focused therapy in general.",
+        "0": "Off-topic: compassion fatigue of caregivers without self-compassion, Buddhist doctrinal discussion of 자비 without psychological measurement, depression studies with no self-compassion or self-attitude variable."
+      },
+      "landmarks": [
+        {"title": "The Development and Validation of a Scale to Measure Self-Compassion", "first_author": "Neff", "year": 2003, "doi": "10.1080/15298860309027", "verified": true},
+        {"title": "한국판 자기-자비 척도의 타당화 연구: 대학생을 중심으로", "first_author": "김경의", "year": 2008, "verified": false},
+        {"title": "Meta-Analytic Review on the Relationship between Self-compassion and Psychological Health of Korean", "first_author": "Kim", "year": 2017, "doi": "10.22257/kjp.2017.09.36.3.325", "verified": true},
+        {"title": "The effects of perceived stress and self compassion on the relationship between self criticism and depression", "title_ko": "자기비판과 우울관계에서 지각된 스트레스와 자기자비 효과", "first_author": "Cho", "year": 2011, "doi": "10.17315/kjhp.2011.16.1.004", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "psy-f1", "doi": "10.1371/journal.pone.0083558", "title": "The Smartphone Addiction Scale: Development and Validation of a Short Version for Adolescents", "year": 2013,
+     "publisher": "Public Library of Science", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA on PLOS (printable PDF loaded with HTTP 200 on 2026-12-03); Korean-authored scale paper with item wording, ROC cut-offs and reliability tables that must be extracted without altering numbers."},
+    {"id": "psy-f2", "doi": "10.3389/fpsyg.2013.00863", "title": "Calculating and reporting effect sizes to facilitate cumulative science: a practical primer for t-tests and ANOVAs", "year": 2013,
+     "publisher": "Frontiers Media", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA on Frontiers (PDF loaded); formula-heavy methods primer (Cohen's d, Hedges' g, eta and omega squared) that tests whether equations and worked numbers survive extraction or are flagged for checking against the original."},
+    {"id": "psy-f3", "doi": "10.3390/ijerph17051729", "title": "Immediate Psychological Responses and Associated Factors during the Initial Stage of the 2019 Coronavirus Disease (COVID-19) Epidemic among the General Population in China", "year": 2020,
+     "publisher": "Multidisciplinary Digital Publishing Institute", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA at MDPI, but mdpi.com answered HTTP 403 to scripted requests from this sandbox (both PDF and HTML); a PubMed Central copy (PMC7084952) exists, so this tests falling back to a legitimate second OA location and reporting the blocked first attempt honestly."},
+    {"id": "psy-f4", "doi": "10.1038/s41562-016-0021", "title": "A manifesto for reproducible science", "year": 2017,
+     "publisher": "Nature Portfolio", "oa_status": "hybrid",
+     "expected": "readable", "why": "Hybrid OA article in a subscription Nature journal (nature.com PDF loaded); tests that per-article OA in a paywalled journal is recognised and that boxes/figure captions do not swamp the body text."},
+    {"id": "psy-f5", "doi": "10.31234/osf.io/mky9j", "title": "Redefine statistical significance", "year": 2017,
+     "publisher": "Center for Open Science", "oa_status": "green",
+     "expected": "readable", "why": "PsyArXiv preprint whose OSF download is served as application/octet-stream (about 7 MB, PDF magic bytes); tests preprint handling, content sniffing, and labelling it as a preprint rather than the later Nature Human Behaviour version of record."},
+    {"id": "psy-f6", "doi": "10.17315/kjhp.2011.16.1.004", "title": "The effects of perceived stress and self compassion on the relationship between self criticism and depression", "year": 2011,
+     "publisher": "Korean Health Psychological Association", "oa_status": "hybrid",
+     "expected": "readable", "why": "Korean-language article (한국심리학회지: 건강, pp. 49-62) whose free full text is on KCI (the HTTPS article page loads and offers 원문 내려받기; the DOI redirects to an http KCI landing URL, and a second listed location on KISS is paywalled); tests Korean PDF extraction and choosing the free KCI route. Not confirmed end-to-end in this sandbox."},
+    {"id": "psy-f7", "doi": "10.1126/science.aac4716", "title": "Estimating the reproducibility of psychological science", "year": 2015,
+     "publisher": "American Association for the Advancement of Science", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at Science; green copy as a direct PDF in the University of Dundee repository (loaded, about 1.4 MB). Tests use of best_oa_url for a group-authored paper and labelling the copy as a repository version."},
+    {"id": "psy-f8", "doi": "10.1038/s41562-018-0506-1", "title": "The association between adolescent well-being and digital technology use", "year": 2019,
+     "publisher": "Nature Portfolio", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at Nature Human Behaviour; accepted manuscript in Oxford's ORA repository, a slow and large PDF (did not finish within 40 s here). Tests patience/size limits, clear failure categories if a limit is hit, and labelling as accepted manuscript."},
+    {"id": "psy-f9", "doi": "10.1037/a0018697", "title": "The interpersonal theory of suicide", "year": 2010,
+     "publisher": "American Psychological Association", "oa_status": "green",
+     "expected": "readable", "why": "APA (Psychological Review) article that is paywalled at the publisher with an NIH author manuscript in PubMed Central (PMC3130348, HTML loaded). Tests the most common legal route to APA content and a long theory paper with numbered hypotheses."},
+    {"id": "psy-f10", "doi": "10.1111/jcpp.13190", "title": "Annual Research Review: Adolescent mental health in the digital age: facts, fears, and future directions", "year": 2020,
+     "publisher": "Wiley", "oa_status": "green",
+     "expected": "readable", "why": "Wiley (JCPP) review paywalled at the publisher, green copy in PubMed Central (PMC8221420). Tests that a Wiley paywall page is not mistaken for full text when a PMC manuscript is available."},
+    {"id": "psy-f11", "doi": "10.1177/2167702617723376", "title": "Increases in Depressive Symptoms, Suicide-Related Outcomes, and Suicide Rates Among U.S. Adolescents After 2010 and Links to Increased New Media Screen Time", "year": 2018,
+     "publisher": "SAGE Publishing", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed SAGE article with no OA location in OpenAlex; the tool must report that full text is unavailable and must not present the abstract or landing page as the body."},
+    {"id": "psy-f12", "doi": "10.1016/S0079-7421(08)60452-1", "title": "Working Memory", "year": 1974,
+     "publisher": "Elsevier BV", "oa_status": "closed",
+     "expected": "unavailable", "why": "Canonical Baddeley & Hitch book chapter (Psychology of Learning and Motivation, Elsevier) with closed access and a DOI containing parentheses; tests DOI handling and an honest 'unavailable' result for a closed book chapter."}
+  ],
+  "learning_pages": [
+    {"id": "psy-p1", "url": "https://plato.stanford.edu/entries/cognitive-science/", "kind": "encyclopedia",
+     "why": "Stanford Encyclopedia of Philosophy overview of cognitive science (representation, computation, connectionism, embodiment); the reader needs the full sectioned article text and bibliography without navigation boilerplate.", "likely_js_rendered": false},
+    {"id": "psy-p2", "url": "https://openstax.org/books/psychology-2e/pages/8-1-how-memory-functions", "kind": "textbook chapter",
+     "why": "Open textbook section on encoding, storage and retrieval (OpenStax Psychology 2e); the reader needs the section body, key terms and figure captions. The page is a web app, but the body text is present in the server HTML, so the test is boilerplate removal rather than JS rendering.", "likely_js_rendered": false},
+    {"id": "psy-p3", "url": "https://www.kmooc.kr/view/course/detail/20380", "kind": "Korean university/K-MOOC",
+     "why": "Seoul National University K-MOOC course 정서와 행동의 심리학; the reader needs the course description and the 15-week syllabus table (주차별 주제), which are in the server HTML, separated from the long K-MOOC policy and related-course boilerplate.", "likely_js_rendered": false}
+  ]
+}

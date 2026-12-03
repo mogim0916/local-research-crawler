@@ -16,6 +16,13 @@ MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 300
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
+# pypdf's own safety defaults. Lower caps rejected common papers whose figures
+# draw many small forms (attention maps, vector plots) as unreadable documents.
+MAX_PDF_FORM_INVOCATIONS_PER_PAGE = 5000
+MAX_PDF_STREAM_PARSE_TOKENS = 2_000_000
+# pypdf parses a form again at every invocation, so per-page caps alone let a
+# tiny PDF repeat one heavy form for hours. Bound parsed form bytes per document.
+MAX_PDF_FORM_PARSE_BYTES = 32 * 1024 * 1024
 MAX_DOCX_ENTRIES = 2000
 MAX_DOCX_ENTRY_BYTES = 8 * 1024 * 1024
 MAX_DOCX_EXPANDED_BYTES = 40 * 1024 * 1024
@@ -59,25 +66,31 @@ _WORD_FILENAME_TITLE = re.compile(r"Microsoft Word\s+-\s+.+\.docx", re.IGNORECAS
 _DOCX_MATERIAL_TEXT_MIN_CHARS = 40
 
 
+def _mib(size: int) -> str:
+    mib = size / (1024 * 1024)
+    return f"{mib:g} MiB" if mib >= 1 else f"{size} byte" + ("" if size == 1 else "s")
+
+
 class DocumentParseError(ValueError):
     """The input cannot be safely converted by the lightweight parser."""
 
 
-def parse_document_bytes(content: bytes, suffix: str) -> dict:
+def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
     """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
     documents raise rather than returning an apparent successful empty result.
+    ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
     if suffix not in {".pdf", ".docx"}:
         raise DocumentParseError("Only .pdf and .docx documents are supported in Lite mode.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
-    if len(content) > MAX_INPUT_BYTES:
-        raise DocumentParseError("Document exceeds the 10 MiB input limit.")
+    if len(content) > max_input_bytes:
+        raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.")
     try:
-        result = _parse_pdf(content) if suffix == ".pdf" else _parse_docx(content)
+        result = _parse_pdf(content, max_input_bytes) if suffix == ".pdf" else _parse_docx(content)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -93,13 +106,13 @@ def parse_document_bytes(content: bytes, suffix: str) -> dict:
         raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
 
 
-def _parse_pdf(content: bytes) -> dict:
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
     from pypdf import apply_configuration
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
     # exit (including errors), so concurrent parses never alter global limits.
     with apply_configuration(
-        maximum_declared_stream_length=MAX_INPUT_BYTES,
+        maximum_declared_stream_length=max_input_bytes,
         array_based_stream_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         zlib_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         lzw_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
@@ -108,10 +121,10 @@ def _parse_pdf(content: bytes) -> dict:
         jbig2_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         image_maximum_buffer_size=MAX_PDF_PAGE_STREAM_BYTES,
         stream_decoding_work_maximum_length=MAX_PDF_TOTAL_STREAM_BYTES,
-        stream_parsing_work_maximum_count=500_000,
+        stream_parsing_work_maximum_count=MAX_PDF_STREAM_PARSE_TOKENS,
         page_tree_maximum_entries=3000,
         page_tree_maximum_page_entries=30_000,
-        xform_maximum_invocations_per_extraction=200,
+        xform_maximum_invocations_per_extraction=MAX_PDF_FORM_INVOCATIONS_PER_PAGE,
         jbig2dec_binary=None,
     ):
         return _extract_pdf(content)
@@ -138,6 +151,7 @@ def _extract_pdf(content: bytes) -> dict:
     first_page_text = ""
     total_stream_bytes = 0
     output_chars = 0
+    form_budget = _FormParseBudget()
     for number, page in enumerate(reader.pages, start=1):
         # Check aggregate content as well as the per-decoder limits above.
         # Parsing still occurs in-process; these bounds are not a substitute
@@ -148,7 +162,7 @@ def _extract_pdf(content: bytes) -> dict:
             total_stream_bytes += stream_size
             if stream_size > MAX_PDF_PAGE_STREAM_BYTES or total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
                 raise DocumentParseError("PDF content streams exceed the Lite parsing limit.")
-            page_text = _extract_pdf_page(page, number)
+            page_text = _extract_pdf_page(page, number, form_budget)
         except LimitReachedError as exc:
             raise DocumentParseError(
                 f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
@@ -411,7 +425,15 @@ def _pdf_quality_signals(metrics: dict, *, per_page: bool) -> list[str]:
     return signals
 
 
-def _extract_pdf_page(page, number: int) -> str:
+class _FormParseBudget:
+    """Decoded form bytes that pypdf has been allowed to parse in one document."""
+
+    def __init__(self):
+        self.parsed_bytes = 0
+        self.exceeded = False
+
+
+def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = None) -> str:
     """Detect pypdf form skips even if the embedding app disables logging.
 
     The public wrapper logs and returns partial text for the form invocation
@@ -419,18 +441,30 @@ def _extract_pdf_page(page, number: int) -> str:
     nested failures on this privately owned PageObject only. No global parser
     method, logger, configuration or other consumer's page is changed. The
     supported pypdf 6.21.4+ internal contract has real PDF regression coverage.
+    Every form that pypdf would parse counts against the document's budget;
+    once it is spent, remaining forms are skipped unparsed and the page fails.
     """
     from pypdf._page import _TraversalState
 
+    budget = form_budget or _FormParseBudget()
     traversal = _TraversalState()
     failures = []
     original = page._extract_text__xform
 
     def checked_form(**kwargs):
+        if budget.exceeded:
+            return ""
         try:
             form = kwargs["resources_dict"]["/XObject"][kwargs["operands"][0]]
-            if form.get("/Subtype") != "/Image" and id(form) in kwargs["known_ids"]:
-                failures.append("cyclic form XObject reference")
+            if form.get("/Subtype") != "/Image":
+                if id(form) in kwargs["known_ids"]:
+                    failures.append("cyclic form XObject reference")
+                elif traversal.entry_count < MAX_PDF_FORM_INVOCATIONS_PER_PAGE:
+                    # Decoding is cached on the form; parsing is repeated per call.
+                    budget.parsed_bytes += len(form.get_data())
+                    if budget.parsed_bytes > MAX_PDF_FORM_PARSE_BYTES:
+                        budget.exceeded = True
+                        return ""
             return original(**kwargs)
         except Exception as exc:
             # The caller catches even nested decoder limits and discards the
@@ -446,6 +480,12 @@ def _extract_pdf_page(page, number: int) -> str:
         ) or "").strip()
     finally:
         del page._extract_text__xform
+    if budget.exceeded:
+        raise DocumentParseError(
+            f"PDF parser_limit_reached on page {number}: form XObject content exceeds the "
+            f"{MAX_PDF_FORM_PARSE_BYTES // (1024 * 1024)} MiB per-document parsing limit. "
+            "No partial document was saved. The original PDF may still be valid."
+        )
     if traversal.has_logged or failures:
         reason = "form XObject limit" if traversal.has_logged else failures[0]
         raise DocumentParseError(

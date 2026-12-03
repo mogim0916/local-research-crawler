@@ -484,3 +484,117 @@ def classify_scholarly_landing(root, url):
     if host == "jurnal.uinsu.ac.id" and path == "/index.php/lubb/index" and not source.query:
         return _uinsu_ojs_index(root)
     return None
+
+
+# --------------------------------------------------------------------------------------------
+# Evidence gate for read_paper: when does extracted text count as the article's full text?
+#
+# These are conservative, language-light heuristics, not scientific-validity checks. A document
+# that does not pass is reported as needs_review/metadata_only, never as a read full text.
+# --------------------------------------------------------------------------------------------
+
+# A paginated PDF of at least two pages and ~6,000 characters (about 1,000 words) is longer than
+# any abstract plus cover page; cover/abstract-only PDFs measured well below this.
+FULLTEXT_PDF_MIN_PAGES = 2
+FULLTEXT_PDF_MIN_CHARS = 6000
+# A PDF with clear section structure (introduction/methods/results/... lines) needs less text.
+FULLTEXT_PDF_STRUCTURE_MIN_SECTIONS = 4
+FULLTEXT_PDF_STRUCTURE_MIN_CHARS = 3000
+# HTML/plain text: several distinct body-section headings plus a few thousand characters, or a
+# very long body. Landing pages (abstract, metadata, related links) measured around 1,000-2,500.
+FULLTEXT_HTML_MIN_SECTIONS = 3
+FULLTEXT_HTML_SECTION_MIN_CHARS = 3000
+FULLTEXT_HTML_MIN_CHARS = 8000
+# Text below this is never offered even as an unverified candidate (cover pages, stubs).
+FULLTEXT_REVIEWABLE_MIN_CHARS = 3000
+
+# A short page that is a browser check / access-denied screen, not an article (never bypassed).
+FULLTEXT_CHALLENGE_MAX_CHARS = 1500
+_CHALLENGE_PAGE = re.compile(
+    r"checking your browser|just a moment|verify (?:that )?you are (?:a )?human|are you a robot"
+    r"|enable javascript and cookies|access denied|request blocked|captcha|attention required",
+    re.IGNORECASE)
+
+_NO_BODY_SCOPES = {"abstract_metadata_or_references", "cover_metadata_only",
+                   "suspect_text_extraction", "partial_static_lesson"}
+_METADATA_SCOPES = {"abstract_metadata_or_references", "cover_metadata_only"}
+
+_SECTION_PATTERNS = {
+    "introduction": r"introduction|background|overview|서론|들어가며|들어가는 말|머리말|서 론"
+                    r"|연구의 배경|연구 배경|이론적 배경|문제 제기|문제제기",
+    "methods": r"methods?|materials? and methods?|methodology|experimental(?: procedures?| section)?"
+               r"|study design|procedures?|연구방법|연구 방법|방법|연구 설계|연구설계",
+    "results": r"results?|findings|results? and discussion|결과|연구결과|연구 결과|분석 결과|분석결과",
+    "discussion": r"discussion|results? and discussion|논의|고찰|논의 및 결론|논의 및 시사점",
+    "conclusion": r"conclusions?|concluding remarks|summary and conclusions?|결론|맺음말|끝맺는 말|결론 및 제언",
+    "references": r"references?|bibliography|literature cited|works cited|참고문헌|참고 문헌|인용문헌|참고자료",
+}
+_SECTION_RES = {name: re.compile(pattern, re.IGNORECASE) for name, pattern in _SECTION_PATTERNS.items()}
+_NUMBERING = re.compile(r"^(?:[0-9]{1,2}(?:\.[0-9]{1,2})*|[IVXivx]{1,5}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[가-하]|[A-Z])[.)]?\s+")
+
+
+def section_headings(markdown: str) -> list[str]:
+    """Distinct article-body section kinds found as heading-like lines (English and Korean)."""
+    found: list[str] = []
+    for raw in markdown.splitlines():
+        line = raw.strip()
+        if not line or len(line) > 70:
+            continue
+        line = re.sub(r"^[#>*_\s]+|[*_#:.\s]+$", "", line)
+        line = _NUMBERING.sub("", line, count=1).strip()
+        if not line:
+            continue
+        for name, pattern in _SECTION_RES.items():
+            if pattern.fullmatch(line):
+                if name not in found:
+                    found.append(name)
+                if name == "results" and re.search(r"discussion", line, re.IGNORECASE) and "discussion" not in found:
+                    found.append("discussion")
+    return found
+
+
+def assess_fulltext_body(page: dict) -> dict:
+    """Decide whether an extracted page is accepted as the article's full text.
+
+    Returns ``accepted``, ``kind`` (structured/pdf/html when accepted; metadata_only or
+    needs_review otherwise), ``evidence`` or ``reason`` (stable code), ``chars``, ``sections`` and
+    ``reviewable`` (text that is not a known landing/abstract/cover/suspect page and is long
+    enough for a person to inspect). Nothing here changes the text.
+    """
+    markdown = page.get("markdown") if isinstance(page.get("markdown"), str) else ""
+    chars = len(markdown.strip())
+    quality = page.get("quality") if isinstance(page.get("quality"), dict) else {}
+    scope = page.get("content_scope")
+    base = {"chars": chars, "sections": []}
+    if page.get("full_text") is True and chars:
+        return {**base, "accepted": True, "kind": "structured", "evidence": "structured_article_body",
+                "reviewable": True}
+    if page.get("scholarly_landing") or scope in _METADATA_SCOPES:
+        return {**base, "accepted": False, "kind": "metadata_only",
+                "reason": "landing_or_abstract_page", "reviewable": False}
+    if page.get("full_text") is False or quality.get("body_usable") is False or scope in _NO_BODY_SCOPES:
+        return {**base, "accepted": False, "kind": "needs_review",
+                "reason": "extraction_flagged_unusable", "reviewable": False}
+    if chars < FULLTEXT_CHALLENGE_MAX_CHARS and _CHALLENGE_PAGE.search(markdown):
+        return {**base, "accepted": False, "kind": "needs_review", "reason": "bot_challenge_page",
+                "reviewable": False}
+    sections = section_headings(markdown)
+    base["sections"] = sections
+    reviewable = chars >= FULLTEXT_REVIEWABLE_MIN_CHARS
+    if page.get("engine") == "pypdf":
+        pages = page.get("page_count") if isinstance(page.get("page_count"), int) else 1
+        if pages >= FULLTEXT_PDF_MIN_PAGES and chars >= FULLTEXT_PDF_MIN_CHARS:
+            return {**base, "accepted": True, "kind": "pdf", "evidence": "pdf_pages_and_text",
+                    "reviewable": True}
+        if len(sections) >= FULLTEXT_PDF_STRUCTURE_MIN_SECTIONS and chars >= FULLTEXT_PDF_STRUCTURE_MIN_CHARS:
+            return {**base, "accepted": True, "kind": "pdf", "evidence": "pdf_section_structure",
+                    "reviewable": True}
+        return {**base, "accepted": False, "kind": "needs_review", "reviewable": reviewable,
+                "reason": "insufficient_body_evidence", "pages": pages}
+    if len(sections) >= FULLTEXT_HTML_MIN_SECTIONS and chars >= FULLTEXT_HTML_SECTION_MIN_CHARS:
+        return {**base, "accepted": True, "kind": "html", "evidence": "html_section_headings",
+                "reviewable": True}
+    if chars >= FULLTEXT_HTML_MIN_CHARS:
+        return {**base, "accepted": True, "kind": "html", "evidence": "html_long_body", "reviewable": True}
+    return {**base, "accepted": False, "kind": "needs_review", "reviewable": reviewable,
+            "reason": "insufficient_body_evidence"}

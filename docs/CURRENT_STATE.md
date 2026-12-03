@@ -1,11 +1,11 @@
 # 현재 상태
 
-갱신: **2026-12-02 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-03 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`, 버전 **0.3.0**. 운영 코드 기준은 `1b0668a26a8d24d7764607c21e1a007b354fcaf3`; 이후 문서 변경은 Git 이력으로 확인한다.
-- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 15개를 제공한다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
+- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 15개를 제공한다(브랜치 `claude/eager-ramanujan-xjhc14`는 뉴스 모니터링 2개를 더해 17개). 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
@@ -14,7 +14,7 @@
 
 - [기존 코드 CI](https://github.com/mogim0916/local-research-crawler/actions/runs/46785728425): Windows·Ubuntu / Python 3.12 각각 **1,344 passed, 42 skipped**. skip은 clone에 없는 원문 회귀이며 전체 자료 품질 통과를 뜻하지 않는다.
 - 새 가상환경 설치와 wheel의 패키지 자료원·검토 판정 로딩을 확인했다. 새 변경은 관련 검사를 별도로 실행한다.
-- OCR·JS 렌더링·영상 전사·의미 검색은 미지원. PDF 수식·그림·복잡한 표는 원본 대조가 필요하다. 후보 등록·메타데이터·본문 확보·의미 검토를 구별한다.
+- OCR·영상 전사·의미 검색은 미지원. JS 렌더링은 브랜치에서 선택 기능(`CRAWLER_BROWSER=on`, 기본 꺼짐)이다. PDF 수식·그림·복잡한 표는 원본 대조가 필요하다. 후보 등록·메타데이터·본문 확보·의미 검토를 구별한다.
 - 대표 본문 7,254개 전체의 수동 검토나 출처·분과 균형을 인증하지 않았다. 상세 분포와 미확인은 보존 보고서에서 확인한다.
 - 터널의 `server/discover` 400 관찰은 있으나 확인한 도구 호출은 성공했다. 정확한 원인은 미확정이다.
 
@@ -35,6 +35,20 @@
 | 연결 재점검 | `.tools/tunnel/post-reboot-request-verification-20261202.json` |
 | 설치·이전 검증 | `.tools/github/repository-delivery-20261202.json` |
 | 상세 운영 문서의 보존본 | `.tools/repository-originals-20261202/` |
+
+## 2026-12-02 클라우드 점검 (브랜치 `claude/eager-ramanujan-xjhc14`)
+
+- **변경(커밋 `b6b3d62` 이후 브랜치 이력):** PDF form 한도를 pypdf 기본값으로 맞추고 반복 form 파싱을 문서당 32 MiB로 제한(표본 arXiv 7편 중 4편 거부·3KB 악성 PDF 10분+ 점유 해소). robots 대기는 요청당 30초까지 20초 네트워크 예산과 별도이며 초과 시 보내지 않고 즉시 안내. 가짜 저자(`authority-control`) 제거. 보관함 검색은 낱말 일치 후 접두 일치(`match`)로 한국어 조사 대응. `CRAWLER_MAX_DOWNLOAD_MB`(1–64). `read_paper` PDF 제목에 해석된 논문 제목·출처 기록, PMCID 본문 없음 시 해석 후보로 재시도, PDF와 HTML 파싱 게이트 분리. NCBI 30초·Europe PMC 60초 장애 쿨다운(`cooling_down`). 뉴스 경고는 오류 유형만·`status`/`sources` 추가, ddgs 실패 시 설정된 SearXNG로 대체. Federal Register 차단 리다이렉트 감지, PLOS 빈 `Figures` 제목 제거. `doctor --network`(DNS·TCP·TLS, HTTP 없음)와 프록시·TLS 가로채기 오류 안내.
+- **검증:** 클라우드 Linux/Python 3.13에서 ruff 통과, pytest **1,447 passed, 42 skipped**, `scripts/smoke_transports.py` 통과. 시험용 프록시 하니스(DNS 고정 우회) 실측: arXiv 1706.03762 읽기 17.2초·제목 "Attention Is All You Need", PLOS 첫 요청 성공(31초, 그중 30초는 Crawl-delay), Europe PMC 무응답 시 DOI resolve 41→20초, 표본 PDF 7편 모두 읽힘. 이 샌드박스는 TLS를 재서명해 실제 크롤러 직접 연결은 실패하며 `doctor --network`가 `untrusted_certificate`로 정확히 보고한다. skip된 원문 회귀·Windows·Federal Register 실제 차단 페이지는 미검증이다.
+- **운영·자료:** 운영 보관함·실행 서버는 건드리지 않았고 main 미반영이다. 반영 시 서버 재시작이 필요하다. 기존 보관 행의 잘못된 `authors`·파일명 제목은 재수집 전까지 남는다. 코드 변경으로 `scripts/replay_expansion_corpus.py`의 기존 수집 재사용 증명은 설계대로 거부되므로 재처리가 필요하면 새로 실행한다.
+- **남은 일:** 합성어 중간 검색(`전전두피질`)은 trigram 색인과 운영 DB 이전이 필요해 미구현. 프록시·TLS 가로채기 네트워크 지원은 주소 보호를 약화하므로 의도적으로 미지원. 복수형↛단수형(`transformers`↛`Transformer`)은 접두 일치 한계. JATS/PMC XML 자체 10 MiB 상한은 설정과 별개.
+
+## 2026-12-03 연구 품질 개선 (같은 브랜치, 검색 순위 기준 `b9992e6`)
+
+- **변경:** 8개 분과 고정 벤치마크와 하니스(`scripts/benchmark_research_quality.py`, 근거 `docs/benchmarks/research-quality-v1/`). 검색: 큰 후보군, 판본 병합, 주제 관문 안에서 관련도·영향력 교차 순위, 기본 compact 출력. 자료원: Semantic Scholar·ERIC·KCI(키 선택), 한국어 질의는 KCI 우선. 원문: 본문 증거 관문, 합법 사본 단계별 시도(최대 6회·75초), PMC/Europe PMC·AWS 데이터셋 경로, Springer Nature OA·CORE·OSF 공식 경로(`fulltext_sources.py`). 뉴스: `monitor_news`·`list_news_outlets`(30곳, 이용 조건상 본문 보관은 7곳만), Windows 예약 작업 스크립트. 선택형 Chromium 렌더링(`browser.py`). 3차 순위 조정(`424a89a`)은 블라인드 결과가 나빠 되돌렸다.
+- **검증:** ruff·pytest **1,894 passed, 42 skipped**·`smoke_transports`(도구 17개) 통과. 블라인드 nDCG@10 0.800→0.855(영어 0.784→0.871, 한국어 0.863→0.794), 핵심 논문 재현율 10.6→28.5%, 중복 5.8→1.8%, 검색 토큰 7,817→1,949, 지연 4.8→2.6초. 원문 확보(본문 확인) 67.5→70.0%, 랜딩·초록 오보고 4→0, 확보 불가 오보고 1→0. Semantic Scholar·KCI·Springer·CORE 키 경로와 KCI 성공 응답 형식, Windows·실제 PC 네트워크는 미검증이다.
+- **운영·자료:** main 미반영, 실행 서버 미재시작, 운영 보관함 변경 없음. 키는 `.env`의 `SEMANTIC_SCHOLAR_API_KEY`, `KCI_API_KEY`, `SPRINGER_NATURE_API_KEY`, `CORE_API_KEY`(모두 선택). OSF 다운로드는 robots가 막지만 공식 API 문서·약관 근거로 허용한 판단이며 코드 주석에 인용했다.
+- **남은 일:** 한국어 질의 품질은 기준선보다 낮다(KCI 키 없이 측정). KCI 키 등록 후 같은 벤치마크로 재측정하고, 개선이 없으면 한국어 질의의 공급자 순위 반영을 강화한다. 고전 원전(LeNet, Paxos, Friston 2010 등) 누락과 같은 단어 다른 분야 잡음이 남아 있다.
 
 ## 다음 작업
 

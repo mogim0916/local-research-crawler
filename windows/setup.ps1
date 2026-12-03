@@ -1,4 +1,4 @@
-param([string]$Python = '')
+param([string]$Python = '', [switch]$Browser)
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectDir
@@ -22,6 +22,13 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 & $venvPython -m pip install --no-deps -e . --disable-pip-version-check
 if ($LASTEXITCODE -ne 0) { throw 'Project installation failed.' }
+if ($Browser) {
+    # Optional JavaScript rendering. Installing does not enable it: set CRAWLER_BROWSER=on in .env.
+    & $venvPython -m pip install -e '.[browser]' --disable-pip-version-check
+    if ($LASTEXITCODE -ne 0) { throw 'Playwright installation failed.' }
+    & $venvPython -m playwright install chromium
+    if ($LASTEXITCODE -ne 0) { throw 'Chromium download failed.' }
+}
 if (-not (Test-Path -LiteralPath '.env')) {
     $token = & $venvPython -c 'import secrets; print(secrets.token_urlsafe(32))'
     $template = [IO.File]::ReadAllText((Join-Path $projectDir '.env.example'))

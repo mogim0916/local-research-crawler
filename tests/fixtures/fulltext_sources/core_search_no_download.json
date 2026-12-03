@@ -1,0 +1,26 @@
+{
+ "totalHits": 1,
+ "limit": 10,
+ "offset": 0,
+ "searchId": "00000000000000000000000000000000",
+ "results": [
+  {
+   "id": 111,
+   "doi": "10.1234/example.2020.001",
+   "title": "Synthetic repository record",
+   "documentType": "research",
+   "license": "",
+   "fulltextStatus": "disabled",
+   "downloadUrl": "",
+   "deleted": false,
+   "dataProvider": {
+    "id": 1,
+    "name": "Example University Repository",
+    "url": "https://api.core.ac.uk/v3/data-providers/1"
+   },
+   "links": [],
+   "sourceFulltextUrls": [],
+   "publishedDate": "2020-01-01T00:00:00+00:00"
+  }
+ ]
+}

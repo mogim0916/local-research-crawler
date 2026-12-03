@@ -49,7 +49,7 @@ def test_statistical_pdf_warning_leaves_literal_text_and_collector_admission_int
     monkeypatch.setattr("pypdf.PdfReader", lambda *args, **kwargs: SimpleNamespace(
         pages=[StoredPage(), StoredPage()], metadata=None, is_encrypted=False,
     ))
-    monkeypatch.setattr(documents, "_extract_pdf_page", lambda page, number: texts[number - 1])
+    monkeypatch.setattr(documents, "_extract_pdf_page", lambda page, number, *_: texts[number - 1])
     parsed = documents.parse_document_bytes(b"%PDF-synthetic-stored-text", ".pdf")
     assert parsed["markdown"] == f"## Page 1\n\n{first}\n\n## Page 2\n\n{second}"
     assert parsed["quality"]["statistical_glyph_name_diagnostic"]["pages"] == [1]

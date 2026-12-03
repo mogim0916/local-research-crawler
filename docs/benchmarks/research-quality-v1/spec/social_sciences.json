@@ -1,0 +1,138 @@
+{
+  "discipline": "social_sciences",
+  "reviewer_notes": "Social scientists and economists need a tool that puts the canonical works and the current methods debates (identification, difference-in-differences and event studies) above policy reports, news and commentary, and that labels versions honestly: an NBER, arXiv or SocArXiv working paper is not the version of record, and the numbers in the two versions can differ. Korean KCI-listed work, which often has no DOI and is findable through RISS, KCI or DBpia, should be treated as first-class literature, not as catalogue noise.",
+  "topic_queries": [
+    {
+      "id": "soc-q1",
+      "query": "staggered difference-in-differences heterogeneous treatment effects",
+      "language": "en",
+      "intent": "Find the post-2018 econometrics literature on difference-in-differences and event studies with staggered adoption and heterogeneous treatment effects: why two-way fixed effects estimates are biased, and which robust estimators and diagnostics replace them.",
+      "relevance_rubric": {
+        "2": "Proposes, evaluates or reviews estimators or diagnostics for DiD or event-study designs with variation in treatment timing or heterogeneous effects (TWFE bias and negative weights, Goodman-Bacon decomposition, Callaway-Sant'Anna, Sun-Abraham, de Chaisemartin-D'Haultfoeuille, imputation estimators, practitioner reviews of these methods).",
+        "1": "General DiD, event-study, synthetic control or panel causal-inference methodology, or an applied social-science paper whose main contribution uses the modern staggered-DiD estimators.",
+        "0": "Off-topic: clinical-trial or machine-learning 'heterogeneous treatment effect' work without a panel DiD design, physics or engineering uses of 'difference', or non-methodological pages (software ads, blog link lists)."
+      },
+      "landmarks": [
+        {"title": "Difference-in-Differences with multiple time periods", "first_author": "Callaway", "year": 2021, "doi": "10.1016/j.jeconom.2020.12.001", "verified": true},
+        {"title": "Difference-in-differences with variation in treatment timing", "first_author": "Goodman-Bacon", "year": 2021, "doi": "10.1016/j.jeconom.2021.03.014", "verified": true},
+        {"title": "Estimating dynamic treatment effects in event studies with heterogeneous treatment effects", "first_author": "Sun", "year": 2021, "doi": "10.1016/j.jeconom.2020.09.006", "verified": true},
+        {"title": "Two-Way Fixed Effects Estimators with Heterogeneous Treatment Effects", "first_author": "de Chaisemartin", "year": 2020, "doi": "10.1257/aer.20181169", "verified": true}
+      ]
+    },
+    {
+      "id": "soc-q2",
+      "query": "social capital theory measurement",
+      "language": "en",
+      "intent": "Find the foundational theoretical statements and reviews of social capital in sociology and political science, together with major empirical measurement work, including recent large-scale network measures.",
+      "relevance_rubric": {
+        "2": "Theorizes, reviews or measures social capital as a social-science concept (network resources, closure, trust and norms, civic engagement, bridging/bonding, economic connectedness), or tests its consequences for education, mobility or civic life.",
+        "1": "Adjacent concepts or uses: social networks and weak ties, generalized trust, civic participation, cultural capital, or applied studies using social capital as one covariate; organizational social capital in management.",
+        "0": "Off-topic: financial or accounting capital, 'capital' in economics growth models with no social-relations meaning, computer-network or physics papers, or non-scholarly pages."
+      },
+      "landmarks": [
+        {"title": "Social Capital in the Creation of Human Capital", "first_author": "Coleman", "year": 1988, "doi": "10.1086/228943", "verified": true},
+        {"title": "Social Capital: Its Origins and Applications in Modern Sociology", "first_author": "Portes", "year": 1998, "doi": "10.1146/annurev.soc.24.1.1", "verified": true},
+        {"title": "Bowling Alone: America's Declining Social Capital", "first_author": "Putnam", "year": 1995, "doi": "10.1353/jod.1995.0002", "verified": true},
+        {"title": "Social capital I: measurement and associations with economic mobility", "first_author": "Chetty", "year": 2022, "doi": "10.1038/s41586-022-04996-4", "verified": true}
+      ]
+    },
+    {
+      "id": "soc-q3",
+      "query": "affective polarization partisanship",
+      "language": "en",
+      "intent": "Find the political-science literature that defines, measures and explains affective polarization (partisan dislike and distrust as opposed to ideological disagreement), including cross-national trends and consequences.",
+      "relevance_rubric": {
+        "2": "Measures, explains, compares across countries, or tests interventions against affective polarization or partisan animosity (feeling thermometers, social distance, implicit or behavioral measures, consequences for trust and democracy).",
+        "1": "Related: ideological or elite polarization, partisan social identity, media echo chambers and selective exposure, political sectarianism, or misperceptions of out-partisans without a direct affective measure.",
+        "0": "Off-topic: polarization in physics, optics, chemistry or materials, cell polarity, or group conflict unrelated to politics."
+      },
+      "landmarks": [
+        {"title": "Affect, Not Ideology", "first_author": "Iyengar", "year": 2012, "doi": "10.1093/poq/nfs038", "verified": true},
+        {"title": "Fear and Loathing across Party Lines: New Evidence on Group Polarization", "first_author": "Iyengar", "year": 2015, "doi": "10.1111/ajps.12152", "verified": true},
+        {"title": "The Origins and Consequences of Affective Polarization in the United States", "first_author": "Iyengar", "year": 2019, "doi": "10.1146/annurev-polisci-051117-073034", "verified": true},
+        {"title": "Cross-Country Trends in Affective Polarization", "first_author": "Boxell", "year": 2024, "doi": "10.1162/rest_a_01160", "verified": true}
+      ]
+    },
+    {
+      "id": "soc-q4",
+      "query": "intergenerational income mobility",
+      "language": "en",
+      "intent": "Find the economics and sociology of intergenerational income mobility: how strongly parents' income predicts children's income, how this varies across places and over time, and how it relates to inequality.",
+      "relevance_rubric": {
+        "2": "Estimates or explains intergenerational income or earnings mobility (intergenerational elasticity, rank-rank slopes, absolute mobility, the 'Great Gatsby curve', geographic variation in mobility, measurement-bias corrections).",
+        "1": "Related stratification work: educational or occupational mobility, inequality of opportunity, neighborhood effects, class persistence, or general income-inequality trends.",
+        "0": "Off-topic: residential or labour migration, transport or physical 'mobility', mobile computing, cell motility, or non-scholarly pages."
+      },
+      "landmarks": [
+        {"title": "Where is the Land of Opportunity? The Geography of Intergenerational Mobility in the United States", "first_author": "Chetty", "year": 2014, "doi": "10.1093/qje/qju022", "verified": true},
+        {"title": "Income Inequality, Equality of Opportunity, and Intergenerational Mobility", "first_author": "Corak", "year": 2013, "doi": "10.1257/jep.27.3.79", "verified": true},
+        {"title": "The fading American dream: Trends in absolute income mobility since 1940", "first_author": "Chetty", "year": 2017, "doi": "10.1126/science.aal4617", "verified": true}
+      ]
+    },
+    {
+      "id": "soc-q5",
+      "query": "저출산 원인 혼인 감소",
+      "language": "ko",
+      "intent": "한국 초저출산의 원인을 실증적으로 설명하는 연구, 특히 혼인 감소와 유배우 출산율 변화의 기여를 분해하거나 교육비·주거비·여성 고용·정책 효과를 분석한 국내외 학술 논문을 찾는다.",
+      "relevance_rubric": {
+        "2": "한국 또는 동아시아 저출산의 원인·결정요인을 실증 분석하거나, 합계출산율·출생아 수 변화를 혼인(유배우 비율)과 유배우 출산율 등으로 분해한 학술 논문.",
+        "1": "관련 배경: 저출산 정책 평가, 결혼·출산 의향과 가치관 조사, 인구 전망, 다른 나라의 저출산 이론(성평등 이론 등)이나 비교 연구.",
+        "0": "무관: 저출산을 언급만 하는 지역 홍보물·칼럼·보도자료, 비학술 자료, 또는 인구·출산과 관계없는 주제."
+      },
+      "landmarks": [
+        {"title": "한국의 합계출산율 변화요인 분해", "first_author": "이철희", "year": 2012, "doi": null, "verified": false},
+        {"title": "한국의 출산장려정책은 실패했는가?: 2000년~2016년 출산율 변화요인 분해", "first_author": "이철희", "year": 2018, "doi": null, "verified": false},
+        {"title": "Education fever and the East Asian fertility puzzle: A case study of low fertility in South Korea", "first_author": "Anderson", "year": 2013, "doi": "10.1080/17441730.2013.797293", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "soc-f1", "doi": "10.1371/journal.pone.0026752", "title": "Temporal Patterns of Happiness and Information in a Global Social Network: Hedonometrics and Twitter", "year": 2011,
+     "publisher": "Public Library of Science", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA on PLOS with a direct printable PDF and JATS HTML; a long computational-social-science paper with many figures, so it tests a structured body with section headings rather than a truncated or abstract-only extraction."},
+    {"id": "soc-f2", "doi": "10.1038/s41586-022-04996-4", "title": "Social capital I: measurement and associations with economic mobility", "year": 2022,
+     "publisher": "Nature Portfolio", "oa_status": "hybrid",
+     "expected": "readable", "why": "Hybrid OA article in a subscription journal; the nature.com PDF goes through a cookie redirect. Tests that the main article body is returned, not only the abstract, the Methods summary or the separate supplementary information."},
+    {"id": "soc-f3", "doi": "10.1073/pnas.1518393112", "title": "Rising morbidity and mortality in midlife among white non-Hispanic Americans in the 21st century", "year": 2015,
+     "publisher": "National Academy of Sciences", "oa_status": "bronze",
+     "expected": "readable", "why": "Free at the publisher, but the pnas.org PDF answered HTTP 403 (bot wall) in a pre-check; the PubMed Central copy PMC4679063 exists. Tests falling back to PMC instead of stopping at a blocked page or an abstract; the body has tables of mortality rates whose numbers must not be altered."},
+    {"id": "soc-f4", "doi": "10.15195/v4.a12", "title": "More than Money: Social Class, Income, and the Intergenerational Persistence of Advantage", "year": 2017,
+     "publisher": "Society for Sociological Science", "oa_status": "gold",
+     "expected": "readable", "why": "Small independent society-run OA host (sociologicalscience.com) with a direct PDF; regression-table-heavy sociology article. Tests non-major-publisher OA discovery and table text preservation."},
+    {"id": "soc-f5", "doi": "10.31235/osf.io/hf32q", "title": "Inequality in homeschooling during the Corona crisis in the Netherlands. First results from the LISS Panel.", "year": 2020,
+     "publisher": "Center for Open Science", "oa_status": "green",
+     "expected": "readable", "why": "SocArXiv preprint: the DOI lands on an OSF page that is a ~4 KB JavaScript shell (osf.io/hf32q_v1), while osf.io/download/hf32q/ returns the PDF. Tests the preprint-server path and that the item is labelled a preprint, not a peer-reviewed article."},
+    {"id": "soc-f6", "doi": "10.15709/hswr.2016.36.1.118", "title": "Housing Price and the Level and Timing of Fertility in Korea: An Empirical Analysis of 16 Cities and Provinces", "year": 2016,
+     "publisher": "not recorded by OpenAlex (journal: Health and Social Welfare Review / 보건사회연구, KIHASA)", "oa_status": "diamond",
+     "expected": "readable", "why": "Korean KCI-listed diamond OA journal; the DOI redirects to a KCI landing page (http://www.kci.go.kr/kciportal/landing/article.kci?arti_id=ART002096991), and that host did not resolve from this sandbox. Tests the Korean OA chain (KCI or KIHASA PDF) and Korean-text extraction; the body is expected, though not confirmed, to be in Korean with an English abstract."},
+    {"id": "soc-f7", "doi": "10.1016/j.jeconom.2021.03.014", "title": "Difference-in-differences with variation in treatment timing", "year": 2021,
+     "publisher": "Elsevier BV", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at ScienceDirect; green copy is NBER working paper w25018 (PDF loaded in a pre-check). Tests finding the green copy, labelling it as a working-paper version rather than the version of record, and not returning the ScienceDirect abstract page as the body."},
+    {"id": "soc-f8", "doi": "10.1257/aer.20181169", "title": "Two-Way Fixed Effects Estimators with Heterogeneous Treatment Effects", "year": 2020,
+     "publisher": "American Economic Association", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at the AEA; green copy on arXiv (1803.08807). A notation-heavy econometrics paper, so it tests whether formulas, subscripts and estimator weights survive PDF extraction unaltered, and whether the arXiv version is labelled."},
+    {"id": "soc-f9", "doi": "10.1080/17441730.2013.797293", "title": "Education fever and the East Asian fertility puzzle: A case study of low fertility in South Korea", "year": 2013,
+     "publisher": "Taylor & Francis", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at Taylor & Francis; an author manuscript is in PubMed Central (PMC4038909, confirmed with the PMC ID converter). Tests the PMC author-manuscript route for a social-science (demography) paper."},
+    {"id": "soc-f10", "doi": "10.1162/rest_a_01160", "title": "Cross-Country Trends in Affective Polarization", "year": 2024,
+     "publisher": "The MIT Press", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at MIT Press Direct; green copy is NBER working paper w26669 (2020, PDF loaded in a pre-check). Tests version labelling when the open copy predates the journal version by four years and its figures or numbers may differ."},
+    {"id": "soc-f11", "doi": "10.1146/annurev.soc.24.1.1", "title": "Social Capital: Its Origins and Applications in Modern Sociology", "year": 1998,
+     "publisher": "Annual Reviews", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed review article with no OA location in OpenAlex. The tool must say plainly that no legitimate full text was obtained; returning the abstract, the first-page preview or a reference list as the body is a failure."},
+    {"id": "soc-f12", "doi": "10.1177/000312240607100301", "title": "Social Isolation in America: Changes in Core Discussion Networks over Two Decades", "year": 2006,
+     "publisher": "SAGE Publishing", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed American Sociological Review article (SAGE) with no OA location in OpenAlex. Tests an honest 'unavailable' result from a major sociology journal; an abstract presented as full text, or an empty success, is a failure."}
+  ],
+  "learning_pages": [
+    {"id": "soc-p1", "url": "https://mixtape.scunning.com/09-difference_in_differences", "kind": "textbook chapter",
+     "why": "Difference-in-differences chapter of the open textbook 'Causal Inference: The Mixtape' (Cunningham). A reader needs the prose, the equations (served as TeX for MathJax) and the code blocks for TWFE, the Bacon decomposition and event studies. The page is long (about 300 KB of HTML in a pre-check), so it also tests length handling.",
+     "likely_js_rendered": false},
+    {"id": "soc-p2", "url": "https://openstax.org/books/introduction-sociology-3e/pages/9-1-what-is-social-stratification", "kind": "textbook chapter",
+     "why": "OpenStax 'Introduction to Sociology 3e', section 9.1 on social stratification (CC BY). A reader needs the body text, figure captions and key terms without the table of contents and reader-app navigation. The page is a React reader, but its raw HTML is prerendered (about 17,000 characters of text in a pre-check).",
+     "likely_js_rendered": false},
+    {"id": "soc-p3", "url": "https://www.kmooc.kr/view/course/detail/20666", "kind": "Korean university/K-MOOC",
+     "why": "K-MOOC course page '여성과 정치' (서울시립대학교, 김민정). A reader needs the Korean course description, learning objectives, grading, textbook and the week-by-week syllabus (주차별 차시명), all present in server-rendered HTML in a pre-check, without the menus and lists of other courses. The course runs from 2026-09-01 to 2027-01-22, so the page may change once it is archived.",
+     "likely_js_rendered": false}
+  ]
+}

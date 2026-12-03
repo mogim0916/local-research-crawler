@@ -21,6 +21,7 @@ from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from itertools import islice
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -63,6 +64,44 @@ CATEGORY_SOURCES = {
 
 class _Busy(RuntimeError):
     pass
+
+
+_FALLBACK_HINT = (
+    "Configure SEARXNG_URL to enable a fallback search engine, or use search_literature / "
+    "search_public_documents for scholarly and official sources."
+)
+
+
+class _Failure(NamedTuple):
+    code: str
+    warning: str
+    reason: str
+
+
+def _describe_failure(exc: Exception) -> _Failure:
+    """Describe a provider failure without exposing exception text.
+
+    Exception URLs/bodies may carry operator configuration. Give the failure type,
+    not a misleading successful empty search or raw data.
+    """
+    if isinstance(exc, _Busy):
+        return _Failure(
+            "busy",
+            "Web search is busy: earlier provider requests have not finished. Try again after they complete.",
+            "busy",
+        )
+    if isinstance(exc, TimeoutError):
+        return _Failure(
+            "timeout",
+            "Web search exceeded its time limit. Any unfinished provider worker still occupies its slot.",
+            "timeout",
+        )
+    name = type(exc).__name__
+    return _Failure(
+        "provider_error",
+        f"Web search failed ({name}); this provider did not complete a successful search.",
+        name,
+    )
 
 
 class _Text(HTMLParser):
@@ -270,6 +309,13 @@ class WebDiscovery:
                 raise ValueError("SearXNG response has no results array.")
             return payload["results"][: min(limit * 3, 60)]
 
+    @staticmethod
+    async def _checked(engine, query: str, limit: int) -> list:
+        items = await engine(query, limit)
+        if not isinstance(items, list):
+            raise ValueError("Search provider returned an invalid result list.")
+        return items
+
     async def search(self, query, limit=10, domains=None, category="all") -> dict:
         if (
             not isinstance(query, str)
@@ -321,38 +367,40 @@ class WebDiscovery:
             )
             return output
         engine = self._search_searxng if self.profile == "full" else self._search_ddgs
+        failure = None
         try:
-            items = await engine(effective_query, limit)
-            if not isinstance(items, list):
-                raise ValueError("Search provider returned an invalid result list.")
-        except _Busy:
-            output.update(
-                status="error",
-                error_code="busy",
-                warnings=[
-                    "Web search is busy: earlier provider requests have not finished. Try again after they complete."
-                ],
-            )
-            return output
-        except TimeoutError:
-            output.update(
-                status="error",
-                error_code="timeout",
-                warnings=[
-                    "Web search exceeded its time limit. Any unfinished provider worker still occupies its slot."
-                ],
-            )
-            return output
+            items = await self._checked(engine, effective_query, limit)
         except Exception as exc:
-            # Exception URLs/bodies may carry operator configuration. Give the
-            # failure type, not a misleading successful empty search or raw data.
-            output.update(
-                status="error",
-                error_code="provider_error",
-                warnings=[
-                    f"Web search failed ({type(exc).__name__}); this provider did not complete a successful search."
-                ],
+            failure = _describe_failure(exc)
+        if failure is not None and self.profile == "lite" and self.searxng_url:
+            # ddgs scrapes commercial engines and can break at any time; the
+            # operator-configured SearXNG is tried once, never a tool argument.
+            try:
+                items = await self._checked(self._search_searxng, effective_query, limit)
+            except Exception as exc:
+                fallback = _describe_failure(exc)
+                output.update(
+                    status="error",
+                    error_code=failure.code,
+                    fallback_error_code=fallback.code,
+                    warnings=[
+                        failure.warning,
+                        f"The configured SearXNG fallback also failed ({fallback.reason}); "
+                        "no search engine completed a search.",
+                    ],
+                )
+                return output
+            source = "searxng"
+            output["source_engine"] = source
+            output["warnings"].append(
+                f"ddgs failed ({failure.reason}); results come from the configured SearXNG fallback."
             )
+            failure = None
+        if failure is not None:
+            warning = failure.warning
+            if self.profile == "lite":
+                warning = f"{warning} {_FALLBACK_HINT}"
+            output.update(status="error", error_code=failure.code, warnings=[warning])
             return output
         seen = set()
         filtered = invalid = 0

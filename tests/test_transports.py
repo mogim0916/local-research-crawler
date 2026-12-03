@@ -57,7 +57,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
     async with Client(build_mcp(service)) as client:
         available = await client.list_tools()
         assert {tool.name for tool in available} == set(TOOL_NAMES)
-        assert len(available) == 15
+        assert len(available) == 17
         empty = await client.call_tool("search_archive", {"query": "science"})
         assert empty.data == []
         scraped = await client.call_tool("scrape_url", {"url": ARTICLE_URL, "mode": "static"})
@@ -83,6 +83,8 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
         ("POST", "/api/scrape"),
         ("POST", "/api/crawl"),
         ("POST", "/api/news"),
+        ("POST", "/api/news/monitor"),
+        ("POST", "/api/news/outlets"),
         ("POST", "/api/papers"),
         ("POST", "/api/literature/search"),
         ("POST", "/api/literature/resolve"),
@@ -110,6 +112,33 @@ def test_every_http_surface_requires_correct_bearer(service, method, path):
 def test_http_refuses_missing_or_weak_token(service, token):
     with pytest.raises(ValueError, match="MCP_BEARER_TOKEN"):
         create_http_app(replace(service.settings, bearer_token=token), service)
+
+
+def test_health_reports_the_configured_browser_setting(service):
+    for enabled in (False, True):
+        with TestClient(create_http_app(replace(service.settings, browser=enabled), service),
+                        base_url="http://localhost") as client:
+            assert client.get("/health", headers=AUTH).json()["dynamic_browser"] is enabled
+
+
+def test_mcp_instructions_describe_optional_rendering_news_and_compact_results(service):
+    text = build_mcp(service).instructions
+    assert "optional and off by default" in text and "CRAWLER_BROWSER" in text
+    assert "monitor_news" in text
+    assert 'detail="full"' in text and "KCI" in text
+    assert "dynamic JS pages are not supported" not in text
+
+
+def test_literature_tool_descriptions_state_sources_statuses_and_limits(service):
+    assert 'read_paper reports "read" only with body evidence' in build_mcp(service).instructions
+    search = type(service).search_literature.__doc__
+    for name in ("arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci"):
+        assert name in search
+    assert "relevance-ranked" in search and 'detail="full"' in search and "per source" in search
+    read = type(service).read_paper.__doc__
+    for text in ("needs_review", "unavailable", '"read" only with body evidence', "tiers",
+                 "robots.txt", "paywalls", "challenges"):
+        assert text in read
 
 
 def test_rest_reads_scrapes_and_returns_archive(service):

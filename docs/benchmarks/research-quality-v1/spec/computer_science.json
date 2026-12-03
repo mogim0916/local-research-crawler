@@ -1,0 +1,137 @@
+{
+  "discipline": "computer_science",
+  "reviewer_notes": "CS/AI researchers live in conference proceedings (NeurIPS, ACL, CVPR, CCS, OSDI) and arXiv, so a useful tool must rank by relevance across sources, merge preprint/proceedings/journal versions of one work, and keep fast-moving 2020+ LLM literature visible without burying foundational theory and systems papers. Full text must preserve equations, pseudocode, tables and version labels (arXiv preprint, technical report, accepted manuscript vs. version of record), and closed papers must be reported as unavailable, never padded with the abstract.",
+  "topic_queries": [
+    {
+      "id": "cs-q1",
+      "query": "deep convolutional neural networks image classification",
+      "language": "en",
+      "intent": "Find the foundational and most-cited work on CNN architectures for image classification (LeNet to AlexNet to ResNet) and the benchmark that made them comparable.",
+      "relevance_rubric": {
+        "2": "Proposes, analyzes or benchmarks CNN architectures or their training for image classification (e.g. LeNet, AlexNet, VGG, GoogLeNet, ResNet, DenseNet, EfficientNet), the ImageNet/ILSVRC benchmark itself, or an authoritative survey of CNNs for image recognition.",
+        "1": "Deep-learning or computer-vision work where CNN image classification is background: detection/segmentation, vision transformers, general deep-learning reviews, or CNNs applied to a domain (e.g. medical imaging) without an architectural or methodological contribution.",
+        "0": "Not about image classification with neural networks: CNNs for text/audio only, classical image processing, or unrelated senses of 'classification' or 'convolution'."
+      },
+      "landmarks": [
+        {"title": "ImageNet classification with deep convolutional neural networks", "first_author": "Krizhevsky", "year": 2017, "doi": "10.1145/3065386", "verified": true},
+        {"title": "Deep Residual Learning for Image Recognition", "first_author": "He", "year": 2016, "doi": "10.1109/cvpr.2016.90", "verified": true},
+        {"title": "Gradient-based learning applied to document recognition", "first_author": "LeCun", "year": 1998, "doi": "10.1109/5.726791", "verified": true},
+        {"title": "ImageNet: A large-scale hierarchical image database", "first_author": "Deng", "year": 2009, "doi": "10.1109/cvpr.2009.5206848", "verified": true}
+      ]
+    },
+    {
+      "id": "cs-q2",
+      "query": "differential privacy",
+      "language": "en",
+      "intent": "Find the papers that define differential privacy and its basic mechanisms and composition, the standard monograph, and the canonical application to training machine-learning models.",
+      "relevance_rubric": {
+        "2": "Defines or analyzes differential privacy, its mechanisms or composition theorems, or applies DP with formal guarantees to data analysis or ML training (e.g. Laplace/Gaussian mechanism, DP-SGD, local DP, Renyi DP), or an authoritative survey/monograph.",
+        "1": "Privacy-preserving data analysis where DP is related but not the core guarantee (k-anonymity, federated learning, membership-inference attacks, synthetic data), or DP deployments/case studies with little technical content.",
+        "0": "Privacy law or policy without technical DP content, other senses of 'differential' (differential equations, differential cryptanalysis), or general security unrelated to private data analysis."
+      },
+      "landmarks": [
+        {"title": "Differential Privacy", "first_author": "Dwork", "year": 2006, "doi": "10.1007/11787006_1", "verified": true},
+        {"title": "Calibrating Noise to Sensitivity in Private Data Analysis", "first_author": "Dwork", "year": 2006, "doi": "10.1007/11681878_14", "verified": true},
+        {"title": "The Algorithmic Foundations of Differential Privacy", "first_author": "Dwork", "year": 2014, "doi": "10.1561/0400000042", "verified": true},
+        {"title": "Deep Learning with Differential Privacy", "first_author": "Abadi", "year": 2016, "doi": "10.1145/2976749.2978318", "verified": true}
+      ]
+    },
+    {
+      "id": "cs-q3",
+      "query": "distributed consensus fault tolerance",
+      "language": "en",
+      "intent": "Find the foundational theory and protocols for reaching agreement among processes despite crash or Byzantine faults (impossibility results, Byzantine agreement, Paxos, PBFT, Raft).",
+      "relevance_rubric": {
+        "2": "Consensus, agreement or state-machine-replication protocols, or impossibility/lower-bound results, under crash or Byzantine faults (FLP, Byzantine generals, Paxos/Multi-Paxos, Viewstamped Replication, PBFT, Raft, HotStuff, blockchain consensus with protocol-level analysis), or authoritative surveys.",
+        "1": "Distributed-systems work where consensus is a component or background: replicated databases, failure detectors, fault-tolerant system case studies, or blockchain papers with only light protocol content.",
+        "0": "Other senses of 'consensus' (medical or social consensus statements, Delphi studies, multi-agent opinion dynamics without fault tolerance), hardware fault tolerance unrelated to agreement, or generic distributed computing."
+      },
+      "landmarks": [
+        {"title": "Impossibility of distributed consensus with one faulty process", "first_author": "Fischer", "year": 1985, "doi": "10.1145/3149.214121", "verified": true},
+        {"title": "The Byzantine Generals Problem", "first_author": "Lamport", "year": 1982, "doi": "10.1145/357172.357176", "verified": true},
+        {"title": "The part-time parliament", "first_author": "Lamport", "year": 1998, "doi": "10.1145/279227.279229", "verified": true},
+        {"title": "Practical byzantine fault tolerance and proactive recovery", "first_author": "Castro", "year": 2002, "doi": "10.1145/571637.571640", "verified": true, "alt_titles": ["Practical Byzantine Fault Tolerance"]}
+      ]
+    },
+    {
+      "id": "cs-q4",
+      "query": "hallucination large language models",
+      "language": "en",
+      "intent": "Find 2020+ surveys, taxonomies, benchmarks and detection/mitigation methods for factually unfaithful or fabricated output of large language models and neural text generators.",
+      "relevance_rubric": {
+        "2": "Defines, measures (benchmarks, metrics), detects or mitigates hallucination, factuality or faithfulness errors in LLMs or neural NLG (e.g. hallucination surveys, TruthfulQA, FActScore, SelfCheckGPT, retrieval augmentation evaluated for factuality).",
+        "1": "LLM evaluation, alignment, RAG or summarization work where factuality is secondary; hallucination in vision-language models; domain reports of fabricated content (e.g. fabricated references) with little method.",
+        "0": "Hallucination in the psychiatric/perceptual sense, LLM papers unrelated to factuality (efficiency, architecture, hardware), or general AI opinion pieces."
+      },
+      "landmarks": [
+        {"title": "Survey of Hallucination in Natural Language Generation", "first_author": "Ji", "year": 2023, "doi": "10.1145/3571730", "verified": true},
+        {"title": "A Survey on Hallucination in Large Language Models: Principles, Taxonomy, Challenges, and Open Questions", "first_author": "Huang", "year": 2025, "doi": "10.1145/3703155", "verified": true},
+        {"title": "On Faithfulness and Factuality in Abstractive Summarization", "first_author": "Maynez", "year": 2020, "doi": "10.18653/v1/2020.acl-main.173", "verified": true},
+        {"title": "TruthfulQA: Measuring How Models Mimic Human Falsehoods", "first_author": "Lin", "year": 2022, "doi": "10.18653/v1/2022.acl-long.229", "verified": true}
+      ]
+    },
+    {
+      "id": "cs-q5",
+      "query": "한국어 혐오 표현 탐지",
+      "language": "ko",
+      "intent": "Find datasets and models for detecting hate, offensive or toxic speech in Korean online text (news comments, streaming chat, social media), including Korean-language KCI papers.",
+      "relevance_rubric": {
+        "2": "Builds Korean hate/offensive/toxic-speech datasets or detection models, or evaluates detectors on Korean data (e.g. BEEP!, KOLD, K-MHaS, APEACH, Korean UnSmile; KCI papers on 혐오 표현 or 악성 댓글 탐지).",
+        "1": "Hate-speech detection in other languages or multilingual work without Korean evaluation; Korean text classification or sentiment work without a hate/abuse focus; definitions or taxonomies of Korean hate speech usable for annotation.",
+        "0": "Purely legal, policy or sociological discussion of hate speech without detection, Korean linguistics or language education, or unrelated topics."
+      },
+      "landmarks": [
+        {"title": "BEEP! Korean Corpus of Online News Comments for Toxic Speech Detection", "first_author": "Moon", "year": 2020, "doi": "10.18653/v1/2020.socialnlp-1.4", "verified": true},
+        {"title": "KOLD: Korean Offensive Language Dataset", "first_author": "Jeong", "year": 2022, "doi": "10.18653/v1/2022.emnlp-main.744", "verified": true},
+        {"title": "Detection of Hate Speech with Emotes in Online Streaming Chat: Based on Deep Learning Model", "first_author": "Kim", "year": 2020, "doi": "10.5626/jok.2020.47.11.1032", "verified": true, "alt_titles": ["온라인 스트리밍 채팅 내 이모트가 포함된 혐오 표현 탐지: 딥러닝 모델을 기반으로"]},
+        {"title": "Automated Hate Speech Detection and the Problem of Offensive Language", "first_author": "Davidson", "year": 2017, "doi": "10.1609/icwsm.v11i1.14955", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "cs-f1", "doi": "10.18653/v1/n19-1423", "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", "year": 2019,
+     "publisher": "not reported by OpenAlex (ACL Anthology)", "oa_status": "hybrid",
+     "expected": "readable", "why": "ACL Anthology PDF (loaded as application/pdf on 2026-12-03), the most common NLP proceedings host; two-column layout with tables and equations tests body extraction from conference PDFs."},
+    {"id": "cs-f2", "doi": "10.4086/toc.2012.v008a006", "title": "The Multiplicative Weights Update Method: a Meta-Algorithm and Applications", "year": 2012,
+     "publisher": "University of Chicago", "oa_status": "diamond",
+     "expected": "readable", "why": "Diamond-OA theory journal hosted at theoryofcomputing.org (PDF loaded on 2026-12-03). Its Crossref record has an empty title, so the tool must take metadata from OpenAlex or the landing page; dense theorems, proofs and pseudocode test formula fidelity, with no 'corrected' symbols."},
+    {"id": "cs-f3", "doi": "10.1109/access.2018.2870052", "title": "Peeking Inside the Black-Box: A Survey on Explainable Artificial Intelligence (XAI)", "year": 2018,
+     "publisher": "Institute of Electrical and Electronics Engineers", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA at IEEE Xplore, which answered plain curl from the sandbox with a bot challenge (HTTP 202, empty body) on 2026-12-03; tests whether the tool obtains the OA text legitimately or reports a blocked fetch honestly instead of returning only the abstract."},
+    {"id": "cs-f4", "doi": "10.3390/info11040193", "title": "Machine Learning in Python: Main Developments and Technology Trends in Data Science, Machine Learning, and Artificial Intelligence", "year": 2020,
+     "publisher": "Multidisciplinary Digital Publishing Institute", "oa_status": "gold",
+     "expected": "readable", "why": "Gold OA at MDPI (best_oa_url is the MDPI PDF, which returned 403 to plain curl from the sandbox on 2026-12-03); tests a high-volume OA publisher with anti-bot protection and correct failure categorisation."},
+    {"id": "cs-f5", "doi": "10.1038/s41586-021-03819-2", "title": "Highly accurate protein structure prediction with AlphaFold", "year": 2021,
+     "publisher": "Nature Portfolio", "oa_status": "hybrid",
+     "expected": "readable", "why": "Hybrid (CC BY) article on nature.com with Methods and extended-data figures; tests Springer Nature HTML/PDF extraction through cookie redirects and separation of main text from figure legends and supplementary links."},
+    {"id": "cs-f6", "doi": "10.3745/ktsde.2014.3.10.407", "title": "Korean Homograph Tagging Model based on Sub-Word Conditional Probability", "year": 2014,
+     "publisher": "Korea Information Processing Society", "oa_status": "bronze",
+     "expected": "readable", "why": "Korean-language KIPS paper whose free PDF is on KoreaScience (KISTI); tests Hangul PDF extraction and a Korean OA host. koreascience.or.kr reset connections from the cloud sandbox on 2026-12-03, so a failure from there should be categorised as host/network unreachable, not as closed."},
+    {"id": "cs-f7", "doi": "10.1038/nature21056", "title": "Dermatologist-level classification of skin cancer with deep neural networks", "year": 2017,
+     "publisher": "Nature Portfolio", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at nature.com; green copy is the PMC author manuscript (PMC8382232); tests routing from DOI to PMC and labelling the text as an accepted manuscript rather than the version of record."},
+    {"id": "cs-f8", "doi": "10.1109/5.726791", "title": "Gradient-based learning applied to document recognition", "year": 1998,
+     "publisher": "Institute of Electrical and Electronics Engineers", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at IEEE Xplore; green copy at HAL (hal-03926082, PDF loaded on 2026-12-03). A 47-page two-column paper with many figures and equations tests long-document extraction and green-route discovery."},
+    {"id": "cs-f9", "doi": "10.1038/s42256-019-0048-x", "title": "Stop explaining black box machine learning models for high stakes decisions and use interpretable models instead", "year": 2019,
+     "publisher": "Nature Portfolio", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at Nature Machine Intelligence; best_oa_url is arXiv 1811.10154; tests arXiv routing and labelling the text as a preprint that may differ from the published version."},
+    {"id": "cs-f10", "doi": "10.1145/3149.214121", "title": "Impossibility of distributed consensus with one faulty process", "year": 1985,
+     "publisher": "Association for Computing Machinery", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled at ACM (JACM); best_oa_url is the earlier MIT LCS technical report TR-282 in MIT DSpace (which returned 429 to curl on 2026-12-03); tests that the tool labels the green copy as a technical-report version, not the JACM text, and reports repository rate-limiting honestly."},
+    {"id": "cs-f11", "doi": "10.5626/jok.2020.47.11.1032", "title": "Detection of Hate Speech with Emotes in Online Streaming Chat: Based on Deep Learning Model", "year": 2020,
+     "publisher": "Korea Information Science Society", "oa_status": "closed",
+     "expected": "unavailable", "why": "Korean-language Journal of KIISE paper; OpenAlex closed and the DOI resolves to a DBpia page offering purchase or institutional access; the tool must say unavailable rather than return the DBpia abstract as full text, and must not attempt any login workaround."},
+    {"id": "cs-f12", "doi": "10.1016/j.neucom.2005.12.126", "title": "Extreme learning machine: Theory and applications", "year": 2006,
+     "publisher": "Elsevier BV", "oa_status": "closed",
+     "expected": "unavailable", "why": "Highly cited Elsevier (Neurocomputing) paper, OpenAlex closed with no best_oa_url; tests an honest 'unavailable' instead of abstract-as-body. If an author-hosted copy is found, it must be labelled as an unverified third-party copy, not publisher full text."}
+  ],
+  "learning_pages": [
+    {"id": "cs-p1", "url": "https://cs231n.github.io/convolutional-networks/", "kind": "lecture notes",
+     "why": "Stanford CS231n notes on CNN layers, spatial-size arithmetic, pooling and architecture case studies; the reader needs the full explanatory text, inline math and figure captions in order, without the site navigation.", "likely_js_rendered": false},
+    {"id": "cs-p2", "url": "https://d2l.ai/chapter_transformers/transformer-block.html", "kind": "textbook chapter",
+     "why": "Open textbook Dive into Deep Learning, section 'The Transformer Block' (the older chapter_attention-mechanisms-and-transformers/transformer.html URL redirected here on 2026-12-03); the reader needs prose, equations and at least one framework's code block intact, not four duplicated framework tabs or the sidebar.", "likely_js_rendered": false},
+    {"id": "cs-p3", "url": "https://www.kmooc.kr/view/course/detail/21423", "kind": "Korean university/K-MOOC",
+     "why": "K-MOOC course 인공지능을 위한 기계학습 입문 (Kyung Hee University); the reader needs the course description, 학습 목표 and weekly 목차, which are server-rendered but surrounded by recommendation carousels and long terms-of-use text that must be stripped. The page reflects the 2026-10-26 to 2027-01-26 course run and may change after it.", "likely_js_rendered": false}
+  ]
+}

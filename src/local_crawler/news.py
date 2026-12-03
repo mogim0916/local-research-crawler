@@ -22,6 +22,14 @@ from .network import normalize_url
 _UTC = UTC
 _DAYS = {"day": 1, "week": 7, "month": 30}
 _TIMELIMIT = {"day": "d", "week": "w", "month": "m"}
+_FALLBACK_HINT = (
+    "Configure SEARXNG_URL to enable a fallback search engine, or use search_literature / "
+    "search_public_documents for scholarly and official sources."
+)
+
+
+class _Unconfigured(ValueError):
+    """The full profile has no operator-configured SearXNG endpoint."""
 
 
 class _TextParser(HTMLParser):
@@ -90,6 +98,28 @@ def _candidate(item: dict, source: str) -> dict | None:
     }
 
 
+def _failure_warning(label: str, exc: BaseException) -> str:
+    # Exception text may carry request URLs, proxy headers or operator configuration.
+    return f"{label}: request failed ({type(exc).__name__}); not a valid empty result."
+
+
+def _feed_labels(urls: tuple[str, ...]) -> list[str]:
+    """Distinct source labels that never expose a configured feed's full URL."""
+    labels: list[str] = []
+    for url in urls:
+        try:
+            host = urlsplit(url).hostname or "feed"
+        except ValueError:
+            host = "feed"
+        label = f"rss:{host}"
+        n = 2
+        while label in labels:
+            label = f"rss:{host}#{n}"
+            n += 1
+        labels.append(label)
+    return labels
+
+
 class NewsSearch:
     """Combine a search engine and configured public RSS feeds.
 
@@ -153,10 +183,9 @@ class NewsSearch:
 
     async def _search_searxng(self, query: str, time_range: str, limit: int) -> list[dict]:
         if not self.searxng_url:
-            raise ValueError(
-                "Full profile requires SEARXNG_URL for engine search; configured RSS feeds still work"
-            )
-        async with self._search_slots, asyncio.timeout(20):
+            raise _Unconfigured
+        # The timeout also bounds the wait for a slot still held by a hung ddgs worker.
+        async with asyncio.timeout(20), self._search_slots:
             async with (
                 httpx.AsyncClient(timeout=12, trust_env=False, follow_redirects=False) as client,
                 client.stream(
@@ -182,14 +211,55 @@ class NewsSearch:
                 raise TypeError("SearXNG response has no results array")
             return [item for item in results[: min(limit * 3, 50)] if isinstance(item, dict)]
 
+    async def _resolve_engine(
+        self, outcome: Any, query: str, time_range: str, limit: int, warnings: list[str]
+    ) -> tuple[str, Any, list[dict], bool]:
+        """Report the engine outcome as (label, items or None, statuses, failed).
+
+        In the lite profile a ddgs failure is retried once on the operator's
+        SearXNG, when configured; the label names the engine that produced results.
+        """
+        label = "searxng" if self.profile == "full" else "ddgs"
+        if not isinstance(outcome, BaseException):
+            return label, outcome, [], False
+        if isinstance(outcome, _Unconfigured):
+            warnings.append(
+                "searxng: SEARXNG_URL is not configured, so engine search is unavailable; "
+                "configured RSS feeds still work."
+            )
+            return label, None, [{"source": label, "status": "unconfigured"}], True
+        failure = {"source": label, "status": "error", "error_type": type(outcome).__name__}
+        warning = _failure_warning(label, outcome)
+        if self.profile == "full":
+            warnings.append(warning)
+            return label, None, [failure], True
+        if not self.searxng_url:
+            warnings.append(f"{warning} {_FALLBACK_HINT}")
+            return label, None, [failure], True
+        try:
+            # Bounded: the slot may still be held by a hung ddgs worker.
+            items = await asyncio.wait_for(
+                self._search_searxng(query, time_range, limit), timeout=25
+            )
+        except Exception as exc:  # noqa: BLE001 - reported by type only
+            warnings.extend([warning, _failure_warning("searxng (fallback)", exc)])
+            fallback = {"source": "searxng", "status": "error",
+                        "error_type": type(exc).__name__, "fallback_for": label}
+            return "searxng", None, [failure, fallback], True
+        warnings.append(
+            f"{label} failed ({type(outcome).__name__}); "
+            "results come from the configured SearXNG fallback."
+        )
+        return "searxng", items, [failure | {"replaced_by": "searxng"}], False
+
     async def _search_feed(
-        self, url: str, query: str, cutoff: datetime, now: datetime
+        self, url: str, label: str, query: str, cutoff: datetime, now: datetime
     ) -> tuple[list[dict], list[str]]:
         response = await self.fetcher.fetch(url)
         feed = await asyncio.to_thread(feedparser.parse, response.content)
         warnings = []
         if feed.bozo:
-            warnings.append(f"RSS {url}: malformed feed; usable entries were retained")
+            warnings.append(f"{label}: malformed feed; usable entries were retained")
         words = re.findall(r"[^\W_]+", query.casefold(), flags=re.UNICODE)
         results = []
         unknown_dates = 0
@@ -215,7 +285,7 @@ class NewsSearch:
             )
         if unknown_dates:
             warnings.append(
-                f"RSS {url}: omitted {unknown_dates} matching entries with no usable publication date"
+                f"{label}: omitted {unknown_dates} matching entries with no usable publication date"
             )
         return results, warnings
 
@@ -232,23 +302,35 @@ class NewsSearch:
 
         now = datetime.now(_UTC)
         cutoff = now - timedelta(days=_DAYS[time_range])
-        source = "searxng" if self.profile == "full" else "ddgs"
         engine = self._search_searxng if self.profile == "full" else self._search_ddgs
+        feed_labels = _feed_labels(self.rss_urls)
         tasks = [engine(query, time_range, limit)]
-        tasks.extend(self._search_feed(url, query, cutoff, now) for url in self.rss_urls)
+        tasks.extend(
+            self._search_feed(url, label, query, cutoff, now)
+            for url, label in zip(self.rss_urls, feed_labels)
+        )
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         warnings: list[str] = []
+        engine_label, engine_items, statuses, failed = await self._resolve_engine(
+            outcomes[0], query, time_range, limit, warnings
+        )
         candidates = []
-        for index, outcome in enumerate(outcomes):
-            label = source if index == 0 else f"rss:{self.rss_urls[index - 1]}"
-            if isinstance(outcome, BaseException):
-                warnings.append(f"{label}: {type(outcome).__name__}: {outcome}")
+        for label, outcome in [(engine_label, engine_items), *zip(feed_labels, outcomes[1:])]:
+            if outcome is None:  # engine failure, already reported
                 continue
-            if index == 0:
+            if isinstance(outcome, BaseException):
+                failed = True
+                warnings.append(_failure_warning(label, outcome))
+                statuses.append(
+                    {"source": label, "status": "error", "error_type": type(outcome).__name__}
+                )
+                continue
+            if label == engine_label:
                 items = outcome
             else:
                 items, feed_warnings = outcome
                 warnings.extend(feed_warnings)
+            accepted = 0
             for item in items:
                 if not isinstance(item, dict):
                     continue
@@ -259,6 +341,8 @@ class NewsSearch:
                 if published and not cutoff <= published <= now:
                     continue
                 candidates.append(candidate)
+                accepted += 1
+            statuses.append({"source": label, "status": "ok", "result_count": accepted})
 
         candidates.sort(key=lambda item: item["published_at"] or "", reverse=True)
         seen_urls: set[str] = set()
@@ -300,4 +384,5 @@ class NewsSearch:
                 return entry
 
             results = await asyncio.gather(*(enrich(item) for item in results))
-        return {"results": results, "warnings": warnings}
+        status = ("partial" if results else "error") if failed else "ok"
+        return {"results": results, "warnings": warnings, "status": status, "sources": statuses}

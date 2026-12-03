@@ -182,3 +182,22 @@ async def test_changed_identifier_redirect_is_rejected(monkeypatch):
     monkeypatch.setattr(pubmed, "_NCBI_GATE", gate)
     with pytest.raises(pmc.PmcFullTextError, match="different request URL"):
         await pmc.fetch_pmc_fulltext(Fetcher(gate, final_url=pmc.pmc_fulltext_url("PMC2")), URL)
+
+
+def test_pmc_fallback_urls_and_dataset_listing_parser():
+    from local_crawler import pmc_fulltext as pmc
+    assert pmc.europepmc_fulltext_url("pmcid:PMC12345") == \
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12345/fullTextXML"
+    assert pmc.pmc_html_url("12345") == "https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/"
+    assert pmc.pmc_dataset_list_url("PMC12345").startswith("https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2")
+    assert pmc.pmc_dataset_object_url("PMC12345", 2, "pdf") == \
+        "https://pmc-oa-opendata.s3.amazonaws.com/PMC12345.2/PMC12345.2.pdf"
+    with pytest.raises(ValueError):
+        pmc.pmc_dataset_object_url("PMC12345", 1, "zip")
+    listing = (b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Prefix>PMC12345.</Prefix>'
+               b'<CommonPrefixes><Prefix>PMC12345.2/</Prefix></CommonPrefixes>'
+               b'<CommonPrefixes><Prefix>PMC12345.1/</Prefix></CommonPrefixes>'
+               b'<CommonPrefixes><Prefix>PMC123456.1/</Prefix></CommonPrefixes></ListBucketResult>')
+    assert pmc.pmc_dataset_versions(listing, "PMC12345") == [1, 2]
+    with pytest.raises(pmc.PmcFullTextError):
+        pmc.pmc_dataset_versions(b"<!DOCTYPE x [<!ENTITY a 'b'>]><x>&a;</x>", "PMC12345")

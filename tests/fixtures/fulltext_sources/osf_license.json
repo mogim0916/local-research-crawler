@@ -1,0 +1,12 @@
+{
+ "data": {
+  "id": "563c1cf88c5e4a3877f9e96a",
+  "type": "licenses",
+  "attributes": {
+   "name": "CC-By Attribution 4.0 International",
+   "text": "(license text omitted)",
+   "url": "https://creativecommons.org/licenses/by/4.0/legalcode",
+   "required_fields": []
+  }
+ }
+}

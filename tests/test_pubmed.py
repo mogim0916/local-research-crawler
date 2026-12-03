@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,16 +11,19 @@ from local_crawler.providers import pubmed
 from local_crawler.providers.pubmed import EuropePMCProvider, PubMedProvider, PubMedProviderError
 
 
-class NoWait:
-    @asynccontextmanager
-    async def turn(self):
-        yield
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
 
 
 @pytest.fixture(autouse=True)
 def no_request_delays(monkeypatch):
-    monkeypatch.setattr(pubmed, "_NCBI_GATE", NoWait())
-    monkeypatch.setattr(pubmed, "_EPMC_GATE", NoWait())
+    # Real gates (so cooldown logic is exercised) without inter-request spacing.
+    monkeypatch.setattr(pubmed, "_NCBI_GATE", pubmed._RequestGate(0.0, cooldown=30.0))
+    monkeypatch.setattr(pubmed, "_EPMC_GATE", pubmed._RequestGate(0.0, cooldown=60.0))
 
 
 class FakeFetcher:
@@ -393,3 +396,173 @@ async def test_epmc_does_not_invent_publisher_from_journal():
     result = await EuropePMCProvider(FakeFetcher(lambda _: response)).search("memory")
     assert result["results"][0]["journal"] == "Journal of memory"
     assert result["results"][0]["publisher"] is None
+
+
+@pytest.mark.asyncio
+async def test_epmc_cited_by_count_and_journal_venue_are_mapped_for_ranking():
+    response = epmc_response(
+        epmc_item(citedByCount=1234, journalInfo={"journal": {"title": "Journal of memory"}}),
+        epmc_item("54321", doi="10.1234/other", citedByCount=0),
+        epmc_item("11111", doi="10.1234/bad", citedByCount="12"),
+        epmc_item("22222", doi="10.1234/bool", citedByCount=True),
+        epmc_item("33333", doi="10.1234/neg", citedByCount=-4),
+    )
+    result = await EuropePMCProvider(FakeFetcher(lambda _: response)).search("memory")
+    first, zero, text, boolean, negative = result["results"]
+    assert first["cited_by"] == 1234 and first["venue"] == "Journal of memory"
+    assert zero["cited_by"] == 0
+    for record in (text, boolean, negative):
+        assert "cited_by" not in record  # unknown is not zero
+    assert "venue" not in text
+
+
+def _gate(cooldown=60.0, clock=None):
+    return pubmed._RequestGate(0.0, cooldown=cooldown, clock=clock or FakeClock())
+
+
+async def _request_once(fetcher, gate, provider="europepmc"):
+    return await pubmed._request(fetcher, "https://example.test/x", "https://example.test/", provider, gate)
+
+
+class HangingThenFailing:
+    """First fetch waits until released, then fails; later fetches succeed."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def fetch(self, url, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            await self.release.wait()
+            raise CrawlerNetworkError("https://secret.example/?api_key=SECRET")
+        return SimpleNamespace(content=b"{}", status_code=200)
+
+
+@pytest.mark.asyncio
+async def test_request_queued_behind_failing_one_fails_fast_with_cooling_down():
+    gate = _gate()
+    fetcher = HangingThenFailing()
+    first = asyncio.create_task(_request_once(fetcher, gate))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(_request_once(fetcher, gate))
+    await asyncio.sleep(0.05)  # second is now queued behind the in-flight first
+    started = time.monotonic()
+    fetcher.release.set()
+    with pytest.raises(PubMedProviderError) as first_error:
+        await first
+    with pytest.raises(PubMedProviderError) as second_error:
+        await second
+    assert time.monotonic() - started < 0.5
+    assert first_error.value.code == "network_error"
+    assert second_error.value.code == "cooling_down"
+    assert second_error.value.retryable is True
+    assert second_error.value.as_dict()["retry_after_seconds"] == 60
+    assert fetcher.calls == 1
+    assert "SECRET" not in str(second_error.value) and "SECRET" not in str(first_error.value)
+
+
+@pytest.mark.asyncio
+async def test_cooldown_refuses_before_waiting_for_a_busy_gate():
+    gate = _gate()
+    gate.start_cooldown()
+    fetcher = FakeFetcher(lambda _: pytest.fail("must not fetch"))
+    assert gate.lock.acquire(blocking=False)  # another request holds the gate
+    try:
+        with pytest.raises(PubMedProviderError) as caught:
+            await asyncio.wait_for(_request_once(fetcher, gate), timeout=1)
+    finally:
+        gate.lock.release()
+    assert caught.value.code == "cooling_down"
+    assert fetcher.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cooldown_expires_with_clock_and_requests_flow_again():
+    clock = FakeClock()
+    gate = _gate(clock=clock)
+    failing = FakeFetcher(lambda _: CrawlerNetworkError("down"))
+    with pytest.raises(PubMedProviderError, match="network_error"):
+        await _request_once(failing, gate)
+    clock.now += 59.2
+    with pytest.raises(PubMedProviderError) as caught:
+        await _request_once(failing, gate)
+    assert caught.value.code == "cooling_down"
+    assert caught.value.retry_after_seconds == 1  # rounded up, never zero while cooling
+    assert len(failing.calls) == 1
+    clock.now += 1.0
+    working = FakeFetcher(lambda _: {"ok": True})
+    assert json.loads(await _request_once(working, gate)) == {"ok": True}
+    assert len(working.calls) == 1
+
+
+class StatusFetcher:
+    def __init__(self, status):
+        self.status = status
+        self.calls = 0
+
+    async def fetch(self, url, **kwargs):
+        self.calls += 1
+        return SimpleNamespace(content=b"{}", status_code=self.status)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_http_failures_that_signal_unhealthy_upstream_start_cooldown(status):
+    gate = _gate()
+    with pytest.raises(PubMedProviderError) as first:
+        await _request_once(StatusFetcher(status), gate)
+    assert first.value.code in {"rate_limited", "upstream_unavailable"}
+    with pytest.raises(PubMedProviderError) as second:
+        await _request_once(StatusFetcher(200), gate)
+    assert second.value.code == "cooling_down"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 404])
+async def test_request_rejected_does_not_start_cooldown(status):
+    gate = _gate()
+    with pytest.raises(PubMedProviderError) as first:
+        await _request_once(StatusFetcher(status), gate)
+    assert first.value.code == "request_rejected"
+    ok = FakeFetcher(lambda _: {"ok": True})
+    await _request_once(ok, gate)
+    assert len(ok.calls) == 1 and gate.cooldown_remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_ncbi_and_europepmc_cooldowns_are_independent():
+    ncbi, epmc = _gate(30.0), _gate(60.0)
+    with pytest.raises(PubMedProviderError, match="network_error"):
+        await _request_once(FakeFetcher(lambda _: CrawlerNetworkError("down")), epmc)
+    assert epmc.cooldown_remaining() == 60.0 and ncbi.cooldown_remaining() == 0.0
+    ok = FakeFetcher(lambda _: {"ok": True})
+    await _request_once(ok, ncbi, "pubmed")
+    assert len(ok.calls) == 1
+    with pytest.raises(PubMedProviderError, match="network_error"):
+        await _request_once(FakeFetcher(lambda _: CrawlerNetworkError("down")), ncbi, "pubmed")
+    assert ncbi.cooldown_remaining() == 30.0  # NCBI uses its own, shorter window
+
+
+@pytest.mark.asyncio
+async def test_pubmed_resolution_skips_epmc_enrichment_while_cooling_down():
+    def handler(url):
+        if "efetch.fcgi" in url:
+            return pubmed_xml()
+        return CrawlerNetworkError("https://secret.example/?api_key=SECRET")
+
+    fetcher = FakeFetcher(handler)
+    provider = PubMedProvider(fetcher)
+    first = await provider.resolve("pmid:12345")
+    assert first["errors"][0]["code"] == "network_error"
+    second = await provider.resolve("pmid:12345")
+    assert len(second["results"]) == 1  # metadata survives
+    assert second["errors"][0]["code"] == "cooling_down"
+    retry_after = second["errors"][0]["retry_after_seconds"]
+    assert isinstance(retry_after, int) and 1 <= retry_after <= 60
+    assert any("europepmc: cooling_down" in warning for warning in second["warnings"])
+    epmc_calls = [url for url, _ in fetcher.calls if "europepmc" in url]
+    assert len(epmc_calls) == 1
+    assert len([url for url, _ in fetcher.calls if "efetch.fcgi" in url]) == 2
+    assert "SECRET" not in json.dumps(second)
+

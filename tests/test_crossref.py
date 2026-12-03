@@ -74,7 +74,11 @@ async def test_search_fixed_endpoint_and_normalized_metadata(work):
     url, kwargs = fetcher.calls[0]
     assert urlsplit(url).netloc == "api.crossref.org"
     assert urlsplit(url).path == "/works"
-    assert parse_qs(urlsplit(url).query) == {
+    query = parse_qs(urlsplit(url).query)
+    fields = query.pop("select")[0].split(",")
+    assert {"DOI", "title", "container-title", "is-referenced-by-count", "abstract"} <= set(fields)
+    assert "reference" not in fields
+    assert query == {
         "query": ["research evidence"],
         "rows": ["4"],
         "filter": ["from-pub-date:2020-01-01,until-pub-date:2025-12-31"],
@@ -281,7 +285,7 @@ async def test_malformed_records_skipped_without_discarding_good_record(work):
     [
         {"query": ""},
         {"query": "x", "limit": True},
-        {"query": "x", "limit": 21},
+        {"query": "x", "limit": 101},
         {"query": "x", "year_from": 2025, "year_to": 2020},
         {"query": "x", "year_from": True},
     ],
@@ -341,3 +345,28 @@ async def test_process_gate_spaces_attempts_and_releases_on_failure(monkeypatch)
     async with gate.turn():
         assert clock[0] == 101.0
     assert waits == [0.0, 1.0]
+
+
+@pytest.mark.asyncio
+async def test_citation_count_and_venue_are_normalized_and_bad_values_ignored(work):
+    work["is-referenced-by-count"] = 321
+    work["container-title"] = ["Journal of <i>Careful</i> Studies", "Alt title"]
+    other = deepcopy(work) | {"DOI": "10.1234/other", "is-referenced-by-count": True,
+                              "container-title": [], "title": ["Second"]}
+    response = await CrossrefProvider(Fetcher({"items": [work, other]})).search("x", limit=5)
+    first, second = response["results"]
+    assert first["cited_by"] == 321 and first["venue"] == "Journal of Careful Studies"
+    assert "cited_by" not in second and "venue" not in second
+
+
+@pytest.mark.asyncio
+async def test_pool_sized_requests_and_open_access_row_cap(work):
+    fetcher = Fetcher({"items": [work]})
+    await CrossrefProvider(fetcher).search("x", limit=75)
+    assert parse_qs(urlsplit(fetcher.calls[0][0]).query)["rows"] == ["75"]
+    await CrossrefProvider(fetcher).search("x", limit=75, open_access_only=True)
+    assert parse_qs(urlsplit(fetcher.calls[1][0]).query)["rows"] == ["100"]
+    await CrossrefProvider(fetcher).search("x", limit=10, open_access_only=True)
+    assert parse_qs(urlsplit(fetcher.calls[2][0]).query)["rows"] == ["30"]
+    with pytest.raises(ValueError):
+        await CrossrefProvider(fetcher).search("x", limit=101)
