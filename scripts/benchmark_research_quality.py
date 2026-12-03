@@ -612,7 +612,8 @@ def _entry_epoch(entry):
     return None
 
 
-async def task_news(service, outlet: dict, now: datetime | None = None) -> dict:
+async def task_news(service, outlet: dict, now: datetime | None = None,
+                    news_bodies: str = "stored-only") -> dict:
     import feedparser  # a declared dependency; imported lazily to keep this module light
 
     started = time.monotonic()
@@ -620,7 +621,8 @@ async def task_news(service, outlet: dict, now: datetime | None = None) -> dict:
     out = {"task_id": outlet["id"], "phase": "news", "discipline": None, "ok": True,
            "name": outlet.get("name"), "language": outlet.get("language"),
            "category": outlet.get("category"), "feed_url": outlet["feed_url"],
-           "store_body": outlet["store_body"], "feed": {"fetched": False}, "items": []}
+           "store_body": outlet["store_body"], "news_bodies": news_bodies,
+           "feed": {"fetched": False}, "items": []}
     entries = []
     try:
         response = await service.fetcher.fetch(outlet["feed_url"])
@@ -649,10 +651,15 @@ async def task_news(service, outlet: dict, now: datetime | None = None) -> dict:
                 if entry else None}
         stamp = _entry_epoch(entry) if entry else None
         item["feed_published"] = iso(datetime.fromtimestamp(stamp, timezone.utc)) if stamp else None
+        item["store_body_policy"] = outlet["store_body"]
         if not outlet["store_body"]:
-            item.update(body_skipped=True, reason="store_body=false (outlet terms); body not fetched")
-            out["items"].append(item)
-            continue
+            if news_bodies != "all":
+                item.update(body_skipped=True,
+                            reason="store_body=false (outlet terms); body not fetched")
+                out["items"].append(item)
+                continue
+            # Read only to measure extraction quality; robots are still enforced by the fetcher.
+            item["evaluation_only"] = True
         item_started = time.monotonic()
         try:
             page = await service.scrape_url(link, ttl_hours=0)
@@ -670,7 +677,8 @@ async def task_news(service, outlet: dict, now: datetime | None = None) -> dict:
     return out
 
 
-def build_tasks(service, specs: dict, news, phases, disciplines, now=None):
+def build_tasks(service, specs: dict, news, phases, disciplines, now=None,
+                news_bodies="stored-only"):
     """Yield (phase, task_id, discipline, factory, identity) in a fixed, sequential order.
 
     ``identity`` holds the spec fields that must survive in a result even when the task raises.
@@ -678,7 +686,7 @@ def build_tasks(service, specs: dict, news, phases, disciplines, now=None):
     for phase in phases:
         if phase == "news":
             for outlet in (news or {}).get("outlets", []):
-                yield (phase, outlet["id"], None, (lambda o=outlet: task_news(service, o, now)),
+                yield (phase, outlet["id"], None, (lambda o=outlet: task_news(service, o, now, news_bodies)),
                        {"feed_url": outlet["feed_url"], "store_body": outlet["store_body"]})
             continue
         for name in disciplines:
@@ -736,10 +744,11 @@ def _is_done(path: Path, retry_failed: bool) -> bool:
 
 
 async def run_tasks(service, specs, news, run_dir: Path, *, phases, disciplines, resume=False,
-                    retry_failed=False, now=None) -> dict:
+                    retry_failed=False, now=None,
+                    news_bodies="stored-only") -> dict:
     counts = Counter()
     for phase, task_id, discipline, factory, identity in build_tasks(
-            service, specs, news, phases, disciplines, now):
+            service, specs, news, phases, disciplines, now, news_bodies):
         path = result_path(run_dir, phase, task_id)
         if (resume or retry_failed) and _is_done(path, retry_failed):
             counts["skipped"] += 1
@@ -855,6 +864,7 @@ def summarize_news(rows: list[dict]) -> dict:
                 [(r["feed"]).get("newest_item_age_hours") for r in feeds_ok]),
             "bodies_attempted": len(attempted),
             "bodies_skipped_by_terms": len(items) - len(attempted),
+            "bodies_evaluation_only": sum(1 for i in attempted if i.get("evaluation_only")),
             "body_success_rate": _ratio(sum(1 for i in attempted if i.get("success")), len(attempted)),
             "median_body_chars": _median([i.get("content_chars") for i in attempted
                                           if i.get("success")]),
@@ -937,6 +947,11 @@ def render_scorecard_md(card: dict) -> str:
     if news:
         lines += ["## News", "", "| " + " | ".join(news) + " |", "|" + "---|" * len(news),
                   "| " + " | ".join(_cell(v) for v in news.values()) + " |", ""]
+        if news["bodies_evaluation_only"]:
+            lines += [f"Note: {news['bodies_evaluation_only']} article bodies of outlets with "
+                      "store_body=false were read for evaluation only (extraction quality); "
+                      "only the first 300 characters are kept in results, and the policy is "
+                      "recorded per item as store_body_policy.", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -1023,12 +1038,14 @@ async def cmd_run(args) -> int:
                           for p in PHASES):
         raise BenchmarkError(f"{run_dir} already has results; use --resume (or a new --label)")
     session = {"started_at": iso(utc_now()), "argv": sys.argv[1:], "phases": phases,
-               "disciplines": names, "service_factory": args.service_factory,
+               "disciplines": names, "news_bodies": args.news_bodies,
+               "service_factory": args.service_factory,
                **package_identity()}
     service, closer = await build_service(args.service_factory, out_dir)
     try:
         counts = await run_tasks(service, specs, news, run_dir, phases=phases, disciplines=names,
-                                 resume=resume, retry_failed=args.retry_failed)
+                                 resume=resume, retry_failed=args.retry_failed,
+                                 news_bodies=args.news_bodies)
     finally:
         if closer is not None:
             await _maybe_await(closer())
@@ -1414,6 +1431,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--phases", help="comma list of: " + ",".join(PHASES))
     run.add_argument("--disciplines", help="comma list; default all in the spec directory")
     run.add_argument("--service-factory", help="FILE.py:function returning (service, closer)")
+    run.add_argument("--news-bodies", choices=("stored-only", "all"), default="stored-only",
+                     help="stored-only: scrape article bodies only for outlets with store_body=true; "
+                          "all: also read store_body=false outlets for evaluation only")
     run.add_argument("--resume", action="store_true", help="skip tasks whose result file exists")
     run.add_argument("--retry-failed", action="store_true",
                      help="with resume behaviour, also re-run tasks whose result has ok=false")

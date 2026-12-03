@@ -371,6 +371,29 @@ async def test_news_task_details(tmp_path):
     assert broken["items"] == []
 
 
+async def test_news_bodies_all_reads_closed_outlets_for_evaluation_only(tmp_path):
+    service = FakeService()
+    result = await bench.task_news(service, NEWS["outlets"][1], NOW, news_bodies="all")
+    assert len(result["items"]) == 2
+    for item in result["items"]:
+        assert item["success"] and item["evaluation_only"] is True
+        assert item["store_body_policy"] is False
+        assert LONG_BODY[300:420] not in json.dumps(item)
+    open_item = (await bench.task_news(service, NEWS["outlets"][0], NOW, news_bodies="all"))["items"][0]
+    assert open_item["store_body_policy"] is True and "evaluation_only" not in open_item
+    default = await bench.task_news(FakeService(), NEWS["outlets"][1], NOW)
+    assert all(i["body_skipped"] and i["store_body_policy"] is False for i in default["items"])
+    # end to end: scorecard counts and the note
+    specs, news = bench.load_specs(write_spec(tmp_path / "spec"))
+    run_dir = tmp_path / "out" / "all"
+    await bench.run_tasks(service, specs, news, run_dir, phases=["news"], disciplines=["alpha"],
+                          now=NOW, news_bodies="all")
+    card = bench.write_scorecard(run_dir)
+    assert card["overall"]["news"]["bodies_attempted"] == 4
+    assert card["overall"]["news"]["bodies_evaluation_only"] == 2
+    assert "read for evaluation only" in (run_dir / "scorecard.md").read_text()
+
+
 async def test_exception_isolation_and_error_record(tmp_path):
     service = FakeService(fail_search={"alpha query 2"})
     run_dir, counts = await run_all(tmp_path, service)
@@ -643,6 +666,9 @@ def test_service_factory_loading(tmp_path, capsys):
     assert marker.read_text() == "closed"
     run_dir = tmp_path / "o2" / "async"
     assert len(list((run_dir / "search").glob("*.json"))) == 5
+    assert bench.main(base + ["--out", str(tmp_path / "o5"), "--label", "nb", "--news-bodies", "all",
+                              "--service-factory", f"{factory}:build"]) == 0
+    assert json.loads((tmp_path / "o5/nb/run.json").read_text())["sessions"][0]["news_bodies"] == "all"
     card = json.loads((run_dir / "scorecard.json").read_text())
     assert card["overall"]["search"]["tasks"] == 5
     meta = json.loads((run_dir / "run.json").read_text())
