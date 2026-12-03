@@ -1,6 +1,6 @@
 # 현재 상태
 
-갱신: **2026-12-03 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-04 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
 ## 프로그램과 운영
 
@@ -49,6 +49,13 @@
 - **검증:** ruff·pytest **1,894 passed, 42 skipped**·`smoke_transports`(도구 17개) 통과. 블라인드 nDCG@10 0.800→0.855(영어 0.784→0.871, 한국어 0.863→0.794), 핵심 논문 재현율 10.6→28.5%, 중복 5.8→1.8%, 검색 토큰 7,817→1,949, 지연 4.8→2.6초. 원문 확보(본문 확인) 67.5→70.0%, 랜딩·초록 오보고 4→0, 확보 불가 오보고 1→0. Semantic Scholar·KCI·Springer·CORE 키 경로와 KCI 성공 응답 형식, Windows·실제 PC 네트워크는 미검증이다.
 - **운영·자료:** PR #1로 main 반영(`c2a2162`), 사용자 PC 실행 서버가 새 도구를 제공함을 ChatGPT 호출로 확인, 운영 보관함 변경 없음. 사용자 PC의 CORE·Springer 키 입력 여부는 미확인, KCI 키는 승인 대기다. 키는 `.env`의 `SEMANTIC_SCHOLAR_API_KEY`, `KCI_API_KEY`, `SPRINGER_NATURE_API_KEY`, `CORE_API_KEY`(모두 선택). OSF 다운로드는 robots가 막지만 공식 API 문서·약관 근거로 허용한 판단이며 코드 주석에 인용했다.
 - **남은 일:** 한국어 질의 품질은 기준선보다 낮다(KCI 키 없이 측정). KCI 키 등록 후 같은 벤치마크로 재측정하고, 개선이 없으면 한국어 질의의 공급자 순위 반영을 강화한다. 고전 원전(LeNet, Paxos, Friston 2010 등) 누락과 같은 단어 다른 분야 잡음이 남아 있다.
+
+## 2026-12-04 개선 계획 A1 (브랜치 `improvement/a1-news-outlet-summary`, 기준 `6964e5a`)
+
+- **변경** — `list_news_outlets`는 기존 `count`·`outlets`와 함께 언어·분야 필터를 적용한 행의 `summary`를 반환한다. 도구 설명에 집계 인용을 안내한다. 패키지 목록은 전체 30곳(활성 26곳), 본문 보관 허용 7곳(활성 3곳), 영어 24곳·한국어 6곳이다.
+- **검증** — Windows/Python 3.12에서 ruff, `python -X utf8 -m pytest -q`(1,939 pass·0 skip), `scripts/smoke_transports.py`(STDIO·루프백 HTTP, 도구 17개) 통과. 기본 CP949 실행은 기존 벤치마크 검사 1건이 JSON 디코딩 오류로 실패했다. 필터·사용자 피드·마지막 확인 상태의 회귀 검사는 `tests/test_news_monitor.py`에 있다.
+- **운영·자료** — 합성 DB와 임시 프로젝트로 검증했다. 운영 서버 재시작 및 운영 DB 쓰기 이력은 없다.
+- **남은 일** — 배포 시 서버 재시작 + ChatGPT Plugins Refresh 필요. 운영 ChatGPT 호출은 미검증이다.
 
 ## 다음 작업
 

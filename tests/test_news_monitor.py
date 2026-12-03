@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from fastmcp import Client
 
 from local_crawler import news_monitor, server
 from local_crawler.config import Settings
@@ -575,25 +576,84 @@ async def test_default_selection_is_enabled_outlets_plus_user_feeds(tmp_path):
     assert [row["outlet"] for row in one["outlets"]] == ["the_conversation_uk"]
 
 
+def test_list_news_outlets_summarizes_packaged_registry(tmp_path):
+    monitor, _, _ = make(tmp_path, {})
+    listing = monitor.list_outlets()
+    assert listing["count"] == len(listing["outlets"]) == 30
+    assert listing["summary"] == {
+        "total": 30, "enabled": 26, "disabled": 4,
+        "by_language": {"en": 24, "ko": 6},
+        "by_category": {"science_news": 10, "research_commentary": 10, "university_news": 2,
+                        "government_science": 2, "korean_science": 6},
+        "archive_allowed": {"total": 7, "enabled": 3},
+        "last_check": {"ok": 0, "error": 0, "never": 30},
+    }
+
+
 def test_list_news_outlets_filters_and_exposes_policy(tmp_path, clock):
-    monitor, _, _ = make(tmp_path, {}, [user_feed("lab", "https://lab.example/rss")], clock)
+    monitor, _, _ = make(tmp_path, {}, clock=clock)
+    write_feeds(tmp_path, {
+        "outlets": [user_feed("lab", "https://lab.example/rss",
+                              category="research_commentary", store_body=True)],
+        "disable": ["the_conversation_global"],
+    })
     korean = monitor.list_outlets(language="ko")
     assert {row["language"] for row in korean["outlets"]} == {"ko"} and korean["count"] == 6
     assert all(row["body_policy"] == "metadata_only" and row["terms_note"] for row in korean["outlets"])
+    assert korean["summary"] == {
+        "total": 6, "enabled": 6, "disabled": 0,
+        "by_language": {"ko": 6}, "by_category": {"korean_science": 6},
+        "archive_allowed": {"total": 0, "enabled": 0},
+        "last_check": {"ok": 0, "error": 0, "never": 6},
+    }
     commentary = monitor.list_outlets(category="research_commentary")
-    assert any(row["id"] == "the_conversation_global" and row["body_policy"] == "archive_allowed"
-               for row in commentary["outlets"])
+    assert commentary == monitor.list_outlets(language=" EN ", category=" Research_Commentary ")
+    rows = {row["id"]: row for row in commentary["outlets"]}
+    assert rows["the_conversation_global"]["body_policy"] == "archive_allowed"
+    assert rows["the_conversation_global"]["enabled"] is False
+    assert rows["lab"]["enabled"] is True and rows["lab"]["body_policy"] == "archive_allowed"
+    assert commentary["count"] == len(rows) == 11
+    assert commentary["summary"] == {
+        "total": 11, "enabled": 6, "disabled": 5,
+        "by_language": {"en": 11}, "by_category": {"research_commentary": 11},
+        "archive_allowed": {"total": 6, "enabled": 1},
+        "last_check": {"ok": 0, "error": 0, "never": 11},
+    }
     everything = monitor.list_outlets()
     assert everything["count"] == 31
     assert everything["outlets"][-1]["id"] == "lab" and everything["outlets"][-1]["origin"] == "user"
     assert "sample_article_urls" not in everything["outlets"][0]
+    empty = monitor.list_outlets(language="ko", category="research_commentary")
+    assert empty["count"] == 0 and empty["outlets"] == []
+    assert empty["summary"] == {
+        "total": 0, "enabled": 0, "disabled": 0,
+        "by_language": {}, "by_category": {},
+        "archive_allowed": {"total": 0, "enabled": 0},
+        "last_check": {"ok": 0, "error": 0, "never": 0},
+    }
 
 
 async def test_list_shows_last_check_after_a_run(tmp_path):
-    monitor, _, _ = make(tmp_path, sci_routes(), [user_feed("sci", SCI)])
-    await only(monitor, "sci")
-    row = next(o for o in monitor.list_outlets()["outlets"] if o["id"] == "sci")
-    assert row["last_check"]["status"] == "ok" and row["last_check"]["at"].startswith("2026-12-03T00:00:00")
+    stable = "https://stable.example/rss"
+    broken = "https://broken.example/rss"
+    routes = sci_routes(**{
+        stable: feed_response(fixture("rss20_en.xml")),
+        broken: feed_response(b"<html>Unavailable</html>", "text/html"),
+    })
+    monitor, _, _ = make(tmp_path, routes, [
+        user_feed("sci", SCI), user_feed("stable", stable),
+        user_feed("broken", broken), user_feed("unchecked", "https://unchecked.example/rss"),
+    ])
+    await only(monitor, "sci", "stable", "broken")
+    await only(monitor, "stable")
+    listing = monitor.list_outlets(category="user")
+    rows = {row["id"]: row for row in listing["outlets"]}
+    assert rows["sci"]["last_check"]["status"] == "ok"
+    assert rows["sci"]["last_check"]["at"].startswith("2026-12-03T00:00:00")
+    assert rows["stable"]["last_check"]["status"] == "unchanged"
+    assert rows["broken"]["last_check"]["status"] == "parse_error"
+    assert "last_check" not in rows["unchecked"]
+    assert listing["summary"]["last_check"] == {"ok": 2, "error": 1, "never": 1}
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -631,11 +691,21 @@ async def test_service_methods_use_the_project_feed_file(service):
     assert result["status"] == "ok" and len(result["items"]) == 3
 
 
+async def test_mcp_news_outlets_describes_and_returns_summary(service):
+    async with Client(server.build_mcp(service)) as client:
+        tools = await client.list_tools()
+        tool = next(tool for tool in tools if tool.name == "list_news_outlets")
+        assert "cite the counts in summary" in tool.description
+        listing = await client.call_tool("list_news_outlets", {"category": "user"})
+        assert listing.data["summary"]["total"] == listing.data["count"] == 1
+
+
 def test_rest_endpoints_validate_and_dispatch(service):
     with TestClient(server.create_http_app(service.settings, service), base_url="http://localhost") as client:
         auth = {"Authorization": f"Bearer {TOKEN}"}
         listing = client.post("/api/news/outlets", headers=auth, json={"language": "ko"})
-        assert listing.status_code == 200 and listing.json()["count"] == 6
+        assert listing.status_code == 200
+        assert listing.json()["summary"]["total"] == listing.json()["count"] == 6
         monitored = client.post("/api/news/monitor", headers=auth, json={"outlets": ["sci"], "query": "dna"})
         assert monitored.status_code == 200
         assert [i["title"] for i in monitored.json()["items"]] == ["Cells repair DNA faster than expected"]

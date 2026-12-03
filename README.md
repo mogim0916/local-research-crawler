@@ -110,6 +110,8 @@ python -m local_crawler monitor-news --outlets nasa hani_science --query 양자
 powershell: ./windows/register-news-monitor.ps1 -At 07:30
 ```
 
+`list_news_outlets`(`news-outlets`)는 언어·분야 필터를 적용한 뒤 `outlets`, `count`, `summary`를 돌려줍니다. 매체 수를 인용할 때는 `summary`의 전체·활성·비활성, 언어별·분야별, 본문 보관 허용 전체·활성 집계를 사용합니다. 마지막 확인 상태(`last_check`)의 `ok`에는 변경 없이 성공한 `unchanged`도 포함되며, `error`는 마지막 확인 실패, `never`는 확인 기록이 없는 매체 수입니다.
+
 `monitor_news`는 선택한 매체(기본: `news-outlets`에서 `enabled`인 전체와 사용자 피드)의 RSS·Atom·RDF 피드를 robots와 요청 간격을 지켜 읽고, 지난 확인 이후의 **새 항목**(제목·링크·400자 이내 요약·날짜)만 최신순으로 돌려줍니다. 항목 기록은 보관함 SQLite의 별도 표(`news_items`·`news_state`·`news_checks`)에 있으며 `archive_pages`와 검색 색인은 건드리지 않습니다. `--since-hours`는 기록된 항목을 기간으로 다시 읽고(`new` 표시), `--query`는 제목·요약에서 낱말 전체 또는 접두 일치(한국어 조사 포함)로 거릅니다.
 
 매체별 `status`(`ok`·`unchanged`·`robots_disallowed`·`robots_unavailable`·`http_error`·`network_error`·`parse_error`)를 확인하세요. 읽지 못한 피드는 “새 소식 없음”이 아닙니다. 항목에 자체 날짜가 없으면 피드의 채널 날짜를 쓰고 `date_source: "channel"`로 표시합니다.
