@@ -47,6 +47,7 @@ if (-not (Test-Path -LiteralPath .\.tools\tunnel\tunnel.env)) {
 - `windows/check-http.ps1`: HTTP 인증과 도구·보관 본문을 확인한다. 새 보관함이 비어 있으면 본문 검사는 실패할 수 있다.
 - `/readyz`: 터널 프로세스의 현재 준비 상태이며 포트는 실행 로그에서 확인한다.
 - 최종 확인: 실제 ChatGPT 또는 Codex Cloud 대화에 플러그인을 연결하고 `search_archive` → `read_archive`를 호출한다. 새 수집은 `search_literature`와 선택한 원문 읽기를 별도로 확인한다.
+- 도구를 추가·변경한 뒤: HTTP 서버를 재시작하고 [ChatGPT Plugins](https://chatgpt.com/plugins)에서 해당 플러그인을 **Refresh**한다. 도구별 스위치가 있으면 새 도구가 켜졌는지 확인하고 새 대화에서 호출한다. 갱신 전 ChatGPT는 새 도구를 "노출되지 않음"으로 거부하거나 자체 웹 검색으로 대신 답할 수 있다. 응답 내용이 아니라 서버 창의 `POST /mcp/` 기록이나 도구 고유 결과로 호출 여부를 판단한다. [Refresh 안내](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt)
 
 ```powershell
 pwsh -NoProfile -File .\windows\run-tunnel.ps1 -Action Doctor
@@ -55,6 +56,8 @@ pwsh -NoProfile -File .\windows\run-tunnel.ps1 -Action Doctor
 개인 플러그인의 연결 방식은 Tunnel이다. 계정·workspace 인증은 비공개 터널이 수행하고 로컬 HTTP 구간에는 실행기가 `.env`의 Bearer를 주입한다. 앱 설정의 `No authentication`을 공개 HTTP 무인증 구성으로 해석하지 않는다. 기존 Origin 차단과 로컬 경로 차단은 유지한다. [공식 터널 안내](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels), [커스텀 MCP 연결](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 ## 개발 PC에서 확인한 이력
+
+2026-12-03에는 PR #1 반영 후 새 도구가 "노출되지 않음"으로 거부됐고, 위 갱신 절차를 안내한 뒤 ChatGPT에서 `list_news_outlets` 실제 호출(등록 30곳)을 확인했다.
 
 2026-12-01에 ChatGPT Chat·웹 Work와 별도의 Codex Cloud 환경에서 실제 호출을 확인했다. Codex Cloud의 원본 응답은 `provider=cloud`, `running`, `connected`였으며 보관함 본문 1,716자가 로컬 SHA256과 일치했다. 이 결과는 새 clone이나 다른 계정의 연결을 보장하지 않는다.
 
