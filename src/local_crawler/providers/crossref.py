@@ -34,6 +34,13 @@ _CC_PATH = re.compile(
 _WORK_RELATIONS = (
     "is-identical-to", "is-preprint-of", "has-preprint", "is-version-of", "has-version",
 )
+# Search asks only for the fields _record() reads: full items carry long reference lists.
+_SEARCH_FIELDS = ",".join((
+    "DOI", "title", "author", "published", "published-online", "published-print", "issued", "license",
+    "link", "type", "URL", "abstract", "relation", "update-to", "container-title",
+    "is-referenced-by-count",
+))
+_MAX_ROWS = 100
 _UPDATE_TYPES = {
     "addendum", "clarification", "correction", "corrigendum", "erratum", "expression_of_concern",
     "new_edition", "new_version", "partial_retraction", "removal", "retraction", "withdrawal",
@@ -342,6 +349,10 @@ def _record(item: dict, endpoint: str) -> dict | None:
         fulltext.append(location)
     identifiers = {"doi": doi}
     retrieved_at = datetime.now(UTC).isoformat()
+    venue_values = item.get("container-title")
+    venue = (_text(venue_values[0], 300) if isinstance(venue_values, list) and venue_values
+             and isinstance(venue_values[0], str) else "")
+    cited_by = item.get("is-referenced-by-count")
     result = {
         "id": f"doi:{doi}",
         "title": title,
@@ -368,6 +379,10 @@ def _record(item: dict, endpoint: str) -> dict | None:
             "access_basis": "Deposited license metadata; full-text availability was not fetched or verified.",
         },
     }
+    if venue:
+        result["venue"] = venue
+    if type(cited_by) is int and 0 <= cited_by < 10**9:
+        result["cited_by"] = cited_by
     if relationships := work_relationships(item, doi):
         result["work_relationships"] = relationships
     updates, unresolved_updates = _publication_updates(item, doi, endpoint, retrieved_at)
@@ -385,8 +400,8 @@ def _validate(query: str, limit: int, year_from: int | None, year_to: int | None
         or any(ord(c) < 32 for c in query)
     ):
         raise ValueError("query must contain 1 to 500 characters without control characters.")
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError("limit must be an integer from 1 to 20.")
+    if type(limit) is not int or not 1 <= limit <= _MAX_ROWS:
+        raise ValueError(f"limit must be an integer from 1 to {_MAX_ROWS}.")
     for year in (year_from, year_to):
         if year is not None and (type(year) is not int or not 1 <= year <= 9999):
             raise ValueError("year bounds must be integers from 1 to 9999.")
@@ -453,7 +468,8 @@ class CrossrefProvider:
         _validate(query, limit, year_from, year_to)
         if not isinstance(open_access_only, bool):
             raise ValueError("open_access_only must be a boolean.")
-        params = {"query": query.strip(), "rows": min(limit * 3, 60) if open_access_only else limit}
+        params = {"query": query.strip(), "select": _SEARCH_FIELDS,
+                  "rows": min(limit * 3, _MAX_ROWS) if open_access_only else limit}
         filters = []
         if year_from is not None:
             filters.append(f"from-pub-date:{year_from:04d}-01-01")
@@ -474,7 +490,7 @@ class CrossrefProvider:
             )
         results = []
         skipped = 0
-        for item in message["items"][:60]:
+        for item in message["items"][:_MAX_ROWS]:
             record = _record(item, API_URL) if isinstance(item, dict) else None
             if record is None:
                 skipped += 1

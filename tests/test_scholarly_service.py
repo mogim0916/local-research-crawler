@@ -268,6 +268,66 @@ async def test_new_mcp_tools_forward_search_options_and_read_fulltext(crawler):
         assert read_result.data["document"]["full_text"] is True
 
 
+async def test_search_literature_is_compact_by_default_and_full_detail_is_opt_in(crawler):
+    seen = []
+
+    async def search(query, **kwargs):
+        seen.append(kwargs["detail"])
+        return {"results": [], "sources": [], "warnings": []}
+
+    crawler.scholarly.search = search
+    await crawler.search_literature("moral judgment")
+    await crawler.search_literature("moral judgment", detail="full")
+    assert seen == ["compact", "full"]
+    async with Client(build_mcp(crawler)) as client:
+        await client.call_tool("search_literature", {"query": "moral judgment"})
+        await client.call_tool("search_literature", {"query": "moral judgment", "detail": "full"})
+        with pytest.raises(Exception):
+            await client.call_tool("search_literature", {"query": "moral judgment", "detail": "verbose"})
+    assert seen == ["compact", "full", "compact", "full"]
+
+
+def test_rest_and_cli_expose_detail(crawler, monkeypatch, tmp_path, capsys):
+    seen = []
+
+    async def search(query, **kwargs):
+        seen.append(kwargs["detail"])
+        return {"results": [], "sources": [], "warnings": []}
+
+    crawler.scholarly.search = search
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(create_http_app(crawler.settings, crawler)) as client:
+        assert client.post("/api/literature/search", headers=auth, json={"query": "topic"}).status_code == 200
+        assert client.post("/api/literature/search", headers=auth,
+                           json={"query": "topic", "detail": "full"}).status_code == 200
+        assert client.post("/api/literature/search", headers=auth,
+                           json={"query": "topic", "detail": "huge"}).status_code == 422
+    assert seen == ["compact", "full"]
+
+    from local_crawler import server
+    forwarded = {}
+
+    class Stub:
+        def __init__(self, settings):
+            pass
+
+        async def search_literature(self, **kwargs):
+            forwarded.update(kwargs)
+            return {"results": []}
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(server, "CrawlerService", Stub)
+    monkeypatch.chdir(tmp_path)
+    for flags, expected in (([], "compact"), (["--detail", "full"], "full")):
+        monkeypatch.setattr("sys.argv", ["local-crawler", "--project-dir", str(tmp_path), "literature",
+                                         "topic", *flags])
+        server.main()
+        assert forwarded["detail"] == expected
+    capsys.readouterr()
+
+
 def test_rest_resolve_and_read_forward_metadata_refresh(crawler):
     calls = []
 

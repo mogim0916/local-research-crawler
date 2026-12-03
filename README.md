@@ -86,6 +86,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 선택한 논문 원문 읽기·보관 | `read_paper` |
 | 대학·언론·정부 사이트 발견 | `search_web` |
 | 기사 검색·선택적 본문 수집 | `search_news` |
+| 선택한 과학·학술 매체 피드의 새 글 모니터링 | `monitor_news`, `list_news_outlets` |
 | SEC 회사별 공시 목록 | `search_filings` |
 | World Bank·Federal Register 문서 검색 | `search_public_documents` |
 | 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
@@ -101,6 +102,22 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
 
+## 뉴스 모니터링
+
+```text
+python -m local_crawler news-outlets --language ko
+python -m local_crawler monitor-news --outlets nasa hani_science --query 양자
+powershell: ./windows/register-news-monitor.ps1 -At 07:30
+```
+
+`monitor_news`는 선택한 매체(기본: `news-outlets`에서 `enabled`인 전체와 사용자 피드)의 RSS·Atom·RDF 피드를 robots와 요청 간격을 지켜 읽고, 지난 확인 이후의 **새 항목**(제목·링크·400자 이내 요약·날짜)만 최신순으로 돌려줍니다. 항목 기록은 보관함 SQLite의 별도 표(`news_items`·`news_state`·`news_checks`)에 있으며 `archive_pages`와 검색 색인은 건드리지 않습니다. `--since-hours`는 기록된 항목을 기간으로 다시 읽고(`new` 표시), `--query`는 제목·요약에서 낱말 전체 또는 접두 일치(한국어 조사 포함)로 거릅니다.
+
+매체별 `status`(`ok`·`unchanged`·`robots_disallowed`·`robots_unavailable`·`http_error`·`network_error`·`parse_error`)를 확인하세요. 읽지 못한 피드는 “새 소식 없음”이 아닙니다. 항목에 자체 날짜가 없으면 피드의 채널 날짜를 쓰고 `date_source: "channel"`로 표시합니다.
+
+기사 본문은 이용 조건이 보관을 허용하는 매체(`body_policy: archive_allowed`: The Conversation 판, Knowable, NASA)만 호출당 최대 10개까지 기존 `scrape` 경로로 보관합니다. 나머지는 `metadata_only`이며 본문을 자동으로 가져오지 않고 `terms_note`를 함께 보여 줍니다. 한 기사를 읽을지는 사용자가 판단해 `scrape_url`로 읽습니다. 이 목록은 2026-12-03 점검 기록이며 법률 자문이 아니므로 약관은 직접 다시 확인하세요.
+
+프로젝트 폴더의 `news_feeds.json`(`{"outlets": [{"id": "my-lab", "feed_url": "https://…", "language": "ko", "name": "…"}], "disable": ["nasa"]}`)과 기존 `CRAWLER_RSS_URLS`는 사용자 피드로 합쳐지며 `store_body`는 기본 false입니다. 같은 id의 패키지 매체 정책은 덮어쓸 수 없습니다. `windows/register-news-monitor.ps1`은 PowerShell 7에서 사용자가 지정한 시각·간격으로 작업 스케줄러 작업을 등록하는 선택 기능이며(제거 명령을 출력), 마지막 결과를 `data/news-monitor-last-run.json`에 씁니다.
+
 ## 설정과 자료 이동
 
 `.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
@@ -110,6 +127,22 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
 인증값, `data/`, `inbox/`, `.tools/`, 대량 연구 산출물은 Git에서 제외합니다. 원래 개발 PC의 상세 연구 기록은 로컬에 남겨 두었습니다. 패키지의 자료원 카탈로그와 검토 판정 JSON은 프로그램에 포함됩니다. 여기에 있는 과거 증거 경로는 참고 기록이며 새 PC에서 같은 원문 파일이 존재한다는 뜻은 아닙니다.
+
+## JavaScript 페이지 렌더링 (선택, 기본 꺼짐)
+
+본문이 JavaScript 실행 뒤에만 나타나는 페이지(빈 `<div id="root">` 앱 등)는 정적 수집에서 거의 비어 보입니다. 이때 헤드리스 Chromium으로 한 번 렌더링해 같은 HTML 추출·품질 표시·보관 경로에 넘길 수 있습니다. **운영자가 켜지 않으면 동작하지 않습니다.**
+
+```text
+windows\setup.ps1 -Browser            # playwright 설치 + python -m playwright install chromium
+CRAWLER_BROWSER=on                    # .env: 켜기 (기본 off)
+CRAWLER_BROWSER_EXECUTABLE=           # 선택: 직접 설치한 Chrome/Chromium 실행 파일 경로
+python -m local_crawler scrape https://example.org/app --mode dynamic
+```
+
+- `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 정적 추출이 500자 미만이고 JS 앱 표지(noscript의 “JavaScript를 켜라”, 빈 앱 루트, 스크립트만 있는 본문)가 있을 때만 **한 번** 다시 시도합니다. 꺼져 있으면 `auto`는 경고만 붙입니다. 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달 여부(`render`)와 “JS 렌더링 결과” 경고가 붙습니다. 렌더링해도 본문이 늘지 않으면 정적 결과를 유지하고 `rendering: "static"`으로 표시합니다.
+- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
+- 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. HTTP 403·429나 robots 거부 뒤에 브라우저로 다시 시도하지 않습니다. 대량 수집(`crawl_docs`)에서는 브라우저를 쓰지 않습니다. 한 번에 한 페이지만 렌더링하며 브라우저는 처음 쓸 때 시작해 서버 종료 때 닫습니다.
+- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있고 접근성·스크롤·클릭 같은 상호작용 뒤의 내용은 읽지 않습니다.
 
 ## 검증과 유지보수
 
@@ -124,6 +157,6 @@ GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 
 
 ## 추출의 한계
 
-HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, JS 브라우저 렌더링, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
+HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
 
 확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.

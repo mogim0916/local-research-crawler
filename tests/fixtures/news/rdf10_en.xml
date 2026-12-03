@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns="http://purl.org/rss/1.0/"
+         xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel rdf:about="https://journal.example/rss">
+    <title>Example Journal News</title>
+    <link>https://journal.example/</link>
+    <description>RSS 1.0 synthetic feed</description>
+  </channel>
+  <item rdf:about="https://journal.example/news/d1">
+    <title>Telescope detects a faint signal</title>
+    <link>https://journal.example/news/d1</link>
+    <description>Astronomers report a faint radio signal.</description>
+    <dc:date>2026-12-02T06:15:00Z</dc:date>
+  </item>
+  <item rdf:about="https://journal.example/news/d2">
+    <title>New antibiotic candidate found in soil</title>
+    <link>https://journal.example/news/d2</link>
+    <description>Screening of soil bacteria.</description>
+    <dc:date>2026-11-30T06:15:00Z</dc:date>
+  </item>
+</rdf:RDF>

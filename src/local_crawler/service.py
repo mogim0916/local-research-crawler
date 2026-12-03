@@ -16,11 +16,14 @@ from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 
 from .archive import Archive
+from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
+                      annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
 from .documents import parse_document_bytes
 from .extraction import extract_html_page as _html_page
-from .network import SafeFetcher, normalize_url, url_in_scope
+from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from .news import NewsSearch
+from .news_monitor import NewsMonitor
 from .research import ArxivSearch
 from .scholarly import ScholarlySearch, normalize_identifier
 from .jats import extract_jats
@@ -62,7 +65,8 @@ def _official_jats_scope(url: str) -> str | None:
 
 
 class CrawlerService:
-    def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None):
+    def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
+                 browser_driver_factory=None):
         self.settings = settings
         self.allow_local_files = allow_local_files
         self.archive = Archive(settings.db_path)
@@ -72,8 +76,13 @@ class CrawlerService:
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
         self._document_sem = asyncio.Semaphore(1)
         self._text_sem = asyncio.Semaphore(1)
+        # Optional headless Chromium (off unless CRAWLER_BROWSER=on); started lazily on first use.
+        self.browser = BrowserRenderer(settings, self.fetcher, driver_factory=browser_driver_factory)
         self.news = NewsSearch(self.fetcher, self.scrape_url, profile=settings.profile,
                                searxng_url=settings.searxng_url, rss_urls=settings.rss_urls)
+        self.news_monitor = NewsMonitor(
+            self.fetcher, lambda url: self._scrape(url, "static", 168),
+            self.archive.path, rss_urls=settings.rss_urls)
         self.arxiv = ArxivSearch(self.fetcher)
         self.scholarly = ScholarlySearch(self.fetcher, settings)
         self.discovery = WebDiscovery(self.fetcher, profile=settings.profile,
@@ -86,22 +95,29 @@ class CrawlerService:
         try:
             await self.scholarly.aclose()
         finally:
-            await self.fetcher.aclose()
+            try:
+                await self.browser.aclose()
+            finally:
+                await self.fetcher.aclose()
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
                       fallback_title_provenance: str | None = None) -> dict:
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
-        if mode == "dynamic":
-            raise ValueError("동적 브라우저 렌더링은 아직 구현하지 않았습니다. static 또는 auto를 사용하세요.")
+        dynamic = mode == "dynamic"
+        if dynamic:
+            self.browser.require_enabled()
+            if scope_prefix or document_only:
+                raise ValueError("mode=dynamic does not support crawl scopes or document-only reads.")
         if not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
         clean = normalize_url(url)
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         cached = self.archive.get(clean, ttl_hours * 3600)
-        if cached:
+        # A static capture does not answer an explicit request for the rendered page.
+        if cached and (not dynamic or cached.get("rendering") == "browser"):
             if document_only and cached.get("engine") not in {"pypdf", "python-docx"}:
                 raise ValueError("URL is not a supported PDF or DOCX document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
@@ -109,7 +125,12 @@ class CrawlerService:
             return cached
         api_scope = _official_jats_scope(clean)
         pmc_id = pmcid_from_fulltext_url(clean)
-        if pmc_id:
+        rendered = None
+        if dynamic:
+            api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
+            rendered = await self.browser.render(clean)
+            response = FetchResult(rendered.final_url, rendered.html, "text/html; charset=utf-8", 200)
+        elif pmc_id:
             response = await fetch_pmc_fulltext(self.fetcher, clean)
         elif api_scope:
             # Official API access follows its API policy. A redirect cannot leave
@@ -118,9 +139,10 @@ class CrawlerService:
         else:
             response = await self.fetcher.fetch(clean, scope_prefix=scope_prefix)
         fetched_at = datetime.now(timezone.utc)
-        suffix = _document_suffix(response.url, response.content_type, response.content)
+        suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
         if document_only and not suffix:
             raise ValueError("URL is not a supported PDF or DOCX document.")
+        html_page = False
         if suffix:
             async with self._document_sem:
                 page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
@@ -145,8 +167,12 @@ class CrawlerService:
                                 "links": [], "warnings": []}
                 else:
                     page = await asyncio.to_thread(_html_page, response.content, response.url)
+                    html_page = True
+        if html_page:
+            page, response = await self._browser_stage(page, response, clean, mode, scope_prefix, rendered)
         if not page.get("markdown", "").strip():
-            raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다.")
+            raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
+                             + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
         if not page.get("title"):
@@ -160,12 +186,47 @@ class CrawlerService:
         self.archive.save(page, fetched_at=fetched_at.timestamp())
         return page
 
+    async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
+                             scope_prefix: str | None, rendered: RenderedPage | None):
+        """Mark a rendered page; in auto mode retry a JavaScript shell once with the browser.
+
+        The browser is never used after an HTTP error, robots refusal or bot challenge: those
+        raise before this point. Crawl scopes (bulk crawling) never start a browser.
+        """
+        if rendered is not None:
+            return annotate_rendered_page(page, rendered), response
+        if mode != "auto" or scope_prefix:
+            return page, response
+        static_chars = len(page.get("markdown", "").strip())
+        if not js_shell_candidate(page.get("markdown", ""), response.content):
+            return page, response
+        if not self.browser.enabled:
+            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), JS_SHELL_WARNING]))
+            return page, response
+        note = None
+        try:
+            rendered = await self.browser.render(clean)
+            async with self._text_sem:
+                candidate = await asyncio.to_thread(_html_page, rendered.html, rendered.final_url)
+            if len(candidate.get("markdown", "").strip()) >= static_chars + AUTO_MIN_GAIN_CHARS:
+                candidate = annotate_rendered_page(candidate, rendered, static_chars=static_chars)
+                return candidate, FetchResult(rendered.final_url, rendered.html,
+                                              "text/html; charset=utf-8", 200)
+            note = "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
+        except ValueError as exc:
+            note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
+        page["rendering"] = "static"
+        page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
+        return page, response
+
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
                          ttl_hours: int = 24) -> dict:
         """Read a public article, web page or PDF; save full text locally with its source.
 
         Returns up to 60,000 characters. Use read_archive for further sections.
-        JS rendering is not yet supported. ttl_hours=0 refreshes the source.
+        mode=dynamic renders JavaScript pages in headless Chromium and works only when the
+        operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
+        ttl_hours=0 refreshes the source.
         """
         return _bounded_page(await self._scrape(url, mode, ttl_hours))
 
@@ -211,6 +272,37 @@ class CrawlerService:
         status and sources tell a failed engine apart from an empty result.
         """
         return await self.news.search(query, time_range, limit, fetch_body)
+
+    async def monitor_news(
+        self, outlets: list[str] | None = None, query: str = "", since_hours: int | None = None,
+        limit_per_outlet: int = 10, fetch_bodies: bool = True,
+    ) -> dict:
+        """Check chosen science/academic news feeds and return only NEW items since the last check.
+
+        Default outlets: all enabled in list_news_outlets plus your own feeds (news_feeds.json,
+        CRAWLER_RSS_URLS). Feeds are read politely (robots, pacing) and items are remembered in the
+        local database, so a repeat call returns only unseen items, newest first. since_hours instead
+        returns stored items from that window, with a `new` flag. query filters titles/summaries
+        (all terms, whole word or prefix, so Korean particles match). Each outlet has a status
+        (ok, unchanged, robots_disallowed, robots_unavailable, http_error, network_error,
+        parse_error): a failed feed is NOT "no news". Items are metadata: title, link, short summary,
+        date (date_source says if it is the feed's date rather than the item's). Article bodies are
+        archived only for outlets whose terms allow it (body_policy archive_allowed; at most 10 per
+        call, readable with read_archive); metadata_only outlets are never fetched automatically,
+        so read one article with scrape_url after checking its terms_note.
+        """
+        return await self.news_monitor.monitor(outlets, query, since_hours, limit_per_outlet, fetch_bodies)
+
+    def list_news_outlets(self, language: str | None = None, category: str | None = None) -> dict:
+        """List monitored news outlets with feed URL, language, category, enabled state and terms.
+
+        body_policy says whether article text may be archived (archive_allowed) or only titles,
+        links and summaries are kept (metadata_only); terms_note summarizes why. Includes feeds
+        from news_feeds.json and CRAWLER_RSS_URLS (metadata_only). Filter by language (en, ko)
+        or category (science_news, research_commentary, university_news, government_science,
+        korean_science).
+        """
+        return self.news_monitor.list_outlets(language, category)
 
     async def search_web(
         self, query: str, limit: int = 10, domains: list[str] | None = None,
@@ -312,6 +404,7 @@ class CrawlerService:
         self, query: str, sources: list[str] | None = None, limit: int = 10,
         year_from: int | None = None, year_to: int | None = None,
         open_access_only: bool = False, discipline: str = "auto", refresh: bool = False,
+        detail: Literal["compact", "full"] = "compact",
     ) -> dict:
         """Find scholarly evidence across academic indexes for a research question.
 
@@ -324,10 +417,18 @@ class CrawlerService:
         Use resolve_paper/read_paper for a selected identifier or full-text URL.
         Successful metadata can be reused for five minutes within this session;
         refresh=True requests a fresh lookup. Failed sources remain explicit.
+        Every source supplies a larger candidate pool (plus OpenAlex's most-cited
+        matches); versions of one work (preprint and journal article) are merged,
+        and the pool is re-ranked by title/abstract term match, citations and
+        agreement between sources. The routing line states what was done.
+        detail="compact" (default) returns per result: title, authors, year, venue,
+        ids, cited_by, one best full-text URL, abstract snippet and sources;
+        detail="full" returns every provider field and the evidence behind it.
         """
         return await self.scholarly.search(
             query, sources=sources, limit=limit, year_from=year_from, year_to=year_to,
             open_access_only=open_access_only, discipline=discipline, refresh=refresh,
+            detail=detail,
         )
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,

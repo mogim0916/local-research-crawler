@@ -12,3 +12,26 @@
 발췌와 HTML 정리는 테스트용이다. fixture의 텍스트를 최신 법령·정책 확인에
 사용하지 않는다. 정부 문서 호스팅 여부만으로 인용된 제3자 자료의 권리까지
 판단하지 않으며, 새 원문을 추가할 때는 해당 출처의 이용 조건을 따로 확인한다.
+
+## 뉴스 피드 fixture (`news/`)
+
+`news/` 아래 XML·HTML은 `news_monitor`의 RSS 2.0·Atom·RSS 1.0(RDF)·날짜 없는 한국어 RSS·피드가 아닌 HTML 응답
+처리를 시험하려고 직접 합성한 자료다. 실제 언론사의 기사 제목·본문·피드를 복사하지 않았고 `example` 도메인과
+가상 문구만 쓴다. 서술 내용은 사실이 아니며 실제 매체의 형식 차이(추적 파라미터, 상대 링크, 채널 날짜만 있는 피드,
+HTML 요약 속 script)를 재현하는 용도로만 사용한다.
+
+## 학술 API 응답 fixture (`scholarly_apis/`)
+
+Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 모두 합성한 문구이며 실제 논문이나
+저자의 텍스트를 복사하지 않았다. 응답 구조와 오류 형식은 2026-12-03에 실제 호출·공식 명세로 확인했다.
+
+| 파일 | 형식 근거 |
+| --- | --- |
+| `semantic_scholar_search.json`, `semantic_scholar_paper.json` | 필드 구성은 실제 `GET /graph/v1/paper/DOI:...` 응답(200)과 공식 swagger로 확인. 값은 합성 |
+| `semantic_scholar_429.json` | 키 없는 검색에서 받은 실제 HTTP 429 본문 그대로 |
+| `eric_search.json` | `api.ies.ed.gov/eric/` 실제 응답의 필드명과 HTML 엔티티(`&quot;`, `&apos;`) 이스케이프 형태. 값은 합성 |
+| `eric_syntax_error.json` | 괄호가 닫히지 않은 질의에 대한 실제 응답(HTTP 200, `error` 객체)을 줄인 것 |
+| `kci_invalid_key.xml` | 미등록 키 요청에 대한 실제 응답(`key`는 REDACTED로 바꿈) |
+| `kci_search.xml`, `kci_detail.xml`, `kci_empty.xml` | **키가 없어 성공 응답을 직접 받지 못했다.** KCI Open API 명세서(`openDataView.kci` 번호 1·21)의 요소·속성 이름으로 합성했으며 실제 응답과의 차이는 키 확보 후 확인해야 한다 |
+
+KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시험용이며 재배포 대상이 아니다.

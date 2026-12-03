@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>예시 과학 뉴스</title>
+    <link>https://news.example.kr/science</link>
+    <description>시험용 합성 피드</description>
+    <lastBuildDate>Thu, 03 Dec 2026 01:04:29 GMT</lastBuildDate>
+    <item>
+      <title>양자컴퓨터가 신약 후보 물질 탐색을 앞당긴다</title>
+      <link>https://news.example.kr/arti/1001.html</link>
+      <description><![CDATA[<table><tr><td><img src="x.jpg"></td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>전전두피질 연구, 작업기억 훈련 효과 재검토</title>
+      <link>https://news.example.kr/arti/1002.html</link>
+      <description><![CDATA[<p>연구팀은 <b>작업기억</b> 훈련의 전이 효과를 다시 분석했다.</p>]]></description>
+    </item>
+  </channel>
+</rss>

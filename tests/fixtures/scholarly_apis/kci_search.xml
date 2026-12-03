@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaData>
+  <inputData>
+    <apiCode>articleSearch</apiCode>
+    <title><![CDATA[독해 교육]]></title>
+    <page>1</page>
+    <displayCount>10</displayCount>
+  </inputData>
+  <outputData>
+    <result>
+      <total>2</total>
+    </result>
+    <record>
+      <journalInfo>
+        <journal-name>한국독서교육학회지</journal-name>
+        <publisher-name>한국독서교육학회</publisher-name>
+        <pub-year>2021</pub-year>
+        <pub-mon>03</pub-mon>
+        <volume>12</volume>
+        <issue>1</issue>
+      </journalInfo>
+      <articleInfo article-id="ART009000001">
+        <article-categories>교육학</article-categories>
+        <article-regularity>Y</article-regularity>
+        <title-group>
+          <article-title lang="original">다문화 학급의 독해 교육 효과 분석</article-title>
+          <article-title lang="foreign">Analysis of reading instruction in multicultural classes</article-title>
+          <article-title lang="english">Analysis of reading instruction in multicultural classes</article-title>
+        </title-group>
+        <author-group>
+          <author english="Gil-dong Hong" orc-id="0000-0000-0000-0000">홍길동(테스트대학교)</author>
+          <author english="Cheol-su Kim">김철수(예시교육연구원)</author>
+        </author-group>
+        <abstract-group>
+          <abstract lang="original">본 연구는 다문화 학급에서 독해 교육의 효과를 검토하였다. 사전·사후 검사 결과 이해 점수는 p &lt; .05 수준에서 향상되었다(d = 0.31).</abstract>
+          <abstract lang="english">This study examined reading instruction in multicultural classes.</abstract>
+        </abstract-group>
+        <fpage>101</fpage>
+        <lpage>125</lpage>
+        <orte-open-yn>Y</orte-open-yn>
+        <doi>http://dx.doi.org/10.12345/KJRE.2021.12.1.101</doi>
+        <uci>G704-SER000000000.2021.12.1.001</uci>
+        <citation-count kci="7" wos="0">7</citation-count>
+        <url>https://www.kci.go.kr/kciportal/ci/sereArticleSearch/ciSereArtiView.kci?sereArticleSearchBean.artiId=ART009000001</url>
+        <verified>Y</verified>
+      </articleInfo>
+    </record>
+    <record>
+      <journalInfo>
+        <journal-name>English Teaching Review</journal-name>
+        <publisher-name>예시영어교육학회</publisher-name>
+        <pub-year>2019</pub-year>
+        <pub-mon>13</pub-mon>
+      </journalInfo>
+      <articleInfo article-id="ART009000002">
+        <title-group>
+          <article-title lang="english">Vocabulary growth in EFL readers</article-title>
+        </title-group>
+        <author-group>
+          <author>Younghee Park</author>
+        </author-group>
+        <abstract-group>
+          <abstract lang="english">An English-only abstract for a Korean-indexed article.</abstract>
+        </abstract-group>
+        <doi></doi>
+        <orte-open-yn>N</orte-open-yn>
+      </articleInfo>
+    </record>
+    <record>
+      <articleInfo article-id="bad-id"><title-group><article-title lang="original">식별자 없는 레코드</article-title></title-group></articleInfo>
+    </record>
+  </outputData>
+</MetaData>

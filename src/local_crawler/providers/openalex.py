@@ -17,6 +17,7 @@ Topic searches inherit OpenAlex's default visibility, which omits pulled works.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, date, datetime
@@ -47,8 +48,10 @@ _SELECT = ",".join(
         "best_oa_location",
         "locations",
         "open_access",
+        "cited_by_count",
     )
 )
+_MAX_PER_PAGE = 100
 
 
 def _text(value: Any, limit: int = 2000) -> str | None:
@@ -313,6 +316,9 @@ def _record(item: Any, api_url: str, retrieved_at: str) -> dict | None:
     abstract, abstract_incomplete = _reconstruct_abstract(item.get("abstract_inverted_index"))
     primary = item.get("primary_location")
     landing = _safe_url(primary.get("landing_page_url")) if isinstance(primary, dict) else None
+    source = primary.get("source") if isinstance(primary, dict) else None
+    venue = _text(source.get("display_name"), 300) if isinstance(source, dict) else None
+    cited_by = item.get("cited_by_count")
     oa = item.get("open_access")
     is_open = (
         oa.get("is_oa") if isinstance(oa, dict) and isinstance(oa.get("is_oa"), bool) else None
@@ -346,6 +352,21 @@ def _record(item: Any, api_url: str, retrieved_at: str) -> dict | None:
             }
         ],
     }
+    if venue:
+        record["venue"] = venue
+    if isinstance(cited_by, int) and not isinstance(cited_by, bool) and 0 <= cited_by < 10**9:
+        record["cited_by"] = cited_by
+    # OpenAlex groups a preprint and its published version into one work and lists the
+    # DOI of each copy in its locations; keep them as explicit aliases of this work.
+    aliases = []
+    locations = item.get("locations")
+    if doi and isinstance(locations, list):
+        for location in locations[:100]:
+            alias = _doi(location.get("doi")) if isinstance(location, dict) else None
+            if alias and alias != doi and alias not in aliases:
+                aliases.append(alias)
+    if aliases:
+        record["identifier_aliases"] = {"doi": [doi, *aliases[:5]]}
     is_retracted = item.get("is_retracted")
     if isinstance(is_retracted, bool):
         record["publication_status_claims"] = [{
@@ -410,15 +431,24 @@ class OpenAlexProvider:
         year_from: int | None = None,
         year_to: int | None = None,
         open_access_only: bool = False,
+        classics: int = 0,
     ) -> dict:
+        """Relevance search plus, when ``classics`` > 0, the most-cited title/abstract matches.
+
+        The second request filters on the query in title and abstract and sorts by citation count
+        (https://help.openalex.org/api/filtering/); its records are marked ``rank_group: classics``.
+        A failed extra request is reported as a warning, not as a failure of the search.
+        """
         if (
             not isinstance(query, str)
             or not 1 <= len(query.strip()) <= 500
             or any(ord(c) < 32 for c in query)
         ):
             raise ValueError("query must contain 1 to 500 characters without control characters.")
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
-            raise ValueError("limit must be an integer from 1 to 50.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_PER_PAGE:
+            raise ValueError(f"limit must be an integer from 1 to {_MAX_PER_PAGE}.")
+        if isinstance(classics, bool) or not isinstance(classics, int) or not 0 <= classics <= 25:
+            raise ValueError("classics must be an integer from 0 to 25.")
         for year in (year_from, year_to):
             if year is not None and (
                 isinstance(year, bool) or not isinstance(year, int) or not 1 <= year <= 9999
@@ -439,44 +469,81 @@ class OpenAlexProvider:
         if filters:
             params["filter"] = ",".join(filters)
         api_url = f"{OPENALEX_WORKS_URL}?{urlencode(params)}"
-        payload, error = await self._fetch(api_url)
-        if error is not None:
-            return error
-        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
-            return self._envelope(
-                warnings=["OpenAlex returned an invalid result structure."], status="error"
-            )
-        retrieved_at = datetime.now(UTC).isoformat()
-        results = []
-        skipped = 0
-        seen = set()
-        for item in payload["results"][:limit]:
-            record = _record(item, api_url, retrieved_at)
-            if record is None:
-                skipped += 1
-                continue
-            if record["id"] in seen:
-                continue
-            year = record["year"]
-            if (
-                (year_from is not None and (year is None or year < year_from))
-                or (year_to is not None and (year is None or year > year_to))
-                or (open_access_only and record["open_access"] is not True)
-            ):
-                skipped += 1
-                continue
-            seen.add(record["id"])
-            results.append(record)
-        warnings = (
-            [f"OpenAlex omitted {skipped} malformed or filter-mismatched records."]
-            if skipped
-            else []
+        classic_url = None
+        if classics:
+            # Commas and pipes separate filters and alternatives in OpenAlex syntax.
+            text = " ".join(re.sub(r"[,|]", " ", query).split())
+            classic_params = {
+                "filter": ",".join([f"title_and_abstract.search:{text}", *filters]),
+                "sort": "cited_by_count:desc", "per_page": str(classics), "select": _SELECT,
+            }
+            classic_url = f"{OPENALEX_WORKS_URL}?{urlencode(classic_params)}"
+        fetched = await asyncio.gather(
+            self._fetch(api_url), self._fetch(classic_url) if classic_url else self._none()
         )
-        if any(record["abstract_incomplete"] for record in results):
+        (payload, error), (classic_payload, classic_error) = fetched
+        retrieved_at = datetime.now(UTC).isoformat()
+        skipped = 0
+        seen: set[str] = set()
+
+        def collect(body, url, count, group):
+            nonlocal skipped
+            found = []
+            for item in body["results"][:count]:
+                record = _record(item, url, retrieved_at)
+                if record is None:
+                    skipped += 1
+                    continue
+                if record["id"] in seen:
+                    continue
+                year = record["year"]
+                if (
+                    (year_from is not None and (year is None or year < year_from))
+                    or (year_to is not None and (year is None or year > year_to))
+                    or (open_access_only and record["open_access"] is not True)
+                ):
+                    skipped += 1
+                    continue
+                seen.add(record["id"])
+                if group:
+                    record["rank_group"] = group
+                found.append(record)
+            return found
+
+        def usable(body):
+            return isinstance(body, dict) and isinstance(body.get("results"), list)
+
+        warnings = []
+        results = []
+        if error is not None:
+            warnings.extend(error["warnings"])
+        elif not usable(payload):
+            warnings.append("OpenAlex returned an invalid result structure.")
+        else:
+            results = collect(payload, api_url, limit, "")
+        extra = []
+        if classic_url:
+            if classic_error is not None:
+                warnings.extend(w.replace("OpenAlex request", "OpenAlex most-cited request")
+                                for w in classic_error["warnings"])
+            elif not usable(classic_payload):
+                warnings.append("OpenAlex most-cited request returned an invalid result structure.")
+            else:
+                extra = collect(classic_payload, classic_url, classics, "classics")
+        if skipped:
+            warnings.append(f"OpenAlex omitted {skipped} malformed or filter-mismatched records.")
+        if not results and not extra:
+            main_failed = error is not None or not usable(payload)
+            return self._envelope(warnings=warnings, status="error" if main_failed else "ok")
+        if any(record["abstract_incomplete"] for record in results + extra):
             warnings.append(
                 "Some OpenAlex abstracts were incomplete or exceeded reconstruction limits."
             )
-        return self._envelope(results, warnings)
+        return self._envelope(results + extra, warnings)
+
+    @staticmethod
+    async def _none() -> tuple[None, None]:
+        return None, None
 
     async def resolve(self, identifier: str) -> dict:
         work, doi = _work_id(identifier), _doi(identifier)

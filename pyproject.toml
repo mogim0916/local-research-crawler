@@ -24,6 +24,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "pytest-asyncio>=1,<2", "ruff>=0.12,<1", "markdown-it-py>=4.3,<5"]
+# Optional JavaScript rendering (off unless CRAWLER_BROWSER=on); verified with 1.65.3.
+browser = ["playwright>=1.65,<1.66"]
 
 [project.scripts]
 local-crawler = "local_crawler.server:main"

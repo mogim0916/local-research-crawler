@@ -49,7 +49,7 @@ async def test_success_admission_reuses_provider_across_routing_order_and_keeps_
                for s in second["sources"])
     assert len(crossref.calls) == len(pubmed.calls) == 1
 
-    for filters in ({"year_from": 2024}, {"open_access_only": True}, {"limit": 4}):
+    for filters in ({"year_from": 2024}, {"open_access_only": True}, {"limit": 9}):
         result = await search.search("paper", sources=["crossref"], **({"limit": 3} | filters))
         assert result["sources"][0]["cache_state"] == "miss"
     assert len(crossref.calls) == 4

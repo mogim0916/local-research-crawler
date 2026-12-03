@@ -139,7 +139,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 15, "Expected fifteen MCP tools")
+        require(len(names) == 17, "Expected seventeen MCP tools")
         for tool in listed["tools"]:
             if tool["name"] in {"search_literature", "resolve_paper", "read_paper"}:
                 require("refresh" in tool["inputSchema"]["properties"],
@@ -213,7 +213,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 15, "HTTP health tool count mismatch")
+            require(len(ready.json()["tools"]) == 17, "HTTP health tool count mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,

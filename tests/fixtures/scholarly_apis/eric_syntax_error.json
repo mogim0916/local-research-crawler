@@ -1,0 +1,11 @@
+{
+ "error": {
+  "metadata": [
+   "error-class",
+   "org.apache.solr.common.SolrException",
+   "root-error-class",
+   "org.apache.solr.parser.ParseException"
+  ],
+  "msg": "org.apache.solr.search.SyntaxError: Cannot parse 'title:(': Encountered \"<EOF>\" at line 1, column 7."
+ }
+}

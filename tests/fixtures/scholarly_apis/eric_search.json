@@ -1,0 +1,73 @@
+{
+ "response": {
+  "numFound": 183,
+  "start": 0,
+  "numFoundExact": true,
+  "docs": [
+   {
+    "id": "EJ9000001",
+    "title": "Teachers&apos; Views of &quot;Science of Reading&quot; Instruction",
+    "author": [
+     "Duke, Example K.",
+     "Ward, Test A.",
+     "Pearson, Sample D."
+    ],
+    "description": "This synthetic abstract mentions p &lt; .05 and a 2 &amp; 3 grade comparison.",
+    "subject": [
+     "Reading Instruction"
+    ],
+    "e_fulltextauth": 0,
+    "source": "Reading Teacher",
+    "sourceid": "v74 n6 p663-672 May-Jun 2021",
+    "publicationtype": [
+     "Journal Articles",
+     "Reports - Descriptive"
+    ],
+    "publicationdateyear": 2021,
+    "url": "http://dx.doi.org/10.1002/TRTR.9999",
+    "language": [
+     "English"
+    ],
+    "issn": [
+     "ISSN-0000-0000"
+    ],
+    "peerreviewed": "T"
+   },
+   {
+    "id": "ED900002",
+    "title": "Family Literacy Evaluation Report",
+    "author": [
+     "Example Institute"
+    ],
+    "description": "A report with ERIC-hosted full text.",
+    "e_fulltextauth": 1,
+    "source": "Example Institute",
+    "publicationtype": [
+     "Reports - Evaluative"
+    ],
+    "publicationdateyear": 2018,
+    "language": [
+     "English"
+    ],
+    "peerreviewed": "F"
+   },
+   {
+    "id": "EJ9000003",
+    "title": "Peer review flag absent",
+    "description": "No flags.",
+    "publicationdateyear": 2020,
+    "e_fulltextauth": 1
+   },
+   {
+    "title": "No id, skipped",
+    "publicationdateyear": 2020
+   },
+   {
+    "id": "EJ9000004",
+    "title": "Out of range year",
+    "publicationdateyear": 1999,
+    "e_fulltextauth": 0
+   }
+  ]
+ }
+}

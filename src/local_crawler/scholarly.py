@@ -19,6 +19,7 @@ from itertools import zip_longest
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from . import ranking
 from .metadata_cache import MetadataCache
 from .research import ArxivSearch, _prepare_query
 
@@ -295,6 +296,13 @@ def _normalize_record(raw: dict, source: str) -> dict:
         published = record.get("published_at")
         year = int(published[:4]) if (isinstance(published, str)
                                      and re.match(r"^\d{4}(?:-|$)", published)) else None
+    cited_by = record.get("cited_by")
+    cited_by = (cited_by if isinstance(cited_by, int) and not isinstance(cited_by, bool)
+                and 0 <= cited_by < 10**9 else None)
+    venue = record.get("venue")
+    venue = " ".join(venue.split())[:300] if isinstance(venue, str) and venue.strip() else None
+    rank_group = record.pop("rank_group", None)
+    rank_group = rank_group if isinstance(rank_group, str) and re.fullmatch(r"[a-z]{1,20}", rank_group) else ""
     locations = []
     for location in record.get("fulltext_urls") or []:
         if not isinstance(location, dict) or not _url(location.get("url")):
@@ -329,20 +337,35 @@ def _normalize_record(raw: dict, source: str) -> dict:
         "identifier_aliases": {kind: _unique(values) for kind, values in aliases.items()},
         "landing_url": landing, "fulltext_urls": _unique(locations),
         "source_engine": source, "sources": [source], "provenance": provenance,
-        "merged_record_count": 1,
+        "merged_record_count": 1, "_rank_group": rank_group,
         "open_access": (True if record.get("open_access") is True
                         or any(p["access"] == "open" for p in locations)
                         else False if record.get("open_access") is False else None),
     })
+    for field, value in (("cited_by", cited_by), ("venue", venue)):
+        if value is not None:
+            record[field] = value
+        else:
+            record.pop(field, None)
     return record
 
 
 def _merge(first: dict, others: list[dict]) -> dict:
     result = copy.deepcopy(first)
     for record in others:
-        for field in ("title", "authors", "abstract", "published_at", "year", "landing_url", "doi"):
+        for field in ("title", "authors", "abstract", "published_at", "year", "landing_url", "doi",
+                      "venue"):
             if not result.get(field) and record.get(field):
                 result[field] = copy.deepcopy(record[field])
+        if isinstance(record.get("cited_by"), int):
+            result["cited_by"] = max(record["cited_by"], result.get("cited_by") or 0)
+        ranks = dict(result.get("_ranks") or {})
+        for name, rank in (record.get("_ranks") or {}).items():
+            ranks[name] = min(rank, ranks.get(name, rank))
+        if ranks:
+            result["_ranks"] = ranks
+        if "_order" in record:
+            result["_order"] = min(record["_order"], result.get("_order", record["_order"]))
         for kind, value in record["identifiers"].items():
             result["identifiers"].setdefault(kind, value)
             result["identifier_aliases"].setdefault(kind, [])
@@ -368,8 +391,157 @@ def _merge(first: dict, others: list[dict]) -> dict:
     return result
 
 
-def deduplicate_records(records: list[dict]) -> tuple[list[dict], list[str]]:
-    """Merge compatible identifier bridges; ambiguous identifiers cannot join clusters."""
+# DOI prefixes of preprint servers and repositories: a record there is a version of another work.
+_PREPRINT_PREFIXES = frozenset({
+    "10.48550", "10.2139", "10.20944", "10.21203", "10.31219", "10.31234", "10.31235", "10.31222",
+    "10.31224", "10.31223", "10.1101", "10.26434", "10.22541", "10.5281", "10.17605", "10.36227",
+    "10.7287", "10.31224", "10.31730", "10.32942", "10.31124",
+})
+# Aggregators that mint a second DOI for the same article, and journals that mint one per version.
+_MIRROR_PREFIXES = frozenset({"10.2307", "10.12688"})
+_PREPRINT_TYPES = frozenset({"posted-content", "preprint", "repository"})
+_HARD_ID_KINDS = ("pmid", "pmcid", "arxiv")
+_SOFT_ID_KINDS = ("doi", "openalex", "europepmc")
+
+
+def _prefix(doi: str) -> str:
+    return doi.split("/", 1)[0].lower()
+
+
+def _is_preprint(record: dict) -> bool:
+    doi = record.get("doi")
+    if doi and _prefix(doi) in _PREPRINT_PREFIXES:
+        return True
+    if any(kind in _PREPRINT_TYPES for kind in record.get("work_types") or []):
+        return True
+    ids = record["identifiers"]
+    return (not doi and "arxiv" in ids) or str(ids.get("europepmc", "")).startswith("PPR:")
+
+
+def _is_mirror(record: dict) -> bool:
+    return any(_prefix(doi) in _MIRROR_PREFIXES
+               for doi in record["identifier_aliases"].get("doi", []))
+
+
+def _family_name(name: str) -> str:
+    """Last token of the family part: "Smith, John" and "John Smith" agree; no initials needed."""
+    family = name.split(",", 1)[0] if "," in name else name
+    tokens = _metadata_text_key(ranking.fold(family)).split()
+    return tokens[-1] if tokens else ""
+
+
+def _version_title_key(record: dict) -> str | None:
+    """Exact normalized title, only when it is specific enough to identify a work."""
+    key = _metadata_text_key(ranking.fold(record["title"]))
+    tokens = key.split()
+    cjk = sum(1 for ch in key if ranking.is_cjk(ch))
+    if (key in ranking.GENERIC_TITLES or record.get("is_component")
+            or ranking.type_penalty(record, ranking.Query("")) > 0):
+        return None
+    if cjk >= 6 or (len(tokens) >= 2 and len(key) >= 12 and cjk == 0):
+        return key
+    return None
+
+
+def _related_doi_link(left: dict, right: dict) -> bool:
+    """An explicit DOI assertion by either record (arXiv doi field, Crossref relation)."""
+    def targets(record):
+        found = set(record.get("related_dois") or [])
+        found.update(entry.get("target_doi") for entry in record.get("work_relationships") or []
+                     if isinstance(entry, dict) and entry.get("target_doi"))
+        return found
+    return bool(targets(left) & set(right["identifier_aliases"].get("doi", []))
+                or targets(right) & set(left["identifier_aliases"].get("doi", [])))
+
+
+def _versions_of_one_work(left: dict, right: dict) -> bool:
+    """Same work in two records without a shared identifier: preprint/aggregator copy and version of record.
+
+    Needs an exact normalized specific title (or an explicit related-DOI assertion), the same first
+    author and nearby years. Conflicting PMID/PMCID/arXiv ids never merge. Conflicting DOI/OpenAlex
+    ids merge only when one record is a preprint-server or aggregator record or a DOI relation says so;
+    two ordinary journal-article DOIs stay separate.
+    """
+    linked = _related_doi_link(left, right)
+    left_key, right_key = _version_title_key(left), _version_title_key(right)
+    if not linked and not (left_key and left_key == right_key):
+        return False
+    if left.get("is_component") or right.get("is_component"):
+        return False
+    left_authors, right_authors = left.get("authors") or [], right.get("authors") or []
+    if not left_authors or not right_authors:
+        return False
+    first = _family_name(left_authors[0]), _family_name(right_authors[0])
+    if not first[0] or first[0] != first[1]:
+        return False
+    for kind in _HARD_ID_KINDS:
+        a, b = _identifier_values(left).get(kind), _identifier_values(right).get(kind)
+        if a and b and not a & b:
+            return False
+    preprint = _is_preprint(left) or _is_preprint(right)
+    mirror = _is_mirror(left) or _is_mirror(right)
+    soft_conflict = any(
+        (a := _identifier_values(left).get(kind)) and (b := _identifier_values(right).get(kind))
+        and not a & b for kind in _SOFT_ID_KINDS)
+    if soft_conflict and not (preprint or mirror or linked):
+        return False
+    years = left.get("year"), right.get("year")
+    if not all(isinstance(year, int) for year in years):
+        return False
+    allowed = 6 if linked else 4 if preprint else 1
+    return abs(years[0] - years[1]) <= allowed
+
+
+def _version_entry(record: dict) -> dict:
+    entry = {"kind": "preprint" if _is_preprint(record) else "mirror" if _is_mirror(record)
+             else "published"}
+    ids = record["identifiers"]
+    for kind in ("doi", "arxiv", "pmid", "openalex"):
+        if ids.get(kind):
+            entry[kind] = ids[kind]
+            break
+    if record.get("year"):
+        entry["year"] = record["year"]
+    return entry
+
+
+def _preference(record: dict) -> tuple:
+    """Version of record first: not a preprint, not an aggregator copy, journal article, has abstract."""
+    return (_is_preprint(record), _is_mirror(record), record.get("work_type") not in (None, "journal-article"),
+            not record.get("abstract"), record.get("_order", 0))
+
+
+def _merge_versions(clusters: list[dict]) -> list[dict]:
+    pools: list[list[int]] = []
+    for index, record in enumerate(clusters):
+        for pool in pools:
+            if all(_versions_of_one_work(clusters[j], record) for j in pool):
+                pool.append(index)
+                break
+        else:
+            pools.append([index])
+    replaced: dict[int, dict] = {}
+    dropped: set[int] = set()
+    for pool in pools:
+        if len(pool) < 2:
+            continue
+        members = [clusters[j] for j in pool]
+        primary = min(members, key=_preference)
+        rest = [m for m in members if m is not primary]
+        merged = _merge(primary, rest)
+        merged["versions"] = _unique([_version_entry(m) for m in sorted(members, key=_preference)])
+        replaced[pool[0]] = merged
+        dropped.update(pool[1:])
+    return [replaced.get(i, record) for i, record in enumerate(clusters) if i not in dropped]
+
+
+def deduplicate_records(records: list[dict], *, merge_versions: bool = True) -> tuple[list[dict], list[str]]:
+    """Merge compatible identifier bridges; ambiguous identifiers cannot join clusters.
+
+    With ``merge_versions`` records without a shared identifier are also joined when they are
+    versions of one work (see ``_versions_of_one_work``); the version of record's metadata wins
+    and every identifier and full-text candidate is kept.
+    """
     clusters: list[dict] = []
     ambiguous: set[tuple[str, str]] = set()
     conflicts = 0
@@ -391,7 +563,10 @@ def deduplicate_records(records: list[dict]) -> tuple[list[dict], list[str]]:
         clusters[first] = _merge(clusters[first], [clusters[i] for i in matches[1:]] + [record])
         for index in reversed(matches[1:]):
             del clusters[index]
-    warnings = ([f"Kept {conflicts} conflicting identifier record(s) separate; no title-based merges."]
+    if merge_versions:
+        clusters = _merge_versions(clusters)
+    warnings = ([f"Kept {conflicts} conflicting identifier record(s) separate; "
+                 "only exact-title version matches with a preprint/aggregator DOI are merged."]
                 if conflicts else [])
     return clusters, warnings
 
@@ -464,6 +639,25 @@ def annotate_related_work(records: list[dict]) -> list[dict]:
     return pairs
 
 
+# Largest candidate pool each provider is asked for in one request.
+_POOL_MAX = {"arxiv": 30, "crossref": 100, "openalex": 100, "europepmc": 100, "pubmed": 100}
+_POOL_MAX_DEFAULT = 50
+_POOL_MIN = 25
+_CLASSICS = 10
+
+
+def _pool_size(limit: int, source: str) -> int:
+    return min(max(3 * limit, _POOL_MIN), _POOL_MAX.get(source, _POOL_MAX_DEFAULT))
+
+
+def _candidate_cap(source: str, options: Mapping[str, Any]) -> int:
+    """Most records accepted from one provider call: its pool plus any most-cited extras."""
+    requested = options.get("limit")
+    pool = requested if isinstance(requested, int) and requested > 0 else _POOL_MAX.get(source, _POOL_MAX_DEFAULT)
+    extra = options.get("classics")
+    return pool + (extra if isinstance(extra, int) and extra > 0 else 0)
+
+
 class _ArxivProvider:
     def __init__(self, fetcher):
         self.client = ArxivSearch(fetcher)
@@ -472,14 +666,15 @@ class _ArxivProvider:
         if year_from is not None or year_to is not None:
             query = (f"({_prepare_query(query)}) AND submittedDate:"
                      f"[{year_from or 1000}01010000 TO {year_to or 9999}12312359]")
-        return await self.client.search(query, limit=min(limit, 20), sort_by="relevance")
+        return await self.client.search(query, limit=min(limit, _POOL_MAX["arxiv"]),
+                                        sort_by="relevance", max_limit=_POOL_MAX["arxiv"])
 
     async def resolve(self, identifier):
         return await self.client.resolve(identifier)
 
 
 class ScholarlySearch:
-    """Combine metadata results with source-specific status and stable round robin ranking.
+    """Combine metadata results with source-specific status and cross-source relevance ranking.
 
     Use concise technical terms, normally English, for international indexes.
     Queries are passed to providers; this class does not translate or infer topics.
@@ -489,7 +684,7 @@ class ScholarlySearch:
     def __init__(self, fetcher, settings, *, providers: Mapping[str, Any] | None = None):
         self.settings = settings
         self.providers = dict(providers) if providers is not None else self._default_providers(fetcher)
-        self._cache = MetadataCache()
+        self._cache = MetadataCache(max_entry_bytes=2 * 1024 * 1024, max_bytes=16 * 1024 * 1024)
 
     async def aclose(self) -> None:
         await self._cache.aclose()
@@ -545,7 +740,7 @@ class ScholarlySearch:
                 "selected_sources": selected,
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
                 "reason": reason, "keyword_inference": False,
-                "ranking": "source-order round robin; provider order within each source is retained"}
+                "ranking": "cross-source relevance fusion"}
 
     def _safe_error(self, exc: Exception) -> str:
         text = str(exc)
@@ -611,7 +806,7 @@ class ScholarlySearch:
                 raise ValueError("Provider returned an invalid result envelope.")
             warnings = [f"{source}: {self._safe_error(ValueError(str(warning)))}"
                         for warning in response.get("warnings", [])]
-            raw = response["results"][:20]
+            raw = response["results"][:_candidate_cap(source, options)]
             status["result_count"] = len(raw)
             records = []
             invalid = 0
@@ -633,6 +828,8 @@ class ScholarlySearch:
                 status["status"] = "partial" if records else provided_status
                 if response.get("error"):
                     status["error"] = self._safe_error(ValueError(str(response["error"])))
+                if isinstance(response.get("error_code"), str):
+                    status["error_code"] = response["error_code"][:40]
             else:
                 status["status"] = "partial" if records and warnings else "ok" if records else "empty"
             if response.get("attribution"):
@@ -646,13 +843,26 @@ class ScholarlySearch:
 
     @staticmethod
     def _assemble(parts, limit, routing, *, year_from=None, year_to=None, open_access_only=False,
-                  exclude_components=False):
+                  exclude_components=False, query=None):
+        """Merge provider lists. With a ``query`` the pool is de-duplicated across versions and
+        re-ranked by relevance; without one (exact identifier lookup) sources stay in round-robin order."""
         source_lists = [part[0] for part in parts]
         warnings = [warning for part in parts for warning in part[2]]
         flattened = [record for row in zip_longest(*source_lists) for record in row if record is not None]
-        records, conflicts = deduplicate_records(flattened)
+        pool_size = max((len(records) for records in source_lists), default=0)
+        for order, record in enumerate(flattened):
+            record["_order"] = order
+        if query is not None:
+            counters: dict[str, int] = {}
+            for records in source_lists:
+                for record in records:
+                    name = record["source_engine"] + (":" + record["_rank_group"] if record["_rank_group"] else "")
+                    counters[name] = counters.get(name, 0) + 1
+                    record["_ranks"] = {name: counters[name]}
+        records, conflicts = deduplicate_records(flattened, merge_versions=query is not None)
         warnings.extend(conflicts)
         merged = len(flattened) - len(records)
+        version_merged = sum(len(r["versions"]) - 1 for r in records if r.get("versions"))
         accepted, filtered_year, filtered_oa, filtered_components = [], 0, 0, 0
         excluded = []
         for record in records:
@@ -678,11 +888,29 @@ class ScholarlySearch:
             warnings.append(f"Excluded {filtered_oa} record(s) without explicit open-access evidence.")
         if filtered_components:
             warnings.append(f"Excluded {filtered_components} provider-declared component/table/figure record(s); exact identifier resolution remains available.")
+        if query is not None:
+            now_year = datetime.now(timezone.utc).year
+            scored = ranking.score_records(accepted, query, year_from=year_from, now_year=now_year)
+            accepted = [entry["record"] for entry in scored]
+            for entry in scored:
+                entry["record"]["relevance_score"] = round(entry["score"], 3)
+            demoted = sum(1 for e in scored if ranking.type_penalty(e["record"], ranking.Query(query)) > 0)
+            uncovered = sum(1 for e in scored if not e["covered"])
+            recency = year_from is not None or ranking.Query(query).wants_recent
+            classics = any(r.get("_ranks") and any(k.endswith(":classics") for k in r["_ranks"])
+                           for r in accepted)
+            routing = dict(routing, ranking=ranking.describe_ranking(
+                pool=pool_size, merged=merged, versions=version_merged, demoted=demoted,
+                uncovered=uncovered, recency=recency, classics=classics),
+                pool_size_per_source=pool_size)
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}
                         for s in statuses)
         has_partial = any(s["status"] == "partial" for s in statuses)
         returned = accepted[:limit]
+        for record in returned:
+            for internal in ("_order", "_ranks", "_rank_group"):
+                record.pop(internal, None)
         related_pairs = annotate_related_work(returned)
         return {"results": returned, "warnings": _unique(warnings), "sources": statuses,
                 "routing": routing, "deduplicated_count": merged,
@@ -697,7 +925,9 @@ class ScholarlySearch:
     async def search(self, query: str, sources: list[str] | None = None, limit: int = 10,
                      year_from: int | None = None, year_to: int | None = None,
                      open_access_only: bool = False, discipline: str = "auto",
-                     *, refresh: bool = False) -> dict:
+                     *, refresh: bool = False, detail: str = "full") -> dict:
+        if detail not in {"compact", "full"}:
+            raise ValueError("detail must be 'compact' or 'full'.")
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 500:
             raise ValueError("query must contain 1 to 500 characters.")
         if any(ord(char) < 32 and not char.isspace() for char in query):
@@ -715,13 +945,21 @@ class ScholarlySearch:
         if not isinstance(refresh, bool):
             raise ValueError("refresh must be a boolean.")
         routing = self._routing(sources, discipline)
-        options = {"limit": min(limit, 20), "year_from": year_from, "year_to": year_to,
-                   "open_access_only": open_access_only}
-        parts = await asyncio.gather(*(self._call(source, "search", query.strip(), options=options,
-                                                 refresh=refresh)
+        base = {"year_from": year_from, "year_to": year_to, "open_access_only": open_access_only}
+
+        def options(source):
+            # Every provider fills a larger candidate pool than the caller's limit so that the
+            # relevance re-ranking has something to choose from; OpenAlex also adds its most-cited matches.
+            extra = {"classics": _CLASSICS} if source == "openalex" else {}
+            return {"limit": _pool_size(limit, source), **base, **extra}
+
+        parts = await asyncio.gather(*(self._call(source, "search", query.strip(),
+                                                 options=options(source), refresh=refresh)
                                        for source in routing["selected_sources"]))
-        return self._assemble(parts, limit, routing, year_from=year_from, year_to=year_to,
-                              open_access_only=open_access_only, exclude_components=True)
+        result = self._assemble(parts, limit, routing, year_from=year_from, year_to=year_to,
+                                open_access_only=open_access_only, exclude_components=True,
+                                query=query.strip())
+        return ranking.compact_result(result) if detail == "compact" else result
 
     async def resolve(self, identifier: str, sources: list[str] | None = None,
                       *, refresh: bool = False) -> dict:

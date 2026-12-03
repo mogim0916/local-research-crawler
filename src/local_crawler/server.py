@@ -29,7 +29,8 @@ from .research import ArxivSearchError
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
               "search_public_documents", "parse_document",
-              "search_archive", "read_archive", "list_sources", "discover_resources")
+              "search_archive", "read_archive", "list_sources", "discover_resources",
+              "monitor_news", "list_news_outlets")
 
 # Official API hosts the literature providers call; `doctor --network` checks DNS, TCP and TLS only.
 DOCTOR_DNS_HOSTS = ("api.crossref.org", "api.openalex.org", "export.arxiv.org",
@@ -87,6 +88,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "Search results are metadata, not evidence that the full paper was read. "
                       "Check per-source errors and access status rather than treating them as no results. "
                       "Use search_web for university, government and media sources, search_news for news, "
+                      "monitor_news to check chosen science/academic outlets' feeds for new items "
+                      "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
                       "Store full documents locally and use search_archive/read_archive for reuse. "
@@ -169,6 +172,19 @@ class NewsInput(Input):
     fetch_body: bool = True
 
 
+class MonitorNewsInput(Input):
+    outlets: list[str] | None = Field(default=None, min_length=1, max_length=40)
+    query: str = Field(default="", max_length=300)
+    since_hours: int | None = Field(default=None, ge=1, le=8760)
+    limit_per_outlet: int = Field(default=10, ge=1, le=50)
+    fetch_bodies: bool = True
+
+
+class NewsOutletsInput(Input):
+    language: str | None = Field(default=None, max_length=40)
+    category: str | None = Field(default=None, max_length=40)
+
+
 class PaperInput(Input):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=5, ge=1, le=20)
@@ -184,6 +200,7 @@ class LiteratureInput(Input):
     open_access_only: bool = False
     discipline: str = Field(default="auto", max_length=100)
     refresh: bool = False
+    detail: Literal["compact", "full"] = "compact"
 
 
 class ResolveInput(Input):
@@ -288,6 +305,14 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     async def news(body: NewsInput):
         return await service.search_news(**body.model_dump())
 
+    @app.post("/api/news/monitor", operation_id="monitor_news")
+    async def news_monitor(body: MonitorNewsInput):
+        return await service.monitor_news(**body.model_dump())
+
+    @app.post("/api/news/outlets", operation_id="list_news_outlets")
+    async def news_outlets(body: NewsOutletsInput):
+        return service.list_news_outlets(**body.model_dump())
+
     @app.post("/api/papers", operation_id="search_papers")
     async def papers(body: PaperInput):
         return await service.search_papers(**body.model_dump())
@@ -377,6 +402,7 @@ def main() -> None:
     literature.add_argument("--open-access-only", action="store_true")
     literature.add_argument("--discipline", default="auto")
     literature.add_argument("--refresh", action="store_true")
+    literature.add_argument("--detail", choices=("compact", "full"), default="compact")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("identifier")
     resolve.add_argument("--sources", nargs="+", default=None)
@@ -408,6 +434,16 @@ def main() -> None:
     news.add_argument("--limit", type=int, default=8)
     news.add_argument("--time-range", choices=["day", "week", "month"], default="day")
     news.add_argument("--no-body", action="store_true")
+    monitor = commands.add_parser("monitor-news", help="Check chosen science/academic news feeds for new items")
+    monitor.add_argument("--outlets", nargs="+", default=None, help="Outlet ids (default: all enabled)")
+    monitor.add_argument("--query", default="")
+    monitor.add_argument("--since-hours", type=int, default=None)
+    monitor.add_argument("--limit-per-outlet", type=int, default=10)
+    monitor.add_argument("--no-bodies", action="store_true", help="Never archive article bodies")
+    monitor.add_argument("--output", type=Path, help="Write the JSON result to this file and print a one-line summary")
+    outlets_cmd = commands.add_parser("news-outlets", help="List monitored news outlets and their terms")
+    outlets_cmd.add_argument("--language")
+    outlets_cmd.add_argument("--category")
     parse = commands.add_parser("parse")
     parse.add_argument("url_or_path")
     search = commands.add_parser("search")
@@ -450,17 +486,31 @@ def main() -> None:
                          "web": "search_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",
-                         "crawl": "crawl_docs", "sources": "list_sources", "resources": "discover_resources"}
+                         "crawl": "crawl_docs", "sources": "list_sources", "resources": "discover_resources",
+                         "monitor-news": "monitor_news", "news-outlets": "list_news_outlets"}
                 params = {k: v for k, v in vars(args).items()
                           if k not in {"command", "project_dir", "transport", "host", "port"}}
                 if args.command == "news":
                     params["fetch_body"] = not params.pop("no_body")
+                if args.command == "monitor-news":
+                    params["fetch_bodies"] = not params.pop("no_bodies")
+                    params.pop("output")
                 try:
                     value = getattr(service, names[args.command])(**params)
                     return await value if inspect.isawaitable(value) else value
                 finally:
                     await service.aclose()
-            print(json.dumps(asyncio.run(run()), ensure_ascii=False, indent=2))
+            result = asyncio.run(run())
+            if args.command == "monitor-news" and args.output:
+                target = args.output.resolve()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(target.name + ".tmp")
+                temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                temporary.replace(target)
+                print(json.dumps({"status": result["status"], "output": str(target),
+                                  "totals": result["totals"]}, ensure_ascii=False))
+            else:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
         elif args.transport == "http":
             import uvicorn
             uvicorn.run(create_http_app(settings), host=args.host, port=args.port,

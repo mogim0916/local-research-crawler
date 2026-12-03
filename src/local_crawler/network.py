@@ -646,6 +646,35 @@ class SafeFetcher:
         except TimeoutError as exc:
             raise CrawlerNetworkError("Request exceeded its total time limit.", url=url) from exc
 
+    async def assert_public_host(self, url: str) -> None:
+        """Raise CrawlerNetworkError unless every address of the URL's host is public.
+
+        Public form of the check `fetch` applies before each hop, for callers that
+        cannot route their traffic through `fetch` (the optional browser renderer).
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        await self._public_ip(url)
+
+    async def check_robots(self, url: str) -> None:
+        """Raise CrawlerNetworkError unless the host is public and robots.txt allows the URL.
+
+        Same policy, cache and pacing allowance as the first hop of `fetch`, but no page
+        is requested. The optional browser renderer calls it before it navigates.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        clean = normalize_url(url)
+        try:
+            async with asyncio.timeout(self.timeout) as timeout_cm:
+                token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
+                try:
+                    await self._check_robots(clean)
+                finally:
+                    _fetch_clock.reset(token)
+        except TimeoutError as exc:
+            raise CrawlerNetworkError("Request exceeded its total time limit.", url=clean) from exc
+
     async def fetch_api(self, url: str, *, authorization: str | None = None) -> FetchResult:
         """Read the fixed OpenAlex works API, optionally with a bearer header.
 

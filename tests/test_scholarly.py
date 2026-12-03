@@ -159,14 +159,20 @@ async def test_conflicting_bridge_does_not_merge_through_ambiguous_pmid():
 
 
 @pytest.mark.asyncio
-async def test_titles_and_numeric_identifiers_in_different_namespaces_do_not_merge():
+async def test_records_in_different_namespaces_merge_only_with_matching_title_author_and_year():
     providers = {
         "crossref": Provider([paper("Identical title", doi="10.1234/a")]),
         "pubmed": Provider([paper("Identical title", ids={"pmid": "42"})]),
         "europepmc": Provider([paper("Identical title", ids={"pmcid": "PMC42"})]),
     }
     result = await engine(providers).search("x", sources=list(providers))
-    assert len(result["results"]) == 3
+    assert len(result["results"]) == 1
+    assert result["results"][0]["identifiers"] == {"doi": "10.1234/a", "pmid": "42", "pmcid": "PMC42"}
+    other_author = paper("Identical title", ids={"pmid": "42"})
+    other_author["authors"] = ["B Someone"]
+    split = await engine({"crossref": Provider([paper("Identical title", doi="10.1234/a")]),
+                          "pubmed": Provider([other_author])}).search("x", sources=["crossref", "pubmed"])
+    assert len(split["results"]) == 2
 
 
 @pytest.mark.asyncio
@@ -187,7 +193,7 @@ async def test_arxiv_external_journal_doi_is_related_not_identity():
                  "crossref": Provider([paper("UMAP", doi=journal)])}
     result = await engine(providers).search("UMAP", sources=list(providers))
     assert len(result["results"]) == 2
-    preprint = result["results"][0]
+    preprint = next(r for r in result["results"] if r["source_engine"] == "arxiv")
     assert preprint["related_dois"] == [journal]
     assert preprint["reported_doi"] == journal
     assert preprint["doi"] == "10.48550/arxiv.1802.03426"
@@ -436,12 +442,219 @@ async def test_unknown_publisher_url_never_fetches_and_provider_miss_not_invalid
 async def test_limits_validate_before_provider_calls_and_output_is_bounded():
     p = Provider([paper(str(i), doi=f"10.1234/{i}") for i in range(100)])
     search = engine({"crossref": p})
-    for kwargs in ({"limit": True}, {"limit": 51}, {"year_from": 2025, "year_to": 2020},
+    for kwargs in ({"limit": True}, {"limit": 51}, {"detail": "verbose"}, {"year_from": 2025, "year_to": 2020},
                    {"sources": "crossref"}, {"sources": ["unknown"]}, {"open_access_only": "yes"}):
         with pytest.raises(ValueError):
             await search.search("x", **kwargs)
     assert not p.calls
     result = await search.search("x", sources=["crossref"], limit=3)
     assert len(result["results"]) == 3
-    assert result["candidate_count"] == 20
-    assert p.calls[0][2]["limit"] == 3
+    assert result["candidate_count"] == 25
+    assert p.calls[0][2]["limit"] == 25
+
+
+# ------------------------------------------------- relevance ranking, versions and compact output
+
+def work(title, *, doi=None, ids=None, year=2015, authors=("Ada Lovelace",), cited=None, kind=None,
+         abstract="", locations=None, oa=None):
+    record = paper(title, doi=doi, ids=ids, year=year, oa=oa, locations=locations)
+    record["authors"] = list(authors)
+    record["abstract"] = abstract
+    if cited is not None:
+        record["cited_by"] = cited
+    if kind:
+        record["work_type"] = kind
+    return record
+
+
+@pytest.mark.asyncio
+async def test_on_topic_cited_classic_outranks_off_topic_arxiv_hit_and_routing_says_so():
+    arxiv_hit = arxiv("2401.00001v1")
+    arxiv_hit.update(title="Memory agents for reinforcement learning", abstract="Agents with external memory.")
+    classic = work("Improving fluid intelligence with training on working memory", doi="10.1073/pnas.0801268105",
+                   year=2008, cited=2694, authors=("Susanne Jaeggi",),
+                   abstract="Working memory training transfers to fluid intelligence.")
+    oa = Provider([work("Unrelated physics note", doi="10.1111/x", cited=5, authors=("B Other",)), classic])
+    result = await engine({"arxiv": Provider([arxiv_hit]), "openalex": oa}).search(
+        "working memory training transfer", sources=["arxiv", "openalex"], limit=3)
+    titles = [r["title"] for r in result["results"]]
+    assert titles[0] == "Improving fluid intelligence with training on working memory"
+    assert titles[-1] == "Unrelated physics note" or titles.index("Memory agents for reinforcement learning") > 0
+    assert "round robin" not in result["routing"]["ranking"]
+    assert "citation" in result["routing"]["ranking"] and "term coverage" in result["routing"]["ranking"]
+    assert all("_ranks" not in r and "_order" not in r and "_rank_group" not in r for r in result["results"])
+    assert result["results"][0]["relevance_score"] > result["results"][-1]["relevance_score"]
+
+
+@pytest.mark.asyncio
+async def test_pool_size_is_larger_than_limit_and_openalex_alone_gets_classics():
+    providers = {name: Provider() for name in ("crossref", "openalex", "europepmc", "arxiv", "pubmed")}
+    search = engine(providers)
+    await search.search("topic", sources=list(providers), limit=10)
+    sizes = {name: p.calls[0][2]["limit"] for name, p in providers.items()}
+    assert sizes == {"crossref": 30, "openalex": 30, "europepmc": 30, "arxiv": 30, "pubmed": 30}
+    assert providers["openalex"].calls[0][2]["classics"] == 10
+    assert all("classics" not in p.calls[0][2] for n, p in providers.items() if n != "openalex")
+    await search.search("topic", sources=list(providers), limit=2)
+    assert {p.calls[1][2]["limit"] for p in providers.values()} == {25}
+    await search.search("topic", sources=list(providers), limit=50)
+    assert {name: p.calls[2][2]["limit"] for name, p in providers.items()} == {
+        "crossref": 100, "openalex": 100, "europepmc": 100, "arxiv": 30, "pubmed": 100}
+
+
+@pytest.mark.asyncio
+async def test_preprint_and_version_of_record_merge_keeping_vor_metadata_and_all_fulltext():
+    green = {"url": "https://arxiv.org/pdf/1706.03762", "format": "pdf", "source": "arxiv", "access": "open"}
+    preprint = work("Attention is all you need", doi="10.48550/arXiv.1706.03762", year=2017,
+                    authors=("Ashish Vaswani", "Noam Shazeer"), locations=[green], oa=True)
+    preprint["work_type"] = "posted-content"
+    vor = work("Attention Is All You Need", doi="10.5555/3295222.3295349", year=2018, cited=100000,
+               authors=("Vaswani, Ashish", "Shazeer, Noam"), abstract="The dominant sequence models.",
+               locations=[{"url": "https://papers.example/vaswani.pdf", "format": "pdf", "source": "crossref",
+                           "access": "unknown"}], kind="journal-article")
+    result = await engine({"openalex": Provider([preprint]), "crossref": Provider([vor])}).search(
+        "attention", sources=["openalex", "crossref"])
+    assert len(result["results"]) == 1
+    record = result["results"][0]
+    assert record["doi"] == "10.5555/3295222.3295349" and record["year"] == 2018
+    assert set(record["identifier_aliases"]["doi"]) == {"10.5555/3295222.3295349", "10.48550/arxiv.1706.03762"}
+    assert {u["url"] for u in record["fulltext_urls"]} == {green["url"], "https://papers.example/vaswani.pdf"}
+    assert record["cited_by"] == 100000 and record["open_access"] is True
+    assert [v["kind"] for v in record["versions"]] == ["published", "preprint"]
+    assert result["deduplicated_count"] == 1
+    assert "1 preprint/version" in result["routing"]["ranking"]
+
+
+@pytest.mark.asyncio
+async def test_arxiv_record_and_journal_article_merge_on_title_author_and_year():
+    preprint = arxiv("2104.00001v2")
+    preprint.update(title="Staggered adoption designs", authors=["Brantly Callaway", "Pedro Sant'Anna"],
+                    published_at="2020-12-01T00:00:00Z")
+    journal = work("Staggered Adoption Designs.", doi="10.1016/j.jeconom.2020.12.001", year=2021,
+                   authors=("Brantly Callaway", "Pedro H. C. Sant'Anna"), cited=5000)
+    result = await engine({"arxiv": Provider([preprint]), "crossref": Provider([journal])}).search(
+        "staggered adoption", sources=["arxiv", "crossref"])
+    assert len(result["results"]) == 1
+    record = result["results"][0]
+    assert record["doi"] == "10.1016/j.jeconom.2020.12.001"
+    assert record["identifiers"]["arxiv"] == "2104.00001v2"
+    assert any(u["format"] == "pdf" and "arxiv.org/pdf" in u["url"] for u in record["fulltext_urls"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("a, b", [
+    # generic titles never identify a work, even with the same author and year
+    (work("Introduction", doi="10.1111/a"), work("Introduction", doi="10.2222/b")),
+    (work("Editorial", ids={"pmid": "1"}), work("Editorial", doi="10.2222/b")),
+    # two ordinary journal-article DOIs conflict
+    (work("Conditional calibration for discovery control", doi="10.1111/a"),
+     work("Conditional calibration for discovery control", doi="10.2222/b")),
+    # different first author, or a year more than one apart without a preprint
+    (work("Conditional calibration for discovery control", doi="10.1111/a"),
+     work("Conditional calibration for discovery control", doi="10.2222/b", authors=("Bo Other",))),
+    (work("Conditional calibration for discovery control", ids={"pmid": "1"}),
+     work("Conditional calibration for discovery control", doi="10.2222/b", year=2018)),
+    # conflicting PMIDs, even next to a preprint
+    (work("Conditional calibration for discovery control", ids={"pmid": "1"}),
+     work("Conditional calibration for discovery control", ids={"pmid": "2"})),
+])
+async def test_no_false_version_merges(a, b):
+    result = await engine({"crossref": Provider([a]), "openalex": Provider([b])}).search(
+        "query terms", sources=["crossref", "openalex"])
+    assert len(result["results"]) == 2
+    assert result["deduplicated_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_preprint_with_conflicting_pmid_year_gap_or_missing_authors_is_not_merged():
+    def preprint(**changes):
+        record = work("Conditional calibration for discovery control", doi="10.1101/2020.01.01.123456",
+                      year=2020)
+        record["work_type"] = "posted-content"
+        return record | changes
+    journal = work("Conditional calibration for discovery control", doi="10.1111/a", year=2021,
+                   ids={"pmid": "7"})
+    for other in (preprint(identifiers={"doi": "10.1101/2020.01.01.123456", "pmid": "8"}),
+                  preprint(year=2012), preprint(authors=[])):
+        result = await engine({"crossref": Provider([journal]), "openalex": Provider([other])}).search(
+            "calibration", sources=["crossref", "openalex"])
+        assert len(result["results"]) == 2, other
+    merged = await engine({"crossref": Provider([journal]), "openalex": Provider([preprint()])}).search(
+        "calibration", sources=["crossref", "openalex"])
+    assert len(merged["results"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_aggregator_doi_copy_merges_but_explicit_resolve_does_not_title_merge():
+    original = work("Uber formal unentscheidbare Satze", doi="10.1007/bf01700692", year=1931,
+                    authors=("Kurt Godel",))
+    jstor = work("Uber formal unentscheidbare Satze", doi="10.2307/1234567", year=1931,
+                 authors=("Godel, Kurt",))
+    providers = {"crossref": Provider([original, jstor])}
+    result = await engine(providers).search("formal unentscheidbare", sources=["crossref"])
+    assert len(result["results"]) == 1
+    assert result["results"][0]["doi"] == "10.1007/bf01700692"
+    assert [v["kind"] for v in result["results"][0]["versions"]] == ["published", "mirror"]
+    resolved = await engine(providers).resolve("10.1007/bf01700692", sources=["crossref"])
+    assert [r["doi"] for r in resolved["results"]] == ["10.1007/bf01700692"]
+
+
+@pytest.mark.asyncio
+async def test_peer_review_record_ranks_below_the_article_it_reviews():
+    review = work("Peer Review #1 of \"Staggered adoption designs\"", doi="10.7717/peerj.1/reviews/1",
+                  kind="peer-review", authors=("Anon Reviewer",))
+    article = work("Staggered adoption designs", doi="10.7717/peerj.1", cited=40)
+    result = await engine({"crossref": Provider([review, article])}).search(
+        "staggered adoption designs", sources=["crossref"])
+    assert [r["doi"] for r in result["results"]] == ["10.7717/peerj.1", "10.7717/peerj.1/reviews/1"]
+    assert "demoted 1" in result["routing"]["ranking"]
+
+
+@pytest.mark.asyncio
+async def test_hangul_query_ranks_matching_titles_first_and_unmatched_last():
+    providers = {"crossref": Provider([work("English teaching methods", doi="10.1111/e"),
+                                       work("한국어 형태소분석기의 성능 비교", doi="10.1111/k")])}
+    result = await engine(providers).search("한국어 형태소 분석", sources=["crossref"])
+    assert [r["doi"] for r in result["results"]] == ["10.1111/k", "10.1111/e"]
+    assert "no query-term match" in result["routing"]["ranking"]
+
+
+@pytest.mark.asyncio
+async def test_detail_compact_is_small_and_full_keeps_the_previous_structure():
+    records = [work(f"Topic study number {i} on spaced practice", doi=f"10.1111/{i}", year=2010 + i, cited=i * 10,
+                    authors=("A One", "B Two", "C Three", "D Four"),
+                    abstract="Spaced practice retrieval learning. " * 40,
+                    locations=[{"url": f"https://repo.example/{i}.pdf", "format": "pdf", "access": "open",
+                                "source": "crossref"}]) for i in range(12)]
+    search = engine({"crossref": Provider(records), "pubmed": Provider(error=RuntimeError("down"))})
+    full = await search.search("spaced practice", sources=["crossref", "pubmed"], limit=10)
+    compact = await search.search("spaced practice", sources=["crossref", "pubmed"], limit=10,
+                                  detail="compact")
+    assert {"results", "warnings", "sources", "routing", "deduplicated_count", "related_work_pairs",
+            "candidate_count", "filtered_count", "excluded_components", "status", "coverage",
+            "related_work_candidate_count", "excluded_component_count"} <= set(full)
+    assert len(full["results"]) == 10 and full["results"][0]["provenance"]
+    assert set(compact) == {"status", "sources", "warnings", "routing", "counts", "results", "note"}
+    assert compact["status"] == full["status"] == "partial"
+    assert [s["source"] for s in compact["sources"]] == ["crossref", "pubmed"]
+    assert compact["sources"][1]["status"] == "error" and compact["sources"][1]["error"] == "RuntimeError"
+    assert compact["counts"]["returned"] == 10 and compact["counts"]["candidates"] == 12
+    first = compact["results"][0]
+    assert {"title", "authors", "year", "doi", "fulltext_url", "abstract", "sources"} <= set(first)
+    assert first["authors"].endswith("et al.") and len(first["abstract"]) <= 300
+    from local_crawler.ranking import estimate_tokens
+    assert estimate_tokens(compact) <= 2500
+    assert estimate_tokens(compact) < estimate_tokens(full) / 3
+    # the compact result lists the same works in the same order as the full one
+    assert [r["doi"] for r in compact["results"]] == [r["doi"] for r in full["results"]]
+
+
+@pytest.mark.asyncio
+async def test_statuses_stay_honest_with_larger_pools_and_cache_key_depends_on_pool_not_limit():
+    p = Provider([work(str(i) + " topic words", doi=f"10.1111/{i}") for i in range(5)])
+    search = engine({"crossref": p, "openalex": Provider(error=RuntimeError("boom"))})
+    result = await search.search("topic words", sources=["crossref", "openalex"], limit=2)
+    assert [s["status"] for s in result["sources"]] == ["ok", "error"]
+    assert result["status"] == "partial"
+    again = await search.search("topic words", sources=["crossref", "openalex"], limit=5)
+    assert again["sources"][0]["cache_state"] == "hit" and len(p.calls) == 1

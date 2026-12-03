@@ -210,11 +210,13 @@ class ArxivSearch:
         self.fetcher = fetcher
 
     async def search(
-        self, query: str, limit: int = 5, sort_by: str = "submittedDate", *, start: int = 0
+        self, query: str, limit: int = 5, sort_by: str = "submittedDate", *, start: int = 0,
+        max_limit: int = 20,
     ) -> dict[str, Any]:
         prepared_query = _prepare_query(query)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
-            raise ValueError("limit must be an integer between 1 and 20.")
+        if (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= max_limit
+                or not 20 <= max_limit <= 50):
+            raise ValueError(f"limit must be an integer between 1 and {max_limit}.")
         if sort_by not in _SORTS:
             raise ValueError("sort_by must be relevance, lastUpdatedDate, or submittedDate.")
         if (isinstance(start, bool) or not isinstance(start, int)
