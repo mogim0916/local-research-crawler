@@ -274,18 +274,168 @@ async def test_arxiv_missing_pdf_is_not_open_access_evidence():
     assert result["results"] == []
 
 
+ALL_NAMES = ("arxiv", "crossref", "pubmed", "europepmc", "openalex", "semanticscholar", "eric", "kci")
+
+
+def all_providers():
+    return {name: Provider() for name in ALL_NAMES}
+
+
 @pytest.mark.asyncio
-async def test_routing_is_explicit_and_never_inferred_from_query_keywords():
-    names = ["arxiv", "crossref", "pubmed", "europepmc", "openalex"]
-    p = {name: Provider() for name in names}
-    search = engine(p)
-    broad = await search.search("cancer physics education")
-    assert broad["routing"]["selected_sources"] == ["crossref", "openalex", "europepmc", "arxiv"]
+async def test_default_routing_is_broad_and_explicit_sources_always_win():
+    search = engine(all_providers())
+    broad = await search.search("moral reasoning development")
+    assert broad["routing"]["selected_sources"] == ["crossref", "openalex", "semanticscholar"]
     assert broad["routing"]["keyword_inference"] is False
+    assert "Semantic Scholar" in broad["routing"]["reason"]
     biomedical = await search.search("example", discipline="medicine")
     assert biomedical["routing"]["selected_sources"][:2] == ["pubmed", "europepmc"]
+    assert "arxiv" not in biomedical["routing"]["selected_sources"]
     explicit = await search.search("example", sources=["crossref", "crossref", "arxiv"], discipline="medicine")
     assert explicit["routing"]["selected_sources"] == ["crossref", "arxiv"]
+    assert explicit["routing"]["reason"] == "Explicit source order supplied by caller."
+    explicit_ko = await search.search("한국어 질의", sources=["openalex", "arxiv"], discipline="education")
+    assert explicit_ko["routing"]["selected_sources"] == ["openalex", "arxiv"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("discipline", "expected"), [
+    ("psychology", ["crossref", "openalex", "semanticscholar", "europepmc", "pubmed"]),
+    ("psychology_and_cognitive_science", ["crossref", "openalex", "semanticscholar", "europepmc", "pubmed"]),
+    ("education", ["crossref", "openalex", "semanticscholar", "eric"]),
+    ("philosophy", ["crossref", "openalex", "semanticscholar"]),
+    ("computer_science", ["arxiv", "crossref", "openalex", "semanticscholar"]),
+    ("mathematics_and_statistics", ["arxiv", "crossref", "openalex", "semanticscholar"]),
+    ("statistics", ["arxiv", "crossref", "openalex", "semanticscholar"]),
+    ("physics", ["arxiv", "crossref", "openalex", "semanticscholar"]),
+    ("chemistry", ["crossref", "openalex", "semanticscholar", "europepmc"]),
+    ("medicine", ["pubmed", "europepmc", "crossref", "openalex", "semanticscholar"]),
+])
+async def test_discipline_routing_adds_sources_with_reason(discipline, expected):
+    result = await engine(all_providers()).search("example", discipline=discipline)
+    assert result["routing"]["selected_sources"] == expected
+    called = {s["source"] for s in result["sources"] if s["attempted"]}
+    assert called == set(expected)
+    assert result["routing"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_clinical_terms_add_biomedical_indexes_and_say_so():
+    search = engine(all_providers())
+    result = await search.search("randomized trial of vaccine in patients")
+    routing = result["routing"]
+    assert routing["selected_sources"] == ["crossref", "openalex", "semanticscholar", "europepmc", "pubmed"]
+    assert routing["keyword_inference"] is True
+    assert "Clinical terms" in routing["reason"] and "patients" in routing["reason"]
+    plain = await search.search("cell phone use in classrooms")
+    # "cell" is on the list: the reason names it, so the signal is never hidden
+    assert "cell" in plain["routing"]["reason"]
+    unrelated = await search.search("moral reasoning in adolescence")
+    assert "europepmc" not in unrelated["routing"]["selected_sources"]
+
+
+@pytest.mark.asyncio
+async def test_hangul_query_adds_kci_first_drops_arxiv_and_keeps_crossref_openalex():
+    providers = all_providers()
+    search = engine(providers, kci_api_key="kci-test-key")
+    result = await search.search("작업기억 훈련 전이 효과", discipline="computer_science")
+    routing = result["routing"]
+    assert routing["selected_sources"] == ["kci", "crossref", "openalex", "semanticscholar"]
+    assert routing["language_signal"] == "hangul"
+    assert "arXiv dropped" in routing["reason"] and "KCI first" in routing["reason"]
+    assert not providers["arxiv"].calls and providers["kci"].calls
+    kci = next(s for s in result["sources"] if s["source"] == "kci")
+    assert kci["configured"] is True and kci["auth_mode"] == "api_key"
+    education = await search.search("대학 교육과정 평가", discipline="education")
+    assert education["routing"]["selected_sources"] == ["kci", "crossref", "openalex", "semanticscholar", "eric"]
+    mixed = await search.search("transfer 효과")
+    assert mixed["routing"]["selected_sources"][0] == "kci"
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_kci_is_reported_with_its_hint_and_makes_no_request():
+    from local_crawler.providers.kci import KciProvider
+
+    class Fetcher:
+        calls = 0
+
+        async def fetch(self, *args, **kwargs):
+            Fetcher.calls += 1
+            raise AssertionError("no request expected")
+
+    providers = {"kci": KciProvider(Fetcher()),
+                 "crossref": Provider([paper("작업기억 훈련", doi="10.1234/ko")]),
+                 "openalex": Provider()}
+    result = await engine(providers).search("작업기억 훈련")
+    kci = next(s for s in result["sources"] if s["source"] == "kci")
+    assert kci["status"] == "unconfigured" and kci["configured"] is False
+    assert kci["auth_mode"] == "unconfigured"
+    assert "KCI_API_KEY" in kci["error"] or "KCI_API_KEY" in str(kci.get("errors"))
+    assert Fetcher.calls == 0
+    assert result["status"] == "partial" and len(result["results"]) == 1
+    assert "KCI_API_KEY" in result["routing"]["reason"] and "unconfigured" in result["routing"]["reason"]
+    assert kci["attempted"] is False and "KCI_API_KEY" in kci["message"]
+    compact = await engine(providers).search("작업기억 훈련", detail="compact")
+    row = next(s for s in compact["sources"] if s["source"] == "kci")
+    assert row["status"] == "unconfigured" and "KCI_API_KEY" in row["hint"]
+
+
+@pytest.mark.asyncio
+async def test_new_provider_records_participate_in_ranking_with_title_abstract_cited_by_and_venue():
+    off_topic = work("Soil carbon turnover", doi="10.1/soil", cited=5000, abstract="Soil.")
+    good = work("Mindset interventions and academic achievement", ids={"eric": "EJ1234567"}, year=2019,
+                abstract="A growth mindset intervention raises achievement.", cited=300)
+    good["venue"] = "Journal of Educational Psychology"
+    s2 = work("Growth mindset and achievement: a meta-analysis", doi="10.2/s2", year=2018, cited=900,
+              abstract="Meta-analysis of growth mindset interventions on academic achievement.")
+    s2["venue"] = "Psychological Science"
+    providers = {"crossref": Provider([off_topic]), "semanticscholar": Provider([s2]), "eric": Provider([good])}
+    result = await engine(providers).search("growth mindset academic achievement",
+                                            sources=list(providers), detail="compact")
+    titles = [r["title"] for r in result["results"]]
+    assert titles[-1] == "Soil carbon turnover"
+    top = {r["title"]: r for r in result["results"]}
+    assert top["Growth mindset and achievement: a meta-analysis"]["cited_by"] == 900
+    assert top["Growth mindset and achievement: a meta-analysis"]["venue"] == "Psychological Science"
+    assert top["Mindset interventions and academic achievement"]["venue"] == "Journal of Educational Psychology"
+
+
+@pytest.mark.asyncio
+async def test_new_provider_keys_are_scrubbed_from_errors_and_statuses_report_auth_mode():
+    s2_key, kci_key = "s2-secret-token-123", "kci-secret-token-456"
+    providers = {"semanticscholar": Provider(error=RuntimeError(f"failed x-api-key {s2_key} for {s2_key}")),
+                 "kci": Provider(error=RuntimeError(f"https://x/?key={kci_key}&a=1 and {kci_key}")),
+                 "eric": Provider([paper("Tutoring outcomes", doi="10.3/e")])}
+    result = await engine(providers, semantic_scholar_api_key=s2_key, kci_api_key=kci_key).search(
+        "x", sources=list(providers))
+    assert s2_key not in str(result) and kci_key not in str(result)
+    by = {s["source"]: s for s in result["sources"]}
+    assert by["semanticscholar"]["configured"] is True and by["semanticscholar"]["auth_mode"] == "api_key"
+    assert by["kci"]["configured"] is True
+    assert "configured" not in by["eric"]
+
+
+@pytest.mark.asyncio
+async def test_provider_declared_auth_mode_is_reported():
+    class Anonymous(Provider):
+        auth_mode = "anonymous"
+
+    result = await engine({"semanticscholar": Anonymous([paper(doi="10.4/x")]),
+                           "eric": Anonymous([paper("E", doi="10.5/x")])}).search(
+        "x", sources=["semanticscholar", "eric"])
+    by = {s["source"]: s for s in result["sources"]}
+    assert by["semanticscholar"]["auth_mode"] == "anonymous" and by["semanticscholar"]["configured"] is False
+    assert by["eric"]["auth_mode"] == "anonymous"
+
+
+def test_default_providers_register_new_sources_with_settings_keys():
+    settings = SimpleNamespace(semantic_scholar_api_key="s2-key", kci_api_key="kci-key",
+                               openalex_api_key="", scholarly_contact_email="")
+    search = ScholarlySearch(None, settings)
+    assert {"semanticscholar", "eric", "kci"} <= set(search.providers)
+    assert search.providers["semanticscholar"].auth_mode == "api_key"
+    assert search.providers["kci"].auth_mode == "api_key"
+    assert ScholarlySearch(None, SimpleNamespace()).providers["kci"].auth_mode == "unconfigured"
 
 
 @pytest.mark.asyncio
@@ -658,3 +808,20 @@ async def test_statuses_stay_honest_with_larger_pools_and_cache_key_depends_on_p
     assert result["status"] == "partial"
     again = await search.search("topic words", sources=["crossref", "openalex"], limit=5)
     assert again["sources"][0]["cache_state"] == "hit" and len(p.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_structured_provider_error_code_is_surfaced_in_full_and_compact_status():
+    class RateLimited:
+        async def search(self, query, **options):
+            return {"results": [], "warnings": ["Semantic Scholar rate-limited this request."],
+                    "status": "error", "error": "Semantic Scholar rate-limited this request.",
+                    "errors": [{"provider": "semanticscholar", "code": "rate_limited", "status_code": 429,
+                                "retryable": True}]}
+
+    providers = {"semanticscholar": RateLimited(), "crossref": Provider([paper(doi="10.9/x")])}
+    full = await engine(providers).search("x", sources=list(providers), detail="full")
+    assert next(s for s in full["sources"] if s["source"] == "semanticscholar")["error_code"] == "rate_limited"
+    compact = await engine(providers).search("x", sources=list(providers), detail="compact")
+    row = next(s for s in compact["sources"] if s["source"] == "semanticscholar")
+    assert row["status"] == "error" and row["error"] == "rate_limited"

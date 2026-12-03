@@ -18,7 +18,7 @@ import re
 import ssl
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
@@ -32,6 +32,12 @@ ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
+# Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
+# A fixed table in code, never configuration or tool input.
+_KEYED_API_SCOPES = {("api.semanticscholar.org", "/graph/v1/"): "x-api-key"}
+_API_KEY_VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}")
+_API_SECRET_QUERY_NAMES = {"api_key", "apikey", "access_token", "authorization", "token", "key",
+                           "x-api-key", "x_api_key"}
 _PROXY_ENV_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
 
 
@@ -452,7 +458,7 @@ class SafeFetcher:
 
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
-        user_agent: str | None = None,
+        user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
     ) -> tuple[FetchResult, str | None]:
         original = httpx.URL(url)
         declared_agent = USER_AGENT
@@ -510,6 +516,7 @@ class SafeFetcher:
                             "Accept-Encoding": "identity",
                             "Accept": "text/html,application/pdf,application/xml,text/plain,*/*;q=0.8",
                             **({"Authorization": authorization} if authorization else {}),
+                            **(extra_headers or {}),
                         },
                         extensions={
                             "sni_hostname": original.host,
@@ -548,7 +555,7 @@ class SafeFetcher:
             elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and proxy_environment_configured():
                 # Direct TCP is often blocked on proxy-only networks; say why this can't work.
                 message += _PROXY_UNSUPPORTED
-            if authorization or declared_agent != USER_AGENT:
+            if authorization or extra_headers or declared_agent != USER_AGENT:
                 # An upstream exception may retain the request, including headers.
                 # Raise outside this except block to avoid retaining it as context.
                 authenticated_failure = message
@@ -675,6 +682,39 @@ class SafeFetcher:
         except TimeoutError as exc:
             raise CrawlerNetworkError("Request exceeded its total time limit.", url=clean) from exc
 
+    @staticmethod
+    def _checked_api_url(url: str):
+        """Normalize an API URL after rejecting traversal and ambiguous encodings.
+
+        Checks the original spelling before HTTPX can normalize dot segments and
+        decodes repeatedly to catch encoded traversal without accepting an
+        unbounded or ambiguous encoding chain. Returns (clean URL, split parts).
+        """
+        path = urlsplit(url).path
+        for _ in range(5):
+            decoded = unquote(path)
+            if decoded == path:
+                break
+            path = decoded
+        else:
+            raise CrawlerNetworkError("API path is excessively encoded.")
+        if ("\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path)
+                or any(part in {".", ".."} for part in path.split("/"))):
+            raise CrawlerNetworkError("API path contains an invalid segment.")
+        clean = normalize_url(url)
+        return clean, urlsplit(clean)
+
+    @staticmethod
+    def _reject_secret_query(parts, names: set[str], message: str) -> None:
+        for key, _ in parse_qsl(parts.query, keep_blank_values=True):
+            for _ in range(5):
+                decoded = unquote(key)
+                if decoded == key:
+                    break
+                key = decoded
+            if key.lower() in names:
+                raise CrawlerNetworkError(message)
+
     async def fetch_api(self, url: str, *, authorization: str | None = None) -> FetchResult:
         """Read the fixed OpenAlex works API, optionally with a bearer header.
 
@@ -692,36 +732,14 @@ class SafeFetcher:
         ):
             raise CrawlerNetworkError("API authorization must be a valid bearer header.")
 
-        # Check the original spelling before HTTPX can normalize dot segments.
-        # Decode repeatedly to catch encoded traversal without accepting an
-        # unbounded or ambiguous encoding chain.
         try:
-            path = urlsplit(url).path
-            for _ in range(5):
-                decoded = unquote(path)
-                if decoded == path:
-                    break
-                path = decoded
-            else:
-                raise CrawlerNetworkError("API path is excessively encoded.")
-            if ("\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path)
-                    or any(part in {".", ".."} for part in path.split("/"))):
-                raise CrawlerNetworkError("API path contains an invalid segment.")
-            clean = normalize_url(url)
-            parts = urlsplit(clean)
+            clean, parts = self._checked_api_url(url)
             if (_origin(clean) != ("https", "api.openalex.org", 443)
                     or not (parts.path == "/works" or parts.path.startswith("/works/")
                             and len(parts.path) > len("/works/"))):
                 raise CrawlerNetworkError("Only the HTTPS OpenAlex works API is permitted.")
-            secret_names = {"api_key", "apikey", "access_token", "authorization", "token"}
-            for key, _ in parse_qsl(parts.query, keep_blank_values=True):
-                for _ in range(5):
-                    decoded = unquote(key)
-                    if decoded == key:
-                        break
-                    key = decoded
-                if key.lower() in secret_names:
-                    raise CrawlerNetworkError("API credentials must be sent in the bearer header.")
+            self._reject_secret_query(parts, {"api_key", "apikey", "access_token", "authorization", "token"},
+                                      "API credentials must be sent in the bearer header.")
         except (ValueError, TypeError) as exc:
             if isinstance(exc, CrawlerNetworkError):
                 raise
@@ -746,6 +764,67 @@ class SafeFetcher:
             pass
         # As for authenticated HTTP errors, avoid retaining the cancelled
         # request's exception chain on the error returned to a provider.
+        raise CrawlerNetworkError("API request exceeded its total time limit.", url=clean)
+
+    async def fetch_api_keyed(
+        self, url: str, *, header_name: str, header_value: str, scope_prefix: str,
+    ) -> FetchResult:
+        """Read one allow-listed keyed API, sending the key in its documented header only.
+
+        Only an https origin and path prefix from a fixed in-code table are accepted
+        (currently Semantic Scholar's Graph API with ``x-api-key``); ``scope_prefix``
+        must name that entry and ``url`` must lie inside it. Any other header name,
+        a value that is not a plain ASCII token, a key-like query parameter, or a
+        redirect is refused. No robots check (API route, as ``fetch_api``). The key
+        never appears in an error or in the retained exception chain.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        try:
+            if not isinstance(header_name, str) or not isinstance(scope_prefix, str):
+                raise CrawlerNetworkError("Keyed API request is not permitted.")
+            prefix = urlsplit(scope_prefix)
+            expected = (prefix.hostname, prefix.path) if (
+                prefix.scheme == "https" and prefix.port in {None, 443} and not prefix.query
+                and not prefix.fragment and prefix.username is None and prefix.password is None
+            ) else None
+            allowed_header = _KEYED_API_SCOPES.get(expected) if expected else None
+            if allowed_header is None:
+                raise CrawlerNetworkError("Keyed API requests are permitted only for fixed official API scopes.")
+            if header_name != allowed_header:
+                raise CrawlerNetworkError("This API does not accept the requested key header.")
+            if not isinstance(header_value, str) or not _API_KEY_VALUE.fullmatch(header_value):
+                raise CrawlerNetworkError("API key must be a plain ASCII token.")
+            clean, parts = self._checked_api_url(url)
+            if (parts.scheme != "https" or parts.hostname != expected[0] or parts.port not in {None, 443}
+                    or parts.username is not None or parts.password is not None
+                    or not parts.path.startswith(expected[1])
+                    or len(parts.path) == len(expected[1])):
+                raise CrawlerNetworkError("URL is outside the permitted keyed API scope.")
+            self._reject_secret_query(parts, _API_SECRET_QUERY_NAMES,
+                                      "API credentials must be sent in the key header.")
+        except (ValueError, TypeError) as exc:
+            if isinstance(exc, CrawlerNetworkError):
+                raise
+            raise CrawlerNetworkError("Invalid API URL.") from None
+
+        try:
+            async with asyncio.timeout(self.timeout):
+                result, _ = await self._request_once(
+                    clean, self.max_bytes, extra_headers={allowed_header: header_value},
+                )
+                if result.status_code in REDIRECT_CODES:
+                    raise CrawlerNetworkError(
+                        "API redirects are disabled.", url=clean, status_code=result.status_code,
+                    )
+                if not 200 <= result.status_code < 300:
+                    raise CrawlerNetworkError(
+                        f"HTTP {result.status_code} while fetching API resource.",
+                        url=clean, status_code=result.status_code,
+                    )
+                return result
+        except TimeoutError:
+            pass
         raise CrawlerNetworkError("API request exceeded its total time limit.", url=clean)
 
     async def fetch_sec_api(self, url: str, *, contact_email: str = "") -> FetchResult:

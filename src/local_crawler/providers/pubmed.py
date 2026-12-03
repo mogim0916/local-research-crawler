@@ -339,7 +339,10 @@ def _epmc_record(item: dict) -> dict | None:
     journal_info = item.get("journalInfo") if isinstance(item.get("journalInfo"), dict) else {}
     journal = journal_info.get("journal") if isinstance(journal_info.get("journal"), dict) else {}
     publisher = _plain(item.get("publisher") or journal.get("publisher")) or None
-    return {
+    cited = item.get("citedByCount")
+    cited_by = cited if type(cited) is int and 0 <= cited < 10**9 else None
+    journal_title = _plain(journal.get("title")) or None
+    record = {
         "id": f"pmid:{pmid}" if pmid else f"pmcid:{pmcid}" if pmcid else f"europepmc:{source}:{identifier}",
         "title": title, "authors": authors, "abstract": _plain(item.get("abstractText")),
         "published_at": published, "year": year, "doi": doi, "identifiers": ids,
@@ -352,6 +355,11 @@ def _epmc_record(item: dict) -> dict | None:
                        "publisher_source": "Europe PMC metadata" if publisher else None,
                        "fulltext_discovery": "isOpenAccess=Y and inEPMC=Y" if fulltext else None},
     }
+    if cited_by is not None:
+        record["cited_by"] = cited_by
+    if journal_title:
+        record["venue"] = journal_title
+    return record
 
 
 class EuropePMCProvider:

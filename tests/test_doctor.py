@@ -52,6 +52,28 @@ def test_plain_doctor_is_network_free_and_has_no_network_key(monkeypatch, capsys
     assert no_real_dns == []
 
 
+def test_plain_doctor_reports_scholarly_keys_and_browser_without_network_or_secrets(
+        monkeypatch, capsys, tmp_path, no_real_dns):
+    for name in ("SEMANTIC_SCHOLAR_API_KEY", "KCI_API_KEY", "CRAWLER_BROWSER", "CRAWLER_BROWSER_EXECUTABLE"):
+        monkeypatch.delenv(name, raising=False)
+    off = run_doctor(monkeypatch, capsys, project_dir=tmp_path)
+    assert off["semantic_scholar_key_configured"] is False and off["kci_key_configured"] is False
+    assert off["browser"]["enabled"] is False and off["browser"]["executable_configured"] is False
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "s2-doctor-secret")
+    monkeypatch.setenv("KCI_API_KEY", "kci-doctor-secret")
+    monkeypatch.setenv("CRAWLER_BROWSER", "on")
+    monkeypatch.setenv("CRAWLER_BROWSER_EXECUTABLE", str(tmp_path / "missing-chromium"))
+    on = run_doctor(monkeypatch, capsys, project_dir=tmp_path)
+    assert on["semantic_scholar_key_configured"] is True and on["kci_key_configured"] is True
+    assert on["browser"]["enabled"] is True and on["browser"]["executable_found"] is False
+    assert "doctor-secret" not in json.dumps(on)
+    assert no_real_dns == []
+
+
+def test_doctor_network_hosts_cover_the_new_scholarly_apis():
+    assert {"api.semanticscholar.org", "api.ies.ed.gov", "open.kci.go.kr"} <= set(server.DOCTOR_DNS_HOSTS)
+
+
 def test_plain_doctor_reports_download_limit_from_env(monkeypatch, capsys, tmp_path, no_real_dns):
     monkeypatch.delenv("CRAWLER_MAX_DOWNLOAD_MB", raising=False)
     assert run_doctor(monkeypatch, capsys, project_dir=tmp_path)["max_download_mb"] == 10

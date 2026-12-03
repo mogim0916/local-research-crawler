@@ -114,6 +114,21 @@ def test_http_refuses_missing_or_weak_token(service, token):
         create_http_app(replace(service.settings, bearer_token=token), service)
 
 
+def test_health_reports_the_configured_browser_setting(service):
+    for enabled in (False, True):
+        with TestClient(create_http_app(replace(service.settings, browser=enabled), service),
+                        base_url="http://localhost") as client:
+            assert client.get("/health", headers=AUTH).json()["dynamic_browser"] is enabled
+
+
+def test_mcp_instructions_describe_optional_rendering_news_and_compact_results(service):
+    text = build_mcp(service).instructions
+    assert "optional and off by default" in text and "CRAWLER_BROWSER" in text
+    assert "monitor_news" in text
+    assert 'detail="full"' in text and "KCI" in text
+    assert "dynamic JS pages are not supported" not in text
+
+
 def test_rest_reads_scrapes_and_returns_archive(service):
     with TestClient(
         create_http_app(service.settings, service), base_url="http://localhost"

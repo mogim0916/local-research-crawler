@@ -1,7 +1,9 @@
 """Bounded, transparent scholarly metadata search across independent providers.
 
-No query-language model or inferred subject classifier is used. A caller's
-explicit discipline changes source order; ordinary queries search broad sources.
+No query-language model or subject classifier is used. Routing follows the caller's
+explicit sources or discipline plus two stated, mechanical signals: Hangul in the
+query (adds KCI, drops arXiv) and a short fixed list of clinical terms (adds Europe PMC
+and PubMed). The routing reason always says which signal applied.
 Full-text locations are discovery metadata, never a claim that content was read.
 """
 
@@ -24,13 +26,31 @@ from .metadata_cache import MetadataCache
 from .research import ArxivSearch, _prepare_query
 
 
-KNOWN_SOURCES = ("crossref", "openalex", "europepmc", "arxiv", "pubmed")
-_DEFAULT_SOURCES = ("crossref", "openalex", "europepmc", "arxiv")
-_STEM = {"computer_science", "mathematics", "physics", "engineering", "chemistry",
+KNOWN_SOURCES = ("crossref", "openalex", "europepmc", "arxiv", "pubmed", "semanticscholar", "eric", "kci")
+_DEFAULT_SOURCES = ("crossref", "openalex", "semanticscholar")
+_STEM = {"computer_science", "mathematics", "physics", "statistics", "engineering", "chemistry",
          "natural_sciences", "stem"}
+# STEM fields whose literature lives on arXiv / in life-science indexes.
+_ARXIV_FIELDS = _STEM - {"chemistry"}
+_STEM_LIFE_SCIENCE = {"chemistry", "natural_sciences", "stem"}
 _BIOMEDICAL = {"medicine", "biomedicine", "biomedical", "biology", "health", "life_sciences"}
+# Whole-word clinical vocabulary that adds Europe PMC and PubMed to broad routing.
+_CLINICAL_TERMS = frozenset({
+    "patient", "patients", "clinical", "clinic", "disease", "diseases", "cancer", "tumor", "tumour",
+    "therapy", "therapeutic", "trial", "trials", "randomized", "randomised", "vaccine", "vaccines",
+    "vaccination", "drug", "drugs", "dose", "diagnosis", "diagnostic", "syndrome", "mortality",
+    "surgery", "infection", "infections", "covid", "sars-cov-2", "diabetes", "hypertension",
+    "alzheimer", "dementia", "stroke", "pharmacological", "epidemiology", "epidemiological",
+    "cohort", "symptoms", "disorder", "psychiatric", "neuroimaging", "fmri", "gene", "genes",
+    "genome", "genomic", "protein", "proteins", "cell", "cells", "antibody", "antibodies",
+})
+_HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
+# Providers that take an optional key and the Settings attribute that holds it.
+_KEY_SETTINGS = {"openalex": "openalex_api_key", "semanticscholar": "semantic_scholar_api_key",
+                 "kci": "kci_api_key"}
 _BROAD = {"auto", "general", "multidisciplinary", "social_sciences", "humanities",
           "education", "philosophy", "psychology", "economics", "linguistics", "writing_language"}
+_LIFE_SCIENCE_BROAD = {"psychology"}
 _DISCIPLINE_ALIASES = {
     "psychology_and_cognitive_science": "psychology",
     "mathematics_and_statistics": "mathematics",
@@ -691,8 +711,11 @@ class ScholarlySearch:
 
     def _default_providers(self, fetcher):
         from .providers.crossref import CrossrefProvider
+        from .providers.eric import EricProvider
+        from .providers.kci import KciProvider
         from .providers.openalex import OpenAlexProvider
         from .providers.pubmed import EuropePMCProvider, PubMedProvider
+        from .providers.semantic_scholar import SemanticScholarProvider
 
         email = getattr(self.settings, "scholarly_contact_email", "")
         return {
@@ -701,6 +724,10 @@ class ScholarlySearch:
             "openalex": OpenAlexProvider(fetcher, api_key=getattr(self.settings, "openalex_api_key", "")),
             "europepmc": EuropePMCProvider(fetcher),
             "pubmed": PubMedProvider(fetcher, email=email),
+            "semanticscholar": SemanticScholarProvider(
+                fetcher, api_key=getattr(self.settings, "semantic_scholar_api_key", "")),
+            "eric": EricProvider(fetcher),
+            "kci": KciProvider(fetcher, api_key=getattr(self.settings, "kci_api_key", "")),
         }
 
     @staticmethod
@@ -717,34 +744,66 @@ class ScholarlySearch:
                 names.append(source.lower())
         return names
 
-    def _routing(self, sources, discipline):
+    def _routing(self, sources, discipline, query: str | None = None):
         requested_discipline = discipline
         if isinstance(discipline, str):
             discipline = _DISCIPLINE_ALIASES.get(discipline, discipline)
         if not isinstance(discipline, str) or discipline not in _BROAD | _STEM | _BIOMEDICAL:
             raise ValueError("Unknown discipline; use auto, a broad field, STEM field, or medicine.")
         explicit = self._source_names(sources)
+        hangul = bool(query and _HANGUL.search(query))
+        inferred = False
+        clinical = sorted({word for word in re.findall(r"[a-z][a-z0-9-]*", (query or "").lower())
+                           if word in _CLINICAL_TERMS})
         if explicit is not None:
             selected = explicit
             reason = "Explicit source order supplied by caller."
-        elif discipline in _STEM:
-            selected = ["arxiv", "crossref", "openalex", "europepmc"]
-            reason = "Caller-selected STEM discipline prioritizes arXiv; broad indexes remain included."
         elif discipline in _BIOMEDICAL:
-            selected = ["pubmed", "europepmc", "crossref", "openalex", "arxiv"]
+            selected = ["pubmed", "europepmc", "crossref", "openalex", "semanticscholar"]
             reason = "Caller-selected biomedical discipline prioritizes PubMed and Europe PMC."
+        elif discipline in _STEM:
+            selected = ["arxiv"] if discipline in _ARXIV_FIELDS else []
+            selected += ["crossref", "openalex", "semanticscholar"]
+            reason = ("Caller-selected STEM discipline adds arXiv; broad indexes remain included."
+                      if selected[0] == "arxiv" else
+                      "Caller-selected STEM discipline; broad indexes searched.")
+            if discipline in _STEM_LIFE_SCIENCE:
+                selected += ["europepmc"]
+                reason += " Europe PMC added for life-science overlap."
         else:
             selected = list(_DEFAULT_SOURCES)
-            reason = "Broad default coverage; no subject inferred from query keywords."
+            reason = "Broad coverage: Crossref, OpenAlex and Semantic Scholar."
+            if discipline in _LIFE_SCIENCE_BROAD:
+                selected += ["europepmc", "pubmed"]
+                reason += " Psychology adds Europe PMC and PubMed."
+            elif clinical:
+                inferred = True
+                selected += ["europepmc", "pubmed"]
+                reason += (" Clinical terms in the query ("
+                           + ", ".join(clinical[:4]) + ") add Europe PMC and PubMed.")
+            if discipline == "education":
+                selected += ["eric"]
+                reason += " Education adds ERIC."
+        if explicit is None and hangul:
+            before = list(selected)
+            selected = [name for name in selected if name != "arxiv"]
+            selected = ["kci"] + [name for name in selected if name != "kci"]
+            kci_key = getattr(self.settings, "kci_api_key", "")
+            reason += (" Korean (Hangul) query: KCI first"
+                       + ("" if kci_key else " (unconfigured: no KCI_API_KEY, so it is reported but not searched)")
+                       + ("; arXiv dropped" if "arxiv" in before else "")
+                       + "; Crossref and OpenAlex kept.")
         return {"discipline": discipline, "requested_discipline": requested_discipline,
                 "selected_sources": selected,
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
-                "reason": reason, "keyword_inference": False,
+                "reason": reason, "keyword_inference": inferred,
+                "language_signal": "hangul" if explicit is None and hangul else None,
                 "ranking": "cross-source relevance fusion"}
 
     def _safe_error(self, exc: Exception) -> str:
         text = str(exc)
-        for attr in ("openalex_api_key", "scholarly_contact_email", "bearer_token"):
+        for attr in ("openalex_api_key", "semantic_scholar_api_key", "kci_api_key",
+                     "scholarly_contact_email", "bearer_token"):
             value = getattr(self.settings, attr, "")
             if value:
                 text = text.replace(value, "[redacted]")
@@ -763,9 +822,14 @@ class ScholarlySearch:
     async def _call(self, source, operation, query, *, options=None, supported=True, refresh=False):
         status = {"source": source, "attempted": False, "status": "unsupported",
                   "result_count": 0, "accepted_count": 0}
-        if source == "openalex":
-            configured = bool(getattr(self.settings, "openalex_api_key", ""))
-            status.update(configured=configured, auth_mode="api_key" if configured else "anonymous")
+        if source in _KEY_SETTINGS:
+            configured = bool(getattr(self.settings, _KEY_SETTINGS[source], ""))
+            declared = getattr(self.providers.get(source), "auth_mode", None)
+            fallback = "api_key" if configured else "unconfigured" if source == "kci" else "anonymous"
+            status.update(configured=configured,
+                          auth_mode=declared if isinstance(declared, str) else fallback)
+        elif isinstance(getattr(self.providers.get(source), "auth_mode", None), str):
+            status["auth_mode"] = self.providers[source].auth_mode
         if not supported:
             status["message"] = "This provider does not resolve the supplied identifier type."
             return [], status, []
@@ -823,13 +887,24 @@ class ScholarlySearch:
             provided_status = response.get("status")
             if response.get("errors"):
                 status["errors"] = self._safe_detail(response["errors"])
-                provided_status = "error"
+                if provided_status not in {"unconfigured", "not_configured"}:
+                    provided_status = "error"
             if provided_status in {"unconfigured", "not_configured", "unavailable", "error", "partial"}:
                 status["status"] = "partial" if records else provided_status
+                if provided_status in {"unconfigured", "not_configured"} and not records:
+                    status["attempted"] = False  # the provider made no request
+                    hint = response.get("error") or (warnings[0].split(": ", 1)[-1] if warnings else "")
+                    if hint:
+                        status["message"] = self._safe_error(ValueError(str(hint)))
                 if response.get("error"):
                     status["error"] = self._safe_error(ValueError(str(response["error"])))
                 if isinstance(response.get("error_code"), str):
                     status["error_code"] = response["error_code"][:40]
+                else:
+                    first = next((e for e in status.get("errors", []) if isinstance(e, dict)
+                                  and isinstance(e.get("code"), str)), None)
+                    if first:
+                        status["error_code"] = first["code"][:40]
             else:
                 status["status"] = "partial" if records and warnings else "ok" if records else "empty"
             if response.get("attribution"):
@@ -944,7 +1019,7 @@ class ScholarlySearch:
             raise ValueError("open_access_only must be a boolean.")
         if not isinstance(refresh, bool):
             raise ValueError("refresh must be a boolean.")
-        routing = self._routing(sources, discipline)
+        routing = self._routing(sources, discipline, query.strip())
         base = {"year_from": year_from, "year_to": year_to, "open_access_only": open_access_only}
 
         def options(source):

@@ -857,3 +857,179 @@ async def test_sec_network_failure_does_not_retain_contact_in_exception_chain():
                                         contact_email="test-operator@research.example")
     assert error.value.__context__ is None and error.value.__cause__ is None
     assert "test-operator" not in str(error.value)
+
+
+S2_PREFIX = "https://api.semanticscholar.org/graph/v1/"
+S2_URL = S2_PREFIX + "paper/search?query=working+memory&limit=5"
+
+
+async def keyed(fetcher, url=S2_URL, **overrides):
+    arguments = {"header_name": "x-api-key", "header_value": "s2-test-secret", "scope_prefix": S2_PREFIX}
+    arguments.update(overrides)
+    return await fetcher.fetch_api_keyed(url, **arguments)
+
+
+@pytest.mark.asyncio
+async def test_keyed_api_sends_key_only_in_its_header_and_pins_dns():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=b'{}')
+
+    async with make_fetcher(handler) as fetcher:
+        result = await keyed(fetcher)
+        await fetcher.fetch(S2_URL, respect_robots=False, scope_prefix=S2_PREFIX)
+    first, second = requests
+    assert first.headers["x-api-key"] == "s2-test-secret"
+    assert first.url.host == PUBLIC_IP and first.headers["host"] == "api.semanticscholar.org"
+    assert first.extensions["sni_hostname"] == "api.semanticscholar.org"
+    assert "authorization" not in first.headers
+    assert "s2-test-secret" not in str(first.url) and "s2-test-secret" not in result.url
+    assert "x-api-key" not in second.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [
+    "http://api.semanticscholar.org/graph/v1/paper/search?query=a",
+    "https://api.semanticscholar.org:8443/graph/v1/paper/search?query=a",
+    "https://api.semanticscholar.org.evil.example/graph/v1/paper/search?query=a",
+    "https://evil.example/graph/v1/paper/search?query=a",
+    "https://user:pw@api.semanticscholar.org/graph/v1/paper/search?query=a",
+    "https://api.semanticscholar.org/graph/v2/paper/search?query=a",
+    "https://api.semanticscholar.org/graph/v1",
+    "https://api.semanticscholar.org/graph/v1/",
+    "https://api.semanticscholar.org/graph/v1/../v2/x",
+    "https://api.semanticscholar.org/graph/v1/%252e%252e/v2/x",
+    "https://api.semanticscholar.org/graph/v1/paper/%5csecret",
+    "https://api.semanticscholar.org/graph/v1/paper/%250aheader",
+    "https://api.semanticscholar.org/graph/v1/paper/search?api_key=s2-test-secret",
+    "https://api.semanticscholar.org/graph/v1/paper/search?%2561pi_key=s2-test-secret",
+    "https://api.semanticscholar.org/graph/v1/paper/search?KEY=s2-test-secret",
+    "https://api.semanticscholar.org/graph/v1/paper/search?x-api-key=s2-test-secret",
+])
+async def test_keyed_api_rejects_other_origins_paths_and_key_like_queries_before_any_request(url):
+    requests = []
+    async with make_fetcher(lambda request: requests.append(request)) as fetcher:
+        with pytest.raises(CrawlerNetworkError) as error:
+            await keyed(fetcher, url)
+    assert requests == []
+    assert "s2-test-secret" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", [
+    "https://api.openalex.org/works", "https://api.semanticscholar.org/", "https://api.semanticscholar.org/graph/",
+    "http://api.semanticscholar.org/graph/v1/", "https://api.semanticscholar.org/graph/v1/?a=b",
+    "https://evil.example/graph/v1/",
+])
+async def test_keyed_api_requires_a_scope_from_the_fixed_table(prefix):
+    requests = []
+    async with make_fetcher(lambda request: requests.append(request)) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="fixed official API scopes"):
+            await keyed(fetcher, "https://api.openalex.org/works" if "openalex" in prefix else S2_URL,
+                        scope_prefix=prefix)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Authorization", "X-Api-Key2", "x-api-key\r\nX: y", "cookie", "", "Host"])
+async def test_keyed_api_rejects_any_other_header_name(name):
+    requests = []
+    async with make_fetcher(lambda request: requests.append(request)) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="does not accept the requested key header") as error:
+            await keyed(fetcher, header_name=name)
+    assert requests == []
+    assert "s2-test-secret" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [
+    "", "has space", "tab\there", "line\r\nX-Evil: 1", "non-ascii-é", "١٢٣", "a" * 1025, "semi;colon",
+    None, 123,
+])
+async def test_keyed_api_rejects_non_token_values(value):
+    requests = []
+    async with make_fetcher(lambda request: requests.append(request)) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="plain ASCII token") as error:
+            await keyed(fetcher, header_value=value)
+    assert requests == []
+    if isinstance(value, str) and value:
+        assert value not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("destination", [
+    "/graph/v1/paper/x", "https://api.semanticscholar.org/graph/v1/paper/x", "https://evil.example/collect",
+])
+async def test_keyed_api_never_follows_redirects(destination):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(302, headers={"location": destination})
+
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="redirects are disabled") as error:
+            await keyed(fetcher)
+    assert len(requests) == 1
+    assert error.value.status_code == 302
+    assert "s2-test-secret" not in str(error.value) and "s2-test-secret" not in error.value.url
+
+
+@pytest.mark.asyncio
+async def test_keyed_api_http_errors_carry_status_but_never_the_key():
+    def handler(request):
+        return httpx.Response(429, text="echo s2-test-secret")
+
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="HTTP 429") as error:
+            await keyed(fetcher)
+    assert error.value.status_code == 429
+    assert "s2-test-secret" not in str(error.value) and "s2-test-secret" not in error.value.url
+
+
+@pytest.mark.asyncio
+async def test_keyed_api_key_not_retained_in_network_error_chain():
+    def handler(request):
+        raise httpx.ConnectError("remote error echoed s2-test-secret", request=request)
+
+    async with make_fetcher(handler) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="ConnectError") as error:
+            await keyed(fetcher)
+    assert "s2-test-secret" not in str(error.value)
+    assert error.value.__cause__ is None and error.value.__context__ is None
+
+
+@pytest.mark.asyncio
+async def test_keyed_api_timeout_closed_state_and_private_dns():
+    requests = []
+
+    async def slow(request):
+        await asyncio.sleep(0.1)
+        return httpx.Response(200, text="too late")
+
+    fetcher = make_fetcher(slow, timeout=0.01)
+    with pytest.raises(CrawlerNetworkError, match="total time limit") as error:
+        await keyed(fetcher)
+    assert error.value.__context__ is None and error.value.__cause__ is None
+    await fetcher.aclose()
+    with pytest.raises(CrawlerNetworkError, match="closed"):
+        await keyed(fetcher)
+
+    async def private_resolver(host, port):
+        return ["127.0.0.1"]
+
+    async with make_fetcher(lambda request: requests.append(request), resolver=private_resolver) as other:
+        with pytest.raises(CrawlerNetworkError, match="non-public"):
+            await keyed(other)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_existing_openalex_api_route_still_rejects_the_key_header_scope():
+    requests = []
+    async with make_fetcher(lambda request: requests.append(request)) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="Only the HTTPS OpenAlex works API"):
+            await fetcher.fetch_api(S2_URL, authorization="Bearer test-secret")
+    assert requests == []

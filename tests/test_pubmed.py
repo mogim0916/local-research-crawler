@@ -398,6 +398,24 @@ async def test_epmc_does_not_invent_publisher_from_journal():
     assert result["results"][0]["publisher"] is None
 
 
+@pytest.mark.asyncio
+async def test_epmc_cited_by_count_and_journal_venue_are_mapped_for_ranking():
+    response = epmc_response(
+        epmc_item(citedByCount=1234, journalInfo={"journal": {"title": "Journal of memory"}}),
+        epmc_item("54321", doi="10.1234/other", citedByCount=0),
+        epmc_item("11111", doi="10.1234/bad", citedByCount="12"),
+        epmc_item("22222", doi="10.1234/bool", citedByCount=True),
+        epmc_item("33333", doi="10.1234/neg", citedByCount=-4),
+    )
+    result = await EuropePMCProvider(FakeFetcher(lambda _: response)).search("memory")
+    first, zero, text, boolean, negative = result["results"]
+    assert first["cited_by"] == 1234 and first["venue"] == "Journal of memory"
+    assert zero["cited_by"] == 0
+    for record in (text, boolean, negative):
+        assert "cited_by" not in record  # unknown is not zero
+    assert "venue" not in text
+
+
 def _gate(cooldown=60.0, clock=None):
     return pubmed._RequestGate(0.0, cooldown=cooldown, clock=clock or FakeClock())
 
