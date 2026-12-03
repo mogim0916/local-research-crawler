@@ -1,0 +1,139 @@
+{
+  "discipline": "writing_language",
+  "reviewer_notes": "Researchers in writing, linguistics and language education need the canonical debate papers (mostly in paywalled Wiley/Elsevier/OUP/Taylor & Francis applied-linguistics journals) surfaced next to fast-moving 2023+ work on AI and writing, with linguistics kept apart from CS/NLP and software noise. They also need Korean KCI literature found by its Korean title and read in Hangul full text, and honest reporting when a key work is closed rather than an abstract passed off as full text.",
+  "topic_queries": [
+    {
+      "id": "lang-q1",
+      "query": "written corrective feedback L2 writing accuracy",
+      "language": "en",
+      "intent": "Find the core studies and syntheses on whether teacher written corrective feedback (grammar correction) improves second-language writers' accuracy, including the Truscott-Ferris debate and later experiments and meta-analyses.",
+      "relevance_rubric": {
+        "2": "Directly studies, reviews or argues about the effect of written corrective feedback or error correction on L2/ESL/EFL writing (accuracy, uptake, feedback types such as direct/indirect/metalinguistic).",
+        "1": "Related background: feedback in L2 writing more broadly (peer feedback, automated writing evaluation, teacher feedback on content), oral corrective feedback, or L1 writing feedback.",
+        "0": "Off-topic: feedback in other senses (control systems, neural networks, customer feedback) or unrelated language/writing topics."
+      },
+      "landmarks": [
+        {"title": "The Case Against Grammar Correction in L2 Writing Classes", "first_author": "Truscott", "year": 1996, "doi": "10.1111/j.1467-1770.1996.tb01238.x", "verified": true},
+        {"title": "The case for grammar correction in L2 writing classes: A response to Truscott (1996)", "first_author": "Ferris", "year": 1999, "doi": "10.1016/S1060-3743(99)80110-6", "verified": true},
+        {"title": "The effect of different types of corrective feedback on ESL student writing", "first_author": "Bitchener", "year": 2005, "doi": "10.1016/j.jslw.2005.08.001", "verified": true},
+        {"title": "The Efficacy of Written Corrective Feedback in Improving L2 Written Accuracy: A Meta-Analysis", "first_author": "Kang", "year": 2015, "doi": "10.1111/modl.12189", "verified": true}
+      ]
+    },
+    {
+      "id": "lang-q2",
+      "query": "dependency length minimization word order",
+      "language": "en",
+      "intent": "Find theoretical and corpus/typological work on whether languages and speakers minimize the linear distance between syntactically related words (dependency locality), and how this shapes word order and processing difficulty.",
+      "relevance_rubric": {
+        "2": "Directly about dependency length/distance minimization or dependency locality in human language: cross-linguistic treebank studies, processing-cost theories (locality, DLT), or word-order explanations based on dependency length.",
+        "1": "Related background: word-order typology, sentence-processing complexity (surprisal, memory-based parsing), dependency grammar/treebank resources, efficiency-based explanations of language structure.",
+        "0": "Off-topic: software/package dependencies, statistical dependence, long-range dependencies in neural networks or time series without a human-language syntax focus."
+      },
+      "landmarks": [
+        {"title": "Linguistic complexity: locality of syntactic dependencies", "first_author": "Gibson", "year": 1998, "doi": "10.1016/S0010-0277(98)00034-1", "verified": true},
+        {"title": "Dependency Distance as a Metric of Language Comprehension Difficulty", "first_author": "Liu", "year": 2008, "doi": "10.17791/jcs.2008.9.2.159", "verified": true},
+        {"title": "Large-scale evidence of dependency length minimization in 37 languages", "first_author": "Futrell", "year": 2015, "doi": "10.1073/pnas.1502134112", "verified": true},
+        {"title": "Minimizing Syntactic Dependency Lengths: Typological/Cognitive Universal?", "first_author": "Temperley", "year": 2018, "doi": "10.1146/annurev-linguistics-011817-045617", "verified": true}
+      ]
+    },
+    {
+      "id": "lang-q3",
+      "query": "ChatGPT second language writing",
+      "language": "en",
+      "intent": "Find recent (2023+) empirical and position papers on how generative AI such as ChatGPT affects second-language writing, its teaching and assessment, including equity issues such as AI-text detectors misjudging non-native writers.",
+      "relevance_rubric": {
+        "2": "Directly addresses ChatGPT/large language models/generative AI in L2 or EFL/ESL writing: classroom use, feedback, assessment, authorship and integrity, or detection of AI text in learner writing.",
+        "1": "Related: generative AI in education or academic writing generally (not L2-specific), automated writing evaluation tools, or earlier AI writing assistants such as Grammarly.",
+        "0": "Off-topic: LLM engineering, benchmarks or applications unrelated to writing or language learning, or general L2 writing without any AI component."
+      },
+      "landmarks": [
+        {"title": "Using ChatGPT for second language writing: Pitfalls and potentials", "first_author": "Barrot", "year": 2023, "doi": "10.1016/j.asw.2023.100745", "verified": true},
+        {"title": "Collaborating with ChatGPT in argumentative writing classrooms", "first_author": "Su", "year": 2023, "doi": "10.1016/j.asw.2023.100752", "verified": true},
+        {"title": "The affordances and contradictions of AI-generated text for writers of English as a second or foreign language", "first_author": "Warschauer", "year": 2023, "doi": "10.1016/j.jslw.2023.101071", "verified": true},
+        {"title": "GPT detectors are biased against non-native English writers", "first_author": "Liang", "year": 2023, "doi": "10.1016/j.patter.2023.100779", "verified": true}
+      ]
+    },
+    {
+      "id": "lang-q4",
+      "query": "translanguaging pedagogy",
+      "language": "en",
+      "intent": "Find the theoretical foundations and the main debate around translanguaging as a theory of language and as a classroom pedagogy for bilingual and multilingual learners.",
+      "relevance_rubric": {
+        "2": "Directly theorizes, critiques or studies translanguaging (or closely allied codemeshing) as a theory of language or as pedagogy in bilingual/multilingual education or academic writing.",
+        "1": "Related: code-switching, bilingual education, plurilingualism, heritage-language or multilingual classroom studies that do not frame themselves around translanguaging.",
+        "0": "Off-topic: machine translation, translation studies without a pedagogy/bilingualism focus, or unrelated education topics."
+      },
+      "landmarks": [
+        {"title": "Translanguaging: Language, Bilingualism and Education", "first_author": "García", "year": 2014, "doi": "10.1057/9781137385765", "verified": true},
+        {"title": "Clarifying translanguaging and deconstructing named languages: A perspective from linguistics", "first_author": "Otheguy", "year": 2015, "doi": "10.1515/applirev-2015-0014", "verified": true},
+        {"title": "Translanguaging as a Practical Theory of Language", "first_author": "Li Wei", "year": 2018, "doi": "10.1093/applin/amx039", "verified": true},
+        {"title": "Codemeshing in Academic Writing: Identifying Teachable Strategies of Translanguaging", "first_author": "Canagarajah", "year": 2011, "doi": "10.1111/j.1540-4781.2011.01207.x", "verified": true}
+      ]
+    },
+    {
+      "id": "lang-q5",
+      "query": "학문 목적 한국어 쓰기",
+      "language": "ko",
+      "intent": "국내 대학의 외국인 유학생을 위한 학문 목적 한국어(KAP) 쓰기 교육에 관한 한국어 논문(교육 방안, 전공별 작문 과제 분석, 연구 동향)을 찾는다.",
+      "relevance_rubric": {
+        "2": "학문 목적 한국어 학습자(외국인 유학생·대학원생)의 쓰기·보고서·학술적 글쓰기의 교육, 과제, 평가, 학습자 텍스트 분석을 직접 다룬다.",
+        "1": "관련 배경: 학문 목적 한국어 교육과정이나 어휘·읽기 등 쓰기 외 영역, 일반 목적 한국어 쓰기 교육, 한국인 대학생 대상 대학 글쓰기, 영어 EAP 쓰기 연구.",
+        "0": "무관: 학문 목적이나 쓰기와 관계없는 한국어학·문학 연구, 또는 다른 분야 자료."
+      },
+      "landmarks": [
+        {"title": "내용 지식 구성을 위한 학문 목적 한국어 쓰기 교육 방안", "first_author": "김정숙", "year": 2009, "doi": "10.18209/iakle.2009.20.1.23", "verified": true},
+        {"title": "학문 목적 한국어 학습자를 위한 경영학 전공의 작문 과제 유형 조사 연구", "first_author": "최은지", "year": 2009, "doi": "10.18209/iakle.2009.20.2.281", "verified": true},
+        {"title": "학문 목적 한국어 쓰기 교육 연구 동향 분석", "first_author": "서아람", "year": 2019, "doi": "10.16933/sfle.2019.33.4.83", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "lang-f1", "doi": "10.1371/journal.pone.0008559", "title": "Language Structure Is Partly Determined by Social Structure", "year": 2010,
+     "publisher": "Public Library of Science", "oa_status": "gold",
+     "expected": "readable", "why": "PLOS gold OA linguistics article; baseline structured full text whose regression results, tables and language counts must come through unaltered."},
+    {"id": "lang-f2", "doi": "10.3389/fpsyg.2016.01116", "title": "How Many Words Do We Know? Practical Estimates of Vocabulary Size Dependent on Word Definition, the Degree of Language Input and the Participant's Age", "year": 2016,
+     "publisher": "Frontiers Media", "oa_status": "gold",
+     "expected": "readable", "why": "Frontiers gold OA vocabulary-size study used in language education; tests Frontiers HTML/PDF extraction with many numerical estimates and tables."},
+    {"id": "lang-f3", "doi": "10.18653/v1/2020.acl-main.463", "title": "Climbing towards NLU: On Meaning, Form, and Understanding in the Age of Data", "year": 2020,
+     "publisher": "null in OpenAlex (Association for Computational Linguistics; ACL Anthology)", "oa_status": "bronze",
+     "expected": "readable", "why": "Conference paper on the ACL Anthology, a non-journal open host with a two-column PDF and numbered linguistic examples; tests resolving an ACL DOI to its PDF and parsing two-column layout."},
+    {"id": "lang-f4", "doi": "10.17239/jowr-2008.01.01.1", "title": "Training writing skills: A cognitive developmental perspective", "year": 2008,
+     "publisher": "SIG Writing of EARLI", "oa_status": "diamond",
+     "expected": "readable", "why": "Diamond OA writing-research journal on a small OJS site, where the full text is behind an article/download link; tests an OJS download route for a core writing-studies text."},
+    {"id": "lang-f5", "doi": "10.16933/sfle.2019.33.4.83", "title": "학문 목적 한국어 쓰기 교육 연구 동향 분석", "year": 2019,
+     "publisher": "Institute of Foreign Language Education", "oa_status": "diamond",
+     "expected": "readable", "why": "Korean-language KCI paper whose DOI redirects to an http KCI landing page; tests Korean full-text acquisition and Hangul PDF extraction rather than returning only catalogue metadata."},
+    {"id": "lang-f6", "doi": "10.1093/applin/amx039", "title": "Translanguaging as a Practical Theory of Language", "year": 2018,
+     "publisher": "Oxford University Press", "oa_status": "hybrid",
+     "expected": "readable", "why": "Hybrid OA article at OUP whose publisher PDF URL returned 403 to a plain HTTP client in my check; tests whether the tool reaches a legal OA copy or reports the block honestly instead of passing off the abstract as full text."},
+    {"id": "lang-f7", "doi": "10.1073/pnas.1012551108", "title": "Word lengths are optimized for efficient communication", "year": 2011,
+     "publisher": "National Academy of Sciences", "oa_status": "green",
+     "expected": "readable", "why": "PNAS article with a green copy in PubMed Central (PMC3048148); tests the DOI-to-PMC fallback for a short, figure-heavy quantitative linguistics paper."},
+    {"id": "lang-f8", "doi": "10.1146/annurev-linguistics-032020-051035", "title": "Syntactic Structure from Deep Learning", "year": 2021,
+     "publisher": "Annual Reviews", "oa_status": "green",
+     "expected": "readable", "why": "Paywalled Annual Review of Linguistics article with an arXiv preprint (arXiv:2004.10827); tests the arXiv green route and labeling the text as a preprint, not the version of record."},
+    {"id": "lang-f9", "doi": "10.1075/ijcl.13.4.06ray", "title": "From key words to key semantic domains", "year": 2008,
+     "publisher": "John Benjamins Publishing Company", "oa_status": "green",
+     "expected": "readable", "why": "John Benjamins corpus-linguistics article with an author manuscript on Lancaster EPrints; tests institutional-repository retrieval and accepted-manuscript labeling."},
+    {"id": "lang-f10", "doi": "10.1016/j.lindif.2023.102274", "title": "ChatGPT for good? On opportunities and challenges of large language models for education", "year": 2023,
+     "publisher": "Elsevier BV", "oa_status": "green",
+     "expected": "readable", "why": "Elsevier-paywalled article on large language models in education and language learning, with a copy on LMU Munich's open-access repository; tests a European university repository PDF when the publisher is closed."},
+    {"id": "lang-f11", "doi": "10.1111/j.1467-1770.1996.tb01238.x", "title": "The Case Against Grammar Correction in L2 Writing Classes", "year": 1996,
+     "publisher": "Wiley", "oa_status": "closed",
+     "expected": "unavailable", "why": "Canonical, closed Wiley article with no OA location in OpenAlex; the tool must say the full text is unavailable, not return the abstract or a shadow-library copy as full text."},
+    {"id": "lang-f12", "doi": "10.1080/03075079812331380364", "title": "Student writing in higher education: An academic literacies approach", "year": 1998,
+     "publisher": "Routledge", "oa_status": "closed",
+     "expected": "unavailable", "why": "Closed Taylor & Francis (Routledge) classic of academic-literacies research; tests an honest 'unavailable' result on a second paywall platform."}
+  ],
+  "learning_pages": [
+    {"id": "lang-p1", "url": "https://wals.info/chapter/81", "kind": "encyclopedia",
+     "why": "WALS Online chapter by Dryer on the order of subject, object and verb, an authoritative typology reference. A reader needs the prose, numbered examples and value counts, not just the interactive map.",
+     "likely_js_rendered": false},
+    {"id": "lang-p2", "url": "https://writingcenter.unc.edu/tips-and-tools/argument/", "kind": "lecture notes",
+     "why": "UNC Chapel Hill Writing Center handout on academic argument (claims, evidence, counterargument); a reader needs the full handout body without site navigation or menus.",
+     "likely_js_rendered": false},
+    {"id": "lang-p3", "url": "https://www.kmooc.kr/view/course/detail/20688", "kind": "Korean university/K-MOOC",
+     "why": "K-MOOC course page from Kyung Hee University, '디지털 환경에서의 한국어 의사소통'. A reader needs the Korean course description, learning goals, assessment scheme and weekly syllabus extracted cleanly from a large portal page.",
+     "likely_js_rendered": false}
+  ]
+}

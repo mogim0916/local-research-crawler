@@ -1,0 +1,143 @@
+{
+  "discipline": "mathematics",
+  "reviewer_notes": "Mathematicians and statisticians need the canonical paper (very often an arXiv version) rather than dozens of applied papers that merely use a method, clear labelling of preprint versus version of record, and full text in which formulas, theorem statements and notation survive extraction. Search must resist homonyms (conformal field theory, transport logistics, 'prime' in other senses), and Korean-language statistics journals (응용통계연구, 한국데이터정보과학회지 on KoreaScience/KCI) must be findable by their Korean titles even though Crossref/OpenAlex carry only English titles.",
+  "topic_queries": [
+    {
+      "id": "math-q1",
+      "query": "bounded gaps between primes",
+      "language": "en",
+      "intent": "Find the breakthrough results and sieve methods on bounded gaps between consecutive primes (Goldston-Pintz-Yildirim, Zhang, Maynard-Tao, Polymath8).",
+      "relevance_rubric": {
+        "2": "Research or expository work directly on small or bounded gaps between primes, prime k-tuples via the GPY or Maynard-Selberg sieve, or Polymath8 improvements of the bound.",
+        "1": "Related analytic number theory background: sieve theory in general, Bombieri-Vinogradov or Elliott-Halberstam type equidistribution, twin prime conjecture, large gaps between primes, primes in arithmetic progressions.",
+        "0": "Off-topic: cryptographic or algorithmic uses of primes (prime generation, RSA), popular news without mathematical content, or unrelated senses of 'prime' or 'gap'."
+      },
+      "landmarks": [
+        {"title": "Primes in tuples I", "first_author": "Goldston", "year": 2009, "doi": "10.4007/annals.2009.170.819", "verified": true},
+        {"title": "Bounded gaps between primes", "first_author": "Zhang", "year": 2014, "doi": "10.4007/annals.2014.179.3.7", "verified": true},
+        {"title": "Small gaps between primes", "first_author": "Maynard", "year": 2015, "doi": "10.4007/annals.2015.181.1.7", "verified": true},
+        {"title": "Variants of the Selberg sieve, and bounded intervals containing many primes", "first_author": "Polymath", "year": 2014, "doi": "10.1186/s40687-014-0012-7", "verified": true}
+      ]
+    },
+    {
+      "id": "math-q2",
+      "query": "false discovery rate multiple testing",
+      "language": "en",
+      "intent": "Find the methodological literature on controlling the false discovery rate (Benjamini-Hochberg, dependence, q-values, knockoffs), not applied studies that merely apply a BH correction.",
+      "relevance_rubric": {
+        "2": "Proposes, analyses or reviews FDR-controlling procedures or their theory (BH, Benjamini-Yekutieli, Storey q-value/adaptive FDR, local fdr, knockoffs, online FDR).",
+        "1": "Related multiple-comparison methodology or tutorials (FWER, Bonferroni/Holm, p-value combination, empirical Bayes testing, selective inference).",
+        "0": "Applied papers (genomics, neuroimaging, ecology, etc.) that only use an FDR correction, or unrelated senses of 'false discovery'."
+      },
+      "landmarks": [
+        {"title": "Controlling the False Discovery Rate: A Practical and Powerful Approach to Multiple Testing", "first_author": "Benjamini", "year": 1995, "doi": "10.1111/j.2517-6161.1995.tb02031.x", "verified": true},
+        {"title": "The control of the false discovery rate in multiple testing under dependency", "first_author": "Benjamini", "year": 2001, "doi": "10.1214/aos/1013699998", "verified": true},
+        {"title": "A Direct Approach to False Discovery Rates", "first_author": "Storey", "year": 2002, "doi": "10.1111/1467-9868.00346", "verified": true},
+        {"title": "Controlling the false discovery rate via knockoffs", "first_author": "Barber", "year": 2015, "doi": "10.1214/15-aos1337", "verified": true}
+      ]
+    },
+    {
+      "id": "math-q3",
+      "query": "optimal transport Wasserstein",
+      "language": "en",
+      "intent": "Find the foundational theory of optimal transport and Wasserstein distances (Brenier map, Wasserstein gradient flows, Villani) and its computational branch.",
+      "relevance_rubric": {
+        "2": "Mathematical theory or computation of optimal transport or Wasserstein distances: Monge-Kantorovich problem, Brenier/McCann maps, Wasserstein gradient flows (JKO), entropic/Sinkhorn OT, displacement convexity.",
+        "1": "Work that uses OT/Wasserstein metrics substantively (Wasserstein GANs, statistics on Wasserstein space, domain adaptation) or related analysis/PDE background (Monge-Ampere, Fokker-Planck).",
+        "0": "Logistics, traffic or supply-chain 'optimal transport' planning, physical transport phenomena, or other unrelated work."
+      },
+      "landmarks": [
+        {"title": "Polar factorization and monotone rearrangement of vector-valued functions", "first_author": "Brenier", "year": 1991, "doi": "10.1002/cpa.3160440402", "verified": true},
+        {"title": "The Variational Formulation of the Fokker-Planck Equation", "first_author": "Jordan", "year": 1998, "doi": "10.1137/s0036141096303359", "verified": true},
+        {"title": "Optimal Transport: Old and New", "first_author": "Villani", "year": 2009, "doi": "10.1007/978-3-540-71050-9", "verified": true},
+        {"title": "Computational Optimal Transport with Applications to Data Sciences", "first_author": "Peyré", "year": 2019, "doi": "10.1561/2200000073", "verified": true}
+      ]
+    },
+    {
+      "id": "math-q4",
+      "query": "conformal prediction distribution-free",
+      "language": "en",
+      "intent": "Find the theory and current (2018-2024) methodology of conformal prediction: finite-sample coverage guarantees, split/full conformal, and extensions beyond exchangeability.",
+      "relevance_rubric": {
+        "2": "Conformal prediction or distribution-free predictive inference methods, theory or surveys (full/split conformal, jackknife+, conformalized quantile regression, covariate shift, non-exchangeable data).",
+        "1": "Related uncertainty quantification (calibration, prediction intervals, bootstrap, Bayesian predictive inference) or applications that implement conformal prediction substantively.",
+        "0": "Unrelated senses of 'conformal' (conformal maps, conformal field theory, conformal geometry, conformal coatings) or generic machine learning without uncertainty quantification."
+      },
+      "landmarks": [
+        {"title": "Algorithmic Learning in a Random World", "first_author": "Vovk", "year": 2005, "doi": "10.1007/b106715", "verified": true},
+        {"title": "Distribution-Free Predictive Inference for Regression", "first_author": "Lei", "year": 2018, "doi": "10.1080/01621459.2017.1307116", "verified": true},
+        {"title": "Conformal Prediction: A Gentle Introduction", "first_author": "Angelopoulos", "year": 2023, "doi": "10.1561/2200000101", "verified": true},
+        {"title": "Conformal prediction beyond exchangeability", "first_author": "Barber", "year": 2023, "doi": "10.1214/23-aos2276", "verified": true}
+      ]
+    },
+    {
+      "id": "math-q5",
+      "query": "소지역 추정",
+      "language": "ko",
+      "intent": "Find Korean-language research on small area estimation (시군구 실업률, 지역 소득, 질병지도) with design-based, Fay-Herriot, hierarchical Bayes or spatial models, plus the international foundational paper.",
+      "relevance_rubric": {
+        "2": "소지역 추정 방법론 또는 응용: 직접·간접·합성·복합 추정량, Fay-Herriot/계층적 베이즈/공간·시공간 모형, 소지역 추정량의 MSE 추정 (Korean or international survey data).",
+        "1": "관련 표본조사·지역통계 배경: 가중치 보정, 결측 대체, 지역통계 작성 체계, 소지역 추정 틀이 없는 질병지도·공간통계.",
+        "0": "무관한 자료: 일반 지역개발·정책 논의, 다른 의미의 '소지역'(공학적 소면적, GIS 기술 자체), 통계적 추정과 무관한 글."
+      },
+      "landmarks": [
+        {"title": "Estimates of Income for Small Places: An Application of James-Stein Procedures to Census Data", "first_author": "Fay", "year": 1979, "doi": "10.1080/01621459.1979.10482505", "verified": true},
+        {"title": "Design-Based Small Area Estimation for the Korean Economically Active Population Survey", "title_ko": "시군구 실업자 총계 추정을 위한 설계기반 간접추정법", "first_author": "Jeong", "year": 2003, "doi": "10.5351/kjas.2003.16.1.001", "verified": true},
+        {"title": "Space Time Autoregressive Model for Small Area Estimation", "title_ko": "공간 시계열 모형을 이용한 소지역 추정", "first_author": "Kim", "year": 2005, "doi": "10.5351/kjas.2005.18.3.627", "verified": true},
+        {"title": "Small area estimations for disease mapping by using spatial model", "title_ko": "질병지도 작성을 위해 공간모형을 이용한 소지역 추정", "first_author": "An", "year": 2015, "doi": "10.7465/jkdi.2015.26.1.101", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "math-f1", "doi": "10.1038/s41586-021-04086-x", "title": "Advancing mathematics by guiding human intuition with AI", "year": 2021,
+     "publisher": "Nature Portfolio", "oa_status": "hybrid", "expected": "readable",
+     "why": "Publisher-hosted CC-BY article on nature.com (page loaded in the sandbox 2026-12-03 after a cookie redirect). Tests clean HTML article extraction from Springer Nature, including Methods and notation for knot invariants and Kazhdan-Lusztig polynomials, without cookie/redirect boilerplate."},
+    {"id": "math-f2", "doi": "10.19086/da.609", "title": "The Erdős discrepancy problem", "year": 2016,
+     "publisher": "Diamond Open Access Journals", "oa_status": "diamond", "expected": "readable",
+     "why": "Arxiv-overlay journal (Discrete Analysis); its PDF endpoint returned an empty application/pdf body in the sandbox, while the same paper is arXiv:1509.05363. Tests that an empty PDF is reported as a failure and the tool reaches the legitimate arXiv text with the combinatorial/analytic formulas intact (~29 pages)."},
+    {"id": "math-f3", "doi": "10.1136/bmj.b2393", "title": "Multiple imputation for missing data in epidemiological and clinical research: potential and pitfalls", "year": 2009,
+     "publisher": "BMJ", "oa_status": "hybrid", "expected": "readable",
+     "why": "Biostatistics methods paper; bmj.com answered 403 to a plain client but Europe PMC lists it as open access (PMC2714692). Tests the PubMed Central route and that a 403 landing page is not passed off as text."},
+    {"id": "math-f4", "doi": "10.1090/s0273-0979-2015-01480-1", "title": "Primes in intervals of bounded length", "year": 2015,
+     "publisher": "American Mathematical Society", "oa_status": "diamond", "expected": "readable",
+     "why": "Free-to-read AMS Bulletin survey (52 pages); the AMS PDF URL returned 403 to a plain client, and the author's version is arXiv:1410.8400. Tests AMS-hosted OA plus fallback, and preservation of dense displayed formulas in a long expository text."},
+    {"id": "math-f5", "doi": "10.1214/15-aos1337", "title": "Controlling the false discovery rate via knockoffs", "year": 2015,
+     "publisher": "Institute of Mathematical Statistics", "oa_status": "bronze", "expected": "readable",
+     "why": "Project Euclid free-to-read PDF, but Project Euclid served an Incapsula bot-challenge HTML page (1 KB) in the sandbox; arXiv:1404.5609 carries this DOI. Tests that a challenge page is never treated as the paper and that statistical theorems/algorithms survive extraction."},
+    {"id": "math-f6", "doi": "10.7465/jkdi.2015.26.1.101", "title": "Small area estimations for disease mapping by using spatial model (질병지도 작성을 위해 공간모형을 이용한 소지역 추정)", "year": 2015,
+     "publisher": "The Korean Data and Information Science Society (KDISS)", "oa_status": "bronze", "expected": "readable",
+     "why": "Korean-language KCI-journal article (9 pages, pdfTeX, extractable Korean text) at https://koreascience.kr/article/JAKO201506960268404.pdf. The DOI resolves to http://koreascience.or.kr, which did not resolve from the sandbox while koreascience.kr did. Tests Korean full-text extraction (Hangul, model formulas, tables) and honest network-failure reporting."},
+    {"id": "math-f7", "doi": "10.4007/annals.2015.181.1.7", "title": "Small gaps between primes", "year": 2015,
+     "publisher": "Princeton University", "oa_status": "bronze", "expected": "readable",
+     "why": "Annals of Mathematics is subscription; OpenAlex's bronze URL on annals.math.princeton.edu returned 404 (2026-12-03), but the author's preprint is arXiv:1311.4600. Tests recovery from a dead OA link to the legitimate green copy, and labelling it as the arXiv version rather than the version of record."},
+    {"id": "math-f8", "doi": "10.1080/01621459.2017.1307116", "title": "Distribution-Free Predictive Inference for Regression", "year": 2018,
+     "publisher": "Taylor & Francis", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at Taylor & Francis (JASA); green copy arXiv:1604.04173 (best_oa_url). Tests the standard paywalled-with-arXiv route and version labelling for a statistics methods paper."},
+    {"id": "math-f9", "doi": "10.1137/s0036141096303359", "title": "The Variational Formulation of the Fokker-Planck Equation", "year": 1998,
+     "publisher": "Society for Industrial and Applied Mathematics", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at SIAM; green copy is a 1996 CMU research report in the KiltHub (figshare) repository, DOI 10.1184/r1/6480020. The KiltHub landing page answered 202 with an empty body (probably a bot challenge) but the figshare file download works: a 27-page scanned report with an OCR text layer (~34k characters, OCR noise). Tests repository green copies, preprint-versus-published labelling, and warning about OCR-quality text without 'correcting' it."},
+    {"id": "math-f10", "doi": "10.1109/tit.2005.862083", "title": "Robust uncertainty principles: exact signal reconstruction from highly incomplete frequency information", "year": 2006,
+     "publisher": "Institute of Electrical and Electronics Engineers", "oa_status": "green", "expected": "readable",
+     "why": "Paywalled at IEEE; green copy arXiv:math/0409186 (old-style arXiv identifier with a slash). Tests identifier handling for pre-2007 arXiv IDs and an applied-mathematics proof-heavy text (~21 pages)."},
+    {"id": "math-f11", "doi": "10.1111/j.2517-6161.1995.tb02031.x", "title": "Controlling the False Discovery Rate: A Practical and Powerful Approach to Multiple Testing", "year": 1995,
+     "publisher": "Oxford University Press", "oa_status": "closed", "expected": "unavailable",
+     "why": "Extremely highly cited (~125k) but closed at OUP/JSTOR with no repository copy listed by OpenAlex. The tool must say full text is unavailable and must not present the abstract or an unauthorised course-site copy as the paper."},
+    {"id": "math-f12", "doi": "10.4007/annals.2014.179.3.7", "title": "Bounded gaps between primes", "year": 2014,
+     "publisher": "Princeton University", "oa_status": "bronze", "expected": "unavailable",
+     "why": "OpenAlex labels it bronze, but the listed annals.math.princeton.edu PDF returned 404 (2026-12-03) and Zhang posted no arXiv version. Tests that misleading OA metadata plus a dead link yields an honest 'unavailable', not an abstract, a 404 page or a citing paper passed off as full text."}
+  ],
+  "learning_pages": [
+    {"id": "math-p1", "url": "https://ocw.mit.edu/courses/18-650-statistics-for-applications-fall-2016/",
+     "kind": "course page",
+     "why": "MIT 18.650 Statistics for Applications (Rigollet): the reader needs the course description, level, instructor and links to the syllabus, lecture slides and problem sets, without the OCW navigation and donation boilerplate.",
+     "likely_js_rendered": false},
+    {"id": "math-p2", "url": "https://terrytao.wordpress.com/2015/01/21/254a-notes-4-some-sieve-theory/",
+     "kind": "lecture notes",
+     "why": "Tao's graduate 254A notes on sieve theory (background for math-q1). About 1,400 formulas are WordPress LaTeX images whose alt text holds the TeX source, followed by ~250 reader comments; a good extraction keeps the formulas (alt TeX) in place and separates or drops the comments (page is ~1 MB of HTML).",
+     "likely_js_rendered": false},
+    {"id": "math-p3", "url": "https://www.kmooc.kr/view/course/detail/6760",
+     "kind": "Korean university/K-MOOC",
+     "why": "숙명여자대학교 통계학과 여인권 교수 '통계학의 이해 Ⅰ': course aims (Korean and English), a 13-week syllabus, textbook, prerequisites and assessment. The raw HTML puts a long K-MOOC terms-of-service (약관) block and recommended-course lists around the course text, so the tool must surface the syllabus, not the boilerplate. The source typo '확륜분포' must be kept as written. The detail page is server-rendered, though K-MOOC search/category pages are JS-driven.",
+     "likely_js_rendered": false}
+  ]
+}

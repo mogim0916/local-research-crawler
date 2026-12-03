@@ -153,6 +153,8 @@ python -m pytest -q
 
 GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 빌드를 수행합니다. 로컬 대량 수집 자료가 필요한 회귀는 자료가 없으면 skip되며, 일반 검사는 외부 사이트 대량 수집을 시작하지 않습니다. 변경은 브랜치와 Pull Request로 검토할 수 있습니다.
 
+검색 순위·원문 확보·뉴스 품질은 8개 분과 고정 벤치마크와 블라인드 판정으로 비교합니다. 과제·점수·재현 방법은 [연구 품질 벤치마크 v1](docs/benchmarks/research-quality-v1/README.md)에 있습니다. 실제 사이트에 많은 요청을 보내므로 필요할 때만 별도 DB로 실행하세요.
+
 [개발 안내](docs/DEVELOPMENT.md) · [기여와 리뷰](CONTRIBUTING.md) · [분과별 평가자 구성](configs/evaluation-agents.json)
 
 ## 추출의 한계

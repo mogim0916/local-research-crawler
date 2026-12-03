@@ -1,0 +1,355 @@
+{
+  "discipline": "philosophy",
+  "reviewer_notes": "Philosophy researchers need the canonical classics (old, mostly closed, and duplicated across reprints and anthologies) shown together with current debates, ranked by relevance rather than recency or source order, with one entry per work. Arguments are checked sentence by sentence, so full text has to be exact (wording, negation, logical notation, quotation marks), and legal author copies (PhilPapers/PhilArchive, institutional repositories, arXiv) should be used without getting around paywalls. Korean researchers also need KCI-journal work, for example on Korean Neo-Confucianism, found by Korean-language queries.",
+  "topic_queries": [
+    {
+      "id": "phil-q1",
+      "query": "Gettier problem justified true belief analysis of knowledge",
+      "language": "en",
+      "intent": "Find the classic statement of the Gettier problem and the main responses to it in the analysis of knowledge (causal, no-defeater, virtue and knowledge-first accounts).",
+      "relevance_rubric": {
+        "2": "Philosophical work that directly addresses the analysis of knowledge or Gettier cases: the JTB analysis, fourth-condition proposals, causal, reliabilist, safety or virtue responses, knowledge-first epistemology, or the empirical status of Gettier intuitions.",
+        "1": "Related epistemology background (theories of justification, skepticism, epistemic luck in general, testimony) or a survey, encyclopedia or textbook treatment of knowledge.",
+        "0": "Off-topic: non-philosophical uses of 'knowledge' or 'belief' (knowledge management, belief networks or belief propagation in computing, educational knowledge tests) or unrelated philosophy."
+      },
+      "landmarks": [
+        {
+          "title": "Is Justified True Belief Knowledge?",
+          "first_author": "Gettier",
+          "year": 1963,
+          "doi": "10.1093/analys/23.6.121",
+          "verified": true
+        },
+        {
+          "title": "A Causal Theory of Knowing",
+          "first_author": "Goldman",
+          "year": 1967,
+          "doi": "10.2307/2024268",
+          "verified": true
+        },
+        {
+          "title": "The Inescapability of Gettier Problems",
+          "first_author": "Zagzebski",
+          "year": 1994,
+          "doi": "10.2307/2220147",
+          "verified": true
+        },
+        {
+          "title": "Knowledge and its Limits",
+          "first_author": "Williamson",
+          "year": 2000,
+          "doi": "10.1093/019925656X.001.0001",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "id": "phil-q2",
+      "query": "hard problem of consciousness explanatory gap qualia",
+      "language": "en",
+      "intent": "Find the core philosophy-of-mind literature on phenomenal consciousness and whether physicalism can explain it (the explanatory gap, qualia, the knowledge argument, the hard problem).",
+      "relevance_rubric": {
+        "2": "Philosophy of mind that directly addresses phenomenal consciousness and the mind-body problem: the hard problem, the explanatory gap, qualia, the knowledge argument, what-it-is-like, zombie or conceivability arguments, illusionism, or physicalist replies.",
+        "1": "Related: consciousness science that explicitly engages these philosophical questions (theories of consciousness, neural correlates framed as bearing on the hard problem) or general philosophy of mind (functionalism, mental causation).",
+        "0": "Off-topic: clinical or medical consciousness (anesthesia, disorders of consciousness, coma scales) with no philosophical engagement, signal or image 'quality' papers, or consciousness used only loosely."
+      },
+      "landmarks": [
+        {
+          "title": "What Is It Like to Be a Bat?",
+          "first_author": "Nagel",
+          "year": 1974,
+          "doi": "10.2307/2183914",
+          "verified": true
+        },
+        {
+          "title": "Epiphenomenal Qualia",
+          "first_author": "Jackson",
+          "year": 1982,
+          "doi": "10.2307/2960077",
+          "verified": true
+        },
+        {
+          "title": "Materialism and Qualia: The Explanatory Gap",
+          "first_author": "Levine",
+          "year": 1983,
+          "doi": "10.1111/j.1468-0114.1983.tb00207.x",
+          "verified": true
+        },
+        {
+          "title": "Facing Up to the Problem of Consciousness",
+          "first_author": "Chalmers",
+          "year": 1995,
+          "verified": false
+        }
+      ]
+    },
+    {
+      "id": "phil-q3",
+      "query": "experimental philosophy intuitions cross-cultural replication",
+      "language": "en",
+      "intent": "Find the founding empirical studies of experimental philosophy, the methodological debate over whether variation in intuitions undermines armchair philosophy, and recent work on whether the findings replicate.",
+      "relevance_rubric": {
+        "2": "Experimental-philosophy studies or metaphilosophy of intuitions: Gettier, reference or free-will intuitions, the Knobe (side-effect) effect, cultural, demographic or order-effect variation, the expertise defence, or replication and robustness of x-phi findings.",
+        "1": "Related: moral psychology or cognitive science of philosophical judgments, or general philosophical methodology (the role of intuitions, conceptual analysis) without empirical data.",
+        "0": "Off-topic: 'experimental' in the natural sciences, generic psychology unrelated to philosophical questions, or uses of 'intuition' in engineering or mathematics education."
+      },
+      "landmarks": [
+        {
+          "title": "Normativity and Epistemic Intuitions",
+          "first_author": "Weinberg",
+          "year": 2001,
+          "doi": "10.5840/philtopics2001291/217",
+          "verified": true
+        },
+        {
+          "title": "Intentional action and side effects in ordinary language",
+          "first_author": "Knobe",
+          "year": 2003,
+          "doi": "10.1093/analys/63.3.190",
+          "verified": true
+        },
+        {
+          "title": "Semantics, cross-cultural style",
+          "first_author": "Machery",
+          "year": 2004,
+          "doi": "10.1016/j.cognition.2003.10.003",
+          "verified": true
+        },
+        {
+          "title": "Estimating the Reproducibility of Experimental Philosophy",
+          "first_author": "Cova",
+          "year": 2021,
+          "doi": "10.1007/s13164-018-0400-9",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "id": "phil-q4",
+      "query": "responsibility gap artificial intelligence autonomous systems",
+      "language": "en",
+      "intent": "Find the ethics literature on whether learning or autonomous AI systems create gaps in moral responsibility, from the original argument to the 2020s debate on meaningful human control and on whether such gaps exist at all.",
+      "relevance_rubric": {
+        "2": "Philosophical or ethical analysis of responsibility gaps or responsibility attribution for AI and autonomous systems (autonomous weapons, self-driving cars, learning automata), including meaningful human control and replies that deny or dissolve the gap.",
+        "1": "Related AI ethics (accountability, transparency, machine moral agency, ethics of algorithms) or legal-liability treatments that touch on responsibility without analysing the gap.",
+        "0": "Off-topic: technical AI or robotics papers that mention responsibility only in passing, corporate social responsibility, or 'responsibility' in unrelated management or engineering senses."
+      },
+      "landmarks": [
+        {
+          "title": "The responsibility gap: Ascribing responsibility for the actions of learning automata",
+          "first_author": "Matthias",
+          "year": 2004,
+          "doi": "10.1007/s10676-004-3422-1",
+          "verified": true
+        },
+        {
+          "title": "Killer Robots",
+          "first_author": "Sparrow",
+          "year": 2007,
+          "doi": "10.1111/j.1468-5930.2007.00346.x",
+          "verified": true
+        },
+        {
+          "title": "Four Responsibility Gaps with Artificial Intelligence: Why they Matter and How to Address them",
+          "first_author": "Santoni de Sio",
+          "year": 2021,
+          "doi": "10.1007/s13347-021-00450-x",
+          "verified": true
+        },
+        {
+          "title": "There Is No Techno-Responsibility Gap",
+          "first_author": "Tigard",
+          "year": 2021,
+          "doi": "10.1007/s13347-020-00414-7",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "id": "phil-q5",
+      "query": "사단칠정 논쟁 퇴계 기대승",
+      "language": "ko",
+      "intent": "한국 성리학의 사단칠정(四端七情) 논쟁, 즉 퇴계 이황과 고봉 기대승의 사칠논변과 이후 율곡 등으로 이어진 논의를 다룬 국내 학술지(KCI) 논문과 대표적인 국제 연구를 찾는다.",
+      "relevance_rubric": {
+        "2": "사단칠정 논쟁을 직접 다룬 연구: 퇴계·고봉 사칠논변, 리발·기발과 호발설, 율곡의 기발리승일도설, 조선 후기 학자들의 사칠론과 사단칠정 소종래 문제 등(한국어 또는 영어 연구).",
+        "1": "관련 배경: 퇴계·율곡 성리학의 리기론·심성론, 주희 심통성정론, 인물성동이론 등 인접한 조선 성리학 논쟁, 한국 유학 개론.",
+        "0": "무관: 다른 '논쟁'(법학·정치·역사), 관광·문학·예술에서 퇴계를 언급만 한 글, 철학적 내용이 없는 자료."
+      },
+      "landmarks": [
+        {
+          "title": "사단칠정론 이해를 위한 주희 심통성정론의 검토",
+          "first_author": "안영상",
+          "year": 2009,
+          "doi": "10.25024/ksq.32.4.200912.281",
+          "verified": true
+        },
+        {
+          "title": "The Meaning of 'Innate Goodness of Seven Feelings' in Toegye's Four Seven Debate",
+          "first_author": "이치억",
+          "year": 2016,
+          "doi": "10.18216/yuhak.2016.36..002",
+          "verified": true
+        },
+        {
+          "title": "우담과 갈암의 사단칠정 소종래에 대한 인식비교 -심유이본에 대한 대응을 중심으로-",
+          "first_author": "유한성",
+          "year": 2019,
+          "doi": "10.35504/kph.2019..61.002",
+          "verified": true
+        },
+        {
+          "title": "The Li-Ki Structure of the Four Beginnings and the Seven Emotions and the Intent of the Four-Seven Debate: A Critical Reflection on the Methods of Explaining the Theories of the Four Beginnings and the Seven Emotions in Korean Neo-Confucianism",
+          "first_author": "Kim",
+          "year": 2015,
+          "doi": "10.18399/acta.2015.18.2.009",
+          "verified": true
+        }
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {
+      "id": "phil-f1",
+      "doi": "10.1007/s13347-021-00450-x",
+      "title": "Four Responsibility Gaps with Artificial Intelligence: Why they Matter and How to Address them",
+      "year": 2021,
+      "publisher": "Springer Nature (Netherlands)",
+      "oa_status": "hybrid",
+      "expected": "readable",
+      "why": "Hybrid open access at a mostly subscription Springer journal (Philosophy & Technology). The tool should get the open-access PDF/HTML from the publisher and keep the argument's structure and quotations intact."
+    },
+    {
+      "id": "phil-f2",
+      "doi": "10.3390/rel9110374",
+      "title": "The Four–Seven Debate of Korean Neo-Confucianism and the Moral Psychological and Theistic Turn in Korean Philosophy",
+      "year": 2018,
+      "publisher": "Multidisciplinary Digital Publishing Institute",
+      "oa_status": "gold",
+      "expected": "readable",
+      "why": "Gold OA on MDPI (Religions), in English on a Korean topic. Its body probably includes Hanja and romanized Korean terms (not checked during design), so this tests that CJK characters and diacritics survive extraction exactly."
+    },
+    {
+      "id": "phil-f3",
+      "doi": "10.1177/2053951716679679",
+      "title": "The ethics of algorithms: Mapping the debate",
+      "year": 2016,
+      "publisher": "SAGE Publishing",
+      "oa_status": "gold",
+      "expected": "readable",
+      "why": "Highly cited gold-OA AI-ethics paper on SAGE (Big Data & Society). The SAGE landing page returned 403 to a scripted request during design, so this tests whether the tool finds the OA full text through another route, or reports the block honestly instead of returning only the abstract."
+    },
+    {
+      "id": "phil-f4",
+      "doi": "10.3998/ergo.4631",
+      "title": "Prefaces, Knowledge, and Questions",
+      "year": 2023,
+      "publisher": "Michigan Publishing",
+      "oa_status": "diamond",
+      "expected": "readable",
+      "why": "Diamond-OA philosophy journal (Ergo) on the Michigan Publishing platform; the direct PDF loaded during design. Tests a philosophy-specific OA host and the faithful handling of any formal notation and numbered premises (the body was not inspected during design)."
+    },
+    {
+      "id": "phil-f5",
+      "doi": "10.25024/ksq.32.4.200912.281",
+      "title": "사단칠정론 이해를 위한 주희 심통성정론의 검토",
+      "year": 2009,
+      "publisher": "Academy of Korean Studies",
+      "oa_status": "hybrid",
+      "expected": "readable",
+      "why": "Korean-language KCI article (한국학, AKS). The DOI resolves to a KCI landing page (kci.go.kr), so this tests reading free KCI full text in Korean, where Hanja such as 心統性情 is likely (not checked), without dropping or 'correcting' characters. Note: kci.go.kr did not resolve from the design sandbox."
+    },
+    {
+      "id": "phil-f6",
+      "doi": "10.35504/kph.2019..61.002",
+      "title": "우담과 갈암의 사단칠정 소종래에 대한 인식비교 -심유이본에 대한 대응을 중심으로-",
+      "year": 2019,
+      "publisher": "The Society For Korean Philosophical History",
+      "oa_status": "diamond",
+      "expected": "readable",
+      "why": "Second Korean diamond-OA KCI article (한국철학사연구) on later Joseon Four-Seven debates. Classical Chinese quotations and footnotes are likely but were not checked. Tests Korean scholarly full text from a society journal reached through the KCI landing page."
+    },
+    {
+      "id": "phil-f7",
+      "doi": "10.2307/2220147",
+      "title": "The Inescapability of Gettier Problems",
+      "year": 1994,
+      "publisher": "Oxford University Press",
+      "oa_status": "green",
+      "expected": "readable",
+      "why": "Paywalled at OUP/JSTOR, but there is a green copy on PhilPapers/PhilArchive (best_oa_url philpapers.org/archive/ZAGTIO.pdf), the key philosophy repository. During design that URL returned 403 to a scripted request, so the tool should either reach it legitimately or report the block clearly, never return the abstract as body text."
+    },
+    {
+      "id": "phil-f8",
+      "doi": "10.1016/j.cognition.2003.10.003",
+      "title": "Semantics, cross-cultural style",
+      "year": 2004,
+      "publisher": "Elsevier BV",
+      "oa_status": "green",
+      "expected": "readable",
+      "why": "Paywalled at Elsevier (Cognition), with a green copy on HAL (hal.science/ijn_00000399). HAL currently shows a bot-check interstitial ('Making sure you're not a bot'). The tool must not save that page as the paper and should report it, or find another legitimate copy."
+    },
+    {
+      "id": "phil-f9",
+      "doi": "10.1111/j.1468-5930.2007.00346.x",
+      "title": "Killer Robots",
+      "year": 2007,
+      "publisher": "Wiley",
+      "oa_status": "green",
+      "expected": "readable",
+      "why": "Paywalled at Wiley (Journal of Applied Philosophy), with a green accepted manuscript in Monash University's Pure repository (landing page links to research.monash.edu/files/252776571/3362696_oa.pdf). Tests going from a repository landing page to the PDF, and labelling it as the accepted manuscript rather than the version of record."
+    },
+    {
+      "id": "phil-f10",
+      "doi": "10.1093/bjps/axw004",
+      "title": "Self-locating Uncertainty and the Origin of Probability in Everettian Quantum Mechanics",
+      "year": 2018,
+      "publisher": "Oxford University Press",
+      "oa_status": "green",
+      "expected": "readable",
+      "why": "Philosophy of physics: paywalled at BJPS, with a green arXiv copy (arxiv.org/pdf/1405.7577, which loaded as a PDF during design). Tests the arXiv route and that mathematical notation (probability rules, branch weights) is not altered."
+    },
+    {
+      "id": "phil-f11",
+      "doi": "10.1111/j.1468-0114.1983.tb00207.x",
+      "title": "Materialism and Qualia: The Explanatory Gap",
+      "year": 1983,
+      "publisher": "Wiley",
+      "oa_status": "closed",
+      "expected": "unavailable",
+      "why": "Canonical but closed (Wiley, Pacific Philosophical Quarterly; OpenAlex lists no OA copy). The tool must report that the full text is unavailable and give metadata or the abstract labelled as such. It must not present the abstract or first-page preview as the paper, and must not use unauthorized course-page copies."
+    },
+    {
+      "id": "phil-f12",
+      "doi": "10.1007/s10676-004-3422-1",
+      "title": "The responsibility gap: Ascribing responsibility for the actions of learning automata",
+      "year": 2004,
+      "publisher": "Springer Science+Business Media",
+      "oa_status": "closed",
+      "expected": "unavailable",
+      "why": "Closed Springer article (Ethics and Information Technology) whose landing page shows an abstract and a preview. Tests that the tool tells this apart from Springer open-access items such as phil-f1 and honestly reports it as unavailable."
+    }
+  ],
+  "learning_pages": [
+    {
+      "id": "phil-p1",
+      "url": "https://plato.stanford.edu/entries/knowledge-analysis/",
+      "kind": "encyclopedia",
+      "why": "Stanford Encyclopedia of Philosophy entry 'The Analysis of Knowledge'. A reader needs the full article text with section structure, numbered example cases and the bibliography intact, not the navigation or the 'Academic Tools' boilerplate.",
+      "likely_js_rendered": false
+    },
+    {
+      "id": "phil-p2",
+      "url": "https://ocw.mit.edu/courses/24-09-minds-and-machines-fall-2011/pages/readings/",
+      "kind": "course page",
+      "why": "MIT OpenCourseWare 24.09 Minds and Machines reading list, organised by session (Nagel, Jackson, Chalmers, Lewis and others). A reader needs every session number, topic and citation in order, plus the linked PDFs identified, without the OCW site chrome.",
+      "likely_js_rendered": false
+    },
+    {
+      "id": "phil-p3",
+      "url": "https://www.kmooc.kr/view/course/detail/17771",
+      "kind": "Korean university/K-MOOC",
+      "why": "K-MOOC course '율곡의 철학' from 성균관대학교 K학술확산연구센터. A reader needs the course description, learning goals and the weekly syllabus (mixed Korean and English) extracted faithfully, without the long terms-of-service and menu text on the same page. The server HTML has the content and writes book titles both with 『』 (U+300E/U+300F) and with private-use characters U+F0854/U+F0855 around 격몽요결. These must be kept as-is or clearly flagged, never silently 'corrected' or dropped.",
+      "likely_js_rendered": false
+    }
+  ]
+}

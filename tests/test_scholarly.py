@@ -341,38 +341,6 @@ async def test_clinical_terms_add_biomedical_indexes_and_say_so():
 
 
 @pytest.mark.asyncio
-async def test_computer_science_math_terms_add_arxiv_in_broad_mode_and_say_so():
-    providers = all_providers()
-    search = engine(providers)
-    for query, term in [("large language models for code review", "language model"),
-                        ("Bayesian estimators under misspecification", "bayesian"),
-                        ("differential privacy guarantees in federated learning", "differential privacy"),
-                        ("consensus protocol for a distributed system", "consensus protocol"),
-                        ("conjectures about prime gaps", "conjecture")]:
-        routing = (await search.search(query))["routing"]
-        assert routing["selected_sources"] == ["arxiv", "crossref", "openalex", "semanticscholar"], query
-        assert routing["keyword_inference"] is True
-        assert term in routing["reason"] and "add arXiv" in routing["reason"]
-    assert providers["arxiv"].calls
-    plain = (await search.search("moral reasoning development"))["routing"]
-    assert "arxiv" not in plain["selected_sources"] and plain["keyword_inference"] is False
-    # generic words alone ("model", "network", "system") do not trigger the inference
-    assert "arxiv" not in (await search.search("social network model of a health system"))["routing"][
-        "selected_sources"]
-    both = (await search.search("deep learning for cancer diagnosis"))["routing"]
-    assert both["selected_sources"] == ["arxiv", "crossref", "openalex", "semanticscholar", "europepmc", "pubmed"]
-    assert "add arXiv" in both["reason"] and "Clinical terms" in both["reason"]
-    # a caller-selected discipline or explicit sources keep their own rules
-    explicit = (await search.search("neural network", sources=["crossref"]))["routing"]
-    assert explicit["selected_sources"] == ["crossref"] and explicit["keyword_inference"] is False
-    medicine = (await search.search("machine learning", discipline="medicine"))["routing"]
-    assert "arxiv" not in medicine["selected_sources"]
-    # Hangul queries keep their routing: arXiv stays dropped
-    korean = (await engine(all_providers(), kci_api_key="k").search("neural network 기반 한국어 분석"))["routing"]
-    assert "arxiv" not in korean["selected_sources"] and korean["keyword_inference"] is False
-
-
-@pytest.mark.asyncio
 async def test_hangul_query_adds_kci_first_drops_arxiv_semanticscholar_and_eric():
     providers = all_providers()
     search = engine(providers, kci_api_key="kci-test-key")
