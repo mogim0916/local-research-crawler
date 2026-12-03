@@ -1,0 +1,36 @@
+{
+ "data": {
+  "id": "0123456789abcdef01234567",
+  "type": "files",
+  "attributes": {
+   "guid": null,
+   "checkout": null,
+   "kind": "file",
+   "path": "/0123456789abcdef01234567",
+   "size": 67809,
+   "provider": "osfstorage",
+   "materialized_path": "/synthetic-manuscript.pdf",
+   "extra": {
+    "hashes": {
+     "md5": "00000000000000000000000000000000",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "downloads": 0
+   },
+   "current_version": 1,
+   "name": "synthetic-manuscript.pdf"
+  },
+  "links": {
+   "info": "https://api.osf.io/v2/files/0123456789abcdef01234567/",
+   "move": "https://files.osf.io/v1/resources/abc12_v1/providers/osfstorage/0123456789abcdef01234567",
+   "upload": "https://files.osf.io/v1/resources/abc12_v1/providers/osfstorage/0123456789abcdef01234567",
+   "delete": "https://files.osf.io/v1/resources/abc12_v1/providers/osfstorage/0123456789abcdef01234567",
+   "download": "https://osf.io/download/0123456789abcdef01234567/",
+   "html": "https://osf.io/abc12_v1/files/osfstorage/0123456789abcdef01234567",
+   "self": "https://api.osf.io/v2/files/0123456789abcdef01234567/"
+  }
+ },
+ "meta": {
+  "version": "2.0"
+ }
+}

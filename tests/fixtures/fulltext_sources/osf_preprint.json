@@ -1,0 +1,79 @@
+{
+ "data": {
+  "id": "abc12_v1",
+  "type": "preprints",
+  "attributes": {
+   "date_created": "2020-01-01T00:00:00.000000",
+   "date_published": "2020-01-01T00:00:00.000000",
+   "doi": null,
+   "title": "Synthetic preprint on a hypothetical topic",
+   "is_published": true,
+   "is_preprint_orphan": false,
+   "license_record": {
+    "copyright_holders": [],
+    "year": null
+   },
+   "tags": [],
+   "date_withdrawn": null,
+   "public": true,
+   "reviews_state": "accepted",
+   "version": 1,
+   "is_latest_version": true
+  },
+  "relationships": {
+   "primary_file": {
+    "links": {
+     "related": {
+      "href": "https://api.osf.io/v2/files/0123456789abcdef01234567/",
+      "meta": {}
+     }
+    },
+    "data": {
+     "id": "0123456789abcdef01234567",
+     "type": "files"
+    }
+   },
+   "license": {
+    "links": {
+     "related": {
+      "href": "https://api.osf.io/v2/licenses/563c1cf88c5e4a3877f9e96a/",
+      "meta": {}
+     }
+    },
+    "data": {
+     "id": "563c1cf88c5e4a3877f9e96a",
+     "type": "licenses"
+    }
+   },
+   "provider": {
+    "links": {
+     "related": {
+      "href": "https://api.osf.io/v2/providers/preprints/psyarxiv/",
+      "meta": {}
+     }
+    },
+    "data": {
+     "id": "psyarxiv",
+     "type": "preprint-providers"
+    }
+   },
+   "files": {
+    "links": {
+     "related": {
+      "href": "https://api.osf.io/v2/preprints/abc12_v1/files/",
+      "meta": {}
+     }
+    }
+   }
+  },
+  "links": {
+   "self": "https://api.osf.io/v2/preprints/abc12_v1/",
+   "html": "https://osf.io/preprints/psyarxiv/abc12_v1/",
+   "preprint_doi": "https://doi.org/10.31234/osf.io/abc12_v1",
+   "iri": "https://osf.io/abc12"
+  }
+ },
+ "meta": {
+  "version": "2.0"
+ }
+}

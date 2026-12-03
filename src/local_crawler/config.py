@@ -25,6 +25,8 @@ class Settings:
     openalex_api_key: str = field(default="", repr=False)
     semantic_scholar_api_key: str = field(default="", repr=False)
     kci_api_key: str = field(default="", repr=False)
+    springer_nature_api_key: str = field(default="", repr=False)
+    core_api_key: str = field(default="", repr=False)
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
@@ -72,6 +74,8 @@ class Settings:
             openalex_api_key=os.getenv("OPENALEX_API_KEY", "").strip(),
             semantic_scholar_api_key=os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip(),
             kci_api_key=os.getenv("KCI_API_KEY", "").strip(),
+            springer_nature_api_key=os.getenv("SPRINGER_NATURE_API_KEY", "").strip(),
+            core_api_key=os.getenv("CORE_API_KEY", "").strip(),
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),

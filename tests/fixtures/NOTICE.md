@@ -35,3 +35,18 @@ Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 
 | `kci_search.xml`, `kci_detail.xml`, `kci_empty.xml` | **키가 없어 성공 응답을 직접 받지 못했다.** KCI Open API 명세서(`openDataView.kci` 번호 1·21)의 요소·속성 이름으로 합성했으며 실제 응답과의 차이는 키 확보 후 확인해야 한다 |
 
 KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시험용이며 재배포 대상이 아니다.
+
+## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
+
+`fulltext_sources.py` 시험용이다. 제목·ID·라이선스 본문·식별자는 모두 합성했으며 실제 논문이나 저자의 텍스트를
+복사하지 않았다. 응답 구조는 2026-12-03에 확인했다.
+
+| 파일 | 형식 근거 |
+| --- | --- |
+| `springer_401.json` | 키 없는 `api.springernature.com/openaccess/jats` 호출의 실제 HTTP 401 본문 그대로 |
+| `springer_oa_jats_hit.xml`, `springer_oa_jats_empty.xml` | **키가 없어 성공 응답을 직접 받지 못했다.** Springer Nature 개발자 문서(Open Access API·Full Text API 예시)의 `response/apiMessage/query/records` 봉투와 JATS `article` 구조로 합성했으며, `result` 요소와 DOI 위치(`article-id[@pub-id-type="doi"]`)는 추정이다. 키 확보 후 실제 응답과 대조해야 한다 |
+| `core_search_hit.json`, `core_search_no_download.json`, `core_search_empty.json` | `api.core.ac.uk/v3/search/outputs/?q=doi:"..."` 실제 응답의 필드명(`downloadUrl`, `fulltextStatus`, `license`, `dataProvider`)과 `fulltextStatus: disabled`·빈 `downloadUrl` 사례를 따랐다. 값은 합성이며 `license` 값은 실제에서 `""`·`attached` 같은 비정규 문자열도 관찰됐다 |
+| `osf_preprint.json`, `osf_file_pdf.json`, `osf_file_docx.json`, `osf_license.json`, `osf_404.json` | `api.osf.io/v2/preprints/`·`files/`·`licenses/`의 `?format=jsonapi` 실제 응답 구조를 줄인 것. ID·파일명·해시는 합성. `osf_404.json`은 오류 본문 형태만 흉내 낸 합성 |
+
+OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 라이선스를 따름)과 CORE 약관 요약은
+`fulltext_sources.py` 머리 주석에 출처와 함께 적었다. fixture는 시험용이며 재배포 대상이 아니다.
