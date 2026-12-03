@@ -410,6 +410,20 @@ def _author_name(author) -> str:
     return str(author).strip()
 
 
+def _author_names(value) -> tuple[list[str], bool]:
+    """Author names from a list of strings/dicts or the compact single string ("A; B; C et al.").
+
+    Returns the names and whether the source said the list was truncated ("et al.").
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        truncated = bool(re.search(r"\bet\.? al\.?\s*$", text, re.IGNORECASE))
+        text = re.sub(r"\s*\bet\.? al\.?\s*$", "", text, flags=re.IGNORECASE)
+        return [name for name in (part.strip() for part in text.split(";")) if name], truncated
+    items = value if isinstance(value, (list, tuple)) else []
+    return [name for name in (_author_name(a) for a in items) if name], False
+
+
 def _venue(record: dict):
     for key in ("venue", "journal", "container_title", "source_title", "host_venue"):
         value = record.get(key)
@@ -423,14 +437,15 @@ def _venue(record: dict):
 
 
 def compact_result(record: dict, rank: int) -> dict:
-    authors = [name for name in (_author_name(a) for a in record.get("authors") or []) if name]
+    authors, truncated = _author_names(record.get("authors"))
     abstract = " ".join(str(record.get("abstract") or "").split())[:SNIPPET_CHARS]
     ids = record.get("identifiers") if isinstance(record.get("identifiers"), dict) else {}
     doi = record.get("doi") or ids.get("doi")
     aliases = sorted(record_dois(record) - {normalize_doi(doi)})
     return {
         "rank": rank, "title": _trim(record.get("title"), 300), "year": record.get("year"),
-        "venue": _venue(record), "authors": authors[:3], "n_authors": len(authors),
+        "venue": _venue(record), "authors": authors[:3],
+        "n_authors": max(len(authors), 4) if truncated else len(authors),
         "doi": doi or None, "doi_aliases": aliases, "ids": ids,
         "sources": list(record.get("sources") or ([record["source_engine"]]
                                                    if record.get("source_engine") else [])),

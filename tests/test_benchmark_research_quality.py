@@ -320,6 +320,22 @@ async def test_search_task_metrics(tmp_path):
     assert service.calls == [("search", query["query"])]
 
 
+def test_compact_authors_accept_string_list_and_dicts():
+    base = rec("T", "10.1/x")
+    base["authors"] = "Ana Souza; Bo Li; Chloé Martin et al."
+    out = bench.compact_result(base, 1)
+    assert out["authors"] == ["Ana Souza", "Bo Li", "Chloé Martin"]
+    assert out["n_authors"] >= 4  # "et al." means more than the three shown
+    base["authors"] = "Ana Souza; Bo Li"
+    out = bench.compact_result(base, 1)
+    assert out["authors"] == ["Ana Souza", "Bo Li"] and out["n_authors"] == 2
+    base["authors"] = [{"name": "Ana Souza"}, "Bo Li", {"family": "Chen"}, ""]
+    out = bench.compact_result(base, 1)
+    assert out["authors"] == ["Ana Souza", "Bo Li", "Chen"] and out["n_authors"] == 3
+    base["authors"] = None
+    assert bench.compact_result(base, 1)["authors"] == []
+
+
 def test_abstract_snippet_is_bounded():
     compact = bench.compact_result(rec("T", abstract="word " * 500), 1)
     assert len(compact["abstract"]) <= 400

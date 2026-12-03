@@ -2,8 +2,9 @@
 
 No query-language model or subject classifier is used. Routing follows the caller's
 explicit sources or discipline plus two stated, mechanical signals: Hangul in the
-query (adds KCI; drops arXiv, Semantic Scholar and ERIC) and a short fixed list of clinical terms (adds Europe PMC
-and PubMed). The routing reason always says which signal applied.
+query (adds KCI; drops arXiv, Semantic Scholar and ERIC) and two short fixed lists of whole-word terms for
+broad routing: clinical terms (add Europe PMC and PubMed) and computer-science/mathematics/statistics/physics
+terms (add arXiv, where preprints are central). The routing reason always says which signal applied.
 Full-text locations are discovery metadata, never a claim that content was read.
 """
 
@@ -44,6 +45,17 @@ _CLINICAL_TERMS = frozenset({
     "cohort", "symptoms", "disorder", "psychiatric", "neuroimaging", "fmri", "gene", "genes",
     "genome", "genomic", "protein", "proteins", "cell", "cells", "antibody", "antibodies",
 })
+# Whole-word / phrase vocabulary (compared after the ranking stemmer, so plurals match) that adds arXiv
+# to broad routing for non-Hangul queries. Deliberately short and mechanical; generic words such as
+# "model" or "network" alone do not trigger it.
+_ARXIV_TERMS = (
+    "neural network", "deep learning", "machine learning", "language model", "llm", "transformer",
+    "reinforcement learning", "algorithm", "graph", "consensus protocol", "distributed system",
+    "cryptography", "cryptographic", "differential privacy", "quantum", "theorem", "lemma", "conjecture",
+    "prime", "estimator", "bayesian", "stochastic", "optimization", "optimisation", "convolutional",
+    "gradient descent", "computational complexity", "markov chain",
+)
+_ARXIV_TERM_STEMS = tuple(tuple(ranking.stem(word) for word in term.split()) for term in _ARXIV_TERMS)
 # Sources dropped from default routing for Hangul queries (explicit `sources` still win).
 _HANGUL_DROPPED = ("arxiv", "semanticscholar", "eric")
 _HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
@@ -680,6 +692,17 @@ def _candidate_cap(source: str, options: Mapping[str, Any]) -> int:
     return pool + (extra if isinstance(extra, int) and extra > 0 else 0)
 
 
+def _quantitative_terms(query: str | None) -> list[str]:
+    """Listed CS/math/statistics/physics terms present in the query as whole words or phrases."""
+    words = [ranking.stem(word) for word in re.findall(r"[a-z][a-z0-9-]*", (query or "").lower())]
+    found = []
+    for term, parts in zip(_ARXIV_TERMS, _ARXIV_TERM_STEMS):
+        n = len(parts)
+        if any(tuple(words[i:i + n]) == parts for i in range(len(words) - n + 1)):
+            found.append(term)
+    return found
+
+
 class _ArxivProvider:
     def __init__(self, fetcher):
         self.client = ArxivSearch(fetcher)
@@ -757,6 +780,7 @@ class ScholarlySearch:
         inferred = False
         clinical = sorted({word for word in re.findall(r"[a-z][a-z0-9-]*", (query or "").lower())
                            if word in _CLINICAL_TERMS})
+        quantitative = _quantitative_terms(query) if discipline in _BROAD else []
         if explicit is not None:
             selected = explicit
             reason = "Explicit source order supplied by caller."
@@ -786,6 +810,11 @@ class ScholarlySearch:
             if discipline == "education":
                 selected += ["eric"]
                 reason += " Education adds ERIC."
+            if not hangul and quantitative:
+                inferred = True
+                selected = ["arxiv"] + [name for name in selected if name != "arxiv"]
+                reason += (" Computer-science/mathematics/statistics terms in the query ("
+                           + ", ".join(quantitative[:4]) + ") add arXiv.")
         if explicit is None and hangul:
             before = list(selected)
             selected = [name for name in selected if name not in _HANGUL_DROPPED]

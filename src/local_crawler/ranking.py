@@ -7,13 +7,27 @@ not outrank an on-topic, widely cited work from another.
 
 Final order is a blend of relevance and influence, restricted to on-topic records:
 
-1. On-topic gate. A record passes when at least ``ON_TOPIC_MIN_COVERAGE`` (0.5) of the
-   non-stopword query terms occur in its title or abstract. Records that fail the gate
-   stay below every record that passes it (those matching no term at all come last).
+0. Term weights. Query terms are not equal: generic words ("effect", "model", "연구", "원인") occur
+   in most records of the pool, the phenomenon that defines the question in few. Each term gets a
+   smoothed inverse document frequency over the candidate pool (title + abstract, same stemming
+   and Hangul matching): ``idf = log((N + 1) / (df + 0.5))``. Terms absent from the whole pool
+   carry no weight (nobody can match them). Weights are normalized to sum to 1 and shrunk toward
+   uniform for small pools: ``w = lam * idf / sum(idf) + (1 - lam) / k`` with ``lam = N / (N + 10)``.
+   A pool is retrieved for the query, so a decisive term can be common in it and a generic word rare;
+   a short fixed list of topic-free words (``_GENERIC_WORDS``, ``_GENERIC_HANGUL``) therefore keeps only
+   ``GENERIC_TERM_FACTOR`` (0.4) of its weight and is never the decisive term.
+1. On-topic gate. A record passes when at least ``ON_TOPIC_MIN_COVERAGE`` (0.5) of the total term
+   weight occurs in its title or abstract. In addition, when the query has at least three terms and
+   the pool singles out one decisive term (the highest-idf term with ``DISCRIMINATIVE_MIN_DF`` or
+   more matching records, present in at most half the pool, and at least 10 % higher idf than the
+   next term; pools under ``DISCRIMINATIVE_MIN_POOL`` records never single one out), a record
+   missing that term passes only with weighted coverage of ``DISCRIMINATIVE_OVERRIDE`` (0.85) or
+   more. Records that fail the gate stay below every record that passes it (those matching no term
+   at all come last).
 2. Relevance order, best first (every signal in 0..1 before weighting)::
 
-    score = 2.0 * title_coverage        share of query terms found in the title
-          + 1.5 * text_coverage         share found in title or abstract
+    score = 2.0 * title_coverage        weighted share of query terms found in the title
+          + 1.5 * text_coverage         weighted share found in title or abstract
           + 0.75 * title_phrase         adjacent query-term pairs that are adjacent in the title
           + 0.5 * abstract_phrase       the same measure over the abstract
           + 1.5 * citation_prior        log(1 + cited_by) / log(1 + pool maximum); missing = pool median
@@ -36,8 +50,9 @@ Final order is a blend of relevance and influence, restricted to on-topic record
 
 Ties keep the original round-robin order of the providers, so the result is stable. English
 terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
-Han and kana terms match through overlapping character pairs, which tolerates Korean particles
-attached to a stem. No translation or synonym expansion is done.
+Han and kana terms match term by term inside one written word: the term occurs in it verbatim
+(tolerating Korean particles attached to a stem) or at least two thirds of the term's character
+pairs occur in it; pairs from different words never add up. No translation or synonym expansion is done.
 """
 
 from __future__ import annotations
@@ -53,6 +68,14 @@ from typing import Any
 WEIGHTS = {"title_coverage": 2.0, "text_coverage": 1.5, "title_phrase": 0.75,
            "abstract_phrase": 0.5, "citation": 1.5, "rank_fusion": 1.0, "recency": 0.5}
 ON_TOPIC_MIN_COVERAGE = 0.5
+DISCRIMINATIVE_MIN_TERMS = 3       # the decisive-term rule applies to queries with at least this many terms
+DISCRIMINATIVE_MIN_POOL = 10       # ... and to pools with at least this many records
+DISCRIMINATIVE_MIN_DF = 3          # a decisive term must occur in at least this many records ...
+DISCRIMINATIVE_MAX_SHARE = 0.5     # ... and in at most this share of the pool
+DISCRIMINATIVE_MARGIN = 1.1        # ... with idf this much above the next-highest term
+DISCRIMINATIVE_OVERRIDE = 0.85     # weighted coverage that excuses a missing decisive term
+HANGUL_TERM_MIN_SHARE = 2 / 3      # share of a term's character pairs that must occur in one word
+GENERIC_TERM_FACTOR = 0.4          # weight multiplier for words that name no particular topic
 INFLUENCE_MIN_CITATIONS = 10
 INFLUENCE_MIN_RATE = 2.0  # citations per year, used instead when recency applies
 STRONG_TYPE_PENALTY = 2.0
@@ -100,6 +123,21 @@ _TYPE_CUES = {
     "book-review": {"book"}, "comment": {"comment", "commentary", "reply"},
     "dataset": {"dataset", "datasets", "data"}, "software": {"software", "code", "package", "toolkit"},
 }
+
+# Words that name no particular topic: in a pool already retrieved for the query they can look rare
+# ("systems" in a mindfulness pool) and so would be over-weighted by idf alone. They keep a reduced
+# weight (``GENERIC_TERM_FACTOR``) and never serve as the decisive term. Compared after stemming.
+_GENERIC_WORDS = """
+effect effects effectiveness size sizes system systems model models modeling modelling analysis analyses
+trial trials study studies research review approach approaches method methods methodology impact role
+roles factor factors evidence evaluation assessment performance development application applications
+framework case cases data outcome outcomes relationship relationships influence difference differences
+comparison overview investigation understanding level levels process
+""".split()
+_GENERIC_HANGUL = """
+연구 효과 영향 분석 원인 감소 증가 논쟁 표현 한국어 방안 방법 관계 요인 사례 실태 현황 고찰 비교 평가
+개발 활용 변화 문제 과제 역할 대한 관한 중심 탐색 검토 특성 양상
+""".split()
 
 GENERIC_TITLES = frozenset({
     "introduction", "editorial", "preface", "foreword", "afterword", "abstract", "abstracts",
@@ -158,6 +196,10 @@ def _undouble(base: str) -> str:
     return base
 
 
+_GENERIC_TERMS = frozenset(("w", stem(word)) for word in _GENERIC_WORDS) | frozenset(
+    ("c", word) for word in _GENERIC_HANGUL)
+
+
 def _pairs(run: str) -> frozenset[str]:
     return frozenset(run[i:i + 2] for i in range(len(run) - 1)) or frozenset({run})
 
@@ -165,7 +207,7 @@ def _pairs(run: str) -> frozenset[str]:
 class _Text:
     """Pre-tokenized text: ordered stems (stopwords removed) plus CJK character pairs."""
 
-    __slots__ = ("stems", "stemset", "pairs", "adjacent", "flat", "empty")
+    __slots__ = ("stems", "stemset", "pairs", "adjacent", "flat", "empty", "runs", "run_pairs")
 
     def __init__(self, text: str):
         self.stems: list[str] = []
@@ -181,6 +223,8 @@ class _Text:
         self.pairs = frozenset(pair_set)
         self.adjacent = frozenset(zip(self.stems, self.stems[1:]))
         self.flat = "".join(runs)  # CJK runs without spaces, for adjacency of spaced Korean terms
+        self.runs = tuple(dict.fromkeys(runs))  # distinct written words, in order of first use
+        self.run_pairs = tuple(_pairs(run) for run in self.runs)
         self.empty = not (self.stems or pair_set)
 
 
@@ -216,19 +260,15 @@ class Query:
                            if left[0] == right[0]]
         self.wants_recent = bool(self.raw_words & _RECENT_CUES)
 
-    def coverage(self, *texts: _Text) -> float:
-        """Fraction of query terms found in any given text (CJK terms: character-pair overlap)."""
+    def matches(self, *texts: _Text) -> list[bool]:
+        """Per query term: does it occur in any given text? (CJK terms: within one written word.)"""
+        return [any(_term_in(kind, value, text) for text in texts) for kind, value in self.terms]
+
+    def coverage(self, *texts: _Text, weights: list[float] | None = None) -> float:
+        """Weighted share of query terms found in any given text (uniform weights by default)."""
         if not self.terms:
             return 0.0
-        total = 0.0
-        for kind, value in self.terms:
-            if kind == "w":
-                total += 1.0 if any(value in text.stemset for text in texts) else 0.0
-            else:
-                needed = _pairs(value)
-                best = max((len(needed & text.pairs) / len(needed) for text in texts), default=0.0)
-                total += best if best >= 0.6 else 0.0
-        return total / len(self.terms)
+        return weighted_share(self.matches(*texts), weights or [1.0 / len(self.terms)] * len(self.terms))
 
     def phrase(self, text: _Text) -> float:
         if self.phrases:
@@ -242,6 +282,63 @@ class Query:
 
     def wants_type(self, kind: str) -> bool:
         return bool(self.raw_words & _TYPE_CUES.get(kind, set()))
+
+
+def _term_in(kind: str, value: str, text: _Text) -> bool:
+    if kind == "w":
+        return value in text.stemset
+    needed = _pairs(value)
+    if len(needed) == 1:  # a two-character term (or a lone character) must occur verbatim in a word
+        return any(value in run for run in text.runs)
+    enough = math.ceil(len(needed) * HANGUL_TERM_MIN_SHARE - 1e-9)
+    return any(value in run or len(needed & pairs) >= enough
+               for run, pairs in zip(text.runs, text.run_pairs))
+
+
+def weighted_share(flags: list[bool], weights: list[float]) -> float:
+    return sum(weight for flag, weight in zip(flags, weights) if flag)
+
+
+def term_weights(document_frequency: list[int], pool: int, generic: list[bool] | None = None) -> list[float]:
+    """Normalized, smoothed IDF weights (sum 1) for query terms with the given pool document frequencies.
+
+    ``idf = log((pool + 1) / (df + 0.5))``; terms with ``df == 0`` weigh nothing; the result is shrunk
+    toward uniform by ``pool / (pool + 10)`` so that tiny pools do not produce extreme weights. Terms
+    flagged ``generic`` keep ``GENERIC_TERM_FACTOR`` of their weight before the weights are renormalized.
+    """
+    count = len(document_frequency)
+    generic = generic or [False] * count
+    present = [i for i, df in enumerate(document_frequency) if df > 0]
+    if not present or pool <= 0:
+        return [1.0 / count] * count if count else []
+    idf = {i: math.log((pool + 1) / (document_frequency[i] + 0.5)) for i in present}
+    total = sum(idf.values())
+    lam = pool / (pool + 10.0)
+    raw = [(lam * idf[i] / total + (1.0 - lam) / len(present)) * (GENERIC_TERM_FACTOR if generic[i] else 1.0)
+           if i in idf else 0.0 for i in range(count)]
+    scale = sum(raw)
+    return [value / scale for value in raw]
+
+
+def decisive_term(document_frequency: list[int], pool: int, generic: list[bool] | None = None) -> int | None:
+    """Index of the pool's decisive query term, or ``None`` when no single term stands out.
+
+    Eligible terms occur in ``DISCRIMINATIVE_MIN_DF`` records or more (a term seen once or twice may be
+    noise) and in at most ``DISCRIMINATIVE_MAX_SHARE`` of the pool. The eligible term with the highest
+    idf (earliest in the query on a tie) is decisive when its idf exceeds every other eligible term's
+    by ``DISCRIMINATIVE_MARGIN``; otherwise no term is singled out. Generic words are never eligible.
+    """
+    if len(document_frequency) < DISCRIMINATIVE_MIN_TERMS or pool < DISCRIMINATIVE_MIN_POOL:
+        return None
+    generic = generic or [False] * len(document_frequency)
+    eligible = [(math.log((pool + 1) / (df + 0.5)), i) for i, df in enumerate(document_frequency)
+                if DISCRIMINATIVE_MIN_DF <= df <= pool * DISCRIMINATIVE_MAX_SHARE and not generic[i]]
+    if not eligible:
+        return None
+    eligible.sort(key=lambda item: (-round(item[0], 9), item[1]))
+    if len(eligible) > 1 and eligible[0][0] < eligible[1][0] * DISCRIMINATIVE_MARGIN:
+        return None
+    return eligible[0][1]
 
 
 def _contains(sequence: list[str], phrase: list[str]) -> bool:
@@ -300,11 +397,19 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     fusions = [_fusion(record.get("_ranks")) for record in records]
     best_fusion = max(fusions, default=0.0) or 1.0
     use_recency = bool(year_from is not None or q.wants_recent) and now_year is not None
+    titles = [_Text(record.get("title") or "") for record in records]
+    abstracts = [_Text(record.get("abstract") or "") for record in records]
+    title_hits = [q.matches(title) for title in titles]
+    text_hits = [q.matches(title, abstract) for title, abstract in zip(titles, abstracts)]
+    frequency = [sum(1 for hits in text_hits if hits[t]) for t in range(len(q.terms))]
+    generic = [term in _GENERIC_TERMS for term in q.terms]
+    weights = term_weights(frequency, len(records), generic) if q.terms else []
+    decisive = decisive_term(frequency, len(records), generic)
     entries = []
     for index, record in enumerate(records):
-        title, abstract = _Text(record.get("title") or ""), _Text(record.get("abstract") or "")
-        title_cov = q.coverage(title)
-        text_cov = q.coverage(title, abstract)
+        title, abstract = titles[index], abstracts[index]
+        title_cov = weighted_share(title_hits[index], weights)
+        text_cov = weighted_share(text_hits[index], weights)
         value = _number(record.get("cited_by"))
         citation = math.log1p(value) / top if value is not None and top > 0 else median
         year = record.get("year")
@@ -317,7 +422,9 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
                    "recency": recency}
         score = sum(WEIGHTS[name] * signals[name] for name in WEIGHTS) - penalty
         covered = text_cov > 0 or not q.terms
-        on_topic = text_cov >= ON_TOPIC_MIN_COVERAGE or not q.terms
+        on_topic = text_cov >= ON_TOPIC_MIN_COVERAGE - 1e-9 or not q.terms
+        if on_topic and decisive is not None and not text_hits[index][decisive]:
+            on_topic = text_cov >= DISCRIMINATIVE_OVERRIDE
         influence = None
         if value is not None and penalty == 0:
             if use_recency:
@@ -398,8 +505,9 @@ def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, unc
                      recency: bool, classics: bool, below_gate: int = 0) -> str:
     """One line saying exactly what ranking did, for routing/summary output."""
     parts = ["blended: relevance + influential works (on-topic only); "
-             f"fused up to {pool} candidates per source by title/abstract term coverage (stemmed; Hangul by "
-             "character pairs), phrase, citations (log), cross-source agreement; "
+             f"fused up to {pool} candidates per source by title/abstract term coverage weighted by how rare "
+             "each term is in the pool (stemmed; Hangul matched per word), phrase, citations (log), "
+             "cross-source agreement; a record lacking the pool's decisive term stays below the gate; "
              "the top places alternate relevance and most-cited on-topic picks"]
     if recency:
         parts.append("influence = citations per year; small recency term")
@@ -411,8 +519,8 @@ def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, unc
     if demoted:
         done.append(f"demoted {demoted} non-article record(s)")
     if below_gate > uncovered:
-        done.append(f"placed {below_gate - uncovered} record(s) matching under half the query terms "
-                    "below on-topic ones")
+        done.append(f"placed {below_gate - uncovered} record(s) matching under half the weighted query "
+                    "terms or missing the decisive one below on-topic ones")
     if uncovered:
         done.append(f"placed {uncovered} record(s) with no query-term match last")
     return "; ".join(parts) + (". " + "; ".join(done) + "." if done else ".")
