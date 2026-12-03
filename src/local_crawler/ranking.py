@@ -5,23 +5,39 @@ Providers each return their own relevance order. This module fuses them with
 transparent, documented signals so that an off-topic top hit of one index does
 not outrank an on-topic, widely cited work from another.
 
-Score (higher is better), every signal in 0..1 before weighting::
+Final order is a blend of relevance and influence, restricted to on-topic records:
 
-    score = 3.0 * title_coverage        share of query terms found in the title
-          + 1.2 * text_coverage         share found in title or abstract
-          + 1.5 * title_phrase          adjacent query-term pairs that are adjacent in the title
+1. On-topic gate. A record passes when at least ``ON_TOPIC_MIN_COVERAGE`` (0.5) of the
+   non-stopword query terms occur in its title or abstract. Records that fail the gate
+   stay below every record that passes it (those matching no term at all come last).
+2. Relevance order, best first (every signal in 0..1 before weighting)::
+
+    score = 2.0 * title_coverage        share of query terms found in the title
+          + 1.5 * text_coverage         share found in title or abstract
+          + 0.75 * title_phrase         adjacent query-term pairs that are adjacent in the title
           + 0.5 * abstract_phrase       the same measure over the abstract
-          + 1.2 * citation_prior        log(1 + cited_by) / log(1 + pool maximum); missing = pool median
+          + 1.5 * citation_prior        log(1 + cited_by) / log(1 + pool maximum); missing = pool median
           + 1.0 * rank_fusion           reciprocal-rank fusion of provider ranks / best value in the pool
           + 0.5 * recency               only when year_from is set or the query asks for recent work
           - type_penalty                2.0 peer-review/paratext/erratum/component-like, 0.8 editorial/letter/book review
 
-Records that match no query term in title or abstract sort below every record
-that matches at least one. Ties keep the original round-robin order of the
-providers, so the result is stable. English terms are lower-cased,
-accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul, Han and
-kana terms match through overlapping character pairs, which tolerates Korean
-particles attached to a stem. No translation or synonym expansion is done.
+3. Influence order over the gated records: citation count (log scale, discounted to 60-100 %
+   by title coverage so that records which only mention the topic in passing rank lower) first,
+   relevance as the tie-breaker. Records with unknown citations, peer-review/paratext-like records and works below
+   a small citation floor (``INFLUENCE_MIN_CITATIONS``) are not influence candidates, so they can
+   only enter by relevance. When ``year_from`` is set or the query asks for recent work the
+   influence measure is citations per year since publication (``cited_by / (now_year - year + 1)``,
+   floor ``INFLUENCE_MIN_RATE``), so that recent impactful work surfaces; records without a year
+   then have unknown influence.
+4. Interleave. The first ``limit`` places alternate relevance and influence picks
+   (relevance, influence, relevance, ...), skipping records already placed; a slot with no
+   influence candidate left goes to the next relevance pick. The remaining gated records follow by relevance, then the
+   records below the gate.
+
+Ties keep the original round-robin order of the providers, so the result is stable. English
+terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
+Han and kana terms match through overlapping character pairs, which tolerates Korean particles
+attached to a stem. No translation or synonym expansion is done.
 """
 
 from __future__ import annotations
@@ -34,8 +50,11 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-WEIGHTS = {"title_coverage": 3.0, "text_coverage": 1.2, "title_phrase": 1.5,
-           "abstract_phrase": 0.5, "citation": 1.2, "rank_fusion": 1.0, "recency": 0.5}
+WEIGHTS = {"title_coverage": 2.0, "text_coverage": 1.5, "title_phrase": 0.75,
+           "abstract_phrase": 0.5, "citation": 1.5, "rank_fusion": 1.0, "recency": 0.5}
+ON_TOPIC_MIN_COVERAGE = 0.5
+INFLUENCE_MIN_CITATIONS = 10
+INFLUENCE_MIN_RATE = 2.0  # citations per year, used instead when recency applies
 STRONG_TYPE_PENALTY = 2.0
 MILD_TYPE_PENALTY = 0.8
 UNCOVERED_PENALTY = 100.0
@@ -258,16 +277,23 @@ def _fusion(ranks: Mapping[str, int] | None) -> float:
     return total
 
 
+def _number(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    return None
+
+
 def score_records(records: list[dict], query: str, *, year_from: int | None = None,
                   now_year: int | None = None) -> list[dict]:
-    """Return one ``{"record", "score", "covered", "signals"}`` entry per record, best first.
+    """Return one entry per record in relevance order, on-topic (gated) records first.
 
-    Records may carry internal ``_ranks`` (``{"source[:group]": 1-based provider rank}``) and
-    ``_order`` (original interleaved position, used only to break ties). Inputs are not modified.
+    Entry: ``{"record", "score", "covered", "on_topic", "demoted", "signals"}``; ``signals``
+    includes ``influence`` (0..1, or ``None`` when unknown or not a candidate). Records may carry
+    internal ``_ranks`` (``{"source[:group]": 1-based provider rank}``) and ``_order`` (original
+    interleaved position, used only to break ties). Inputs are not modified.
     """
     q = Query(query)
-    cited = [record.get("cited_by") for record in records]
-    known = [math.log1p(c) for c in cited if isinstance(c, (int, float)) and not isinstance(c, bool) and c >= 0]
+    known = [math.log1p(c) for c in (_number(r.get("cited_by")) for r in records) if c is not None]
     top = max(known, default=0.0)
     normalized = sorted(v / top for v in known) if top > 0 else []
     median = statistics.median(normalized) if normalized else 0.0
@@ -279,36 +305,104 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
         title, abstract = _Text(record.get("title") or ""), _Text(record.get("abstract") or "")
         title_cov = q.coverage(title)
         text_cov = q.coverage(title, abstract)
-        value = record.get("cited_by")
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 and top > 0:
-            citation = math.log1p(value) / top
-        else:
-            citation = median
+        value = _number(record.get("cited_by"))
+        citation = math.log1p(value) / top if value is not None and top > 0 else median
         year = record.get("year")
-        recency = 0.0
-        if use_recency and isinstance(year, int) and not isinstance(year, bool):
-            recency = max(0.0, 1.0 - max(0, now_year - year) / 10.0)
+        year = year if isinstance(year, int) and not isinstance(year, bool) else None
+        recency = max(0.0, 1.0 - max(0, now_year - year) / 10.0) if use_recency and year is not None else 0.0
+        penalty = type_penalty(record, q)
         signals = {"title_coverage": title_cov, "text_coverage": text_cov,
                    "title_phrase": q.phrase(title), "abstract_phrase": q.phrase(abstract),
                    "citation": citation, "rank_fusion": fusions[index] / best_fusion,
                    "recency": recency}
-        score = sum(WEIGHTS[name] * signals[name] for name in WEIGHTS) - type_penalty(record, q)
+        score = sum(WEIGHTS[name] * signals[name] for name in WEIGHTS) - penalty
         covered = text_cov > 0 or not q.terms
-        entries.append({"record": record, "score": score, "covered": covered, "signals": signals,
+        on_topic = text_cov >= ON_TOPIC_MIN_COVERAGE or not q.terms
+        influence = None
+        if value is not None and penalty == 0:
+            if use_recency:
+                if year is not None and value / max(1, now_year - year + 1) >= INFLUENCE_MIN_RATE:
+                    influence = value / max(1, now_year - year + 1)
+            elif value >= INFLUENCE_MIN_CITATIONS:
+                influence = value
+        entries.append({"record": record, "score": score, "covered": covered, "on_topic": on_topic,
+                        "demoted": penalty > 0, "signals": signals, "_influence": influence,
                         "_order": record.get("_order", index)})
-    entries.sort(key=lambda e: (not e["covered"], -round(e["score"], 9), e["_order"]))
+    rates = [math.log1p(e["_influence"]) for e in entries if e["_influence"] is not None]
+    peak = max(rates, default=0.0)
+    for entry in entries:
+        raw = entry.pop("_influence")
+        if raw is not None:
+            # log-scaled citations, discounted to 60..100 % by how much of the query the title repeats,
+            # so that a record which only mentions the topic in passing loses to one centred on it
+            entry["signals"]["influence"] = ((math.log1p(raw) / peak if peak > 0 else 1.0)
+                                             * (0.6 + 0.4 * entry["signals"]["title_coverage"]))
+        else:
+            entry["signals"]["influence"] = None
+    entries.sort(key=lambda e: (not e["on_topic"], not e["covered"], -round(e["score"], 9), e["_order"]))
     for entry in entries:
         entry.pop("_order")
     return entries
 
 
+def blend(entries: list[dict], limit: int) -> list[dict]:
+    """Interleave relevance and influence picks for the first ``limit`` places.
+
+    ``entries`` come from :func:`score_records` (relevance order, gated records first). Places
+    alternate relevance, influence, relevance, ...; an influence slot with no candidate left goes
+    to the next relevance pick. Remaining gated records follow by relevance, then the records
+    below the gate. Each returned entry gets ``pick`` = ``"relevance"``, ``"influence"`` or ``"rest"``.
+    """
+    gated = [e for e in entries if e["on_topic"]]
+    below = [e for e in entries if not e["on_topic"]]
+    position = {id(e): i for i, e in enumerate(gated)}
+    influential = sorted((e for e in gated if e["signals"]["influence"] is not None),
+                         key=lambda e: (-round(e["signals"]["influence"], 9), position[id(e)]))
+    placed: list[dict] = []
+    seen: set[int] = set()
+    by_relevance, by_influence = iter(gated), iter(influential)
+
+    def take(source):
+        for entry in source:
+            if id(entry) not in seen:
+                seen.add(id(entry))
+                return entry
+        return None
+
+    for slot in range(min(max(limit, 0), len(gated))):
+        entry = take(by_influence) if slot % 2 == 1 else None
+        kind = "influence"
+        if entry is None:
+            entry, kind = take(by_relevance), "relevance"
+        if entry is None:
+            break
+        entry["pick"] = kind
+        placed.append(entry)
+    for entry in gated:
+        if id(entry) not in seen:
+            seen.add(id(entry))
+            entry["pick"] = "rest"
+            placed.append(entry)
+    for entry in below:
+        entry["pick"] = "rest"
+    return placed + below
+
+
+def rank_records(records: list[dict], query: str, *, limit: int, year_from: int | None = None,
+                 now_year: int | None = None) -> list[dict]:
+    """Relevance scoring, on-topic gate and relevance/influence interleave in one call."""
+    return blend(score_records(records, query, year_from=year_from, now_year=now_year), limit)
+
+
 def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, uncovered: int,
-                     recency: bool, classics: bool) -> str:
+                     recency: bool, classics: bool, below_gate: int = 0) -> str:
     """One line saying exactly what ranking did, for routing/summary output."""
-    parts = [f"fused up to {pool} candidates per source by title/abstract term coverage (stemmed; Hangul by "
-             "character pairs), phrase, citations (log), cross-source agreement"]
+    parts = ["blended: relevance + influential works (on-topic only); "
+             f"fused up to {pool} candidates per source by title/abstract term coverage (stemmed; Hangul by "
+             "character pairs), phrase, citations (log), cross-source agreement; "
+             "the top places alternate relevance and most-cited on-topic picks"]
     if recency:
-        parts.append("small recency term")
+        parts.append("influence = citations per year; small recency term")
     if classics:
         parts.append("plus OpenAlex most-cited matches")
     done = []
@@ -316,6 +410,9 @@ def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, unc
         done.append(f"merged {merged} duplicate record(s)" + (f" ({versions} preprint/version)" if versions else ""))
     if demoted:
         done.append(f"demoted {demoted} non-article record(s)")
+    if below_gate > uncovered:
+        done.append(f"placed {below_gate - uncovered} record(s) matching under half the query terms "
+                    "below on-topic ones")
     if uncovered:
         done.append(f"placed {uncovered} record(s) with no query-term match last")
     return "; ".join(parts) + (". " + "; ".join(done) + "." if done else ".")

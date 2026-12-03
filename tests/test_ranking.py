@@ -161,6 +161,128 @@ def test_describe_ranking_states_what_was_done():
         assert fragment in text
 
 
+# ----------------------------------------------------------------- blended order
+
+def picks(entries):
+    return [(e["record"]["title"], e["pick"]) for e in entries]
+
+
+def minor_papers(count, query_title="Spaced practice retention"):
+    return [rec(f"{query_title} in cohort {i}", cited=i % 6, order=i, ranks={"crossref": i + 1},
+                abstract="Spaced practice and retention were measured.") for i in range(count)]
+
+
+def test_seminal_cited_on_topic_by_abstract_work_enters_top_ten_over_title_restating_minor_papers():
+    seminal = rec("Distributed learning and the testing effect", cited=4200, year=2006, order=20,
+                  ranks={"openalex:classics": 1},
+                  abstract="Spaced practice improves long-term retention.")
+    pool = [*minor_papers(20), seminal]
+    # by relevance alone the seminal work is buried behind the title-restating papers ...
+    relevance = [e["record"]["title"] for e in score_records(pool, "spaced practice retention")]
+    assert relevance.index("Distributed learning and the testing effect") >= 10
+    # ... the blend places it in the first influence slot
+    blended = ranking.rank_records(pool, "spaced practice retention", limit=10)
+    assert picks(blended)[1] == ("Distributed learning and the testing effect", "influence")
+    assert [e["pick"] for e in blended[:4]] == ["relevance", "influence", "relevance", "relevance"]
+
+
+def test_off_topic_highly_cited_work_stays_below_the_gate():
+    off = rec("Deep residual learning", cited=150000, order=20, ranks={"openalex": 1},
+              abstract="Image recognition with residual networks and practice datasets.")
+    pool = [*minor_papers(12), off]
+    blended = ranking.rank_records(pool, "spaced practice retention", limit=10)
+    assert [e["record"]["title"] for e in blended].index("Deep residual learning") == len(pool) - 1
+    entry = blended[-1]
+    assert entry["on_topic"] is False and entry["signals"]["text_coverage"] < ranking.ON_TOPIC_MIN_COVERAGE
+    assert entry["covered"] is True  # one term matched: below the gate but above zero coverage
+    assert all(e["on_topic"] for e in blended[:-1])
+    zero = rec("Quantum chromodynamics", cited=999999, order=21)
+    last = ranking.rank_records([*pool, zero], "spaced practice retention", limit=10)
+    assert [e["record"]["title"] for e in last[-2:]] == ["Deep residual learning", "Quantum chromodynamics"]
+
+
+def test_recency_mode_orders_influence_by_citations_per_year():
+    old = rec("Gradient boosting classics", cited=30000, year=1995, order=0, ranks={"a": 1},
+              abstract="Gradient boosting for tabular models.")
+    new = rec("Efficient tabular models", cited=12000, year=2024, order=1, ranks={"a": 2},
+              abstract="Gradient boosting for tabular models.")
+    filler = [rec(f"Gradient boosting tabular models study {i}", cited=1, year=2020, order=2 + i,
+                  ranks={"a": 3 + i}) for i in range(4)]
+    pool = [*filler, old, new]
+    def influence(entries):
+        return {e["record"]["title"]: e["signals"]["influence"] for e in entries}
+
+    plain = influence(ranking.rank_records(pool, "gradient boosting tabular models", limit=4, now_year=2026))
+    assert plain["Gradient boosting classics"] > plain["Efficient tabular models"]
+    recent = influence(ranking.rank_records(pool, "gradient boosting tabular models", limit=4,
+                                            year_from=1990, now_year=2026))
+    assert recent["Efficient tabular models"] > recent["Gradient boosting classics"]
+    cue = influence(ranking.rank_records(pool, "latest gradient boosting tabular models", limit=4,
+                                         now_year=2026))
+    assert cue["Efficient tabular models"] > cue["Gradient boosting classics"]
+    # without a year the rate is unknown, so the record cannot take an influence slot in recency mode
+    no_year = rec("Undated boosting note", cited=90000, year=None, order=9, ranks={"a": 9},
+                  abstract="Gradient boosting for tabular models.")
+    undated = ranking.rank_records([*pool, no_year], "gradient boosting tabular models", limit=4,
+                                   year_from=1990, now_year=2026)
+    assert "Undated boosting note" not in [e["record"]["title"] for e in undated if e["pick"] == "influence"]
+
+
+def test_interleave_alternates_skips_duplicates_and_falls_back_to_relevance():
+    # the most relevant record is also the most cited one: it is placed once, as the relevance pick
+    top = rec("Topic alpha beta", cited=9000, order=0, ranks={"a": 1, "b": 1})
+    others = [rec(f"Topic alpha beta variant {i}", cited=50 - i, order=1 + i, ranks={"a": 2 + i})
+              for i in range(5)]
+    blended = ranking.rank_records([top, *others], "topic alpha beta", limit=6)
+    titles = [e["record"]["title"] for e in blended]
+    assert len(titles) == len(set(titles)) == 6
+    assert titles[0] == "Topic alpha beta"
+    assert [e["pick"] for e in blended[:6]] == ["relevance", "influence", "relevance", "influence",
+                                                 "relevance", "influence"]
+    # no record reaches the citation floor: every slot is a relevance pick
+    flat = ranking.rank_records([rec(f"Topic alpha beta {i}", cited=3, order=i, ranks={"a": i + 1})
+                                 for i in range(4)], "topic alpha beta", limit=4)
+    assert {e["pick"] for e in flat} == {"relevance"}
+    # a limit larger than the pool, and limit 1, both work
+    assert len(ranking.rank_records(others, "topic alpha beta", limit=50)) == 5
+    assert [e["pick"] for e in ranking.rank_records(others, "topic alpha beta", limit=1)][0] == "relevance"
+
+
+def test_demoted_and_unknown_citation_records_are_not_influence_candidates():
+    review = rec("Peer Review of Topic alpha beta", work_type="peer-review", cited=80000, order=0,
+                 ranks={"a": 1}, abstract="Topic alpha beta.")
+    unknown = rec("Topic alpha beta without counts", order=1, ranks={"a": 2})
+    cited = rec("Topic alpha beta classic", cited=400, order=2, ranks={"a": 3})
+    blended = ranking.rank_records([review, unknown, cited], "topic alpha beta", limit=3)
+    assert dict(picks(blended))["Topic alpha beta classic"] in {"influence", "relevance"}
+    assert [e["pick"] for e in blended if e["record"]["title"].startswith("Peer Review")] != ["influence"]
+    assert all(e["signals"]["influence"] is None for e in blended
+               if e["record"]["title"] in {"Peer Review of Topic alpha beta", "Topic alpha beta without counts"})
+    assert next(e for e in blended if e["record"]["title"] == "Topic alpha beta classic")["signals"]["influence"] > 0
+
+
+def test_blend_is_deterministic_and_ties_keep_provider_order():
+    pool = [rec(f"Same words here {i}", cited=100, order=i, ranks={"a": 1}, abstract="Same words here.")
+            for i in range(6)]
+    first = picks(ranking.rank_records(pool, "same words here", limit=6))
+    assert first == picks(ranking.rank_records(list(reversed(pool)), "same words here", limit=6))
+    assert first == picks(ranking.rank_records(list(pool), "same words here", limit=6))
+    assert [t for t, _ in first] == [f"Same words here {i}" for i in range(6)]
+    assert "pick" not in pool[0] and pool[0]["_order"] == 0  # input records untouched
+
+
+def test_weights_no_longer_let_title_coverage_dominate_citations():
+    assert ranking.WEIGHTS["title_coverage"] == 2.0 and ranking.WEIGHTS["text_coverage"] == 1.5
+    assert ranking.WEIGHTS["title_phrase"] == 0.75 and ranking.WEIGHTS["citation"] == 1.5
+
+
+def test_describe_ranking_names_the_blend():
+    text = ranking.describe_ranking(pool=30, merged=0, versions=0, demoted=0, uncovered=1, recency=True,
+                                    classics=False, below_gate=4)
+    assert text.startswith("blended: relevance + influential works (on-topic only)")
+    assert "citations per year" in text and "3 record(s) matching under half" in text
+
+
 # ----------------------------------------------------------------- compact projection
 
 def full_record(index):

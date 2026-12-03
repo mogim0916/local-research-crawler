@@ -801,7 +801,7 @@ class ScholarlySearch:
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
                 "reason": reason, "keyword_inference": inferred,
                 "language_signal": "hangul" if explicit is None and hangul else None,
-                "ranking": "cross-source relevance fusion"}
+                "ranking": "blended: relevance + influential works (on-topic only)"}
 
     def _safe_error(self, exc: Exception) -> str:
         text = str(exc)
@@ -871,8 +871,12 @@ class ScholarlySearch:
             response = await asyncio.wait_for(method(query, **options), timeout=60.0)
             if not isinstance(response, dict) or not isinstance(response.get("results"), list):
                 raise ValueError("Provider returned an invalid result envelope.")
+            # ``info_warnings`` lists provider warnings that are informational (the results are
+            # complete); they stay in the output but do not downgrade the source to partial.
+            informational = {str(w) for w in response.get("info_warnings") or []}
             warnings = [f"{source}: {self._safe_error(ValueError(str(warning)))}"
                         for warning in response.get("warnings", [])]
+            actionable = [w for w in response.get("warnings", []) if str(w) not in informational]
             raw = response["results"][:_candidate_cap(source, options)]
             status["result_count"] = len(raw)
             records = []
@@ -886,6 +890,7 @@ class ScholarlySearch:
                     invalid += 1
             if invalid:
                 warnings.append(f"{source}: skipped {invalid} malformed metadata record(s).")
+                actionable.append("malformed records")
             status["accepted_count"] = len(records)
             provided_status = response.get("status")
             if response.get("errors"):
@@ -909,7 +914,7 @@ class ScholarlySearch:
                     if first:
                         status["error_code"] = first["code"][:40]
             else:
-                status["status"] = "partial" if records and warnings else "ok" if records else "empty"
+                status["status"] = "partial" if records and actionable else "ok" if records else "empty"
             if response.get("attribution"):
                 status["attribution"] = response["attribution"]
             return records, status, warnings
@@ -968,18 +973,21 @@ class ScholarlySearch:
             warnings.append(f"Excluded {filtered_components} provider-declared component/table/figure record(s); exact identifier resolution remains available.")
         if query is not None:
             now_year = datetime.now(timezone.utc).year
-            scored = ranking.score_records(accepted, query, year_from=year_from, now_year=now_year)
+            scored = ranking.rank_records(accepted, query, limit=limit, year_from=year_from,
+                                          now_year=now_year)
             accepted = [entry["record"] for entry in scored]
             for entry in scored:
                 entry["record"]["relevance_score"] = round(entry["score"], 3)
-            demoted = sum(1 for e in scored if ranking.type_penalty(e["record"], ranking.Query(query)) > 0)
+            demoted = sum(1 for e in scored if e["demoted"])
             uncovered = sum(1 for e in scored if not e["covered"])
+            below_gate = sum(1 for e in scored if not e["on_topic"])
             recency = year_from is not None or ranking.Query(query).wants_recent
             classics = any(r.get("_ranks") and any(k.endswith(":classics") for k in r["_ranks"])
                            for r in accepted)
             routing = dict(routing, ranking=ranking.describe_ranking(
                 pool=pool_size, merged=merged, versions=version_merged, demoted=demoted,
-                uncovered=uncovered, recency=recency, classics=classics),
+                uncovered=uncovered, recency=recency, classics=classics,
+                below_gate=below_gate),
                 pool_size_per_source=pool_size)
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}

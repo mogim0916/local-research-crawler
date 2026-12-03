@@ -577,3 +577,16 @@ async def test_every_location_becomes_a_candidate_with_host_type_and_version():
     assert links["https://paywalled.example/b.pdf"]["access"] == "unknown"
     assert links["https://paywalled.example/b.pdf"]["host_type"] == "journal"
     assert "https://paywalled.example/b" not in links  # a closed landing page is no full-text evidence
+
+
+@pytest.mark.asyncio
+async def test_incomplete_abstract_warning_is_informational_and_marked_for_callers():
+    item = work("W123", abstract_inverted_index={"A": [0], "bad": [True, -1]})
+    response = await OpenAlexProvider(FakeFetcher({"results": [item]})).search("science", limit=1)
+    note = "Some OpenAlex abstracts were incomplete or exceeded reconstruction limits."
+    assert response["status"] == "ok" and response["results"]
+    assert response["warnings"] == [note] and response["info_warnings"] == [note]
+    clean = await OpenAlexProvider(FakeFetcher({"results": [work()]})).search("science", limit=1)
+    assert clean["warnings"] == [] and "info_warnings" not in clean
+    resolved = await OpenAlexProvider(FakeFetcher(item)).resolve("W123")
+    assert resolved["status"] == "ok" and resolved["info_warnings"] == resolved["warnings"]

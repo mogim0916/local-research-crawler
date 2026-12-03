@@ -401,14 +401,19 @@ class OpenAlexProvider:
     def auth_mode(self) -> str:
         return "api_key" if self._api_key else "anonymous"
 
-    def _envelope(self, results=None, warnings=None, status="ok") -> dict:
-        return {
+    def _envelope(self, results=None, warnings=None, status="ok", info_warnings=None) -> dict:
+        envelope = {
             "results": results or [],
             "warnings": warnings or [],
             "source_engine": "openalex",
             "status": status,
             "auth_mode": self.auth_mode,
         }
+        if info_warnings:
+            # Informational: the results are complete, so callers must not treat the source as partial.
+            envelope["warnings"] = [*envelope["warnings"], *info_warnings]
+            envelope["info_warnings"] = list(info_warnings)
+        return envelope
 
     async def _fetch(self, api_url: str, *, singleton: bool = False) -> tuple[Any, dict | None]:
         try:
@@ -544,11 +549,10 @@ class OpenAlexProvider:
         if not results and not extra:
             main_failed = error is not None or not usable(payload)
             return self._envelope(warnings=warnings, status="error" if main_failed else "ok")
+        info = []
         if any(record["abstract_incomplete"] for record in results + extra):
-            warnings.append(
-                "Some OpenAlex abstracts were incomplete or exceeded reconstruction limits."
-            )
-        return self._envelope(results + extra, warnings)
+            info.append("Some OpenAlex abstracts were incomplete or exceeded reconstruction limits.")
+        return self._envelope(results + extra, warnings, info_warnings=info)
 
     @staticmethod
     async def _none() -> tuple[None, None]:
@@ -589,9 +593,9 @@ class OpenAlexProvider:
                         aliases.append(alias)
             record["identifier_aliases"] = {"doi": list(dict.fromkeys(aliases))}
         record["provenance"][0]["resolved_identifier"] = f"doi:{doi}" if doi else f"openalex:{work}"
-        warnings = (
+        info = (
             ["OpenAlex abstract was incomplete or exceeded reconstruction limits."]
             if record["abstract_incomplete"]
             else []
         )
-        return self._envelope([record], warnings)
+        return self._envelope([record], info_warnings=info)

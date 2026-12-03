@@ -27,11 +27,13 @@ def arxiv(identifier="1706.03762v1", *, related_doi=None, pdf=True):
 
 
 class Provider:
-    def __init__(self, records=(), *, error=None, delay=0, status=None):
+    def __init__(self, records=(), *, error=None, delay=0, status=None, warnings=(), info_warnings=()):
         self.records = list(records)
         self.error = error
         self.delay = delay
         self.status = status
+        self.warnings = list(warnings)
+        self.info_warnings = list(info_warnings)
         self.calls = []
 
     async def search(self, query, **options):
@@ -39,7 +41,11 @@ class Provider:
         await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
-        return {"results": copy.deepcopy(self.records), "warnings": [], "status": self.status}
+        envelope = {"results": copy.deepcopy(self.records),
+                    "warnings": [*self.warnings, *self.info_warnings], "status": self.status}
+        if self.info_warnings:
+            envelope["info_warnings"] = list(self.info_warnings)
+        return envelope
 
     async def resolve(self, identifier):
         self.calls.append(("resolve", identifier, {}))
@@ -654,6 +660,7 @@ async def test_on_topic_cited_classic_outranks_off_topic_arxiv_hit_and_routing_s
     assert titles[-1] == "Unrelated physics note" or titles.index("Memory agents for reinforcement learning") > 0
     assert "round robin" not in result["routing"]["ranking"]
     assert "citation" in result["routing"]["ranking"] and "term coverage" in result["routing"]["ranking"]
+    assert "blended: relevance + influential works (on-topic only)" in result["routing"]["ranking"]
     assert all("_ranks" not in r and "_order" not in r and "_rank_group" not in r for r in result["results"])
     assert result["results"][0]["relevance_score"] > result["results"][-1]["relevance_score"]
 
@@ -847,3 +854,62 @@ async def test_structured_provider_error_code_is_surfaced_in_full_and_compact_st
     compact = await engine(providers).search("x", sources=list(providers), detail="compact")
     row = next(s for s in compact["sources"] if s["source"] == "semanticscholar")
     assert row["status"] == "error" and row["error"] == "rate_limited"
+
+
+@pytest.mark.asyncio
+async def test_seminal_cited_work_enters_top_ten_over_title_restating_minor_papers():
+    minor = [work(f"Spaced practice retention in cohort {i}", doi=f"10.2/minor.{i}", cited=i % 7,
+                  authors=(f"Author{i}",), abstract="Spaced practice and retention were measured.")
+             for i in range(15)]
+    seminal = work("Distributed learning and the testing effect", doi="10.1/seminal", year=2006, cited=4200,
+                   authors=("H Roediger",), abstract="Spaced practice improves long-term retention.")
+    result = await engine({"crossref": Provider(minor + [seminal])}).search(
+        "spaced practice retention", sources=["crossref"], limit=10)
+    titles = [r["title"] for r in result["results"]]
+    assert len(titles) == 10 and "Distributed learning and the testing effect" in titles
+    assert titles.index("Distributed learning and the testing effect") <= 1  # first influence slot
+
+
+@pytest.mark.asyncio
+async def test_off_topic_highly_cited_work_does_not_enter_the_top_ten():
+    minor = [work(f"Spaced practice retention in cohort {i}", doi=f"10.2/minor.{i}", cited=i % 5,
+                  authors=(f"Author{i}",), abstract="Spaced practice and retention were measured.")
+             for i in range(12)]
+    off = work("Deep residual learning", doi="10.3/off", cited=150000, authors=("K He",),
+               abstract="Image recognition with residual networks and practice datasets.")
+    result = await engine({"crossref": Provider(minor + [off])}).search(
+        "spaced practice retention", sources=["crossref"], limit=10)
+    titles = [r["title"] for r in result["results"]]
+    assert "Deep residual learning" not in titles
+    assert "below on-topic ones" in result["routing"]["ranking"]
+
+
+@pytest.mark.asyncio
+async def test_recent_query_uses_citations_per_year_for_the_influence_slots():
+    old = work("Gradient boosting overview", doi="10.4/old", year=1995, cited=30000, authors=("O Old",),
+               abstract="Gradient boosting for tabular models.")
+    new = work("Efficient tabular models", doi="10.4/new", year=2024, cited=12000, authors=("N New",),
+               abstract="Gradient boosting for tabular models at scale.")
+    filler = [work(f"Gradient boosting tabular models study {i}", doi=f"10.4/f{i}", year=2020, cited=1,
+                   authors=(f"F{i}",), abstract="Gradient boosting tabular models.") for i in range(4)]
+    plain = await engine({"crossref": Provider([*filler, old, new])}).search(
+        "gradient boosting tabular models", sources=["crossref"], limit=4)
+    recent = await engine({"crossref": Provider([*filler, old, new])}).search(
+        "gradient boosting tabular models", sources=["crossref"], limit=4, year_from=1990)
+    assert plain["results"][1]["title"] == "Gradient boosting overview"
+    assert recent["results"][1]["title"] == "Efficient tabular models"
+    assert "citations per year" in recent["routing"]["ranking"]
+    assert "citations per year" not in plain["routing"]["ranking"]
+
+
+@pytest.mark.asyncio
+async def test_informational_provider_warning_keeps_the_source_ok_but_real_warnings_stay_partial():
+    note = "Some OpenAlex abstracts were incomplete or exceeded reconstruction limits."
+    rec = work("Topic study", doi="10.5/a", cited=3, abstract="Topic study.")
+    info = await engine({"openalex": Provider([rec], info_warnings=[note])}).search(
+        "topic study", sources=["openalex"])
+    assert info["sources"][0]["status"] == "ok" and info["status"] == "ok"
+    assert any(note in w for w in info["warnings"])
+    real = await engine({"openalex": Provider([rec], warnings=["OpenAlex most-cited request failed (HTTP 429)."],
+                                              info_warnings=[note])}).search("topic study", sources=["openalex"])
+    assert real["sources"][0]["status"] == "partial" and real["status"] == "partial"
