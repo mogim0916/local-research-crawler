@@ -2,7 +2,7 @@
 
 No query-language model or subject classifier is used. Routing follows the caller's
 explicit sources or discipline plus two stated, mechanical signals: Hangul in the
-query (adds KCI, drops arXiv) and a short fixed list of clinical terms (adds Europe PMC
+query (adds KCI; drops arXiv, Semantic Scholar and ERIC) and a short fixed list of clinical terms (adds Europe PMC
 and PubMed). The routing reason always says which signal applied.
 Full-text locations are discovery metadata, never a claim that content was read.
 """
@@ -44,6 +44,8 @@ _CLINICAL_TERMS = frozenset({
     "cohort", "symptoms", "disorder", "psychiatric", "neuroimaging", "fmri", "gene", "genes",
     "genome", "genomic", "protein", "proteins", "cell", "cells", "antibody", "antibodies",
 })
+# Sources dropped from default routing for Hangul queries (explicit `sources` still win).
+_HANGUL_DROPPED = ("arxiv", "semanticscholar", "eric")
 _HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
 # Providers that take an optional key and the Settings attribute that holds it.
 _KEY_SETTINGS = {"openalex": "openalex_api_key", "semanticscholar": "semantic_scholar_api_key",
@@ -786,12 +788,13 @@ class ScholarlySearch:
                 reason += " Education adds ERIC."
         if explicit is None and hangul:
             before = list(selected)
-            selected = [name for name in selected if name != "arxiv"]
+            selected = [name for name in selected if name not in _HANGUL_DROPPED]
             selected = ["kci"] + [name for name in selected if name != "kci"]
+            dropped = [name for name in _HANGUL_DROPPED if name in before]
             kci_key = getattr(self.settings, "kci_api_key", "")
             reason += (" Korean (Hangul) query: KCI first"
                        + ("" if kci_key else " (unconfigured: no KCI_API_KEY, so it is reported but not searched)")
-                       + ("; arXiv dropped" if "arxiv" in before else "")
+                       + ("; " + ", ".join(dropped) + " dropped (little or no Korean coverage)" if dropped else "")
                        + "; Crossref and OpenAlex kept.")
         return {"discipline": discipline, "requested_discipline": requested_discipline,
                 "selected_sources": selected,

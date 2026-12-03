@@ -129,6 +129,18 @@ def test_mcp_instructions_describe_optional_rendering_news_and_compact_results(s
     assert "dynamic JS pages are not supported" not in text
 
 
+def test_literature_tool_descriptions_state_sources_statuses_and_limits(service):
+    assert 'read_paper reports "read" only with body evidence' in build_mcp(service).instructions
+    search = type(service).search_literature.__doc__
+    for name in ("arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci"):
+        assert name in search
+    assert "relevance-ranked" in search and 'detail="full"' in search and "per source" in search
+    read = type(service).read_paper.__doc__
+    for text in ("needs_review", "unavailable", '"read" only with body evidence', "tiers",
+                 "robots.txt", "paywalls", "challenges"):
+        assert text in read
+
+
 def test_rest_reads_scrapes_and_returns_archive(service):
     with TestClient(
         create_http_app(service.settings, service), base_url="http://localhost"

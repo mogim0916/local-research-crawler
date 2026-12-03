@@ -335,21 +335,43 @@ async def test_clinical_terms_add_biomedical_indexes_and_say_so():
 
 
 @pytest.mark.asyncio
-async def test_hangul_query_adds_kci_first_drops_arxiv_and_keeps_crossref_openalex():
+async def test_hangul_query_adds_kci_first_drops_arxiv_semanticscholar_and_eric():
     providers = all_providers()
     search = engine(providers, kci_api_key="kci-test-key")
     result = await search.search("작업기억 훈련 전이 효과", discipline="computer_science")
     routing = result["routing"]
-    assert routing["selected_sources"] == ["kci", "crossref", "openalex", "semanticscholar"]
+    assert routing["selected_sources"] == ["kci", "crossref", "openalex"]
     assert routing["language_signal"] == "hangul"
-    assert "arXiv dropped" in routing["reason"] and "KCI first" in routing["reason"]
-    assert not providers["arxiv"].calls and providers["kci"].calls
+    assert "arxiv, semanticscholar dropped" in routing["reason"] and "KCI first" in routing["reason"]
+    assert not providers["arxiv"].calls and not providers["semanticscholar"].calls
+    assert providers["kci"].calls
     kci = next(s for s in result["sources"] if s["source"] == "kci")
     assert kci["configured"] is True and kci["auth_mode"] == "api_key"
     education = await search.search("대학 교육과정 평가", discipline="education")
-    assert education["routing"]["selected_sources"] == ["kci", "crossref", "openalex", "semanticscholar", "eric"]
+    assert education["routing"]["selected_sources"] == ["kci", "crossref", "openalex"]
+    assert "semanticscholar, eric dropped" in education["routing"]["reason"]
+    assert not providers["eric"].calls
     mixed = await search.search("transfer 효과")
-    assert mixed["routing"]["selected_sources"][0] == "kci"
+    assert mixed["routing"]["selected_sources"] == ["kci", "crossref", "openalex"]
+    assert "semanticscholar dropped" in mixed["routing"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_hangul_query_keeps_biomedical_indexes_only_when_explicitly_added_and_explicit_sources_win():
+    providers = all_providers()
+    search = engine(providers, kci_api_key="kci-test-key")
+    medicine = await search.search("당뇨 치료 효과", discipline="medicine")
+    assert medicine["routing"]["selected_sources"] == ["kci", "pubmed", "europepmc", "crossref", "openalex"]
+    psychology = await search.search("작업기억 훈련", discipline="psychology")
+    assert psychology["routing"]["selected_sources"] == ["kci", "crossref", "openalex", "europepmc", "pubmed"]
+    clinical = await search.search("환자 clinical trial 결과")
+    assert clinical["routing"]["selected_sources"] == ["kci", "crossref", "openalex", "europepmc", "pubmed"]
+    assert clinical["routing"]["keyword_inference"] is True
+    plain = await search.search("작업기억 훈련")
+    assert "europepmc" not in plain["routing"]["selected_sources"]
+    explicit = await search.search("작업기억 훈련", sources=["semanticscholar", "eric"])
+    assert explicit["routing"]["selected_sources"] == ["semanticscholar", "eric"]
+    assert explicit["routing"]["language_signal"] is None
 
 
 @pytest.mark.asyncio

@@ -614,22 +614,19 @@ class CrawlerService:
     ) -> dict:
         """Find scholarly evidence across academic indexes for a research question.
 
-        Choose concise search terms (usually English) from the user's question;
-        users need not name a source. Default routing searches several indexes.
-        Split a broad question into several queries and compare findings; this
-        tool has no hidden language model or automatic translation. Sources are
-        arxiv, pubmed, europepmc, crossref, openalex. Results are metadata, not
-        proof that full text was read. Per-source failures and routing are shown.
-        Use resolve_paper/read_paper for a selected identifier or full-text URL.
-        Successful metadata can be reused for five minutes within this session;
-        refresh=True requests a fresh lookup. Failed sources remain explicit.
-        Every source supplies a larger candidate pool (plus OpenAlex's most-cited
-        matches); versions of one work (preprint and journal article) are merged,
-        and the pool is re-ranked by title/abstract term match, citations and
-        agreement between sources. The routing line states what was done.
-        detail="compact" (default) returns per result: title, authors, year, venue,
-        ids, cited_by, one best full-text URL, abstract snippet and sources;
-        detail="full" returns every provider field and the evidence behind it.
+        Use concise search terms (usually English); users need not name a source, and
+        there is no hidden translation. Sources: arxiv, pubmed, europepmc, crossref,
+        openalex, semanticscholar, eric, kci. Default routing picks several by
+        discipline and query; explicit sources always win. Korean (Hangul) queries go
+        to KCI first, then Crossref/OpenAlex, skipping Semantic Scholar and ERIC. A KCI
+        key (Korean coverage) and a Semantic Scholar key (rate limits) improve results;
+        without one the source is reported as unconfigured. Results are relevance-ranked,
+        deduplicated metadata, not proof that full text was read. By default (detail
+        "compact") each has title, authors, year, venue, ids, cited_by, one best
+        full-text URL, an abstract snippet and sources; detail="full" returns
+        everything. Failures are reported per source (never as empty results) with the
+        routing reason. Use resolve_paper/read_paper for a chosen identifier. Metadata
+        is cached five minutes; refresh=True looks up again.
         """
         return await self.scholarly.search(
             query, sources=sources, limit=limit, year_from=year_from, year_to=year_to,
@@ -654,16 +651,16 @@ class CrawlerService:
     ) -> dict:
         """Read and archive a selected scholarly identifier or public full-text URL.
 
-        Identifiers are resolved through official indexes; every resolved location is a
-        candidate. Official structured APIs (PMC/Europe PMC JATS) come first, then repository
-        PDFs, publisher PDFs, publisher HTML and DOI landing pages last, tried until one is
-        accepted (up to 6 attempts or about 75 seconds). Text counts as the full article only with
-        evidence (JATS body; a multi-page PDF with enough text; HTML with article sections or a
-        long body). Abstracts, landing pages and short or unstructured text are not "read": they
-        yield needs_review or unavailable, with each attempt and reason listed. robots.txt and
-        HTTP 403/429 blocks are respected and never bypassed. Long documents stay complete in the
-        archive; use read_archive for chunks. refresh bypasses metadata cache; ttl_hours=0 also
-        refetches document bytes.
+        Tries legal copies in tiers (official PMC/Europe PMC structured text, then
+        repository PDFs, publisher PDFs, publisher HTML, DOI landing pages last), up to
+        6 attempts or about 75 seconds. Status "read" only with body evidence: a
+        structured article, a multi-page PDF with enough text, or article-shaped HTML.
+        "needs_review" means borderline text (e.g. a short letter or unstructured
+        page) to check yourself; "unavailable" means nothing qualified (abstracts and
+        landing pages never count). Each attempt and its reason are listed. robots.txt,
+        paywalls, challenges and HTTP 403/429 are respected, never bypassed. Long
+        documents stay complete in the archive; use read_archive for chunks. refresh
+        bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
         """
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
