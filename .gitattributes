@@ -7,3 +7,7 @@
 *.ps1 text eol=lf
 # Preserve source whitespace and bytes in extraction regression inputs.
 tests/fixtures/*.html -text -whitespace
+# Feed and API response fixtures are parsed as bytes; keep them LF on every checkout.
+tests/fixtures/news/** -text -whitespace
+tests/fixtures/scholarly_apis/** -text -whitespace
+tests/fixtures/fulltext_sources/** -text -whitespace

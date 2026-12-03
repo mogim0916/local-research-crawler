@@ -244,10 +244,11 @@ async def test_first_check_then_repeat_returns_only_new_items(tmp_path, clock):
 async def test_only_unseen_items_are_new_after_feed_changes(tmp_path, clock):
     monitor, fetcher, _ = make(tmp_path, sci_routes(), [user_feed("sci", SCI)], clock)
     await only(monitor, "sci")
+    # Insert before the first <item>; independent of the fixture's line endings (LF or CRLF).
     updated = fixture("rss20_en.xml").replace(
-        b"<item>\n      <title>Cells repair",
+        b"<item>",
         b"<item><title>Fresh result on coral</title><link>https://science.example/a/coral</link>"
-        b"<guid>sci-2000</guid><pubDate>Thu, 03 Dec 2026 05:00:00 GMT</pubDate></item>\n    <item>\n      <title>Cells repair", 1)
+        b"<guid>sci-2000</guid><pubDate>Thu, 03 Dec 2026 05:00:00 GMT</pubDate></item><item>", 1)
     assert updated != fixture("rss20_en.xml")
     fetcher.routes[SCI] = feed_response(updated)
     clock.advance(7200)
