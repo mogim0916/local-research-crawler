@@ -75,6 +75,7 @@
 
 - **변경** — 개선 계획을 웨이브별로 정리하고, 하니스에 다국어 명세·저자 대조·`longdoc`를 추가했다. 독립 역사 보충 명세, 합성 PDF 생성기, [같은 PC 측정 절차](benchmarks/research-quality-v1/README.md#같은-pc에서-기준선과-후보-측정)를 추가했다.
 - **검증** — Windows/Python 3.12에서 pytest 1,959 pass·0 skip, 엄격 인코딩 하니스 검사 43 pass, STDIO·루프백 HTTP 스모크 통과. `src`, `tests`, 변경 스크립트의 ruff는 통과했고, 전체 `scripts`를 포함하면 기준 커밋에도 있던 `prepare_next_collection_tranche.py` E402 3건이 나온다. v1 40질의와 보충 5질의의 명세 해시·판정 묶음을 확인했다. 합성 900쪽 생성은 텍스트 0.088~0.100초, 빈 PDF 약 0.050초였다(각 3회).
+  PR #5가 포함된 `origin/main` 병합(`1be2d99`) 후 전체 pytest 1,960 pass·0 skip, STDIO·루프백 HTTP 스모크(도구 17개) 재통과.
 - **운영·자료** — 합성 자료와 임시 출력 경로를 썼다. `longdoc`의 실제 DOI 2창은 현재 `read_paper`의 `pages` 미지원으로 기록됐다. 합성 창 3개는 로컬 수용 시험용이며 운영 반영 전이다.
 - **남은 일** — Wave 0 검토·병합 뒤 Wave 1. 실제 장문 창은 Wave 2에서, 실제 검색 지연·품질은 해당 웨이브에서 측정한다.
 
