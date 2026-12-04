@@ -589,6 +589,24 @@ async def test_news_task_details(tmp_path):
     assert broken["items"] == []
 
 
+async def test_news_classifies_attempted_body_failures():
+    class FailingBodies(FakeService):
+        async def scrape_url(self, url, **kwargs):
+            if url.endswith("/newest"):
+                raise ValueError("robots.txt disallows this URL.")
+            raise ValueError("HTTP 403 while fetching resource.")
+
+    row = await bench.task_news(FailingBodies(), NEWS["outlets"][0], NOW)
+    assert [item["failure_category"] for item in row["items"]] == ["robots", "http_403"]
+    legacy_row = {"feed": {}, "items": [
+        {"success": False, "error": {"type": "ExtractionError", "message": "본문 없음"}},
+        {"body_skipped": True},
+    ]}
+    report = bench.summarize_news([row, legacy_row])
+    assert report["bodies_attempted"] == 3
+    assert report["body_failures_by_category"] == {"extraction_failed": 1, "http_403": 1, "robots": 1}
+
+
 async def test_news_bodies_all_reads_closed_outlets_for_evaluation_only(tmp_path):
     service = FakeService()
     result = await bench.task_news(service, NEWS["outlets"][1], NOW, news_bodies="all")

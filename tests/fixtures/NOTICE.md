@@ -51,3 +51,6 @@ KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시�
 
 OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 라이선스를 따름)과 CORE 약관 요약은
 `fulltext_sources.py` 머리 주석에 출처와 함께 적었다. fixture는 시험용이며 재배포 대상이 아니다.
+## 합성 뉴스 기사
+
+`tests/test_news_body_extraction.py`는 예약된 예시 URL에 연결한 합성 HTML로 기사 본문과 구독 배너의 구조 표지를 검사한다.

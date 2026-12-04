@@ -757,6 +757,14 @@ def _entry_epoch(entry):
     return None
 
 
+def _news_failure_category(error: dict) -> str:
+    category = classify_attempt({"error": error.get("message")})
+    if category == "other" and (error.get("type") == "ExtractionError"
+                                or "추출할 본문이 없습니다" in (error.get("message") or "")):
+        return "extraction_failed"
+    return category
+
+
 async def task_news(service, outlet: dict, now: datetime | None = None,
                     news_bodies: str = "stored-only") -> dict:
     import feedparser  # a declared dependency; imported lazily to keep this module light
@@ -815,7 +823,8 @@ async def task_news(service, outlet: dict, now: datetime | None = None,
                         warnings=[_trim(w, 300) for w in (page.get("warnings") or [])[:10]],
                         boilerplate=boilerplate_signal(markdown), first_300=body_preview(markdown))
         except Exception as exc:
-            item.update(success=False, error=_error_info(exc))
+            error = _error_info(exc)
+            item.update(success=False, error=error, failure_category=_news_failure_category(error))
         item["elapsed_seconds"] = round(time.monotonic() - item_started, 3)
         out["items"].append(item)
     out["elapsed_seconds"] = round(time.monotonic() - started, 3)
@@ -1036,6 +1045,10 @@ def summarize_news(rows: list[dict]) -> dict:
     feeds_ok = [r for r in rows if (r.get("feed") or {}).get("ok")]
     items = [i for r in rows for i in r.get("items", [])]
     attempted = [i for i in items if not i.get("body_skipped")]
+    failures = Counter(
+        item.get("failure_category") or _news_failure_category(item.get("error") or {})
+        for item in attempted if item.get("success") is False
+    )
     return {"outlets": len(rows), "feeds_ok": len(feeds_ok),
             "median_newest_item_age_hours": _median(
                 [(r["feed"]).get("newest_item_age_hours") for r in feeds_ok]),
@@ -1043,6 +1056,7 @@ def summarize_news(rows: list[dict]) -> dict:
             "bodies_skipped_by_terms": len(items) - len(attempted),
             "bodies_evaluation_only": sum(1 for i in attempted if i.get("evaluation_only")),
             "body_success_rate": _ratio(sum(1 for i in attempted if i.get("success")), len(attempted)),
+            "body_failures_by_category": dict(sorted(failures.items())),
             "median_body_chars": _median([i.get("content_chars") for i in attempted
                                           if i.get("success")]),
             "boilerplate_keyword_lines": sum((i.get("boilerplate") or {}).get("keyword_lines", 0)

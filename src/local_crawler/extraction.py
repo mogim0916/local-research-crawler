@@ -637,6 +637,20 @@ def _strip_mediawiki_chrome(root) -> int:
     return len(outermost)
 
 
+def _is_news_article(root) -> bool:
+    return any(value.strip().casefold() == "article" for _, value in _meta_values(root, {"og:type"})) or bool(
+        root.xpath('//*[@itemtype="https://schema.org/NewsArticle" or @itemtype="http://schema.org/NewsArticle"]')
+    )
+
+
+def _strip_news_promotions(content) -> None:
+    classes = ("newsletter-signup", "article-newsletter", "subscribe-prompt", "cookie-banner",
+               "consent-banner", "advertisement", "ad-container", "article-share")
+    match = " or ".join(_classes(name) for name in classes)
+    for node in content.xpath(f".//*[(self::div or self::section or self::aside) and ({match})]"):
+        _drop(node)
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -1300,6 +1314,12 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         adapter, resource_root = "kff-health-news-article", content
     else:
         content, adapter, resource_root = _select_content(root, url)
+        if adapter == "generic" and _is_news_article(root):
+            bodies = root.xpath('.//*[@itemprop="articleBody"][.//p]')
+            if len(bodies) == 1 and _text(bodies[0]):
+                resource_root = bodies[0]
+                content = copy.deepcopy(resource_root)
+            _strip_news_promotions(content)
     excelsior_h5p_ids = []
     excelsior_entry = _excelsior_lesson_entry(root, content, resource_root, url) if adapter == "generic" else None
     if excelsior_entry is not None:
