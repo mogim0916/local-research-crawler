@@ -334,11 +334,13 @@ def test_settings_reject_download_size_outside_supported_range(size):
 async def test_configured_limit_reaches_url_parsing_and_message(tmp_path):
     fetcher = FakeFetcher()
     url = "https://example.com/big.pdf"
-    fetcher.add(url, padded_pdf(MIB + 1), "application/pdf")
-    small = CrawlerService(Settings(db_path=tmp_path / "small.db", max_download_bytes=MIB), fetcher=fetcher)
-    with pytest.raises(ValueError, match=r"Document exceeds the 1 MiB input limit\."):
+    fetcher.add(url, padded_pdf(10 * MIB + 1024), "application/pdf")
+    # PDFs have their own limit (CRAWLER_MAX_PDF_DOWNLOAD_MB); it gates the parser as well.
+    small = CrawlerService(Settings(db_path=tmp_path / "small.db", max_download_bytes=MIB,
+                                    max_pdf_download_mb=10), fetcher=fetcher)
+    with pytest.raises(ValueError, match=r"Document exceeds the 10 MiB input limit\."):
         await small._scrape(url, "static", 24)
-    # The default 10 MiB would have accepted the same bytes, so the setting is what gates this read.
+    # The default 128 MiB PDF limit accepts the same bytes, so the setting is what gates this read.
     default = CrawlerService(Settings(db_path=tmp_path / "default.db"), fetcher=fetcher)
     assert "Sized research text" in (await default._scrape(url, "static", 24))["markdown"]
 
@@ -354,10 +356,10 @@ async def test_input_beyond_old_ten_mib_limit_is_parsed_when_configured(tmp_path
 async def test_inbox_uses_configured_limit_in_message_and_parser(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir()
-    (inbox / "big.pdf").write_bytes(padded_pdf(MIB + 1))
-    small = CrawlerService(Settings(db_path=tmp_path / "s.db", document_root=inbox, max_download_bytes=MIB),
-                           fetcher=FakeFetcher())
-    with pytest.raises(ValueError, match=r"exceeds the 1 MiB input limit"):
+    (inbox / "big.pdf").write_bytes(padded_pdf(10 * MIB + 1024))
+    small = CrawlerService(Settings(db_path=tmp_path / "s.db", document_root=inbox, max_download_bytes=MIB,
+                                    max_pdf_download_mb=10), fetcher=FakeFetcher())
+    with pytest.raises(ValueError, match=r"exceeds the 10 MiB input limit"):
         await small.parse_document("big.pdf")
     larger = CrawlerService(Settings(db_path=tmp_path / "l.db", document_root=inbox, max_download_bytes=12 * MIB),
                             fetcher=FakeFetcher())

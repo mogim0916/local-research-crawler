@@ -105,6 +105,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "search_public_documents for official institutional reports and Federal Register records, "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
                       "Store full documents locally and use search_archive/read_archive for reuse. "
+                      "PDFs over 300 pages are read in windows; follow next_pages, and read_archive(page=N) "
+                      "jumps to a stored page. "
                       "Use list_sources for personalized study source candidates and discover_resources "
                       "for course materials. Quality flags are heuristics, not a model's verification. "
                       "PDF properties may be stale; text may lose mathematical signs or figure meaning. "
@@ -165,10 +167,14 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_PAGES = Field(default=None, max_length=12, description='PDF page window such as "301-600", "301" or "301-".')
+
+
 class ScrapeInput(Input):
     url: str = Field(min_length=1, max_length=4096)
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
+    pages: str | None = _PAGES
 
 
 class CrawlInput(Input):
@@ -224,6 +230,7 @@ class ResolveInput(Input):
 
 class ReadPaperInput(ResolveInput):
     ttl_hours: int = Field(default=24, ge=0, le=720)
+    pages: str | None = _PAGES
 
 
 class WebInput(Input):
@@ -251,6 +258,7 @@ class PublicDocumentsInput(Input):
 
 class DocumentInput(Input):
     url_or_path: str = Field(min_length=1, max_length=4096)
+    pages: str | None = _PAGES
 
 
 class ArchiveInput(Input):
@@ -263,6 +271,7 @@ class ReadInput(Input):
     offset: int = Field(default=0, ge=0)
     max_chars: int = Field(default=12000, ge=100, le=40000)
     field: str | None = Field(default=None, max_length=4096)
+    page: int | None = Field(default=None, ge=1, le=100_000)
 
 
 class SourcesInput(Input):
@@ -402,6 +411,7 @@ def main() -> None:
     scrape.add_argument("url")
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
+    scrape.add_argument("--pages", help='PDF page window, e.g. "301-600"')
     papers = commands.add_parser("papers")
     papers.add_argument("query")
     papers.add_argument("--limit", type=int, default=5)
@@ -425,6 +435,7 @@ def main() -> None:
     read_paper.add_argument("--sources", nargs="+", default=None)
     read_paper.add_argument("--ttl-hours", type=int, default=24)
     read_paper.add_argument("--refresh", action="store_true")
+    read_paper.add_argument("--pages", help='PDF page window, e.g. "301-600"')
     web = commands.add_parser("web", help="Discover university, government and media sources")
     web.add_argument("query")
     web.add_argument("--limit", type=int, default=10)
@@ -459,6 +470,7 @@ def main() -> None:
     outlets_cmd.add_argument("--category")
     parse = commands.add_parser("parse")
     parse.add_argument("url_or_path")
+    parse.add_argument("--pages", help='PDF page window, e.g. "301-600"')
     search = commands.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
@@ -467,6 +479,7 @@ def main() -> None:
     read.add_argument("--offset", type=int, default=0)
     read.add_argument("--max-chars", type=int, default=12000)
     read.add_argument("--field", help="Stored field or JSON Pointer; empty string selects the whole object")
+    read.add_argument("--page", type=int, help="Start at this PDF page instead of --offset")
     crawl = commands.add_parser("crawl")
     crawl.add_argument("start_url")
     crawl.add_argument("--url-prefix", default="")

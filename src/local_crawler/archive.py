@@ -161,6 +161,40 @@ class Archive:
         page["cached"] = True
         return page
 
+    def get_record(self, url: str) -> tuple[dict, str, float] | None:
+        """Return a stored page regardless of age, its payload SHA-256 and its fetch time.
+
+        The digest is the compare-and-swap token for save_if_unchanged.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload, fetched_at FROM archive_pages WHERE url = ?", (url,)
+            ).fetchone()
+        if row is None:
+            return None
+        digest = hashlib.sha256(row["payload"].encode("utf-8")).hexdigest()
+        return json.loads(row["payload"]), digest, row["fetched_at"]
+
+    def save_if_unchanged(self, page: dict, *, fetched_at: float,
+                          expected_previous_payload_sha256: str | None) -> bool:
+        """Strict compare-and-swap used to append PDF page windows to one record.
+
+        Writes only while the stored payload still has the expected digest, or while no
+        record exists when the digest is None. Unlike save(), a newer fetch time never
+        lets a write through. Returns False when another writer changed the record first.
+        """
+        values = _archive_save_values(page, fetched_at, False, expected_previous_payload_sha256)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT payload FROM archive_pages WHERE url = ?", (values[0],)
+            ).fetchone()
+            digest = hashlib.sha256(prior["payload"].encode("utf-8")).hexdigest() if prior else None
+            if digest != expected_previous_payload_sha256:
+                return False
+            accepted, _ = self._save_values(connection, values, False, None)
+        return accepted
+
     def save(self, page: dict, *, fetched_at: float | None = None,
              preserve_newer: bool = False,
              expected_previous_payload_sha256: str | None = None) -> bool:
@@ -354,6 +388,7 @@ class Archive:
                 json_extract(p.payload, '$.title_provenance') AS title_provenance,
                 json_extract(p.payload, '$.quality') AS quality_json,
                 json_extract(p.payload, '$.warnings') AS warnings_json,
+                json_extract(p.payload, '$.stored_pages') AS stored_pages,
                 snippet(archive_fts, 2, '[', ']', '…', 32) AS excerpt
             FROM archive_fts
             JOIN archive_pages AS p ON p.url = archive_fts.url
@@ -369,5 +404,7 @@ class Archive:
             result["quality"] = json.loads(result.pop("quality_json") or "null")
             result["warnings"] = json.loads(result.pop("warnings_json") or "[]")
             result["match"] = match
+            if result["stored_pages"] is None:
+                del result["stored_pages"]  # only page-window PDF records carry this
             results.append(result)
         return results

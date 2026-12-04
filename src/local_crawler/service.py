@@ -20,7 +20,9 @@ from .archive import Archive
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
-from .documents import parse_document_bytes
+from .documents import parse_document_bytes, parse_page_spec, resolve_page_window
+from .longdoc import (ARCHIVE_MAX_DOC_CHARS, RawCache, covers, merge_window, page_chunks, sha256_hex,
+                      stored_ranges, window_view)
 from .extraction import extract_html_page as _html_page
 from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from .news import NewsSearch
@@ -50,6 +52,46 @@ def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
         return ".docx"
     suffix = Path(urlsplit(url).path).suffix.lower()
     return suffix if suffix in {".pdf", ".docx"} else None
+
+
+_PAGES_IGNORED = "pages applies only to PDF documents; this source is not a PDF, so the whole text was read."
+_ARCHIVE_REASONS = {
+    "source_changed": "The PDF at this URL differs from the stored windows (different SHA-256), so this "
+                      "window was not merged. Read with ttl_hours=0 to replace the stored capture.",
+    "source_unverified": "A recent capture of this URL has no source digest to compare, so this window was "
+                         "not merged. Read with ttl_hours=0 to replace the stored capture.",
+    "archive_doc_limit": "The merged document would exceed the archive's per-document size limit; "
+                         "this window was returned but not archived.",
+    "archive_conflict": "Another read changed this archive record at the same time; this window was "
+                        "returned but not archived. Read it again to store it.",
+}
+
+
+def _page_fields(page: dict) -> dict:
+    """Page-window position of a PDF read, repeated at the top of read_paper results."""
+    if page.get("engine") != "pypdf" or not page.get("page_window"):
+        return {}
+    return {key: page[key] for key in ("page_count", "page_window", "next_pages") if key in page}
+
+
+def _pages_ignored(page: dict) -> dict:
+    page = dict(page)
+    page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), _PAGES_IGNORED]))
+    return page
+
+
+def _window_result(page: dict, archived: bool, reason: str | None, record: dict | None) -> dict:
+    """A freshly read window plus where it stands in the archive."""
+    result = dict(page)
+    status = {"archived": archived}
+    if reason:
+        status["reason"] = reason
+        result["warnings"] = [*page.get("warnings", []), _ARCHIVE_REASONS[reason]]
+    if record:
+        status.update(stored_pages=record.get("stored_pages"),
+                      next_unread_pages=record.get("next_pages"))
+    result["archive"] = status
+    return result
 
 
 def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
@@ -273,7 +315,12 @@ class CrawlerService:
         self.archive = Archive(settings.db_path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
-                                              sec_contact_email=settings.sec_contact_email)
+                                              sec_contact_email=settings.sec_contact_email,
+                                              pdf_max_bytes=settings.max_pdf_download_bytes)
+        # Long PDFs: bytes kept between page windows (a regenerable cache, not evidence).
+        self.raw_cache = RawCache(settings.raw_cache_path, settings.raw_cache_mb * MIB,
+                                  settings.raw_cache_ttl_hours * 3600)
+        self._window_lock = asyncio.Lock()
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
         self._document_sem = asyncio.Semaphore(1)
         self._text_sem = asyncio.Semaphore(1)
@@ -303,9 +350,11 @@ class CrawlerService:
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
-                      fallback_title_provenance: str | None = None, fetch_override=None) -> dict:
+                      fallback_title_provenance: str | None = None, fetch_override=None,
+                      pages: str | None = None) -> dict:
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
+        spec = parse_page_spec(pages)
         dynamic = mode == "dynamic"
         if dynamic:
             self.browser.require_enabled()
@@ -323,11 +372,25 @@ class CrawlerService:
                 raise ValueError("URL is not a supported PDF or DOCX document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
-            return cached
+            if cached.get("engine") != "pypdf":
+                return _pages_ignored(cached) if spec is not None else cached
+            if spec is None and not cached.get("stored_ranges"):
+                return cached  # a whole-document capture, unchanged behavior
+            view = self._stored_window(cached, spec)
+            if view is not None:
+                return view
+            # The requested pages are not stored yet: read that window from the PDF.
         api_scope = is_official_api_scope(clean)
         pmc_id = pmcid_from_fulltext_url(clean)
         rendered = None
-        if dynamic:
+        raw_cached = (None if dynamic or ttl_hours == 0 or scope_prefix
+                      else await asyncio.to_thread(self.raw_cache.get, clean))
+        if raw_cached is not None:
+            # Bytes of a long PDF downloaded for an earlier window (digest verified on read).
+            content, meta = raw_cached
+            response = FetchResult(meta.get("final_url") or clean, content,
+                                   meta.get("content_type") or "application/pdf", 200)
+        elif dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
             rendered = await self.browser.render(clean)
             response = FetchResult(rendered.final_url, rendered.html, "text/html; charset=utf-8", 200)
@@ -343,7 +406,8 @@ class CrawlerService:
             response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
         else:
             response = await self.fetcher.fetch(clean, scope_prefix=scope_prefix)
-        fetched_at = datetime.now(timezone.utc)
+        fetched_at = (datetime.fromtimestamp(float(raw_cached[1]["fetched_at"]), timezone.utc)
+                      if raw_cached is not None else datetime.now(timezone.utc))
         suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
         if document_only and not suffix:
             raise ValueError("URL is not a supported PDF or DOCX document.")
@@ -351,7 +415,7 @@ class CrawlerService:
         if suffix:
             async with self._document_sem:
                 page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                               max_input_bytes=self.settings.max_download_bytes)
+                                               **self._document_options(suffix, spec))
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
         else:
@@ -389,8 +453,72 @@ class CrawlerService:
             else:
                 page["title"] = Path(urlsplit(response.url).path).name or response.url
         page = annotate_reviewed_page(page)
+        if suffix == ".pdf":
+            return await self._archive_pdf(clean, page, response, fetched_at.timestamp(), ttl_hours,
+                                           spec, from_raw_cache=raw_cached is not None)
         self.archive.save(page, fetched_at=fetched_at.timestamp())
-        return page
+        return _pages_ignored(page) if spec is not None else page
+
+    def _window_pages(self) -> int:
+        return getattr(self.settings, "pdf_window_pages", 300)
+
+    def _document_options(self, suffix: str, spec) -> dict:
+        if suffix != ".pdf":
+            return {"max_input_bytes": self.settings.max_download_bytes}
+        settings = self.settings
+        return {"max_input_bytes": getattr(settings, "max_pdf_download_bytes", settings.max_download_bytes),
+                "pages": None if spec is None else f"{spec[0]}-{spec[1] or ''}",
+                "window_pages": self._window_pages(),
+                "max_pages": getattr(settings, "max_pdf_pages", None),
+                "window_seconds": getattr(settings, "pdf_window_seconds", None)}
+
+    def _stored_window(self, record: dict, spec) -> dict | None:
+        """The requested pages of an archived PDF when every one of them is stored."""
+        page_count = int(record.get("page_count") or 0)
+        if not page_count:
+            return None
+        start, end = resolve_page_window(spec, page_count, self._window_pages())
+        if not covers(stored_ranges(record), start, end):
+            return None
+        view = window_view(record, start, end, self._window_pages())
+        view["cached"] = True
+        return view
+
+    async def _archive_pdf(self, url: str, page: dict, response: FetchResult, fetched_at: float,
+                           ttl_hours: int, spec, *, from_raw_cache: bool) -> dict:
+        """Save a PDF read; windows of a long PDF are merged into one record per URL."""
+        window_pages = self._window_pages()
+        long_document = int(page.get("page_count") or 0) > window_pages
+        source = sha256_hex(response.content)
+        if long_document and not from_raw_cache:
+            await asyncio.to_thread(self.raw_cache.put, url, final_url=response.url,
+                                    content_type=response.content_type, content=response.content,
+                                    fetched_at=fetched_at)
+        async with self._window_lock:
+            for _ in range(2):
+                found = await asyncio.to_thread(self.archive.get_record, url)
+                existing, digest, stored_at = found if found else (None, None, 0.0)
+                windowed = bool(existing and existing.get("pdf_windows"))
+                if spec is None and not long_document and not windowed:
+                    self.archive.save(page, fetched_at=fetched_at)  # whole short PDF: unchanged path
+                    return page
+                same = bool(existing) and existing.get("source_sha256") == source
+                fresh = bool(existing) and ttl_hours > 0 and time.time() - stored_at < ttl_hours * 3600
+                if existing and not same and fresh:
+                    reason = "source_changed" if existing.get("source_sha256") else "source_unverified"
+                    return _window_result(page, False, reason, existing)
+                merged = merge_window(existing if same else None, page, source_sha256=source,
+                                      fetched_at=page["fetched_at"], window_pages=window_pages)
+                if len(merged["markdown"]) > ARCHIVE_MAX_DOC_CHARS:
+                    return _window_result(page, False, "archive_doc_limit", existing if same else None)
+                merged = annotate_reviewed_page(merged)
+                saved = await asyncio.to_thread(
+                    self.archive.save_if_unchanged, merged,
+                    fetched_at=max(fetched_at, stored_at) if same else fetched_at,
+                    expected_previous_payload_sha256=digest)
+                if saved:
+                    return _window_result(page, True, None, merged)
+        return _window_result(page, False, "archive_conflict", None)
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
                              scope_prefix: str | None, rendered: RenderedPage | None):
@@ -426,24 +554,29 @@ class CrawlerService:
         return page, response
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
-                         ttl_hours: int = 24) -> dict:
+                         ttl_hours: int = 24, pages: str | None = None) -> dict:
         """Read a public article, web page or PDF; save full text locally with its source.
 
         Returns up to 60,000 characters. Use read_archive for further sections.
         mode=dynamic renders JavaScript pages in headless Chromium and works only when the
         operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
-        ttl_hours=0 refreshes the source.
+        ttl_hours=0 refreshes the source. A PDF is read up to 300 pages at a time: pages
+        such as "301-600" picks the window (default the first); follow next_pages. Windows
+        of one PDF are stored together, so read_archive(url, page=N) jumps to page N.
         """
-        return _bounded_page(await self._scrape(url, mode, ttl_hours))
+        return _bounded_page(await self._scrape(url, mode, ttl_hours, pages=pages))
 
-    async def parse_document(self, url_or_path: str) -> dict:
+    async def parse_document(self, url_or_path: str, pages: str | None = None) -> dict:
         """Read PDF/DOCX from a public URL or the local inbox; archive the extracted text.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         Scanned PDFs require OCR, which is not included in this Lite release.
+        Long PDFs are read in page windows: pages="301-600"; follow next_pages.
         """
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
-            return _bounded_page(await self._scrape(url_or_path, "static", 24, document_only=True))
+            return _bounded_page(await self._scrape(url_or_path, "static", 24, document_only=True,
+                                                    pages=pages))
+        spec = parse_page_spec(pages)
         if not self.allow_local_files:
             raise ValueError("HTTP에서는 로컬 파일 경로를 읽을 수 없습니다. 공개 문서 URL을 사용하세요.")
         root = self.settings.document_root.resolve()
@@ -453,21 +586,31 @@ class CrawlerService:
         path = candidate.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
-        if path.suffix.lower() not in {".pdf", ".docx"}:
+        suffix = path.suffix.lower()
+        if suffix not in {".pdf", ".docx"}:
             raise ValueError("Only PDF and DOCX files are supported.")
+        if spec is not None and suffix != ".pdf":
+            raise ValueError("pages applies only to PDF documents.")
+        options = self._document_options(suffix, spec)
+        limit = options["max_input_bytes"]
         with path.open("rb") as stream:
-            data = stream.read(self.settings.max_download_bytes + 1)
-        if len(data) > self.settings.max_download_bytes:
-            raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"Document exceeds the {limit / MIB:g} MiB input limit.")
         async with self._document_sem:
-            page = await asyncio.to_thread(parse_document_bytes, data, path.suffix.lower(),
-                                           max_input_bytes=self.settings.max_download_bytes)
+            page = await asyncio.to_thread(parse_document_bytes, data, suffix, **options)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
         fetched_at = datetime.now(timezone.utc)
         page.update(url=path.as_uri(), title=page.get("title") or path.name,
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
         page = annotate_reviewed_page(page)
+        if suffix == ".pdf":
+            # The local file is read again for each window; no raw cache is needed.
+            local = FetchResult(path.as_uri(), data, "application/pdf", 200)
+            # ttl 0: a changed local file replaces the stored capture instead of being refused.
+            return _bounded_page(await self._archive_pdf(path.as_uri(), page, local, fetched_at.timestamp(),
+                                                         0, spec, from_raw_cache=True))
         self.archive.save(page, fetched_at=fetched_at.timestamp())
         return _bounded_page(page)
 
@@ -656,7 +799,7 @@ class CrawlerService:
 
     async def read_paper(
         self, identifier: str, sources: list[str] | None = None, ttl_hours: int = 24,
-        refresh: bool = False,
+        refresh: bool = False, pages: str | None = None,
     ) -> dict:
         """Read and archive a selected scholarly identifier or public full-text URL.
 
@@ -670,9 +813,12 @@ class CrawlerService:
         paywalls, challenges and HTTP 403/429 are respected, never bypassed. Long
         documents stay complete in the archive; use read_archive for chunks. refresh
         bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
+        A PDF is read up to 300 pages at a time: pages="301-600" picks the window and
+        next_pages names the following one; the status judges the window that was read.
         """
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
+        parse_page_spec(pages)
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
         identifier = identifier.strip()
@@ -872,6 +1018,8 @@ class CrawlerService:
                 extra["fetch_override"] = fetch_override
             for variant in _url_variants(candidate["url"]):
                 try:
+                    if pages is not None:
+                        extra["pages"] = pages
                     page = await self._scrape(variant, "static", ttl_hours, **extra)
                     used = variant
                     break
@@ -915,7 +1063,8 @@ class CrawlerService:
             return {"status": "read", "paper": paper, "document": _bounded_page(page),
                     "attempts": attempts, "resolution": resolved,
                     "body_presence": body_presence, "body_evidence": verdict["evidence"],
-                    "route": candidate["route"], "tier": tier_name, "warnings": warnings}
+                    "route": candidate["route"], "tier": tier_name, "warnings": warnings,
+                    **_page_fields(page)}
         if resolved is not None and not resolved.get("results"):
             warnings_extra.append("Identifier resolution returned no records "
                                   f"(status: {str(resolved.get('status') or 'unknown')[:20]}); a provider failure "
@@ -939,7 +1088,7 @@ class CrawlerService:
             chars, page, verdict, candidate = max(reviewable, key=lambda item: item[0])
             return {"status": "needs_review", "paper": candidate.get("paper"), "document": _bounded_page(page),
                     "attempts": attempts, "resolution": resolved, "body_presence": "insufficient_evidence",
-                    "route": candidate["route"], "tier": _TIER_NAMES[candidate["tier"]],
+                    "route": candidate["route"], "tier": _TIER_NAMES[candidate["tier"]], **_page_fields(page),
                     "warnings": [
                         f"Text was extracted ({chars} characters, {len(verdict['sections'])} article-section "
                         "headings) but is too short or unstructured to confirm as the full article. It may be a "
@@ -980,7 +1129,7 @@ class CrawlerService:
                 "warnings": page.get("warnings", []), "cached": page["cached"]}
 
     def read_archive(self, url: str, offset: int = 0, max_chars: int = 12000,
-                     field: str | None = None) -> dict:
+                     field: str | None = None, page: int | None = None) -> dict:
         """Read saved Markdown offline with compact citation, quality and warning metadata.
 
         Use the URL from search_archive. Omitted metadata paths are listed in metadata_fields.
@@ -990,14 +1139,41 @@ class CrawlerService:
         Offsets count characters; follow next_offset. Each compact structured result is
         at most 48 KiB, so UTF-8-heavy excerpts may contain fewer than max_chars characters.
         The transport may serialize that result more than once. Saved data is unchanged.
+        For a PDF, page=N starts at the `## Page N` heading instead of offset.
         """
         if offset < 0 or not 100 <= max_chars <= 40000:
             raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
         key = normalize_url(url) if urlsplit(url).scheme in {"http", "https"} else url
-        page = self.archive.get(key, 10**12)
-        if not page:
+        record = self.archive.get(key, 10**12)
+        if not record:
             raise ValueError("이 URL은 보관함에 없습니다. 먼저 scrape_url 또는 parse_document로 저장하세요.")
-        return project_archive_response(page, offset, max_chars, field=field)
+        if page is None:
+            return project_archive_response(record, offset, max_chars, field=field)
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError("page must be a positive integer.")
+        if field is not None or record.get("engine") != "pypdf":
+            raise ValueError("page applies only to the text of an archived PDF.")
+        ranges = stored_ranges(record)
+        page_count = int(record.get("page_count") or 0)
+        hint = {"page_count": page_count, "stored_ranges": ranges,
+                "next_unread_pages": record.get("next_pages")}
+        offsets = {number: start for number, start in (record.get("page_offsets") or [])}
+        if not offsets:
+            chunks = page_chunks(record)
+            markdown = record["markdown"]
+            offsets = {number: markdown.index(chunk) for number, chunk in chunks.items()}
+        if page not in offsets:
+            if page_count and page > page_count:
+                raise ValueError(f"page {page} is beyond this PDF's {page_count} pages.")
+            if covers(ranges, page, page):
+                raise ValueError(f"PDF page {page} was read but had no extractable text "
+                                 "(see empty_text_pages and failed_pages).")
+            last = min(page + self._window_pages() - 1, page_count or page)
+            raise ValueError(f"PDF page {page} is not archived yet; read it with "
+                             f'pages="{page}-{last}" (scrape_url, parse_document or read_paper).')
+        result = project_archive_response(record, offsets[page], max_chars)
+        result["page_hint"] = hint
+        return result
 
     async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
                          max_depth: int = 2) -> dict:
