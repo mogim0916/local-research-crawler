@@ -114,6 +114,7 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "search_public_documents for official institutional reports and Federal Register records, "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
                       "Store full documents locally and use search_archive/read_archive for reuse. "
+                      "search_archive supports optional hybrid search over a locally built vector index. "
                       "PDFs over 300 pages are read in windows; follow next_pages, and read_archive(page=N) "
                       "jumps to a stored page. "
                       "Use list_sources for personalized study source candidates and discover_resources "
@@ -298,6 +299,7 @@ class DocumentInput(Input):
 class ArchiveInput(Input):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=10, ge=1, le=50)
+    mode: Literal["keyword", "hybrid"] = "keyword"
 
 
 class ReadInput(Input):
@@ -549,6 +551,7 @@ def main() -> None:
     search = commands.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
+    search.add_argument("--mode", choices=("keyword", "hybrid"), default="keyword")
     archive = commands.add_parser("archive", help="Explicit offline archive maintenance")
     maintenance = archive.add_subparsers(dest="archive_command", required=True)
     reindex = maintenance.add_parser("reindex", help="Build or remove the optional trigram index")
@@ -565,6 +568,13 @@ def main() -> None:
     repair_mode = repair.add_mutually_exclusive_group()
     repair_mode.add_argument("--dry-run", action="store_true", help="Inspect without writing (default)")
     repair_mode.add_argument("--apply", action="store_true", help="Write the report file")
+    embed = maintenance.add_parser("embed", help="Build or remove the optional local vector index")
+    embed.add_argument("--db", type=Path, required=True, help="Existing archive database, opened read-only")
+    embed.add_argument("--model-dir", type=Path, help="Local model directory (default: CRAWLER_SEMANTIC_MODEL)")
+    embed.add_argument("--remove", action="store_true", help="Remove the vector index after backup")
+    embed_mode = embed.add_mutually_exclusive_group()
+    embed_mode.add_argument("--dry-run", action="store_true", help="Inspect without writing (default)")
+    embed_mode.add_argument("--apply", action="store_true", help="Back up and apply the vector index change")
     read = commands.add_parser("read")
     read.add_argument("url")
     read.add_argument("--offset", type=int, default=0)
@@ -585,11 +595,18 @@ def main() -> None:
         try:
             if args.archive_command == "reindex":
                 result = reindex_archive(args.db, apply=args.apply, remove=args.remove)
-            else:
+            elif args.archive_command == "metadata-report":
                 from .archive_repair import metadata_report
 
                 result = metadata_report(args.db, args.manifest, args.raw_root,
                                          apply=args.apply, output=args.output)
+            else:
+                from .archive_semantic import embed_archive
+
+                model_dir = args.model_dir
+                if args.apply and not args.remove and model_dir is None:
+                    model_dir = Settings.from_env().semantic_model
+                result = embed_archive(args.db, model_dir, apply=args.apply, remove=args.remove)
         except (ValueError, OSError, sqlite3.Error) as exc:
             parser.exit(1, f"Archive maintenance failed: {exc}\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))

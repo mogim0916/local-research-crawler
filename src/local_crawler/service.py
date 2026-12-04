@@ -1229,13 +1229,22 @@ class CrawlerService:
                 "warnings": ["No usable full article body was read. Metadata, abstracts and unusable extractions are not full text.",
                              *warnings_extra]}
 
-    def search_archive(self, query: str, limit: int = 10) -> list[dict]:
-        """Search saved text offline with FTS5; return source links, excerpts and extraction warnings.
+    def search_archive(self, query: str, limit: int = 10,
+                       mode: Literal["keyword", "hybrid"] = "keyword") -> list[dict] | dict:
+        """Search saved text offline; return source links, excerpts and extraction warnings.
 
-        Whole-word matches come first, then prefix matches that tolerate Korean particles and
-        endings; each result is marked `match`. Substrings inside compound words are not matched.
+        Keyword results list exact words, followed by prefix matches. If neither returns a hit,
+        try English plural stems or an installed CJK trigram index. Hybrid mode combines keyword
+        and local vector ranks and reports the effective mode, results and fallback notes.
         """
-        return self.archive.search(query, limit)
+        if mode == "keyword":
+            return self.archive.search(query, limit)
+        if mode != "hybrid":
+            raise ValueError("mode must be keyword or hybrid.")
+        from .archive_semantic import hybrid_search
+
+        return hybrid_search(self.archive, query, limit, enabled=self.settings.semantic,
+                             model_dir=self.settings.semantic_model)
 
     def list_sources(self, topic: str = "", limit: int = 20, offset: int = 0) -> dict:
         """Find source presets matching study interests, with evidence and tested access limitations."""

@@ -79,6 +79,8 @@ class Settings:
     # v0.4 Wave 3 ranking changes (numeric-only query terms, container/front-matter exclusion,
     # book-review penalty, foundational works). Off until the blind measurement gate passes.
     ranking_v04: bool = False
+    semantic: bool = False
+    semantic_model: Path | None = None
 
     @property
     def max_pdf_download_bytes(self) -> int:
@@ -169,6 +171,9 @@ class Settings:
             ocr_langs=os.getenv("CRAWLER_OCR_LANGS", "").strip() or "eng",
             tesseract_path=os.getenv("CRAWLER_TESSERACT_PATH", "").strip(),
             ranking_v04=cls._browser_from_env(os.getenv("CRAWLER_RANKING_V04", ""), "CRAWLER_RANKING_V04"),
+            semantic=cls._browser_from_env(os.getenv("CRAWLER_SEMANTIC", ""), "CRAWLER_SEMANTIC"),
+            semantic_model=(Path(model).resolve() if (model := os.getenv("CRAWLER_SEMANTIC_MODEL", "").strip())
+                            else None),
         )
 
     def require_http_token(self) -> str:
