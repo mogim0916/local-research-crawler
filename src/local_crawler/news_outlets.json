@@ -147,7 +147,7 @@
    "terms_url": "https://undark.org/republishing-guidelines/",
    "robots_feed_allowed": null,
    "robots_articles_allowed": null,
-   "note": "robots.txt and article pages returned a bot challenge when scouted; feed metadata only."
+   "note": "robots.txt and article pages returned a bot challenge when scouted; feed metadata only. On 2026-12-04 a cloud sandbox again got HTTP 403 for robots.txt while the feed answered 200, so monitor_news stops and reports robots_unavailable (never treated as no news, never bypassed). Kept enabled because other networks may pass; add \"undark\" to news_feeds.json disable if it keeps failing on your PC."
   },
   {
    "id": "scientific_american",
