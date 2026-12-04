@@ -61,6 +61,18 @@ _DISCIPLINE_ALIASES = {
     "writing_and_language": "writing_language",
     "writing_language_literature": "writing_language",
     "philosophy_ethics": "philosophy",
+    # Fields without their own routing use the closest broad route (v0.4 W1-1).
+    "history": "humanities", "classics": "humanities", "religion": "humanities",
+    "religious_studies": "humanities", "theology": "humanities", "literature": "humanities",
+    "art_history": "humanities", "area_studies": "humanities", "asian_studies": "humanities",
+    "anthropology": "social_sciences", "sociology": "social_sciences",
+    "political_science": "social_sciences", "politics": "social_sciences",
+    "law": "social_sciences", "geography": "social_sciences",
+    "cognitive_science": "psychology", "neuroscience": "psychology",
+    "cognitive_neuroscience": "psychology",
+    "math": "mathematics", "maths": "mathematics", "cs": "computer_science",
+    "ai": "computer_science", "artificial_intelligence": "computer_science",
+    "machine_learning": "computer_science", "data_science": "computer_science",
 }
 # Provider-declared fragments only. A title mentioning a table/figure or a
 # substantive book chapter/report is not enough to exclude a scholarly work.
@@ -748,10 +760,18 @@ class ScholarlySearch:
 
     def _routing(self, sources, discipline, query: str | None = None):
         requested_discipline = discipline
-        if isinstance(discipline, str):
-            discipline = _DISCIPLINE_ALIASES.get(discipline, discipline)
-        if not isinstance(discipline, str) or discipline not in _BROAD | _STEM | _BIOMEDICAL:
-            raise ValueError("Unknown discipline; use auto, a broad field, STEM field, or medicine.")
+        if not isinstance(discipline, str):
+            raise ValueError("discipline must be a string such as auto, history or psychology.")
+        discipline_note, fallback = "", False
+        key = re.sub(r"[\s-]+", "_", discipline.strip().lower())
+        discipline = _DISCIPLINE_ALIASES.get(key, key)
+        if discipline not in _BROAD | _STEM | _BIOMEDICAL:
+            # Fields are optional hints: an unknown value searches broadly instead of failing.
+            shown = requested_discipline.strip()[:60] or "(empty)"
+            discipline_note = f"Discipline {shown!r} has no dedicated routing; used auto. "
+            discipline, fallback = "auto", True
+        elif key != discipline:
+            discipline_note = f"Discipline {key!r} routed as {discipline}. "
         explicit = self._source_names(sources)
         hangul = bool(query and _HANGUL.search(query))
         inferred = False
@@ -797,9 +817,10 @@ class ScholarlySearch:
                        + ("; " + ", ".join(dropped) + " dropped (little or no Korean coverage)" if dropped else "")
                        + "; Crossref and OpenAlex kept.")
         return {"discipline": discipline, "requested_discipline": requested_discipline,
+                "discipline_fallback": fallback,
                 "selected_sources": selected,
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
-                "reason": reason, "keyword_inference": inferred,
+                "reason": discipline_note + reason, "keyword_inference": inferred,
                 "language_signal": "hangul" if explicit is None and hangul else None,
                 "ranking": "blended: relevance + influential works (on-topic only)"}
 

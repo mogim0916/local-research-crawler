@@ -913,3 +913,57 @@ async def test_informational_provider_warning_keeps_the_source_ok_but_real_warni
     real = await engine({"openalex": Provider([rec], warnings=["OpenAlex most-cited request failed (HTTP 429)."],
                                               info_warnings=[note])}).search("topic study", sources=["openalex"])
     assert real["sources"][0]["status"] == "partial" and real["status"] == "partial"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("discipline", "canonical"), [
+    ("history", "humanities"),
+    ("History", "humanities"),
+    ("art-history", "humanities"),
+    ("political science", "social_sciences"),
+    ("cognitive_science", "psychology"),
+    ("machine_learning", "computer_science"),
+    ("math", "mathematics"),
+])
+async def test_field_aliases_route_to_the_closest_existing_route(discipline, canonical):
+    result = await engine({"crossref": Provider()}).search(
+        "May Fourth Movement", sources=["crossref"], discipline=discipline)
+    routing = result["routing"]
+    assert routing["discipline"] == canonical
+    assert routing["requested_discipline"] == discipline
+    assert routing["discipline_fallback"] is False
+    assert f"routed as {canonical}" in routing["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discipline", ["sinology", "musicology", "", "   "])
+async def test_unknown_discipline_searches_broadly_with_a_note(discipline):
+    search = engine({"crossref": Provider(), "openalex": Provider(), "semanticscholar": Provider()})
+    result = await search.search("Lu Xun enlightenment", discipline=discipline)
+    routing = result["routing"]
+    assert routing["discipline"] == "auto" and routing["discipline_fallback"] is True
+    assert routing["selected_sources"] == ["crossref", "openalex", "semanticscholar"]
+    assert routing["reason"].startswith("Discipline ") and "used auto" in routing["reason"]
+    compact = await search.search("Lu Xun enlightenment", discipline=discipline, detail="compact")
+    assert "used auto" in compact["routing"]
+
+
+@pytest.mark.asyncio
+async def test_non_string_discipline_is_still_rejected():
+    with pytest.raises(ValueError, match="discipline must be a string"):
+        await engine({"crossref": Provider()}).search("x", sources=["crossref"], discipline=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discipline", sorted(
+    {"auto", "general", "multidisciplinary", "social_sciences", "humanities", "education",
+     "philosophy", "psychology", "economics", "linguistics", "writing_language",
+     "computer_science", "mathematics", "physics", "statistics", "engineering", "chemistry",
+     "natural_sciences", "stem", "medicine", "biomedicine", "biomedical", "biology", "health",
+     "life_sciences"}))
+async def test_existing_route_names_keep_their_routing(discipline):
+    providers = {name: Provider() for name in
+                 ("arxiv", "crossref", "openalex", "semanticscholar", "europepmc", "pubmed", "eric")}
+    routing = (await engine(providers).search("memory consolidation", discipline=discipline))["routing"]
+    assert routing["discipline"] == discipline and routing["discipline_fallback"] is False
+    assert not routing["reason"].startswith("Discipline ")
