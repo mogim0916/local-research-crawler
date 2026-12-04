@@ -617,13 +617,16 @@ class CrawlerService:
     ) -> dict:
         """Find scholarly evidence across academic indexes for a research question.
 
-        Use concise search terms (usually English); users need not name a source, and
-        there is no hidden translation. Sources: arxiv, pubmed, europepmc, crossref,
-        openalex, semanticscholar, eric, kci. Default routing picks several by
-        discipline and query; explicit sources always win. Korean (Hangul) queries go
-        to KCI first, then Crossref/OpenAlex, skipping Semantic Scholar and ERIC. A KCI
-        key (Korean coverage) and a Semantic Scholar key (rate limits) improve results;
-        without one the source is reported as unconfigured. Results are relevance-ranked,
+        Use concise search terms; users need not name a source.
+        For Korean topics, run two separate calls, one with Korean search terms and one
+        with their English translation. Synthesize both result sets. Without a KCI API
+        key, coverage of Korean journals is limited. Check KCI's status in the top-level
+        sources field.
+
+        Sources: arxiv, pubmed, europepmc, crossref, openalex, semanticscholar, eric, kci.
+        Default routing picks several by discipline and query; explicit sources always win.
+        Korean (Hangul) queries go to KCI first, then Crossref/OpenAlex, skipping Semantic
+        Scholar and ERIC. A Semantic Scholar key helps with rate limits. Results are relevance-ranked,
         deduplicated metadata, not proof that full text was read. By default (detail
         "compact") each has title, authors, year, venue, ids, cited_by, one best
         full-text URL, an abstract snippet and sources; detail="full" returns
