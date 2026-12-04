@@ -105,6 +105,23 @@ class _FetchClock:
     """Per-`fetch` state that lets robots pacing waits sit outside the network budget."""
     timeout_cm: asyncio.Timeout
     pacing_left: float
+    # Set once a response is recognized as a PDF and the deadline was extended for it.
+    pdf_extended: bool = False
+
+
+_PDF_TYPES = frozenset({"application/pdf", "application/x-pdf"})
+_UNLABELED_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream",
+                              "application/download", "application/force-download"})
+
+
+def _size_message(limit: int, pdf_limit: int | None, pdf: bool) -> str:
+    mib = limit / (1024 * 1024)
+    if pdf:
+        return f"PDF exceeds the {mib:g} MiB PDF download limit (CRAWLER_MAX_PDF_DOWNLOAD_MB)."
+    if pdf_limit:
+        return (f"Response exceeds the {mib:g} MiB download limit (CRAWLER_MAX_DOWNLOAD_MB); "
+                "the larger PDF limit applies only to responses recognized as PDF.")
+    return "Response exceeds download size limit."
 
 
 # Set only by `fetch` (public-web path); API routes keep one flat budget.
@@ -345,14 +362,22 @@ class SafeFetcher:
         max_redirects: int = 5,
         sec_contact_email: str = "",
         max_pacing_wait: float = 30.0,
+        pdf_max_bytes: int | None = None,
+        pdf_timeout: float = 150.0,
     ):
         if max_bytes < 1 or not 1 <= concurrency <= 64 or max_redirects < 0:
             raise ValueError("Invalid network resource limit.")
-        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl, max_pacing_wait)):
+        if pdf_max_bytes is not None and pdf_max_bytes < 1:
+            raise ValueError("Invalid network resource limit.")
+        if not all(math.isfinite(value) for value in (interval, timeout, robots_ttl, max_pacing_wait, pdf_timeout)):
             raise ValueError("Network timing limits must be finite.")
-        if interval < 0 or timeout <= 0 or robots_ttl <= 0 or max_pacing_wait < 0:
+        if interval < 0 or timeout <= 0 or robots_ttl <= 0 or max_pacing_wait < 0 or pdf_timeout <= 0:
             raise ValueError("Invalid network timing limit.")
         self.max_bytes = max_bytes
+        # Public-web fetches may download a recognized PDF up to this larger limit, with
+        # up to pdf_timeout seconds from recognition to finish. Other content keeps max_bytes.
+        self.pdf_max_bytes = pdf_max_bytes if pdf_max_bytes and pdf_max_bytes > max_bytes else None
+        self.pdf_timeout = pdf_timeout
         self.interval = interval
         self.timeout = timeout
         self.max_pacing_wait = max_pacing_wait
@@ -459,6 +484,7 @@ class SafeFetcher:
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
+        pdf_max_bytes: int | None = None,
     ) -> tuple[FetchResult, str | None]:
         original = httpx.URL(url)
         declared_agent = USER_AGENT
@@ -539,13 +565,28 @@ class SafeFetcher:
                             encoding = response.headers.get("content-encoding", "identity").strip().lower()
                             if encoding not in {"", "identity"}:
                                 raise CrawlerNetworkError("Server ignored identity encoding; compressed response rejected.", url=url)
+                            mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                            pdf_limit = pdf_max_bytes if pdf_max_bytes and pdf_max_bytes > max_bytes else None
+                            declared_pdf = pdf_limit is not None and mime in _PDF_TYPES
+                            # An unlabeled body may still be a PDF; its first 1 KiB decides.
+                            sniff = pdf_limit is not None and not declared_pdf and mime in _UNLABELED_TYPES
+                            limit = pdf_limit if declared_pdf else max_bytes
+                            if declared_pdf:
+                                self._extend_for_pdf()
                             length = response.headers.get("content-length")
-                            if length and length.isdecimal() and int(length) > max_bytes:
-                                raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
+                            if length and length.isdecimal() and int(length) > (pdf_limit if sniff else limit):
+                                raise CrawlerNetworkError(_size_message(limit, pdf_limit, declared_pdf), url=url)
                             content = bytearray()
                             async for chunk in response.aiter_bytes():
-                                if len(content) + len(chunk) > max_bytes:
-                                    raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
+                                if sniff and len(content) < 1024:
+                                    head = (bytes(content) + chunk[:1024])[:1024]
+                                    if b"%PDF-" in head:
+                                        limit, sniff, declared_pdf = pdf_limit, False, True
+                                        self._extend_for_pdf()
+                                    elif len(head) >= 1024:
+                                        sniff = False
+                                if len(content) + len(chunk) > limit:
+                                    raise CrawlerNetworkError(_size_message(limit, pdf_limit, declared_pdf), url=url)
                                 content.extend(chunk)
                             result = FetchResult(url, bytes(content), response.headers.get("content-type", ""), response.status_code)
                             return result, response.headers.get("location")
@@ -573,9 +614,20 @@ class SafeFetcher:
             state.users -= 1
         raise CrawlerNetworkError(authenticated_failure, url=url)
 
+    def _extend_for_pdf(self) -> None:
+        """Give a recognized PDF body up to pdf_timeout seconds; at most once per fetch."""
+        clock = _fetch_clock.get()
+        if clock is None or clock.pdf_extended:
+            return
+        clock.pdf_extended = True
+        deadline = asyncio.get_running_loop().time() + self.pdf_timeout
+        current = clock.timeout_cm.when()
+        if current is not None and deadline > current:
+            clock.timeout_cm.reschedule(deadline)
+
     async def _chain(
         self, url: str, *, respect_robots: bool, max_bytes: int,
-        scope_prefix: str | None = None,
+        scope_prefix: str | None = None, pdf_max_bytes: int | None = None,
     ) -> FetchResult:
         seen: set[str] = set()
         current = normalize_url(url)
@@ -588,7 +640,7 @@ class SafeFetcher:
             seen.add(current)
             if respect_robots:
                 await self._check_robots(current)
-            result, location = await self._request_once(current, max_bytes)
+            result, location = await self._request_once(current, max_bytes, pdf_max_bytes=pdf_max_bytes)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
@@ -647,7 +699,7 @@ class SafeFetcher:
                 try:
                     result = await self._chain(
                         url, respect_robots=respect_robots, max_bytes=self.max_bytes,
-                        scope_prefix=scope_prefix,
+                        scope_prefix=scope_prefix, pdf_max_bytes=self.pdf_max_bytes,
                     )
                 finally:
                     _fetch_clock.reset(token)

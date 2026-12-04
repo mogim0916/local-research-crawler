@@ -14,6 +14,24 @@ DEFAULT_DOWNLOAD_MB = 10
 MAX_DOWNLOAD_MB = 64
 # (default, minimum, maximum) for integer settings read from the environment.
 PROVIDER_TIMEOUT_S = (8, 2, 60)
+# Long documents: a recognized PDF may be larger than other downloads; it is read in page
+# windows up to a whole-document page cap. The raw cache keeps a long PDF's bytes so later
+# windows need not download it again (0 MB disables it).
+PDF_DOWNLOAD_MB = (128, 10, 512)
+PDF_PAGES = (2000, 300, 5000)
+PDF_WINDOW_PAGES = (300, 25, 300)
+PDF_WINDOW_SECONDS = (120, 10, 600)
+RAW_CACHE_MB = (1024, 0, 8192)
+RAW_CACHE_TTL_H = (24, 1, 720)
+_INT_SETTINGS = {
+    "provider_timeout_seconds": ("CRAWLER_PROVIDER_TIMEOUT_S", PROVIDER_TIMEOUT_S),
+    "max_pdf_download_mb": ("CRAWLER_MAX_PDF_DOWNLOAD_MB", PDF_DOWNLOAD_MB),
+    "max_pdf_pages": ("CRAWLER_MAX_PDF_PAGES", PDF_PAGES),
+    "pdf_window_pages": ("CRAWLER_PDF_WINDOW_PAGES", PDF_WINDOW_PAGES),
+    "pdf_window_seconds": ("CRAWLER_PDF_WINDOW_SECONDS", PDF_WINDOW_SECONDS),
+    "raw_cache_mb": ("CRAWLER_RAW_CACHE_MB", RAW_CACHE_MB),
+    "raw_cache_ttl_hours": ("CRAWLER_RAW_CACHE_TTL_H", RAW_CACHE_TTL_H),
+}
 
 
 @dataclass(frozen=True)
@@ -37,6 +55,23 @@ class Settings:
     browser_executable: str = ""
     # Upper bound for one scholarly provider's search call; slower sources report "timeout".
     provider_timeout_seconds: int = PROVIDER_TIMEOUT_S[0]
+    max_pdf_download_mb: int = PDF_DOWNLOAD_MB[0]
+    max_pdf_pages: int = PDF_PAGES[0]
+    pdf_window_pages: int = PDF_WINDOW_PAGES[0]
+    pdf_window_seconds: int = PDF_WINDOW_SECONDS[0]
+    raw_cache_mb: int = RAW_CACHE_MB[0]
+    raw_cache_ttl_hours: int = RAW_CACHE_TTL_H[0]
+    # None keeps the cache beside the archive database, in raw-cache/.
+    raw_cache_dir: Path | None = None
+
+    @property
+    def max_pdf_download_bytes(self) -> int:
+        """The PDF limit never falls below the ordinary download limit."""
+        return max(self.max_pdf_download_mb * MIB, self.max_download_bytes)
+
+    @property
+    def raw_cache_path(self) -> Path:
+        return self.raw_cache_dir or Path(self.db_path).parent / "raw-cache"
 
     def __post_init__(self):
         if self.profile not in {"lite", "full"}:
@@ -44,7 +79,8 @@ class Settings:
         if (type(self.max_download_bytes) is not int
                 or not MIB <= self.max_download_bytes <= MAX_DOWNLOAD_MB * MIB):
             raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
-        _check_range("provider_timeout_seconds", self.provider_timeout_seconds, PROVIDER_TIMEOUT_S)
+        for name, (_, bounds) in _INT_SETTINGS.items():
+            _check_range(name, getattr(self, name), bounds)
 
     @staticmethod
     def _download_bytes_from_env(raw: str) -> int:
@@ -96,7 +132,9 @@ class Settings:
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
             browser=cls._browser_from_env(os.getenv("CRAWLER_BROWSER", "")),
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),
-            provider_timeout_seconds=cls._int_from_env("CRAWLER_PROVIDER_TIMEOUT_S", PROVIDER_TIMEOUT_S),
+            **{name: cls._int_from_env(env, bounds) for name, (env, bounds) in _INT_SETTINGS.items()},
+            raw_cache_dir=(Path(raw).resolve() if (raw := os.getenv("CRAWLER_RAW_CACHE_DIR", "").strip())
+                           else None),
         )
 
     def require_http_token(self) -> str:

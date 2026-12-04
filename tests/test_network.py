@@ -1062,3 +1062,70 @@ async def test_existing_openalex_api_route_still_rejects_the_key_header_scope():
         with pytest.raises(CrawlerNetworkError, match="Only the HTTPS OpenAlex works API"):
             await fetcher.fetch_api(S2_URL, authorization="Bearer test-secret")
     assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("headers", "body", "allowed"), [
+    # Declared PDFs and unlabeled bodies that start like a PDF may use the larger limit.
+    ({"content-type": "application/pdf"}, b"%PDF-1.7 " + b"x" * 91, True),
+    ({"content-type": "application/octet-stream"}, b"%PDF-1.4 " + b"x" * 91, True),
+    ({}, b"   %PDF-1.4 " + b"x" * 88, True),
+    # HTML and unlabeled non-PDF bodies keep the ordinary limit.
+    ({"content-type": "text/html"}, b"%PDF-1.7 " + b"x" * 91, False),
+    ({"content-type": "application/octet-stream"}, b"PK\x03\x04" + b"x" * 96, False),
+])
+async def test_pdf_download_limit_applies_only_to_recognized_pdfs(headers, body, allowed):
+    async with make_fetcher(lambda _: httpx.Response(200, headers=headers, content=body),
+                            max_bytes=50, pdf_max_bytes=200) as fetcher:
+        if allowed:
+            result = await fetcher.fetch("https://example.com/book", respect_robots=False)
+            assert result.content == body
+        else:
+            with pytest.raises(CrawlerNetworkError, match="CRAWLER_MAX_DOWNLOAD_MB"):
+                await fetcher.fetch("https://example.com/book", respect_robots=False)
+
+
+@pytest.mark.asyncio
+async def test_pdf_download_limit_is_still_a_hard_cap():
+    body = b"%PDF-1.7 " + b"x" * 300
+    for headers in ({"content-type": "application/pdf"}, {"content-type": "application/pdf",
+                                                           "content-length": str(len(body))}):
+        async with make_fetcher(lambda _: httpx.Response(200, headers=headers, content=body),
+                                max_bytes=50, pdf_max_bytes=200) as fetcher:
+            with pytest.raises(CrawlerNetworkError, match="PDF download limit"):
+                await fetcher.fetch("https://example.com/book", respect_robots=False)
+
+
+@pytest.mark.asyncio
+async def test_api_reads_never_use_the_pdf_limit():
+    async def handler(request):
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, content=b"%PDF-" + b"x" * 95)
+
+    async with make_fetcher(handler, max_bytes=50, pdf_max_bytes=200) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="size limit"):
+            await fetcher.fetch_api("https://api.openalex.org/works")
+
+
+@pytest.mark.asyncio
+async def test_recognized_pdf_gets_a_longer_deadline_once():
+    class SlowPdf(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"%PDF-1.7 "
+            for _ in range(3):
+                await asyncio.sleep(0.15)
+                yield b"x" * 10
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, stream=SlowPdf())
+
+    async with make_fetcher(handler, max_bytes=50, pdf_max_bytes=200, timeout=0.3, pdf_timeout=2.0) as fetcher:
+        result = await fetcher.fetch("https://example.com/book", respect_robots=False)
+    assert result.content.startswith(b"%PDF-") and len(result.content) == 39
+    async with make_fetcher(handler, max_bytes=50, timeout=0.3) as fetcher:
+        with pytest.raises(CrawlerNetworkError, match="total time limit"):
+            await fetcher.fetch("https://example.com/book", respect_robots=False)
+
+
+def test_pdf_limit_below_the_ordinary_limit_is_ignored():
+    fetcher = SafeFetcher(max_bytes=100, pdf_max_bytes=50)
+    assert fetcher.pdf_max_bytes is None
