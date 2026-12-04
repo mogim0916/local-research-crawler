@@ -640,6 +640,20 @@ class OpenAlexProvider:
         envelope["total_available"] = count
         return envelope
 
+    async def works_by_dois(self, dois: list[str]) -> dict:
+        """Metadata of up to 100 DOIs in one request (``doi`` OR filter); DOIs with | or , are skipped."""
+        if isinstance(dois, (str, bytes)) or not isinstance(dois, (list, tuple)):
+            raise ValueError("dois must be a list.")
+        usable = list(dict.fromkeys(d for d in (_doi(value) for value in dois) if d and not set(d) & {"|", ","}))
+        if not 1 <= len(usable) <= MAX_FILTER_VALUES:
+            raise ValueError(f"dois must hold 1 to {MAX_FILTER_VALUES} usable DOIs.")
+        records, count, error = await self._list(["doi:" + "|".join(usable)], per_page=len(usable), sort=None)
+        if error is not None:
+            return error
+        envelope = self._envelope(records)
+        envelope["total_available"] = count
+        return envelope
+
     async def references_of(self, ids: list[str]) -> dict:
         """The ``referenced_works`` lists of up to 100 works: ``{"references": {W: [W, ...]}}``."""
         works = self._work_ids(ids)

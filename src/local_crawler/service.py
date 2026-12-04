@@ -17,6 +17,7 @@ from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 
 from .archive import Archive
+from .citations_export import CitationExporter
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
@@ -831,6 +832,21 @@ class CrawlerService:
         """
         return await self.scholarly.explore_citations(
             identifier, direction=direction, limit=limit, sort=sort, year_from=year_from, year_to=year_to)
+
+    async def export_citations(
+        self, identifiers: list[str],
+        format: Literal["bibtex", "ris", "csl-json", "apa"] = "bibtex",  # noqa: A002 - tool argument name
+    ) -> dict:
+        """Format 1-50 references as BibTeX, RIS, CSL-JSON or APA 7.
+
+        identifiers are DOIs, arXiv ids, PMIDs/PMCIDs, OpenAlex ids or URLs already in the
+        archive. DOIs (including arXiv's) are formatted by their registration agency
+        through DOI content negotiation; other records, or DOIs the agency could not
+        answer, are generated locally from stored metadata and marked generated_locally
+        (check volume, issue, pages and capitalization). Likely book reviews get a
+        warning. combined_text joins every successful entry; failures list their reason.
+        """
+        return await CitationExporter(self.fetcher, self.scholarly, self.archive).export(identifiers, format)
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,
                             refresh: bool = False) -> dict:

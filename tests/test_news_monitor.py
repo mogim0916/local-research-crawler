@@ -680,7 +680,7 @@ def service(tmp_path, monkeypatch):
 
 
 def test_tool_names_include_the_news_monitor_tools():
-    assert len(server.TOOL_NAMES) == 18 and len(set(server.TOOL_NAMES)) == 18
+    assert len(server.TOOL_NAMES) == 19 and len(set(server.TOOL_NAMES)) == 19
     assert {"monitor_news", "list_news_outlets"} <= set(server.TOOL_NAMES)
 
 

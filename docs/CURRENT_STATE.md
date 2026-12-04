@@ -5,7 +5,7 @@
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`, 버전 **0.3.0**. 코드 기준은 PR #1 병합 `c2a2162`; 이후 문서 변경은 Git 이력으로 확인한다.
-- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). v0.4 브랜치는 `explore_citations`를 더해 18개다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
+- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). v0.4 브랜치는 `explore_citations`·`export_citations`를 더해 19개다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. 12-03 사용자 PC에서 PR #1 반영 후 ChatGPT의 `list_news_outlets` 실제 호출(30곳)을 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
@@ -104,6 +104,12 @@
   - 미검증: 블라인드 nDCG·지연 측정, 사용자 PC 네트워크.
 - **운영·자료** — 운영 보관함·서버는 바꾸지 않았다. 새 도구가 있으므로 배포 시 **HTTP 서버 재시작 + ChatGPT Plugins Refresh**가 필요하다. 설정을 켜지 않으면 기존 순위와 같다(서평 표시·`page_range` 필드만 추가).
 - **남은 일** — [벤치마크 안내](benchmarks/research-quality-v1/README.md)의 같은 PC 측정(후보는 `CRAWLER_RANKING_V04=on`)과 블라인드 판정. 통과하면 기본값을 켜고, 실패한 하위 항목은 커밋 단위로 되돌려 다시 잰다. 서평 감점 값과 연도 가산점(현재 없음)은 측정으로 정한다.
+
+## 2026-12-04 v0.4 Wave 4-3 참고문헌 내보내기 (같은 브랜치)
+
+- **변경** — 새 도구 `export_citations`(CLI `export`, REST `/api/literature/export`): 식별자 최대 50개를 BibTeX·RIS·CSL-JSON·APA로 낸다. DOI(arXiv는 DataCite DOI)는 `doi.org` 콘텐츠 협상으로 등록 기관의 서지를 받고, 리디렉션은 HTTPS·443·등록 기관 호스트 목록 안에서만 따른다(`network.fetch_doi_citation`). 실패하거나 DOI가 없으면 OpenAlex 일괄 조회 1회나 보관 페이지 메타데이터로 직접 만들고 `generated_locally`로 표시한다. CSL-JSON은 초록·참고문헌 목록을 빼고, APA의 HTML 표시는 평문으로, URL 모양 BibTeX 키는 저자·연도 키로 바꾼다.
+- **검증** — ruff, pytest **2,152 pass·42 skip**, STDIO·루프백 HTTP 스모크(도구 19개) 통과. 시험용 프록시 fetcher로 실제 호출: DOI 3건+arXiv 1건이 APA 1.9초·BibTeX 0.5초에 모두 협상 성공. 크롤러 자체 연결로 하는 실제 호출과 Crossref 429 상황은 사용자 PC에서 확인이 필요하다.
+- **운영** — 새 도구이므로 배포 시 HTTP 서버 재시작 + ChatGPT Plugins Refresh가 필요하다. 운영 보관함은 읽기만 한다.
 
 ## 다음 작업
 

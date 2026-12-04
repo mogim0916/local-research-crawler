@@ -21,7 +21,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpcore
 import httpx
@@ -30,6 +30,19 @@ from protego import Protego
 USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
+# DOI content negotiation (https://citation.doi.org/docs.html, checked 2026-12-04: doi.org answers
+# 302 to api.crossref.org/v1/works/<doi>/transform for Crossref DOIs). Only these Accept values
+# and these registration-agency citation hosts are used; nothing else is configurable.
+CITATION_ACCEPT = {
+    "bibtex": "application/x-bibtex",
+    "ris": "application/x-research-info-systems",
+    "csl-json": "application/vnd.citationstyles.csl+json",
+    "apa": "text/x-bibliography; style=apa",
+}
+_CITATION_HOSTS = frozenset({"doi.org", "api.crossref.org", "data.crossref.org", "api.datacite.org",
+                             "data.datacite.org", "data.crosscite.org", "citation.doi.org",
+                             "data.medra.org", "data.jalc.org"})
+_CITATION_MAX_BYTES = 1024 * 1024
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 # Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
@@ -825,6 +838,49 @@ class SafeFetcher:
         # As for authenticated HTTP errors, avoid retaining the cancelled
         # request's exception chain on the error returned to a provider.
         raise CrawlerNetworkError("API request exceeded its total time limit.", url=clean)
+
+    async def fetch_doi_citation(self, doi: str, accept: str) -> FetchResult:
+        """Formatted citation for one DOI through DOI content negotiation.
+
+        Starts at https://doi.org/<doi> with one of the fixed ``CITATION_ACCEPT`` values and follows
+        at most four redirects, each to HTTPS on the standard port of a registration-agency citation
+        host. Public-address checks and per-host pacing apply as for every request; no credentials
+        or other headers are sent. A non-2xx answer raises with its status code.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        if accept not in CITATION_ACCEPT.values():
+            raise CrawlerNetworkError("Unsupported citation format.")
+        if (not isinstance(doi, str) or not re.fullmatch(r"10\.[0-9]{4,9}/[^\s]{1,1000}", doi)
+                or any(ord(char) < 32 or ord(char) == 127 for char in doi)):
+            raise CrawlerNetworkError("Invalid DOI.")
+        url = "https://doi.org/" + quote(doi, safe="/:;()[]-._~")
+        seen: set[str] = set()
+        try:
+            async with asyncio.timeout(self.timeout):
+                for hop in range(5):
+                    clean, parts = self._checked_api_url(url)
+                    if (parts.scheme != "https" or parts.port not in (None, 443) or parts.username
+                            or parts.password or (parts.hostname or "").lower() not in _CITATION_HOSTS):
+                        raise CrawlerNetworkError("Citation redirect left the registration-agency hosts.",
+                                                  url=clean)
+                    if clean in seen:
+                        raise CrawlerNetworkError("Redirect loop detected.", url=clean)
+                    seen.add(clean)
+                    result, location = await self._request_once(
+                        clean, min(self.max_bytes, _CITATION_MAX_BYTES), extra_headers={"Accept": accept})
+                    if result.status_code in REDIRECT_CODES:
+                        if not location or hop == 4:
+                            raise CrawlerNetworkError("Citation redirect is missing or too long.", url=clean)
+                        url = urljoin(clean, location)
+                        continue
+                    if not 200 <= result.status_code < 300:
+                        raise CrawlerNetworkError(f"HTTP {result.status_code} while fetching citation.",
+                                                  url=clean, status_code=result.status_code)
+                    return result
+        except TimeoutError:
+            pass
+        raise CrawlerNetworkError("Citation request exceeded its total time limit.", url=url)
 
     async def fetch_api_keyed(
         self, url: str, *, header_name: str, header_value: str, scope_prefix: str,

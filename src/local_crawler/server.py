@@ -28,7 +28,8 @@ from .service import CrawlerService
 from .research import ArxivSearchError
 
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
-              "search_literature", "resolve_paper", "read_paper", "explore_citations", "search_web",
+              "search_literature", "resolve_paper", "read_paper", "explore_citations", "export_citations",
+              "search_web",
               "search_filings",
               "search_public_documents", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
@@ -96,7 +97,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "Find classics and foundational works by title and author, not topic words. "
                       "discipline is optional; unknown fields use auto. The education discipline adds ERIC. "
                       "search_papers is the narrower legacy arXiv search. "
-                      "explore_citations lists a paper's references and citing works (OpenAlex). "
+                      "explore_citations lists a paper's references and citing works (OpenAlex); "
+                      "export_citations formats references as BibTeX, RIS, CSL-JSON or APA. "
                       "Use resolve_paper and read_paper to find and read selected full texts; "
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
@@ -235,6 +237,11 @@ class CitationsInput(Input):
     year_to: int | None = Field(default=None, ge=1000, le=2100)
 
 
+class ExportCitationsInput(Input):
+    identifiers: list[str] = Field(min_length=1, max_length=50)
+    format: Literal["bibtex", "ris", "csl-json", "apa"] = "bibtex"
+
+
 class ResolveInput(Input):
     identifier: str = Field(min_length=1, max_length=4096)
     sources: list[str] | None = Field(default=None, max_length=5)
@@ -364,6 +371,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     async def citations(body: CitationsInput):
         return await service.explore_citations(**body.model_dump())
 
+    @app.post("/api/literature/export", operation_id="export_citations")
+    async def export_citations(body: ExportCitationsInput):
+        return await service.export_citations(**body.model_dump())
+
     @app.post("/api/literature/read", operation_id="read_paper")
     async def read_paper(body: ReadPaperInput):
         return await service.read_paper(**body.model_dump())
@@ -462,6 +473,9 @@ def main() -> None:
     citations.add_argument("--sort", choices=("cited_by_count", "year"), default="cited_by_count")
     citations.add_argument("--year-from", type=int)
     citations.add_argument("--year-to", type=int)
+    export = commands.add_parser("export", help="Format references as BibTeX, RIS, CSL-JSON or APA")
+    export.add_argument("identifiers", nargs="+")
+    export.add_argument("--format", choices=("bibtex", "ris", "csl-json", "apa"), default="bibtex")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("identifier")
     resolve.add_argument("--sources", nargs="+", default=None)
@@ -553,7 +567,7 @@ def main() -> None:
                 service = CrawlerService(settings)
                 names = {"scrape": "scrape_url", "papers": "search_papers", "news": "search_news",
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
-                         "citations": "explore_citations",
+                         "citations": "explore_citations", "export": "export_citations",
                          "web": "search_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",

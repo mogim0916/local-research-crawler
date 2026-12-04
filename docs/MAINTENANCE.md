@@ -13,6 +13,7 @@
 | 학술 검색·논문 식별·본문 경로 | `scholarly.py`, `providers/`, `pmc_fulltext.py`, `service.py` | `test_scholarly*.py`, `test_pmc_fulltext.py` |
 | 순위 시험 규칙·서평 신호 | `ranking.py`, `book_reviews.py`, `scholarly.py` | `test_ranking*.py` |
 | 인용 탐색·기초 문헌 | `scholarly.py`, `providers/openalex.py` | `test_citations.py` |
+| 참고문헌 내보내기 | `citations_export.py`, `network.py`(`fetch_doi_citation`) | `test_export_citations.py` |
 | 캐시·새로고침 | `metadata_cache.py`, `service.py` | `test_scholarly_cache.py` |
 | SEC·공공문서·뉴스 검색 | `filings.py`, `public_documents.py`, `news.py`, `discovery.py` | `test_filings.py`, `test_public_documents.py`, `test_news.py` |
 | 타임아웃·취소·접근 제한 | `network.py` | `test_network.py`, `test_owned_network_transport.py` |
