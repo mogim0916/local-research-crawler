@@ -50,8 +50,11 @@ def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
         return ".pdf"
     if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         return ".docx"
+    # An EPUB's first ZIP entry is the uncompressed "mimetype" file.
+    if mime == "application/epub+zip" or content[30:58] == b"mimetypeapplication/epub+zip":
+        return ".epub"
     suffix = Path(urlsplit(url).path).suffix.lower()
-    return suffix if suffix in {".pdf", ".docx"} else None
+    return suffix if suffix in {".pdf", ".docx", ".epub"} else None
 
 
 _PAGES_IGNORED = "pages applies only to PDF documents; this source is not a PDF, so the whole text was read."
@@ -368,8 +371,8 @@ class CrawlerService:
         cached = self.archive.get(clean, ttl_hours * 3600)
         # A static capture does not answer an explicit request for the rendered page.
         if cached and (not dynamic or cached.get("rendering") == "browser"):
-            if document_only and cached.get("engine") not in {"pypdf", "python-docx"}:
-                raise ValueError("URL is not a supported PDF or DOCX document.")
+            if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub"}:
+                raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
             if cached.get("engine") != "pypdf":
@@ -410,7 +413,7 @@ class CrawlerService:
                       if raw_cached is not None else datetime.now(timezone.utc))
         suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
         if document_only and not suffix:
-            raise ValueError("URL is not a supported PDF or DOCX document.")
+            raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
         html_page = False
         if suffix:
             async with self._document_sem:
@@ -567,7 +570,7 @@ class CrawlerService:
         return _bounded_page(await self._scrape(url, mode, ttl_hours, pages=pages))
 
     async def parse_document(self, url_or_path: str, pages: str | None = None) -> dict:
-        """Read PDF/DOCX from a public URL or the local inbox; archive the extracted text.
+        """Read PDF/DOCX/EPUB from a public URL or the local inbox; archive the extracted text.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         Scanned PDFs require OCR, which is not included in this Lite release.
@@ -587,8 +590,8 @@ class CrawlerService:
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
         suffix = path.suffix.lower()
-        if suffix not in {".pdf", ".docx"}:
-            raise ValueError("Only PDF and DOCX files are supported.")
+        if suffix not in {".pdf", ".docx", ".epub"}:
+            raise ValueError("Only PDF, DOCX and EPUB files are supported.")
         if spec is not None and suffix != ".pdf":
             raise ValueError("pages applies only to PDF documents.")
         options = self._document_options(suffix, spec)

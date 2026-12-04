@@ -1,4 +1,4 @@
-"""Bounded, text-only PDF and DOCX extraction for the Lite profile.
+"""Bounded, text-only PDF, DOCX and EPUB extraction for the Lite profile.
 
 This parser does not run OCR, macros, external links, or an office application.
 PDF layout is intentionally kept as page-separated text rather than inferred tables.
@@ -23,6 +23,15 @@ PDF_WINDOW_SECONDS = 120.0
 _FAILED_PAGE_REVIEW_RATIO = 0.10
 _FAILED_PAGE_REVIEW_RUN = 20
 _PAGE_SPEC = re.compile(r"([1-9][0-9]{0,4})(-([1-9][0-9]{0,4})?)?")
+# EPUB books are ZIP packages of XHTML chapters; these bound the package and its text.
+MAX_EPUB_ENTRIES = 5000
+MAX_EPUB_EXPANDED_BYTES = 200 * 1024 * 1024
+MAX_EPUB_ENTRY_BYTES = 16 * 1024 * 1024
+MAX_EPUB_COMPRESSION_RATIO = 100
+MAX_EPUB_OUTPUT_CHARS = 8_000_000
+# Font obfuscation is the only EPUB encryption that leaves text readable.
+_EPUB_FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
+_EPUB_TEXT_TYPES = {"application/xhtml+xml", "text/html"}
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
 # pypdf's own safety defaults. Lower caps rejected common papers whose figures
@@ -129,8 +138,8 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     default to the module limits; the stream, output and form budgets apply per window.
     """
     suffix = suffix.lower().strip()
-    if suffix not in {".pdf", ".docx"}:
-        raise DocumentParseError("Only .pdf and .docx documents are supported in Lite mode.")
+    if suffix not in {".pdf", ".docx", ".epub"}:
+        raise DocumentParseError("Only .pdf, .docx and .epub documents are supported in Lite mode.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
     if len(content) > max_input_bytes:
@@ -144,7 +153,7 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
               "clock": clock}
     try:
         result = (_parse_pdf(content, max_input_bytes, window) if suffix == ".pdf"
-                  else _parse_docx(content))
+                  else _parse_epub(content) if suffix == ".epub" else _parse_docx(content))
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -680,6 +689,179 @@ def _validate_docx_zip(content: bytes) -> None:
                         raise DocumentParseError("DOCX XML contains unsupported DTD/entity declarations.")
     except BadZipFile as exc:
         raise DocumentParseError("Input is not a valid DOCX ZIP package.") from exc
+
+
+def _epub_member(base: str, href: str) -> str:
+    """Resolve a package-relative href to a ZIP member name without leaving the package."""
+    from posixpath import normpath
+    from urllib.parse import unquote, urlsplit
+
+    target = unquote(urlsplit(href).path)
+    joined = normpath(f"{base}/{target}" if base else target)
+    if not target or joined.startswith(("../", "/")) or joined == ".." or "\\" in joined:
+        raise DocumentParseError("EPUB contains an invalid package path.")
+    return joined
+
+
+def _epub_xml(archive: ZipFile, name: str):
+    from defusedxml import ElementTree
+
+    data = _epub_read(archive, name)
+    try:
+        return ElementTree.fromstring(data, forbid_dtd=True)
+    except Exception as exc:
+        raise DocumentParseError(f"EPUB package file {name} is not valid XML without DTDs.") from exc
+
+
+def _epub_read(archive: ZipFile, name: str) -> bytes:
+    try:
+        with archive.open(name) as entry:
+            data = entry.read(MAX_EPUB_ENTRY_BYTES + 1)
+    except KeyError as exc:
+        raise DocumentParseError(f"EPUB is missing {name}.") from exc
+    if len(data) > MAX_EPUB_ENTRY_BYTES:
+        raise DocumentParseError("EPUB part exceeds the Lite size limit.")
+    return data
+
+
+def _validate_epub_zip(archive: ZipFile) -> None:
+    infos = archive.infolist()
+    if len(infos) > MAX_EPUB_ENTRIES:
+        raise DocumentParseError("EPUB contains too many ZIP entries.")
+    names: set[str] = set()
+    expanded = 0
+    for info in infos:
+        name = info.filename
+        path = PurePosixPath(name)
+        if name in names:
+            raise DocumentParseError("EPUB contains duplicate ZIP entries.")
+        names.add(name)
+        if path.is_absolute() or ".." in path.parts or "\\" in name:
+            raise DocumentParseError("EPUB contains an invalid package path.")
+        if info.flag_bits & 1:
+            raise DocumentParseError("Encrypted EPUB package entries are unsupported.")
+        expanded += info.file_size
+        if info.file_size > MAX_EPUB_ENTRY_BYTES or expanded > MAX_EPUB_EXPANDED_BYTES:
+            raise DocumentParseError("EPUB expanded ZIP content exceeds the Lite size limit.")
+        if (info.file_size > 1024 * 1024
+                and info.file_size > MAX_EPUB_COMPRESSION_RATIO * max(info.compress_size, 1)):
+            raise DocumentParseError("EPUB entry compression ratio exceeds the Lite limit.")
+    if "META-INF/container.xml" not in names:
+        raise DocumentParseError("Input is not an EPUB package (META-INF/container.xml is missing).")
+    if "META-INF/encryption.xml" in names:
+        root = _epub_xml(archive, "META-INF/encryption.xml")
+        algorithms = {element.get("Algorithm") for element in root.iter()
+                      if element.tag.endswith("EncryptionMethod")}
+        if algorithms - _EPUB_FONT_OBFUSCATION:
+            raise DocumentParseError("DRM-protected or encrypted EPUB content is unsupported.")
+
+
+def _epub_chapter_markdown(data: bytes) -> tuple[str, str]:
+    """Convert one XHTML chapter to Markdown; return (Markdown, chapter heading text)."""
+    import lxml.html
+
+    from .extraction import _SourceMarkdownConverter
+
+    upper = data.replace(b"\x00", b"").upper()
+    if b"<!ENTITY" in upper:
+        raise DocumentParseError("EPUB chapter contains unsupported entity declarations.")
+    try:
+        root = lxml.html.fromstring(data, parser=lxml.html.HTMLParser(
+            recover=True, no_network=True, remove_comments=True, remove_pis=True))
+    except Exception:
+        return "", ""
+    for node in root.xpath("//script|//style|//head|//nav"):
+        node.drop_tree()
+    body = root.find(".//body")
+    body = body if body is not None else root
+    heading = ""
+    for node in body.iter("h1", "h2", "h3"):
+        heading = " ".join(node.text_content().split())
+        if heading:
+            break
+    serialized = lxml.html.tostring(body, encoding="unicode", method="html")
+    markdown = _SourceMarkdownConverter(heading_style="ATX", bullets="-", wrap=False, autolinks=False,
+                                        keep_inline_images_in=[], table_infer_header=False).convert(serialized)
+    markdown = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", markdown)  # images are not rendered
+    return re.sub(r"\n{3,}", "\n\n", markdown).strip(), heading[:200]
+
+
+def _parse_epub(content: bytes) -> dict:
+    """Read an EPUB's spine chapters in reading order as Markdown.
+
+    The ZIP package is checked before any part is parsed (entry count, expanded size,
+    compression ratio, paths, encryption). DRM-protected books are refused. Package XML
+    is parsed without DTDs. Chapters become `## Chapter N: <heading>` sections; images,
+    styling and footnote placement are not rendered. The whole book is read at once
+    (pages applies only to PDF), up to MAX_EPUB_OUTPUT_CHARS characters.
+    """
+    try:
+        archive = ZipFile(BytesIO(content))
+    except BadZipFile as exc:
+        raise DocumentParseError("Input is not a valid EPUB ZIP package.") from exc
+    with archive:
+        _validate_epub_zip(archive)
+        container = _epub_xml(archive, "META-INF/container.xml")
+        rootfile = next((element.get("full-path") for element in container.iter()
+                         if element.tag.endswith("rootfile") and element.get("full-path")), None)
+        if not rootfile:
+            raise DocumentParseError("EPUB container names no package document.")
+        opf_name = _epub_member("", rootfile)
+        opf = _epub_xml(archive, opf_name)
+        base = opf_name.rsplit("/", 1)[0] if "/" in opf_name else ""
+
+        def local(element) -> str:
+            return element.tag.rsplit("}", 1)[-1]
+
+        titles = [" ".join((element.text or "").split()) for element in opf.iter() if local(element) == "title"]
+        creators = [" ".join((element.text or "").split()) for element in opf.iter() if local(element) == "creator"]
+        languages = [(element.text or "").strip() for element in opf.iter() if local(element) == "language"]
+        dates = [(element.text or "").strip() for element in opf.iter() if local(element) == "date"]
+        manifest = {element.get("id"): element for element in opf.iter()
+                    if local(element) == "item" and element.get("id")}
+        spine = [element for element in opf.iter() if local(element) == "itemref"]
+        parts: list[str] = []
+        skipped = 0
+        output_chars = 0
+        number = 0
+        for itemref in spine:
+            item = manifest.get(itemref.get("idref"))
+            if item is None or (itemref.get("linear") or "yes").lower() == "no":
+                skipped += 1
+                continue
+            if (item.get("media-type") or "").lower() not in _EPUB_TEXT_TYPES:
+                skipped += 1
+                continue
+            markdown, heading = _epub_chapter_markdown(_epub_read(archive, _epub_member(base, item.get("href", ""))))
+            if not markdown:
+                continue
+            number += 1
+            section = f"## Chapter {number}" + (f": {heading}" if heading else "") + "\n\n" + markdown
+            output_chars += len(section)
+            if output_chars > MAX_EPUB_OUTPUT_CHARS:
+                raise DocumentParseError(
+                    f"Extracted EPUB text exceeds the {MAX_EPUB_OUTPUT_CHARS:,}-character limit.")
+            parts.append(section)
+    if not parts:
+        raise DocumentParseError("EPUB has no readable chapter text in its spine.")
+    title = next((value for value in titles if value), "")
+    warnings = ["EPUB extraction reads spine chapters in order; images, styling, footnote placement and "
+                "page numbers are not rendered. Chapter numbers count chapters with text, not the book's own numbering."]
+    if skipped:
+        warnings.append(f"{skipped} spine item(s) were non-linear or not XHTML and were skipped.")
+    return {
+        "markdown": "\n\n".join(parts), "engine": "epub",
+        "title": title, "title_provenance": "EPUB package dc:title" if title else None,
+        "authors": [value for value in creators if value][:20],
+        "author_provenance": "EPUB package dc:creator" if any(creators) else None,
+        "published_at": None, "date_provenance": None,
+        "epub_package_dates": [value for value in dates if value][:5],
+        "language": next((value for value in languages if value), None),
+        "chapter_count": len(parts),
+        "quality": {"status": "needs_review", "method": "heuristic", "text_fidelity_verified": False,
+                    "bibliographic_metadata_verified": False, "body_usable": None, "body_usable_reasons": []},
+        "warnings": warnings,
+    }
 
 
 def _table_markdown(table) -> str:
