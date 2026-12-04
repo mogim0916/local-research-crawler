@@ -821,3 +821,48 @@ def test_plos_empty_figures_heading_is_removed_only_on_plos_and_carousel_images_
     assert any(image["alt"] == "Figure 1" and image["src"].endswith("x.g001") for image in result["images"])
     other = extract_html_page(document(body, title="Sample article"), "https://example.com/article")
     assert "Figures" in other["markdown"]
+
+
+WIKI_PROSE = ("The diarist records his fear that the people around him plan to eat him; "
+              "the narrative questions the classics of benevolence and virtue. ") * 6
+
+
+def mediawiki_page(edit_label, heading="第一节"):
+    edit = (f'<span class="mw-editsection"><span class="mw-editsection-bracket">[</span>'
+            f'<a href="/w/index.php?title=X&amp;action=edit&amp;section=1">{edit_label}</a>'
+            f'<span class="mw-editsection-bracket">]</span></span>')
+    body = (f'<a class="mw-jump-link" href="#bodyContent">Jump to navigation</a>'
+            f'<main id="content"><div id="mw-content-text"><div class="mw-parser-output">'
+            f'<p>{WIKI_PROSE}</p>'
+            f'<h2><span class="mw-headline" id="s1">{heading}</span>{edit}</h2>'
+            f'<p>{WIKI_PROSE}<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup></p>'
+            f'<p>Edit history is kept in [{edit_label}] notes of this ordinary sentence.</p>'
+            f'<div role="navigation" class="navbox"><a href="/wiki/Other">Other works</a> navbox text</div>'
+            f'<ol class="references"><li id="cite_note-1">Lu Xun, 1918.</li></ol>'
+            f'</div></div></main>')
+    head = '<meta name="generator" content="MediaWiki 1.44.0-wmf.5">'
+    return document(body, head=head, title="狂人日記")
+
+
+@pytest.mark.parametrize("label", ["edit", "编辑", "편집", "編集", "Bearbeiten", "modifier"])
+def test_mediawiki_edit_links_navboxes_and_skip_links_are_removed_by_class(label):
+    page = extract_html_page(mediawiki_page(label), "https://zh.wikisource.org/wiki/%E7%8B%82")
+    markdown = page["markdown"].replace("\\[", "[").replace("\\]", "]")
+    assert "## 第一节" in markdown and "people around him plan to eat him" in markdown
+    assert f"## 第一节[{label}]" not in markdown and f"[{label}](" not in markdown
+    assert markdown.count(f"[{label}]") == 1
+    assert f"[{label}] notes of this ordinary sentence" in markdown  # body text is never pattern-matched
+    assert "action=edit" not in markdown and "Jump to navigation" not in markdown
+    assert "navbox text" not in markdown
+    assert "[1]" in markdown and "Lu Xun, 1918." in markdown
+
+
+def test_mediawiki_classes_outside_mediawiki_pages_are_kept():
+    from lxml import html as lxml_html
+
+    from local_crawler.extraction import _strip_mediawiki_chrome
+
+    plain = lxml_html.document_fromstring(document('<main><div class="navbox">본문 상자</div></main>'))
+    assert _strip_mediawiki_chrome(plain) == 0 and plain.xpath('//*[@class="navbox"]')
+    wiki = lxml_html.document_fromstring(mediawiki_page("edit"))
+    assert _strip_mediawiki_chrome(wiki) == 3  # edit link, skip link, navbox (brackets nested)

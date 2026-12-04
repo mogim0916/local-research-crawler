@@ -609,6 +609,30 @@ def _rmit_lesson_body(root, url: str):
     return body
 
 
+# MediaWiki (Wikipedia, Wikisource, ...) chrome identified by its own class names only.
+# Footnote calls (sup.reference), citations and tables are body text and stay.
+_MEDIAWIKI_CHROME = ("mw-editsection", "mw-jump-link", "toctogglespan", "toctogglecheckbox",
+                     "navbox", "vertical-navbox", "navbox-styles")
+
+
+def _is_mediawiki(root) -> bool:
+    generator = " ".join(root.xpath('//head/meta[translate(@name,"GENRATO","genrato")="generator"]/@content'))
+    return generator.lstrip().startswith("MediaWiki") or bool(
+        root.xpath('//body[' + _classes("mediawiki") + ']|//*[@id="mw-content-text"]'))
+
+
+def _strip_mediawiki_chrome(root) -> int:
+    """Drop MediaWiki edit links, skip links, TOC toggles and navboxes; return the count."""
+    if not _is_mediawiki(root):
+        return 0
+    nodes = root.xpath("|".join("//*[" + _classes(name) + "]" for name in _MEDIAWIKI_CHROME))
+    chosen = set(nodes)
+    outermost = [node for node in nodes if not any(a in chosen for a in node.iterancestors())]
+    for node in outermost:
+        node.drop_tree()
+    return len(outermost)
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -1200,6 +1224,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     except (etree.ParserError, ValueError) as exc:
         raise ExtractionError("HTML could not be parsed.") from exc
     _check_interstitial(root, url)
+    _strip_mediawiki_chrome(root)
     if (urlsplit(url).hostname or "").lower() == "journals.plos.org":
         # The thumbnail carousel renders as an empty "Figures" heading; drop only that heading and
         # keep the carousel images so the image inventory (and its "Figure N" alt text) is unchanged.
