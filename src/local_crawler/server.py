@@ -557,6 +557,14 @@ def main() -> None:
     reindex_mode = reindex.add_mutually_exclusive_group()
     reindex_mode.add_argument("--dry-run", action="store_true", help="Inspect without writing (default)")
     reindex_mode.add_argument("--apply", action="store_true", help="Back up the database and apply the index change")
+    repair = maintenance.add_parser("metadata-report", help="Report metadata corrections from verified local captures")
+    repair.add_argument("--db", type=Path, required=True, help="Existing archive database, opened read-only")
+    repair.add_argument("--manifest", type=Path, required=True, help="JSON list of evidence under 'captures'")
+    repair.add_argument("--raw-root", type=Path, required=True, help="Directory containing original captures")
+    repair.add_argument("--output", type=Path, help="Path for the new report file")
+    repair_mode = repair.add_mutually_exclusive_group()
+    repair_mode.add_argument("--dry-run", action="store_true", help="Inspect without writing (default)")
+    repair_mode.add_argument("--apply", action="store_true", help="Write the report file")
     read = commands.add_parser("read")
     read.add_argument("url")
     read.add_argument("--offset", type=int, default=0)
@@ -575,7 +583,13 @@ def main() -> None:
         import sqlite3
 
         try:
-            result = reindex_archive(args.db, apply=args.apply, remove=args.remove)
+            if args.archive_command == "reindex":
+                result = reindex_archive(args.db, apply=args.apply, remove=args.remove)
+            else:
+                from .archive_repair import metadata_report
+
+                result = metadata_report(args.db, args.manifest, args.raw_root,
+                                         apply=args.apply, output=args.output)
         except (ValueError, OSError, sqlite3.Error) as exc:
             parser.exit(1, f"Archive maintenance failed: {exc}\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))
