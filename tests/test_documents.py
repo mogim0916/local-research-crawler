@@ -270,7 +270,7 @@ def test_default_input_limit_is_ten_mib(monkeypatch):
 def test_configured_input_limit_sets_declared_stream_limit(monkeypatch):
     seen = []
     monkeypatch.setattr(documents, "_extract_pdf",
-                        lambda content: seen.append(get_configuration().maximum_declared_stream_length) or
+                        lambda content, window=None: seen.append(get_configuration().maximum_declared_stream_length) or
                         {"markdown": "text", "title": "", "authors": []})
     parse_document_bytes(b"%PDF-synthetic", ".pdf", max_input_bytes=40 * 1024 * 1024)
     parse_document_bytes(b"%PDF-synthetic", ".pdf")

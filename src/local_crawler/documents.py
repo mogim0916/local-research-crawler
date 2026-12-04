@@ -13,7 +13,16 @@ import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 MAX_INPUT_BYTES = 10 * 1024 * 1024
-MAX_PDF_PAGES = 300
+# Whole-document page cap (operator setting CRAWLER_MAX_PDF_PAGES overrides it); a longer
+# PDF is refused. Text is extracted one window of at most PDF_WINDOW_PAGES pages at a time.
+MAX_PDF_PAGES = 2000
+PDF_WINDOW_PAGES = 300
+# Seconds one window may spend extracting; checked between pages (a page is never cut).
+PDF_WINDOW_SECONDS = 120.0
+# A window is flagged for review when this share of its pages failed or a long run failed.
+_FAILED_PAGE_REVIEW_RATIO = 0.10
+_FAILED_PAGE_REVIEW_RUN = 20
+_PAGE_SPEC = re.compile(r"([1-9][0-9]{0,4})(-([1-9][0-9]{0,4})?)?")
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
 # pypdf's own safety defaults. Lower caps rejected common papers whose figures
@@ -75,12 +84,49 @@ class DocumentParseError(ValueError):
     """The input cannot be safely converted by the lightweight parser."""
 
 
-def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
+def parse_page_spec(pages: str | None) -> tuple[int, int | None] | None:
+    """Validate a 1-based inclusive page range: "301-600", "301" or "301-" (open end).
+
+    Returns (start, end) with end None for an open range, or None when no range was given.
+    """
+    if pages is None:
+        return None
+    if not isinstance(pages, str):
+        raise ValueError('pages must be a string such as "301-600", "301" or "301-".')
+    match = _PAGE_SPEC.fullmatch(pages.strip())
+    if not match:
+        raise ValueError('pages must look like "301-600", "301" or "301-" (pages start at 1).')
+    start = int(match.group(1))
+    if match.group(2) is None:
+        return start, start
+    end = int(match.group(3)) if match.group(3) else None
+    if end is not None and end < start:
+        raise ValueError("pages range must not end before it starts.")
+    return start, end
+
+
+def resolve_page_window(spec: tuple[int, int | None] | None, page_count: int,
+                        window_pages: int = PDF_WINDOW_PAGES) -> tuple[int, int]:
+    """Clamp a parsed page range to the document and to one window (next_pages continues)."""
+    start, end = spec if spec is not None else (1, None)
+    if start > page_count:
+        raise DocumentParseError(f"pages starts at {start}, but this PDF has {page_count} pages.")
+    last = min(page_count, start + window_pages - 1)
+    return start, last if end is None else min(end, last)
+
+
+def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES,
+                         pages: str | None = None, window_pages: int | None = None,
+                         max_pages: int | None = None, window_seconds: float | None = None,
+                         clock=None) -> dict:
     """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
     documents raise rather than returning an apparent successful empty result.
-    ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
+    ``max_input_bytes`` is the operator-configured size limit. A PDF is read one page
+    window at a time (``pages``, default the first window); the result's ``next_pages``
+    names the following window. ``window_pages``, ``max_pages`` and ``window_seconds``
+    default to the module limits; the stream, output and form budgets apply per window.
     """
     suffix = suffix.lower().strip()
     if suffix not in {".pdf", ".docx"}:
@@ -89,8 +135,16 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
         raise DocumentParseError("Document is empty or is not a byte string.")
     if len(content) > max_input_bytes:
         raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.")
+    spec = parse_page_spec(pages)
+    if spec is not None and suffix != ".pdf":
+        raise DocumentParseError("pages applies only to PDF documents.")
+    window = {"spec": spec, "window_pages": window_pages or PDF_WINDOW_PAGES,
+              "max_pages": max_pages or MAX_PDF_PAGES,
+              "window_seconds": PDF_WINDOW_SECONDS if window_seconds is None else window_seconds,
+              "clock": clock}
     try:
-        result = _parse_pdf(content, max_input_bytes) if suffix == ".pdf" else _parse_docx(content)
+        result = (_parse_pdf(content, max_input_bytes, window) if suffix == ".pdf"
+                  else _parse_docx(content))
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -106,8 +160,11 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
         raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
 
 
-def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, window: dict | None = None) -> dict:
     from pypdf import apply_configuration
+
+    window = window or {}
+    max_pages = window.get("max_pages") or MAX_PDF_PAGES
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
     # exit (including errors), so concurrent parses never alter global limits.
@@ -122,17 +179,25 @@ def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
         image_maximum_buffer_size=MAX_PDF_PAGE_STREAM_BYTES,
         stream_decoding_work_maximum_length=MAX_PDF_TOTAL_STREAM_BYTES,
         stream_parsing_work_maximum_count=MAX_PDF_STREAM_PARSE_TOKENS,
-        page_tree_maximum_entries=3000,
-        page_tree_maximum_page_entries=30_000,
+        page_tree_maximum_entries=max(3000, 2 * max_pages),
+        page_tree_maximum_page_entries=max(30_000, 15 * max_pages),
         xform_maximum_invocations_per_extraction=MAX_PDF_FORM_INVOCATIONS_PER_PAGE,
         jbig2dec_binary=None,
     ):
-        return _extract_pdf(content)
+        return _extract_pdf(content, window)
 
 
-def _extract_pdf(content: bytes) -> dict:
+def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
+    import time
+
     from pypdf import PdfReader
     from pypdf.errors import LimitReachedError
+
+    window = window or {}
+    window_pages = window.get("window_pages") or PDF_WINDOW_PAGES
+    max_pages = window.get("max_pages") or MAX_PDF_PAGES
+    seconds = window.get("window_seconds", PDF_WINDOW_SECONDS)
+    clock = window.get("clock") or time.monotonic
 
     if b"%PDF-" not in content[:1024]:
         raise DocumentParseError("Input is not a PDF document.")
@@ -142,35 +207,80 @@ def _extract_pdf(content: bytes) -> dict:
     page_count = len(reader.pages)
     if not page_count:
         raise DocumentParseError("PDF contains no pages.")
-    if page_count > MAX_PDF_PAGES:
-        raise DocumentParseError(f"PDF exceeds the {MAX_PDF_PAGES}-page Lite limit.")
+    if page_count > max_pages:
+        raise DocumentParseError(f"PDF exceeds the {max_pages}-page Lite limit.")
+    start, end = resolve_page_window(window.get("spec"), page_count, window_pages)
+    # A document that fits in one default window keeps the strict whole-document contract:
+    # any page failure or budget overrun rejects it and nothing partial is returned. Longer
+    # documents (or an explicit page range) are read window by window; a page that fails is
+    # listed in failed_pages, and a spent budget ends the window early with next_pages set.
+    strict = window.get("spec") is None and page_count <= window_pages
 
     parts: list[str] = []
+    page_offsets: list[list[int]] = []
     empty_pages: list[int] = []
+    failed_pages: list[dict] = []
     page_metrics: list[dict] = []
     first_page_text = ""
     total_stream_bytes = 0
     output_chars = 0
+    markdown_chars = 0
     form_budget = _FormParseBudget()
-    for number, page in enumerate(reader.pages, start=1):
+    started = clock()
+    last_done = start - 1
+    stopped = None
+    first_failure: DocumentParseError | None = None
+    for number in range(start, end + 1):
+        if not strict and number > start and seconds is not None and clock() - started > seconds:
+            stopped = "time_budget"
+            break
+        page = reader.pages[number - 1]
         # Check aggregate content as well as the per-decoder limits above.
         # Parsing still occurs in-process; these bounds are not a substitute
         # for an isolated parser with a hard memory/time limit for hostile files.
         try:
             stream = page.get_contents()
             stream_size = len(stream.get_data()) if stream is not None else 0
-            total_stream_bytes += stream_size
-            if stream_size > MAX_PDF_PAGE_STREAM_BYTES or total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
+            if stream_size > MAX_PDF_PAGE_STREAM_BYTES:
                 raise DocumentParseError("PDF content streams exceed the Lite parsing limit.")
+            if total_stream_bytes + stream_size > MAX_PDF_TOTAL_STREAM_BYTES:
+                if strict or number == start:
+                    raise DocumentParseError("PDF content streams exceed the Lite parsing limit.")
+                stopped = "stream_budget"
+                break
+            total_stream_bytes += stream_size
             page_text = _extract_pdf_page(page, number, form_budget)
         except LimitReachedError as exc:
-            raise DocumentParseError(
+            error = DocumentParseError(
                 f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
-                "No partial document was saved. The original PDF may still be valid."
-            ) from exc
+                "No partial document was saved. The original PDF may still be valid.")
+            if strict:
+                raise error from exc
+            first_failure = first_failure or error
+            failed_pages.append({"page": number, "code": "parser_limit_reached"})
+            last_done = number
+            continue
+        except DocumentParseError as exc:
+            if strict:
+                raise
+            if form_budget.exceeded and number > start:
+                # The window's form budget ran out on this page; the next window retries it.
+                stopped = "form_budget"
+                break
+            first_failure = first_failure or exc
+            failed_pages.append({"page": number, "code": "page_parse_limit"})
+            last_done = number
+            if form_budget.exceeded:
+                stopped = "form_budget"
+                break
+            continue
+        if output_chars + len(page_text) > MAX_OUTPUT_CHARS:
+            if strict or number == start:
+                raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.")
+            stopped = "output_limit"
+            break
         output_chars += len(page_text)
-        if output_chars > MAX_OUTPUT_CHARS:
-            raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.")
+        last_done = number
         if number == 1:
             first_page_text = page_text
         metrics = _pdf_text_metrics(page_text)
@@ -179,14 +289,29 @@ def _extract_pdf(content: bytes) -> dict:
         if not page_text:
             empty_pages.append(number)
             continue
+        page_offsets.append([number, markdown_chars + (2 if parts else 0)])
         parts.append(f"## Page {number}\n\n{page_text}")
+        markdown_chars += len(parts[-1]) + (2 if len(parts) > 1 else 0)
 
     if not parts:
+        if first_failure is not None:
+            raise first_failure
         raise DocumentParseError("PDF has no extractable text; it may be scanned and require OCR.")
+    processed = last_done - start + 1
+    next_pages = (f"{last_done + 1}-{min(last_done + window_pages, page_count)}"
+                  if last_done < page_count else None)
     warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures, "
                 "and does not perform OCR. Verify equations and diagrams against the original PDF."]
     if empty_pages:
         warnings.append("No text found on PDF pages: " + ", ".join(map(str, empty_pages)) + ".")
+    if failed_pages:
+        warnings.append("Text could not be extracted safely from PDF pages "
+                        + ", ".join(str(item["page"]) for item in failed_pages)
+                        + "; they are omitted from this window, not repaired.")
+    if not strict:
+        shown = f"{start}-{last_done}" if last_done > start else str(start)
+        warnings.append(f"This result covers PDF pages {shown} of {page_count}"
+                        + (f"; read pages {next_pages} next." if next_pages else "."))
     metadata = reader.metadata
     title = metadata.title if metadata is not None else None
     author = metadata.author if metadata is not None else None
@@ -213,6 +338,9 @@ def _extract_pdf(content: bytes) -> dict:
                             for key in ("replacement_characters", "control_characters", "glyph_name_characters",
                                         "dingbat_characters", "mixed_dingbat_run_characters")})
     reasons = _pdf_quality_signals(quality_metrics, per_page=False)
+    if failed_pages and (len(failed_pages) >= _FAILED_PAGE_REVIEW_RATIO * processed
+                         or _longest_run([item["page"] for item in failed_pages]) >= _FAILED_PAGE_REVIEW_RUN):
+        reasons.append("many_failed_pages")
     for page in page_metrics:
         for reason in page["signal_codes"]:
             if reason not in reasons:
@@ -228,7 +356,7 @@ def _extract_pdf(content: bytes) -> dict:
         warnings.append(f"Possible font glyph names in statistical expressions on PDF pages {pages}. "
                         "Compare operators and units with the original PDF.")
     normalized_cover = re.sub(r"\s+", " ", first_page_text).casefold()
-    cover_only = (page_count > 1 and len(parts) == 1 and bool(first_page_text)
+    cover_only = (processed > 1 and len(parts) == 1 and bool(first_page_text)
                   and re.search(r"\bhal\s+id\s*:", normalized_cover) is not None
                   and "to cite this version" in normalized_cover)
     if cover_only:
@@ -260,6 +388,14 @@ def _extract_pdf(content: bytes) -> dict:
         "published_at": None,
         "date_provenance": None,
         "page_count": page_count,
+        "page_window": {"start": start, "end": last_done, "size": window_pages},
+        "next_pages": next_pages,
+        "windows_total": -(-page_count // window_pages),
+        "complete": stopped is None,
+        **({"truncated_reason": stopped} if stopped else {}),
+        "failed_pages": failed_pages,
+        "page_offsets": page_offsets,
+        "elapsed_ms": round((clock() - started) * 1000),
         "page_text_metrics": page_metrics,
         "content_scope": "cover_metadata_only" if cover_only else (
             "suspect_text_extraction" if blocked else "pdf_text_unverified"),
@@ -271,9 +407,11 @@ def _extract_pdf(content: bytes) -> dict:
                     "math_layout_verified": False, "text_fidelity_verified": False,
                     "body_usable": False if blocked else None, "body_usable_reasons": reasons,
                     "text_page_count": len(parts), "empty_text_pages": empty_pages,
-                    "text_page_coverage_ratio": round(len(parts) / page_count, 6),
+                    "text_page_coverage_ratio": round(len(parts) / processed, 6),
                     "page_coverage_verified": False,
-                    "coverage_status": "pages_without_extracted_text" if empty_pages else "text_on_every_page_unverified",
+                    "coverage_basis": "pages processed in this window",
+                    "coverage_status": ("pages_without_extracted_text" if empty_pages or failed_pages
+                                        else "text_on_every_page_unverified"),
                     "text_metrics": quality_metrics,
                     "metrics_basis": "extracted page text before generated Markdown headings; whitespace included",
                     "unicode_database_version": unicodedata.unidata_version,
@@ -294,6 +432,15 @@ def _extract_pdf(content: bytes) -> dict:
                     }},
         "warnings": warnings,
     }
+
+
+def _longest_run(numbers: list[int]) -> int:
+    best = run = 0
+    previous = None
+    for number in numbers:
+        run = run + 1 if previous is not None and number == previous + 1 else 1
+        best, previous = max(best, run), number
+    return best
 
 
 def _pdf_text_metrics(text: str) -> dict:
