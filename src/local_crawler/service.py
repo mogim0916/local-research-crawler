@@ -312,8 +312,11 @@ def _attempt_summary(attempts: list[dict]) -> str:
 
 class CrawlerService:
     def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
-                 browser_driver_factory=None):
+                 browser_driver_factory=None, ocr_engine=None):
         self.settings = settings
+        # Optional OCR (CRAWLER_OCR=on); created on first use. Tests may inject an engine.
+        self._ocr_engine = ocr_engine
+        self._ocr_error: str | None = None
         self.allow_local_files = allow_local_files
         self.archive = Archive(settings.db_path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
@@ -419,6 +422,9 @@ class CrawlerService:
             async with self._document_sem:
                 page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
                                                **self._document_options(suffix, spec))
+            if suffix == ".pdf" and self._ocr_error:
+                page["warnings"] = [*page.get("warnings", []),
+                                    f"CRAWLER_OCR=on, but OCR is unavailable: {self._ocr_error}"]
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
         else:
@@ -473,7 +479,23 @@ class CrawlerService:
                 "pages": None if spec is None else f"{spec[0]}-{spec[1] or ''}",
                 "window_pages": self._window_pages(),
                 "max_pages": getattr(settings, "max_pdf_pages", None),
-                "window_seconds": getattr(settings, "pdf_window_seconds", None)}
+                "window_seconds": getattr(settings, "pdf_window_seconds", None),
+                "ocr": self._ocr_options()}
+
+    def _ocr_options(self) -> dict | None:
+        if not getattr(self.settings, "ocr", False):
+            return None
+        if self._ocr_engine is None and self._ocr_error is None:
+            from .ocr import OcrUnavailable, TesseractEngine
+
+            try:
+                self._ocr_engine = TesseractEngine(getattr(self.settings, "tesseract_path", ""))
+            except OcrUnavailable as exc:
+                self._ocr_error = str(exc)
+        if self._ocr_engine is None:
+            return None
+        return {"engine": self._ocr_engine, "langs": self.settings.ocr_langs,
+                "max_pages": self.settings.ocr_max_pages, "dpi": self.settings.ocr_dpi}
 
     def _stored_window(self, record: dict, spec) -> dict | None:
         """The requested pages of an archived PDF when every one of them is stored."""

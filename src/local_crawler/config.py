@@ -23,6 +23,9 @@ PDF_WINDOW_PAGES = (300, 25, 300)
 PDF_WINDOW_SECONDS = (120, 10, 600)
 RAW_CACHE_MB = (1024, 0, 8192)
 RAW_CACHE_TTL_H = (24, 1, 720)
+# Optional OCR of scanned PDF pages (CRAWLER_OCR=on, plus the [ocr] extra and Tesseract).
+OCR_MAX_PAGES = (50, 1, 300)
+OCR_DPI = (300, 150, 400)
 _INT_SETTINGS = {
     "provider_timeout_seconds": ("CRAWLER_PROVIDER_TIMEOUT_S", PROVIDER_TIMEOUT_S),
     "max_pdf_download_mb": ("CRAWLER_MAX_PDF_DOWNLOAD_MB", PDF_DOWNLOAD_MB),
@@ -31,6 +34,8 @@ _INT_SETTINGS = {
     "pdf_window_seconds": ("CRAWLER_PDF_WINDOW_SECONDS", PDF_WINDOW_SECONDS),
     "raw_cache_mb": ("CRAWLER_RAW_CACHE_MB", RAW_CACHE_MB),
     "raw_cache_ttl_hours": ("CRAWLER_RAW_CACHE_TTL_H", RAW_CACHE_TTL_H),
+    "ocr_max_pages": ("CRAWLER_OCR_MAX_PAGES", OCR_MAX_PAGES),
+    "ocr_dpi": ("CRAWLER_OCR_DPI", OCR_DPI),
 }
 
 
@@ -63,6 +68,11 @@ class Settings:
     raw_cache_ttl_hours: int = RAW_CACHE_TTL_H[0]
     # None keeps the cache beside the archive database, in raw-cache/.
     raw_cache_dir: Path | None = None
+    ocr: bool = False
+    ocr_langs: str = "eng"
+    ocr_max_pages: int = OCR_MAX_PAGES[0]
+    ocr_dpi: int = OCR_DPI[0]
+    tesseract_path: str = ""
 
     @property
     def max_pdf_download_bytes(self) -> int:
@@ -81,6 +91,10 @@ class Settings:
             raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
         for name, (_, bounds) in _INT_SETTINGS.items():
             _check_range(name, getattr(self, name), bounds)
+        from .ocr import LANGS_PATTERN
+
+        if not isinstance(self.ocr_langs, str) or not LANGS_PATTERN.fullmatch(self.ocr_langs):
+            raise ValueError("CRAWLER_OCR_LANGS must be Tesseract language codes joined by +, e.g. eng+kor.")
 
     @staticmethod
     def _download_bytes_from_env(raw: str) -> int:
@@ -103,13 +117,13 @@ class Settings:
         return int(raw)
 
     @staticmethod
-    def _browser_from_env(raw: str) -> bool:
+    def _browser_from_env(raw: str, name: str = "CRAWLER_BROWSER") -> bool:
         value = raw.strip().lower()
         if value in {"", "off", "0", "false", "no"}:
             return False
         if value in {"on", "1", "true", "yes"}:
             return True
-        raise ValueError("CRAWLER_BROWSER must be off or on.")
+        raise ValueError(f"{name} must be off or on.")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -135,6 +149,9 @@ class Settings:
             **{name: cls._int_from_env(env, bounds) for name, (env, bounds) in _INT_SETTINGS.items()},
             raw_cache_dir=(Path(raw).resolve() if (raw := os.getenv("CRAWLER_RAW_CACHE_DIR", "").strip())
                            else None),
+            ocr=cls._browser_from_env(os.getenv("CRAWLER_OCR", ""), "CRAWLER_OCR"),
+            ocr_langs=os.getenv("CRAWLER_OCR_LANGS", "").strip() or "eng",
+            tesseract_path=os.getenv("CRAWLER_TESSERACT_PATH", "").strip(),
         )
 
     def require_http_token(self) -> str:

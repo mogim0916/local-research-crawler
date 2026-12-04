@@ -313,7 +313,7 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     @app.get("/health")
     async def health():
         return {"status": "ok", "version": __version__, "profile": settings.profile,
-                "tools": list(TOOL_NAMES), "dynamic_browser": settings.browser, "ocr": False}
+                "tools": list(TOOL_NAMES), "dynamic_browser": settings.browser, "ocr": settings.ocr}
 
     @app.post("/api/scrape", operation_id="scrape_url")
     async def scrape(body: ScrapeInput):
@@ -385,6 +385,16 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
 
     app.mount("/mcp", mcp_app)
     return app
+
+
+def _ocr_report(settings: Settings) -> dict:
+    """OCR is optional: report whether it is switched on and whether it could run."""
+    report = {"enabled": settings.ocr, "languages_requested": settings.ocr_langs}
+    if settings.ocr:
+        from .ocr import tesseract_status
+
+        report.update(tesseract_status(settings.tesseract_path))
+    return report
 
 
 def main() -> None:
@@ -500,6 +510,11 @@ def main() -> None:
                       "semantic_scholar_key_configured": bool(settings.semantic_scholar_api_key),
                       "kci_key_configured": bool(settings.kci_api_key),
                       "browser": browser_status(settings),
+                      "ocr": _ocr_report(settings),
+                      "long_documents": {"max_pdf_download_mb": settings.max_pdf_download_bytes // MIB,
+                                         "max_pdf_pages": settings.max_pdf_pages,
+                                         "pdf_window_pages": settings.pdf_window_pages,
+                                         "raw_cache_mb": settings.raw_cache_mb},
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),
                       "sec_contact_configured": bool(settings.sec_contact_email),
                       "tools": list(TOOL_NAMES)}

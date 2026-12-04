@@ -26,6 +26,9 @@ dependencies = [
 dev = ["pytest>=8,<9", "pytest-asyncio>=1,<2", "ruff>=0.12,<1", "markdown-it-py>=4.3,<5"]
 # Optional JavaScript rendering (off unless CRAWLER_BROWSER=on); verified with 1.65.3.
 browser = ["playwright>=1.65,<1.66"]
+# Optional OCR of scanned PDF pages (off unless CRAWLER_OCR=on). Also needs the Tesseract
+# executable and language data; checked with pypdfium2 5.15.2 and pytesseract 0.3.13.
+ocr = ["pypdfium2>=5.10,<6", "pytesseract>=0.3.13,<0.4"]
 
 [project.scripts]
 local-crawler = "local_crawler.server:main"

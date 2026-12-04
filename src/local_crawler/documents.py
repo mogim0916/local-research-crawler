@@ -127,7 +127,7 @@ def resolve_page_window(spec: tuple[int, int | None] | None, page_count: int,
 def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES,
                          pages: str | None = None, window_pages: int | None = None,
                          max_pages: int | None = None, window_seconds: float | None = None,
-                         clock=None) -> dict:
+                         clock=None, ocr: dict | None = None) -> dict:
     """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
@@ -136,6 +136,8 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     window at a time (``pages``, default the first window); the result's ``next_pages``
     names the following window. ``window_pages``, ``max_pages`` and ``window_seconds``
     default to the module limits; the stream, output and form budgets apply per window.
+    ``ocr`` ({"engine", "langs", "max_pages", "dpi"}) recognizes text-layer-empty PDF pages
+    with an OcrEngine; OCR shares the window's time budget and its text is never corrected.
     """
     suffix = suffix.lower().strip()
     if suffix not in {".pdf", ".docx", ".epub"}:
@@ -150,7 +152,7 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     window = {"spec": spec, "window_pages": window_pages or PDF_WINDOW_PAGES,
               "max_pages": max_pages or MAX_PDF_PAGES,
               "window_seconds": PDF_WINDOW_SECONDS if window_seconds is None else window_seconds,
-              "clock": clock}
+              "clock": clock, "ocr": ocr}
     try:
         result = (_parse_pdf(content, max_input_bytes, window) if suffix == ".pdf"
                   else _parse_epub(content) if suffix == ".epub" else _parse_docx(content))
@@ -226,6 +228,7 @@ def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
     strict = window.get("spec") is None and page_count <= window_pages
 
     parts: list[str] = []
+    texts: dict[int, str] = {}
     page_offsets: list[list[int]] = []
     empty_pages: list[int] = []
     failed_pages: list[dict] = []
@@ -298,19 +301,43 @@ def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
         if not page_text:
             empty_pages.append(number)
             continue
+        texts[number] = page_text
+
+    ocr = window.get("ocr")
+    ocr_pages: list[dict] = []
+    ocr_skipped: list[int] = []
+    if ocr and empty_pages:
+        ocr_pages, ocr_skipped, ocr_chars = _ocr_empty_pages(
+            content, empty_pages, ocr, texts, page_metrics, started, clock, seconds,
+            MAX_OUTPUT_CHARS - output_chars)
+        output_chars += ocr_chars
+        done = {item["page"] for item in ocr_pages}
+        empty_pages = [number for number in empty_pages if number not in done]
+    for number in sorted(texts):
         page_offsets.append([number, markdown_chars + (2 if parts else 0)])
-        parts.append(f"## Page {number}\n\n{page_text}")
+        parts.append(f"## Page {number}\n\n{texts[number]}")
         markdown_chars += len(parts[-1]) + (2 if len(parts) > 1 else 0)
 
     if not parts:
         if first_failure is not None:
             raise first_failure
+        if ocr:
+            raise DocumentParseError("PDF has no extractable text, and OCR recognized none on the pages it tried.")
         raise DocumentParseError("PDF has no extractable text; it may be scanned and require OCR.")
     processed = last_done - start + 1
     next_pages = (f"{last_done + 1}-{min(last_done + window_pages, page_count)}"
                   if last_done < page_count else None)
-    warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures, "
-                "and does not perform OCR. Verify equations and diagrams against the original PDF."]
+    warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures"
+                + (". Verify equations and diagrams against the original PDF." if ocr_pages else
+                   ", and does not perform OCR. Verify equations and diagrams against the original PDF.")]
+    if ocr_pages:
+        warnings.append(
+            f"PDF pages {_page_list([item['page'] for item in ocr_pages])} were read by OCR "
+            f"({getattr(ocr['engine'], 'name', 'ocr')}, languages {ocr['langs']}). OCR text is not corrected: "
+            "letters, numbers, negations and formulas may be misread. Compare with the page images.")
+    if ocr_skipped:
+        warnings.append(f"OCR stopped before PDF pages {_page_list(ocr_skipped)} (page or time limit); "
+                        "they remain without text.")
     if empty_pages:
         warnings.append("No text found on PDF pages: " + ", ".join(map(str, empty_pages)) + ".")
     if failed_pages:
@@ -347,6 +374,8 @@ def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
                             for key in ("replacement_characters", "control_characters", "glyph_name_characters",
                                         "dingbat_characters", "mixed_dingbat_run_characters")})
     reasons = _pdf_quality_signals(quality_metrics, per_page=False)
+    if ocr_pages and len(ocr_pages) * 2 >= len(parts):
+        reasons.append("ocr_text")
     if failed_pages and (len(failed_pages) >= _FAILED_PAGE_REVIEW_RATIO * processed
                          or _longest_run([item["page"] for item in failed_pages]) >= _FAILED_PAGE_REVIEW_RUN):
         reasons.append("many_failed_pages")
@@ -403,6 +432,7 @@ def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
         "complete": stopped is None,
         **({"truncated_reason": stopped} if stopped else {}),
         "failed_pages": failed_pages,
+        **({"ocr_pages": ocr_pages, "extraction_method": "text_layer+ocr"} if ocr_pages else {}),
         "page_offsets": page_offsets,
         "elapsed_ms": round((clock() - started) * 1000),
         "page_text_metrics": page_metrics,
@@ -441,6 +471,45 @@ def _extract_pdf(content: bytes, window: dict | None = None) -> dict:
                     }},
         "warnings": warnings,
     }
+
+
+def _page_list(numbers: list[int]) -> str:
+    shown = ", ".join(map(str, numbers[:20]))
+    return shown + (f" and {len(numbers) - 20} more" if len(numbers) > 20 else "")
+
+
+def _ocr_empty_pages(content, empty_pages, ocr, texts, page_metrics, started, clock, seconds, room):
+    """Recognize text-layer-empty pages, within the OCR page cap and the window's time budget."""
+    candidates = list(empty_pages)[: ocr.get("max_pages") or 50]
+    skipped = list(empty_pages)[len(candidates):]
+    recognized, used = [], 0
+    metrics_by_page = {item.get("page_number"): item for item in page_metrics}
+    pages = iter(ocr["engine"].iter_pages(content, candidates, dpi=ocr.get("dpi") or 300,
+                                          langs=ocr.get("langs") or "eng"))
+    for index, number in enumerate(candidates):
+        if seconds is not None and clock() - started > seconds:
+            skipped = candidates[index:] + skipped
+            break
+        try:
+            got, text, confidence = next(pages)
+        except StopIteration:
+            skipped = candidates[index:] + skipped
+            break
+        text = (text or "").strip()
+        if got != number or not text:
+            continue
+        if used + len(text) > room:
+            skipped = candidates[index:] + skipped
+            break
+        used += len(text)
+        texts[number] = text
+        recognized.append({"page": number, "confidence": confidence})
+        metrics = _pdf_text_metrics(text)
+        metrics.update(page_number=number, signal_codes=_pdf_quality_signals(metrics, per_page=True),
+                       extraction_method="ocr", ocr_confidence=confidence)
+        if number in metrics_by_page:
+            page_metrics[page_metrics.index(metrics_by_page[number])] = metrics
+    return recognized, sorted(skipped), used
 
 
 def _longest_run(numbers: list[int]) -> int:
