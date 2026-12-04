@@ -1,0 +1,105 @@
+{
+  "discipline": "history",
+  "spec_version": "v2-supplement-2026-12-04",
+  "authored_by": "Claude (independent spec author; the implementing session must not edit this file)",
+  "run_note": "Run with --lenient-counts. Queries use discipline=auto in the harness. Landmarks with verified=false were not re-checked against a bibliographic index on 2026-12-04; score them only by title+first_author (no DOI).",
+  "reviewer_notes": "Historians and readers of intellectual history need the canonical monographs (often old, closed-access books without DOIs) shown above book reviews, journal front matter and unrelated records that only share a year or a generic word. A book review that carries the book's title is not the book and must be labeled as a review. Primary sources (period texts, collected works, archival editions) and scholarship in the original language (Chinese for modern China, for example) are first-class results, not noise. Long monographs and theses are read in full, so a 300+ page PDF that is refused or silently truncated is a failure. Dates, names and quotations must be preserved exactly.",
+  "topic_queries": [
+    {
+      "id": "hist-q1",
+      "query": "May Fourth Movement intellectual history Lu Xun enlightenment",
+      "language": "en",
+      "intent": "Find the standard intellectual histories of the May Fourth / New Culture movement and scholarship placing Lu Xun within it (iconoclasm, enlightenment, national character debates).",
+      "relevance_rubric": {
+        "2": "Scholarly monograph, chapter or article on the May Fourth / New Culture movement as intellectual history, or on Lu Xun's thought and writing in that context.",
+        "1": "Related background: late Qing reform thought, Republican-era politics or literature generally, translation and modern Chinese language reform, or later reception of May Fourth.",
+        "0": "Unrelated: a book review mistaken for the book, journal front/back matter, non-Chinese topics that only share a generic word (movement, history, enlightenment), or non-scholarly items."
+      },
+      "landmarks": [
+        {"title": "The May Fourth Movement: Intellectual Revolution in Modern China", "first_author": "Chow", "author_aliases": ["Chow Tse-tsung", "Zhou Cezong"], "year": 1960, "doi": "10.4159/harvard.9780674283404", "verified": true},
+        {"title": "The Chinese Enlightenment: Intellectuals and the Legacy of the May Fourth Movement of 1919", "first_author": "Schwarcz", "year": 1986, "doi": "10.1525/9780520341203", "verified": true},
+        {"title": "The Crisis of Chinese Consciousness: Radical Antitraditionalism in the May Fourth Era", "first_author": "Lin", "author_aliases": ["Lin Yü-sheng", "Lin Yu-sheng", "Lin Yusheng"], "year": 1979, "verified": false},
+        {"title": "Voices from the Iron House: A Study of Lu Xun", "first_author": "Lee", "author_aliases": ["Leo Ou-fan Lee", "Li Oufan"], "year": 1987, "verified": false}
+      ]
+    },
+    {
+      "id": "hist-q2",
+      "query": "鲁迅 五四运动 启蒙 1919",
+      "language": "zh",
+      "intent": "Original-language (Chinese) scholarship on Lu Xun and the May Fourth enlightenment. The bare year token 1919 must not let unrelated 1919 records through.",
+      "relevance_rubric": {
+        "2": "Chinese- or other-language scholarship directly on Lu Xun, the May Fourth movement, or the New Culture enlightenment.",
+        "1": "Related modern Chinese literary or intellectual history (other May Fourth writers, the New Youth journal, vernacular language reform) or later reception studies.",
+        "0": "Unrelated: records matching only the year 1919 or only a generic word, journal front/back matter, or non-scholarly items."
+      },
+      "landmarks": [
+        {"title": "反抗绝望：鲁迅及其文学世界", "first_author": "汪晖", "author_aliases": ["Wang Hui"], "year": 1991, "verified": false},
+        {"title": "中国反封建思想革命的镜子：《呐喊》《彷徨》综论", "first_author": "王富仁", "author_aliases": ["Wang Furen"], "year": 1986, "verified": false},
+        {"title": "1919 – The Year That Changed China: A New History of the New Culture Movement", "first_author": "Forster", "author_aliases": ["Elisabeth Forster"], "year": 2018, "doi": "10.1515/9783110560718", "verified": true}
+      ]
+    },
+    {
+      "id": "hist-q3",
+      "query": "Great Divergence Europe China comparative economic history",
+      "language": "en",
+      "intent": "Find the core works of the Great Divergence debate (why industrialization began in north-west Europe rather than China) and the main critiques.",
+      "relevance_rubric": {
+        "2": "Economic or global history directly on the Great Divergence: Pomeranz and responses, real wages and living standards comparisons, the California School, energy/coal and colonies arguments.",
+        "1": "Related background: Industrial Revolution causes in one country, Qing or early modern European economy, global history method.",
+        "0": "Unrelated: modern China-EU trade or policy, uses of 'divergence' in other fields, book reviews mistaken for the book, or non-scholarly items."
+      },
+      "landmarks": [
+        {"title": "The Great Divergence: China, Europe, and the Making of the Modern World Economy", "first_author": "Pomeranz", "year": 2000, "doi": "10.1515/9780691217192", "verified": true},
+        {"title": "The British Industrial Revolution in Global Perspective", "first_author": "Allen", "year": 2009, "doi": "10.1017/cbo9780511816680", "verified": true},
+        {"title": "China Transformed: Historical Change and the Limits of European Experience", "first_author": "Wong", "author_aliases": ["R. Bin Wong", "Roy Bin Wong"], "year": 1997, "verified": false}
+      ]
+    },
+    {
+      "id": "hist-q4",
+      "query": "nationalism imagined communities print capitalism invention of tradition",
+      "language": "en",
+      "intent": "Find the modernist classics of nationalism studies. Several are heavily reviewed books, so reviews titled like the book must not stand in for the book.",
+      "relevance_rubric": {
+        "2": "Theory or history of nationalism and national identity: modernist, ethno-symbolist or constructivist accounts, print culture and the nation, invented traditions.",
+        "1": "Related: case studies of a particular national movement, citizenship, ethnicity or state formation more broadly.",
+        "0": "Unrelated: online or 'imagined community' uses in marketing or social media without nationalism, book reviews presented as the book, or non-scholarly items."
+      },
+      "landmarks": [
+        {"title": "Imagined Communities: Reflections on the Origin and Spread of Nationalism", "first_author": "Anderson", "author_aliases": ["Benedict Anderson", "Benedict R. O'G. Anderson"], "year": 1983, "verified": false},
+        {"title": "Nations and Nationalism", "first_author": "Gellner", "author_aliases": ["Ernest Gellner"], "year": 1983, "verified": false},
+        {"title": "The Invention of Tradition", "first_author": "Hobsbawm", "author_aliases": ["Eric Hobsbawm", "E. J. Hobsbawm"], "year": 1983, "doi": "10.1017/CBO9781107295636", "verified": true}
+      ]
+    },
+    {
+      "id": "hist-q5",
+      "query": "Atlantic slave trade volume estimates census",
+      "language": "en",
+      "intent": "Find the quantitative historiography of the Atlantic slave trade's volume, from Curtin's census to later syntheses and databases.",
+      "relevance_rubric": {
+        "2": "Quantitative or historiographical work on the volume, routes or demography of the Atlantic slave trade.",
+        "1": "Related: slavery in the Americas, African economic history, abolition, or the trans-Saharan and Indian Ocean trades.",
+        "0": "Unrelated: modern trafficking or trade statistics without the historical slave trade, book reviews presented as the book, or non-scholarly items."
+      },
+      "landmarks": [
+        {"title": "The Atlantic Slave Trade: A Census", "first_author": "Curtin", "author_aliases": ["Philip D. Curtin"], "year": 1969, "verified": false},
+        {"title": "The Volume of the Atlantic Slave Trade: A Synthesis", "first_author": "Lovejoy", "year": 1982, "doi": "10.1017/S0021853700021319", "verified": true},
+        {"title": "The Rise of African Slavery in the Americas", "first_author": "Eltis", "year": 2000, "doi": "10.1017/cbo9780511583667", "verified": true}
+      ]
+    }
+  ],
+  "fulltext_items": [
+    {"id": "hist-f1", "doi": "10.7916/d8-m4ej-pe03", "title": "Intersecting Nations, Diverging Discourses (Columbia University doctoral thesis)", "year": 2020, "publisher": "Columbia University Academic Commons", "oa_status": "green", "expected": "readable", "why": "A 336-page thesis PDF. v0.3 refuses it with 'PDF exceeds the 300-page Lite limit'. After Wave 2 the first window must be read and pages 301-336 must be readable with pages='301-336'."},
+    {"id": "hist-f2", "doi": "10.1017/9781108999472", "title": "Global China as Method", "year": 2022, "publisher": "Cambridge University Press (Elements)", "oa_status": "hybrid", "expected": "readable", "why": "Open-access short monograph on a publisher platform. Tests that the book text is returned rather than only the landing page or abstract."},
+    {"id": "hist-f3", "doi": "10.1163/9789004697904", "title": "New Vocabularies of May Fourth Studies", "year": 2024, "publisher": "Brill", "oa_status": "green", "expected": "readable", "why": "Open-access edited volume on May Fourth studies. Direct PDF requests from a cloud sandbox returned 403 on 2026-12-04; record the real outcome on the user's PC and never report 'read' without body evidence."},
+    {"id": "hist-f4", "doi": "10.2307/j.ctv28vb1x7", "title": "Utopia and Modernity in China: Contradictions in Transition", "year": 2022, "publisher": "OAPEN / Bristol University Press", "oa_status": "green", "expected": "readable", "why": "OA book distributed through OAPEN. The OAPEN PDF URL returned 403 from a cloud sandbox on 2026-12-04; tests the OAPEN route (Wave 4) and honest unavailable reporting if access is refused."}
+  ],
+  "learning_pages": [
+    {"id": "hist-p1", "url": "https://zh.wikisource.org/wiki/%E7%8B%82%E4%BA%BA%E6%97%A5%E8%A8%98", "kind": "primary source (Wikisource)", "why": "Lu Xun's 'A Madman's Diary' on Chinese Wikisource. The full text must be returned without MediaWiki edit links such as [编辑], and the diary's numbered sections must stay in order.", "likely_js_rendered": false},
+    {"id": "hist-p2", "url": "https://en.wikipedia.org/wiki/May_Fourth_Movement", "kind": "encyclopedia", "why": "Long Wikipedia article. Section headings and footnote markers must stay; [edit] links and navigation boxes should not appear in the body.", "likely_js_rendered": false},
+    {"id": "hist-p3", "url": "https://plato.stanford.edu/entries/nationalism/", "kind": "encyclopedia", "why": "Stanford Encyclopedia of Philosophy entry 'Nationalism'. A reader needs section structure and the bibliography intact, without the 'Academic Tools' boilerplate.", "likely_js_rendered": false}
+  ],
+  "longdoc_items": [
+    {"id": "hist-l1", "doi": "10.7916/d8-m4ej-pe03", "expected_pages": 336, "windows": ["1-300", "301-336"], "why": "Real 336-page thesis. Window 2 must start at '## Page 301' and the archive must hold one record with both windows."},
+    {"id": "hist-l2", "synthetic_pages": 900, "windows": ["1-300", "301-600", "601-900"], "why": "Synthetic PDF built by tests/pdf_factory.py (Wave 0). Checks window order, page markers and read_archive(page=750)."}
+  ]
+}
