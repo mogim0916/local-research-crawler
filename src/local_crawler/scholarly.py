@@ -886,10 +886,17 @@ class ScholarlySearch:
             status["cache_age_seconds"] = round(age, 3)
         return records, status, warnings
 
+    def _timeout(self, method) -> float:
+        """Searches use the configured per-provider bound; identifier lookups keep 60 s."""
+        if getattr(method, "__name__", "") != "search":
+            return 60.0
+        value = getattr(self.settings, "provider_timeout_seconds", 60)
+        return float(value) if isinstance(value, (int, float)) and value > 0 else 60.0
+
     async def _run_provider(self, source, method, query, options, status):
         status["attempted"] = True
         try:
-            response = await asyncio.wait_for(method(query, **options), timeout=60.0)
+            response = await asyncio.wait_for(method(query, **options), timeout=self._timeout(method))
             if not isinstance(response, dict) or not isinstance(response.get("results"), list):
                 raise ValueError("Provider returned an invalid result envelope.")
             # ``info_warnings`` lists provider warnings that are informational (the results are
@@ -939,6 +946,11 @@ class ScholarlySearch:
             if response.get("attribution"):
                 status["attribution"] = response["attribution"]
             return records, status, warnings
+        except asyncio.TimeoutError:
+            seconds = self._timeout(method)
+            status.update(status="timeout", error_code="timeout",
+                          error=f"No response within {seconds:g} s; other sources were used.")
+            return [], status, [f"{source}: timed out after {seconds:g} s."]
         except Exception as exc:
             status.update(status="error", error=self._safe_error(exc), error_type=type(exc).__name__)
             if callable(getattr(exc, "as_dict", None)):

@@ -515,6 +515,8 @@ def compact_result(result: Mapping[str, Any]) -> dict:
     for status in result.get("sources") or []:
         row = {"source": status.get("source"), "status": status.get("status"),
                "count": status.get("accepted_count", status.get("result_count", 0))}
+        if isinstance(status.get("elapsed_seconds"), (int, float)) and status.get("attempted"):
+            row["seconds"] = round(status["elapsed_seconds"], 1)
         code = _error_code(status)
         if code:
             row["error"] = code

@@ -62,6 +62,8 @@ _FIELDS = ",".join(
 _MAX_BYTES = 10 * 1024 * 1024
 _MAX_AUTHORS = 10
 _COOLDOWN_RATE_LIMIT = 60.0
+# Consecutive 429s double the pause (60 s, 120 s, ...) up to ten minutes; a success resets it.
+_COOLDOWN_RATE_LIMIT_MAX = 600.0
 _COOLDOWN_FAILURE = 30.0
 _DOI = re.compile(r"10\.[0-9]{4,9}/\S+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7})(?:v[1-9]\d*)?")
@@ -254,6 +256,7 @@ class SemanticScholarProvider:
         self._lock = asyncio.Lock()
         self._next_allowed = 0.0
         self._cooling_until = 0.0
+        self._rate_limit_strikes = 0
 
     @property
     def auth_mode(self) -> str:
@@ -313,6 +316,7 @@ class SemanticScholarProvider:
         except Exception as exc:  # noqa: BLE001 - classified below; text is never rendered
             code = getattr(exc, "status_code", None)
         else:
+            self._rate_limit_strikes = 0
             if not isinstance(content, bytes) or len(content) > _MAX_BYTES:
                 return None, self._error("invalid_or_oversized_response"), warnings
             try:
@@ -323,8 +327,10 @@ class SemanticScholarProvider:
             return None, self._envelope(
                 warnings=warnings + ["No matching Semantic Scholar paper was found."]), warnings
         if code == 429:
-            self._start_cooldown(_COOLDOWN_RATE_LIMIT)
-            return None, self._error("rate_limited", status_code=429), warnings
+            pause = min(_COOLDOWN_RATE_LIMIT * 2 ** self._rate_limit_strikes, _COOLDOWN_RATE_LIMIT_MAX)
+            self._rate_limit_strikes += 1
+            self._start_cooldown(pause)
+            return None, self._error("rate_limited", status_code=429, retry_after=int(pause)), warnings
         if code in {401, 403}:
             return None, self._error("invalid_key" if self._api_key else "forbidden",
                                      status_code=code), warnings

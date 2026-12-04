@@ -255,3 +255,19 @@ async def test_envelope_feeds_scholarly_normalization():
     assert record["is_component"] is False and record["work_type"] == "review"
     assert record["provenance"][0]["source_engine"] == "semanticscholar"
     assert record["citation_count"] == 42
+
+
+async def test_consecutive_rate_limits_double_the_cooldown_up_to_ten_minutes():
+    clock = Clock()
+    fetcher = FakeFetcher(*([http_error(429)] * 6), load("semantic_scholar_search.json"))
+    sem = provider(fetcher, clock=clock)
+    pauses = []
+    for _ in range(6):
+        envelope = await sem.search("reading")
+        pauses.append(envelope["errors"][0]["retry_after_seconds"])
+        clock.now += pauses[-1] + 1
+    assert pauses == [60, 120, 240, 480, 600, 600]
+    assert (await sem.search("reading"))["status"] == "ok"
+    # A success resets the backoff.
+    fetcher.responses = [http_error(429), load("semantic_scholar_search.json")]
+    assert (await sem.search("reading"))["errors"][0]["retry_after_seconds"] == 60

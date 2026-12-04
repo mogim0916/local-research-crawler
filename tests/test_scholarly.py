@@ -967,3 +967,32 @@ async def test_existing_route_names_keep_their_routing(discipline):
     routing = (await engine(providers).search("memory consolidation", discipline=discipline))["routing"]
     assert routing["discipline"] == discipline and routing["discipline_fallback"] is False
     assert not routing["reason"].startswith("Discipline ")
+
+
+@pytest.mark.asyncio
+async def test_slow_provider_times_out_without_blocking_other_sources():
+    fast = Provider([paper("Working memory capacity", doi="10.1234/fast")])
+    slow = Provider([paper("Working memory slow", doi="10.1234/slow")], delay=5)
+    search = engine({"crossref": fast, "openalex": slow}, provider_timeout_seconds=0.05)
+    result = await search.search("working memory", sources=["crossref", "openalex"])
+    statuses = {s["source"]: s for s in result["sources"]}
+    assert statuses["openalex"]["status"] == "timeout" and statuses["openalex"]["error_code"] == "timeout"
+    assert statuses["crossref"]["status"] == "ok"
+    assert [r["doi"] for r in result["results"]] == ["10.1234/fast"]
+    assert any("timed out after 0.05 s" in w for w in result["warnings"])
+    compact = await search.search("working memory", sources=["crossref", "openalex"], detail="compact",
+                                  refresh=True)
+    rows = {row["source"]: row for row in compact["sources"]}
+    assert rows["openalex"]["status"] == "timeout" and rows["openalex"]["error"] == "timeout"
+    assert isinstance(rows["crossref"]["seconds"], float)
+
+
+@pytest.mark.asyncio
+async def test_identifier_lookups_keep_the_longer_timeout():
+    search = engine({"crossref": Provider()}, provider_timeout_seconds=0.05)
+
+    async def resolve():
+        return None
+    resolve.__name__ = "resolve"
+    assert search._timeout(resolve) == 60.0
+    assert search._timeout(search.providers["crossref"].search) == 0.05

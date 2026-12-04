@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 MIB = 1024 * 1024
 DEFAULT_DOWNLOAD_MB = 10
 MAX_DOWNLOAD_MB = 64
+# (default, minimum, maximum) for integer settings read from the environment.
+PROVIDER_TIMEOUT_S = (8, 2, 60)
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class Settings:
     # Optional headless Chromium rendering for JavaScript pages; off unless CRAWLER_BROWSER=on.
     browser: bool = False
     browser_executable: str = ""
+    # Upper bound for one scholarly provider's search call; slower sources report "timeout".
+    provider_timeout_seconds: int = PROVIDER_TIMEOUT_S[0]
 
     def __post_init__(self):
         if self.profile not in {"lite", "full"}:
@@ -40,6 +44,7 @@ class Settings:
         if (type(self.max_download_bytes) is not int
                 or not MIB <= self.max_download_bytes <= MAX_DOWNLOAD_MB * MIB):
             raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
+        _check_range("provider_timeout_seconds", self.provider_timeout_seconds, PROVIDER_TIMEOUT_S)
 
     @staticmethod
     def _download_bytes_from_env(raw: str) -> int:
@@ -50,6 +55,16 @@ class Settings:
         if not (raw.isascii() and raw.isdecimal()) or not 1 <= int(raw) <= MAX_DOWNLOAD_MB:
             raise ValueError(f"CRAWLER_MAX_DOWNLOAD_MB must be an integer from 1 to {MAX_DOWNLOAD_MB}.")
         return int(raw) * MIB
+
+    @staticmethod
+    def _int_from_env(name: str, bounds: tuple[int, int, int]) -> int:
+        default, low, high = bounds
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            return default
+        if not (raw.isascii() and raw.isdecimal()) or not low <= int(raw) <= high:
+            raise ValueError(f"{name} must be an integer from {low} to {high}.")
+        return int(raw)
 
     @staticmethod
     def _browser_from_env(raw: str) -> bool:
@@ -81,9 +96,16 @@ class Settings:
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
             browser=cls._browser_from_env(os.getenv("CRAWLER_BROWSER", "")),
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),
+            provider_timeout_seconds=cls._int_from_env("CRAWLER_PROVIDER_TIMEOUT_S", PROVIDER_TIMEOUT_S),
         )
 
     def require_http_token(self) -> str:
         if len(self.bearer_token) < 32 or self.bearer_token.lower().startswith("change-me"):
             raise ValueError("HTTP requires MCP_BEARER_TOKEN with at least 32 characters in .env.")
         return self.bearer_token
+
+
+def _check_range(name: str, value, bounds: tuple) -> None:
+    _, low, high = bounds
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{name} must be an integer from {low} to {high}.")
