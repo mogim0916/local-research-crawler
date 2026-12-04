@@ -38,7 +38,7 @@ _WORK_RELATIONS = (
 _SEARCH_FIELDS = ",".join((
     "DOI", "title", "author", "published", "published-online", "published-print", "issued", "license",
     "link", "type", "URL", "abstract", "relation", "update-to", "container-title",
-    "is-referenced-by-count",
+    "is-referenced-by-count", "page",
 ))
 _MAX_ROWS = 100
 _UPDATE_TYPES = {
@@ -381,6 +381,8 @@ def _record(item: dict, endpoint: str) -> dict | None:
     }
     if venue:
         result["venue"] = venue
+    if page := _text(item.get("page"), 40):
+        result["page_range"] = page
     if type(cited_by) is int and 0 <= cited_by < 10**9:
         result["cited_by"] = cited_by
     if relationships := work_relationships(item, doi):

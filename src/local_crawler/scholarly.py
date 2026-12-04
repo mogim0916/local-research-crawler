@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import ranking
+from .book_reviews import annotate_book_reviews
 from .metadata_cache import MetadataCache
 from .research import ArxivSearch, _prepare_query
 
@@ -79,6 +80,22 @@ _DISCIPLINE_ALIASES = {
 _COMPONENT_TYPES = {"component", "report-component", "figure", "table",
                     "supplementary-material", "supplementary-materials", "supplemental-material",
                     "paratext"}
+# v0.4 W3-2 (CRAWLER_RANKING_V04): provider-declared containers are not papers either.
+# Crossref type ids checked at https://api.crossref.org/types on 2026-12-04.
+_CONTAINER_TYPES = {"journal", "journal-issue", "journal-volume", "issue", "proceedings",
+                    "proceedings-series", "book-series", "report-series", "book-set"}
+# The one title rule, and a deliberate exception to "provider-declared only": indexes often type
+# a journal's front matter or contents list as an article (W3-1 evidence: "Front Matter" passed
+# a 1919 query). Only an exact match of the whole normalized title counts, so "Contents of
+# Consciousness" or "Index of Suspicion" stay.
+_FRONT_MATTER_TITLES = frozenset({
+    "front matter", "back matter", "issue information", "table of contents", "contents",
+    "masthead", "editorial board", "cover", "index", "title page", "copyright page"})
+_EXCLUSION_REASONS = {
+    "component": "provider-declared component, not a standalone paper",
+    "container": "provider-declared journal/issue/volume/series container, not a paper",
+    "front_matter_title": "title is exactly a front/back-matter or contents label",
+}
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\x00-\x1f\x7f]+")
 _ARXIV = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7})(?:v[1-9]\d*)?")
@@ -388,7 +405,7 @@ def _merge(first: dict, others: list[dict]) -> dict:
     result = copy.deepcopy(first)
     for record in others:
         for field in ("title", "authors", "abstract", "published_at", "year", "landing_url", "doi",
-                      "venue"):
+                      "venue", "page_range"):
             if not result.get(field) and record.get(field):
                 result[field] = copy.deepcopy(record[field])
         if isinstance(record.get("cited_by"), int):
@@ -502,6 +519,8 @@ def _versions_of_one_work(left: dict, right: dict) -> bool:
         return False
     if left.get("is_component") or right.get("is_component"):
         return False
+    if left.get("likely_book_review") or right.get("likely_book_review"):
+        return False  # a review is never the reviewed work, whatever title it carries
     left_authors, right_authors = left.get("authors") or [], right.get("authors") or []
     if not left_authors or not right_authors:
         return False
@@ -603,6 +622,19 @@ def deduplicate_records(records: list[dict], *, merge_versions: bool = True) -> 
                  "only exact-title version matches with a preprint/aggregator DOI are merged."]
                 if conflicts else [])
     return clusters, warnings
+
+
+def non_paper_reason(record: dict, *, v04: bool = False) -> str | None:
+    """Why a search result is not a standalone paper (a key of ``_EXCLUSION_REASONS``), or None."""
+    if record.get("is_component"):
+        return "component"
+    if not v04:
+        return None
+    if {str(kind).lower() for kind in record.get("work_types") or []} & _CONTAINER_TYPES:
+        return "container"
+    if _metadata_text_key(str(record.get("title") or "")) in _FRONT_MATTER_TITLES:
+        return "front_matter_title"
+    return None
 
 
 def _metadata_text_key(value: str) -> str:
@@ -722,6 +754,10 @@ class ScholarlySearch:
 
     async def aclose(self) -> None:
         await self._cache.aclose()
+
+    @property
+    def _v04(self) -> bool:
+        return getattr(self.settings, "ranking_v04", False) is True
 
     def _default_providers(self, fetcher):
         from .providers.crossref import CrossrefProvider
@@ -959,7 +995,7 @@ class ScholarlySearch:
 
     @staticmethod
     def _assemble(parts, limit, routing, *, year_from=None, year_to=None, open_access_only=False,
-                  exclude_components=False, query=None):
+                  exclude_components=False, query=None, v04=False):
         """Merge provider lists. With a ``query`` the pool is de-duplicated across versions and
         re-ranked by relevance; without one (exact identifier lookup) sources stay in round-robin order."""
         source_lists = [part[0] for part in parts]
@@ -975,18 +1011,26 @@ class ScholarlySearch:
                     name = record["source_engine"] + (":" + record["_rank_group"] if record["_rank_group"] else "")
                     counters[name] = counters.get(name, 0) + 1
                     record["_ranks"] = {name: counters[name]}
+        annotate_book_reviews(flattened)  # before merging, so a review never joins the reviewed book
         records, conflicts = deduplicate_records(flattened, merge_versions=query is not None)
+        annotate_book_reviews(records)  # again on the merged records and their combined fields
         warnings.extend(conflicts)
         merged = len(flattened) - len(records)
         version_merged = sum(len(r["versions"]) - 1 for r in records if r.get("versions"))
         accepted, filtered_year, filtered_oa, filtered_components = [], 0, 0, 0
         excluded = []
+        by_reason: dict[str, int] = {}
         for record in records:
-            if exclude_components and record["is_component"]:
+            reason = non_paper_reason(record, v04=v04) if exclude_components else None
+            if reason:
                 filtered_components += 1
-                excluded.append({"id": record.get("id"), "doi": record.get("doi"),
-                                 "work_types": record["work_types"], "sources": record["sources"],
-                                 "reason": "provider-declared component, not a standalone paper"})
+                by_reason[reason] = by_reason.get(reason, 0) + 1
+                entry = {"id": record.get("id"), "doi": record.get("doi"),
+                         "work_types": record["work_types"], "sources": record["sources"],
+                         "reason": _EXCLUSION_REASONS[reason]}
+                if reason == "front_matter_title":
+                    entry["title"] = record.get("title")
+                excluded.append(entry)
                 continue
             year = record.get("year")
             if ((year_from is not None or year_to is not None)
@@ -1002,12 +1046,18 @@ class ScholarlySearch:
             warnings.append(f"Excluded {filtered_year} record(s) with unknown or out-of-range publication year.")
         if filtered_oa:
             warnings.append(f"Excluded {filtered_oa} record(s) without explicit open-access evidence.")
-        if filtered_components:
+        if set(by_reason) == {"component"}:
             warnings.append(f"Excluded {filtered_components} provider-declared component/table/figure record(s); exact identifier resolution remains available.")
+        elif by_reason:
+            labels = {"component": "component/table/figure", "container": "journal/issue/volume container",
+                      "front_matter_title": "front/back-matter or contents title"}
+            detail = ", ".join(f"{count} {labels[reason]}" for reason, count in by_reason.items())
+            warnings.append(f"Excluded {filtered_components} non-paper record(s) ({detail}); "
+                            "exact identifier resolution remains available.")
         if query is not None:
             now_year = datetime.now(timezone.utc).year
             scored = ranking.rank_records(accepted, query, limit=limit, year_from=year_from,
-                                          now_year=now_year)
+                                          now_year=now_year, v04=v04)
             accepted = [entry["record"] for entry in scored]
             for entry in scored:
                 entry["record"]["relevance_score"] = round(entry["score"], 3)
@@ -1020,7 +1070,8 @@ class ScholarlySearch:
             routing = dict(routing, ranking=ranking.describe_ranking(
                 pool=pool_size, merged=merged, versions=version_merged, demoted=demoted,
                 uncovered=uncovered, recency=recency, classics=classics,
-                below_gate=below_gate),
+                below_gate=below_gate,
+                ignored_numbers=ranking.Query(query, ignore_numbers=True).numbers if v04 else ()),
                 pool_size_per_source=pool_size)
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}
@@ -1037,6 +1088,7 @@ class ScholarlySearch:
                 "candidate_count": len(flattened),
                 "filtered_count": filtered_year + filtered_oa + filtered_components,
                 "excluded_component_count": filtered_components, "excluded_components": excluded,
+                "excluded_by_reason": by_reason,
                 "status": "partial" if (has_error or has_partial) and accepted
                 else "error" if has_error else "partial" if has_partial else "ok",
                 "coverage": "Bounded metadata search, not an exhaustive literature review; full texts have not been read."}
@@ -1077,7 +1129,7 @@ class ScholarlySearch:
                                        for source in routing["selected_sources"]))
         result = self._assemble(parts, limit, routing, year_from=year_from, year_to=year_to,
                                 open_access_only=open_access_only, exclude_components=True,
-                                query=query.strip())
+                                query=query.strip(), v04=self._v04)
         return ranking.compact_result(result) if detail == "compact" else result
 
     async def resolve(self, identifier: str, sources: list[str] | None = None,

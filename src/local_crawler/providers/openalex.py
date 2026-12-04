@@ -49,6 +49,7 @@ _SELECT = ",".join(
         "locations",
         "open_access",
         "cited_by_count",
+        "biblio",
     )
 )
 _MAX_PER_PAGE = 100
@@ -363,6 +364,11 @@ def _record(item: Any, api_url: str, retrieved_at: str) -> dict | None:
     }
     if venue:
         record["venue"] = venue
+    biblio = item.get("biblio")
+    if isinstance(biblio, dict):
+        first, last = _text(biblio.get("first_page"), 20), _text(biblio.get("last_page"), 20)
+        if first:
+            record["page_range"] = f"{first}-{last}" if last and last != first else first
     if isinstance(cited_by, int) and not isinstance(cited_by, bool) and 0 <= cited_by < 10**9:
         record["cited_by"] = cited_by
     # OpenAlex groups a preprint and its published version into one work and lists the

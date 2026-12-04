@@ -73,6 +73,9 @@ class Settings:
     ocr_max_pages: int = OCR_MAX_PAGES[0]
     ocr_dpi: int = OCR_DPI[0]
     tesseract_path: str = ""
+    # v0.4 Wave 3 ranking changes (numeric-only query terms, container/front-matter exclusion,
+    # book-review penalty, foundational works). Off until the blind measurement gate passes.
+    ranking_v04: bool = False
 
     @property
     def max_pdf_download_bytes(self) -> int:
@@ -152,6 +155,7 @@ class Settings:
             ocr=cls._browser_from_env(os.getenv("CRAWLER_OCR", ""), "CRAWLER_OCR"),
             ocr_langs=os.getenv("CRAWLER_OCR_LANGS", "").strip() or "eng",
             tesseract_path=os.getenv("CRAWLER_TESSERACT_PATH", "").strip(),
+            ranking_v04=cls._browser_from_env(os.getenv("CRAWLER_RANKING_V04", ""), "CRAWLER_RANKING_V04"),
         )
 
     def require_http_token(self) -> str:

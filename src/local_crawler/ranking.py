@@ -34,6 +34,12 @@ Final order is a blend of relevance and influence, restricted to on-topic record
    influence candidate left goes to the next relevance pick. The remaining gated records follow by relevance, then the
    records below the gate.
 
+With ``v04`` (``CRAWLER_RANKING_V04=on``, off until the blind measurement gate passes) two more
+rules apply: query tokens made only of digits (``1919``, ``5``) are left out of term coverage, so a
+record matching only a year no longer passes the gate (they are still sent to providers), and a
+record flagged ``likely_book_review`` gets ``BOOK_REVIEW_PENALTY`` unless the query asks for book
+reviews. No year bonus is given.
+
 Ties keep the original round-robin order of the providers, so the result is stable. English
 terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
 Han and kana terms match through overlapping character pairs, which tolerates Korean particles
@@ -57,6 +63,7 @@ INFLUENCE_MIN_CITATIONS = 10
 INFLUENCE_MIN_RATE = 2.0  # citations per year, used instead when recency applies
 STRONG_TYPE_PENALTY = 2.0
 MILD_TYPE_PENALTY = 0.8
+BOOK_REVIEW_PENALTY = 0.8  # provisional, v04 only; to be set by the blind measurement
 UNCOVERED_PENALTY = 100.0
 _RRF_K = 20.0
 _GROUP_WEIGHT = {"classics": 0.5}
@@ -187,8 +194,9 @@ class _Text:
 class Query:
     """Significant query terms, adjacent term pairs and quoted phrases."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, *, ignore_numbers: bool = False):
         text = _FIELD_PREFIX.sub(" ", text or "")
+        self.numbers: list[str] = []  # digit-only tokens left out of coverage (ignore_numbers)
         self.phrases: list[list[str]] = []
         for quoted in _QUOTED.findall(text):
             stems = _Text(quoted).stems
@@ -201,6 +209,10 @@ class Query:
             if cjk:
                 item = ("c", cjk)
             elif word in {"and", "or", "not"} or word in _STOPWORDS:
+                continue
+            elif ignore_numbers and word.isdigit():
+                if word not in self.numbers:
+                    self.numbers.append(word)
                 continue
             else:
                 self.raw_words.add(word)
@@ -284,7 +296,7 @@ def _number(value: Any) -> float | None:
 
 
 def score_records(records: list[dict], query: str, *, year_from: int | None = None,
-                  now_year: int | None = None) -> list[dict]:
+                  now_year: int | None = None, v04: bool = False) -> list[dict]:
     """Return one entry per record in relevance order, on-topic (gated) records first.
 
     Entry: ``{"record", "score", "covered", "on_topic", "demoted", "signals"}``; ``signals``
@@ -292,7 +304,7 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     internal ``_ranks`` (``{"source[:group]": 1-based provider rank}``) and ``_order`` (original
     interleaved position, used only to break ties). Inputs are not modified.
     """
-    q = Query(query)
+    q = Query(query, ignore_numbers=v04)
     known = [math.log1p(c) for c in (_number(r.get("cited_by")) for r in records) if c is not None]
     top = max(known, default=0.0)
     normalized = sorted(v / top for v in known) if top > 0 else []
@@ -311,6 +323,8 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
         year = year if isinstance(year, int) and not isinstance(year, bool) else None
         recency = max(0.0, 1.0 - max(0, now_year - year) / 10.0) if use_recency and year is not None else 0.0
         penalty = type_penalty(record, q)
+        if v04 and record.get("likely_book_review") is True and not q.wants_type("book-review"):
+            penalty = max(penalty, BOOK_REVIEW_PENALTY)
         signals = {"title_coverage": title_cov, "text_coverage": text_cov,
                    "title_phrase": q.phrase(title), "abstract_phrase": q.phrase(abstract),
                    "citation": citation, "rank_fusion": fusions[index] / best_fusion,
@@ -389,13 +403,14 @@ def blend(entries: list[dict], limit: int) -> list[dict]:
 
 
 def rank_records(records: list[dict], query: str, *, limit: int, year_from: int | None = None,
-                 now_year: int | None = None) -> list[dict]:
+                 now_year: int | None = None, v04: bool = False) -> list[dict]:
     """Relevance scoring, on-topic gate and relevance/influence interleave in one call."""
-    return blend(score_records(records, query, year_from=year_from, now_year=now_year), limit)
+    return blend(score_records(records, query, year_from=year_from, now_year=now_year, v04=v04), limit)
 
 
 def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, uncovered: int,
-                     recency: bool, classics: bool, below_gate: int = 0) -> str:
+                     recency: bool, classics: bool, below_gate: int = 0,
+                     ignored_numbers: Iterable[str] = ()) -> str:
     """One line saying exactly what ranking did, for routing/summary output."""
     parts = ["blended: relevance + influential works (on-topic only); "
              f"fused up to {pool} candidates per source by title/abstract term coverage (stemmed; Hangul by "
@@ -405,6 +420,10 @@ def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, unc
         parts.append("influence = citations per year; small recency term")
     if classics:
         parts.append("plus OpenAlex most-cited matches")
+    ignored_numbers = list(ignored_numbers)
+    if ignored_numbers:
+        parts.append("number-only query terms (" + ", ".join(ignored_numbers[:5])
+                     + ") were sent to sources but not used for the topic match")
     done = []
     if merged:
         done.append(f"merged {merged} duplicate record(s)" + (f" ({versions} preprint/version)" if versions else ""))
@@ -490,6 +509,8 @@ def compact_record(record: Mapping[str, Any]) -> dict:
     if any(isinstance(c, dict) and c.get("is_retracted") is True
            for c in record.get("publication_status_claims") or []):
         out["retracted"] = True
+    if record.get("likely_book_review") is True:
+        out["book_review"] = True  # metadata signals only; see review_signals in detail="full"
     abstract = record.get("abstract")
     if isinstance(abstract, str) and abstract.strip():
         cjk = sum(1 for ch in abstract[:_SNIPPET] if is_cjk(ch))
