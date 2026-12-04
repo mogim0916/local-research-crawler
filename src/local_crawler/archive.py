@@ -33,6 +33,18 @@ def _allows_prefix(term: str) -> bool:
     return len(term) >= (2 if _HANGUL.search(term) else 4)
 
 
+def _singular_prefix(term: str) -> str | None:
+    word = term.lower()
+    if (len(word) < 4 or not word.isascii() or not word.isalpha() or not word.endswith("s")
+            or word.endswith(("ss", "us", "is"))):
+        return None
+    if word.endswith("ies") and len(word) >= 5:
+        return word[:-3] + "y"
+    if word.endswith(("sses", "shes", "ches", "xes", "zes", "oes")) or word == "buses":
+        return word[:-2]
+    return word[:-1]
+
+
 def _archive_fetched_at(fetched_at: float | None) -> float:
     if fetched_at is None:
         fetched_at = time.time()
@@ -372,6 +384,12 @@ class Archive:
                     connection, expression, limit - len(results),
                     tuple(result["url"] for result in results), "prefix",
                 )
+            if not results:
+                stems = [_singular_prefix(term) for term in terms]
+                if any(stems):
+                    expression = " AND ".join(f'"{stem}"*' if stem else phrase
+                                              for stem, phrase in zip(stems, quoted))
+                    results = self._search_rows(connection, expression, limit, (), "stem_prefix")
         return results
 
     @staticmethod

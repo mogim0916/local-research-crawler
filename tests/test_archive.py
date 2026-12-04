@@ -36,6 +36,18 @@ def test_cache_round_trip_preserves_metadata_and_does_not_mutate_input(archive):
     assert archive.get(original["url"], 0) is None
 
 
+@pytest.mark.parametrize(("plural", "singular"), [
+    ("transformers", "Transformer"), ("benches", "bench"), ("queries", "query"), ("buses", "bus"),
+])
+def test_archive_tries_english_plural_stems_only_without_hits(archive, plural, singular):
+    archive.save(page(text=singular + " documentation"))
+    fallback, = archive.search(plural + " documentation")
+    assert fallback["match"] == "stem_prefix"
+    archive.save(page("https://example.com/prefix", plural + "guide documentation"))
+    archive.save(page("https://example.com/exact", plural + " documentation"))
+    assert [row["match"] for row in archive.search(plural + " documentation")] == ["exact", "prefix"]
+
+
 def test_cache_ttl_is_measured_from_save_and_expired_pages_remain_searchable(archive, monkeypatch):
     monkeypatch.setattr("local_crawler.archive.time.time", lambda: 1000.0)
     archive.save(page())
