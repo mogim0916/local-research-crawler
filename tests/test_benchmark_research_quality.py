@@ -8,10 +8,13 @@ import json
 import math
 import sys
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from local_crawler.archive import Archive
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/benchmark_research_quality.py"
 _spec = importlib.util.spec_from_file_location("benchmark_research_quality", SCRIPT)
@@ -247,6 +250,36 @@ def test_validation_cross_file_duplicates_and_news(tmp_path):
         bench.load_specs(tmp_path / "missing")
 
 
+@pytest.mark.parametrize("language", ["zh", "ja", "de", "fr"])
+def test_lenient_counts_accepts_other_iso_639_1_languages(language):
+    data = make_discipline("alpha")
+    data["topic_queries"][0]["language"] = language
+    assert not bench.validate_discipline_spec(data, "alpha", {}, strict_counts=False)
+    assert "expected 4 'en' and 1 'ko'" in " ".join(bench.validate_discipline_spec(data, "alpha", {}))
+
+
+@pytest.mark.parametrize("language", ["ZH", "zho", "xx", None, []])
+def test_lenient_counts_rejects_invalid_language(language):
+    data = make_discipline("alpha")
+    data["topic_queries"][0]["language"] = language
+    errors = bench.validate_discipline_spec(data, "alpha", {}, strict_counts=False)
+    assert any("lowercase ISO 639-1" in error for error in errors)
+
+
+def test_frozen_benchmark_specs_validate():
+    root = SCRIPT.parents[1] / "docs/benchmarks"
+    v1, news = bench.load_specs(root / "research-quality-v1/spec")
+    assert len(v1) == 8 and len(news["outlets"]) == 30
+    assert sum(len(spec["topic_queries"]) for spec in v1.values()) == 40
+    supplement = root / "research-quality-v2-supplement/spec"
+    specs, news = bench.load_specs(supplement, strict_counts=False)
+    assert list(specs) == ["history"] and news is None
+    assert len(specs["history"]["topic_queries"]) == 5
+    assert specs["history"]["topic_queries"][1]["language"] == "zh"
+    recorded_hash = (supplement / "SHA256SUMS").read_text(encoding="utf-8").split()[0]
+    assert sha256((supplement / "history.json").read_bytes()).hexdigest() == recorded_hash
+
+
 # --------------------------------------------------------------------------- matching metrics
 
 def test_landmark_matching_rules():
@@ -254,23 +287,55 @@ def test_landmark_matching_rules():
     assert bench.landmark_matches(doi_landmark, {"title": "Other title", "doi": "10.1073/pnas.1103",
                                                   "year": 1990})
     assert bench.landmark_matches(doi_landmark, {"title": "x", "identifiers": {"doi": "https://doi.org/10.1073/pnas.1103"}})
-    title_landmark = {"title": "Gödel, Escher: Bach!", "year": 1979, "doi": None}
-    assert bench.landmark_matches(title_landmark, {"title": "Godel Escher Bach", "year": 1980})
-    assert bench.landmark_matches(title_landmark, {"title": "GÖDEL ESCHER BACH?", "year": None})
-    assert not bench.landmark_matches(title_landmark, {"title": "Godel Escher Bach", "year": 1982})
-    assert not bench.landmark_matches(title_landmark, {"title": "Goedel and the others", "year": 1979})
+    title_landmark = {"title": "Gödel, Escher: Bach!", "year": 1979, "doi": None,
+                      "first_author": "Hofstadter"}
+    book = {"title": "Godel Escher Bach", "authors": ["Douglas Hofstadter"]}
+    assert bench.landmark_matches(title_landmark, dict(book, year=1980))
+    assert bench.landmark_matches(title_landmark, dict(book, title="GÖDEL ESCHER BACH?", year=None))
+    assert not bench.landmark_matches(title_landmark, dict(book, year=1982))
+    assert not bench.landmark_matches(title_landmark, dict(book, title="Goedel and the others", year=1979))
     # a different DOI does not veto a title match (preprint vs. journal version)
-    assert bench.landmark_matches({"title": "Deep learning", "year": 2015, "doi": "10.1/a"},
-                                  {"title": "Deep Learning", "year": 2015, "doi": "10.1/b"})
+    assert bench.landmark_matches({"title": "Deep learning", "year": 2015, "doi": "10.1/a",
+                                   "first_author": "LeCun"},
+                                  {"title": "Deep Learning", "year": 2015, "doi": "10.1/b",
+                                   "authors": ["Yann LeCun"]})
     recall = bench.landmark_recall([title_landmark, doi_landmark],
-                                   [{"title": "noise"}, {"title": "Godel Escher Bach", "year": 1979}])
+                                   [{"title": "noise"}, dict(book, year=1979)])
     assert recall["recall"] == 0.5
     assert recall["landmarks"][0]["rank"] == 2 and recall["landmarks"][1]["rank"] is None
 
 
 def test_landmarks_beyond_top_ten_do_not_count():
-    records = [{"title": f"filler {i}"} for i in range(10)] + [{"title": "Target Work"}]
-    assert bench.landmark_recall([{"title": "Target Work"}], records)["recall"] == 0.0
+    records = [{"title": f"filler {i}"} for i in range(10)]
+    records.append({"title": "Target Work", "authors": ["A. Baker"]})
+    landmarks = [{"title": "Target Work", "first_author": "Baker"}]
+    assert bench.landmark_recall(landmarks, records)["recall"] == 0.0
+    assert bench.landmark_recall(landmarks, records, top=11)["recall"] == 1.0
+
+
+def test_landmark_rejects_same_title_book_review_and_missing_author():
+    landmark = {"title": "Imagined Communities", "first_author": "Anderson", "year": 1983}
+    review = {"title": landmark["title"], "authors": ["Anthony Reid"], "year": 1983}
+    assert not bench.landmark_matches(landmark, review)
+    assert not bench.landmark_matches(landmark, dict(review, authors=[]))
+    assert not bench.landmark_matches(landmark, dict(review, authors=["Anderson Reid"]))
+    assert bench.landmark_matches(landmark, dict(review, authors=["Benedict Anderson"]))
+
+
+@pytest.mark.parametrize("authors", [
+    "A. Smith; BéNÉDICT ANDERSON et al.",
+    ["Anderson, Benedict"],
+    [{"given": "Benedict", "family": "Anderson"}],
+])
+def test_landmark_matches_surname_in_multiple_author_formats(authors):
+    landmark = {"title": "Imagined Communities", "first_author": "Andersón"}
+    assert bench.landmark_matches(landmark, {"title": landmark["title"], "authors": authors})
+
+
+def test_landmark_matches_transliterated_author_alias():
+    landmark = {"title": "A Chinese study", "first_author": "汪晖", "author_aliases": ["Wang Hui"]}
+    assert bench.landmark_matches(landmark, {"title": landmark["title"], "authors": ["WANG HUI"]})
+    assert not bench.landmark_matches(landmark, {"title": landmark["title"], "authors": ["Wang Rui"]})
 
 
 def test_duplicate_clustering():
@@ -298,12 +363,126 @@ def test_token_estimator():
 
 # --------------------------------------------------------------------------- run phases
 
+async def test_longdoc_phase_records_each_window_and_last_page_marker(tmp_path):
+    calls = []
+
+    class WindowReader:
+        archive = Archive(tmp_path / "bench.db")
+
+        async def read_paper(self, identifier, *, pages, ttl_hours):
+            calls.append((identifier, pages, ttl_hours))
+            last_page = 3 if pages == "1-3" else 330
+            page = {"url": identifier, "title": "Test book", "engine": "pypdf",
+                    "page_count": 6, "page_window": pages, "markdown": f"## Page {last_page}\n\nText."}
+            self.archive.save(page)
+            return {"status": "read", "document": dict(page, truncated=False)}
+
+    spec = make_discipline("alpha")
+    spec["longdoc_items"] = [{"id": "alpha-l1", "url": "https://example.org/thesis.pdf",
+                              "expected_pages": 6, "windows": ["1-3", "4-"]}]
+    assert not bench.validate_discipline_spec(spec, "alpha", {})
+    counts = await bench.run_tasks(WindowReader(), {"alpha": spec}, None, tmp_path,
+                                   phases=["longdoc"], disciplines=["alpha"])
+    assert counts == {"done": 2}
+    assert calls == [("https://example.org/thesis.pdf", "1-3", 0),
+                     ("https://example.org/thesis.pdf", "4-", 0)]
+    first, second = bench.load_results(tmp_path, "longdoc")
+    assert first["status"] == "read" and first["requested_pages"] == first["page_window"] == "1-3"
+    assert first["page_count"] == first["expected_pages"] == 6
+    assert first["elapsed_seconds"] >= 0 and first["content_chars"] == len("## Page 3\n\nText.")
+    assert first["last_page_marker_present"] is True
+    assert first["response_truncated"] is False
+    assert second["expected_last_page"] == 6 and second["last_page_marker_present"] is False
+    card = bench.write_scorecard(tmp_path)
+    assert card["overall"]["longdoc"] == {"windows": 2, "task_errors": 0, "skipped_synthetic": 0, "read": 2,
+                                         "last_page_markers": 1}
+    assert "Long document windows" in (tmp_path / "scorecard.md").read_text(encoding="utf-8")
+
+
+async def test_longdoc_checks_marker_beyond_truncated_response_in_archive(tmp_path):
+    url = "https://archive.example/thesis.pdf"
+    markdown = "## Page 301\n\n" + "Body paragraph.\n\n" * 4800 + "## Page 336\n\nLast page."
+    response_markdown = markdown[:60000]
+    page = {"url": url, "title": "Test thesis", "engine": "pypdf",
+            "page_count": 336, "page_window": "301-336", "markdown": markdown}
+
+    class WindowReader:
+        def __init__(self):
+            self.archive = Archive(tmp_path / "bench.db")
+            self.archive.save(page)
+
+        async def read_paper(self, identifier, *, pages, ttl_hours):
+            assert identifier == "10.1000/thesis" and pages == "301-336" and ttl_hours == 0
+            return {"status": "read", "document": dict(
+                page, markdown=response_markdown, content_chars=len(markdown), truncated=True)}
+
+    service = WindowReader()
+    window = {"item_id": "alpha-l1", "identifier": "10.1000/thesis", "requested_pages": "301-336",
+              "expected_pages": 336, "expected_last_page": 336}
+    assert len(markdown) > len(response_markdown) and "## Page 336" not in response_markdown
+    row = await bench.task_longdoc(service, window, "alpha-l1.w1", "alpha")
+    assert row["last_page_marker_present"] is True
+    assert row["response_truncated"] is True and row["content_chars"] == len(markdown)
+
+
+async def test_longdoc_reports_marker_as_unknown_without_archived_record(tmp_path):
+    class WindowReader:
+        archive = Archive(tmp_path / "bench.db")
+
+        async def read_paper(self, identifier, *, pages, ttl_hours):
+            return {"status": "read", "document": {"url": identifier, "markdown": "## Page 6\n",
+                                                    "truncated": False}}
+
+    window = {"identifier": "https://archive.example/unarchived.pdf", "requested_pages": "6",
+              "expected_last_page": 6}
+    row = await bench.task_longdoc(WindowReader(), window, "alpha-l1.w1", "alpha")
+    assert row["last_page_marker_present"] is None
+    assert row["response_truncated"] is False
+
+
+async def test_longdoc_phase_preserves_failures_before_pages_support(tmp_path):
+    spec = make_discipline("alpha")
+    spec["longdoc_items"] = [
+        {"id": "alpha-l1", "doi": "10.1000/book", "expected_pages": 40, "windows": ["1", "2-40"]},
+        {"id": "alpha-l2", "synthetic_pages": 900, "windows": ["1-300"]},
+    ]
+    assert not bench.validate_discipline_spec(spec, "alpha", {})
+    service = FakeService()
+    counts = await bench.run_tasks(service, {"alpha": spec}, None, tmp_path,
+                                   phases=["longdoc"], disciplines=["alpha"])
+    assert counts == {"failed": 2, "skipped": 1} and not service.calls
+    rows = bench.load_results(tmp_path, "longdoc")
+    assert [row["requested_pages"] for row in rows] == ["1", "2-40", "1-300"]
+    assert rows[0]["error"]["type"] == "TypeError" and "'pages'" in rows[0]["error"]["message"]
+    assert rows[0]["last_page_marker_present"] is None and rows[0]["page_count"] is None
+    assert rows[0]["status"] == "exception" and rows[0]["expected_last_page"] == 1
+    assert rows[2]["status"] == "skipped_synthetic" and "error" not in rows[2]
+    assert rows[2]["last_page_marker_present"] is None and rows[2]["response_truncated"] is None
+    summary = bench.summarize_longdoc(rows)
+    assert summary["task_errors"] == 2 and summary["skipped_synthetic"] == 1
+
+
+def test_longdoc_spec_reports_invalid_windows_targets_and_author_aliases():
+    spec = make_discipline("alpha")
+    spec["topic_queries"][0]["landmarks"][0]["author_aliases"] = "A. Smith"
+    spec["longdoc_items"] = [
+        {"id": "alpha-q1", "doi": "not-a-doi", "url": "file:///book.pdf",
+         "expected_pages": 6, "windows": ["invalid", "4-3", "3-9"]},
+        {"id": "short", "synthetic_pages": True, "windows": []},
+    ]
+    errors = " ".join(bench.validate_discipline_spec(spec, "alpha", {}))
+    for fragment in ("author_aliases", "duplicate id", "exactly one", "must be a DOI", "must be an http(s) URL",
+                     "invalid page window", "outside the expected page count", "positive integer",
+                     "'windows' must be a non-empty list"):
+        assert fragment in errors
+
+
 async def test_search_task_metrics(tmp_path):
     query = make_discipline("alpha")["topic_queries"][0]
     service = FakeService(responses={query["query"]: [
         rec("Intro", "10.9/a"),
         rec("Landmark alpha 1", "10.1000/ALPHA.LM1"),
-        rec("Godel Escher Bach", None, year=1980),
+        rec("Godel Escher Bach", None, year=1980, authors=["Douglas Hofstadter"]),
         rec("Duplicate of intro", "10.9/A"),
     ]})
     result = await bench.task_search(service, query, "alpha")

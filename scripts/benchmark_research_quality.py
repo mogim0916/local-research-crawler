@@ -4,7 +4,7 @@
 Three subcommands share one frozen spec directory (one ``<discipline>.json`` per discipline,
 optionally ``news.json``):
 
-* ``run``      execute search / fulltext / pages / news tasks and write one JSON per task plus a
+* ``run``      execute search / fulltext / pages / news / longdoc tasks and write one JSON per task plus a
                scorecard. Evidence only: nothing here grades relevance.
 * ``packets``  build BLIND judging packets from the search results of one or more runs.
 * ``score``    turn filled judgments into P@10 / nDCG@10 and a run-vs-run comparison.
@@ -17,8 +17,9 @@ Definitions used throughout (also repeated in the scorecards):
 * response size: UTF-8 bytes / characters of the compact JSON (``separators=(",", ":")``,
   non-ASCII kept) of the full tool response.
 * landmark match: DOI equal (case-insensitive), else normalized-title similarity >= 0.9 with
-  years within +-1 when both are known. Normalization: NFKD, casefold, combining marks removed,
-  punctuation and symbols treated as spaces, whitespace collapsed.
+  the landmark's surname or an author alias and years within +-1 when both are known.
+  Normalization: NFKD, casefold, combining marks removed, punctuation and symbols treated
+  as spaces, whitespace collapsed.
 * duplicate works in a top 10: records joined by shared DOI or normalized-title similarity
   >= 0.92; duplicates = records - clusters.
 * P@10: relevant (grade >= 1) slots among ranks 1..10 divided by 10. nDCG@10 uses linear
@@ -50,9 +51,22 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-PHASES = ("search", "fulltext", "pages", "news")
+PHASES = ("search", "fulltext", "pages", "news", "longdoc")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 DOI_RE = re.compile(r"10\.\d{4,9}/\S+\Z")
+PAGE_WINDOW_RE = re.compile(r"([1-9][0-9]{0,8})(?:-([1-9][0-9]{0,8})?)?")
+# ISO 639-1 column from the Library of Congress ISO 639-2 registration authority.
+# https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt (2026-12-04)
+ISO_639_1 = frozenset("""
+    aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co
+    cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd
+    gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv
+    ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg
+    mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os
+    pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss
+    st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo
+    wa wo xh yi yo za zh zu
+""".split())
 LANDMARK_TITLE_THRESHOLD = 0.9
 DUPLICATE_TITLE_THRESHOLD = 0.92
 TOP_N = 10
@@ -183,13 +197,34 @@ def _years_compatible(first, second) -> bool:
     return True
 
 
+def _landmark_author_matches(landmark: dict, record: dict) -> bool:
+    surname = normalize_title(landmark.get("first_author"))
+    aliases = {normalize_title(alias) for alias in landmark.get("author_aliases") or []}
+    aliases.discard("")
+    author_field = record.get("authors")
+    names, _ = _author_names(author_field)
+    if isinstance(author_field, (list, tuple)):
+        for author in author_field:
+            if isinstance(author, dict) and surname and normalize_title(author.get("family")) == surname:
+                return True
+    for author in names:
+        name = normalize_title(author)
+        if name in aliases:
+            return True
+        if surname and (name == surname or name.endswith(f" {surname}")
+                        or ("," in author and normalize_title(author.split(",", 1)[0]) == surname)):
+            return True
+    return False
+
+
 def landmark_matches(landmark: dict, record: dict) -> bool:
     doi = normalize_doi(landmark.get("doi"))
     if doi and doi in record_dois(record):
         return True
     if not _years_compatible(landmark.get("year"), record.get("year")):
         return False
-    return title_similarity(landmark.get("title"), record.get("title")) >= LANDMARK_TITLE_THRESHOLD
+    return (title_similarity(landmark.get("title"), record.get("title")) >= LANDMARK_TITLE_THRESHOLD
+            and _landmark_author_matches(landmark, record))
 
 
 def landmark_recall(landmarks: list[dict], records: list[dict], top: int = TOP_N) -> dict:
@@ -251,6 +286,50 @@ def _text(errors, where, obj, key, *, required=True):
         errors.append(f"{where}: {key!r} must be a non-empty string")
 
 
+def _page_bounds(window: str, page_count: int) -> tuple[int, int]:
+    start, end = PAGE_WINDOW_RE.fullmatch(window).groups()
+    last = page_count if window.endswith("-") else int(end or start)
+    return int(start), last
+
+
+def _validate_longdoc_items(items, here: str, seen: dict) -> list[str]:
+    if not isinstance(items, list):
+        return [f"{here}: 'longdoc_items' must be a list"]
+    errors: list[str] = []
+    for index, item in enumerate(items):
+        where = f"{here} longdoc_items[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{where}: must be an object")
+            continue
+        _check_id(errors, where, item.get("id"), seen)
+        targets = [key for key in ("doi", "url", "synthetic_pages") if key in item]
+        if len(targets) != 1:
+            errors.append(f"{where}: specify exactly one of 'doi', 'url', 'synthetic_pages'")
+        doi, url = item.get("doi"), item.get("url")
+        if "doi" in item and (not isinstance(doi, str) or not DOI_RE.fullmatch(doi)):
+            errors.append(f"{where}: 'doi' must be a DOI (10.xxxx/...)")
+        if "url" in item and (not isinstance(url, str) or not re.fullmatch(r"https?://[^\s/]+\S*", url)):
+            errors.append(f"{where}: 'url' must be an http(s) URL")
+        page_count = item.get("expected_pages", item.get("synthetic_pages"))
+        if type(page_count) is not int or page_count < 1:
+            errors.append(f"{where}: page count must be a positive integer")
+        if "synthetic_pages" in item and (type(item["synthetic_pages"]) is not int
+                                          or item["synthetic_pages"] != page_count):
+            errors.append(f"{where}: 'synthetic_pages' must equal the expected page count")
+        windows = item.get("windows")
+        if not isinstance(windows, list) or not windows:
+            errors.append(f"{where}: 'windows' must be a non-empty list")
+            continue
+        for window in windows:
+            if not isinstance(window, str) or not PAGE_WINDOW_RE.fullmatch(window):
+                errors.append(f"{where}: invalid page window {window!r}")
+            elif type(page_count) is int:
+                start, end = _page_bounds(window, page_count)
+                if not start <= end <= page_count:
+                    errors.append(f"{where}: page window {window!r} is outside the expected page count")
+    return errors
+
+
 def validate_discipline_spec(data, stem: str, seen: dict, *, strict_counts: bool = True) -> list[str]:
     errors: list[str] = []
     here = f"{stem}.json"
@@ -263,7 +342,8 @@ def validate_discipline_spec(data, stem: str, seen: dict, *, strict_counts: bool
         errors.append(f"{here}: 'topic_queries' must be a non-empty list")
         queries = []
     elif strict_counts:
-        languages = Counter(q.get("language") for q in queries if isinstance(q, dict))
+        languages = Counter(q["language"] for q in queries
+                            if isinstance(q, dict) and isinstance(q.get("language"), str))
         if len(queries) != EXPECTED_COUNTS["queries"]:
             errors.append(f"{here}: expected {EXPECTED_COUNTS['queries']} topic_queries, got {len(queries)}")
         if languages.get("en") != EXPECTED_COUNTS["queries_en"] \
@@ -278,8 +358,9 @@ def validate_discipline_spec(data, stem: str, seen: dict, *, strict_counts: bool
         _text(errors, where, query, "query")
         if isinstance(query.get("query"), str) and len(query["query"].strip()) > 500:
             errors.append(f"{where}: 'query' is longer than 500 characters")
-        if query.get("language") not in {"en", "ko"}:
-            errors.append(f"{where}: 'language' must be 'en' or 'ko'")
+        language = query.get("language")
+        if not isinstance(language, str) or language not in ISO_639_1:
+            errors.append(f"{where}: 'language' must be a lowercase ISO 639-1 code")
         _text(errors, where, query, "intent")
         rubric = query.get("relevance_rubric")
         if not isinstance(rubric, dict) or set(rubric) != {"0", "1", "2"} \
@@ -296,6 +377,9 @@ def validate_discipline_spec(data, stem: str, seen: dict, *, strict_counts: bool
                 continue
             _text(errors, lw, landmark, "title")
             _text(errors, lw, landmark, "first_author")
+            aliases = landmark.get("author_aliases", [])
+            if not isinstance(aliases, list) or not all(isinstance(a, str) and a.strip() for a in aliases):
+                errors.append(f"{lw}: 'author_aliases' must be a list of non-empty strings")
             year = landmark.get("year")
             if year is not None and (isinstance(year, bool) or not isinstance(year, int)
                                      or not 1000 <= year <= 2100):
@@ -340,6 +424,7 @@ def validate_discipline_spec(data, stem: str, seen: dict, *, strict_counts: bool
         _text(errors, where, page, "kind")
         if "likely_js_rendered" in page and not isinstance(page["likely_js_rendered"], bool):
             errors.append(f"{where}: 'likely_js_rendered' must be true or false")
+    errors.extend(_validate_longdoc_items(data.get("longdoc_items", []), here, seen))
     return errors
 
 
@@ -611,6 +696,44 @@ async def task_page(service, page: dict, discipline: str) -> dict:
     }
 
 
+def _archived_page_marker(service, url: str | None, page_number: int) -> bool | None:
+    """Check full archived text until Wave 2 provides read_archive(url, page=page_number)."""
+    archive = getattr(service, "archive", None)
+    if not url or archive is None:
+        return None
+    page = archive.get(url, ttl_seconds=10**12)
+    if page is None:
+        return None
+    marker = f"## Page {page_number}"
+    return any(line.strip() == marker for line in page["markdown"].splitlines())
+
+
+def _longdoc_unmeasured(status: str) -> dict:
+    return {"status": status, "page_count": None, "page_window": None, "content_chars": None,
+            "response_truncated": None, "last_page_marker_present": None}
+
+
+async def task_longdoc(service, window: dict, task_id: str, discipline: str) -> dict:
+    result = {
+        "task_id": task_id, "phase": "longdoc", "discipline": discipline, "ok": True,
+        **window,
+    }
+    identifier = window.get("identifier")
+    if identifier is None:
+        return result | _longdoc_unmeasured("skipped_synthetic")
+    response = await service.read_paper(identifier, pages=window["requested_pages"], ttl_hours=0)
+    document = response.get("document") or {}
+    return result | {
+        "status": response.get("status"),
+        "page_count": document.get("page_count", response.get("page_count")),
+        "page_window": document.get("page_window", response.get("page_window")),
+        "content_chars": document.get("content_chars", len(document.get("markdown") or "")),
+        "response_truncated": document.get("truncated"),
+        "last_page_marker_present": _archived_page_marker(
+            service, document.get("url"), window["expected_last_page"]),
+    }
+
+
 def boilerplate_signal(markdown: str) -> dict:
     lines = [ln.strip() for ln in (markdown or "").splitlines() if ln.strip()]
     body = [ln for ln in lines if not ln.startswith("#")]
@@ -715,10 +838,21 @@ def build_tasks(service, specs: dict, news, phases, disciplines, now=None,
                     yield (phase, it["id"], name, (lambda it=it, n=name: task_fulltext(service, it, n)),
                            {"doi": it["doi"], "expected": it.get("expected"),
                             "oa_status": it.get("oa_status"), "publisher": it.get("publisher")})
-            else:
+            elif phase == "pages":
                 for pg in spec["learning_pages"]:
                     yield (phase, pg["id"], name, (lambda pg=pg, n=name: task_page(service, pg, n)),
                            {"url": pg["url"], "kind": pg.get("kind")})
+            elif phase == "longdoc":
+                for item in spec.get("longdoc_items", []):
+                    expected_pages = item.get("expected_pages", item.get("synthetic_pages"))
+                    for index, pages in enumerate(item["windows"], 1):
+                        task_id = f"{item['id']}.w{index}"
+                        _, last_page = _page_bounds(pages, expected_pages)
+                        window = {"item_id": item["id"], "identifier": item.get("doi") or item.get("url"),
+                                  "expected_pages": expected_pages, "expected_last_page": last_page,
+                                  "requested_pages": pages}
+                        yield (phase, task_id, name,
+                               lambda w=window, t=task_id, n=name: task_longdoc(service, w, t, n), window)
 
 
 def _failure_fields(phase: str, exc: BaseException) -> dict:
@@ -727,6 +861,8 @@ def _failure_fields(phase: str, exc: BaseException) -> dict:
                 "failure_category": classify_attempt({"status": "unavailable", "error": str(exc)})}
     if phase == "pages":
         return {"success": False}
+    if phase == "longdoc":
+        return _longdoc_unmeasured("exception")
     return {}
 
 
@@ -770,9 +906,16 @@ async def run_tasks(service, specs, news, run_dir: Path, *, phases, disciplines,
             continue
         result = await execute_task(phase, task_id, discipline, factory, identity)
         write_json(path, result)
-        counts["failed" if not result["ok"] else "done"] += 1
-        log(f"[{phase}] {task_id}: {'ok' if result['ok'] else 'FAILED ' + result['error']['type']}"
-            f" ({result['elapsed_seconds']}s)")
+        if phase == "longdoc" and result.get("status") == "skipped_synthetic":
+            counts["skipped"] += 1
+            outcome = "skipped_synthetic"
+        elif result["ok"]:
+            counts["done"] += 1
+            outcome = "ok"
+        else:
+            counts["failed"] += 1
+            outcome = "FAILED " + result["error"]["type"]
+        log(f"[{phase}] {task_id}: {outcome} ({result['elapsed_seconds']}s)")
     return dict(counts)
 
 
@@ -870,6 +1013,14 @@ def summarize_pages(rows: list[dict]) -> dict:
             "median_seconds": _median([r.get("elapsed_seconds") for r in rows])}
 
 
+def summarize_longdoc(rows: list[dict]) -> dict:
+    return {"windows": len(rows),
+            "task_errors": sum(row.get("status") != "skipped_synthetic" and not row["ok"] for row in rows),
+            "skipped_synthetic": sum(row.get("status") == "skipped_synthetic" for row in rows),
+            "read": sum(row.get("status") == "read" for row in rows),
+            "last_page_markers": sum(row.get("last_page_marker_present") is True for row in rows)}
+
+
 def summarize_news(rows: list[dict]) -> dict:
     feeds_ok = [r for r in rows if (r.get("feed") or {}).get("ok")]
     items = [i for r in rows for i in r.get("items", [])]
@@ -890,12 +1041,12 @@ def summarize_news(rows: list[dict]) -> dict:
 def build_scorecard(run_dir: Path) -> dict:
     results = {phase: load_results(run_dir, phase) for phase in PHASES}
     summarizers = {"search": summarize_search, "fulltext": summarize_fulltext,
-                   "pages": summarize_pages}
+                   "pages": summarize_pages, "longdoc": summarize_longdoc}
     disciplines = sorted({r["discipline"] for phase in summarizers for r in results[phase]
                           if r.get("discipline")})
     scorecard = {"label": run_dir.name, "generated_at": iso(utc_now()),
                  "definitions": {"token_estimate": "Hangul/CJK chars 1 token each, other chars /4",
-                                 "landmark_match": "DOI, else title similarity >= 0.9 (+-1 year)",
+                                 "landmark_match": "DOI, else title similarity >= 0.9 (+-1 year) and author match",
                                  "duplicates": "DOI or title similarity >= 0.92 within top 10"},
                  "overall": {}, "disciplines": {d: {} for d in disciplines}}
     run_meta = run_dir / "run.json"
@@ -940,6 +1091,8 @@ def render_scorecard_md(card: dict) -> str:
                                   "false_read_on_expected_unavailable", "median_seconds"]),
         ("pages", "Learning pages", ["tasks", "success", "success_rate", "median_chars",
                                      "js_suspected"]),
+        ("longdoc", "Long document windows",
+         ["windows", "task_errors", "skipped_synthetic", "read", "last_page_markers"]),
     ]
     for phase, title, columns in tables:
         rows = [(name, data[phase]) for name, data in groups if phase in data]
