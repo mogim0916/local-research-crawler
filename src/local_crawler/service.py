@@ -507,6 +507,9 @@ class CrawlerService:
         from news_feeds.json and CRAWLER_RSS_URLS (metadata_only). Filter by language (en, ko)
         or category (science_news, research_commentary, university_news, government_science,
         korean_science).
+
+        When reporting outlet counts, cite the counts in summary. It covers the filtered rows,
+        including enabled state, language, category, archiving permission and last check status.
         """
         return self.news_monitor.list_outlets(language, category)
 

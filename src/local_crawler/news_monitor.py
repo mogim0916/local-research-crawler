@@ -20,6 +20,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -575,7 +576,23 @@ class NewsMonitor:
                     "at": datetime.fromtimestamp(state["last_checked_at"], timezone.utc).replace(microsecond=0).isoformat(),
                     "status": state["last_status"]}
             rows.append(row)
-        return {"outlets": rows, "count": len(rows), "warnings": warnings,
+
+        total = len(rows)
+        enabled = sum(row["enabled"] for row in rows)
+        archivable = [row for row in rows if row["body_policy"] == "archive_allowed"]
+        checks = Counter(row["last_check"]["status"] for row in rows if "last_check" in row)
+        checked = checks.total()
+        ok = checks["ok"] + checks["unchanged"]
+        summary = {
+            "total": total,
+            "enabled": enabled,
+            "disabled": total - enabled,
+            "by_language": dict(Counter(row["language"] for row in rows)),
+            "by_category": dict(Counter(row["category"] for row in rows)),
+            "archive_allowed": {"total": len(archivable), "enabled": sum(row["enabled"] for row in archivable)},
+            "last_check": {"ok": ok, "error": checked - ok, "never": total - checked},
+        }
+        return {"outlets": rows, "count": total, "summary": summary, "warnings": warnings,
                 "note": ("body_policy archive_allowed: terms allow keeping article text, so monitor_news archives "
                          "new bodies. metadata_only: only titles, links and summaries are kept. robots_* and notes "
                          "are scouting results; robots.txt is re-checked on every request.")}
