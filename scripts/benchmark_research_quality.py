@@ -696,21 +696,41 @@ async def task_page(service, page: dict, discipline: str) -> dict:
     }
 
 
+def _archived_page_marker(service, url: str | None, page_number: int) -> bool | None:
+    """Check full archived text until Wave 2 provides read_archive(url, page=page_number)."""
+    archive = getattr(service, "archive", None)
+    if not url or archive is None:
+        return None
+    page = archive.get(url, ttl_seconds=10**12)
+    if page is None:
+        return None
+    marker = f"## Page {page_number}"
+    return any(line.strip() == marker for line in page["markdown"].splitlines())
+
+
+def _longdoc_unmeasured(status: str) -> dict:
+    return {"status": status, "page_count": None, "page_window": None, "content_chars": None,
+            "response_truncated": None, "last_page_marker_present": None}
+
+
 async def task_longdoc(service, window: dict, task_id: str, discipline: str) -> dict:
+    result = {
+        "task_id": task_id, "phase": "longdoc", "discipline": discipline, "ok": True,
+        **window,
+    }
     identifier = window.get("identifier")
     if identifier is None:
-        raise BenchmarkError("Run synthetic PDF windows in the local PDF acceptance test")
+        return result | _longdoc_unmeasured("skipped_synthetic")
     response = await service.read_paper(identifier, pages=window["requested_pages"], ttl_hours=0)
     document = response.get("document") or {}
-    markdown = document.get("markdown") or ""
-    marker = f"## Page {window['expected_last_page']}"
-    return {
-        "task_id": task_id, "phase": "longdoc", "discipline": discipline, "ok": True,
-        **window, "status": response.get("status"),
+    return result | {
+        "status": response.get("status"),
         "page_count": document.get("page_count", response.get("page_count")),
         "page_window": document.get("page_window", response.get("page_window")),
-        "content_chars": document.get("content_chars", len(markdown)),
-        "last_page_marker_present": any(line.strip() == marker for line in markdown.splitlines()),
+        "content_chars": document.get("content_chars", len(document.get("markdown") or "")),
+        "response_truncated": document.get("truncated"),
+        "last_page_marker_present": _archived_page_marker(
+            service, document.get("url"), window["expected_last_page"]),
     }
 
 
@@ -842,8 +862,7 @@ def _failure_fields(phase: str, exc: BaseException) -> dict:
     if phase == "pages":
         return {"success": False}
     if phase == "longdoc":
-        return {"status": "exception", "page_count": None, "page_window": None,
-                "content_chars": None, "last_page_marker_present": None}
+        return _longdoc_unmeasured("exception")
     return {}
 
 
@@ -887,9 +906,16 @@ async def run_tasks(service, specs, news, run_dir: Path, *, phases, disciplines,
             continue
         result = await execute_task(phase, task_id, discipline, factory, identity)
         write_json(path, result)
-        counts["failed" if not result["ok"] else "done"] += 1
-        log(f"[{phase}] {task_id}: {'ok' if result['ok'] else 'FAILED ' + result['error']['type']}"
-            f" ({result['elapsed_seconds']}s)")
+        if phase == "longdoc" and result.get("status") == "skipped_synthetic":
+            counts["skipped"] += 1
+            outcome = "skipped_synthetic"
+        elif result["ok"]:
+            counts["done"] += 1
+            outcome = "ok"
+        else:
+            counts["failed"] += 1
+            outcome = "FAILED " + result["error"]["type"]
+        log(f"[{phase}] {task_id}: {outcome} ({result['elapsed_seconds']}s)")
     return dict(counts)
 
 
@@ -988,7 +1014,9 @@ def summarize_pages(rows: list[dict]) -> dict:
 
 
 def summarize_longdoc(rows: list[dict]) -> dict:
-    return {"windows": len(rows), "task_errors": sum(not row["ok"] for row in rows),
+    return {"windows": len(rows),
+            "task_errors": sum(row.get("status") != "skipped_synthetic" and not row["ok"] for row in rows),
+            "skipped_synthetic": sum(row.get("status") == "skipped_synthetic" for row in rows),
             "read": sum(row.get("status") == "read" for row in rows),
             "last_page_markers": sum(row.get("last_page_marker_present") is True for row in rows)}
 
@@ -1063,7 +1091,8 @@ def render_scorecard_md(card: dict) -> str:
                                   "false_read_on_expected_unavailable", "median_seconds"]),
         ("pages", "Learning pages", ["tasks", "success", "success_rate", "median_chars",
                                      "js_suspected"]),
-        ("longdoc", "Long document windows", ["windows", "task_errors", "read", "last_page_markers"]),
+        ("longdoc", "Long document windows",
+         ["windows", "task_errors", "skipped_synthetic", "read", "last_page_markers"]),
     ]
     for phase, title, columns in tables:
         rows = [(name, data[phase]) for name, data in groups if phase in data]

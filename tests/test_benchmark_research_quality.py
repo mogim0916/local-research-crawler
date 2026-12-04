@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from local_crawler.archive import Archive
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/benchmark_research_quality.py"
 _spec = importlib.util.spec_from_file_location("benchmark_research_quality", SCRIPT)
 bench = importlib.util.module_from_spec(_spec)
@@ -365,12 +367,15 @@ async def test_longdoc_phase_records_each_window_and_last_page_marker(tmp_path):
     calls = []
 
     class WindowReader:
+        archive = Archive(tmp_path / "bench.db")
+
         async def read_paper(self, identifier, *, pages, ttl_hours):
             calls.append((identifier, pages, ttl_hours))
             last_page = 3 if pages == "1-3" else 330
-            markdown = f"## Page {last_page}\n\nText."
-            return {"status": "read", "document": {"page_count": 6, "page_window": pages,
-                                                    "markdown": markdown}}
+            page = {"url": identifier, "title": "Test book", "engine": "pypdf",
+                    "page_count": 6, "page_window": pages, "markdown": f"## Page {last_page}\n\nText."}
+            self.archive.save(page)
+            return {"status": "read", "document": dict(page, truncated=False)}
 
     spec = make_discipline("alpha")
     spec["longdoc_items"] = [{"id": "alpha-l1", "url": "https://example.org/thesis.pdf",
@@ -386,11 +391,53 @@ async def test_longdoc_phase_records_each_window_and_last_page_marker(tmp_path):
     assert first["page_count"] == first["expected_pages"] == 6
     assert first["elapsed_seconds"] >= 0 and first["content_chars"] == len("## Page 3\n\nText.")
     assert first["last_page_marker_present"] is True
+    assert first["response_truncated"] is False
     assert second["expected_last_page"] == 6 and second["last_page_marker_present"] is False
     card = bench.write_scorecard(tmp_path)
-    assert card["overall"]["longdoc"] == {"windows": 2, "task_errors": 0, "read": 2,
+    assert card["overall"]["longdoc"] == {"windows": 2, "task_errors": 0, "skipped_synthetic": 0, "read": 2,
                                          "last_page_markers": 1}
     assert "Long document windows" in (tmp_path / "scorecard.md").read_text(encoding="utf-8")
+
+
+async def test_longdoc_checks_marker_beyond_truncated_response_in_archive(tmp_path):
+    url = "https://archive.example/thesis.pdf"
+    markdown = "## Page 301\n\n" + "Body paragraph.\n\n" * 4800 + "## Page 336\n\nLast page."
+    response_markdown = markdown[:60000]
+    page = {"url": url, "title": "Test thesis", "engine": "pypdf",
+            "page_count": 336, "page_window": "301-336", "markdown": markdown}
+
+    class WindowReader:
+        def __init__(self):
+            self.archive = Archive(tmp_path / "bench.db")
+            self.archive.save(page)
+
+        async def read_paper(self, identifier, *, pages, ttl_hours):
+            assert identifier == "10.1000/thesis" and pages == "301-336" and ttl_hours == 0
+            return {"status": "read", "document": dict(
+                page, markdown=response_markdown, content_chars=len(markdown), truncated=True)}
+
+    service = WindowReader()
+    window = {"item_id": "alpha-l1", "identifier": "10.1000/thesis", "requested_pages": "301-336",
+              "expected_pages": 336, "expected_last_page": 336}
+    assert len(markdown) > len(response_markdown) and "## Page 336" not in response_markdown
+    row = await bench.task_longdoc(service, window, "alpha-l1.w1", "alpha")
+    assert row["last_page_marker_present"] is True
+    assert row["response_truncated"] is True and row["content_chars"] == len(markdown)
+
+
+async def test_longdoc_reports_marker_as_unknown_without_archived_record(tmp_path):
+    class WindowReader:
+        archive = Archive(tmp_path / "bench.db")
+
+        async def read_paper(self, identifier, *, pages, ttl_hours):
+            return {"status": "read", "document": {"url": identifier, "markdown": "## Page 6\n",
+                                                    "truncated": False}}
+
+    window = {"identifier": "https://archive.example/unarchived.pdf", "requested_pages": "6",
+              "expected_last_page": 6}
+    row = await bench.task_longdoc(WindowReader(), window, "alpha-l1.w1", "alpha")
+    assert row["last_page_marker_present"] is None
+    assert row["response_truncated"] is False
 
 
 async def test_longdoc_phase_preserves_failures_before_pages_support(tmp_path):
@@ -403,13 +450,16 @@ async def test_longdoc_phase_preserves_failures_before_pages_support(tmp_path):
     service = FakeService()
     counts = await bench.run_tasks(service, {"alpha": spec}, None, tmp_path,
                                    phases=["longdoc"], disciplines=["alpha"])
-    assert counts == {"failed": 3} and not service.calls
+    assert counts == {"failed": 2, "skipped": 1} and not service.calls
     rows = bench.load_results(tmp_path, "longdoc")
     assert [row["requested_pages"] for row in rows] == ["1", "2-40", "1-300"]
     assert rows[0]["error"]["type"] == "TypeError" and "'pages'" in rows[0]["error"]["message"]
     assert rows[0]["last_page_marker_present"] is None and rows[0]["page_count"] is None
     assert rows[0]["status"] == "exception" and rows[0]["expected_last_page"] == 1
-    assert "synthetic PDF windows" in rows[2]["error"]["message"]
+    assert rows[2]["status"] == "skipped_synthetic" and "error" not in rows[2]
+    assert rows[2]["last_page_marker_present"] is None and rows[2]["response_truncated"] is None
+    summary = bench.summarize_longdoc(rows)
+    assert summary["task_errors"] == 2 and summary["skipped_synthetic"] == 1
 
 
 def test_longdoc_spec_reports_invalid_windows_targets_and_author_aliases():

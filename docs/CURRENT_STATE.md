@@ -74,9 +74,11 @@
 ## 2026-12-04 v0.4 Wave 0 (브랜치 `v04/wave0-foundation`, 기준 `9c19170`)
 
 - **변경** — 개선 계획을 웨이브별로 정리하고, 하니스에 다국어 명세·저자 대조·`longdoc`를 추가했다. 독립 역사 보충 명세, 합성 PDF 생성기, [같은 PC 측정 절차](benchmarks/research-quality-v1/README.md#같은-pc에서-기준선과-후보-측정)를 추가했다.
+  PR #6 검토를 반영해 마지막 쪽 표지를 보관본 전체에서 확인하고 `response_truncated`를 기록한다. 합성 창은 `skipped_synthetic`으로 집계한다. v0.4.1의 B1·C2 세부를 복원하고 공통 Ruff 범위를 `src`, `tests`, 변경 스크립트로 명시했다.
 - **검증** — Windows/Python 3.12에서 pytest 1,959 pass·0 skip, 엄격 인코딩 하니스 검사 43 pass, STDIO·루프백 HTTP 스모크 통과. `src`, `tests`, 변경 스크립트의 ruff는 통과했고, 전체 `scripts`를 포함하면 기준 커밋에도 있던 `prepare_next_collection_tranche.py` E402 3건이 나온다. v1 40질의와 보충 5질의의 명세 해시·판정 묶음을 확인했다. 합성 900쪽 생성은 텍스트 0.088~0.100초, 빈 PDF 약 0.050초였다(각 3회).
   PR #5가 포함된 `origin/main` 병합(`1be2d99`) 후 전체 pytest 1,960 pass·0 skip, STDIO·루프백 HTTP 스모크(도구 17개) 재통과.
-- **운영·자료** — 합성 자료와 임시 출력 경로를 썼다. `longdoc`의 실제 DOI 2창은 현재 `read_paper`의 `pages` 미지원으로 기록됐다. 합성 창 3개는 로컬 수용 시험용이며 운영 반영 전이다.
+  검토 반영 후 전체 pytest 1,962 pass·0 skip, 엄격 인코딩 하니스 45 pass·0 warning, 지정 범위 Ruff, STDIO·루프백 HTTP 스모크(도구 17개) 통과. 60,000자 이후에 있는 표지의 회귀 검사와 합성 창 3개가 오류 집계에서 빠지는 것을 확인했다.
+- **운영·자료** — 합성 자료와 임시 출력 경로를 썼다. 보충 명세의 실제 DOI 2창은 현재 `read_paper`의 `pages` 미지원으로 기록됐다.
 - **남은 일** — Wave 0 검토·병합 뒤 Wave 1. 실제 장문 창은 Wave 2에서, 실제 검색 지연·품질은 해당 웨이브에서 측정한다.
 
 ## 다음 작업
