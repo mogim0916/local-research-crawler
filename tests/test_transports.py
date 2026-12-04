@@ -141,6 +141,22 @@ def test_literature_tool_descriptions_state_sources_statuses_and_limits(service)
         assert text in read
 
 
+async def test_mcp_advertises_korean_literature_search_guidance(service):
+    async with Client(build_mcp(service)) as client:
+        initialized = await client.initialize()
+        tools = await client.list_tools()
+        search = next(tool for tool in tools if tool.name == "search_literature")
+
+    for value in (initialized.instructions, search.description):
+        assert value is not None
+        text = " ".join(value.split())
+        assert "For Korean topics, run two separate" in text
+        assert "one with Korean search terms and one with their English translation." in text
+        assert "Synthesize both result sets." in text
+        assert "Without a KCI API key, coverage of Korean journals is limited." in text
+        assert "Check KCI's status in the top-level sources field." in text
+
+
 def test_rest_reads_scrapes_and_returns_archive(service):
     with TestClient(
         create_http_app(service.settings, service), base_url="http://localhost"
