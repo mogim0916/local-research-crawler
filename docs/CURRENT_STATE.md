@@ -57,6 +57,13 @@
 - **운영·자료** — 합성 DB와 임시 프로젝트로 검증했다. 운영 서버 재시작 및 운영 DB 쓰기 이력은 없다.
 - **남은 일** — 배포 시 서버 재시작 + ChatGPT Plugins Refresh 필요. 운영 ChatGPT 호출은 미검증이다.
 
+## 2026-12-04 벤치마크 인코딩 확인
+
+- **변경** — `tests/test_benchmark_research_quality.py`의 기본 인코딩 읽기와 테스트용 표식 쓰기, `scripts/benchmark_research_quality.py`의 `git rev-parse` 출력 읽기에 UTF-8을 지정했다.
+- **검증** — Windows/Python 3.12에서 기본 인코딩으로 `python -m pytest -q` 1,939건 통과, skip 0건, 의존성 경고 4건. `python -X warn_default_encoding -W error::EncodingWarning -m pytest -q tests/test_benchmark_research_quality.py`는 25건 통과, 경고·skip 0건. ruff도 통과했다.
+- **운영·자료** — 임시 테스트 자료로 검증했다.
+- **남은 일** — 없음.
+
 ## 다음 작업
 
 새 요청의 범위에 맞춰 [유지보수 안내](MAINTENANCE.md)에서 진입점을 찾는다. 개선 작업 후보와 순서·완료 기준은 [개선 계획](IMPROVEMENT_PLAN.md)에 있다. 자동 시작·별도 서버 배포·추가 형식은 후속 후보이며 자동 실행할 작업 목록이 아니다. 현재 문서 정리는 운영 기능이나 배포를 바꾸지 않았다.

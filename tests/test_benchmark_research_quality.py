@@ -349,7 +349,8 @@ async def test_full_run_writes_results_and_scorecard(tmp_path):
     assert len(list((run_dir / "news").glob("*.json"))) == 3
     assert all(c[2] == 0 for c in service.calls if c[0] in {"read", "scrape"})
     card = bench.write_scorecard(run_dir)
-    assert (run_dir / "scorecard.json").exists() and "Scorecard" in (run_dir / "scorecard.md").read_text()
+    assert (run_dir / "scorecard.json").exists()
+    assert "Scorecard" in (run_dir / "scorecard.md").read_text(encoding="utf-8")
     search = card["overall"]["search"]
     assert search["tasks"] == 5 and search["provider_failures"] == {"europepmc": 5}
     assert search["mean_landmark_recall_at_10"] == 0.0
@@ -407,7 +408,7 @@ async def test_news_bodies_all_reads_closed_outlets_for_evaluation_only(tmp_path
     card = bench.write_scorecard(run_dir)
     assert card["overall"]["news"]["bodies_attempted"] == 4
     assert card["overall"]["news"]["bodies_evaluation_only"] == 2
-    assert "read for evaluation only" in (run_dir / "scorecard.md").read_text()
+    assert "read for evaluation only" in (run_dir / "scorecard.md").read_text(encoding="utf-8")
 
 
 async def test_exception_isolation_and_error_record(tmp_path):
@@ -547,8 +548,10 @@ def test_packet_items_hide_sources_unless_requested(tmp_path):
     bench.main(["packets", "--spec", spec, "--runs", runs, "--out", str(tmp_path / "p1")])
     bench.main(["packets", "--spec", spec, "--runs", runs, "--out", str(tmp_path / "p2"),
                 "--include-sources"])
-    assert "sources" not in json.loads((tmp_path / "p1/alpha.json").read_text())["queries"][0]["items"][0]
-    assert json.loads((tmp_path / "p2/alpha.json").read_text())["queries"][0]["items"][0]["sources"] == ["openalex"]
+    default_packet = json.loads((tmp_path / "p1/alpha.json").read_text(encoding="utf-8"))
+    sourced_packet = json.loads((tmp_path / "p2/alpha.json").read_text(encoding="utf-8"))
+    assert "sources" not in default_packet["queries"][0]["items"][0]
+    assert sourced_packet["queries"][0]["items"][0]["sources"] == ["openalex"]
 
 
 def test_ranking_metrics_hand_checked():
@@ -591,7 +594,7 @@ def test_score_end_to_end_hand_checked(tmp_path, capsys):
     runs = f"{tmp_path / 'outX'}:base,{tmp_path / 'outY'}:new"
     packets = tmp_path / "packets"
     assert bench.main(["packets", "--spec", str(spec), "--runs", runs, "--out", str(packets)]) == 0
-    packet = json.loads((packets / "alpha.json").read_text())
+    packet = json.loads((packets / "alpha.json").read_text(encoding="utf-8"))
     assert [q["id"] for q in packet["queries"]] == ["alpha-q1"]
     by_title = {i["title"]: i["id"] for i in packet["queries"][0]["items"]}
     grade_by_topic = {"quantum": 2, "medieval": 1, "tropical": 0, "monetary": 2}
@@ -602,7 +605,7 @@ def test_score_end_to_end_hand_checked(tmp_path, capsys):
     out = tmp_path / "scores"
     assert bench.main(["score", "--packets", str(packets), "--judgments", str(judgments),
                        "--out", str(out)]) == 0
-    card = json.loads((out / "comparison.json").read_text())
+    card = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
     base, new = card["runs"]["base"]["overall"], card["runs"]["new"]["overall"]
     assert card["baseline"] == "base"
     assert base["p_at_10"] == pytest.approx(0.2) and new["p_at_10"] == pytest.approx(0.1)
@@ -613,14 +616,14 @@ def test_score_end_to_end_hand_checked(tmp_path, capsys):
     assert new["duplicate_rate"] == 0.5
     assert card["deltas_vs_baseline"]["new"]["overall"]["p_at_10"] == pytest.approx(-0.1)
     assert card["deltas_vs_baseline"]["new"]["disciplines"]["alpha"]["landmark_recall_at_10"] == 0.5
-    assert "| p_at_10 |" in (out / "comparison.md").read_text()
+    assert "| p_at_10 |" in (out / "comparison.md").read_text(encoding="utf-8")
 
 
 def test_score_rejects_incomplete_or_invalid_judgments(tmp_path, capsys):
     runs = write_runs(tmp_path)
     packets = tmp_path / "packets"
     bench.main(["packets", "--spec", str(tmp_path / "spec"), "--runs", runs, "--out", str(packets)])
-    template = json.loads((packets / "judgment_templates/alpha.json").read_text())
+    template = json.loads((packets / "judgment_templates/alpha.json").read_text(encoding="utf-8"))
     judgments = tmp_path / "judgments"
     bench.write_json(judgments / "alpha.json", template)  # all null
     capsys.readouterr()
@@ -660,7 +663,7 @@ def build():
 async def abuild():
     marker = pathlib.Path(%r)
     async def closer():
-        marker.write_text("closed")
+        marker.write_text("closed", encoding="utf-8")
     return Svc(), closer
 
 def broken():
@@ -679,15 +682,16 @@ def test_service_factory_loading(tmp_path, capsys):
     assert not marker.exists()
     assert bench.main(base + ["--out", str(tmp_path / "o2"), "--label", "async",
                               "--service-factory", f"{factory}:abuild"]) == 0
-    assert marker.read_text() == "closed"
+    assert marker.read_text(encoding="utf-8") == "closed"
     run_dir = tmp_path / "o2" / "async"
     assert len(list((run_dir / "search").glob("*.json"))) == 5
     assert bench.main(base + ["--out", str(tmp_path / "o5"), "--label", "nb", "--news-bodies", "all",
                               "--service-factory", f"{factory}:build"]) == 0
-    assert json.loads((tmp_path / "o5/nb/run.json").read_text())["sessions"][0]["news_bodies"] == "all"
-    card = json.loads((run_dir / "scorecard.json").read_text())
+    news_run = json.loads((tmp_path / "o5/nb/run.json").read_text(encoding="utf-8"))
+    assert news_run["sessions"][0]["news_bodies"] == "all"
+    card = json.loads((run_dir / "scorecard.json").read_text(encoding="utf-8"))
     assert card["overall"]["search"]["tasks"] == 5
-    meta = json.loads((run_dir / "run.json").read_text())
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     session = meta["sessions"][0]
     assert session["python"] and session["started_at"] and session["finished_at"]
     assert session["local_crawler_file"] and session["package_sha256"]
@@ -698,7 +702,7 @@ def test_service_factory_loading(tmp_path, capsys):
     assert "--resume" in capsys.readouterr().err
     assert bench.main(base + ["--out", str(tmp_path / "o2"), "--label", "async", "--resume",
                               "--service-factory", f"{factory}:build"]) == 0
-    assert len(json.loads((run_dir / "run.json").read_text())["sessions"]) == 2
+    assert len(json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["sessions"]) == 2
     for bad in (f"{factory}:broken", f"{factory}:missing", "no-colon.py", f"{tmp_path}/none.py:build"):
         assert bench.main(base + ["--out", str(tmp_path / "o3"), "--label", "bad",
                                   "--service-factory", bad]) == 2

@@ -790,7 +790,7 @@ def package_identity() -> dict:
     directory = package_file.parent
     try:
         done = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"],
-                              capture_output=True, text=True, timeout=10, check=False)
+                              capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
         if done.returncode == 0:
             info["git_head"] = done.stdout.strip()
     except (OSError, subprocess.SubprocessError):
