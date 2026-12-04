@@ -29,7 +29,7 @@ from .research import ArxivSearchError
 
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "explore_citations", "export_citations",
-              "search_web",
+              "search_primary_sources", "search_web",
               "search_filings",
               "search_public_documents", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
@@ -99,6 +99,9 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "search_papers is the narrower legacy arXiv search. "
                       "explore_citations lists a paper's references and citing works (OpenAlex); "
                       "export_citations formats references as BibTeX, RIS, CSL-JSON or APA. "
+                      "For primary sources and classic texts (editions, transcriptions, scans) use "
+                      "search_primary_sources (Wikisource, Internet Archive), not search_literature; "
+                      "read a result with scrape_url(read_url). "
                       "Use resolve_paper and read_paper to find and read selected full texts; "
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
@@ -242,6 +245,15 @@ class ExportCitationsInput(Input):
     format: Literal["bibtex", "ris", "csl-json", "apa"] = "bibtex"
 
 
+class PrimarySourcesInput(Input):
+    query: str = Field(min_length=1, max_length=300)
+    sources: list[Literal["wikisource", "internet_archive"]] | None = Field(default=None, min_length=1, max_length=2)
+    language: str | None = Field(default=None, min_length=2, max_length=3)
+    year_from: int | None = Field(default=None, ge=1000, le=2100)
+    year_to: int | None = Field(default=None, ge=1000, le=2100)
+    limit: int = Field(default=10, ge=1, le=30)
+
+
 class ResolveInput(Input):
     identifier: str = Field(min_length=1, max_length=4096)
     sources: list[str] | None = Field(default=None, max_length=5)
@@ -375,6 +387,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     async def export_citations(body: ExportCitationsInput):
         return await service.export_citations(**body.model_dump())
 
+    @app.post("/api/primary-sources", operation_id="search_primary_sources")
+    async def primary_sources(body: PrimarySourcesInput):
+        return await service.search_primary_sources(**body.model_dump())
+
     @app.post("/api/literature/read", operation_id="read_paper")
     async def read_paper(body: ReadPaperInput):
         return await service.read_paper(**body.model_dump())
@@ -476,6 +492,13 @@ def main() -> None:
     export = commands.add_parser("export", help="Format references as BibTeX, RIS, CSL-JSON or APA")
     export.add_argument("identifiers", nargs="+")
     export.add_argument("--format", choices=("bibtex", "ris", "csl-json", "apa"), default="bibtex")
+    primary = commands.add_parser("primary", help="Primary sources and classic texts (Wikisource, Internet Archive)")
+    primary.add_argument("query")
+    primary.add_argument("--sources", nargs="+", choices=("wikisource", "internet_archive"), default=None)
+    primary.add_argument("--language", help="Wikisource edition, e.g. zh, en, ko, ja (default: from the query)")
+    primary.add_argument("--year-from", type=int)
+    primary.add_argument("--year-to", type=int)
+    primary.add_argument("--limit", type=int, default=10)
     resolve = commands.add_parser("resolve")
     resolve.add_argument("identifier")
     resolve.add_argument("--sources", nargs="+", default=None)
@@ -557,6 +580,7 @@ def main() -> None:
                                          "raw_cache_mb": settings.raw_cache_mb},
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),
                       "sec_contact_configured": bool(settings.sec_contact_email),
+                      "crawler_contact_configured": bool(settings.crawler_contact),
                       "tools": list(TOOL_NAMES)}
             if args.network:
                 report["network"] = asyncio.run(network_report())
@@ -568,6 +592,7 @@ def main() -> None:
                 names = {"scrape": "scrape_url", "papers": "search_papers", "news": "search_news",
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
                          "citations": "explore_citations", "export": "export_citations",
+                         "primary": "search_primary_sources",
                          "web": "search_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",

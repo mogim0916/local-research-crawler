@@ -14,6 +14,7 @@
 | 순위 시험 규칙·서평 신호 | `ranking.py`, `book_reviews.py`, `scholarly.py` | `test_ranking*.py` |
 | 인용 탐색·기초 문헌 | `scholarly.py`, `providers/openalex.py` | `test_citations.py` |
 | 참고문헌 내보내기 | `citations_export.py`, `network.py`(`fetch_doi_citation`) | `test_export_citations.py` |
+| 1차 사료(위키문헌·인터넷 아카이브), `CRAWLER_CONTACT` | `primary_sources.py`(약관 확인 기록), `service.py`(`_scrape_archive_item`), `network.py` | `test_primary_sources.py` |
 | 캐시·새로고침 | `metadata_cache.py`, `service.py` | `test_scholarly_cache.py` |
 | SEC·공공문서·뉴스 검색 | `filings.py`, `public_documents.py`, `news.py`, `discovery.py` | `test_filings.py`, `test_public_documents.py`, `test_news.py` |
 | 타임아웃·취소·접근 제한 | `network.py` | `test_network.py`, `test_owned_network_transport.py` |

@@ -28,6 +28,7 @@ from .extraction import extract_html_page as _html_page
 from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
+from .primary_sources import PrimarySources, internet_archive_item
 from .research import ArxivSearch
 from .scholarly import ScholarlySearch, normalize_identifier
 from .jats import extract_jats
@@ -323,6 +324,7 @@ class CrawlerService:
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
                                               sec_contact_email=settings.sec_contact_email,
+                                              operator_contact=settings.crawler_contact,
                                               pdf_max_bytes=settings.max_pdf_download_bytes)
         # Long PDFs: bytes kept between page windows (a regenerable cache, not evidence).
         self.raw_cache = RawCache(settings.raw_cache_path, settings.raw_cache_mb * MIB,
@@ -340,6 +342,7 @@ class CrawlerService:
             self.archive.path, rss_urls=settings.rss_urls)
         self.arxiv = ArxivSearch(self.fetcher)
         self.scholarly = ScholarlySearch(self.fetcher, settings)
+        self.primary = PrimarySources(self.fetcher, settings)
         self.discovery = WebDiscovery(self.fetcher, profile=settings.profile,
                                       searxng_url=settings.searxng_url)
         self.filings = SecFilings(self.fetcher, contact_email=settings.sec_contact_email)
@@ -442,7 +445,9 @@ class CrawlerService:
                 elif mime == "text/plain":
                     page = await asyncio.to_thread(extract_official_plain_text, response.content, response.url)
                     if page is None:
-                        page = {"title": response.url, "markdown": decode_file(response.content),
+                        # An empty title lets fallback_title (e.g. Internet Archive metadata) apply.
+                        page = {"title": "" if fallback_title else response.url,
+                                "markdown": decode_file(response.content),
                                 "engine": "text", "published_at": None, "authors": [],
                                 "links": [], "warnings": []}
                 else:
@@ -590,7 +595,28 @@ class CrawlerService:
         such as "301-600" picks the window (default the first); follow next_pages. Windows
         of one PDF are stored together, so read_archive(url, page=N) jumps to page N.
         """
+        item = internet_archive_item(url)
+        if item is not None:
+            return _bounded_page(await self._scrape_archive_item(item, mode, ttl_hours, pages))
         return _bounded_page(await self._scrape(url, mode, ttl_hours, pages=pages))
+
+    async def _scrape_archive_item(self, identifier: str, mode: str, ttl_hours: int, pages: str | None) -> dict:
+        """archive.org/details/<id>: read the item's best open file (see primary_sources)."""
+        if mode == "dynamic":
+            raise ValueError("Internet Archive items are read from their files; use mode auto or static.")
+        target = await self.primary.archive_read_target(identifier, prefer_pdf=pages is not None)
+        page = dict(await self._scrape(target["url"], "static", ttl_hours, pages=pages,
+                                       fallback_title=target["title"],
+                                       fallback_title_provenance="internet_archive_metadata"))
+        page["item_url"] = target["item_url"]
+        page["source_file"] = {"name": target["name"], "format": target["format"], "derived": target["derived"]}
+        for key in ("rights", "license_url"):
+            if target.get(key):
+                page[key] = target[key]
+        if target["derived"]:
+            page["warnings"] = [*page.get("warnings", []),
+                                "Text derived by the Internet Archive (usually OCR); it is not proofread."]
+        return page
 
     async def parse_document(self, url_or_path: str, pages: str | None = None) -> dict:
         """Read PDF/DOCX/EPUB from a public URL or the local inbox; archive the extracted text.
@@ -847,6 +873,23 @@ class CrawlerService:
         warning. combined_text joins every successful entry; failures list their reason.
         """
         return await CitationExporter(self.fetcher, self.scholarly, self.archive).export(identifiers, format)
+
+    async def search_primary_sources(
+        self, query: str, sources: list[str] | None = None, language: str | None = None,
+        year_from: int | None = None, year_to: int | None = None, limit: int = 10,
+    ) -> dict:
+        """Find primary sources and classic texts: Wikisource transcriptions and Internet Archive texts.
+
+        Separate from search_literature (scholarship about a text). sources: wikisource,
+        internet_archive (default both). language picks the Wikisource edition (zh, en, ko, ja,
+        de, fr, la, mul ...); without it the query's script decides (Han zh, Hangul ko, kana ja,
+        otherwise en) and notes say so. year_from/year_to filter Internet Archive only. limit is
+        per source (1-30). Read a result with scrape_url(read_url). Lending-only Archive books
+        are marked unavailable; rights are shown as each source gives them; Archive text is
+        often uncorrected OCR. A per-source status (rate_limited, cooling_down ...) is not
+        "no results".
+        """
+        return await self.primary.search(query, sources, language, year_from, year_to, limit)
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,
                             refresh: bool = False) -> dict:

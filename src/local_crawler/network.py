@@ -76,6 +76,29 @@ def proxy_environment_configured() -> bool:
     return any(os.environ.get(name, "").strip() for name in _PROXY_ENV_NAMES)
 
 
+# Hosts whose published bot policies ask for operator contact information in the User-Agent
+# (Wikimedia User-Agent policy and API rate limits; archive.org/developers/bots.html). The
+# optional CRAWLER_CONTACT is added only for these hosts and their subdomains.
+CONTACT_HOST_SUFFIXES = ("wikipedia.org", "wikisource.org", "wikimedia.org", "wikidata.org", "wiktionary.org",
+                         "wikiquote.org", "wikibooks.org", "wikiversity.org", "wikivoyage.org", "wikinews.org",
+                         "mediawiki.org", "archive.org")
+_CONTACT = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}"
+                      r"|https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%/-]*)?")
+
+
+def contact_user_agent(contact: str) -> str:
+    """The User-Agent with an operator-supplied contact (an email address or an https URL)."""
+    value = contact.strip() if isinstance(contact, str) else ""
+    if not 3 <= len(value) <= 200 or not _CONTACT.fullmatch(value):
+        raise ValueError("CRAWLER_CONTACT must be an email address or an https URL (at most 200 characters).")
+    return f"{USER_AGENT[:-1]}; {value})"
+
+
+def contact_host(host: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    return any(host == suffix or host.endswith("." + suffix) for suffix in CONTACT_HOST_SUFFIXES)
+
+
 def sec_user_agent(contact_email: str) -> str:
     """Build a declared SEC bot identity from an operator-supplied contact."""
     if not isinstance(contact_email, str):
@@ -374,6 +397,7 @@ class SafeFetcher:
         robots_ttl: float = 3600.0,
         max_redirects: int = 5,
         sec_contact_email: str = "",
+        operator_contact: str = "",
         max_pacing_wait: float = 30.0,
         pdf_max_bytes: int | None = None,
         pdf_timeout: float = 150.0,
@@ -397,6 +421,7 @@ class SafeFetcher:
         self.robots_ttl = robots_ttl
         self.max_redirects = max_redirects
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
+        self._contact_user_agent = contact_user_agent(operator_contact) if operator_contact else None
         self._resolver = resolver or _resolve
         self._transport = transport
         self._ssl_context = httpx.create_ssl_context(trust_env=False) if transport is None else None
@@ -507,6 +532,8 @@ class SafeFetcher:
             declared_agent = user_agent or self._sec_user_agent
             if not declared_agent:
                 raise CrawlerNetworkError("SEC requests require SEC_CONTACT_EMAIL.")
+        elif self._contact_user_agent and contact_host(original.host):
+            declared_agent = self._contact_user_agent
         address = await self._public_ip(url)
         state = self._host_state(original.host)
         state.users += 1

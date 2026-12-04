@@ -54,6 +54,9 @@ class Settings:
     core_api_key: str = field(default="", repr=False)
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
+    # Optional operator contact (email or https URL) added to the User-Agent for Wikimedia and
+    # archive.org only, as their bot policies ask; empty sends no contact anywhere.
+    crawler_contact: str = field(default="", repr=False)
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
     # Optional headless Chromium rendering for JavaScript pages; off unless CRAWLER_BROWSER=on.
     browser: bool = False
@@ -120,6 +123,15 @@ class Settings:
         return int(raw)
 
     @staticmethod
+    def _contact_from_env(raw: str) -> str:
+        value = raw.strip()
+        if value:
+            from .network import contact_user_agent
+
+            contact_user_agent(value)  # raises ValueError with the accepted forms
+        return value
+
+    @staticmethod
     def _browser_from_env(raw: str, name: str = "CRAWLER_BROWSER") -> bool:
         value = raw.strip().lower()
         if value in {"", "off", "0", "false", "no"}:
@@ -146,6 +158,7 @@ class Settings:
             core_api_key=os.getenv("CORE_API_KEY", "").strip(),
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
+            crawler_contact=cls._contact_from_env(os.getenv("CRAWLER_CONTACT", "")),
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
             browser=cls._browser_from_env(os.getenv("CRAWLER_BROWSER", "")),
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),

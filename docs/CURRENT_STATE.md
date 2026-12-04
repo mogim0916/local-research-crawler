@@ -5,7 +5,7 @@
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`, 버전 **0.3.0**. 코드 기준은 PR #1 병합 `c2a2162`; 이후 문서 변경은 Git 이력으로 확인한다.
-- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). v0.4 브랜치는 `explore_citations`·`export_citations`를 더해 19개다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
+- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). v0.4 브랜치는 `explore_citations`·`export_citations`·`search_primary_sources`를 더해 20개다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. 12-03 사용자 PC에서 PR #1 반영 후 ChatGPT의 `list_news_outlets` 실제 호출(30곳)을 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
@@ -110,6 +110,13 @@
 - **변경** — 새 도구 `export_citations`(CLI `export`, REST `/api/literature/export`): 식별자 최대 50개를 BibTeX·RIS·CSL-JSON·APA로 낸다. DOI(arXiv는 DataCite DOI)는 `doi.org` 콘텐츠 협상으로 등록 기관의 서지를 받고, 리디렉션은 HTTPS·443·등록 기관 호스트 목록 안에서만 따른다(`network.fetch_doi_citation`). 실패하거나 DOI가 없으면 OpenAlex 일괄 조회 1회나 보관 페이지 메타데이터로 직접 만들고 `generated_locally`로 표시한다. CSL-JSON은 초록·참고문헌 목록을 빼고, APA의 HTML 표시는 평문으로, URL 모양 BibTeX 키는 저자·연도 키로 바꾼다.
 - **검증** — ruff, pytest **2,152 pass·42 skip**, STDIO·루프백 HTTP 스모크(도구 19개) 통과. 시험용 프록시 fetcher로 실제 호출: DOI 3건+arXiv 1건이 APA 1.9초·BibTeX 0.5초에 모두 협상 성공. 크롤러 자체 연결로 하는 실제 호출과 Crossref 429 상황은 사용자 PC에서 확인이 필요하다.
 - **운영** — 새 도구이므로 배포 시 HTTP 서버 재시작 + ChatGPT Plugins Refresh가 필요하다. 운영 보관함은 읽기만 한다.
+
+## 2026-12-04 v0.4 Wave 4-2 1차 사료 (같은 브랜치)
+
+- **변경** — 새 도구 `search_primary_sources`(CLI `primary`, REST `/api/primary-sources`): 위키문헌 Action API 검색과 인터넷 아카이브 `advancedsearch.php`. `scrape_url("https://archive.org/details/<id>")`는 metadata API로 파일을 골라 읽는다(업로더 원본 텍스트 → 텍스트 PDF → EPUB → 파생 OCR 텍스트, 대출 전용·비공개·암호화 파일 제외). 선택 설정 `CRAWLER_CONTACT`(기본 비어 있음)는 Wikimedia·archive.org 요청의 User-Agent에만 붙는다.
+- **약관 확인(12-04, 근거는 `primary_sources.py` 머리말)** — 위키문헌 robots.txt는 `/w/`를 막지만 Wikimedia Robot policy가 Action API 이용 규칙을 따로 정해, OSF처럼 검색 호출 하나만 정확한 API 주소로 범위를 묶어 robots 예외로 보낸다. 본문은 정책 권고대로 `/wiki/제목`을 robots를 지키며 읽는다. 인터넷 아카이브는 robots가 허용하고 bots 안내가 자동 접근 조건(UA·429 준수)을 밝힌다. Project Gutenberg는 사이트 점검(503)으로 정책을 확인하지 못해, ctext는 자동 다운로드 금지와 기관 구독 API라서 넣지 않았다.
+- **검증** — ruff, pytest **2,177 pass·42 skip**, 스모크(도구 20개) 통과. 시험용 프록시 fetcher 실제 호출: 아카이브 "狂人日記" 0.6초 2건(제목 필드), Gutenberg 사본을 원본 `.txt`로 읽음, 라틴어 『Leviathan』(1670) 2.7초에 OCR 경고와 함께 읽음, "Imagined Communities"의 대출 전용 3건 표시. 위키문헌은 샌드박스 공용 IP에서 첫 요청부터 429라 `rate_limited`·쿨다운만 확인했다.
+- **남은 일** — 사용자 PC에서 `search_primary_sources("狂人日记", language="zh")` → 위키문헌 결과 → `scrape_url`로 편집 링크 없는 본문 확인. 429가 잦으면 `CRAWLER_CONTACT` 설정을 안내한다. Gutenberg 정책 재확인.
 
 ## 다음 작업
 

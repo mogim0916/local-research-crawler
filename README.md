@@ -85,6 +85,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 논문 식별자와 원문 후보 확인 | `resolve_paper` |
 | 한 논문의 참고문헌·인용한 논문(OpenAlex) | `explore_citations` |
 | 참고문헌 내보내기(BibTeX·RIS·CSL-JSON·APA) | `export_citations` |
+| 1차 사료·고전 원문 찾기(위키문헌·인터넷 아카이브) | `search_primary_sources` |
 | 선택한 논문 원문 읽기·보관 | `read_paper` |
 | 대학·언론·정부 사이트 발견 | `search_web` |
 | 기사 검색·선택적 본문 수집 | `search_news` |
@@ -101,6 +102,8 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 `explore_citations`는 DOI·OpenAlex ID·arXiv·PMID·정확한 제목으로 논문 하나를 찾아 참고문헌(`references`)과 그 논문을 인용한 글(`cited_by`)을 방향별 최대 50개, 인용 수나 연도순으로 돌려줍니다(CLI `citations`). 제목이 애매하면 `ambiguous`와 후보를, OpenAlex에 없으면 `not_indexed`를, 참고문헌 목록이 비어 있으면(책에서 흔함) `references_status: "none_listed"`를 실패와 구별해 보고합니다. 인용 관계는 OpenAlex 색인 그대로라 빠진 것이 있을 수 있습니다.
 
 `export_citations`는 DOI·arXiv·PMID·PMCID·OpenAlex ID·보관한 URL을 최대 50개 받아 BibTeX·RIS·CSL-JSON·APA로 돌려줍니다(CLI `export`). DOI가 있으면 등록 기관(Crossref·DataCite 등)이 DOI 콘텐츠 협상으로 만든 서지를 그대로 쓰고, 기관이 답하지 않거나 DOI가 없으면 저장된 메타데이터로 직접 만들어 `generated_locally`로 표시합니다. 직접 만든 항목은 권·호·쪽·대소문자를 원문과 대조해야 합니다. 서평으로 보이는 기록에는 경고가 붙고, BibTeX 키는 한 번 내보낼 때 겹치지 않게 바꿉니다.
+
+`search_primary_sources`는 연구 논문이 아니라 원전의 판본·전사본·스캔을 찾습니다(CLI `primary`). 위키문헌은 질의 문자로 언어판을 고르고(한자 zh, 한글 ko, 가나 ja, 그 밖 en; `language`로 바꿀 수 있음), 인터넷 아카이브는 텍스트 자료를 찾으며 한중일 문자 질의는 제목·저자 필드로 좁힙니다. 결과의 `read_url`을 `scrape_url`로 읽습니다. `archive.org/details/<id>`를 주면 항목의 파일 목록에서 업로더 원본 텍스트를 먼저, 없으면 아카이브가 만든 텍스트(대개 교정 안 된 OCR, 경고 표시)를 고릅니다. 대출 전용 책은 `unavailable: "lending_only"`로 표시하고 받지 않으며, `rights`는 자료원이 준 값 그대로입니다. 위키문헌 API는 연락처 없는 요청에 분당 한도가 낮아 `rate_limited`가 날 수 있습니다(결과 없음과 구별). Project Gutenberg(정책 페이지 점검 중)와 ctext(자동 다운로드 금지)는 넣지 않았습니다.
 
 `search_literature(foundational=true)`는 본 결과와 별도로, 상위 OpenAlex 결과 10개 가운데 둘 이상이 함께 인용한 기초 문헌을 최대 5편 붙입니다(`foundational`, `co_cited_by`; 추가 요청 2회 이내). 참고문헌 정보가 부족하면 억지로 채우지 않고 `foundational_status`로 알립니다. 서평으로 보이는 기록에는 `book_review`(전체 형식에서는 `likely_book_review`·`review_signals`)가 붙습니다. 메타데이터 신호일 뿐 본문을 읽은 판정이 아닙니다.
 
@@ -132,7 +135,7 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## 설정과 자료 이동
 
-`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `CRAWLER_CONTACT`(선택, 기본 비어 있음)에 이메일이나 https 주소를 넣으면 위키문헌·위키백과·archive.org 요청의 User-Agent에만 붙어 Wikimedia API 한도가 높아집니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
 
 `CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. PDF로 확인된 응답(`Content-Type`이 PDF이거나 본문 앞 1KiB에 `%PDF-`)만 별도의 `CRAWLER_MAX_PDF_DOWNLOAD_MB`(10–512, 기본 128)를 쓰고, 확인된 순간 한 번 더 긴 수신 시간을 받습니다. `CRAWLER_PROVIDER_TIMEOUT_S`(2–60, 기본 8)는 학술 자료원 하나의 검색 대기 상한입니다. 넘으면 그 자료원만 `timeout`으로 표시하고 나머지 결과를 돌려줍니다. 응답의 `sources[].seconds`로 자료원별 소요 시간을 확인할 수 있습니다. 키 없는 Semantic Scholar는 연속 429마다 쉬는 시간을 60초에서 두 배씩 늘립니다(최대 10분). `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
 
