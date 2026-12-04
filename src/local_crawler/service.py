@@ -781,7 +781,7 @@ class CrawlerService:
         self, query: str, sources: list[str] | None = None, limit: int = 10,
         year_from: int | None = None, year_to: int | None = None,
         open_access_only: bool = False, discipline: str = "auto", refresh: bool = False,
-        detail: Literal["compact", "full"] = "compact",
+        detail: Literal["compact", "full"] = "compact", foundational: bool | None = None,
     ) -> dict:
         """Find scholarly evidence across academic indexes for a research question.
 
@@ -803,13 +803,34 @@ class CrawlerService:
         full-text URL, an abstract snippet and sources; detail="full" returns
         everything. Failures are reported per source (never as empty results) with the
         routing reason. Use resolve_paper/read_paper for a chosen identifier. Metadata
-        is cached five minutes; refresh=True looks up again.
+        is cached five minutes; refresh=True looks up again. foundational=True adds a
+        separate list of up to 5 works co-cited by the top OpenAlex results (two extra
+        requests; empty with foundational_status when reference lists are too sparse).
+        book_review marks a likely book review (metadata signals only).
         """
         return await self.scholarly.search(
             query, sources=sources, limit=limit, year_from=year_from, year_to=year_to,
             open_access_only=open_access_only, discipline=discipline, refresh=refresh,
-            detail=detail,
+            detail=detail, foundational=foundational,
         )
+
+    async def explore_citations(
+        self, identifier: str, direction: Literal["references", "cited_by", "both"] = "both",
+        limit: int = 20, sort: Literal["cited_by_count", "year"] = "cited_by_count",
+        year_from: int | None = None, year_to: int | None = None,
+    ) -> dict:
+        """List one paper's references and the works citing it, from OpenAlex.
+
+        identifier is a DOI, OpenAlex W id, arXiv id, PMID/PMCID or an exact title; an
+        unclear title returns status "ambiguous" with candidates to choose from. limit
+        applies per direction (1-50); sort by cited_by_count or year. total_available
+        gives the full counts. status "not_indexed" means OpenAlex has no such work, and
+        references_status "none_listed" means it lists no references (common for books),
+        not a failure. Records use the compact search format. Citation links are as
+        indexed by OpenAlex and may be incomplete; full texts were not read.
+        """
+        return await self.scholarly.explore_citations(
+            identifier, direction=direction, limit=limit, sort=sort, year_from=year_from, year_to=year_to)
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,
                             refresh: bool = False) -> dict:

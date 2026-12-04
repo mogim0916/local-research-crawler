@@ -157,6 +157,35 @@ def test_genuine_papers_and_books_are_not_flagged(record):
     assert record["likely_book_review"] is False
 
 
+def test_reviews_typed_as_articles_are_caught_by_a_repeated_title():
+    """Shapes of a real OpenAlex search (2026-12-04): reviews typed "article", book author as co-author."""
+    title = "The Making of the English Working Class"
+    pool = [
+        rec(title + ".", authors=("Neil J. Smelser", "E. P. Thompson"), page_range="213-213",
+            abstract="Mr. Thompson has written a long book about the working class."),
+        rec(title, work_type="book-review", authors=("Bernard Semmel", "E. A. Thompson.")),
+        rec(title + ".", authors=("Reinhard Bendix", "E. P. Thompson"), page_range="605-605"),
+        rec(title + "?", authors=("Raymond F. Currie", "R. M. Hartwell"), page_range="633-643",
+            abstract="A long critical essay with its own argument."),
+        rec("The re-making of the English working class?", authors=("Marc W. Steinberg",),
+            page_range="173-197"),
+        rec(title, work_type="book", authors=("E. P. Thompson",)),
+    ]
+    annotate_book_reviews(pool)
+    flags = [(r["authors"][0], r["likely_book_review"]) for r in pool]
+    # Currie and Hartwell's 11-page essay is a review essay of the book: two strong title signals.
+    assert flags == [("Neil J. Smelser", True), ("Bernard Semmel", True), ("Reinhard Bendix", True),
+                     ("Raymond F. Currie", True), ("Marc W. Steinberg", False), ("E. P. Thompson", False)]
+    assert pool[0]["review_signals"] == ["same_title_book", "same_title_elsewhere", "short_journal_item"]
+    assert pool[3]["review_signals"] == ["same_title_book", "same_title_elsewhere"]
+
+
+def test_a_repeated_short_generic_title_is_not_a_review_signal():
+    pool = [rec("Deep learning", authors=(name,), page_range="1-2") for name in ("A One", "B Two", "C Three")]
+    annotate_book_reviews(pool)
+    assert not any(r["likely_book_review"] for r in pool)
+
+
 @pytest.mark.parametrize(("pages", "span"), [("680-685", 6), ("12", 1), ("e1234", None), ("x-ii", None),
                                              ("90-80", None), (None, None), ("105–106", 2)])
 def test_page_span(pages, span):

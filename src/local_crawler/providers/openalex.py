@@ -53,6 +53,11 @@ _SELECT = ",".join(
     )
 )
 _MAX_PER_PAGE = 100
+# OpenAlex rejects more than 100 OR-ed values in one filter ("Maximum number of values exceeded
+# for ids.openalex. Decrease values to 100 or below", checked 2026-12-04).
+MAX_FILTER_VALUES = 100
+_SORTS = {"cited_by_count": "cited_by_count:desc", "year": "publication_year:desc"}
+_REFERENCE_LIMIT = 2000
 
 
 def _text(value: Any, limit: int = 2000) -> str | None:
@@ -563,6 +568,136 @@ class OpenAlexProvider:
     @staticmethod
     async def _none() -> tuple[None, None]:
         return None, None
+
+    # ---------------------------------------------------------- citation graph (v0.4 W3-4/W3-5)
+
+    @staticmethod
+    def _work_ids(ids: Any) -> list[str]:
+        if isinstance(ids, (str, bytes)) or not isinstance(ids, (list, tuple)):
+            raise ValueError("ids must be a list of OpenAlex W identifiers.")
+        works = []
+        for value in ids:
+            work = _work_id(value)
+            if not work:
+                raise ValueError("ids must be OpenAlex W identifiers.")
+            if work not in works:
+                works.append(work)
+        if not 1 <= len(works) <= MAX_FILTER_VALUES:
+            raise ValueError(f"ids must hold 1 to {MAX_FILTER_VALUES} OpenAlex works.")
+        return works
+
+    @staticmethod
+    def _year_filters(year_from: int | None, year_to: int | None) -> list[str]:
+        filters = []
+        for year in (year_from, year_to):
+            if year is not None and (isinstance(year, bool) or not isinstance(year, int)
+                                     or not 1 <= year <= 9999):
+                raise ValueError("year bounds must be integers from 1 to 9999.")
+        if year_from is not None:
+            filters.append(f"from_publication_date:{year_from:04d}-01-01")
+        if year_to is not None:
+            filters.append(f"to_publication_date:{year_to:04d}-12-31")
+        return filters
+
+    async def _list(self, filters: list[str], *, per_page: int, sort: str | None,
+                    select: str = _SELECT) -> tuple[list[dict], int | None, dict | None]:
+        params = {"filter": ",".join(filters), "per_page": str(per_page), "select": select}
+        if sort:
+            params["sort"] = sort
+        api_url = f"{OPENALEX_WORKS_URL}?{urlencode(params)}"
+        payload, error = await self._fetch(api_url)
+        if error is not None:
+            return [], None, error
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            return [], None, self._envelope(warnings=["OpenAlex returned an invalid result structure."],
+                                            status="error")
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        count = meta.get("count") if type(meta.get("count")) is int and meta["count"] >= 0 else None
+        retrieved_at = datetime.now(UTC).isoformat()
+        if select != _SELECT:
+            return [item for item in payload["results"] if isinstance(item, dict)], count, None
+        records = [r for r in (_record(item, api_url, retrieved_at) for item in payload["results"]) if r]
+        return records, count, None
+
+    async def works_by_ids(self, ids: list[str], *, sort: str | None = None, limit: int | None = None,
+                           year_from: int | None = None, year_to: int | None = None) -> dict:
+        """Metadata of up to 100 works in one request (``ids.openalex`` OR filter).
+
+        ``sort`` is ``cited_by_count`` or ``year``; ``total_available`` counts the matching works.
+        """
+        works = self._work_ids(ids)
+        if sort is not None and sort not in _SORTS:
+            raise ValueError("sort must be cited_by_count or year.")
+        per_page = len(works) if limit is None else limit
+        if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= _MAX_PER_PAGE:
+            raise ValueError(f"limit must be an integer from 1 to {_MAX_PER_PAGE}.")
+        filters = ["ids.openalex:" + "|".join(works), *self._year_filters(year_from, year_to)]
+        records, count, error = await self._list(filters, per_page=per_page,
+                                                 sort=_SORTS.get(sort or "", None))
+        if error is not None:
+            return error
+        envelope = self._envelope(records)
+        envelope["total_available"] = count
+        return envelope
+
+    async def references_of(self, ids: list[str]) -> dict:
+        """The ``referenced_works`` lists of up to 100 works: ``{"references": {W: [W, ...]}}``."""
+        works = self._work_ids(ids)
+        items, _, error = await self._list(["ids.openalex:" + "|".join(works)], per_page=len(works),
+                                           sort=None, select="id,referenced_works")
+        if error is not None:
+            return {**error, "references": {}}
+        references: dict[str, list[str]] = {}
+        for item in items:
+            work = _work_id(item.get("id"))
+            listed = item.get("referenced_works")
+            if work in works and isinstance(listed, list):
+                references[work] = list(dict.fromkeys(
+                    ref for ref in (_work_id(value) for value in listed[:_REFERENCE_LIMIT]) if ref))
+        envelope = self._envelope()
+        envelope["references"] = references
+        return envelope
+
+    async def citing_works(self, work: str, *, limit: int = 20, sort: str = "cited_by_count",
+                           year_from: int | None = None, year_to: int | None = None) -> dict:
+        """Works whose reference lists include ``work`` (``cites:`` filter), with the total count."""
+        target = _work_id(work)
+        if not target:
+            raise ValueError("work must be an OpenAlex W identifier.")
+        if sort not in _SORTS:
+            raise ValueError("sort must be cited_by_count or year.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_PER_PAGE:
+            raise ValueError(f"limit must be an integer from 1 to {_MAX_PER_PAGE}.")
+        filters = [f"cites:{target}", *self._year_filters(year_from, year_to)]
+        records, count, error = await self._list(filters, per_page=limit, sort=_SORTS[sort])
+        if error is not None:
+            return error
+        envelope = self._envelope(records)
+        envelope["total_available"] = count
+        return envelope
+
+    async def work_with_references(self, target: str) -> dict:
+        """One work by ``W…``, ``doi:…``, ``pmid:…`` or ``pmcid:…`` with its reference list."""
+        if not isinstance(target, str) or not re.fullmatch(
+                r"(?:W[1-9][0-9]{0,19}|doi:10\.[0-9]{4,9}/\S{1,1000}|pmid:[1-9][0-9]{0,11}|pmcid:PMC[1-9][0-9]{0,11})",
+                target):
+            raise ValueError("target must be an OpenAlex W id or doi:, pmid: or pmcid: identifier.")
+        select = _SELECT + ",referenced_works,referenced_works_count"
+        api_url = f"{OPENALEX_WORKS_URL}/{quote(target, safe='')}?{urlencode({'select': select})}"
+        payload, error = await self._fetch(api_url, singleton=True)
+        if error is not None:
+            return error
+        record = _record(payload, api_url, datetime.now(UTC).isoformat())
+        if record is None:
+            return self._envelope(warnings=["OpenAlex returned an invalid work structure."], status="error")
+        listed = payload.get("referenced_works")
+        record["referenced_works"] = list(dict.fromkeys(
+            ref for ref in (_work_id(value) for value in (listed if isinstance(listed, list) else [])
+                            [:_REFERENCE_LIMIT]) if ref))
+        count = payload.get("referenced_works_count")
+        record["referenced_works_count"] = (count if type(count) is int and count >= 0
+                                            else len(record["referenced_works"]))
+        return self._envelope([record])
 
     async def resolve(self, identifier: str) -> dict:
         work, doi = _work_id(identifier), _doi(identifier)

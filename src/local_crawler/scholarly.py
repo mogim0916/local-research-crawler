@@ -710,6 +710,12 @@ _POOL_MAX = {"arxiv": 30, "crossref": 100, "openalex": 100, "europepmc": 100, "p
 _POOL_MAX_DEFAULT = 50
 _POOL_MIN = 25
 _CLASSICS = 10
+# v0.4 W3-4: works co-cited by the top OpenAlex results (docs/IMPROVEMENT_PLAN.md B2).
+FOUNDATIONAL_SEEDS = 10
+FOUNDATIONAL_MAX = 5
+FOUNDATIONAL_MIN_CO_CITED = 2
+_FOUNDATIONAL_BASIS = ("Works listed in the OpenAlex reference lists of at least two of the top "
+                       "OpenAlex results; not matched to the query, not filtered by year or access.")
 
 
 def _pool_size(limit: int, source: str) -> int:
@@ -1096,9 +1102,12 @@ class ScholarlySearch:
     async def search(self, query: str, sources: list[str] | None = None, limit: int = 10,
                      year_from: int | None = None, year_to: int | None = None,
                      open_access_only: bool = False, discipline: str = "auto",
-                     *, refresh: bool = False, detail: str = "full") -> dict:
+                     *, refresh: bool = False, detail: str = "full",
+                     foundational: bool | None = None) -> dict:
         if detail not in {"compact", "full"}:
             raise ValueError("detail must be 'compact' or 'full'.")
+        if foundational is not None and not isinstance(foundational, bool):
+            raise ValueError("foundational must be true, false or omitted.")
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 500:
             raise ValueError("query must contain 1 to 500 characters.")
         if any(ord(char) < 32 and not char.isspace() for char in query):
@@ -1130,7 +1139,223 @@ class ScholarlySearch:
         result = self._assemble(parts, limit, routing, year_from=year_from, year_to=year_to,
                                 open_access_only=open_access_only, exclude_components=True,
                                 query=query.strip(), v04=self._v04)
+        if self._v04 if foundational is None else foundational:
+            result.update(await self._foundational(result, routing))
         return ranking.compact_result(result) if detail == "compact" else result
+
+    async def _direct(self, source: str, operation: str, *args, **kwargs) -> tuple[dict | None, dict]:
+        """One provider call outside the search cache, bounded and reported like a search call."""
+        status = {"source": source, "operation": operation, "attempted": False}
+        provider = self.providers.get(source)
+        method = getattr(provider, operation, None)
+        if method is None:
+            status.update(status="unavailable", message=f"{source} does not support {operation}.")
+            return None, status
+        status["attempted"] = True
+        started = time.monotonic()
+        try:
+            seconds = getattr(self.settings, "provider_timeout_seconds", 60)
+            seconds = float(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else 60.0
+            response = await asyncio.wait_for(method(*args, **kwargs), timeout=seconds)
+        except asyncio.TimeoutError:
+            status.update(status="timeout", error_code="timeout")
+            return None, status
+        except ValueError:
+            raise
+        except Exception as exc:
+            status.update(status="error", error=self._safe_error(exc), error_type=type(exc).__name__)
+            return None, status
+        finally:
+            status["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        if not isinstance(response, dict):
+            status.update(status="error", error="Provider returned an invalid result envelope.")
+            return None, status
+        status["status"] = "error" if response.get("status") == "error" else "ok"
+        if response.get("warnings"):
+            status["warnings"] = [self._safe_error(ValueError(str(w))) for w in response["warnings"][:5]]
+        return response, status
+
+    async def _foundational(self, result: dict, routing: dict) -> dict:
+        """Up to five works co-cited by the top OpenAlex results, in a separate list (two requests at most)."""
+        out = {"foundational": [], "foundational_basis": _FOUNDATIONAL_BASIS}
+        if "openalex" not in routing["selected_sources"]:
+            return out | {"foundational_status": "unavailable",
+                          "foundational_note": "OpenAlex was not among the searched sources."}
+        seeds = [r["identifiers"]["openalex"] for r in result["results"]
+                 if (r.get("identifiers") or {}).get("openalex")][:FOUNDATIONAL_SEEDS]
+        known = {alias for r in result["results"]
+                 for alias in (r.get("identifier_aliases") or {}).get("openalex", [])
+                 + [(r.get("identifiers") or {}).get("openalex")] if alias}
+        if len(seeds) < FOUNDATIONAL_MIN_CO_CITED:
+            return out | {"foundational_status": "insufficient_references",
+                          "foundational_note": "Fewer than two results carry an OpenAlex id."}
+        response, status = await self._direct("openalex", "references_of", seeds)
+        out["foundational_sources"] = [status]
+        if response is None or status["status"] != "ok":
+            return out | {"foundational_status": "error"}
+        references = response.get("references") or {}
+        listing = [refs for refs in references.values() if refs]
+        if len(listing) < FOUNDATIONAL_MIN_CO_CITED:
+            # Book-centred fields often have no reference lists in OpenAlex; nothing is invented.
+            return out | {"foundational_status": "insufficient_references", "foundational_seed_count": len(seeds),
+                          "foundational_note": f"Only {len(listing)} of {len(seeds)} top OpenAlex results "
+                                               "list references."}
+        counts: dict[str, int] = {}
+        for refs in listing:
+            for ref in refs:
+                counts[ref] = counts.get(ref, 0) + 1
+        order = {ref: index for index, ref in enumerate(counts)}
+        chosen = sorted((ref for ref, n in counts.items()
+                         if n >= FOUNDATIONAL_MIN_CO_CITED and ref not in known),
+                        key=lambda ref: (-counts[ref], order[ref]))[:FOUNDATIONAL_MAX]
+        out["foundational_seed_count"] = len(seeds)
+        if not chosen:
+            return out | {"foundational_status": "no_shared_references",
+                          "foundational_note": "No work outside the results is cited by two or more of them."}
+        response, status = await self._direct("openalex", "works_by_ids", chosen)
+        out["foundational_sources"].append(status)
+        if response is None or status["status"] != "ok":
+            return out | {"foundational_status": "error"}
+        records = []
+        for raw in response.get("results") or []:
+            try:
+                record = _normalize_record(raw, "openalex")
+            except (ValueError, TypeError, AttributeError):
+                continue
+            record["co_cited_by"] = counts.get(record["identifiers"].get("openalex"), 0)
+            for internal in ("_rank_group",):
+                record.pop(internal, None)
+            records.append(record)
+        annotate_book_reviews(records)
+        records.sort(key=lambda r: (-r["co_cited_by"], order.get(r["identifiers"].get("openalex"), 0)))
+        return out | {"foundational": records, "foundational_status": "ok"}
+
+    async def explore_citations(self, identifier: str, direction: str = "both", limit: int = 20,
+                                sort: str = "cited_by_count", year_from: int | None = None,
+                                year_to: int | None = None) -> dict:
+        """References and citing works of one paper from OpenAlex (v0.4 W3-5)."""
+        if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 500:
+            raise ValueError("identifier must contain 1 to 500 characters.")
+        if any(ord(char) < 32 for char in identifier):
+            raise ValueError("identifier contains control characters.")
+        if direction not in {"references", "cited_by", "both"}:
+            raise ValueError("direction must be references, cited_by or both.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            raise ValueError("limit must be an integer between 1 and 50.")
+        if sort not in {"cited_by_count", "year"}:
+            raise ValueError("sort must be cited_by_count or year.")
+        for name, year in (("year_from", year_from), ("year_to", year_to)):
+            if year is not None and (isinstance(year, bool) or not isinstance(year, int)
+                                     or not 1000 <= year <= datetime.now(timezone.utc).year + 1):
+                raise ValueError(f"{name} must be a valid publication year.")
+        if year_from is not None and year_to is not None and year_from > year_to:
+            raise ValueError("year_from must not be later than year_to.")
+        identifier = identifier.strip()
+        out: dict[str, Any] = {"identifier": identifier, "direction": direction, "sort": sort,
+                               "sources": [], "warnings": [],
+                               "note": "OpenAlex citation links as indexed; they can be incomplete, "
+                                       "especially for books and older work. Metadata only."}
+        target, candidates = await self._citation_target(identifier, out)
+        if target is None:
+            if candidates is not None:
+                out.update(status="ambiguous", candidates=candidates,
+                           hint="Call again with the DOI or OpenAlex id of the intended work.")
+            return out
+        response, status = await self._direct("openalex", "work_with_references", target)
+        out["sources"].append(status)
+        if response is None or status["status"] != "ok":
+            out["status"] = "error"
+            return out
+        if not response.get("results"):
+            out["status"] = "not_indexed"
+            out["warnings"].append("OpenAlex has no work for this identifier.")
+            return out
+        seed_raw = response["results"][0]
+        listed = list(seed_raw.pop("referenced_works", None) or [])
+        listed_count = seed_raw.pop("referenced_works_count", len(listed))
+        seed = _normalize_record(seed_raw, "openalex")
+        work_id = seed["identifiers"]["openalex"]
+        years = {"year_from": year_from, "year_to": year_to}
+        calls = {}
+        if direction in {"references", "both"} and listed:
+            ids = listed[:100]
+            calls["references"] = self._direct("openalex", "works_by_ids", ids, sort=sort,
+                                               limit=min(limit, len(ids)), **years)
+            if len(listed) > 100:
+                out["warnings"].append(f"References were ranked among the first 100 of {len(listed)} listed.")
+        if direction in {"cited_by", "both"}:
+            calls["cited_by"] = self._direct("openalex", "citing_works", work_id, limit=limit, sort=sort, **years)
+        answers = dict(zip(calls, await asyncio.gather(*calls.values())))
+        pool, totals, failed = [seed], {}, 0
+        if direction in {"references", "both"}:
+            totals["references"] = listed_count
+            out["references"] = []
+            if not listed:
+                out["references_status"] = "none_listed"
+        if direction in {"cited_by", "both"}:
+            out["cited_by"] = []
+        for name, (answer, call_status) in answers.items():
+            call_status["direction"] = name
+            out["sources"].append(call_status)
+            if answer is None or call_status["status"] != "ok":
+                failed += 1
+                out[f"{name}_status"] = "error"
+                continue
+            records = []
+            for raw in answer.get("results") or []:
+                try:
+                    records.append(_normalize_record(raw, "openalex"))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+            pool.extend(records)
+            out[name] = records
+            if name == "cited_by":
+                totals["cited_by"] = answer.get("total_available")
+        annotate_book_reviews(pool)
+        for name in ("references", "cited_by"):
+            if name in out:
+                out[name] = [ranking.compact_record(r) for r in out[name]]
+        out["seed"] = ranking.compact_record(seed) | {"references_listed": listed_count}
+        out["total_available"] = totals
+        out["status"] = ("error" if calls and failed == len(calls) else "partial" if failed else "ok")
+        return out
+
+    async def _citation_target(self, identifier: str, out: dict) -> tuple[str | None, list | None]:
+        """The OpenAlex lookup key for an identifier, or (None, candidates) for an unclear title."""
+        try:
+            normalized = normalize_identifier(identifier)
+        except ValueError:
+            normalized = None
+        if normalized:
+            kind, value = normalized.split(":", 1)
+            if kind == "openalex":
+                return value, None
+            if kind in {"doi", "pmid", "pmcid"}:
+                return f"{kind}:{value}", None
+            if kind == "arxiv":  # arXiv DOIs name the work without a version
+                return "doi:10.48550/arxiv." + re.sub(r"v[1-9]\d*$", "", value).lower(), None
+            out.update(status="unsupported", warnings=[f"OpenAlex cannot look up {kind} identifiers."])
+            return None, None
+        if identifier.startswith(("http://", "https://")):
+            out.update(status="unsupported",
+                       warnings=["Unknown URLs are not fetched; give a DOI, OpenAlex id or title."])
+            return None, None
+        found = await self.search(identifier, sources=["openalex"], limit=5, foundational=False)
+        out["sources"].extend(found["sources"])
+        candidates = [r for r in found["results"] if (r.get("identifiers") or {}).get("openalex")]
+        key = _metadata_text_key(ranking.fold(identifier))
+        exact = [r for r in candidates if _metadata_text_key(ranking.fold(r["title"])) == key]
+        if len(exact) > 1:
+            exact = [r for r in exact if not r.get("likely_book_review")] or exact
+        if len(exact) == 1:
+            out["resolved_by"] = "exact title match in OpenAlex search"
+            return exact[0]["identifiers"]["openalex"], None
+        if not candidates:
+            out["status"] = "error" if found["status"] == "error" else "not_indexed"
+            if out["status"] == "not_indexed":
+                out["warnings"].append("OpenAlex search found no work for this title.")
+            return None, None
+        return None, [ranking.compact_record(r) for r in candidates]
 
     async def resolve(self, identifier: str, sources: list[str] | None = None,
                       *, refresh: bool = False) -> dict:

@@ -559,6 +559,13 @@ def compact_result(result: Mapping[str, Any]) -> dict:
            "note": "Metadata only; full text has not been read. Use resolve_paper/read_paper on an identifier."}
     if len(result.get("warnings") or []) > 8:
         out["warnings_omitted"] = len(result["warnings"]) - 8
+    if "foundational_status" in result:
+        out["foundational_status"] = result["foundational_status"]
+        out["foundational"] = [dict(compact_record(r), co_cited_by=r.get("co_cited_by"))
+                               for r in result.get("foundational") or []]
+        for field in ("foundational_note", "foundational_basis"):
+            if result.get(field):
+                out[field] = result[field]
     return out
 
 

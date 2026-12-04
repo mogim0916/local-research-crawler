@@ -1,0 +1,229 @@
+{
+ "seed": {
+  "id": "https://openalex.org/W1000000001",
+  "doi": "https://doi.org/10.5555/synthetic.seed",
+  "title": "Layered representations in synthetic networks",
+  "display_name": "Layered representations in synthetic networks",
+  "type": "article",
+  "publication_year": 2015,
+  "publication_date": "2015-05-01",
+  "cited_by_count": 1200,
+  "biblio": {
+   "volume": "7",
+   "issue": "2",
+   "first_page": "436",
+   "last_page": "444"
+  },
+  "authorships": [
+   {
+    "author": {
+     "display_name": "Ada Example"
+    }
+   },
+   {
+    "author": {
+     "display_name": "Lin Sample"
+    }
+   }
+  ],
+  "primary_location": {
+   "landing_page_url": "https://publisher.example/W1000000001",
+   "source": {
+    "display_name": "Synthetic Journal"
+   }
+  },
+  "open_access": {
+   "is_oa": false
+  },
+  "locations": [],
+  "referenced_works": [
+   "https://openalex.org/W1000000011",
+   "https://openalex.org/W1000000012",
+   "https://openalex.org/W1000000013"
+  ],
+  "referenced_works_count": 3
+ },
+ "references": {
+  "meta": {
+   "count": 3,
+   "page": 1,
+   "per_page": 3
+  },
+  "results": [
+   {
+    "id": "https://openalex.org/W1000000012",
+    "doi": "https://doi.org/10.5555/synthetic.ref2",
+    "title": "Backward error signals in layered models",
+    "display_name": "Backward error signals in layered models",
+    "type": "article",
+    "publication_year": 1986,
+    "publication_date": "1986-05-01",
+    "cited_by_count": 900,
+    "biblio": {
+     "volume": "7",
+     "issue": "2",
+     "first_page": "1",
+     "last_page": "12"
+    },
+    "authorships": [
+     {
+      "author": {
+       "display_name": "Synthetic Author"
+      }
+     }
+    ],
+    "primary_location": {
+     "landing_page_url": "https://publisher.example/W1000000012",
+     "source": {
+      "display_name": "Synthetic Journal"
+     }
+    },
+    "open_access": {
+     "is_oa": false
+    },
+    "locations": []
+   },
+   {
+    "id": "https://openalex.org/W1000000011",
+    "doi": null,
+    "title": "A learning rule for associative memory",
+    "display_name": "A learning rule for associative memory",
+    "type": "article",
+    "publication_year": 1982,
+    "publication_date": "1982-05-01",
+    "cited_by_count": 400,
+    "biblio": {
+     "volume": "7",
+     "issue": "2",
+     "first_page": "1",
+     "last_page": "12"
+    },
+    "authorships": [
+     {
+      "author": {
+       "display_name": "Synthetic Author"
+      }
+     }
+    ],
+    "primary_location": {
+     "landing_page_url": "https://publisher.example/W1000000011",
+     "source": {
+      "display_name": "Synthetic Journal"
+     }
+    },
+    "open_access": {
+     "is_oa": false
+    },
+    "locations": []
+   },
+   {
+    "id": "https://openalex.org/W1000000013",
+    "doi": null,
+    "title": "Synthetic Networks: A Review",
+    "display_name": "Synthetic Networks: A Review",
+    "type": "article",
+    "publication_year": 1990,
+    "publication_date": "1990-05-01",
+    "cited_by_count": 30,
+    "biblio": {
+     "volume": "7",
+     "issue": "2",
+     "first_page": "88",
+     "last_page": "89"
+    },
+    "authorships": [
+     {
+      "author": {
+       "display_name": "Other Reviewer"
+      }
+     }
+    ],
+    "primary_location": {
+     "landing_page_url": "https://publisher.example/W1000000013",
+     "source": {
+      "display_name": "Synthetic Journal"
+     }
+    },
+    "open_access": {
+     "is_oa": false
+    },
+    "locations": []
+   }
+  ]
+ },
+ "cited_by": {
+  "meta": {
+   "count": 1200,
+   "page": 1,
+   "per_page": 2
+  },
+  "results": [
+   {
+    "id": "https://openalex.org/W1000000021",
+    "doi": "https://doi.org/10.5555/synthetic.cite1",
+    "title": "Physics with layered networks",
+    "display_name": "Physics with layered networks",
+    "type": "article",
+    "publication_year": 2019,
+    "publication_date": "2019-05-01",
+    "cited_by_count": 800,
+    "biblio": {
+     "volume": "7",
+     "issue": "2",
+     "first_page": "1",
+     "last_page": "12"
+    },
+    "authorships": [
+     {
+      "author": {
+       "display_name": "Synthetic Author"
+      }
+     }
+    ],
+    "primary_location": {
+     "landing_page_url": "https://publisher.example/W1000000021",
+     "source": {
+      "display_name": "Synthetic Journal"
+     }
+    },
+    "open_access": {
+     "is_oa": false
+    },
+    "locations": []
+   },
+   {
+    "id": "https://openalex.org/W1000000022",
+    "doi": null,
+    "title": "Playing board games with layered networks",
+    "display_name": "Playing board games with layered networks",
+    "type": "article",
+    "publication_year": 2016,
+    "publication_date": "2016-05-01",
+    "cited_by_count": 700,
+    "biblio": {
+     "volume": "7",
+     "issue": "2",
+     "first_page": "1",
+     "last_page": "12"
+    },
+    "authorships": [
+     {
+      "author": {
+       "display_name": "Synthetic Author"
+      }
+     }
+    ],
+    "primary_location": {
+     "landing_page_url": "https://publisher.example/W1000000022",
+     "source": {
+      "display_name": "Synthetic Journal"
+     }
+    },
+    "open_access": {
+     "is_oa": false
+    },
+    "locations": []
+   }
+  ]
+ }
+}

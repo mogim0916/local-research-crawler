@@ -22,7 +22,7 @@ HTML 요약 속 script)를 재현하는 용도로만 사용한다.
 
 ## 학술 API 응답 fixture (`scholarly_apis/`)
 
-Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 모두 합성한 문구이며 실제 논문이나
+Semantic Scholar·ERIC·KCI provider와 OpenAlex 인용 조회 시험용이다. 본문·제목·초록은 모두 합성한 문구이며 실제 논문이나
 저자의 텍스트를 복사하지 않았다. 응답 구조와 오류 형식은 2026-12-03에 실제 호출·공식 명세로 확인했다.
 
 | 파일 | 형식 근거 |
@@ -33,6 +33,7 @@ Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 
 | `eric_syntax_error.json` | 괄호가 닫히지 않은 질의에 대한 실제 응답(HTTP 200, `error` 객체)을 줄인 것 |
 | `kci_invalid_key.xml` | 미등록 키 요청에 대한 실제 응답(`key`는 REDACTED로 바꿈) |
 | `kci_search.xml`, `kci_detail.xml`, `kci_empty.xml` | **키가 없어 성공 응답을 직접 받지 못했다.** KCI Open API 명세서(`openDataView.kci` 번호 1·21)의 요소·속성 이름으로 합성했으며 실제 응답과의 차이는 키 확보 후 확인해야 한다 |
+| `openalex_citations.json` | 2026-12-04 실제 `GET /works/doi:...?select=...,referenced_works,referenced_works_count`, `/works?filter=ids.openalex:W..\|W..`(값 101개는 HTTP 400 "Decrease values to 100 or below"), `/works?filter=cites:W...&sort=cited_by_count:desc` 응답의 필드 구성(`meta.count`, `biblio`, `referenced_works`)을 따랐다. ID·제목·저자·수치는 합성 |
 
 KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시험용이며 재배포 대상이 아니다.
 
