@@ -17,6 +17,8 @@
 | HTML 본문·제목·날짜·자료원 | `extraction.py`, `source_*.py`, `sources.py` | `test_extraction.py`, `test_source_*.py`, `test_sources.py` |
 | JATS 목록·표·인용·그림 참조 | `jats.py` | `test_jats*.py` |
 | PDF·DOCX 누락·글리프 | `documents.py` | `test_documents.py`, `test_pdf_*.py`, `test_docx_source_quality.py` |
+| 긴 PDF 창·보관 병합·원본 캐시 | `documents.py`, `longdoc.py`, `service.py`, `archive.py` | `test_pdf_windows.py`, `test_long_documents.py` |
+| EPUB·OCR | `documents.py`, `ocr.py` | `test_epub.py`, `test_ocr.py` |
 | 저장·FTS·import | `archive.py` | `test_archive.py`, `test_persistent_*import*.py` |
 | 응답 구간·필드·경고 | `response_projection.py`, `service.py` | `test_response_projection.py`, `test_archive_response_transports.py` |
 | 품질 보류 적용 | `review_registry.py`, `reviewed_extractions.json`, `corpus_review_overlay.py` | `test_corpus_review_overlay.py` |
@@ -39,6 +41,7 @@
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.
 - 정리는 참조·실제 경로·사용 여부를 확인한 재생성 가능 항목에 한정하고, 계획과 실제 삭제를 구별한다.
+- `raw-cache/`(긴 PDF 원본 캐시)는 재생성 가능한 임시 사본이다. 크롤러가 크기·기간에 따라 자기 해시 이름 파일만 지운다. 원문 증거는 보관 레코드와 그 `source_sha256`이 맡는다.
 
 ## DB와 운영 경계
 

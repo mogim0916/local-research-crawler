@@ -124,11 +124,30 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 `.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
 
-`CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. 큰 PDF를 읽을 때만 늘리세요. `CRAWLER_PROVIDER_TIMEOUT_S`(2–60, 기본 8)는 학술 자료원 하나의 검색 대기 상한입니다. 넘으면 그 자료원만 `timeout`으로 표시하고 나머지 결과를 돌려줍니다. 응답의 `sources[].seconds`로 자료원별 소요 시간을 확인할 수 있습니다. 키 없는 Semantic Scholar는 연속 429마다 쉬는 시간을 60초에서 두 배씩 늘립니다(최대 10분). `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
+`CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. PDF로 확인된 응답(`Content-Type`이 PDF이거나 본문 앞 1KiB에 `%PDF-`)만 별도의 `CRAWLER_MAX_PDF_DOWNLOAD_MB`(10–512, 기본 128)를 쓰고, 확인된 순간 한 번 더 긴 수신 시간을 받습니다. `CRAWLER_PROVIDER_TIMEOUT_S`(2–60, 기본 8)는 학술 자료원 하나의 검색 대기 상한입니다. 넘으면 그 자료원만 `timeout`으로 표시하고 나머지 결과를 돌려줍니다. 응답의 `sources[].seconds`로 자료원별 소요 시간을 확인할 수 있습니다. 키 없는 Semantic Scholar는 연속 429마다 쉬는 시간을 60초에서 두 배씩 늘립니다(최대 10분). `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
 
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
 인증값, `data/`, `inbox/`, `.tools/`, 대량 연구 산출물은 Git에서 제외합니다. 원래 개발 PC의 상세 연구 기록은 로컬에 남겨 두었습니다. 패키지의 자료원 카탈로그와 검토 판정 JSON은 프로그램에 포함됩니다. 여기에 있는 과거 증거 경로는 참고 기록이며 새 PC에서 같은 원문 파일이 존재한다는 뜻은 아닙니다.
+
+## 긴 PDF·EPUB·스캔 문서
+
+- **긴 PDF는 쪽 창으로 읽습니다.** 한 번에 최대 300쪽(`CRAWLER_PDF_WINDOW_PAGES`, 25–300)이며 문서 전체 상한은 `CRAWLER_MAX_PDF_PAGES`(300–5000, 기본 2000)입니다. `scrape_url`·`parse_document`·`read_paper`에 `pages="301-600"`(또는 `"301"`, `"301-"`)을 주고, 결과의 `next_pages`를 따라 이어 읽습니다. 창보다 넓은 범위는 한 창으로 줄여 읽습니다.
+  - 결과에는 `page_count`, `page_window`, `next_pages`(없으면 끝까지 읽음), `complete`(요청한 창을 끝까지 처리했는지), `failed_pages`가 있습니다. 쪽 제목은 원본 PDF의 절대 쪽 번호(`## Page 301`)입니다.
+  - 창마다 스트림·출력·양식 예산과 시간 예산(`CRAWLER_PDF_WINDOW_SECONDS`, 10–600, 기본 120)을 새로 씁니다. 예산을 넘으면 그 쪽에서 멈추고 `truncated_reason`을 표시하며 `next_pages`는 멈춘 쪽부터 시작합니다. 한 쪽이 실패하면 그 쪽만 `failed_pages`에 적고 계속하며, 실패가 많으면 `many_failed_pages`로 검토 필요를 표시합니다. 300쪽 이하 문서를 `pages` 없이 읽을 때는 예전처럼 문서 전체 기준으로 판정합니다.
+  - 같은 URL의 창들은 **보관 레코드 하나**에 쪽 순서대로 합쳐집니다. 이미 저장된 쪽은 새로 읽은 쪽으로 바꾸지 않습니다. PDF의 SHA-256이 저장된 창과 다르면 합치지 않고 `archive.reason: "source_changed"`로 알려 주며, `ttl_hours=0`으로 다시 읽으면 새 판으로 바꿉니다. `read_archive(url, page=N)`은 N쪽 제목으로 바로 이동하고, 아직 읽지 않은 쪽이면 읽을 `pages` 범위를 알려 줍니다. `search_archive` 결과에는 `stored_pages`(예: `1-600 of 912`)가 붙습니다.
+  - 긴 PDF의 원본은 다음 창을 위해 `raw-cache/`(기본 DB 옆, `CRAWLER_RAW_CACHE_DIR`)에 보관합니다. 크기 `CRAWLER_RAW_CACHE_MB`(0–8192, 기본 1024, 0이면 끔)와 기간 `CRAWLER_RAW_CACHE_TTL_H`(1–720, 기본 24)를 넘으면 오래된 것부터 지웁니다. 다시 쓸 때 SHA-256을 확인하며, 이 캐시는 재생성 가능한 임시 사본이지 증거 보관이 아닙니다.
+- **EPUB**(공개 도서에 흔한 형식)을 읽습니다. spine 순서대로 장을 `## Chapter N: 제목`으로 이어 붙이며 이미지·스타일·각주 위치는 재현하지 않습니다. ZIP 항목 수·해제 크기·압축비·경로·암호화를 먼저 검사하고 DRM 도서는 거부합니다. EPUB은 한 번에 전체를 읽습니다(`pages`는 PDF 전용, 최대 800만 자).
+- **스캔 PDF OCR은 선택 기능이며 기본 꺼짐입니다.** 텍스트 층이 빈 쪽만 그림으로 그려 Tesseract로 읽습니다. OCR 글자는 교정하지 않으므로 숫자·부정어·수식이 틀릴 수 있고, 창의 절반 이상이 OCR이면 `ocr_text`로 검토 필요를 표시합니다.
+
+```text
+python -m pip install -e ".[ocr]"     # pypdfium2 + pytesseract
+CRAWLER_OCR=on                        # .env: 켜기 (기본 off)
+CRAWLER_OCR_LANGS=eng+kor+chi_sim     # 설치한 Tesseract 언어 데이터 이름
+python -m local_crawler doctor        # "ocr"에 패키지·실행 파일·버전·언어 표시
+```
+
+Tesseract 실행 파일과 언어 데이터는 따로 설치합니다([Tesseract 설치 안내](https://tesseract-ocr.github.io/tessdoc/Installation.html)). PATH에 없으면 `CRAWLER_TESSERACT_PATH`에 실행 파일 경로를 적습니다. 창당 OCR 쪽 수는 `CRAWLER_OCR_MAX_PAGES`(1–300, 기본 50), 해상도는 `CRAWLER_OCR_DPI`(150–400, 기본 300)입니다.
 
 ## JavaScript 페이지 렌더링 (선택, 기본 꺼짐)
 
@@ -161,6 +180,6 @@ GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 
 
 ## 추출의 한계
 
-HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
+HTML·PDF·DOCX·EPUB·JATS·텍스트를 지원합니다. 스캔 PDF OCR은 위 선택 기능을 켠 경우에만 동작합니다. 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
 
 확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.
