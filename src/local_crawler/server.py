@@ -21,6 +21,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
+from .archive_maintenance import archive_lease, reindex_archive
 from .browser import browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
@@ -78,7 +79,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
     @asynccontextmanager
     async def lifespan(_):
         try:
-            yield {}
+            with archive_lease(service.settings.db_path):
+                yield {}
         finally:
             await service.aclose()
 
@@ -547,6 +549,14 @@ def main() -> None:
     search = commands.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
+    archive = commands.add_parser("archive", help="Explicit offline archive maintenance")
+    maintenance = archive.add_subparsers(dest="archive_command", required=True)
+    reindex = maintenance.add_parser("reindex", help="Build or remove the optional trigram index")
+    reindex.add_argument("--db", type=Path, required=True, help="Path to an existing archive database")
+    reindex.add_argument("--remove", action="store_true", help="Remove the trigram index")
+    reindex_mode = reindex.add_mutually_exclusive_group()
+    reindex_mode.add_argument("--dry-run", action="store_true", help="Inspect without writing (default)")
+    reindex_mode.add_argument("--apply", action="store_true", help="Back up the database and apply the index change")
     read = commands.add_parser("read")
     read.add_argument("url")
     read.add_argument("--offset", type=int, default=0)
@@ -561,6 +571,15 @@ def main() -> None:
     args = parser.parse_args()
     if args.project_dir:
         os.chdir(args.project_dir.resolve())
+    if args.command == "archive":
+        import sqlite3
+
+        try:
+            result = reindex_archive(args.db, apply=args.apply, remove=args.remove)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.exit(1, f"Archive maintenance failed: {exc}\n")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     settings = Settings.from_env()
     try:
         if args.command == "doctor":

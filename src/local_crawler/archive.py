@@ -25,6 +25,8 @@ _INSERT_FTS = "INSERT INTO archive_fts (url, title, markdown) VALUES (?, ?, ?)"
 
 
 _HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
+_CJK = re.compile(r"[\u1100-\u11ff\u3130-\u318f\u3040-\u30ff\u3400-\u9fff"
+                  r"\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff66-\uff9f\U00020000-\U000323af]")
 
 
 def _allows_prefix(term: str) -> bool:
@@ -390,16 +392,28 @@ class Archive:
                     expression = " AND ".join(f'"{stem}"*' if stem else phrase
                                               for stem, phrase in zip(stems, quoted))
                     results = self._search_rows(connection, expression, limit, (), "stem_prefix")
+            if not results and all(len(term) >= 3 for term in terms) and any(_CJK.search(term) for term in terms):
+                from .archive_maintenance import has_trigram
+
+                if has_trigram(connection):
+                    try:
+                        results = self._search_rows(connection, " AND ".join(quoted), limit, (), "trigram")
+                    except sqlite3.OperationalError as exc:
+                        if "no such tokenizer: trigram" not in str(exc).lower():
+                            raise
         return results
 
     @staticmethod
     def _search_rows(connection, expression, limit, exclude_urls, match):
-        # Infix matches inside Korean compounds (`전전두피질` within
-        # `복내측전전두피질`) are intentionally out of scope: they would need a
-        # trigram index and a migration of the operator's live archive.
+        # Table identifiers and join keys come from this fixed pair of indexes.
+        trigram = match == "trigram"
+        table = "archive_trigram" if trigram else "archive_fts"
+        key = "rowid" if trigram else "url"
+        weights = "5.0, 1.0" if trigram else "0.0, 5.0, 1.0"
+        body_column = 1 if trigram else 2
         exclusion = ""
         if exclude_urls:
-            exclusion = f"AND archive_fts.url NOT IN ({','.join('?' * len(exclude_urls))})"
+            exclusion = f"AND p.url NOT IN ({','.join('?' * len(exclude_urls))})"
         rows = connection.execute(
             f"""
             SELECT p.url, p.title, p.published_at, p.engine,
@@ -407,11 +421,11 @@ class Archive:
                 json_extract(p.payload, '$.quality') AS quality_json,
                 json_extract(p.payload, '$.warnings') AS warnings_json,
                 json_extract(p.payload, '$.stored_pages') AS stored_pages,
-                snippet(archive_fts, 2, '[', ']', '…', 32) AS excerpt
-            FROM archive_fts
-            JOIN archive_pages AS p ON p.url = archive_fts.url
-            WHERE archive_fts MATCH ? {exclusion}
-            ORDER BY bm25(archive_fts, 0.0, 5.0, 1.0), p.url
+                snippet({table}, {body_column}, '[', ']', '…', 32) AS excerpt
+            FROM {table}
+            JOIN archive_pages AS p ON p.{key} = {table}.{key}
+            WHERE {table} MATCH ? {exclusion}
+            ORDER BY bm25({table}, {weights}), p.url
             LIMIT ?
             """,
             (expression, *exclude_urls, limit),
