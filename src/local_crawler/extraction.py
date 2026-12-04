@@ -306,6 +306,10 @@ def _check_interstitial(root, url: str) -> None:
     denied_title = title.strip(" .!…") in {"access denied", "attention required! | cloudflare"}
     if (challenge and challenge_title) or (denied_title and len(visible) < 2000):
         raise ExtractionError("Recognized bot challenge/access-denied page; no article was extracted.")
+    # Anubis proof-of-work check (seen on www.erudit.org, 2026-12-04, for article HTML and PDF links).
+    # It asks the browser to compute a challenge; the crawler never does that.
+    if root.xpath('//script[@id="anubis_challenge"]|//script[contains(@src,"/.within.website/x/cmd/anubis/")]'):
+        raise ExtractionError("Recognized bot challenge (Anubis proof-of-work) page; no article was extracted.")
     has_password = bool(root.xpath('//input[translate(@type,"PASSWORD","password")="password"]'))
     login_title = any(term in title for term in ("sign in", "log in", "login", "로그인"))
     substantive = root.xpath("//article")

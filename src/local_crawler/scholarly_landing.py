@@ -417,6 +417,28 @@ def _bristol_chapter(root, url):
     }
 
 
+def _zenodo(root, url, record_id):
+    """Zenodo record page (zenodo.org/records/<id>, checked 2026-12-04).
+
+    The page holds the description (#description) and a file table (#record-files); robots.txt
+    disallows /api and /search but not /records/<id>/files/. A file counts only when
+    citation_pdf_url names this record's PDF on the same origin and the file table links it.
+    """
+    description = _one(root, '//main//section[@id="description"]')
+    files = _one(root, '//main//section[@id="record-files"]')
+    if description is None or files is None:
+        return None
+    pattern = re.compile(rf"/records/{record_id}/files/[^/]+\.pdf", re.IGNORECASE)
+    listed = {urlsplit(resolved).path for href in files.xpath(".//a/@href")
+              if (resolved := _local_url(url, href)) and pattern.fullmatch(urlsplit(resolved).path)}
+    pdfs = [resolved for value in _metas(root, "citation_pdf_url")
+            if (resolved := _local_url(url, value)) and not urlsplit(resolved).query
+            and urlsplit(resolved).path in listed]
+    passages = [_text(node) for node in description.xpath(".//p") if _text(node)] or [_text(description)]
+    evidence = _details("zenodo_record", "#description", [p for p in passages if p], pdfs[0] if pdfs else None)
+    return evidence | ({"pdf_url_provenance": "citation_pdf_url"} if pdfs else {})
+
+
 def _uinsu_ojs_index(root):
     if (not any(value.startswith("Open Journal Systems 2.") for value in _metas(root, "generator"))
             or _metas(root, "citation_doi") or _metas(root, "citation_title")):
@@ -446,7 +468,8 @@ def classify_scholarly_landing(root, url):
     if host not in {"koreascience.or.kr", "www.koreascience.or.kr", "dumka.philosophy.ua",
                     "www.research.ed.ac.uk", "research.ed.ac.uk", "ora.ox.ac.uk",
                     "digitalcommons.chapman.edu", "msp.org", "link.springer.com",
-                    "reference-global.com", "research-information.bris.ac.uk", "jurnal.uinsu.ac.id"}:
+                    "reference-global.com", "research-information.bris.ac.uk", "jurnal.uinsu.ac.id",
+                    "zenodo.org"}:
         return None
     # Springer applies data-article-body to the entire column even when it
     # contains a PDF preview and references only. The preview guard separately
@@ -483,6 +506,8 @@ def classify_scholarly_landing(root, url):
         return _bristol_chapter(root, url)
     if host == "jurnal.uinsu.ac.id" and path == "/index.php/lubb/index" and not source.query:
         return _uinsu_ojs_index(root)
+    if host == "zenodo.org" and not source.query and (match := re.fullmatch(r"/records/([0-9]{1,12})/?", path)):
+        return _zenodo(root, url, match[1])
     return None
 
 
@@ -512,7 +537,8 @@ FULLTEXT_REVIEWABLE_MIN_CHARS = 3000
 FULLTEXT_CHALLENGE_MAX_CHARS = 1500
 _CHALLENGE_PAGE = re.compile(
     r"checking your browser|just a moment|verify (?:that )?you are (?:a )?human|are you a robot"
-    r"|enable javascript and cookies|access denied|request blocked|captcha|attention required",
+    r"|enable javascript and cookies|access denied|request blocked|captcha|attention required"
+    r"|making sure you(?:'|’)re not a bot",
     re.IGNORECASE)
 
 _NO_BODY_SCOPES = {"abstract_metadata_or_references", "cover_metadata_only",

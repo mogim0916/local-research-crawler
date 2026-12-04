@@ -48,7 +48,7 @@ from .response_projection import project_archive_response
 
 def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
     mime = content_type.split(";", 1)[0].lower()
-    if mime == "application/pdf" or content.startswith(b"%PDF-"):
+    if content.startswith(b"%PDF-") or (mime == "application/pdf" and not _html_body("", content)):
         return ".pdf"
     if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         return ".docx"
@@ -56,7 +56,21 @@ def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
     if mime == "application/epub+zip" or content[30:58] == b"mimetypeapplication/epub+zip":
         return ".epub"
     suffix = Path(urlsplit(url).path).suffix.lower()
-    return suffix if suffix in {".pdf", ".docx", ".epub"} else None
+    if suffix not in {".pdf", ".docx", ".epub"} or _html_body(mime, content):
+        # A ".pdf" URL that answers with HTML (a viewer, landing or bot-check page) is read as HTML.
+        return None
+    return suffix
+
+
+def _html_body(mime: str, content: bytes) -> bool:
+    head = content[:1024].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return mime in {"text/html", "application/xhtml+xml"} or head.startswith((b"<!doctype html", b"<html"))
+
+
+def _named_document(url: str) -> str | None:
+    """The document type a URL's file name promises ("pdf", "docx", "epub"), if any."""
+    suffix = Path(urlsplit(url).path).suffix.lower()
+    return suffix[1:] if suffix in {".pdf", ".docx", ".epub"} else None
 
 
 _PAGES_IGNORED = "pages applies only to PDF documents; this source is not a PDF, so the whole text was read."
@@ -419,7 +433,12 @@ class CrawlerService:
         fetched_at = (datetime.fromtimestamp(float(raw_cached[1]["fetched_at"]), timezone.utc)
                       if raw_cached is not None else datetime.now(timezone.utc))
         suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
+        promised = None if dynamic or suffix else _named_document(response.url)
         if document_only and not suffix:
+            if promised:
+                raise ValueError(f"URL is not a supported PDF, DOCX or EPUB document: the {promised.upper()} "
+                                 "link answered with an HTML page (a viewer, landing or bot-check page). "
+                                 "Read it with scrape_url to see what the page is.")
             raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
         html_page = False
         if suffix:
@@ -440,9 +459,10 @@ class CrawlerService:
                     page = await asyncio.to_thread(parser, response.content, response.url)
                     if not page.get("full_text"):
                         raise ValueError("This XML contains metadata or an abstract, not a full article body.")
-                elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
+                elif (mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}
+                      and not (promised and _html_body("", response.content))):
                     raise ValueError(f"Unsupported content type: {mime}")
-                elif mime == "text/plain":
+                elif mime == "text/plain" and not (promised and _html_body("", response.content)):
                     page = await asyncio.to_thread(extract_official_plain_text, response.content, response.url)
                     if page is None:
                         # An empty title lets fallback_title (e.g. Internet Archive metadata) apply.
@@ -455,6 +475,11 @@ class CrawlerService:
                     html_page = True
         if html_page:
             page, response = await self._browser_stage(page, response, clean, mode, scope_prefix, rendered)
+            if promised:
+                page["fallback"] = f"html_instead_of_{promised}"
+                page["warnings"] = [*page.get("warnings", []),
+                                    f"The URL names a {promised.upper()} file, but the server returned an HTML "
+                                    "page; that page was read instead. Check that it is the article itself."]
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))

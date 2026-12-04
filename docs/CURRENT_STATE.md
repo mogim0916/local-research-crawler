@@ -118,6 +118,13 @@
 - **검증** — ruff, pytest **2,177 pass·42 skip**, 스모크(도구 20개) 통과. 시험용 프록시 fetcher 실제 호출: 아카이브 "狂人日記" 0.6초 2건(제목 필드), Gutenberg 사본을 원본 `.txt`로 읽음, 라틴어 『Leviathan』(1670) 2.7초에 OCR 경고와 함께 읽음, "Imagined Communities"의 대출 전용 3건 표시. 위키문헌은 샌드박스 공용 IP에서 첫 요청부터 429라 `rate_limited`·쿨다운만 확인했다.
 - **남은 일** — 사용자 PC에서 `search_primary_sources("狂人日记", language="zh")` → 위키문헌 결과 → `scrape_url`로 편집 링크 없는 본문 확인. 429가 잦으면 `CRAWLER_CONTACT` 설정을 안내한다. Gutenberg 정책 재확인.
 
+## 2026-12-04 v0.4 Wave 4-1 원문 경로 (같은 브랜치)
+
+- **변경** — 주소가 `.pdf`·`.docx`·`.epub`인데 HTML(또는 `application/pdf`로 잘못 표시된 HTML)이 오면 PDF 파서 대신 HTML로 읽고 `fallback: "html_instead_of_pdf"`와 경고를 남긴다(`parse_document`는 이유를 밝힌 오류). Anubis 작업증명 봇 확인 페이지를 차단 페이지로 인식한다(풀지 않음, `blocked`, 저장 안 함). Zenodo 레코드 어댑터는 `citation_pdf_url`이 같은 레코드의 파일 표에 있을 때만 PDF 링크로 인정한다.
+- **자료원 확인(12-04, 샌드박스 IP)** — Érudit: robots는 허용하지만 기사 HTML과 PDF 모두 Anubis 확인 페이지라, 예전의 "Input is not a PDF"는 이 페이지를 PDF로 해석한 결과였다. Zenodo: robots가 `/api`는 막고 레코드·파일은 허용, 랜딩→PDF 실제 확인(17쪽 1.7초; 그 PDF는 글꼴 인코딩이 깨져 `suspect_text_extraction`로 정직하게 보류). PhilArchive: robots는 허용(`use=reference`)하지만 기록·PDF 모두 403이라 추가하지 않음. OAPEN·DOAB: robots는 `/rest`·핸들을 허용하지만 REST와 랜딩이 403이라 추가하지 않음. 둘 다 사용자 PC에서 재확인한다.
+- **검증** — ruff, pytest **2,187 pass·42 skip**. 실제 Érudit·Zenodo 페이지 바이트로 감지·링크 추출을 확인했다(시험용 프록시 fetcher).
+- **남은 일** — 사용자 PC에서 PhilArchive(phil-f7)·OAPEN 응답 재확인, v1 `fulltext` 단계 재측정(철학 4/12 기준).
+
 ## 다음 작업
 
 새 요청의 범위에 맞춰 [유지보수 안내](MAINTENANCE.md)에서 진입점을 찾는다. 개선 작업 후보와 순서·완료 기준은 [개선 계획](IMPROVEMENT_PLAN.md)에 있다. 자동 시작·별도 서버 배포·추가 형식은 후속 후보이며 자동 실행할 작업 목록이 아니다. 현재 문서 정리는 운영 기능이나 배포를 바꾸지 않았다.

@@ -145,6 +145,7 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## 긴 PDF·EPUB·스캔 문서
 
+- **PDF 주소가 HTML을 돌려주면** PDF로 억지 해석하지 않고 HTML로 읽어 `fallback: "html_instead_of_pdf"`와 경고를 붙입니다. `read_paper`는 그 페이지가 실제 본문일 때만 `read`로 셉니다. Cloudflare·Anubis(예: Érudit) 같은 봇 확인 페이지는 풀지 않고 `blocked`로 보고하며 저장하지 않습니다. Zenodo 레코드 페이지에서는 파일 목록에 있는 그 레코드의 PDF만 따라갑니다.
 - **긴 PDF는 쪽 창으로 읽습니다.** 한 번에 최대 300쪽(`CRAWLER_PDF_WINDOW_PAGES`, 25–300)이며 문서 전체 상한은 `CRAWLER_MAX_PDF_PAGES`(300–5000, 기본 2000)입니다. `scrape_url`·`parse_document`·`read_paper`에 `pages="301-600"`(또는 `"301"`, `"301-"`)을 주고, 결과의 `next_pages`를 따라 이어 읽습니다. 창보다 넓은 범위는 한 창으로 줄여 읽습니다.
   - 결과에는 `page_count`, `page_window`, `next_pages`(없으면 끝까지 읽음), `complete`(요청한 창을 끝까지 처리했는지), `failed_pages`가 있습니다. 쪽 제목은 원본 PDF의 절대 쪽 번호(`## Page 301`)입니다.
   - 창마다 스트림·출력·양식 예산과 시간 예산(`CRAWLER_PDF_WINDOW_SECONDS`, 10–600, 기본 120)을 새로 씁니다. 예산을 넘으면 그 쪽에서 멈추고 `truncated_reason`을 표시하며 `next_pages`는 멈춘 쪽부터 시작합니다. 한 쪽이 실패하면 그 쪽만 `failed_pages`에 적고 계속하며, 실패가 많으면 `many_failed_pages`로 검토 필요를 표시합니다. 300쪽 이하 문서를 `pages` 없이 읽을 때는 예전처럼 문서 전체 기준으로 판정합니다.
