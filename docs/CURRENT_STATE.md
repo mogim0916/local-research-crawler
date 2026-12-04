@@ -5,7 +5,7 @@
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`, 버전 **0.3.0**. 코드 기준은 PR #1 병합 `c2a2162`; 이후 문서 변경은 Git 이력으로 확인한다.
-- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
+- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). v0.4 브랜치는 `explore_citations`를 더해 18개다. 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. 12-03 사용자 PC에서 PR #1 반영 후 ChatGPT의 `list_news_outlets` 실제 호출(30곳)을 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
@@ -14,7 +14,7 @@
 
 - [기존 코드 CI](https://github.com/mogim0916/local-research-crawler/actions/runs/46785728425): Windows·Ubuntu / Python 3.12 각각 **1,344 passed, 42 skipped**. skip은 clone에 없는 원문 회귀이며 전체 자료 품질 통과를 뜻하지 않는다.
 - 새 가상환경 설치와 wheel의 패키지 자료원·검토 판정 로딩을 확인했다. 새 변경은 관련 검사를 별도로 실행한다.
-- OCR·영상 전사·의미 검색은 미지원. JS 렌더링은 선택 기능(`CRAWLER_BROWSER=on`, 기본 꺼짐)이다. PDF 수식·그림·복잡한 표는 원본 대조가 필요하다. 후보 등록·메타데이터·본문 확보·의미 검토를 구별한다.
+- OCR은 선택 기능(`CRAWLER_OCR=on`, 기본 꺼짐, v0.4 브랜치)이다. 영상 전사·의미 검색은 미지원. JS 렌더링은 선택 기능(`CRAWLER_BROWSER=on`, 기본 꺼짐)이다. PDF 수식·그림·복잡한 표는 원본 대조가 필요하다. 후보 등록·메타데이터·본문 확보·의미 검토를 구별한다.
 - 대표 본문 7,254개 전체의 수동 검토나 출처·분과 균형을 인증하지 않았다. 상세 분포와 미확인은 보존 보고서에서 확인한다.
 - 터널의 `server/discover` 400 관찰은 있으나 확인한 도구 호출은 성공했다. 정확한 원인은 미확정이다.
 
@@ -92,6 +92,18 @@
   - 미검증: Windows·사용자 PC, 실제 네트워크 PDF 다운로드(샌드박스 TLS 재서명), 실제 EPUB 파일(Gutenberg 점검 중), 중국어·한국어 OCR 품질, 검색 지연 측정.
 - **운영·자료** — 운영 보관함·서버는 바꾸지 않았다. 도구 입력이 바뀌었으므로 배포 시 **HTTP 서버 재시작 + ChatGPT Plugins Refresh**가 필요하다. `raw-cache/`는 재생성 가능한 캐시다.
 - **남은 일** — 사용자 PC에서 `read_paper("10.7916/d8-m4ej-pe03", pages="301-336")` 실측과 v1 40질의 지연 측정. EPUB 장 단위 창은 하지 않았다(전체 읽기, 최대 800만 자). Wave 3는 블라인드 측정 통과 후 병합한다.
+
+## 2026-12-04 v0.4 Wave 3 (같은 브랜치, 블라인드 측정 전)
+
+- **변경** — 순위를 바꾸는 규칙은 `CRAWLER_RANKING_V04`(기본 `off`) 뒤에 넣었다. 켜면 숫자로만 된 질의어(`1919`)를 주제 일치에서 빼고, Crossref 공식 유형 목록(30종, 12-04 확인)의 학술지·호·권·시리즈 기록과 제목이 정확히 `Front Matter`·`Contents` 같은 기록을 제외하며(`excluded_by_reason`), 서평에 임시 감점 0.8을 주고, 기초 문헌 목록을 기본으로 붙인다.
+  항상 켜짐: 서평 신호(`likely_book_review`·`review_signals`, 간략 형식 `book_review`)와 서평-원저 버전 병합 금지, OpenAlex `biblio`·Crossref `page`의 `page_range`, `search_literature(foundational=...)`, 새 도구 `explore_citations`(CLI `citations`, REST `/api/literature/citations`). 하니스는 본 목록과 본 목록+기초 문헌의 핵심 문헌 재현율을 따로 집계한다.
+- **검증** — 클라우드 Linux/Python 3.13에서 ruff, pytest **2,129 pass·42 skip**, STDIO·루프백 HTTP 스모크(도구 18개) 통과. 응답 모양과 OpenAlex 제약(OR 값 100개, `cites:`, `referenced_works`)은 실제 호출로 확인했다. 크롤러 자체 연결은 샌드박스 TLS 재서명 때문에 막혀, 시험용 프록시 fetcher를 주입해 실제 OpenAlex를 호출했다.
+  - `explore_citations("10.1038/nature14539")` 0.9초: 참고문헌 84·인용 107,327, LSTM·VGG·LeNet / PINN·AlphaGo 순.
+  - 기초 문헌: "working memory training transfer" 0.8초·추가 요청 2회·5편, "Benedict Anderson nationalism print capitalism"은 `no_shared_references`.
+  - 서평: 실제 OpenAlex는 서평 다수를 `article`로 두고 원저자를 공저자로 붙인다. 같은 제목이 다른 저자로 2건 이상이거나 원저·선언된 서평이 같이 있으면 잡는다. 결과에 서평 사본이 하나뿐이면(예: "Imagined Communities Anderson"의 Reid 서평 2위) 잡지 못한다. 짧은 고인용 논문 오탐을 피하려는 선택이다.
+  - 미검증: 블라인드 nDCG·지연 측정, 사용자 PC 네트워크.
+- **운영·자료** — 운영 보관함·서버는 바꾸지 않았다. 새 도구가 있으므로 배포 시 **HTTP 서버 재시작 + ChatGPT Plugins Refresh**가 필요하다. 설정을 켜지 않으면 기존 순위와 같다(서평 표시·`page_range` 필드만 추가).
+- **남은 일** — [벤치마크 안내](benchmarks/research-quality-v1/README.md)의 같은 PC 측정(후보는 `CRAWLER_RANKING_V04=on`)과 블라인드 판정. 통과하면 기본값을 켜고, 실패한 하위 항목은 커밋 단위로 되돌려 다시 잰다. 서평 감점 값과 연도 가산점(현재 없음)은 측정으로 정한다.
 
 ## 다음 작업
 

@@ -632,6 +632,10 @@ async def task_search(service, query: dict, discipline: str) -> dict:
                if isinstance(s, dict)]
     recall = landmark_recall(query.get("landmarks") or [], top)
     dups = duplicate_count(top)
+    # v0.4 W3-4: the separate foundational list is scored on its own, never mixed into top 10.
+    foundational = [r for r in (response.get("foundational") or []) if isinstance(r, dict)]
+    with_foundational = landmark_recall(query.get("landmarks") or [], top + foundational,
+                                        top=len(top) + len(foundational))
     return {
         "task_id": query["id"], "phase": "search", "discipline": discipline, "ok": True,
         "query": query["query"], "language": query.get("language"),
@@ -647,7 +651,10 @@ async def task_search(service, query: dict, discipline: str) -> dict:
         "metrics": {"n_results": len(top), "landmark_recall_at_10": recall["recall"],
                     "landmark_hits": recall["hits"], "landmark_total": recall["total"],
                     "landmarks": recall["landmarks"], "duplicate_count": dups,
-                    "duplicate_rate": _ratio(dups, len(top)) if top else 0.0},
+                    "duplicate_rate": _ratio(dups, len(top)) if top else 0.0,
+                    "foundational_status": response.get("foundational_status"),
+                    "foundational_count": len(foundational),
+                    "landmark_recall_with_foundational": with_foundational["recall"]},
         "raw": response,
     }
 
@@ -972,6 +979,10 @@ def summarize_search(rows: list[dict]) -> dict:
     return {
         "tasks": len(rows), "task_errors": len(rows) - len(good),
         "mean_landmark_recall_at_10": _mean(recalls),
+        "mean_landmark_recall_with_foundational": _mean(
+            [(r["metrics"].get("landmark_recall_with_foundational", r["metrics"]["landmark_recall_at_10"])
+              if r.get("ok") else 0.0) for r in rows if not r.get("ok") or r["metrics"]["landmark_total"]]),
+        "queries_with_foundational": sum(1 for r in good if r["metrics"].get("foundational_count")),
         "duplicate_rate": _mean([r["metrics"]["duplicate_rate"] for r in good]),
         "duplicate_works_total": dups, "results_total": total,
         "mean_tokens": _mean([r["token_estimate"] for r in good]),
@@ -1085,8 +1096,8 @@ def render_scorecard_md(card: dict) -> str:
     groups = [("overall", card["overall"])] + [(n, d) for n, d in card["disciplines"].items()]
     tables = [
         ("search", "Search (landmark recall@10, duplicates, size, latency)",
-         ["tasks", "task_errors", "mean_landmark_recall_at_10", "duplicate_rate", "mean_tokens",
-          "mean_latency_seconds", "queries_with_provider_failure"]),
+         ["tasks", "task_errors", "mean_landmark_recall_at_10", "mean_landmark_recall_with_foundational",
+          "duplicate_rate", "mean_tokens", "mean_latency_seconds", "queries_with_provider_failure"]),
         ("fulltext", "Full text", ["tasks", "read", "read_rate", "structured_share_of_read",
                                   "false_read_on_expected_unavailable", "median_seconds"]),
         ("pages", "Learning pages", ["tasks", "success", "success_rate", "median_chars",

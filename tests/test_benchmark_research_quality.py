@@ -499,6 +499,28 @@ async def test_search_task_metrics(tmp_path):
     assert service.calls == [("search", query["query"])]
 
 
+async def test_search_task_scores_the_foundational_list_separately():
+    query = make_discipline("alpha")["topic_queries"][0]
+    landmark = query["landmarks"][0]
+
+    class WithFoundational(FakeService):
+        async def search_literature(self, query, limit=10, **kwargs):
+            response = await super().search_literature(query, limit, **kwargs)
+            response["foundational_status"] = "ok"
+            response["foundational"] = [rec(landmark["title"], landmark.get("doi"))]
+            return response
+
+    service = WithFoundational(responses={query["query"]: [rec("Intro", "10.9/a")]})
+    metrics = (await bench.task_search(service, query, "alpha"))["metrics"]
+    assert metrics["landmark_recall_at_10"] == 0.0
+    assert metrics["landmark_recall_with_foundational"] > 0
+    assert metrics["foundational_status"] == "ok" and metrics["foundational_count"] == 1
+    summary = bench.summarize_search([{"ok": True, "metrics": metrics, "token_estimate": 1,
+                                       "response_json_bytes": 1, "elapsed_seconds": 1.0}])
+    assert summary["mean_landmark_recall_with_foundational"] > summary["mean_landmark_recall_at_10"]
+    assert summary["queries_with_foundational"] == 1
+
+
 def test_compact_authors_accept_string_list_and_dicts():
     base = rec("T", "10.1/x")
     base["authors"] = "Ana Souza; Bo Li; Chloé Martin et al."

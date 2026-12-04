@@ -83,6 +83,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 여러 학술 색인 검색 | `search_literature` |
 | arXiv 검색 | `search_papers` |
 | 논문 식별자와 원문 후보 확인 | `resolve_paper` |
+| 한 논문의 참고문헌·인용한 논문(OpenAlex) | `explore_citations` |
 | 선택한 논문 원문 읽기·보관 | `read_paper` |
 | 대학·언론·정부 사이트 발견 | `search_web` |
 | 기사 검색·선택적 본문 수집 | `search_news` |
@@ -95,6 +96,12 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
 
 학술 색인은 arXiv·PubMed·Europe PMC·Crossref·OpenAlex·Semantic Scholar·ERIC(교육)·KCI(한국학술지인용색인)를 지원합니다. 기본은 Crossref·OpenAlex·Semantic Scholar이고, 심리·의학 분야나 임상 용어가 있으면 Europe PMC·PubMed를, 컴퓨터·수학·물리·통계 분야에서는 arXiv를, `education` 분야에서는 ERIC를 더하며, 한글이 들어간 질의는 KCI를 먼저 검색하고 arXiv는 뺍니다. 선택 이유는 결과의 `routing.reason`에 적히고, `sources`를 직접 지정하면 그대로 따릅니다. 결과는 관련도로 다시 정렬한 간략 형식(`detail="full"`이면 전체 필드)입니다. Semantic Scholar는 키 없이도 되지만 공용 한도 때문에 자주 429를 받으므로 [무료 API 키](https://www.semanticscholar.org/product/api#api-key-form)를 `SEMANTIC_SCHOLAR_API_KEY`에 넣기를 권합니다. KCI는 [KCI Open API](https://open.kci.go.kr/)에서 무료 키를 신청해 `KCI_API_KEY`에 넣어야 하며, 없으면 요청 없이 `unconfigured`와 안내만 보고합니다. `doctor`는 네트워크 없이 `semantic_scholar_key_configured`, `kci_key_configured`와 브라우저 렌더링 상태(`browser`)를 보여줍니다(키 값은 출력하지 않습니다). 대학·정부·언론의 일반 검색과 본문 추출은 자료원의 공개 범위와 접근 조건에 따라 달라집니다. 142개 자료원 카탈로그는 후보 목록이며 전부의 수집 성공을 뜻하지 않습니다.
+
+`explore_citations`는 DOI·OpenAlex ID·arXiv·PMID·정확한 제목으로 논문 하나를 찾아 참고문헌(`references`)과 그 논문을 인용한 글(`cited_by`)을 방향별 최대 50개, 인용 수나 연도순으로 돌려줍니다(CLI `citations`). 제목이 애매하면 `ambiguous`와 후보를, OpenAlex에 없으면 `not_indexed`를, 참고문헌 목록이 비어 있으면(책에서 흔함) `references_status: "none_listed"`를 실패와 구별해 보고합니다. 인용 관계는 OpenAlex 색인 그대로라 빠진 것이 있을 수 있습니다.
+
+`search_literature(foundational=true)`는 본 결과와 별도로, 상위 OpenAlex 결과 10개 가운데 둘 이상이 함께 인용한 기초 문헌을 최대 5편 붙입니다(`foundational`, `co_cited_by`; 추가 요청 2회 이내). 참고문헌 정보가 부족하면 억지로 채우지 않고 `foundational_status`로 알립니다. 서평으로 보이는 기록에는 `book_review`(전체 형식에서는 `likely_book_review`·`review_signals`)가 붙습니다. 메타데이터 신호일 뿐 본문을 읽은 판정이 아닙니다.
+
+순위 변경 시험 설정 `CRAWLER_RANKING_V04=on`(기본 꺼짐)을 켜면 숫자만 맞는 결과(예: 질의의 `1919`)를 주제 일치로 세지 않고, 학술지 호·권 같은 묶음 기록과 제목이 정확히 `Front Matter`·`Table of Contents` 같은 기록을 빼며(`excluded_by_reason`), 서평에 작은 감점을 주고, 기초 문헌 목록을 기본으로 붙입니다. 블라인드 측정을 통과한 뒤 기본값으로 바꿀 예정입니다.
 
 검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다.
 

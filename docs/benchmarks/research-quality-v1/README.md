@@ -71,6 +71,8 @@ runpy.run_path("scripts/benchmark_research_quality.py", run_name="__main__")
 '@
 foreach ($benchRun in @(@{ Label = 'base'; Root = $baselineRoot }, @{ Label = 'cand'; Root = $candidateRoot })) {
     Push-Location -LiteralPath $benchRun.Root
+    # Wave 3 ranking rules run only with this setting; the baseline keeps them off.
+    $env:CRAWLER_RANKING_V04 = if ($benchRun.Label -eq 'cand') { 'on' } else { 'off' }
     try {
         foreach ($benchSpec in $benchSpecs) {
             $benchFlags = $benchSpec.Flags
@@ -80,6 +82,7 @@ foreach ($benchRun in @(@{ Label = 'base'; Root = $baselineRoot }, @{ Label = 'c
         }
     } finally {
         Pop-Location
+        Remove-Item Env:CRAWLER_RANKING_V04 -ErrorAction SilentlyContinue
     }
 }
 
@@ -105,5 +108,7 @@ foreach ($benchName in @('v1', 'history')) {
     if ($LASTEXITCODE) { throw "채점 실패 ($benchName)" }
 }
 ```
+
+Wave 3의 순위 규칙(숫자 전용 질의어 제외, 비논문 기록 제외, 서평 감점, 기초 문헌 기본 사용)은 `CRAWLER_RANKING_V04` 하나로 켜고 끈다. 같은 브랜치에서 `off`/`on`만 바꿔 비교해도 된다. 기초 문헌은 본 목록을 바꾸지 않으며 `scorecard`의 `mean_landmark_recall_with_foundational`로 따로 집계된다. 하위 항목 하나만 빼서 다시 재려면 해당 커밋(`W3-1..3`, `W3-4/W3-5`)을 되돌린 후보를 만든다.
 
 판정 기준은 v1 nDCG@10 하락 0.01 이내, 보충 역사 과제의 무관 판정 비율 감소, 본 목록과 기초 문헌을 합친 핵심 문헌 재현율 증가, 평균 지연 증가 1초 이내다.
