@@ -621,7 +621,10 @@ class CrawlerService:
         For Korean topics, run two separate calls, one with Korean search terms and one
         with their English translation. Synthesize both result sets. Without a KCI API
         key, coverage of Korean journals is limited. Check KCI's status in the top-level
-        sources field.
+        sources field. Likewise search original-language and English terms separately
+        when a topic's main scholarship is in another language (e.g. Chinese, German).
+        Find classics by title and author rather than topic words. discipline is an
+        optional hint (e.g. history, psychology); unknown fields search broadly (auto).
 
         Sources: arxiv, pubmed, europepmc, crossref, openalex, semanticscholar, eric, kci.
         Default routing picks several by discipline and query; explicit sources always win.

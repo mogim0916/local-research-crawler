@@ -155,6 +155,9 @@ async def test_mcp_advertises_korean_literature_search_guidance(service):
         assert "Synthesize both result sets." in text
         assert "Without a KCI API key, coverage of Korean journals is limited." in text
         assert "Check KCI's status in the top-level sources field." in text
+        assert "search original-language and English terms separately" in text
+        assert "by title and author" in text
+        assert "unknown fields" in text and "auto" in text
 
 
 def test_rest_reads_scrapes_and_returns_archive(service):
