@@ -224,6 +224,128 @@ def _query_words(value: str) -> list[str]:
     return [word for word in re.findall(r"[^\W_]+", value) if word not in _QUERY_STOP_WORDS]
 
 
+def _pubmed_query_structure(query: str) -> tuple[tuple | None, str | None]:
+    """Bounded Boolean structure, without interpreting unsupported atoms.
+
+    PubMed Help (checked 2026-12-06) specifies left-to-right Boolean evaluation,
+    nested parentheses, uppercase operators and implicit AND between concepts:
+    https://pubmed.ncbi.nlm.nih.gov/help/#combining-search-terms-with-boolean-operators-and-or-not
+    Keep phrases/field tags opaque while finding operators. An untagged text
+    span may be mapped as a multiword concept; comparison still honors ATM.
+    """
+    tokens: list[str] = []
+    text: list[str] = []
+    issue = None
+
+    def flush():
+        if value := "".join(text).strip():
+            tokens.append(value)
+        text.clear()
+
+    index = 0
+    while index < len(query):
+        char = query[index]
+        if char in {'"', '['}:
+            end = query.find('"' if char == '"' else ']', index + 1)
+            if end < 0 or (char == '[' and '[' in query[index + 1:end]):
+                return None, "unbalanced_quote_or_field"
+            text.append(query[index:end + 1])
+            index = end + 1
+            if char == '[':
+                flush()  # Each field-qualified concept ends at its closing tag.
+            continue
+        if char == ']':
+            return None, "unbalanced_quote_or_field"
+        if char in '()&|':
+            flush()
+            tokens.append({'&': 'AND', '|': 'OR'}.get(char, char))
+            index += 1
+            continue
+        # Operators must stand alone, outside quotes and field tags. A word
+        # within a DOI, hyphenated term or ordinary lowercase prose is not one.
+        operator = re.match(r"(?:AND|OR|NOT)(?=$|\s|[()&|])", query[index:])
+        if operator and (index == 0 or query[index - 1].isspace()
+                         or query[index - 1] in '()&|'):
+            flush()
+            tokens.append(operator.group())
+            index += len(operator.group())
+            continue
+        text.append(char)
+        index += 1
+    flush()
+    if len(tokens) > 512:
+        return None, "token_limit"
+    position = 0
+
+    def operand(depth: int) -> tuple:
+        nonlocal position, issue
+        if depth > 64:
+            raise ValueError("nesting_limit")
+        if position >= len(tokens) or tokens[position] in {')', 'AND', 'OR', 'NOT'}:
+            raise ValueError("invalid_boolean_structure")
+        token = tokens[position]
+        position += 1
+        if token == '(':
+            clause = expression(depth + 1)
+            if position >= len(tokens) or tokens[position] != ')':
+                raise ValueError("unbalanced_parentheses")
+            position += 1
+            if position < len(tokens) and tokens[position].startswith('['):
+                position += 1
+                issue = "unsupported_query_atom"
+                return ('unknown',)  # Do not guess group-level field semantics.
+            return clause
+        # Group field qualifiers, History references, proximity, wildcard and
+        # range atoms need semantics this guard does not implement. They prove
+        # no loss, but cannot erase a separate, known AND constraint's loss.
+        without_fields = re.sub(r"\[[^\]]*\]", "", token)
+        doi = _DOI.fullmatch(without_fields.strip().strip('"'))
+        if token.startswith('[') or (not doi and any(c in token for c in '#*~')):
+            issue = "unsupported_query_atom"
+            return ('unknown',)
+        outside_quotes = re.sub(r'"[^"]*"', "", without_fields)
+        if ':' in outside_quotes and not doi and not _DATE_QUERY_CLAUSE.fullmatch(token):
+            issue = "unsupported_query_atom"
+            return ('unknown',)
+        return ('term', set(_query_words(token)))
+
+    def expression(depth: int) -> tuple:
+        nonlocal position
+        clause = operand(depth)
+        while position < len(tokens) and tokens[position] != ')':
+            operator = tokens[position]
+            if operator in {'AND', 'OR', 'NOT'}:
+                position += 1
+            else:
+                operator = 'AND'  # Adjacent concepts/groups use implicit AND.
+            other = operand(depth)
+            clause = (operator, clause, other)
+        return clause
+
+    try:
+        clause = expression(0)
+        if position != len(tokens):
+            raise ValueError("unbalanced_parentheses")
+    except ValueError as exc:
+        return None, str(exc)
+    return clause, issue
+
+
+def _query_clause_lost(clause: tuple | None, ignored: set[str], covered: set[str]) -> bool:
+    """Prove loss only: preserved/unknown leaves cannot prove missing topics."""
+    if clause is None or clause[0] == 'unknown':
+        return False
+    if clause[0] == 'term':
+        return bool((clause[1] & ignored) - covered)
+    left = _query_clause_lost(clause[1], ignored, covered)
+    if clause[0] == 'NOT':
+        return left  # Excluded concepts cannot satisfy a positive constraint.
+    right = _query_clause_lost(clause[2], ignored, covered)
+    if clause[0] == 'AND':
+        return left or right
+    return left and right
+
+
 def _pubmed_query_diagnostics(query: str, result: dict) -> dict:
     """Quarantine demonstrated topic loss, without judging semantic relevance.
 
@@ -236,12 +358,15 @@ def _pubmed_query_diagnostics(query: str, result: dict) -> dict:
         "status": "unverified", "query_translation": None, "ignored_terms": [],
         "reason": "translation_not_reported", "followup_skipped": False,
     }
+    structure, syntax_issue = _pubmed_query_structure(query)
+    if syntax_issue:
+        diagnostics.update(syntax_status="unverified", syntax_reason=syntax_issue)
     if not isinstance(translation, str):
         return diagnostics
     diagnostics.update(status="ok", query_translation=translation[:16000], reason=None)
     requested = set(_query_words(query))
     translated = set(_query_words(translation))
-    if requested and not translated:
+    if requested and not translated and _query_clause_lost(structure, requested, set()):
         # This includes a non-English query silently discarded without errorlist.
         diagnostics.update(status="query_degraded", ignored_terms=[query],
                            reason="filters_only_translation", followup_skipped=True)
@@ -273,15 +398,17 @@ def _pubmed_query_diagnostics(query: str, result: dict) -> dict:
                     and phrase[:1000] not in diagnostics["ignored_terms"]):
                 diagnostics["ignored_terms"].append(phrase[:1000])
     if diagnostics["ignored_terms"]:
-        # Missing OR alternatives or NOT clauses do not demonstrate loss of a
-        # required positive topic. Keep those advanced queries with a warning.
-        required = not re.search(r"\b(?:OR|NOT)\b", query, flags=re.IGNORECASE)
-        if required:
+        # AND needs both clauses; OR survives while one alternative has no
+        # demonstrated loss. NOT's exclusions never substitute for positives.
+        ignored = {word for phrase in diagnostics["ignored_terms"] for word in _query_words(phrase)}
+        if _query_clause_lost(structure, ignored, covered):
             diagnostics.update(status="query_degraded", reason="topic_terms_ignored",
                                followup_skipped=True)
             return diagnostics
     if result.get("warninglist") or errors:
         diagnostics.update(status="warning", reason="upstream_query_warning")
+    elif syntax_issue:
+        diagnostics.update(status="warning", reason="query_syntax_unverified")
     return diagnostics
 
 

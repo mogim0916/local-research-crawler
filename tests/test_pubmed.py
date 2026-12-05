@@ -231,6 +231,154 @@ async def test_pubmed_observed_query_loss_skips_all_followup_fetches(case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query,translation", [
+    ('Arbeitsgedächtnistraining AND (memory OR transfer)',
+     '"memory"[All Fields] OR "transfer"[All Fields]'),
+    ('Arbeitsgedächtnistraining AND transfer NOT animals',
+     '"transfer"[All Fields] NOT "animals"[All Fields]'),
+])
+async def test_pubmed_required_topic_loss_is_not_excused_by_unrelated_boolean_operator(query, translation):
+    # ASTRA-04's two independent synthetic reproductions, kept as regressions.
+    def handler(url):
+        assert "esearch.fcgi" in url, "withheld candidates must not reach EFetch or OA"
+        return {"esearchresult": {
+            "idlist": ["12345"], "count": "1", "querytranslation": translation,
+            "errorlist": {"phrasesnotfound": ["Arbeitsgedachtnistraining"]},
+        }}
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    assert result["query_diagnostics"]["status"] == "query_degraded"
+    assert result["query_diagnostics"]["reason"] == "topic_terms_ignored"
+    assert result["query_diagnostics"]["followup_skipped"] is True
+    assert result["results"] == [] and len(fetcher.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,required", [
+    ("Arbeitsgedächtnistraining OR memory", False),
+    ("memory NOT Arbeitsgedächtnistraining", False),
+    ("memory NOT (Arbeitsgedächtnistraining AND transfer)", False),
+    ("memory AND (transfer OR Arbeitsgedächtnistraining)", False),
+    ("Arbeitsgedächtnistraining AND memory OR transfer", False),
+    ("Arbeitsgedächtnistraining OR memory AND transfer", False),
+    ("memory OR transfer AND Arbeitsgedächtnistraining", True),
+    ("memory NOT transfer AND Arbeitsgedächtnistraining", True),
+    ("Arbeitsgedächtnistraining AND memory NOT (transfer OR animals)", True),
+    ("(Arbeitsgedächtnistraining AND memory) OR (transfer AND Arbeitsgedächtnistraining)", True),
+    ("Arbeitsgedächtnistraining (memory OR transfer)", True),
+    ("Arbeitsgedächtnistraining memory NOT animals", True),
+    ('"Arbeitsgedächtnistraining OR memory" AND transfer', True),
+    ("Arbeitsgedächtnistraining[Title/Abstract] AND (memory OR transfer)", True),
+    ("memory NOT animals[Title] Arbeitsgedächtnistraining[Title]", True),
+    ("Arbeitsgedächtnistraining[OR] AND transfer", True),
+    ("Arbeitsgedächtnistraining & (memory | transfer)", True),
+    ("Arbeitsgedächtnistraining or memory", True),
+    ("Arbeitsgedächtnistraining AND #1", True),
+])
+async def test_pubmed_boolean_scope_controls_withholding_and_followups(query, required):
+    def handler(url):
+        if "esearch.fcgi" in url:
+            return {"esearchresult": {
+                "idlist": ["12345"], "count": "1",
+                "querytranslation": '"memory"[All Fields] AND "transfer"[All Fields]',
+                "errorlist": {"phrasesnotfound": ["Arbeitsgedachtnistraining"]},
+            }}
+        assert not required
+        return pubmed_xml() if "efetch.fcgi" in url else epmc_response(epmc_item())
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    assert result["query_diagnostics"]["status"] == ("query_degraded" if required else "warning")
+    assert result["query_diagnostics"]["followup_skipped"] is required
+    assert len(result["results"]) == (0 if required else 1)
+    assert len(fetcher.calls) == (1 if required else 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,ignored,translation,lost", [
+    ("(xray OR yarrow) NOT animals", ["xray", "yarrow"], '"animals"[All Fields]', True),
+    ("(xray OR yarrow) NOT animals", ["xray"], '"yarrow"[All Fields] NOT "animals"[All Fields]', False),
+    ("(xray OR yarrow) AND memory", ["xray", "yarrow"], '"memory"[All Fields]', True),
+    ("(xray OR yarrow) AND memory", ["xray"], '"yarrow"[All Fields] AND "memory"[All Fields]', False),
+    ("xray OR (yarrow AND memory)", ["xray", "yarrow"], '"memory"[All Fields]', True),
+    ("xray OR (yarrow AND memory)", ["xray"], '"yarrow"[All Fields] AND "memory"[All Fields]', False),
+    ("xray OR (yarrow AND memory)", ["yarrow"], '"xray"[All Fields] OR "memory"[All Fields]', False),
+    ("xray OR (yarrow AND memory)", ["xray", "memory"], '"yarrow"[All Fields]', True),
+    ("xray OR yarrow AND memory", ["memory"], '"xray"[All Fields] OR "yarrow"[All Fields]', True),
+    ("xray AND yarrow OR memory", ["yarrow"], '"xray"[All Fields] OR "memory"[All Fields]', False),
+    ("xray AND yarrow OR memory", ["yarrow", "memory"], '"xray"[All Fields]', True),
+    ("(xray OR yarrow) NOT (memory AND transfer)", ["memory", "transfer"],
+     '"xray"[All Fields] OR "yarrow"[All Fields]', False),
+    ("xray OR #1", ["xray"], '"memory"[All Fields]', False),
+    ("xray AND #1", ["xray"], '"memory"[All Fields]', True),
+    ("(xray OR yarrow)[Title]", ["xray", "yarrow"], '"memory"[All Fields]', False),
+    ("xray AND (memory OR transfer)[Title]", ["xray"], '"memory"[All Fields]', True),
+])
+async def test_pubmed_lost_positive_clauses_respect_boolean_structure(query, ignored, translation, lost):
+    def handler(url):
+        if "esearch.fcgi" in url:
+            return {"esearchresult": {
+                "idlist": ["12345"], "count": "1", "querytranslation": translation,
+                "errorlist": {"phrasesnotfound": ignored},
+            }}
+        assert not lost
+        return pubmed_xml() if "efetch.fcgi" in url else epmc_response(epmc_item())
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    assert result["query_diagnostics"]["status"] == ("query_degraded" if lost else "warning")
+    assert result["query_diagnostics"]["followup_skipped"] is lost
+    assert len(result["results"]) == (0 if lost else 1)
+    assert len(fetcher.calls) == (1 if lost else 3)
+
+
+@pytest.mark.parametrize("query,reason", [
+    ("memory AND", "invalid_boolean_structure"),
+    ("NOT memory", "invalid_boolean_structure"),
+    ("memory AND (transfer OR animals", "unbalanced_parentheses"),
+    ("memory)", "unbalanced_parentheses"),
+    ('"memory OR transfer', "unbalanced_quote_or_field"),
+    ("memory[Title", "unbalanced_quote_or_field"),
+    ("memory]", "unbalanced_quote_or_field"),
+    ("#1 OR memory", "unsupported_query_atom"),
+    ("mem* OR transfer", "unsupported_query_atom"),
+    ('"memory transfer"[tiab:~3]', "unsupported_query_atom"),
+    ("1:10[Volume]", "unsupported_query_atom"),
+    ("(memory OR transfer)[Title]", "unsupported_query_atom"),
+    ("(" * 66 + "memory" + ")" * 66, "nesting_limit"),
+    ("x|" * 256 + "x", "token_limit"),
+])
+def test_pubmed_uncertain_syntax_is_explicit_without_guessing(query, reason):
+    diagnostics = pubmed._pubmed_query_diagnostics(query, {
+        "querytranslation": '"transfer"[All Fields]',
+    })
+    assert diagnostics["status"] == "warning"
+    assert diagnostics["reason"] == "query_syntax_unverified"
+    assert diagnostics["syntax_status"] == "unverified"
+    assert diagnostics["syntax_reason"] == reason
+    assert diagnostics["followup_skipped"] is False
+
+
+def test_pubmed_all_or_alternatives_lost_to_filters_are_withheld():
+    diagnostics = pubmed._pubmed_query_diagnostics("memory OR transfer", {
+        "querytranslation": '2020/01/01:2025/12/31[Date - Publication]',
+    })
+    assert diagnostics["status"] == "query_degraded"
+    assert diagnostics["reason"] == "filters_only_translation"
+
+
+@pytest.mark.parametrize("query", ["#1", '"memory transfer"[tiab:~3]', "mem*"])
+def test_pubmed_uninterpreted_atoms_cannot_prove_filters_only_loss(query):
+    diagnostics = pubmed._pubmed_query_diagnostics(query, {
+        "querytranslation": '2020/01/01:2025/12/31[Date - Publication]',
+    })
+    assert diagnostics["status"] == "warning"
+    assert diagnostics["syntax_status"] == "unverified"
+    assert diagnostics["followup_skipped"] is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("query,translation,mappings,errors,status", [
     ("memory training", '"memory"[MeSH Terms] AND "training"[All Fields]', [], {}, "ok"),
     ("heart attack", '"myocardial infarction"[MeSH Terms]', [
@@ -244,6 +392,13 @@ async def test_pubmed_observed_query_loss_skips_all_followup_fetches(case):
      '"Smith"[Author] AND ("working"[Title/Abstract] AND "memory"[Title/Abstract])',
      [], {"phrasesnotfound": ["working memory"]}, "warning"),
     ('"10.1234/example"[doi]', '"10.1234/example"[Article Identifier]', [], {}, "ok"),
+    ('"10.1234/example:(memory)*#~"[doi]',
+     '"10.1234/example:(memory)*#~"[Article Identifier]', [], {}, "ok"),
+    ('"memory: transfer"[Title]', '"memory: transfer"[Title]', [], {}, "ok"),
+    ('heart attack AND (memory OR transfer)',
+     '"myocardial infarction"[MeSH Terms] AND ("memory"[All Fields] OR "transfer"[All Fields])',
+     [{"from": "heart attack", "to": '"myocardial infarction"[MeSH Terms]'}],
+     {"phrasesnotfound": ["heart attack"]}, "warning"),
     ("the memory", '"memory"[All Fields]', [], {"phrasesnotfound": ["the"]}, "warning"),
     ("memory", '"memory"[All Fields]', [], {"fieldsnotfound": ["unknown"]}, "warning"),
     ("working memory", '"working"[All Fields] AND "memory"[All Fields]', [],
