@@ -44,6 +44,12 @@ KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시�
 - `purdue_owl_revision_synthetic.html`은 [Purdue OWL 수업](https://owl.purdue.edu/owl/graduate_writing/thesis_and_dissertation/genre_analysis_reverse_outline.html)의 중첩 article·main·본문 구획 구조를 모방한 합성 HTML이다(원문 SHA256 `ec83ce0dc27cda35cfa11021618b77f41a0c683d4a794921c5ea0ad96c079ad3`). 원래 수업명·식별 속성 외 설명·메뉴·인쇄 문구·자료 링크는 합성했으며 원 수업 본문·PDF·영상·이미지·스크립트를 복사하지 않았다. 두 번째 URL/제목 지원은 합성 검사이며 실제자료 대조는 위 한 페이지에 한정한다. 근거는 `tmp/usability-fixes-20261205/F5/summary.json`에 있다.
 - `test_pdf_legacy_encoding.py`는 기존 합성 Unicode PDF 생성기로 만든 CMap/문자열만 사용한다. `test_archive_split_diaeresis.py`의 문서도 합성했다. 실제 PDF는 커밋하지 않고 원문·추출·렌더 일부 대조와 해시를 `tmp/usability-fixes-20261205/F6/report.json`에 보존한다.
 
+### 독립 검토 후 회귀 (2026-12-06)
+
+- `test_independent_preservation_identity.py`의 Nature/논문 HTML·본문·DOI·리디렉션과 DB 이력은 합성 입력이다. 원문 DOI를 검사에 수동 주입하지 않고 실제 HTML 파서부터 검증한다. 다운로드한 새 원문 fixture는 포함하지 않는다. 독립 최초 실패는 `tmp/independent-review-20261206/astra/`, 수정 후 사본과 재현은 `tmp/independent-review-fixes-20261206/R1/`에 보존한다.
+- `test_pubmed.py`의 ASTRA-04 두 사례와 추가 Boolean 구획·동의어·MeSH·필드·인용구·DOI·미지원 문법 검사는 합성 질의/응답이다. 실제 논문 본문·키는 포함하지 않는다. [공식 PubMed Help](https://pubmed.ncbi.nlm.nih.gov/help/#combining-search-terms-with-boolean-operators-and-or-not)의 왼쪽 우선·괄호 규칙을 2026-12-06에 확인했다. 최초 실패와 수정 후 재생·지원 범위는 `tmp/independent-review-fixes-20261206/R2/`에 있다.
+- PDF NEL 회귀는 기존 `unicode_fixture` 생성기를 재사용한 합성 ToUnicode 입력이며 새 외부 fixture를 추가하지 않았다. 보존 프랑스어·수학 PDF의 문자열 불변 대조는 `tmp/independent-review-fixes-20261206/R3/`에 있다.
+
 ## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
 
 `fulltext_sources.py` 시험용이다. 제목·ID·라이선스 본문·식별자는 모두 합성했으며 실제 논문이나 저자의 텍스트를

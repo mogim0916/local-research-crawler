@@ -12,6 +12,7 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+from urllib.parse import urlsplit
 
 from .review_registry import annotate_reviewed_page
 
@@ -22,6 +23,20 @@ _INSERT_PAGE = """
     VALUES (?, ?, ?, ?, ?, ?, ?)
 """
 _INSERT_FTS = "INSERT INTO archive_fts (url, title, markdown) VALUES (?, ?, ?)"
+_LEGACY_NATURE_PREVIEW = re.compile(
+    r"(?im)^\s*This is a preview of subscription content, "
+    r"(?:access via your institution|\[access via your institution\]"
+    r"\(https://wayf\.springernature\.com/[^\s]{1,4096}\))\.?\s*$")
+
+
+def _legacy_nature_cache(page: dict) -> bool:
+    parts = urlsplit(page.get("final_url") or page.get("url") or "")
+    return ((parts.hostname or "").lower() in {"nature.com", "www.nature.com"}
+            and parts.path.startswith("/articles/")
+            and page.get("engine") not in {"pypdf", "python-docx", "jats"}
+            and not page.get("scholarly_landing") and not page.get("content_scope")
+            and not page.get("cache_revalidation")
+            and bool(_LEGACY_NATURE_PREVIEW.search(page.get("markdown", ""))))
 
 
 _HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
@@ -211,6 +226,19 @@ class Archive:
             accepted, _ = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256)
         return accepted
 
+    def save_capture(self, page: dict, *, fetched_at: float) -> dict:
+        """Store a fresh capture, retaining legacy evidence from the latest row.
+
+        TTL controls reuse, never evidence retention. Read, history merge, page
+        and FTS writes all share the writer lock, including concurrent refreshes.
+        """
+        values = _archive_save_values(page, fetched_at, False, None)
+        with self._connect() as connection:
+            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
+                                       (values[0],)).fetchone()
+            return json.loads(saved["payload"])
+
     @contextmanager
     def import_writer(self) -> Iterator[Callable[..., bool]]:
         """Reuse a connection during one reviewed import, with a commit per page.
@@ -241,23 +269,34 @@ class Archive:
             yield save
 
     @staticmethod
-    def _save_values(connection, values, preserve_newer, expected_previous_payload_sha256, *, fts=None):
+    def _save_values(connection, values, preserve_newer, expected_previous_payload_sha256, *,
+                     fts=None, revalidate_legacy=False):
         url = values[0]
-        prior = None
+        # Ordinary saves and imports must retain an already preserved capture
+        # just as fresh network reads do. Never merge a stale pre-lock snapshot.
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        prior = connection.execute(
+            """SELECT url, title, markdown, engine, published_at, payload, fetched_at
+               FROM archive_pages WHERE url = ?""", (url,),
+        ).fetchone()
+        if prior is not None:
+            previous = json.loads(prior["payload"])
+            history = previous.get("cache_revalidation")
+            if not history and revalidate_legacy and _legacy_nature_cache(previous):
+                history = {"reason": "legacy_nature_preview_ui", "status": "refetched_and_classified",
+                           "previous_capture": previous, "previous_fetched_at": prior["fetched_at"],
+                           "bibliographic_metadata_verified": False}
+            if history:
+                current = json.loads(values[5])
+                current["cache_revalidation"] = history
+                values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
         rowids = None
         if preserve_newer:
             # Keep the equality decision and any repair under the same
             # writer lock as the freshness and compare-and-swap checks.
-            connection.execute("BEGIN IMMEDIATE")
             if fts is not None:
                 rowids = fts.for_url(connection, url)
-            prior = connection.execute(
-                """
-                SELECT url, title, markdown, engine, published_at, payload, fetched_at
-                FROM archive_pages WHERE url = ?
-                """,
-                (url,),
-            ).fetchone()
             if prior is not None and tuple(prior) == values:
                 if rowids is None:
                     entries = connection.execute(
@@ -275,9 +314,6 @@ class Archive:
                     return True, None
         expected_payload = None
         if expected_previous_payload_sha256:
-            if not preserve_newer:
-                prior = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
-                                           (url,)).fetchone()
             if prior and hashlib.sha256(prior["payload"].encode("utf-8")).hexdigest() == expected_previous_payload_sha256:
                 expected_payload = prior["payload"]
         written = connection.execute(

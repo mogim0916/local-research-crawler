@@ -143,14 +143,12 @@ async def test_document_author_date_identity_conflicts_keep_original_values(craw
     crawler.fetcher.responses[url] = html(url, raw)
     await crawler.scrape_url(url)
     original, timestamp = stored_row(crawler, url)
-    # Structured-source captures can already carry an explicit DOI; retain that claim.
-    original["doi"] = "10.1000/original"
-    crawler.archive.save(original, fetched_at=timestamp)
+    assert original["identifiers"]["doi"] == "10.1000/original"
     crawler._remember_bibliography([paper(fulltext_urls=[{"url": url}])])
     result = await crawler.scrape_url(url)
     assert result["authors"] == ["Original Author"]
     assert result["published_at"].startswith("2019-08-07")
-    assert result["doi"] == "10.1000/original"
+    assert result["identifiers"]["doi"] == "10.1000/original"
     assert result["bibliographic_link"]["status"] == "identity_conflict"
     assert {conflict["field"] for conflict in result["bibliographic_conflicts"]} >= {"authors", "year"}
     assert result["quality"]["bibliographic_metadata_verified"] is False

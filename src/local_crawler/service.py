@@ -19,7 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 
-from .archive import Archive, _archive_values
+from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
@@ -29,7 +29,7 @@ from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
-from .scholarly import ScholarlySearch, normalize_identifier
+from .scholarly import ScholarlySearch, canonical_doi, normalize_identifier
 from .jats import extract_jats
 from .discovery import WebDiscovery
 from .filings import SecFilings
@@ -282,10 +282,6 @@ _BIBLIOGRAPHIC_FIELDS = (
     "identifiers", "doi", "source_engine", "sources", "provenance", "issuing_agencies", "landing_url",
     "authors_display",
 )
-_LEGACY_NATURE_PREVIEW = re.compile(
-    r"(?im)^\s*This is a preview of subscription content, "
-    r"(?:access via your institution|\[access via your institution\]"
-    r"\(https://wayf\.springernature\.com/[^\s]{1,4096}\))\.?\s*$")
 
 
 def _bibliographic_snapshot(record: dict) -> dict:
@@ -302,19 +298,42 @@ def _bibliographic_fingerprint(record: dict) -> str:
                         "published_at", "identifiers", "doi")}, sort_keys=True, ensure_ascii=False)
 
 
-def _legacy_nature_cache(page: dict) -> bool:
-    parts = urlsplit(page.get("final_url") or page.get("url") or "")
-    return ((parts.hostname or "").lower() in {"nature.com", "www.nature.com"}
-            and parts.path.startswith("/articles/")
-            and page.get("engine") not in {"pypdf", "python-docx", "jats"}
-            and not page.get("scholarly_landing") and not page.get("content_scope")
-            and not page.get("cache_revalidation")
-            and bool(_LEGACY_NATURE_PREVIEW.search(page.get("markdown", ""))))
+def _identity_claims(record: dict) -> dict[str, set]:
+    ids = {key: {str(value)} for key, value in (record.get("identifiers") or {}).items() if value}
+    dois = [record.get("doi"), (record.get("identifiers") or {}).get("doi")]
+    dois.extend(item.get("raw") for item in record.get("doi_observations") or []
+                if isinstance(item, dict))
+    identifier = record.get("id") or ""
+    if isinstance(identifier, str) and ":" in identifier:
+        kind, value = identifier.split(":", 1)
+        if kind == "doi":
+            dois.append(value)
+        elif kind in {"pmid", "pmcid", "arxiv"}:
+            ids.setdefault(kind, set()).add(value)
+    # Replace the raw DOI entry rather than considering equivalent resolver URLs
+    # and bare DOI strings conflicting claims. Other stable identifiers stay exact.
+    if any(isinstance(value, str) and value for value in dois):
+        normalized_dois = set()
+        for value in dois:
+            if isinstance(value, str) and value:
+                try:
+                    normalized_dois.add(canonical_doi(value))
+                except ValueError:
+                    normalized_dois.add(value)
+        ids["doi"] = normalized_dois
+    return ids
+
+
+def _identity_conflicts(left: dict, right: dict) -> bool:
+    a, b = _identity_claims(left), _identity_claims(right)
+    return (bool(left.get("doi_ambiguous") or right.get("doi_ambiguous"))
+            or any(len(values) > 1 for values in (*a.values(), *b.values()))
+            or any(a[key] != b[key] for key in a.keys() & b.keys()))
 
 
 def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "exact_url") -> dict:
     if not record:
-        if link_status == "ambiguous_url":
+        if link_status in {"ambiguous_url", "identity_conflict"}:
             return dict(page, bibliographic_link={"status": link_status, "verified": False})
         return page
     page = copy.deepcopy(page)
@@ -338,11 +357,7 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
     ids = dict(record.get("identifiers") or {})
     if record.get("doi"):
         ids.setdefault("doi", record["doi"])
-    document_ids = dict(page.get("identifiers") or {})
-    if page.get("doi"):
-        document_ids.setdefault("doi", page["doi"])
-    identity_conflict = any(key in document_ids and document_ids[key] != value
-                            for key, value in ids.items())
+    identity_conflict = _identity_conflicts(page, record)
     values = {"title": record.get("title"), "authors": snapshot.get("authors"),
               "year": record.get("year"), "identifiers": ids}
     published = record.get("published_at")
@@ -381,7 +396,10 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
             match = re.match(r"^(\d{4})(?:-|$)", page["published_at"])
             if match and int(match[1]) != value:
                 current = int(match[1])
-        if current not in (None, [], {}, "") and current != value:
+        equivalent_ids = (field == "identifiers" and isinstance(current, dict)
+                          and _identity_claims({"identifiers": current})
+                          == _identity_claims({"identifiers": value}))
+        if current not in (None, [], {}, "") and current != value and not equivalent_ids:
             conflict = {"field": field, "document": current, "provider": value}
             if conflict not in conflicts:
                 conflicts.append(conflict)
@@ -481,6 +499,47 @@ class CrawlerService:
             return None, "unlinked"
         return copy.deepcopy(entry[1]), "exact_url" if entry[1] is not None else "ambiguous_url"
 
+    def _with_capture_bibliography(self, page: dict, record: dict | None, status: str) -> dict:
+        final_url = page.get("final_url")
+        if final_url and final_url != page.get("url"):
+            final_record, final_status = self._bibliography_for_url(final_url)
+            requested_record = record or page.get("bibliographic_source")
+            conflict = requested_record and final_record and _identity_conflicts(requested_record, final_record)
+            if final_status == "ambiguous_url" or conflict:
+                status = "ambiguous_url" if final_status == "ambiguous_url" else "identity_conflict"
+                page = copy.deepcopy(page)
+                conflicts = page.setdefault("bibliographic_conflicts", [])
+                evidence = {"field": "redirect_identity", "final_url": final_url,
+                            "requested": _bibliographic_snapshot(requested_record) if requested_record else None,
+                            "final": final_record, "final_status": final_status}
+                if evidence not in conflicts:
+                    conflicts.append(evidence)
+                # Previously linked cache fields are provider claims, too. If a
+                # later search reveals a redirect conflict, retain the source
+                # claim separately and withdraw only fields marked as injected.
+                for field, provenance in (("title", "title_provenance"), ("authors", "author_provenance"),
+                                          ("year", "year_provenance"), ("identifiers", "identity_provenance"),
+                                          ("published_at", "date_provenance"), ("document_date", "date_provenance")):
+                    source = page.get(provenance)
+                    if isinstance(source, dict) and source.get("basis") in {"exact_url", "resolved_identifier"}:
+                        if field == "published_at" and source.get("date_semantics") == "document_date":
+                            continue
+                        if field == "document_date" and source.get("date_semantics") != "document_date":
+                            continue
+                        if field == "title":
+                            page[field] = page.get("title_before_bibliographic_link") or page.get("url")
+                        elif field == "authors":
+                            page[field] = []
+                            page.pop("authors_truncated", None)
+                        elif field == "published_at":
+                            page[field] = None
+                            page.pop("date_precision", None)
+                        else:
+                            page.pop(field, None)
+                        page.pop(provenance, None)
+                return _with_bibliography(page, None, link_status=status)
+        return _with_bibliography(page, record, link_status=status)
+
     def _enrich_cached_bibliography(self, url: str, record: dict | None, status: str) -> dict:
         # Read and update the latest payload under one writer lock; keep its actual DB timestamp.
         # Archive's shared serializer/write path preserves its FTS and payload atomicity.
@@ -489,7 +548,7 @@ class CrawlerService:
             row = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
                                      (url,)).fetchone()
             page = json.loads(row["payload"])
-            enriched = _with_bibliography(page, record, link_status=status)
+            enriched = self._with_capture_bibliography(page, record, status)
             if enriched != page:
                 self.archive._save_values(connection, _archive_values(enriched, row["fetched_at"]),
                                           False, None)
@@ -526,13 +585,6 @@ class CrawlerService:
         if link_status != "ambiguous_url" and bibliographic_record:
             record, link_status = bibliographic_record, "resolved_identifier"
         legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
-        legacy_fetched_at = None
-        if legacy_cache:
-            with self.archive._connect() as connection:
-                row = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
-                                         (clean,)).fetchone()
-            if row:
-                legacy_cache, legacy_fetched_at = json.loads(row["payload"]), row["fetched_at"]
         # A static capture does not answer an explicit request for the rendered page.
         if cached and (not dynamic or cached.get("rendering") == "browser"):
             if document_only and cached.get("engine") not in {"pypdf", "python-docx"}:
@@ -540,7 +592,7 @@ class CrawlerService:
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
             if not legacy_cache:
-                if record or link_status == "ambiguous_url":
+                if record or link_status == "ambiguous_url" or cached.get("final_url") != clean:
                     return self._enrich_cached_bibliography(clean, record, link_status)
                 return cached
         api_scope = is_official_api_scope(clean)
@@ -600,20 +652,12 @@ class CrawlerService:
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
-        if legacy_cache:
-            # Preserve the prior extraction as evidence; text is never heuristically rewritten.
-            page["cache_revalidation"] = {
-                "reason": "legacy_nature_preview_ui", "status": "refetched_and_classified",
-                "previous_capture": legacy_cache,
-                "previous_fetched_at": legacy_fetched_at,
-                "bibliographic_metadata_verified": False,
-            }
         title_before_link = page.get("title")
-        page = _with_bibliography(page, record, link_status=link_status)
+        page = self._with_capture_bibliography(page, record, link_status)
         if not title_before_link and page.get("title") == fallback_title and fallback_title:
             page["title_provenance"] = fallback_title_provenance
         if not page.get("title"):
-            if fallback_title and page.get("bibliographic_link", {}).get("status") != "identity_conflict":
+            if fallback_title and page.get("bibliographic_link", {}).get("status") not in {"identity_conflict", "ambiguous_url"}:
                 # Only when the document has no title of its own; never overrides one.
                 page["title"] = fallback_title
                 page["title_provenance"] = fallback_title_provenance
@@ -621,8 +665,7 @@ class CrawlerService:
                 page["title"] = Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "url_filename_fallback"
         page = annotate_reviewed_page(page)
-        self.archive.save(page, fetched_at=fetched_at.timestamp())
-        return page
+        return self.archive.save_capture(page, fetched_at=fetched_at.timestamp())
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
                              scope_prefix: str | None, rendered: RenderedPage | None):
@@ -1130,6 +1173,18 @@ class CrawlerService:
                                                or host).lower())
                         break
             if page is None:
+                continue
+            # A readable body can still belong to a different work. Keep that
+            # capture in the archive, but do not report it as this paper's text.
+            # An ordinary ambiguous URL read has no selected paper and retains
+            # its existing document-only contract.
+            expected_paper = paper or (candidate.get("paper") if not direct_url else None)
+            identity_status = page.get("bibliographic_link", {}).get("status")
+            if expected_paper and identity_status in {"identity_conflict", "ambiguous_url"}:
+                record(used, "needs_review", reason="bibliographic_identity_conflict"
+                       if identity_status == "identity_conflict" else "ambiguous_work_identity",
+                       engine=page.get("engine"), bibliographic_link=page["bibliographic_link"],
+                       chars=len(page.get("markdown", "")))
                 continue
             verdict = assess_fulltext_body(page)
             if not verdict["accepted"]:
