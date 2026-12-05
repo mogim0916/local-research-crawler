@@ -33,6 +33,39 @@ def _allows_prefix(term: str) -> bool:
     return len(term) >= (2 if _HANGUL.search(term) else 4)
 
 
+def _split_diaeresis_fallback(terms: list[str]) -> tuple[str, re.Pattern] | None:
+    """One narrowly observed spacing-accent form, without rewriting the archive.
+
+    Unicode61 removes accents but tokenizes ``Schr¨ odinger`` as two words.
+    NEAR supplies indexed candidates only; the literal stored form is verified
+    separately because adjacency alone also matches legitimate separate words.
+    """
+    eligible = []
+    for index, term in enumerate(terms):
+        if (8 <= len(term) <= 64
+                and re.fullmatch(r"[A-Za-z]*[äëïöüÿÄËÏÖÜŸ][A-Za-z]*", term)):
+            accent = next(i for i, char in enumerate(term) if not char.isascii())
+            left = term[:accent]
+            right = unicodedata.normalize("NFD", term[accent])[0] + term[accent + 1:]
+            if len(left) >= 2 and len(right) >= 3:
+                eligible.append((index, left, right))
+    if len(eligible) != 1:
+        return None
+    index, left, right = eligible[0]
+    expression = " AND ".join(
+        f'NEAR("{left}" "{right}", 0)' if i == index else f'"{term}"'
+        for i, term in enumerate(terms)
+    )
+    # Explicit ASCII case pairs keep Unicode word boundaries while avoiding
+    # IGNORECASE's extra matches for dotted/dotless I, long s and Kelvin sign.
+    def case_pairs(value):
+        return "".join(f"[{char.lower()}{char.upper()}]" for char in value)
+
+    pattern = re.compile(r"(?<!\w)" + case_pairs(left) + r"¨[ \t]{1,3}"
+                         + case_pairs(right) + r"(?!\w)")
+    return expression, pattern
+
+
 def _archive_fetched_at(fetched_at: float | None) -> float:
     if fetched_at is None:
         fetched_at = time.time()
@@ -312,6 +345,11 @@ class Archive:
         otherwise 4+ characters) so `전두엽` finds `전두엽이` and `researcher`
         finds `Researchers`. Those extra results come after all exact ones,
         never repeat a URL, and are tagged `"match": "prefix"`.
+
+        A final bounded, indexed fallback handles a single long Latin word
+        whose diaeresis was extracted as a spacing accent and word break. Only
+        candidates with that literal stored pattern get ``split_diaeresis``.
+        This search aid does not establish character fidelity or repair text.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
             raise ValueError("limit must be an integer from 1 to 50.")
@@ -338,16 +376,56 @@ class Archive:
                     connection, expression, limit - len(results),
                     tuple(result["url"] for result in results), "prefix",
                 )
+            fallback = _split_diaeresis_fallback(terms)
+            if len(results) < limit and fallback is not None:
+                expression, pattern = fallback
+                urls = self._split_diaeresis_candidates(connection, expression, pattern)
+                if urls:
+                    results += self._search_rows(
+                        connection, expression, limit - len(results),
+                        tuple(result["url"] for result in results), "split_diaeresis",
+                        include_urls=urls,
+                    )
         return results
 
     @staticmethod
-    def _search_rows(connection, expression, limit, exclude_urls, match):
+    def _split_diaeresis_candidates(connection, expression, pattern):
+        # Stream at most 200 indexed candidates, reviewing at most 1M characters
+        # total and 64K body/4K title characters per row. A late match can be
+        # missed; never scan every archived document or materialize 200 bodies.
+        rows = connection.execute(
+            """SELECT p.url, substr(p.title, 1, 4096) AS title,
+                substr(p.markdown, 1, 65536) AS markdown
+            FROM archive_fts JOIN archive_pages AS p ON p.url = archive_fts.url
+            WHERE archive_fts MATCH ?
+            ORDER BY bm25(archive_fts, 0.0, 5.0, 1.0), p.url LIMIT 200""",
+            (expression,),
+        )
+        urls = []
+        remaining = 1_000_000
+        try:
+            for row in rows:
+                size = len(row["title"]) + len(row["markdown"])
+                if size > remaining:
+                    break
+                remaining -= size
+                if pattern.search(row["title"]) or pattern.search(row["markdown"]):
+                    urls.append(row["url"])
+        finally:
+            rows.close()
+        return tuple(urls)
+
+    @staticmethod
+    def _search_rows(connection, expression, limit, exclude_urls, match, *, include_urls=()):
         # Infix matches inside Korean compounds (`전전두피질` within
         # `복내측전전두피질`) are intentionally out of scope: they would need a
         # trigram index and a migration of the operator's live archive.
         exclusion = ""
         if exclude_urls:
             exclusion = f"AND archive_fts.url NOT IN ({','.join('?' * len(exclude_urls))})"
+        inclusion = ""
+        if include_urls:
+            inclusion = f"AND archive_fts.url IN ({','.join('?' * len(include_urls))})"
         rows = connection.execute(
             f"""
             SELECT p.url, p.title, p.published_at, p.engine,
@@ -357,11 +435,11 @@ class Archive:
                 snippet(archive_fts, 2, '[', ']', '…', 32) AS excerpt
             FROM archive_fts
             JOIN archive_pages AS p ON p.url = archive_fts.url
-            WHERE archive_fts MATCH ? {exclusion}
+            WHERE archive_fts MATCH ? {exclusion} {inclusion}
             ORDER BY bm25(archive_fts, 0.0, 5.0, 1.0), p.url
             LIMIT ?
             """,
-            (expression, *exclude_urls, limit),
+            (expression, *exclude_urls, *include_urls, limit),
         ).fetchall()
         results = []
         for row in rows:

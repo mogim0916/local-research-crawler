@@ -40,6 +40,9 @@ KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시�
 
 - `scholarly_apis/kci_no_data.xml`은 로컬 평가에서 관찰한 HTTP 200 `No Data` 응답의 XML 구조만 재현한 합성 자료다. `total`이 없는 빈 결과를 시험하며 질의는 합성어로 바꾸고 키 반향과 실제 논문 정보는 넣지 않았다. 실제 검색 수록 범위·관련도를 인증하지 않는다. 로컬 재현 근거는 `tmp/usability-fixes-20261205/F2/replay.json`에 있다.
 - `test_usability_fulltext.py`의 Nature DOM은 DOI `10.1038/nbt.3127`의 보존 HTML 구조를 최소화해 합성했다(원 HTML SHA256 `f4fc87ae3cca95b51dc0422d816bee18e0b3e09515e3e2e2125ed6099878dc3a`). 템플릿 판정에 필요한 역할/선택자·canonical/DOI·미리보기 UI 문구를 유지하며 초록·인용·그림 캡션·논증 문단은 합성했다. 실제 논문 본문·그림·스크립트는 포함하지 않았다. 로컬 대조는 `tmp/usability-fixes-20261205/F1/nature-reclassification.json`에 보존한다.
+- `scholarly_apis/pubmed_query_loss.json`은 2026-12-05 보존 ESearch 응답에서 질의 변환·누락어·날짜 필터의 구조를 줄인 자료다. 수백만 건의 전체 검색 결과가 아닌 질의 소실 신호만 재현하며 후속 EFetch 논문·OA 응답은 합성했다. 원문 SHA·필드 대조·변경 전후 호출 수는 `tmp/usability-fixes-20261205/F3/replay-receipt.json`에 있다. 실제 논문 본문이나 운영 키는 포함하지 않는다.
+- `purdue_owl_revision_synthetic.html`은 [Purdue OWL 수업](https://owl.purdue.edu/owl/graduate_writing/thesis_and_dissertation/genre_analysis_reverse_outline.html)의 중첩 article·main·본문 구획 구조를 모방한 합성 HTML이다(원문 SHA256 `ec83ce0dc27cda35cfa11021618b77f41a0c683d4a794921c5ea0ad96c079ad3`). 원래 수업명·식별 속성 외 설명·메뉴·인쇄 문구·자료 링크는 합성했으며 원 수업 본문·PDF·영상·이미지·스크립트를 복사하지 않았다. 두 번째 URL/제목 지원은 합성 검사이며 실제자료 대조는 위 한 페이지에 한정한다. 근거는 `tmp/usability-fixes-20261205/F5/summary.json`에 있다.
+- `test_pdf_legacy_encoding.py`는 기존 합성 Unicode PDF 생성기로 만든 CMap/문자열만 사용한다. `test_archive_split_diaeresis.py`의 문서도 합성했다. 실제 PDF는 커밋하지 않고 원문·추출·렌더 일부 대조와 해시를 `tmp/usability-fixes-20261205/F6/report.json`에 보존한다.
 
 ## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
 
