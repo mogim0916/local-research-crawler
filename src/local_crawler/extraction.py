@@ -609,6 +609,32 @@ def _rmit_lesson_body(root, url: str):
     return body
 
 
+def _purdue_owl_lesson_body(root, url: str):
+    """Select the observed static lesson, without OWL's nested layout articles."""
+    parts = urlsplit(url)
+    if (parts.hostname != "owl.purdue.edu"
+            or not re.fullmatch(r"/owl/(?:[^/.]+/)*[^/.]+\.html", parts.path)
+            or PurePosixPath(parts.path).name.lower() == "index.html"):
+        return None
+    articles = root.xpath('//main[@id="main"]/section[' + _classes("content__content") + ']'
+                          '/article[' + _classes("row") + ']/article[@id="content__main"]'
+                          '[@role="main"][' + _classes("content__main") + ']')
+    if len(articles) != 1:
+        return None
+    headings = articles[0].xpath('./h1[@id="main-heading"]')
+    lessons = articles[0].xpath('./section[' + _classes("content__group") + ']'
+                                '[' + _classes("printarea") + ']')
+    if (len(headings) != 1 or not _text(headings[0]) or len(lessons) != 1
+            or not any(_text(paragraph) for paragraph in lessons[0].xpath('./p'))):
+        return None
+    # The siblings are breadcrumbs and print branding/legal information, while
+    # the authored explanation, handout links and video live in this section.
+    body = lxml_html.Element("section")
+    body.append(copy.deepcopy(headings[0]))
+    body.append(copy.deepcopy(lessons[0]))
+    return body
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -631,6 +657,9 @@ def _select_content(root, url: str):
     rmit = _rmit_lesson_body(root, url)
     if rmit is not None:
         return rmit, "rmit-learning-lab-lesson", rmit
+    purdue_owl = _purdue_owl_lesson_body(root, url)
+    if purdue_owl is not None:
+        return purdue_owl, "purdue-owl-lesson", purdue_owl
     if host == "ocw.mit.edu" and re.match(r"^/ans7870/6/6\.005/[^/]+/classes/", path):
         main = _first(root.xpath('//main[' + _classes("container-fluid") + ']'))
         if main is not None:
@@ -1308,6 +1337,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         title = nikl["title"]
         if nikl["author"]:
             authors = [nikl["author"]]
+    if adapter == "purdue-owl-lesson":
+        title = _text(content.xpath('./h1[@id="main-heading"]')[0])
     source_unit = learning.source_unit if learning is not None else None
     if adapter == "openstax-textbook":
         classes = content.get("class", "").split()
