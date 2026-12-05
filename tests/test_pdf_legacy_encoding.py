@@ -13,6 +13,21 @@ def parse(text):
     return parse_document_bytes(unicode_fixture([text]), ".pdf")
 
 
+def test_valid_nel_separators_and_multilingual_names_do_not_block_pdf():
+    # Independent ASTRA-05 reproduction: exact ToUnicode NEXT LINE separators.
+    text = ("Søren Østergård Łukasiewicz Œuvre\x85" * 12).strip()
+    result = parse(text)
+    assert result["markdown"] == "## Page 1\n\n" + text
+    assert SIGNAL not in result["quality"]["body_usable_reasons"]
+    assert result["quality"]["body_usable"] is None
+    assert result["content_scope"] == "pdf_text_unverified"
+    assert "full_text" not in result
+    metric = result["page_text_metrics"][0]
+    assert metric["c1_control_characters"] == metric["c1_whitespace_characters"] == 11
+    assert metric["suspicious_c1_control_characters"] == 0
+    assert "legacy_font_encoding_diagnostic" not in result["quality"]
+
+
 def test_repeated_legacy_pattern_is_held_without_repairing_characters():
     text = ("phØnomØne maniŁre mŒme oø d\x92un " * 12).strip()
     result = parse(text)
@@ -25,6 +40,8 @@ def test_repeated_legacy_pattern_is_held_without_repairing_characters():
     assert any("rendered original" in warning for warning in result["warnings"])
     metric = result["page_text_metrics"][0]
     assert metric["c1_control_characters"] == 12
+    assert metric["suspicious_c1_control_characters"] == 12
+    assert metric["c1_whitespace_characters"] == 0
     assert metric["legacy_latin_distinct_letters"] == 4
 
 
@@ -49,6 +66,56 @@ def test_legacy_signal_requires_corroboration_on_the_same_page():
         "d\x92un " * 20,
     ]), ".pdf")
     assert result["quality"]["body_usable_reasons"] == []
+
+
+@pytest.mark.parametrize("separator,held", [
+    ("\x80", True), ("\x84", True), ("\x85", False), ("\x86", True), ("\x9f", True),
+    ("\xa0", False), ("\u2028", False), ("\u2029", False),
+])
+def test_c1_boundaries_and_unicode_whitespace_preserve_exact_text(separator, held):
+    text = ("Søren Østergård Łukasiewicz Œuvre" + separator) * 12 + "End."
+    result = parse(text)
+    assert result["markdown"] == "## Page 1\n\n" + text
+    assert result["quality"]["body_usable_reasons"] == ([SIGNAL] if held else [])
+    assert result["quality"]["body_usable"] is (False if held else None)
+    metric = result["page_text_metrics"][0]
+    is_c1 = 0x80 <= ord(separator) <= 0x9f
+    assert metric["c1_control_characters"] == (12 if is_c1 else 0)
+    assert metric["c1_whitespace_characters"] == (12 if is_c1 and separator.isspace() else 0)
+    assert metric["suspicious_c1_control_characters"] == (12 if held else 0)
+
+
+@pytest.mark.parametrize("suspicious_count,held", [(4, False), (5, True)])
+def test_nel_does_not_contribute_to_suspicious_control_threshold(suspicious_count, held):
+    text = "Søren Østergård Łukasiewicz Œuvre\x85" * 12 + "\x92" * suspicious_count + "End."
+    result = parse(text)
+    assert result["markdown"] == "## Page 1\n\n" + text
+    assert result["quality"]["body_usable_reasons"] == ([SIGNAL] if held else [])
+    metric = result["page_text_metrics"][0]
+    assert metric["c1_control_characters"] == 12 + suspicious_count
+    assert metric["c1_whitespace_characters"] == 12
+    assert metric["suspicious_c1_control_characters"] == suspicious_count
+
+
+@pytest.mark.parametrize("include_legacy_page", [False, True])
+def test_mixed_nel_and_control_page_metrics_sum_without_cross_page_corroboration(include_legacy_page):
+    pages = [
+        "Søren Østergård Łukasiewicz Œuvre\x85" * 12 + "End.",
+        "d\x92un " * 12 + "End.",
+    ]
+    if include_legacy_page:
+        pages.append("phØnomØne maniŁre mŒme oø d\x92un " * 12 + "End.")
+    result = parse_document_bytes(unicode_fixture(pages), ".pdf")
+    assert result["markdown"] == "\n\n".join(f"## Page {i}\n\n{text}" for i, text in enumerate(pages, 1))
+    assert result["quality"]["body_usable_reasons"] == ([SIGNAL] if include_legacy_page else [])
+    diagnostic = result["quality"].get("legacy_font_encoding_diagnostic", {})
+    assert diagnostic.get("pages", []) == ([3] if include_legacy_page else [])
+    assert [page["signal_codes"] for page in result["page_text_metrics"][:2]] == [[], []]
+    for key, expected in [("c1_control_characters", 36 if include_legacy_page else 24),
+                          ("c1_whitespace_characters", 12),
+                          ("suspicious_c1_control_characters", 24 if include_legacy_page else 12)]:
+        assert result["quality"]["text_metrics"][key] == expected
+        assert result["quality"]["text_metrics"][key] == sum(page[key] for page in result["page_text_metrics"])
 
 
 def test_split_diaeresis_is_a_warning_and_preserves_names_and_math():

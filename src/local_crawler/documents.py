@@ -62,11 +62,12 @@ _DINGBAT_THRESHOLDS = {
     "minimum_run_length": 4, "minimum_distinct_characters_per_run": 3,
 }
 # These are legitimate letters. Only their repeated co-occurrence inside Latin
-# words with C1 controls is a review signal for the observed legacy font failure.
+# words with non-whitespace C1 controls is a review signal for the observed
+# legacy font failure. Unicode NEXT LINE (U+0085) is a valid separator.
 # Never use this pattern to replace letters or infer the intended language.
 _PDF_LEGACY_LATIN = re.compile(r"(?<=[A-Za-z])[ØŒŁø]|[ØŒŁø](?=[A-Za-z])")
 _PDF_SPLIT_DIAERESIS = re.compile(r"(?<!\w)[A-Za-z]{2,30}¨[ \t]{1,3}[A-Za-z]{3,30}(?!\w)")
-_PDF_LEGACY_THRESHOLDS = {"minimum_c1_controls_per_page": 5,
+_PDF_LEGACY_THRESHOLDS = {"minimum_suspicious_c1_controls_per_page": 5,
                           "minimum_latin_letter_occurrences_per_page": 12,
                           "minimum_distinct_latin_letters_per_page": 3}
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
@@ -214,7 +215,8 @@ def _extract_pdf(content: bytes) -> dict:
         for key in ("text_characters", "replacement_characters", "control_characters",
                     "glyph_name_characters", "glyph_name_runs", "unassigned_codepoints",
                     "dingbat_characters", "mixed_dingbat_run_characters", "mixed_dingbat_runs",
-                    "c1_control_characters", "legacy_latin_letter_occurrences", "split_diaeresis_words",
+                    "c1_control_characters", "c1_whitespace_characters", "suspicious_c1_control_characters",
+                    "legacy_latin_letter_occurrences", "split_diaeresis_words",
                     *_PDF_MATH_GLYPH_FIELDS, *_PDF_STATISTICAL_GLYPH_FIELDS)
     }
     quality_metrics.update({key.removesuffix("s") + "_ratio":
@@ -240,7 +242,7 @@ def _extract_pdf(content: bytes) -> dict:
                     if "repeated_legacy_font_encoding" in page["signal_codes"]]
     split_pages = [page["page_number"] for page in page_metrics if page["split_diaeresis_words"]]
     if legacy_pages:
-        warnings.append("Repeated C1 controls together with mixed Latin letters suggest a legacy font "
+        warnings.append("Repeated non-whitespace C1 controls together with mixed Latin letters suggest a legacy font "
                         "encoding failure on PDF pages " + ", ".join(map(str, legacy_pages)) + ". "
                         "Accents and punctuation may be wrong. Compare the rendered original before "
                         "using this extraction as full text; no characters have been guessed or repaired.")
@@ -299,9 +301,11 @@ def _extract_pdf(content: bytes) -> dict:
                     "metrics_basis": "extracted page text before generated Markdown headings; whitespace included",
                     "unicode_database_version": unicodedata.unidata_version,
                     "glyph_name_pattern": _GLYPH_NAME_RUN.pattern,
-                    "signal_policy": "pdf-text-quality-v3",
+                    "signal_policy": "pdf-text-quality-v4",
                     **({"legacy_font_encoding_diagnostic": {
-                        "policy": "repeated-c1-mixed-latin-v1", "pages": legacy_pages,
+                        "policy": "repeated-c1-mixed-latin-v2", "pages": legacy_pages,
+                        "control_metric": "suspicious_c1_control_characters",
+                        "whitespace_excluded": True,
                         "observed_letters": "ØŒŁø", "repair_applied": False,
                         "interpretation": "Suspected encoding failure, not proof of corruption or meaning.",
                     }} if legacy_pages else {}),
@@ -352,6 +356,8 @@ def _pdf_text_metrics(text: str) -> dict:
         "mixed_dingbat_run_characters": mixed_dingbat_characters,
         "mixed_dingbat_runs": mixed_dingbat_runs,
         "c1_control_characters": sum(0x80 <= ord(char) <= 0x9f for char in text),
+        "c1_whitespace_characters": sum(0x80 <= ord(char) <= 0x9f and char.isspace() for char in text),
+        "suspicious_c1_control_characters": sum(0x80 <= ord(char) <= 0x9f and not char.isspace() for char in text),
         "legacy_latin_letter_occurrences": len(_PDF_LEGACY_LATIN.findall(text)),
         "legacy_latin_distinct_letters": len(set(_PDF_LEGACY_LATIN.findall(text))),
         "split_diaeresis_words": sum(8 <= len(match[0].replace("¨", "").replace(" ", "")
@@ -447,7 +453,8 @@ def _pdf_quality_signals(metrics: dict, *, per_page: bool) -> list[str]:
     total = max(metrics["text_characters"], 1)
     signals = []
     if (per_page
-            and metrics["c1_control_characters"] >= _PDF_LEGACY_THRESHOLDS["minimum_c1_controls_per_page"]
+            and metrics["suspicious_c1_control_characters"] >= _PDF_LEGACY_THRESHOLDS[
+                "minimum_suspicious_c1_controls_per_page"]
             and metrics["legacy_latin_letter_occurrences"] >= _PDF_LEGACY_THRESHOLDS[
                 "minimum_latin_letter_occurrences_per_page"]
             and metrics["legacy_latin_distinct_letters"] >= _PDF_LEGACY_THRESHOLDS[
