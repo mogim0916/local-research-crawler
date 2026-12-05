@@ -283,13 +283,14 @@ async def test_search_literature_is_compact_by_default_and_full_detail_is_opt_in
     crawler.scholarly.search = search
     await crawler.search_literature("moral judgment")
     await crawler.search_literature("moral judgment", detail="full")
-    assert seen == ["compact", "full"]
+    # The service keeps full metadata for selected-URL citation handoff before projection.
+    assert seen == ["full", "full"]
     async with Client(build_mcp(crawler)) as client:
         await client.call_tool("search_literature", {"query": "moral judgment"})
         await client.call_tool("search_literature", {"query": "moral judgment", "detail": "full"})
         with pytest.raises(Exception):
             await client.call_tool("search_literature", {"query": "moral judgment", "detail": "verbose"})
-    assert seen == ["compact", "full", "compact", "full"]
+    assert seen == ["full", "full", "full", "full"]
 
 
 def test_rest_and_cli_expose_detail(crawler, monkeypatch, tmp_path, capsys):
@@ -307,7 +308,7 @@ def test_rest_and_cli_expose_detail(crawler, monkeypatch, tmp_path, capsys):
                            json={"query": "topic", "detail": "full"}).status_code == 200
         assert client.post("/api/literature/search", headers=auth,
                            json={"query": "topic", "detail": "huge"}).status_code == 422
-    assert seen == ["compact", "full"]
+    assert seen == ["full", "full"]
 
     from local_crawler import server
     forwarded = {}
@@ -419,7 +420,9 @@ async def test_titleless_pdf_is_archived_with_resolved_paper_title(crawler):
     result, url = await _read_resolved_pdf(crawler, _titleless_pdf("Scaled attention body text"))
     assert result["status"] == "read"
     assert result["document"]["title"] == "Attention Is All You Need"
-    assert result["document"]["title_provenance"] == "Resolved scholarly metadata (arxiv, crossref)"
+    assert result["document"]["title_provenance"]["description"] == "Resolved scholarly metadata (arxiv, crossref)"
+    assert result["document"]["title_provenance"]["basis"] == "resolved_identifier"
+    assert result["document"]["title_provenance"]["verified"] is False
     assert crawler.archive.get(url, 3600)["title"] == "Attention Is All You Need"
     assert crawler.search_archive("attention")[0]["title"] == "Attention Is All You Need"
 
@@ -436,7 +439,7 @@ async def test_direct_pdf_url_without_metadata_keeps_file_name_title(crawler):
     result = await crawler.read_paper(url)
     assert result["status"] == "read"
     assert result["document"]["title"] == "1706.03762v7"
-    assert result["document"].get("title_provenance") is None
+    assert result["document"]["title_provenance"] == "url_filename_fallback"
 
 
 PMC_JATS = pmc_fulltext_url("PMC3953898")

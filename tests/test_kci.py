@@ -114,16 +114,70 @@ async def test_year_limits_and_display_count_use_documented_parameters():
     assert any("filter-mismatched" in w for w in envelope["warnings"])
 
 
-async def test_title_miss_falls_back_to_keyword_once():
-    fetcher = FakeFetcher(load("kci_empty.xml"), load("kci_search.xml"))
+@pytest.mark.parametrize("empty_fixture", ["kci_empty.xml", "kci_no_data.xml"])
+async def test_title_miss_falls_back_to_keyword_once(empty_fixture):
+    fetcher = FakeFetcher(load(empty_fixture), load("kci_search.xml"))
     envelope = await provider(fetcher).search("다문화")
+    assert len(fetcher.calls) == 2
     assert [params(fetcher, i).get("title") for i in range(2)] == ["다문화", None]
-    assert params(fetcher, 1)["keyword"] == "다문화" and len(fetcher.calls) == 2
+    assert params(fetcher, 1)["keyword"] == "다문화"
     assert envelope["matched_field"] == "keyword" and len(envelope["results"]) == 2
     assert any("keyword field" in w for w in envelope["warnings"])
-    fetcher = FakeFetcher(load("kci_empty.xml"))
+    fetcher = FakeFetcher(load(empty_fixture))
     envelope = await provider(fetcher).search("없는주제")
     assert envelope["status"] == "ok" and envelope["results"] == [] and len(fetcher.calls) == 2
+    assert envelope["total_matches"] == 0 and envelope["matched_field"] == "keyword"
+    assert envelope["warnings"] == [] and "errors" not in envelope
+
+
+async def test_no_data_resolve_is_a_normal_empty_result_without_a_second_request():
+    fetcher = FakeFetcher(load("kci_no_data.xml"))
+    envelope = await provider(fetcher).resolve("doi:10.12345/missing")
+    assert envelope["status"] == "ok" and envelope["results"] == []
+    assert envelope["total_matches"] == 0 and len(fetcher.calls) == 1
+    assert envelope["warnings"] == [] and "errors" not in envelope
+
+
+async def test_explicit_zero_with_no_data_still_falls_back():
+    body = load("kci_no_data.xml").replace(b"<resultMsg>", b"<total>0</total><resultMsg>")
+    fetcher = FakeFetcher(body, load("kci_search.xml"))
+    envelope = await provider(fetcher).search("다문화")
+    assert envelope["status"] == "ok" and envelope["matched_field"] == "keyword"
+    assert len(envelope["results"]) == 2 and len(fetcher.calls) == 2
+
+
+@pytest.mark.parametrize("result_xml,expected", [
+    ("<resultMsg>No Database</resultMsg>", "request_rejected"),
+    ("<resultMsg>no data</resultMsg>", "request_rejected"),
+    ("<resultMsg>Unknown error</resultMsg>", "request_rejected"),
+    ("<total>0</total><resultMsg>Unknown error</resultMsg>", "request_rejected"),
+    ("<resultMsg>No Data</resultMsg><resultMsg>Unknown error</resultMsg>", "request_rejected"),
+    ("<total>3</total><resultMsg>No Data</resultMsg>", "request_rejected"),
+    ("<total>invalid</total><resultMsg>No Data</resultMsg>", "request_rejected"),
+    ("<resultMsg>No Data</resultMsg><resultMsg>등록되지 않은 key 입니다.</resultMsg>", "invalid_key"),
+    ("<total>0</total><resultMsg>등록되지 않은 key 입니다.</resultMsg>", "invalid_key"),
+])
+async def test_other_messages_are_errors_and_do_not_trigger_keyword_fallback(result_xml, expected):
+    body = f"<MetaData><outputData><result>{result_xml}</result></outputData></MetaData>".encode()
+    fetcher = FakeFetcher(body)
+    envelope = await provider(fetcher).search("없는주제")
+    assert envelope["status"] == "error" and envelope["results"] == []
+    assert envelope["errors"][0]["code"] == expected and len(fetcher.calls) == 1
+    assert SECRET not in json.dumps(envelope, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("keyword_body,expected", [
+    (load("kci_invalid_key.xml"), "invalid_key"),
+    (b"<MetaData><outputData><result><resultMsg>Unknown error</resultMsg></result></outputData></MetaData>",
+     "request_rejected"),
+    (b"not xml", "invalid_response"),
+])
+async def test_keyword_failure_after_no_data_stays_an_error(keyword_body, expected):
+    fetcher = FakeFetcher(load("kci_no_data.xml"), keyword_body)
+    envelope = await provider(fetcher).search("없는주제")
+    assert envelope["status"] == "error" and envelope["results"] == []
+    assert envelope["errors"][0]["code"] == expected
+    assert len(fetcher.calls) == 2 and params(fetcher, 1)["keyword"] == "없는주제"
 
 
 async def test_open_access_only_returns_nothing_without_claiming_access():
@@ -178,9 +232,11 @@ async def test_malformed_or_hostile_xml_is_an_error_not_an_empty_result():
             b"<MetaData><outputData><record>&b;</record></outputData></MetaData>")
     for body in (b"<html><body>blocked</body></html>", b"not xml", bomb,
                  "<Other/>".encode(), b"x" * (10 * 1024 * 1024 + 1)):
-        envelope = await provider(FakeFetcher(body)).search("독해")
+        fetcher = FakeFetcher(body)
+        envelope = await provider(fetcher).search("독해")
         assert envelope["status"] == "error" and envelope["results"] == []
         assert envelope["errors"][0]["code"] in {"invalid_response", "invalid_or_oversized_response"}
+        assert len(fetcher.calls) == 1
 
 
 async def test_requests_are_spaced_one_second_apart():

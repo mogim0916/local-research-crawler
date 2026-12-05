@@ -359,7 +359,10 @@ def test_compact_result_stays_within_token_budget_for_ten_results():
     assert estimate_tokens(compact) < full_tokens / 2
     assert compact["status"] == "partial"
     assert compact["sources"][2] == {"source": "pubmed", "status": "error", "count": 0, "error": "rate_limited"}
-    assert compact["sources"][1] == {"source": "openalex", "status": "partial", "count": 30}
+    assert compact["sources"][1] == {"source": "openalex", "status": "partial", "count": 30,
+                                      "configured": False}
+    assert compact["sources"][0]["attempted"] is True
+    assert compact["sources"][0]["elapsed_seconds"] == 1.2
     assert compact["counts"] == {"returned": 10, "candidates": 80, "merged": 5, "filtered": 1}
     assert len(compact["warnings"]) == 8 and compact["warnings_omitted"] == 4
     assert "Broad default coverage." in compact["routing"] and "fused 30" in compact["routing"]

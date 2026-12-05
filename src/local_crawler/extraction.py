@@ -22,6 +22,7 @@ import trafilatura
 from trafilatura.utils import decode_file
 
 from .network import normalize_url
+from .scholarly import canonical_doi
 from .source_public_domain_review import prepare_essay_body, select_essay_view
 from .scholarly_landing import classify_scholarly_landing
 from .source_dates import extract_source_dates
@@ -609,6 +610,32 @@ def _rmit_lesson_body(root, url: str):
     return body
 
 
+def _purdue_owl_lesson_body(root, url: str):
+    """Select the observed static lesson, without OWL's nested layout articles."""
+    parts = urlsplit(url)
+    if (parts.hostname != "owl.purdue.edu"
+            or not re.fullmatch(r"/owl/(?:[^/.]+/)*[^/.]+\.html", parts.path)
+            or PurePosixPath(parts.path).name.lower() == "index.html"):
+        return None
+    articles = root.xpath('//main[@id="main"]/section[' + _classes("content__content") + ']'
+                          '/article[' + _classes("row") + ']/article[@id="content__main"]'
+                          '[@role="main"][' + _classes("content__main") + ']')
+    if len(articles) != 1:
+        return None
+    headings = articles[0].xpath('./h1[@id="main-heading"]')
+    lessons = articles[0].xpath('./section[' + _classes("content__group") + ']'
+                                '[' + _classes("printarea") + ']')
+    if (len(headings) != 1 or not _text(headings[0]) or len(lessons) != 1
+            or not any(_text(paragraph) for paragraph in lessons[0].xpath('./p'))):
+        return None
+    # The siblings are breadcrumbs and print branding/legal information, while
+    # the authored explanation, handout links and video live in this section.
+    body = lxml_html.Element("section")
+    body.append(copy.deepcopy(headings[0]))
+    body.append(copy.deepcopy(lessons[0]))
+    return body
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -631,6 +658,9 @@ def _select_content(root, url: str):
     rmit = _rmit_lesson_body(root, url)
     if rmit is not None:
         return rmit, "rmit-learning-lab-lesson", rmit
+    purdue_owl = _purdue_owl_lesson_body(root, url)
+    if purdue_owl is not None:
+        return purdue_owl, "purdue-owl-lesson", purdue_owl
     if host == "ocw.mit.edu" and re.match(r"^/ans7870/6/6\.005/[^/]+/classes/", path):
         main = _first(root.xpath('//main[' + _classes("container-fluid") + ']'))
         if main is not None:
@@ -1191,6 +1221,44 @@ def _research_square_metadata_content(metadata):
     return content
 
 
+def _document_doi_metadata(root) -> dict:
+    """Document-level DOI claims only; body references are not work identity."""
+    observations = []
+    valid = {}
+    truncated = invalid = False
+    for element in root.xpath("./head//meta"):
+        name = (element.get("name") or element.get("property") or "").lower()
+        if name not in {"citation_doi", "dc.identifier", "dc.identifier.doi", "prism.doi"}:
+            continue
+        raw = element.get("content")
+        if not raw:
+            continue
+        overlong = len(raw) > 4096
+        try:
+            normalized = canonical_doi(raw) if not overlong else None
+        except ValueError:
+            normalized = None
+        if normalized is None and name == "dc.identifier":
+            continue  # Generic DC identifiers may be ISBNs or ordinary URLs.
+        invalid |= normalized is None
+        truncated |= overlong or len(observations) >= 100
+        if len(observations) < 100:
+            observations.append({"raw": raw[:4096], "normalized": normalized,
+                                 "source": f"html head meta {name}", "verified": False,
+                                 **({"raw_truncated": True} if overlong else {})})
+        if normalized and len(valid) < 2:
+            valid.setdefault(normalized, raw)
+    if not observations:
+        return {}
+    metadata = {"doi_observations": observations,
+                "doi_observations_truncated": truncated,
+                "doi_ambiguous": len(valid) > 1 or truncated or invalid}
+    if len(valid) == 1 and not metadata["doi_ambiguous"]:
+        metadata["identifiers"] = {"doi": next(iter(valid.values()))}
+        metadata["identity_provenance"] = {"source": "html head DOI metadata", "verified": False}
+    return metadata
+
+
 def extract_html_page(raw: bytes, url: str) -> dict:
     """Extract readable content while preserving educational links, math and provenance."""
     decoded, encoding_info, decoding_warnings = _decode_html(raw, url)
@@ -1200,6 +1268,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     except (etree.ParserError, ValueError) as exc:
         raise ExtractionError("HTML could not be parsed.") from exc
     _check_interstitial(root, url)
+    doi_metadata = _document_doi_metadata(root)
     if (urlsplit(url).hostname or "").lower() == "journals.plos.org":
         # The thumbnail carousel renders as an empty "Figures" heading; drop only that heading and
         # keep the carousel images so the image inventory (and its "Figure N" alt text) is unchanged.
@@ -1308,6 +1377,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         title = nikl["title"]
         if nikl["author"]:
             authors = [nikl["author"]]
+    if adapter == "purdue-owl-lesson":
+        title = _text(content.xpath('./h1[@id="main-heading"]')[0])
     source_unit = learning.source_unit if learning is not None else None
     if adapter == "openstax-textbook":
         classes = content.get("class", "").split()
@@ -1477,6 +1548,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                          for value, kind in replacements.values())
     return {
         "title": title, "authors": authors, "published_at": published_at,
+        **doi_metadata,
         **({"federal_register": federal_register,
             "document_number": federal_register["document_number"],
             "observed_title": federal_register["observed_title"],

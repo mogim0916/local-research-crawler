@@ -12,11 +12,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import re
 import time
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from itertools import zip_longest
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -707,6 +709,10 @@ class ScholarlySearch:
         self.settings = settings
         self.providers = dict(providers) if providers is not None else self._default_providers(fetcher)
         self._cache = MetadataCache(max_entry_bytes=2 * 1024 * 1024, max_bytes=16 * 1024 * 1024)
+        # Only these providers lack their own failure cooldown. Serialize distinct
+        # queries too, so callers already waiting cannot race past a new 429.
+        self._rate_locks = {name: asyncio.Lock() for name in ("crossref", "openalex")}
+        self._cooling_until: dict[str, float] = {}
 
     async def aclose(self) -> None:
         await self._cache.aclose()
@@ -865,10 +871,61 @@ class ScholarlySearch:
             status["cache_age_seconds"] = round(age, 3)
         return records, status, warnings
 
+    @staticmethod
+    def _retry_seconds(value) -> float:
+        """Honor exposed Retry-After; the fetcher may omit headers, then wait 60s."""
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                try:
+                    value = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+                except (ValueError, TypeError, OverflowError):
+                    value = None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return max(1.0, float(value))
+        return 60.0
+
+    async def _invoke_provider(self, source, method, query, options, status):
+        async def invoke():
+            status["attempted"] = True
+            return await method(query, **options)
+
+        if source not in self._rate_locks:
+            return await invoke()
+        async with self._rate_locks[source]:
+            remaining = self._cooling_until.get(source, 0) - time.monotonic()
+            if remaining > 0:
+                status["attempted"] = False
+                return {"results": [], "status": "error", "error_code": "cooling_down",
+                        "retry_after_seconds": math.ceil(remaining), "retryable": True,
+                        "warnings": ["Provider is cooling down after HTTP 429; no request was sent."]}
+            try:
+                response = await invoke()
+            except Exception as exc:
+                if getattr(exc, "status_code", None) == 429:
+                    headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+                    seconds = self._retry_seconds(getattr(exc, "retry_after_seconds", None)
+                                                  or headers.get("Retry-After"))
+                    self._cooling_until[source] = time.monotonic() + seconds
+                    status.update(error_code="rate_limited", retry_after_seconds=math.ceil(seconds),
+                                  retryable=True)
+                raise
+            if isinstance(response, dict) and response.get("error_code") != "cooling_down" and (
+                response.get("error_code") in {"http_429", "rate_limited"}
+                or any(re.search(r"\bHTTP 429\b", str(w)) for w in response.get("warnings", []))
+            ):
+                seconds = self._retry_seconds(response.get("retry_after_seconds"))
+                self._cooling_until[source] = time.monotonic() + seconds
+                response = dict(response, error_code="rate_limited", retry_after_seconds=math.ceil(seconds),
+                                retryable=True)
+            return response
+
     async def _run_provider(self, source, method, query, options, status):
-        status["attempted"] = True
         try:
-            response = await asyncio.wait_for(method(query, **options), timeout=60.0)
+            # The same budget includes waiting for an in-instance provider turn.
+            response = await asyncio.wait_for(
+                self._invoke_provider(source, method, query, options, status), timeout=60.0)
             if not isinstance(response, dict) or not isinstance(response.get("results"), list):
                 raise ValueError("Provider returned an invalid result envelope.")
             # ``info_warnings`` lists provider warnings that are informational (the results are
@@ -893,11 +950,19 @@ class ScholarlySearch:
                 actionable.append("malformed records")
             status["accepted_count"] = len(records)
             provided_status = response.get("status")
+            if isinstance(response.get("query_diagnostics"), dict):
+                status["query_diagnostics"] = self._safe_detail(response["query_diagnostics"])
+                if response["query_diagnostics"].get("status") == "query_degraded" and not records:
+                    provided_status = "query_degraded"
+            for key in ("retry_after_seconds", "retryable"):
+                if key in response:
+                    status[key] = self._safe_detail(response[key])
             if response.get("errors"):
                 status["errors"] = self._safe_detail(response["errors"])
                 if provided_status not in {"unconfigured", "not_configured"}:
                     provided_status = "error"
-            if provided_status in {"unconfigured", "not_configured", "unavailable", "error", "partial"}:
+            if provided_status in {"unconfigured", "not_configured", "unavailable", "error", "partial",
+                                   "query_degraded"}:
                 status["status"] = "partial" if records else provided_status
                 if provided_status in {"unconfigured", "not_configured"} and not records:
                     status["attempted"] = False  # the provider made no request
@@ -915,6 +980,10 @@ class ScholarlySearch:
                         status["error_code"] = first["code"][:40]
             else:
                 status["status"] = "partial" if records and actionable else "ok" if records else "empty"
+            if isinstance(response.get("error_code"), str):
+                status["error_code"] = response["error_code"][:40]
+            if status.get("error_code") == "cooling_down":
+                status["attempted"] = False
             if response.get("attribution"):
                 status["attribution"] = response["attribution"]
             return records, status, warnings
@@ -922,6 +991,8 @@ class ScholarlySearch:
             status.update(status="error", error=self._safe_error(exc), error_type=type(exc).__name__)
             if callable(getattr(exc, "as_dict", None)):
                 status["details"] = self._safe_detail(exc.as_dict())
+                if status["details"].get("code") == "cooling_down":
+                    status["attempted"] = False
             return [], status, [f"{source}: {status['error'] or type(exc).__name__}"]
 
     @staticmethod
@@ -976,8 +1047,10 @@ class ScholarlySearch:
             scored = ranking.rank_records(accepted, query, limit=limit, year_from=year_from,
                                           now_year=now_year)
             accepted = [entry["record"] for entry in scored]
+            scorable = bool(ranking.Query(query).terms)
             for entry in scored:
                 entry["record"]["relevance_score"] = round(entry["score"], 3)
+                entry["record"]["lexical_match"] = ranking.lexical_match(entry, scorable=scorable)
             demoted = sum(1 for e in scored if e["demoted"])
             uncovered = sum(1 for e in scored if not e["covered"])
             below_gate = sum(1 for e in scored if not e["on_topic"])
@@ -992,13 +1065,13 @@ class ScholarlySearch:
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}
                         for s in statuses)
-        has_partial = any(s["status"] == "partial" for s in statuses)
+        has_partial = any(s["status"] in {"partial", "query_degraded"} for s in statuses)
         returned = accepted[:limit]
         for record in returned:
             for internal in ("_order", "_ranks", "_rank_group"):
                 record.pop(internal, None)
         related_pairs = annotate_related_work(returned)
-        return {"results": returned, "warnings": _unique(warnings), "sources": statuses,
+        result = {"results": returned, "warnings": _unique(warnings), "sources": statuses,
                 "routing": routing, "deduplicated_count": merged,
                 "related_work_candidate_count": len(related_pairs), "related_work_pairs": related_pairs,
                 "candidate_count": len(flattened),
@@ -1007,6 +1080,9 @@ class ScholarlySearch:
                 "status": "partial" if (has_error or has_partial) and accepted
                 else "error" if has_error else "partial" if has_partial else "ok",
                 "coverage": "Bounded metadata search, not an exhaustive literature review; full texts have not been read."}
+        if query is not None:
+            result["match_diagnostics"] = ranking.match_diagnostics(returned, query, limit)
+        return result
 
     async def search(self, query: str, sources: list[str] | None = None, limit: int = 10,
                      year_from: int | None = None, year_to: int | None = None,

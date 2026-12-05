@@ -36,6 +36,23 @@ Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 
 
 KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시험용이며 재배포 대상이 아니다.
 
+### 2026-12-05 사용 평가 회귀
+
+- `scholarly_apis/kci_no_data.xml`은 로컬 평가에서 관찰한 HTTP 200 `No Data` 응답의 XML 구조만 재현한 합성 자료다. `total`이 없는 빈 결과를 시험하며 질의는 합성어로 바꾸고 키 반향과 실제 논문 정보는 넣지 않았다. 실제 검색 수록 범위·관련도를 인증하지 않는다. 로컬 재현 근거는 `tmp/usability-fixes-20261205/F2/replay.json`에 있다.
+- `test_usability_fulltext.py`의 Nature DOM은 DOI `10.1038/nbt.3127`의 보존 HTML 구조를 최소화해 합성했다(원 HTML SHA256 `f4fc87ae3cca95b51dc0422d816bee18e0b3e09515e3e2e2125ed6099878dc3a`). 템플릿 판정에 필요한 역할/선택자·canonical/DOI·미리보기 UI 문구를 유지하며 초록·인용·그림 캡션·논증 문단은 합성했다. 실제 논문 본문·그림·스크립트는 포함하지 않았다. 로컬 대조는 `tmp/usability-fixes-20261205/F1/nature-reclassification.json`에 보존한다.
+- `scholarly_apis/pubmed_query_loss.json`은 2026-12-05 보존 ESearch 응답에서 질의 변환·누락어·날짜 필터의 구조를 줄인 자료다. 수백만 건의 전체 검색 결과가 아닌 질의 소실 신호만 재현하며 후속 EFetch 논문·OA 응답은 합성했다. 원문 SHA·필드 대조·변경 전후 호출 수는 `tmp/usability-fixes-20261205/F3/replay-receipt.json`에 있다. 실제 논문 본문이나 운영 키는 포함하지 않는다.
+- `purdue_owl_revision_synthetic.html`은 [Purdue OWL 수업](https://owl.purdue.edu/owl/graduate_writing/thesis_and_dissertation/genre_analysis_reverse_outline.html)의 중첩 article·main·본문 구획 구조를 모방한 합성 HTML이다(원문 SHA256 `ec83ce0dc27cda35cfa11021618b77f41a0c683d4a794921c5ea0ad96c079ad3`). 원래 수업명·식별 속성 외 설명·메뉴·인쇄 문구·자료 링크는 합성했으며 원 수업 본문·PDF·영상·이미지·스크립트를 복사하지 않았다. 두 번째 URL/제목 지원은 합성 검사이며 실제자료 대조는 위 한 페이지에 한정한다. 근거는 `tmp/usability-fixes-20261205/F5/summary.json`에 있다.
+- `test_pdf_legacy_encoding.py`는 기존 합성 Unicode PDF 생성기로 만든 CMap/문자열만 사용한다. `test_archive_split_diaeresis.py`의 문서도 합성했다. 실제 PDF는 커밋하지 않고 원문·추출·렌더 일부 대조와 해시를 `tmp/usability-fixes-20261205/F6/report.json`에 보존한다.
+
+### 독립 검토 후 회귀 (2026-12-06)
+
+- `test_independent_preservation_identity.py`의 Nature/논문 HTML·본문·DOI·리디렉션과 DB 이력은 합성 입력이다. 원문 DOI를 검사에 수동 주입하지 않고 실제 HTML 파서부터 검증한다. 다운로드한 새 원문 fixture는 포함하지 않는다. 독립 최초 실패는 `tmp/independent-review-20261206/astra/`, 수정 후 사본과 재현은 `tmp/independent-review-fixes-20261206/R1/`에 보존한다.
+- `test_pubmed.py`의 ASTRA-04 두 사례와 추가 Boolean 구획·동의어·MeSH·필드·인용구·DOI·미지원 문법 검사는 합성 질의/응답이다. 실제 논문 본문·키는 포함하지 않는다. [공식 PubMed Help](https://pubmed.ncbi.nlm.nih.gov/help/#combining-search-terms-with-boolean-operators-and-or-not)의 왼쪽 우선·괄호 규칙을 2026-12-06에 확인했다. 최초 실패와 수정 후 재생·지원 범위는 `tmp/independent-review-fixes-20261206/R2/`에 있다.
+- PDF NEL 회귀는 기존 `unicode_fixture` 생성기를 재사용한 합성 ToUnicode 입력이며 새 외부 fixture를 추가하지 않았다. 보존 프랑스어·수학 PDF의 문자열 불변 대조는 `tmp/independent-review-fixes-20261206/R3/`에 있다.
+- 재검토 후 `test_pubmed.py`의 상대 날짜·필드 별칭·주제어/날짜 조합은 합성 질의와 응답이다. [공식 상대 날짜 문법](https://pubmed.ncbi.nlm.nih.gov/help/#searching-for-a-relative-date-range), `dp`/`pdat` 별칭과 발행일 필터를 2026-12-06에 확인해 비교용 주제어 구분에만 사용했다. 요청·날짜·translation은 재작성하지 않으며 최신 실검색을 인증하지 않는다. 최초 실패 사본·수정 후 replay·문서 근거는 `tmp/independent-review-fixes-20261206/R2-round2/`에 있다.
+- `test_independent_bibliography_boundaries.py`는 합성 HTML과 생성 PDF로 새 서비스·만료·TTL 경로, 요청/최종 URL의 늦은 모호성, 실제 주입값만의 철회, 옛 제목 출처, FTS/수집시각 보존과 저장 실패 원자성을 확인한다. 새 다운로드 fixture는 없으며 최초 실패의 변경 없는 사본과 수정 후 기록은 `tmp/independent-review-fixes-20261206/R1-round2/`에 보존한다.
+- 같은 검사의 추가 10개 사례는 거절된 과거 주장과 원문 DOI가 일치하는 후속 요청, 원문 ID의 모호성, 수정된 공급자 표시값의 비승격을 확인한다. 모두 합성이며 전후 재현은 `tmp/independent-review-fixes-20261206/R1-round3/`에 있다. 캐시 보완의 원 수집시각 유지와 TTL 0의 새 취득시각은 구분한다.
+
 ## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
 
 `fulltext_sources.py` 시험용이다. 제목·ID·라이선스 본문·식별자는 모두 합성했으며 실제 논문이나 저자의 텍스트를
