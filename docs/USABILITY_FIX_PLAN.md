@@ -4,6 +4,7 @@
 근거는 [사용 평가](benchmarks/usability-20261205.md)와 로컬 `docs/research/usability-20261205/`, `tmp/user-study-20261205/`다. 기존 평가 자료는 보존한다.
 
 완료: **2026-12-06**, 제품 코드 `413b433`. [수정 결과·검증·남은 한계](benchmarks/usability-fixes-20261206.md).
+검토 PR: [#7](https://github.com/mogim0916/local-research-crawler/pull/7), 병합·운영 배포 전이다.
 
 ## 역할과 작업 경계
 

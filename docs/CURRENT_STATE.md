@@ -90,7 +90,7 @@
 
 ## 2026-12-06 사용 평가 후 수정 (브랜치 `improvement/usability-fixes-20261205`)
 
-- **변경** — [실행 계획](USABILITY_FIX_PLAN.md)을 먼저 작성하고 GPT-6.1 Sol / High 작업자 7개가 F1~F7을 구현, 부모가 검토했다. 본문 미리보기·KCI 빈 응답·PubMed 질의 소실·검색 진단/429·OWL 본문·PDF 손상 신호/검색·서지/옛 캐시를 수정했다. 제품 코드 기준 `413b433`, 상세는 [수정 결과](benchmarks/usability-fixes-20261206.md).
+- **변경** — [실행 계획](USABILITY_FIX_PLAN.md)을 먼저 작성하고 GPT-6.1 Sol / High 작업자 7개가 F1~F7을 구현, 부모가 검토했다. 본문 미리보기·KCI 빈 응답·PubMed 질의 소실·검색 진단/429·OWL 본문·PDF 손상 신호/검색·서지/옛 캐시를 수정해 [PR #7](https://github.com/mogim0916/local-research-crawler/pull/7)로 전달했다(병합 전). 제품 코드 기준 `413b433`, 상세는 [수정 결과](benchmarks/usability-fixes-20261206.md).
 - **검증** — Windows/Python 3.12.16 전체 pytest **2,127 pass·0 skip**, Ruff, STDIO·루프백 HTTP 스모크(도구 17개) 통과. 의존성 경고 4건. 보존 원문 재현과 이전 응답 원문 155개·암호화 원본 24개 무결성을 확인했다. 로그·재현·부모 검토는 `tmp/usability-fixes-20261205/`에 보존한다.
 - **운영·자료** — 합성/격리 DB를 사용했다. 운영 서버·터널·DB·`.env` 변경 없음. 도구 수·호출 인자는 유지한다. 배포는 서버 갱신과 분리해 확인해야 한다.
 - **남은 일** — 실제 공급자 최신 검색/원격 호출·순위 품질 증가는 미검증이다. 프랑스어 PDF는 문자 복구 없이 구체적 손상을 표시하며 기존 저장물은 재추출해야 새 품질 표시가 붙는다. diaeresis 검색은 제한된 후보만 확인한다. 앞선 KCI 키 재발급 권고는 별도 사용자 작업이다.
