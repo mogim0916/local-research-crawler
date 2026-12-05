@@ -331,18 +331,114 @@ def _identity_conflicts(left: dict, right: dict) -> bool:
             or any(a[key] != b[key] for key in a.keys() & b.keys()))
 
 
+_BIBLIOGRAPHIC_PROVENANCE = {
+    "title": "title_provenance", "authors": "author_provenance", "year": "year_provenance",
+    "identifiers": "identity_provenance", "published_at": "date_provenance",
+    "document_date": "date_provenance",
+}
+
+
+def _inject_bibliographic_field(page: dict, field: str, value, provenance) -> None:
+    """Remember exactly what was added and what it replaced, across sessions."""
+    provenance_field = _BIBLIOGRAPHIC_PROVENANCE[field]
+    tracked = [field, provenance_field]
+    if field == "authors":
+        tracked.append("authors_truncated")
+    elif field == "published_at":
+        tracked.append("date_precision")
+    page.setdefault("bibliographic_injections", {})[field] = {
+        "value": copy.deepcopy(value),
+        "previous": {key: {"present": key in page, "value": copy.deepcopy(page.get(key))}
+                     for key in tracked},
+    }
+    page[field] = copy.deepcopy(value)
+    page[provenance_field] = copy.deepcopy(provenance)
+
+
+def _withdraw_bibliographic_injections(page: dict) -> dict:
+    """Withdraw only unchanged injected values; intrinsic or edited values stay.
+
+    Older caches predate the marker. Their provenance and retained provider
+    claim must both agree before considering a field provider-injected.
+    """
+    page = copy.deepcopy(page)
+    markers = page.get("bibliographic_injections") or {}
+    prior = page.get("bibliographic_source") or {}
+    for field, provenance_field in _BIBLIOGRAPHIC_PROVENANCE.items():
+        marker = markers.get(field)
+        if marker:
+            if marker.get("withdrawn") or field not in page or page[field] != marker.get("value"):
+                continue
+            for key, previous in marker["previous"].items():
+                if previous["present"]:
+                    page[key] = copy.deepcopy(previous["value"])
+                else:
+                    page.pop(key, None)
+            marker["withdrawn"] = True
+        else:
+            provenance = page.get(provenance_field)
+            structured = (isinstance(provenance, dict)
+                          and provenance.get("basis") in {"exact_url", "resolved_identifier"})
+            legacy_title = (field == "title" and isinstance(provenance, str)
+                            and re.fullmatch(r"Resolved scholarly metadata(?: \([^\r\n)]{1,200}\))?", provenance))
+            if not structured and not legacy_title:
+                continue
+            claim = prior.get(field)
+            if field == "identifiers":
+                claim = dict(claim or {})
+                if prior.get("doi"):
+                    claim.setdefault("doi", prior["doi"])
+            elif field == "year" and not claim and re.fullmatch(r"\d{4}", str(prior.get("published_at"))):
+                claim = int(prior["published_at"])
+            elif field == "document_date":
+                claim = prior.get("published_at")
+            if claim in (None, [], {}, "") or page.get(field) != claim:
+                continue
+            if field in {"published_at", "document_date"}:
+                semantics = provenance.get("date_semantics") if structured else None
+                if (field == "document_date") != (semantics == "document_date"):
+                    continue
+            if field == "title":
+                page[field] = page.get("title_before_bibliographic_link")
+            elif field == "authors":
+                page[field] = []
+                if page.get("authors_truncated") == prior.get("authors_truncated"):
+                    page.pop("authors_truncated", None)
+            elif field == "published_at":
+                page[field] = None
+                if page.get("date_precision") == prior.get("date_precision"):
+                    page.pop("date_precision", None)
+            else:
+                page.pop(field, None)
+            page.pop(provenance_field, None)
+        if field == "title" and not page.get("title"):
+            final_url = page.get("final_url") or page.get("url") or ""
+            page["title"] = Path(urlsplit(final_url).path).name or final_url
+            page["title_provenance"] = "url_filename_fallback"
+    return page
+
+
 def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "exact_url") -> dict:
     if not record:
         if link_status in {"ambiguous_url", "identity_conflict"}:
-            return dict(page, bibliographic_link={"status": link_status, "verified": False})
+            return dict(_withdraw_bibliographic_injections(page),
+                        bibliographic_link={"status": link_status, "verified": False})
         return page
     page = copy.deepcopy(page)
     snapshot = _bibliographic_snapshot(record)
     prior = page.get("bibliographic_source")
+    # Work identity outranks differences in author spellings or provider dates.
+    # A persisted provider claim is relevant even after the URL registry expires.
+    identity_conflict = (_identity_conflicts(page, record)
+                         or bool(prior and _identity_conflicts(prior, record)))
     if prior and _bibliographic_fingerprint(prior) != _bibliographic_fingerprint(snapshot):
-        page["bibliographic_link"] = {"status": "conflicting_session_metadata", "verified": False}
-        page.setdefault("bibliographic_conflicts", []).append(
-            {"field": "bibliographic_source", "document": prior, "provider": snapshot})
+        page["bibliographic_link"] = {"status": "identity_conflict" if identity_conflict
+                                     else "conflicting_session_metadata", "verified": False}
+        conflict = {"field": "bibliographic_source", "document": prior, "provider": snapshot}
+        if conflict not in page.setdefault("bibliographic_conflicts", []):
+            page["bibliographic_conflicts"].append(conflict)
+        if identity_conflict:
+            page = _withdraw_bibliographic_injections(page)
         return page
     page["bibliographic_source"] = snapshot
     page["bibliographic_link"] = {"status": link_status, "verified": False}
@@ -357,7 +453,6 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
     ids = dict(record.get("identifiers") or {})
     if record.get("doi"):
         ids.setdefault("doi", record["doi"])
-    identity_conflict = _identity_conflicts(page, record)
     values = {"title": record.get("title"), "authors": snapshot.get("authors"),
               "year": record.get("year"), "identifiers": ids}
     published = record.get("published_at")
@@ -404,19 +499,16 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
             if conflict not in conflicts:
                 conflicts.append(conflict)
         elif not identity_conflict and current in (None, [], {}, ""):
-            page[field] = copy.deepcopy(value)
-            provenance_field = {"authors": "author_provenance", "year": "year_provenance",
-                                "published_at": "date_provenance", "document_date": "date_provenance",
-                                "title": "title_provenance", "identifiers": "identity_provenance"}[field]
-            page[provenance_field] = source | ({"date_semantics": date_semantics,
+            _inject_bibliographic_field(page, field, value, source | ({"date_semantics": date_semantics,
                                                "date_precision": "year" if field == "year" else
                                                record.get("date_precision")}
-                                             if field in {"year", "published_at", "document_date"} else {})
+                                             if field in {"year", "published_at", "document_date"} else {}))
             if field == "authors" and record.get("authors_truncated") is True:
                 page["authors_truncated"] = True
             if field == "published_at" and record.get("date_precision"):
                 page["date_precision"] = record["date_precision"]
     if identity_conflict:
+        page = _withdraw_bibliographic_injections(page)
         page["bibliographic_link"]["status"] = "identity_conflict"
     if conflicts:
         page["bibliographic_conflicts"] = conflicts
@@ -514,29 +606,6 @@ class CrawlerService:
                             "final": final_record, "final_status": final_status}
                 if evidence not in conflicts:
                     conflicts.append(evidence)
-                # Previously linked cache fields are provider claims, too. If a
-                # later search reveals a redirect conflict, retain the source
-                # claim separately and withdraw only fields marked as injected.
-                for field, provenance in (("title", "title_provenance"), ("authors", "author_provenance"),
-                                          ("year", "year_provenance"), ("identifiers", "identity_provenance"),
-                                          ("published_at", "date_provenance"), ("document_date", "date_provenance")):
-                    source = page.get(provenance)
-                    if isinstance(source, dict) and source.get("basis") in {"exact_url", "resolved_identifier"}:
-                        if field == "published_at" and source.get("date_semantics") == "document_date":
-                            continue
-                        if field == "document_date" and source.get("date_semantics") != "document_date":
-                            continue
-                        if field == "title":
-                            page[field] = page.get("title_before_bibliographic_link") or page.get("url")
-                        elif field == "authors":
-                            page[field] = []
-                            page.pop("authors_truncated", None)
-                        elif field == "published_at":
-                            page[field] = None
-                            page.pop("date_precision", None)
-                        else:
-                            page.pop(field, None)
-                        page.pop(provenance, None)
                 return _with_bibliography(page, None, link_status=status)
         return _with_bibliography(page, record, link_status=status)
 
@@ -655,12 +724,13 @@ class CrawlerService:
         title_before_link = page.get("title")
         page = self._with_capture_bibliography(page, record, link_status)
         if not title_before_link and page.get("title") == fallback_title and fallback_title:
-            page["title_provenance"] = fallback_title_provenance
+            # Keep the machine-readable source used for later withdrawal.
+            if isinstance(page.get("title_provenance"), dict):
+                page["title_provenance"]["description"] = fallback_title_provenance
         if not page.get("title"):
             if fallback_title and page.get("bibliographic_link", {}).get("status") not in {"identity_conflict", "ambiguous_url"}:
                 # Only when the document has no title of its own; never overrides one.
-                page["title"] = fallback_title
-                page["title_provenance"] = fallback_title_provenance
+                _inject_bibliographic_field(page, "title", fallback_title, fallback_title_provenance)
             else:
                 page["title"] = Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "url_filename_fallback"

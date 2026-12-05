@@ -420,7 +420,9 @@ async def test_titleless_pdf_is_archived_with_resolved_paper_title(crawler):
     result, url = await _read_resolved_pdf(crawler, _titleless_pdf("Scaled attention body text"))
     assert result["status"] == "read"
     assert result["document"]["title"] == "Attention Is All You Need"
-    assert result["document"]["title_provenance"] == "Resolved scholarly metadata (arxiv, crossref)"
+    assert result["document"]["title_provenance"]["description"] == "Resolved scholarly metadata (arxiv, crossref)"
+    assert result["document"]["title_provenance"]["basis"] == "resolved_identifier"
+    assert result["document"]["title_provenance"]["verified"] is False
     assert crawler.archive.get(url, 3600)["title"] == "Attention Is All You Need"
     assert crawler.search_archive("attention")[0]["title"] == "Attention Is All You Need"
 
