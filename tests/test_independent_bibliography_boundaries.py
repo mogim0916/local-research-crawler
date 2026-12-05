@@ -212,3 +212,110 @@ async def test_withdrawal_failure_rolls_back_fields_payload_fts_and_timestamp(cr
     assert_fts(crawler, before[0])
     after = await crawler.scrape_url(URL)
     assert after["authors"] == [] and stored_row(crawler, URL)[1] == before[1]
+
+
+def explicit_work_b():
+    return explicit_html().replace(b"Document Author A", b"Document Author B").replace(
+        b"Document A</title>", b"Document B</title>").replace(
+        b"Document A</h1>", b"Document B</h1>").replace(b"10.1000/a", b"10.1000/b")
+
+
+@pytest.mark.parametrize("boundary", ["new_service", "expired_registry"])
+@pytest.mark.parametrize("ttl_hours", [0, 24])
+async def test_rejected_prior_claim_does_not_veto_intrinsic_matching_work(crawler, boundary, ttl_hours):
+    crawler.fetcher.responses[URL] = html(URL, explicit_work_b())
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper()]})
+    first = await crawler.read_paper("doi:10.1000/a")
+    assert first["status"] == "unavailable"
+    before, timestamp = stored_row(crawler, URL)
+    assert before["bibliographic_source"]["identifiers"]["doi"] == "10.1000/a"
+    crawler = await later_service(crawler, boundary)
+    crawler.fetcher.responses[URL] = html(URL, explicit_work_b())
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper("b")]})
+    result = await crawler.read_paper("doi:10.1000/b", ttl_hours=ttl_hours)
+    assert result["status"] == "read"
+    document = result["document"]
+    assert document["identifiers"]["doi"] == "10.1000/b"
+    assert document["authors"] == ["Document Author B"] and document["title"] == "Document B"
+    after, after_time = stored_row(crawler, URL)
+    assert after["markdown"] == before["markdown"]
+    assert after["doi_observations"] == before["doi_observations"]
+    if ttl_hours:
+        assert after_time == timestamp and after["fetched_at"] == before["fetched_at"]
+        assert after["bibliographic_source"] == before["bibliographic_source"]
+        assert after["bibliographic_link"]["status"] == "conflicting_session_metadata"
+        assert any(row["field"] == "bibliographic_source" and row["provider"]["identifiers"]["doi"] == "10.1000/b"
+                   for row in after["bibliographic_conflicts"])
+    else:
+        assert after_time > timestamp and after["bibliographic_source"]["identifiers"]["doi"] == "10.1000/b"
+    assert_fts(crawler, after)
+    # A fresh selection must still reject A, independently of registry ambiguity.
+    crawler = await later_service(crawler, "new_service")
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper()]})
+    wrong = await crawler.read_paper("doi:10.1000/a")
+    assert wrong["status"] == "unavailable"
+    assert wrong["attempts"][0]["reason"] == "bibliographic_identity_conflict"
+    await crawler.aclose()
+
+
+@pytest.mark.parametrize("format", ["marker", "legacy"])
+async def test_injected_identifier_alone_cannot_override_previous_link(crawler, format):
+    crawler._remember_bibliography([paper()])
+    await crawler.scrape_url(URL)
+    saved, timestamp = stored_row(crawler, URL)
+    assert "doi_observations" not in saved
+    if format == "legacy":
+        saved.pop("bibliographic_injections")
+        crawler.archive.save(saved, fetched_at=timestamp)
+    crawler = await later_service(crawler, "new_service")
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper("b")]})
+    result = await crawler.read_paper("doi:10.1000/b")
+    assert result["status"] == "unavailable"
+    assert result["attempts"][0]["reason"] == "bibliographic_identity_conflict"
+    assert stored_row(crawler, URL)[0]["bibliographic_source"] == saved["bibliographic_source"]
+    assert stored_row(crawler, URL)[1] == timestamp
+    await crawler.aclose()
+
+
+@pytest.mark.parametrize("ambiguity", ["document_dois", "selected_ids"])
+async def test_intrinsic_match_never_excuses_other_identifier_ambiguity(crawler, ambiguity):
+    raw = explicit_work_b()
+    if ambiguity == "document_dois":
+        raw = raw.replace(b"</head>", b'<meta name="citation_doi" content="10.1000/c"></head>')
+    crawler.fetcher.responses[URL] = html(URL, raw)
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper()]})
+    assert (await crawler.read_paper("doi:10.1000/a"))["status"] == "unavailable"
+    crawler = await later_service(crawler, "new_service")
+    selected = paper("b", **({"id": "doi:10.1000/c"} if ambiguity == "selected_ids" else {}))
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [selected]})
+    result = await crawler.read_paper("doi:10.1000/b")
+    assert result["status"] == "unavailable"
+    assert result["attempts"][0]["reason"] == "bibliographic_identity_conflict"
+    after, _ = stored_row(crawler, URL)
+    assert after["authors"] == ["Document Author B"] and after["title"] == "Document B"
+    assert_fts(crawler, after)
+    await crawler.aclose()
+
+
+@pytest.mark.parametrize("format", ["marker", "legacy"])
+async def test_edited_provider_identifiers_are_preserved_without_becoming_intrinsic(crawler, format):
+    crawler._remember_bibliography([paper()])
+    await crawler.scrape_url(URL)
+    saved, timestamp = stored_row(crawler, URL)
+    if format == "legacy":
+        saved.pop("bibliographic_injections")
+    saved["identifiers"] = {"doi": "10.1000/b"}
+    crawler.archive.save(saved, fetched_at=timestamp)
+    crawler = await later_service(crawler, "new_service")
+    crawler.scholarly.resolve = AsyncMock(return_value={"results": [paper("b")]})
+    result = await crawler.read_paper("doi:10.1000/b")
+    assert result["status"] == "unavailable"
+    assert result["attempts"][0]["reason"] == "bibliographic_identity_conflict"
+    after, after_time = stored_row(crawler, URL)
+    assert after["identifiers"] == {"doi": "10.1000/b"}
+    assert after["identity_provenance"]["basis"] == "exact_url"
+    assert after["bibliographic_source"]["identifiers"]["doi"] == "10.1000/a"
+    assert "doi_observations" not in after
+    assert after_time == timestamp
+    assert_fts(crawler, after)
+    await crawler.aclose()

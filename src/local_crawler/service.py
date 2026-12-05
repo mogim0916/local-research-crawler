@@ -427,10 +427,27 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
     page = copy.deepcopy(page)
     snapshot = _bibliographic_snapshot(record)
     prior = page.get("bibliographic_source")
-    # Work identity outranks differences in author spellings or provider dates.
-    # A persisted provider claim is relevant even after the URL registry expires.
-    identity_conflict = (_identity_conflicts(page, record)
+    # Intrinsic identity outranks a provider claim that this capture rejected.
+    # Reuse the marker/legacy withdrawal rules to exclude provider-injected IDs
+    # without discarding original DOI observations or explicit document IDs.
+    withdrawn = _withdraw_bibliographic_injections(page)
+    intrinsic = dict(withdrawn)
+    identity_source = page.get("identity_provenance")
+    if (isinstance(identity_source, dict)
+            and identity_source.get("basis") in {"exact_url", "resolved_identifier"}):
+        # Edited provider fields are preserved for display, but they are not
+        # promoted to intrinsic evidence merely because their value changed.
+        intrinsic.pop("identifiers", None)
+    intrinsic_conflict = _identity_conflicts(intrinsic, record)
+    intrinsic_match = (bool(_identity_claims(intrinsic).keys() & _identity_claims(record).keys())
+                       and not intrinsic_conflict)
+    provider_conflict = (_identity_conflicts(page, record)
                          or bool(prior and _identity_conflicts(prior, record)))
+    identity_conflict = intrinsic_conflict or (provider_conflict and not intrinsic_match)
+    if intrinsic_match and provider_conflict:
+        # Keep old claims as evidence, but retire any unchanged injected values
+        # that disagree with the identity now explicitly established by the body.
+        page = withdrawn
     if prior and _bibliographic_fingerprint(prior) != _bibliographic_fingerprint(snapshot):
         page["bibliographic_link"] = {"status": "identity_conflict" if identity_conflict
                                      else "conflicting_session_metadata", "verified": False}
