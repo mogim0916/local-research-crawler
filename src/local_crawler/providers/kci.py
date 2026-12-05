@@ -289,11 +289,16 @@ class KciProvider:
         messages = [m for m in (_node_text(n, 300) for n in root.findall("./outputData/result/resultMsg")) if m]
         total_text = _node_text(root.find("./outputData/result/total"), 20)
         total = int(total_text) if total_text and total_text.isdecimal() else None
-        if not records and total != 0 and messages:
+        if not records and messages:
             joined = " ".join(messages)
             if "등록되지 않은 key" in joined or "사용기간" in joined:
                 return self._error("invalid_key")
-            return self._error("request_rejected")
+            # Empty searches can omit total and return only this exact message.
+            # Do not turn unknown/mixed messages or conflicting totals into no hits.
+            if messages == ["No Data"] and (total_text is None or total == 0):
+                total = 0
+            else:
+                return self._error("request_rejected")
         retrieved_at = datetime.now(UTC).isoformat()
         results, skipped, seen = [], 0, set()
         for node in records[:limit]:

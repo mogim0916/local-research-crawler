@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaData>
+  <inputData><apiCode>articleSearch</apiCode><title>합성 검색어</title><page>1</page><displayCount>10</displayCount></inputData>
+  <outputData><result><resultMsg>No Data</resultMsg></result></outputData>
+</MetaData>

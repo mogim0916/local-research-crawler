@@ -325,6 +325,57 @@ def _springer_pdf_preview(root, url, doi):
     return _details("springer_article_pdf_preview", "main .c-article-body", [_text(abstract)], pdf)
 
 
+def _nature_subscription_preview(root, url, path):
+    """A Nature preview's references/captions are not the missing article body.
+
+    Check the complete article column, rather than looking for access wording in
+    the extracted text: an open article can quote that wording or retain a buybox.
+    Unknown sections or additional prose leave the page unclassified.
+    """
+    canonical = urljoin(url, path)
+    doi = "10.1038/" + path.removeprefix("/articles/")
+    if not _article_identity(root, canonical, doi):
+        return None
+    main = _one(root, '//main[@data-track-component="article body"]')
+    article = _one(main, './article') if main is not None else None
+    body = _one(article, './div[' + _cl("c-article-body") + ']') if article is not None else None
+    if body is None:
+        return None
+    abstract = _one(body, './section[@data-title="Abstract"]')
+    abstract_content = (_one(abstract, './div[' + _cl("c-article-section") + ']/div['
+                             + _cl("c-article-section__content") + ']') if abstract is not None else None)
+    preview = _one(body, './div[' + _cl("c-article-access-provider") + ']')
+    notice = _one(preview, './p[@data-test="institution-access-preview"]') if preview is not None else None
+    if (abstract_content is None or not _text(abstract_content) or notice is None
+            or _text(notice).casefold() != "this is a preview of subscription content, access via your institution"
+            or not _covered(preview, {notice})):
+        return None
+    # These roles contain ancillary content, including potentially very long
+    # supplementary captions. A main-text section (even without a standard
+    # Introduction/Methods heading) is deliberately absent from the allowlist.
+    regions = set(body.xpath(
+        './div[@data-test="entitlement-box-main" or @id="lm-nature-buybox-content"'
+        ' or @data-test="article-figures" or @data-test="article-recommendations"]'
+        '|./nav[' + _cl("c-access-options") + ']'
+        '|./section[@aria-labelledby="content-related-subjects"]'
+        '|.//section[@data-title="References" or @data-title="Acknowledgements"'
+        ' or @data-title="Author information" or @data-title="Ethics declarations"'
+        ' or @data-title="Integrated supplementary information" or @data-title="Supplementary information"'
+        ' or @data-title="Rights and permissions" or @data-title="About this article"]'
+    ))
+    regions.update(heading for heading in body.xpath('./h2[@id="access-options"]')
+                   if _text(heading) == "Access options")
+    regions.update((abstract, preview))
+    headers = set(article.xpath('./div[' + _cl("c-article-header") + ']'))
+    if (not _covered(body, regions) or not _covered(article, {body, *headers})
+            or not _covered(main, {article})):
+        return None
+    return _details("nature_subscription_preview", "main article .c-article-body", [_text(abstract_content)]) | {
+        "body_unavailable_reason": "subscription_preview_without_article_body",
+        "body_roles": sorted({node.get("data-title") for node in regions if node.get("data-title")}),
+    }
+
+
 def _reference_global(root, url, doi):
     if not _article_identity(root, url, doi):
         return None
@@ -446,7 +497,8 @@ def classify_scholarly_landing(root, url):
     if host not in {"koreascience.or.kr", "www.koreascience.or.kr", "dumka.philosophy.ua",
                     "www.research.ed.ac.uk", "research.ed.ac.uk", "ora.ox.ac.uk",
                     "digitalcommons.chapman.edu", "msp.org", "link.springer.com",
-                    "reference-global.com", "research-information.bris.ac.uk", "jurnal.uinsu.ac.id"}:
+                    "reference-global.com", "research-information.bris.ac.uk", "jurnal.uinsu.ac.id",
+                    "www.nature.com", "nature.com"}:
         return None
     # Springer applies data-article-body to the entire column even when it
     # contains a PDF preview and references only. The preview guard separately
@@ -476,6 +528,8 @@ def classify_scholarly_landing(root, url):
     if host == "link.springer.com" and not source.query and (
             match := re.fullmatch(r"/article/(10\.1007/[A-Za-z0-9.-]+)", path)):
         return _springer_pdf_preview(root, url, match[1])
+    if host in {"www.nature.com", "nature.com"} and re.fullmatch(r"/articles/[A-Za-z0-9.-]+", path):
+        return _nature_subscription_preview(root, url, path)
     if host == "reference-global.com" and not source.query and (
             match := re.fullmatch(r"/article/(10\.[0-9]+/[A-Za-z0-9.-]+)", path)):
         return _reference_global(root, url, match[1])
@@ -570,8 +624,11 @@ def assess_fulltext_body(page: dict) -> dict:
         return {**base, "accepted": True, "kind": "structured", "evidence": "structured_article_body",
                 "reviewable": True}
     if page.get("scholarly_landing") or scope in _METADATA_SCOPES:
+        landing = page.get("scholarly_landing")
+        reason = (landing.get("body_unavailable_reason", "landing_or_abstract_page")
+                  if isinstance(landing, dict) else "landing_or_abstract_page")
         return {**base, "accepted": False, "kind": "metadata_only",
-                "reason": "landing_or_abstract_page", "reviewable": False}
+                "reason": reason, "reviewable": False}
     if page.get("full_text") is False or quality.get("body_usable") is False or scope in _NO_BODY_SCOPES:
         return {**base, "accepted": False, "kind": "needs_review",
                 "reason": "extraction_flagged_unusable", "reviewable": False}

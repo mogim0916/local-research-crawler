@@ -36,6 +36,11 @@ Semantic Scholar·ERIC·KCI provider 시험용이다. 본문·제목·초록은 
 
 KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시험용이며 재배포 대상이 아니다.
 
+### 2026-12-05 사용 평가 회귀
+
+- `scholarly_apis/kci_no_data.xml`은 로컬 평가에서 관찰한 HTTP 200 `No Data` 응답의 XML 구조만 재현한 합성 자료다. `total`이 없는 빈 결과를 시험하며 질의는 합성어로 바꾸고 키 반향과 실제 논문 정보는 넣지 않았다. 실제 검색 수록 범위·관련도를 인증하지 않는다. 로컬 재현 근거는 `tmp/usability-fixes-20261205/F2/replay.json`에 있다.
+- `test_usability_fulltext.py`의 Nature DOM은 DOI `10.1038/nbt.3127`의 보존 HTML 구조를 최소화해 합성했다(원 HTML SHA256 `f4fc87ae3cca95b51dc0422d816bee18e0b3e09515e3e2e2125ed6099878dc3a`). 템플릿 판정에 필요한 역할/선택자·canonical/DOI·미리보기 UI 문구를 유지하며 초록·인용·그림 캡션·논증 문단은 합성했다. 실제 논문 본문·그림·스크립트는 포함하지 않았다. 로컬 대조는 `tmp/usability-fixes-20261205/F1/nature-reclassification.json`에 보존한다.
+
 ## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
 
 `fulltext_sources.py` 시험용이다. 제목·ID·라이선스 본문·식별자는 모두 합성했으며 실제 논문이나 저자의 텍스트를
