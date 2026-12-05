@@ -255,6 +255,97 @@ async def test_pubmed_required_topic_loss_is_not_excused_by_unrelated_boolean_op
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unit", ["days", "months", "years"])
+@pytest.mark.parametrize("tag,date_field", [
+    ("dp", "Date - Publication"), ("pdat", "Date - Publication"),
+    ("edat", "Date - Entrez"), ("crdt", "Date - Create"),
+])
+async def test_pubmed_relative_date_only_keeps_candidates_and_original_request(unit, tag, date_field):
+    # Includes both independent round-one failures: last 5 years[dp] / days[edat].
+    query = f'"last 5 {unit}"[{tag}]'
+    start = {"days": "2026/12/01", "months": "2026/07/06", "years": "2021/12/06"}[unit]
+    translation = f'{start}:2026/12/06[{date_field}]'
+
+    def handler(url):
+        if "esearch.fcgi" in url:
+            assert parse_qs(urlsplit(url).query)["term"] == [f"({query})"]
+            return {"esearchresult": {
+                "idlist": ["12345"], "count": "1", "querytranslation": translation,
+            }}
+        return pubmed_xml() if "efetch.fcgi" in url else epmc_response(epmc_item())
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    assert result["query_diagnostics"]["status"] == "ok"
+    assert result["query_diagnostics"]["query_translation"] == translation
+    assert result["query_diagnostics"]["followup_skipped"] is False
+    assert len(result["results"]) == 1 and len(fetcher.calls) == 3
+
+
+@pytest.mark.parametrize("query", [
+    '"last 1 year"[dp]', '"last 1 year"[pdat]', '"LAST 5 YEARS" [PDAT]',
+    '"last year"[dp]', '"last year"[pdat]',
+    '"last 5 years"[dp] OR "last 5 days"[edat]',
+    '"last 5 years"[dp] NOT "last 5 days"[edat]',
+    '"2020/01/01"[dp]', '2020[pdat]', '2020/01:2026/12[edat]',
+])
+def test_pubmed_date_only_aliases_and_boolean_filters_have_no_topic_to_lose(query):
+    diagnostics = pubmed._pubmed_query_diagnostics(query, {
+        "querytranslation": '2021/12/06:2026/12/06[Date - Publication]',
+    })
+    assert diagnostics["status"] == "ok"
+    assert diagnostics["followup_skipped"] is False
+    assert pubmed._query_words(query) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,translation,ignored,lost", [
+    ('memory AND "last 5 years"[dp]', '"memory"[All Fields]', [], False),
+    ('memory "last 5 days"[edat]', '"memory"[All Fields]', [], False),
+    ('memory NOT "last 5 months"[crdt]', '"memory"[All Fields]', [], False),
+    ('memory AND "last 5 years"[pdat]', '2021/12/06:2026/12/06[Date - Publication]', [], True),
+    ('memory "last 5 days"[edat]', '2026/12/01:2026/12/06[Date - Entrez]', [], True),
+    ('memory NOT "last 5 months"[crdt]', '2026/07/06:2026/12/06[Date - Create]', [], True),
+    ('memory OR "last 5 years"[dp]', '2021/12/06:2026/12/06[Date - Publication]', ["memory"], False),
+    ('(memory OR transfer) AND "last 5 years"[dp]', '"animals"[All Fields]',
+     ["memory", "transfer"], True),
+    ('(memory OR transfer) AND "last 5 years"[dp]', '"transfer"[All Fields]', ["memory"], False),
+    ('memory AND transfer NOT "last 5 days"[edat]', '"transfer"[All Fields]', ["memory"], True),
+    ('"last 5 years"[ti]', '2021/12/06:2026/12/06[Date - Publication]', [], True),
+    ('"last 5 years"', '2021/12/06:2026/12/06[Date - Publication]', [], True),
+])
+async def test_pubmed_relative_date_does_not_hide_positive_topic_loss(query, translation, ignored, lost):
+    def handler(url):
+        if "esearch.fcgi" in url:
+            assert parse_qs(urlsplit(url).query)["term"] == [f"({query})"]
+            return {"esearchresult": {
+                "idlist": ["12345"], "count": "1", "querytranslation": translation,
+                "errorlist": {"phrasesnotfound": ignored} if ignored else {},
+            }}
+        assert not lost
+        return pubmed_xml() if "efetch.fcgi" in url else epmc_response(epmc_item())
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    diagnostics = result["query_diagnostics"]
+    assert diagnostics["status"] == ("query_degraded" if lost else "warning" if ignored else "ok")
+    assert diagnostics["followup_skipped"] is lost
+    assert diagnostics["query_translation"] == translation
+    assert len(result["results"]) == (0 if lost else 1)
+    assert len(fetcher.calls) == (1 if lost else 3)
+
+
+@pytest.mark.parametrize("query", [
+    '"last 5 years"[ti]', '"last 5 years"[Title/Abstract]', '"last 5 years"',
+    'last 5 years', '"last 5 weeks"[dp]', '"last several years"[dp]',
+    '"over the last 5 years"[dp]',
+    '"last year"[ti]', '"last year"',
+])
+def test_pubmed_only_documented_relative_date_atoms_are_removed_from_comparison(query):
+    assert "last" in pubmed._query_words(query)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("query,required", [
     ("Arbeitsgedächtnistraining OR memory", False),
     ("memory NOT Arbeitsgedächtnistraining", False),

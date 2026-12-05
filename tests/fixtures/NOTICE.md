@@ -49,6 +49,7 @@ KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시�
 - `test_independent_preservation_identity.py`의 Nature/논문 HTML·본문·DOI·리디렉션과 DB 이력은 합성 입력이다. 원문 DOI를 검사에 수동 주입하지 않고 실제 HTML 파서부터 검증한다. 다운로드한 새 원문 fixture는 포함하지 않는다. 독립 최초 실패는 `tmp/independent-review-20261206/astra/`, 수정 후 사본과 재현은 `tmp/independent-review-fixes-20261206/R1/`에 보존한다.
 - `test_pubmed.py`의 ASTRA-04 두 사례와 추가 Boolean 구획·동의어·MeSH·필드·인용구·DOI·미지원 문법 검사는 합성 질의/응답이다. 실제 논문 본문·키는 포함하지 않는다. [공식 PubMed Help](https://pubmed.ncbi.nlm.nih.gov/help/#combining-search-terms-with-boolean-operators-and-or-not)의 왼쪽 우선·괄호 규칙을 2026-12-06에 확인했다. 최초 실패와 수정 후 재생·지원 범위는 `tmp/independent-review-fixes-20261206/R2/`에 있다.
 - PDF NEL 회귀는 기존 `unicode_fixture` 생성기를 재사용한 합성 ToUnicode 입력이며 새 외부 fixture를 추가하지 않았다. 보존 프랑스어·수학 PDF의 문자열 불변 대조는 `tmp/independent-review-fixes-20261206/R3/`에 있다.
+- 재검토 후 `test_pubmed.py`의 상대 날짜·필드 별칭·주제어/날짜 조합은 합성 질의와 응답이다. [공식 상대 날짜 문법](https://pubmed.ncbi.nlm.nih.gov/help/#searching-for-a-relative-date-range), `dp`/`pdat` 별칭과 발행일 필터를 2026-12-06에 확인해 비교용 주제어 구분에만 사용했다. 요청·날짜·translation은 재작성하지 않으며 최신 실검색을 인증하지 않는다. 최초 실패 사본·수정 후 replay·문서 근거는 `tmp/independent-review-fixes-20261206/R2-round2/`에 있다.
 
 ## 공식 오픈액세스 원문 API fixture (`fulltext_sources/`)
 

@@ -211,12 +211,22 @@ _DATE_QUERY_CLAUSE = re.compile(
     r'"?\d{4}(?:/\d{1,2}){0,2}"?(?:\s*:\s*"?\d{4}(?:/\d{1,2}){0,2}"?)?'
     r'\s*\[(?:date - [a-z ]+|pdat|dp|edat|mhda|crdt)\]', re.IGNORECASE,
 )
+_RELATIVE_DATE_QUERY_CLAUSE = re.compile(
+    r'"last\s+[0-9]+\s+(?:days|months|years)"\s*\[(?:dp|pdat|edat|crdt)\]'
+    r'|"last\s+(?:[0-9]+\s+)?year"\s*\[(?:dp|pdat)\]', re.IGNORECASE,
+)
 
 
 def _query_words(value: str) -> list[str]:
     # Comparison only: retain the original query and returned translation. PubMed
     # may remove accents in phrasesnotfound (e.g. Arbeitsgedächtnistraining).
     value = _DATE_QUERY_CLAUSE.sub(" ", value)
+    # Official relative-date clauses are filters, never missing topic words.
+    # Help #searching-for-a-relative-date-range lists dp/edat/crdt; #dp also
+    # documents pdat as a dp alias and the singular "last X year" form;
+    # #filter-strategy-pubdate explicitly uses "last year"[dp].
+    # Comparison only: preserve the user's query and upstream translation.
+    value = _RELATIVE_DATE_QUERY_CLAUSE.sub(" ", value)
     value = re.sub(r'"pubmed pmc"\s*\[sb\]', " ", value, flags=re.IGNORECASE)
     value = re.sub(r"\[[^\]]*\]", " ", value)
     value = "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
