@@ -11,13 +11,15 @@ ARCHIVE_RESPONSE_MAX_BYTES = 48 * 1024
 _HEAD_BYTES = 6 * 1024
 _HEAD_CONTENT_BYTES = 5 * 1024
 _CITATION_FIELDS = (
-    "url", "title", "engine", "cached", "authors", "published_at", "identifiers", "capture_id",
+    "url", "title", "engine", "cached", "authors", "published_at", "year", "document_date",
+    "identifiers", "capture_id",
 )
 _BODY_FIELDS = (
     "final_url", "canonical_url", "doi", "pmid", "pmcid", "publisher", "journal", "volume", "issue",
     "page_count", "fetched_at", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
     "acquisition_source", "api_source_url", "identity_provenance", "source_provenance",
     "title_provenance", "author_provenance", "date_provenance", "date_precision", "access_provenance",
+    "year_provenance", "bibliographic_source", "bibliographic_link", "bibliographic_conflicts",
     "bibliographic_identity", "bibliographic_provenance", "publication_date_provenance",
     "license", "license_url", "license_provenance", "permissions", "body_text_chars",
     "body_paragraph_count", "body_source_paragraph_count", "body_prose_segment_count", "body_hash",
