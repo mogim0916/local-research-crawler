@@ -23,6 +23,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -200,6 +201,88 @@ def _identifier(identifier: str) -> tuple[str, str] | None:
 
 def _envelope(provider: str, results: list, warnings: list | None = None, **extra) -> dict:
     return {"results": results, "warnings": warnings or [], "source_engine": provider, **extra}
+
+
+_QUERY_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is",
+    "it", "not", "of", "on", "or", "that", "the", "this", "to", "was", "were", "with",
+})
+_DATE_QUERY_CLAUSE = re.compile(
+    r'"?\d{4}(?:/\d{1,2}){0,2}"?(?:\s*:\s*"?\d{4}(?:/\d{1,2}){0,2}"?)?'
+    r'\s*\[(?:date - [a-z ]+|pdat|dp|edat|mhda|crdt)\]', re.IGNORECASE,
+)
+
+
+def _query_words(value: str) -> list[str]:
+    # Comparison only: retain the original query and returned translation. PubMed
+    # may remove accents in phrasesnotfound (e.g. Arbeitsgedächtnistraining).
+    value = _DATE_QUERY_CLAUSE.sub(" ", value)
+    value = re.sub(r'"pubmed pmc"\s*\[sb\]', " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\[[^\]]*\]", " ", value)
+    value = "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
+                    if not unicodedata.combining(c))
+    return [word for word in re.findall(r"[^\W_]+", value) if word not in _QUERY_STOP_WORDS]
+
+
+def _pubmed_query_diagnostics(query: str, result: dict) -> dict:
+    """Quarantine demonstrated topic loss, without judging semantic relevance.
+
+    A translation can legitimately use MeSH synonyms rather than the user's
+    words. Only an explicit ignored-phrase signal or a filters-only translation
+    triggers withholding. Unreported translations remain usable, but unverified.
+    """
+    translation = result.get("querytranslation")
+    diagnostics = {
+        "status": "unverified", "query_translation": None, "ignored_terms": [],
+        "reason": "translation_not_reported", "followup_skipped": False,
+    }
+    if not isinstance(translation, str):
+        return diagnostics
+    diagnostics.update(status="ok", query_translation=translation[:16000], reason=None)
+    requested = set(_query_words(query))
+    translated = set(_query_words(translation))
+    if requested and not translated:
+        # This includes a non-English query silently discarded without errorlist.
+        diagnostics.update(status="query_degraded", ignored_terms=[query],
+                           reason="filters_only_translation", followup_skipped=True)
+        return diagnostics
+
+    # Honor NCBI's own synonym/MeSH mappings when their target survived. Do not
+    # require literal overlap between an original term and its translation.
+    covered = set(translated)
+    mappings = result.get("translationset", [])
+    for mapping in mappings if isinstance(mappings, list) else []:
+        if not isinstance(mapping, dict):
+            continue
+        source, target = mapping.get("from"), mapping.get("to")
+        if isinstance(source, str) and isinstance(target, str):
+            target_words = set(_query_words(target))
+            if target_words and target_words <= translated:
+                covered.update(_query_words(source))
+
+    errors = result.get("errorlist")
+    phrases = errors.get("phrasesnotfound", []) if isinstance(errors, dict) else []
+    if isinstance(phrases, list):
+        for phrase in phrases:
+            if not isinstance(phrase, str):
+                continue
+            words = set(_query_words(phrase))
+            # Anchor upstream strings to the request; never relay arbitrary
+            # upstream error text as an ignored topic.
+            if (words and words <= requested and not words <= covered
+                    and phrase[:1000] not in diagnostics["ignored_terms"]):
+                diagnostics["ignored_terms"].append(phrase[:1000])
+    if diagnostics["ignored_terms"]:
+        # Missing OR alternatives or NOT clauses do not demonstrate loss of a
+        # required positive topic. Keep those advanced queries with a warning.
+        required = not re.search(r"\b(?:OR|NOT)\b", query, flags=re.IGNORECASE)
+        if required:
+            diagnostics.update(status="query_degraded", reason="topic_terms_ignored",
+                               followup_skipped=True)
+            return diagnostics
+    if result.get("warninglist") or errors:
+        diagnostics.update(status="warning", reason="upstream_query_warning")
+    return diagnostics
 
 
 def _cooling_error(provider: str, remaining: float) -> PubMedProviderError:
@@ -617,6 +700,18 @@ class PubMedProvider:
             raise PubMedProviderError("pubmed", "invalid_result_shape")
         if result.get("ERROR"):
             raise PubMedProviderError("pubmed", "upstream_error")
+        diagnostics = _pubmed_query_diagnostics(query, result)
+        if diagnostics["followup_skipped"]:
+            # EFetch and OA enrichment would otherwise turn a broad date/transfer
+            # search into apparently ordinary candidates for cross-source fusion.
+            return _envelope(
+                "pubmed", [],
+                ["PubMed dropped requested topic terms; candidates were withheld. "
+                 "Try a separate English query or explicit PubMed terms."],
+                hit_count=result.get("count"),
+                hit_count_scope="PubMed translated query; candidates withheld",
+                query_diagnostics=diagnostics,
+            )
         ids = list(dict.fromkeys(str(value) for value in result["idlist"] if _PMID.fullmatch(str(value))))[:100]
         envelope = await self._records(ids)
         if open_access_only:
@@ -625,6 +720,7 @@ class PubMedProvider:
         if result.get("warninglist") or result.get("errorlist"):
             envelope["warnings"].append("PubMed reported query warnings; some terms may not have matched.")
         envelope["hit_count"] = result.get("count")
+        envelope["query_diagnostics"] = diagnostics
         if open_access_only:
             envelope["hit_count_scope"] = "PubMed candidates before open-access verification"
         return envelope

@@ -1,0 +1,37 @@
+[
+  {
+    "query": "인지적 재평가 불안",
+    "year_from": 2020,
+    "expected_reason": "filters_only_translation",
+    "response": {
+      "esearchresult": {
+        "count": "11106782",
+        "idlist": ["43140378"],
+        "translationset": [],
+        "querytranslation": "2020/01/01:2100/12/31[Date - Publication]"
+      }
+    }
+  },
+  {
+    "query": "Arbeitsgedächtnistraining Transfer",
+    "year_from": null,
+    "expected_reason": "topic_terms_ignored",
+    "response": {
+      "esearchresult": {
+        "count": "907733",
+        "idlist": ["43140373"],
+        "translationset": [
+          {
+            "from": "Transfer",
+            "to": "\"transfer\"[All Fields] OR \"transferability\"[All Fields] OR \"transferable\"[All Fields] OR \"transfered\"[All Fields] OR \"transfering\"[All Fields] OR \"transferred\"[All Fields] OR \"transferring\"[All Fields] OR \"transfers\"[All Fields]"
+          }
+        ],
+        "querytranslation": "\"transfer\"[All Fields] OR \"transferability\"[All Fields] OR \"transferable\"[All Fields] OR \"transfered\"[All Fields] OR \"transfering\"[All Fields] OR \"transferred\"[All Fields] OR \"transferring\"[All Fields] OR \"transfers\"[All Fields]",
+        "errorlist": {
+          "phrasesnotfound": ["Arbeitsgedachtnistraining"],
+          "fieldsnotfound": []
+        }
+      }
+    }
+  }
+]

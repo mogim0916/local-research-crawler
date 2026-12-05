@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -195,6 +196,145 @@ async def test_pubmed_search_batch_metadata_and_oa_provenance():
     assert params["mindate"] == ["2020"] and params["maxdate"] == ["2025"]
     assert '"pubmed pmc"[sb]' in params["term"][0]
     assert "api_key" not in params
+
+
+_QUERY_LOSS_CASES = json.loads(
+    (Path(__file__).parent / "fixtures/scholarly_apis/pubmed_query_loss.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", _QUERY_LOSS_CASES, ids=["ko-dates-only", "de-topic-dropped"])
+async def test_pubmed_observed_query_loss_skips_all_followup_fetches(case):
+    def handler(url):
+        assert "esearch.fcgi" in url, "degraded candidates must not reach EFetch or OA"
+        return case["response"]
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(
+        case["query"], year_from=case["year_from"], open_access_only=True
+    )
+    assert result["results"] == [] and result["warnings"]
+    assert "errors" not in result  # Semantic loss is not a provider outage.
+    assert result["hit_count"] == case["response"]["esearchresult"]["count"]
+    assert "withheld" in result["hit_count_scope"]
+    diagnostics = result["query_diagnostics"]
+    assert diagnostics["status"] == "query_degraded"
+    assert diagnostics["reason"] == case["expected_reason"]
+    assert diagnostics["query_translation"] == case["response"]["esearchresult"]["querytranslation"]
+    assert diagnostics["ignored_terms"] and diagnostics["followup_skipped"] is True
+    assert len(fetcher.calls) == 1
+    term = parse_qs(urlsplit(fetcher.calls[0][0]).query)["term"][0]
+    assert case["query"] in term  # No automatic translation or spelling correction.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,translation,mappings,errors,status", [
+    ("memory training", '"memory"[MeSH Terms] AND "training"[All Fields]', [], {}, "ok"),
+    ("heart attack", '"myocardial infarction"[MeSH Terms]', [
+        {"from": "heart attack", "to": '"myocardial infarction"[MeSH Terms]'},
+    ], {}, "ok"),
+    ("heart attack", '"myocardial infarction"[MeSH Terms]', [
+        {"from": "heart attack", "to": '"myocardial infarction"[MeSH Terms]'},
+    ], {"phrasesnotfound": ["heart attack"]}, "warning"),
+    ('"Memory, Short-Term"[MeSH Terms]', '"Memory, Short-Term"[MeSH Terms]', [], {}, "ok"),
+    ('Smith[Author] AND "working memory"[Title/Abstract]',
+     '"Smith"[Author] AND ("working"[Title/Abstract] AND "memory"[Title/Abstract])',
+     [], {"phrasesnotfound": ["working memory"]}, "warning"),
+    ('"10.1234/example"[doi]', '"10.1234/example"[Article Identifier]', [], {}, "ok"),
+    ("the memory", '"memory"[All Fields]', [], {"phrasesnotfound": ["the"]}, "warning"),
+    ("memory", '"memory"[All Fields]', [], {"fieldsnotfound": ["unknown"]}, "warning"),
+    ("working memory", '"working"[All Fields] AND "memory"[All Fields]', [],
+     {"phrasesnotfound": ["working memory"]}, "warning"),
+    ("Arbeitsgedächtnistraining OR Transfer", '"transfer"[All Fields]', [],
+     {"phrasesnotfound": ["Arbeitsgedachtnistraining"]}, "warning"),
+    ("Transfer NOT Arbeitsgedächtnistraining", '"transfer"[All Fields]', [],
+     {"phrasesnotfound": ["Arbeitsgedachtnistraining"]}, "warning"),
+    ('2020[pdat]', '2020/01/01:2020/12/31[Date - Publication]', [], {}, "ok"),
+])
+async def test_pubmed_query_diagnostics_preserve_valid_queries(
+    query, translation, mappings, errors, status
+):
+    def handler(url):
+        if "esearch.fcgi" in url:
+            return {"esearchresult": {
+                "idlist": ["12345"], "count": "1", "querytranslation": translation,
+                "translationset": mappings, "errorlist": errors,
+            }}
+        if "efetch.fcgi" in url:
+            return pubmed_xml()
+        return epmc_response(epmc_item())
+
+    fetcher = FakeFetcher(handler)
+    result = await PubMedProvider(fetcher).search(query)
+    assert len(result["results"]) == 1 and len(fetcher.calls) == 3
+    assert result["query_diagnostics"]["status"] == status
+    assert result["query_diagnostics"]["followup_skipped"] is False
+
+
+@pytest.mark.asyncio
+async def test_pubmed_doi_resolution_keeps_exact_match_after_translation():
+    def handler(url):
+        if "esearch.fcgi" in url:
+            assert '[doi]' in parse_qs(urlsplit(url).query)["term"][0]
+            return {"esearchresult": {
+                "idlist": ["12345"], "querytranslation": '"10.1234/example"[Article Identifier]',
+            }}
+        return pubmed_xml() if "efetch.fcgi" in url else epmc_response(epmc_item())
+
+    result = await PubMedProvider(FakeFetcher(handler)).resolve("doi:10.1234/example")
+    assert len(result["results"]) == 1
+    assert result["query_diagnostics"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("translation,diagnostic_status", [("memory", "ok"), (None, "unverified")])
+async def test_pubmed_normal_zero_is_not_query_loss_or_provider_failure(translation, diagnostic_status):
+    data = {"esearchresult": {"idlist": [], "count": "0"}}
+    if translation is not None:
+        data["esearchresult"]["querytranslation"] = translation
+    fetcher = FakeFetcher(lambda _: data)
+    result = await PubMedProvider(fetcher).search("memory")
+    assert result["results"] == [] and result["warnings"] == [] and "errors" not in result
+    assert result["query_diagnostics"]["status"] == diagnostic_status
+    assert result["query_diagnostics"]["followup_skipped"] is False
+    assert len(fetcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pubmed_informational_warning_does_not_skip_candidates():
+    data = {"idlist": ["12345"], "count": "1", "querytranslation": '"memory"[All Fields]',
+            "warninglist": {"quotedphrasesnotfound": ["memory"]}}
+    provider = PubMedProvider(None)
+
+    async def api(*_):
+        return json.dumps({"esearchresult": data}).encode()
+
+    async def records(ids):
+        assert ids == ["12345"]
+        return pubmed._envelope("pubmed", [{"id": "pmid:12345"}])
+
+    provider._api, provider._records = api, records
+    result = await provider.search("memory")
+    assert len(result["results"]) == 1
+    assert result["query_diagnostics"] == {
+        "status": "warning", "query_translation": '"memory"[All Fields]',
+        "ignored_terms": [], "reason": "upstream_query_warning", "followup_skipped": False,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data,code", [
+    ({"esearchresult": {"idlist": [], "ERROR": "SECRET"}}, "upstream_error"),
+    ({"error": "SECRET"}, "upstream_error"),
+    ({"esearchresult": {"count": "0"}}, "invalid_result_shape"),
+])
+async def test_pubmed_upstream_failure_is_never_relabelled_as_zero_or_query_loss(data, code):
+    with pytest.raises(PubMedProviderError) as caught:
+        await PubMedProvider(FakeFetcher(lambda _: data)).search("memory")
+    assert caught.value.code == code and "SECRET" not in str(caught.value)
 
 
 @pytest.mark.asyncio

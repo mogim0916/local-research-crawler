@@ -394,6 +394,30 @@ def rank_records(records: list[dict], query: str, *, limit: int, year_from: int 
     return blend(score_records(records, query, year_from=year_from, now_year=now_year), limit)
 
 
+def lexical_match(entry: Mapping[str, Any], *, scorable: bool = True) -> dict:
+    """Expose the existing ranking gate, without asserting semantic relevance."""
+    coverage = entry["signals"]["text_coverage"]
+    return {"status": ("unscorable" if not scorable else "none" if not entry["covered"]
+                       else "low" if not entry["on_topic"] else "above_gate"),
+            "coverage": round(coverage, 3)}
+
+
+def match_diagnostics(records: list[dict], query: str, limit: int) -> dict:
+    """Summarize lexical candidate shortages separately from provider health."""
+    scorable = bool(Query(query).terms)
+    above = sum(r["lexical_match"]["status"] == "above_gate" for r in records)
+    result = {
+        "status": "unscorable" if not scorable else "limited" if above < limit else "available",
+        "above_gate_count": above,
+        "below_gate_count": sum(r["lexical_match"]["status"] in {"low", "none"} for r in records),
+        "note": ("Title/abstract lexical overlap only, not semantic relevance. "
+                 "Low/no-match candidates need checking; do not treat them as direct evidence.")}
+    if any(char.isalpha() and not char.isascii() for char in query):
+        result["language_guidance"] = (
+            "Search the original language and English separately and compare results; no automatic translation.")
+    return result
+
+
 def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, uncovered: int,
                      recency: bool, classics: bool, below_gate: int = 0) -> str:
     """One line saying exactly what ranking did, for routing/summary output."""
@@ -495,6 +519,8 @@ def compact_record(record: Mapping[str, Any]) -> dict:
         cjk = sum(1 for ch in abstract[:_SNIPPET] if is_cjk(ch))
         out["abstract"] = _clip(abstract, _SNIPPET_CJK if cjk * 3 > min(len(abstract), _SNIPPET) else _SNIPPET)
     out["sources"] = list(record.get("sources") or [])
+    if isinstance(record.get("lexical_match"), Mapping):
+        out["lexical_match"] = dict(record["lexical_match"])
     return out
 
 
@@ -520,12 +546,33 @@ def compact_result(result: Mapping[str, Any]) -> dict:
             row["error"] = code
         if status.get("status") in {"unconfigured", "not_configured"} and status.get("message"):
             row["hint"] = _clip(status["message"], 120)
+        for key in ("attempted", "configured", "elapsed_seconds", "cache_state"):
+            if key in status:
+                row[key] = status[key]
+        details = status.get("details") if isinstance(status.get("details"), Mapping) else {}
+        if not details:
+            details = next((e for e in status.get("errors") or [] if isinstance(e, Mapping)
+                            and e.get("code") == code), {})
+        for key in ("retry_after_seconds", "retryable"):
+            if key in status or key in details:
+                row[key] = status.get(key, details.get(key))
+        diagnostic = status.get("query_diagnostics")
+        if isinstance(diagnostic, Mapping):
+            row["query_diagnostics"] = {key: diagnostic[key] for key in
+                                        ("status", "followup_skipped") if key in diagnostic}
+            if diagnostic.get("reason"):
+                row["query_diagnostics"]["reason"] = _clip(diagnostic["reason"], 80)
+            ignored = diagnostic.get("ignored_terms") or []
+            if ignored:
+                row["query_diagnostics"]["ignored_terms"] = [_clip(t, 60) for t in ignored[:6]]
+                if len(ignored) > 6:
+                    row["query_diagnostics"]["ignored_terms_omitted"] = len(ignored) - 6
         sources.append(row)
     routing = result.get("routing") or {}
     summary = " ".join(part for part in (str(routing.get("reason") or "").strip(),
                                          "Ranking: " + str(routing["ranking"]) if routing.get("ranking") else "")
                        if part)
-    warnings = [_clip(w, 200) for w in (result.get("warnings") or [])[:8]]
+    warnings = [_clip(w, 180) for w in (result.get("warnings") or [])[:8]]
     out = {"status": result.get("status"), "sources": sources, "warnings": warnings,
            "routing": _clip(summary, 700),
            "counts": {"returned": len(result.get("results") or []),
@@ -534,6 +581,8 @@ def compact_result(result: Mapping[str, Any]) -> dict:
                       "filtered": result.get("filtered_count", 0)},
            "results": [compact_record(r) for r in result.get("results") or []],
            "note": "Metadata only; full text has not been read. Use resolve_paper/read_paper on an identifier."}
+    if result.get("match_diagnostics"):
+        out["match_diagnostics"] = result["match_diagnostics"]
     if len(result.get("warnings") or []) > 8:
         out["warnings_omitted"] = len(result["warnings"]) - 8
     return out

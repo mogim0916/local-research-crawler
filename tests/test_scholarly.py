@@ -813,7 +813,8 @@ async def test_detail_compact_is_small_and_full_keeps_the_previous_structure():
             "candidate_count", "filtered_count", "excluded_components", "status", "coverage",
             "related_work_candidate_count", "excluded_component_count"} <= set(full)
     assert len(full["results"]) == 10 and full["results"][0]["provenance"]
-    assert set(compact) == {"status", "sources", "warnings", "routing", "counts", "results", "note"}
+    assert set(compact) == {"status", "sources", "warnings", "routing", "counts", "results", "note",
+                            "match_diagnostics"}
     assert compact["status"] == full["status"] == "partial"
     assert [s["source"] for s in compact["sources"]] == ["crossref", "pubmed"]
     assert compact["sources"][1]["status"] == "error" and compact["sources"][1]["error"] == "RuntimeError"
