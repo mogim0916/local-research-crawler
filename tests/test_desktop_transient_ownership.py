@@ -214,7 +214,7 @@ async def test_host_periodic_verify_retains_transient_but_propagates_confirmed_l
         settings = Settings(db_path=tmp_path / "synthetic.db")
         logger, redactor = configure_logging(tmp_path / "logs", settings)
         host = DesktopHost(settings, tmp_path, b"k" * 32, logger, redactor,
-                           managed=SimpleNamespace(gate=gate, verify=gate.verify),
+                           managed=SimpleNamespace(gate=gate, verify=gate.verify, label="Synthetic PC"),
                            tunnel=SimpleNamespace(ready=True))
         host.version = "synthetic"
 

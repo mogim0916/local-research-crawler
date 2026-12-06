@@ -190,7 +190,7 @@ async def test_failed_auth_claim_can_resume_after_explicit_credential_repair(
         values, isolated_paths, encrypted_store):
     import httpx
     from local_crawler.desktop.managed import ManagedExecution
-    from local_crawler.desktop.ownership import OwnershipUnavailable, SharedOwnership
+    from local_crawler.desktop.ownership import OwnershipAuthenticationRejected, SharedOwnership
 
     helper.provision(values)
     with locked_store(isolated_paths) as store:
@@ -198,7 +198,7 @@ async def test_failed_auth_claim_can_resume_after_explicit_credential_repair(
                 lambda request: httpx.Response(401, json={"error": "unauthorized"}))) as client:
             manager = ManagedExecution(store, store.load_settings(), "Synthetic PC",
                 ownership_factory=lambda *args: SharedOwnership(*args, client=client))
-            with pytest.raises(OwnershipUnavailable):
+            with pytest.raises(OwnershipAuthenticationRejected):
                 await manager.acquire()
             retained = store.load_claim()
             assert retained.generation is None
