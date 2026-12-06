@@ -7,7 +7,7 @@
   "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
   "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
   "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
-  "final_intent_review": "pending",
+  "final_intent_review": "pending_claude_r3_pr_delta",
   "items": [
     {
       "ID": "I01",
@@ -18,7 +18,20 @@
         "docs/CURRENT_STATE.md"
       ],
       "verification_status": "documented_prior_phase",
-      "remaining": "최초 전체 대화·원래 평가 실행은 재확인하지 않았다. 필요 근거만 추적한다."
+      "remaining": "과거 모든 내부 에이전트 도구 원문을 다시 열람한 것은 아니다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/usability-20261205.md",
+            "line": 7,
+            "why": "8분과/8언어와 고정32과제·64검색·581메타데이터 판정; 제품 성능 인증과 구별"
+          }
+        ],
+        "assessment": "사용 과제로 우선 보완점을 찾겠다는 이전 단계 의도와 보고서가 맞는다. 581건은 본문 과학적 검토가 아니다.",
+        "remaining": "과거 모든 내부 에이전트 도구 원문을 다시 열람한 것은 아니다."
+      }
     },
     {
       "ID": "I02",
@@ -29,7 +42,30 @@
         "docs/benchmarks/usability-fixes-20261206.md"
       ],
       "verification_status": "documented_prior_phase",
-      "remaining": "과거 단계와 현재 0.4.0 결과를 혼합하지 않는다."
+      "remaining": "옛 2,127건 검증을 현재 0.4.0 인증으로 재사용하지 않는다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/USABILITY_FIX_PLAN.md",
+            "line": 11,
+            "why": "부모 계획/검토와 Sol 작업자 역할"
+          },
+          {
+            "path": "src/local_crawler/providers/kci.py",
+            "line": 298,
+            "why": "정확한 No Data의 정상 빈 응답 분기"
+          },
+          {
+            "path": "src/local_crawler/scholarly_landing.py",
+            "line": 373,
+            "why": "Nature 초록/구독미리보기 본문 거절"
+          }
+        ],
+        "assessment": "계획 뒤 구현이라는 앞선 의도가 문서와 현재 남은 구현으로 확인된다.",
+        "remaining": "옛 2,127건 검증을 현재 0.4.0 인증으로 재사용하지 않는다."
+      }
     },
     {
       "ID": "I03",
@@ -41,7 +77,30 @@
         "base ad4287e"
       ],
       "verification_status": "documented_prior_phase",
-      "remaining": "옛 CURRENT_STATE 병합 전 문구를 현재 상태로 사용하지 않는다."
+      "remaining": "PR #7 병합 base는 제공된 계획/CURRENT_STATE에 근거하며 원격 GitHub를 재조회하지 않았다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/independent-review-fixes-20261206.md",
+            "line": 29,
+            "why": "Astra 3차 approve/10항목 closed의 이전 단계 근거"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 125,
+            "why": "중앙 저장 경로의 문서 보존"
+          },
+          {
+            "path": "src/local_crawler/providers/pubmed.py",
+            "line": 415,
+            "why": "필수 주제어 소실 query_degraded"
+          }
+        ],
+        "assessment": "앞선 Astra 독립 검토·수정·재검토는 별도 단계로 확인된다. 현재 Claude 최종 승인과 혼합하지 않았다.",
+        "remaining": "PR #7 병합 base는 제공된 계획/CURRENT_STATE에 근거하며 원격 GitHub를 재조회하지 않았다."
+      }
     },
     {
       "ID": "I04",
@@ -51,8 +110,51 @@
         "docs/WEB_APP_EXPANSION_PLAN.md §§1,7",
         "docs/benchmarks/web-app-expansion-20261206.md"
       ],
-      "verification_status": "documented_pending_source_review",
-      "remaining": "최종 SHA에서 CLI/REST/MCP/UI 및 오류·부분 성공의 일관성을 소스와 대조."
+      "verification_status": "implementation_intent_confirmed_final_workflow_pending",
+      "remaining": "주요흐름/진단보완/EPUB정량/수동GUI/최신CI까지확인. Claude R2closure·최종R3·PR·마지막delta를남겨전체완료판정아님.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 32,
+            "why": "신규4개 포함21도구 목록"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 458,
+            "why": "신규REST4경로"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 643,
+            "why": "CLI dispatch"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 116,
+            "why": "신규query_docs와범위입력폼"
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 11,
+            "why": "21개고정프록시연결목록"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 53,
+            "why": "export_citations·explore_citations버튼"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 117,
+            "why": "map_docs버튼"
+          }
+        ],
+        "assessment": "M1~M4 주요 사용자 흐름은 연결됐다. 크게 확장한다는 요청을 실행기·개발문서·장문/EPUB·연구흐름으로 구체화한 점은 사용자 세부 승인과 별개인 계획 결정이다.",
+        "remaining": "주요흐름/진단보완/EPUB정량/수동GUI/최신CI까지확인. Claude R2closure·최종R3·PR·마지막delta를남겨전체완료판정아님."
+      }
     },
     {
       "ID": "I05",
@@ -63,10 +165,34 @@
         "r2-capabilities/claude/review-invocation.json",
         "r2-capabilities/claude/source-preservation-after-review.json",
         "r2-capabilities/document-fixes/{reproduction.md,contract-followup.md}",
-        "r2-capabilities/citation-fixes/result.md"
+        "r2-capabilities/citation-fixes/result.md",
+        "r2-capabilities/claude-round2/{review-invocation.json,review.stdout.jsonl 최종result}"
       ],
-      "verification_status": "r2_fixes_in_progress_pending_independent_rereview",
-      "remaining": "고정 소스278파일 SHA보존 후 수정 진행. 문서 초기13fail1pass→14pass/관련86pass(부모보고), 인용 초기13fail2pass→98pass. 최종 SHA·전체검사·독립 재검토에서 P2 closed 확인 필요."
+      "verification_status": "r2_round2_quota_interrupted_wait_same_claude_1350",
+      "remaining": "사용자 정정대로 2026-12-06 13:50 KST Claude 재개; P2 closure·R3는 대기. 이 점검으로 대체하지 않는다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 6,
+            "why": "Claude 계획/검토와 Codex 구현 역할"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 44,
+            "why": "실제 claude-opus-5-5"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 52,
+            "why": "is_error true"
+          }
+        ],
+        "assessment": "지정 모델 역할과 CLI 호출은 지켰으나 현재 재검토 승인 결론은 없다.",
+        "remaining": "사용자 정정대로 2026-12-06 13:50 KST Claude 재개; P2 closure·R3는 대기. 이 점검으로 대체하지 않는다."
+      }
     },
     {
       "ID": "I06",
@@ -76,8 +202,26 @@
         "r1-desktop/claude-round2/review-invocation.json",
         "r2-capabilities/claude/review-invocation.json"
       ],
-      "verification_status": "r1_r2_actual_model_context_verified",
-      "remaining": "R1/R2 actual_model claude-opus-5-5/contextWindow1000000·xhigh/Autocompact1M 호출 확인. 정확한 compaction 발동시점 증명 아님. 후속 재검토/R3도 최종 receipt 확인."
+      "verification_status": "r1_r2_and_interrupted_r2_round2_actual_model_context_verified",
+      "remaining": "재개 호출도 같은 설정인지 최종 receipt 대조.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 61,
+            "why": "contextWindow1000000"
+          },
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 3,
+            "why": "계획자 모델 역할"
+          }
+        ],
+        "assessment": "1M 호출 설정과 실제 1M 컨텍스트는 확인된다. 정확한 1M 토큰 시점 compact 발동은 확인하지 않았다.",
+        "remaining": "재개 호출도 같은 설정인지 최종 receipt 대조."
+      }
     },
     {
       "ID": "I07",
@@ -89,7 +233,35 @@
         "docs/WEB_APP.md"
       ],
       "verification_status": "evidence_supported_pending_final_review",
-      "remaining": "실제 사용자 관찰과 합성 COM 검사 범위를 구별하고 최종 변경의 영향 확인."
+      "remaining": "설치 관찰은 사용자PC·당시 소스의 실제 사용이고 최신 소스의 GUI 단계 전체 재실행은 아니다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/shortcuts.py",
+            "line": 16,
+            "why": "pythonw.exe 대상"
+          },
+          {
+            "path": "src/local_crawler/desktop/shortcuts.py",
+            "line": 27,
+            "why": "바탕화면·시작메뉴 실행/종료3링크"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 191,
+            "why": "ready후 부트스트랩 발급·기본 브라우저"
+          },
+          {
+            "path": "src/local_crawler/desktop/__main__.py",
+            "line": 65,
+            "why": "기존호스트 재사용·새탭"
+          }
+        ],
+        "assessment": "PowerShell 대신 아이콘을 눌러 서버+브라우저를 여는 사용자의 선택에 직접 부합한다.",
+        "remaining": "설치 관찰은 사용자PC·당시 소스의 실제 사용이고 최신 소스의 GUI 단계 전체 재실행은 아니다."
+      }
     },
     {
       "ID": "I08",
@@ -100,7 +272,35 @@
         "r1-desktop/claude-round2/review.md"
       ],
       "verification_status": "evidence_supported_pending_source_review",
-      "remaining": "최종 소유 증명·같은 TCP 연결·수신 주소 서명·종료 경계 소스 확인."
+      "remaining": "기존 운영8765의 최신 배포·원격21도구 반영은 별도이며 이 점검에서 접근하지 않았다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 118,
+            "why": "증명 실패시 임시포트로 독립호스트"
+          },
+          {
+            "path": "src/local_crawler/desktop/verified_transport.py",
+            "line": 28,
+            "why": "재연결없는 단일TCP"
+          },
+          {
+            "path": "src/local_crawler/desktop/verified_transport.py",
+            "line": 49,
+            "why": "사전증명 후 같은연결 인증요청"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 220,
+            "why": "소유서버/tasks/sockets만 종료"
+          }
+        ],
+        "assessment": "원격/미확인 서버를 자동 재시작하거나 인증값을 전달하지 않는 경계를 소스와 실행 근거에서 확인했다.",
+        "remaining": "기존 운영8765의 최신 배포·원격21도구 반영은 별도이며 이 점검에서 접근하지 않았다."
+      }
     },
     {
       "ID": "I09",
@@ -112,7 +312,40 @@
         "docs/WEB_APP.md"
       ],
       "verification_status": "evidence_supported_pending_source_review",
-      "remaining": "세션·동시 요청·링크/정션·임의 경로 보호가 최종 코드에서 유지되는지 확인."
+      "remaining": "symlink2skip은 권한한계이며 그 검사를 로컬에서 통과했다고 표시하면 안 된다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/ui_app.py",
+            "line": 64,
+            "why": "정확Host·루프백·Origin/JSON/크기"
+          },
+          {
+            "path": "src/local_crawler/desktop/ui_app.py",
+            "line": 191,
+            "why": "1회용코드를탭세션으로교환"
+          },
+          {
+            "path": "src/local_crawler/desktop/local_actions.py",
+            "line": 23,
+            "why": "고정inbox최상위목록"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 11,
+            "why": "textContent 렌더"
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 57,
+            "why": "서버측Bearer"
+          }
+        ],
+        "assessment": "UI와 로컬 파일 경계가 실용적 웹앱 흐름에 맞게 분리돼 있다.",
+        "remaining": "symlink2skip은 권한한계이며 그 검사를 로컬에서 통과했다고 표시하면 안 된다."
+      }
     },
     {
       "ID": "I10",
@@ -124,8 +357,36 @@
         "docs/benchmarks/web-app-expansion-20261206.md",
         "parent milestone: H1 P3 9fail→74pass"
       ],
-      "verification_status": "frozen_tasks_evidence_supported",
-      "remaining": "고정 과제 특별 처리 없음·Markdown/HTML 처리·범위와 요청 예산을 실제 소스 대조. 부모 인계: cache scope/time-limit P3 새9fail 재현 후 관련74pass. 최종소스·전체회귀·독립재검토 대기."
+      "verification_status": "intent_diagnostic_mismatch_reproduced_fixed_d4_full_local_pass",
+      "remaining": "진단수정d4는local전체/CI71,후속92는CI72까지확인. Claude독립재개에원P2와새SHA/diff전달·최종closure확인. 이전고정A/B/C를새온라인실측으로세지않음.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 471,
+            "why": "발견진단반환계약"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1661,
+            "why": "기존index지원분기유지"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1677,
+            "why": "d4의nested오류/상한전파"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1710,
+            "why": "구조화sitemap_discovery응답"
+          }
+        ],
+        "assessment": "7b95에서실제진단불일치를코드경로로찾았고부모합성재현이확인했다. 부모수정d4의nested전파·정상경로유지및136관련pass를직접읽어해당차이의수정반영을확인했다.",
+        "remaining": "진단수정d4는local전체/CI71,후속92는CI72까지확인. Claude독립재개에원P2와새SHA/diff전달·최종closure확인. 이전고정A/B/C를새온라인실측으로세지않음."
+      }
     },
     {
       "ID": "I11",
@@ -136,7 +397,35 @@
         "docs/benchmarks/web-app-expansion-20261206.md"
       ],
       "verification_status": "evidence_supported_with_limits",
-      "remaining": "Python 루트 깊은 API 발견 한계(asyncio 필터 0)를 완료 보고에 유지."
+      "remaining": "깊은PythonAPI의루트발견/사이트전체품질은 확인되지 않았고 알려진좁은판본URL을사용해야한다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 647,
+            "why": "URL/시간/HTTP검증자/원문hash/판본저장"
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 746,
+            "why": "저장원문의정확slice"
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 754,
+            "why": "구간좌표/제목경로/출처"
+          },
+          {
+            "path": "src/local_crawler/markdown_source.py",
+            "line": 24,
+            "why": "엄격UTF8·원문보존"
+          }
+        ],
+        "assessment": "단순 요약이 아니라 원문 위치와 출처를 반환하는 계약이 코드에 있다. 수치동등화는 ranking에만 적용한다.",
+        "remaining": "깊은PythonAPI의루트발견/사이트전체품질은 확인되지 않았고 알려진좁은판본URL을사용해야한다."
+      }
     },
     {
       "ID": "I12",
@@ -148,7 +437,40 @@
         "live/longdoc-replay-r2-fixed/result.json"
       ],
       "verification_status": "r2_synthetic_fixes_pass_pending_full_regression_review",
-      "remaining": "기본첫창·빈legacy쪽·저장이력·단순추가snapshot 수정의 합성14pass. 10창payload152178→24440bytes/revisions9→0(작은 합성만). 원래쪽변경이력 보존, stale원본경합·전체회귀·최종소스·독립 재검토 확인. 336쪽고정원본 offline재생pass(first11.968s/second1.672s,secondfetch0,실제network0,원본/취득시각보존,archive/FTS1). 신규실취득/시각품질재검증아님."
+      "remaining": "Claude의P2closure와후속delta검토. 336쪽근거는288단계offline이며7b95실제재생새실행으로세지않는다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/documents.py",
+            "line": 15,
+            "why": "총3000/창300"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 77,
+            "why": "명시창/장문은첫범위,작은legacy는기존경로"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 317,
+            "why": "같은writer lock 원자병합"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 322,
+            "why": "cache-only옛원본승격거절"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 431,
+            "why": "단순추가snapshot중단"
+          }
+        ],
+        "assessment": "R2 지적과 후속 legacy 호환성 수정이 현재 코드에 반영되어 있다. 3000쪽의최대실측지연이나수학적정확성인증은아니다.",
+        "remaining": "Claude의P2closure와후속delta검토. 336쪽근거는288단계offline이며7b95실제재생새실행으로세지않는다."
+      }
     },
     {
       "ID": "I13",
@@ -156,10 +478,39 @@
       "scope_decision": "next_offset 표시 이동과 미추출 창을 구분하고 read_archive는 새 추출하지 않는다.",
       "evidence": [
         "docs/WEB_APP.md",
-        "docs/WEB_APP_EXPANSION_PLAN.md §§6.3–6.4"
+        "docs/WEB_APP_EXPANSION_PLAN.md §§6.3–6.4",
+        "r2-capabilities/history-response/{before.json,initial-tests.txt,after-checks.json,related.txt,ruff.txt}"
       ],
       "verification_status": "r2_contract_followup_pass_pending_review",
-      "remaining": "빈쪽을 이미추출한 단위로 처리. 기존 완전cachehit는 정상이므로 ttl0 신선merge로 두번째fetch/coverage/색인/gap/FTS한행 확인. 원test사본·이유보존. 최종소스·read_archive계약·회귀/재검토 확인."
+      "remaining": "최신92CI72까지확인. Claude/R3/PR뒤delta에서도같은범위로이어읽기/field이력보존계약유지확인.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1595,
+            "why": "offline read_archive"
+          },
+          {
+            "path": "src/local_crawler/response_projection.py",
+            "line": 253,
+            "why": "저장단위선택만수행"
+          },
+          {
+            "path": "src/local_crawler/documents.py",
+            "line": 395,
+            "why": "빈legacy쪽은빈span으로이미검사됨"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 105,
+            "why": "기본응답은이력개수+field참조"
+          }
+        ],
+        "assessment": "표시 next_offset와미추출범위,offline읽기·명시field이력읽기가구별된다. 보관이력을삭제하지않고기본응답에서제외한다.",
+        "remaining": "최신92CI72까지확인. Claude/R3/PR뒤delta에서도같은범위로이어읽기/field이력보존계약유지확인."
+      }
     },
     {
       "ID": "I14",
@@ -170,8 +521,51 @@
         "e2e/native-browser/browser-review.json",
         "docs/benchmarks/web-app-expansion-20261206.md"
       ],
-      "verification_status": "synthetic_evidence_documented",
-      "remaining": "실제 책 전체 QC로 확대하지 않고 최종 EPUB/ZIP 검사·오류 계약 확인."
+      "verification_status": "static_synthetic_quantitative_0_98_evidence_supported",
+      "remaining": "CSS/브라우저render visibletext측정·실제책전체QA·수학적/과학적타당성인증은아니다. SequenceMatcher정의와공백제거만한정규화한계유지. 기록자는replay실행안함.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 125,
+            "why": "spine순서"
+          },
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 134,
+            "why": "콘텐츠암호화거절·font난독화만허용"
+          },
+          {
+            "path": "src/local_crawler/zip_safety.py",
+            "line": 13,
+            "why": "ZIP크기/경로/중복/암호화/중첩거절"
+          },
+          {
+            "path": "tests/test_epub.py",
+            "line": 36,
+            "why": "구조·부호·한글·각주표본원문단언"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 48,
+            "why": "출력과독립된원node groundtruth"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 91,
+            "why": "sourcebody.itertext로기대값확인"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 228,
+            "why": "비율과criticalexact단언모두필수"
+          }
+        ],
+        "assessment": "IR02정량근거공백은정적합성XHTML6장대조로보완됐다. spine2→3→1과ZIP3→2→1을구별하고각버전1404/1404·42exact검사가통과했다. 원문공백외codepoint/부호/부정어/코드/MathMLinner/ruby를대조했다.",
+        "remaining": "CSS/브라우저render visibletext측정·실제책전체QA·수학적/과학적타당성인증은아니다. SequenceMatcher정의와공백제거만한정규화한계유지. 기록자는replay실행안함."
+      }
     },
     {
       "ID": "I15",
@@ -183,7 +577,35 @@
         "docs/WEB_APP.md"
       ],
       "verification_status": "metadata_supported_body_needs_review",
-      "remaining": "HAL 본문 needs_review를 원문 확보로 세지 않고 최종 등록/라우팅 소스 확인."
+      "remaining": "needs_review본문확보와HAL기본편입은후속사항이며전체자료원품질인증아님.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 31,
+            "why": "HAL9번째명시자료원"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 142,
+            "why": "HAL식별자정규화"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 740,
+            "why": "실제HALprovider등록"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 772,
+            "why": "알수없는분야auto·안내"
+          }
+        ],
+        "assessment": "명시HAL실연동·판본·원문후보·분야auto라는계획범위에맞는다. HAL본문을읽었다고주장하지않는다.",
+        "remaining": "needs_review본문확보와HAL기본편입은후속사항이며전체자료원품질인증아님."
+      }
     },
     {
       "ID": "I16",
@@ -195,7 +617,35 @@
         "r2-capabilities/citation-fixes/result.md"
       ],
       "verification_status": "r2_provider_conflict_fix_offline_pass_pending_review",
-      "remaining": "인용+인터페이스98pass(새20개), 보존resolve2×3형식 offline pass. 7필드충돌보고·같은DOI venue claim없는값생략/이유·원claim/날짜/저자보존. 독립서지/최신공급자검증아님. 최종소스·전체회귀·Claude 재검토 대기."
+      "remaining": "Claude독립closure·출력의비망라성과지정메타데이터basis한계유지.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 156,
+            "why": "7필드원claim충돌"
+          },
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 186,
+            "why": "DOI근거없는mergedvenue생략"
+          },
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 354,
+            "why": "resolved경로에도충돌반영"
+          },
+          {
+            "path": "src/local_crawler/citation_graph.py",
+            "line": 44,
+            "why": "OpenAlex1홉·방향별상한·커서"
+          }
+        ],
+        "assessment": "원값교정없이차이를보고하고근거없는venue만생략하는R2수정이실제코드에반영됐다. 15개실측대조가모든서지확정을뜻하지않는다.",
+        "remaining": "Claude독립closure·출력의비망라성과지정메타데이터basis한계유지."
+      }
     },
     {
       "ID": "I17",
@@ -207,8 +657,31 @@
         "r2-capabilities/round2-checks/pytest.txt",
         "r2-capabilities/compatible-checks/ (진행중; 최종 결과미확인)"
       ],
-      "verification_status": "first_r2_full_suite_2fail_compatibility_fixed_new_suite_running",
-      "remaining": "288cb0e 전체2793pass2skip2fail(106.93s)·경고4 보존. legacy작은PDF의기본창강제/동시갱신cache회귀 root수정 df5ea34·관련115pass(부모보고). 새전체suite/기존전송의최종결과·독립재검토확인. 과거pass로대신하지않음."
+      "verification_status": "latest92_ci72_all_stages_passed",
+      "remaining": "현재92소스의CI대기는해소됐다. 이후productdelta가생기면다시검증하고Claude/R3/PR/마지막delta는대기.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 128,
+            "why": "21도구MCP등록"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 133,
+            "why": "Bearer·Origin·크기보호"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 42,
+            "why": "전체suite·전송·desktopCI"
+          }
+        ],
+        "assessment": "최신92b19CI72의양OSpytest/Ruff/전송21/desktop/wheel/freshvenv후속단계성공을직접receipt와log집계로확인했다. 7b95CI70/d4CI71·로컬2802결과를시간·source별로분리했다.",
+        "remaining": "현재92소스의CI대기는해소됐다. 이후productdelta가생기면다시검증하고Claude/R3/PR/마지막delta는대기."
+      }
     },
     {
       "ID": "I18",
@@ -219,8 +692,31 @@
         "r3-final/wheel-r2-fixed/{checks.json,installed-origin.txt,installed-gui-entry-status.txt}",
         "r3-final/wheel-compatible/{checks.json,transports.json}"
       ],
-      "verification_status": "288_clean_install_and_df_replacement_wheel_checks_pass",
-      "remaining": "288cb0e는새격리venv첫설치/desktop/pythonw GUI.exestatus/pipcheckpass. df5ea34는그격리venv의projectwheel만교체(deps유지)/desktop/외부폴더21전송/pipcheckpass. 새환경첫설치로오표기금지. 최종SHA/CI/재검토대기."
+      "verification_status": "latest92_ci72_fresh_wheel_complete",
+      "remaining": "92b19최신CI72도양OSfresh-wheel설치/desktop까지성공. 후속제품변경이생기면패키지영향을재대조하되현재는Claude/R3/PR후delta대기.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "pyproject.toml",
+            "line": 33,
+            "why": "GUIentrypoint"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 59,
+            "why": "신규JSON/static/icon/GUIwheel자원"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 76,
+            "why": "새venv wheel실제설치·desktopsmoke"
+          }
+        ],
+        "assessment": "저장소의editable실행과wheel의자원/새설치를실행근거로구별해검증했다.",
+        "remaining": "92b19최신CI72도양OSfresh-wheel설치/desktop까지성공. 후속제품변경이생기면패키지영향을재대조하되현재는Claude/R3/PR후delta대기."
+      }
     },
     {
       "ID": "I19",
@@ -230,8 +726,46 @@
         "e2e/native-browser/{browser-review.json,download-review.json}",
         "r3-final/user-shortcuts/user-observation.json"
       ],
-      "verification_status": "partial_gui_shutdown_unverified",
-      "remaining": "GUI 종료는 안전 검사 중단으로 미확인. 사용자의 확인창 닫기 발화를 종료 성공으로 해석하지 않는다."
+      "verification_status": "source_bound_user_GUI_shutdown_and_OS_evidence_supported_prelaunched_host",
+      "remaining": "새콜드스타트아님/브라우저자동조작·ComputerUse우회없음/첫무변화원인미확정을유지. 92CI72통과확인. Claude최종검토/R3/PR뒤delta대기.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 13,
+            "why": "연결오류focus/scroll·종료뒤오류무시"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 29,
+            "why": "늦은run응답의renderguard"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 105,
+            "why": "늦은status응답guard"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 124,
+            "why": "accepted안내·폼숨김·버튼중지·세션제거"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 125,
+            "why": "수락응답후showShutdown"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 214,
+            "why": "소유호스트종료정리"
+          }
+        ],
+        "assessment": "이전안전중단/옛탭가능성의무변화관찰과구별되는새source-bound GUI종료증거를확인했다. fresh서버는부모가미리띄웠고사용자가정확한아이콘재클릭으로새탭을연뒤큰종료요청안내를관찰했다. OSreceipt는해당호스트와소유두포트종료를확인한다.",
+        "remaining": "새콜드스타트아님/브라우저자동조작·ComputerUse우회없음/첫무변화원인미확정을유지. 92CI72통과확인. Claude최종검토/R3/PR뒤delta대기."
+      }
     },
     {
       "ID": "I20",
@@ -243,7 +777,35 @@
         "r2-capabilities/claude/source-preservation-after-review.json"
       ],
       "verification_status": "sanitized_receipts_supported",
-      "remaining": "실제설정scan/원문155·암호화24 SHA mismatch0와 별도로 R2 소스278파일 SHA유지·review종료후수정 확인. 새 저장경로 보존수정은 작업중 검증이며 전체보존 인증 아님."
+      "remaining": "새기록추가후최종실제값scan은root영역. 운영상태주장은소유검사기록범위에한정.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 125,
+            "why": "이전원본/캡처/추출물보존"
+          },
+          {
+            "path": "src/local_crawler/originals.py",
+            "line": 27,
+            "why": "fsync/해시/배타hardlink원본보존"
+          },
+          {
+            "path": "src/local_crawler/originals.py",
+            "line": 93,
+            "why": "자동삭제없음"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 120,
+            "why": "외부서버보호"
+          }
+        ],
+        "assessment": "보존경계는소스·지정해시/비밀값receipt에서확인했다. 기록자가운영.env/DB를읽거나전체비밀부재를인증한것은아니다.",
+        "remaining": "새기록추가후최종실제값scan은root영역. 운영상태주장은소유검사기록범위에한정."
+      }
     },
     {
       "ID": "I21",
@@ -253,8 +815,26 @@
         "docs/WEB_APP_EXPANSION_PLAN.md §8",
         "r2-capabilities/claude/review-invocation.json"
       ],
-      "verification_status": "pending",
-      "remaining": "R2/R3 결과·최종 의도 검토·Windows/Ubuntu CI·새 PR URL·최종 인계 확인."
+      "verification_status": "claude_quota_resume_pending_no_final_approval_or_pr",
+      "remaining": "13:50KSTClaude재개→R2closure→최종R3→PR작성/CI/인계. 이보고서는Claude최종코드리뷰를대체하지않는다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 34,
+            "why": "R1→R2→R3/P1P2해결후재검토"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 52,
+            "why": "quota오류종료"
+          }
+        ],
+        "assessment": "새확장의독립재검토후PR이라는인계요청은아직완료되지않았다. 현재과정은사용자가택한Claude대기를따른다.",
+        "remaining": "13:50KSTClaude재개→R2closure→최종R3→PR작성/CI/인계. 이보고서는Claude최종코드리뷰를대체하지않는다."
+      }
     },
     {
       "ID": "I22",
@@ -263,10 +843,39 @@
       "evidence": [
         "docs/SESSION_RECORD_20261206.md",
         "docs/SESSION_INTENTS_20261206.json",
-        "tmp/web-app-expansion-20261206/handoff/ (보존 원본·로컬 공개 발화)"
+        "tmp/web-app-expansion-20261206/handoff/ (보존 원본·로컬 공개 발화)",
+        "docs/benchmarks/web-app-intent-review-20261206.md"
       ],
       "verification_status": "durable_ledger_and_checklist_created_recording_ongoing",
-      "remaining": "추적 요약2파일 갱신. 공개발화 누계6turn/사용자13/assistant107(스냅샷4), truncation감지0; 원문은 로컬에만 보존. root 최종 실제값scan과 최종 독립 의도검토 대기."
+      "remaining": "root의문서commit/push와13:50Claude재개는예정. 최종Claude/R3/PR뒤같은agent가진짜마지막delta를확인한다.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1,
+            "why": "durable대화/작업요약"
+          },
+          {
+            "path": "docs/SESSION_INTENTS_20261206.json",
+            "line": 1,
+            "why": "의도별24항목"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
+            "line": 1,
+            "why": "공개발화만로컬보존"
+          },
+          {
+            "path": "docs/benchmarks/web-app-intent-review-20261206.md",
+            "line": 1,
+            "why": "다른세션/PR에서읽을추적Markdown사본"
+          }
+        ],
+        "assessment": "파일기록과같은기록자의의도대조를진행중검토까지수행했고추적보고서에도보존했다. 공개발화원문은local만두며전체도구대화를복원했다고하지않는다.",
+        "remaining": "root의문서commit/push와13:50Claude재개는예정. 최종Claude/R3/PR뒤같은agent가진짜마지막delta를확인한다."
+      }
     },
     {
       "ID": "I23",
@@ -276,8 +885,31 @@
         "docs/SESSION_RECORD_20261206.md §2/§8",
         "user_correction_14"
       ],
-      "verification_status": "ongoing_recording_required",
-      "remaining": "각 followup 근거를 읽고 상태 갱신. 최종 단계에서만 기록 기반 의도부합 검토를 별도 수행."
+      "verification_status": "continuous_recording_and_progress_intent_review_done_final_delta_pending",
+      "remaining": "부모의진단재현/수정·새SHA/CI·Claude재개·R3/PR후같은기록자의delta확인.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1,
+            "why": "지속기록/역할정정·정정된재개시각을보존"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/handoff/intent-review.md",
+            "line": 1,
+            "why": "구현없이읽기전용으로직접점검"
+          },
+          {
+            "path": "docs/benchmarks/web-app-intent-review-20261206.md",
+            "line": 1,
+            "why": "구현없이기록/독립대조진행상태"
+          }
+        ],
+        "assessment": "기록자는제품수정·테스트실행·운영접근·외부네트워크없이기록/읽기전용대조를했다. 최종마무리가남아기록업무도계속된다.",
+        "remaining": "부모의진단재현/수정·새SHA/CI·Claude재개·R3/PR후같은기록자의delta확인."
+      }
     },
     {
       "ID": "I24",
@@ -286,17 +918,41 @@
       "evidence": [
         "https://github.com/mogim0916/local-research-crawler/actions/runs/47601801068",
         "parent milestone handoff",
-        "parent milestone: 288cb0e CI run47604056067 결과미확인; df5ea34 push새CI조회전"
+        "parent milestone: 288cb0e CI run47604056067 결과미확인; df5ea34 push새CI조회전",
+        "parent milestone: run47604789853 source7b95b9f"
       ],
-      "verification_status": "new_push_ci_not_verified_previous_failure_preserved",
-      "remaining": "이전 run failure 유지. Ubuntu전체pass/Windowspytest2708pass42skip경고4 뒤 전송하니스entrypoint경로실패. sysconfig scripts수정 원본반영은 부모보고, 새CI전. 새SHA·실패로그경로·새CI 실제결과 확인. 최신 benchmark의 첫 CI Ubuntu 결과는2707pass43skip이고 실패 로그 색인은 r3-final/ci-run67-*-logs.json이다. 288cb0e run47604056067은진행/실패여부미확인; df5ea34push완료이나새CI조회전. 기록자는CI외부조회안함."
+      "verification_status": "latest92_ci72_completed_success_both_OS",
+      "remaining": "현재CI72대기는해소. 제품추가변경없다는부모계획과구별해후속변경발생시에만새source검증. R2/R3/PR/마지막delta대기.",
+      "intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 42,
+            "why": "전체suite실제CI"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 76,
+            "why": "fresh-wheel실제설치/desktopCI"
+          },
+          {
+            "path": "scripts/smoke_transports.py",
+            "line": 367,
+            "why": "설치scheme의CLI실행기경로사용 위치"
+          }
+        ],
+        "assessment": "92b19CI72(run47607671653)의완료·sourcehead·양OS각14단계success와log집계를직접확인했다. 이전CI70/71과rootlocal검사는이력으로보존한다.",
+        "remaining": "현재CI72대기는해소. 제품추가변경없다는부모계획과구별해후속변경발생시에만새source검증. R2/R3/PR/마지막delta대기."
+      }
     }
   ],
-  "latest_milestone": "288cb0e 전체2793pass2skip2fail 보존→legacy 호환수정 df5ea34/관련115pass. df wheel교체 desktop/21전송/pipcheck pass; 새전체/재검토/CI/PR 대기",
+  "latest_milestone": "source92b19CI72양OS모든단계success확정. 추적의도보고서생성·20확인4미완. R2/R3/PR/마지막delta대기",
   "public_snapshot_counts": {
-    "snapshots": 4,
-    "users": 13,
-    "assistants": 107,
+    "snapshots": 9,
+    "users": 17,
+    "assistants": 121,
     "truncation_detected": 0,
     "pattern_redactions": 0
   },
@@ -306,5 +962,51 @@
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.md"
   ],
-  "latest_known_source_head": "df5ea34f5c15ee05ac93348425de833d457b7e17"
+  "latest_known_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+  "tracked_record_freeze": {
+    "active": false,
+    "head": "7b95b9fcd6ccb58b7c14a7d1bf878f602064acb3",
+    "files": [
+      "docs/SESSION_RECORD_20261206.md",
+      "docs/SESSION_INTENTS_20261206.json"
+    ],
+    "rule": "root가Claudequota종료뒤기록2파일동결해제;제품소스7b95b9f유지"
+  },
+  "claude_resume_instruction": {
+    "date": "2026-12-06",
+    "time": "13:50",
+    "timezone": "Asia/Seoul",
+    "source_user_quotes": [
+      15,
+      16
+    ],
+    "same_claude_model_required": true,
+    "approval_status": "not_approved",
+    "r2_p2_closure": "unconfirmed",
+    "r3_status": "not_performed"
+  },
+  "progress_intent_review": {
+    "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+    "status": "complete_for_current_progress_not_final_approval",
+    "counts": {
+      "confirmed": 20,
+      "incomplete": 4,
+      "actual_mismatch": 0,
+      "total": 24
+    },
+    "artifacts": [
+      "docs/benchmarks/web-app-intent-review-20261206.md",
+      "tmp/web-app-expansion-20261206/handoff/intent-review.md",
+      "tmp/web-app-expansion-20261206/handoff/intent-review.json"
+    ],
+    "recorder_executed_tests": false,
+    "remaining": "R2closure/최종R3/PR/마지막delta",
+    "tracked_report": "docs/benchmarks/web-app-intent-review-20261206.md",
+    "ci": {
+      "head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+      "run_id": 47607671653,
+      "status": "completed_success_all_stages_both_OS"
+    }
+  },
+  "recording_snapshot_frozen_for_handoff": true
 }

@@ -84,3 +84,19 @@ EPUB·자료원 API 회귀 fixture는 합성이다. 실제 EPUB 서적 전체·�
 부모의 인접 검사에서 보존 이력이 작은 PDF의 기본 응답에 통째로 포함되는 경로도 확인했다(합성 이력 1 MB의 응답 1,000,199바이트). 원문은 보관함에 두고 기본 응답에는 개수와 `read_archive(field=...)` 참조만 제공하도록 수정했다. 새 3개 회귀의 최초 실패와 수정 후 관련 **156 pass**, Ruff는 `r2-capabilities/history-response/`에 보존한다. 이 추가 변경은 직전 전체 검사와 구별하며 최신 CI로도 확인한다.
 
 첫 push CI `47601801068`: Ubuntu **2,707 pass·43 skip**, 전체 단계 통과. Windows **2,708 pass·42 skip** 뒤 전송 하니스가 비-venv 실행 파일 위치를 잘못 찾아 실패했다. clone에 없는 원문·플랫폼 검사 skip은 로컬 검증과 구별한다. 하니스의 실행 파일 경로를 `sysconfig` 설치 scheme으로 수정했으며 재CI는 후속 기록으로 확인한다. 관련 원 로그는 `r3-final/ci-run67-*-logs.json`에 있다. 전체 수정 후 검사·R2 재검토·R3·새 CI·PR은 진행 중이다.
+
+`7b95b9f`의 [CI #70](https://github.com/mogim0916/local-research-crawler/actions/runs/47604789853)는 **Windows 2,758 pass·42 skip·경고 4(122.01초)**, **Ubuntu 2,757 pass·43 skip·경고 4(49.35초)** 및 두 OS의 모든 후속 단계가 통과했다. STDIO/HTTP 21도구, 데스크톱 수명주기, wheel 자산·GUI 등록, 새 venv wheel 설치/스모크까지 포함한다. 보존 이력의 기본 응답 분리도 이 코드에 포함된다. 근거: `r3-final/{ci-run70-complete.json,ci-run70-windows-logs.json,ci-run70-ubuntu-logs.json}`. 이전 실패/중간 CI와 구별한다.
+
+같은 코드의 Claude R2 round2는 실제 Opus 5.5·1M context로 23turn을 읽은 뒤 구독 5시간 한도로 중단됐다. CLI `is_error=true`이므로 `result_type=success` 문자열을 승인으로 해석하지 않는다. 최종 검토 보고서는 생성되지 않았다(`r2-capabilities/claude-round2/`). 사용자 최종 지정에 따라 오늘 **2026-12-06 13:50 KST** 재개한다. R2 재검토·R3·PR 전달을 완료로 표시하지 않는다.
+
+## 기록 기반 의도 대조와 후속 근거
+
+사용자가 요청한 별도 기록 담당자는 공개 발화·[작업 기록](../SESSION_RECORD_20261206.md)·[24개 의도](../SESSION_INTENTS_20261206.json)를 소스와 직접 대조했다. `crawl_docs`의 sitemap-index 지원이 없다는 잠정 판단은 함수 후반 구현을 확인해 철회했고, 별도로 **중첩 발견 오류/상한의 진단 전파 누락**을 확인했다. 부모가 합성 성공 1개·실패 3개로 구별해 재현한 후 `sitemap_discovery`와 경고를 전달하도록 수정했다(`d4a2506`). 관련 136개 통과, 최신 로컬 전체 **2,802 pass·2 skip·경고 4(106.37초)**·Ruff·JS·21도구 전송·데스크톱 통과다. 이 검사 범위의 파일 282개 해시가 유지됐다. 근거: `r3-final/{intent-discovery-fix,current-source-checks}/`.
+
+`d4a2506`의 [CI #71](https://github.com/mogim0916/local-research-crawler/actions/runs/47606036670)은 **Windows 2,762 pass·42 skip·경고 4(136.24초)**, **Ubuntu 2,761 pass·43 skip·경고 4(62.21초)**와 각 OS의 전송·데스크톱·wheel·새 venv 설치까지 통과했다(`r3-final/ci-run71-*`).
+
+EPUB 정량 수용 근거도 추가했다. 직접 작성한 정적 XHTML 원 노드의 공백 외 문자를 독립 Markdown/HTML 파서로 대조해 EPUB2·3 각각 3장 **1,404/1,404자(1.0000)**, 숫자·부정어·코드·MathML·ruby 등 별도 정확 대조 42개를 통과했다. ZIP 순서와 다른 spine 순서도 일치했다. 이는 정적 합성 입력의 재현 가능한 방법이며 브라우저 가시성·CSS 레이아웃·실제 서적 전체의 검수나 과학적 타당성 인증이 아니다(`r3-final/epub-visible-text/receipt.json`).
+
+GUI 종료의 최초 미확인은 그대로 보존한다. 후속 사용자 시험의 첫 “화면 변화 없음”도 옛 root 정리 상태와 같은 시각/인스턴스여서 성공으로 세지 않았다. 종료 요청 뒤 큰 안내·작업 중지와 연결 오류 가시성을 보완한 `92b19b7`에서 **부모가 CLI `--open none`으로 새 서버 준비 → 사용자가 실제 설치 아이콘 재클릭으로 새 탭 열기 → GUI 종료·큰 안내 확인 → 부모가 해당 프로세스 종료와 UI/앱 전용 포트 폐쇄 확인**을 수행했다. 마지막 시험을 새 콜드 스타트나 자동 브라우저 검증으로 세지 않는다. 기존 8765/PID 7636은 유지됐다. 관련 Python 검사 36개·JS 구문 통과, GUI 서버 build ID와 해당 asset SHA 일치다(`r3-final/user-shortcuts/{gui-shutdown-confirmed.json,gui-shutdown-source-binding.json}`). 컴퓨터 사용 도구를 재개하거나 우회하지 않았다. 새 asset 포함 최신 CI와 Claude 승인 여부는 후속 기록으로 확인한다.
+
+`92b19b7`의 [CI #72](https://github.com/mogim0916/local-research-crawler/actions/runs/47607671653)는 **Windows 2,762 pass·42 skip·경고 4(119.46초)**, **Ubuntu 2,761 pass·43 skip·경고 4(42.89초)** 및 전체 전송·데스크톱·wheel/새 venv 단계를 통과했다(`r3-final/ci-run72-*`). 이전 원문 155개·암호화 원본 24개의 SHA도 모두 유지됐다(`preservation-final-source.json`). 기록 기반 의도 점검의 승인 대기·PR 전달은 이 CI 성공과 구별한다.
