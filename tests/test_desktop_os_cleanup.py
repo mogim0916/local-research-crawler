@@ -11,6 +11,56 @@ from local_crawler.desktop import host as module
 from local_crawler.desktop.logs import configure_logging
 
 
+async def test_os_listener_interrupts_startup_wait_and_signals_after_cleanup(monkeypatch):
+    from local_crawler.desktop import __main__ as launcher, windows_shutdown
+    events = []
+    entered = asyncio.Event()
+
+    class Listener:
+        callback = None
+
+        def __init__(self, loop):
+            pass
+
+        def register(self, callback):
+            Listener.callback = callback
+            return self
+
+        def complete_shutdown(self):
+            events.append('completed')
+
+        def close(self, **kwargs):
+            events.append('listener_closed')
+            return True
+
+    class WaitingHost:
+        system_shutdown = False
+
+        def shutdown(self, *, system_shutdown=False):
+            self.system_shutdown = system_shutdown
+
+        async def run(self):
+            try:
+                entered.set()
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(.005)
+                events.append('cleanup')
+
+    class Logger:
+        def warning(self, *args):
+            pass
+
+    monkeypatch.setattr(launcher, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(windows_shutdown, 'WindowsSessionShutdown', Listener)
+    task = asyncio.create_task(launcher._run_host_with_windows_shutdown(
+        WaitingHost(), SimpleNamespace(managed=True), Logger()))
+    await asyncio.wait_for(entered.wait(), 1)
+    Listener.callback(None)
+    await asyncio.wait_for(task, .5)
+    assert events == ['cleanup', 'completed', 'listener_closed']
+
+
 def make_host(tmp_path, *, drained=True, slow_tunnel=False):
     events = []
 

@@ -47,13 +47,26 @@ def parser():
 
 async def _run_host_with_windows_shutdown(host, args, logger):
     watcher = None
-    if args.managed and os.name == "nt":
-        from .windows_shutdown import WindowsSessionShutdown
-        watcher = WindowsSessionShutdown(asyncio.get_running_loop()).register(
-            lambda request: host.shutdown(system_shutdown=True))
+    running = asyncio.create_task(host.run())
+
+    def on_system_shutdown(request):
+        host.shutdown(system_shutdown=True)
+        # Interrupt an unrelated startup/browser await so the bounded cleanup
+        # runs during the OS handler's short grace period.
+        running.cancel()
+
     try:
-        await host.run()
+        if args.managed and os.name == "nt":
+            from .windows_shutdown import WindowsSessionShutdown
+            watcher = WindowsSessionShutdown(asyncio.get_running_loop()).register(on_system_shutdown)
+        await running
+    except asyncio.CancelledError:
+        if not getattr(host, "system_shutdown", False):
+            raise
     finally:
+        if not running.done():
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
         if watcher is not None:
             watcher.complete_shutdown()
             if not await asyncio.to_thread(watcher.close, timeout=0.2):
