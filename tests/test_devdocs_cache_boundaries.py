@@ -74,7 +74,7 @@ async def test_page_scope_is_validated_before_cache_or_fetch(cached):
 
 @pytest.mark.parametrize("cold", [False, True])
 @pytest.mark.parametrize("outside", ["final_url", "canonical_url"])
-async def test_narrowed_scope_rejects_broad_cached_document_identity(cold, outside):
+async def test_narrowed_scope_revalidates_cached_document_identity(cold, outside):
     url, final = ROOT + "start.md", OTHER + "actual.md"
     if outside == "final_url":
         response = FetchResult(final, b"# Keyword\n\nkeyword outside body.\n", "text/markdown", 200)
@@ -93,8 +93,17 @@ async def test_narrowed_scope_rejects_broad_cached_document_identity(cold, outsi
         docs = DevDocs(fetcher, get_cached=lambda key, ttl: saved.get(key))
     count = len(fetcher.calls)
     narrow = await docs.query_docs("keyword", root_url=ROOT, urls=[url])
-    assert narrow["sections"] == []
-    assert narrow["pages"][0]["status"] == "redirect_out_of_scope"
+    if outside == "final_url":
+        assert narrow["sections"] == []
+        assert narrow["pages"][0]["status"] == "redirect_out_of_scope"
+    else:
+        # A valid in-scope body may declare a broader alias as canonical.
+        # Match the fresh-network path's in-scope source fallback, without
+        # rewriting the saved canonical evidence from the broader request.
+        assert narrow["sections"] and narrow["pages"][0]["status"] == "cached"
+        assert narrow["pages"][0]["canonical_url"] == url
+        assert all(section["canonical_url"] == url for section in narrow["sections"])
+        assert saved[url]["devdocs"]["canonical_url"] == final
     assert len(fetcher.calls) == count
     assert saved[url]["markdown"]
 

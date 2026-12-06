@@ -571,11 +571,15 @@ class DevDocs:
         if cached:
             # A page acquired under a broader scope may have redirected or
             # selected a canonical representation outside this request's scope.
-            identities = [cached.get("final_url") or url,
-                          (cached.get("devdocs") or {}).get("canonical_url")]
-            if any(identity and not any(url_in_scope(identity, allowed) for allowed in scopes)
-                   for identity in identities):
+            final = cached.get("final_url") or url
+            if not any(url_in_scope(final, allowed) for allowed in scopes):
                 raise ValueError("Cached document is outside the requested documentation scope.")
+            canonical = (cached.get("devdocs") or {}).get("canonical_url")
+            if canonical and not any(url_in_scope(canonical, allowed) for allowed in scopes):
+                # Like a fresh HTML read, cite the in-scope response rather
+                # than a broader canonical alias. Preserve the stored evidence.
+                cached = copy.deepcopy(cached)
+                cached["devdocs"]["canonical_url"] = final
             return cached, "cached"
         alternate = (entry or {}).get("markdown_alternate", {})
         candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
