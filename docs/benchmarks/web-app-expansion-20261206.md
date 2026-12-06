@@ -110,3 +110,16 @@ GUI 종료의 최초 미확인은 그대로 보존한다. 후속 사용자 시�
 첫 전체 검사 **2,802 pass·2 skip·5 fail·경고 4(107.82초)**는 합성 scheduler dispatch 검사에서 실패했다. 실제 디스크 여유가 운영의 10GB 중단선 아래여서 정상적으로 dispatch를 멈춘 결과였다. 원문·근거를 삭제하거나 운영 중단선을 낮추지 않았다. `7a53c35`에서 해당 합성 검사에만 모듈 범위의 여유 공간을 주입했고, 독립 minimum-free 중단 검사는 유지했다(관련 **50 pass**). 후속 전체 **2,807 pass·2 skip·경고 4(107.49초)** 및 Ruff·JS·STDIO/HTTP 21도구·데스크톱 통과, 파일 283개 SHA 유지다(`r3-final/history-final-checks/`). 두 skip은 Windows 파일 symlink 권한이며 실제 정션 검사는 통과했다. [CI #74](https://github.com/mogim0916/local-research-crawler/actions/runs/47611601237)는 `4760c23`의 Windows·Ubuntu 모든 단계 성공이다. 마지막 test-only 변경의 CI #75와 독립 재검토는 별도로 확인한다.
 
 [CI #75](https://github.com/mogim0916/local-research-crawler/actions/runs/47612250758)는 `7a53c35`에서 Windows **2,767 pass·42 skip·경고 4(110.48초)**, Ubuntu **2,766 pass·43 skip·경고 4(62.13초)** 및 각 OS 전송21·데스크톱·wheel·새 venv 모든 단계가 통과했다(`r3-final/ci-run75-*`, `ci-source-7a53c35.json`). 사용자 최신 지시에 따라 최종 검토는 대화 이력을 상속하지 않은 **GPT-6 Astra / Max와 새 Claude Opus 5.5 / xhigh**에게 같은 고정 코드와 Session recorder 기록을 제공한다. 기존 세션을 재개하는 검토와 구별하며 아직 두 새 판정은 없다.
+
+## 새 맥락 두 독립 검토와 수정
+
+동일한 clean `66001f3`·341개 파일 hash·기록 패킷을 대화 이력 없는 GPT-6 Astra/Max와 새 Claude 세션에 제공했다. 초기 판정 전 서로 결론을 전달하지 않았고 기록/public 전사도 동결했다. Claude(97turn·Opus5.5·1M context·Read/Glob/Grep·명령/검사 미실행)는 **approve**, Astra는 **request_changes**, 신규 P2 **ASF-1·2**였다. 두 검토자 모두 이전 보존 수정은 확인했다. 고정 341개 파일 SHA/clean 상태는 검토 뒤에도 같았다. 보고서·모델 호출은 `r3-final/{fresh-review,astra-fresh}/`에 원문 그대로 보존한다.
+
+- ASF-1: 넓은 범위에서 redirect된 캐시를 좁은 범위에서 재사용할 때 최종 주소가 범위 밖이어도 본문을 반환했다. root의 메모리/저장 callback 재적재 합성 재현 2개가 실패했다. 새 네트워크 접근·SSRF라고 해석하지 않는다.
+- ASF-2: complete PDF 캐시에서 빈 1쪽을 선택해도 다른 쪽 본문으로 `read`를 판정했다. 같은 partial 캐시 control은 거절했다(1 fail·1 pass). 원문 손상이나 과학적 내용 오류가 아닌 선택 범위와 판정 근거의 불일치다.
+
+`4f5b099`은 캐시 final/canonical 주소를 현재 scopes에 다시 대조하고, PDF 창의 본문 근거를 실제 반환된 창에서 판정한다. 전체 품질·identity·cover·검토 hold 및 complete의 명시적 `full_text=False` 거절은 유지한다. complete/partial/창 병합 후의 빈 창과 본문 창, 유효 캐시의 무네트워크 재사용을 함께 검사했다. 확대 최초 **9 fail·39 pass(6.19초)**, 수정 관련 **175 pass·경고 4(18.13초)**, 원 최소 재현 **4 pass(1.15초)**다(`r3-final/cache-scope-reproduction/`). EPUB의 직접 bs4 의존성도 명시했고 사용 안내에 원본 재사용 TTL(기본24시간/지정 최대720시간)과 `query_docs` HTML/Markdown·PDF 별도 쪽 읽기 범위를 적었다.
+
+수정 코드 전체는 **2,820 pass·2 skip·경고 4(108.56초)**, Ruff·JS·21도구 실제 전송·데스크톱을 통과했고 283개 검사 파일의 SHA가 유지됐다(`r3-final/astra-fixed-checks/`). 기존 개발 문서 receipt에도 `code_head`와 `source_file_sha256`가 존재한다. Claude의 “없음” 관찰은 이 실제 키와 구별한다. 과거 registry hash는 당시 `registry-at-start.json`과 일치하며 이후 공식 확인/발견 주석 변경으로 현재와 다르다. 원 보고서와 receipt는 수정하지 않는다.
+
+새 코드에서 고정 공식 문서 과제를 다시 실제 실행했다. A/B/C 필수 각각 **3/3**, 응답 **19,208–24,233바이트**, A 최장 **9.578초**, B 최장 **10.750초·호출당 최대11 HTTP**, C **0.282–0.297초·네트워크0회**, 총 HTTP27회였다. 원문 offset/hash/출처·원 registry/소스 SHA가 현재 `4f5b099`과 일치했다(`live/devdocs-postreview/{receipt.json,gate-summary.json}`). 정량 noise 대조는 하니스 기준이며 전체 사이트/모든 질의의 품질 인증은 아니다. CI #77과 두 수정본 재검토·최종 의도 대조·PR은 후속 판정으로 확인한다.

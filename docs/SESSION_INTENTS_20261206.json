@@ -978,13 +978,12 @@
       }
     }
   ],
-  "latest_milestone": "7a53전체2807pass2skip·283불변/CI75양OSsuccess·U20fresh2인최종검토요구반영뒤tracked3FREEZE",
+  "latest_milestone": "fresh Claude approve / Astra ASF-1·2 request_changes → root4f5b099 fix +2820 full +new live docs pass; CI77 Windows/reviews/PR pending",
   "public_snapshot_counts": {
-    "snapshots": 15,
+    "messages": 158,
     "users": 19,
-    "assistants": 130,
-    "truncation_detected": 0,
-    "pattern_redactions": 0
+    "assistants": 139,
+    "snapshot": 16
   },
   "record_file": "docs/SESSION_RECORD_20261206.md",
   "checklist_file": "docs/SESSION_INTENTS_20261206.json",
@@ -992,17 +991,17 @@
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.md"
   ],
-  "latest_known_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+  "latest_known_source_head": "4f5b099f158c35a1e2326601d03b74413c306765",
   "tracked_record_freeze": {
     "active": true,
-    "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+    "head": "4f5b099f158c35a1e2326601d03b74413c306765",
     "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
     "files": [
       "docs/SESSION_RECORD_20261206.md",
       "docs/SESSION_INTENTS_20261206.json",
       "docs/benchmarks/web-app-intent-review-20261206.md"
     ],
-    "rule": "이번반영완료뒤root해제전tracked수정금지;tmp기록만계속"
+    "rule": "root requested re-review freeze after this update; tmp only until thaw"
   },
   "claude_resume_instruction": {
     "date": "2026-12-06",
@@ -1231,7 +1230,7 @@
     }
   },
   "recording_snapshot_frozen_for_handoff": true,
-  "latest_repository_head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+  "latest_repository_head": "4f5b099f158c35a1e2326601d03b74413c306765",
   "recorder_active_instruction": {
     "user_quote_number": 19,
     "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
@@ -1257,6 +1256,103 @@
       }
     ],
     "same_packet": "code + Session recorder records",
-    "status": "requested_pending_no_final_verdict"
+    "status": "both_fresh_verdicts_received_ASF_fixes_pending_recheck"
+  },
+  "public_record_freeze": {
+    "base_files": [
+      "session-visible-messages.md",
+      "session-visible-messages.jsonl"
+    ],
+    "base_count": 149,
+    "through_quote": 20,
+    "freeze_checkpoint_parent_kst": "2026-12-06 14:23:03",
+    "base_frozen": false,
+    "new_records_separate_files": [
+      "session-visible-messages-after-freeze.md",
+      "session-visible-messages-after-freeze.jsonl"
+    ],
+    "after_count": 2,
+    "after_files_not_added_to_fixed_packet": true,
+    "intermediate_reviewer_comments_or_verdicts_not_exchanged": true,
+    "frozen_149_archived": true,
+    "merged_after_both_final_reviews": true,
+    "merged_message_count": 158
+  },
+  "fresh_final_review_execution": {
+    "reviewed_head": "66001f3826860b2c5c3d3d6159c8afe353c00264",
+    "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+    "same_packet_tracked_files": 341,
+    "claude": {
+      "decision": "approve",
+      "confirmed_P1": 0,
+      "confirmed_P2": 0,
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "context_window": 1000000,
+      "turns": 97,
+      "exit_code": 0,
+      "is_error": false,
+      "read_only": true,
+      "prior_R2b_P2_1": "closed",
+      "P3_A": "closed",
+      "artifact": "r3-final/fresh-review/review.md"
+    },
+    "astra": {
+      "decision": "request_changes",
+      "confirmed_P1": 0,
+      "confirmed_P2": [
+        "ASF-1",
+        "ASF-2"
+      ],
+      "artifact": "r3-final/astra-fresh/review.md",
+      "sha_recomputed_files": 341
+    },
+    "verdicts_shared_before_both_finished": false,
+    "root_reproduction": {
+      "ASF_1": "2 fail/0.78s; memory + deepcopy callback cold; no SQLite restart claim",
+      "ASF_2": "1 fail/1 pass/1.24s; complete blank selection vs partial control"
+    },
+    "current_resolution": "root fixes implemented; independent re-review pending; not final approval"
+  },
+  "readability_followup": {
+    "status": "plan_only_until_tracked_thaw",
+    "scope": "본문띄어쓰기/모델·숫자·경로주변공백만보완",
+    "preserve": "인용원문·수치·정정이력·경로자체/JSON키·source코드불변"
+  },
+  "post_fresh_fixes": {
+    "head": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "findings": [
+      "ASF-1",
+      "ASF-2"
+    ],
+    "source_read": [
+      "devdocs.py:574-578",
+      "service.py:1420-1433",
+      "service.py:1456-1460"
+    ],
+    "initial_expanded": "9 fail/39 pass/6.19s",
+    "targeted": "175 pass/4 warnings/18.13s",
+    "original_reproductions": "4 pass/1 warning/1.15s",
+    "full": "2820 pass/2 skip/4 warnings/108.56s",
+    "source_files_unchanged": 283,
+    "ruff_js_transports21_desktop": "all exit 0",
+    "current_live_docs": {
+      "artifact": "live/devdocs-postreview/receipt.json",
+      "required_paths": 9,
+      "all_gate_summary_true": true,
+      "code_source_registry_bound": true,
+      "http_total": 27,
+      "discovery_max": 11,
+      "cache_network": 0
+    },
+    "old_receipt_correction": "integrated-fixed receipt has code_head=8751e086 and source_file_sha256; Claude report source-binding omission observation is incorrect; old registry differs from current",
+    "ci": {
+      "run_id": 47614124422,
+      "number": 77,
+      "ubuntu": "success",
+      "windows": "in progress",
+      "provenance": "root connector report"
+    },
+    "review_status": "pending both same-reviewer rechecks"
   }
 }

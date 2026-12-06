@@ -303,3 +303,21 @@ CI74(product4760/run47611601237)양OSsuccess와CI75(fixture7a53/run47612250758)�
 사용자새명시원문: “개발 끝내고, 맥락 없는 GPT-6 Astra, Max와, 맥락 없는 Claude Opus 5.5, Extra High를 호출해서 코드와 Session recorder가 기록한 것들을 주고 검토하게”. 개발뒤2명fresh/no-history검토자에게동일code+기록packet을주라는요구다. 진행중이전세션을최종맥락없는검토로세지않으며실제호출/결과는추후기록한다.
 
 이번내용까지tracked3문서에반영한뒤다음검토동안동결하고tmp기록만계속한다. 원P2다섯closed/신규R2b수정후독립closure대기는그대로며approve/PR/최종의도검토아니다.
+
+## 로컬 후속: 두 fresh 전체 검토 시작·독립성 동결
+
+HEAD66001f3826860b2c5c3d3d6159c8afe353c00264,제품4760c23/test7a53의clean341trackedhash packet(checks/frozen-files/review-request)을직접읽었다. root가fork_turns none의GPT-6 Astra/Max(/root/fresh_astra_review)와새ClaudeOpus5.5/xhigh1M를동일brief/code/recorder3파일로시작했다고보고했다. Claudeinvocation은새UUID72f8d901…/--session-id/no--resume·05:24:53UTC시작을직접확인했고actualinit은root가claude-opus-5-5/GlobGrepRead/CLI2.1.337로확인했다. 아직판정없음이다.
+
+기존R2round3같은세션resume는실행하지않았고사용자U20의fresh전체두검토가R2bclosure와R3를함께맡는다. 새문서CI76run47612941329는부모보고상진행중이다. 두검토자의중간지적/판정을서로전달하거나조회하지않고최종두보고서뒤에대조한다.
+
+tracked3문서는동결유지다. 공개원본MD/JSONL도U20까지149개(부모freezecheckpoint14:23:03)로고정하고새공개발화는session-visible-messages-after-freeze.*에만격리한다. 현재별도2개를보존했으며고정packet에추가하지않았다. 동결원본과후속파일을합치거나검토자에게후속내용을전하지않는다.
+
+최종가독성보완은readability-followup.md에계획만남긴다. 인용원문/수치/정정이력/경로와JSON키를보존하고본문띄어쓰기·모델/숫자/경로주변공백만동결해제후정리한다. 코드변경/새최종판정없음이다.
+
+## 두 fresh 최종 판정 이후 — 최종 의도 판정 아님
+
+E: 같은 HEAD 66001f3/제품 4760c23/고정 341파일에서 두 fresh 검토가 종료됐다. Claude 최종 review.md와 invocation을 직접 읽어 approve/P1·P2=0, Opus 5.5·xhigh·context 1M·97 turns·exit 0·is_error false·Read/Glob/Grep만 사용을 확인했다. 기존 R2b-P2-1/P3-A는 closed로 판정했다. Claude는 직접 읽은 코드 범위의 승인이지 모든 경로 인증이 아니며, 341개 SHA를 스스로 재계산하지 못한 한계를 밝혔다. Astra review.md/JSON은 request_changes/confirmed P2 두 건·P1 없음이며 고정 341개 SHA를 직접 대조했다고 명시한다. 두 초기 판정 종료 전 서로 결론을 전달하지 않았다. ASF-1: 넓은 docs 범위에서 /guide/start.md→/reference/actual.md로 redirect된 캐시를 좁은 /guide/ 질의가 재사용하면 final_url 재검증 없이 범위 밖 본문/section을 반환했다. root 메모리·deepcopy callback cold 경로 원재현 2 fail/0.78s를 직접 읽었으며 실제 SQLite 재시작 시험은 아니다. ASF-2: 1쪽이 빈 3쪽 PDF 전체를 먼저 추출한 뒤 pages=1 읽기가 2·3쪽 본문으로 read 판정했다. partial 선행 control은 거절해 원재현 1 fail/1 pass/1.24s다. 두 문제는 범위·본문 근거의 응답 불일치이며 원문 손상·과학적 오류·새 네트워크 SSRF 재현으로 확대하지 않는다.
+H/E: root 수정 push 4f5b099는 캐시 final/canonical 현재 scope 재검증과 partial/complete에 독립적인 선택 PDF 창 본문 assessment를 추가했다. devdocs.py:574–578/service.py:1420–1433,1456–1460을 직접 읽었다. complete의 명시 full_text=False 거절은 유지하고 성공 창에는 body_presence=window_body_evidence를 붙인다. 확대 초기 9 fail/39 pass/6.19s, 수정 관련 175 pass/4 warnings/18.13s, 원최소재현 두 파일 합쳐 4 pass/1 warning/1.15s 로그를 직접 확인했다. root Ruff pass 보고도 분리한다. 새 전체 astra-fixed-checks와 CI77, 두 same-reviewer 재검토는 아직 pending이며 이전 전체/CI75를 이 수정의 통과로 쓰지 않는다. Claude P3 안내 중 원본 TTL 24h/호출 TTL 최대 720h 조건, query_docs HTML·Markdown/PDF 별도 쪽 읽기를 WEB_APP에 명시하고 bs4 직접 의존성을 선언한 것은 root 인계다. 나머지 P3와 devdocs 과거 live receipt의 source binding/registry hash 차이, frozen 기록 secret scan 시점 차이, 336쪽 replay의 이전 source 한계는 후속 확인 대상으로 보존한다. 한 검토자의 approve만으로 최종 완료 처리하지 않으며 최종 recorder 의도 delta/PR/인계는 별도 미완이다.
+두 보고서 종료 뒤 root가 tracked 3문서·원공개발화 동결을 해제했다. 동결 당시 149개 원본은 frozen-149.*로 별도 보존하고 after 2개+신규 7개를 ID 중복 없이 합쳐 스냅샷 16 총 158개(사용자 19/assistant 139), 새 마스킹·잘림 0을 확인했다. 공개 원문은 계속 로컬에만 두고 기록자는 active를 유지하며 제품 수정/검사 실행/Git mutation/운영 접근은 하지 않았다.
+
+E: 4f5b099 전체 astra-fixed-checks는 2820 pass/2 skip/4 warnings/108.56s이며 Ruff·JS·전송 21·desktop 모두 exit 0, 검사 대상 283파일 불변을 직접 확인했다. 새 실제 devdocs-postreview receipt의 code_head=4f5b099/source_file_sha256/현재 registry 결속과 gate-summary 필수 9경로 전부 true를 읽었다. A/B/C 필수 각 3/3, 전체 27 HTTP, B 최대 11요청, C 0 network, A최대 9.578s/B최대 10.750s/C필수 0.282–0.297s·약19–24KiB는 root 인계와 receipt 범위의 실측이다. 기존 integrated-fixed receipt에도 code_head=8751e086/source_file_sha256가 실제 존재하므로 Claude 보고서 6절의 source SHA 없음 관찰은 정정한다. 기존 registry hash d142…와 현재 8748…는 다르며 후속 registry 변경으로 구분하고 원근거를 유지한다. CI77 run47614124422는 Ubuntu success/Windows 진행 중이라는 root 인계다. 두 reviewer 재검토·최종 recorder delta·PR은 미완이며 이 갱신 직후 tracked 3문서를 다시 동결한다.
