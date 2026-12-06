@@ -295,30 +295,115 @@ def test_private_root_has_protected_current_user_and_system_dacl(tmp_path, setti
     store = PrivateProfileStore(tmp_path / "private")
     store.save_settings(settings)
     advapi, kernel = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")
+
+    class ACL(ctypes.Structure):
+        _fields_ = [("revision", wintypes.BYTE), ("reserved", wintypes.BYTE),
+                    ("size", wintypes.WORD), ("ace_count", wintypes.WORD),
+                    ("reserved2", wintypes.WORD)]
+
+    class AceHeader(ctypes.Structure):
+        _fields_ = [("type", wintypes.BYTE), ("flags", wintypes.BYTE), ("size", wintypes.WORD)]
+
+    class AllowedAce(ctypes.Structure):
+        _fields_ = [("header", AceHeader), ("mask", wintypes.DWORD), ("sid_start", wintypes.DWORD)]
+
     advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
                                        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
-        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR),
-        ctypes.c_void_p]
+    advapi.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                                                ctypes.POINTER(ctypes.c_void_p),
+                                                ctypes.POINTER(wintypes.BOOL)]
+    advapi.GetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                                                   ctypes.POINTER(wintypes.DWORD)]
+    advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    advapi.IsValidSid.argtypes = [ctypes.c_void_p]
+    advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+    advapi.GetLengthSid.restype = wintypes.DWORD
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     kernel.LocalFree.restype = ctypes.c_void_p
-    for path in (tmp_path / "private", tmp_path / "private" / "profile.dpapi"):
+
+    def dacl_of(descriptor):
+        present, defaulted, dacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        assert advapi.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present),
+                                               ctypes.byref(dacl), ctypes.byref(defaulted))
+        assert present.value and dacl.value  # A null DACL would grant unrestricted access.
+        return dacl
+
+    def allowed_ace(dacl, index):
+        pointer = ctypes.c_void_p()
+        assert advapi.GetAce(dacl, index, ctypes.byref(pointer))
+        ace = ctypes.cast(pointer, ctypes.POINTER(AllowedAce)).contents
+        assert ace.header.type == 0  # ACCESS_ALLOWED_ACE_TYPE, not deny/object/callback.
+        assert ace.mask == 0x001F01FF  # FILE_ALL_ACCESS.
+        sid = ctypes.c_void_p(pointer.value + AllowedAce.sid_start.offset)
+        assert advapi.IsValidSid(sid)
+        assert AllowedAce.sid_start.offset + advapi.GetLengthSid(sid) <= ace.header.size
+        return sid
+
+    token, system_sid = wintypes.HANDLE(), ctypes.c_void_p()
+    alias_descriptor, raw_descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    raw_sid_text = wintypes.LPWSTR()
+    try:
+        assert advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token))
         length = wintypes.DWORD()
-        advapi.GetFileSecurityW(str(path), 4, None, 0, ctypes.byref(length))
-        descriptor = ctypes.create_string_buffer(length.value)
-        assert advapi.GetFileSecurityW(str(path), 4, descriptor, length, ctypes.byref(length))
-        text = wintypes.LPWSTR()
-        try:
-            assert advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor, 1, 4, ctypes.byref(text), None)
-            sddl = text.value
-            assert sddl.count("(A;") == 2
-            assert ";;;SY)" in sddl and ";;;S-1-5-21-" in sddl
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(length))
+        assert 0 < length.value <= 65536
+        token_user = ctypes.create_string_buffer(length.value)
+        assert advapi.GetTokenInformation(token, 1, token_user, length, ctypes.byref(length))
+        current_sid = ctypes.cast(token_user, ctypes.POINTER(ctypes.c_void_p))[0]
+        assert advapi.IsValidSid(current_sid)
+        assert advapi.ConvertStringSidToSidW("S-1-5-18", ctypes.byref(system_sid))
+
+        for path in (tmp_path / "private", tmp_path / "private" / "profile.dpapi"):
+            length = wintypes.DWORD()
+            advapi.GetFileSecurityW(str(path), 4, None, 0, ctypes.byref(length))
+            assert 0 < length.value <= 65536
+            descriptor = ctypes.create_string_buffer(length.value)
+            assert advapi.GetFileSecurityW(str(path), 4, descriptor, length, ctypes.byref(length))
+            dacl = dacl_of(descriptor)
+            assert ctypes.cast(dacl, ctypes.POINTER(ACL)).contents.ace_count == 2
+            matches = []
+            for index in range(2):
+                sid = allowed_ace(dacl, index)
+                matches.append((bool(advapi.EqualSid(sid, current_sid)),
+                                bool(advapi.EqualSid(sid, system_sid))))
+            assert sorted(matches) == [(False, True), (True, False)]
             if path.is_dir():
-                assert sddl.startswith("D:P")
-        finally:
-            if text:
-                kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+                control, revision = wintypes.WORD(), wintypes.DWORD()
+                assert advapi.GetSecurityDescriptorControl(descriptor, ctypes.byref(control),
+                                                           ctypes.byref(revision))
+                assert control.value & 0x1000  # SE_DACL_PROTECTED.
+
+        # SDDL may render the local Administrator account as LA rather than its raw
+        # SID (CI runs as RID 500). Exercise both spellings without assuming that
+        # the current local developer account is itself the Administrator account.
+        assert advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            "D:P(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)", 1, ctypes.byref(alias_descriptor), None)
+        alias_sid = allowed_ace(dacl_of(alias_descriptor), 0)
+        assert advapi.ConvertSidToStringSidW(alias_sid, ctypes.byref(raw_sid_text))
+        raw_sddl = "D:P(A;OICI;FA;;;" + raw_sid_text.value + ")(A;OICI;FA;;;S-1-5-18)"
+        assert advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            raw_sddl, 1, ctypes.byref(raw_descriptor), None)
+        for index in range(2):
+            assert advapi.EqualSid(allowed_ace(dacl_of(alias_descriptor), index),
+                                   allowed_ace(dacl_of(raw_descriptor), index))
+    finally:
+        if token:
+            kernel.CloseHandle(token)
+        for allocated in (system_sid, alias_descriptor, raw_descriptor):
+            if allocated:
+                kernel.LocalFree(allocated)
+        if raw_sid_text:
+            kernel.LocalFree(ctypes.cast(raw_sid_text, ctypes.c_void_p))
 
 
 def test_unsupported_platform_dpapi_fails_closed(monkeypatch):
