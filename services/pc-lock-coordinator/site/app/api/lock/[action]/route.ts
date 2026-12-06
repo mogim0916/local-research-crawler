@@ -3,11 +3,11 @@ import { handleLock } from "@/lib/lock/core.mjs";
 
 export const dynamic = "force-dynamic";
 
-// Private hosting consumes the Sites bearer. The separate app credential is
-// kept server-side and checked by the same core used in the SQL race tests.
+// Private hosting consumes the Sites bearer. Only the separate app credential's
+// digest is stored here; the tested core hashes the presented raw credential.
 function handle(request: Request) {
-  const bindings = env as unknown as { DB?: D1Database; LRC_LOCK_API_KEY?: string };
-  return handleLock(request, bindings.DB, bindings.LRC_LOCK_API_KEY);
+  const bindings = env as unknown as { DB?: D1Database; LRC_LOCK_API_KEY_SHA256?: string };
+  return handleLock(request, bindings.DB, bindings.LRC_LOCK_API_KEY_SHA256);
 }
 
 export const GET = handle;

@@ -37,4 +37,6 @@ Windows x64 배포 ZIP을 새 폴더에 모두 풀고 `LocalResearchCrawler.exe`
 
 `self-test --report <새 파일>`은 네트워크를 차단한 합성 파서·자원·암호화·공개 터널 파일 무결성 검사다. 실제 원격 인증이나 다른 PC 검사가 아니다. 패키지의 현재 빌드 사용자 경로/제공된 정확한 비밀값 검사는 `scripts/scan_windows_artifact.py`로 별도 수행하며, 보편적인 비밀 부재 증명으로 해석하지 않는다.
 
-첫 PC 소유자용 `scripts/provision_windows_connection.py`는 검토 후 명시적으로 제공한 다섯 연결 값만 숨김 stdin으로 받아 DPAPI에 저장한다. 자동으로 기존 자격 증명을 찾지 않으며, 서버·터널·실행 권한을 시작하지 않는다. 공유 서비스 소스와 게시 절차는 [서비스 안내](../services/pc-lock-coordinator/README.md)에 있다.
+첫 PC 소유자용 `scripts/provision_windows_connection.py`는 검토 후 명시적으로 제공한 연결 값을 숨김 stdin으로 받아 DPAPI에 저장한다. `--generate-app-key`는 새 앱 키를 메모리에서 생성해 DPAPI에만 저장하고 그 SHA-256만 반환한다. 서비스에는 이 digest만 설정하므로 원 키를 stdout·argv·일반 파일로 옮길 필요가 없다. `--report-key-digest`는 같은 보호 키의 digest를 재조회하며 연결·기기·claim은 바꾸지 않는다(잠금 파일·보호 DACL 메타데이터는 갱신될 수 있다).
+
+`--tunnel-config`로 지정한 경우에만 제한된 literal 파일의 기존 tunnel ID·runtime 키를 읽는다. 자동 자격 증명 검색·셸 실행·환경 변수 대체·원본 파일 변경은 하지 않는다. 이 소유자 준비는 서버·터널·실행 권한을 시작하지 않는다. 공유 서비스 소스와 게시 절차는 [서비스 안내](../services/pc-lock-coordinator/README.md)에 있다.

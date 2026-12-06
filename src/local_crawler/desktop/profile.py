@@ -94,8 +94,9 @@ def _credential(value):
 class ConnectionSettings:
     """Validated connection credentials. Never log or serialize this object implicitly.
 
-    All four credentials require 32 printable ASCII characters, including the
-    tunnel key (a stricter provisioning policy than runtime's 20-character floor).
+    The three credentials require at least 32 printable ASCII characters,
+    including the tunnel key (stricter than runtime's 20-character floor). The
+    coordinator app key is at most 256 characters; the other keys allow 4096.
     """
 
     coordinator_origin: str

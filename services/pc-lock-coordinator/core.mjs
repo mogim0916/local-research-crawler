@@ -14,12 +14,12 @@ async function hash(value) {
 }
 
 async function authorized(request, expected) {
-  if (typeof expected !== "string" || expected.length < 32 || expected.length > 256) return false;
+  if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) return false;
   const header = request.headers.get("authorization") || "";
-  if (!header.startsWith("Bearer ") || header.length > 263) return false;
-  const [a, b] = await Promise.all([hash(header.slice(7)), hash(expected)]);
+  if (!header.startsWith("Bearer ") || header.length < 39 || header.length > 263) return false;
+  const a = await hash(header.slice(7));
   let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ expected.charCodeAt(i);
   return difference === 0;
 }
 
@@ -71,8 +71,8 @@ function validBody(body, action) {
 
 // db is the platform-provisioned D1 binding. A single modifying statement
 // decides ownership; diagnostic reads never grant execution permission.
-async function handleLockCore(request, db, apiKey) {
-  if (!await authorized(request, apiKey)) return reply(401, { error: "unauthorized" });
+async function handleLockCore(request, db, apiKeyHash) {
+  if (!await authorized(request, apiKeyHash)) return reply(401, { error: "unauthorized" });
   const url = new URL(request.url);
   if (request.headers.has("origin") && request.headers.get("origin") !== url.origin)
     return reply(403, { error: "origin_not_allowed" });
@@ -151,9 +151,9 @@ async function discardUnreadBody(request) {
   }
 }
 
-export async function handleLock(request, db, apiKey) {
+export async function handleLock(request, db, apiKeyHash) {
   try {
-    return await handleLockCore(request, db, apiKey);
+    return await handleLockCore(request, db, apiKeyHash);
   } finally {
     await discardUnreadBody(request);
   }
