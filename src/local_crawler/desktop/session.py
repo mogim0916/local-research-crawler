@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import secrets
@@ -18,6 +19,11 @@ def _digest(value: str) -> str:
 class _Session:
     created: float
     touched: float
+    active_requests: int = 0
+
+
+class SessionCapacityError(RuntimeError):
+    """Every bounded session slot is pinned by an in-flight request."""
 
 
 class Sessions:
@@ -32,8 +38,12 @@ class Sessions:
             if expires <= now:
                 del self.codes[key]
         for key, record in list(self.sessions.items()):
-            if now - record.touched >= 8 * 3600 or now - record.created >= 24 * 3600:
+            if not record.active_requests and self._expired(record, now):
                 del self.sessions[key]
+
+    @staticmethod
+    def _expired(record, now):
+        return now - record.touched >= 8 * 3600 or now - record.created >= 24 * 3600
 
     def issue(self) -> str:
         self._prune()
@@ -45,11 +55,15 @@ class Sessions:
 
     def consume(self, code: object) -> str | None:
         self._prune()
-        if not valid_nonce(code) or self.codes.pop(_digest(code), None) is None:
+        if not valid_nonce(code) or _digest(code) not in self.codes:
             return None
         if len(self.sessions) >= self.maximum:
-            # Do not evict a running tab to admit another one.
-            return None
+            idle = next((key for key, record in self.sessions.items() if not record.active_requests), None)
+            if idle is None:
+                # Leave the valid one-use code available for retry until its TTL.
+                raise SessionCapacityError("All tab sessions have active requests.")
+            del self.sessions[idle]
+        self.codes.pop(_digest(code))
         token, now = secrets.token_urlsafe(32), self.clock()
         self.sessions[_digest(token)] = _Session(now, now)
         return token
@@ -59,10 +73,32 @@ class Sessions:
         if not valid_nonce(token):
             return False
         record = self.sessions.get(_digest(token))
-        if record is None:
+        if record is None or self._expired(record, self.clock()):
             return False
         record.touched = self.clock()
+        self.sessions.move_to_end(_digest(token))
         return True
+
+    @contextmanager
+    def pin(self, token: object):
+        """Validate and retain a session through request awaits and cancellation.
+
+        Call before the first await after authentication. Synchronous enter/exit
+        keeps admission atomic on the UI event loop. Pinned sessions retain
+        their per-session concurrency gate even if their TTL passes mid-request.
+        """
+        if not self.authorized(token):
+            yield False
+            return
+        key = _digest(token)
+        record = self.sessions[key]
+        record.active_requests += 1
+        try:
+            yield True
+        finally:
+            record.active_requests -= 1
+            record.touched = self.clock()
+            self.sessions.move_to_end(key)
 
 
 class ControlRequests:

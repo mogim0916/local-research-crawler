@@ -61,10 +61,16 @@ def process_created(pid: int) -> str | None:
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
     kernel.GetProcessTimes.restype = wintypes.BOOL
-    handle = kernel.OpenProcess(0x1000, False, pid)
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)
     if not handle:
         return None
     try:
+        # A retained Popen HANDLE can keep an exited process object queryable.
+        # Creation time alone does not prove that the process is still alive.
+        if kernel.WaitForSingleObject(handle, 0) != 258:  # WAIT_TIMEOUT = running
+            return None
         values = [wintypes.FILETIME() for _ in range(4)]
         if not kernel.GetProcessTimes(handle, *(ctypes.byref(v) for v in values)):
             return None

@@ -40,11 +40,17 @@ class ProxyError(ValueError):
 
 
 class OperationProxy:
-    def __init__(self, port: int, token: str, redactor, *, transport=None):
+    def __init__(self, port: int, token: str, redactor, *, transport=None,
+                 identity=None, connection_state=None):
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Invalid backend port")
         self.base = f"http://127.0.0.1:{port}"
         self.redactor = redactor
+        if identity is not None:
+            if transport is not None:
+                raise ValueError("Verified backend transport cannot be replaced")
+            from .verified_transport import VerifiedBackendTransport
+            transport = VerifiedBackendTransport(port, identity, connection_state)
         self.client = httpx.AsyncClient(
             base_url=self.base, trust_env=False, follow_redirects=False, transport=transport,
             limits=httpx.Limits(max_connections=6, max_keepalive_connections=6),
@@ -71,6 +77,8 @@ class OperationProxy:
                                               timeout=httpx.Timeout(seconds, connect=3, pool=3)) as response:
                     if 300 <= response.status_code < 400:
                         raise ProxyError("백엔드의 주소 이동 응답을 거부했습니다.")
+                    if response.status_code in {401, 403}:
+                        raise ProxyError("백엔드 인증을 다시 확인해야 합니다. 앱을 종료하고 다시 여세요.", 502)
                     content = bytearray()
                     async for chunk in response.aiter_bytes():
                         content.extend(chunk)

@@ -75,6 +75,7 @@ def sign(key: str | bytes, purpose: str, payload: dict) -> str:
 
 def verify(key: str | bytes, purpose: str, payload: dict, supplied: object) -> bool:
     return (isinstance(supplied, str) and len(supplied) == 64
+            and supplied.isascii()
             and hmac.compare_digest(sign(key, purpose, payload), supplied))
 
 
@@ -91,11 +92,25 @@ class BackendIdentity:
         self.configuration = sign(token, "backend-config",
                                   json.loads(json.dumps(configuration, default=str)))
 
-    def payload(self, challenge: str, port: int, instance: str | None = None) -> dict:
+    def payload(self, challenge: str, port: int, instance: str | None = None,
+                listening_address: str = "127.0.0.1") -> dict:
         return {"app": APP, "proof_version": 1, "nonce": challenge, "port": port,
                 "version": __version__, "tools_sha256": self.tools,
                 "project_fp": self.project, "instance_id": instance or self.instance,
-                "build_id": self.build, "configuration": self.configuration}
+                "build_id": self.build, "configuration": self.configuration,
+                "listening_address": listening_address}
+
+    def matches_reply(self, data, challenge: str, port: int) -> bool:
+        if (not isinstance(data, dict)
+                or set(data) != {"app", "proof_version", "instance_id", "version", "tools_sha256",
+                                 "build_id", "proof"}
+                or not isinstance(data.get("instance_id"), str)
+                or not re.fullmatch(r"[a-f0-9]{32}", data["instance_id"])):
+            return False
+        payload = self.payload(challenge, port, data["instance_id"])
+        return (all(data.get(k) == payload[k] for k in
+                    ("app", "proof_version", "version", "tools_sha256", "build_id"))
+                and verify(self.token, "backend-proof", payload, data.get("proof")))
 
     async def respond(self, scope, receive, send):
         headers = dict(scope.get("headers", []))
@@ -108,8 +123,9 @@ class BackendIdentity:
         status = 200
         if b"origin" in headers or not local_peer:
             status = 403
-        elif headers.get(b"host", b"").decode("latin-1") not in {
-                f"127.0.0.1:{port}", f"localhost:{port}"}:
+        elif (sum(k == b"host" for k, _ in scope.get("headers", [])) != 1
+              or headers.get(b"host", b"").decode("latin-1") not in {
+                f"127.0.0.1:{port}", f"localhost:{port}"}):
             status = 421
         elif scope.get("method") != "GET" or len(scope.get("query_string", b"")) > 256:
             status = 400
@@ -125,7 +141,8 @@ class BackendIdentity:
         if status != 200:
             response = {"error": "Invalid instance proof request"}
         else:
-            payload = self.payload(values[0], port)
+            payload = self.payload(values[0], port,
+                                   listening_address=(scope.get("server") or ("", 0))[0])
             response = {k: payload[k] for k in
                         ("app", "proof_version", "instance_id", "version", "tools_sha256", "build_id")}
             response["proof"] = sign(self.token, "backend-proof", payload)
@@ -160,15 +177,6 @@ async def verify_backend(port: int, identity: BackendIdentity, *, transport=None
                                      transport=transport) as client:
             data = await bounded_json(client, "GET", f"http://127.0.0.1:{port}{PROOF_PATH}",
                                       params={"nonce": challenge}, headers={"Host": f"127.0.0.1:{port}"})
-        if (not isinstance(data, dict)
-                or set(data) != {"app", "proof_version", "instance_id", "version", "tools_sha256",
-                                 "build_id", "proof"}
-                or not isinstance(data.get("instance_id"), str)
-                or not re.fullmatch(r"[a-f0-9]{32}", data["instance_id"])):
-            return False
-        payload = identity.payload(challenge, port, data["instance_id"])
-        return (all(data.get(k) == payload[k] for k in
-                    ("app", "proof_version", "version", "tools_sha256", "build_id"))
-                and verify(identity.token, "backend-proof", payload, data.get("proof")))
+        return identity.matches_reply(data, challenge, port)
     except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
         return False

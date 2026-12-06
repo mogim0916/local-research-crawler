@@ -97,7 +97,8 @@ class _Stream:
         return False
 
 
-def configure_logging(folder: Path, settings, *, role="host", redactor=None):
+def configure_logging(folder: Path, settings, *, role="host", redactor=None,
+                      redirect_stdout=False, redirect_stderr=False):
     folder.mkdir(parents=True, exist_ok=True)
     values = [getattr(settings, f.name) for f in fields(settings)
               if any(part in f.name for part in ("api_key", "bearer_token", "contact_email"))]
@@ -119,8 +120,8 @@ def configure_logging(folder: Path, settings, *, role="host", redactor=None):
         other.handlers = [handler]
         other.propagate = False
         other.setLevel(logging.WARNING)
-    if sys.stdout is None:
+    if sys.stdout is None or redirect_stdout:
         sys.stdout = _Stream(logger, logging.INFO)
-    if sys.stderr is None:
+    if sys.stderr is None or redirect_stderr:
         sys.stderr = _Stream(logger, logging.WARNING)
     return logger, redactor

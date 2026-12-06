@@ -48,6 +48,21 @@ def test_native_control_rejects_expired_and_replayed_request():
     assert not control.accept(expired, sign(key, "control-request", expired))
 
 
+def test_exited_process_is_not_live_even_with_retained_parent_handle():
+    import subprocess
+    import sys
+    child = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c",
+                              "import time;time.sleep(0.4)"])
+    try:
+        assert process_created(child.pid) is not None
+        assert child.wait(timeout=5) == 0
+        assert process_created(child.pid) is None
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+
 def test_rotating_logs_redact_exception_text_and_stay_bounded(tmp_path):
     secret = "not-a-real-private-key-" + "a" * 40
     settings = replace(Settings(), bearer_token=secret, kci_api_key="fake-kci-api-value")
@@ -124,3 +139,33 @@ def test_shortcut_refuses_redirected_leaf_before_loading_external_link(tmp_path,
         manage_shortcuts(project, project / "archive.db", desktop_dir=desktop,
                          programs_dir=programs)
     assert not list(desktop.iterdir()) and not programs.exists()
+
+
+def test_pythonw_status_redirects_missing_streams_to_redacted_log(tmp_path, monkeypatch):
+    import sys
+    from local_crawler.desktop.__main__ import main
+    monkeypatch.chdir(tmp_path)
+    for key in list(os.environ):
+        if key.startswith("CRAWLER_") or key == "MCP_BEARER_TOKEN":
+            monkeypatch.delenv(key)
+    runtime = tmp_path / "runtime"
+    with monkeypatch.context() as context:
+        context.setattr(sys, "stdout", None)
+        context.setattr(sys, "stderr", None)
+        assert main(["status", "--project-dir", str(tmp_path), "--state-dir", str(runtime),
+                     "--no-dialogs"]) == 0
+        print("synthetic pythonw warning", file=sys.stderr)
+    content = (runtime / "logs/launcher.log").read_text(encoding="utf-8")
+    assert "synthetic pythonw warning" in content and '"status": "stopped"' in content
+
+
+def test_pythonw_argument_error_has_a_visible_notification(monkeypatch):
+    import sys
+    from local_crawler.desktop import __main__ as cli
+    notices = []
+    monkeypatch.setattr(cli, "_notify", lambda title, text, **kwargs: notices.append((title, text, kwargs)))
+    with monkeypatch.context() as context:
+        context.setattr(sys, "stdout", None)
+        context.setattr(sys, "stderr", None)
+        assert cli.main(["--not-an-option"]) == 1
+    assert notices and notices[0][2]["gui"] is True

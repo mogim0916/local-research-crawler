@@ -267,7 +267,9 @@ def test_sessions_expiry_replay_capacity_and_no_plaintext_index():
     assert sessions.consume(code) is None and sessions.authorized(token)
     second = sessions.consume(sessions.issue())
     assert sessions.authorized(second)
-    assert sessions.consume(sessions.issue()) is None
+    third = sessions.consume(sessions.issue())
+    assert sessions.authorized(third) and sessions.authorized(second)
+    assert not sessions.authorized(token)
     now[0] = 8 * 3600
     assert not sessions.authorized(token)
     new_code = sessions.issue()

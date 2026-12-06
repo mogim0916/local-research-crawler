@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from .identity import sign, ui_authority, valid_nonce
 from .instance import control_proof_payload
 from .proxy import ProxyError
-from .session import ControlRequests, Sessions
+from .session import ControlRequests, SessionCapacityError, Sessions
 
 _HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -193,7 +193,10 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
         value = await object_body(request)
         if set(value) != {"code"}:
             raise ProxyError("잘못된 앱 시작 코드입니다.", 400)
-        token = sessions.consume(value.get("code"))
+        try:
+            token = sessions.consume(value.get("code"))
+        except SessionCapacityError:
+            raise ProxyError("모든 앱 세션에서 작업이 진행 중입니다. 작업이 끝난 뒤 앱 아이콘을 다시 누르세요.", 409) from None
         if token is None:
             raise ProxyError("시작 코드가 만료되거나 이미 사용됐습니다. 앱 아이콘을 다시 누르세요.", 401)
         return {"session": token}
@@ -201,33 +204,35 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
     @app.post("/ui/api/{operation}")
     async def operation(operation: str, request: Request):
         token = request.headers.get("x-lrc-session")
-        if not sessions.authorized(token):
-            raise ProxyError("앱 세션이 만료됐습니다. 앱 아이콘을 다시 누르세요.", 401)
-        # Discard expired session semaphores before admitting work for a new tab.
         from .session import _digest
-        active = sessions.sessions
-        for old in list(per_session):
-            if _digest(old) not in active:
-                per_session.pop(old, None)
-        gate = per_session.setdefault(token, asyncio.Semaphore(3))
-        if gate.locked() or total.locked():
-            raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
-        body = await object_body(request)
-        async with gate, total:
-            if operation == "status":
-                if body:
-                    raise ProxyError("상태 조회에는 추가 입력이 없습니다.", 422)
-                return get_status()
-            if operation == "shutdown":
-                if set(body) - {"confirm_remote_disconnect"}:
-                    raise ProxyError("잘못된 종료 요청입니다.", 422)
-                if state.get("backend_mode") == "owned_8765" and body.get("confirm_remote_disconnect") is not True:
-                    raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
-                shutdown()
-                return {"status": "stopping"}
-            if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox"}:
-                return await local_action(operation, body)
-            result, status = await proxy.call(operation, body)
-            return JSONResponse(result, status_code=status)
+        with sessions.pin(token) as authorized:
+            if not authorized:
+                raise ProxyError("앱 세션이 만료됐습니다. 앱 아이콘을 다시 누르세요.", 401)
+            # Only expired/evicted idle sessions can lose their gate. In-flight
+            # sessions stay pinned through body parsing, awaits and cancellation.
+            active = sessions.sessions
+            for old in list(per_session):
+                if _digest(old) not in active:
+                    per_session.pop(old, None)
+            gate = per_session.setdefault(token, asyncio.Semaphore(3))
+            if gate.locked() or total.locked():
+                raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
+            body = await object_body(request)
+            async with gate, total:
+                if operation == "status":
+                    if body:
+                        raise ProxyError("상태 조회에는 추가 입력이 없습니다.", 422)
+                    return get_status()
+                if operation == "shutdown":
+                    if set(body) - {"confirm_remote_disconnect"}:
+                        raise ProxyError("잘못된 종료 요청입니다.", 422)
+                    if state.get("backend_mode") == "owned_8765" and body.get("confirm_remote_disconnect") is not True:
+                        raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
+                    shutdown()
+                    return {"status": "stopping"}
+                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox"}:
+                    return await local_action(operation, body)
+                result, status = await proxy.call(operation, body)
+                return JSONResponse(result, status_code=status)
 
     return app

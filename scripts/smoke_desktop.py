@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -15,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from local_crawler.archive import Archive
+import local_crawler
 from local_crawler.desktop.instance import process_created
 from local_crawler.server import TOOL_NAMES
 
@@ -52,20 +54,24 @@ def smoke(root: Path):
                   "markdown": "desktop sentinel body " * 40, "engine": "text",
                   "authors": [], "published_at": None, "links": [], "warnings": []})
     runtime, bootstrap = root / "state", root / "bootstrap.json"
-    args = [sys.executable, "-X", "utf8", "-m", "local_crawler.desktop", "launch",
+    bootstrap_code = ("import site,runpy;site.addsitedir(" + repr(sysconfig.get_paths()["purelib"])
+                      + ");runpy.run_module('local_crawler.desktop',run_name='__main__')")
+    interpreter = [getattr(sys, "_base_executable", sys.executable), "-X", "utf8", "-c", bootstrap_code]
+    args = [*interpreter, "launch",
             "--project-dir", str(project), "--state-dir", str(runtime), "--open", "none",
             "--bootstrap-out", str(bootstrap), "--no-dialogs"]
     env = isolated_environment()
     # Preserve source imports in a source checkout and an installed wheel alike.
-    package_root = Path(__file__).resolve().parents[1] / "src"
-    if package_root.is_dir():
-        env["PYTHONPATH"] = str(package_root)
+    package_root = Path(local_crawler.__file__).resolve().parent.parent
+    env["PYTHONPATH"] = os.pathsep.join((str(package_root), sysconfig.get_paths()["purelib"]))
     output = (root / "child-output.txt").open("wb")
     child = subprocess.Popen(args, env=env, stdout=output, stderr=subprocess.STDOUT)
     checks = {}
     try:
         info = wait_file(bootstrap, child)
         owner_state = json.loads((runtime / "state.json").read_text(encoding="utf-8"))
+        assert owner_state["pid"] == child.pid
+        assert owner_state["process_created"] == process_created(child.pid)
         ui = f"http://127.0.0.1:{info['ui_port']}"
         backend = f"http://127.0.0.1:{info['backend_port']}"
         code = parse_qs(urlsplit(info["url"]).query)["b"][0]
@@ -142,7 +148,7 @@ def smoke(root: Path):
         return checks
     finally:
         if child.poll() is None:
-            stop = [sys.executable, "-X", "utf8", "-m", "local_crawler.desktop", "stop",
+            stop = [*interpreter, "stop",
                     "--project-dir", str(project), "--state-dir", str(runtime),
                     "--yes", "--open", "none", "--no-dialogs"]
             try:

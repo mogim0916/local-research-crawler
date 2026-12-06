@@ -20,7 +20,10 @@ def _notify(title, text, *, gui):
 
 
 def parser():
-    value = argparse.ArgumentParser(description="로컬 연구 크롤러 앱")
+    class AppParser(argparse.ArgumentParser):
+        def error(self, message):
+            raise ValueError(message)
+    value = AppParser(description="로컬 연구 크롤러 앱")
     value.add_argument("action", nargs="?", default="launch",
                        choices=("launch", "stop", "status", "install-shortcuts", "uninstall-shortcuts"))
     value.add_argument("--project-dir", type=Path, default=Path.cwd())
@@ -77,16 +80,17 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
 
 
 def main(argv=None) -> int:
+    missing_stdout, missing_stderr = sys.stdout is None, sys.stderr is None
     gui = sys.stdout is None or sys.stderr is None
     # argparse may need streams even before the log directory can be found.
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    args = parser().parse_args(argv)
-    gui = gui and not args.no_dialogs and args.open_mode != "none"
     logger = redactor = None
     try:
+        args = parser().parse_args(argv)
+        gui = gui and not args.no_dialogs and args.open_mode != "none"
         from ..config import Settings
         from .identity import project_fingerprint
         from .instance import InstanceLock, native_request, runtime_directory
@@ -111,7 +115,8 @@ def main(argv=None) -> int:
             print(json.dumps(result, ensure_ascii=False))
             return 0
         folder = runtime_directory(settings.db_path, args.state_dir)
-        logger, redactor = configure_logging(folder / "logs", settings, role="launcher")
+        logger, redactor = configure_logging(folder / "logs", settings, role="launcher",
+                                             redirect_stdout=missing_stdout, redirect_stderr=missing_stderr)
         lock = InstanceLock(folder)
         if args.action == "launch":
             return asyncio.run(_launch(args, settings, folder, lock, logger, redactor, gui=gui))

@@ -114,6 +114,57 @@ async def test_verified_external_backend_is_reused_and_not_stopped(tmp_path):
         listener.close()
 
 
+async def test_reused_backend_replaced_by_unknown_listener_never_gets_bearer(tmp_path):
+    settings = Settings(db_path=tmp_path / "archive.db", bearer_token="synthetic-reuse-restart-" * 3)
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    listener = reserve_socket(0)
+    port = listener.getsockname()[1]
+    server = _OwnedServer(uvicorn.Config(create_http_app(settings, service), host="127.0.0.1", port=port,
+                                        access_log=False, log_config=None, proxy_headers=False))
+    external = asyncio.create_task(server.serve(sockets=[listener]))
+    host = host_at(tmp_path / "runtime", settings, backend_port=port)
+    task = None
+    replacement = None
+    captured = []
+
+    async def unknown(reader, writer):
+        captured.append((await reader.readuntil(b"\r\n\r\n")).lower())
+        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                await asyncio.sleep(.01)
+        task = asyncio.create_task(host.run())
+        await ready(host, task)
+        assert host.state["backend_mode"] == "reused"
+        server.should_exit = True
+        await asyncio.wait_for(external, 15)
+        listener.close()
+        replacement = await asyncio.start_server(unknown, "127.0.0.1", port)
+        from local_crawler.desktop.proxy import ProxyError
+        try:
+            await host.proxy.call("search_archive", {"query": "synthetic"})
+        except ProxyError as exc:
+            assert exc.status == 502
+        assert captured and all(b"authorization:" not in item for item in captured)
+    finally:
+        host.shutdown()
+        if task and not task.done():
+            await asyncio.wait_for(task, 15)
+        server.should_exit = True
+        if not external.done():
+            await asyncio.wait_for(external, 15)
+        if replacement:
+            replacement.close()
+            await replacement.wait_closed()
+        listener.close()
+        await service.aclose()
+
+
 async def test_startup_timeout_closes_owned_resources_and_records_stopped(tmp_path, monkeypatch):
     settings = Settings(db_path=tmp_path / "archive.db", app_mcp="off")
     host = host_at(tmp_path / "runtime", settings, startup_timeout=.15)

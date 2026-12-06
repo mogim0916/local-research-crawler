@@ -111,9 +111,10 @@
 
 ## 2026-12-06 웹 앱·지원 범위 확장 착수
 
-- **계획** — PR #7 병합 `ad4287e`에서 `improvement/web-launcher-expansion-20261206`을 분리했다. 사용자 지정 Claude Code **Opus 5.5 / xhigh**, Autocompact **1M**으로 [실행 계획](WEB_APP_EXPANSION_PLAN.md)을 작성했다. 부모가 구현·실행, 선택형 GPT-6.1 Sol / High가 모듈을 맡으며 Claude가 고정 코드에서 검토한다. 필수 범위는 아이콘/웹 UI, 개발 문서 지도·구간 질의, PDF 창/EPUB/원본 보존, HAL/인용 내보내기·탐색이다. 아직 제품 구현 전이다.
+- **계획·변경** — PR #7 병합 `ad4287e`에서 `improvement/web-launcher-expansion-20261206`을 분리했다. 사용자 지정 Claude Code **Opus 5.5 / xhigh**, Autocompact **1M**으로 [실행 계획](WEB_APP_EXPANSION_PLAN.md)을 작성했다. 부모와 GPT-6.1 Sol / High가 아이콘 실행기·보안 UI·개발 문서/장문/EPUB/HAL/인용 모듈을 구현했다. R1의 P2 4개를 재현·보완했으며 재검토 전이다. 아직 공개 도구 연결은 17개다.
 - **기준 검증** — 현재 환경에서 pytest **2,331 pass·0 skip**(기존 경고 4), Ruff, STDIO·루프백 HTTP 스모크 **17도구 통과**. 호출·계획·기준 로그와 공식 문서 HTML/Markdown 실제 입력은 `tmp/web-app-expansion-20261206/`에 보존했다. 개발 문서 [고정 과제](benchmarks/devdocs-v1/queries.json)는 제품 실행 전에 저장한다.
-- **운영·남은 일** — 8765의 기존 서버는 소유가 입증되지 않아 조회만 했고 변경하지 않았다. 기존 원문·운영 DB·`.env`·터널은 보존한다. 계획의 Phase 1부터 구현·검증·독립 검토를 진행한다.
+- **새 검증** — 격리 프로젝트의 실제 Windows 바로가기·동시 실행·종료, 임시 고정 포트의 서버 재실행, 데스크톱/전송 스모크 통과. 세부 검사와 한계는 [진행 기록](benchmarks/web-app-expansion-20261206.md)에 있다. 기존 원문 155개·암호화 원본 24개 해시 일치.
+- **운영·남은 일** — 기존 8765 서버·운영 DB·`.env`·터널은 변경하지 않았다. R1 재검토 후 21개 도구 연결, 실제 소량 대조, 브라우저/wheel/CI·최종 검토·PR이 남아 있다. 실제 바탕화면 설치 전이다.
 
 ## 다음 작업
 

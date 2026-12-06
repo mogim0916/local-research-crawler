@@ -73,6 +73,7 @@ class DesktopHost:
         self.sockets = []
         self.proxy = None
         self.banner = []
+        self.backend_connected = True
 
     def _save_state(self):
         atomic_json(self.folder / "state.json", self.state)
@@ -81,6 +82,7 @@ class DesktopHost:
         return {"status": self.state["state"], "version": self.version,
                 "build_id": self.state["build_id"], "backend_mode": self.state["backend_mode"],
                 "backend_port": self.state["backend_port"], "ui_port": self.state["ui_port"],
+                "backend_connected": self.backend_connected,
                 "remote_connections_stop_with_app": self.state["backend_mode"] == "owned_8765",
                 "banners": list(self.banner), "logs": str(self.folder / "logs"),
                 "sessions": len(self.sessions.sessions), "tunnel_checked": False,
@@ -120,8 +122,8 @@ class DesktopHost:
                 self.banner.append("신원을 확인한 기존 서버를 사용합니다. 앱을 종료해도 이 서버는 유지됩니다.")
                 return active
             listener = reserve_socket(0)
-            self.banner.append("기존 서버를 그대로 유지했습니다. 새 기능은 이 앱의 전용 서버에서 사용합니다. "
-                               "기존 원격 연결은 기존 서버를 계속 사용하며 요청 간격은 서버별로 적용됩니다.")
+            self.banner.append("기본 백엔드 주소에 바인딩하거나 서버 신원을 확인할 수 없어 앱 전용 주소를 사용합니다. "
+                               "다른 서버를 중지하지 않았습니다. 기존 원격 연결은 별도로 확인해야 하며 요청 간격은 서버별로 적용됩니다.")
         actual_port = listener.getsockname()[1]
         self.sockets.append(listener)
         mode = "owned_8765" if actual_port == 8765 else "owned_ephemeral"
@@ -164,14 +166,16 @@ class DesktopHost:
                 self.banner.append("기본 앱 주소를 사용 중이라 새 주소로 화면을 열었습니다.")
             self.sockets.append(ui)
             self.state["ui_port"] = ui.getsockname()[1]
-            self.proxy = OperationProxy(self.state["backend_port"], active.bearer_token, self.redactor)
+            from ..server import TOOL_NAMES
+            identity = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
+            self.proxy = OperationProxy(self.state["backend_port"], active.bearer_token, self.redactor,
+                                        identity=identity,
+                                        connection_state=lambda value: setattr(self, "backend_connected", value))
             app = create_ui_app(port=self.state["ui_port"], state=self.state, control_key=self.key,
                                 sessions=self.sessions, proxy=self.proxy, get_status=self.status,
                                 shutdown=self.shutdown,
                                 local_action=LocalActions(self.settings, self.folder / "logs"))
             self._serve(app, ui)
-            from ..server import TOOL_NAMES
-            identity = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
             while True:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("앱 준비 시간이 초과됐습니다.")

@@ -21,7 +21,8 @@ def process_created(pid: int) -> str | None:
         from .winapi import process_created as windows_created
         return windows_created(pid)
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] in {"Z", "X"} else fields[19]
     except (OSError, IndexError):
         return None
 
@@ -158,9 +159,21 @@ async def native_request(folder: Path, project_fp: str, action: str, *, wait: fl
                         raise ValueError("Control identity mismatch")
                     request = {"action": action, "nonce": nonce(), "timestamp": int(time.time()),
                                "instance_id": state["instance_id"], "client_build": build_id()}
-                    return await bounded_json(client, "POST", base + "/ui/control/request", json=request,
+                    reply = await bounded_json(client, "POST", base + "/ui/control/request", json=request,
                                               headers={"X-LRC-Control": sign(key, "control-request", request)},
                                               limit=65536)
+                    if action == "open":
+                        from urllib.parse import urlsplit, parse_qs
+                        from .identity import valid_nonce
+                        if not isinstance(reply, dict) or not isinstance(reply.get("url"), str):
+                            raise ValueError("Invalid app URL")
+                        parts = urlsplit(reply["url"])
+                        query = parse_qs(parts.query, strict_parsing=True, keep_blank_values=True)
+                        if (parts.scheme != "http" or parts.netloc != f"127.0.0.1:{state['ui_port']}"
+                                or parts.path != "/" or parts.fragment or set(query) != {"b"}
+                                or len(query["b"]) != 1 or not valid_nonce(query["b"][0])):
+                            raise ValueError("Invalid app URL")
+                    return reply
             except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
                 if action != "open":
                     raise ValueError("앱의 신원을 확인할 수 없습니다.") from None
