@@ -354,10 +354,11 @@ def _error(exc) -> str:
         return "robots_disallowed" if "disallow" in message else "robots_unavailable"
     if "scope" in message:
         return "redirect_out_of_scope"
+    if isinstance(exc, TimeoutError) or any(value in message for value in
+                                           ("timeout", "timed out", "time limit", "time_limit")):
+        return "timeout"
     if "size" in message or "too_large" in message or "download" in message:
         return "too_large"
-    if isinstance(exc, TimeoutError):
-        return "timeout"
     if "limit" in message:
         return "budget_exhausted"
     if getattr(exc, "status_code", None) or "http" in message:
@@ -516,15 +517,17 @@ class DevDocs:
             cache.popitem(last=False)
 
     async def _mapping(self, entry, root, scopes, ttl_hours):
-        cached = self._maps.get(root)
+        discovery = (entry or {}).get("discovery") or {}
+        key = (root, tuple(scopes), json.dumps(discovery, sort_keys=True, separators=(",", ":")))
+        cached = self._maps.get(key)
         if ttl_hours and cached and time.time() - cached[0] < ttl_hours * 3600:
-            self._maps.move_to_end(root)
+            self._maps.move_to_end(key)
             result = copy.deepcopy(cached[1])
             result["discovery"]["requests"] = 0
             result["discovery"]["cached"] = True
             return result
-        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=(entry or {}).get("discovery"))
-        self._put(self._maps, root, (time.time(), copy.deepcopy(result)), 16)
+        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery)
+        self._put(self._maps, key, (time.time(), copy.deepcopy(result)), 16)
         return result
 
     async def map_docs(self, site=None, root_url=None, filter="", limit=100, offset=0, ttl_hours=24):
@@ -561,10 +564,12 @@ class DevDocs:
         return None
 
     async def _page(self, url, scopes, entry, ttl_hours, budget):
+        scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
+        if scope is None:
+            raise ValueError("URL is outside the requested documentation scope.")
         cached = self._cache(url, ttl_hours)
         if cached:
             return cached, "cached"
-        scope = next(scope for scope in scopes if url_in_scope(url, scope))
         alternate = (entry or {}).get("markdown_alternate", {})
         candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
         attempts, response, page = [], None, None

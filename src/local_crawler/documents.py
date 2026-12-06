@@ -393,6 +393,9 @@ def document_index(page: dict, *, chapters: bool = False) -> dict:
     for item in page["page_text_metrics"]:
         number, length = item["page_number"], item["text_characters"]
         if not length:
+            # Legacy extraction omitted empty headings, but did inspect the
+            # physical page. An empty exact span is evidence of that extraction.
+            index[str(number)] = [min(position, len(text)), min(position, len(text))]
             continue
         prefix = f"## Page {number}\n\n"
         if not text.startswith(prefix, position):

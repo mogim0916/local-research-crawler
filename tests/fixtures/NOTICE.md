@@ -75,3 +75,4 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 - 장문 PDF·EPUB·ZIP·원본 저장 검사의 문서와 `generate_synthetic_epub.py` 출력은 코드로 생성한 합성 자료다. 수치·부정어·코드·표·각주·ruby·MathML 보존을 검사한다.
 - 데스크톱 검사는 임시 프로젝트·가짜 키·합성 보관함을 사용한다. `desktop/assets/app.ico`는 `scripts/make_app_icon.py`로 자체 생성한 문서·돋보기 그림이다.
 - `test_devdocs_relevance.py`는 자체 작성한 검색 후보·본문으로 문법 단어와 명시한 식별자의 순위를 확인한다. 실제 공식 문서 HTML/Markdown은 로컬 대조에만 보존하며 이 fixture로 복제하지 않는다. 장문·인용 서비스 통합 검사와 `scripts/e2e_web_ui.py`의 PDF·EPUB·보관함·내보내기도 합성 자료다.
+- R2 독립 검토의 `test_r2_document_regressions.py`, `test_r2_citation_conflicts.py`, `test_devdocs_cache_boundaries.py`도 생성 PDF/EPUB·합성 API/발견 응답만 쓴다. 실제 DOI-5 응답·이전 실패 로그는 로컬 `tmp/web-app-expansion-20261206/r2-capabilities/`에 보존하고 Git fixture에 복제하지 않았다. 빈 PDF 쪽은 원문 텍스트를 만들어 채우지 않으며 추출 완료와 텍스트 존재를 구분한다.

@@ -49,7 +49,7 @@ def test_default_small_pdf_matches_old_path_without_new_fields():
     index = document_index(result)
     assert result["markdown"][slice(*index["3"])] == "## Page 3\n\nThree"
     selected = project_archive_response(result, pages="2-3")
-    assert selected["pages_returned"] == [3] and selected["missing_pages"] == [2]
+    assert selected["pages_returned"] == [2, 3] and selected["missing_pages"] == []
 
 
 def test_document_too_long_is_not_partial():
@@ -87,6 +87,42 @@ def test_changed_original_keeps_capture_and_page_revision(tmp_path):
     assert fresh["previous_originals"][0]["sha256"] == "a" * 64
     assert fresh["document_captures"][0]["capture"]["markdown"] == merged["markdown"]
     assert fresh["capture_id"] != merged["capture_id"]
+
+
+def test_cached_extraction_cannot_replace_newer_original(tmp_path):
+    archive = Archive(tmp_path / "a.db")
+    stale = window(1, 1, total=3)
+    archive.merge_document_window(stale, fetched_at=100)
+    fresh = archive.merge_document_window(window(3, 3, total=3, digest="b" * 64), fetched_at=200)
+    with pytest.raises(DocumentParseError, match="original_capture_changed"):
+        archive.merge_document_window(stale)
+    with sqlite3.connect(archive.path) as connection:
+        payload, timestamp = connection.execute("SELECT payload,fetched_at FROM archive_pages").fetchone()
+        assert json.loads(payload) == fresh and timestamp == 200
+        assert connection.execute("SELECT markdown FROM archive_fts").fetchone()[0] == fresh["markdown"]
+
+
+@pytest.mark.parametrize("method", ["save", "save_capture"])
+def test_full_capture_keeps_existing_extraction_revisions(tmp_path, method):
+    archive = Archive(tmp_path / "a.db")
+    archive.merge_document_window(window(1, 1, total=3), fetched_at=100)
+    revised = window(1, 2, total=3)
+    revised["markdown"] = revised["markdown"].replace("Source 1", "SOURCE 1")
+    before = archive.merge_document_window(revised)
+    full = window(1, 3, total=3)
+    full.pop("page_index")
+    full.pop("page_window")
+    getattr(archive, method)(full, fetched_at=200)
+    stored = archive.get(full["url"], 10**12)
+    for key in ("page_revisions", "document_revisions"):
+        assert stored[key] == before[key]
+
+
+def test_legacy_empty_only_window_is_extracted_without_invented_text():
+    page = parse_document_bytes(make_pdf("One", None, "Three"), ".pdf")
+    selected = project_archive_response(page, pages="2")
+    assert selected["pages_returned"] == [2] and selected["missing_pages"] == []
+    assert selected["markdown"] == "" and not selected.get("extraction_required")
 
 
 def test_merge_over_limit_rolls_back_both_payload_and_fts(tmp_path):

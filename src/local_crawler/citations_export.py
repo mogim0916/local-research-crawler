@@ -146,6 +146,74 @@ def _literal(author):
     return author.get("literal") or " ".join(author.get(k, "") for k in ("given", "family", "suffix")).strip()
 
 
+def _claims(record):
+    provenance = record.get("provenance") or []
+    if isinstance(provenance, dict):
+        provenance = [provenance]
+    return [claim for claim in provenance if isinstance(claim, dict)] if isinstance(provenance, list) else []
+
+
+def _metadata_conflicts(record, *additional):
+    """Keep selected values and exact nonempty claims, as the linking service does."""
+    conflicts = []
+    for source in (record, *additional):
+        if not isinstance(source, dict):
+            continue
+        for key in ("bibliographic_conflicts", "conflicts"):
+            raw = source.get(key)
+            for conflict in raw if isinstance(raw, list) else [raw] if raw else []:
+                if conflict not in conflicts:
+                    conflicts.append(copy.deepcopy(conflict))
+    for field in ("title", "authors", "year", "published_at", "landing_url", "work_type", "venue"):
+        values = []
+        for claim in _claims(record):
+            value = (claim.get("venue") or claim.get("journal")) if field == "venue" else claim.get(field)
+            if value not in (None, [], {}, ""):
+                values.append(value)
+        selected = (record.get("venue") or record.get("journal")) if field == "venue" else record.get(field)
+        if any(value != selected for value in values):
+            conflict = {"field": field, "provider": selected, "provider_claims": values}
+            if conflict not in conflicts:
+                conflicts.append(copy.deepcopy(conflict))
+    return conflicts
+
+
+def _claim_source(claim):
+    return {key: copy.deepcopy(claim[key]) for key in (
+        "source_engine", "record_id", "id", "identifiers", "doi", "landing_url") if claim.get(key)}
+
+
+def _venue(record, report):
+    """A merged venue needs an explicit DOI-matched claim, never guessed attribution."""
+    venue = _text(record.get("venue") or record.get("journal"))
+    if not venue:
+        return ""
+    dois = _doi(record)
+    claims = _claims(record)
+    sources = [_claim_source(claim) for claim in claims
+               if _text(claim.get("venue") or claim.get("journal")) == venue
+               and len(dois) == 1 and _doi(claim) == dois]
+    basis = "provenance_claim"
+    if not sources:
+        # A single provider record itself is a claim. Normalized provenance may
+        # omit venue; this fallback must never attribute fields on merged records.
+        merged = (len(claims) > 1 or (record.get("merged_record_count") or 1) > 1
+                  or len(record.get("sources") or []) > 1)
+        same_provider = not claims or (
+            _doi(claims[0]) == dois and not (claims[0].get("venue") or claims[0].get("journal"))
+            and claims[0].get("source_engine") == record.get("source_engine")
+            and claims[0].get("landing_url") == record.get("landing_url"))
+        if len(dois) == 1 and not merged and same_provider:
+            sources = [_claim_source(record)]
+            basis = "single_provider_record"
+    if sources:
+        report["venue"] = {"status": "exported", "value": venue, "basis": basis, "sources": sources}
+        return venue
+    report["venue"] = {"status": "omitted", "value": venue,
+                       "reason": "No DOI-matched source claim supplies this venue."}
+    return ""
+
+
 def _suffix(index):
     result = ""
     while True:
@@ -164,7 +232,7 @@ def render_citations(records, format="bibtex"):
     for index, raw in enumerate(records):
         report = {"index": index, "status": "ambiguous" if ambiguous(raw) else "empty",
                   "provenance": copy.deepcopy(raw.get("provenance", [])) if isinstance(raw, dict) else [],
-                  "conflicts": copy.deepcopy(raw.get("bibliographic_conflicts", raw.get("conflicts", []))) if isinstance(raw, dict) else []}
+                  "conflicts": _metadata_conflicts(raw) if isinstance(raw, dict) else []}
         if isinstance(raw, dict):
             report["source"] = {key: copy.deepcopy(raw[key]) for key in (
                 "id", "url", "final_url", "landing_url", "fetched_at", "retrieved_at", "content_sha256", "sha256") if raw.get(key)}
@@ -181,8 +249,7 @@ def render_citations(records, format="bibtex"):
         identity = identity or _text(record.get("title"))
         key = "ref" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
         report.update(status="exported", metadata_basis=basis,
-                      provenance=copy.deepcopy(record.get("provenance", [])),
-                      conflicts=copy.deepcopy(record.get("bibliographic_conflicts", record.get("conflicts", []))))
+                      provenance=copy.deepcopy(record.get("provenance", [])))
         if record.get("authors_truncated") or record.get("authors_display"):
             report["authors_incomplete"] = True
         prepared.append((record, report, date, authors, doi, key))
@@ -197,11 +264,13 @@ def render_citations(records, format="bibtex"):
         work_type = record.get("work_type") or record.get("document_type")
         article = not unverified and work_type in {"article", "journal-article", "ART"}
         title = _text(record.get("title"))
-        venue = _text(record.get("venue") or record.get("journal"))
+        venue = _venue(record, report)
         url = _text(record.get("landing_url") or record.get("url"))
         note = "Metadata basis: " + str(report["metadata_basis"])
         if report.get("authors_incomplete"):
             note += "; author list may be incomplete"
+        if report.get("venue", {}).get("status") == "omitted":
+            note += "; Venue omitted: " + report["venue"]["reason"]
         if format == "bibtex":
             fields = [("title", title)]
             if authors:
@@ -283,19 +352,13 @@ async def export_citations(items, format="bibtex", resolve=True, *, resolve_item
                 records.append(dict(page, identity_conflict=True))
             else:
                 metadata = dict(resolved, metadata_basis="resolved_provider")
-                if isinstance(page, dict) and page.get("bibliographic_conflicts"):
-                    metadata["bibliographic_conflicts"] = copy.deepcopy(page["bibliographic_conflicts"])
+                metadata["bibliographic_conflicts"] = _metadata_conflicts(metadata, page)
                 records.append(metadata)
         elif isinstance(page, dict):
             claim = page.get("bibliographic_source")
             if isinstance(claim, dict) and not ambiguous(claim):
                 metadata = dict(claim, metadata_basis="archived_bibliographic_source")
-                conflicts = []
-                for raw in (claim.get("bibliographic_conflicts"), claim.get("conflicts"),
-                            page.get("bibliographic_conflicts")):
-                    for conflict in (raw if isinstance(raw, list) else [raw] if raw else []):
-                        if conflict not in conflicts:
-                            conflicts.append(copy.deepcopy(conflict))
+                conflicts = _metadata_conflicts(metadata, page)
                 if conflicts:
                     metadata["bibliographic_conflicts"] = conflicts
                 records.append(metadata)

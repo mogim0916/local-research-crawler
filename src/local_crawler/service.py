@@ -74,10 +74,11 @@ def _range_arguments(pages=None, chapters=None):
 
 def _document_response(page, *, pages=None, chapters=None):
     """A window response excludes archive gap markers; archive text stays intact."""
-    pages = pages or (f"1-{min(300, page['page_count'])}"
-                       if page.get("engine") == "pypdf" and page.get("page_count", 0) > 300
-                       else page.get("page_window"))
-    chapters = chapters or page.get("chapter_window")
+    if pages is None and chapters is None:
+        if page.get("engine") == "pypdf" and page.get("page_count"):
+            pages = f"1-{min(300, page['page_count'])}"
+        elif page.get("engine") == "epub" and page.get("chapter_count"):
+            chapters = f"1-{min(300, page['chapter_count'])}"
     if pages is None and chapters is None:
         return _bounded_page(page)
     maximum = 40000
@@ -757,9 +758,11 @@ class CrawlerService:
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         cached = self.archive.get(clean, ttl_hours * 3600)
-        if (pages is None and chapters is None and cached and cached.get("engine") == "pypdf"
-                and cached.get("page_count", 0) > 300):
-            pages = "1-300"
+        if pages is None and chapters is None and cached:
+            if cached.get("engine") == "pypdf" and cached.get("page_count"):
+                pages = f"1-{min(300, cached['page_count'])}"
+            elif cached.get("engine") == "epub" and cached.get("chapter_count"):
+                chapters = f"1-{min(300, cached['chapter_count'])}"
         record, link_status = self._bibliography_for_url(url)
         if link_status != "ambiguous_url" and bibliographic_record:
             record, link_status = bibliographic_record, "resolved_identifier"
@@ -909,6 +912,9 @@ class CrawlerService:
         """Read PDF/DOCX/EPUB from a public URL or inbox; preserve the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
+        pages/chapters choose a window of at most 300 units. next_offset continues
+        that selected text via read_archive with the same range; next_extraction_pages
+        and next_extraction_chapters identify units not yet extracted.
         Scanned PDFs require OCR, which is not included in this Lite release.
         """
         _range_arguments(pages, chapters)
@@ -1158,8 +1164,10 @@ class CrawlerService:
         "needs_review" means borderline text (e.g. a short letter or unstructured
         page) to check yourself; "unavailable" means nothing qualified (abstracts and
         landing pages never count). Each attempt and its reason are listed. robots.txt,
-        paywalls, challenges and HTTP 403/429 are respected, never bypassed. Long
-        documents stay complete in the archive; use read_archive for chunks. refresh
+        paywalls, challenges and HTTP 403/429 are respected, never bypassed. PDFs
+        over 300 pages default to pages 1-300, with partial coverage until subsequent
+        windows are extracted. next_extraction_pages identifies missing extraction;
+        next_offset continues text within the selected range via read_archive. refresh
         bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
         """
         _range_arguments(pages)
@@ -1588,6 +1596,9 @@ class CrawlerService:
         concatenate its pages, then JSON-decode to recover the exact value.
         Offsets count characters; follow next_offset. Each compact structured result is
         at most 48 KiB, so UTF-8-heavy excerpts may contain fewer than max_chars characters.
+        With pages/chapters, next_pages/next_chapters describe remaining display units
+        within that range; missing_pages/missing_chapters require a new extraction.
+        This offline read never extracts missing units. Keep the same range for next_offset.
         The transport may serialize that result more than once. Saved data is unchanged.
         """
         if offset < 0 or not 100 <= max_chars <= 40000:

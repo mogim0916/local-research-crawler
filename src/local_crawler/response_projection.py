@@ -285,7 +285,9 @@ def project_document_window(page: dict, *, pages: str | None = None, chapters: s
         header["extraction_required"] = "Use parse_document or read_paper with the requested range; archive reads do not extract."
     result = _slice_response(header, "markdown", selected, offset, max_chars)
     end = result["next_offset"] if result["next_offset"] is not None else len(selected)
-    result[kind + "_returned"] = [number for number, start, stop in spans if stop > offset and start < end]
+    result[kind + "_returned"] = [number for number, start, stop in spans
+                                  if (stop > offset and start < end)
+                                  or (start == stop and offset <= start <= end)]
     pending = [number for number, start, stop in spans if stop > end]
     result["next_" + kind] = (str(pending[0]) if pending[0] == last else f"{pending[0]}-{last}") if pending else None
     return result

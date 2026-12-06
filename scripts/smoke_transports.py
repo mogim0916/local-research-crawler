@@ -17,6 +17,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from datetime import UTC, datetime
 
@@ -363,7 +364,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
 
 
 async def run() -> dict:
-    entrypoint = Path(sys.executable).parent / (
+    entrypoint = Path(sysconfig.get_path("scripts")) / (
         "local-crawler.exe" if os.name == "nt" else "local-crawler"
     )
     require(entrypoint.is_file(), "Install the package into this interpreter environment first")

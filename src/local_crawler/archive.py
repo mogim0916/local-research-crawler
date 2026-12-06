@@ -122,6 +122,43 @@ def _archive_save_values(page, fetched_at, preserve_newer, expected_previous_pay
     return _archive_values(page, fetched_at)
 
 
+def _retain_document_history(previous: dict, current: dict, fetched_at: float) -> dict:
+    """Carry document evidence through every save path under the writer lock."""
+    old_original, new_original = previous.get("original") or {}, current.get("original") or {}
+    if not old_original and not new_original:
+        return current
+
+    def union(old, new):
+        result, seen = [], set()
+        for item in [*(old or []), *(new or [])]:
+            digest = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False,
+                                               allow_nan=False).encode("utf-8")).hexdigest()
+            if digest not in seen:
+                result.append(item)
+                seen.add(digest)
+        return result
+
+    current = dict(current)
+    references = union(previous.get("previous_originals"), current.get("previous_originals"))
+    captures = union(previous.get("document_captures"), current.get("document_captures"))
+    same = old_original.get("sha256") == new_original.get("sha256")
+    if not same:
+        if old_original:
+            references = union(references, [old_original])
+        evidence = {key: value for key, value in previous.items() if key != "document_captures"}
+        captures = union(captures, [{"capture": evidence, "fetched_at": fetched_at}])
+    else:
+        for key in ("page_revisions", "document_revisions"):
+            history = union(previous.get(key), current.get(key))
+            if history:
+                current[key] = history
+    if references or "previous_originals" in current:
+        current["previous_originals"] = references[-10:]
+    if captures:
+        current["document_captures"] = captures
+    return current
+
+
 class _ImportFtsRows:
     """Keep actual FTS rowids from a snapshot acquired under the writer lock."""
 
@@ -272,7 +309,7 @@ class Archive:
                         or any(type(value) is not int for value in span)
                         or not 0 <= span[0] <= span[1] <= len(text)):
                     raise ValueError("Invalid document block index.")
-                blocks[key] = text[span[0]:span[1]]
+                blocks[key] = text[span[0]:span[1]] or f"## {kind} {int(key)}\n\n"
             return blocks
 
         incoming = blocks_from(page)
@@ -282,6 +319,8 @@ class Archive:
                                        (page.get("url"),)).fetchone()
             previous = json.loads(prior["payload"]) if prior else None
             same = bool(previous and (previous.get("original") or {}).get("sha256") == digest)
+            if previous and not same and fetched_at is None:
+                raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
             timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
             merged = dict(previous) | page if same else dict(page)
             revisions = list(previous.get("page_revisions", [])) if same else []
@@ -386,23 +425,18 @@ class Archive:
                 records = {item["number"]: item for item in (previous.get("chapters", []) if same else [])}
                 records.update({item["number"]: item for item in page.get("chapters", [])})
                 merged["chapters"] = [records[number] for number in sorted(records)]
-            # Retain references and complete prior capture payloads; never remove files.
-            references = list(previous.get("previous_originals", [])) if previous else []
-            captures = list(previous.get("document_captures", [])) if previous else []
-            if previous and not same:
-                if previous.get("original"):
-                    references.append(previous["original"])
-                evidence = {key: value for key, value in previous.items() if key != "document_captures"}
-                captures.append({"capture": evidence, "fetched_at": prior["fetched_at"]})
-            merged["previous_originals"] = references[-10:]
+            # New units retain their evidence in the merged blocks themselves.
+            # Snapshot only replaced content or a prior hash-bound review that
+            # no longer applies; ordinary additive windows must remain linear.
             history = list(previous.get("document_revisions", [])) if same else []
-            if same and previous["markdown"] != merged["markdown"]:
+            changed_units = same and len(revisions) > len(previous.get("page_revisions", []))
+            retired_review = same and (previous.get("quality") or {}).get("reviewed_extraction_findings") and not (
+                merged.get("quality") or {}).get("reviewed_extraction_findings")
+            if same and previous["markdown"] != merged["markdown"] and (changed_units or retired_review):
                 history.append({key: value for key, value in previous.items()
                                 if key not in {"document_revisions", "document_captures"}})
             if history:
                 merged["document_revisions"] = history
-            if captures:
-                merged["document_captures"] = captures
             merged["capture_id"] = (previous.get("capture_id") if same else None) or hashlib.sha256(
                 (digest + ":" + str(timestamp)).encode("ascii")).hexdigest()
             merged["raw_sha256"] = digest
@@ -459,15 +493,15 @@ class Archive:
         ).fetchone()
         if prior is not None:
             previous = json.loads(prior["payload"])
+            current = _retain_document_history(previous, json.loads(values[5]), prior["fetched_at"])
             history = previous.get("cache_revalidation")
             if not history and revalidate_legacy and _legacy_nature_cache(previous):
                 history = {"reason": "legacy_nature_preview_ui", "status": "refetched_and_classified",
                            "previous_capture": previous, "previous_fetched_at": prior["fetched_at"],
                            "bibliographic_metadata_verified": False}
             if history:
-                current = json.loads(values[5])
                 current["cache_revalidation"] = history
-                values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
+            values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
         rowids = None
         if preserve_newer:
             # Keep the equality decision and any repair under the same
