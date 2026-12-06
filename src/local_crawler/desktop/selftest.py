@@ -1,0 +1,92 @@
+"""Offline package-resource/parser checks using only freshly authored bytes."""
+from __future__ import annotations
+
+from contextlib import ExitStack
+from importlib.resources import files
+from io import BytesIO
+import json
+import sys
+from unittest.mock import patch
+from zipfile import ZIP_STORED, ZipFile
+
+
+def _pdf():
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, TextStringObject
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for number in (1, 2):
+        page = writer.add_blank_page(width=612, height=792)
+        literal = BytesIO()
+        TextStringObject(f"Synthetic page {number}: 1.25 NOT 12.5").write_to_stream(literal)
+        content = DecodedStreamObject()
+        content.set_data(b"BT /F1 12 Tf 72 720 Td " + literal.getvalue() + b" Tj ET")
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        page[NameObject("/Contents")] = content
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def _epub():
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_STORED) as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        archive.writestr("book.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Synthetic book</dc:title><dc:language>en</dc:language><dc:identifier>urn:self-test</dc:identifier></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="two"/><itemref idref="one"/></spine></package>')
+        for name in ("one", "two"):
+            archive.writestr(name + ".xhtml", f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{name}</title></head><body><h1>{name}</h1><p>Synthetic {name}: 1.25 NOT 12.5.</p></body></html>')
+        archive.writestr("nav.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><nav><ol><li><a href="two.xhtml">two</a></li><li><a href="one.xhtml">one</a></li></ol></nav></body></html>')
+    return output.getvalue()
+
+
+def run_self_test():
+    checks, network = {}, []
+    def require(condition, name):
+        if not condition:
+            raise ValueError("설치 검사 실패: " + name)
+        checks[name] = "passed"
+    def blocked(*args, **kwargs):
+        network.append("attempted")
+        raise ValueError("설치 검사는 네트워크를 사용하지 않습니다.")
+    with ExitStack() as stack:
+        for target in ("socket.create_connection", "socket.getaddrinfo", "socket.socket.connect", "socket.socket.connect_ex"):
+            stack.enter_context(patch(target, blocked))
+        from .. import __version__
+        from ..documents import parse_document_bytes
+        from ..extraction import extract_html_page
+        from ..server import TOOL_NAMES
+        from .identity import build_id
+        from .packaging import is_frozen
+        import certifi
+        import feedparser
+        from docx import Document
+        root = files("local_crawler")
+        for name in ("sources.json", "reviewed_extractions.json", "news_outlets.json", "devdocs_sites.json"):
+            require(bool(json.loads(root.joinpath(name).read_text(encoding="utf-8"))), name)
+        for name in ("desktop/static/index.html", "desktop/static/app.js", "desktop/static/app.css", "desktop/assets/app.ico"):
+            require(bool(root.joinpath(name).read_bytes()), name)
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
+        require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
+        doc = Document()
+        doc.add_paragraph("Synthetic document: 1.25 NOT 12.5.")
+        output = BytesIO()
+        doc.save(output)
+        parsed = parse_document_bytes(output.getvalue(), ".docx")
+        require("1.25 NOT 12.5" in parsed["markdown"], "docx")
+        epub = parse_document_bytes(_epub(), ".epub", chapters="1-2")
+        require(epub["markdown"].index("Synthetic two") < epub["markdown"].index("Synthetic one"), "epub_spine")
+        text = b"<html><head><title>Synthetic</title></head><body><article><h1>Synthetic</h1><p>" + b"Original 1.25 NOT 12.5. " * 100 + b"</p></article></body></html>"
+        require("1.25 NOT 12.5" in extract_html_page(text, "https://example.test/synthetic")["markdown"], "html")
+        require(bool(feedparser.parse(b"<rss version='2.0'><channel><title>Synthetic</title><item><title>1.25 NOT 12.5</title></item></channel></rss>").entries), "feedparser")
+        with open(certifi.where(), "rb") as stream:
+            require(b"BEGIN CERTIFICATE" in stream.read(), "certificates")
+        require(not is_frozen() or sys.flags.utf8_mode == 1, "utf8")
+        runtime_id = build_id()
+        require(len(runtime_id) == 64, "build_identity")
+    require(not network, "network_disabled")
+    return {"status": "passed", "version": __version__, "frozen": is_frozen(),
+            "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,
+            "checks": checks, "network_attempts": len(network)}

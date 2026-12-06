@@ -118,6 +118,13 @@
 - **운영·남은 일** — 기존 8765 PID 7636·DB 수집 내용·`.env`·터널은 변경하지 않았다. 실제 앱의 임시 서버만 종료했다. 최초 GUI 안전 중단은 보존하고, 후속 종료는 사용자 관찰+OS 증거로 구별한다. Python 깊은 API 발견·HAL 본문·전체 문서 타당성은 인증하지 않았다. GUI 시험의 UI asset은 `92b19b7`에 결속되며 이후 보존 수정과 구별한다. 남은 두 새 독립 검토·기록 담당의 최종 의도 대조·PR 전달과 운영 원격 갱신은 별도이며 새 원격 도구에는 서버 재시작과 Plugins Refresh가 필요하다.
 - **새 맥락 독립 검토 후 수정** — 같은 고정 `66001f3`에서 Claude는 approve였고 Astra는 신규 P2 2개로 request_changes였다. `4f5b099`에서 캐시 최종/canonical 주소의 현재 문서 범위 재검증과 complete PDF의 실제 선택 창 본문 판정을 수정했다. 관련 175개·원 최소 재현 4개 통과, 전체 **2,820 pass·2 skip·경고 4(108.56초)** 및 Ruff·JS·21도구 전송·데스크톱 통과(`r3-final/astra-fixed-checks/`). 최신 코드의 공식 문서 A/B/C도 각각 **3/3**, 원문 offset/hash/출처·registry/소스 SHA 일치·C 네트워크 0회로 재통과했다(`live/devdocs-postreview/`). 두 검토자의 수정본 재검토·최종 의도 대조·PR은 진행 중이다.
 
+## 2026-12-06 다른 Windows PC와 공유 잠금 추가 (진행 중)
+
+- **요청** — 다른 Windows PC에도 설치해 앱 아이콘이 그 PC의 기존 크롤러 서버와 브라우저를 자동 시작한다. 사용자는 공유 잠금 서비스로 한 PC만 자동 허용하는 방식을 선택했다. 수동 전환이나 지정 PC 고정으로 대체하지 않는다. [추가 계획](WINDOWS_MULTI_PC_PLAN.md)은 현재 초안이다.
+- **진행** — 초기 범위 제품 `f38c01b`는 새 맥락 Astra/Max와 Claude의 최종 재검토 모두 approve, 로컬 2,820 pass·2 skip·CI #79 두 OS 전체 단계 통과 후 [PR #8](https://github.com/mogim0916/local-research-crawler/pull/8)을 draft로 생성했다. 새 범위는 별도이며, `eebf591`에 frozen 신원·공유 소유권 프로토콜 초안과 합성 검사를 남겼다. 설치 복사·manifest 초안은 작업 중이다. 실제 배포 EXE·앱/터널 통합·서비스 동작 완료가 아니다.
+- **Claude 한도** — 선택된 공유 잠금 후속 계획은 17turn 뒤 exit 1/`is_error=true`로 중단돼 최종 계획이 없다. 최신 안내는 **오늘 18:50 KST** 재개다. [Astra가 작성한 매뉴얼](CLAUDE_LIMIT_CONTINUITY.md)을 채택했고, 같은 planner UUID와 체크포인트를 보존해 대기 중 격리 구현·검사를 진행한다. 원 로그·복구 snapshot은 `windows-portable/quota-20261206-1850/`에 있다. 리셋 전 확인용 Claude 재호출은 하지 않는다.
+- **보호·남은 일** — 기존 8765/PID 7636·터널·운영 자료와 설정은 유지한다. 새 owner-private Sites 조정 서비스는 등록·개발 준비만 했고 미게시다. 실제 인증·이전·자동 배타 실행 보장은 아직 확인하지 않았다. 새 범위의 계획 확인·구현·검사·독립 검토·recorder 최종 의도 대조 전에는 PR을 ready/완료로 표시하지 않는다.
+
 ## 다음 작업
 
 새 요청의 범위에 맞춰 [유지보수 안내](MAINTENANCE.md)에서 진입점을 찾는다. 개선 작업 후보와 순서·완료 기준은 [개선 계획](IMPROVEMENT_PLAN.md)에 있다. 자동 시작·별도 서버 배포·추가 형식은 후속 후보이며 자동 실행할 작업 목록이 아니다.

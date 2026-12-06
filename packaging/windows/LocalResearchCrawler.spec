@@ -1,0 +1,31 @@
+# Public-code-only onedir build; user settings and the source checkout are not data files.
+import os
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
+
+source = Path(os.environ["LRC_BUILD_SOURCE"]).resolve()
+datas, binaries, hiddenimports = [], [], []
+for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
+                "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
+                "fontTools", "lxml", "lupa"):
+    data, binary, hidden = collect_all(package, include_py_files=False,
+        filter_submodules=lambda name: not (name.endswith(".__main__") or ".cli" in name))
+    datas += data
+    binaries += binary
+    hiddenimports += hidden
+for package in ("uvicorn", "anyio", "keyring.backends"):
+    hiddenimports += collect_submodules(package)
+for package in ("local-crawler", "fastmcp"):
+    datas += copy_metadata(package, recursive=True)
+# pip's local installation provenance contains build-machine paths, not runtime data.
+datas = [item for item in datas if not item[0].replace("\\", "/").endswith("/direct_url.json")]
+a = Analysis([str(source / "packaging/windows/app_entry.py")],
+    pathex=[str(source / "src")], binaries=binaries, datas=datas,
+    hiddenimports=sorted(set(hiddenimports)), hookspath=[], hooksconfig={},
+    runtime_hooks=[], excludes=["playwright", "tkinter"], noarchive=False, optimize=0)
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, [("X utf8", None, "OPTION")], exclude_binaries=True,
+    name="LocalResearchCrawler", debug=False, bootloader_ignore_signals=False,
+    strip=False, upx=False, console=False, disable_windowed_traceback=True,
+    icon=str(source / "src/local_crawler/desktop/assets/app.ico"))
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="LocalResearchCrawler")

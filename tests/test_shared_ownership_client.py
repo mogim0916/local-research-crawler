@@ -99,14 +99,15 @@ async def test_lost_claim_response_has_no_implicit_retry_or_permission():
 
 
 async def test_late_verification_cannot_grant_after_release_started():
-    verifying, released = asyncio.Event(), asyncio.Event()
+    verifying, release_started, verification_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
     async def handler(request):
         action = request.url.path.rsplit("/", 1)[1]
         if action == "verify":
             verifying.set()
-            await released.wait()
+            await release_started.wait()
         if action == "release":
-            released.set()
+            release_started.set()
+            await verification_done.wait()
         return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
                                          "generation": 1, "automatic_takeover": False})
     lease, client = controller(handler)
@@ -114,7 +115,12 @@ async def test_late_verification_cannot_grant_after_release_started():
         await lease.claim()
         waiting = asyncio.create_task(lease.verify())
         await verifying.wait()
-        await lease.release_after_stop(quiesced=True)
-        with pytest.raises(OwnershipLost):
-            await waiting
+        stopping = asyncio.create_task(lease.release_after_stop(quiesced=True))
+        await release_started.wait()
+        try:
+            with pytest.raises(OwnershipLost):
+                await waiting
+        finally:
+            verification_done.set()
+            await stopping
         assert not lease.owned
