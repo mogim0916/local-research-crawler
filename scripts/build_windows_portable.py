@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--build-python", type=Path)
+    parser.add_argument("--tunnel-release", type=Path,
+                        help="Verified public Windows tunnel release bin directory; never an env file")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Build the Windows artifact on Windows.")
@@ -69,6 +72,20 @@ def main():
         "--distpath", str(output / "dist"), "--workpath", str(output / "build"),
         str(source / "packaging/windows/LocalResearchCrawler.spec")])
     bundle = output / "dist/LocalResearchCrawler"
+    if args.tunnel_release:
+        sys.path.insert(0, str(source / "src"))
+        from local_crawler.desktop.tunnel import runtime_manifest, verify_runtime
+        release = args.tunnel_release.resolve(strict=True)
+        verify_runtime(release)
+        runtime = bundle / "_internal/tunnel-runtime"
+        runtime.mkdir()
+        specification = runtime_manifest()
+        for name in [*specification["binaries"], *specification["notices"]]:
+            item = release / name
+            if not item.is_file() or item.is_symlink():
+                raise ValueError("Public tunnel release is incomplete")
+            shutil.copyfile(item, runtime / name)
+        verify_runtime(runtime)
     from local_crawler.desktop.installation import make_manifest
     manifest = make_manifest(bundle, source_commit=commit, source_build_id=provenance["source_build_id"])
     zip_path = output / "LocalResearchCrawler-Windows-x64.zip"

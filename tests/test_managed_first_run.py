@@ -1,0 +1,140 @@
+"""Windows first-run handoff using real DPAPI/loopback and synthetic services."""
+import asyncio
+import json
+import os
+
+import httpx
+import pytest
+
+from local_crawler.config import Settings
+from local_crawler.desktop import __main__ as launcher, connection, managed, tunnel
+from local_crawler.desktop.identity import project_fingerprint
+from local_crawler.desktop.instance import InstanceLock, native_request
+from local_crawler.desktop.logs import configure_logging
+from local_crawler.desktop.ownership import SharedOwnership
+from local_crawler.desktop.profile import ConnectionSettings, PrivateProfileStore, export_activation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="First-run integration uses real current-user Windows DPAPI")
+async def test_import_start_duplicate_icon_stop_and_release_without_operational_paths(tmp_path, monkeypatch):
+    workspace = tmp_path / "다른 PC 연구실"
+    workspace.mkdir()
+    private, runtime = tmp_path / "private", tmp_path / "managed-runtime"
+    bootstrap = tmp_path / "bootstrap.json"
+    monkeypatch.setattr(connection, "managed_paths", lambda: (private, runtime))
+    credentials = ConnectionSettings("https://coordinator.example.invalid", "s" * 40, "a" * 40,
+                                     "tunnel_" + "b" * 32, "t" * 40)
+    events, slot = [], {"owned": False}
+
+    def coordinator(request):
+        action = request.url.path.rsplit("/", 1)[1]
+        assert request.headers["OAI-Sites-Authorization"] == "Bearer " + credentials.coordinator_service_token
+        assert request.headers["Authorization"] == "Bearer " + credentials.coordinator_api_key
+        data = json.loads(request.content)
+        events.append(action)
+        if action == "claim":
+            slot.update(owned=True, owner=data["owner_id"], proof=data["proof"])
+        else:
+            assert slot["owned"] and data["owner_id"] == slot["owner"] and data["proof"] == slot["proof"]
+            assert data["generation"] == 7
+        if action == "release":
+            slot["owned"] = False
+        return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
+                                         "generation": 7, "automatic_takeover": False})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(coordinator), trust_env=False)
+    original_manager = managed.ManagedExecution
+
+    def make_manager(store, settings, label):
+        assert store.load_claim() is None
+        return original_manager(store, settings, label,
+                                ownership_factory=lambda *a: SharedOwnership(*a, client=client))
+
+    monkeypatch.setattr(managed, "ManagedExecution", make_manager)
+
+    class FakeTunnel:
+        def __init__(self, settings, folder):
+            assert settings == credentials and folder == runtime
+            self.ready = False
+
+        async def start(self, bearer, port):
+            assert slot["owned"] and port > 0 and len(bearer) >= 32
+            assert bearer not in {credentials.tunnel_api_key, credentials.coordinator_api_key}
+            events.append("tunnel_started")
+            self.ready = True
+
+        def is_running(self):
+            return self.ready
+
+        async def stop(self):
+            self.ready = False
+            events.append("tunnel_stopped")
+            return True
+
+    monkeypatch.setattr(tunnel, "ManagedTunnel", FakeTunnel)
+    settings = Settings(db_path=workspace / "data/synthetic.db", document_root=workspace / "inbox")
+    args = launcher.parser().parse_args(["launch", "--managed", "--project-dir", str(workspace),
+                                         "--backend-port", "0", "--ui-port", "0", "--open", "none",
+                                         "--bootstrap-out", str(bootstrap)])
+    logger, redactor = configure_logging(runtime / "logs", settings)
+    task = asyncio.create_task(launcher._launch(args, settings, runtime, InstanceLock(runtime),
+                                               logger, redactor, gui=False))
+    fp = project_fingerprint(settings.db_path)
+
+    async def wait_bootstrap(*, backend):
+        async with asyncio.timeout(20):
+            while True:
+                if task.done():
+                    await task
+                    pytest.fail("Launcher exited before expected state")
+                if bootstrap.exists():
+                    data = json.loads(bootstrap.read_text(encoding="utf-8"))
+                    if bool(data["backend_port"]) == backend:
+                        return data
+                await asyncio.sleep(.02)
+
+    try:
+        first = await wait_bootstrap(backend=False)
+        assert events == [] and not settings.db_path.exists()
+        assert not (private / "device.dpapi").exists()
+        other_lock = InstanceLock(runtime)
+        assert other_lock.acquire() is False
+        from urllib.parse import parse_qs, urlsplit
+        url = urlsplit(first["url"])
+        origin = "http://" + url.netloc
+        activation = export_activation(credentials, "synthetic-activation-password").decode()
+        async with httpx.AsyncClient(base_url=origin, trust_env=False) as browser:
+            headers = {"Origin": origin}
+            response = await browser.post("/ui/api/session", headers=headers,
+                                          json={"code": parse_qs(url.query)["b"][0]})
+            headers["X-LRC-Session"] = response.json()["session"]
+            response = await browser.post("/ui/api/connection_import", headers=headers,
+                                          json={"activation": activation, "password": "synthetic-activation-password"})
+            assert response.status_code == 200 and response.json() == {"configured": True}
+        second = await wait_bootstrap(backend=True)
+        assert second["ui_port"] > 0 and second["backend_port"] > 0
+        assert events.index("claim") < events.index("tunnel_started")
+        status = await native_request(runtime, fp, "status", wait=3)
+        assert status["shared_execution"] and status["tunnel_ready"]
+        saved = PrivateProfileStore(private)
+        assert saved.load_settings() == credentials and saved.load_claim().phase == "owned"
+        duplicate = await launcher._launch(args, settings, runtime, InstanceLock(runtime), logger, redactor, gui=False)
+        assert duplicate == 0 and not task.done() and events.count("claim") == 1
+        await native_request(runtime, fp, "stop", wait=3)
+        assert await asyncio.wait_for(task, 15) == 0
+        assert events.index("tunnel_stopped") < events.index("release")
+        assert not slot["owned"] and saved.load_claim() is None
+        assert saved.load_settings() == credentials
+        assert (private / "device.dpapi").is_file()
+        logs = "\n".join(p.read_text(encoding="utf-8") for p in (runtime / "logs").glob("*.log"))
+        for secret in (credentials.coordinator_service_token, credentials.coordinator_api_key,
+                       credentials.tunnel_api_key, "synthetic-activation-password"):
+            assert secret not in logs
+    finally:
+        if not task.done():
+            try:
+                await native_request(runtime, fp, "stop", wait=3)
+            except ValueError:
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await client.aclose()

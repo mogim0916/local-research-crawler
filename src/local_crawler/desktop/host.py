@@ -49,7 +49,7 @@ class DesktopHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, *,
                  ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
                  browser_opener=bounded_browser_open, notify=None, service_factory=None,
-                 startup_timeout=20):
+                 startup_timeout=20, managed=None, tunnel=None, connection_action=None):
         self.settings, self.folder, self.key = settings, folder, control_key
         self.logger, self.redactor = logger, redactor
         self.ui_port = settings.ui_port if ui_port is None else ui_port
@@ -57,6 +57,9 @@ class DesktopHost:
         self.bootstrap_out = bootstrap_out
         self.browser_opener, self.notify = browser_opener, notify
         self.service_factory = service_factory
+        self.managed, self.tunnel, self.connection_action = managed, tunnel, connection_action
+        if (managed is None) != (tunnel is None):
+            raise ValueError("공유 실행 권한과 앱 연결을 함께 준비하세요.")
         if not 0 < startup_timeout <= 20:
             raise ValueError("Invalid startup timeout")
         self.startup_timeout = startup_timeout
@@ -83,9 +86,12 @@ class DesktopHost:
                 "build_id": self.state["build_id"], "backend_mode": self.state["backend_mode"],
                 "backend_port": self.state["backend_port"], "ui_port": self.state["ui_port"],
                 "backend_connected": self.backend_connected,
-                "remote_connections_stop_with_app": self.state["backend_mode"] == "owned_8765",
+                "remote_connections_stop_with_app": self.tunnel is not None or self.state["backend_mode"] == "owned_8765",
                 "banners": list(self.banner), "logs": str(self.folder / "logs"),
-                "sessions": len(self.sessions.sessions), "tunnel_checked": False,
+                "sessions": len(self.sessions.sessions), "tunnel_checked": self.tunnel is not None,
+                "tunnel_ready": bool(self.tunnel and self.tunnel.ready),
+                "shared_execution": self.managed is not None,
+                "connection_transfer_available": self.connection_action is not None,
                 "keys_configured": {"openalex": bool(self.settings.openalex_api_key),
                                     "semantic_scholar": bool(self.settings.semantic_scholar_api_key),
                                     "kci": bool(self.settings.kci_api_key),
@@ -94,6 +100,8 @@ class DesktopHost:
                 "browser_rendering": self.settings.browser}
 
     def shutdown(self):
+        if self.managed:
+            self.managed.block()
         self.stop_event.set()
 
     async def _start_backend(self):
@@ -101,13 +109,21 @@ class DesktopHost:
         from ..server import TOOL_NAMES, create_http_app
         from ..service import CrawlerService
         self.version = __version__
-        try:
-            remote_token = self.settings.require_http_token()
-            configured = remote_token.isascii() and all(33 <= ord(c) <= 126 for c in remote_token)
-        except ValueError:
-            configured = False
+        if self.managed:
+            configured = True
+        else:
+            try:
+                remote_token = self.settings.require_http_token()
+                configured = remote_token.isascii() and all(33 <= ord(c) <= 126 for c in remote_token)
+            except ValueError:
+                configured = False
         port = self.backend_port if configured and self.settings.app_mcp != "off" else 0
         active = self.settings if configured else replace(self.settings, bearer_token=secrets.token_urlsafe(48))
+        if self.managed:
+            # This token belongs only to this guarded server and its owned child.
+            # Never attach a managed tunnel to an unfenced external backend.
+            port = self.backend_port
+            active = replace(self.settings, bearer_token=secrets.token_urlsafe(48))
         if not configured:
             # An invalid placeholder is never an authentication credential and
             # must not make every occurrence of a one-letter placeholder fail.
@@ -117,6 +133,8 @@ class DesktopHost:
         try:
             listener = reserve_socket(port)
         except OSError:
+            if self.managed:
+                raise ValueError("기존 서버가 앱의 주소를 사용 중입니다. 기존 수동 서버와 터널을 정상 종료한 뒤 앱을 다시 여세요.") from None
             if port and await verify_backend(port, wanted):
                 self.state.update(backend_port=port, backend_mode="reused")
                 self.banner.append("신원을 확인한 기존 서버를 사용합니다. 앱을 종료해도 이 서버는 유지됩니다.")
@@ -128,12 +146,12 @@ class DesktopHost:
         self.sockets.append(listener)
         mode = "owned_8765" if actual_port == 8765 else "owned_ephemeral"
         self.state.update(backend_port=actual_port, backend_mode=mode)
-        if not configured or self.settings.app_mcp == "off":
+        if not self.managed and (not configured or self.settings.app_mcp == "off"):
             self.banner.append("앱 전용 서버로 시작했습니다. 터널용 서버는 시작하지 않았습니다.")
         service = (self.service_factory(active) if self.service_factory
                    else CrawlerService(active, allow_local_files=False))
         self.owned_service = service
-        app = create_http_app(active, service)
+        app = create_http_app(active, service, admission=self.managed.gate if self.managed else None)
         self._serve(app, listener)
         return active
 
@@ -153,11 +171,22 @@ class DesktopHost:
 
         self.tasks.append(asyncio.create_task(managed_serve()))
 
+    async def _local_action(self, operation, body):
+        if operation == "connection_export" and self.connection_action:
+            return await self.connection_action(operation, body)
+        action = LocalActions(self.settings, self.folder / "logs")
+        if operation == "inbox_parse" and self.managed:
+            async with self.managed.gate.admitted():
+                return await action(operation, body)
+        return await action(operation, body)
+
     async def run(self):
-        deadline = time.monotonic() + self.startup_timeout
         try:
             self._save_state()
             self.logger.info("host_starting")
+            if self.managed:
+                await self.managed.acquire()
+            deadline = time.monotonic() + self.startup_timeout
             active = await asyncio.wait_for(self._start_backend(), self.startup_timeout)
             try:
                 ui = reserve_socket(self.ui_port)
@@ -174,7 +203,7 @@ class DesktopHost:
             app = create_ui_app(port=self.state["ui_port"], state=self.state, control_key=self.key,
                                 sessions=self.sessions, proxy=self.proxy, get_status=self.status,
                                 shutdown=self.shutdown,
-                                local_action=LocalActions(self.settings, self.folder / "logs"))
+                                local_action=self._local_action)
             self._serve(app, ui)
             while True:
                 if time.monotonic() >= deadline:
@@ -188,6 +217,9 @@ class DesktopHost:
                             and await verify_backend(self.state["backend_port"], identity)):
                         break
                 await asyncio.sleep(0.05)
+            if self.tunnel:
+                await self.tunnel.start(active.bearer_token, self.state["backend_port"])
+                await self.managed.verify()
             self.state["state"] = "ready"
             self._save_state()
             self.logger.info("host_ready mode=%s", self.state["backend_mode"])
@@ -204,38 +236,63 @@ class DesktopHost:
                     self.logger.warning("browser_open_failed")
                     if self.notify:
                         self.notify("브라우저를 열지 못했습니다", "앱은 준비됐습니다. 다음 주소를 복사해 여세요:\n" + url)
+            checked_at = time.monotonic()
             while not self.stop_event.is_set():
                 if any(task.done() for task in self.tasks):
                     raise OSError("앱 서버가 예기치 않게 종료됐습니다.")
+                if self.tunnel and not self.tunnel.is_running():
+                    raise OSError("앱의 원격 연결이 종료됐습니다.")
+                if self.managed and time.monotonic() - checked_at >= 10:
+                    await self.managed.verify()
+                    checked_at = time.monotonic()
                 try:
                     await asyncio.wait_for(self.stop_event.wait(), 0.25)
                 except TimeoutError:
                     pass
         finally:
+            quiesced = True
+            if self.managed:
+                self.managed.block()
             self.state["state"] = "stopping"
             try:
                 self._save_state()
             except OSError:
                 self.logger.warning("stopping_state_write_failed")
+            if self.tunnel:
+                try:
+                    quiesced = await self.tunnel.stop()
+                except Exception:
+                    quiesced = False
+                    self.logger.warning("managed_tunnel_stop_unconfirmed")
             for server in self.servers:
                 server.should_exit = True
             if self.tasks:
                 try:
                     await asyncio.wait_for(asyncio.gather(*self.tasks, return_exceptions=True), 12)
                 except TimeoutError:
+                    quiesced = False
                     self.logger.warning("server_shutdown_timeout")
             if self.proxy:
                 try:
                     await self.proxy.aclose()
                 except Exception:
+                    quiesced = False
                     self.logger.warning("proxy_close_failed")
             if self.owned_service:
                 try:
                     await self.owned_service.aclose()
                 except Exception:
+                    quiesced = False
                     self.logger.warning("owned_service_close_failed")
             for listener in self.sockets:
                 listener.close()
+            if self.managed:
+                try:
+                    released = await self.managed.finish(quiesced=quiesced)
+                    if not released:
+                        self.logger.warning("shared_ownership_retained_for_recovery")
+                except Exception:
+                    self.logger.warning("shared_ownership_release_unconfirmed")
             self.state["state"] = "stopped"
             try:
                 self._save_state()

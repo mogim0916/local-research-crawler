@@ -1,8 +1,9 @@
-CREATE TABLE runtime_slot (
-  slot TEXT PRIMARY KEY NOT NULL CHECK (slot='crawler'),
-  owner_id TEXT,
-  proof_hash TEXT,
-  device_label TEXT,
-  generation INTEGER NOT NULL DEFAULT 0,
-  acquired_at TEXT
+CREATE TABLE `runtime_slot` (
+	`slot` text PRIMARY KEY NOT NULL,
+	`owner_id` text,
+	`proof_hash` text,
+	`device_label` text,
+	`generation` integer DEFAULT 0 NOT NULL,
+	`acquired_at` text,
+	CONSTRAINT "crawler_slot" CHECK("runtime_slot"."slot" = 'crawler')
 );

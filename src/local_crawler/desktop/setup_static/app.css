@@ -1,0 +1,18 @@
+:root { color-scheme: light; font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; font-size: 17px; color: #203449; background: #eff5fb; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 36px 20px; line-height: 1.75; }
+main { max-width: 760px; margin: 0 auto; padding: 32px; background: #fff; border: 1px solid #cddbeb; border-radius: 20px; box-shadow: 0 12px 38px #24486b12; }
+h1 { font-size: 1.8rem; line-height: 1.4; margin: 8px 0 20px; }
+.eyebrow { color: #346695; font-weight: 700; margin: 0; }
+.notice { background: #edf5ff; padding: 18px; border-radius: 12px; }
+label { display: block; font-weight: 700; margin: 24px 0 8px; }
+input { width: 100%; padding: 12px; font: inherit; border: 1px solid #91a9c2; border-radius: 9px; background: #fff; }
+input::file-selector-button { padding: 8px 12px; margin-right: 12px; font: inherit; border: 1px solid #91a9c2; border-radius: 6px; background: #edf5ff; }
+button { padding: 12px 18px; min-height: 48px; border: 1px solid #255d94; border-radius: 9px; color: #fff; background: #255d94; font: inherit; font-weight: 700; cursor: pointer; }
+button.secondary { background: #fff; color: #255d94; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 3px solid #e4a7c5; outline-offset: 3px; }
+.hint { color: #526b80; margin-top: 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+#message { min-height: 2em; overflow-wrap: anywhere; }
+@media (max-width: 520px) { body { padding: 16px 12px; } main { padding: 22px 18px; } h1 { font-size: 1.5rem; } .actions button { width: 100%; } }

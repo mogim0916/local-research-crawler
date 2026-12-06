@@ -50,7 +50,16 @@
       <section id="pane-archive" class="pane" hidden>
         <p class="eyebrow">YOUR LOCAL LIBRARY</p><h1>모아 둔 자료를 다시 만나요</h1><p class="intro">단어 검색 후 접두 일치를 보완합니다. 긴 본문은 다음 구간·쪽·장으로 이어 읽을 수 있습니다.</p><form id="archive-form"><label for="archive-query">보관함 검색어</label><div class="searchline"><input id="archive-query" required maxlength="500"><button>보관함 찾기</button></div></form>
       </section>
-      <section id="pane-status" class="pane" hidden><p class="eyebrow">LOCAL &amp; CONNECTED</p><h1>앱 상태</h1><div id="status-card" class="subcard"></div><div class="row"><button id="refresh-status" class="secondary">상태 새로고침</button><button id="open-logs" class="quiet">로그 폴더 열기</button></div></section>
+      <section id="pane-status" class="pane" hidden><p class="eyebrow">LOCAL &amp; CONNECTED</p><h1>앱 상태</h1><div id="status-card" class="subcard"></div><div class="row"><button id="refresh-status" class="secondary">상태 새로고침</button><button id="open-logs" class="quiet">로그 폴더 열기</button></div>
+        <form id="connection-export-form" class="subcard" hidden>
+          <h2>다른 Windows PC에서 사용하기</h2>
+          <p>연결 설정을 암호화한 파일로 내려받습니다. 새 PC에 앱을 설치하고 이 파일을 가져오세요. 보관함과 이 PC의 신원은 포함하지 않습니다.</p>
+          <label for="connection-password">파일을 보호할 암호 (12자 이상)</label>
+          <input id="connection-password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
+          <button type="submit">암호화된 연결 설정 내려받기</button>
+          <p class="small">연결 키가 포함된 개인 파일입니다. 암호와 함께 안전하게 보관하세요. PC를 바꾸기 전에는 현재 앱을 종료하세요.</p>
+        </form>
+      </section>
       <div id="activity" role="status" aria-live="polite"></div><div id="error" role="alert" hidden></div>
       <section id="results" aria-label="연구 결과" aria-live="polite"></section>
       <footer>이 창을 닫아도 서버는 계속 실행됩니다. 멈추려면 <strong>앱 종료</strong>를 사용하세요.</footer>

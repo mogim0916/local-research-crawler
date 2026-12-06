@@ -20,13 +20,17 @@ def _notify(title, text, *, gui):
 
 
 def parser():
+    from .packaging import default_workspace, is_frozen
     class AppParser(argparse.ArgumentParser):
         def error(self, message):
             raise ValueError(message)
     value = AppParser(description="로컬 연구 크롤러 앱")
     value.add_argument("action", nargs="?", default="launch",
                        choices=("launch", "stop", "status", "install-shortcuts", "uninstall-shortcuts"))
-    value.add_argument("--project-dir", type=Path, default=Path.cwd())
+    value.add_argument("--project-dir", type=Path,
+                       default=default_workspace() if is_frozen() else Path.cwd())
+    value.add_argument("--managed", action="store_true", default=is_frozen(),
+                       help="비공개 공유 실행 권한과 앱이 소유한 터널 사용")
     value.add_argument("--state-dir", type=Path, help="검사 또는 별도 설치의 상태 폴더")
     value.add_argument("--ui-port", type=int)
     value.add_argument("--backend-port", type=int, default=8765)
@@ -52,10 +56,39 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
             try:
                 logger, redactor = configure_logging(folder / "logs", settings, redactor=redactor)
                 key = write_control_key(folder)
+                manager = tunnel = connection_action = None
+                if args.managed:
+                    from .connection import ConnectionActions, managed_paths
+                    from .managed import ManagedExecution
+                    from .profile import PrivateProfileStore
+                    from .tunnel import ManagedTunnel
+                    private, _ = managed_paths()
+                    store = PrivateProfileStore(private)
+                    connection = store.load_settings()
+                    if connection is None:
+                        from .setup_host import SetupHost
+                        setup = SetupHost(settings, folder, key, logger, redactor, store,
+                                          ui_port=args.ui_port, open_mode=args.open_mode,
+                                          bootstrap_out=args.bootstrap_out,
+                                          notify=lambda title, text: _notify(title, text, gui=gui))
+                        if not await setup.run():
+                            return 0
+                        connection = store.load_settings()
+                        if connection is None:
+                            raise ValueError("연결 설정을 확인할 수 없습니다.")
+                        key = write_control_key(folder)
+                    for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
+                                   connection.tunnel_api_key):
+                        redactor.add(secret)
+                    # A neutral label avoids uploading the user's Windows name.
+                    manager = ManagedExecution(store, connection, "크롤러 PC")
+                    tunnel = ManagedTunnel(connection, folder)
+                    connection_action = ConnectionActions(connection)
                 host = DesktopHost(
                     settings, folder, key, logger, redactor, ui_port=args.ui_port,
                     backend_port=args.backend_port, open_mode=args.open_mode,
                     bootstrap_out=args.bootstrap_out,
+                    managed=manager, tunnel=tunnel, connection_action=connection_action,
                     notify=lambda title, text: _notify(title, text, gui=gui))
                 await host.run()
                 return 0
@@ -98,6 +131,9 @@ def main(argv=None) -> int:
         if (args.ui_port is not None and not 0 <= args.ui_port <= 65535
                 or not 0 <= args.backend_port <= 65535):
             raise ValueError("포트는 0부터 65535 사이여야 합니다.")
+        from .packaging import is_frozen
+        if is_frozen() and args.action == "launch":
+            args.project_dir.mkdir(parents=True, exist_ok=True)
         project = args.project_dir.resolve(strict=True)
         if not project.is_dir():
             raise ValueError("프로젝트 폴더를 확인하세요.")
@@ -114,7 +150,13 @@ def main(argv=None) -> int:
                                       uninstall=args.action == "uninstall-shortcuts")
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        folder = runtime_directory(settings.db_path, args.state_dir)
+        if args.managed:
+            if args.state_dir is not None:
+                raise ValueError("공유 실행은 이 PC의 고정된 사용자별 앱 상태 폴더를 사용합니다.")
+            from .connection import managed_paths
+            _, folder = managed_paths()
+        else:
+            folder = runtime_directory(settings.db_path, args.state_dir)
         logger, redactor = configure_logging(folder / "logs", settings, role="launcher",
                                              redirect_stdout=missing_stdout, redirect_stderr=missing_stderr)
         lock = InstanceLock(folder)

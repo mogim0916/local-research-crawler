@@ -114,13 +114,13 @@ class _UIBoundary:
 
 
 def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessions,
-                  proxy, get_status, shutdown, local_action=None) -> FastAPI:
+                  proxy, get_status, shutdown, local_action=None, assets_root=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_UIBoundary, port=port)
     control = ControlRequests(control_key)
     total = asyncio.Semaphore(6)
     per_session: dict[str, asyncio.Semaphore] = {}
-    assets = Path(__file__).parent / "static"
+    assets = Path(assets_root) if assets_root is not None else Path(__file__).parent / "static"
 
     async def object_body(request):
         try:
@@ -226,11 +226,13 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
                 if operation == "shutdown":
                     if set(body) - {"confirm_remote_disconnect"}:
                         raise ProxyError("잘못된 종료 요청입니다.", 422)
-                    if state.get("backend_mode") == "owned_8765" and body.get("confirm_remote_disconnect") is not True:
+                    remote_stops = get_status().get("remote_connections_stop_with_app",
+                                                   state.get("backend_mode") == "owned_8765")
+                    if remote_stops and body.get("confirm_remote_disconnect") is not True:
                         raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
                     shutdown()
                     return {"status": "stopping"}
-                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox"}:
+                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox", "connection_export"}:
                     return await local_action(operation, body)
                 result, status = await proxy.call(operation, body)
                 return JSONResponse(result, status_code=status)

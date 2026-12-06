@@ -67,6 +67,8 @@ def run_self_test():
             require(bool(json.loads(root.joinpath(name).read_text(encoding="utf-8"))), name)
         for name in ("desktop/static/index.html", "desktop/static/app.js", "desktop/static/app.css", "desktop/assets/app.ico"):
             require(bool(root.joinpath(name).read_bytes()), name)
+        for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
+            require(bool(root.joinpath(name).read_bytes()), name)
         require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
@@ -86,6 +88,14 @@ def run_self_test():
         require(not is_frozen() or sys.flags.utf8_mode == 1, "utf8")
         runtime_id = build_id()
         require(len(runtime_id) == 64, "build_identity")
+        from .profile import ConnectionSettings, export_activation, import_activation
+        connection = ConnectionSettings("https://synthetic.example.invalid", "s" * 40, "a" * 40,
+                                        "tunnel_" + "b" * 32, "t" * 40)
+        require(import_activation(export_activation(connection, "synthetic-test-password"),
+                                  "synthetic-test-password") == connection, "activation_crypto")
+        if is_frozen():
+            from .tunnel import bundled_runtime, verify_runtime
+            require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
     require(not network, "network_disabled")
     return {"status": "passed", "version": __version__, "frozen": is_frozen(),
             "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,

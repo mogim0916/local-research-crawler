@@ -21,6 +21,10 @@ Claude Code Opus 5.5 / xhigh가 계획·검토, Codex가 구현·실행을 맡�
 
 ## 보존과 현재 근거
 
+- 격리 초안은 버전별 설치·frozen 바로가기·DPAPI/AES-GCM 연결 이전·first-run 설정 화면·관리 서버/자식 프로세스 수명주기까지 연결했다. 합성 HTTP 조정 서비스와 실제 Windows DPAPI·loopback을 사용한 설정→서버→중복 아이콘→종료/반납 통합 검사도 통과했다. 실제 공유 서비스·터널 호출이나 다른 PC 검사가 아니다.
+- 배포 후보03(`9626af7`)은 실제 EXE의 오프라인 18개 검사와 빌드 사용자 경로 검사(hit 0)를 통과했다. 정확한 비밀값 입력은 0개였다. 이 후보는 당시 정상 실행 entry가 차단된 검사본이며, 뒤의 관리 실행 코드와 다르다. 새 후보는 별도 빌드·검사한다.
+- [새 PC 사용 안내](WINDOWS_INSTALL.md), `services/pc-lock-coordinator/`의 공유 서비스와 schema-only migration, `desktop/managed.py`·`profile.py`·`owned_process.py`의 수명주기·보호 초안은 후속 Claude 계획 확인 대상이다.
+
 - 기존 8765/PID 7636·터널·운영 `.env`/`.venv`·DB·inbox·수집/검토 원문은 보호한다. 새 작업에는 격리 포트와 합성 DB를 사용한다.
 - 공식 tunnel-client 0.0.21은 같은 ID의 active-active 폴링을 지원하며 전역 잠금을 제공하지 않는다. 로컬 mutex·같은 ID·확인 후 시작하는 health 조회·동기화 폴더를 전역 잠금으로 표시하지 않는다.
 - 초안·실패·수정·검사·패키지 근거는 `tmp/web-app-expansion-20261206/windows-portable/`에 보존한다. 최신 실행 상태는 [CURRENT_STATE](CURRENT_STATE.md), 사용자 의도는 [기록](SESSION_RECORD_20261206.md)과 [의도 목록](SESSION_INTENTS_20261206.json)으로 확인한다. 이전 2,820개 통과나 CI #79를 새 범위 전체의 검증으로 쓰지 않는다.

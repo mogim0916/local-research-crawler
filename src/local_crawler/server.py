@@ -356,7 +356,7 @@ class ResourcesInput(Input):
     limit: int = Field(default=50, ge=1, le=100)
 
 
-def create_http_app(settings: Settings, service: CrawlerService | None = None) -> FastAPI:
+def create_http_app(settings: Settings, service: CrawlerService | None = None, *, admission=None) -> FastAPI:
     token = settings.require_http_token()
     service = service or CrawlerService(settings, allow_local_files=False)
     # Caller-injected services must also obey HTTP's local-file boundary.
@@ -371,6 +371,9 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     app = FastAPI(title="Local Research Crawler", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(HTTPBearer())])
     identity = BackendIdentity(token, settings.db_path, TOOL_NAMES, settings=settings)
+    if admission is not None:
+        from .desktop.managed import OwnershipMiddleware
+        app.add_middleware(OwnershipMiddleware, gate=admission)
     app.add_middleware(TokenMiddleware, token=token, identity=identity)
     app.state.backend_identity = identity
 
