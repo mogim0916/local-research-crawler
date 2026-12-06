@@ -1618,9 +1618,10 @@ class CrawlerService:
 
     async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
                          max_depth: int = 2) -> dict:
-        """Collect a bounded documentation subtree, honoring robots and inspecting one sitemap.
+        """Collect a bounded subtree, honoring robots and a one-level sitemap index.
 
         Returns source titles and excerpts; full text stays in the local archive.
+        sitemap_discovery reports discovery errors/limits separately from saved pages.
         """
         if not 1 <= max_pages <= 50 or not 0 <= max_depth <= 5:
             raise ValueError("max_pages must be 1..50 and max_depth 0..5.")
@@ -1633,6 +1634,7 @@ class CrawlerService:
         visited: set[str] = set()
         results: list[dict] = []
         warnings: list[str] = []
+        sitemap_discovery = None
         if max_depth > 0:
             parts = urlsplit(root)
             sitemap = urlunsplit((parts.scheme, parts.netloc, "/sitemap.xml", "", ""))
@@ -1672,9 +1674,13 @@ class CrawlerService:
                         if candidate not in queued and depth <= max_depth and len(queued) < max_pages * 10:
                             heapq.heappush(queue, (depth, candidate))
                             queued[candidate] = depth
-                    warnings.extend(found.get("warnings", []))
+                    sitemap_discovery = {"truncated": bool(found.get("truncated")),
+                                         **found.get("discovery", {})}
                     warnings.extend("Sitemap discovery: " + str(error.get("status", "unavailable"))
-                                    for error in found.get("errors", []))
+                                    for error in sitemap_discovery.get("errors", []))
+                    if sitemap_discovery["truncated"]:
+                        warnings.append("Sitemap discovery truncated: " + ", ".join(
+                            sitemap_discovery.get("limits_reached", []) or ["discovery_limit"]))
                 else:
                     warnings.append("Unsupported sitemap format; following page links instead.")
             except Exception as exc:
@@ -1700,4 +1706,5 @@ class CrawlerService:
             except Exception as exc:
                 results.append({"url": current, "error": str(exc)})
         return {"results": results, "warnings": warnings, "attempted": len(visited),
-                "saved": sum("error" not in r for r in results)}
+                "saved": sum("error" not in r for r in results),
+                **({"sitemap_discovery": sitemap_discovery} if sitemap_discovery is not None else {})}
