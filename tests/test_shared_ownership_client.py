@@ -49,6 +49,18 @@ async def test_busy_never_grants_permission_or_echoes_remote_text():
         assert KEY not in str(error.value) and not lease.owned
 
 
+@pytest.mark.parametrize("label,shown", [("크롤러 PC-ab12", True), (KEY, False),
+                                        ("크롤러 PC-ab12\n" + KEY, False)])
+async def test_busy_displays_only_the_generated_public_device_label(label, shown):
+    lease, client = controller(lambda request: httpx.Response(409, json={
+        "error": "in_use", "holder": {"device_label": label}}))
+    async with client:
+        with pytest.raises(OwnershipBusy) as error:
+            await lease.claim()
+        assert ("크롤러 PC-ab12" in str(error.value)) is shown
+        assert KEY not in str(error.value)
+
+
 async def test_redirect_never_receives_credentials():
     seen = []
     def handler(request):
@@ -62,7 +74,7 @@ async def test_redirect_never_receives_credentials():
 
 
 @pytest.mark.parametrize("failure", ["network", "wrong_generation", "lost", "huge"])
-async def test_uncertain_verification_revokes_local_permission(failure):
+async def test_only_confirmed_verification_loss_revokes_local_permission(failure):
     calls = 0
     def handler(request):
         nonlocal calls
@@ -73,17 +85,25 @@ async def test_uncertain_verification_revokes_local_permission(failure):
             raise httpx.ReadTimeout("synthetic", request=request)
         if failure == "huge":
             return httpx.Response(200, content=json.dumps({"status": "owned", "noise": "x" * 20000}).encode())
-        return httpx.Response(409 if failure == "lost" else 200,
+        if failure == "lost":
+            return httpx.Response(409, json={"error": "not_owned"})
+        return httpx.Response(200,
                               json={"status": "owned", "generation": 2, "automatic_takeover": False})
     lease, client = controller(handler)
     async with client:
         await lease.claim()
         with pytest.raises((OwnershipLost, OwnershipUnavailable)):
             await lease.verify()
-        assert not lease.owned
-        with pytest.raises(OwnershipLost):
-            await lease.verify()
-        assert calls == 2
+        if failure in {"lost", "wrong_generation"}:
+            assert not lease.owned
+            with pytest.raises(OwnershipLost):
+                await lease.verify()
+            assert calls == 2
+        else:
+            assert lease.owned
+            with pytest.raises(OwnershipUnavailable):
+                await lease.verify()
+            assert calls == 3
 
 
 async def test_lost_claim_response_has_no_implicit_retry_or_permission():

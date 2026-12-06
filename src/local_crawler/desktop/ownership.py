@@ -21,6 +21,20 @@ class OwnershipLost(ValueError):
     pass
 
 
+class OwnershipAuthenticationRejected(OwnershipLost):
+    """An explicit HTTP 401/403, eligible for credential repair."""
+
+
+class OwnershipResponseUnclear(OwnershipUnavailable):
+    """Protocol/platform response that cannot establish ownership or auth failure."""
+
+
+def _unclear():
+    return OwnershipResponseUnclear(
+        "공유 잠금 응답 형식을 확인할 수 없습니다. 앱을 다시 시도하고, 계속되면 "
+        "앱을 종료한 뒤 'repair-connection' 실행으로 연결 설정을 복구하세요.")
+
+
 def _credential(value):
     return isinstance(value, str) and 32 <= len(value) <= 4096 and all(33 <= ord(c) <= 126 for c in value)
 
@@ -73,18 +87,25 @@ class SharedOwnership:
                 async with self._client.stream("POST", self._origin + "/api/lock/" + action,
                                                headers=self._headers, json=body,
                                                follow_redirects=False) as response:
+                    if response.status_code in {401, 403}:
+                        raise OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다. 연결 설정을 복구하세요.")
+                    if 300 <= response.status_code < 400:
+                        raise _unclear()
                     if response.status_code not in {200, 409}:
-                        raise OwnershipUnavailable("공유 잠금을 확인할 수 없습니다. 연결 설정을 확인하세요.")
+                        raise OwnershipUnavailable("공유 잠금을 일시적으로 확인할 수 없습니다. 잠시 뒤 다시 시도하세요.")
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
                         data.extend(chunk)
                         if len(data) > 16384:
-                            raise OwnershipUnavailable("공유 잠금 응답을 확인할 수 없습니다.")
-                    value = json.loads(data)
+                            raise _unclear()
+                    try:
+                        value = json.loads(data)
+                    except (ValueError, UnicodeError, RecursionError):
+                        raise _unclear() from None
                     if not isinstance(value, dict):
-                        raise OwnershipUnavailable("공유 잠금 응답을 확인할 수 없습니다.")
+                        raise _unclear()
                     return response.status_code, value
-        except OwnershipUnavailable:
+        except (OwnershipUnavailable, OwnershipLost):
             raise
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError):
             raise OwnershipUnavailable("공유 잠금 서비스에 연결할 수 없습니다.") from None
@@ -98,11 +119,15 @@ class SharedOwnership:
             status, result = await self._request("claim", {
                 "owner_id": self._owner, "proof": self._proof, "device_label": self._label})
             if status == 409:
+                holder = result.get("holder")
+                label = holder.get("device_label") if isinstance(holder, dict) else None
+                if isinstance(label, str) and re.fullmatch(r"크롤러 PC-[0-9a-f]{4}", label):
+                    raise OwnershipBusy(f"{label}에서 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요.")
                 raise OwnershipBusy("다른 컴퓨터가 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요.")
             generation = result.get("generation")
             if (result.get("status") != "owned" or type(generation) is not int
                     or not 0 < generation <= 2**53 - 1 or result.get("automatic_takeover") is not False):
-                raise OwnershipUnavailable("공유 잠금 응답을 확인할 수 없습니다.")
+                raise _unclear()
             self._generation, self._valid = generation, True
             return {"generation": generation, "owned": True}
 
@@ -112,13 +137,17 @@ class SharedOwnership:
         expected_generation = self._generation
         try:
             status, result = await self._request("verify", self._body())
+            if not self.owned or self._generation != expected_generation:
+                raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
+            if status == 409 and result.get("error") == "not_owned":
+                raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
             if (status != 200 or result.get("status") != "owned"
                     or type(result.get("generation")) is not int
-                    or result["generation"] != expected_generation
-                    or not self.owned or self._generation != expected_generation
                     or result.get("automatic_takeover") is not False):
+                raise _unclear()
+            if result["generation"] != expected_generation:
                 raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
-        except (OwnershipUnavailable, OwnershipLost, asyncio.CancelledError):
+        except OwnershipLost:
             self._valid = False
             raise
         return True

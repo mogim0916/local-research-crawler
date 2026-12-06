@@ -11,34 +11,55 @@ from dataclasses import replace
 
 from fastapi.responses import JSONResponse
 
-from .ownership import OwnershipLost, SharedOwnership
+from .ownership import OwnershipLost, OwnershipResponseUnclear, OwnershipUnavailable, SharedOwnership
 
 
 class AdmissionGate:
     def __init__(self, ownership):
         self.ownership = ownership
         self.accepting = False
+        self._blocked = False
+        self.verification_state = "pending"
         self.active = 0
         self._empty = asyncio.Event()
         self._empty.set()
 
     def open(self):
-        if not self.ownership.owned:
+        if self._blocked or not self.ownership.owned:
             raise OwnershipLost("이 컴퓨터의 실행 권한을 확인할 수 없습니다.")
         self.accepting = True
+        self.verification_state = "verified"
 
     def block(self):
         self.accepting = False
+        self._blocked = True
+        self.verification_state = "blocked"
+
+    async def verify(self):
+        if not self.accepting:
+            raise OwnershipLost("앱이 새 작업을 받지 않고 있습니다.")
+        try:
+            await self.ownership.verify()
+        except OwnershipLost:
+            self.block()
+            raise
+        except OwnershipUnavailable as exc:
+            if self.accepting:
+                self.verification_state = ("response_unclear" if isinstance(exc, OwnershipResponseUnclear)
+                                           else "unavailable")
+            raise
+        # Cancellation does not grant admission or revoke a valid owner. Stop
+        # and release are terminal even when an earlier verification succeeds.
+        if not self.accepting or not self.ownership.owned:
+            raise OwnershipLost("앱이 새 작업을 받지 않고 있습니다.")
+        self.verification_state = "verified"
+        return True
 
     @asynccontextmanager
     async def admitted(self):
         if not self.accepting:
             raise OwnershipLost("앱이 새 작업을 받지 않고 있습니다.")
-        try:
-            await self.ownership.verify()
-        except BaseException:
-            self.block()
-            raise
+        await self.verify()
         # Stop may have started while the modifying verification was in flight.
         if not self.accepting or not self.ownership.owned:
             raise OwnershipLost("앱이 새 작업을 받지 않고 있습니다.")
@@ -74,10 +95,10 @@ class OwnershipMiddleware:
             async with self.gate.admitted():
                 entered = True
                 await self.app(scope, receive, send)
-        except (ValueError, TimeoutError):
+        except (OwnershipLost, OwnershipUnavailable):
             if entered:
                 raise  # Do not send a second response after application output.
-            await JSONResponse({"error": "이 컴퓨터의 실행 권한을 확인할 수 없습니다. 앱을 다시 열어주세요."},
+            await JSONResponse({"error": "실행 권한을 확인하지 못해 이 요청을 받지 않았습니다. 앱 상태를 확인하세요."},
                                status_code=503, headers={"Cache-Control": "no-store"})(scope, receive, send)
 
 
@@ -95,6 +116,8 @@ class ManagedExecution:
             raise ValueError("앱 실행 권한은 한 번만 준비합니다.")
         # Persist first: a response can be lost after the coordinator committed.
         self.state = self.store.prepare_claim()
+        if self.label == "크롤러 PC":
+            self.label += "-" + self.state.owner_id[:4]
         self.ownership = self.factory(
             self.settings.coordinator_origin, self.settings.coordinator_service_token,
             self.settings.coordinator_api_key, self.state.owner_id, self.state.proof, self.label)
@@ -109,11 +132,7 @@ class ManagedExecution:
     async def verify(self):
         if self.gate is None or not self.gate.accepting:
             raise OwnershipLost("앱이 실행 권한을 다시 확인해야 합니다.")
-        try:
-            return await self.ownership.verify()
-        except BaseException:
-            self.gate.block()
-            raise
+        return await self.gate.verify()
 
     def block(self):
         if self.gate is not None:

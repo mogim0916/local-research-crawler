@@ -61,7 +61,8 @@ def test_installs_program_only_and_executable_links(roots):
         assert actual["target"] == str(installed / EXECUTABLE)
         assert actual["icon"] == actual["target"]
         assert actual["arguments"] == subprocess.list2cmdline([
-            "stop" if index == 2 else "launch", "--project-dir", str(options["workspace"])])
+            ("launch", "launch", "stop", "repair-connection")[index],
+            "--project-dir", str(options["workspace"])])
         assert "-m " not in actual["arguments"]
         assert actual["description"].startswith("Local Research Crawler Frozen v1 ")
 
@@ -88,7 +89,7 @@ def test_repeat_and_installed_bundle_are_supported_without_data_changes(roots):
     assert not (source / ".env").exists()
 
 
-@pytest.mark.parametrize("collision_index", [0, 1, 2])
+@pytest.mark.parametrize("collision_index", [0, 1, 2, 3])
 def test_foreign_or_source_link_collision_preflights_every_destination(roots, collision_index):
     bundle, options = roots
     spec = frozen.frozen_shortcut_specs(bundle / EXECUTABLE, options["workspace"], "a" * 64,

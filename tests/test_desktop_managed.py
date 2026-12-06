@@ -43,7 +43,8 @@ class Owner:
     async def verify(self):
         self.events.append("verify")
         if self.failure:
-            self.owned = False
+            if isinstance(self.failure, OwnershipLost):
+                self.owned = False
             raise self.failure
         return True
 
@@ -87,7 +88,7 @@ async def test_claim_persisted_before_remote_and_release_after_draining():
     assert events[-2:] == ["clear_claim", "close"]
 
 
-async def test_uncertain_response_preserves_recovery_and_blocks_every_new_work():
+async def test_uncertain_response_preserves_gate_and_rechecks_every_new_work():
     owner = Owner([])
     owner.owned = True
     gate = AdmissionGate(owner)
@@ -96,11 +97,10 @@ async def test_uncertain_response_preserves_recovery_and_blocks_every_new_work()
     with pytest.raises(OwnershipUnavailable):
         async with gate.admitted():
             pytest.fail("Unverified work")
-    assert gate.active == 0 and not gate.accepting
+    assert gate.active == 0 and gate.accepting
     owner.failure = None
-    with pytest.raises(OwnershipLost):
-        async with gate.admitted():
-            pytest.fail("No automatic reopening")
+    async with gate.admitted():
+        assert gate.active == 1
 
 
 async def test_late_verify_after_stop_cannot_admit():
@@ -164,7 +164,9 @@ async def test_http_gate_is_inside_auth_and_failed_owner_cannot_use_rest(tmp_pat
             assert (await client.get("/health", headers=headers)).status_code == 200
             owner.failure = OwnershipUnavailable("synthetic outage")
             assert (await client.get("/health", headers=headers)).status_code == 503
-            assert gate.active == 0 and not gate.accepting
+            assert gate.active == 0 and gate.accepting
+            owner.failure = None
+            assert (await client.get("/health", headers=headers)).status_code == 200
     finally:
         await service.aclose()
 

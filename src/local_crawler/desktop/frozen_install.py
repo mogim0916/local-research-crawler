@@ -66,6 +66,7 @@ def frozen_shortcut_specs(executable: Path, workspace: Path, release_id: str, *,
         (desktop, "로컬 연구 크롤러.lnk", "launch"),
         (programs, "로컬 연구 크롤러/로컬 연구 크롤러.lnk", "launch"),
         (programs, "로컬 연구 크롤러/로컬 연구 크롤러 종료.lnk", "stop"),
+        (programs, "로컬 연구 크롤러/크롤러 연결 설정 복구.lnk", "repair-connection"),
     ):
         path = root / relative
         _safe_link(path, root)
@@ -84,6 +85,9 @@ def _previous_release(directory: Path, release_id: str):
     manifest and every program byte must still agree. No executable is run.
     """
     _plain(directory)
+    if not directory.is_dir():
+        raise ValueError("이 PC에는 기존 바로가기의 앱 버전이 없습니다. "
+                         "동기화되거나 남아 있는 기존 바로가기를 다른 이름으로 보관한 뒤 다시 설치하세요.")
     paths = _files(directory)
     manifest_path = paths.get(MANIFEST)
     if manifest_path is None or manifest_path.stat().st_size > 4 * 1024**2:

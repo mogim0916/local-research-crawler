@@ -26,7 +26,8 @@ def parser():
             raise ValueError(message)
     value = AppParser(description="로컬 연구 크롤러 앱")
     value.add_argument("action", nargs="?", default="launch",
-                       choices=("launch", "stop", "status", "install-shortcuts", "uninstall-shortcuts"))
+                       choices=("launch", "stop", "status", "repair-connection",
+                                "install-shortcuts", "uninstall-shortcuts"))
     value.add_argument("--project-dir", type=Path,
                        default=default_workspace() if is_frozen() else Path.cwd())
     value.add_argument("--managed", action="store_true", default=is_frozen(),
@@ -44,6 +45,21 @@ def parser():
     return value
 
 
+async def _run_host_with_windows_shutdown(host, args, logger):
+    watcher = None
+    if args.managed and os.name == "nt":
+        from .windows_shutdown import WindowsSessionShutdown
+        watcher = WindowsSessionShutdown(asyncio.get_running_loop()).register(
+            lambda request: host.shutdown(system_shutdown=True))
+    try:
+        await host.run()
+    finally:
+        if watcher is not None:
+            watcher.complete_shutdown()
+            if not await asyncio.to_thread(watcher.close, timeout=0.2):
+                logger.warning("windows_session_listener_cleanup_unconfirmed")
+
+
 async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     from .host import DesktopHost, bounded_browser_open
     from .identity import project_fingerprint
@@ -52,6 +68,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     # Shared startup includes coordinator/tunnel readiness as well as the UI.
     deadline = time.monotonic() + (100 if args.managed else 30)
     fp = project_fingerprint(settings.db_path)
+    repair = args.action == "repair-connection"
     while True:
         if lock.acquire():
             try:
@@ -68,10 +85,11 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         private, _ = managed_paths()
                         store = PrivateProfileStore(private)
                         connection = store.load_settings()
-                        if connection is None:
+                        if connection is None or repair:
                             setup = SetupHost(settings, folder, key, logger, redactor, store,
                                               ui_port=args.ui_port, open_mode=args.open_mode,
                                               bootstrap_out=args.bootstrap_out,
+                                              repair=repair,
                                               notify=lambda title, text: _notify(title, text, gui=gui))
                             if not await setup.run():
                                 return 0
@@ -79,6 +97,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                             if connection is None:
                                 raise ValueError("연결 설정을 확인할 수 없습니다.")
                             key = write_control_key(folder)
+                            repair = False
                         for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
                                        connection.tunnel_api_key):
                             redactor.add(secret)
@@ -92,11 +111,11 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         bootstrap_out=args.bootstrap_out,
                         managed=manager, tunnel=tunnel, connection_action=connection_action,
                         notify=lambda title, text: _notify(title, text, gui=gui))
-                    from .ownership import OwnershipUnavailable
+                    from .ownership import OwnershipAuthenticationRejected
                     try:
-                        await host.run()
+                        await _run_host_with_windows_shutdown(host, args, logger)
                         return 0
-                    except OwnershipUnavailable:
+                    except OwnershipAuthenticationRejected:
                         # Offer repair only when claim failed BEFORE any local
                         # backend/tunnel was started. Keep the fixed OS mutex and
                         # durable proof through user confirmation, import and retry.
@@ -118,6 +137,8 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         key = write_control_key(folder)
             finally:
                 lock.release()
+        if repair:
+            raise ValueError("연결 설정을 복구하려면 이 PC의 실행 중인 앱을 먼저 종료하세요.")
         try:
             reply = await native_request(folder, fp, "open", wait=min(1, max(0, deadline - time.monotonic())))
             if args.bootstrap_out:
@@ -147,6 +168,8 @@ def main(argv=None) -> int:
     logger = redactor = None
     try:
         args = parser().parse_args(argv)
+        if args.action == "repair-connection":
+            args.managed = True
         gui = gui and not args.no_dialogs and args.open_mode != "none"
         from ..config import Settings
         from .identity import project_fingerprint
@@ -156,7 +179,7 @@ def main(argv=None) -> int:
                 or not 0 <= args.backend_port <= 65535):
             raise ValueError("포트는 0부터 65535 사이여야 합니다.")
         from .packaging import is_frozen
-        if is_frozen() and args.action == "launch":
+        if is_frozen() and args.action in {"launch", "repair-connection"}:
             args.project_dir.mkdir(parents=True, exist_ok=True)
         project = args.project_dir.resolve(strict=True)
         if not project.is_dir():
@@ -184,7 +207,7 @@ def main(argv=None) -> int:
         logger, redactor = configure_logging(folder / "logs", settings, role="launcher",
                                              redirect_stdout=missing_stdout, redirect_stderr=missing_stderr)
         lock = InstanceLock(folder)
-        if args.action == "launch":
+        if args.action in {"launch", "repair-connection"}:
             return asyncio.run(_launch(args, settings, folder, lock, logger, redactor, gui=gui))
         if lock.acquire():
             lock.release()

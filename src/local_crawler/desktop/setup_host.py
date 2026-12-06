@@ -14,7 +14,7 @@ import time
 import httpx
 import uvicorn
 
-from .host import _OwnedServer, bounded_browser_open
+from .host import _OwnedServer, bounded_browser_open, notify_background
 from .identity import APP, build_id, project_fingerprint
 from .instance import atomic_json, process_created
 from .profile import import_activation
@@ -224,7 +224,8 @@ class SetupHost:
                 if not await asyncio.to_thread(self.browser_opener, url):
                     self.logger.warning("setup_browser_open_failed")
                     if self.notify:
-                        self.notify("설정 화면을 열지 못했습니다", "다음 주소를 복사해 여세요:\n" + url)
+                        notify_background(self.notify, "설정 화면을 열지 못했습니다",
+                                          "다음 주소를 복사해 여세요:\n" + url, self.logger)
             while not self.stop_event.is_set():
                 if any(task.done() for task in self.tasks):
                     raise OSError("설정 화면 서버가 예기치 않게 종료됐습니다.")
