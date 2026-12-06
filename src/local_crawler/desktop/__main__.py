@@ -49,7 +49,8 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     from .identity import project_fingerprint
     from .instance import atomic_json, native_request, write_control_key
     from .logs import configure_logging
-    deadline = time.monotonic() + 30
+    # Shared startup includes coordinator/tunnel readiness as well as the UI.
+    deadline = time.monotonic() + (100 if args.managed else 30)
     fp = project_fingerprint(settings.db_path)
     while True:
         if lock.acquire():

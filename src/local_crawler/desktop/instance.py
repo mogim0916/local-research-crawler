@@ -144,7 +144,8 @@ async def native_request(folder: Path, project_fp: str, action: str, *, wait: fl
     deadline = time.monotonic() + wait
     while True:
         saved = read_state(folder, project_fp)
-        if saved and saved[0]["state"] == "ready":
+        if saved and (saved[0]["state"] == "ready"
+                      or action in {"status", "stop"} and saved[0]["state"] == "starting"):
             state, key = saved
             challenge = nonce()
             base = f"http://127.0.0.1:{state['ui_port']}"

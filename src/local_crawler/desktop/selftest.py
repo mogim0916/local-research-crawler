@@ -5,7 +5,9 @@ from contextlib import ExitStack
 from importlib.resources import files
 from io import BytesIO
 import json
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory, gettempdir
 from unittest.mock import patch
 from zipfile import ZIP_STORED, ZipFile
 
@@ -41,6 +43,36 @@ def _epub():
     return output.getvalue()
 
 
+def _server_configurations(require):
+    """Load frozen dynamic protocols without serving, sockets, env or a real DB."""
+    from ..config import Settings
+    from ..server import TOOL_NAMES, create_http_app
+    from .session import Sessions
+    from .ui_app import create_ui_app
+    import uvicorn
+
+    async def empty(_self):
+        return {}
+
+    # This cannot read archives or perform research. It only lets the shipped
+    # FastAPI/FastMCP/Uvicorn configuration import its dynamic protocol classes.
+    service_type = type("OfflineConfigurationService", (), {name: empty for name in (*TOOL_NAMES, "aclose")})
+    with TemporaryDirectory(prefix="lrc-offline-selftest-") as temporary:
+        folder = Path(temporary).resolve()
+        if folder.parent != Path(gettempdir()).resolve():
+            raise ValueError("설치 검사의 임시 폴더를 확인할 수 없습니다.")
+        settings = Settings(db_path=folder / "never-opened.db", bearer_token="synthetic-selftest-token-" * 3)
+        backend = create_http_app(settings, service_type())
+        config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
+        config.load()
+        require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
+        ui = create_ui_app(port=12345, state={}, control_key=b"s" * 32, sessions=Sessions(),
+                           proxy=None, get_status=lambda: {}, shutdown=lambda: None)
+        config = uvicorn.Config(ui, log_config=None, access_log=False, proxy_headers=False)
+        config.load()
+        require(config.loaded and not list(folder.iterdir()), "uvicorn_ui_configuration")
+
+
 def run_self_test():
     checks, network = {}, []
     def require(condition, name):
@@ -70,6 +102,7 @@ def run_self_test():
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
         require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        _server_configurations(require)
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
         doc = Document()

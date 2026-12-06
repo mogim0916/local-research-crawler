@@ -24,6 +24,8 @@ Claude Code Opus 5.5 / xhigh가 계획·검토, Codex가 구현·실행을 맡�
 - 격리 초안은 버전별 설치·frozen 바로가기·DPAPI/AES-GCM 연결 이전·first-run 설정 화면·관리 서버/자식 프로세스 수명주기까지 연결했다. 합성 HTTP 조정 서비스와 실제 Windows DPAPI·loopback을 사용한 설정→서버→중복 아이콘→종료/반납 통합 검사도 통과했다. 실제 공유 서비스·터널 호출이나 다른 PC 검사가 아니다.
 - 배포 후보03(`9626af7`)은 실제 EXE의 오프라인 18개 검사와 빌드 사용자 경로 검사(hit 0)를 통과했다. 정확한 비밀값 입력은 0개였다. 이 후보는 당시 정상 실행 entry가 차단된 검사본이며, 뒤의 관리 실행 코드와 다르다. 새 후보는 별도 빌드·검사한다.
 - [새 PC 사용 안내](WINDOWS_INSTALL.md), `services/pc-lock-coordinator/`의 공유 서비스와 schema-only migration, `desktop/managed.py`·`profile.py`·`owned_process.py`의 수명주기·보호 초안은 후속 Claude 계획 확인 대상이다.
+- 긴 경로 복사·검증은 OS 정책을 바꾸지 않고 파일 I/O에만 Windows 확장 경로를 사용하도록 보완했다. 작업 폴더의 하위 downloads에 둔 공개 bundle도 비밀 설정을 읽지 않고 설치할 수 있다. 실행기·COM·외부 라이브러리의 임의 길이 경로까지 보장하지 않는다. 시작 중 상태/종료와 설정 저장 중 취소는 별도 재현 뒤 수정했다.
+- 첫 PC의 새 앱 키는 준비 helper가 생성해 DPAPI에만 저장하고, 서비스에는 SHA-256만 설정한다. 실제 원 키를 출력하지 않고도 게시 설정을 준비할 수 있다. 아직 실제 운영 키를 읽거나 보호 설정을 준비하지 않았다.
 
 - 기존 8765/PID 7636·터널·운영 `.env`/`.venv`·DB·inbox·수집/검토 원문은 보호한다. 새 작업에는 격리 포트와 합성 DB를 사용한다.
 - 공식 tunnel-client 0.0.21은 같은 ID의 active-active 폴링을 지원하며 전역 잠금을 제공하지 않는다. 로컬 mutex·같은 ID·확인 후 시작하는 health 조회·동기화 폴더를 전역 잠금으로 표시하지 않는다.

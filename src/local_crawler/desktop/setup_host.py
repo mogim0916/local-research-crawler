@@ -134,6 +134,7 @@ class SetupHost:
         self.browser_opener, self.notify = browser_opener, notify
         self.startup_timeout = startup_timeout
         self.sessions, self.stop_event = Sessions(), asyncio.Event()
+        self._cancelled = False
         self.proxy = SetupProxy(store)
         self.servers, self.tasks, self.sockets = [], [], []
         self.state = {"app": APP, "state": "starting", "pid": os.getpid(),
@@ -153,6 +154,12 @@ class SetupHost:
                 "configured": self.proxy.configured, "sessions": len(self.sessions.sessions)}
 
     def shutdown(self):
+        self._cancelled = True
+        self.proxy.stop_accepting()
+        self.stop_event.set()
+
+    def finish_setup(self):
+        # A prior explicit stop wins even when its in-flight write succeeds.
         self.proxy.stop_accepting()
         self.stop_event.set()
 
@@ -186,7 +193,7 @@ class SetupHost:
                                 sessions=self.sessions, proxy=self.proxy, get_status=self.status,
                                 shutdown=self.shutdown,
                                 assets_root=Path(__file__).parent / "setup_static")
-            app.add_middleware(_FinishSetup, shutdown=self.shutdown)
+            app.add_middleware(_FinishSetup, shutdown=self.finish_setup)
             self._serve(app, listener)
             while True:
                 if time.monotonic() >= deadline:
@@ -244,4 +251,4 @@ class SetupHost:
                 self.logger.warning("setup_stopped_state_write_failed")
             # The caller owns control.key and keeps it through the normal-host handoff.
             self.logger.info("setup_stopped")
-        return self.proxy.configured
+        return self.proxy.configured and not self._cancelled

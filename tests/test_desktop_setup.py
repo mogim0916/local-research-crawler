@@ -66,7 +66,7 @@ def asgi_app(host, *, shutdown=None):
                         sessions=host.sessions, proxy=host.proxy, get_status=host.status,
                         shutdown=host.shutdown,
                         assets_root=Path(__file__).parents[1] / "src/local_crawler/desktop/setup_static")
-    app.add_middleware(_FinishSetup, shutdown=shutdown or host.shutdown)
+    app.add_middleware(_FinishSetup, shutdown=shutdown or host.finish_setup)
     return app
 
 
@@ -312,6 +312,40 @@ async def test_cancel_button_shutdown_never_requires_remote_confirmation(tmp_pat
                                  base_url="http://127.0.0.1:19123") as client:
         response = await client.post("/ui/api/shutdown", json={}, headers=await authenticated(client, host))
         assert response.status_code == 200 and host.stop_event.is_set() and not store.saved
+
+
+async def test_native_cancel_during_import_saves_config_but_does_not_launch(tmp_path, activation):
+    persisted, release = threading.Event(), threading.Event()
+
+    class BlockingStore(Store):
+        def save_settings(self, settings, *, overwrite):
+            super().save_settings(settings, overwrite=overwrite)
+            persisted.set()
+            assert release.wait(5)
+
+    host, store = make_host(tmp_path, open_mode="none", store=BlockingStore())
+    task = asyncio.create_task(host.run())
+    request = None
+    try:
+        await ready(host, task)
+        base = "http://127.0.0.1:" + str(host.state["ui_port"])
+        async with httpx.AsyncClient(base_url=base, trust_env=False) as client:
+            headers = await authenticated(client, host)
+            request = asyncio.create_task(client.post("/ui/api/connection_import", headers=headers,
+                                                       json={"activation": activation, "password": PASSWORD}))
+            assert await asyncio.to_thread(persisted.wait, 3)
+            fp = project_fingerprint(host.settings.db_path)
+            assert (await native_request(host.folder, fp, "stop", wait=1))["status"] == "stopping"
+            release.set()
+            assert (await request).status_code == 200
+        assert await asyncio.wait_for(task, 5) is False
+        assert len(store.saved) == 1
+    finally:
+        release.set()
+        host.shutdown()
+        if request is not None:
+            await asyncio.gather(request, return_exceptions=True)
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_remote_shutdown_confirmation_uses_status_flag_for_ephemeral_mode(tmp_path):

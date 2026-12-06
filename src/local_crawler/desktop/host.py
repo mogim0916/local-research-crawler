@@ -180,6 +180,23 @@ class DesktopHost:
                 return await action(operation, body)
         return await action(operation, body)
 
+    async def _connect_tunnel(self, active):
+        if self.stop_event.is_set():
+            return False
+        startup = asyncio.create_task(self.tunnel.start(active.bearer_token, self.state["backend_port"]))
+        stopped = asyncio.create_task(self.stop_event.wait())
+        try:
+            done, _ = await asyncio.wait({startup, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if stopped in done:
+                return False
+            await startup
+            return not self.stop_event.is_set()
+        finally:
+            for task in (startup, stopped):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(startup, stopped, return_exceptions=True)
+
     async def run(self):
         try:
             self._save_state()
@@ -217,9 +234,15 @@ class DesktopHost:
                             and await verify_backend(self.state["backend_port"], identity)):
                         break
                 await asyncio.sleep(0.05)
+            # Publish only the proven local listeners, so native stop/status
+            # works while the remote connection is still being prepared.
+            self._save_state()
             if self.tunnel:
-                await self.tunnel.start(active.bearer_token, self.state["backend_port"])
+                if not await self._connect_tunnel(active):
+                    return
                 await self.managed.verify()
+            if self.stop_event.is_set():
+                return
             self.state["state"] = "ready"
             self._save_state()
             self.logger.info("host_ready mode=%s", self.state["backend_mode"])
@@ -249,6 +272,10 @@ class DesktopHost:
                     await asyncio.wait_for(self.stop_event.wait(), 0.25)
                 except TimeoutError:
                     pass
+        except Exception as exc:
+            if not self.stop_event.is_set():
+                raise
+            self.logger.info("host_stop_requested error_type=%s", type(exc).__name__)
         finally:
             quiesced = True
             if self.managed:

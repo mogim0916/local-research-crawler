@@ -264,3 +264,46 @@ async def test_managed_host_never_reuses_or_probes_an_external_listener(tmp_path
     finally:
         other.close()
         await other.wait_closed()
+
+
+async def test_native_stop_can_cancel_a_tunnel_still_starting(tmp_path):
+    from local_crawler.desktop.host import DesktopHost
+    from local_crawler.desktop.identity import project_fingerprint
+    from local_crawler.desktop.instance import native_request, write_control_key
+    from local_crawler.desktop.logs import configure_logging
+    events = []
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class SlowTunnel(Tunnel):
+        async def start(self, bearer, port):
+            entered.set()
+            try:
+                await release.wait()
+                self.ready = True
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    owner = Owner(events)
+    manager = ManagedExecution(Store(events), SimpleNamespace(
+        coordinator_origin="https://private.test", coordinator_service_token="synthetic",
+        coordinator_api_key="synthetic"), "PC A", ownership_factory=lambda *a: owner)
+    settings = Settings(db_path=tmp_path / "synthetic.db")
+    logger, redactor = configure_logging(tmp_path / "logs", settings)
+    host = DesktopHost(settings, tmp_path, write_control_key(tmp_path), logger, redactor,
+                       backend_port=0, ui_port=0, open_mode="none", managed=manager,
+                       bootstrap_out=tmp_path / "should-not-open.json", tunnel=SlowTunnel(events),
+                       service_factory=lambda s: CrawlerService(s, fetcher=NoNetwork()))
+    task = asyncio.create_task(host.run())
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        fp = project_fingerprint(settings.db_path)
+        assert (await native_request(tmp_path, fp, "status", wait=.5))["status"] == "starting"
+        assert (await native_request(tmp_path, fp, "stop", wait=.5))["status"] == "stopping"
+        await asyncio.wait_for(task, 3)
+        assert cancelled.is_set() and not (tmp_path / "should-not-open.json").exists()
+        assert events.index("tunnel_stopped") < events.index("release")
+    finally:
+        release.set()
+        host.shutdown()
+        await asyncio.gather(task, return_exceptions=True)
