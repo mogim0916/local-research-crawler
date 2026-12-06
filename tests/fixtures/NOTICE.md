@@ -77,3 +77,4 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 - `test_devdocs_relevance.py`는 자체 작성한 검색 후보·본문으로 문법 단어와 명시한 식별자의 순위를 확인한다. 실제 공식 문서 HTML/Markdown은 로컬 대조에만 보존하며 이 fixture로 복제하지 않는다. 장문·인용 서비스 통합 검사와 `scripts/e2e_web_ui.py`의 PDF·EPUB·보관함·내보내기도 합성 자료다.
 - R2 독립 검토의 `test_r2_document_regressions.py`, `test_r2_citation_conflicts.py`, `test_devdocs_cache_boundaries.py`도 생성 PDF/EPUB·합성 API/발견 응답만 쓴다. 실제 DOI-5 응답·이전 실패 로그는 로컬 `tmp/web-app-expansion-20261206/r2-capabilities/`에 보존하고 Git fixture에 복제하지 않았다. 빈 PDF 쪽은 원문 텍스트를 만들어 채우지 않으며 추출 완료와 텍스트 존재를 구분한다.
 - `test_crawl_discovery_diagnostics.py`의 sitemap index·하위 URL·robots/timeout·상한 입력은 모두 합성이다. 기존 index 성공 경로와 진단 누락을 구분해 재현했으며 외부 사이트나 운영 보관함을 사용하지 않았다.
+- `test_document_history_refresh.py`는 확장자 없는 합성 PDF→HTML 반복 갱신과 빈 쪽·메타데이터만 바뀐 재처리를 확인한다. 실제 서비스/격리 DB를 사용하며 원 함수의 변경 전 재생은 로컬에서 정확한 Git 소스와 함수 SHA를 보존했다. 창의 새 단위 추가와 실제 기존 본문 교체를 구별한다.

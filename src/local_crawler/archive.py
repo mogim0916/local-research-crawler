@@ -122,10 +122,39 @@ def _archive_save_values(page, fetched_at, preserve_newer, expected_previous_pay
     return _archive_values(page, fetched_at)
 
 
+def _document_content_changed(previous: dict, current: dict) -> bool:
+    """Distinguish replaced text from added units and empty generated headings."""
+    if previous.get("markdown") == current.get("markdown"):
+        return False
+    if previous.get("engine") not in {"pypdf", "epub"} or previous.get("engine") != current.get("engine"):
+        return True
+    from .documents import document_index
+    try:
+        chapters = previous["engine"] == "epub"
+        old_index = document_index(previous, chapters=chapters)
+        new_index = document_index(current, chapters=chapters)
+        if not old_index or not new_index or not old_index.keys() <= new_index.keys():
+            return True
+        for number, span in old_index.items():
+            old = previous["markdown"][slice(*span)]
+            new = current["markdown"][slice(*new_index[number])]
+            if not chapters:
+                prefix = f"## Page {number}\n\n"
+                old, new = old.removeprefix(prefix), new.removeprefix(prefix)
+            if old != new:
+                return True
+        return False
+    except (KeyError, TypeError, ValueError, IndexError):
+        # Without a reliable old index, preserve the earlier extraction rather
+        # than assuming a changed representation added no new loss.
+        return True
+
+
 def _retain_document_history(previous: dict, current: dict, fetched_at: float) -> dict:
     """Carry document evidence through every save path under the writer lock."""
     old_original, new_original = previous.get("original") or {}, current.get("original") or {}
-    if not old_original and not new_original:
+    if not (old_original or new_original or any(previous.get(key) for key in (
+            "previous_originals", "document_captures", "page_revisions", "document_revisions"))):
         return current
 
     def union(old, new):
@@ -152,6 +181,12 @@ def _retain_document_history(previous: dict, current: dict, fetched_at: float) -
             history = union(previous.get(key), current.get(key))
             if history:
                 current[key] = history
+        if (old_original.get("sha256") and previous.get("markdown") != current.get("markdown")
+                and (_document_content_changed(previous, current)
+                     or (previous.get("quality") or {}).get("reviewed_extraction_findings"))):
+            evidence = {key: value for key, value in previous.items()
+                        if key not in {"document_revisions", "document_captures"}}
+            current["document_revisions"] = union(current.get("document_revisions"), [evidence])
     if references or "previous_originals" in current:
         current["previous_originals"] = references[-10:]
     if captures:

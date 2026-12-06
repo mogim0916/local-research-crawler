@@ -115,7 +115,8 @@ def test_full_capture_keeps_existing_extraction_revisions(tmp_path, method):
     getattr(archive, method)(full, fetched_at=200)
     stored = archive.get(full["url"], 10**12)
     for key in ("page_revisions", "document_revisions"):
-        assert stored[key] == before[key]
+        assert stored[key][:len(before[key])] == before[key]
+    assert stored["document_revisions"][-1]["markdown"] == before["markdown"]
 
 
 def test_legacy_empty_only_window_is_extracted_without_invented_text():
