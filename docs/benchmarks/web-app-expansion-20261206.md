@@ -79,4 +79,8 @@ EPUB·자료원 API 회귀 fixture는 합성이다. 실제 EPUB 서적 전체·�
 
 첫 수정 전체 검사는 2,793 pass·2 skip·2 fail이었다. 범위 없는 작은 PDF까지 새 창 투영을 강제해 기존 60,000자 응답 및 동시 갱신된 legacy 보관본 경로에 영향을 줬다. 창 색인이 없는 작은 PDF의 기본 경로를 유지하도록 보완했고 관련 115개 검사는 통과했다. 초기 전체 실패는 `r2-capabilities/round2-checks/`에 보존한다. 후속 전체 결과와 구별한다.
 
+`df5ea34`에서 전체 pytest **2,795 pass·2 skip·경고 4개(105.55초)**, Ruff·JS·21도구 전송·데스크톱을 통과했고 검사 동안 소스/검사/스크립트 281개 파일 SHA가 유지됐다(`r2-capabilities/compatible-checks/`). 실제 336쪽 고정 원본 재생도 첫 창 11.97초·둘째 1.67초, 추가 네트워크 0회·이력/FTS 유지로 재통과했다(`live/longdoc-replay-r2-fixed/`). 격리 venv에 수정 wheel을 재설치해 데스크톱·21도구 전송·pip check를 확인했다(`r3-final/wheel-compatible/`).
+
+부모의 인접 검사에서 보존 이력이 작은 PDF의 기본 응답에 통째로 포함되는 경로도 확인했다(합성 이력 1 MB의 응답 1,000,199바이트). 원문은 보관함에 두고 기본 응답에는 개수와 `read_archive(field=...)` 참조만 제공하도록 수정했다. 새 3개 회귀의 최초 실패와 수정 후 관련 **156 pass**, Ruff는 `r2-capabilities/history-response/`에 보존한다. 이 추가 변경은 직전 전체 검사와 구별하며 최신 CI로도 확인한다.
+
 첫 push CI `47601801068`: Ubuntu **2,707 pass·43 skip**, 전체 단계 통과. Windows **2,708 pass·42 skip** 뒤 전송 하니스가 비-venv 실행 파일 위치를 잘못 찾아 실패했다. clone에 없는 원문·플랫폼 검사 skip은 로컬 검증과 구별한다. 하니스의 실행 파일 경로를 `sysconfig` 설치 scheme으로 수정했으며 재CI는 후속 기록으로 확인한다. 관련 원 로그는 `r3-final/ci-run67-*-logs.json`에 있다. 전체 수정 후 검사·R2 재검토·R3·새 CI·PR은 진행 중이다.

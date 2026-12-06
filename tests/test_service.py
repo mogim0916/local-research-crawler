@@ -167,6 +167,25 @@ async def test_large_document_response_is_bounded_but_archive_keeps_remainder(se
     assert remainder["truncated"] is False
 
 
+@pytest.mark.parametrize("history", ["document_captures", "document_revisions", "page_revisions"])
+async def test_document_history_is_referenced_without_expanding_default_response(service, history):
+    crawler, fetcher = service
+    url = "https://example.com/history.pdf"
+    fetcher.add(url, make_pdf("Current document text"), "application/pdf")
+    await crawler.scrape_url(url)
+    page = crawler.archive.get(url, 3600)
+    evidence = [{"previous_markdown": "synthetic preserved evidence " * 40_000}]
+    page[history] = evidence
+    crawler.archive.save(page)
+    response = await crawler.scrape_url(url)
+    assert history not in response
+    assert response[history + "_count"] == 1 and response[history + "_field"] == "/" + history
+    assert len(str(response)) < 20_000
+    assert crawler.archive.get(url, 3600)[history] == evidence
+    field = crawler.read_archive(url, field="/" + history, max_chars=1000)
+    assert "synthetic preserved evidence" in field["value_json"] and field["next_offset"]
+
+
 async def test_local_inbox_document_is_archived_and_outside_paths_are_rejected(service, tmp_path):
     crawler, fetcher = service
     data = make_pdf("Local inbox research")

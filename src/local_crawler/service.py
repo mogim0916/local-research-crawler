@@ -104,6 +104,11 @@ def _document_response(page, *, pages=None, chapters=None):
 
 def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
     result = {k: v for k, v in page.items() if k != "links"}
+    for field in ("document_captures", "document_revisions", "page_revisions"):
+        if field in result:
+            history = result.pop(field)
+            result[field + "_count"] = len(history) if isinstance(history, list) else 1
+            result[field + "_field"] = "/" + field
     if isinstance(result.get("cache_revalidation"), dict):
         result["cache_revalidation"] = {
             key: value for key, value in result["cache_revalidation"].items()
