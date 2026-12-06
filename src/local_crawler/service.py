@@ -75,7 +75,8 @@ def _range_arguments(pages=None, chapters=None):
 def _document_response(page, *, pages=None, chapters=None):
     """A window response excludes archive gap markers; archive text stays intact."""
     if pages is None and chapters is None:
-        if page.get("engine") == "pypdf" and page.get("page_count"):
+        if (page.get("engine") == "pypdf" and page.get("page_count")
+                and (page.get("page_count", 0) > 300 or "page_index" in page or page.get("page_window"))):
             pages = f"1-{min(300, page['page_count'])}"
         elif page.get("engine") == "epub" and page.get("chapter_count"):
             chapters = f"1-{min(300, page['chapter_count'])}"
@@ -759,7 +760,8 @@ class CrawlerService:
             raise ValueError("URL is outside the requested crawl scope.")
         cached = self.archive.get(clean, ttl_hours * 3600)
         if pages is None and chapters is None and cached:
-            if cached.get("engine") == "pypdf" and cached.get("page_count"):
+            if (cached.get("engine") == "pypdf" and cached.get("page_count")
+                    and (cached.get("page_count", 0) > 300 or "page_index" in cached or cached.get("page_window"))):
                 pages = f"1-{min(300, cached['page_count'])}"
             elif cached.get("engine") == "epub" and cached.get("chapter_count"):
                 chapters = f"1-{min(300, cached['chapter_count'])}"
