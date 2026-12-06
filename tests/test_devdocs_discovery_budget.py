@@ -6,6 +6,30 @@ from local_crawler import devdocs
 from local_crawler.network import CrawlerNetworkError, FetchResult, SafeFetcher
 
 
+async def test_malformed_redirects_consume_budget_before_further_requests(monkeypatch):
+    monkeypatch.setattr(devdocs, 'MAX_DISCOVERY_BYTES', 10)
+    requests = []
+
+    async def resolver(host, port):
+        return ['93.184.216.34']
+
+    def handler(request):
+        if request.url.path == '/robots.txt':
+            return httpx.Response(404)
+        requests.append(request.url.path)
+        return httpx.Response(302, content=b'123456', headers={'Location': 'http://['})
+
+    async with SafeFetcher(transport=httpx.MockTransport(handler), resolver=resolver,
+                           interval=0, max_bytes=10) as client:
+        budget = devdocs._Budget(client)
+        scope = 'https://synthetic.invalid/'
+        for name in ('first', 'second', 'third'):
+            with pytest.raises(ValueError):
+                await budget.fetch(scope + name, scope, discovery=True)
+    assert requests == ['/first', '/second']
+    assert budget.bytes == 10 and budget.downloaded_bytes == 6 and budget.estimated_bytes == 4
+
+
 @pytest.mark.parametrize('response_size', [5, 6])
 async def test_no_more_downloads_after_exact_or_exceeded_budget(monkeypatch, response_size):
     monkeypatch.setattr(devdocs, 'MAX_DISCOVERY_BYTES', 10)

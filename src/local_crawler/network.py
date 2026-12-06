@@ -633,7 +633,15 @@ class SafeFetcher:
                 raise CrawlerNetworkError("Redirect has no Location header.", url=current)
             if hop == self.max_redirects:
                 raise CrawlerNetworkError("Too many redirects.", url=current)
-            current = normalize_url(urljoin(current, location))
+            try:
+                current = normalize_url(urljoin(current, location))
+            except CrawlerNetworkError:
+                raise
+            except ValueError:
+                # urljoin itself can reject malformed IPv6/authority syntax.
+                # Route the error through fetch's accounting and never echo an
+                # untrusted Location value into user-visible error text.
+                raise CrawlerNetworkError("Redirect URL is invalid.", url=current) from None
         raise AssertionError("Unreachable redirect state")
 
     async def _check_robots(self, url: str) -> None:

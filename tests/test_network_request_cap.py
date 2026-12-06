@@ -160,3 +160,12 @@ async def test_invalid_call_cap_is_rejected_before_transport(cap):
         with pytest.raises(ValueError, match="download limit"):
             await client.fetch("https://synthetic.invalid/", max_bytes=cap)
     assert not calls
+
+
+async def test_malformed_location_keeps_already_received_redirect_body():
+    async with fetcher(lambda request: httpx.Response(
+            302, content=b"123456", headers={"Location": "http://["})) as client:
+        with pytest.raises(CrawlerNetworkError) as caught:
+            await client.fetch("https://synthetic.invalid/first", respect_robots=False, max_bytes=10)
+    assert caught.value.downloaded_bytes == caught.value.download_charge_bytes == 6
+    assert "http://[" not in str(caught.value)
