@@ -100,3 +100,13 @@ EPUB 정량 수용 근거도 추가했다. 직접 작성한 정적 XHTML 원 노
 GUI 종료의 최초 미확인은 그대로 보존한다. 후속 사용자 시험의 첫 “화면 변화 없음”도 옛 root 정리 상태와 같은 시각/인스턴스여서 성공으로 세지 않았다. 종료 요청 뒤 큰 안내·작업 중지와 연결 오류 가시성을 보완한 `92b19b7`에서 **부모가 CLI `--open none`으로 새 서버 준비 → 사용자가 실제 설치 아이콘 재클릭으로 새 탭 열기 → GUI 종료·큰 안내 확인 → 부모가 해당 프로세스 종료와 UI/앱 전용 포트 폐쇄 확인**을 수행했다. 마지막 시험을 새 콜드 스타트나 자동 브라우저 검증으로 세지 않는다. 기존 8765/PID 7636은 유지됐다. 관련 Python 검사 36개·JS 구문 통과, GUI 서버 build ID와 해당 asset SHA 일치다(`r3-final/user-shortcuts/{gui-shutdown-confirmed.json,gui-shutdown-source-binding.json}`). 컴퓨터 사용 도구를 재개하거나 우회하지 않았다. 새 asset 포함 최신 CI와 Claude 승인 여부는 후속 기록으로 확인한다.
 
 `92b19b7`의 [CI #72](https://github.com/mogim0916/local-research-crawler/actions/runs/47607671653)는 **Windows 2,762 pass·42 skip·경고 4(119.46초)**, **Ubuntu 2,761 pass·43 skip·경고 4(42.89초)** 및 전체 전송·데스크톱·wheel/새 venv 단계를 통과했다(`r3-final/ci-run72-*`). 이전 원문 155개·암호화 원본 24개의 SHA도 모두 유지됐다(`preservation-final-source.json`). 기록 기반 의도 점검의 승인 대기·PR 전달은 이 CI 성공과 구별한다.
+
+## R2 재개와 보존 추가 수정
+
+사용자 지정 시각 13:50 KST에 실제 재개했다. 같은 Claude 세션의 54turn 읽기 전용 검토는 원래 P2 5개를 닫았지만, 확장자 없는 URL의 PDF→HTML→HTML 갱신에서 이미 보존한 refs/captures가 사라지는 신규 **R2b-P2-1**로 `request_changes`였다. `keep_originals=off`에서는 추출물까지 잃는다. 같은 SHA의 창 없는 재추출이 직전 현재값을 남기지 않는 인접 P3-A도 함께 확인했다(`r2-capabilities/claude-round2-resumed/`).
+
+`4760c23`은 원본 없는 두 행 사이에도 이전 근거를 이어 주고, 같은 원본의 실제 본문 변경·무효화된 해시 연결 검토에는 직전 추출본을 보존한다. 단순 창 추가·동일 본문/메타데이터만 변경·빈 쪽의 생성 제목만 달라지는 경우에는 전체 스냅숏을 늘리지 않는다. 정확한 이전 helper를 격리 pytest 메모리에 넣은 두 재현은 `previous_originals` 누락으로 실패했다. 처음 fixture 인자 오류 2건과 실제 P3-A 실패 3건도 구별해 보존했다. 수정 후 관련 **177 pass**, Ruff 통과다(`r2-capabilities/history-final-fix/`).
+
+첫 전체 검사 **2,802 pass·2 skip·5 fail·경고 4(107.82초)**는 합성 scheduler dispatch 검사에서 실패했다. 실제 디스크 여유가 운영의 10GB 중단선 아래여서 정상적으로 dispatch를 멈춘 결과였다. 원문·근거를 삭제하거나 운영 중단선을 낮추지 않았다. `7a53c35`에서 해당 합성 검사에만 모듈 범위의 여유 공간을 주입했고, 독립 minimum-free 중단 검사는 유지했다(관련 **50 pass**). 후속 전체 **2,807 pass·2 skip·경고 4(107.49초)** 및 Ruff·JS·STDIO/HTTP 21도구·데스크톱 통과, 파일 283개 SHA 유지다(`r3-final/history-final-checks/`). 두 skip은 Windows 파일 symlink 권한이며 실제 정션 검사는 통과했다. [CI #74](https://github.com/mogim0916/local-research-crawler/actions/runs/47611601237)는 `4760c23`의 Windows·Ubuntu 모든 단계 성공이다. 마지막 test-only 변경의 CI #75와 독립 재검토는 별도로 확인한다.
+
+[CI #75](https://github.com/mogim0916/local-research-crawler/actions/runs/47612250758)는 `7a53c35`에서 Windows **2,767 pass·42 skip·경고 4(110.48초)**, Ubuntu **2,766 pass·43 skip·경고 4(62.13초)** 및 각 OS 전송21·데스크톱·wheel·새 venv 모든 단계가 통과했다(`r3-final/ci-run75-*`, `ci-source-7a53c35.json`). 사용자 최신 지시에 따라 최종 검토는 대화 이력을 상속하지 않은 **GPT-6 Astra / Max와 새 Claude Opus 5.5 / xhigh**에게 같은 고정 코드와 Session recorder 기록을 제공한다. 기존 세션을 재개하는 검토와 구별하며 아직 두 새 판정은 없다.

@@ -1,10 +1,12 @@
 # 의도 대비 구현 독립 점검 — 진행 중
 
+최신 상태: **Claude R2는 request_changes**다. 원래 P2 다섯은 해소됐고(P2-4는 원 재현 범위), 신규 **R2b-P2-1 한 건은 root의4760수정·관련검사뒤 독립 재검토를 기다린다**. 아래의 20/4는 그 전 진행 중 의도 대조 스냅샷이며 새 최종 판정이 아니다.
+
 - 추적 사본 경로: `docs/benchmarks/web-app-intent-review-20261206.md`. 로컬 원본은 tmp/web-app-expansion-20261206/handoff/intent-review.md·json이다. 공개 발화 MD/JSONL은 로컬에만 보존하며 Git에 올리지 않는다. 여기에 참조한 tmp의 실행 근거는 clone에 없을 수 있다.
 - 같은 지속 기록자가 제품 구현에 참여하지 않고 읽기 전용으로 대조했다. 제품·테스트·replay를 실행하지 않았고 운영 자료·외부 네트워크에 접근하지 않았다. 공개 발화 기록 API와 지정 파일만 읽었다.
 - 기준은7b95최초대조→d4진단수정→최신`92b19b7cf1e71642d92c5ac3e667d540a293c84a`UIdelta다. 기준286파일과이후d4manifest282파일의모집단을구별했고,최신비교에서는app.js만달랐으며현재assetSHA가수동GUI source-binding과일치했다.
 
-현재 **확인 20·미완 4·이 범위의 미해결 실제 차이 0**이다. 최초 17/6/1 → 진단 수정 뒤 18/6/0 → EPUB 정량·새 수동 GUI 근거 뒤 20/4/0으로 갱신한 이력을 보존한다. 제품 완료·무결함 인증·Claude 최종 승인은 아니다. 남은 흐름은 **R2 closure·최종 R3·PR·마지막 delta**다.
+**이전 진행 중 대조 스냅샷은 확인 20·미완 4**였다. 그 뒤 도착한 R2 최종 보고서는 신규 보존 P2 1건을 열었으며 이를 최신 상태로 별도 기록한다. 최초 17/6/1 → 진단 수정 뒤 18/6/0 → EPUB 정량·새 수동 GUI 근거 뒤 20/4/0으로 갱신한 이력을 보존한다. 제품 완료·무결함 인증·Claude 최종 승인은 아니다. 남은 흐름은 **R2 closure·최종 R3·PR·마지막 delta**다.
 
 사용자가직접정한것은아이콘흐름·모델역할·1M호출·정정한13:50Claude재개다. M1–M4세부범위/수용수치/보안구조는계획자가요청안에서정한설계이며개별사용자승인으로소급하지않는다.
 
@@ -251,3 +253,53 @@ IR02정량근거공백은정적합성XHTML6장대조로보완됐다. spine2→3�
 ## 미완료와 마지막 delta
 
 Claude R2round2는23turn quota/exit1/is_error=true였고result_type=success는승인이아니다. 사용자최종정정은2026-12-06 13:50KST같은Claude재개다. 최신CI대기는해소됐지만R2 P2closure·최종R3·PR·마지막delta는미완료다. 이번의도점검은Claude승인을대체하지않는다. 이후같은기록자에게실제최종followup을전달해source/검증/사용자설명을확인한다.
+
+## 로컬 후속: 지정시각 Claude 재개 중 — 추적 사본 동결
+
+현재검토repoHEAD662c7e259068ce33b5288b6e8696fc4373a27990은92b19productsource이후문서만변경됐다. 재개checks는workingclean/282source동일을확인했다. CI73(run47608935718)도양OS모든후속단계success:Windows2762pass42skip4warnings136.64s/Ubuntu2761pass43skip4warnings45.98s. product92CI72와별도이다.
+
+실제CLI시작은2026-12-06 04:50:15.419634UTC(13:50:15KST)다. 부모는13:50:05이후guard를통과했다고보고했고receipt는시작시각/동일중단session--resume/Opus5.5/xhigh/Autocompact1M/동일자식환경/전역설정미변경을기록한다. stdout에서는init모델claude-opus-5-5와Glob/Grep/Read만확인했고그시점최종result0·종료metadata없음이었다.
+
+현재R2검토는active이며승인/P2closure가아니다. 확인20·미완4유지(R2closure/R3/PR/마지막delta). 이번수치는부모가보고한진척16calls와직접선택집계한Read15tool-use를최종호출수로해석하지않는다.
+
+추적3문서가동결돼이후내용은이tmp사본에만있다. Claude결과뒤root가동결을해제할때추적보고서/기록과동기화한다. 공개발화스냅샷10은assistant3개추가·누계사용자17/assistant124·새마스킹/잘림0이다.
+
+## 후속 기록: 재개 R2 최종 수정 요청
+
+최종receipt는Opus5.5/xhigh/Autocompact1M/context1M,54turn·exit0·is_error=false·읽기전용이다. 보고서의실제판정은request_changes이며approve가아니다.
+
+원P2-1/2/3/5는closed,원P2-4는closed_original_scope다. 신규R2b-P2-1은archive.py127–129의earlyreturn: 확장자없는 /files/123의PDF A→TTL0 HTML→TTL0 HTML에서두번째HTML저장이carried previous_originals/document_captures를지운다. documents/off양모드조건이며Claude는코드경로로확정했고실행/발생빈도측정은하지않았다. root가구체재현후수정할예정이다.
+
+P3-A는같은SHA의창없는재처리에서직전현재추출snapshot누락이다. 한버전내실제본문변경경로는찾지못해P3이며root가같은함수의새P2와함께재현/수정할예정이다. P3-B는기본범위가새fetch에따라가dynamic/HTML전환에서명시적오류가나는경우, P3-C는byte-volatile문서capture/hash증가이며영향미측정이다. 원P3중1/4/6/11/12closed,2/3/5/7/8/9/10은유지·이번재검토안함으로기록한다.
+
+사용자새명시지시: “Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야”. 기록자는계속활성상태로기록만누적하고단계보고를send_message로한다. 최종검토는구현·Claude·PR마무리후명시요청때만수행한다. 원/중단/재개보고서·실패로그는보존한다.
+
+## 후속 기록: 보존 수정4760c23, 독립 재검토 대기
+
+root가4760c23ba5e4464ce6cf132804650c6f2b62b197에신규R2b-P2-1과인접P3-A를같은함수에서수정했다. 원본없는HTML→HTML도기존문서refs/captures를유지하고,동일SHA의실제교체/누락본문·퇴역hashreview만이전현재추출snapshot을남긴다. 순수창추가/메타데이터만변경/빈PDF자동heading차이는snapshot없음이다. 기록자는새분기와검사소스만읽었다.
+
+재현을분리한다: initial.txt의5fail2pass에는지원안되는article_html(title=...)의2TypeError와실제P3assert실패3개가있다. related.txt의2fail175pass도2TypeError라P2재현으로세지않는다. 직접쓴합성HTML로정정후oldGit662함수만메모리에대체한격리pytest는documents/off각KeyError previous_originals,총2fail을확인했다. 이실행은root가했고원caller/다른Archive함수는그대로였다는재현방법이다.
+
+원함수SHA는컴파일한Git추출LF문자열의SHA이며Windows저장파일CRLF raw바이트SHA와구별한다. LF정규화시일치함을기록자가정적해시로확인했다. 원dump/SHA를고치지않고모두보존했으며root는별도binding근거를추가할예정이다.
+
+related-fixed.txt는177pass·기존경고1(19.39초),ruff-fixed.txt는pass다. 새5case+기존full-save2case강화/10창추가성장양성대조/빈쪽/퇴역검토를포함한다. 현재4760전체suite·전송및CI74run47611601237는진행중이다. 원5P2closed와신규1수정후독립closure대기를구별하고아직approve로쓰지않는다.
+
+## 후속 기록: 전체 검사 자원 조건과 합성 fixture 보완
+
+4760의첫전체로그(history-fixed-checks/pytest.txt)는2,802 pass·2 skip·5 fail·경고4(107.82초)다. 다섯실패는기존합성collector스케줄러가호스트디스크여유<운영10,000,000,000B floor에서archive호출전정상중단돼dispatch calls가비었던경우다. 새보존회귀는통과했다는부모보고와별도로실패목록이모두기존스케줄러임을확인했다.
+
+local-resource-condition.json의관측값은9,257,984,000B다. 부모초기인계9,258,151,936B와같은측정으로합치지않으며둘다floor미달이다. 운영환경을정리하거나원자료를삭제하지않고,tests의collector모듈c.shutil만free20,000,000,000B SimpleNamespace로명시했다. 전역shutil/운영collect코드는불변이며독립minimum_free9,999,999,999B stop검사는유지됐다.
+
+해당fixture는test_bounded_run_allowlist checkpoint와test_collection_policy의합성스케줄러에적용되고test_collector_run_stop_target도공유checkpoint를쓴다. scheduler-determinism.txt는관련3파일50 pass·경고1(3.88초)다. 전체최초실패로그를보존하고테스트commit/새전체suite·CI를대기한다. 기존CI73을이테스트후속의검증으로표시하지않는다.
+
+original-helper-binding.json도직접읽었다. Git추출LF컴파일stringSHA와WindowsCRLFdumprawSHA를각각명시하고CRLF→LF일치를결속한다. 원dump/원SHA/원문자료를교정한것이아니다. 기록자는제품·검사를실행하거나자료를정리하지않았다.
+
+## 동결 전 기록: 전체 통과·CI75·새 전체 검토 지시
+
+7a53c35842d168ec1f80286c10779d1d5e78c5fe는합성scheduler fixture전용후속이다. history-final-checks의head일치/전체2807pass2skip4warnings107.49초(명령109.438초),Ruff·JS·STDIOHTTP21·desktop전부exit0·283source불변을직접읽었다. 최초5fail로그는그대로보존한다.
+
+CI74(product4760/run47611601237)양OSsuccess와CI75(fixture7a53/run47612250758)양OS모든단계success는부모connector확인이다. CI75로그는직접읽어Windows2767pass42skip4warnings110.48초/Ubuntu2766pass43skip4warnings62.13초를확인했다. ci-latest.json은그시점CI73을가리켜CI75근거로세지않았고root에알렸다.
+
+사용자새명시원문: “개발 끝내고, 맥락 없는 GPT-6 Astra, Max와, 맥락 없는 Claude Opus 5.5, Extra High를 호출해서 코드와 Session recorder가 기록한 것들을 주고 검토하게”. 개발뒤2명fresh/no-history검토자에게동일code+기록packet을주라는요구다. 진행중이전세션을최종맥락없는검토로세지않으며실제호출/결과는추후기록한다.
+
+이번내용까지tracked3문서에반영한뒤다음검토동안동결하고tmp기록만계속한다. 원P2다섯closed/신규R2b수정후독립closure대기는그대로며approve/PR/최종의도검토아니다.

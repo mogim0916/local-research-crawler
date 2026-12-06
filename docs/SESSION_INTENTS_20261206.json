@@ -3,7 +3,7 @@
   "record_date": "2026-12-06",
   "initial_head": "816db075573e7ccb56173a48201dbc7d74e77500",
   "branch": "improvement/web-launcher-expansion-20261206",
-  "status": "ongoing_durable_record_not_final_acceptance",
+  "status": "continuous_recording_active_latest_R2_request_changes",
   "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
   "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
   "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
@@ -21,6 +21,7 @@
       "remaining": "과거 모든 내부 에이전트 도구 원문을 다시 열람한 것은 아니다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -45,6 +46,7 @@
       "remaining": "옛 2,127건 검증을 현재 0.4.0 인증으로 재사용하지 않는다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -80,6 +82,7 @@
       "remaining": "PR #7 병합 base는 제공된 계획/CURRENT_STATE에 근거하며 원격 GitHub를 재조회하지 않았다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -114,6 +117,7 @@
       "remaining": "주요흐름/진단보완/EPUB정량/수동GUI/최신CI까지확인. Claude R2closure·최종R3·PR·마지막delta를남겨전체완료판정아님.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "incomplete",
         "source_refs": [
           {
@@ -168,10 +172,11 @@
         "r2-capabilities/citation-fixes/result.md",
         "r2-capabilities/claude-round2/{review-invocation.json,review.stdout.jsonl 최종result}"
       ],
-      "verification_status": "r2_round2_quota_interrupted_wait_same_claude_1350",
-      "remaining": "사용자 정정대로 2026-12-06 13:50 KST Claude 재개; P2 closure·R3는 대기. 이 점검으로 대체하지 않는다.",
+      "verification_status": "resumed_R2_request_changes_original5closed_new1open",
+      "remaining": "U20: 개발뒤fresh/nohistory AstraMax·ClaudeOpus5.5ExtraHigh에동일코드+기록packet전달·실제호출/판정대기. 원래R2bclosure/R3/PR/최종delta미완.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "incomplete",
         "source_refs": [
           {
@@ -190,8 +195,8 @@
             "why": "is_error true"
           }
         ],
-        "assessment": "지정 모델 역할과 CLI 호출은 지켰으나 현재 재검토 승인 결론은 없다.",
-        "remaining": "사용자 정정대로 2026-12-06 13:50 KST Claude 재개; P2 closure·R3는 대기. 이 점검으로 대체하지 않는다."
+        "assessment": "재개R2최종보고서를읽어원P2다섯해소와신규보존P2한건의수정요청을구분했다. CLIexit0/is_errorfalse/54turn이지만최종decision은request_changes다.",
+        "remaining": "root의R2b-P2-1재현/수정과P3-A구체재현·후속독립검토/R3/PR을추적. 기록자는구현하지않고새최종의도판정은요청때만."
       }
     },
     {
@@ -203,9 +208,10 @@
         "r2-capabilities/claude/review-invocation.json"
       ],
       "verification_status": "r1_r2_and_interrupted_r2_round2_actual_model_context_verified",
-      "remaining": "재개 호출도 같은 설정인지 최종 receipt 대조.",
+      "remaining": "재개최종receiptactualOpus5.5/context1000000/xhigh1M·읽기전용/54turn확인. 정확한compact발동시점보장아님. 추가검토호출도최종metadata로대조.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -220,7 +226,7 @@
           }
         ],
         "assessment": "1M 호출 설정과 실제 1M 컨텍스트는 확인된다. 정확한 1M 토큰 시점 compact 발동은 확인하지 않았다.",
-        "remaining": "재개 호출도 같은 설정인지 최종 receipt 대조."
+        "remaining": "재개최종receiptactualOpus5.5/context1000000/xhigh1M·읽기전용/54turn확인. 정확한compact발동시점보장아님. 추가검토호출도최종metadata로대조."
       }
     },
     {
@@ -236,6 +242,7 @@
       "remaining": "설치 관찰은 사용자PC·당시 소스의 실제 사용이고 최신 소스의 GUI 단계 전체 재실행은 아니다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -275,6 +282,7 @@
       "remaining": "기존 운영8765의 최신 배포·원격21도구 반영은 별도이며 이 점검에서 접근하지 않았다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -315,6 +323,7 @@
       "remaining": "symlink2skip은 권한한계이며 그 검사를 로컬에서 통과했다고 표시하면 안 된다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -361,6 +370,7 @@
       "remaining": "진단수정d4는local전체/CI71,후속92는CI72까지확인. Claude독립재개에원P2와새SHA/diff전달·최종closure확인. 이전고정A/B/C를새온라인실측으로세지않음.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -400,6 +410,7 @@
       "remaining": "깊은PythonAPI의루트발견/사이트전체품질은 확인되지 않았고 알려진좁은판본URL을사용해야한다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -440,6 +451,7 @@
       "remaining": "Claude의P2closure와후속delta검토. 336쪽근거는288단계offline이며7b95실제재생새실행으로세지않는다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -485,6 +497,7 @@
       "remaining": "최신92CI72까지확인. Claude/R3/PR뒤delta에서도같은범위로이어읽기/field이력보존계약유지확인.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -525,6 +538,7 @@
       "remaining": "CSS/브라우저render visibletext측정·실제책전체QA·수학적/과학적타당성인증은아니다. SequenceMatcher정의와공백제거만한정규화한계유지. 기록자는replay실행안함.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -580,6 +594,7 @@
       "remaining": "needs_review본문확보와HAL기본편입은후속사항이며전체자료원품질인증아님.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -620,6 +635,7 @@
       "remaining": "Claude독립closure·출력의비망라성과지정메타데이터basis한계유지.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -657,10 +673,11 @@
         "r2-capabilities/round2-checks/pytest.txt",
         "r2-capabilities/compatible-checks/ (진행중; 최종 결과미확인)"
       ],
-      "verification_status": "latest92_ci72_all_stages_passed",
-      "remaining": "현재92소스의CI대기는해소됐다. 이후productdelta가생기면다시검증하고Claude/R3/PR/마지막delta는대기.",
+      "verification_status": "7a53_full2807_pass_2skip_ci75_success_independent_review_pending",
+      "remaining": "기존5fail보존·운영10GBguard불변.합성test전용free값명시후관련50pass만확인,새전체/CI와독립R2closure대기.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -696,6 +713,7 @@
       "remaining": "92b19최신CI72도양OSfresh-wheel설치/desktop까지성공. 후속제품변경이생기면패키지영향을재대조하되현재는Claude/R3/PR후delta대기.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -730,6 +748,7 @@
       "remaining": "새콜드스타트아님/브라우저자동조작·ComputerUse우회없음/첫무변화원인미확정을유지. 92CI72통과확인. Claude최종검토/R3/PR뒤delta대기.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -776,10 +795,11 @@
         "docs/CURRENT_STATE.md",
         "r2-capabilities/claude/source-preservation-after-review.json"
       ],
-      "verification_status": "sanitized_receipts_supported",
+      "verification_status": "root4760_preservation_fix_targeted_pass_independent_closure_pending",
       "remaining": "새기록추가후최종실제값scan은root영역. 운영상태주장은소유검사기록범위에한정.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -805,6 +825,12 @@
         ],
         "assessment": "보존경계는소스·지정해시/비밀값receipt에서확인했다. 기록자가운영.env/DB를읽거나전체비밀부재를인증한것은아니다.",
         "remaining": "새기록추가후최종실제값scan은root영역. 운영상태주장은소유검사기록범위에한정."
+      },
+      "current_code_review_overlay": {
+        "id": "R2b-P2-1",
+        "status": "root_fix4760_targeted_pass_independent_closure_pending",
+        "source": "archive.py127-129 at662/product92",
+        "note": "원본없는행에carried documenthistory가있어도다음원본없는저장의earlyreturn이보존이력을버림. 이전의도점검에서보존전범위를인증한것은아님. root4760c23에서수정했고177관련pass/Ruff근거와새소스분기를읽었으나독립closure는아직없음."
       }
     },
     {
@@ -816,9 +842,10 @@
         "r2-capabilities/claude/review-invocation.json"
       ],
       "verification_status": "claude_quota_resume_pending_no_final_approval_or_pr",
-      "remaining": "13:50KSTClaude재개→R2closure→최종R3→PR작성/CI/인계. 이보고서는Claude최종코드리뷰를대체하지않는다.",
+      "remaining": "원래5P2close와신규1open을분리. 신규보존문제수정·재검토승인/R3/PR/마지막delta미완. request_changes를approve로표시하지않음.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "incomplete",
         "source_refs": [
           {
@@ -833,7 +860,7 @@
           }
         ],
         "assessment": "새확장의독립재검토후PR이라는인계요청은아직완료되지않았다. 현재과정은사용자가택한Claude대기를따른다.",
-        "remaining": "13:50KSTClaude재개→R2closure→최종R3→PR작성/CI/인계. 이보고서는Claude최종코드리뷰를대체하지않는다."
+        "remaining": "원래5P2close와신규1open을분리. 신규보존문제수정·재검토승인/R3/PR/마지막delta미완. request_changes를approve로표시하지않음."
       }
     },
     {
@@ -850,6 +877,7 @@
       "remaining": "root의문서commit/push와13:50Claude재개는예정. 최종Claude/R3/PR뒤같은agent가진짜마지막delta를확인한다.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -885,10 +913,11 @@
         "docs/SESSION_RECORD_20261206.md §2/§8",
         "user_correction_14"
       ],
-      "verification_status": "continuous_recording_and_progress_intent_review_done_final_delta_pending",
-      "remaining": "부모의진단재현/수정·새SHA/CI·Claude재개·R3/PR후같은기록자의delta확인.",
+      "verification_status": "user_explicit_continuously_active_recorder_final_review_deferred",
+      "remaining": "구현·Claude코드검토·PR마무리후root가명시요청할때만진짜최종검토수행. 지금은진행중대조를보존하고기록누적만계속.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "incomplete",
         "source_refs": [
           {
@@ -907,8 +936,8 @@
             "why": "구현없이기록/독립대조진행상태"
           }
         ],
-        "assessment": "기록자는제품수정·테스트실행·운영접근·외부네트워크없이기록/읽기전용대조를했다. 최종마무리가남아기록업무도계속된다.",
-        "remaining": "부모의진단재현/수정·새SHA/CI·Claude재개·R3/PR후같은기록자의delta확인."
+        "assessment": "사용자새원문에따라Session recorder를계속가동한다. 단계완료는send_message로보고하고대기는60초이하,새명시근거/공개발화가있을때만추가한다. 제품구현/검사/Git/운영secret접근없음.",
+        "remaining": "구현·Claude코드검토·PR마무리후root가명시요청할때만진짜최종검토수행. 지금은진행중대조를보존하고기록누적만계속."
       }
     },
     {
@@ -921,10 +950,11 @@
         "parent milestone: 288cb0e CI run47604056067 결과미확인; df5ea34 push새CI조회전",
         "parent milestone: run47604789853 source7b95b9f"
       ],
-      "verification_status": "latest92_ci72_completed_success_both_OS",
-      "remaining": "현재CI72대기는해소. 제품추가변경없다는부모계획과구별해후속변경발생시에만새source검증. R2/R3/PR/마지막delta대기.",
+      "verification_status": "product_ci72_and_docs_ci73_success_source_same",
+      "remaining": "CI73완료와별개로R2최종승인/R3/PR/마지막delta대기. 제품추가변경발생시새SHA검증필요.",
       "intent_review": {
         "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
         "verdict": "confirmed",
         "source_refs": [
           {
@@ -943,16 +973,16 @@
             "why": "설치scheme의CLI실행기경로사용 위치"
           }
         ],
-        "assessment": "92b19CI72(run47607671653)의완료·sourcehead·양OS각14단계success와log집계를직접확인했다. 이전CI70/71과rootlocal검사는이력으로보존한다.",
-        "remaining": "현재CI72대기는해소. 제품추가변경없다는부모계획과구별해후속변경발생시에만새source검증. R2/R3/PR/마지막delta대기."
+        "assessment": "product92CI72와문서commit662CI73의source동일성guard및각각의head/run/양OS완료집계를구별해확인했다. CI73도모든후속단계success다.",
+        "remaining": "CI73완료와별개로R2최종승인/R3/PR/마지막delta대기. 제품추가변경발생시새SHA검증필요."
       }
     }
   ],
-  "latest_milestone": "source92b19CI72양OS모든단계success확정. 추적의도보고서생성·20확인4미완. R2/R3/PR/마지막delta대기",
+  "latest_milestone": "7a53전체2807pass2skip·283불변/CI75양OSsuccess·U20fresh2인최종검토요구반영뒤tracked3FREEZE",
   "public_snapshot_counts": {
-    "snapshots": 9,
-    "users": 17,
-    "assistants": 121,
+    "snapshots": 15,
+    "users": 19,
+    "assistants": 130,
     "truncation_detected": 0,
     "pattern_redactions": 0
   },
@@ -962,15 +992,17 @@
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.md"
   ],
-  "latest_known_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+  "latest_known_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
   "tracked_record_freeze": {
-    "active": false,
-    "head": "7b95b9fcd6ccb58b7c14a7d1bf878f602064acb3",
+    "active": true,
+    "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+    "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
     "files": [
       "docs/SESSION_RECORD_20261206.md",
-      "docs/SESSION_INTENTS_20261206.json"
+      "docs/SESSION_INTENTS_20261206.json",
+      "docs/benchmarks/web-app-intent-review-20261206.md"
     ],
-    "rule": "root가Claudequota종료뒤기록2파일동결해제;제품소스7b95b9f유지"
+    "rule": "이번반영완료뒤root해제전tracked수정금지;tmp기록만계속"
   },
   "claude_resume_instruction": {
     "date": "2026-12-06",
@@ -987,7 +1019,7 @@
   },
   "progress_intent_review": {
     "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
-    "status": "complete_for_current_progress_not_final_approval",
+    "status": "prior_progress_snapshot_preserved_new_code_review_open1_recorded_no_new_final_verdict",
     "counts": {
       "confirmed": 20,
       "incomplete": 4,
@@ -1003,10 +1035,228 @@
     "remaining": "R2closure/최종R3/PR/마지막delta",
     "tracked_report": "docs/benchmarks/web-app-intent-review-20261206.md",
     "ci": {
-      "head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
-      "run_id": 47607671653,
+      "head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+      "product_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+      "run_id": 47608935718,
       "status": "completed_success_all_stages_both_OS"
+    },
+    "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+    "latest_code_review": {
+      "reviewed_repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+      "product_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+      "decision": "request_changes",
+      "executed_checks": false,
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "autocompact": "1M",
+      "context_window": 1000000,
+      "receipt_turns": 54,
+      "exit_code": 0,
+      "is_error": false,
+      "original_p2": {
+        "P2-1": "closed",
+        "P2-2": "closed",
+        "P2-3": "closed",
+        "P2-4": "closed_original_scope",
+        "P2-5": "closed"
+      },
+      "new_p1": [],
+      "new_p2": [
+        {
+          "id": "R2b-P2-1",
+          "path": "src/local_crawler/archive.py",
+          "lines": "127-129",
+          "at_head": "662c7e2/product92b19",
+          "title": "no-original→no-original save drops carried document history",
+          "basis": "Claude code path confirmed, not executed; occurrence frequency not measured",
+          "input": "extensionless /files/123: PDF A→ttl0 HTML→ttl0 HTML again; keep documents/off",
+          "effect": "previous_originals/document_captures disappear at second HTML save; off loses extraction, documents leaves original unreferenced",
+          "root_next": "root to reproduce and fix; recorder no implementation",
+          "fix_state": "root implemented4760c23; targeted177pass/Ruff; independent re-review pending; not reviewer closed yet"
+        }
+      ],
+      "new_p3": [
+        "P3-A same-SHA nonwindow prior-current extraction snapshot missing; no within-single-version product text-change route found; root plans concrete reproduction with newP2",
+        "P3-B injected default range carried to fresh dynamic/HTML fetch yields explicit error, not false success",
+        "P3-C byte-volatile PDF captures/history hashing growth, impact not measured"
+      ],
+      "prior_p3_closed": [
+        1,
+        4,
+        6,
+        11,
+        12
+      ],
+      "prior_p3_carried_not_rereviewed": [
+        2,
+        3,
+        5,
+        7,
+        8,
+        9,
+        10
+      ],
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2-resumed/review.md",
+        "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2-resumed/review-invocation.json"
+      ]
+    },
+    "latest_code_review_fix": {
+      "head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+      "owner": "root_only",
+      "scope": [
+        "R2b-P2-1 carried history after no-original→no-original save",
+        "P3-A same-SHA prior-current extraction snapshot"
+      ],
+      "status": "implemented_targeted_checks_pass_independent_closure_pending",
+      "source_read": [
+        "src/local_crawler/archive.py:125 _document_content_changed",
+        "src/local_crawler/archive.py:153 _retain_document_history"
+      ],
+      "rules": "carry existing refs/captures even without originals; snapshot actual replaced/lost indexed source text or retired hash review; no snapshot for pure added units/metadata-only/empty generated PDF headings",
+      "tests": "new five parameterized cases plus two strengthened existing full-save cases",
+      "reproduction": {
+        "initial": "5failed2passed24deselected includes2unsupported fixture TypeError and3realP3assert failures; setup errors not P2 reproduction",
+        "intermediate_related": "2unsupported fixture TypeError/175pass19.49s; not product repro",
+        "corrected_original_helper_replay": "authored HTML; exact Git662 AST helper substituted only in isolated pytest memory; documents/off two KeyError previous_originals/3deselected1.38s",
+        "original_helper_hash_basis": "LF Git-extracted function text SHA1cd1bbc663220d2cf9e12037c6c8df2a99041dcf5a93ccdf8434bbc2050b2ec5; saved Windows CRLF file raw SHA5419806845f8d412e7b38494e979fd3baF1738F196D9F94A4F315E5029839E68 is distinct; LF normalization matches",
+        "source_files_mutated_by_replay": false,
+        "hash_binding": {
+          "path": "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/original-helper-binding.json",
+          "basis": "Git-extracted LF string compiled",
+          "compiled_sha256": "1cd1bbc663220d2cf9e12037c6c8df2a99041dcf5a93ccdf8434bbc2050b2ec5",
+          "dump_raw_sha256": "5419806845f8d412e7b38494e979fd3baf1738f196d9f94a4f315e5029839e68",
+          "CRLF_to_LF_matches": true
+        }
+      },
+      "related_checks": {
+        "passed": 177,
+        "warnings": 1,
+        "seconds": 19.39,
+        "ruff": "passed",
+        "executed_by": "root",
+        "recorder_executed": false
+      },
+      "full_suite": {
+        "initial_failure": {
+          "first_run_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+          "passed": 2802,
+          "skipped": 2,
+          "failed": 5,
+          "warnings": 4,
+          "seconds": 107.82,
+          "log": "tmp/web-app-expansion-20261206/r3-final/history-fixed-checks/pytest.txt",
+          "failures": "synthetic collector-dispatch schedules stopped at independent production free-space floor before archive dispatch",
+          "preservation_regressions": "passed per parent report; no failed history test in reported failure list",
+          "status": "initial_failure_preserved_test_resource_condition_fixed_targeted_only_full_rerun_pending"
+        },
+        "latest_pass": {
+          "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+          "passed": 2807,
+          "skipped": 2,
+          "warnings": 4,
+          "pytest_seconds": 107.49,
+          "command_wall_seconds": 109.438,
+          "ruff": "exit0",
+          "javascript": "exit0",
+          "transports21": "exit0",
+          "desktop": "exit0",
+          "source_files_unchanged": 283,
+          "evidence": "tmp/web-app-expansion-20261206/r3-final/history-final-checks/checks.json"
+        },
+        "independent_re_review": "pending_not_approve"
+      },
+      "ci": {
+        "product_fix74": {
+          "head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+          "run_id": 47611601237,
+          "status": "both_OS_success_parent_connector_report"
+        },
+        "fixture75": {
+          "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+          "run_id": 47612250758,
+          "status": "all_stages_success_parent_connector_report_logs_read",
+          "windows": {
+            "passed": 2767,
+            "skipped": 42,
+            "warnings": 4,
+            "seconds": 110.48
+          },
+          "ubuntu": {
+            "passed": 2766,
+            "skipped": 43,
+            "warnings": 4,
+            "seconds": 62.13
+          },
+          "evidence": [
+            "tmp/web-app-expansion-20261206/r3-final/ci-run75-windows-logs.json",
+            "tmp/web-app-expansion-20261206/r3-final/ci-run75-ubuntu-logs.json"
+          ],
+          "source_metadata_basis": "parent connector report; test counts directly read from named CI75 logs"
+        }
+      },
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/reproduction.md",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/initial.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/related.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/original-helper-replay.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/related-fixed.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/ruff-fixed.txt"
+      ],
+      "test_fixture_commit": "7a53c35842d168ec1f80286c10779d1d5e78c5fe"
+    },
+    "test_resource_condition": {
+      "receipt_free_bytes": 9257984000,
+      "parent_initial_free_bytes": 9258151936,
+      "production_floor_bytes": 10000000000,
+      "measurement_note": "서로다른전달/receipt값이며동일측정이라고단정하지않음.둘다floor미달",
+      "production_collector_changed": false,
+      "mock_scope": "only collector test-module c.shutil SimpleNamespace free20_000_000_000; global shutil and runtime policy unchanged",
+      "test_locations": [
+        "tests/test_bounded_run_allowlist.py checkpoint",
+        "tests/test_collection_policy.py scheduler",
+        "tests/test_collector_run_stop_target.py shares checkpoint; independent minimum_free9_999_999_999 stop case retained"
+      ],
+      "related": {
+        "passed": 50,
+        "warnings": 1,
+        "seconds": 3.88
+      },
+      "source_commit": "test-only followup not yet supplied",
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/local-resource-condition.json",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/scheduler-determinism.txt"
+      ],
+      "recorder_executed": false
     }
   },
-  "recording_snapshot_frozen_for_handoff": true
+  "recording_snapshot_frozen_for_handoff": true,
+  "latest_repository_head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+  "recorder_active_instruction": {
+    "user_quote_number": 19,
+    "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
+    "active": true,
+    "report_by": "send_message",
+    "wait_max_seconds": 60,
+    "final_review_only_when_explicitly_requested_after_work": true
+  },
+  "final_full_review_request": {
+    "user_quote_number": 20,
+    "text": "개발 끝내고, 맥락 없는 GPT-6 Astra, Max와, 맥락 없는 Claude Opus 5.5, Extra High를 호출해서 코드와 Session recorder가 기록한 것들을 주고 검토하게",
+    "after_development": true,
+    "reviewers": [
+      {
+        "name": "GPT-6 Astra",
+        "effort": "Max",
+        "history": "fresh/no prior conversation"
+      },
+      {
+        "name": "Claude Opus 5.5",
+        "effort": "Extra High",
+        "history": "fresh/no prior conversation"
+      }
+    ],
+    "same_packet": "code + Session recorder records",
+    "status": "requested_pending_no_final_verdict"
+  }
 }
