@@ -25,10 +25,11 @@ async function api(op, args={}) {
     return data;
   } finally { pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
 }
-async function run(op, args) { try { const data = await api(op,args); render(data,op); } catch (e) { error(e.message); } }
+async function run(op, args) { try { const data = await api(op,args); render(data,op,args); } catch (e) { error(e.message); } }
 function optional(obj, key, value) { if (value !== "" && value !== null && value !== undefined) obj[key] = value; return obj; }
 function number(id) { return $(id).value === "" ? null : Number($(id).value); }
-function selectedId(item) { return item.id || (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || item.url || item.landing_url || item.fulltext_url; }
+function selectedId(item) { return (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || item.id || item.url || item.landing_url || item.fulltext_url; }
+function graphId(item) { return item.identifiers?.openalex || (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || (/^(?:openalex:|https:\/\/openalex.org\/W|doi:10\.)/.test(item.id || "") ? item.id : null); }
 function citationFormat() { return $("citation-format").value; }
 function card(item, op) {
   const c = node("article", undefined, "result-card"); c.append(node("h3", item.title || item.name || item.url || item.id || "자료"));
@@ -37,16 +38,23 @@ function card(item, op) {
   c.append(meta);
   const authors = item.authors || item.authors_display; if (authors) c.append(node("p", Array.isArray(authors) ? authors.join(" · ") : authors, "small"));
   if (item.abstract || item.snippet || item.description) c.append(node("p", String(item.abstract || item.snippet || item.description).slice(0,900), "abstract"));
-  const url = item.url || item.landing_url || item.fulltext_url; if (url) external(c,url);
+  const url = item.url || item.landing_url || item.fulltext_url || item.scopes?.[0]; if (url) external(c,url);
   const actions = node("div", undefined, "actions"); const id = selectedId(item);
-  if (url || id) actions.append(button(op === "search_archive" ? "보관 본문 읽기" : "원문 읽기", () => run(op === "search_archive" ? "read_archive" : "read_paper", op === "search_archive" ? {url:url} : {identifier:id})));
+  const catalog = ["map_docs","list_sources","list_news_outlets"].includes(op);
+  if (op === "map_docs") {
+    if (item.scopes) actions.append(button("이 문서 범위 선택",()=>{$("docs-site").value=item.id;$("docs-root").value="";switchPane("docs");}));
+    else if (url) actions.append(button("이 문서에서 질문 찾기",()=>run("query_docs",{...docScope(),urls:[url],query:$("docs-query").value || item.title || "overview"})));
+  } else if (!catalog && (url || id)) {
+    const scholarly = ["search_literature","search_papers","resolve_paper","explore_citations"].includes(op);
+    actions.append(button(op === "search_archive" ? "보관 본문 읽기" : "원문 읽기",()=>run(op === "search_archive" ? "read_archive" : scholarly ? "read_paper" : "scrape_url", op === "search_archive" ? {url} : scholarly ? {identifier:id} : {url})));
+  }
   if (id && !["map_docs","list_sources","list_news_outlets"].includes(op)) {
     actions.append(button("인용 내보내기", () => run("export_citations", {items:[id],format:citationFormat()}), "quiet"));
-    if (op !== "search_archive") actions.append(button("인용 탐색", () => run("explore_citations", {identifier:id,direction:"both",limit:20}), "quiet"));
+    const seed=graphId(item);if (seed) actions.append(button("인용 탐색", () => run("explore_citations", {identifier:seed,direction:"both",limit:20}), "quiet"));
   }
   c.append(actions); details(c,"출처·접근 정보", {identifiers:item.identifiers, provenance:item.provenance, open_access:item.open_access, source_url:url}); return c;
 }
-function documentView(parent, value, wrapper) {
+function documentView(parent, value, wrapper, op, args) {
   parent.append(node("h2", value.title || "읽은 문서"));
   if (wrapper?.status) parent.append(node("p", "읽기 상태: " + wrapper.status, "small"));
   const coverage = value.coverage || wrapper?.coverage;
@@ -55,12 +63,19 @@ function documentView(parent, value, wrapper) {
   if (value.url || value.final_url) external(parent,value.final_url || value.url);
   if (value.markdown) parent.append(node("pre",value.markdown));
   const next = node("div",undefined,"actions"); const url = value.url || wrapper?.url;
-  if (url && value.next_offset !== undefined && value.next_offset !== null) next.append(button("다음 본문 구간",()=>run("read_archive",{url,offset:value.next_offset})));
-  if (url && value.next_pages) next.append(button("다음 PDF 쪽 · "+value.next_pages,()=>run("parse_document",{url_or_path:url,pages:value.next_pages})));
-  if (url && value.next_chapters) next.append(button("다음 EPUB 장 · "+value.next_chapters,()=>run("parse_document",{url_or_path:url,chapters:value.next_chapters})));
+  const range={};optional(range,"pages",value.page_window);optional(range,"chapters",value.chapter_window);
+  const offset=value.next_offset ?? (value.truncated && value.markdown ? [...value.markdown].length : null);
+  if (url && offset !== null) next.append(button("다음 본문 구간",()=>run("read_archive",{url,offset,...range})));
+  const extract=(r)=>{if(url.startsWith("file:")){const name=op==="inbox_parse"?args.name:decodeURIComponent(new URL(url).pathname.split("/").pop());run("inbox_parse",{name,...r});}else run("parse_document",{url_or_path:url,...r});};
+  for(const kind of ["pages","chapters"]){
+    const missing=value["missing_"+kind];
+    const requested=missing?.length ? (missing[0]===missing[missing.length-1]?String(missing[0]):missing[0]+"-"+missing[missing.length-1]) : value["next_extraction_"+kind] || (op!=="read_archive" ? value["next_"+kind] : null);
+    if(url && requested)next.append(button((kind==="pages"?"PDF 쪽 추출 · ":"EPUB 장 추출 · ")+requested,()=>extract({[kind]:requested})));
+  }
+  if(url)next.append(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
   parent.append(next); details(parent,"수집·구조·품질 정보",{original:value.original,coverage, page_window:value.page_window,chapter_window:value.chapter_window,fetched_at:value.fetched_at,bibliographic_link:value.bibliographic_link,quality:value.quality});
 }
-function render(data, op) {
+function render(data, op, args={}) {
   clear(results); warning(results,data.warnings);
   if (data.status && !["ok","read","cached"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
   if (op === "export_citations" && data.content) {
@@ -74,10 +89,10 @@ function render(data, op) {
     if (!data.sections.length) results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
     details(results,"탐색·수집 상태",{pages:data.pages,discovery:data.discovery,limits:data.limits,as_of:data.as_of,warnings:data.warnings}); return;
   }
-  if (data.document || data.markdown) { documentView(results,data.document || data,data); details(results,"읽기 시도와 판정",data.attempts); return; }
+  if (data.document || data.markdown || (op==="read_archive" && data.missing_pages?.length) || (op==="read_archive" && data.missing_chapters?.length)) { documentView(results,data.document || data,data,op,args); details(results,"읽기 시도와 판정",data.attempts); return; }
   if (data.references || data.cited_by) {
     for (const [key,label] of [["references","참고문헌"],["cited_by","피인용 문헌"]]) {const branch=data[key];if(!branch)continue;results.append(node("h2",label+" · 반환 "+(branch.returned??branch.results?.length??0)+" / 색인 보고 "+(branch.reported_count??"미확인")));warning(results,branch.warnings);for(const item of branch.results||[])results.append(card(item,op));}
-    if(data.next_cursor)results.append(button("다음 인용 묶음",()=>run("explore_citations",{identifier:data.identifier||data.seed?.id,direction:data.direction||"both",limit:20,cursor:data.next_cursor})));
+    if(data.next_cursor)results.append(button("다음 인용 묶음",()=>run("explore_citations",{...args,identifier:args.identifier||graphId(data.seed)||data.seed?.id,direction:data.direction||"both",limit:data.limit_per_direction||20,cursor:data.next_cursor})));
     details(results,"인용 색인 범위",{status:data.status,seed:data.seed,next_cursor:data.next_cursor}); return;
   }
   const list = Array.isArray(data) ? data : data.results || data.entries || data.outlets || data.sources || data.sites;

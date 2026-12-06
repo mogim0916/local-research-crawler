@@ -57,7 +57,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
     async with Client(build_mcp(service)) as client:
         available = await client.list_tools()
         assert {tool.name for tool in available} == set(TOOL_NAMES)
-        assert len(available) == 17
+        assert len(available) == 21
         empty = await client.call_tool("search_archive", {"query": "science"})
         assert empty.data == []
         scraped = await client.call_tool("scrape_url", {"url": ARTICLE_URL, "mode": "static"})
@@ -95,6 +95,10 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
         ("POST", "/api/document"),
         ("POST", "/api/archive/search"),
         ("POST", "/api/archive/read"),
+        ("POST", "/api/docs/map"),
+        ("POST", "/api/docs/query"),
+        ("POST", "/api/citations/export"),
+        ("POST", "/api/citations/explore"),
     ],
 )
 def test_every_http_surface_requires_correct_bearer(service, method, path):
@@ -126,13 +130,15 @@ def test_mcp_instructions_describe_optional_rendering_news_and_compact_results(s
     assert "optional and off by default" in text and "CRAWLER_BROWSER" in text
     assert "monitor_news" in text
     assert 'detail="full"' in text and "KCI" in text
+    assert "HAL is available only when explicitly selected" in text
+    assert "partial coverage never" in text and "source hash" in text
     assert "dynamic JS pages are not supported" not in text
 
 
 def test_literature_tool_descriptions_state_sources_statuses_and_limits(service):
     assert 'read_paper reports "read" only with body evidence' in build_mcp(service).instructions
     search = type(service).search_literature.__doc__
-    for name in ("arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci"):
+    for name in ("arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"):
         assert name in search
     assert "relevance-ranked" in search and 'detail="full"' in search and "per source" in search
     read = type(service).read_paper.__doc__

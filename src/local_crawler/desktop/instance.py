@@ -174,7 +174,7 @@ async def native_request(folder: Path, project_fp: str, action: str, *, wait: fl
                                 or len(query["b"]) != 1 or not valid_nonce(query["b"][0])):
                             raise ValueError("Invalid app URL")
                     return reply
-            except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
+            except (httpx.HTTPError, ValueError, TypeError, TimeoutError, RecursionError):
                 if action != "open":
                     raise ValueError("앱의 신원을 확인할 수 없습니다.") from None
         if time.monotonic() >= deadline:

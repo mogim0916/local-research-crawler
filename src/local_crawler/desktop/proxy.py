@@ -90,7 +90,7 @@ class OperationProxy:
                     return result, response.status_code
         except (TimeoutError, httpx.TimeoutException):
             raise ProxyError("표시 대기 시간이 지났습니다. 서버 작업은 계속될 수 있습니다.", 504) from None
-        except (httpx.HTTPError, UnicodeError, json.JSONDecodeError):
+        except (httpx.HTTPError, UnicodeError, json.JSONDecodeError, RecursionError):
             raise ProxyError("백엔드 응답을 읽을 수 없습니다. 앱 상태를 확인하세요.") from None
 
     async def aclose(self):

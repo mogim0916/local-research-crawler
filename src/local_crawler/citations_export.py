@@ -288,9 +288,19 @@ async def export_citations(items, format="bibtex", resolve=True, *, resolve_item
                 records.append(metadata)
         elif isinstance(page, dict):
             claim = page.get("bibliographic_source")
-            records.append(dict(claim, metadata_basis="archived_bibliographic_source")
-                           if isinstance(claim, dict) and not ambiguous(claim)
-                           else dict(page, metadata_basis="page_extracted_unverified"))
+            if isinstance(claim, dict) and not ambiguous(claim):
+                metadata = dict(claim, metadata_basis="archived_bibliographic_source")
+                conflicts = []
+                for raw in (claim.get("bibliographic_conflicts"), claim.get("conflicts"),
+                            page.get("bibliographic_conflicts")):
+                    for conflict in (raw if isinstance(raw, list) else [raw] if raw else []):
+                        if conflict not in conflicts:
+                            conflicts.append(copy.deepcopy(conflict))
+                if conflicts:
+                    metadata["bibliographic_conflicts"] = conflicts
+                records.append(metadata)
+            else:
+                records.append(dict(page, metadata_basis="page_extracted_unverified"))
         else:
             records.append({})
         if acquisition_warnings:

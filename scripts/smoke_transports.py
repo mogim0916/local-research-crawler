@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,8 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from local_crawler.archive import Archive
+from local_crawler.config import Settings
+from local_crawler.desktop.identity import BackendIdentity, PROOF_PATH, nonce
 from local_crawler.server import TOOL_NAMES
 
 FIXTURE_URL = "https://research.example/transport-fixture"
@@ -31,6 +34,9 @@ FIXTURE_TEXT = (
     "# Transport fixture\n\ntransportfixture validates archived text over real processes."
 )
 FIXTURE_RESOURCE = "https://research.example/lecture-notes.pdf"
+DOCS_QUERY = {"query": "transportfixture", "root_url": "https://research.example/",
+              "urls": [FIXTURE_URL]}
+EXPORT_QUERY = {"items": [FIXTURE_URL], "format": "bibtex", "resolve": False}
 ROOT = Path(__file__).resolve().parents[1]
 HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -139,7 +145,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 17, "Expected seventeen MCP tools")
+        require(len(names) == 21, "Expected twenty-one MCP tools")
         for tool in listed["tools"]:
             if tool["name"] in {"search_literature", "resolve_paper", "read_paper"}:
                 require("refresh" in tool["inputSchema"]["properties"],
@@ -156,6 +162,12 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         require(
             resources["resources"][0]["url"] == FIXTURE_RESOURCE, "STDIO resource listing failed"
         )
+        mapped = await rpc.tool("map_docs", {})
+        require(bool(mapped["sites"]), "STDIO documentation registry missing")
+        docs = await rpc.tool("query_docs", DOCS_QUERY)
+        check_docs(docs, "STDIO")
+        exported = await rpc.tool("export_citations", EXPORT_QUERY)
+        check_export(exported, "STDIO")
         summary = {
             "status": "passed",
             "protocol_version": initialized["protocolVersion"],
@@ -166,6 +178,9 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
             "cached_scrape": True,
             "source_catalogue": True,
             "resource_listing": True,
+            "docs_registry": True,
+            "cached_docs_query": True,
+            "cached_citation_export": True,
             "stdout_jsonrpc_only": True,
             "messages_received": rpc.messages_received,
         }
@@ -192,6 +207,18 @@ def http_client_factory(**kwargs):
     return httpx.AsyncClient(**kwargs)
 
 
+def check_docs(result: dict, transport: str) -> None:
+    require(result["status"] == "ok", f"{transport} cached docs query failed")
+    require(result["sections"][0]["url"] == FIXTURE_URL, f"{transport} docs provenance missing")
+    require("transportfixture" in result["sections"][0]["text"], f"{transport} docs text missing")
+    require(result["limits"]["page_requests"] == 0, f"{transport} docs query used the network")
+
+
+def check_export(result: dict, transport: str) -> None:
+    require(result["exported"] == 1, f"{transport} cached citation export failed")
+    require("Transport fixture" in result["content"], f"{transport} citation title missing")
+
+
 async def http_check(command: list[str], outside: Path, env: dict[str, str], token: str) -> dict:
     port = available_port()
     origin = f"http://127.0.0.1:{port}"
@@ -213,7 +240,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 17, "HTTP health tool count mismatch")
+            require(len(ready.json()["tools"]) == 21, "HTTP health tool count mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,
@@ -221,6 +248,19 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                 )
             invalid = await rest.get("/health", headers={"Authorization": "Bearer invalid"})
             require(invalid.status_code == 401, "Incorrect HTTP token accepted")
+            challenge = nonce()
+            proof = await rest.get(PROOF_PATH, params={"nonce": challenge})
+            require(proof.status_code == 200, "HTTP instance proof unavailable")
+            project = outside.parent / "fixture-project"
+            settings = Settings(db_path=project / "state/archive.db", document_root=project / "inbox",
+                                bearer_token=token)
+            identity = BackendIdentity(token, settings.db_path, TOOL_NAMES, settings=settings)
+            require(identity.matches_reply(proof.json(), challenge, port),
+                    "HTTP instance proof signature invalid")
+            for proof_headers, expected in (({"Host": "untrusted.example"}, 421),
+                                            ({"Origin": "https://untrusted.example"}, 403)):
+                rejected = await rest.get(PROOF_PATH, params={"nonce": challenge}, headers=proof_headers)
+                require(rejected.status_code == expected, "HTTP instance proof boundary bypassed")
             hits = await rest.post(
                 "/api/archive/search", headers=headers, json={"query": "transportfixture"}
             )
@@ -234,6 +274,15 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             )
             sources = await rest.post("/api/sources", headers=headers, json={"limit": 2})
             require(bool(sources.json()["sources"]), "REST source catalogue missing")
+            for endpoint in ("/api/docs/map", "/api/docs/query", "/api/citations/export", "/api/citations/explore"):
+                require((await rest.post(endpoint, json={})).status_code == 401,
+                        "New REST endpoint authentication was bypassed")
+            mapped = await rest.post("/api/docs/map", headers=headers, json={})
+            require(bool(mapped.json()["sites"]), "REST documentation registry missing")
+            docs = await rest.post("/api/docs/query", headers=headers, json=DOCS_QUERY)
+            check_docs(docs.json(), "REST")
+            exported = await rest.post("/api/citations/export", headers=headers, json=EXPORT_QUERY)
+            check_export(exported.json(), "REST")
             denied = await rest.post(
                 "/api/document", headers=headers, json={"url_or_path": "private.pdf"}
             )
@@ -275,6 +324,12 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                 "parse_document", {"url_or_path": "private.pdf"}, raise_on_error=False
             )
             require(denied.is_error, "HTTP MCP local file boundary failed")
+            mapped = await mcp.call_tool("map_docs", {})
+            require(bool(mapped.data["sites"]), "HTTP MCP documentation registry missing")
+            docs = await mcp.call_tool("query_docs", DOCS_QUERY)
+            check_docs(docs.data, "HTTP MCP")
+            exported = await mcp.call_tool("export_citations", EXPORT_QUERY)
+            check_export(exported.data, "HTTP MCP")
         summary = {
             "status": "passed",
             "binding": "127.0.0.1",
@@ -293,6 +348,11 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             "local_files_rejected_rest_and_mcp": True,
             "oversized_request_rejected": True,
             "browser_origin_rejected": True,
+            "instance_proof_verified": True,
+            "instance_proof_host_origin_rejected": True,
+            "rest_and_mcp_docs_registry": True,
+            "rest_and_mcp_cached_docs_query": True,
+            "rest_and_mcp_cached_citation_export": True,
         }
     finally:
         await reap(process)
@@ -310,7 +370,11 @@ async def run() -> dict:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("CRAWLER_") and key not in {"MCP_BEARER_TOKEN", "SEARXNG_URL"}
+        if not key.startswith("CRAWLER_") and key not in {
+            "MCP_BEARER_TOKEN", "SEARXNG_URL", "OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY",
+            "KCI_API_KEY", "SPRINGER_NATURE_API_KEY", "CORE_API_KEY", "SCHOLARLY_CONTACT_EMAIL",
+            "SEC_CONTACT_EMAIL",
+        }
     }
     token = secrets.token_urlsafe(48)
     env.update(PYTHONUTF8="1", MCP_BEARER_TOKEN=token)
@@ -339,6 +403,18 @@ async def run() -> dict:
                 "resources": [{"url": FIXTURE_RESOURCE, "kind": "pdf", "title": "Lecture notes"}],
                 "resource_count": 1,
                 "warnings": [],
+                "devdocs": {
+                    "representation": "markdown-original",
+                    "retrieved_at": datetime.now(UTC).isoformat(),
+                    "http_last_modified": None,
+                    "http_etag": '"synthetic-transport-fixture"',
+                    "content_language": "en",
+                    "content_sha256": hashlib.sha256(FIXTURE_TEXT.encode()).hexdigest(),
+                    "raw_sha256": hashlib.sha256(FIXTURE_TEXT.encode()).hexdigest(),
+                    "version_label": {"kind": "unknown", "value": None, "alias": False},
+                    "canonical_url": FIXTURE_URL,
+                    "anchors": {},
+                },
             }
         )
         command = [str(entrypoint), "--project-dir", str(project)]

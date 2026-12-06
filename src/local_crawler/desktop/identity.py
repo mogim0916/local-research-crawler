@@ -178,5 +178,5 @@ async def verify_backend(port: int, identity: BackendIdentity, *, transport=None
             data = await bounded_json(client, "GET", f"http://127.0.0.1:{port}{PROOF_PATH}",
                                       params={"nonce": challenge}, headers={"Host": f"127.0.0.1:{port}"})
         return identity.matches_reply(data, challenge, port)
-    except (httpx.HTTPError, ValueError, TypeError, TimeoutError):
+    except (httpx.HTTPError, ValueError, TypeError, TimeoutError, RecursionError):
         return False

@@ -44,13 +44,16 @@ def host_at(tmp_path, settings, **kwargs):
                        service_factory=lambda s: CrawlerService(s, fetcher=NoNetwork()), **kwargs)
 
 
-async def test_unknown_listener_never_gets_bearer_and_survives_shutdown(tmp_path):
+@pytest.mark.parametrize("reply", ["unauthorized", "nested_json"])
+async def test_unknown_listener_never_gets_bearer_and_survives_shutdown(tmp_path, reply):
     captured = []
 
     async def unknown(reader, writer):
         data = await reader.readuntil(b"\r\n\r\n")
         captured.append(data.lower())
-        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                     if reply == "unauthorized" else
+                     b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n" + b"[" * 4096)
         await writer.drain()
         writer.close()
         await writer.wait_closed()
@@ -69,7 +72,7 @@ async def test_unknown_listener_never_gets_bearer_and_survives_shutdown(tmp_path
         await asyncio.wait_for(task, 15)
         assert other.is_serving()
         async with httpx.AsyncClient(trust_env=False) as client:
-            assert (await client.get(f"http://127.0.0.1:{port}/health")).status_code == 401
+            assert (await client.get(f"http://127.0.0.1:{port}/health")).status_code == (401 if reply == "unauthorized" else 200)
         assert all(b"authorization:" not in item for item in captured)
     finally:
         host.shutdown()
@@ -146,10 +149,9 @@ async def test_reused_backend_replaced_by_unknown_listener_never_gets_bearer(tmp
         listener.close()
         replacement = await asyncio.start_server(unknown, "127.0.0.1", port)
         from local_crawler.desktop.proxy import ProxyError
-        try:
+        with pytest.raises(ProxyError) as error:
             await host.proxy.call("search_archive", {"query": "synthetic"})
-        except ProxyError as exc:
-            assert exc.status == 502
+        assert error.value.status == 502 and host.backend_connected is False
         assert captured and all(b"authorization:" not in item for item in captured)
     finally:
         host.shutdown()

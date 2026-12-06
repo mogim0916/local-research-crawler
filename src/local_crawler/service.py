@@ -23,7 +23,13 @@ from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
-from .documents import parse_document_bytes
+from .documents import parse_document_bytes, parse_range, document_index
+from .originals import OriginalStore
+from .epub import is_epub
+from .devdocs import DevDocs, discover_docs
+from .markdown_source import parse_markdown_source
+from .citations_export import export_citations as _export_citations
+from .citation_graph import CitationGraphClient
 from .extraction import extract_html_page as _html_page
 from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from .news import NewsSearch
@@ -50,10 +56,48 @@ def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
     mime = content_type.split(";", 1)[0].lower()
     if mime == "application/pdf" or content.startswith(b"%PDF-"):
         return ".pdf"
+    if mime == "application/epub+zip" or (content.startswith(b"PK") and is_epub(content, mime)):
+        return ".epub"
     if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         return ".docx"
     suffix = Path(urlsplit(url).path).suffix.lower()
-    return suffix if suffix in {".pdf", ".docx"} else None
+    return suffix if suffix in {".pdf", ".docx", ".epub"} else None
+
+
+def _range_arguments(pages=None, chapters=None):
+    if pages is not None and chapters is not None:
+        raise ValueError("Choose pages or chapters, not both.")
+    for value in (pages, chapters):
+        if value is not None:
+            parse_range(value, 3000)
+
+
+def _document_response(page, *, pages=None, chapters=None):
+    """A window response excludes archive gap markers; archive text stays intact."""
+    pages = pages or (f"1-{min(300, page['page_count'])}"
+                       if page.get("engine") == "pypdf" and page.get("page_count", 0) > 300
+                       else page.get("page_window"))
+    chapters = chapters or page.get("chapter_window")
+    if pages is None and chapters is None:
+        return _bounded_page(page)
+    maximum = 40000
+    while True:
+        result = project_archive_response(page, max_chars=maximum, pages=pages, chapters=chapters)
+        result.update(cached=page.get("cached", False),
+                      truncated=result.get("next_offset") is not None,
+                      next_extraction_pages=page.get("next_pages"),
+                      next_extraction_chapters=page.get("next_chapters"))
+        # next_offset continues selected text; next_pages/chapters advance extraction.
+        result["range_next_pages"] = result.get("next_pages")
+        result["range_next_chapters"] = result.get("next_chapters")
+        result["next_pages"] = page.get("next_pages")
+        result["next_chapters"] = page.get("next_chapters")
+        size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if size <= 48 * 1024:
+            return result
+        maximum = max(100, len(result["markdown"]) - (size - 48 * 1024) - 64)
+        if maximum == 100 and len(result["markdown"]) <= 100:
+            raise ValueError("Document response metadata exceeds 48 KiB.")
 
 
 def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
@@ -566,6 +610,50 @@ class CrawlerService:
                                  "federalregister": FederalRegister(self.fetcher)}
         # Process-local handoff only: a bare URL in another service proves no bibliography.
         self._citation_registry: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()
+        self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
+        self.devdocs = DevDocs(
+            self.fetcher, get_cached=lambda url, hours: self.archive.get(url, hours * 3600),
+            save_page=lambda page: self.archive.save_capture(
+                page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
+            max_download_bytes=settings.max_download_bytes)
+        self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
+
+    async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
+        """Return a stored window, extract from a verified original, or request refetch."""
+        if pages is None and chapters is None:
+            return cached
+        kind = "pages" if pages is not None else "chapters"
+        expected = "pypdf" if pages is not None else "epub"
+        if cached.get("engine") != expected:
+            raise ValueError("pages requires PDF; chapters requires EPUB.")
+        count_key = "page_count" if pages is not None else "chapter_count"
+        first, last, _, _ = parse_range(pages if pages is not None else chapters, cached[count_key])
+        index = document_index(cached, chapters=chapters is not None)
+        if all(str(number) in index for number in range(first, last + 1)):
+            return cached
+        try:
+            data = await asyncio.to_thread(self.originals.read, cached.get("original"))
+        except (ValueError, OSError):
+            data = None
+        if data is None:
+            return None
+        async with self._document_sem:
+            parsed = await asyncio.to_thread(
+                parse_document_bytes, data, ".pdf" if kind == "pages" else ".epub",
+                max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
+        page = copy.deepcopy(cached)
+        # Same bytes: preserve established bibliography when the parser has no
+        # intrinsic value, including its injection/withdrawal provenance.
+        keep = set()
+        for field, provenance in (("title", "title_provenance"), ("authors", "author_provenance"),
+                                  ("published_at", "date_provenance")):
+            if not parsed.get(field) and cached.get(field):
+                keep.update((field, provenance))
+        page.update({key: value for key, value in parsed.items() if key not in keep})
+        page.update(cached=True, reprocessed_at=datetime.now(timezone.utc).isoformat())
+        merged = annotate_reviewed_page(self.archive.merge_document_window(page))
+        merged["cached"] = True
+        return merged
 
     def _remember_bibliography(self, results: list[dict]) -> None:
         now = _monotonic()
@@ -653,13 +741,15 @@ class CrawlerService:
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
                       fallback_title_provenance: str | None = None, fetch_override=None,
-                      bibliographic_record: dict | None = None) -> dict:
+                      bibliographic_record: dict | None = None,
+                      pages: str | None = None, chapters: str | None = None) -> dict:
+        _range_arguments(pages, chapters)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
         dynamic = mode == "dynamic"
         if dynamic:
             self.browser.require_enabled()
-            if scope_prefix or document_only:
+            if scope_prefix or document_only or pages is not None or chapters is not None:
                 raise ValueError("mode=dynamic does not support crawl scopes or document-only reads.")
         if not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
@@ -667,20 +757,25 @@ class CrawlerService:
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         cached = self.archive.get(clean, ttl_hours * 3600)
+        if (pages is None and chapters is None and cached and cached.get("engine") == "pypdf"
+                and cached.get("page_count", 0) > 300):
+            pages = "1-300"
         record, link_status = self._bibliography_for_url(url)
         if link_status != "ambiguous_url" and bibliographic_record:
             record, link_status = bibliographic_record, "resolved_identifier"
         legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
         # A static capture does not answer an explicit request for the rendered page.
         if cached and (not dynamic or cached.get("rendering") == "browser"):
-            if document_only and cached.get("engine") not in {"pypdf", "python-docx"}:
-                raise ValueError("URL is not a supported PDF or DOCX document.")
+            if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub"}:
+                raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
             if not legacy_cache:
                 if record or link_status == "ambiguous_url" or cached.get("final_url") != clean:
-                    return self._enrich_cached_bibliography(clean, record, link_status)
-                return cached
+                    cached = self._enrich_cached_bibliography(clean, record, link_status)
+                extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
+                if extended is not None:
+                    return extended
         api_scope = is_official_api_scope(clean)
         pmc_id = pmcid_from_fulltext_url(clean)
         rendered = None
@@ -703,18 +798,23 @@ class CrawlerService:
         fetched_at = datetime.now(timezone.utc)
         suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
         if document_only and not suffix:
-            raise ValueError("URL is not a supported PDF or DOCX document.")
+            raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
+        if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
+            raise ValueError("pages requires PDF; chapters requires EPUB.")
         html_page = False
         if suffix:
             async with self._document_sem:
                 page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                               max_input_bytes=self.settings.max_download_bytes)
+                                               max_input_bytes=self.settings.max_download_bytes,
+                                               pages=pages, chapters=chapters)
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
         else:
             async with self._text_sem:
                 mime = response.content_type.split(";", 1)[0].lower()
-                if (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
+                if mime in {"text/markdown", "text/x-markdown"}:
+                    page = parse_markdown_source(response.content, response.content_type, response.url)
+                elif (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
                         or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = await asyncio.to_thread(parser, response.content, response.url)
@@ -738,6 +838,10 @@ class CrawlerService:
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
+        if suffix:
+            page["original"] = await asyncio.to_thread(
+                self.originals.save, response.content, suffix, url=clean, final_url=response.url,
+                mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
         title_before_link = page.get("title")
         page = self._with_capture_bibliography(page, record, link_status)
         if not title_before_link and page.get("title") == fallback_title and fallback_title:
@@ -752,6 +856,8 @@ class CrawlerService:
                 page["title"] = Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "url_filename_fallback"
         page = annotate_reviewed_page(page)
+        if "page_index" in page or "chapter_index" in page:
+            return self.archive.merge_document_window(page, fetched_at=fetched_at.timestamp())
         return self.archive.save_capture(page, fetched_at=fetched_at.timestamp())
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
@@ -788,7 +894,7 @@ class CrawlerService:
         return page, response
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
-                         ttl_hours: int = 24) -> dict:
+                         ttl_hours: int = 24, pages: str | None = None) -> dict:
         """Read a public article, web page or PDF; save full text locally with its source.
 
         Returns up to 60,000 characters. Use read_archive for further sections.
@@ -796,16 +902,20 @@ class CrawlerService:
         operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
         ttl_hours=0 refreshes the source.
         """
-        return _bounded_page(await self._scrape(url, mode, ttl_hours))
+        return _document_response(await self._scrape(url, mode, ttl_hours, pages=pages), pages=pages)
 
-    async def parse_document(self, url_or_path: str) -> dict:
-        """Read PDF/DOCX from a public URL or the local inbox; archive the extracted text.
+    async def parse_document(self, url_or_path: str, pages: str | None = None,
+                             chapters: str | None = None) -> dict:
+        """Read PDF/DOCX/EPUB from a public URL or inbox; preserve the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         Scanned PDFs require OCR, which is not included in this Lite release.
         """
+        _range_arguments(pages, chapters)
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
-            return _bounded_page(await self._scrape(url_or_path, "static", 24, document_only=True))
+            page = await self._scrape(url_or_path, "static", 24, document_only=True,
+                                      pages=pages, chapters=chapters)
+            return _document_response(page, pages=pages, chapters=chapters)
         if not self.allow_local_files:
             raise ValueError("HTTP에서는 로컬 파일 경로를 읽을 수 없습니다. 공개 문서 URL을 사용하세요.")
         root = self.settings.document_root.resolve()
@@ -815,23 +925,36 @@ class CrawlerService:
         path = candidate.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
-        if path.suffix.lower() not in {".pdf", ".docx"}:
-            raise ValueError("Only PDF and DOCX files are supported.")
+        if path.suffix.lower() not in {".pdf", ".docx", ".epub"}:
+            raise ValueError("Only PDF, DOCX and EPUB files are supported.")
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)
         if len(data) > self.settings.max_download_bytes:
             raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
+        cached = self.archive.get(path.as_uri(), 10**12)
+        if cached and (pages is not None or chapters is not None):
+            import hashlib
+            if (cached.get("original") or {}).get("sha256") == hashlib.sha256(data).hexdigest():
+                extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
+                if extended is not None:
+                    return _document_response(extended, pages=pages, chapters=chapters)
         async with self._document_sem:
             page = await asyncio.to_thread(parse_document_bytes, data, path.suffix.lower(),
-                                           max_input_bytes=self.settings.max_download_bytes)
+                                           max_input_bytes=self.settings.max_download_bytes,
+                                           pages=pages, chapters=chapters)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
         fetched_at = datetime.now(timezone.utc)
         page.update(url=path.as_uri(), title=page.get("title") or path.name,
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
+        page["original"] = await asyncio.to_thread(
+            self.originals.save, data, path.suffix.lower(), url=path.as_uri(), fetched_at=fetched_at.timestamp())
         page = annotate_reviewed_page(page)
-        self.archive.save(page, fetched_at=fetched_at.timestamp())
-        return _bounded_page(page)
+        if "page_index" in page or "chapter_index" in page:
+            page = self.archive.merge_document_window(page, fetched_at=fetched_at.timestamp())
+        else:
+            page = self.archive.save_capture(page, fetched_at=fetched_at.timestamp())
+        return _document_response(page, pages=pages, chapters=chapters)
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",
                           limit: int = 8, fetch_body: bool = True) -> dict:
@@ -987,7 +1110,8 @@ class CrawlerService:
         key, coverage of Korean journals is limited. Check KCI's status in the top-level
         sources field.
 
-        Sources: arxiv, pubmed, europepmc, crossref, openalex, semanticscholar, eric, kci.
+        Sources: arxiv, pubmed, europepmc, crossref, openalex, semanticscholar, eric, kci, hal.
+        HAL is opt-in through sources=["hal"]. Unknown disciplines use auto routing.
         Default routing picks several by discipline and query; explicit sources always win.
         Korean (Hangul) queries go to KCI first, then Crossref/OpenAlex, skipping Semantic
         Scholar and ERIC. A Semantic Scholar key helps with rate limits. Results are relevance-ranked,
@@ -1010,7 +1134,7 @@ class CrawlerService:
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,
                             refresh: bool = False) -> dict:
-        """Resolve a DOI, PMID, PMCID, arXiv or OpenAlex identifier and discover full-text links.
+        """Resolve DOI, PMID, PMCID, arXiv, OpenAlex or HAL identifiers and find text links.
 
         Returns source-reported bibliographic metadata and access provenance.
         An available link is not a guarantee of successful extraction; read it
@@ -1023,7 +1147,7 @@ class CrawlerService:
 
     async def read_paper(
         self, identifier: str, sources: list[str] | None = None, ttl_hours: int = 24,
-        refresh: bool = False,
+        refresh: bool = False, pages: str | None = None,
     ) -> dict:
         """Read and archive a selected scholarly identifier or public full-text URL.
 
@@ -1038,6 +1162,7 @@ class CrawlerService:
         documents stay complete in the archive; use read_archive for chunks. refresh
         bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
         """
+        _range_arguments(pages)
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 0 <= ttl_hours <= 720:
@@ -1220,6 +1345,8 @@ class CrawlerService:
                 continue
             tried += 1
             extra = {}
+            if pages is not None:
+                extra["pages"] = pages
             if paper and _bibliographic_snapshot(paper):
                 extra["bibliographic_record"] = paper
             if isinstance(title := (paper or {}).get("title"), str) and title.strip():
@@ -1273,7 +1400,18 @@ class CrawlerService:
                        engine=page.get("engine"), bibliographic_link=page["bibliographic_link"],
                        chars=len(page.get("markdown", "")))
                 continue
-            verdict = assess_fulltext_body(page)
+            assessment = page
+            partial_pdf = (page.get("engine") == "pypdf"
+                           and page.get("coverage", {}).get("status") == "partial")
+            if partial_pdf:
+                # full_text=False also represents incomplete page coverage.
+                # Evaluate selected-window body evidence without retiring any
+                # quality, cover, identity or text-fidelity rejection.
+                assessment = dict(page)
+                window = _document_response(page, pages=pages)
+                assessment["markdown"] = window["markdown"]
+                assessment.pop("full_text", None)
+            verdict = assess_fulltext_body(assessment)
             if not verdict["accepted"]:
                 if verdict["reason"] == "bot_challenge_page":
                     blocked_hosts.add((urlsplit(used).hostname or host).lower())
@@ -1297,8 +1435,12 @@ class CrawlerService:
             body_presence = "structured_article_body" if verdict["kind"] == "structured" else "unverified"
             if body_presence == "unverified":
                 warnings.append("Document text was read; completeness of the article body is not structurally verified.")
-            return {"status": "read", "paper": paper, "document": _bounded_page(page),
+            if partial_pdf:
+                body_presence = "window_body_evidence"
+                warnings.append("Only the selected PDF window was read; document coverage is partial.")
+            return {"status": "read", "paper": paper, "document": _document_response(page, pages=pages),
                     "attempts": attempts, "resolution": resolved,
+                    **({"coverage": page["coverage"]} if page.get("coverage") else {}),
                     "body_presence": body_presence, "body_evidence": verdict["evidence"],
                     "route": candidate["route"], "tier": tier_name, "warnings": warnings}
         if resolved is not None and not resolved.get("results"):
@@ -1322,7 +1464,7 @@ class CrawlerService:
             warnings_extra.append("Official open-access sources: " + "; ".join(official_notes) + ".")
         if reviewable:
             chars, page, verdict, candidate = max(reviewable, key=lambda item: item[0])
-            return {"status": "needs_review", "paper": candidate.get("paper"), "document": _bounded_page(page),
+            return {"status": "needs_review", "paper": candidate.get("paper"), "document": _document_response(page, pages=pages),
                     "attempts": attempts, "resolution": resolved, "body_presence": "insufficient_evidence",
                     "route": candidate["route"], "tier": _TIER_NAMES[candidate["tier"]],
                     "warnings": [
@@ -1347,6 +1489,77 @@ class CrawlerService:
         """Find source presets matching study interests, with evidence and tested access limitations."""
         return list_sources(topic, limit, offset)
 
+    async def map_docs(self, site: str | None = None, root_url: str | None = None,
+                       filter: str = "", limit: int = 100, offset: int = 0,
+                       ttl_hours: int = 24) -> dict:
+        """List registered docs or discover bounded in-scope documentation URLs.
+
+        Registry verification is explicit; a custom root is not proof of officialness.
+        Reads llms.txt/sitemaps and static links with robots and public-address guards.
+        Use query_docs to read question-relevant sections. ttl_hours=0 refreshes.
+        """
+        return await self.devdocs.map_docs(site=site, root_url=root_url, filter=filter,
+                                           limit=limit, offset=offset, ttl_hours=ttl_hours)
+
+    async def query_docs(self, query: str, site: str | None = None,
+                         root_url: str | None = None, urls: list[str] | None = None,
+                         max_pages: int = 5, max_sections: int = 6,
+                         max_chars_per_section: int = 4000, ttl_hours: int = 24) -> dict:
+        """Read query-relevant official/custom documentation sections, never execute them.
+
+        Prefer signalled source Markdown. Return exact source character offsets,
+        headings, URL, retrieval time, hashes, HTTP validators and version labels.
+        Evidence is source text, not verification of its claims. Response <=48 KiB.
+        No credentials, login bypass or paywall/robots bypass; cache reads are offline.
+        """
+        return await self.devdocs.query_docs(query, site=site, root_url=root_url, urls=urls,
+            max_pages=max_pages, max_sections=max_sections,
+            max_chars_per_section=max_chars_per_section, ttl_hours=ttl_hours)
+
+    async def export_citations(self, items: list[str], format: Literal["bibtex", "ris", "csl_json"] = "bibtex",
+                               resolve: bool = True) -> dict:
+        """Export identifiers or archived URLs as BibTeX, RIS or CSL-JSON (<=256 KiB).
+
+        Provider metadata precedes archived bibliography and unverified page values.
+        No author/date inference or identity-conflict merging. resolve=False is offline.
+        The result reports provenance, missing fields and excluded ambiguous items.
+        """
+        if (not isinstance(items, list) or not 1 <= len(items) <= 50
+                or any(not isinstance(item, str) or not 1 <= len(item.strip()) <= 4096 for item in items)):
+            raise ValueError("items must contain 1..50 identifiers or archived URLs of 1..4096 characters.")
+
+        def archived(item):
+            key = normalize_url(item) if urlsplit(item).scheme in {"http", "https"} else item
+            page = self.archive.get(key, 10**12)
+            if page is None:
+                return None
+            record, status = self._bibliography_for_url(item)
+            # Apply the same process-local identity boundary as reads, without
+            # changing the archive during an export or inventing bibliography.
+            return self._with_capture_bibliography(page, record, status)
+
+        async def resolved(item):
+            result = await self.resolve_paper(item)
+            records = result.get("results") or []
+            if len(records) != 1:
+                return {"identity_conflict": True} if len(records) > 1 else None
+            return records[0]
+
+        return await _export_citations([item.strip() for item in items], format, resolve,
+                                       resolve_item=resolved, archive_item=archived)
+
+    async def explore_citations(self, identifier: str,
+                                direction: Literal["both", "references", "cited_by"] = "both",
+                                limit: int = 20, cursor: str | None = None,
+                                year_from: int | None = None, year_to: int | None = None) -> dict:
+        """Explore one OpenAlex citation hop; counts reflect its non-exhaustive index.
+
+        No full text is read. Limit is per direction, max50. Pass the top-level
+        next_cursor unchanged; subsequent provider cursor pages require a key.
+        """
+        return await self.citation_graph.explore(identifier, direction=direction, limit=limit,
+                                                 cursor=cursor, year_from=year_from, year_to=year_to)
+
     async def discover_resources(self, url: str, offset: int = 0, limit: int = 50) -> dict:
         """List lecture, PDF, transcript, video and figure references without downloading every file.
 
@@ -1365,7 +1578,8 @@ class CrawlerService:
                 "warnings": page.get("warnings", []), "cached": page["cached"]}
 
     def read_archive(self, url: str, offset: int = 0, max_chars: int = 12000,
-                     field: str | None = None) -> dict:
+                     field: str | None = None, pages: str | None = None,
+                     chapters: str | None = None) -> dict:
         """Read saved Markdown offline with compact citation, quality and warning metadata.
 
         Use the URL from search_archive. Omitted metadata paths are listed in metadata_fields.
@@ -1382,7 +1596,7 @@ class CrawlerService:
         page = self.archive.get(key, 10**12)
         if not page:
             raise ValueError("이 URL은 보관함에 없습니다. 먼저 scrape_url 또는 parse_document로 저장하세요.")
-        return project_archive_response(page, offset, max_chars, field=field)
+        return project_archive_response(page, offset, max_chars, field=field, pages=pages, chapters=chapters)
 
     async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
                          max_depth: int = 2) -> dict:
@@ -1424,8 +1638,27 @@ class CrawlerService:
                                 queued[candidate] = depth
                         if len(queued) >= max_pages * 10:
                             break
+                elif tree.tag.rsplit("}", 1)[-1] == "sitemapindex":
+                    parent_fetcher = self.fetcher
+
+                    class SeededFetcher:
+                        async def fetch(self, target, **kwargs):
+                            return response if target == sitemap else await parent_fetcher.fetch(target, **kwargs)
+
+                    found = await discover_docs(SeededFetcher(), root, scopes=[prefix],
+                                                discovery={"llms_txt": [], "sitemap": [sitemap]})
+                    for entry in found.get("entries", []):
+                        candidate = entry["url"]
+                        relative = urlsplit(candidate).path[len(urlsplit(prefix).path.rstrip("/")):]
+                        depth = max(1, len([p for p in relative.split("/") if p]))
+                        if candidate not in queued and depth <= max_depth and len(queued) < max_pages * 10:
+                            heapq.heappush(queue, (depth, candidate))
+                            queued[candidate] = depth
+                    warnings.extend(found.get("warnings", []))
+                    warnings.extend("Sitemap discovery: " + str(error.get("status", "unavailable"))
+                                    for error in found.get("errors", []))
                 else:
-                    warnings.append("Sitemap index traversal is deferred; following page links instead.")
+                    warnings.append("Unsupported sitemap format; following page links instead.")
             except Exception as exc:
                 warnings.append(f"Sitemap unavailable: {exc}")
         while queue and len(visited) < max_pages:
