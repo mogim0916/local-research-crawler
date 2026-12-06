@@ -102,7 +102,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                             setup = SetupHost(settings, folder, key, logger, redactor, store,
                                               ui_port=args.ui_port, open_mode=args.open_mode,
                                               bootstrap_out=args.bootstrap_out,
-                                              repair=repair,
+                                              repair=repair and connection is not None,
                                               notify=lambda title, text: _notify(title, text, gui=gui))
                             if not await setup.run():
                                 return 0

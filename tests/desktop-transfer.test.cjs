@@ -38,10 +38,10 @@ test("the exported JSON filename can be submitted in the first-run screen", asyn
   }];
   element("activation-password").value = "synthetic-transfer-password";
   await element("setup-form").listeners.submit({ preventDefault() {} });
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].url, "/ui/api/connection_import");
-  assert.equal(calls[1].headers["X-LRC-Session"], "synthetic-session");
-  assert.equal(calls[1].body.activation, bytes.toString("utf8"));
+  const imports = calls.filter(call => call.url === "/ui/api/connection_import");
+  assert.equal(imports.length, 1);
+  assert.equal(imports[0].headers["X-LRC-Session"], "synthetic-session");
+  assert.equal(imports[0].body.activation, bytes.toString("utf8"));
   assert.equal(element("activation-password").value, "");
   assert.equal(element("activation-file").value, "");
   assert.match(element("message").textContent, /저장했습니다/);
@@ -54,7 +54,7 @@ test("oversized files never reach the import endpoint", async () => {
     arrayBuffer: async () => assert.fail("Oversized input should not be read") }];
   element("activation-password").value = "synthetic-transfer-password";
   await element("setup-form").listeners.submit({ preventDefault() {} });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.filter(call => call.url === "/ui/api/connection_import").length, 0);
   assert.equal(element("activation-password").value, "");
   assert.match(element("message").textContent, /가져오지 못했습니다/);
 });

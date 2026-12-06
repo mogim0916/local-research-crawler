@@ -280,7 +280,8 @@ async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(t
         assert not settings.db_path.exists()
 
 
-async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_path, monkeypatch):
+@pytest.mark.parametrize("configured", [True, False])
+async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_path, monkeypatch, configured):
     from local_crawler.config import Settings
     from local_crawler.desktop import __main__ as launcher, connection, host, profile, setup_host, tunnel
     from local_crawler.desktop.instance import InstanceLock
@@ -288,7 +289,8 @@ async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_p
 
     credentials = SimpleNamespace(coordinator_service_token="s" * 40, coordinator_api_key="a" * 40,
                                   tunnel_api_key="t" * 40)
-    store = SimpleNamespace(load_settings=lambda: credentials)
+    saved = [credentials if configured else None]
+    store = SimpleNamespace(load_settings=lambda: saved[0])
     events = []
     monkeypatch.setattr(connection, "managed_paths", lambda: (tmp_path / "private", tmp_path))
     monkeypatch.setattr(profile, "PrivateProfileStore", lambda path: store)
@@ -296,12 +298,13 @@ async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_p
 
     class Repair:
         def __init__(self, *args, **kwargs):
-            assert kwargs["repair"] is True
+            assert kwargs["repair"] is configured
             assert args[5] is store
             assert InstanceLock(tmp_path).acquire() is False
 
         async def run(self):
             events.append("manual_repair")
+            saved[0] = credentials
             return True
 
     class Host:
