@@ -23,6 +23,8 @@ a = Analysis([str(source / "packaging/windows/app_entry.py")],
     pathex=[str(source / "src")], binaries=binaries, datas=datas,
     hiddenimports=sorted(set(hiddenimports)), hookspath=[], hooksconfig={},
     runtime_hooks=[], excludes=["playwright", "tkinter"], noarchive=False, optimize=0)
+# Metadata hooks may add it again after collect_all. Never ship pip's local path.
+a.datas = [item for item in a.datas if not item[0].replace("\\", "/").endswith("/direct_url.json")]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [("X utf8", None, "OPTION")], exclude_binaries=True,
     name="LocalResearchCrawler", debug=False, bootloader_ignore_signals=False,
