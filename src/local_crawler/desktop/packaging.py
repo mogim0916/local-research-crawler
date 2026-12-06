@@ -38,8 +38,13 @@ def frozen_build_id(root: Path, executable: Path) -> str:
         valid = False
     if not valid or not executable.is_file():
         raise ValueError("설치 파일의 빌드 정보가 올바르지 않습니다.")
+    from .installation import release_manifest
+    release = release_manifest(executable.parent)
+    if release.get("source_commit") != data["source_commit"] or release.get("source_build_id") != data["source_build_id"]:
+        raise ValueError("설치 파일과 배포 목록의 빌드 정보가 다릅니다.")
     digest = hashlib.sha256(b"lrc-frozen-build-v1\0")
     digest.update(data["source_build_id"].encode("ascii"))
+    digest.update(release["release_id"].encode("ascii"))
     with executable.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)

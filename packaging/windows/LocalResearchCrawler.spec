@@ -7,7 +7,7 @@ source = Path(os.environ["LRC_BUILD_SOURCE"]).resolve()
 datas, binaries, hiddenimports = [], [], []
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
                 "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
-                "fontTools", "lxml", "lupa"):
+                "fontTools", "lxml", "lupa", "docket"):
     data, binary, hidden = collect_all(package, include_py_files=False,
         filter_submodules=lambda name: not (name.endswith(".__main__") or ".cli" in name))
     datas += data

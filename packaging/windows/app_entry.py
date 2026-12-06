@@ -18,6 +18,8 @@ def main():
         if args.report.exists():
             return 1
         try:
+            from local_crawler.desktop.installation import verify_bundle
+            verify_bundle(Path(sys.executable).parent)
             from local_crawler.desktop.selftest import run_self_test
             result = run_self_test()
         except Exception as error:
