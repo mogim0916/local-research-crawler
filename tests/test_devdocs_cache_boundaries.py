@@ -22,6 +22,8 @@ class Fetcher:
             raise CrawlerNetworkError("Synthetic endpoint absent", url=url, status_code=404)
         if isinstance(value, Exception):
             raise value
+        if isinstance(value, FetchResult):
+            return value
         return FetchResult(url, value.encode("utf-8"), "text/plain", 200)
 
 
@@ -68,6 +70,50 @@ async def test_page_scope_is_validated_before_cache_or_fetch(cached):
     with pytest.raises(ValueError, match="scope"):
         await docs._page(outside, [ROOT], None, 24, _Budget(fetcher, max_pages=1))
     assert fetcher.calls == []
+
+
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("outside", ["final_url", "canonical_url"])
+async def test_narrowed_scope_rejects_broad_cached_document_identity(cold, outside):
+    url, final = ROOT + "start.md", OTHER + "actual.md"
+    if outside == "final_url":
+        response = FetchResult(final, b"# Keyword\n\nkeyword outside body.\n", "text/markdown", 200)
+    else:
+        html = (f'<html><head><title>Keyword</title><link rel="canonical" href="{final}"></head>'
+                '<body><article><h1>Keyword</h1><p>' + "keyword original article. " * 100
+                + "</p></article></body></html>")
+        response = FetchResult(url, html.encode(), "text/html", 200)
+    fetcher = Fetcher({url: response})
+    saved = {}
+    docs = DevDocs(fetcher, get_cached=lambda key, ttl: saved.get(key),
+                   save_page=lambda page: saved.update({page["url"]: page}))
+    wide = await docs.query_docs("keyword", root_url="https://docs.example.test/", urls=[url])
+    assert wide["sections"]
+    if cold:
+        docs = DevDocs(fetcher, get_cached=lambda key, ttl: saved.get(key))
+    count = len(fetcher.calls)
+    narrow = await docs.query_docs("keyword", root_url=ROOT, urls=[url])
+    assert narrow["sections"] == []
+    assert narrow["pages"][0]["status"] == "redirect_out_of_scope"
+    assert len(fetcher.calls) == count
+    assert saved[url]["markdown"]
+
+
+@pytest.mark.parametrize("cold", [False, True])
+async def test_narrowed_scope_keeps_valid_cached_redirect_without_network(cold):
+    url, final = ROOT + "start.md", ROOT + "actual.md"
+    fetcher = Fetcher({url: FetchResult(final, b"# Keyword\n\nkeyword body.\n", "text/markdown", 200)})
+    saved = {}
+    docs = DevDocs(fetcher, get_cached=lambda key, ttl: saved.get(key),
+                   save_page=lambda page: saved.update({page["url"]: page}))
+    await docs.query_docs("keyword", root_url="https://docs.example.test/", urls=[url])
+    if cold:
+        docs = DevDocs(fetcher, get_cached=lambda key, ttl: saved.get(key))
+    count = len(fetcher.calls)
+    result = await docs.query_docs("keyword", root_url=ROOT, urls=[url])
+    assert result["pages"][0]["status"] == "cached" and result["sections"]
+    assert result["pages"][0]["final_url"] == final
+    assert len(fetcher.calls) == count
 
 
 @pytest.mark.parametrize("failure", [

@@ -179,6 +179,41 @@ async def test_read_paper_partial_window_keeps_bad_quality_rejection(services):
     assert any("severe_glyph_name_runs" in attempt.get("body_usable_reasons", []) for attempt in response["attempts"])
 
 
+@pytest.mark.parametrize("cached_kind", ["partial", "legacy_complete", "merged_complete"])
+@pytest.mark.parametrize("selected", ["1", "2-3"])
+async def test_read_paper_selected_window_uses_its_own_body_evidence(services, cached_kind, selected):
+    crawler, fetcher = services()
+    fetcher.add(URL, make_text_pdf(3, lambda n: "" if n == 1 else BODY))
+    if cached_kind == "legacy_complete":
+        await crawler.parse_document(URL)
+    else:
+        await crawler.parse_document(URL, pages="1-2")
+        if cached_kind == "merged_complete":
+            await crawler.parse_document(URL, pages="3")
+    response = await crawler.read_paper(URL, pages=selected)
+    if selected == "1":
+        assert response["status"] != "read"
+        assert all(attempt.get("chars", 0) < 100 for attempt in response["attempts"])
+    else:
+        assert response["status"] == "read"
+        assert response["body_presence"] == "window_body_evidence"
+        assert response["document"]["pages_returned"] == [2, 3]
+        assert response["attempts"][-1]["chars"] == len(response["document"]["markdown"].strip())
+    assert fetcher.calls == [URL]
+
+
+async def test_complete_pdf_window_retains_explicit_full_text_rejection(services):
+    crawler, fetcher = services()
+    fetcher.add(URL, make_text_pdf(3, lambda n: BODY))
+    await crawler.parse_document(URL)
+    page, timestamp = stored(crawler)
+    page["full_text"] = False
+    crawler.archive.save(page, fetched_at=timestamp)
+    response = await crawler.read_paper(URL, pages="1-2")
+    assert response["status"] != "read"
+    assert fetcher.calls == [URL]
+
+
 async def test_different_raw_sha_keeps_independent_capture_and_original(services):
     crawler, fetcher = services()
     old_raw, fresh_raw = make_text_pdf(2, lambda n: "Oldversion " + str(n)), make_text_pdf(2, lambda n: "Newversion " + str(n))

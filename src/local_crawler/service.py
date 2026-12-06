@@ -1418,14 +1418,17 @@ class CrawlerService:
             assessment = page
             partial_pdf = (page.get("engine") == "pypdf"
                            and page.get("coverage", {}).get("status") == "partial")
-            if partial_pdf:
+            window_pdf = (page.get("engine") == "pypdf"
+                          and (partial_pdf or pages is not None or page.get("page_count", 0) > 300))
+            if window_pdf:
                 # full_text=False also represents incomplete page coverage.
                 # Evaluate selected-window body evidence without retiring any
                 # quality, cover, identity or text-fidelity rejection.
                 assessment = dict(page)
                 window = _document_response(page, pages=pages)
                 assessment["markdown"] = window["markdown"]
-                assessment.pop("full_text", None)
+                if partial_pdf or assessment.get("full_text") is True:
+                    assessment.pop("full_text", None)
             verdict = assess_fulltext_body(assessment)
             if not verdict["accepted"]:
                 if verdict["reason"] == "bot_challenge_page":
@@ -1450,9 +1453,11 @@ class CrawlerService:
             body_presence = "structured_article_body" if verdict["kind"] == "structured" else "unverified"
             if body_presence == "unverified":
                 warnings.append("Document text was read; completeness of the article body is not structurally verified.")
-            if partial_pdf:
+            if window_pdf:
                 body_presence = "window_body_evidence"
-                warnings.append("Only the selected PDF window was read; document coverage is partial.")
+                warnings.append("Body evidence was assessed from the returned PDF window.")
+                if partial_pdf:
+                    warnings.append("Document coverage is partial.")
             return {"status": "read", "paper": paper, "document": _document_response(page, pages=pages),
                     "attempts": attempts, "resolution": resolved,
                     **({"coverage": page["coverage"]} if page.get("coverage") else {}),

@@ -11,6 +11,7 @@ dependencies = [
   "httpcore>=1.0,<2",
   "trafilatura>=2.0,<3",
   "markdownify>=1.2,<2",
+  "beautifulsoup4>=4.12,<5",
   "lxml>=6,<7",
   "ddgs>=9,<10",
   "feedparser>=6.0,<7",

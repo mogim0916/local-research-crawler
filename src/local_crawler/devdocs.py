@@ -569,6 +569,13 @@ class DevDocs:
             raise ValueError("URL is outside the requested documentation scope.")
         cached = self._cache(url, ttl_hours)
         if cached:
+            # A page acquired under a broader scope may have redirected or
+            # selected a canonical representation outside this request's scope.
+            identities = [cached.get("final_url") or url,
+                          (cached.get("devdocs") or {}).get("canonical_url")]
+            if any(identity and not any(url_in_scope(identity, allowed) for allowed in scopes)
+                   for identity in identities):
+                raise ValueError("Cached document is outside the requested documentation scope.")
             return cached, "cached"
         alternate = (entry or {}).get("markdown_alternate", {})
         candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
