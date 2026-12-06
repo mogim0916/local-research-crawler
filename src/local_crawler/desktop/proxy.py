@@ -1,0 +1,89 @@
+"""An operation allowlist, not a caller-controlled HTTP proxy."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+from pydantic import ValidationError
+
+
+_OPERATIONS = {
+    "scrape_url": ("/api/scrape", "ScrapeInput", 180),
+    "crawl_docs": ("/api/crawl", "CrawlInput", 600),
+    "search_news": ("/api/news", "NewsInput", 90),
+    "monitor_news": ("/api/news/monitor", "MonitorNewsInput", 120),
+    "list_news_outlets": ("/api/news/outlets", "NewsOutletsInput", 15),
+    "search_papers": ("/api/papers", "PaperInput", 90),
+    "search_literature": ("/api/literature/search", "LiteratureInput", 90),
+    "resolve_paper": ("/api/literature/resolve", "ResolveInput", 60),
+    "read_paper": ("/api/literature/read", "ReadPaperInput", 180),
+    "search_web": ("/api/web/search", "WebInput", 90),
+    "search_filings": ("/api/filings/search", "FilingsInput", 90),
+    "search_public_documents": ("/api/public-documents/search", "PublicDocumentsInput", 90),
+    "parse_document": ("/api/document", "DocumentInput", 180),
+    "search_archive": ("/api/archive/search", "ArchiveInput", 15),
+    "read_archive": ("/api/archive/read", "ReadInput", 15),
+    "list_sources": ("/api/sources", "SourcesInput", 15),
+    "discover_resources": ("/api/resources", "ResourcesInput", 120),
+    "map_docs": ("/api/docs/map", "DocsMapInput", 120),
+    "query_docs": ("/api/docs/query", "DocsQueryInput", 120),
+    "export_citations": ("/api/citations/export", "CitationExportInput", 120),
+    "explore_citations": ("/api/citations/explore", "CitationExploreInput", 120),
+}
+
+
+class ProxyError(ValueError):
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
+
+
+class OperationProxy:
+    def __init__(self, port: int, token: str, redactor, *, transport=None):
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Invalid backend port")
+        self.base = f"http://127.0.0.1:{port}"
+        self.redactor = redactor
+        self.client = httpx.AsyncClient(
+            base_url=self.base, trust_env=False, follow_redirects=False, transport=transport,
+            limits=httpx.Limits(max_connections=6, max_keepalive_connections=6),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                     "Accept": "application/json"})
+
+    async def call(self, operation: str, params: dict) -> tuple[object, int]:
+        from .. import server
+        spec = _OPERATIONS.get(operation)
+        if spec is None or operation not in server.TOOL_NAMES:
+            raise ProxyError("지원하지 않는 작업입니다.", 404)
+        path, model_name, seconds = spec
+        model = getattr(server, model_name)
+        try:
+            arguments = model.model_validate(params).model_dump()
+        except ValidationError as exc:
+            # Pydantic's error dictionaries can echo sensitive user input.
+            fields = sorted({str(e["loc"][0]) if str(e["loc"][0]) in model.model_fields
+                             else "추가 입력" for e in exc.errors() if e.get("loc")})
+            raise ProxyError("입력 항목을 확인하세요: " + ", ".join(fields), 422) from None
+        try:
+            async with asyncio.timeout(seconds):
+                async with self.client.stream("POST", path, json=arguments,
+                                              timeout=httpx.Timeout(seconds, connect=3, pool=3)) as response:
+                    if 300 <= response.status_code < 400:
+                        raise ProxyError("백엔드의 주소 이동 응답을 거부했습니다.")
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        content.extend(chunk)
+                        if len(content) > 4 * 1024 * 1024:
+                            raise ProxyError("도구 응답이 표시 한도를 넘었습니다.")
+                    result = json.loads(content)
+                    if self.redactor.contains_secret(json.dumps(result, ensure_ascii=False)):
+                        raise ProxyError("응답에 보호 대상 설정값이 포함돼 표시하지 않았습니다.")
+                    return result, response.status_code
+        except (TimeoutError, httpx.TimeoutException):
+            raise ProxyError("표시 대기 시간이 지났습니다. 서버 작업은 계속될 수 있습니다.", 504) from None
+        except (httpx.HTTPError, UnicodeError, json.JSONDecodeError):
+            raise ProxyError("백엔드 응답을 읽을 수 없습니다. 앱 상태를 확인하세요.") from None
+
+    async def aclose(self):
+        await self.client.aclose()

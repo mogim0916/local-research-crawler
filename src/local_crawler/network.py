@@ -90,6 +90,9 @@ class FetchResult:
     content: bytes
     content_type: str
     status_code: int
+    # Preserve only public representation validators/links, never response cookies
+    # or authentication headers. A default keeps existing fake fetchers compatible.
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -547,7 +550,11 @@ class SafeFetcher:
                                 if len(content) + len(chunk) > max_bytes:
                                     raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                                 content.extend(chunk)
-                            result = FetchResult(url, bytes(content), response.headers.get("content-type", ""), response.status_code)
+                            kept_headers = {name: response.headers[name] for name in
+                                            ("etag", "last-modified", "content-language", "link")
+                                            if name in response.headers}
+                            result = FetchResult(url, bytes(content), response.headers.get("content-type", ""),
+                                                 response.status_code, kept_headers)
                             return result, response.headers.get("location")
                         finally:
                             await response.aclose()

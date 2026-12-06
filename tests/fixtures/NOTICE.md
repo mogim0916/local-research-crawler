@@ -67,3 +67,10 @@ KCI 데이터 이용허락은 저작자표시·비영리다. 이 자료는 시�
 
 OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 라이선스를 따름)과 CORE 약관 요약은
 `fulltext_sources.py` 머리 주석에 출처와 함께 적었다. fixture는 시험용이며 재배포 대상이 아니다.
+
+## 웹 앱·자료 확장 (2026-12-06)
+
+- `devdocs/model-config.md`는 자체 작성한 합성 문서다. 실제 공식 문서 원문은 Git에 넣지 않고 로컬 검증 근거에 보존한다.
+- `citations/records.json`, `expected.json`은 합성 메타데이터 10개와 세 형식의 기대 문자열 30개다. 실제 논문·개인정보·외부 본문은 포함하지 않는다. HAL·인용 그래프 API 검사 응답도 합성이다.
+- 장문 PDF·EPUB·ZIP·원본 저장 검사의 문서와 `generate_synthetic_epub.py` 출력은 코드로 생성한 합성 자료다. 수치·부정어·코드·표·각주·ruby·MathML 보존을 검사한다.
+- 데스크톱 검사는 임시 프로젝트·가짜 키·합성 보관함을 사용한다. `desktop/assets/app.ico`는 `scripts/make_app_icon.py`로 자체 생성한 문서·돋보기 그림이다.

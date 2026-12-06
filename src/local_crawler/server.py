@@ -26,6 +26,7 @@ from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .service import CrawlerService
 from .research import ArxivSearchError
+from .desktop.identity import BackendIdentity, PROOF_PATH
 
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
@@ -116,12 +117,19 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
 class TokenMiddleware:
     """Protect MCP, REST and docs with one configured bearer; no browser cross-origin use."""
-    def __init__(self, app, token: str):
+    def __init__(self, app, token: str, identity: BackendIdentity | None = None):
         self.app, self.token = app, token
+        self.identity = identity
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+        # This challenge proves ownership without first disclosing the bearer.
+        # No other path or method gains a pre-authentication exception.
+        if (self.identity is not None and scope.get("path") == PROOF_PATH
+                and scope.get("method") == "GET"):
+            await self.identity.respond(scope, receive, send)
             return
         headers = dict(scope.get("headers", []))
         authorization = headers.get(b"authorization", b"").decode("latin-1")
@@ -287,7 +295,9 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
 
     app = FastAPI(title="Local Research Crawler", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(HTTPBearer())])
-    app.add_middleware(TokenMiddleware, token=token)
+    identity = BackendIdentity(token, settings.db_path, TOOL_NAMES, settings=settings)
+    app.add_middleware(TokenMiddleware, token=token, identity=identity)
+    app.state.backend_identity = identity
 
     @app.exception_handler(ValueError)
     async def value_error(_request: Request, exc: ValueError):
@@ -525,8 +535,12 @@ def main() -> None:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
         elif args.transport == "http":
             import uvicorn
-            uvicorn.run(create_http_app(settings), host=args.host, port=args.port,
-                        limit_concurrency=32, timeout_keep_alive=10)
+            from .desktop.sockets import reserve_socket
+            with reserve_socket(args.port, args.host) as listener:
+                config = uvicorn.Config(create_http_app(settings), host=args.host, port=args.port,
+                                        limit_concurrency=32, timeout_keep_alive=10,
+                                        proxy_headers=False)
+                uvicorn.Server(config).run(sockets=[listener])
         else:
             build_mcp(CrawlerService(settings)).run(transport="stdio", show_banner=False)
     except (ValueError, OSError, ArxivSearchError) as exc:

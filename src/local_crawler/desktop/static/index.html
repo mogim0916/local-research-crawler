@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>로컬 연구 크롤러 · 연구실</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><img src="/favicon.ico" width="36" height="36" alt=""><span>로컬 연구 크롤러<small>질문에서 원문까지, 내 PC의 연구실</small></span></a><span id="connection" role="status">연결 중</span><button id="shutdown" class="quiet">앱 종료</button></header>
+  <div class="layout">
+    <nav aria-label="연구 메뉴">
+      <button data-pane="research" class="selected">학술 탐색</button>
+      <button data-pane="web">웹·공공·뉴스</button>
+      <button data-pane="docs">개발 문서</button>
+      <button data-pane="documents">문서 읽기</button>
+      <button data-pane="archive">내 보관함</button>
+      <button data-pane="status">앱 상태</button>
+      <p>검색 결과와 실제 원문 확보, 추출 품질을 나누어 확인합니다.</p>
+    </nav>
+    <main>
+      <div id="banners" aria-live="polite"></div>
+      <section id="pane-research" class="pane">
+        <p class="eyebrow">DISCOVER &amp; FOLLOW</p><h1>어떤 질문을 탐구할까요?</h1>
+        <p class="intro">학술 색인에서 자료를 찾고, 원문과 인용을 이어 읽으세요. 한국어와 영어 질의를 따로 비교하면 범위를 더 살필 수 있습니다.</p>
+        <form id="research-form">
+          <label for="research-query">탐구 질문·검색어</label><div class="searchline"><input id="research-query" required maxlength="500" placeholder="예: working memory and bilingual education"><button type="submit">논문 찾기</button></div>
+          <div class="row"><label>분야<input id="research-discipline" value="auto" maxlength="100" placeholder="auto 또는 관심 분야"></label><label>결과 수<input id="research-limit" type="number" min="1" max="50" value="10"></label><label>시작 연도<input id="research-from" type="number" min="1000" max="2100"></label><label>끝 연도<input id="research-to" type="number" min="1000" max="2100"></label><label class="check"><input id="research-oa" type="checkbox">공개 원문 후보만</label></div>
+          <details><summary>자료원 직접 선택</summary><p>선택하지 않으면 질문·분야에 따라 자동으로 고릅니다. HAL은 직접 선택해 사용합니다.</p><div id="source-options" class="checks"></div></details>
+        </form>
+        <div class="subcard"><h2>식별자로 바로 읽기</h2><form id="identifier-form" class="row"><label class="grow">DOI·PMID·arXiv·HAL 식별자 또는 원문 URL<input id="paper-identifier" required maxlength="4096" placeholder="10.… 또는 https://…"></label><label>PDF 쪽<input id="paper-pages" placeholder="예: 401-500"></label><button>원문 읽기</button></form></div>
+        <div class="row small"><label>인용 형식<select id="citation-format"><option value="bibtex">BibTeX</option><option value="ris">RIS</option><option value="csl_json">CSL-JSON</option></select></label><span>결과에서 인용을 내보내거나 참고문헌·피인용을 탐색할 수 있습니다.</span></div>
+      </section>
+      <section id="pane-web" class="pane" hidden>
+        <p class="eyebrow">BEYOND PAPERS</p><h1>질문에 맞는 공개 자료</h1><p class="intro">대학·정부·언론의 웹 자료와 공시를 탐색합니다. 자료원 정책에 따라 본문 확보 범위가 다릅니다.</p>
+        <form id="web-form"><label for="web-query">검색어 또는 회사·티커</label><div class="searchline"><input id="web-query" required maxlength="500"><button>자료 찾기</button></div><div class="row"><label>검색 범위<select id="web-kind"><option value="search_web">일반 웹</option><option value="search_public_documents">공공 문서</option><option value="search_news">뉴스</option><option value="search_filings">미국 SEC 공시</option></select></label><label>웹 분야<select id="web-category"><option value="all">전체</option><option value="university">대학</option><option value="government">정부</option><option value="news">언론</option></select></label><label>도메인 제한<input id="web-domains" placeholder="예: who.int, oecd.org"></label><label>결과 수<input id="web-limit" type="number" min="1" max="20" value="8"></label></div></form>
+        <div class="row"><button id="list-sources" class="secondary">자료원 목록</button><button id="list-news" class="secondary">뉴스 매체 목록</button></div>
+      </section>
+      <section id="pane-docs" class="pane" hidden>
+        <p class="eyebrow">OFFICIAL DOCUMENTATION</p><h1>설정의 근거를 짧고 정확하게</h1><p class="intro">문서 지도를 만들고 질문과 관련된 원문 구간을 찾습니다. 버전·수집 시각·부분 탐색 여부를 함께 확인하세요.</p>
+        <form id="docs-form"><div class="row"><label>등록 사이트<select id="docs-site"><option value="claude-code">Claude Code</option><option value="python">Python</option><option value="">직접 범위 지정</option></select></label><label class="grow">문서 루트 URL<input id="docs-root" placeholder="https://…/docs/"></label></div><label for="docs-query">문서에 묻기</label><div class="searchline"><input id="docs-query" required maxlength="500" placeholder="예: --autocompact 1M 설정 방법"><button>관련 구간 찾기</button></div><label for="docs-urls">알고 있는 문서 URL (선택, 한 줄에 하나)</label><textarea id="docs-urls" rows="2" placeholder="URL을 주면 해당 문서에서 직접 찾습니다."></textarea><div class="row"><button type="button" id="docs-map" class="secondary">문서 지도 보기</button><button type="button" id="docs-registry" class="quiet">등록부·검증 상태</button></div></form>
+      </section>
+      <section id="pane-documents" class="pane" hidden>
+        <p class="eyebrow">READ IN WINDOWS</p><h1>긴 문서도 필요한 부분부터</h1><p class="intro">PDF 쪽과 EPUB 장을 골라 읽고 보관합니다. 부분 추출은 전체 문서를 읽었다는 뜻이 아닙니다. 수식·그림·표는 원본도 대조하세요.</p>
+        <form id="document-form"><label for="document-url">공개 문서 URL</label><div class="searchline"><input id="document-url" type="url" maxlength="4096" placeholder="https://…/document.pdf"><button>문서 읽기</button></div><div class="row"><label>PDF 쪽 범위<input id="document-pages" placeholder="예: 401-500"></label><label>EPUB 장 범위<input id="document-chapters" placeholder="예: 2-4"></label></div></form>
+        <div class="subcard"><h2>내 inbox에서 읽기</h2><p>설정된 폴더의 PDF·DOCX·EPUB을 선택합니다. 파일을 폴더에 넣고 목록을 새로 불러오세요.</p><div class="row"><label class="grow">문서<select id="inbox-files"><option value="">목록을 불러오세요</option></select></label><button id="inbox-list" class="secondary">목록 새로고침</button><button id="inbox-parse">선택 문서 읽기</button><button id="inbox-open" class="quiet">inbox 열기</button></div></div>
+      </section>
+      <section id="pane-archive" class="pane" hidden>
+        <p class="eyebrow">YOUR LOCAL LIBRARY</p><h1>모아 둔 자료를 다시 만나요</h1><p class="intro">단어 검색 후 접두 일치를 보완합니다. 긴 본문은 다음 구간·쪽·장으로 이어 읽을 수 있습니다.</p><form id="archive-form"><label for="archive-query">보관함 검색어</label><div class="searchline"><input id="archive-query" required maxlength="500"><button>보관함 찾기</button></div></form>
+      </section>
+      <section id="pane-status" class="pane" hidden><p class="eyebrow">LOCAL &amp; CONNECTED</p><h1>앱 상태</h1><div id="status-card" class="subcard"></div><div class="row"><button id="refresh-status" class="secondary">상태 새로고침</button><button id="open-logs" class="quiet">로그 폴더 열기</button></div></section>
+      <div id="activity" role="status" aria-live="polite"></div><div id="error" role="alert" hidden></div>
+      <section id="results" aria-label="연구 결과" aria-live="polite"></section>
+      <footer>이 창을 닫아도 서버는 계속 실행됩니다. 멈추려면 <strong>앱 종료</strong>를 사용하세요.</footer>
+    </main>
+  </div>
+</body>
+</html>

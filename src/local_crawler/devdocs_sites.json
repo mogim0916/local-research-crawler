@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sites": [
+    {
+      "id": "claude-code", "name": "Claude Code documentation", "publisher": "Anthropic",
+      "aliases": ["claude", "claude_code"],
+      "scopes": ["https://code.claude.com/docs/en/"],
+      "official_basis": {"url": "https://code.claude.com/docs/en/", "method": "pending independent official product link verification", "checked_at": null},
+      "discovery": {"llms_txt": ["https://code.claude.com/docs/llms.txt", "https://code.claude.com/llms.txt"], "sitemap": ["https://code.claude.com/sitemap.xml"]},
+      "markdown_alternate": {"rule": "append_md", "verified": false, "evidence": "One model-config.md representation observed in preserved baseline; site-wide rule pending verification."},
+      "versioning": {"kind": "rolling_current", "label": "rolling_current"},
+      "verification": {"status": "pending", "robots_checked_at": null, "robots_allowed": null, "sample_query_passed": false, "evidence": null}
+    },
+    {
+      "id": "python", "name": "Python documentation", "publisher": "Python Software Foundation",
+      "aliases": ["python3"], "scopes": ["https://docs.python.org/3/", "https://docs.python.org/3.14/", "https://docs.python.org/3.15/"],
+      "official_basis": {"url": "https://www.python.org/doc/", "method": "pending official product link verification", "checked_at": null},
+      "discovery": {"llms_txt": [], "sitemap": ["https://docs.python.org/3/sitemap.xml"]},
+      "markdown_alternate": {"rule": null, "verified": false},
+      "versioning": {"kind": "path_segment", "pattern": "^/([0-9]+(?:\\.[0-9]+)?)/", "aliases": ["3"]},
+      "verification": {"status": "pending", "robots_checked_at": null, "robots_allowed": null, "sample_query_passed": false, "evidence": null}
+    }
+  ]
+}

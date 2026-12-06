@@ -1,0 +1,38 @@
+{
+  "bibtex": [
+    "@misc{ref66a34d0313f3,\n  title = {Only a title},\n  note = {Metadata basis: page\\_extracted\\_unverified}\n}\n",
+    "@misc{ref8aa94bf7a676,\n  title = {Annual report},\n  author = {{Research Council}},\n  year = {2024},\n  date = {2024},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@misc{refdd483ed4b514,\n  title = {Month precision},\n  author = {{Lee, J.}},\n  year = {2024},\n  date = {2024-02},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@article{ref4017dcd9dedb,\n  title = {Leap day},\n  year = {2024},\n  date = {2024-02-29},\n  journal = {Synthetic Journal},\n  doi = {10.1234/leap},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@misc{reffd01ad5a160d,\n  title = {한글과 français \\{A\\} \\& B\\_\\%},\n  author = {{WHO and Collaborators}},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@misc{ref53d4d8734d3b,\n  title = {Explicit structured name},\n  author = {{Alex van Example Jr.}},\n  year = {2023},\n  date = {2023},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@misc{refd92dac30efd5,\n  title = {Page extraction},\n  year = {2020},\n  date = {2020},\n  url = {https://example.org/report},\n  publisher = {Example Office},\n  note = {Metadata basis: page\\_extracted\\_unverified}\n}\n",
+    "@misc{ref5865f9c0c461,\n  title = {Archived bibliography},\n  author = {{A. Author} and {B. Author}},\n  doi = {10.1234/archive},\n  note = {Metadata basis: archived\\_bibliographic\\_source}\n}\n",
+    "@misc{ref73256090fdf8,\n  title = {Escaped \\textbackslash{} math \\$ \\textasciicircum{} \\textasciitilde{} \\#},\n  year = {2022},\n  date = {2022},\n  note = {Metadata basis: resolved\\_provider}\n}\n",
+    "@misc{ref28f1290d7965,\n  title = {Missing year stays missing},\n  url = {https://example.org/no-year},\n  note = {Metadata basis: resolved\\_provider}\n}\n"
+  ],
+  "ris": [
+    "TY  - ELEC\nID  - ref66a34d0313f3\nTI  - Only a title\nN1  - Metadata basis: page_extracted_unverified\nER  -\n",
+    "TY  - GEN\nID  - ref8aa94bf7a676\nTI  - Annual report\nAU  - Research Council\nPY  - 2024\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - GEN\nID  - refdd483ed4b514\nTI  - Month precision\nAU  - Lee, J.\nPY  - 2024/02\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - JOUR\nID  - ref4017dcd9dedb\nTI  - Leap day\nPY  - 2024/02/29\nJO  - Synthetic Journal\nDO  - 10.1234/leap\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - GEN\nID  - reffd01ad5a160d\nTI  - 한글과 français {A} & B_%\nAU  - WHO and Collaborators\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - GEN\nID  - ref53d4d8734d3b\nTI  - Explicit structured name\nAU  - Alex van Example Jr.\nPY  - 2023\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - ELEC\nID  - refd92dac30efd5\nTI  - Page extraction\nPY  - 2020\nUR  - https://example.org/report\nPB  - Example Office\nN1  - Metadata basis: page_extracted_unverified\nER  -\n",
+    "TY  - GEN\nID  - ref5865f9c0c461\nTI  - Archived bibliography\nAU  - A. Author\nAU  - B. Author\nDO  - 10.1234/archive\nN1  - Metadata basis: archived_bibliographic_source\nER  -\n",
+    "TY  - GEN\nID  - ref73256090fdf8\nTI  - Escaped \\ math $ ^ ~ #\nPY  - 2022\nN1  - Metadata basis: resolved_provider\nER  -\n",
+    "TY  - GEN\nID  - ref28f1290d7965\nTI  - Missing year stays missing\nUR  - https://example.org/no-year\nN1  - Metadata basis: resolved_provider\nER  -\n"
+  ],
+  "csl_json": [
+    "[\n  {\n    \"id\": \"ref66a34d0313f3\",\n    \"type\": \"webpage\",\n    \"title\": \"Only a title\",\n    \"note\": \"Metadata basis: page_extracted_unverified\"\n  }\n]",
+    "[\n  {\n    \"id\": \"ref8aa94bf7a676\",\n    \"type\": \"article\",\n    \"title\": \"Annual report\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"author\": [\n      {\n        \"literal\": \"Research Council\"\n      }\n    ],\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2024\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"refdd483ed4b514\",\n    \"type\": \"article\",\n    \"title\": \"Month precision\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"author\": [\n      {\n        \"literal\": \"Lee, J.\"\n      }\n    ],\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2024,\n          2\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"ref4017dcd9dedb\",\n    \"type\": \"article-journal\",\n    \"title\": \"Leap day\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"DOI\": \"10.1234/leap\",\n    \"container-title\": \"Synthetic Journal\",\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2024,\n          2,\n          29\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"reffd01ad5a160d\",\n    \"type\": \"article\",\n    \"title\": \"한글과 français {A} & B_%\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"author\": [\n      {\n        \"literal\": \"WHO and Collaborators\"\n      }\n    ]\n  }\n]",
+    "[\n  {\n    \"id\": \"ref53d4d8734d3b\",\n    \"type\": \"article\",\n    \"title\": \"Explicit structured name\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"author\": [\n      {\n        \"family\": \"van Example\",\n        \"given\": \"Alex\",\n        \"suffix\": \"Jr.\"\n      }\n    ],\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2023\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"refd92dac30efd5\",\n    \"type\": \"webpage\",\n    \"title\": \"Page extraction\",\n    \"note\": \"Metadata basis: page_extracted_unverified\",\n    \"URL\": \"https://example.org/report\",\n    \"publisher\": \"Example Office\",\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2020\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"ref5865f9c0c461\",\n    \"type\": \"article\",\n    \"title\": \"Archived bibliography\",\n    \"note\": \"Metadata basis: archived_bibliographic_source\",\n    \"author\": [\n      {\n        \"literal\": \"A. Author\"\n      },\n      {\n        \"literal\": \"B. Author\"\n      }\n    ],\n    \"DOI\": \"10.1234/archive\"\n  }\n]",
+    "[\n  {\n    \"id\": \"ref73256090fdf8\",\n    \"type\": \"article\",\n    \"title\": \"Escaped \\\\ math $ ^ ~ #\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"issued\": {\n      \"date-parts\": [\n        [\n          2022\n        ]\n      ]\n    }\n  }\n]",
+    "[\n  {\n    \"id\": \"ref28f1290d7965\",\n    \"type\": \"article\",\n    \"title\": \"Missing year stays missing\",\n    \"note\": \"Metadata basis: resolved_provider\",\n    \"URL\": \"https://example.org/no-year\"\n  }\n]"
+  ]
+}

@@ -1,0 +1,241 @@
+"""One owned process, two exclusive loopback listeners, no PID termination."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+from dataclasses import replace
+import os
+from pathlib import Path
+import secrets
+import threading
+import time
+import webbrowser
+
+import httpx
+import uvicorn
+
+from .identity import APP, BackendIdentity, build_id, project_fingerprint, verify_backend
+from .instance import atomic_json, process_created
+from .local_actions import LocalActions
+from .proxy import OperationProxy
+from .session import Sessions
+from .sockets import reserve_socket
+from .ui_app import create_ui_app
+
+
+class _OwnedServer(uvicorn.Server):
+    @contextmanager
+    def capture_signals(self):
+        # The coordinator manages both servers, not the most recently started one.
+        yield
+
+
+def bounded_browser_open(url: str, *, timeout: float = 10) -> bool:
+    finished, result = threading.Event(), []
+
+    def run():
+        try:
+            result.append(bool(webbrowser.open(url, new=2)))
+        except Exception:
+            result.append(False)
+        finally:
+            finished.set()
+
+    threading.Thread(target=run, name="lrc-browser", daemon=True).start()
+    return bool(finished.wait(timeout) and result and result[0])
+
+
+class DesktopHost:
+    def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, *,
+                 ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
+                 browser_opener=bounded_browser_open, notify=None, service_factory=None,
+                 startup_timeout=20):
+        self.settings, self.folder, self.key = settings, folder, control_key
+        self.logger, self.redactor = logger, redactor
+        self.ui_port = settings.ui_port if ui_port is None else ui_port
+        self.backend_port, self.open_mode = backend_port, open_mode
+        self.bootstrap_out = bootstrap_out
+        self.browser_opener, self.notify = browser_opener, notify
+        self.service_factory = service_factory
+        if not 0 < startup_timeout <= 20:
+            raise ValueError("Invalid startup timeout")
+        self.startup_timeout = startup_timeout
+        self.owned_service = None
+        self.sessions = Sessions()
+        self.stop_event = asyncio.Event()
+        self.state = {"app": APP, "state": "starting", "pid": os.getpid(),
+                      "process_created": process_created(os.getpid()),
+                      "instance_id": secrets.token_hex(16), "build_id": build_id(),
+                      "project_fp": project_fingerprint(settings.db_path),
+                      "ui_port": 0, "backend_port": 0, "backend_mode": "starting"}
+        self.servers = []
+        self.tasks = []
+        self.sockets = []
+        self.proxy = None
+        self.banner = []
+
+    def _save_state(self):
+        atomic_json(self.folder / "state.json", self.state)
+
+    def status(self) -> dict:
+        return {"status": self.state["state"], "version": self.version,
+                "build_id": self.state["build_id"], "backend_mode": self.state["backend_mode"],
+                "backend_port": self.state["backend_port"], "ui_port": self.state["ui_port"],
+                "remote_connections_stop_with_app": self.state["backend_mode"] == "owned_8765",
+                "banners": list(self.banner), "logs": str(self.folder / "logs"),
+                "sessions": len(self.sessions.sessions), "tunnel_checked": False,
+                "keys_configured": {"openalex": bool(self.settings.openalex_api_key),
+                                    "semantic_scholar": bool(self.settings.semantic_scholar_api_key),
+                                    "kci": bool(self.settings.kci_api_key),
+                                    "springer_nature": bool(self.settings.springer_nature_api_key),
+                                    "core": bool(self.settings.core_api_key)},
+                "browser_rendering": self.settings.browser}
+
+    def shutdown(self):
+        self.stop_event.set()
+
+    async def _start_backend(self):
+        from .. import __version__
+        from ..server import TOOL_NAMES, create_http_app
+        from ..service import CrawlerService
+        self.version = __version__
+        try:
+            remote_token = self.settings.require_http_token()
+            configured = remote_token.isascii() and all(33 <= ord(c) <= 126 for c in remote_token)
+        except ValueError:
+            configured = False
+        port = self.backend_port if configured and self.settings.app_mcp != "off" else 0
+        active = self.settings if configured else replace(self.settings, bearer_token=secrets.token_urlsafe(48))
+        if not configured:
+            # An invalid placeholder is never an authentication credential and
+            # must not make every occurrence of a one-letter placeholder fail.
+            self.redactor.values.discard(self.settings.bearer_token)
+        self.redactor.add(active.bearer_token)
+        wanted = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
+        try:
+            listener = reserve_socket(port)
+        except OSError:
+            if port and await verify_backend(port, wanted):
+                self.state.update(backend_port=port, backend_mode="reused")
+                self.banner.append("신원을 확인한 기존 서버를 사용합니다. 앱을 종료해도 이 서버는 유지됩니다.")
+                return active
+            listener = reserve_socket(0)
+            self.banner.append("기존 서버를 그대로 유지했습니다. 새 기능은 이 앱의 전용 서버에서 사용합니다. "
+                               "기존 원격 연결은 기존 서버를 계속 사용하며 요청 간격은 서버별로 적용됩니다.")
+        actual_port = listener.getsockname()[1]
+        self.sockets.append(listener)
+        mode = "owned_8765" if actual_port == 8765 else "owned_ephemeral"
+        self.state.update(backend_port=actual_port, backend_mode=mode)
+        if not configured or self.settings.app_mcp == "off":
+            self.banner.append("앱 전용 서버로 시작했습니다. 터널용 서버는 시작하지 않았습니다.")
+        service = (self.service_factory(active) if self.service_factory
+                   else CrawlerService(active, allow_local_files=False))
+        self.owned_service = service
+        app = create_http_app(active, service)
+        self._serve(app, listener)
+        return active
+
+    def _serve(self, app, listener):
+        config = uvicorn.Config(app, host="127.0.0.1", port=listener.getsockname()[1],
+                                log_config=None, access_log=False, proxy_headers=False,
+                                limit_concurrency=32, timeout_keep_alive=10,
+                                timeout_graceful_shutdown=10, lifespan="on")
+        server = _OwnedServer(config)
+        self.servers.append(server)
+
+        async def managed_serve():
+            try:
+                await server.serve(sockets=[listener])
+            except SystemExit:
+                raise RuntimeError("Owned server startup failed") from None
+
+        self.tasks.append(asyncio.create_task(managed_serve()))
+
+    async def run(self):
+        deadline = time.monotonic() + self.startup_timeout
+        try:
+            self._save_state()
+            self.logger.info("host_starting")
+            active = await asyncio.wait_for(self._start_backend(), self.startup_timeout)
+            try:
+                ui = reserve_socket(self.ui_port)
+            except OSError:
+                ui = reserve_socket(0)
+                self.banner.append("기본 앱 주소를 사용 중이라 새 주소로 화면을 열었습니다.")
+            self.sockets.append(ui)
+            self.state["ui_port"] = ui.getsockname()[1]
+            self.proxy = OperationProxy(self.state["backend_port"], active.bearer_token, self.redactor)
+            app = create_ui_app(port=self.state["ui_port"], state=self.state, control_key=self.key,
+                                sessions=self.sessions, proxy=self.proxy, get_status=self.status,
+                                shutdown=self.shutdown,
+                                local_action=LocalActions(self.settings, self.folder / "logs"))
+            self._serve(app, ui)
+            from ..server import TOOL_NAMES
+            identity = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("앱 준비 시간이 초과됐습니다.")
+                if any(task.done() for task in self.tasks):
+                    raise OSError("앱 서버가 준비 전에 종료됐습니다.")
+                if all(server.started for server in self.servers):
+                    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=2) as client:
+                        response = await client.get(f"http://127.0.0.1:{self.state['ui_port']}/ui/healthz")
+                    if (response.status_code == 200
+                            and await verify_backend(self.state["backend_port"], identity)):
+                        break
+                await asyncio.sleep(0.05)
+            self.state["state"] = "ready"
+            self._save_state()
+            self.logger.info("host_ready mode=%s", self.state["backend_mode"])
+            code = self.sessions.issue()
+            self.redactor.add(code)
+            url = f"http://127.0.0.1:{self.state['ui_port']}/?b={code}"
+            if self.bootstrap_out:
+                atomic_json(Path(self.bootstrap_out), {"url": url, "instance_id": self.state["instance_id"],
+                                                       "ui_port": self.state["ui_port"],
+                                                       "backend_port": self.state["backend_port"]})
+            if self.open_mode == "default":
+                opened = await asyncio.to_thread(self.browser_opener, url)
+                if not opened:
+                    self.logger.warning("browser_open_failed")
+                    if self.notify:
+                        self.notify("브라우저를 열지 못했습니다", "앱은 준비됐습니다. 다음 주소를 복사해 여세요:\n" + url)
+            while not self.stop_event.is_set():
+                if any(task.done() for task in self.tasks):
+                    raise OSError("앱 서버가 예기치 않게 종료됐습니다.")
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), 0.25)
+                except TimeoutError:
+                    pass
+        finally:
+            self.state["state"] = "stopping"
+            try:
+                self._save_state()
+            except OSError:
+                self.logger.warning("stopping_state_write_failed")
+            for server in self.servers:
+                server.should_exit = True
+            if self.tasks:
+                try:
+                    await asyncio.wait_for(asyncio.gather(*self.tasks, return_exceptions=True), 12)
+                except TimeoutError:
+                    self.logger.warning("server_shutdown_timeout")
+            if self.proxy:
+                try:
+                    await self.proxy.aclose()
+                except Exception:
+                    self.logger.warning("proxy_close_failed")
+            if self.owned_service:
+                try:
+                    await self.owned_service.aclose()
+                except Exception:
+                    self.logger.warning("owned_service_close_failed")
+            for listener in self.sockets:
+                listener.close()
+            self.state["state"] = "stopped"
+            try:
+                self._save_state()
+                (self.folder / "control.key").unlink(missing_ok=True)
+            except OSError:
+                self.logger.warning("stopped_state_cleanup_failed")
+            self.logger.info("host_stopped")

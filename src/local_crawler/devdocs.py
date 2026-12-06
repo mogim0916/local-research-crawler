@@ -1,0 +1,702 @@
+"""Static, bounded documentation discovery and exact-source section retrieval.
+
+No model, translation, browser, or external crawling service is invoked. The
+caller owns the SafeFetcher and optional archive callbacks. TTLs are in hours.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter, OrderedDict
+import copy
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+from importlib.resources import files
+import json
+import math
+import re
+import time
+from urllib.parse import urljoin, urlsplit
+
+from defusedxml import ElementTree as ET
+from lxml import html
+
+from .extraction import extract_html_page
+from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
+from .network import normalize_url, url_in_scope
+
+RESPONSE_BYTES = 48 * 1024
+MAX_DISCOVERY_REQUESTS = 8
+MAX_DISCOVERY_BYTES = 10 * 1024 * 1024
+MAX_LLMS_BYTES = 1024 * 1024
+MAX_LLMS_LINKS = 2000
+MAX_SITEMAP_URLS = 5000
+MAX_SITEMAP_CHILDREN = 5
+_TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+", re.UNICODE)
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _bounded(result: dict) -> dict:
+    """Remove whole records, never cut returned source text or offset metadata."""
+    while _size(result) > RESPONSE_BYTES:
+        target = next((key for key in ("entries", "not_selected_candidates", "sections", "pages")
+                       if result.get(key)), None)
+        if target is None:
+            raise ValueError("Documentation response metadata exceeds the response limit.")
+        removed = result[target].pop()
+        result["truncated"] = True
+        result.setdefault("warnings", [])
+        if "response_byte_limit" not in result["warnings"]:
+            result["warnings"].append("response_byte_limit")
+        if target == "entries":
+            result["next_offset"] = result.get("offset", 0) + len(result["entries"])
+        if target == "sections":
+            result["status"] = "partial"
+            result.setdefault("continue", {"url": removed["url"], "offset": removed["char_range"][0]})
+    return result
+
+
+def tokenize(text: str) -> list[str]:
+    tokens = [token.casefold() for token in _TOKEN.findall(text)]
+    # Numeric equivalence affects only the index/query, never the stored source.
+    normalized = re.sub(r"(?i)\b1\s+million\b", "1000000", text)
+    normalized = re.sub(r"(?i)\b1m\b", "1000000", normalized)
+    normalized = normalized.replace("1,000,000", "1000000")
+    if normalized != text:
+        tokens.extend(token.casefold() for token in _TOKEN.findall(normalized))
+    return list(dict.fromkeys(tokens))
+
+
+def _excluded_ranges(text: str) -> list[tuple[int, int]]:
+    """Index-only noise exclusions. The stored Markdown is never rewritten."""
+    excluded = []
+    patterns = [r"(?m)^[^\r\n]*(?:__NEXT_DATA__|self\.__next_f|__next_f\.push)[^\r\n]{2048,}",
+                r"(?ms)^\s*[\[{][^\n]{2048,}\s*$", r"[A-Za-z0-9+/=]{2048,}",
+                r"(?m)(?:^\s*(?:[-*+]\s+)?\[[^\]\n]+\]\([^\n]+\)\s*\n){5,}"]
+    for pattern in patterns:
+        excluded.extend((m.start(), m.end()) for m in re.finditer(pattern, text))
+    return sorted(excluded)
+
+
+def _indexed_text(text: str, start: int, end: int, excluded) -> str:
+    parts, cursor = [], start
+    for left, right in excluded:
+        if right <= cursor or left >= end:
+            continue
+        parts.append(text[cursor:max(cursor, left)])
+        cursor = max(cursor, right)
+    parts.append(text[min(cursor, end):end])
+    return "\n".join(parts)
+
+
+@dataclass(frozen=True)
+class Section:
+    start: int
+    end: int
+    heading_path: tuple[str, ...]
+    index_text: str
+    code_count: int
+    table_count: int
+
+
+def index_sections(text: str) -> tuple[list[Section], int]:
+    """ATX/setext headings outside fences. Offsets always address original text."""
+    lines = text.splitlines(keepends=True)
+    headings, offset, fence = [], 0, None
+    previous = None
+    for line in lines:
+        stripped = line.rstrip("\r\n")
+        marker = _FENCE.match(stripped)
+        if fence:
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = None
+        elif marker:
+            fence = marker.group(1)
+        else:
+            atx = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$", stripped)
+            underline = re.match(r"^ {0,3}(={3,}|-{3,})[ \t]*$", stripped)
+            if atx:
+                headings.append((offset, len(atx.group(1)), atx.group(2)))
+            elif underline and previous and previous[1].strip() and not previous[1].startswith(("#", "|", "-", "*", ">")):
+                headings.append((previous[0], 1 if underline.group(1)[0] == "=" else 2, previous[1].strip()))
+        previous = (offset, stripped)
+        offset += len(line)
+    excluded = _excluded_ranges(text)
+    sections, path = [], []
+    boundaries = [(0, 0, "")] if not headings or headings[0][0] else []
+    boundaries.extend(headings)
+    for index, (start, level, title) in enumerate(boundaries):
+        end = boundaries[index + 1][0] if index + 1 < len(boundaries) else len(text)
+        if level:
+            path = path[:level - 1]
+            path.append(title)
+        body = text[start:end]
+        indexed = _indexed_text(text, start, end, excluded)
+        sections.append(Section(start, end, tuple(path), indexed,
+                                len(re.findall(r"(?m)^ {0,3}(?:`{3,}|~{3,})", body)) // 2,
+                                len(re.findall(r"(?m)^\s*\|?\s*:?-{3,}.*\|", body))))
+    return sections, len(excluded)
+
+
+def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Paragraph blocks, keeping complete code fences and consecutive table rows."""
+    blocks, cursor, block_start, fence, table = [], start, start, None, False
+    for line in text[start:end].splitlines(keepends=True):
+        marker = _FENCE.match(line)
+        is_table = "|" in line and bool(line.strip())
+        if fence:
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = None
+        elif marker:
+            if cursor > block_start:
+                blocks.append((block_start, cursor))
+                block_start = cursor
+            fence = marker.group(1)
+        elif table and not is_table:
+            blocks.append((block_start, cursor))
+            block_start = cursor
+        elif is_table and not table:
+            if cursor > block_start:
+                blocks.append((block_start, cursor))
+                block_start = cursor
+        cursor += len(line)
+        if not fence and not is_table and not line.strip():
+            if cursor > block_start:
+                blocks.append((block_start, cursor))
+            block_start = cursor
+        table = is_table and not fence
+    if cursor > block_start:
+        blocks.append((block_start, cursor))
+    return blocks
+
+
+def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
+    exclusions = [(max(section.start, a), min(section.end, b))
+                  for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
+    if exclusions:
+        clean, cursor = [], section.start
+        for left, right in exclusions:
+            if left > cursor:
+                clean.append((cursor, left))
+            cursor = max(cursor, right)
+        if cursor < section.end:
+            clean.append((cursor, section.end))
+        spans = []
+        for left, right in clean:
+            subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
+            span = _excerpt(text, subset, terms, maximum)
+            if span and terms.intersection(tokenize(text[span[0]:span[1]])):
+                spans.append(span)
+        return max(spans, key=lambda s: len(terms.intersection(tokenize(text[s[0]:s[1]]))), default=None)
+    if section.end - section.start <= maximum:
+        return section.start, section.end
+    blocks = _blocks(text, section.start, section.end)
+    eligible = [(a, b) for a, b in blocks if b - a <= maximum]
+    if not eligible or not any(terms.intersection(tokenize(text[a:b])) for a, b in eligible):
+        # Ordinary long prose may be clipped. Fences and tables remain indivisible.
+        for left, right in blocks:
+            body = text[left:right]
+            if _FENCE.search(body) or any("|" in line for line in body.splitlines()):
+                continue
+            found = next((match for match in _TOKEN.finditer(body) if match.group().casefold() in terms), None)
+            if found:
+                left += max(0, found.start() - maximum // 4)
+                return left, min(right, left + maximum)
+        return None
+    start, end = max(eligible, key=lambda span: (len(terms.intersection(tokenize(text[span[0]:span[1]]))),
+                                               -(span[0] - section.start)))
+    if not terms.intersection(tokenize(text[start:end])):
+        return None
+    for left, right in reversed(blocks):
+        if right == start and end - left <= maximum:
+            start = left
+    for left, right in blocks:
+        if left == end and right - start <= maximum:
+            end = right
+    return start, end
+
+
+class _Budget:
+    def __init__(self, fetcher, *, max_pages=0):
+        self.fetcher = fetcher
+        self.discovery_requests = 0
+        self.page_requests = 0
+        self.max_pages = max_pages
+        self.bytes = 0
+        self.reasons = []
+        self.errors = []
+
+    async def fetch(self, url, scope, *, discovery=False, limit=None, allowed_scopes=None, _seen=None):
+        if discovery:
+            if self.discovery_requests >= MAX_DISCOVERY_REQUESTS:
+                self.reasons.append("discovery_request_limit")
+                raise ValueError("discovery_request_limit")
+            self.discovery_requests += 1
+        else:
+            if self.page_requests >= self.max_pages:
+                self.reasons.append("page_request_limit")
+                raise ValueError("page_request_limit")
+            self.page_requests += 1
+        try:
+            result = await self.fetcher.fetch(url, scope_prefix=scope)
+        except ValueError as exc:
+            # SafeFetcher rejects a redirect *before* requesting an out-of-scope
+            # target. Only a registry-declared second scope can be tried afresh,
+            # with its own robots check and the same public-address safeguards.
+            target = getattr(exc, "url", "")
+            seen = (_seen or set()) | {url}
+            other = next((item for item in (allowed_scopes or [])
+                          if target and item != scope and url_in_scope(target, item)), None)
+            if "scope" not in str(exc).lower() or not other or target in seen or len(seen) >= 5:
+                raise
+            return await self.fetch(target, other, discovery=discovery, limit=limit,
+                                    allowed_scopes=allowed_scopes, _seen=seen)
+        if not url_in_scope(result.url, scope):
+            raise ValueError("redirect_out_of_scope")
+        if not 200 <= result.status_code < 300:
+            raise ValueError("http_error")
+        if limit is not None and len(result.content) > limit:
+            raise ValueError("too_large")
+        if discovery:
+            self.bytes += len(result.content)
+            if self.bytes > MAX_DISCOVERY_BYTES:
+                self.reasons.append("discovery_byte_limit")
+                raise ValueError("discovery_byte_limit")
+        return result
+
+
+def _error(exc) -> str:
+    message = str(exc).lower()
+    if "robots" in message:
+        return "robots_disallowed" if "disallow" in message else "robots_unavailable"
+    if "scope" in message:
+        return "redirect_out_of_scope"
+    if "size" in message or "too_large" in message or "download" in message:
+        return "too_large"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if "limit" in message:
+        return "budget_exhausted"
+    if getattr(exc, "status_code", None) or "http" in message:
+        return "http_error"
+    return "unsupported" if isinstance(exc, (ValueError, UnicodeError)) else "network_error"
+
+
+def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
+    try:
+        clean = normalize_url(urljoin(base, raw))
+    except ValueError:
+        return None
+    return clean if any(url_in_scope(clean, scope) for scope in scopes) else None
+
+
+async def _discover(budget, root, scopes, hints):
+    entries, seen = [], set()
+    sitemap_count = 0
+    def add(raw, title="", description="", source="link", lastmod=None):
+        nonlocal sitemap_count
+        clean = _clean_link(raw, root, scopes)
+        if not clean or clean in seen:
+            return
+        if source == "sitemap":
+            sitemap_count += 1
+            if sitemap_count > MAX_SITEMAP_URLS:
+                budget.reasons.append("sitemap_url_limit")
+                return
+        seen.add(clean)
+        entries.append({"url": clean, "title": title[:500], "description": description[:1000],
+                        "source": source, "lastmod": lastmod})
+    origin = root.split("/", 3)[:3]
+    origin = "/".join(origin) + "/"
+    llms = hints.get("llms_txt", [urljoin(root.rstrip("/") + "/", "llms.txt"), urljoin(origin, "llms.txt")])
+    sitemaps = hints.get("sitemap", [urljoin(origin, "sitemap.xml")])
+    for endpoint in dict.fromkeys(llms):
+        if not url_in_scope(endpoint, origin):
+            continue
+        try:
+            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_LLMS_BYTES)
+            text = response.content.decode("utf-8-sig", errors="strict")
+            count = 0
+            for match in re.finditer(r"(?m)^\s*[-*]?\s*\[([^\]]+)\]\(([^\s)]+)\)(?:\s*:\s*(.*))?", text):
+                count += 1
+                if count > MAX_LLMS_LINKS:
+                    budget.reasons.append("llms_link_limit")
+                    break
+                add(urljoin(endpoint, match.group(2)), match.group(1), match.group(3) or "", "llms")
+        except Exception as exc:
+            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "llms"})
+    children = []
+    for endpoint in dict.fromkeys(sitemaps):
+        try:
+            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
+            xml = ET.fromstring(response.content)
+            name = xml.tag.rsplit("}", 1)[-1]
+            if name == "sitemapindex":
+                locations = [node.text for node in xml.findall("{*}sitemap/{*}loc") if node.text]
+                if len(locations) > MAX_SITEMAP_CHILDREN:
+                    budget.reasons.append("sitemap_child_limit")
+                children.extend(locations[:MAX_SITEMAP_CHILDREN])
+            elif name == "urlset":
+                for item in xml.findall("{*}url"):
+                    add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
+            else:
+                raise ValueError("unsupported sitemap root")
+        except Exception as exc:
+            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
+    for endpoint in dict.fromkeys(children):
+        if not url_in_scope(endpoint, origin):
+            continue
+        try:
+            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
+            xml = ET.fromstring(response.content)
+            if xml.tag.rsplit("}", 1)[-1] == "sitemapindex":
+                budget.reasons.append("sitemap_depth_limit")
+                continue
+            if xml.tag.rsplit("}", 1)[-1] != "urlset":
+                raise ValueError("unsupported sitemap root")
+            for item in xml.findall("{*}url"):
+                add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
+        except Exception as exc:
+            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
+    # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
+    if budget.discovery_requests < MAX_DISCOVERY_REQUESTS:
+        try:
+            response = await budget.fetch(root, next(scope for scope in scopes if url_in_scope(root, scope)),
+                                          discovery=True, limit=MAX_DISCOVERY_BYTES)
+            tree = html.fromstring(response.content)
+            for node in tree.xpath("//a[@href]")[:5000]:
+                add(node.get("href"), " ".join(node.itertext()).strip(), source="seed_link")
+        except Exception as exc:
+            budget.errors.append({"url": root, "status": _error(exc), "stage": "seed"})
+    return entries
+
+
+async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None) -> dict:
+    """Standalone bounded discovery for crawl_docs. Does not fetch document bodies."""
+    root = normalize_url(root_url)
+    scopes = [normalize_url(scope) for scope in (scopes or [root])]
+    if not any(url_in_scope(root, scope) for scope in scopes):
+        raise ValueError("root_url is outside scopes")
+    budget = _Budget(fetcher)
+    try:
+        async with asyncio.timeout(90):
+            entries = await _discover(budget, root, scopes, discovery or {})
+    except TimeoutError:
+        entries = []
+        budget.reasons.append("total_timeout")
+    return {"entries": entries, "truncated": bool(budget.reasons),
+            "discovery": {"requests": budget.discovery_requests, "bytes": budget.bytes,
+                          "errors": budget.errors, "limits_reached": list(dict.fromkeys(budget.reasons))}}
+
+
+class DevDocs:
+    def __init__(self, fetcher, *, get_cached=None, save_page=None,
+                 extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
+                 registry=None):
+        self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
+        self.extract_html = extract_html
+        self.max_download_bytes = max_download_bytes
+        self.registry = registry if registry is not None else json.loads(
+            files("local_crawler").joinpath("devdocs_sites.json").read_text(encoding="utf-8"))["sites"]
+        self._pages, self._maps, self._indexes = OrderedDict(), OrderedDict(), OrderedDict()
+
+    def _scope(self, site, root_url):
+        entry = None
+        if site:
+            entry = next((row for row in self.registry if site == row["id"] or site in row.get("aliases", [])), None)
+            if entry is None:
+                raise ValueError("Unknown documentation site.")
+        if not site and not root_url:
+            raise ValueError("Specify site or root_url.")
+        scopes = [normalize_url(scope) for scope in entry["scopes"]] if entry else [normalize_url(root_url)]
+        root = normalize_url(root_url) if root_url else scopes[0]
+        if not any(url_in_scope(root, scope) for scope in scopes):
+            raise ValueError("root_url is outside the registered scopes.")
+        verified = bool(entry and entry.get("verification", {}).get("status") == "verified"
+                        and entry["verification"].get("robots_allowed") is True
+                        and entry["verification"].get("sample_query_passed") is True
+                        and entry.get("official_basis", {}).get("checked_at"))
+        return entry, root, scopes, {"site": entry["id"] if entry else None,
+            "root_url": root, "scopes": scopes,
+            "official_status": "registry_verified" if verified else "user_supplied_unverified"}
+
+    @staticmethod
+    def _ttl(ttl_hours):
+        if type(ttl_hours) is not int or not 0 <= ttl_hours <= 720:
+            raise ValueError("ttl_hours must be an integer from 0 to 720.")
+
+    @staticmethod
+    def _put(cache, key, value, maximum, *, bytes_limit=16 * 1024 * 1024):
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > maximum or sum(len(repr(row)) for row in cache.values()) > bytes_limit:
+            cache.popitem(last=False)
+
+    async def _mapping(self, entry, root, scopes, ttl_hours):
+        cached = self._maps.get(root)
+        if ttl_hours and cached and time.time() - cached[0] < ttl_hours * 3600:
+            self._maps.move_to_end(root)
+            result = copy.deepcopy(cached[1])
+            result["discovery"]["requests"] = 0
+            result["discovery"]["cached"] = True
+            return result
+        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=(entry or {}).get("discovery"))
+        self._put(self._maps, root, (time.time(), copy.deepcopy(result)), 16)
+        return result
+
+    async def map_docs(self, site=None, root_url=None, filter="", limit=100, offset=0, ttl_hours=24):
+        self._ttl(ttl_hours)
+        if not isinstance(filter, str) or len(filter) > 500 or type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("filter must be <=500 characters; limit must be 1..500.")
+        if type(offset) is not int or not 0 <= offset <= 10000:
+            raise ValueError("offset must be 0..10000.")
+        if not site and not root_url:
+            return {"sites": copy.deepcopy(self.registry), "count": len(self.registry), "status": "ok"}
+        entry, root, scopes, scope = self._scope(site, root_url)
+        mapped = await self._mapping(entry, root, scopes, ttl_hours)
+        terms = set(tokenize(filter))
+        rows = [row for row in mapped["entries"] if not terms or terms <= set(tokenize(
+            row["url"] + " " + row["title"] + " " + row["description"]))]
+        end = offset + limit
+        return _bounded({"status": "partial" if mapped["truncated"] else "ok", "scope": scope,
+                         "entries": rows[offset:end], "total": len(rows), "offset": offset,
+                         "next_offset": end if end < len(rows) else None,
+                         "truncated": mapped["truncated"] or end < len(rows), "discovery": mapped["discovery"]})
+
+    def _cache(self, url, ttl_hours):
+        if not ttl_hours:
+            return None
+        cached = self._pages.get(url)
+        if cached and time.time() - cached[0] < ttl_hours * 3600:
+            self._pages.move_to_end(url)
+            return copy.deepcopy(cached[1])
+        page = self.get_cached(url, ttl_hours) if self.get_cached else None
+        if page and page.get("devdocs") and page.get("markdown"):
+            fetched = datetime.fromisoformat(page["devdocs"]["retrieved_at"]).timestamp()
+            self._put(self._pages, url, (fetched, copy.deepcopy(page)), 32)
+            return page
+        return None
+
+    async def _page(self, url, scopes, entry, ttl_hours, budget):
+        cached = self._cache(url, ttl_hours)
+        if cached:
+            return cached, "cached"
+        scope = next(scope for scope in scopes if url_in_scope(url, scope))
+        alternate = (entry or {}).get("markdown_alternate", {})
+        candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
+        attempts, response, page = [], None, None
+        # A URL ending .md is itself an explicit Markdown signal supplied by the caller/map.
+        requests = list(dict.fromkeys(candidates + [url]))
+        while requests:
+            target = requests.pop(0)
+            if target in attempts:
+                continue
+            attempts.append(target)
+            try:
+                response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
+                mime = response.content_type.split(";", 1)[0].strip().lower()
+                if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
+                                               or mime != "text/plain"):
+                    page = parse_markdown_source(response.content, response.content_type, response.url)
+                    break
+                if mime not in {"text/html", "application/xhtml+xml", ""}:
+                    raise ValueError("unsupported MIME")
+                # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
+                fallback = self.extract_html(response.content, response.url)
+                if not fallback.get("markdown", "").strip():
+                    raise ValueError("empty HTML body")
+                fallback["representation"] = "html-extracted"
+                links = markdown_alternates(response.url, scopes, headers=response.headers,
+                                             html_content=response.content)
+                for candidate in links:
+                    if candidate not in attempts and candidate not in requests:
+                        requests.insert(0, candidate)
+                page = fallback
+                if requests and budget.page_requests < budget.max_pages:
+                    fallback_response = response
+                    try:
+                        alternate_url = requests.pop(0)
+                        alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
+                        other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
+                                                   allowed_scopes=scopes)
+                        page = parse_markdown_source(other.content, other.content_type, other.url)
+                        response = other
+                    except Exception as exc:
+                        page = fallback
+                        response = fallback_response
+                        page.setdefault("warnings", []).append("Markdown alternate rejected: " + _error(exc))
+                break
+            except Exception as exc:
+                # Never use alternate requests to bypass policy/HTTP denial.
+                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "redirect_out_of_scope", "too_large", "budget_exhausted"}
+                        or getattr(exc, "status_code", None) in {403, 429}):
+                    raise
+                if not requests:
+                    raise
+        if page is None or response is None:
+            raise ValueError("unsupported representation")
+        obtained = _now()
+        headers = response.headers
+        canonical, anchors = response.url, {}
+        if page.get("representation") == "html-extracted":
+            try:
+                tree = html.fromstring(response.content)
+                for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
+                    anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
+                for node in tree.xpath("//link[@href]"):
+                    if "canonical" in node.get("rel", "").lower().split():
+                        canonical = _clean_link(node.get("href"), response.url, scopes) or response.url
+            except (ValueError, TypeError):
+                pass
+        versioning = (entry or {}).get("versioning", {})
+        version = {"kind": versioning.get("kind", "unknown"), "value": None, "alias": False}
+        if version["kind"] == "rolling_current":
+            version["value"] = "rolling_current"
+        elif version["kind"] == "path_segment":
+            match = re.search(versioning.get("pattern", r"(?!)"), urlsplit(response.url).path)
+            if match:
+                version.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
+        page.update(url=url, final_url=response.url, fetched_at=obtained, cached=False)
+        page["devdocs"] = {"representation": page["representation"], "retrieved_at": obtained,
+            "http_last_modified": headers.get("last-modified"), "http_etag": headers.get("etag"),
+            "content_language": headers.get("content-language"), "content_sha256": _sha(page["markdown"]),
+            "raw_sha256": hashlib.sha256(response.content).hexdigest(), "version_label": version,
+            "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
+        if self.save_page:
+            self.save_page(copy.deepcopy(page))
+        self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
+        return page, "read"
+
+    async def query_docs(self, query, site=None, root_url=None, urls=None, max_pages=5,
+                         max_sections=6, max_chars_per_section=4000, ttl_hours=24):
+        self._ttl(ttl_hours)
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
+            raise ValueError("query must contain 1..2000 characters.")
+        for name, value, lower, upper in (("max_pages", max_pages, 1, 8), ("max_sections", max_sections, 1, 10),
+                                          ("max_chars_per_section", max_chars_per_section, 500, 12000)):
+            if type(value) is not int or not lower <= value <= upper:
+                raise ValueError(f"{name} must be {lower}..{upper}.")
+        if urls is not None and (not isinstance(urls, list) or not 1 <= len(urls) <= 10
+                                 or not all(isinstance(url, str) for url in urls)):
+            raise ValueError("urls must be a list of 1..10 URLs.")
+        entry, root, scopes, scope = self._scope(site, root_url)
+        terms = set(tokenize(query))
+        budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
+        loaded, warnings = [], []
+        try:
+            async with asyncio.timeout(90):
+                if urls is not None:
+                    candidates = []
+                    for raw in urls:
+                        clean = _clean_link(raw, root, scopes)
+                        if clean is None:
+                            raise ValueError("Requested URL is outside the documentation scope.")
+                        if clean not in [item["url"] for item in candidates]:
+                            candidates.append({"url": clean, "title": "", "description": ""})
+                else:
+                    mapped = await self._mapping(entry, root, scopes, ttl_hours)
+                    candidates = mapped["entries"]
+                    candidates = sorted(candidates, key=lambda row: (-len(terms.intersection(tokenize(
+                        row["url"] + " " + row["title"] + " " + row["description"]))), row["url"]))
+                for candidate in candidates[:max_pages]:
+                    url = candidate["url"]
+                    try:
+                        page, status = await self._page(url, scopes, entry, ttl_hours, budget)
+                        meta = copy.deepcopy(page["devdocs"])
+                        meta.pop("anchors", None)
+                        meta.pop("attempted_urls", None)
+                        age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
+                        page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
+                                          "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []), **meta})
+                        loaded.append(page)
+                    except Exception as exc:
+                        page_rows.append({"url": url, "status": _error(exc)})
+                if not candidates:
+                    warnings.append("no_document_candidates")
+        except TimeoutError:
+            warnings.append("total_timeout")
+        sections, corpus = [], []
+        for page in loaded:
+            key = (page["url"], _sha(page["markdown"]))
+            indexed = self._indexes.get(key)
+            if indexed is None:
+                indexed = index_sections(page["markdown"])
+                self._put(self._indexes, key, indexed, 64)
+            else:
+                self._indexes.move_to_end(key)
+            rows, excluded = indexed
+            for row in rows:
+                counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
+                for numeric in set(tokenize(row.index_text)) - set(counts):
+                    counts[numeric] = 1
+                corpus.append((page, row, counts, excluded))
+        df = Counter(term for _, _, counts, _ in corpus for term in terms if counts[term])
+        average = sum(sum(counts.values()) for _, _, counts, _ in corpus) / max(1, len(corpus))
+        scored = []
+        for page, section, counts, excluded in corpus:
+            score, matched = 0.0, sorted(terms & set(counts))
+            length = sum(counts.values())
+            headings = set(tokenize(" ".join(section.heading_path)))
+            for term in matched:
+                frequency = counts[term]
+                idf = math.log(1 + (len(corpus) - df[term] + .5) / (df[term] + .5))
+                value = idf * frequency * 2.2 / (frequency + 1.2 * (.25 + .75 * length / max(average, 1)))
+                score += value * (2 if term in headings else 1)
+                if term.startswith("--") or "_" in term or "." in term:
+                    score += 2
+            if matched:
+                scored.append((score, page, section, matched, excluded))
+        best = max((row[0] for row in scored), default=0)
+        for score, page, section, matched, excluded in sorted(scored, key=lambda row: -row[0]):
+            if score < max(.1, best * .25) or len(sections) >= max_sections:
+                continue
+            span = _excerpt(page["markdown"], section, terms, max_chars_per_section)
+            if span is None:
+                warnings.append("oversized_protected_block")
+                continue
+            start, end = span
+            text = page["markdown"][start:end]
+            if not terms.intersection(tokenize(_indexed_text(page["markdown"], start, end,
+                                                              _excluded_ranges(page["markdown"])))):
+                continue
+            meta = copy.deepcopy(page["devdocs"])
+            anchors = meta.pop("anchors", {})
+            meta.pop("attempted_urls", None)
+            anchor = anchors.get(section.heading_path[-1]) if section.heading_path else None
+            sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
+                "char_range": [start, end], "section_char_range": [section.start, section.end],
+                "score": round(score, 4), "matched_terms": matched, "excluded_regions": excluded,
+                "code_count": len(re.findall(r"(?m)^ {0,3}(?:`{3,}|~{3,})", text)) // 2,
+                "table_count": len(re.findall(r"(?m)^\s*\|?\s*:?-{3,}.*\|", text)),
+                "truncated": start != section.start or end != section.end,
+                "continue": {"url": page["url"], "offset": end} if end < section.end else None,
+                "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
+        failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
+        status = "ok" if sections else "no_relevant_sections"
+        if failures or warnings or budget.reasons or mapped.get("truncated"):
+            status = "partial" if loaded else "blocked" if any("robots" in row["status"] for row in page_rows) else "error"
+        if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
+            status = "blocked"
+        times = [page["devdocs"]["retrieved_at"] for page in loaded]
+        discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
+        return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
+            "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
+            "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
+            "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"]},
+            "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.page_requests,
+                       "max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES},
+            "truncated": bool(budget.reasons or mapped.get("truncated")),
+            "warnings": list(dict.fromkeys(warnings + budget.reasons))})

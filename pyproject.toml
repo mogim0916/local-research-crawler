@@ -1,6 +1,6 @@
 [project]
 name = "local-crawler"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local research crawler: articles, arXiv, documents and an offline archive"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -29,6 +29,9 @@ browser = ["playwright>=1.65,<1.66"]
 
 [project.scripts]
 local-crawler = "local_crawler.server:main"
+
+[project.gui-scripts]
+local-crawler-app = "local_crawler.desktop.__main__:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -7,13 +7,14 @@ PDF layout is intentionally kept as page-separated text rather than inferred tab
 from __future__ import annotations
 
 from io import BytesIO
-from pathlib import PurePosixPath
 import re
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 300
+MAX_DOCUMENT_PAGES = 3000
+MAX_DOCUMENT_CHARS = 6_000_000
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
 # pypdf's own safety defaults. Lower caps rejected common papers whose figures
@@ -84,7 +85,8 @@ class DocumentParseError(ValueError):
     """The input cannot be safely converted by the lightweight parser."""
 
 
-def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
+def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES,
+                         pages: str | None = None, chapters: str | None = None) -> dict:
     """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
@@ -92,14 +94,22 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
-    if suffix not in {".pdf", ".docx"}:
-        raise DocumentParseError("Only .pdf and .docx documents are supported in Lite mode.")
+    if suffix not in {".pdf", ".docx", ".epub"}:
+        raise DocumentParseError("Only .pdf, .docx and .epub documents are supported in Lite mode.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
     if len(content) > max_input_bytes:
         raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.")
     try:
-        result = _parse_pdf(content, max_input_bytes) if suffix == ".pdf" else _parse_docx(content)
+        if pages is not None and suffix != ".pdf":
+            raise DocumentParseError("pages is supported only for PDF documents.")
+        if chapters is not None and suffix != ".epub":
+            raise DocumentParseError("chapters is supported only for EPUB documents.")
+        if suffix == ".epub":
+            from .epub import parse_epub
+            result = parse_epub(content, chapters=chapters)
+        else:
+            result = _parse_pdf(content, max_input_bytes, pages=pages) if suffix == ".pdf" else _parse_docx(content)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -115,7 +125,27 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
         raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
 
 
-def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
+def parse_range(value: str, total: int, *, window_limit: int = 300) -> tuple[int, int, str, bool]:
+    """Validate a single 1-based inclusive range, clipping the last unit only."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}(?:-[0-9]{1,4})?", value.strip()):
+        raise DocumentParseError("invalid_range: use N or A-B.")
+    fields = value.strip().split("-")
+    first, requested_last = int(fields[0]), int(fields[-1])
+    if not 1 <= first <= requested_last <= MAX_DOCUMENT_PAGES or requested_last - first + 1 > window_limit:
+        raise DocumentParseError(f"invalid_range: range must be within 1-3000 and at most {window_limit} units.")
+    if first > total:
+        raise DocumentParseError("invalid_range: first unit exceeds document length.")
+    last = min(requested_last, total)
+    return first, last, str(first) if first == last else f"{first}-{last}", last != requested_last
+
+
+def extract_pdf_window(content: bytes, first: int, last: int, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
+    if type(first) is not int or type(last) is not int:
+        raise DocumentParseError("invalid_range: page numbers must be integers.")
+    return parse_document_bytes(content, ".pdf", max_input_bytes=max_input_bytes, pages=f"{first}-{last}")
+
+
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages: str | None = None) -> dict:
     from pypdf import apply_configuration
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
@@ -131,15 +161,15 @@ def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
         image_maximum_buffer_size=MAX_PDF_PAGE_STREAM_BYTES,
         stream_decoding_work_maximum_length=MAX_PDF_TOTAL_STREAM_BYTES,
         stream_parsing_work_maximum_count=MAX_PDF_STREAM_PARSE_TOKENS,
-        page_tree_maximum_entries=3000,
+        page_tree_maximum_entries=30_000,
         page_tree_maximum_page_entries=30_000,
         xform_maximum_invocations_per_extraction=MAX_PDF_FORM_INVOCATIONS_PER_PAGE,
         jbig2dec_binary=None,
     ):
-        return _extract_pdf(content)
+        return _extract_pdf(content) if pages is None else _extract_pdf(content, pages=pages)
 
 
-def _extract_pdf(content: bytes) -> dict:
+def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     from pypdf import PdfReader
     from pypdf.errors import LimitReachedError
 
@@ -151,8 +181,13 @@ def _extract_pdf(content: bytes) -> dict:
     page_count = len(reader.pages)
     if not page_count:
         raise DocumentParseError("PDF contains no pages.")
-    if page_count > MAX_PDF_PAGES:
-        raise DocumentParseError(f"PDF exceeds the {MAX_PDF_PAGES}-page Lite limit.")
+    if page_count > MAX_DOCUMENT_PAGES:
+        raise DocumentParseError(f"document_too_long: PDF exceeds {MAX_DOCUMENT_PAGES} pages.")
+    windowed = pages is not None or page_count > MAX_PDF_PAGES
+    first, last, normalized, clipped = parse_range(pages or f"1-{min(page_count, MAX_PDF_PAGES)}", page_count,
+                                                   window_limit=MAX_PDF_PAGES)
+    extracted_count = last - first + 1
+    page_blocks = {}
 
     parts: list[str] = []
     empty_pages: list[int] = []
@@ -161,7 +196,8 @@ def _extract_pdf(content: bytes) -> dict:
     total_stream_bytes = 0
     output_chars = 0
     form_budget = _FormParseBudget()
-    for number, page in enumerate(reader.pages, start=1):
+    for number in range(first, last + 1):
+        page = reader.pages[number - 1]
         # Check aggregate content as well as the per-decoder limits above.
         # Parsing still occurs in-process; these bounds are not a substitute
         # for an isolated parser with a hard memory/time limit for hostile files.
@@ -185,6 +221,7 @@ def _extract_pdf(content: bytes) -> dict:
         metrics = _pdf_text_metrics(page_text)
         metrics.update(page_number=number, signal_codes=_pdf_quality_signals(metrics, per_page=True))
         page_metrics.append(metrics)
+        page_blocks[str(number)] = f"## Page {number}\n\n{page_text}"
         if not page_text:
             empty_pages.append(number)
             continue
@@ -273,7 +310,7 @@ def _extract_pdf(content: bytes) -> dict:
     warnings.append("Character fidelity has not been checked against rendered pages; transliteration or symbols "
                     "may be wrong even when automatic text-quality signals are absent.")
     blocked = bool(reasons)
-    return {
+    result = {
         "markdown": markdown,
         "engine": "pypdf",
         "title": str(title).strip() if title else "",
@@ -294,7 +331,7 @@ def _extract_pdf(content: bytes) -> dict:
                     "math_layout_verified": False, "text_fidelity_verified": False,
                     "body_usable": False if blocked else None, "body_usable_reasons": reasons,
                     "text_page_count": len(parts), "empty_text_pages": empty_pages,
-                    "text_page_coverage_ratio": round(len(parts) / page_count, 6),
+                    "text_page_coverage_ratio": round(len(parts) / extracted_count, 6),
                     "page_coverage_verified": False,
                     "coverage_status": "pages_without_extracted_text" if empty_pages else "text_on_every_page_unverified",
                     "text_metrics": quality_metrics,
@@ -329,6 +366,65 @@ def _extract_pdf(content: bytes) -> dict:
                     }},
         "warnings": warnings,
     }
+    if windowed:
+        if clipped:
+            result["warnings"].append("Requested last page exceeds page_count and was clipped.")
+        result["markdown"], result["page_index"] = indexed_blocks(page_blocks, page_count, kind="Page")
+        result.update(page_window=normalized, windows=[normalized],
+                      coverage={"status": "complete" if extracted_count == page_count else "partial",
+                                "extracted": extracted_count, "total": page_count,
+                                "ratio": round(extracted_count / page_count, 6)},
+                      next_pages=(f"{last + 1}-{min(last + MAX_PDF_PAGES, page_count)}"
+                                  if last < page_count else None))
+        result["quality"]["document_coverage_ratio"] = round(extracted_count / page_count, 6)
+        if extracted_count < page_count:
+            result["full_text"] = False
+    return result
+
+
+def document_index(page: dict, *, chapters: bool = False) -> dict:
+    """Recover old PDF offsets from recorded exact page lengths, without heading heuristics."""
+    key = "chapter_index" if chapters else "page_index"
+    if isinstance(page.get(key), dict):
+        return page[key]
+    if chapters or page.get("engine") != "pypdf" or not page.get("page_text_metrics"):
+        return {}
+    index, position, text = {}, 0, page.get("markdown", "")
+    for item in page["page_text_metrics"]:
+        number, length = item["page_number"], item["text_characters"]
+        if not length:
+            continue
+        prefix = f"## Page {number}\n\n"
+        if not text.startswith(prefix, position):
+            return {}
+        end = position + len(prefix) + length
+        if end > len(text):
+            return {}
+        index[str(number)] = [position, end]
+        position = end + 2
+    return index if position == len(text) + 2 else {}
+
+
+def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") -> tuple[str, dict]:
+    """Construct exact block offsets with explicit gaps, without parsing generated headings."""
+    pieces, index, position, previous = [], {}, 0, 0
+    for number in sorted(map(int, blocks)):
+        if number > previous + 1:
+            gap = f"[{kind}s {previous + 1}-{number - 1} not extracted]"
+            pieces.append(gap)
+            position += len(gap) + 2
+        text = blocks[str(number)]
+        index[str(number)] = [position, position + len(text)]
+        pieces.append(text)
+        position += len(text) + 2
+        previous = number
+    if previous < total:
+        pieces.append(f"[{kind}s {previous + 1}-{total} not extracted]")
+    markdown = "\n\n".join(pieces)
+    if len(markdown) > MAX_DOCUMENT_CHARS:
+        raise DocumentParseError("document_output_limit: merged document exceeds 6,000,000 characters.")
+    return markdown, index
+
 
 
 def _pdf_text_metrics(text: str) -> dict:
@@ -550,24 +646,15 @@ def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = 
 def _validate_docx_zip(content: bytes) -> None:
     try:
         with ZipFile(BytesIO(content)) as archive:
+            from .zip_safety import UnsafeZipError, validate_zip
             infos = archive.infolist()
-            if len(infos) > MAX_DOCX_ENTRIES:
-                raise DocumentParseError("DOCX contains too many ZIP entries.")
-            names: set[str] = set()
-            expanded_size = 0
-            for info in infos:
-                name = info.filename
-                if name in names:
-                    raise DocumentParseError("DOCX contains duplicate ZIP entries.")
-                names.add(name)
-                path = PurePosixPath(name)
-                if path.is_absolute() or ".." in path.parts or "\\" in name:
-                    raise DocumentParseError("DOCX contains an invalid package path.")
-                if info.flag_bits & 1:
-                    raise DocumentParseError("Encrypted DOCX package is unsupported.")
-                expanded_size += info.file_size
-                if info.file_size > MAX_DOCX_ENTRY_BYTES or expanded_size > MAX_DOCX_EXPANDED_BYTES:
-                    raise DocumentParseError("DOCX expanded ZIP content exceeds the Lite size limit.")
+            try:
+                names = validate_zip(archive, max_entries=MAX_DOCX_ENTRIES,
+                                     max_entry_bytes=MAX_DOCX_ENTRY_BYTES,
+                                     max_expanded_bytes=MAX_DOCX_EXPANDED_BYTES,
+                                     max_ratio=None, reject_nested=False)
+            except UnsafeZipError as exc:
+                raise DocumentParseError("DOCX " + str(exc)) from exc
             if not {"[Content_Types].xml", "word/document.xml"}.issubset(names):
                 raise DocumentParseError("Input is not a DOCX document package.")
             # Validate XML bytes before python-docx opens the package. No DTDs
