@@ -169,6 +169,8 @@ def test_mock_scheduler_same_work_serializes_and_falls_back(monkeypatch, primary
         monkeypatch.setattr(c, "DATA", data)
         monkeypatch.setattr(c, "DOCS", docs)
         monkeypatch.setattr(c, "SafeFetcher", FakeFetcher)
+        monkeypatch.setattr(c, "shutil", SimpleNamespace(
+            disk_usage=lambda path: SimpleNamespace(free=20_000_000_000)))
         monkeypatch.setattr(c.State, "baseline", lambda self: None)
         monkeypatch.setattr(service_module, "CrawlerService", FakeService)
         asyncio.run(c.run(SimpleNamespace(ingest_only=False, run_seconds=5, idle_seconds=0)))

@@ -55,6 +55,10 @@ def checkpoint(tmp_path, monkeypatch):
     data, docs = tmp_path / "data", tmp_path / "docs"
     monkeypatch.setattr(c, "DATA", data)
     monkeypatch.setattr(c, "DOCS", docs)
+    # Dispatch tests use tiny synthetic inputs; test the real free-space floor
+    # separately instead of depending on this developer PC's storage capacity.
+    monkeypatch.setattr(c, "shutil", SimpleNamespace(
+        disk_usage=lambda path: SimpleNamespace(free=20_000_000_000)))
     return data, docs
 
 
