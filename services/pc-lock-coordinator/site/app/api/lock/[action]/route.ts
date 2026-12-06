@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { handleLock } from "@/lib/lock/core.mjs";
 
+export const dynamic = "force-dynamic";
+
 // Private hosting consumes the Sites bearer. The separate app credential is
 // kept server-side and checked by the same core used in the SQL race tests.
 function handle(request: Request) {

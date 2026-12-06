@@ -3,6 +3,7 @@
 import queries from "./queries.json" with { type: "json" };
 
 const MAX_BODY = 4096;
+const MAX_DISCARD = 65536; // Rejected transport bytes, never parsed/accepted input.
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export { queries };
@@ -70,7 +71,7 @@ function validBody(body, action) {
 
 // db is the platform-provisioned D1 binding. A single modifying statement
 // decides ownership; diagnostic reads never grant execution permission.
-export async function handleLock(request, db, apiKey) {
+async function handleLockCore(request, db, apiKey) {
   if (!await authorized(request, apiKey)) return reply(401, { error: "unauthorized" });
   const url = new URL(request.url);
   if (request.headers.has("origin") && request.headers.get("origin") !== url.origin)
@@ -105,5 +106,55 @@ export async function handleLock(request, db, apiKey) {
   } catch {
     // No SQL, request data, proof, or authentication material in the response.
     return reply(503, { error: "unavailable" });
+  }
+}
+
+async function cancelBounded(stream) {
+  let timer;
+  try {
+    await Promise.race([stream.cancel().catch(() => {}),
+      new Promise(resolve => { timer = setTimeout(resolve, 250); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function discardUnreadBody(request) {
+  if (!request.body || request.bodyUsed) return;
+  const length = request.headers.get("content-length");
+  if (!length || !/^\d{1,8}$/.test(length) || Number(length) > MAX_DISCARD) {
+    await cancelBounded(request.body);
+    return;
+  }
+  // Reading a small rejected body allows HTTP/1 proxy connection reuse. Never
+  // drain an unknown-size stream, more than 64 KiB, or wait for a slow sender.
+  // Accepted/parsed JSON is still limited to 4 KiB by readBody().
+  const reader = request.body.getReader();
+  const expired = Symbol("expired");
+  let timer, complete = false, size = 0;
+  const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(expired), 250); });
+  try {
+    while (true) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next === expired) break;
+      if (next.done) { complete = true; break; }
+      if (!(next.value instanceof Uint8Array)) break;
+      size += next.value.byteLength;
+      if (size > MAX_DISCARD) break;
+    }
+  } catch {
+    // Disconnect/cleanup errors cannot change an authentication rejection.
+  } finally {
+    clearTimeout(timer);
+    if (!complete) await cancelBounded(reader);
+    reader.releaseLock();
+  }
+}
+
+export async function handleLock(request, db, apiKey) {
+  try {
+    return await handleLockCore(request, db, apiKey);
+  } finally {
+    await discardUnreadBody(request);
   }
 }

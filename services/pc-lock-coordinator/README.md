@@ -6,6 +6,8 @@
 
 `core.mjs`와 `queries.json`은 실제 배포 경로와 Node/SQLite 검사가 공유한다. `site/`에는 Vinext 서버 경로·Drizzle 선언·불변 schema-only migration이 있다. `schema.sql`은 첫 생성 migration과 같다. 본문·DB·Windows 설정·기기 증명의 원문·연결 키를 서비스 소스나 DB에 넣지 않는다.
 
+허용하는 JSON 본문은 4 KiB 이하다. 먼저 거절한 작은 HTTP 요청도 연결 재사용이 멈추지 않도록 별도로 정리한다. 이 정리는 최대 64 KiB/읽기 250ms·취소 250ms로 제한하며, 더 큰 입력을 파싱하거나 수락하는 동작이 아니다. 알 수 없는 길이·큰 스트림은 취소한다. slow sender와 끝나지 않는 취소가 인증 응답을 무한히 붙잡지 못하도록 검사한다.
+
 Sites의 Vinext starter에서 다음 순서로 준비한다. 새 Site는 비공개 상태를 유지한다.
 
 1. 기존 Site ID를 확인하고 `scripts/prepare_lock_site.py --checkout ... --project-id ...`로 이 소스만 옮긴다. Sites의 `sites()` 빌드 통합과 소스 저장소 연결을 유지한다.

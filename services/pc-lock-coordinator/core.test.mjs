@@ -94,3 +94,67 @@ test("database failures return no query, parameters or proof", async () => {
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "unavailable" });
 });
+
+test("early rejection cancels an unread body without draining it", async () => {
+  const db = database();
+  try {
+    for (const [overrides, expected] of [
+      [{ headers: { "content-type": "application/json" } }, 401],
+      [{ headers: { authorization: `Bearer ${KEY}`, origin: "https://foreign.test" } }, 403],
+      [{ method: "PUT" }, 405],
+      [{ headers: { authorization: `Bearer ${KEY}`, "content-type": "text/plain" } }, 400],
+      [{ headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json", "content-length": "999999" } }, 413],
+    ]) {
+      let cancelled = false;
+      const body = new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array([65])); },
+        cancel() { cancelled = true; },
+      });
+      const input = request("claim", undefined, { body, duplex: "half", ...overrides });
+      const response = await handleLock(input, db, KEY);
+      assert.equal(response.status, expected);
+      assert.equal(cancelled, true);
+      assert.equal(db.calls, 0);
+    }
+  } finally { db.close(); }
+});
+
+test("small rejected bodies are consumed and stalled senders are cancelled", { timeout: 2000 }, async () => {
+  const db = database();
+  try {
+    const input = request("claim", undefined, { body: "{}", headers: {
+      "content-type": "application/json", "content-length": "2",
+    }});
+    assert.equal((await handleLock(input, db, KEY)).status, 401);
+    assert.equal(input.bodyUsed, true);
+    let cancelled = false;
+    const stalled = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([65])); },
+      cancel() { cancelled = true; },
+    });
+    const slow = request("claim", undefined, { body: stalled, duplex: "half", headers: {
+      "content-type": "application/json", "content-length": "2",
+    }});
+    assert.equal((await handleLock(slow, db, KEY)).status, 401);
+    assert.equal(cancelled, true);
+    assert.equal(db.calls, 0);
+  } finally { db.close(); }
+});
+
+test("oversized input stays rejected while bounded transport cleanup permits reuse", async () => {
+  const db = database();
+  try {
+    const input = request("claim", undefined, { body: "A".repeat(4097), headers: {
+      authorization: `Bearer ${KEY}`, "content-type": "application/json", "content-length": "4097",
+    }});
+    assert.equal((await handleLock(input, db, KEY)).status, 413);
+    assert.equal(input.bodyUsed, true);
+    assert.equal(db.calls, 0);
+  } finally { db.close(); }
+});
+
+test("an uncooperative cancellation cannot hold an authentication response", { timeout: 2000 }, async () => {
+  const stream = new ReadableStream({ cancel() { return new Promise(() => {}); } });
+  const input = request("claim", undefined, { body: stream, duplex: "half", headers: {} });
+  assert.equal((await handleLock(input, null, KEY)).status, 401);
+});
