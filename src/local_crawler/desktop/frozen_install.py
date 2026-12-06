@@ -217,8 +217,8 @@ def prepare_install(bundle: Path, *, workspace: Path, install_root: Path | None 
     install_root = _plain(install_root if install_root is not None else default_install_root())
     workspace = _plain(workspace)
     expected_directory = install_root / ("app-" + data["release_id"][:24])
-    if (any(a.is_relative_to(b) or b.is_relative_to(a)
-            for a, b in ((workspace, install_root), (workspace, source)))
+    if (workspace.is_relative_to(install_root) or install_root.is_relative_to(workspace)
+            or workspace.is_relative_to(source)
             or install_root.is_relative_to(source)
             or (source.is_relative_to(install_root) and source != expected_directory)):
         raise ValueError("프로그램 원본·설치 폴더·작업 폴더는 서로 분리해야 합니다.")

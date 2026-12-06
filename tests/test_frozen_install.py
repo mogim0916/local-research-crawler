@@ -241,6 +241,29 @@ def test_program_and_workspace_separation(roots, overlap):
         frozen.prepare_install(bundle, **options)
 
 
+def test_public_bundle_may_be_downloaded_below_existing_workspace(roots, monkeypatch):
+    _, options = roots
+    workspace = options["workspace"]
+    workspace.mkdir()
+    private = workspace / ".env"
+    private.write_bytes(b"synthetic retained private configuration")
+    source = workspace / "downloads/public release"
+    source.parent.mkdir()
+    bundle_at(source)
+    original_open = Path.open
+
+    def no_private_read(path, *args, **kwargs):
+        assert path != private, "Installer must not open the workspace environment"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_private_read)
+    result = frozen.prepare_install(source, **options)
+    installed = Path(result["installation"]["directory"])
+    assert installed != source and not (installed / ".env").exists()
+    with original_open(private, "rb") as stream:
+        assert stream.read() == b"synthetic retained private configuration"
+
+
 def test_bundle_containing_private_file_is_rejected_before_writes(roots):
     bundle, options = roots
     (bundle / ".env").write_bytes(b"secret")
