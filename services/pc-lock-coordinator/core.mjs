@@ -1,0 +1,109 @@
+// DRAFT pending the selected shared-service Claude plan and security review.
+// Ownership never expires. Only a matching owner can release after quiescing.
+import queries from "./queries.json" with { type: "json" };
+
+const MAX_BODY = 4096;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+export { queries };
+
+async function hash(value) {
+  const result = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return Array.from(new Uint8Array(result), x => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function authorized(request, expected) {
+  if (typeof expected !== "string" || expected.length < 32 || expected.length > 256) return false;
+  const header = request.headers.get("authorization") || "";
+  if (!header.startsWith("Bearer ") || header.length > 263) return false;
+  const [a, b] = await Promise.all([hash(header.slice(7)), hash(expected)]);
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return difference === 0;
+}
+
+function reply(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: {
+    "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+    "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+  }});
+}
+
+async function readBody(request) {
+  if ((request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase() !== "application/json")
+    throw new Error("invalid_body");
+  const length = request.headers.get("content-length");
+  if (length && (!/^\d+$/.test(length) || Number(length) > MAX_BODY)) throw new Error("too_large");
+  if (!request.body) throw new Error("invalid_body");
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > MAX_BODY) throw new Error("too_large");
+      chunks.push(next.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const part of chunks) { bytes.set(part, at); at += part.length; }
+  return JSON.parse(decoder.decode(bytes));
+}
+
+function validBody(body, action) {
+  if (!body || Array.isArray(body) || typeof body !== "object") return false;
+  const keys = action === "claim" ? ["owner_id", "proof", "device_label"] : ["owner_id", "proof", "generation"];
+  if (Object.keys(body).length !== keys.length || !keys.every(k => Object.hasOwn(body, k))) return false;
+  if (typeof body.owner_id !== "string" || !/^[0-9a-f]{32}$/.test(body.owner_id)
+      || typeof body.proof !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.proof)) return false;
+  return action === "claim"
+    ? typeof body.device_label === "string" && body.device_label.trim().length > 0
+      && body.device_label.length <= 80 && !/[\x00-\x1f\x7f]/.test(body.device_label)
+    : Number.isSafeInteger(body.generation) && body.generation > 0;
+}
+
+// db is the platform-provisioned D1 binding. A single modifying statement
+// decides ownership; diagnostic reads never grant execution permission.
+export async function handleLock(request, db, apiKey) {
+  if (!await authorized(request, apiKey)) return reply(401, { error: "unauthorized" });
+  const url = new URL(request.url);
+  if (request.headers.has("origin") && request.headers.get("origin") !== url.origin)
+    return reply(403, { error: "origin_not_allowed" });
+  const match = /^\/api\/lock\/(claim|verify|release|status)$/.exec(url.pathname);
+  if (!match || url.search) return reply(404, { error: "not_found" });
+  const action = match[1];
+  if (request.method !== (action === "status" ? "GET" : "POST"))
+    return reply(405, { error: "method_not_allowed" });
+  if (!db) return reply(503, { error: "unavailable" });
+  try {
+    if (action === "status") {
+      const row = await db.prepare(queries.status).first();
+      return reply(200, { active: !!row, holder: row || null, automatic_takeover: false });
+    }
+    let body;
+    try { body = await readBody(request); }
+    catch (error) { return reply(error.message === "too_large" ? 413 : 400, { error: "invalid_body" }); }
+    if (!validBody(body, action)) return reply(400, { error: "invalid_body" });
+    const proofHash = await hash(body.proof);
+    const params = action === "claim"
+      ? [body.owner_id, proofHash, body.device_label]
+      : [body.owner_id, proofHash, body.generation];
+    const row = await db.prepare(queries[action]).bind(...params).first();
+    if (row) return reply(200, { status: action === "release" ? "released" : "owned", ...row,
+      automatic_takeover: false });
+    if (action === "claim") {
+      const holder = await db.prepare(queries.status).first();
+      return reply(409, { error: "in_use", holder: holder || null, automatic_takeover: false });
+    }
+    return reply(409, { error: "not_owned" });
+  } catch {
+    // No SQL, request data, proof, or authentication material in the response.
+    return reply(503, { error: "unavailable" });
+  }
+}

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sys
 from urllib.parse import parse_qs
 
 import httpx
@@ -39,9 +40,12 @@ def project_fingerprint(db_path: Path) -> str:
 def build_id() -> str:
     """Also distinguish fixes that retain the same package version and tool names."""
     root = Path(__file__).resolve().parents[1]
+    if getattr(sys, "frozen", False):
+        from .packaging import frozen_build_id
+        return frozen_build_id(root, Path(sys.executable))
     digest = hashlib.sha256(__version__.encode())
     for path in sorted(root.rglob("*")):
-        if (path.is_file() and "__pycache__" not in path.parts
+        if (path.is_file() and path.name != "_build_info.json" and "__pycache__" not in path.parts
                 and path.suffix in {".py", ".json", ".html", ".js", ".css", ".ico"}):
             digest.update(path.relative_to(root).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
