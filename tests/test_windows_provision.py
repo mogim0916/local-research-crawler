@@ -136,7 +136,7 @@ def test_busy_never_touches_profile(values, isolated_paths, encrypted_store):
     assert not list(private.glob("profile.preserved-*"))
 
 
-def test_claim_prevents_overwrite_and_preserves_every_record(
+def test_claim_prevents_endpoint_change_and_preserves_every_record(
         values, isolated_paths, encrypted_store):
     helper.provision(values)
     with locked_store(isolated_paths) as store:
@@ -144,10 +144,87 @@ def test_claim_prevents_overwrite_and_preserves_every_record(
     private, _ = isolated_paths
     before = {p.name: p.read_bytes() for p in private.iterdir()}
     with pytest.raises(ValueError):
-        helper.provision({**values, "coordinator_api_key": "n" * 40}, overwrite=True)
+        helper.provision({**values, "coordinator_origin": "https://different.invalid"}, overwrite=True)
     assert {p.name: p.read_bytes() for p in private.iterdir()} == before
     assert_receipt(helper.report_key_digest(), values)
     assert {p.name: p.read_bytes() for p in private.iterdir()} == before
+
+
+@pytest.mark.parametrize("phase,generation", [("claiming", None), ("owned", 3), ("releasing", 3)])
+def test_authentication_can_be_repaired_without_abandoning_claim(
+        values, isolated_paths, encrypted_store, phase, generation):
+    from dataclasses import replace
+    helper.provision(values)
+    with locked_store(isolated_paths) as store:
+        claim = replace(store.prepare_claim(), phase=phase, generation=generation)
+        store.save_claim(claim)
+    private, _ = isolated_paths
+    original = {p.name: p.read_bytes() for p in private.iterdir()}
+    corrected = {**values, "coordinator_service_token": "r" * 40,
+                 "coordinator_api_key": "n" * 40, "tunnel_api_key": "m" * 40}
+    with pytest.raises(ValueError):
+        helper.provision(corrected)
+    assert {p.name: p.read_bytes() for p in private.iterdir()} == original
+    assert_receipt(helper.provision(corrected, overwrite=True), corrected)
+    assert (private / "device.dpapi").read_bytes() == original["device.dpapi"]
+    assert (private / "claim.dpapi").read_bytes() == original["claim.dpapi"]
+    backups = list(private.glob("profile.preserved-*.dpapi"))
+    assert len(backups) == 1 and backups[0].read_bytes() == original["profile.dpapi"]
+    with locked_store(isolated_paths) as store:
+        assert store.load_claim() == claim
+        assert store.load_settings()._mapping() == corrected
+
+
+def test_pending_claim_cannot_be_moved_to_a_different_tunnel(values, isolated_paths, encrypted_store):
+    helper.provision(values)
+    with locked_store(isolated_paths) as store:
+        store.prepare_claim()
+    private, _ = isolated_paths
+    original = {p.name: p.read_bytes() for p in private.iterdir()}
+    with pytest.raises(ValueError):
+        helper.provision({**values, "tunnel_id": "tunnel_" + "e" * 32}, overwrite=True)
+    assert {p.name: p.read_bytes() for p in private.iterdir()} == original
+
+
+async def test_failed_auth_claim_can_resume_after_explicit_credential_repair(
+        values, isolated_paths, encrypted_store):
+    import httpx
+    from local_crawler.desktop.managed import ManagedExecution
+    from local_crawler.desktop.ownership import OwnershipUnavailable, SharedOwnership
+
+    helper.provision(values)
+    with locked_store(isolated_paths) as store:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda request: httpx.Response(401, json={"error": "unauthorized"}))) as client:
+            manager = ManagedExecution(store, store.load_settings(), "Synthetic PC",
+                ownership_factory=lambda *args: SharedOwnership(*args, client=client))
+            with pytest.raises(OwnershipUnavailable):
+                await manager.acquire()
+            retained = store.load_claim()
+            assert retained.generation is None
+            assert not await manager.finish(quiesced=True)
+    corrected = {**values, "coordinator_service_token": "r" * 40}
+    helper.provision(corrected, overwrite=True)
+    with locked_store(isolated_paths) as store:
+        assert store.load_claim() == retained
+        calls = []
+
+        def accepted(request):
+            assert request.headers["OAI-Sites-Authorization"] == "Bearer " + corrected["coordinator_service_token"]
+            body = json.loads(request.content)
+            assert body["owner_id"] == retained.owner_id and body["proof"] == retained.proof
+            action = request.url.path.rsplit("/", 1)[1]
+            calls.append(action)
+            return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
+                                            "generation": 2, "automatic_takeover": False})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(accepted)) as client:
+            manager = ManagedExecution(store, store.load_settings(), "Synthetic PC",
+                ownership_factory=lambda *args: SharedOwnership(*args, client=client))
+            await manager.acquire()
+            assert store.load_claim().generation == 2
+            assert await manager.finish(quiesced=True)
+        assert calls == ["claim", "release"] and store.load_claim() is None
 
 
 def test_overwrite_is_explicit_and_preserves_original_ciphertext(

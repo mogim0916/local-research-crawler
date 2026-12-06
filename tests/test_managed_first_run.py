@@ -138,3 +138,81 @@ async def test_import_start_duplicate_icon_stop_and_release_without_operational_
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await client.aclose()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Credential repair integration uses actual current-user DPAPI")
+async def test_failed_start_offers_gui_repair_then_reconfirms_same_device(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from local_crawler.desktop import host as host_module, setup_host, winapi
+
+    private, runtime = tmp_path / "private", tmp_path / "runtime"
+    monkeypatch.setattr(connection, "managed_paths", lambda: (private, runtime))
+    original = ConnectionSettings("https://synthetic.invalid", "s" * 40, "a" * 40,
+                                  "tunnel_" + "b" * 32, "t" * 40)
+    corrected = replace(original, coordinator_service_token="r" * 40)
+    lock = InstanceLock(runtime)
+    assert lock.acquire()
+    try:
+        PrivateProfileStore(private).save_settings(original)
+    finally:
+        lock.release()
+    events, proofs = [], []
+
+    def coordinator(request):
+        action = request.url.path.rsplit("/", 1)[1]
+        body = json.loads(request.content)
+        events.append(action)
+        if request.headers["OAI-Sites-Authorization"] != "Bearer " + corrected.coordinator_service_token:
+            return httpx.Response(401, json={"error": "unauthorized"})
+        proofs.append(body["proof"])
+        return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
+                                         "generation": 8, "automatic_takeover": False})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(coordinator)) as client:
+        original_manager = managed.ManagedExecution
+        monkeypatch.setattr(managed, "ManagedExecution", lambda store, settings, label:
+            original_manager(store, settings, label, ownership_factory=lambda *a: SharedOwnership(*a, client=client)))
+
+        class NoServersHost:
+            def __init__(self, *_args, **kwargs):
+                self.managed = kwargs["managed"]
+                self.owned_service, self.sockets = None, []
+
+            async def run(self):
+                try:
+                    await self.managed.acquire()
+                finally:
+                    await self.managed.finish(quiesced=True)
+
+        class RepairScreen:
+            def __init__(self, _settings, _folder, _key, _logger, _redactor, store, **kwargs):
+                assert kwargs["repair"] is True
+                other = InstanceLock(runtime)
+                assert not other.acquire()
+                self.store = store
+
+            async def run(self):
+                before = self.store.load_claim()
+                assert before.generation is None
+                proxy = setup_host.SetupProxy(self.store, repair=True)
+                activation = export_activation(corrected, "synthetic-repair-password").decode()
+                await proxy.call("connection_import", {"activation": activation,
+                                                        "password": "synthetic-repair-password"})
+                assert self.store.load_claim() == before
+                events.append("repaired")
+                return True
+
+        confirmations = []
+        monkeypatch.setattr(winapi, "message", lambda *a, **kw: confirmations.append(kw) or True)
+        monkeypatch.setattr(host_module, "DesktopHost", NoServersHost)
+        monkeypatch.setattr(setup_host, "SetupHost", RepairScreen)
+        settings = Settings(db_path=tmp_path / "never-opened.db")
+        args = launcher.parser().parse_args(["launch", "--managed", "--open", "none"])
+        logger, redactor = configure_logging(runtime / "logs", settings)
+        assert await launcher._launch(args, settings, runtime, InstanceLock(runtime), logger, redactor, gui=True) == 0
+    assert events == ["claim", "repaired", "claim", "release"]
+    assert len(confirmations) == 1 and confirmations[0]["confirm"] is True
+    assert len(set(proofs)) == 1
+    assert PrivateProfileStore(private).load_settings() == corrected
+    assert PrivateProfileStore(private).load_claim() is None
+    assert not settings.db_path.exists()

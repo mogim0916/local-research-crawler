@@ -45,20 +45,43 @@ def test_concurrent_devices_get_exactly_one_owner(tmp_path):
             assert execute(path, "release", (f"{number:032x}", proof(number), 1)) is None
 
 
-def test_retries_are_idempotent_and_no_clock_or_expiry_can_steal(tmp_path):
+def test_recovered_owner_fences_old_release_and_no_clock_can_steal(tmp_path):
     path = database(tmp_path)
     owner = ("a" * 32, proof(1), "First PC")
     first = execute(path, "claim", owner)
-    assert execute(path, "claim", owner) == first
+    recovered = execute(path, "claim", owner)
+    assert recovered["generation"] == first["generation"] + 1
+    # A timed-out previous release can reach D1 after this restarted process.
+    assert execute(path, "release", (*owner[:2], first["generation"])) is None
+    assert execute(path, "verify", (*owner[:2], recovered["generation"]))
     # Even an ancient diagnostic timestamp has no takeover semantics.
     with sqlite3.connect(path) as connection:
         connection.execute("UPDATE runtime_slot SET acquired_at='1900-01-01T00:00:00Z'")
     assert execute(path, "claim", ("b" * 32, proof(2), "Second PC")) is None
     assert execute(path, "release", (owner[0], proof(2), 1)) is None
-    assert execute(path, "release", (*owner[:2], 2)) is None
-    assert execute(path, "release", (*owner[:2], 1))["generation"] == 1
+    assert execute(path, "release", (*owner[:2], 1)) is None
+    assert execute(path, "release", (*owner[:2], 2))["generation"] == 2
     second = execute(path, "claim", ("b" * 32, proof(2), "Second PC"))
-    assert second["generation"] == 2
+    assert second["generation"] == 3
     assert execute(path, "verify", (*owner[:2], 1)) is None
     assert execute(path, "release", (*owner[:2], 1)) is None
-    assert execute(path, "verify", ("b" * 32, proof(2), 2))
+    assert execute(path, "verify", ("b" * 32, proof(2), 3))
+
+
+def test_late_same_owner_claim_invalidates_epoch_but_cannot_grant_another_pc(tmp_path):
+    path = database(tmp_path)
+    owner = ("a" * 32, proof(1), "First PC")
+    first = execute(path, "claim", owner)
+    recovered = execute(path, "claim", owner)
+    delayed = execute(path, "claim", owner)
+    assert first["generation"] < recovered["generation"] < delayed["generation"]
+    assert execute(path, "verify", (*owner[:2], recovered["generation"])) is None
+    assert execute(path, "release", (*owner[:2], recovered["generation"])) is None
+    assert execute(path, "claim", ("b" * 32, proof(2), "Second PC")) is None
+    latest = execute(path, "claim", owner)
+    assert execute(path, "release", (*owner[:2], latest["generation"]))
+    second = execute(path, "claim", ("b" * 32, proof(2), "Second PC"))
+    assert second["generation"] == latest["generation"] + 1
+    # An old claim can never replace or rotate a different owner.
+    assert execute(path, "claim", owner) is None
+    assert execute(path, "verify", ("b" * 32, proof(2), second["generation"]))

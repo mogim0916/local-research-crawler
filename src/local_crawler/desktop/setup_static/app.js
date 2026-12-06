@@ -43,6 +43,12 @@ async function bootstrap() {
     });
     if (!response.ok) throw new Error();
     session = (await response.json()).session;
+    const status = await api("status", {});
+    if (status.connection_repair === true) {
+      byId("setup-title").textContent = "이 PC의 연결 인증을 복구해요";
+      byId("setup-introduction").textContent = "같은 연구실에서 새로 내보낸 연결 설정 파일과 암호를 가져와 주세요.";
+      byId("setup-notice").textContent = "기기 신원과 실행 권한 기록을 보존해 인증값을 고칩니다. 기존 암호화 설정도 보존합니다. 다른 연구실로 옮기는 파일은 이 복구 화면에서 사용할 수 없어요.";
+    }
     message.textContent = "파일과 암호를 입력해 연결 설정을 가져와 주세요.";
   } catch (_) {
     message.textContent = "설정 화면을 다시 열어 주세요. 바탕화면이나 시작 메뉴의 앱 아이콘을 누르면 됩니다.";

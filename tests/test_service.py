@@ -22,7 +22,7 @@ class FakeFetcher:
         self.downloaded: list[str] = []
         self.closed = False
 
-    async def fetch(self, url, *, respect_robots=True, scope_prefix=None):
+    async def fetch(self, url, *, respect_robots=True, scope_prefix=None, max_bytes=None):
         clean = normalize_url(url)
         self.calls.append((clean, scope_prefix))
         if clean not in self.responses:

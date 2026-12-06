@@ -22,7 +22,7 @@ class Fetcher:
     def __init__(self, responses):
         self.responses, self.calls = responses, []
 
-    async def fetch(self, url, *, scope_prefix=None, respect_robots=True):
+    async def fetch(self, url, *, scope_prefix=None, respect_robots=True, max_bytes=None):
         self.calls.append((url, scope_prefix, respect_robots))
         value = self.responses.get(url, ValueError("HTTP missing fixture"))
         if isinstance(value, Exception):

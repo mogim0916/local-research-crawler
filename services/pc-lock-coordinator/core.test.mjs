@@ -38,7 +38,7 @@ function request(action, body, overrides = {}) {
   });
 }
 
-test("only the current proof can verify/release, retries keep generation", async () => {
+test("recovered execution rotates generation and fences delayed old release", async () => {
   const db = database();
   try {
     const call = async (action, body) => {
@@ -48,10 +48,13 @@ test("only the current proof can verify/release, retries keep generation", async
     const [code, first] = await call("claim", A);
     assert.equal(code, 200);
     assert.equal(first.generation, 1);
-    assert.deepEqual((await call("claim", A))[1], first);
+    const recovered = (await call("claim", A))[1];
+    assert.equal(recovered.generation, first.generation + 1);
+    const staleA = { owner_id: A.owner_id, proof: A.proof, generation: 1 };
+    assert.equal((await call("release", staleA))[0], 409);
     assert.equal((await call("claim", B))[0], 409);
     assert.equal((await call("release", { ...B, device_label: undefined, generation: 1 }))[0], 409);
-    const proofA = { owner_id: A.owner_id, proof: A.proof, generation: 1 };
+    const proofA = { owner_id: A.owner_id, proof: A.proof, generation: recovered.generation };
     assert.equal((await call("verify", proofA))[0], 200);
     const status = (await call("status"))[1];
     assert.equal(status.active, true);
@@ -59,7 +62,7 @@ test("only the current proof can verify/release, retries keep generation", async
     assert.ok(!JSON.stringify(status).includes(A.proof));
     assert.ok(!JSON.stringify(status).includes(A.owner_id));
     assert.equal((await call("release", proofA))[0], 200);
-    assert.equal((await call("claim", B))[1].generation, 2);
+    assert.equal((await call("claim", B))[1].generation, 3);
     assert.equal((await call("verify", proofA))[0], 409);
     assert.equal((await call("release", proofA))[0], 409);
   } finally { db.close(); }

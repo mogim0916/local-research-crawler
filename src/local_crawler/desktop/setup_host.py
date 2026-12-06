@@ -46,8 +46,9 @@ async def _settle_worker(worker):
 class SetupProxy:
     """The setup screen can only decrypt and save one explicit activation file."""
 
-    def __init__(self, store):
+    def __init__(self, store, *, repair=False):
         self.store = store
+        self.repair = repair
         self.configured = False
         self._gate = asyncio.Lock()
         self._closing = False
@@ -62,7 +63,10 @@ class SetupProxy:
 
     def _import(self, raw, password):
         settings = import_activation(raw, password)
-        self.store.save_settings(settings, overwrite=False)
+        if self.repair:
+            self.store.repair_credentials(settings)
+        else:
+            self.store.save_settings(settings, overwrite=False)
         self.configured = True
 
     async def call(self, operation, body):
@@ -124,7 +128,7 @@ class _FinishSetup:
 class SetupHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, store, *,
                  open_mode="default", bootstrap_out=None, browser_opener=bounded_browser_open,
-                 notify=None, ui_port=None, startup_timeout=20):
+                 notify=None, ui_port=None, startup_timeout=20, repair=False):
         if not 0 < startup_timeout <= 20:
             raise ValueError("Invalid startup timeout")
         self.settings, self.folder, self.key = settings, Path(folder), control_key
@@ -135,7 +139,7 @@ class SetupHost:
         self.startup_timeout = startup_timeout
         self.sessions, self.stop_event = Sessions(), asyncio.Event()
         self._cancelled = False
-        self.proxy = SetupProxy(store)
+        self.proxy = SetupProxy(store, repair=repair)
         self.servers, self.tasks, self.sockets = [], [], []
         self.state = {"app": APP, "state": "starting", "pid": os.getpid(),
                       "process_created": process_created(os.getpid()),
@@ -151,7 +155,8 @@ class SetupHost:
                 "build_id": self.state["build_id"], "backend_mode": "setup",
                 "backend_port": 0, "ui_port": self.state["ui_port"],
                 "backend_connected": False, "remote_connections_stop_with_app": False,
-                "configured": self.proxy.configured, "sessions": len(self.sessions.sessions)}
+                "configured": self.proxy.configured, "sessions": len(self.sessions.sessions),
+                "connection_repair": self.proxy.repair}
 
     def shutdown(self):
         self._cancelled = True

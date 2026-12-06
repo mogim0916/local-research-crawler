@@ -82,6 +82,9 @@ class CrawlerNetworkError(ValueError):
         super().__init__(message)
         self.url = url
         self.status_code = status_code
+        # None means an older/injected fetcher did not report body accounting.
+        self.downloaded_bytes: int | None = None
+        self.download_charge_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,18 @@ class FetchResult:
     # Preserve only public representation validators/links, never response cookies
     # or authentication headers. A default keeps existing fake fetchers compatible.
     headers: dict[str, str] = field(default_factory=dict)
+    # Public fetch totals include redirect bodies, but exclude robots policy reads.
+    downloaded_bytes: int | None = None
+    download_charge_bytes: int | None = None
+
+
+@dataclass
+class _DownloadState:
+    # An explicit call cap bounds the whole resource redirect chain. Without one,
+    # retain the existing configured per-response cap, while still tracking usage.
+    limit: int | None = None
+    received: int = 0
+    charged: int = 0
 
 
 @dataclass
@@ -462,6 +477,7 @@ class SafeFetcher:
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
+        download_state: _DownloadState | None = None,
     ) -> tuple[FetchResult, str | None]:
         original = httpx.URL(url)
         declared_agent = USER_AGENT
@@ -544,9 +560,18 @@ class SafeFetcher:
                                 raise CrawlerNetworkError("Server ignored identity encoding; compressed response rejected.", url=url)
                             length = response.headers.get("content-length")
                             if length and length.isdecimal() and int(length) > max_bytes:
+                                if download_state is not None:
+                                    # No body was read. Reserve the allowed size
+                                    # conservatively rather than treating a rejected
+                                    # download as free; keep actual receipt separate.
+                                    download_state.charged += max_bytes
                                 raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                             content = bytearray()
                             async for chunk in response.aiter_bytes():
+                                if download_state is not None:
+                                    # Count even the chunk that triggers rejection.
+                                    download_state.received += len(chunk)
+                                    download_state.charged += len(chunk)
                                 if len(content) + len(chunk) > max_bytes:
                                     raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                                 content.extend(chunk)
@@ -583,6 +608,7 @@ class SafeFetcher:
     async def _chain(
         self, url: str, *, respect_robots: bool, max_bytes: int,
         scope_prefix: str | None = None,
+        download_state: _DownloadState | None = None,
     ) -> FetchResult:
         seen: set[str] = set()
         current = normalize_url(url)
@@ -595,7 +621,12 @@ class SafeFetcher:
             seen.add(current)
             if respect_robots:
                 await self._check_robots(current)
-            result, location = await self._request_once(current, max_bytes)
+            remaining = max_bytes
+            if download_state is not None and download_state.limit is not None:
+                remaining = min(remaining, download_state.limit - download_state.charged)
+                if remaining <= 0:
+                    raise CrawlerNetworkError("Response exceeds download size limit.", url=current)
+            result, location = await self._request_once(current, remaining, download_state=download_state)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
@@ -644,17 +675,27 @@ class SafeFetcher:
 
     async def fetch(
         self, url: str, *, respect_robots: bool = True,
-        scope_prefix: str | None = None,
+        scope_prefix: str | None = None, max_bytes: int | None = None,
     ) -> FetchResult:
+        """Fetch a public resource; a call cap may only narrow the configured cap.
+
+        An explicit cap covers all resource redirect bodies. Robots policy reads
+        retain their independent policy limit. Accounting reports actual received
+        chunks separately from conservative charges for Content-Length rejection.
+        """
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.")
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
+            raise CrawlerNetworkError("Per-call download limit must be a positive integer.")
+        effective_limit = self.max_bytes if max_bytes is None else min(self.max_bytes, max_bytes)
+        downloaded = _DownloadState(limit=effective_limit if max_bytes is not None else None)
         try:
             async with asyncio.timeout(self.timeout) as timeout_cm:
                 token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
                 try:
                     result = await self._chain(
-                        url, respect_robots=respect_robots, max_bytes=self.max_bytes,
-                        scope_prefix=scope_prefix,
+                        url, respect_robots=respect_robots, max_bytes=effective_limit,
+                        scope_prefix=scope_prefix, download_state=downloaded,
                     )
                 finally:
                     _fetch_clock.reset(token)
@@ -664,9 +705,17 @@ class SafeFetcher:
                         url=result.url,
                         status_code=result.status_code,
                     )
-                return result
+                return FetchResult(result.url, result.content, result.content_type, result.status_code,
+                                   result.headers, downloaded.received, downloaded.charged)
+        except CrawlerNetworkError as exc:
+            exc.downloaded_bytes = downloaded.received
+            exc.download_charge_bytes = downloaded.charged
+            raise
         except TimeoutError as exc:
-            raise CrawlerNetworkError("Request exceeded its total time limit.", url=url) from exc
+            failure = CrawlerNetworkError("Request exceeded its total time limit.", url=url)
+            failure.downloaded_bytes = downloaded.received
+            failure.download_charge_bytes = downloaded.charged
+            raise failure from exc
 
     async def assert_public_host(self, url: str) -> None:
         """Raise CrawlerNetworkError unless every address of the URL's host is public.

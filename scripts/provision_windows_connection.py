@@ -119,8 +119,15 @@ def provision(values, *, overwrite=False, generate_app_key=False, tunnel_config:
     try:
         store = PrivateProfileStore(private)
         if store.load_claim() is not None:
-            raise ValueError(_INVALID)
-        store.save_settings(settings, overwrite=overwrite)
+            # A rejected or timed-out first claim must not make credential repair
+            # impossible. Keep every ownership byte and forbid moving a pending
+            # claim to another service or tunnel. The fixed OS mutex excludes an
+            # active managed launcher throughout this explicit operator repair.
+            if not overwrite:
+                raise ValueError(_INVALID)
+            store.repair_credentials(settings)
+        else:
+            store.save_settings(settings, overwrite=overwrite)
         persisted = store.load_settings()
         if persisted != settings:
             raise ValueError(_INVALID)

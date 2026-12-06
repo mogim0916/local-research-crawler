@@ -306,11 +306,18 @@ class _Budget:
         self.page_requests = 0
         self.max_pages = max_pages
         self.bytes = 0
+        # bytes is the charged discovery budget, including conservative size
+        # failure reservations. Keep known receipt separate from estimates.
+        self.downloaded_bytes = 0
+        self.estimated_bytes = 0
         self.reasons = []
         self.errors = []
 
     async def fetch(self, url, scope, *, discovery=False, limit=None, allowed_scopes=None, _seen=None):
         if discovery:
+            if self.bytes >= MAX_DISCOVERY_BYTES:
+                self.reasons.append("discovery_byte_limit")
+                raise ValueError("discovery_byte_limit")
             if self.discovery_requests >= MAX_DISCOVERY_REQUESTS:
                 self.reasons.append("discovery_request_limit")
                 raise ValueError("discovery_request_limit")
@@ -320,9 +327,28 @@ class _Budget:
                 self.reasons.append("page_request_limit")
                 raise ValueError("page_request_limit")
             self.page_requests += 1
+        request_limit = limit
+        if discovery:
+            remaining = MAX_DISCOVERY_BYTES - self.bytes
+            request_limit = remaining if limit is None else min(limit, remaining)
+
+        def charge(value, *, fallback=0, size_failure=False):
+            if not discovery:
+                return
+            received = max(fallback, getattr(value, "downloaded_bytes", None) or 0)
+            reported = getattr(value, "download_charge_bytes", None)
+            charged = max(received, reported if reported is not None else (
+                request_limit if size_failure else 0))
+            self.downloaded_bytes += received
+            self.estimated_bytes += charged - received
+            self.bytes += charged
+            if self.bytes >= MAX_DISCOVERY_BYTES and "discovery_byte_limit" not in self.reasons:
+                self.reasons.append("discovery_byte_limit")
+
         try:
-            result = await self.fetcher.fetch(url, scope_prefix=scope)
+            result = await self.fetcher.fetch(url, scope_prefix=scope, max_bytes=request_limit)
         except ValueError as exc:
+            charge(exc, size_failure=_error(exc) == "too_large")
             # SafeFetcher rejects a redirect *before* requesting an out-of-scope
             # target. Only a registry-declared second scope can be tried afresh,
             # with its own robots check and the same public-address safeguards.
@@ -334,17 +360,20 @@ class _Budget:
                 raise
             return await self.fetch(target, other, discovery=discovery, limit=limit,
                                     allowed_scopes=allowed_scopes, _seen=seen)
+        if discovery:
+            # Downloaded response bytes consume the aggregate budget even when
+            # the individual resource is rejected below. Once exhausted, later
+            # discovery attempts must stop before issuing another request.
+            charge(result, fallback=len(result.content))
+            if self.bytes > MAX_DISCOVERY_BYTES:
+                self.reasons.append("discovery_byte_limit")
+                raise ValueError("discovery_byte_limit")
         if not url_in_scope(result.url, scope):
             raise ValueError("redirect_out_of_scope")
         if not 200 <= result.status_code < 300:
             raise ValueError("http_error")
         if limit is not None and len(result.content) > limit:
             raise ValueError("too_large")
-        if discovery:
-            self.bytes += len(result.content)
-            if self.bytes > MAX_DISCOVERY_BYTES:
-                self.reasons.append("discovery_byte_limit")
-                raise ValueError("discovery_byte_limit")
         return result
 
 
@@ -470,6 +499,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None) 
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),
             "discovery": {"requests": budget.discovery_requests, "bytes": budget.bytes,
+                          "downloaded_bytes": budget.downloaded_bytes, "estimated_bytes": budget.estimated_bytes,
                           "errors": budget.errors, "limits_reached": list(dict.fromkeys(budget.reasons))}}
 
 

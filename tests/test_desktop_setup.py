@@ -89,6 +89,36 @@ async def test_import_uses_password_crypto_and_no_clobber(activation):
     assert caught.value.status == 409 and len(store.saved) == 1
 
 
+async def test_repair_import_uses_preserving_credentials_api(activation):
+    class RepairStore:
+        def __init__(self):
+            self.repaired = []
+
+        def repair_credentials(self, settings):
+            self.repaired.append(settings)
+
+        def save_settings(self, *args, **kwargs):
+            pytest.fail("Repair must not use an unrestricted profile replacement")
+
+    store = RepairStore()
+    proxy = SetupProxy(store, repair=True)
+    assert await proxy.call("connection_import", {"activation": activation, "password": PASSWORD}) == (
+        {"configured": True}, 200)
+    assert len(store.repaired) == 1 and proxy.configured
+
+
+async def test_repair_store_rejection_stays_generic_and_does_not_finish_setup(activation):
+    class WrongBinding:
+        def repair_credentials(self, settings):
+            raise ValueError("private-binding " + PASSWORD)
+
+    proxy = SetupProxy(WrongBinding(), repair=True)
+    with pytest.raises(ProxyError) as caught:
+        await proxy.call("connection_import", {"activation": activation, "password": PASSWORD})
+    assert caught.value.status == 422 and not proxy.configured
+    assert PASSWORD not in str(caught.value) and "private-binding" not in str(caught.value)
+
+
 @pytest.mark.parametrize("body", [
     {}, {"activation": "{}", "password": PASSWORD, "extra": "sensitive"},
     {"activation": None, "password": PASSWORD},

@@ -57,42 +57,65 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
             try:
                 logger, redactor = configure_logging(folder / "logs", settings, redactor=redactor)
                 key = write_control_key(folder)
-                manager = tunnel = connection_action = None
-                if args.managed:
-                    from .connection import ConnectionActions, managed_paths
-                    from .managed import ManagedExecution
-                    from .profile import PrivateProfileStore
-                    from .tunnel import ManagedTunnel
-                    private, _ = managed_paths()
-                    store = PrivateProfileStore(private)
-                    connection = store.load_settings()
-                    if connection is None:
+                while True:
+                    manager = tunnel = connection_action = None
+                    if args.managed:
+                        from .connection import ConnectionActions, managed_paths
+                        from .managed import ManagedExecution
+                        from .profile import PrivateProfileStore
+                        from .tunnel import ManagedTunnel
                         from .setup_host import SetupHost
+                        private, _ = managed_paths()
+                        store = PrivateProfileStore(private)
+                        connection = store.load_settings()
+                        if connection is None:
+                            setup = SetupHost(settings, folder, key, logger, redactor, store,
+                                              ui_port=args.ui_port, open_mode=args.open_mode,
+                                              bootstrap_out=args.bootstrap_out,
+                                              notify=lambda title, text: _notify(title, text, gui=gui))
+                            if not await setup.run():
+                                return 0
+                            connection = store.load_settings()
+                            if connection is None:
+                                raise ValueError("연결 설정을 확인할 수 없습니다.")
+                            key = write_control_key(folder)
+                        for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
+                                       connection.tunnel_api_key):
+                            redactor.add(secret)
+                        # A neutral label avoids uploading the user's Windows name.
+                        manager = ManagedExecution(store, connection, "크롤러 PC")
+                        tunnel = ManagedTunnel(connection, folder)
+                        connection_action = ConnectionActions(connection)
+                    host = DesktopHost(
+                        settings, folder, key, logger, redactor, ui_port=args.ui_port,
+                        backend_port=args.backend_port, open_mode=args.open_mode,
+                        bootstrap_out=args.bootstrap_out,
+                        managed=manager, tunnel=tunnel, connection_action=connection_action,
+                        notify=lambda title, text: _notify(title, text, gui=gui))
+                    from .ownership import OwnershipUnavailable
+                    try:
+                        await host.run()
+                        return 0
+                    except OwnershipUnavailable:
+                        # Offer repair only when claim failed BEFORE any local
+                        # backend/tunnel was started. Keep the fixed OS mutex and
+                        # durable proof through user confirmation, import and retry.
+                        if (not args.managed or not gui or manager.confirmed
+                                or host.owned_service is not None or host.sockets):
+                            raise
+                        from .winapi import message
+                        if not message("크롤러 연결 확인", "공유 연결을 확인하지 못했습니다. "
+                                       "새 연결 설정 파일을 가져와 인증값을 복구할까요? "
+                                       "기존 기기 신원과 실행 권한 기록은 보존합니다.", confirm=True):
+                            return 1
+                        key = write_control_key(folder)
                         setup = SetupHost(settings, folder, key, logger, redactor, store,
                                           ui_port=args.ui_port, open_mode=args.open_mode,
-                                          bootstrap_out=args.bootstrap_out,
+                                          bootstrap_out=args.bootstrap_out, repair=True,
                                           notify=lambda title, text: _notify(title, text, gui=gui))
                         if not await setup.run():
                             return 0
-                        connection = store.load_settings()
-                        if connection is None:
-                            raise ValueError("연결 설정을 확인할 수 없습니다.")
                         key = write_control_key(folder)
-                    for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
-                                   connection.tunnel_api_key):
-                        redactor.add(secret)
-                    # A neutral label avoids uploading the user's Windows name.
-                    manager = ManagedExecution(store, connection, "크롤러 PC")
-                    tunnel = ManagedTunnel(connection, folder)
-                    connection_action = ConnectionActions(connection)
-                host = DesktopHost(
-                    settings, folder, key, logger, redactor, ui_port=args.ui_port,
-                    backend_port=args.backend_port, open_mode=args.open_mode,
-                    bootstrap_out=args.bootstrap_out,
-                    managed=manager, tunnel=tunnel, connection_action=connection_action,
-                    notify=lambda title, text: _notify(title, text, gui=gui))
-                await host.run()
-                return 0
             finally:
                 lock.release()
         try:

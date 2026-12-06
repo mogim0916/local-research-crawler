@@ -461,6 +461,21 @@ class PrivateProfileStore:
             raise ProfileError(_INVALID)
         self._write("profile", settings._mapping(), overwrite=overwrite, backup=overwrite)
 
+    def repair_credentials(self, settings: ConnectionSettings) -> None:
+        """Correct credentials for this binding while preserving device/claim bytes.
+
+        The caller holds the fixed local OS mutex. This is not service migration
+        or permission to abandon an uncertain claim on a different coordinator.
+        """
+        if type(settings) is not ConnectionSettings:
+            raise ProfileError(_INVALID)
+        current = self.load_settings()
+        if (current is None or current.coordinator_origin != settings.coordinator_origin
+                or current.tunnel_id != settings.tunnel_id):
+            raise ProfileError(_INVALID)
+        self.load_claim()  # Validate recovery state before touching credentials.
+        self.save_settings(settings, overwrite=True)
+
     def load_or_create_device(self) -> DeviceIdentity:
         """Under the OS mutex, load identity or persist a new one before any claim."""
         value = self._read("device")
