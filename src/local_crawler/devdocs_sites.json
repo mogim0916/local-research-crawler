@@ -2,23 +2,91 @@
   "schema_version": 1,
   "sites": [
     {
-      "id": "claude-code", "name": "Claude Code documentation", "publisher": "Anthropic",
-      "aliases": ["claude", "claude_code"],
-      "scopes": ["https://code.claude.com/docs/en/"],
-      "official_basis": {"url": "https://code.claude.com/docs/en/", "method": "pending independent official product link verification", "checked_at": null},
-      "discovery": {"llms_txt": ["https://code.claude.com/docs/llms.txt", "https://code.claude.com/llms.txt"], "sitemap": ["https://code.claude.com/sitemap.xml"]},
-      "markdown_alternate": {"rule": "append_md", "verified": false, "evidence": "One model-config.md representation observed in preserved baseline; site-wide rule pending verification."},
-      "versioning": {"kind": "rolling_current", "label": "rolling_current"},
-      "verification": {"status": "pending", "robots_checked_at": null, "robots_allowed": null, "sample_query_passed": false, "evidence": null}
+      "id": "claude-code",
+      "name": "Claude Code documentation",
+      "publisher": "Anthropic",
+      "aliases": [
+        "claude",
+        "claude_code"
+      ],
+      "scopes": [
+        "https://code.claude.com/docs/en/"
+      ],
+      "official_basis": {
+        "url": "https://claude.com/product/claude-code",
+        "method": "Fetched publisher product/documentation page links to the registered documentation host; raw evidence preserved locally",
+        "checked_at": "2026-12-06"
+      },
+      "discovery": {
+        "llms_txt": [
+          "https://code.claude.com/docs/llms.txt",
+          "https://code.claude.com/llms.txt"
+        ],
+        "sitemap": [
+          "https://code.claude.com/docs/sitemap.xml"
+        ]
+      },
+      "markdown_alternate": {
+        "rule": "append_md",
+        "verified": false,
+        "evidence": "One model-config.md representation observed in preserved baseline; site-wide rule pending verification."
+      },
+      "versioning": {
+        "kind": "rolling_current",
+        "label": "rolling_current"
+      },
+      "verification": {
+        "status": "verified",
+        "robots_checked_at": "2026-12-06",
+        "robots_allowed": true,
+        "sample_query_passed": true,
+        "evidence": "docs/benchmarks/web-app-expansion-20261206.md",
+        "scope_note": "Publisher, robots, bounded discovery and sampled source sections checked; not a site-wide quality or scientific-validity certification."
+      }
     },
     {
-      "id": "python", "name": "Python documentation", "publisher": "Python Software Foundation",
-      "aliases": ["python3"], "scopes": ["https://docs.python.org/3/", "https://docs.python.org/3.14/", "https://docs.python.org/3.15/"],
-      "official_basis": {"url": "https://www.python.org/doc/", "method": "pending official product link verification", "checked_at": null},
-      "discovery": {"llms_txt": [], "sitemap": ["https://docs.python.org/3/sitemap.xml"]},
-      "markdown_alternate": {"rule": null, "verified": false},
-      "versioning": {"kind": "path_segment", "pattern": "^/([0-9]+(?:\\.[0-9]+)?)/", "aliases": ["3"]},
-      "verification": {"status": "pending", "robots_checked_at": null, "robots_allowed": null, "sample_query_passed": false, "evidence": null}
+      "id": "python",
+      "name": "Python documentation",
+      "publisher": "Python Software Foundation",
+      "aliases": [
+        "python3"
+      ],
+      "scopes": [
+        "https://docs.python.org/3/",
+        "https://docs.python.org/3.14/",
+        "https://docs.python.org/3.15/"
+      ],
+      "official_basis": {
+        "url": "https://www.python.org/doc/",
+        "method": "Fetched publisher product/documentation page links to the registered documentation host; raw evidence preserved locally",
+        "checked_at": "2026-12-06"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [
+          "https://docs.python.org/sitemap.xml"
+        ]
+      },
+      "markdown_alternate": {
+        "rule": null,
+        "verified": false
+      },
+      "versioning": {
+        "kind": "path_segment",
+        "pattern": "^/([0-9]+(?:\\.[0-9]+)?)/",
+        "aliases": [
+          "3"
+        ]
+      },
+      "verification": {
+        "status": "verified",
+        "robots_checked_at": "2026-12-06",
+        "robots_allowed": true,
+        "sample_query_passed": true,
+        "evidence": "docs/benchmarks/web-app-expansion-20261206.md",
+        "scope_note": "Publisher, robots, bounded discovery and sampled source sections checked; not a site-wide quality or scientific-validity certification.",
+        "discovery_note": "Root sitemap lists version entry points; seed links form a bounded top-level map. The asyncio filter at the root returned no match; known versioned URLs were checked."
+      }
     }
   ]
 }

@@ -102,7 +102,7 @@ function render(data, op, args={}) {
 }
 async function refreshStatus() {
   try { status=await api("status"); $("connection").textContent="준비됨 · v"+status.version; clear($("banners")); for(const b of status.banners||[])$("banners").append(node("p",b,"notice"));
-    const c=$("status-card");clear(c);const d=node("dl");for(const [label,value] of [["앱 상태",status.status],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":status.backend_mode)],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["브라우저 렌더링",status.browser_rendering?"사용":"꺼짐"],["터널 상태","이 화면에서 확인하지 않음"]])d.append(node("dt",label),node("dd",value));c.append(d);details(c,"자료원 키 설정 여부",status.keys_configured);
+    const c=$("status-card");clear(c);const d=node("dl");for(const [label,value] of [["앱 상태",({ready:"준비됨",starting:"시작 중",stopping:"종료 중",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["터널 상태","이 화면에서 확인하지 않음"]])d.append(node("dt",label),node("dd",value));c.append(d);details(c,"자료원 키 설정 여부",status.keys_configured);
   } catch(e){$("connection").textContent="연결 확인 필요";error(e.message);}
 }
 for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="checkbox";i.value=id;l.append(i,document.createTextNode(label));$("source-options").append(l);}

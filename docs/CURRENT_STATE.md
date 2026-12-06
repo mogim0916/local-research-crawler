@@ -4,8 +4,8 @@
 
 ## 프로그램과 운영
 
-- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`, 버전 **0.3.0**. 코드 기준은 PR #1 병합 `c2a2162`; 이후 문서 변경은 Git 이력으로 확인한다.
-- CLI·MCP STDIO·인증 HTTP MCP/REST에 도구 17개를 제공한다(PR #1로 뉴스 모니터링 2개 추가). 학술 색인·대학·언론·정부 자료의 검색, 본문 추출, 로컬 보관과 구간 읽기를 지원한다. 상세 기능은 [README](../README.md)에 있다.
+- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 현재 개발 브랜치 `improvement/web-launcher-expansion-20261206`은 PR #7 병합 `ad4287e` 위의 **0.4.0**이며 아직 병합 전이다. 과거 전달 이력은 아래와 Git 이력에서 확인한다.
+- 개발 코드의 CLI·MCP STDIO·인증 HTTP MCP/REST는 도구 **21개**와 별도 로컬 웹 UI를 제공한다. 실행 중인 기존 원격 서버의 도구 수와는 구별한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. 12-03 사용자 PC에서 PR #1 반영 후 ChatGPT의 `list_news_outlets` 실제 호출(30곳)을 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
@@ -109,12 +109,12 @@
 - **운영·자료** — 합성/격리 DB와 보존 원문을 사용했다. 운영 서버·터널·DB·`.env` 변경 없음. 캐시 보완의 원 시각 유지와 TTL 0의 실제 새 취득은 구별한다.
 - **남은 일** — 독립 검토의 미해결 P1/P2 없음. PR 병합·운영 배포는 별도이며 실제 공급자 최신 검색·운영 원격 호출·전체 코퍼스 재추출·문자 추정 복구는 수행하지 않았다.
 
-## 2026-12-06 웹 앱·지원 범위 확장 착수
+## 2026-12-06 웹 앱·지원 범위 확장
 
-- **계획·변경** — PR #7 병합 `ad4287e`에서 `improvement/web-launcher-expansion-20261206`을 분리했다. 사용자 지정 Claude Code **Opus 5.5 / xhigh**, Autocompact **1M**으로 [실행 계획](WEB_APP_EXPANSION_PLAN.md)을 작성했다. 부모와 GPT-6.1 Sol / High가 아이콘 실행기·보안 UI·개발 문서/장문/EPUB/HAL/인용 모듈을 구현했다. R1의 P2 4개를 재현·보완했으며 재검토 전이다. 아직 공개 도구 연결은 17개다.
-- **기준 검증** — 현재 환경에서 pytest **2,331 pass·0 skip**(기존 경고 4), Ruff, STDIO·루프백 HTTP 스모크 **17도구 통과**. 호출·계획·기준 로그와 공식 문서 HTML/Markdown 실제 입력은 `tmp/web-app-expansion-20261206/`에 보존했다. 개발 문서 [고정 과제](benchmarks/devdocs-v1/queries.json)는 제품 실행 전에 저장한다.
-- **새 검증** — 격리 프로젝트의 실제 Windows 바로가기·동시 실행·종료, 임시 고정 포트의 서버 재실행, 데스크톱/전송 스모크 통과. 세부 검사와 한계는 [진행 기록](benchmarks/web-app-expansion-20261206.md)에 있다. 기존 원문 155개·암호화 원본 24개 해시 일치.
-- **운영·남은 일** — 기존 8765 서버·운영 DB·`.env`·터널은 변경하지 않았다. R1 재검토 후 21개 도구 연결, 실제 소량 대조, 브라우저/wheel/CI·최종 검토·PR이 남아 있다. 실제 바탕화면 설치 전이다.
+- **변경** — [실행 계획](WEB_APP_EXPANSION_PLAN.md)에 따라 아이콘 실행기·보안 웹 UI, 개발 문서 지도/질의, PDF 3,000쪽의 300쪽 창·원본 보존, EPUB, 명시적 HAL, 세 형식 인용 내보내기·1홉 탐색을 21개 도구·REST·CLI에 연결했다. 개발 문서 관련도도 보존 입력으로 보완했다. 사용자 바탕화면·시작 메뉴의 앱/종료 바로가기를 설치하고 COM 재읽기를 확인했다([사용 안내](WEB_APP.md)).
+- **검증** — 현재 Windows/Python 3.12에서 전체 pytest **2,748 pass·2 skip·경고 4개**, Ruff, JS 구문, STDIO·HTTP 21도구, 데스크톱 스모크 통과. skip은 파일 symlink 생성 권한 부족이며 정션 검사는 통과했다. 새 venv의 실제 wheel 설치·패키지 자료·GUI 진입점·데스크톱 스모크·pip check 통과. 공식 문서 고정 A/B/C 과제 각각 3/3, 실제 336쪽 PDF 창 병합, HAL/DOI/OpenAlex 소량 대조와 실제 Chrome 합성 흐름을 확인했다. 사용자가 설치 아이콘의 준비 화면을 확인했고 서명된 native 상태도 확인했다. 세부 범위·실패·한계는 [검증 기록](benchmarks/web-app-expansion-20261206.md), 로컬 근거는 `tmp/web-app-expansion-20261206/`에 있다.
+- **검토** — 사용자 지정 Claude Code **Opus 5.5 / xhigh**, Autocompact **1M**이 계획과 읽기 전용 검토를 맡는다. R1 재검토는 approve·P2 4개 모두 closed. 기능 통합 R2와 최종 R3를 준비한다. 검토 호출 설정과 원문은 로컬 `claude/`, `r1-desktop/claude-round2/`에 보존한다.
+- **운영·남은 일** — 기존 8765 PID 7636·DB 수집 내용·`.env`·터널은 변경하지 않았다. 실제 앱은 소유 증명이 안 되는 기존 서버 대신 임시 포트를 사용했고 확인 후 앱만 종료했다. GUI 종료 확인 단계는 컴퓨터 사용 도구 안전 중단으로 미확인(HTTP/CLI 종료는 통과). Python 루트의 깊은 API 발견·HAL 본문 확보·전체 문서의 과학적 타당성은 인증하지 않았다. 통합/최종 검토·CI·PR 전달이 남아 있으며 운영 원격 21개 도구에는 별도 서버 갱신과 Plugins Refresh가 필요하다.
 
 ## 다음 작업
 

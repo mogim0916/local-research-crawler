@@ -35,6 +35,11 @@ MAX_SITEMAP_URLS = 5000
 MAX_SITEMAP_CHILDREN = 5
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+", re.UNICODE)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# Conversational grammar is not a documentation topic. Negations and technical
+# identifiers remain searchable; this affects ranking only, never source text.
+_QUERY_GRAMMAR = frozenset("a an the and or of to for from with by on in at as is are was were be been being "
+    "do does did how what which who when where can could would should i we you your my our me it its "
+    "this that these those please have has had will may into through than then there specific particular".split())
 
 
 def _now() -> str:
@@ -78,6 +83,71 @@ def tokenize(text: str) -> list[str]:
     if normalized != text:
         tokens.extend(token.casefold() for token in _TOKEN.findall(normalized))
     return list(dict.fromkeys(tokens))
+
+
+def _quoted_identifiers(text: str) -> set[str]:
+    return {match.group(2).casefold() for match in re.finditer(
+        r'''([`'"])(--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*)\1''', text)}
+
+
+def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
+    """Retain exact flags/identifiers and add their lexical components.
+
+    For example auto-compact also matches 'auto compact', while --auto-compact
+    remains an exact identifier. No stemming or source rewriting is performed.
+    """
+    result = []
+    for token in tokenize(text):
+        result.append(token)
+        result.extend(part for part in re.split(r"[-_.:/]+", token) if part)
+    explicit = set(preserve) | _quoted_identifiers(text)
+    meaningful = [token for token in result if token not in _QUERY_GRAMMAR or token in explicit]
+    # Standalone language keywords (is/and/or/...) are legitimate technical
+    # queries. Explicit inline-code/quoted identifiers also survive a question.
+    return list(dict.fromkeys(meaningful or result))
+
+
+def rank_candidates(entries: list[dict], query: str) -> list[dict]:
+    """Metadata-only BM25; title/path weights favor focused documentation pages."""
+    terms = set(_ranking_tokens(query))
+    explicit = _quoted_identifiers(query)
+    fields = []
+    for row in entries:
+        title = set(_ranking_tokens(row.get("title", ""), preserve=terms))
+        description = set(_ranking_tokens(row.get("description", ""), preserve=terms))
+        path = urlsplit(row["url"]).path
+        path = re.sub(r"\.(?:md|mdx|html?)$", "", path, flags=re.I)
+        location = set(_ranking_tokens(path, preserve=terms))
+        counts = Counter({token: 3 * (token in title) + (token in description) + 2 * (token in location)
+                          for token in title | description | location})
+        fields.append(counts)
+    df = Counter(term for counts in fields for term in terms if counts[term])
+    average = sum(sum(counts.values()) for counts in fields) / max(1, len(fields))
+    def score(counts):
+        length = sum(counts.values())
+        total = 0
+        for term in terms & counts.keys():
+            idf = math.log(1 + (len(fields) - df[term] + .5) / (df[term] + .5))
+            frequency = counts[term]
+            total += idf * frequency * 2.2 / (frequency + 1.2 * (.25 + .75 * length / max(1, average)))
+            if term in explicit:
+                total += 2
+        return total
+    ordered = sorted(zip(entries, fields), key=lambda pair: (-score(pair[1]), pair[0]["url"]))
+    # Avoid spending the small read budget on both /guide and /guide.md. These
+    # remain separate map entries/URLs, not an asserted canonical identity.
+    # Defer another spelling of a path stem until distinct document paths have
+    # had a chance to be read.
+    first, repeated, stems = [], [], set()
+    for row, _ in ordered:
+        parts = urlsplit(row["url"])
+        stem = (parts.scheme, parts.netloc, re.sub(r"\.(?:md|mdx|html?)$", "", parts.path, flags=re.I), parts.query)
+        if stem in stems:
+            repeated.append(row)
+        else:
+            stems.add(stem)
+            first.append(row)
+    return first + repeated
 
 
 def _excluded_ranges(text: str) -> list[tuple[int, int]]:
@@ -198,14 +268,14 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
         for left, right in clean:
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
             span = _excerpt(text, subset, terms, maximum)
-            if span and terms.intersection(tokenize(text[span[0]:span[1]])):
+            if span and terms.intersection(_ranking_tokens(text[span[0]:span[1]], preserve=terms)):
                 spans.append(span)
-        return max(spans, key=lambda s: len(terms.intersection(tokenize(text[s[0]:s[1]]))), default=None)
+        return max(spans, key=lambda s: len(terms.intersection(_ranking_tokens(text[s[0]:s[1]], preserve=terms))), default=None)
     if section.end - section.start <= maximum:
         return section.start, section.end
     blocks = _blocks(text, section.start, section.end)
     eligible = [(a, b) for a, b in blocks if b - a <= maximum]
-    if not eligible or not any(terms.intersection(tokenize(text[a:b])) for a, b in eligible):
+    if not eligible or not any(terms.intersection(_ranking_tokens(text[a:b], preserve=terms)) for a, b in eligible):
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
             body = text[left:right]
@@ -216,9 +286,9 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
                 left += max(0, found.start() - maximum // 4)
                 return left, min(right, left + maximum)
         return None
-    start, end = max(eligible, key=lambda span: (len(terms.intersection(tokenize(text[span[0]:span[1]]))),
+    start, end = max(eligible, key=lambda span: (len(terms.intersection(_ranking_tokens(text[span[0]:span[1]], preserve=terms))),
                                                -(span[0] - section.start)))
-    if not terms.intersection(tokenize(text[start:end])):
+    if not terms.intersection(_ranking_tokens(text[start:end], preserve=terms)):
         return None
     for left, right in reversed(blocks):
         if right == start and end - left <= maximum:
@@ -593,7 +663,8 @@ class DevDocs:
                                  or not all(isinstance(url, str) for url in urls)):
             raise ValueError("urls must be a list of 1..10 URLs.")
         entry, root, scopes, scope = self._scope(site, root_url)
-        terms = set(tokenize(query))
+        terms = set(_ranking_tokens(query))
+        explicit_terms = _quoted_identifiers(query)
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
         try:
@@ -609,8 +680,7 @@ class DevDocs:
                 else:
                     mapped = await self._mapping(entry, root, scopes, ttl_hours)
                     candidates = mapped["entries"]
-                    candidates = sorted(candidates, key=lambda row: (-len(terms.intersection(tokenize(
-                        row["url"] + " " + row["title"] + " " + row["description"]))), row["url"]))
+                    candidates = rank_candidates(candidates, query)
                 for candidate in candidates[:max_pages]:
                     url = candidate["url"]
                     try:
@@ -640,8 +710,8 @@ class DevDocs:
             rows, excluded = indexed
             for row in rows:
                 counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
-                for numeric in set(tokenize(row.index_text)) - set(counts):
-                    counts[numeric] = 1
+                for additional in set(_ranking_tokens(row.index_text)) - set(counts):
+                    counts[additional] = 1
                 corpus.append((page, row, counts, excluded))
         df = Counter(term for _, _, counts, _ in corpus for term in terms if counts[term])
         average = sum(sum(counts.values()) for _, _, counts, _ in corpus) / max(1, len(corpus))
@@ -649,13 +719,13 @@ class DevDocs:
         for page, section, counts, excluded in corpus:
             score, matched = 0.0, sorted(terms & set(counts))
             length = sum(counts.values())
-            headings = set(tokenize(" ".join(section.heading_path)))
+            headings = set(_ranking_tokens(" ".join(section.heading_path), preserve=terms))
             for term in matched:
                 frequency = counts[term]
                 idf = math.log(1 + (len(corpus) - df[term] + .5) / (df[term] + .5))
                 value = idf * frequency * 2.2 / (frequency + 1.2 * (.25 + .75 * length / max(average, 1)))
                 score += value * (2 if term in headings else 1)
-                if term.startswith("--") or "_" in term or "." in term:
+                if term.startswith("--") or "_" in term or "." in term or term in explicit_terms:
                     score += 2
             if matched:
                 scored.append((score, page, section, matched, excluded))
@@ -669,8 +739,8 @@ class DevDocs:
                 continue
             start, end = span
             text = page["markdown"][start:end]
-            if not terms.intersection(tokenize(_indexed_text(page["markdown"], start, end,
-                                                              _excluded_ranges(page["markdown"])))):
+            if not terms.intersection(_ranking_tokens(_indexed_text(page["markdown"], start, end,
+                                                              _excluded_ranges(page["markdown"])), preserve=terms)):
                 continue
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
@@ -695,7 +765,8 @@ class DevDocs:
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
             "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
             "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
-            "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"]},
+            "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
+                                    "ranking_only": "conversational grammar excluded; exact identifiers plus lexical components"},
             "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.page_requests,
                        "max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES},
             "truncated": bool(budget.reasons or mapped.get("truncated")),

@@ -27,6 +27,40 @@ Pythonw 경고 로그·인자 오류 알림, 종료 확인, 수신 주소의 서
 
 수정 후 전체 검사 2,631 pass·2 skip(Windows 파일 심볼릭 링크 권한 부족)이었으며, 마지막 프로세스 생존 판정·전송의 기본 포트 처리까지 고정한 코드에서 전체 검사를 다시 수행 중이다. 실제 정션 경계 검사는 통과했다. 데스크톱/전송 스모크 17개 도구와 인증 연결 검사 10개가 통과했다. 근거는 `r1-desktop/{fixes,integrated,pinned-after.txt,direct-owner-smoke3}`다. 새 기능 연결 전 R1 재검토가 남아 있다.
 
+## R1 재검토와 통합
+
+코드 `0682520`에서 전체 pytest **2,632 pass·2 skip·경고 4개**, Ruff, 데스크톱 및 17도구 전송 스모크가 통과했다. skip은 Windows 파일 심볼릭 링크 생성 권한 부족이며 실제 디렉터리 정션 검사는 통과했다. 독립 R1 재검토는 **approve**, P2 4개 모두 closed였다. 검토자는 읽기 전용으로 코드·근거를 확인했으며 검사를 직접 실행한 것으로 표시하지 않는다. 근거: `r1-desktop/claude-round2/`.
+
+통합 `8751e08`에서 도구 **21개**, REST·CLI·웹 UI에 개발 문서·장문·EPUB·HAL·인용 내보내기/탐색을 연결했다. 관련 서비스 검사 185개와 STDIO·HTTP 21도구 및 데스크톱 스모크가 통과했다. 전체 검사 첫 실행은 2,735 pass·2 skip·1 fail였다. 기존 robots TTL 검사의 실제 짧은 sleep이 Windows에서 일찍 깨어나는 재현을 보존하고, 검사에만 가상 단조 시계를 주입했다. 네트워크 145개 검사가 통과했으며 새 전체 결과는 아래 후속 기록으로 확인한다. 최초 실패 로그를 삭제하지 않았다(`r2-capabilities/pytest.txt`, `network-clock-after.txt`).
+
+## 개발 문서 실제 대조
+
+고정 과제 [devdocs-v1](devdocs-v1/queries.json)를 변경하지 않고 실제 `CrawlerService`와 별도 DB로 실행했다. 최초 B(사이트 발견)의 Q1/Q3 누락은 원 응답을 보존한 뒤 일반 질의 토큰·제목/경로 가중치·중복 표현 읽기 순서를 개선했다. 문법 단어만인 Python 질의와 인용한 식별자도 별도로 확인했다(관련 검사 65 pass). 정답 URL이나 질의를 코드에 특별 처리하지 않았다.
+
+수정 후 A(알려진 URL)·B(사이트 발견)·C(같은 보관본, 네트워크 금지)에서 필수 Q1–3이 각각 **3/3**이었다. 응답 약 19–24 KiB, A 최장 9.25초, B 최장 10.72초·호출당 최대 11 HTTP 요청, C 0.25–0.28초·네트워크 0회였다. 모든 반환 구간의 원 보관 Markdown 오프셋·해시·취득 시각을 대조했다. 이는 세 과제의 관찰이며 모든 질의의 관련도나 완전성을 인증하지 않는다. 근거: `live/devdocs-integrated/`(최초 실패 포함), `live/devdocs-integrated-fixed/{receipt.json,gate-summary.json}`, `r2-capabilities/H1-relevance/`.
+
+공식성은 발행기관 페이지가 가리키는 문서 호스트·robots·제한된 발견과 표본 구간을 확인한 상태다. Claude Code와 Python만 등록했다. Python 3.14 `asyncio-task` 알려진 URL에서 정확한 여섯 구간·26,011바이트·2 HTTP 요청을 확인했다. Python 루트 sitemap은 판본 진입점과 최상위 링크 26개를 발견했으나 **루트의 `asyncio` 필터는 0개**였다. 깊은 API 문서는 정확한 판본 URL/좁은 root를 주는 편이 낫다. 전체 사이트 수집·전체 공식 문서 검수라는 뜻은 아니다. 근거: `live/{official-publishers,policies,python-versioned,python-map}/`.
+
+## 장문·학술 실제 대조
+
+- 실제 공개 336쪽 PDF를 공식 랜딩의 다운로드 링크에서 안전 수집했다(SHA256 `a911699703e3677f93c831b20dbbe53897e74fbb89ab5b93ccb6c83a5f930747`). 고정 원본의 오프라인 서비스 재생에서 1–300쪽 12.92초, 301–336쪽 1.63초, 두 번째 원본 다운로드 0회, 같은 archive/FTS 한 행·최초 취득 시각 유지·336쪽 완료를 확인했다. 실제 네트워크 취득과 오프라인 재생을 구별한다. 기존 프랑스어·수학 PDF의 기본/명시 창 문자열·해시·손상 신호도 유지됐다. 원본 300·301·336쪽을 렌더링해 일부 각주·연도·숫자·부정어·발음 구별 부호를 대조했으며 전체 시각 검수나 과학적 타당성 인증은 아니다. 근거: `live/{longdoc-original,longdoc-replay,longdoc-visual}/`.
+- HAL 실제 검색 3개·판본 해석 2개, OpenAlex 실제 시드 2개의 1홉 탐색은 응답 성공이었다. HAL 본문 추가 시도는 **needs_review / insufficient_evidence**였으므로 본문 확보 성공으로 세지 않는다. 근거: `live/{research-workflows,hal-body}/`.
+- DOI 5개를 독립 CSL-JSON 응답과 대조해 DOI·제목·제공된 저자 표시/순서·발행 연도, 총 15개 내보내기 레코드를 확인했다. 원래 하니스는 doi.org robots 리디렉션을 과도하게 거절해 예산이 소진됐다. 실패를 보존하고 HTTPS `www.doi.org`의 정확한 robots 경로만 하니스에 허용한 후 후속 실행했다. 기존 응답 재사용은 SHA로 확인했으며 전체를 새 취득한 것으로 세지 않는다. 온라인/인쇄 날짜 차이와 연도만 제공된 정밀도는 보존했다. 근거: `live/{workflow-conditions.json,doi-policy,doi-followup}/`.
+
+EPUB·자료원 API 회귀 fixture는 합성이다. 실제 EPUB 서적 전체·그래프 전체·자료원별 일반 품질 검증으로 확장 해석하지 않는다.
+
+## 실제 브라우저와 실행 경계
+
+격리 DB의 실제 Chrome에서 보관함 읽기, BibTeX 다운로드, inbox PDF 2–3쪽과 미추출 쪽 추가, EPUB 장 선택, 개발 문서 구간을 확인했다. `<script>` 원문은 텍스트로 표시됐고 부트스트랩 값은 주소에서 제거됐다. 내려받은 합성 BibTeX 160바이트의 해시도 대조했다. 이는 네이티브 화면 조작으로 관찰한 결과이며 E2E 스크립트가 화면 단계를 자동 판정한 것은 아니다. 근거: `e2e/native-browser/{browser-review.json,download-review.json,server-receipt.json}`.
+
+브라우저 종료 확인 단계에서 컴퓨터 사용 도구의 URL 안전 검사가 중단되어 **GUI 종료 결과는 미확인**이다. 사용자가 확인창을 취소했고, 소유한 격리 서버는 서명된 native control CLI로 정상 종료했다. 이후 화면 조작을 재개하거나 다른 UI 자동화로 우회하지 않았다. HTTP 종료·CLI 종료 회귀와 이 GUI 관찰의 한계는 구별한다.
+
+운영 8765 서버·DB·`.env`·터널은 변경하지 않았다. 기존 서버의 소유 증명을 확인할 수 없으면 bearer를 보내지 않고 앱 전용 임시 포트를 사용한다. 운영 원격 연결에 새 21개 도구가 보이려면 별도 서버 갱신과 ChatGPT Plugins Refresh가 필요하다.
+
 ## 남은 검증
 
-서비스·21개 도구 연결, 공식 문서 A/B/C 실제 대조, HAL·내보내기·그래프 실자료, PDF·EPUB 창 대조, 브라우저 E2E, wheel 설치, 최종 독립 검토와 PR이 남아 있다. 내용의 과학적 타당성은 이번 검사 대상이 아니다.
+통합 후 전체 pytest **2,748 pass·2 skip·경고 4개(103.45초)**, 지정 범위 Ruff·JS 구문·STDIO/HTTP 21도구·데스크톱 스모크가 통과했다(`r2-capabilities/final-checks/`). 새 venv에 wheel을 실제 설치하고 site-packages의 0.4.0 로딩·JSON/정적 자산/GUI 진입점·데스크톱 스모크·pip check를 확인했다(`r3-final/wheel/`).
+
+사용자 바탕화면·시작 메뉴의 바로가기 3개를 설치하고 COM 재읽기에서 대상·인자·작업 폴더·소유 표시·아이콘을 확인했다. 사용자가 아이콘을 눌러 준비 화면을 확인했으며, 부모도 서명된 native 상태에서 0.4.0·연결됨·앱 전용 백엔드를 확인했다. 확인 후 앱만 서명된 native control로 종료했다. 기존 8765/PID 7636은 유지됐다. 근거: `r3-final/user-shortcuts/`. 최초 검사 하니스가 native `status`를 내부 `state`로 잘못 읽은 오류도 기록했으며 제품 수정은 없었다.
+
+격리된 임시 포트 두 개를 더미 리스너로 점유한 채 앱을 띄워 인증 헤더 전송 0회와 리스너 보존을 확인했다. 부모가 생성한 정확한 호스트 프로세스만 강제 종료한 뒤 2.19초 만에 재실행·정상 종료됐다. 운영 포트 대신 동일 코드 경로의 임시 포트를 썼다(`r3-final/occupied-crash/`). 통합 R2·최종 R3 독립 검토, Windows·Ubuntu CI와 PR 전달이 남아 있다.
