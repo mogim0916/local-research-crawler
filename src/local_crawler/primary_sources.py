@@ -11,10 +11,10 @@ from datetime import date, datetime, timezone
 import json
 import math
 import re
-import unicodedata
 from urllib.parse import urlencode
 
 from .network import CrawlerNetworkError
+from .primary_filters import validate_primary_search
 from .providers.pubmed import _GateCoolingDown, _RequestGate
 from .public_documents import _count, _location, _text, _url
 
@@ -23,39 +23,12 @@ LOC_API = "https://www.loc.gov/search/"
 # This gate is shared by all instances and event loops in this process.
 _LOC_GATE = _RequestGate(3.1, cooldown=3600.0)
 _MAX_JSON_BYTES = 5 * 1024 * 1024
-_LANGUAGES = {
-    "arabic", "chinese", "danish", "dutch", "english", "finnish", "french",
-    "german", "greek", "hebrew", "hindi", "hungarian", "italian", "japanese",
-    "korean", "latin", "norwegian", "persian", "polish", "portuguese", "russian",
-    "spanish", "swedish", "thai", "turkish", "ukrainian", "vietnamese",
-}
-_LANGUAGE_ALIASES = {
-    "ar": "arabic", "zh": "chinese", "en": "english", "fr": "french",
-    "de": "german", "it": "italian", "ja": "japanese", "ko": "korean",
-    "pt": "portuguese", "ru": "russian", "es": "spanish", "한국어": "korean",
-    "영어": "english", "일본어": "japanese", "중국어": "chinese",
-}
-_MATERIALS = {"manuscript/mixed material", "book", "map", "newspaper",
-              "photo, print, drawing", "sound recording"}
-_MATERIAL_ALIASES = {
-    "manuscript": "manuscript/mixed material", "mixed material": "manuscript/mixed material",
-    "photo": "photo, print, drawing", "photograph": "photo, print, drawing",
-    "photo/print/drawing": "photo, print, drawing", "audio": "sound recording",
-    "audio recording": "sound recording", "text": "book",
+_LOC_MATERIALS = {
+    "text": "book", "book": "book", "manuscript": "manuscript/mixed material",
+    "newspaper": "newspaper", "map": "map", "photo": "photo, print, drawing",
+    "audio": "sound recording",
 }
 _BLOCKED = re.compile(rb"captcha|access\s+denied|rate\s+limit|unusual\s+traffic|blocked|challenge", re.I)
-
-
-def _filter(value, allowed, aliases, name):
-    if value is None:
-        return None
-    if not isinstance(value, str) or not 1 <= len(value) <= 80:
-        raise ValueError(f"{name} must select a supported filter value.")
-    value = unicodedata.normalize("NFC", value).strip().casefold()
-    value = aliases.get(value, value)
-    if value not in allowed:
-        raise ValueError(f"{name} must select a supported filter value.")
-    return value
 
 
 def _strings(value, *, names=False, limit=2000):
@@ -158,6 +131,7 @@ async def _json(fetcher, params, result):
     try:
         async with _LOC_GATE.turn(refuse_while_cooling=True):
             try:
+                result["attempted"] = True
                 response = await fetcher.fetch(url, respect_robots=False, scope_prefix=LOC_API)
                 status = getattr(response, "status_code", 200)
                 if type(status) is not int:
@@ -181,10 +155,10 @@ async def _json(fetcher, params, result):
                 return payload
             except CrawlerNetworkError as exc:
                 status = exc.status_code if type(exc.status_code) is int else None
-                if status == 429:
+                if status in {403, 429}:
                     _LOC_GATE.start_cooldown()
-                _error(result, "rate_limited" if status == 429 else "http_error" if status else "network_error",
-                       status=status, remaining=_LOC_GATE.cooldown_remaining() if status == 429 else None)
+                _error(result, "rate_limited" if status == 429 else "blocked_by_source" if status == 403 else "http_error" if status else "network_error",
+                       status=status, remaining=_LOC_GATE.cooldown_remaining() if status in {403, 429} else None)
             except (ValueError, UnicodeError, TypeError, AttributeError, RecursionError):
                 _error(result, "invalid_response")
     except _GateCoolingDown as exc:
@@ -227,32 +201,21 @@ class LibraryOfCongress:
     async def search(self, query: str, limit: int = 10, language: str | None = None,
                      material_type: str | None = None, year_from: int | None = None,
                      year_to: int | None = None) -> dict:
-        if (not isinstance(query, str) or not 1 <= len(query.strip()) <= 500
-                or any(ord(char) < 32 or ord(char) == 127 for char in query)):
-            raise ValueError("query must contain 1 to 500 printable characters.")
-        if type(limit) is not int or not 1 <= limit <= 20:
-            raise ValueError("limit must be an integer from 1 to 20.")
-        for year in (year_from, year_to):
-            if year is not None and (type(year) is not int or not 1000 <= year <= 2100):
-                raise ValueError("Year bounds must be integers from 1000 to 2100.")
-        if year_from is not None and year_to is not None and year_from > year_to:
-            raise ValueError("year_from must not exceed year_to.")
-        language = _filter(language, _LANGUAGES, _LANGUAGE_ALIASES, "language")
-        material_type = _filter(material_type, _MATERIALS, _MATERIAL_ALIASES, "material_type")
-        query = unicodedata.normalize("NFC", query).strip()
+        validated = validate_primary_search(query, limit, language, material_type, year_from, year_to)
+        query, language, material_type = (validated[key] for key in ("query", "language", "material_type"))
         params = {"fo": "json", "q": query, "c": limit, "sp": 1, "at": "results,pagination"}
         facets = []
         if language:
             facets.append("language:" + language)
         if material_type:
-            facets.append("original-format:" + material_type)
+            facets.append("original-format:" + _LOC_MATERIALS[material_type])
         if facets:
             params["fa"] = "|".join(facets)
         if year_from is not None or year_to is not None:
             params["dates"] = f"{year_from if year_from is not None else 1000}/{year_to if year_to is not None else 2100}"
         result = {
             "source_engine": "loc", "source_url": LOC_API, "query": query,
-            "status": "ok", "results": [], "errors": [], "metadata_only": True,
+            "status": "ok", "results": [], "errors": [], "metadata_only": True, "attempted": False,
             "full_text_read": False, "page": 1, "next_page": None,
             "language": language, "material_type": material_type,
             "total_reported": None, "has_more": None, "pagination_known": False,

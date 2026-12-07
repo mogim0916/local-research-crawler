@@ -775,7 +775,8 @@ class ScholarlySearch:
         requested_discipline = discipline
         discipline_note = None
         if isinstance(discipline, str):
-            normalized = re.sub(r"\s+", "", unicodedata.normalize("NFC", discipline)).lower()
+            normalized = unicodedata.normalize("NFC", discipline).strip().lower()
+            normalized = re.sub(r"\s+", "" if _HANGUL.search(normalized) else "_", normalized)
             discipline = _DISCIPLINE_ALIASES.get(normalized, normalized)
         if not isinstance(discipline, str) or discipline not in _BROAD | _STEM | _BIOMEDICAL:
             discipline = "auto"

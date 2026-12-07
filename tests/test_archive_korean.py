@@ -145,6 +145,27 @@ def test_expansion_and_result_limits_are_independent(archive, monkeypatch):
     assert len(archive.search("전전두피질", 1)) == 1
 
 
+def test_lexicographic_cutoff_discloses_last_examined_term_and_misses_later_compound(archive, monkeypatch):
+    save(archive, "filler", "가가가 가가나 가가다")
+    save(archive, "early", "가전전두피질")
+    save(archive, "late", "하전전두피질")
+    save(archive, "exact", "전전두피질")
+    save(archive, "prefix", "전전두피질의")
+    monkeypatch.setattr(module, "_KOREAN_INFIX_VOCABULARY_LIMIT", 4)
+    results = archive.search("전전두피질")
+    assert [(r["url"].rsplit("/", 1)[-1], r["match"]) for r in results] == [
+        ("exact", "exact"), ("prefix", "prefix"), ("early", "infix")]
+    for result in results:
+        details = result["match_details"]["infix_search"]
+        assert details["vocabulary_order"] == "lexicographic"
+        assert details["vocabulary_terms_examined"] == 4
+        assert details["examined_through"] == "가전전두피질"
+        assert details["stopped_by"] == ["vocabulary_terms"]
+        assert "first 4 Hangul-leading" in details["note"]
+        assert "Later terms can be missed" in details["note"]
+        assert details["complete"] is False
+
+
 def test_missing_vocab_module_keeps_prior_results_and_reports_unavailable(archive, monkeypatch):
     save(archive, "exact", "전전두피질")
     original_connect = archive._connect

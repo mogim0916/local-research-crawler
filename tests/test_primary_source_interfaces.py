@@ -44,8 +44,24 @@ async def test_service_and_authenticated_rest_and_mcp_forward_filters(tmp_path):
             assert len(tools) == 22
             result = await client.call_tool("search_primary_sources", ARGS)
             assert result.data["full_text_read"] is False
-        assert calls == [{k: v for k, v in ARGS.items() if k != "sources"}] * 2
+        assert calls == [{**{k: v for k, v in ARGS.items() if k != "sources"}, "language": "korean"}] * 2
         assert _OPERATIONS["search_primary_sources"][:2] == ("/api/primary-sources/search", "PrimarySourcesInput")
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("kwargs", [{"language": "bad"}, {"material_type": "video"},
+    {"limit": 50}, {"year_from": 2020, "year_to": 1900},
+    {"sources": ["internetarchive"], "material_type": "map"}])
+@pytest.mark.asyncio
+async def test_invalid_inputs_fail_before_any_provider_call(tmp_path, kwargs):
+    service = CrawlerService(Settings(db_path=tmp_path / "a.db", document_root=tmp_path / "inbox"))
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("invalid input reached a provider")
+    service.primary_sources = {key: SimpleNamespace(search=forbidden) for key in ("loc", "internetarchive")}
+    try:
+        with pytest.raises(ValueError):
+            await service.search_primary_sources("Korea", **kwargs)
     finally:
         await service.aclose()
 

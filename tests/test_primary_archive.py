@@ -10,6 +10,7 @@ import pytest
 
 from local_crawler import primary_archive as primary
 from local_crawler.network import CrawlerNetworkError
+from local_crawler.primary_filters import PRIMARY_LANGUAGE_VALUES
 from local_crawler.providers.pubmed import _RequestGate
 
 
@@ -108,6 +109,7 @@ async def test_unsupported_material_is_explicit_without_request(material):
     value = await primary.InternetArchive(fetcher).search("x", material_type=material)
     assert value["status"] == "unsupported_filter"
     assert value["errors"][0]["code"] == "unsupported_filter" and fetcher.calls == []
+    assert value["attempted"] is False
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -207,6 +209,7 @@ async def test_http_network_and_cooldown_failures_are_sanitized(payload, status,
         other = Fetcher(page())
         second = await primary.InternetArchive(other).search("x")
         assert second["errors"][0]["code"] == "cooling_down" and other.calls == []
+        assert value["attempted"] is True and second["attempted"] is False
         assert 59 <= second["errors"][0]["retry_after_seconds"] <= 60
     elif status == 413:
         assert value["errors"][0]["status_code"] == 413 and value["errors"][0]["retryable"] is False
@@ -268,3 +271,15 @@ async def test_one_sided_dates_and_conservative_spacing(monkeypatch):
     assert "date:[1900-01-01 TO 2100-12-31]" in queries[0]
     assert "date:[1000-01-01 TO 1910-12-31]" in queries[1]
     assert sleeps == [1.0]
+
+
+@pytest.mark.parametrize("alias,canonical", [
+    (alias, canonical) for canonical, aliases in PRIMARY_LANGUAGE_VALUES.items() for alias in aliases
+])
+async def test_every_shared_language_alias_matches_archive_filter(alias, canonical):
+    fetcher = Fetcher(page())
+    result = await primary.InternetArchive(fetcher).search("original query", language=alias)
+    query = parse_qs(urlsplit(fetcher.calls[0][0]).query)["q"][0]
+    expected = " OR ".join("language:" + value for value in PRIMARY_LANGUAGE_VALUES[canonical])
+    assert "(" + expected + ")" in query
+    assert result["language"] == canonical and result["attempted"] is True

@@ -47,6 +47,7 @@ from .scholarly_landing import assess_fulltext_body
 from .public_documents import WorldBankDocuments, FederalRegister
 from .primary_sources import LibraryOfCongress
 from .primary_archive import InternetArchive
+from .primary_filters import validate_primary_search
 from .source_public_text import extract_official_plain_text
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
@@ -1128,13 +1129,16 @@ class CrawlerService:
         codes (e.g. ko, en); omit filters to search all indexed material.
         """
         if sources is not None and (not isinstance(sources, list) or not sources
-                                    or any(source not in self.primary_sources for source in sources)):
+                                    or any(not isinstance(source, str) or source not in self.primary_sources
+                                           for source in sources)):
             raise ValueError('sources must contain loc and/or internetarchive.')
         selected = list(dict.fromkeys(sources or self.primary_sources))
+        validated = validate_primary_search(query, limit, language, material_type, year_from, year_to)
+        if selected == ["internetarchive"] and validated["material_type"] not in {None, "text", "book"}:
+            raise ValueError("Selected source internetarchive supports material_type text or book only; "
+                             "select loc for manuscript, newspaper, map, photo or audio.")
         responses = await asyncio.gather(*(
-            self.primary_sources[source].search(
-                query, limit=limit, language=language, material_type=material_type,
-                year_from=year_from, year_to=year_to) for source in selected), return_exceptions=True)
+            self.primary_sources[source].search(**validated) for source in selected), return_exceptions=True)
         statuses, warnings, groups = [], [], []
         for source, response in zip(selected, responses):
             if isinstance(response, Exception):
@@ -1146,7 +1150,7 @@ class CrawlerService:
             groups.append(response["results"])
             statuses.append({"source": source, "status": response["status"],
                              "result_count": len(response["results"]),
-                             **{key: response[key] for key in ("errors", "total_reported", "has_more",
+                             **{key: response[key] for key in ("attempted", "errors", "total_reported", "has_more",
                                 "pagination_known", "returned_records", "language", "material_type")
                                 if key in response}})
             warnings.extend(f"{source}: {warning}" for warning in response.get("warnings", []))
@@ -1566,7 +1570,9 @@ class CrawlerService:
         endings; each result is marked `match`. A bounded FTS vocabulary fallback
         finds some Korean compound infixes (3-32 syllables), marked `infix`.
         This fallback is incomplete: term/time/work limits or unavailable SQLite
-        support can miss hits. Per-hit match_details reports attempted limits;
+        support can miss hits. It examines only the first 50,000 Hangul-leading
+        indexed words in lexicographic order; later words may be missed.
+        Per-hit match_details reports limits and the last examined word;
         an empty list does not prove that no compound match exists. No semantic
         search, morphological analyser or automatic index migration is used.
         """

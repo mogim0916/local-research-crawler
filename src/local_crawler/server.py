@@ -115,7 +115,7 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
                       "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
-                      "search_primary_sources for Library of Congress books, manuscripts, maps and other "
+                      "search_primary_sources for Library of Congress and Internet Archive books, manuscripts, maps and other "
                       "candidate primary-source metadata (uneven language coverage, no automatic translation), "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
                       "Store obtained document text locally and use search_archive/read_archive for reuse. "

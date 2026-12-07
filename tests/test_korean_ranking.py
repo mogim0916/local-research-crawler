@@ -17,6 +17,9 @@ from types import SimpleNamespace
     ("한국어 혐오 표현 탐지", "한국어 혐오표현 자동 탐지", True),
     ("민주주의", "민주주의의 위기", True),
     ("기억학습", "기억 MRI 학습", False),
+    ("우울증 및 불안", "우울증과 불안의 관계", True),
+    ("청소년에 대한 인식", "청소년 우울 인식 연구", True),
+    ("한국漢字 연구", "한국漢字 연구", True),
 ])
 def test_korean_gate_preserves_contiguous_topics(query, title, expected):
     entry = ranking.score_records([{"title": title}], query)[0]
@@ -32,9 +35,14 @@ def test_hangul_does_not_interleave_high_citation_noise():
     assert all(e["pick"] != "influence" for e in entries)
 
 
+def test_function_word_only_query_remains_scorable():
+    assert ranking.Query("대한 및").terms
+    assert ranking.Query("뇌 및 MRI").terms == [("c", "뇌"), ("w", "mri")]
+
+
 @pytest.mark.parametrize("alias,resolved", [("역사학", "humanities"), ("history", "humanities"),
     ("컴퓨터 과학", "computer_science"), ("교육학", "education"), ("정치학", "social_sciences"),
-    ("심리학", "psychology"), (" PHYSICS ", "physics")])
+    ("심리학", "psychology"), (" PHYSICS ", "physics"), ("computer science", "computer_science")])
 def test_discipline_alias_keeps_original_input(alias, resolved):
     search = ScholarlySearch(None, SimpleNamespace(), providers={})
     route = search._routing(None, alias, "history")
@@ -43,3 +51,9 @@ def test_discipline_alias_keeps_original_input(alias, resolved):
     assert route["discipline_alias"] == {"input": alias, "resolved": resolved}
     if resolved == "humanities":
         assert route["related_tools"] == ["search_primary_sources"]
+
+
+def test_compact_keeps_interpreted_discipline_and_related_tool():
+    result = ranking.compact_result({"routing": {"related_tools": ["search_primary_sources"],
+        "discipline_alias": {"input": "역사학", "resolved": "humanities"}}})
+    assert result["routing_details"]["related_tools"] == ["search_primary_sources"]

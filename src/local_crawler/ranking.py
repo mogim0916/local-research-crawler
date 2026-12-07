@@ -35,7 +35,7 @@ Final order is a blend of relevance and influence, restricted to on-topic record
    records below the gate.
 
 Ties keep the original round-robin order of the providers, so the result is stable. English
-terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
+terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer.
 Han and kana terms match through overlapping character pairs. Hangul queries instead use
 contiguous Korean text (joining whitespace only), conservative query-particle alternatives,
 all terms for 1..3 terms or all but one for longer queries, provider fusion weight 3.0,
@@ -80,6 +80,8 @@ _HANGUL = re.compile(r"[가-힣]")
 _KOREAN_RUN = re.compile(r"[가-힣]+(?:[ \t]+[가-힣]+)*")
 _PARTICLES = ("으로부터", "에게서", "에서", "으로", "에게", "까지", "부터", "처럼",
               "보다", "하고", "이며", "의", "을", "를", "은", "는", "이", "가", "와", "과", "도", "에", "로")
+_KOREAN_FUNCTION_WORDS = frozenset({"및", "또는", "혹은", "그리고", "등", "대한", "관한",
+                                    "위한", "통한", "따른", "의한", "대해", "관해"})
 HANGUL_FUSION_WEIGHT = 3.0
 
 
@@ -226,6 +228,9 @@ class Query:
                 self.terms.append(item)
         if len(self.terms) > 1 and not self.hangul:  # retain 뇌/암/법 in mixed Korean queries
             self.terms = [t for t in self.terms if not (t[0] == "c" and len(t[1]) < 2)] or self.terms
+        if self.hangul:
+            topical = [term for term in self.terms if term[1] not in _KOREAN_FUNCTION_WORDS]
+            self.terms = topical or self.terms
         self.stems = [value for kind, value in self.terms if kind == "w"]
         # Neighbouring terms of the same script: adjacency is only judged between like terms.
         self.pair_terms = [(left[0], left[1], right[1]) for left, right in zip(self.terms, self.terms[1:])
@@ -240,7 +245,7 @@ class Query:
         for kind, value in self.terms:
             if kind == "w":
                 total += 1.0 if any(value in text.stemset for text in texts) else 0.0
-            elif self.hangul and _HANGUL.search(value):
+            elif self.hangul and re.fullmatch(r"[가-힣]+", value):
                 total += float(any(form in run for form in _korean_forms(value)
                                    for text in texts for run in text.korean_runs))
             else:
@@ -618,6 +623,10 @@ def compact_result(result: Mapping[str, Any]) -> dict:
            "note": "Metadata only; full text has not been read. Use resolve_paper/read_paper on an identifier."}
     if result.get("match_diagnostics"):
         out["match_diagnostics"] = result["match_diagnostics"]
+    details = {key: routing[key] for key in ("discipline_alias", "related_tools", "ranking_language_mode")
+               if key in routing}
+    if details:
+        out["routing_details"] = details
     if len(result.get("warnings") or []) > 8:
         out["warnings_omitted"] = len(result["warnings"]) - 8
     return out

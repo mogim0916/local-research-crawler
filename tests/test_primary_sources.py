@@ -10,6 +10,7 @@ import pytest
 
 from local_crawler import primary_sources as primary
 from local_crawler.network import CrawlerNetworkError
+from local_crawler.primary_filters import PRIMARY_LANGUAGE_VALUES, validate_primary_search
 from local_crawler.providers.pubmed import _RequestGate
 
 
@@ -208,7 +209,7 @@ async def test_queued_request_observes_cooldown_before_requesting():
 @pytest.mark.parametrize("error,code", [
     (CrawlerNetworkError("private-network-details"), "network_error"),
     (CrawlerNetworkError("private-network-details", status_code=503), "http_error"),
-    (CrawlerNetworkError("private-network-details", status_code=403), "http_error"),
+    (CrawlerNetworkError("private-network-details", status_code=403), "blocked_by_source"),
 ])
 async def test_sanitized_network_and_http_errors(error, code):
     value = await primary.LibraryOfCongress(Fetcher(error)).search("x")
@@ -264,3 +265,56 @@ async def test_gate_has_documented_conservative_spacing_and_hour_cooldown(monkey
     ticks[0] += 3600
     fetcher.payload, fetcher.status = page(), 200
     assert (await primary.LibraryOfCongress(fetcher).search("fourth"))["status"] == "empty"
+
+
+@pytest.mark.parametrize("alias,canonical", [
+    (alias, canonical) for canonical, aliases in PRIMARY_LANGUAGE_VALUES.items() for alias in aliases
+])
+async def test_every_shared_language_alias_generates_loc_canonical_facet(alias, canonical):
+    fetcher = Fetcher(page())
+    result = await primary.LibraryOfCongress(fetcher).search("original query", language=alias)
+    assert result["language"] == canonical and result["attempted"] is True
+    assert parse_qs(urlsplit(fetcher.calls[0][0]).query)["fa"] == ["language:" + canonical]
+
+
+@pytest.mark.parametrize("alias,canonical,facet", [
+    ("texts", "text", "book"), ("text", "text", "book"), ("book", "book", "book"),
+    ("sound recording", "audio", "sound recording"), ("audio recording", "audio", "sound recording"),
+    ("mixed material", "manuscript", "manuscript/mixed material"),
+    ("photo/print/drawing", "photo", "photo, print, drawing"),
+])
+async def test_shared_material_canonical_names_keep_loc_domain_facets(alias, canonical, facet):
+    fetcher = Fetcher(page())
+    result = await primary.LibraryOfCongress(fetcher).search("x", material_type=alias)
+    assert result["material_type"] == canonical
+    assert parse_qs(urlsplit(fetcher.calls[0][0]).query)["fa"] == ["original-format:" + facet]
+
+
+@pytest.mark.parametrize("payload", [CrawlerNetworkError("private", status_code=403), b"forbidden"])
+async def test_loc_403_starts_hour_cooldown_and_attempted_only_records_fetch(payload):
+    first = await primary.LibraryOfCongress(Fetcher(payload, status=403)).search("x")
+    other = Fetcher(page())
+    second = await primary.LibraryOfCongress(other).search("x")
+    assert first["errors"][0]["code"] == "blocked_by_source" and first["attempted"] is True
+    assert 3590 <= first["errors"][0]["retry_after_seconds"] <= 3600
+    assert second["errors"][0]["code"] == "cooling_down" and second["attempted"] is False
+    assert other.calls == []
+
+
+@pytest.mark.parametrize("kwargs,match", [
+    ({"query": "x", "material_type": "video"}, "text, book, manuscript, newspaper, map, photo, audio"),
+    ({"query": "x", "language": "unknown"}, "korean"),
+    ({"query": "x", "limit": 50}, "1 to 20"),
+    ({"query": "x", "year_from": 2001, "year_to": 2000}, "year_from"),
+    ({"query": "x\u0085y"}, "printable"), ({"query": "x\u200by"}, "printable"),
+])
+def test_shared_validation_fails_before_provider_with_supported_values(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        validate_primary_search(**kwargs)
+
+
+def test_shared_validation_normalizes_nfc_and_returns_reusable_provider_kwargs():
+    query = unicodedata.normalize("NFD", "한국어")
+    assert validate_primary_search(" " + query + " ", language="kor", material_type="texts") == {
+        "query": "한국어", "limit": 10, "language": "korean", "material_type": "text",
+        "year_from": None, "year_to": None}

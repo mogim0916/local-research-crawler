@@ -14,10 +14,10 @@ from datetime import datetime, timezone
 import json
 import math
 import re
-import unicodedata
 from urllib.parse import urlencode
 
 from .network import CrawlerNetworkError
+from .primary_filters import PRIMARY_LANGUAGE_VALUES, validate_primary_search
 from .providers.pubmed import _GateCoolingDown, _RequestGate
 from .public_documents import _count, _date, _text, _url
 
@@ -30,35 +30,7 @@ _FIELDS = ("identifier", "title", "creator", "date", "description", "language", 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _RESERVED = re.compile(r'([+\-!(){}\[\]^"~*?:\\/&|])')
 _BLOCKED = re.compile(rb"captcha|access\s+denied|unusual\s+traffic|challenge", re.I)
-_LANGUAGES = {
-    "arabic": ("ara", "ar", "arabic"), "chinese": ("chi", "zho", "zh", "chinese"),
-    "english": ("eng", "en", "english"), "french": ("fre", "fra", "fr", "french"),
-    "german": ("ger", "deu", "de", "german"), "italian": ("ita", "it", "italian"),
-    "japanese": ("jpn", "ja", "japanese"), "korean": ("kor", "ko", "korean"),
-    "portuguese": ("por", "pt", "portuguese"), "russian": ("rus", "ru", "russian"),
-    "spanish": ("spa", "es", "spanish"), "dutch": ("dut", "nld", "nl", "dutch"),
-    "latin": ("lat", "la", "latin"), "greek": ("gre", "ell", "el", "greek"),
-    "hebrew": ("heb", "he", "hebrew"), "hindi": ("hin", "hi", "hindi"),
-    "polish": ("pol", "pl", "polish"), "swedish": ("swe", "sv", "swedish"),
-    "turkish": ("tur", "tr", "turkish"), "ukrainian": ("ukr", "uk", "ukrainian"),
-    "vietnamese": ("vie", "vi", "vietnamese"), "persian": ("per", "fas", "fa", "persian"),
-    "danish": ("dan", "da", "danish"), "finnish": ("fin", "fi", "finnish"),
-    "hungarian": ("hun", "hu", "hungarian"), "norwegian": ("nor", "no", "norwegian"),
-    "thai": ("tha", "th", "thai"),
-}
-_LANGUAGE_ALIASES = {alias: name for name, aliases in _LANGUAGES.items() for alias in aliases}
-_LANGUAGE_ALIASES.update({"한국어": "korean", "영어": "english", "일본어": "japanese", "중국어": "chinese"})
-_UNSUPPORTED_MATERIALS = {"manuscript", "mixed material", "manuscript/mixed material",
-                          "newspaper", "map", "photo", "photograph", "photo/print/drawing",
-                          "photo, print, drawing", "audio", "audio recording", "sound recording"}
-
-
-def _filter_string(value, name):
-    if value is None:
-        return None
-    if not isinstance(value, str) or not 1 <= len(value) <= 80:
-        raise ValueError(f"{name} must select a supported filter value.")
-    return unicodedata.normalize("NFC", value).strip().casefold()
+_UNSUPPORTED_MATERIALS = {"manuscript", "newspaper", "map", "photo", "audio"}
 
 
 def _strings(value, limit=2000):
@@ -133,6 +105,7 @@ async def _json(fetcher, params, result):
     try:
         async with _ARCHIVE_GATE.turn(refuse_while_cooling=True):
             try:
+                result["attempted"] = True
                 response = await fetcher.fetch(url, respect_robots=False, scope_prefix=ARCHIVE_API)
                 status = getattr(response, "status_code", 200)
                 if type(status) is not int:
@@ -172,28 +145,11 @@ class InternetArchive:
     async def search(self, query: str, limit: int = 10, language: str | None = None,
                      material_type: str | None = None, year_from: int | None = None,
                      year_to: int | None = None) -> dict:
-        if (not isinstance(query, str) or not 1 <= len(query.strip()) <= 500
-                or any(ord(char) < 32 or ord(char) == 127 for char in query)):
-            raise ValueError("query must contain 1 to 500 printable characters.")
-        if type(limit) is not int or not 1 <= limit <= 20:
-            raise ValueError("limit must be an integer from 1 to 20.")
-        for year in (year_from, year_to):
-            if year is not None and (type(year) is not int or not 1000 <= year <= 2100):
-                raise ValueError("Year bounds must be integers from 1000 to 2100.")
-        if year_from is not None and year_to is not None and year_from > year_to:
-            raise ValueError("year_from must not exceed year_to.")
-        language = _filter_string(language, "language")
-        if language is not None:
-            language = _LANGUAGE_ALIASES.get(language)
-            if language is None:
-                raise ValueError("language must select a supported filter value.")
-        material_type = _filter_string(material_type, "material_type")
-        if material_type not in {None, "text", "texts", "book"} | _UNSUPPORTED_MATERIALS:
-            raise ValueError("material_type must select a supported filter value.")
-        query = unicodedata.normalize("NFC", query).strip()
+        validated = validate_primary_search(query, limit, language, material_type, year_from, year_to)
+        query, language, material_type = (validated[key] for key in ("query", "language", "material_type"))
         result = {
             "source_engine": "internetarchive", "source_url": ARCHIVE_API, "query": query,
-            "status": "ok", "results": [], "errors": [], "metadata_only": True,
+            "status": "ok", "results": [], "errors": [], "metadata_only": True, "attempted": False,
             "full_text_read": False, "page": 1, "next_page": None,
             "language": language, "material_type": material_type,
             "total_reported": None, "has_more": None, "pagination_known": False,
@@ -215,7 +171,7 @@ class InternetArchive:
             result["warnings"].append("The book filter selects broad mediatype:texts; book classification is not verified.")
         clauses = ["(" + _literal_query(query) + ")", "mediatype:texts"]
         if language:
-            clauses.append("(" + " OR ".join("language:" + alias for alias in _LANGUAGES[language]) + ")")
+            clauses.append("(" + " OR ".join("language:" + alias for alias in PRIMARY_LANGUAGE_VALUES[language]) + ")")
         if year_from is not None or year_to is not None:
             start = year_from if year_from is not None else 1000
             end = year_to if year_to is not None else 2100

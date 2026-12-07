@@ -637,7 +637,9 @@ class Archive:
         never repeat a URL, and are tagged `"match": "prefix"`.
 
         A bounded Korean compound fallback expands modern Hangul terms of
-        3--32 syllables using only a limited part of the existing FTS vocabulary.
+        3--32 syllables using only the first 50,000 Hangul-leading terms of the
+        existing FTS vocabulary in lexicographic order. Later vocabulary can be
+        missed, and other work budgets can stop this ordered scan sooner.
         It adds ``infix`` results after exact/prefix results, preserving every
         query term. This aid is incomplete and reports its limits per hit; it
         does not scan document bodies or create a persistent index.
@@ -706,6 +708,10 @@ class Archive:
         expanded = {term: [] for term in eligible}
         details = {
             "status": "bounded", "bounded": True, "complete": False,
+            "vocabulary_order": "lexicographic", "examined_through": None,
+            "note": (f"Only the first {_KOREAN_INFIX_VOCABULARY_LIMIT:,} Hangul-leading "
+                     "indexed vocabulary terms in lexicographic order are examined; "
+                     "other work budgets can stop earlier. Later terms can be missed."),
             "vocabulary_terms_examined": 0, "expanded_term_count": 0,
             "stopped_by": [],
             "limits": {"vocabulary_terms": _KOREAN_INFIX_VOCABULARY_LIMIT,
@@ -764,6 +770,7 @@ class Archive:
                         stopped("vocabulary_characters")
                         break
                     details["vocabulary_terms_examined"] += 1
+                    details["examined_through"] = token
                     characters += len(token)
                     if not 3 <= len(token) <= 64 or not re.fullmatch("[가-힣]+", token):
                         continue

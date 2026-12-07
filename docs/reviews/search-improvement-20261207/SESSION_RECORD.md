@@ -1,6 +1,6 @@
 # 검색 개선 세션 기록 — 2026-12-07
 
-상태: revision-1 검토용 기록(E24까지). 최종 구현·검증·요청 대조 전이며 후속 품질 점수·검토를 추가할 예정이다. 기록자는 제품 코드와 운영 환경을 수정하지 않는다.
+상태: revision-1(E24까지) 이후 사건을 누적 중. 최종 구현·검증·요청 대조 전이며 후속 품질 점수·검토를 추가할 예정이다. 기록자는 제품 코드와 운영 환경을 수정하지 않는다.
 
 ## 요청과 역할
 
@@ -46,10 +46,20 @@
 | E22 | 22도구 전송 스모크 통과 | 영수증 직접 확인 | `checks/transports-r1.json`: Python3.12.16, STDIO/루프백HTTP 각22도구, 합성 보관함·실제TCP·인증/Origin/로컬파일 거부·자식 회수/포트 종료 통과. 원격 웹 요청0, 사용자 보관함과 격리. 부모는 Korean infix 합성 호출 포함을 보고. 후속 IA 변경 전 r1이며 운영 원격 호출이 아니다. |
 | E23 | IA 추가·실제 검색과 날짜 오류 수정 | 일부 직접 확인·후속 검사는 부모 보고 | `live-archive/receipt.json`: 영어/한국어 각3건 성공, 프랑스어+1900이전은 오류0건. 부모는 별도1회 `date-failure-raw.json`에서 ISO colon 날짜 문법 오류를 확인하고 date-only 수정 및 request_rejected 회귀94 pass를 보고. `date-fixed-response.json`의 수정 후 같은 프랑스어 검색은3건 성공. IA는 최초3회+좁은 오류진단/수정확인2회=총5회, LoC3회와 합계8회. 본문0·metadata-only이며 결과의 원전성/권리를 인증하지 않는다. |
 | E24 | 서비스·문서 통합 및 최종 검사 대기 | 부모 보고·문서 일부 직접 확인 | 2자료원 aggregator는 한 자료원 실패와 다른 성공 결과를 함께 보존, REST/CLI/프록시22도구 연결. README/API근거/MAINTENANCE/NOTICE 갱신. tracked 계획은 이제 IA 연결 및 진단 예산 예외를 명시함을 직접 확인. 전체 pytest r1은 시작 뒤 제품이 변경되어 최종 고정 검사가 아니며, 완료 후 관련/필요한 전체 재검사와 Claude 검토를 진행할 예정. |
+| E25 | 제품 체크포인트·draft PR10 | HEAD 직접 확인·원격 상태는 부모 보고 | `0ce30e079bc2e9d84df555509d511bb0cfbb3836` commit/push. PR10 `https://github.com/mogim0916/local-research-crawler/pull/10`, base `feature/shared-archive-20261207`로 검색 변경만 분리. CI119/run47807634342 진행 중. PR은 블라인드·모델 검토·CI 뒤 ready 여부 판단 예정. |
+| E26 | 로컬 전체 r1 및 후속 검사 결과 | 로그 직접 확인 | `checks/full-r1.txt`: 3,804 pass·7 skip·경고6·341.83초. 실행 중 후속 변경이 있어 정확한 최종 head 전체 검증은 아님. `checks/primary-r2.txt`: 후속 API162 pass·경고4·3.90초. 부모는 전체 Ruff·git diff check 통과를 보고. |
+| E27 | desktop r1 통과와 셸 후속 오류 분리 | receipt/로그 직접 확인 | `checks/desktop-r1/receipt.json`, `desktop-r1.txt`: tools22·UI security·archive flow·single instance·transport boundary·shutdown·logs redacted 모두 pass. 부모는 이후 잘못된 workflow 파일 Get-Content 때문에 셸 최종exit1이었다고 보고. smoke 자체 실패와 구별함. |
+| E28 | Claude 최종 코드 검토 시작 | 호출 설정 직접 확인·판정 대기 | `claude-review-1/planning-invocation.json`, `source-manifest.json`, `working.diff`. 계획과 같은 session `ce99a838-21e3-4c00-96f9-e724c81baa2c`를 resume. Opus5.5/xhigh/1M·Read/Glob/Grep·strict MCP·자식환경만 유지. 최종 판정·완료는 아직 없음. |
+| E29 | Claude 코드 R1 request_changes | 판정문 직접 확인·호출 완료는 부모 보고 | `claude-review-1/review.md`: P1없음·P2 3개(기능어 필수화, S1 사전 앞50,000어휘 편향 미고지, S2 잘못된 입력/미지원 필터를 요청 실패로 분류). 읽기 전용26도구호출·직접 검사/해시 계산 없음. 부모는 실제27턴·success를 보고. 블라인드 품질은 당시 판정에 미포함. |
+| E30 | R1 지적 및 인접 권고 수정 | 일부 직접 확인·구현/개별 검사는 부모 보고 | 기능어2사례 오거부 재현 뒤 stoplist+빈집합fallback, 혼합 Han/CJK fallback·회귀139 pass. S1은 선택b: 사전 첫50,000어휘/마지막 실제검토어 `examined_through` 노출과 후순위누락 회귀. `archive-korean/r2-validation.json`에서75 pass·새8천문서 p95 0.1140~0.1349초·값/스키마/DB SHA보존 직접 확인. S2 공유필터/언어별칭·호출전 검증·attempted·403쿨다운·unsupported_filter·원문오류 미반사. compact `routing_details`로 K2 안내, 영어다중어분야별칭·서버IA안내 보완. |
+| E31 | R1 수정 관련 검사·영어 동일성 | 로그/영수증 직접 확인 | `checks/review-fixes-r2.txt`:498 pass·경고4·5.28초. 부모 Ruff통과 보고. `checks/english-differential.json`: 합성영어200/200 출력 완전일치, 품질 효과 증거는 아님. |
+| E32 | 첫 K1 후보 블라인드 판정·사전 수용 실패 | 요약 직접 확인 | `benchmark/first-candidate-gate-summary.json`: 동일 기준선pool에서 KO nDCG .811179→.823599, EN .932865 동일, 전체 .908528→.911012, 역사 무관10% 동일·전체/KO recall 동일. 그러나 고정 절대KO .863에 미달하여 K1_acceptance=false. 부모는634판정 완료를 보고. 이전 기준을 조용히 완화하거나 합격으로 기록하지 않는다. |
+| E33 | live 품질/지연의 공급자 교란 | 요약 직접 확인 | `benchmark/live-summary.json`와 E32: liveKO .907517, EN .909808·recall하락·역사무관24%. OpenAlex v1 성공34/40→10/40, 역사5/5→0/5 및429/쿨다운이 달라 순위 효과로 단정 불가. live평균11.1167→10.2633초는 당일·같은키조건의 수치이며 replay 시간이 아님. |
+| E34 | gate 실패 뒤 계획자 후속 판단 | 부모 보고·미결 | `claude-gate-plan/` 같은Opus5.5/xhigh/1M·읽기전용 최대6턴 호출 중. 현재 K1채택/새변형 미정이며 최종모델·전체·CI·고정후검증 대기. |
 
 ## 구현·검사·검토 현황
 
-현재는 계획 완료와 원인 진단까지 직접 확인했고, 제품 구현·관련 검사 일부는 부모 보고다. 전체 검사·전송 스모크·블라인드 품질 결과·최종 Claude 검토 판정은 미완이다. 순위 수용 기준은 한국어8 nDCG@10 ≥0.863 및 당일 기준선 이상, 영어32·전체40 하락≤0.01, 역사5 무관 비율 증가 없음, 전체/한국어 핵심 재현율 감소 없음, 평균 live 지연 증가≤1초로 계획에 명시됐다. 미달 시 순위 상수는 되돌리고 기각 근거를 남긴다. 이전 상태 문서의 한국어 검색 수치는 배경이며 이번 효과가 아니다.
+첫 코드 검토는 request_changes이고 수정 후 판정은 대기다. 첫 K1 후보의 블라인드 결과는 E32의 절대KO 문턱 미달로 불합격이다. E30 수정이 판정 입력/결과와 같은지는 별도 증명이 필요하며 첫 후보 점수를 최종 코드 승인으로 쓰지 않는다. 사전 기준은 한국어8 nDCG@10 ≥0.863 및 당일 기준선 이상, 영어32·전체40 하락≤0.01, 역사5 무관 비율 증가 없음, 전체/한국어 핵심 재현율 감소 없음, 평균 live 지연 증가≤1초다. 기존 계획은 미달 시 순위 상수 복귀·기각 근거 보존이며 후속 판단은 E34의 미결 상태다.
 
 S1은 전수 검색이나 영구 색인이 아니다. 기존 list 반환형의 빈 결과는 보조 검색 중단 경고를 담을 수 없으므로 도구 설명에 한계를 명시하고 결과가 있으면 세부 진단을 붙이는 조정이 계획에 기록됐다. S2는 LoC와 IA 목록의 언어·형식 필터이며 번역·본문 판독·권리 인증이 아니다. IA는 texts만 검색하고 책·신문·필사본 하위 분류를 보장하지 않는다. LoC의 현 네트워크403은 실패로 남는다.
 

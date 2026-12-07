@@ -1,6 +1,6 @@
 # 다음 리뷰 세션 인계 — 검색 개선 2026-12-07
 
-상태: revision-1 검토용 기록(E24까지). 최종 제품·품질 점수·승인·요청 대조를 포함한 완료 패킷은 아니다.
+상태: revision-1(E24까지) 이후 사건 누적. 최종 제품·품질 점수·승인·요청 대조를 포함한 완료 패킷은 아니다.
 
 ## 먼저 읽을 것
 
@@ -16,7 +16,7 @@ PR #9 이후 검색 결과를 개선하고, 특히 한국어와 학문 분야·�
 
 ## 확정된 산출물과 근거
 
-Claude 계획은 `tmp/search-improvement-20261207/claude-plan/{planning-invocation.json,plan.md}`로 직접 확인했다. 실제 Opus5.5·xhigh·Read/Glob/Grep·1M, 21턴·exit0·success다. 코드 검토 승인은 아직 없다. `docs/SEARCH_IMPROVEMENT_PLAN.md`에서 K1 한국어 순위, K2 분야별칭, S1 3음절 TEMP 중간검색, S2 LoC 원전 metadata/언어·형식필터/22도구를 선정했다. IA는 후속·UI는 제외하며 S1 빈 list 경고 한계를 문서화한다.
+Claude 계획은 `tmp/search-improvement-20261207/claude-plan/{planning-invocation.json,plan.md}`로 직접 확인했다. 실제 Opus5.5·xhigh·Read/Glob/Grep·1M, 21턴·exit0·success다. 코드 검토 승인은 아직 없다. `docs/SEARCH_IMPROVEMENT_PLAN.md`에서 K1 한국어 순위, K2 분야별칭, S1 3음절 TEMP 중간검색, S2 원전 metadata/언어·형식필터/22도구를 선정했다. 처음 LoC만 연결했다가 실제403 뒤 IA도 추가했고 한국고전 전용API는 후속·UI는 제외다. S1 빈 list 경고 한계를 문서화한다.
 
 읽기 전용 진단은 `tmp/search-improvement-20261207/diagnosis/`의 report/reproduce/results에 있다. 합성21사례의 오류를 실제 질의 오류율로 일반화하지 않는다. 부모는 K1/K2 관련117 pass 뒤 추가회귀 포함135 pass·Ruff를 보고했으며 최종 제품·전체/전송 검사는 미완이다. 기준1675efb의 당일45질의 검색 평가를 시작했고 실제 품질 결과는 아직 없다. replay 순위 효과와 live 공급자 지연을 구분한다. 이전 PR의 검사·승인을 이번 변경의 근거로 사용하지 않는다.
 
@@ -27,6 +27,14 @@ Claude 계획은 `tmp/search-improvement-20261207/claude-plan/{planning-invocati
 `checks/transports-r1.json`의 STDIO/루프백HTTP 각22도구·합성보관함·인증/Origin 거부 등은 통과했다. r1 이후 IA 날짜 수정·서비스 후속 변경이 있어 최종 고정 검사와 구별한다. 부모가 시작한 전체pytest r1 역시 변경 중 실행이므로 최종 제품 전체 통과로 사용하지 않는다. 최종 관련/필요한 전체 검사·Claude 코드 검토·블라인드 품질 점수는 대기한다.
 
 부모의 GitHub 재조회상 PR8/9는 모두 merged이나 origin/main은 PR8의 `ad8f583`까지만이며 PR9는 이전 feature에 병합됐다. 새 PR은 shared-archive 위 stack 후보이며 최종 base/head는 미확정이다.
+
+체크포인트 `0ce30e079bc2e9d84df555509d511bb0cfbb3836`는 직접 확인했고, 부모는 push와 [draft PR10](https://github.com/mogim0916/local-research-crawler/pull/10), base `feature/shared-archive-20261207`를 보고했다. CI119/run47807634342와 블라인드/최종모델 판정은 대기한다. `claude-review-1/`에서 계획과 같은 세션·Opus5.5/xhigh/1M 읽기 전용 resume 설정을 직접 확인했다.
+
+`checks/full-r1.txt`의 전체 3,804 pass·7 skip·경고6(341.83초)는 실행 중 코드 변경으로 최종 head 전체 검증이 아니다. 후속 API `primary-r2.txt`는162 pass·경고4, desktop r1 자체는22도구·보안·수명주기·로그 통과다. desktop 뒤 잘못된 파일 읽기로 난 셸exit1과 smoke 결과를 구별한다. 운영 서버·배포·키·DB는 변경 없다고 부모가 보고했다.
+
+`claude-review-1/review.md`의 실제 R1 판정은 request_changes(P2 3개)다. 기능어 필수화, S1사전 앞50,000어휘 편향 고지, S2입력오류 분류가 수정 대상이었다. 부모가 수정했고 `checks/review-fixes-r2.txt`에서498 pass·경고4, `english-differential.json`에서 합성영어200/200 동일 출력, S1 `r2-validation.json`에서75 pass·새성능 p95 .1140~.1349초·보존을 직접 확인했다. S1은 편향 제거 대신 명확한 한계 표시(선택b)를 택했으며 후순위 어휘를 놓칠 수 있다. 수정본 승인·최종고정검사는 대기다.
+
+K1 첫후보의 `benchmark/first-candidate-gate-summary.json`은 **불합격**이다. 동일pool KO nDCG .811179→.823599·EN동일·전체 .908528→.911012·역사무관10%/recall동일이지만 사전절대KO .863을 충족하지 못했다. liveKO .907517은 공급자 가용성 변화(OpenAlex34→10성공, 역사5→0)와 섞여 순위 효과로 쓰지 않는다. 현재 후속 계획자 판단이 진행 중이며 K1채택/새변형은 미정이다. 기준을 조용히 낮추거나 첫후보의 부분 향상을 합격으로 바꾸지 않는다.
 
 ## 리뷰 때 구별할 것
 
