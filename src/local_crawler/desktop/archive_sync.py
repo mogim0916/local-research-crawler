@@ -45,11 +45,13 @@ class ArchiveSync:
         self._conflict_manifest = None
         self._choice = asyncio.Event()
         self._choice_busy = False
+        self._choice_error = False
         self._prepared = False
         self._running = False
+        self._unpublished_original_count = 0
 
     def status(self):
-        return dict(self._view)
+        return {**self._view, "unpublished_original_count": self._unpublished_original_count}
 
     def cancel(self):
         self._cancel.set()
@@ -61,6 +63,11 @@ class ArchiveSync:
 
     def _progress(self, value):
         # Codec callbacks run in a worker thread. Replace the whole tiny view.
+        if value.get("phase") == "unpublished_temporaries":
+            count = value.get("done")
+            if type(count) is int and 0 <= count <= 1024:
+                self._unpublished_original_count = count
+            return
         self._view = {**self._view, "done": value.get("done", 0),
                       "total": value.get("total", 0)}
 
@@ -116,7 +123,12 @@ class ArchiveSync:
     def _has_data(db):
         """Only inspect an existing archive read-only; never create an empty DB."""
         path = core._normal(db)
-        core._safe_path(path, exists=False, local=True)
+        # LibraryStore already checks the complete lexical configured path.
+        # A fresh Windows workspace need not contain its data/ directory yet.
+        nearest = path
+        while not core._fs(nearest).exists():
+            nearest = nearest.parent
+        core._safe_path(nearest, directory=core._fs(nearest).is_dir(), local=True)
         if not core._fs(path).exists():
             # Orphan original files are valuable too. They require recovery.
             originals = path.parent / "originals"
@@ -163,8 +175,11 @@ class ArchiveSync:
             packs[pack_id] = await self._cached_object(pack_id, "pack")
         version, destination = self.library.new_version()
         active = self.library.active_db(self.state)
+        cached_roots = ()
+        if core._fs(active.parent).exists():
+            cached_roots = (core._safe_path(active.parent, directory=True, local=True),)
         restored = await self._cpu(codec.restore_library, snapshot, self.secret, destination,
-                                   packs, cached_roots=(active.parent,), **self._options())
+                                   packs, cached_roots=cached_roots, **self._options())
         if restored["manifest"] != manifest:
             raise ArchiveSyncError("가져온 보관함의 검증 결과가 일치하지 않습니다.")
         await self._cpu(self.library.save_manifest, head["head_object"], manifest)
@@ -215,6 +230,7 @@ class ArchiveSync:
         self._conflict_head, self._conflict_manifest = head, manifest
         self._show("conflict", "두 PC의 자료가 달라요. 두 판본을 모두 보존했습니다. 사용할 판본을 선택해 주세요.",
                    conflict=True)
+        self._choice_error = False
         self._choice.clear()
         while not self._choice.is_set():
             self._check()
@@ -223,6 +239,8 @@ class ArchiveSync:
             except TimeoutError:
                 pass
         self._check()
+        if self._choice_error:
+            raise ArchiveSyncError("선택한 보관함을 게시하지 못했어요. 두 판본과 미완 작업을 보존했습니다. 다시 열어 이어 주세요.")
 
     async def resolve_conflict(self, choice):
         if (choice not in {"remote", "local"} or self._choice_busy
@@ -238,7 +256,11 @@ class ArchiveSync:
                 self._adopt(head, active=self.state["conflict"]["version"])
             else:
                 self._show("preparing", "이 PC 판본을 새 최신본으로 준비하고 있어요.")
-                job, result = await self._build(self._conflict_manifest)
+                # The user selected the entire local version. First-acquisition
+                # sidecars have fixed document names but can legitimately differ
+                # between versions; the remote copy remains in its staged version
+                # and immutable objects. Do not apply its bytes as merge rules.
+                job, result = await self._build(None)
                 # Advance only the base metadata, retaining this PC's active DB
                 # and both preserved versions before the new CAS publication.
                 self._adopt(head, phase="running")
@@ -248,6 +270,17 @@ class ArchiveSync:
                     self._adopt(head)
             self._conflict_head = self._conflict_manifest = None
             self._choice.set()
+        except BaseException:
+            if self.state["phase"] == "conflict":
+                self._show("conflict", "선택을 적용하지 못했어요. 두 판본은 보존되어 있습니다. 다시 선택하거나 앱을 종료해 주세요.",
+                           conflict=True)
+            else:
+                # A publication may have committed while its ACK was lost. Do
+                # not offer the old remote choice or discard the pending job.
+                self._choice_error = True
+                self._choice.set()
+                self._show("pending", "선택한 판본의 저장을 확인하지 못했어요. 이 PC에서 다시 열어 이어 주세요.")
+            raise
         finally:
             self._choice_busy = False
 

@@ -49,10 +49,13 @@ class OriginalStore:
                 os.fsync(handle.fileno())
             if hashlib.sha256(Path(temporary).read_bytes()).digest() != hashlib.sha256(content).digest():
                 raise OSError("Original write verification failed.")
-            # Hard-link publication is atomic and exclusive even between processes.
-            # Replacing an existing digest would violate the immutable-store contract.
+            # Both operations publish exclusively. Windows rename avoids leaving
+            # a second hard-link name behind if the process exits during publish.
             try:
-                os.link(temporary, io_path)
+                if os.name == "nt":
+                    os.rename(temporary, io_path)
+                else:
+                    os.link(temporary, io_path)
             except FileExistsError:
                 if io_path.read_bytes() != content:
                     raise OSError("Existing original differs from its content digest.")

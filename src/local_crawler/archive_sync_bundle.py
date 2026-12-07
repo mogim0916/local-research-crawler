@@ -77,10 +77,11 @@ def _report(value):
 def _originals_report(value, files):
     keys = {"existing_referenced", "missing_referenced", "invalid_reference_count",
             "size_mismatched_references", "unreferenced_documents"}
-    if (not isinstance(value, dict) or set(value) != keys
+    if (not isinstance(value, dict) or set(value) not in (keys, keys | {"unpublished_temporaries"})
             or type(value["invalid_reference_count"]) is not int
             or value["invalid_reference_count"] < 0):
         _fail()
+    core._reported_temporaries(value)
     for field in ("existing_referenced", "unreferenced_documents"):
         values = value[field]
         if (not isinstance(values, list) or any(not isinstance(name, str) for name in values)
@@ -253,7 +254,8 @@ def _authenticated(path, secret, work, budget, kind, kid, pack_id=None):
 def _validate_database(path, manifest, budget):
     database, references, invalid = core._database_report(path, budget)
     if (database != manifest["database"] or core._original_report(
-            manifest["files"], references, invalid) != manifest["originals"]):
+            manifest["files"], references, invalid,
+            temporaries=core._reported_temporaries(manifest["originals"])) != manifest["originals"]):
         _fail()
 
 
@@ -303,7 +305,9 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         db = work / "archive.db"
         core._snapshot(source, db, budget)
         database, references, invalid = core._database_report(db, budget)
-        current = core._inventory(source.parent / "originals", budget)
+        source_copies, temporaries = {}, []
+        current = core._inventory(source.parent / "originals", budget, work=work,
+                                  source_copies=source_copies, temporaries=temporaries)
         files = {name: dict(details) for name, details in (previous["files"].items() if previous else ())}
         new = {}
         for name, details in sorted(current.items()):
@@ -335,11 +339,18 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         files = dict(sorted(files.items()))
         manifest = {"format": _SNAPSHOT, "version": 1, "key_id": kid,
                     "database": database, "database_file": core._hash_file(db, budget),
-                    "originals": core._original_report(files, references, invalid), "files": files}
+                    "originals": core._original_report(files, references, invalid,
+                                                        temporaries=temporaries or None), "files": files}
         _manifest(manifest, kid, kind="snapshot")
         pack_ids = sorted({details["pack_id"] for details in files.values()})
-        if previous and all(manifest[field] == previous[field]
-                            for field in ("database", "files", "originals")):
+        # Source-only artifact diagnostics do not change the replicated archive.
+        # Keep returning the verified old manifest when no data changed.
+        material_originals = {key: value for key, value in manifest["originals"].items()
+                              if key != "unpublished_temporaries"}
+        previous_originals = {key: value for key, value in previous["originals"].items()
+                              if key != "unpublished_temporaries"} if previous else None
+        if (previous and all(manifest[field] == previous[field] for field in ("database", "files"))
+                and material_originals == previous_originals):
             return {"changed": False, "manifest": previous, "snapshot": None,
                     "packs": [], "pack_ids": pack_ids}
         generated = manifest["database_file"]["size"] + sum(item["size"] for item in new.values())
@@ -351,7 +362,7 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
                              "pack_id": pid, "entries": entries}
             _manifest(pack_manifest, kid, kind="pack")
             obj = _write_object(work, output, "pack", pid, entries,
-                                {name: source.parent / name for name in entries},
+                                {name: source_copies.get(name, source.parent / name) for name in entries},
                                 pack_manifest, secret, budget)
             published.append(obj["path"])
             objects.append(obj)
@@ -397,6 +408,13 @@ def _cached(name, details, roots, target, budget):
     for root in roots:
         source = root / name
         if not os.path.lexists(core._fs(source)):
+            continue
+        core._safe_path(source.parent, directory=True, local=True)
+        info = core._fs(source).lstat()
+        if (stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+                and info.st_nlink != 1):
+            # A cache is optional. Never read/prove a multiply linked cache
+            # entry: fetch this file from its authenticated pack instead.
             continue
         if core._hash_file(source, budget) != details:
             continue

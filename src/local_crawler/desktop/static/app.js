@@ -108,6 +108,7 @@ async function refreshStatus() {
     if(status.archive_sync){
       const sync=status.archive_sync;
       $("banners").append(node("p",sync.message||"보관함 상태를 확인하고 있습니다.","notice"));
+      if(Number.isInteger(sync.unpublished_original_count)&&sync.unpublished_original_count>0)$("banners").append(node("p",`수집 중 남은 미게시 임시 파일 ${sync.unpublished_original_count}개는 이 PC에 보존했어요. 보관함의 정상 원본과 구분하며 자동 삭제하거나 전송하지 않습니다.`,"notice"));
       if(Number.isFinite(sync.total)&&sync.total>0){const progress=node("progress");progress.max=sync.total;progress.value=sync.done||0;progress.setAttribute("aria-label","보관함 준비·저장 진행률");$("banners").append(progress,node("span",`${sync.done||0} / ${sync.total}`,"small"));}
       if(status.archive_error)$("banners").append(node("p",status.archive_error,"warning"));
       if(sync.conflict&&status.status==="preparing"){$("banners").append(node("p","두 보관함을 모두 보존했습니다. 사용할 자료를 선택하세요.","warning"));for(const [choice,label] of [["remote","원격 최신본으로 시작"],["local","이 PC 판본을 새 최신본으로 올리기"]])$("banners").append(button(label,async()=>{try{await api("archive_resolve",{choice});await refreshStatus();}catch(e){error(e.message);}}));}

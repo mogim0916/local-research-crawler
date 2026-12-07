@@ -23,7 +23,7 @@ archive 경로는 `X-LRC-Owner`, `X-LRC-Proof`, `X-LRC-Generation`을 받는다.
 Sites의 Vinext starter에서 다음 순서로 준비한다. 새 Site는 비공개 상태를 유지한다.
 
 1. 기존 Site ID를 확인하고 `scripts/prepare_lock_site.py --checkout ... --project-id ...`로 이 소스만 옮긴다. Sites의 `sites()` 빌드 통합과 소스 저장소 연결을 유지한다.
-2. 자동 보관함을 게시할 때 `.openai/hosting.json`의 `d1`은 `DB`, `r2`는 `BUCKET`을 사용한다. 이미 적용한 Drizzle migration·journal entry는 다시 쓰지 않는다. 바인딩 선언은 실제 provision·저장 성공의 증거가 아니다.
+2. helper는 `.openai/hosting.json`의 비어 있는 `d1`/`r2`를 `DB`/`BUCKET`으로 선언하고 다른 R2 바인딩은 쓰기 전에 거절한다. 두 선언이 이미 맞으면 설정 파일의 기존 bytes를 보존한다. 이미 적용한 Drizzle migration·journal entry는 다시 쓰지 않는다. 실제 provision·빌드·게시는 native Sites 흐름에서 수행하며, 바인딩 선언만으로 저장 성공을 판단하지 않는다.
 3. 첫 PC에서 앱 키를 생성해 DPAPI에 저장하고, 그 SHA-256만 `LRC_LOCK_API_KEY_SHA256`으로 native Sites 환경 변수 도구에 **secret** 설정한다. 앱 키 원문은 stdout·argv·소스·hosting.json·설치 ZIP에 넣지 않는다. Worker는 헤더 원문을 해시해 저장된 digest와 비교하며 digest 자체는 인증 수단이 아니다. 준비 호출이 중단되면 `--report-key-digest`로 같은 보호된 키의 digest만 다시 확인한다.
 4. Sites build/source helper로 검사·커밋·패키징한 정확한 소스를 비공개로 게시한다. 자격 증명은 메모리와 helper의 숨김 stdin만 사용한다.
 5. 실제 비공개 호스팅에서 인증 거절·두 기기 동시 획득·이전 세대 거절·반납을 따로 확인한다. 로컬 Wrangler 검사는 호스팅 인증 검사가 아니다.

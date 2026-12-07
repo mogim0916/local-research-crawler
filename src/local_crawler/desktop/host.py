@@ -252,7 +252,11 @@ class DesktopHost:
                 return {"status": "cancelling"}
             if set(body) != {"choice"} or body["choice"] not in {"remote", "local"}:
                 raise ProxyError("보관함 선택을 확인하세요.", 422)
-            await self.archive_sync.resolve_conflict(body["choice"])
+            from .archive_sync import ArchiveSyncError
+            try:
+                await self.archive_sync.resolve_conflict(body["choice"])
+            except ArchiveSyncError as exc:
+                raise ProxyError(str(exc), 409) from None
             return {"status": "preparing"}
         if operation == "connection_export" and self.connection_action:
             return await self.connection_action(operation, body)

@@ -47,6 +47,10 @@ _ORIGINAL = re.compile(
     r"originals/([0-9a-f]{2})/([0-9a-f]{64})\.(pdf|docx|epub)"
     r"(?:\.json|\.capture-([0-9a-f]{64})\.json)?"
 )
+_ORIGINAL_TEMP = re.compile(r"originals/[0-9a-f]{2}/\.original-[a-z0-9_]{8}")
+_MAX_TEMPORARIES = 1024
+_ORIGINAL_REPORT_KEYS = {"existing_referenced", "missing_referenced", "invalid_reference_count",
+                         "size_mismatched_references", "unreferenced_documents"}
 _NEWS_COLUMNS = {
     "news_items": ("outlet_id", "item_key", "url", "guid", "title", "summary",
                    "published_at", "published_ts", "date_source", "first_seen_at",
@@ -147,6 +151,11 @@ class _Budget:
             raise BundleError("Insufficient free disk space for archive operation.")
         if phase and self.progress:
             self.progress({"phase": phase})
+
+    def report(self, phase, done, total):
+        self.check()
+        if self.progress:
+            self.progress({"phase": phase, "done": done, "total": total})
 
 
 def _preflight(budget, demands):
@@ -486,7 +495,94 @@ def _valid_name(name):
     return bool(match and match[1] == match[2][:2])
 
 
-def _inventory(root, budget):
+def _original_entry(path):
+    info = _fs(path).lstat()
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+            or info.st_size > _MAX_TOTAL or info.st_nlink < 1):
+        raise BundleError("Original store contains a nonregular, linked or oversized artifact.")
+    return info
+
+
+def _alias_identity(info):
+    # Windows stat/fstat disagree on the legacy st_ctime interpretation. Device,
+    # file ID, size, last-write time and total link count are comparable on both.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_nlink)
+
+
+def _copy_original_alias(path, temporary, info, work, budget):
+    """Read only an exact, fully accounted two-name legacy publication inode.
+
+    This exception is confined to export's private copy. The normal file reader
+    continues to reject every multiply linked file, including the source here.
+    """
+    identity = _alias_identity(info)
+    if info.st_nlink != 2 or not info.st_ino or path.parent != temporary.parent:
+        raise BundleError("Unsupported original hard links; recovery is required.")
+
+    def verify(opened=None):
+        _safe_path(path.parent, directory=True, local=True)
+        if (any(_alias_identity(_original_entry(alias)) != identity for alias in (path, temporary))
+                or (opened is not None and _alias_identity(os.fstat(opened)) != identity)):
+            raise BundleError("Original publication aliases changed during export.")
+
+    verify()
+    budget.check(work, info.st_size, "recover_original")
+    descriptor = os.open(_fs(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_BINARY", 0))
+    copy = None
+    try:
+        verify(descriptor)
+        output, filename = tempfile.mkstemp(prefix=".original-copy-", dir=_fs(work))
+        copy = _normal(filename)
+        digest, size = hashlib.sha256(), 0
+        with os.fdopen(descriptor, "rb", closefd=False) as incoming, os.fdopen(output, "wb") as outgoing:
+            while chunk := incoming.read(_CHUNK):
+                budget.check(work)
+                size += len(chunk)
+                if size > info.st_size:
+                    raise BundleError("Original publication aliases changed during export.")
+                digest.update(chunk)
+                outgoing.write(chunk)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        verify(descriptor)
+        if size != info.st_size:
+            raise BundleError("Original publication aliases changed during export.")
+        return copy, {"size": size, "sha256": digest.hexdigest()}
+    except BaseException:
+        if copy is not None:
+            _fs(copy).unlink(missing_ok=True)
+        raise
+    finally:
+        os.close(descriptor)
+
+
+def _validate_temporaries(value):
+    if not isinstance(value, list) or len(value) > _MAX_TEMPORARIES:
+        raise BundleError(_FAILURE)
+    names = []
+    for item in value:
+        if (not isinstance(item, dict) or set(item) != {"name", "size", "nlink"}
+                or not isinstance(item["name"], str) or not _ORIGINAL_TEMP.fullmatch(item["name"])
+                or type(item["size"]) is not int or not 0 <= item["size"] <= _MAX_TOTAL
+                or type(item["nlink"]) is not int or not 1 <= item["nlink"] <= _MAX_FILES):
+            raise BundleError(_FAILURE)
+        names.append(item["name"])
+    if names != sorted(set(names)):
+        raise BundleError(_FAILURE)
+    return value
+
+
+def _reported_temporaries(report):
+    if not isinstance(report, dict) or set(report) not in (
+            _ORIGINAL_REPORT_KEYS, _ORIGINAL_REPORT_KEYS | {"unpublished_temporaries"}):
+        raise BundleError(_FAILURE)
+    if "unpublished_temporaries" in report:
+        return _validate_temporaries(report["unpublished_temporaries"])
+    return None
+
+
+def _inventory(root, budget, *, work=None, source_copies=None, temporaries=None):
     result, total = {}, 0
     if not os.path.lexists(_fs(root)):
         return result
@@ -497,26 +593,57 @@ def _inventory(root, budget):
             if not re.fullmatch(r"[0-9a-f]{2}", shard.name):
                 raise BundleError("Unknown data in originals; export refused without discarding it.")
             shard_path = _safe_path(_normal(shard.path), directory=True)
+            canonical, artifacts, aliases = {}, {}, {}
             with os.scandir(_fs(shard_path)) as entries:
                 for entry in entries:
+                    budget.check()
                     name = f"originals/{shard.name}/{entry.name}"
-                    if not _valid_name(name):
+                    if not _valid_name(name) and not _ORIGINAL_TEMP.fullmatch(name):
                         raise BundleError("Unknown data in originals; export refused without discarding it.")
-                    details = _hash_file(_normal(entry.path), budget)
-                    total += details["size"]
-                    if total > _MAX_TOTAL:
-                        raise BundleError("Original store exceeds the 32 GiB limit.")
-                    match = _ORIGINAL.fullmatch(name)
-                    expected = match[4] or (match[2] if not name.endswith(".json") else None)
-                    if expected and details["sha256"] != expected:
-                        raise BundleError("Original document or capture content digest mismatch.")
-                    result[name] = details
-                    if len(result) > _MAX_FILES - 2:
+                    path = _normal(entry.path)
+                    info = _original_entry(path)
+                    aliases.setdefault((info.st_dev, info.st_ino), []).append(name)
+                    if _ORIGINAL_TEMP.fullmatch(name):
+                        if temporaries is None:
+                            raise BundleError("Unpublished original artifacts require an export report.")
+                        if len(temporaries) >= _MAX_TEMPORARIES:
+                            raise BundleError("Original temporary-artifact report limit exceeded.")
+                        # A filename does not prove process ownership. Never open
+                        # these unverified artifacts, or copy/delete their bytes.
+                        temporaries.append({"name": name, "size": info.st_size, "nlink": info.st_nlink})
+                        artifacts[name] = (path, info)
+                    else:
+                        canonical[name] = (path, info)
+                    if len(canonical) + len(result) > _MAX_FILES - 2:
                         raise BundleError("Archive file count limit exceeded.")
+            for name, (path, info) in canonical.items():
+                budget.check()
+                if info.st_nlink == 1:
+                    details = _hash_file(path, budget)
+                else:
+                    group = aliases[(info.st_dev, info.st_ino)]
+                    partner = [alias for alias in group if alias in artifacts]
+                    if (info.st_nlink != 2 or len(group) != 2 or len(partner) != 1
+                            or work is None or source_copies is None):
+                        raise BundleError("Unsupported original hard links; recovery is required.")
+                    copy, details = _copy_original_alias(path, artifacts[partner[0]][0], info, work, budget)
+                    source_copies[name] = copy
+                total += details["size"]
+                if total > _MAX_TOTAL:
+                    raise BundleError("Original store exceeds the 32 GiB limit.")
+                match = _ORIGINAL.fullmatch(name)
+                expected = match[4] or (match[2] if not name.endswith(".json") else None)
+                if expected and details["sha256"] != expected:
+                    raise BundleError("Original document or capture content digest mismatch.")
+                result[name] = details
+    if temporaries is not None:
+        temporaries.sort(key=lambda item: item["name"])
+        _validate_temporaries(temporaries)
+        budget.report("unpublished_temporaries", len(temporaries), len(temporaries))
     return result
 
 
-def _original_report(entries, references, invalid):
+def _original_report(entries, references, invalid, *, temporaries=None):
     existing, missing, inconsistent = [], [], []
     for name, size in sorted(references):
         if name not in entries:
@@ -527,9 +654,12 @@ def _original_report(entries, references, invalid):
             existing.append(name)
     documents = [name for name in entries if name.startswith("originals/")
                  and not name.endswith(".json")]
-    return {"existing_referenced": existing, "missing_referenced": missing,
-            "invalid_reference_count": invalid, "size_mismatched_references": inconsistent,
-            "unreferenced_documents": sorted(set(documents) - {name for name, _ in references})}
+    report = {"existing_referenced": existing, "missing_referenced": missing,
+              "invalid_reference_count": invalid, "size_mismatched_references": inconsistent,
+              "unreferenced_documents": sorted(set(documents) - {name for name, _ in references})}
+    if temporaries is not None:
+        report["unpublished_temporaries"] = _validate_temporaries(temporaries)
+    return report
 
 
 def _password_bytes(password):
@@ -621,19 +751,23 @@ def export_bundle(db_path: Path, output: Path, password: str, *, scratch_root: P
         snapshot = work / "archive.db"
         _snapshot(source, snapshot, budget)
         database, references, invalid = _database_report(snapshot, budget)
-        originals = _inventory(source.parent / "originals", budget)
+        source_copies, temporaries = {}, []
+        originals = _inventory(source.parent / "originals", budget, work=work,
+                               source_copies=source_copies, temporaries=temporaries)
         entries = {"archive.db": _hash_file(snapshot, budget), **originals}
         total = sum(item["size"] for item in entries.values())
         if total > _MAX_TOTAL:
             raise BundleError("Archive size limit exceeded.")
         manifest = {"format": "local-crawler-archive", "version": 1,
                     "bundle_id": secrets.token_hex(16), "entries": entries,
-                    "database": database, "originals": _original_report(entries, references, invalid)}
+                    "database": database, "originals": _original_report(
+                        entries, references, invalid, temporaries=temporaries or None)}
         if len(_json(manifest)) > _MAX_MANIFEST:
             raise BundleError("Archive manifest size limit exceeded.")
         _preflight(budget, [(scratch_root, total + _MAX_MANIFEST),
                             (target.parent, total + _MAX_MANIFEST)])
-        paths = {"archive.db": snapshot, **{name: source.parent / name for name in originals}}
+        paths = {"archive.db": snapshot,
+                 **{name: source_copies.get(name, source.parent / name) for name in originals}}
         encrypted = work / "encrypted.bundle"
         _write_zip(encrypted, entries, paths, manifest, password, budget)
         descriptor, name = tempfile.mkstemp(prefix=".lrc-encrypted-", dir=_fs(target.parent))
@@ -806,6 +940,7 @@ def _manifest(archive, budget):
                     or not isinstance(details["sha256"], str)
                     or not _HEX.fullmatch(details["sha256"])):
                 raise ValueError
+        _reported_temporaries(manifest["originals"])
     except (ValueError, TypeError, KeyError, RecursionError):
         raise BundleError(_FAILURE) from None
     return manifest, total
@@ -867,7 +1002,8 @@ def stage_bundle(bundle: Path, password: str, destination: Path, *, scratch_root
             raise BundleError(_FAILURE) from None
         database, references, invalid = _database_report(stage / "archive.db", budget)
         if database != manifest["database"] or _original_report(
-                manifest["entries"], references, invalid) != manifest["originals"]:
+                manifest["entries"], references, invalid,
+                temporaries=_reported_temporaries(manifest["originals"])) != manifest["originals"]:
             raise BundleError(_FAILURE)
         budget.check(scratch_root, phase="publish")
         _publish(stage, target)

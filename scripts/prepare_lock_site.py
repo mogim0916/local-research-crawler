@@ -69,6 +69,8 @@ def prepare(checkout: Path, project_id: str):
     if (not re.fullmatch(r"appgprj_[a-zA-Z0-9]+", project_id)
             or config.get("project_id") != project_id or config.get("d1") not in {None, "DB"}):
         raise ValueError("Site identity or database binding does not match the selected service")
+    if config.get("r2") not in (None, "BUCKET"):
+        raise ValueError("R2 binding does not match the selected archive service")
     if not (checkout / "vite.config.ts").is_file() or not (checkout / "worker/index.ts").is_file():
         raise ValueError("Use the supported Vinext starter with its Sites integration")
     source = Path(__file__).resolve().parents[1] / "services/pc-lock-coordinator"
@@ -106,8 +108,9 @@ def prepare(checkout: Path, project_id: str):
             if existing == content:
                 continue
         writes.append((target, content))
-    changed_hosting = config.get("d1") != "DB"
+    changed_hosting = config.get("d1") != "DB" or config.get("r2") != "BUCKET"
     config["d1"] = "DB"
+    config["r2"] = "BUCKET"
     for target, content in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + ".pending-" + secrets.token_hex(8))
@@ -119,9 +122,10 @@ def prepare(checkout: Path, project_id: str):
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
-    # Preserve project ID, R2 declarations, audience and every unrelated field.
+    # Only declare bindings. Native Sites still provisions/builds/publishes them.
+    # Preserve project ID, audience and every unrelated field.
     if not changed_hosting:
-        return {"project_id": project_id, "source_files": len(files), "d1": "DB", "published": False}
+        return {"project_id": project_id, "source_files": len(files), "d1": "DB", "r2": "BUCKET", "published": False}
     temporary = hosting.with_name("hosting.pending-" + secrets.token_hex(8))
     try:
         with temporary.open("x", encoding="utf-8") as stream:
@@ -131,7 +135,7 @@ def prepare(checkout: Path, project_id: str):
         os.replace(temporary, hosting)
     finally:
         temporary.unlink(missing_ok=True)
-    return {"project_id": project_id, "source_files": len(files), "d1": "DB", "published": False}
+    return {"project_id": project_id, "source_files": len(files), "d1": "DB", "r2": "BUCKET", "published": False}
 
 
 def main():

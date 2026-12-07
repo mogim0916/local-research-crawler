@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -472,3 +473,130 @@ async def test_deadline_stops_before_request(monkeypatch):
         with pytest.raises(ArchiveRemoteCancelled):
             await transport.library()
     assert seen == []
+
+
+async def test_actual_server_combined_conflict_is_explicit_rejection_not_ownership_loss():
+    seen, claim = [], dict(CLAIM)
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(409, json={"error": "not_owned_or_conflict"})
+
+    transport, client = remote(handler, lambda: dict(claim))
+    async with client:
+        with pytest.raises(ArchiveRemoteError) as captured:
+            await transport.commit(OBJECT, KEY_ID, 0, [])
+    assert type(captured.value) is ArchiveRemoteError
+    assert not isinstance(captured.value, (OwnershipLost, module.OwnershipResponseUnclear))
+    assert claim == CLAIM and len(seen) == 1
+    assert "not_owned_or_conflict" not in str(captured.value)
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"error":"unexpected-secret"}', b'{"error":"not_owned_or_conflict","extra":1}',
+    b'{"error":"not_owned_or_conflict","error":"not_owned_or_conflict"}',
+    b"not json", b"[]", b" " * (module.MAX_JSON + 1),
+], ids=["unknown", "extra", "duplicate", "invalid", "array", "oversized"])
+async def test_malformed_conflict_response_remains_unclear(raw):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(409, content=raw)
+
+    transport, client = remote(handler)
+    async with client:
+        with pytest.raises(module.OwnershipResponseUnclear) as captured:
+            await transport.commit(OBJECT, KEY_ID, 0, [])
+    assert "secret" not in str(captured.value) and len(seen) == 1
+
+
+@pytest.mark.parametrize("extra_free", [0, 12, 23], ids=["floor-only", "whole-only", "one-byte-short"])
+async def test_download_preflight_reserves_whole_plus_part_and_preserves_cache(
+        tmp_path, monkeypatch, extra_free):
+    data = b"ciphertext12"
+    assert len(data) == 12
+    service, claim, checks = Service(data, sealed=True), dict(CLAIM), []
+    keep = {tmp_path / ".lrc-transfer-other-call": b"existing ciphertext",
+            tmp_path / ".lrc-part-other-call": b"existing partial",
+            tmp_path / "claim.json": b'{"phase":"owned"}'}
+    for path, content in keep.items():
+        path.write_bytes(content)
+
+    def usage(path):
+        checks.append(path)
+        return SimpleNamespace(free=module.MIN_FREE_BYTES + extra_free)
+
+    def no_temp_creation(*args, **kwargs):
+        pytest.fail("A failed disk preflight must not create temporary files")
+
+    monkeypatch.setattr(module.shutil, "disk_usage", usage)
+    monkeypatch.setattr(module.tempfile, "mkstemp", no_temp_creation)
+    transport, client = remote(service, lambda: dict(claim))
+    async with client:
+        with pytest.raises(ArchiveRemoteError, match="여유 공간"):
+            await transport.download_object(OBJECT, tmp_path / "download")
+    assert checks == [module._fs(tmp_path)]
+    assert len(service.requests) == 1  # Metadata only: no part request on insufficient space.
+    assert not any("/parts/" in r.url.path for r in service.requests)
+    assert claim == CLAIM and set(tmp_path.iterdir()) == set(keep)
+    assert all(path.read_bytes() == content for path, content in keep.items())
+
+
+@pytest.mark.parametrize("phase", ["receive", "append", "publish"])
+async def test_download_stops_on_midflight_freefall_and_cleans_only_own_files(
+        tmp_path, monkeypatch, phase):
+    data = b"tiny opaque bytes"
+    service, claim = Service(data, sealed=True), dict(CLAIM)
+    available = {"free": module.MIN_FREE_BYTES + 2 * len(data)}
+    keep = {tmp_path / ".lrc-transfer-previous": b"old cache",
+            tmp_path / ".lrc-part-previous": b"old partial",
+            tmp_path / "claim.json": b'{"phase":"owned"}'}
+    for path, content in keep.items():
+        path.write_bytes(content)
+    checks = []
+
+    def usage(path):
+        checks.append(path)
+        return SimpleNamespace(free=available["free"])
+
+    def hook(request):
+        if phase == "receive" and "/parts/" in request.url.path:
+            available["free"] = module.MIN_FREE_BYTES - 1
+
+    service.hook = hook
+    monkeypatch.setattr(module.shutil, "disk_usage", usage)
+    transport, client = remote(service, lambda: dict(claim))
+    real_request = transport._request
+
+    async def request_with_competing_writer(*args, **kwargs):
+        value = await real_request(*args, **kwargs)
+        if phase == "append" and kwargs.get("expected_part") is not None:
+            assert kwargs["sink"].tell() == len(data)  # Verified part already received.
+            available["free"] = module.MIN_FREE_BYTES - 1
+        return value
+
+    def progress(_):
+        if phase == "publish":
+            available["free"] = module.MIN_FREE_BYTES - 1
+
+    monkeypatch.setattr(transport, "_request", request_with_competing_writer)
+    async with client:
+        with pytest.raises(ArchiveRemoteError, match="여유 공간"):
+            await transport.download_object(OBJECT, tmp_path / "download", progress=progress)
+    assert sum("/parts/" in r.url.path for r in service.requests) == 1
+    assert len(checks) >= 3 and all(path == module._fs(tmp_path) for path in checks)
+    assert claim == CLAIM and set(tmp_path.iterdir()) == set(keep)
+    assert all(path.read_bytes() == content for path, content in keep.items())
+
+
+async def test_download_exact_space_reservation_boundary_succeeds(tmp_path, monkeypatch):
+    data = b"tiny encrypted object"
+    service = Service(data, sealed=True)
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda _: SimpleNamespace(
+        free=module.MIN_FREE_BYTES + 2 * len(data)))
+    transport, client = remote(service)
+    async with client:
+        await transport.download_object(OBJECT, tmp_path / "download")
+    assert (tmp_path / "download").read_bytes() == data
+    assert len(list(tmp_path.iterdir())) == 1

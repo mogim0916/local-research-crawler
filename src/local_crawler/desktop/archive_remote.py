@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 
@@ -22,6 +23,7 @@ from .profile import ConnectionSettings
 PART_SIZE = 8 * 1024 * 1024
 MAX_SIZE = 32 * 1024 ** 3
 MAX_JSON = 1024 * 1024
+MIN_FREE_BYTES = 256 * 1024 * 1024
 _ROOT = "/api/v2/archive"
 _MESSAGE = "보관함 전송 응답 또는 암호문을 확인할 수 없습니다."
 
@@ -106,10 +108,12 @@ class _Budget:
         self.cancel, self.progress = cancel, progress
         self.deadline = time.monotonic() + 7200
 
-    def check(self):
+    def check(self, path=None, required=0):
         if ((self.cancel is not None and self.cancel.is_set())
                 or time.monotonic() >= self.deadline):
             raise ArchiveRemoteCancelled("보관함 전송이 취소되었거나 제한 시간이 지났습니다.")
+        if path is not None and shutil.disk_usage(_fs(path)).free < required + MIN_FREE_BYTES:
+            raise ArchiveRemoteError("보관함을 내려받을 디스크 여유 공간이 부족합니다.")
 
     def report(self, phase, done, total):
         self.check()
@@ -179,7 +183,7 @@ class ArchiveRemote:
         return value
 
     async def _request(self, method, suffix, budget, *, body=None, binary=None,
-                       part_hash=None, expected_part=None, sink=None):
+                       part_hash=None, expected_part=None, sink=None, disk_root=None):
         # Only internal suffixes, validated object IDs and integer indices reach this point.
         for attempt in range(4):  # Initial request plus at most three idempotent retries.
             budget.check()
@@ -189,12 +193,16 @@ class ArchiveRemote:
                 headers["Content-Type"] = "application/octet-stream"
             try:
                 result = await budget.wait(self._exchange(method, suffix, headers, body, binary,
-                                                         expected_part, sink))
+                                                         expected_part, sink, budget, disk_root))
                 status, value = result
                 if status in {401, 403}:
                     raise OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다.")
                 if status == 409 and value.get("error") == "not_owned":
                     raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
+                if status == 409 and value == {"error": "not_owned_or_conflict"}:
+                    # The server combines a failed fence and CAS/object conflicts; neither
+                    # an owned claim nor its loss can be inferred from this rejection.
+                    raise ArchiveRemoteError("보관함 저장 권한 또는 최신 판본 조건이 맞지 않아 요청이 거절됐습니다.")
                 if status == 429 or 500 <= status <= 599:
                     if attempt < 3:
                         await budget.wait(asyncio.sleep(.1 * (attempt + 1)))
@@ -209,7 +217,8 @@ class ArchiveRemote:
                 await budget.wait(asyncio.sleep(.1 * (attempt + 1)))
         raise _fail()
 
-    async def _exchange(self, method, suffix, headers, body, binary, expected_part, sink):
+    async def _exchange(self, method, suffix, headers, body, binary, expected_part, sink,
+                        budget, disk_root):
         timeout = 120 if binary is not None or expected_part is not None else 7
         async with asyncio.timeout(timeout):
             async with self._client.stream(method, self._origin + _ROOT + suffix,
@@ -219,13 +228,15 @@ class ArchiveRemote:
                 # Error bodies are untrusted and unnecessary, except the fenced 409 code.
                 if status in {401, 403, 429} or 300 <= status < 400 or status >= 500:
                     return status, {}
+                invalid = OwnershipResponseUnclear(_MESSAGE) if status == 409 else _fail()
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
-                    raise _fail()
+                    raise invalid
                 if status == 200 and expected_part is not None:
                     sink.seek(0)
                     sink.truncate()
                     digest, size = hashlib.sha256(), 0
                     async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
+                        budget.check(disk_root, required=len(chunk))
                         size += len(chunk)
                         if size > expected_part["size"]:
                             raise _fail()
@@ -238,8 +249,11 @@ class ArchiveRemote:
                 async for chunk in response.aiter_bytes(chunk_size=65536):
                     raw.extend(chunk)
                     if len(raw) > MAX_JSON:
-                        raise _fail()
-                return status, self._json(raw)
+                        raise invalid
+                try:
+                    return status, self._json(raw)
+                except ArchiveRemoteError:
+                    raise invalid from None
 
     async def library(self):
         value = await self._request("GET", "/library", _Budget())
@@ -345,20 +359,24 @@ class ArchiveRemote:
             obj = metadata["object"]
             if obj["state"] != "sealed":
                 raise _fail()
+            # Whole output and one part coexist on this same volume. Reserve both
+            # before creating any temporary files; callers' existing cache is untouched.
+            budget.check(destination.parent, obj["total_size"] + min(PART_SIZE, obj["total_size"]))
             descriptor, name = tempfile.mkstemp(prefix=".lrc-transfer-", dir=_fs(destination.parent))
             temporary = _normal(name)
             with os.fdopen(descriptor, "w+b") as output:
                 digest, done = hashlib.sha256(), 0
                 for part in metadata["parts"]:
+                    budget.check(destination.parent)
                     # A retry starts this single-part file from zero; the completed output is preserved.
                     descriptor, name = tempfile.mkstemp(prefix=".lrc-part-", dir=_fs(destination.parent))
                     part_file = _normal(name)
                     with os.fdopen(descriptor, "w+b") as sink:
                         await self._request("GET", f"/objects/{object_id}/parts/{part['idx']}", budget,
-                                            expected_part=part, sink=sink)
+                                            expected_part=part, sink=sink, disk_root=destination.parent)
                         sink.seek(0)
                         while chunk := sink.read(1024 * 1024):
-                            budget.check()
+                            budget.check(destination.parent, required=len(chunk))
                             digest.update(chunk)
                             output.write(chunk)
                             done += len(chunk)
@@ -370,7 +388,7 @@ class ArchiveRemote:
                     raise _fail()
                 output.flush()
                 os.fsync(output.fileno())
-            budget.check()
+            budget.check(destination.parent)
             _publish(temporary, destination)
             temporary = None
             return metadata

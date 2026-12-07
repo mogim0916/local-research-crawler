@@ -50,8 +50,9 @@ def test_only_allowlisted_service_source_is_copied(module, checkout):
     result = module.prepare(checkout, "appgprj_test123")
     assert result["published"] is False
     assert result["source_files"] == len(module.SITE_FILES) + len(module.CORE_FILES)
+    assert result["d1"] == "DB" and result["r2"] == "BUCKET"
     settings = json.loads((checkout / ".openai/hosting.json").read_text(encoding="utf-8"))
-    assert settings == {"project_id": "appgprj_test123", "d1": "DB", "r2": None, "capabilities": {}}
+    assert settings == {"project_id": "appgprj_test123", "d1": "DB", "r2": "BUCKET", "capabilities": {}}
     assert (checkout / "lib/lock/core.mjs").is_file()
     assert (checkout / "lib/lock/archive.mjs").is_file()
     assert (checkout / "lib/lock/archive-queries.json").is_file()
@@ -164,5 +165,37 @@ def test_existing_r2_binding_and_unrelated_hosting_fields_are_preserved(module, 
     config.update(d1="DB", r2="BUCKET", extra={"private": True})
     retained = json.dumps(config, separators=(",", ":")).encode()
     hosting.write_bytes(retained)
-    module.prepare(checkout, "appgprj_test123")
+    result = module.prepare(checkout, "appgprj_test123")
+    assert result["d1"] == "DB" and result["r2"] == "BUCKET"
     assert hosting.read_bytes() == retained
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_archive_binding_is_added_when_database_binding_already_exists(module, checkout, missing):
+    hosting = checkout / ".openai/hosting.json"
+    config = json.loads(hosting.read_bytes())
+    config.update(d1="DB", extra={"private": True})
+    if missing:
+        config.pop("r2")
+    hosting.write_text(json.dumps(config), encoding="utf-8")
+    result = module.prepare(checkout, "appgprj_test123")
+    assert result["r2"] == "BUCKET" and result["published"] is False
+    assert json.loads(hosting.read_bytes()) == {**config, "r2": "BUCKET"}
+
+
+@pytest.mark.parametrize("foreign", ["OTHER", "", {}, [], 1, True])
+def test_foreign_r2_is_rejected_read_only_with_zero_mutations(module, checkout, foreign):
+    hosting = checkout / ".openai/hosting.json"
+    config = json.loads(hosting.read_bytes())
+    config["r2"] = foreign
+    hosting.write_text(json.dumps(config), encoding="utf-8")
+    page = checkout / "app/page.tsx"
+    page.parent.mkdir()
+    page.write_bytes(b"// retained page")
+    before = {path.relative_to(checkout): path.read_bytes() if path.is_file() else None
+              for path in checkout.rglob("*")}
+    with pytest.raises(ValueError, match="R2 binding"):
+        module.prepare(checkout, "appgprj_test123")
+    after = {path.relative_to(checkout): path.read_bytes() if path.is_file() else None
+             for path in checkout.rglob("*")}
+    assert after == before
