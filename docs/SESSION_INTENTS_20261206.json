@@ -7,7 +7,10 @@
   "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
   "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
   "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
-  "final_intent_review": "pending_claude_r3_pr_delta",
+  "final_intent_review": {
+    "status": "not yet formally assigned after final product; deferred for U21",
+    "prior_progress_review": "preserved historical 20/4 snapshot, not final"
+  },
   "items": [
     {
       "ID": "I01",
@@ -158,7 +161,8 @@
         ],
         "assessment": "M1~M4 주요 사용자 흐름은 연결됐다. 크게 확장한다는 요청을 실행기·개발문서·장문/EPUB·연구흐름으로 구체화한 점은 사용자 세부 승인과 별개인 계획 결정이다.",
         "remaining": "주요흐름/진단보완/EPUB정량/수동GUI/최신CI까지확인. Claude R2closure·최종R3·PR·마지막delta를남겨전체완료판정아님."
-      }
+      },
+      "latest_workflow_overlay": "초기범위 두최종코드승인/CI79/PR8draft 도달; U21 확장범위 방식답변·개발·재검토·마지막recorder delta는 미완"
     },
     {
       "ID": "I05",
@@ -197,7 +201,8 @@
         ],
         "assessment": "재개R2최종보고서를읽어원P2다섯해소와신규보존P2한건의수정요청을구분했다. CLIexit0/is_errorfalse/54turn이지만최종decision은request_changes다.",
         "remaining": "root의R2b-P2-1재현/수정과P3-A구체재현·후속독립검토/R3/PR을추적. 기록자는구현하지않고새최종의도판정은요청때만."
-      }
+      },
+      "latest_workflow_overlay": "초기범위 두최종코드승인/CI79/PR8draft 도달; U21 확장범위 방식답변·개발·재검토·마지막recorder delta는 미완"
     },
     {
       "ID": "I06",
@@ -861,7 +866,8 @@
         ],
         "assessment": "새확장의독립재검토후PR이라는인계요청은아직완료되지않았다. 현재과정은사용자가택한Claude대기를따른다.",
         "remaining": "원래5P2close와신규1open을분리. 신규보존문제수정·재검토승인/R3/PR/마지막delta미완. request_changes를approve로표시하지않음."
-      }
+      },
+      "latest_workflow_overlay": "초기범위 두최종코드승인/CI79/PR8draft 도달; U21 확장범위 방식답변·개발·재검토·마지막recorder delta는 미완"
     },
     {
       "ID": "I22",
@@ -938,7 +944,8 @@
         ],
         "assessment": "사용자새원문에따라Session recorder를계속가동한다. 단계완료는send_message로보고하고대기는60초이하,새명시근거/공개발화가있을때만추가한다. 제품구현/검사/Git/운영secret접근없음.",
         "remaining": "구현·Claude코드검토·PR마무리후root가명시요청할때만진짜최종검토수행. 지금은진행중대조를보존하고기록누적만계속."
-      }
+      },
+      "latest_workflow_overlay": "초기범위 두최종코드승인/CI79/PR8draft 도달; U21 확장범위 방식답변·개발·재검토·마지막recorder delta는 미완"
     },
     {
       "ID": "I24",
@@ -978,12 +985,13 @@
       }
     }
   ],
-  "latest_milestone": "fresh Claude approve / Astra ASF-1·2 request_changes → root4f5b099 fix +2820 full +new live docs pass; CI77 Windows/reviews/PR pending",
+  "latest_milestone": "exact73a3CI93allOSpass/privateSitepublished/actualAPI10pass/primaryprofile+programstage only; user normalstop reply pending; no operationalhandoff or finalaudit",
   "public_snapshot_counts": {
-    "messages": 158,
-    "users": 19,
-    "assistants": 139,
-    "snapshot": 16
+    "messages": 232,
+    "users": 27,
+    "assistants": 205,
+    "snapshot": 31,
+    "turns": 7
   },
   "record_file": "docs/SESSION_RECORD_20261206.md",
   "checklist_file": "docs/SESSION_INTENTS_20261206.json",
@@ -991,17 +999,18 @@
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
     "tmp/web-app-expansion-20261206/handoff/session-visible-messages.md"
   ],
-  "latest_known_source_head": "4f5b099f158c35a1e2326601d03b74413c306765",
+  "latest_known_source_head": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
   "tracked_record_freeze": {
     "active": true,
-    "head": "4f5b099f158c35a1e2326601d03b74413c306765",
-    "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "product_source_head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
     "files": [
       "docs/SESSION_RECORD_20261206.md",
       "docs/SESSION_INTENTS_20261206.json",
       "docs/benchmarks/web-app-intent-review-20261206.md"
     ],
-    "rule": "root requested re-review freeze after this update; tmp only until thaw"
+    "reason": "root5docs checkpointcommit temporaryfreeze; resume only upon root notice",
+    "Git_mutations_by_recorder": false
   },
   "claude_resume_instruction": {
     "date": "2026-12-06",
@@ -1229,8 +1238,8 @@
       "recorder_executed": false
     }
   },
-  "recording_snapshot_frozen_for_handoff": true,
-  "latest_repository_head": "4f5b099f158c35a1e2326601d03b74413c306765",
+  "recording_snapshot_frozen_for_handoff": false,
+  "latest_repository_head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
   "recorder_active_instruction": {
     "user_quote_number": 19,
     "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
@@ -1256,7 +1265,7 @@
       }
     ],
     "same_packet": "code + Session recorder records",
-    "status": "both_fresh_verdicts_received_ASF_fixes_pending_recheck"
+    "status": "initial_scope_both_fresh_reports_and_final_followups_completed"
   },
   "public_record_freeze": {
     "base_files": [
@@ -1276,7 +1285,8 @@
     "intermediate_reviewer_comments_or_verdicts_not_exchanged": true,
     "frozen_149_archived": true,
     "merged_after_both_final_reviews": true,
-    "merged_message_count": 158
+    "merged_message_count": 170,
+    "frozen_158_archived": true
   },
   "fresh_final_review_execution": {
     "reviewed_head": "66001f3826860b2c5c3d3d6159c8afe353c00264",
@@ -1354,5 +1364,1218 @@
       "provenance": "root connector report"
     },
     "review_status": "pending both same-reviewer rechecks"
+  },
+  "fix_confirmation_review": {
+    "head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "product": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "status": "active_both_followup_reviewers",
+    "initial_nohistory_reports_preserved": true,
+    "completed_initial_reports_now_shared_for_followup": true,
+    "packet_template_correction_before_launch": true,
+    "full_checks": "r3-final/astra-fixed-checks/checks.json",
+    "configured_secret_scan_root_report": {
+      "files": 343,
+      "configured_values": 4,
+      "hits": 0
+    },
+    "tracked_frozen": true,
+    "public_base_frozen": 158
+  },
+  "latest_verified_ci": {
+    "number": 93,
+    "run_id": 47643483835,
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "both_os_all_steps": "success root connector",
+    "windows": "3138pass43skip4warnings188.99s",
+    "ubuntu": "3111pass70skip4warnings78.41s",
+    "Node": 11,
+    "transports": 21,
+    "desktop": "pass",
+    "wheel_and_cleanvenv": "pass"
+  },
+  "pending_document_ci": {
+    "number": 78,
+    "run_id": 47614476039,
+    "head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "status": "in_progress_root_report"
+  },
+  "fix_confirmation_outcome": {
+    "repository_head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "product": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "claude": {
+      "decision": "approve",
+      "ASF_1": "closed",
+      "ASF_2": "closed",
+      "P1": 0,
+      "P2": 0,
+      "turns": 44
+    },
+    "astra": {
+      "decision": "approve",
+      "ASF_1": "closed",
+      "ASF_2": "closed",
+      "P1": 0,
+      "P2": 0
+    },
+    "not_new_nohistory_review": true
+  },
+  "canonical_p3_followup": {
+    "status": "root f38c01b fixed; full suite/CI79/both reviewer delta pending",
+    "source_read": "devdocs.py:574-584",
+    "scope_contract": "reject out-of-scope final; fallback response-only canonical to in-scope final; stored original unchanged",
+    "initial": "2 fail/13 pass/0.67s",
+    "fixed_targeted": "80 pass/1 warning/3.17s",
+    "ruff": "root reported pass",
+    "old_expectation": "preserved Git4f5 tests",
+    "evidence": "r3-final/cache-scope-reproduction/canonical-{initial,fixed}.txt"
+  },
+  "record_correction_pending": {
+    "id": "P3-R2-1",
+    "status": "corrected after thaw",
+    "current_product_source_head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "historical_value_preserved": true
+  },
+  "latest_product_source_head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+  "canonical_final_checks": {
+    "artifact": "r3-final/canonical-final-checks/checks.json",
+    "head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "pytest": "2820 pass/2 skip/4 warnings/109.12s",
+    "all_exit_codes": 0,
+    "source_files_unchanged": 283
+  },
+  "canonical_final_delta_review": {
+    "status": "both_same_reviewers_active",
+    "packet": "r3-final/fresh-review-round3/",
+    "head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "tracked_frozen": 341,
+    "CI79": {
+      "run_id": 47615183985,
+      "status": "in progress root report"
+    }
+  },
+  "canonical_final_delta_status": {
+    "claude": "approve/24turn/ASF1·2closed/canonical P3 resolved/noP1P2; original read",
+    "astra": "approve/ASF1·2closed/canonical P3 resolved/noP1P2; original read",
+    "repository_head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "tracked_frozen": false
+  },
+  "final_record_cleanup_pending": [
+    "readability spacing only; preserve quotes/numbers/corrections",
+    "active freeze current product SHA f38; preserve historical freeze",
+    "qualify historical pending statements by milestone"
+  ],
+  "freeze_history": [
+    {
+      "active": true,
+      "head": "4f5b099f158c35a1e2326601d03b74413c306765",
+      "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+      "files": [
+        "docs/SESSION_RECORD_20261206.md",
+        "docs/SESSION_INTENTS_20261206.json",
+        "docs/benchmarks/web-app-intent-review-20261206.md"
+      ],
+      "rule": "root requested re-review freeze after this update; tmp only until thaw",
+      "note": "historical active freeze carried stale product4760; corrected after thaw, see P3-R2-1"
+    }
+  ],
+  "pr": {
+    "number": 8,
+    "url": "https://github.com/mogim0916/local-research-crawler/pull/8",
+    "state": "open",
+    "draft": true,
+    "merged": false,
+    "head": "f38c01b",
+    "base": "ad4287e",
+    "evidence": "r3-final/pr-create.json",
+    "attach": "root reports chat attached"
+  },
+  "scope_extension": {
+    "user_quote_number": 21,
+    "user_text": "패치 끝내기 전에, 다른 컴퓨터에서도 서버를 웹 앱으로 열 수 있게 해줄래?",
+    "api_verified": true,
+    "status": "selected plan completed and F1 corrected; implemented4dda; exactnewfull/build09/rechecks and actualservice gates pending",
+    "options_root_asked": [
+      "independent Windows install with local server+web UI",
+      "remote browser to current PC server",
+      "both"
+    ],
+    "selected_option": "independent Windows install with each-PC local backend and browser UI",
+    "final_recorder_intent_review": "deferred until added scope implementation/reviews",
+    "operating_protection": "preserved",
+    "user_quotes": [
+      {
+        "number": 21,
+        "text": "패치 끝내기 전에, 다른 컴퓨터에서도 서버를 웹 앱으로 열 수 있게 해줄래?"
+      },
+      {
+        "number": 22,
+        "selected_answer": "다른 Windows PC에도 앱을 설치해 그 PC의 서버와 화면을 함께 실행",
+        "structured_choice_reply": true
+      },
+      {
+        "number": 23,
+        "text": "근데 서버를 열면 플러그인이 사용될 수 있는 방식이니까, 한 번에 한 컴퓨터에서만 열도록 설정해야 할 것 같아."
+      },
+      {
+        "number": 24,
+        "text": "난 웹 앱을 열면 자동으로 해당 컴퓨터에서 powershell에서 켜지는 서버가 열리는 방식을 생각했어."
+      }
+    ],
+    "single_PC_plugin_connection_required": true,
+    "single_PC_requirement_cancelled": false,
+    "remote_UI_selected": false,
+    "root_proposed_behavior": "if other PC owns shared plugin connection reject new start and preserve existing connection",
+    "cross_machine_exclusion_implemented": false,
+    "tunnel_autostart_currently_configured": false,
+    "user_quote_25": {
+      "selected_answer": "공유 잠금도 추가해 한 대만 자동 허용",
+      "api_verified": true
+    },
+    "automatic_global_shared_lock_required": true,
+    "manual_stop_start_alternative_selected": false,
+    "planner_root_report": {
+      "model": "Claude Opus5.5",
+      "effort": "xhigh",
+      "context": "1M",
+      "fresh": true,
+      "session": 90207
+    },
+    "tunnel_research": "windows-portable/tunnel-exclusivity-report.md/json; public v0.0.21 contracts, no operating API; not independent network verification by recorder",
+    "isolated_build_root_report": "new build-venv pinned requirements + PyInstaller6.22.3 installing; operating venv/env/DB untouched",
+    "actual_shared_service": {
+      "candidate": "new owner-private unpublished Sites candidate",
+      "host_auth_finalized": false,
+      "published": false,
+      "credentials_recorded": false,
+      "access_token_not_read_or_saved_by_recorder": true
+    },
+    "new_scope_review_complete": false,
+    "selection_changed": false,
+    "status_questions": [
+      {
+        "quote": 27,
+        "text": "무슨 일이야??",
+        "classification": "status question, not cancellation"
+      },
+      {
+        "quote": 28,
+        "text": "근데 뭐 그럼 공유 잠금 빼면 다른건 다 괜찮은거고?",
+        "classification": "status question, not sharedlock removal instruction"
+      }
+    ],
+    "root_option_explanation_not_user_selection": true
+  },
+  "quota_continuity_request": {
+    "user_quote_number": 26,
+    "user_text": "도중에 Claude가 한도에 부딪힐 수 있거든. 그 때 한도를 기다리는 동안 무엇을 할건지 계획을 세워둬. 넌 네 일에 집중하고, 서브에이전트 GPT 6 Astra, Max에게 해당 상황에 대한 계획 수립을 요청해줘. 그리고 그 상황에는 그 매뉴얼대로 작업하고.",
+    "api_verified": true,
+    "assigned_agent_root_report": {
+      "model": "GPT-6 Astra",
+      "effort": "Max",
+      "fork": "none",
+      "agent": "/root/claude_quota_playbook",
+      "only_owned_tracked": "docs/CLAUDE_LIMIT_CONTINUITY.md"
+    },
+    "status": "manual in progress; current Claude planner limit not confirmed; planner still active",
+    "does_not_replace_required_Claude_review": true,
+    "manual_status": "docs/CLAUDE_LIMIT_CONTINUITY.md completed/read by recorder; root docs-only42cf0b5",
+    "current_limit_now_confirmed": false,
+    "historical_limit_confirmed": true,
+    "latest_quota_event_status": "successful planner resume+correction complete"
+  },
+  "current_quota": {
+    "confirmed": true,
+    "role": "planner selected mandatory shared-lock scope",
+    "actual_model": "claude-opus-5-5",
+    "turns": 17,
+    "exit_code": 1,
+    "is_error": true,
+    "result_type": "success",
+    "final_plan_produced": true,
+    "error_reset": "2026-12-06 18:50 Asia/Seoul",
+    "reset_utc": "2026-12-06T09:50:00Z",
+    "claude_session_uuid": "ebd3d2a6-745c-4e99-af72-30d16878c65a",
+    "exec_session_id": 40365,
+    "checkpoint": "windows-portable/quota-20261206-1850/checkpoint.json",
+    "source_file_count": 284,
+    "no_probe_calls_before_reset": true,
+    "same_uuid_resume_planned": true,
+    "not_background_schedule": true,
+    "resumed_at_utc": "2026-12-06T09:50:22.884044+00:00",
+    "resumed_at_KST": "2026-12-06 18:50:22",
+    "same_uuid_resumed": true,
+    "exec_session_id_after_resume": 88738,
+    "currently_waiting_for_reset": false,
+    "current_role_status": "planner completed40turn and1turn F1 correction; no current quota wait",
+    "actual_init_root_report": "claude-opus-5-5/ReadGlobGrep",
+    "final_metadata_received": true,
+    "event_kind": "historical17turn quota, then successful40turn resume and1turn correction",
+    "original_quota_final_plan_produced": false
+  },
+  "working_source_state": {
+    "last_committed_product": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "root_dirty": [
+      "src/local_crawler/desktop/identity.py",
+      "src/local_crawler/desktop/packaging.py",
+      "tests/test_desktop_packaging.py"
+    ],
+    "S1_checks": "root reports 40 pass/4 warnings/5.71s+Ruff",
+    "production_shared_coordinator_implemented": false
+  },
+  "current_preparation_commit": {
+    "head": "eebf591",
+    "status": "local not pushed; draft not new-scope approved",
+    "root_reported_changes": [
+      "frozen identity",
+      "coordinator SQL/core",
+      "Python ownership client",
+      "installation draft"
+    ],
+    "connected_to_app_or_tunnel_or_real_service": false
+  },
+  "new_scope_draft_checks": {
+    "sql_race_root_report": "2 pytest/0.74s; 12 independent SQLite connections exactly1owner",
+    "core_http_direct_log": "4 Node tests/140.7373ms",
+    "client_direct_log": "10 pytest/0.78s",
+    "ordering": {
+      "initial": "9 pass/0.20s; not failure reproduction",
+      "refined": "18 pass/0.68s",
+      "fixed": "18 pass/0.84s",
+      "intentional_mutant": "1 fail/8 deselected/0.17s; removed only local validity check",
+      "initial_mutation_setup_failure": "preserved; not counted as product reproduction",
+      "historical_source_replay": false
+    },
+    "installation_direct_log": "13 pytest/0.83s",
+    "ruff": "root reported pass",
+    "no_actual_packaged_EXE_or_multi_PC_or_service_guarantee": true
+  },
+  "quota_reconstruction_followup": {
+    "status": "exact receipt directly read;284sha match and source copies preserved",
+    "receipt_utc": "2026-12-06T06:29:46.031826+00:00",
+    "local_kst": "2026-12-06 15:29:46",
+    "initial_UTC_wording_corrected": true,
+    "artifact": "tmp/web-app-expansion-20261206/windows-portable/quota-20261206-1850/reconstruction-at-followup/reconstruction.json",
+    "different_tmp_roots_distinguished": true
+  },
+  "packaged_candidates": {
+    "candidate01": {
+      "source": "3979abe",
+      "files": 2251,
+      "build": "success",
+      "selftest": "failed missing docket/lua/progress_write.lua",
+      "original_preserved": true
+    },
+    "resource_probe01": {
+      "kind": "diagnostic copy with extra public resources not in original manifest",
+      "selftest": "18 checks/0network passed",
+      "is_release": false
+    },
+    "candidate02": {
+      "source": "816c03b",
+      "files": 2267,
+      "selftest": {
+        "exit_code": 0,
+        "seconds": 4.484,
+        "checks": 18,
+        "network_attempts": 0
+      },
+      "full_browser_cold_or_other_PC_test": false,
+      "path_audit": {
+        "artifact": "windows-portable/build-candidate-02/path-audit.json",
+        "status": "requires_review",
+        "embedded_modules": 4207,
+        "code_objects": 70368,
+        "known_secrets_checked": 0,
+        "build_path_pattern_count": 2,
+        "hits": [
+          "late dist-info direct_url.json"
+        ],
+        "values_not_reported": true
+      }
+    },
+    "candidate03": {
+      "source": "9626af7ade2ea6cfc5230cc3e0e4e26be818c766",
+      "release_id": "e6d7c0354eaa7204d9201436360da1645a1224aa6d7ba0361ee58a09bd639f8f",
+      "files": 2266,
+      "zip_sha256": "9e55b0715ee8b0c9b556afde736a76a4d8d3d3c82f1285952fc397ca76c6e351",
+      "build": "exit0",
+      "selftest": {
+        "exit": 0,
+        "checks": 18,
+        "utf8": 1,
+        "network_attempts": 0,
+        "seconds": 4.391,
+        "time_field": "elapsed_seconds"
+      },
+      "path_audit": {
+        "status": "passed",
+        "verified_files": 2266,
+        "embedded_modules": 4207,
+        "code_objects": 70368,
+        "known_secrets_checked": 0,
+        "patterns": 2,
+        "hits": []
+      },
+      "normal_entry": "root reports still fail closed",
+      "release_or_other_PC_or_real_service_completed": false
+    },
+    "candidate04": {
+      "source": "1a17e1c0a15076731560e113a0de40fa74ca3b32",
+      "release_id": "b48df7dd54b7957d19f4520cd44b49a78c945b8cc9a8e3f26ea38b844f79f77f",
+      "files": 2277,
+      "zip_sha256": "02f51cb3f51caa67289346352f7d18bbad663f50f30456cf2d38d39edbe2fce1",
+      "selftest": {
+        "exit": 0,
+        "elapsed_seconds": 5.093,
+        "checks": 23,
+        "utf8": 1,
+        "network_attempts": 0,
+        "activation_crypto": true,
+        "pinned_tunnel_integrity": true
+      },
+      "path_audit": {
+        "status": "passed",
+        "modules": 4216,
+        "code_objects": 70525,
+        "hits": 0,
+        "known_secrets_checked": 0
+      },
+      "actual_daemon_or_server_or_GUI_or_other_PC": false
+    },
+    "candidate05": {
+      "source": "e57183955913e5276e9bef85a97ca525218ae4ef",
+      "release_id": "86d1237d0bd48a7928b46485c8a23b1f96babb890d40873d34787afed1108fab",
+      "files": 2277,
+      "zip_sha256": "3be4e5a4d60c8476dd32b848ce4d1712ae7873b44f6fff03b6cba0b0e2b0f32e",
+      "frozen_selftest": {
+        "exit": 0,
+        "checks": 25,
+        "seconds": 5.422,
+        "UTF8": 1,
+        "network": 0
+      },
+      "privacy": {
+        "files": 2277,
+        "modules": 4216,
+        "code_objects": 70533,
+        "synthetic_exact_values_checked": 3,
+        "builduser_path_patterns": 2,
+        "hits": 0,
+        "operating_secrets_checked": false
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_PC": false,
+        "Korean_and_space_path": true,
+        "verified_files": 2277,
+        "real_COM_links": 3,
+        "repeat_install": "already_installed",
+        "EXE_checks": 25,
+        "seconds": 5.313,
+        "network": 0,
+        "synthetic_workspace_SHA_preserved": true,
+        "operating_paths_used": false,
+        "normal_managed_shared_connection_tested": false,
+        "PATH_System32_only": "root report"
+      }
+    },
+    "candidate06": {
+      "source": "07cc42b",
+      "project_install_exit": 1,
+      "error": "WinError32 locked local-crawler.exe; shared buildenvironment overlap",
+      "built_release": false
+    },
+    "candidate07": {
+      "source": "07cc42b7d2069f60986c8adfdea65ff6d6fe3c68",
+      "release_id": "bcd58b352ac76a0064113e20caabc495846c000d09ea1f36239adac9a7ad7df8",
+      "files": 2277,
+      "zip_sha256": "0e4f63d5814795d132f33cd26867ca5ce5fea73a5ec2a46c8539837f61f91083",
+      "project_install_exit": 0,
+      "PyInstaller_exit": 0,
+      "read_status": "receipt already complete during recorder direct read; root handoff said in progress",
+      "EXE_privacy_transport_checks": "not yet received",
+      "canaries": "3clearlysynthetic child-only; actualoperating keys0 root report"
+    },
+    "candidate08": {
+      "source": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+      "release_id": "0e520fc174ce69ba4af52ab0e64a285672a0ec3fc9e9073547dbfc441ae80288",
+      "files": 2277,
+      "zip_sha256": "038953604a7769f732c82d728d23644c047d1cd220adba2b272c333d19ae6a1c",
+      "install_and_build_exit": 0,
+      "actual_EXE": {
+        "checks": 25,
+        "seconds": 6.297,
+        "UTF8": 1,
+        "network_attempts": 0
+      },
+      "privacy": {
+        "modules": 4216,
+        "code_objects": 70537,
+        "synthetic_exact_values": 3,
+        "path_patterns": 2,
+        "hits": 0
+      },
+      "operating_secrets_checked": false,
+      "normal_actual_connection": false
+    },
+    "candidate09": {
+      "source": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+      "release_id": "036b86e04e6f04f4aedb44953266f2b9cd41f205534aea48bad85301d0666c39",
+      "files": 2277,
+      "zip_sha256": "66f7b53b47cfff39d49fbbbcefcf149351ec392e56a708289c39a8334906b43c",
+      "EXE_checks": 25,
+      "EXE_seconds": 5.703,
+      "UTF8": 1,
+      "network": 0,
+      "privacy": {
+        "modules": 4217,
+        "code_objects": 70575,
+        "synthetic_exact_values": 3,
+        "path_patterns": 2,
+        "hits": 0
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_physical_PC": false,
+        "real_COM_links": 4,
+        "repeat_install": "already_installed",
+        "checks": 25,
+        "seconds": 5.063,
+        "synthetic_workspace_preserved": true,
+        "normal_managed_connection": false
+      },
+      "before_latest_P3_07_patch": true
+    },
+    "candidate10": {
+      "source": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+      "release_id": "393c6599602441a97b5792f483b77f7d1e61497e8faf6191560b5ef60aafcc01",
+      "zip_sha256": "02a0733d09587997d136ba1ac1c2a9890a109c5fe82b4fa8133de64e4167c67f",
+      "files": 2277,
+      "build_exits": [
+        0,
+        0
+      ],
+      "EXE_checks": 25,
+      "EXE_seconds": 5.39,
+      "network": 0,
+      "privacy": {
+        "synthetic_only": true,
+        "known_values": 3,
+        "hits": 0
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_physical_PC": false,
+        "real_COM_links": 4,
+        "checks": 25,
+        "seconds": 5.125,
+        "UTF8": 1,
+        "network": 0,
+        "repeat": "already_installed",
+        "synthetic_workspace_preserved": true
+      },
+      "operating_install_modified": false,
+      "operating_environment_read": false,
+      "GUI_launched": false,
+      "normal_managed_connection_tested": false,
+      "source_paths_modified": false
+    }
+  },
+  "crypto_profile_draft_root_report": {
+    "agent": "/root/windows_profile_crypto",
+    "model": "GPT-6.1 Sol",
+    "effort": "High",
+    "files": [
+      "profile.py",
+      "test_desktop_profile.py"
+    ],
+    "scope": "synthetic DPAPI/AESGCM draft; no operating keys; root integration pending"
+  },
+  "new_scope_component_checks": {
+    "profile": {
+      "artifact": "windows-portable/profile-crypto/receipt.json",
+      "tests": "51pass1directory-symlink privilege skip/4.40s",
+      "source_explicit": true,
+      "synthetic_real_windows_DPAPI_ACL": true,
+      "real_junction_passed": true,
+      "initial": "wrong installed-wheel import collection1error0.25s; then src-first",
+      "security_approval": "pending",
+      "operational_access": false,
+      "network_calls": 0
+    },
+    "frozen_install": {
+      "artifact": "windows-portable/frozen-install/pytest-20261206-01.log",
+      "tests": "35pass3.99s",
+      "COM": "synthetic temporary paths only",
+      "ruff": "pass"
+    },
+    "owned_process": {
+      "artifact": "windows-portable/owned-process/verification.json",
+      "tests": "33pass0skip",
+      "source": "PYTHONPATH=src not installedwheel",
+      "limitations": "CreateProcess suspended→AssignJob not atomic; narrow suspended-root orphan window; no operating process touched",
+      "initial_assertion_corrected": "detached stdout character stream filetypes/visibility instead of None",
+      "ruff": "pass"
+    },
+    "managed_host": {
+      "artifact": "windows-portable/managed-host-tests.txt",
+      "tests": "14pass3warnings7.38s",
+      "tunnel": "fake",
+      "order": "claim→backend→tunnel→quiesce→release",
+      "real_service": false
+    },
+    "coordinator_site": {
+      "local_build": "complete; some route classifications unknown",
+      "schema": "0000_sudden_switch.sql schema-only root report",
+      "published": false
+    },
+    "overall": "draft integration; no actualservice/legacy handoff/newPC/Claude approval"
+  },
+  "new_scope_integrated_checks": {
+    "head": "1a17e1c0a15076731560e113a0de40fa74ca3b32",
+    "source_files": 335,
+    "local": "3019pass3skip4warnings130.55s",
+    "transports": "STDIO/HTTP21 passed",
+    "desktop": "passed",
+    "PR8": "root reports pushed and draft description updated",
+    "new_scope_approval": false
+  },
+  "latest_ci_attempt": {
+    "number": 93,
+    "run_id": 47643483835,
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "both_os_all_steps": "success root connector",
+    "windows": "3138pass43skip4warnings188.99s",
+    "ubuntu": "3111pass70skip4warnings78.41s",
+    "Node": 11,
+    "transports": 21,
+    "desktop": "pass",
+    "wheel_and_cleanvenv": "pass",
+    "status": "completed success"
+  },
+  "local_D1_attempts": {
+    "scope": "localWrangler+localD1 synthetic clients; not Sites-hosted auth",
+    "initial": "AssertionError after unauthorized check",
+    "diagnostic": "AssertionError after unauthorized check",
+    "final": "ReadTimeout",
+    "warm": "RuntimeError in diagnostic hook",
+    "logged": "ReadTimeout",
+    "routes": {
+      "status": "diagnostic_only",
+      "checks": [],
+      "observed": [
+        "GET unauthorized401",
+        "query404",
+        "wrong verify409",
+        "authorized status200"
+      ]
+    },
+    "matrix_passed": false,
+    "production_published": false,
+    "own_created_trees_stopped": true
+  },
+  "activation_extension_fix": {
+    "root_report": "export .lrc-activation changed to .lrc-activation.json to match setup filter",
+    "Node_handler_tests": 2,
+    "actual_GUI": false
+  },
+  "acl_test_only_commit": {
+    "head": "40dedf00fc254c9bcab15414fb75aff326845040",
+    "pushed": true,
+    "delta": "tests/test_desktop_profile.py only compared with335manifest",
+    "product_source_changed": false,
+    "evidence": "windows-portable/integration-checks-1a17e1c/after-acl-check-only-delta.json"
+  },
+  "keepalive_diagnostics": {
+    "scope": "localWrangler+localD1 synthetic only",
+    "original": "unauthorizedPOST401→sameconnectionGET8s timeout; close request→GET200/0.016s",
+    "body_cancel_force_dynamic": "still GET8.015s timeout",
+    "response_connection_close": "root reports proxy strips it; ineffective",
+    "bounded_discard": "under investigation",
+    "matrix_passed": false,
+    "receipts_preserved": true
+  },
+  "artifact_preservation_limitation": {
+    "root_error": true,
+    "initial_archive": "coordinator-local-pre-body-cancel.zip failed pre-1980 timestamp then next build proceeded",
+    "original_full_compiled_artifact_preserved": false,
+    "original_sources_4_and_HTTP_receipts_preserved": true,
+    "partial_archive_preserved": true,
+    "reconstruction_artifact": "windows-portable/coordinator-pre-cancel-reconstruction.json",
+    "reconstruction_sources_match": 4,
+    "reconstruction_dist_server_hash_matches": false,
+    "reconstruction_known_manifest_match": false,
+    "reconstructed_archive_is_original_or_byte_equivalent": false,
+    "reason": "newly rebuilt dist differs; original four source SHA retained",
+    "future_procedure": "strict_timestamps=False fullpublicZIP+testzip verification before mutation",
+    "latest_public_zip_root_report": "coordinator-close-rejected-public.zip63members/SHA48afc992… verified",
+    "research_and_operating_data_impacted": false
+  },
+  "e571_integration": {
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "frozen_files": 336,
+    "pytest": "3092pass3skip4warnings127.85s",
+    "candidate05_build": "built and offline selftest passed; not shipped/newscope approved",
+    "synthetic_values_recorded": false,
+    "source_selftest": "dummy services load Uvicorn backend/UI config; no socket/server/MCP success claim",
+    "ruff": "passed",
+    "node": "11pass",
+    "transports": "STDIO/HTTP21 passed",
+    "desktop": "passed"
+  },
+  "local_D1_digest_matrix": {
+    "artifact": "windows-portable/coordinator-local-worker-digest-auth-receipt.json",
+    "status": "passed",
+    "checks": [
+      "unauthenticated rejected",
+      "12concurrent exact1owner",
+      "origin/body/field boundaries",
+      "release→new generation and staleowner denied"
+    ],
+    "claim_http_counts": {
+      "200": 1,
+      "409": 11,
+      "503": 0
+    },
+    "generations": [
+      5,
+      6
+    ],
+    "own_trees_and_handles_stopped": true,
+    "production_published": false,
+    "actual_Sites_auth_verified": false
+  },
+  "provision_security_change": {
+    "root_commit": "6bb898f",
+    "worker_accepts": "SHA256 digest not raw app key",
+    "raw_key": "generated firstPC helper and DPAPI only",
+    "worker_checks_root_report": "115pass1skip",
+    "IPv6_test_CRLF_initial_failure": "preserved test setup issue",
+    "config_checks_direct_log": "64pass3warnings4.32s",
+    "Node_root_report": "11pass",
+    "actual_operating_provision": false
+  },
+  "long_path_followup": {
+    "root_commit": "71eca06",
+    "actual_candidate04_failure": "264char file copy",
+    "fix": "installation I/O extended path only",
+    "helper_root_report": "405char synthetic copy/verify41pass",
+    "root_integration_report": "53pass",
+    "partial_preserved": true,
+    "candidate05_real_relocation_pending": true
+  },
+  "startup_stop_followup": {
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "initial_direct_log": "3fail3warnings5.24s",
+    "fixed_direct_log": "47pass3warnings13.09s",
+    "behaviors_root_report": [
+      "managed duplicate launch waits100s",
+      "authenticated status/stop during startup",
+      "cancel tunnel readiness",
+      "manualcancel while saving prevents automatic server start"
+    ]
+  },
+  "pre_review_record_snapshot": {
+    "path": "tmp/web-app-expansion-20261206/windows-portable/pre-review-snapshot-e571839/",
+    "files": 3,
+    "manifest": "manifest.json",
+    "snapshot_immutable": true,
+    "live_originals_continue": true,
+    "final_intent_audit": false
+  },
+  "new_scope_fresh_Astra_review": {
+    "status": "initial final request_changes",
+    "agent": "/root/windows_fresh_astra_review",
+    "requested_model": "GPT-6 Astra",
+    "requested_effort": "Max",
+    "fork_turns": "none",
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "record_packet": "windows-portable/pre-review-snapshot-e571839/ immutable3copies",
+    "initial_verdict_not_shared_to_other_new_reviewer": true,
+    "does_not_close_Claude_selected_plan_or_real_connection_or_final_intent_gate": true,
+    "intermediate_finding": "stale old release can delete reclaimed same generation and admit B during A active request",
+    "findings": [
+      {
+        "id": "ASTRA-WIN-01",
+        "severity": "P1",
+        "issue": "stale release removes reclaimed same generation"
+      },
+      {
+        "id": "ASTRA-WIN-02",
+        "severity": "P2",
+        "issue": "401 claim state blocks GUI/helper credential repair"
+      },
+      {
+        "id": "ASTRA-WIN-03",
+        "severity": "P2",
+        "issue": "fetch continues after total discovery bytes exhausted"
+      }
+    ],
+    "own_executed_checks": {
+      "existing": "20pass3warnings5.10s",
+      "reproductions": "3fail1warning1.32s",
+      "generation_memory_analysis": "2pass0.10s"
+    },
+    "frozen_sources_matched": 336,
+    "frozen_record_copies_matched": 3,
+    "product_or_operating_state_not_edited": true
+  },
+  "current_source_freeze": {
+    "active": true,
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "files": 343,
+    "live_recorder_originals_continue": true
+  },
+  "validation_receipt": "windows-portable/integration-checks-e571839/validation-receipt.json",
+  "Claude_resume_preparation": {
+    "path": "windows-portable/claude-shared-resumed-1850/",
+    "prompt_and_time_guard_prepared": true,
+    "AST_checked": true,
+    "CLI_called": true,
+    "scheduled_reset_local": "2026-12-06 18:50 Asia/Seoul",
+    "actual_started_UTC": "2026-12-06T09:50:22.884044+00:00",
+    "not_quota_probe": true
+  },
+  "stale_release_reproduction": {
+    "severity_root_report": "P1 intermediate Astra finding",
+    "final_reviewer_decision": false,
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "root_artifacts": "windows-portable/root-stale-release-repro/{test_stale_release.py,pytest.txt,stale-release-evidence.json}",
+    "reviewer_original": "windows-portable/astra-independent-round1/test_stale_release.py",
+    "root_result": "1fail0.75s",
+    "recorder_read_only": true,
+    "real_components": [
+      "SharedOwnership",
+      "AdmissionGate",
+      "committed coordinator SQL"
+    ],
+    "environment": "inmemorySQLite+httpxMockTransport; no sockets/credentials/operating state/productwrites",
+    "trace": [
+      "A gen1 claim",
+      "release remote pending then client timeout",
+      "sameA gen1 reclaim",
+      "A request admitted",
+      "old release commits and clears slot",
+      "B gen2 admitted while A active"
+    ],
+    "simultaneous_admitted_requests": true,
+    "product_fixed": false,
+    "source_still_frozen": true,
+    "production_publishing_and_transition_deferred": true
+  },
+  "lost_PC_recovery_investigation": {
+    "root_report": "credential invalidation alone may not isolate stale client; explicit newcoordinator/D1 migration under public-source investigation",
+    "confirmed_implemented": false
+  },
+  "isolated_fix_worktree": {
+    "path": "tmp/wr-e571",
+    "original_e571_unchanged": false,
+    "bundle05_not_updated": true,
+    "logs_directly_read": {
+      "folder": "windows-portable/root-stale-release-repro/",
+      "before": "8fail1pass64deselected1warning2.33s",
+      "after": "171pass3warnings10.25s",
+      "extra": "2pass67deselected0.96s",
+      "repair_UI": "151pass1skip3warnings14.67s"
+    },
+    "ruff_JS": "root reports pass",
+    "budget_worker": {
+      "model": "GPT-6.1 Sol",
+      "effort": "High",
+      "agent": "windows_budget_fix",
+      "ownership": "worktree network.py/devdocs.py + dedicated tests only",
+      "initial": "11fail3pass",
+      "related": "246pass",
+      "final_pending": true
+    },
+    "actual_service_unchanged": true,
+    "head": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "frozen_files": 339,
+    "original_review_source_files_unchanged": 336,
+    "full": "3081pass45skip4warnings128.10s",
+    "ruff": "pass",
+    "core_Node": 9,
+    "UI_Node": 2,
+    "desktop": "passed",
+    "transports": "STDIO/HTTP21 passed after sequential build environment recovery",
+    "followup_root_report": "29pass2.69s/339sha match; final pending malformedLocation partial byte reproduction",
+    "malformed_fix": {
+      "before": "2fail19deselected1warning0.87s",
+      "after": "254pass1warning6s",
+      "log_folder": "repair-checks-07cc42b/",
+      "after_source_binding": "0d81 later source, not07cc despite folder name",
+      "change": "convert _chain URL ValueError into redacted CrawlerNetworkError for existing charge path"
+    },
+    "source_files_unchanged": 339,
+    "CI": "no current0d81CI receipt; do not reusee571CI87",
+    "review_Astra": "approve0d81 only; rootoriginale571notapplied",
+    "historical_original_e571_unchanged_until_FF": true,
+    "original_application_done": true,
+    "current_followups_pending": true,
+    "historical_original_application_and_reviews_pending": true
+  },
+  "public_raw_pre_new_scope_findings": {
+    "files": [
+      "session-visible-messages-frozen-206.md",
+      "session-visible-messages-frozen-206.jsonl"
+    ],
+    "count": 206,
+    "through_quote": 26,
+    "local_only": true,
+    "does_not_contain_newAstra_intermediate_or_final_findings": true
+  },
+  "build_environment_ordering_error": {
+    "root_acknowledged": true,
+    "non_operating_build_venv_only": true,
+    "overlap": "project install update + actual installed CLI smoke",
+    "candidate06": "project-install exit1 WinError32 local-crawler.exe locked",
+    "transport_smoke": "Installed CLI doctor failed",
+    "raw_failure_preserved": true,
+    "remediation": "finish all checks/minimalreview tests before sequential candidate07 build",
+    "operating_venv_changed": false
+  },
+  "fresh_Claude_independent_snapshot": {
+    "artifact": "windows-portable/fresh-claude-snapshot-receipt.json",
+    "source": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "source_files_verified": 336,
+    "frozen_records_verified": 3,
+    "first_Gitarchive_failed_raw_LF_CRLF_hash": true,
+    "failed_temp_preserved": "lrc-fresh-review-e571-2dobcin_",
+    "success_temp": "lrc-fresh-review-e571-c6ddfo9o",
+    "allowlisted_public_byte_copy": true,
+    "other_new_reviewer_reports_included": false,
+    "operating_data_credentials_copied": false,
+    "Claude_invoked": false
+  },
+  "new_scope_Astra_round2": {
+    "head": "07cc42b7d2069f60986c8adfdea65ff6d6fe3c68",
+    "verdict": "request_changes",
+    "WIN01": "closed",
+    "WIN02": "closed",
+    "WIN03": "original passes but adjacentP2 ASTRA-R2-01 remains",
+    "tests": "29pass2.69s+2fail0.75s",
+    "source_files": 339,
+    "original_root_unchanged": 336,
+    "malformed_trigger": "Location http://[; urljoin ValueError bypasses error byte accounting",
+    "observed": "3resource requests/18actual bytes/budget0"
+  },
+  "new_scope_Astra_round3": {
+    "status": "final approve",
+    "head": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "root_reported_checks": "28pass0.95s/339hashmatch/original336unchanged",
+    "budget_observation_root_report": {
+      "limit": 10,
+      "actual_bytes": 6,
+      "estimated_bytes": 4,
+      "third_resource_request_blocked": true
+    },
+    "no_final_approve_claim": true,
+    "WIN01": "closed maintained",
+    "WIN02": "closed maintained",
+    "WIN03": "closed",
+    "ASTRA_R2_01": "closed",
+    "new_P1_P2": 0,
+    "independent_checks": "28pass0fail1warning0.95s",
+    "hash_files": 339,
+    "original_e571_unchanged": 336,
+    "malformed_after_source_binding_correction": "254pass was dirty precommit evidence, not clean0d81 execution",
+    "actual_bytes": 6,
+    "estimated_bytes": 4,
+    "charged_bytes": 10,
+    "third_request_blocked": true,
+    "does_not_close_deployment_otherPC_Claude_or_final_recorder_gates": true
+  },
+  "new_scope_fresh_Claude_review": {
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "started_at_utc": "2026-12-06T09:52:23.516221+00:00",
+    "session_uuid": "244fb82d-8d10-4945-a1da-e59ecf3acee9",
+    "exec_session_id": 8976,
+    "resume": false,
+    "fresh_nohistory": true,
+    "requested_model": "claude-opus-5-5",
+    "effort": "xhigh",
+    "autocompact": "1M",
+    "process_local_only": true,
+    "global_settings_changed": false,
+    "source_files": 336,
+    "frozen_records": 3,
+    "other_new_reviewer_verdict_included": false,
+    "status": "completed request_changes on e571",
+    "actual_init_not_yet_received_by_recorder": false,
+    "final_metadata_received": true,
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "tools": [
+      "Glob",
+      "Grep",
+      "Read"
+    ],
+    "metadata_turns": 92,
+    "read_calls_root_report": 91,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true,
+    "source_hash_not_recomputed_by_Claude": true,
+    "P1": 0,
+    "P2": [
+      {
+        "id": "LRC-E571-P2-01",
+        "issue": "Windows session shutdown missing orderly release"
+      }
+    ],
+    "P3": [
+      "transient failure permanent termination",
+      "samegeneration stale release",
+      "syncedshortcut missing release",
+      "blocking notification",
+      "credentialrepair UI missing",
+      "holderlabel missing"
+    ],
+    "same_e571336_and_frozen_records3_as_Astra": true,
+    "initial_verdicts_not_shared_before_both_completed": true
+  },
+  "new_public_user_message_pending_parent_context": {
+    "count": 0,
+    "quotes27and28_api_verified": true,
+    "root_classification_recorded": true
+  },
+  "resumed_planner_outcome": {
+    "original_resume_turns": 40,
+    "original_resume_exit": 0,
+    "recheck_turns": 1,
+    "recheck_exit": 0,
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "original_F1": "mandatory P1 key_epoch-different-key recovery proposal",
+    "counterexample": "planner-f1-safety/test_key_epoch_proposal.py 1fail0.18s, in-memory proposedSQL not productSQL",
+    "failure": "old authorized worker overwrites new-key owner",
+    "recheck_artifact": "windows-portable/claude-plan-f1-recheck/plan.md",
+    "F1_withdrawn": true,
+    "mandatory_P1_removed": true,
+    "DDL_keyepoch_forcedrecovery_applied": false,
+    "current_nonexpiring_protocol_publication_per_plan": "allowed with documented permanentloss isolatedmigration and actualAPI tests pending",
+    "G0_service_access": "planner accepts Site-specific service access for owner dailyPC; actualauth/header/migration still pending",
+    "not_code_or_operating_approval": true
+  },
+  "source_transition": {
+    "from": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "worktree_approved_previous": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "now": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+    "mainroot_FF_applied": true,
+    "origin_pushed": true,
+    "root_worktree_source_bytes_match": 343,
+    "EOL_indexstat_false_modified_freeze_failures": 2,
+    "index_refresh_root_only": true,
+    "cached_diff_after_refresh": 0,
+    "substantive_source_change_from_EOL_refresh": false
+  },
+  "current_4dda_related_checks": {
+    "final47": "47pass4.95s",
+    "first": "112pass1skip3warnings21.37s",
+    "second": "59pass1skip3warnings14.39s",
+    "third": "1fail51pass3warnings8.76s; old test expected launch instead of4threpairaction",
+    "listener": "8pass3warnings5.42s",
+    "native_initial": "17pass1skip3.01s",
+    "native_bounded": "20pass1skip3.28s; nonWindowsguard skip",
+    "evidence": "windows-portable/session-shutdown-repair/root-*.txt and HANDOFF-bounded.md",
+    "actual_logoff_reboot": false,
+    "not_clean_4dda_fullsuite": true
+  },
+  "current_4dda_features_root_report": [
+    "F2/F5 transientverify vs definiteauthloss/repair",
+    "F3hiddenwindow boundedEND1.8s/rootcleanup1.5s",
+    "claimstartup cancellation and OS callback await interruption",
+    "async browser failure notification",
+    "missing-release clear guidance",
+    "4thStartMenu repair shortcut",
+    "pseudonymous PC label"
+  ],
+  "current_4dda_gates": {
+    "whole_suite": "exact730e3176 verifies same productbytes, notclean4dda run",
+    "build09": "EXE/privacy/relocation pass before latestrepairline",
+    "both_reviewer_followups": "730eapprove done; tinydelta pending",
+    "CI": "91Pythonpass/UI2fail; testfilterfix pendingCI",
+    "actual_Site_published": false,
+    "operating_transition": false,
+    "final_recorder_intent_audit": false
+  },
+  "F2_worker_constraint_violation": {
+    "artifact": "windows-portable/transient-ownership-repair/result.md",
+    "forbidden_installed_CLI_execution_count": 1,
+    "result": "instance proof mismatch",
+    "operating_resources_accessed": false,
+    "corrected_harness": "absolutePYTHONPATH sourcePython spawn only;21STDIO/loopbackHTTP passed; not installedCLI validation"
+  },
+  "pre_review_record_snapshot_current": {
+    "path": "tmp/web-app-expansion-20261206/windows-portable/pre-review-snapshot-4dda204/revision-2/",
+    "files": 3,
+    "manifest": "manifest.json",
+    "immutable_copies": true,
+    "live_originals_continue": true,
+    "final_audit": false,
+    "revision_reason": "correct carried active/awaiting metadata flags after direct final metadata read; first snapshot preserved"
+  },
+  "metadata_correction": {
+    "no_new_product_or_review_result": true,
+    "completed_flags_aligned_to_verified40turn_plan_92turn_review_1turn_correction": true,
+    "first_snapshot_preserved": true
+  },
+  "latest_committed_product_source": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+  "source_transition_730e": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "product_source_commit": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+    "source_files": 343,
+    "recorder_src_manifest_deltas_from4dda": 0,
+    "test_only_delta": "fake manager label and401 exception contract",
+    "CI89_test_failures_preserved": true
+  },
+  "new_scope_Astra_round4": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "decision": "approve",
+    "new_P1_P2": 0,
+    "independent_checks": "64pass1skip",
+    "source_hashes_matched": 343,
+    "record_snapshot_hashes_matched": 3,
+    "record_snapshot": "pre-review-snapshot-4dda204/revision-2/",
+    "actual_OS_or_operating_service_executed": false,
+    "prior_Astra_and_Claude7_closed": true
+  },
+  "new_scope_Claude_round2": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "decision": "approve",
+    "prior7": "closed",
+    "new_P1_P2": 0,
+    "new_nonblocking_P3": "P3-07 unconfiguredrepair rejects import",
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "turns": 27,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true
+  },
+  "latest_whole_suite": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "passed": 3176,
+    "skipped": 4,
+    "warnings": 4,
+    "seconds": 139.57,
+    "transports21": "pass",
+    "desktop": "pass"
+  },
+  "working_product_delta": {
+    "base_product": "4dda",
+    "path": "desktop/__main__.py",
+    "reason": "nonblockingP3-07 unconfiguredrepair",
+    "one_line": "repair=repair and connection is not None",
+    "root_initial_reproduction": "configured true/false:1pass1fail",
+    "regressions": "root reported pytest53/Node11/Ruff; Astraactualcrypto2pass1.85s",
+    "Astra_appendix": "approve/P3-07closed",
+    "new_commit_not_received": false,
+    "candidate10": "built+artifact validation passed",
+    "status": "committed and both rechecksclosed",
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a"
+  },
+  "new_scope_Astra_R4_appendix": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "decision": "approve",
+    "P3_07": "closed",
+    "new_P1_P2": 0,
+    "independent": "actualsyntheticDPAPI/encryptedactivation/SetupProxy import2states2pass1.85s; UI/backend/native mocked",
+    "sourcefiles": 343,
+    "claim_device_profile_preserved": true
+  },
+  "new_scope_Claude_round3": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "decision": "approve",
+    "P3_07": "closed",
+    "new_P1_P2": 0,
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "turns": 2,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true,
+    "same_fresh_reviewer_resume": true
+  },
+  "site_preparation": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "owner_native_root_report": {
+      "owners": 1,
+      "groups": 0,
+      "external": 0
+    },
+    "API_validation_profile": "separateDPAPI profile prepared; primaryunchanged; recorder did not read profile",
+    "raw_app_key_recorded": false,
+    "actual_digest_value_recorded": false,
+    "native_secret_revision_root_report": 1,
+    "source_prepared_public_files": 10,
+    "D1": "DB",
+    "published": true,
+    "actual_API_tested": true,
+    "operating_transition": false,
+    "build_package": "in progress root report",
+    "initial_prepare_attempts": "2byteguardrejectionsLFmigration/CRLFinput",
+    "preparation_sql_copy_only_newline_normalized": true,
+    "migration_existing_bytes_preserved": true,
+    "original_git_sql_sha": "78e13a9e6dc724872e91301472d402020022bc394324387aa08c78a79f39bba0",
+    "preserved_migration_sql_sha": "d66e06c8630bab05451e90ad3343aa725339e8e735209984422e241b0dcae5e9",
+    "original_and_preserved_hashes_not_equated": true,
+    "historical_preparation_was_unpublished": true,
+    "production_url": "https://research-crawler-pc-lock-20261206.mogim0916.chatgpt.site",
+    "site_source_commit": "92fc3e7b42b622c6ab16eab8560d966bf40b9254",
+    "env_revision": 1,
+    "groups": 0,
+    "external": 0,
+    "owner_count_root_report": 1
+  },
+  "current_product_gates": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "both_code_reviewer_tiny_delta": "approve",
+    "artifact10": "offline/samePC scope passed",
+    "CI93": "bothOSallsteps success",
+    "actual_Site_published": true,
+    "actual_API": "10checks passed",
+    "primary_profile_prepared": true,
+    "execution_ownership_granted": false,
+    "old_manual_stop_reply_pending": true,
+    "operating_transition": false,
+    "final_recorder_intent_audit": false
+  },
+  "hosted_API_validation": {
+    "artifact": "windows-portable/hosted-api-20261206-01.json",
+    "status": "passed",
+    "checks": 10,
+    "root_observations": [
+      "401/401/401",
+      "foreign403",
+      "logical2:1owned1busy",
+      "newgeneration oldrelease409",
+      "nextowner oldverify/release409",
+      "finalactiveFalse/probeclaims0"
+    ],
+    "credentials_reported": false,
+    "servers_started": false,
+    "second_physical_PC": false,
+    "probe_claims_retained": []
+  },
+  "first_PC_provisioning_metadata": {
+    "prepared": true,
+    "ownership_granted": false,
+    "manual_processes_untouched": true,
+    "operating_env_unchanged": true,
+    "old_runtime_key_reused_not_revoked": true,
+    "raw_keys_or_digests_read_by_recorder": false
+  },
+  "first_PC_handoff_metadata": {
+    "program_files_staged": true,
+    "old_source_links_backed_up": 3,
+    "shortcuts_modified": false,
+    "DB_opened_or_copied": false,
+    "processes_untouched": true,
+    "operating_env_modified": false,
+    "user_manual_server_tunnel_stop_requested": true,
+    "user_reply": "pending",
+    "old8765_PID7636": "root readonly confirmed unchanged"
   }
 }
