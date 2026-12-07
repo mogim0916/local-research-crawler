@@ -4,8 +4,8 @@
 
 ## 프로그램과 운영
 
-- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 후속 자동 공유 개발은 `feature/shared-archive-20261207`의 **0.4.0**이다. 기반 PR #8은 사용자가 병합하며, 마지막 원격 조회의 main은 PR #7 병합 `ad4287e`였다. 과거 전달 이력은 아래와 Git 이력에서 확인한다.
-- 개발 코드와 첫 PC의 관리 서버는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **21개**와 별도 로컬 웹 UI를 제공한다. ChatGPT 연결의 도구 목록 캐시는 Plugins Refresh와 실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
+- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 검색 후속은 `feature/korean-search-expansion-20261207`의 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10), 검증 제품 `000594f`(런타임 소스는 `7110551`과 같음)이다. 원격 재조회에서 PR #8·#9는 병합됐지만 #9는 이전 확장 브랜치 대상이어서 main은 #8 병합 `ad8f583`까지다. #10은 #9 최종 head 브랜치를 대상으로 검색 변경만 비교한다.
+- 검색 개발 코드는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **22개**이며, 기존 첫 PC 설치판·관리 서버의 **21개**와 구별한다. 이번 검색 패치는 운영 설치판·서버를 갱신하지 않았다. ChatGPT 도구 목록 캐시는 서버 갱신·Plugins Refresh·실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. 일반 사용자는 [독립 Windows 설치판](WINDOWS_INSTALL.md)을 사용한다. 저장소 개발용 설치 경로는 Python·PowerShell 7을 사용한다.
@@ -152,6 +152,13 @@
 - **최종 코드·검증** — 제품 **`75472be977dfc432d4d9509684f17bb918cabfca`**. 두 R3 모두 **approve**, 열린 확정 지적 없음(Astra 관련35개·385/3파일 SHA 일치, Claude6turn 실제Opus5.5/xhigh/1M 정적 검토). 로컬 전체 **3,605 pass·7 skip·경고7(343.41초)**. [CI112](https://github.com/mogim0916/local-research-crawler/actions/runs/47769649829)는 Windows **3,569/43skip**, Ubuntu **3,490/122skip**(각 경고6), Node·21도구 전송·desktop·wheel·새 venv 전 단계 성공. 정확한 R3의 비공개 합성 HTTPS100회/61.047초·A→B→A·8MiB·실제 commit 응답 유실/복구·새 replica 부모 전후 부재·source7 SHA 유지·최종rev7/active:false/claim0 확인(`local-wire/hosted-run-20261207-161546-893000/receipt.json`).
 - **설치와 운영 경계** — 후보16 EXE35×2/새archive5×2/privacy2279파일·합성3·hit0/source385·정확한Gitarchive·bootstrap10/embedded3/dry-run 무변경 통과. ZIP SHA `76c469a73ec707600a13eac72b109034bb2205435fb1e87cfd0da0afde04956e`(`artifact-validation-16/`). 기존 owner-private 조정 Site를 **version2/source `fb5e9c16`/env revision1**로 게시했고 소유자1·그룹0·외부0을 유지했다(`production-deployment-receipt.json`). 첫 PC에 release `91c17d2b…` 프로그램과 COM아이콘4개를 설치하고 이전 링크 bytes를 보존했다. **현재 앱은 종료·재시작하지 않았으며 전후 runtime 상태가 정확히 같고 ready/권한verified/터널true**다(`first-pc-next-launch-75472be/receipt.json`). 정상 종료 뒤 다음 아이콘 실행에서 최초 실제 자료 게시가 시작된다. 운영 프로필·DB는 열거나 바꾸지 않았고 실제3GB seed·물리2PC·운영 규모 성능은 미검증이다. Session recorder는 최종 D01 의도 대조를 진행하며 PR #9는 그 결과를 반영해 전달한다. PR #8은 사용자 병합 대상이며 마지막 조회에서 미병합이었다.
 - **최종 기록·전달 판정** — Session recorder의 D01 최종 대조는 **12기준 중10확인/2제한검증, 새확정 불일치0·필수수정0**으로 납품가능이다. 이전24항목은 닫힌 기준을 유지한다. 최종 기록3파일은 `tmp/shared-archive-20261207/final-intent-audit-75472be/revision-1/manifest.json`에 다시 고정했고 실패·검토·수정 이력과 이전 packet은 보존했다. [후속 PR #9](https://github.com/mogim0916/local-research-crawler/pull/9)는 PR #8 뒤의 별도 변경이며 병합은 사용자가 진행한다. 실제 최초 seed·물리2PC 등 한계를 추가 사용자 답변이나 화면 확인 gate로 바꾸지 않는다. 현재 사용은 유지하고 다음 정상 실행에 새 버전을 적용한다.
+
+## 2026-12-07 한국어 보관함 검색·원전 후보 탐색 (PR #10)
+
+- **변경** — [계획](SEARCH_IMPROVEMENT_PLAN.md)에 따라 Claude Code Opus5.5/xhigh/Autocompact1M를 Read·Glob·Grep만 허용한 계획자·검토자로 호출하고 Codex가 개발했다. 한국어·역사 분야명과 compact 안내, TEMP FTS 어휘의 제한된 한글 중간 검색, `search_primary_sources`(LoC·Internet Archive, 22도구)를 MCP·REST·CLI·프록시에 연결했다. 기록자 파일3개는 [리뷰 인계](reviews/search-improvement-20261207/REVIEW_HANDOFF.md)에 있다.
+- **순위 판정** — 8분과 독립 블라인드637항목, 고정40+역사5 및 두 보존 후보군 교차 재생으로 첫 후보·단1회 재시도를 검사했다. 같은 후보군 한국어 nDCG는0.81118→0.82360→0.83473으로 절대 기준0.863에 미달하여 **모두 기각**했다. `ranking.py`는 `1675efb`와 정확히 같은 bytes로 복구했고 한글 전용 순위 hooks도 뺐다. 한국어 학술 관련도 목표는 미해결이다. 공급자 장애·영어 불변·한국어 재현율 일부 손실과 절대 기준의 한계는 [검증 기록](benchmarks/search-improvement-20261207.md)에 구분한다.
+- **검증** — 수정 후 관련156건·Ruff 통과. S1 재측정은8천 합성 문서에서p95 0.114–0.135초, 내용·스키마·물리SHA 보존. LoC 실제3회는403, IA는영어/한국어 표본과 날짜식 수정 후 프랑스어 표본에서 각3건 metadata를 확인했다(원문0). 최종 런타임 `7110551` 로컬 전체3,998 pass·7 skip·경고6(337.19초), 테스트 시계만 결정화한 `000594f`의 [CI129](https://github.com/mogim0916/local-research-crawler/actions/runs/47815199152)는 Windows3,962 pass/43skip·Ubuntu3,883 pass/122skip(각 경고6) 및 Ruff·Node·22도구 전송·desktop·wheel·새venv 전단계 성공이다. Windows CI127의 시계 반올림 테스트 실패·결정화와 새 CI는 구분한다. 지정 Claude R3는 같은 Opus5.5/xhigh/1M·읽기 전용으로12턴 최종 approve, 열린P1/P2=0이다. 근거는 `claude-closure-3/`에 있다. 근거는 `tmp/search-improvement-20261207/`에 보존한다.
+- **운영·남은 일** — 운영 서버·터널·설치판·프로필·`.env`·DB·수집 원문은 그대로다. [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10)을 ready for review로 전환했고 미병합이다. 최종 검사·지정 검토·기록 인계를 완료했으며 설치판 반영은 별도다. 형태소/의미 검색·번역·OCR·한국 고전 전용 API·운영 규모 infix 재현율/지연은 미지원·미측정이며, 사전순 첫5만 어휘 이후는 놓칠 수 있다. 새 학술 순위는 더 큰 독립 한국어 질의군·공급자 조건을 맞춘 후속 설계가 필요하다.
 
 ## 다음 작업
 

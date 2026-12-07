@@ -52,3 +52,15 @@ Claude 계획자가 사전 등록한 단 하나의 B는 한글 KCI 순위 기여
 Claude Code Opus5.5 / xhigh / Autocompact1M가 Read·Glob·Grep만 사용해 계획과 R1검토를 수행했다. R1은 P2세 항목으로 request_changes였고 기능어·탐색 한도 표시·공유 입력 검증을 수정했다. R1검토와 수정은 `claude-review-1/`, `checks/review-fixes-r2.txt`에 구별한다. 후속 순위 채택 판단과 최종 승인·검사 수치는 최종 기록에서 확인한다.
 
 첫 로컬 전체는3,804 pass·7 skip·경고6(341.83초)이지만 실행 도중 후속 코드 수정이 있었다. 이를 최종 고정 소스 전체 검사로 쓰지 않는다. 후속 관련498 pass·경고4와 Ruff가 통과했다. 체크포인트 `0ce30e0`의 [CI119](https://github.com/mogim0916/local-research-crawler/actions/runs/47807634342)는 성공했으나 이후 수정은 별도 검사한다. 22도구 STDIO·HTTP와 격리 데스크톱 스모크도 첫 통합에서 통과했으며 최종 코드에서 다시 확인한다. 운영 설치판·서버·프로필·키·DB는 변경하지 않았다.
+
+## 최종 고정 검증
+
+Zs 공백 입력을 보완한 런타임 `7110551`의 로컬 전체는 **3,998 pass·7 skip·경고6(337.19초)**, Ruff·22도구 STDIO/HTTP(실제 합성 한국어 중간 검색 포함)·격리 desktop22가 통과했다. 최종 HEAD `000594f`는 제품 소스가711과 같고 테스트의 쿨다운 시계 주입만 다르다.
+
+711의 CI127은 Ubuntu 성공·Windows1실패였다. 1시간 힌트가 부동소수 시계 연산으로3601로 올림되는 테스트의 OS 시계 의존을 확인했다. `(496.01404212637914 + 3600) - 496.01404212637914 = 3600.0000000000005`라는 재현을 보존했다. 제품 코드는 바꾸지 않고 두 새 공급자 테스트의 격리 시계만0.0으로 고정했고, 실제 간격 검사의 전진하는 가상 시계는 유지했다. 관련349검사·Ruff가 통과했다.
+
+정확한 `000594fa509c9fd321a3bd7a7743982d4135100f`의 [CI129](https://github.com/mogim0916/local-research-crawler/actions/runs/47815199152)는 Windows **3,962 pass·43 skip**, Ubuntu **3,883 pass·122 skip**(각 경고6)이며, Node·전송22·desktop·wheel·자원·새venv의 모든 단계가 성공했다. 플랫폼/원문 부재 skip을 품질 통과로 세지 않는다.
+
+근거는 `checks/full-final-7110551.txt`, `checks/final-ci129-receipt.json`, `checks/ci127-clock/`, `checks/final-product-manifest-000594f.json`과 최종 전송/desktop 영수증이다. 제품299파일의 실제SHA와 작업 트리 무변경을 부모와 기록자가 각각 확인했다. 학술 구성10파일이aa597e7과 Git blob으로 같아 그45질의 복구 증거를 같은 구성에 연결한다. 추가 live나 순위 품질 향상 증거가 아니다. 지정 모델의 최종 폐쇄판정은 리뷰 인계에 남긴다.
+
+Claude 최종 R3는 Opus5.5/xhigh/Autocompact1M·Read/Glob/Grep만 사용한12턴·읽기11회로 **approve**, 열린P1/P2=0을 판정했다. 실행·해시 계산은 검토자가 직접 하지 않았고 제공된 기록을 읽어 확인했다. 코드 승인과 한국어 학술 관련도 목표 미해결을 명시적으로 구분했다. 원 판정·호출은 `claude-closure-3/`, PR10 ready·미병합 확인은 `pr10-ready-receipt.json`이다. `unsupported_filter`를 전체partial/error에 포함하는 정책은 공개된 비차단 P3로 남는다. 최종 기록3파일은 [리뷰 인계](../reviews/search-improvement-20261207/REVIEW_HANDOFF.md)에 연결했다.

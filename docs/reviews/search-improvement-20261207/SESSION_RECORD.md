@@ -1,6 +1,6 @@
 # 검색 개선 세션 기록 — 2026-12-07
 
-상태: revision-1(E24까지) 이후 사건을 누적 중. 최종 구현·검증·요청 대조 전이며 후속 품질 점수·검토를 추가할 예정이다. 기록자는 제품 코드와 운영 환경을 수정하지 않는다.
+상태: 최종 기록 마감(E60까지). 제품 HEAD `000594f`/동일 runtime `7110551`의 로컬검사·정확CI129·Claude R3코드승인 완료, PR10 ready·미병합. 채택은 S1·K2·S2이며 K1·B는 기각·순위 복구했다. **사용자 목표는 부분 달성이고 한국어 학술 관련도는 미해결**이다. 기록자는 제품 코드와 운영 환경을 수정하지 않는다.
 
 ## 요청과 역할
 
@@ -56,10 +56,36 @@
 | E32 | 첫 K1 후보 블라인드 판정·사전 수용 실패 | 요약 직접 확인 | `benchmark/first-candidate-gate-summary.json`: 동일 기준선pool에서 KO nDCG .811179→.823599, EN .932865 동일, 전체 .908528→.911012, 역사 무관10% 동일·전체/KO recall 동일. 그러나 고정 절대KO .863에 미달하여 K1_acceptance=false. 부모는634판정 완료를 보고. 이전 기준을 조용히 완화하거나 합격으로 기록하지 않는다. |
 | E33 | live 품질/지연의 공급자 교란 | 요약 직접 확인 | `benchmark/live-summary.json`와 E32: liveKO .907517, EN .909808·recall하락·역사무관24%. OpenAlex v1 성공34/40→10/40, 역사5/5→0/5 및429/쿨다운이 달라 순위 효과로 단정 불가. live평균11.1167→10.2633초는 당일·같은키조건의 수치이며 replay 시간이 아님. |
 | E34 | gate 실패 뒤 계획자 후속 판단 | 부모 보고·미결 | `claude-gate-plan/` 같은Opus5.5/xhigh/1M·읽기전용 최대6턴 호출 중. 현재 K1채택/새변형 미정이며 최종모델·전체·CI·고정후검증 대기. |
+| E35 | R2 체크포인트·첫 CI 성공 | HEAD/보고서 직접 확인·원격은 부모 보고 | `f57ce5e0be1453ef26d82981fc3e84aec723d8f7` commit/push, PR10 draft유지. `docs/benchmarks/search-improvement-20261207.md`에 첫후보 실패·검사 한계 기록. 직전0ce30e0의 CI119 성공은 R2 검증과 분리. |
+| E36 | R1 수정 후 블라인드 판정 재사용 범위 확인 | 영수증 직접 확인 | `benchmark/r2-query-terms-equality.json`, `r2-replay-equality.json`:45/45 주제어·top10·반환결과 동일, 요청옵션변경0·누락0·네트워크0·소스102개 SHA검증. 한국어8건의 compact `routing_details`만 envelope에 추가. 따라서 .823599의 기존 수용 실패는 그대로다. |
+| E37 | 원전 메타데이터 표본 한계 확인 | 부모 보고·보고서 직접 확인 | IA공개9건의 제목/설명 확인에서 영어Newton표본은2차연구·eng표시/스페인어설명 혼재, 한국어는 북한연감/잡지 등. 모두 원전·한국사 전반의 균형·진위를 보증하지 않으며 본문0 유지. |
+| E38 | 후속 연구·문서 갱신 대기 | 부모 보고 | 후속 계획자 결론은 아직 없고 posthoc4arms는 준비만·실행0·추가네트워크0. CURRENT_STATE/IMPROVEMENT_PLAN은 최종 채택·검사 뒤 부모가 갱신 예정. |
+| E39 | 후속 계획 결정: C진단+B한번만 | 결정문 직접 확인·완료는 부모 보고 | `claude-gate-plan/review.md`: 실제 읽은 것은 집계2파일, 개별 문헌/정답은 보지 않음. 부모는3턴success·읽기전용 보고. C교차재정렬은 필수진단, B는 KCI/kci:* 기여2.0만 추가하는 후보1개를 사전등록 후1회 허용. 기존 .863 문턱 완화 금지. B실패 시 ranking.py를1675efb 바이트동일 복구하고 hangul routing hooks 제거, lexical부분만 별도 배송도 불허. |
+| E40 | B사전등록·고정 체크포인트 | 등록파일/HEAD 직접 확인 | `tmp/search-improvement-20261207/retry-b/preregistration.json`, `r2-to-b.diff`. 11:27:39.245505Z에 B replay 전 등록, ranking SHA `0aa683b68f253e8230bb8ef6a6cb06e500f099f812096ed44fef59320dc6d313`, 추가네트워크0. `87c471d7d036153b164bb8d3a441b26667ee8cb9` commit/push는 부모 보고·HEAD는 직접 확인. 관련48 pass는 부모 정정 보고. |
+| E41 | 계획의 한계·재시도 판정 규칙 | 결정문 직접 확인 | 절대 .863은 다른시기/판정자/KCI조건/정규화에서 와 직접비교 한계가 있는 계획이었음을 계획자가 인정하되 문턱은 유지. 순차live baseline→candidate가 rate-limit를 소진한 것은 계획자의 추론이며 네트워크 교란과 구별. B는 poolA KO≥.863/기준선·EN32+역사5 top10정확동일·전체낙폭≤.01·전체/KO recall비감소, poolB KO≥기준선 모두 필요. 후보 선택은 집계후 가설이라 약한 근거임을 명시. |
+| E42 | C/B오프라인 평가 진행 | 부모 보고·결과 대기 | 두 보존pool replay·새 opaque 항목만 기존8 독립판정자 추가채점 예정. 변형추가/네트워크추가 없음. 새점수·최종채택은 아직 없음. |
+| E43 | B최종 불합격·기각 | 요약 직접 확인 | `benchmark/retry-b-final-gate-summary.json`: poolA KO .811179→.834733(4개선·0악화·4동일), .863미달. poolB .906723→.906723(8동일). 원K1 .823599 불합격 불변. 기존634판정/9파일 bytes보존+새3항목=637·누락/잘못된판정0은 부모 보고. 추가네트워크0, 상수추가튜닝 없음. |
+| E44 | C진단에 따른 인과 표현 정정 | 요약/보고서 직접 확인 | 같은poolB 안에서도 KO핵심recall은 기준선 .21875→K1/B .18750으로 낮아졌다. 한국어 live재현율 저하를 전부 공급자 탓으로 돌릴 수 없으며 일부 순위기인이다. EN32/역사5는 같은pool내 결과동일. E33의 공급자교란은 유지하되 인과 주장을 한정한다. |
+| E45 | 순위 원상복구·최종 범위 고정 | 영수증/HEAD/최종diff 직접 확인 | `retry-b/rollback-receipt.json`: ranking.py의 baselineGitblob/working SHA가 모두 `a842fce478311d8965146dfe2fde2a2b82791391936a5e909dfccf54c0d579fe`, equal=true. scholarly의 hangulhooks 제거. K2 compact안내는 서비스투영으로만 유지. `aa597e793c87e473dcda0e45b99b548c0c88cee5`를 직접 확인. |
+| E46 | 최종 채택 내용·관련 검사 | diff/테스트/문서 직접 확인·검사수치는 부모 보고 | S1 한글보관함중간검색, K2 한국어/역사분야명과 원전후보안내, S2 LoC/IA metadata22도구만 채택. 최종 `test_korean_routing.py`9검사 확인, 실험 ranking검사는 제품에서 제거하되 Git/snapshot근거 보존. 관련156 pass·Ruff는 부모 보고. SEARCHPLAN/IMPROVEMENT/benchmark/MAINTENANCE는 미해결 한국어 관련도 목표를 명시. |
+| E47 | 최종 고정검사·폐쇄검토 시작 | 부모 보고·대기 | aa597e7의 전체/전송/desktop/CI와 기준선45replay동일성 확인 중. PR10 draft 유지·최종Claude검토 예정. 운영/설치판/환경/DB변경0 보고. |
+| E48 | aa597e7 고정 Ruff·전송·desktop 통과 | 영수증 직접 확인 | `checks/ruff-final-aa597e7.txt`:통과. `transports-final-aa597e7.json`:STDIO/루프백HTTP22도구·합성격리·원격웹요청0·통과. `desktop-final-aa597e7/receipt.json`:22도구·security/lifecycle/logs 통과. 전체pytest는 진행중·CI/Claude최종 대기. 부모는 CURRENT_STATE에 개발22/운영21·실험기각·미해결·새검사대기를 갱신했으며 aa이후 소스변경없음을 보고. |
+| E49 | Claude R2 조건부 코드 승인 | 판정문 직접 확인·호출완료는 부모 보고 | `claude-review-2/review.md`:aa597e7에 `approve_code_pending_validation`, 열린P1/P2=0·R1 모두closed, P3문서/공백입력/unsupported 상태 권고. 읽기전용20도구·검사/해시계산 미실행. 부모는21턴success 보고. 당시전체/CI 미완료라 최종approve는 아님. |
+| E50 | aa597e7 고정 전체 통과 | 로그 직접 확인 | `checks/full-final-aa597e7.txt`:3,994 pass·7 skip·경고6·335.71초. R2판정 이후 완료를 구별. 이후711 제품수정이 있어 그 판본의 최종전체검사로 대체하지 않는다. |
+| E51 | P3문서·CJK붙여넣기 공백 수정 | diff/테스트 직접 확인·관련검사는 부모 보고 | `7110551b81a5e393b860b31c68f1cc0d43620eb7` HEAD직접확인. aa597e7 이후 제품변경은 `primary_filters.py` 하나: Unicode Zs만ASCII공백으로 바꾸고 U0085/U200B거부 유지. `test_primary_filters.py`4사례 직접 확인. 관련361 pass·경고4·Ruff통과는 부모 보고. README/IMPROVEMENT의 오래된 문장·benchmark빈제목/과거힌트 표현도 수정. |
+| E52 | 711 최종 검사·폐쇄 검토 대기 | 부모 보고 | 711 exact전체/Ruff/22전송/desktop/CI를 새로 실행 중. ranking/라우팅/기존provider/보관함은 aa이후동일. Claudeclosure는 좁은diff·완료검사/CI·현재기록3파일을 읽고 최종판정 예정. 추가순위튜닝 없고 학술관련도 미해결 유지. |
+| E53 | 711 고정 로컬 검사 통과 | 로그/영수증 직접 확인 | `checks/full-final-7110551.txt`:3,998 pass·7 skip·경고6·337.19초. `ruff-final-7110551.txt`, `transports-final-7110551.json`, `desktop-final-7110551/receipt.json` 모두pass·22도구. 운영전송/실제설치판갱신과 구별. |
+| E54 | CI127 Windows실패·Ubuntu성공 | 부모 보고·진단 직접 확인 | run47813884598:Ubuntu3,883 pass·122skip·경고6·103.58초, Windows1fail·3,961pass·43skip·경고6·288.24초. 냉각힌트ceil가3601이 되어 테스트상한3600을 넘김. `checks/ci127-clock/diagnosis.json`은 clock496.01404212637914에서 remaining3600.0000000000005→ceil3601을 재현. 초기0..10초 탐색은 반례없었음도 보존. CI전체green 아님. |
+| E55 | 테스트 시계 결정화·동일 제품소스 유지 | diff/로그 직접 확인 | `000594fa509c9fd321a3bd7a7743982d4135100f`는 LoC/IA의 격리cooldown테스트에 clock0.0주입만 수정. 711 대비diff는 테스트2파일뿐·runtime src변경0. 기존전진fakeclock pacing검사는 유지. `ci127-clock/targeted.txt`:349 pass·1.39초, Ruff통과는 부모 보고. 새정확HEAD CI대기, 동일runtime/관련349/새CI전체로 검증하며 로컬전체 반복은 하지 않음. |
+| E56 | 최종 source/test 동결과 회귀증명 연결 | manifest/영수증 및 SHA 재계산 직접 확인 | `checks/final-product-manifest-000594f.json`:src/tests/smoke299파일·미커밋제품변경0·runtime src711동일·학술검색10구성파일aa597e7동일·ranking baseline exact. 기록자도299파일SHA를 재계산해 불일치0·HEAD일치·runtime src diff0을 직접확인. `benchmark/final-delivery-benchmark-receipt.json`은 aa의45auto-routing질의 top10/결과/envelope baseline동일·네트워크/누락0·102소스SHA확인이다. 새live가 아니라 해당컴포넌트동등성으로 연결하며 K2명시별칭은45질의밖. CI129/run47815199152는 부모보고로진행중. |
+| E57 | 정확HEAD CI129 전단계 성공 | 영수증 직접 확인 | `checks/final-ci129-receipt.json`:head000594fa…100f·run47815199152·completed/success. Windows3,962pass·43skip·경고6·333.72초, Ubuntu3,883pass·122skip·경고6·120.39초. Lint·Node·전송·desktop·wheel·catalogue·cleanvenv 전단계성공. CI127의 원실패와 테스트시계수정은 보존한다. runtime711 로컬3,998/7skip·관련349/동일성 연결과 정확HEADCI를 구별하며 Claude최종승인만 남음. |
+| E58 | Claude 최종R3 approve | 판정/호출 직접 확인 | `claude-closure-3/{review.md,planning-invocation.json}`:실제Opus5.5/xhigh/1M·CLI2.1.337·읽기전용·12턴·exit0·success·is_error=false·문맥1,000,000. 11회읽기도구로검사기록을확인했고 직접검사/SHA계산은하지않음. 열린P1/P2=0·R1모두closed·R2조건완료·코드approve. user_goal_status=partial·한국어학술관련도UNRESOLVED·S1K2S2만채택을명시. 비차단P3 unsupported_filter전체상태정책은공개된잔여권고. |
+| E59 | PR10 ready전환·최종299파일재확인 | receipt/SHA재계산 직접 확인 | `pr10-ready-receipt.json`:12:10:58Z·draft=false·open·merged=false·head000594fa…100f·base shared-archive1675efb. 기록자가299파일SHA를다시계산해불일치0/제품HEAD일치를확인. receipt당시PR본문에옛aa검사/최종검토진행중문구가남아있음을부모에전달했고 root는문서/PR최종요약마감을담당한다. 제품/운영추가변경없음. |
+| E60 | PR본문 최신화·전달문구 폐쇄 | 최종receipt 직접 확인 | `pr10-final-description-receipt.json`:12:12:16Z·open·draft=false·merged=false·제품head000594f 유지. 본문을000(runtime711)·로컬3998/7skip·CI129양OS전단계성공·R3approve·학술관련도미해결·S1K2S2·운영21미배포로갱신했다. E59의옛본문receipt는보존하며최신문구불일치는해소됐다. 문서전용후속commit예정과제품검사기준을구별한다. |
 
 ## 구현·검사·검토 현황
 
-첫 코드 검토는 request_changes이고 수정 후 판정은 대기다. 첫 K1 후보의 블라인드 결과는 E32의 절대KO 문턱 미달로 불합격이다. E30 수정이 판정 입력/결과와 같은지는 별도 증명이 필요하며 첫 후보 점수를 최종 코드 승인으로 쓰지 않는다. 사전 기준은 한국어8 nDCG@10 ≥0.863 및 당일 기준선 이상, 영어32·전체40 하락≤0.01, 역사5 무관 비율 증가 없음, 전체/한국어 핵심 재현율 감소 없음, 평균 live 지연 증가≤1초다. 기존 계획은 미달 시 순위 상수 복귀·기각 근거 보존이며 후속 판단은 E34의 미결 상태다.
+첫 코드 검토는 request_changes이고 최종 폐쇄 판정은 대기다. 첫 K1과 단한번의 B 모두 .863 문턱 미달로 기각했으며 E45에서 순위 파일의 기준선 bytes복구를 확인했다. 최종 제품에 한국어 학술 관련도 향상 실험을 채택하지 않았다. E36은 R1수정 후 기존후보 판정 재사용을 증명하지만 채택 승인과 구별한다. 고정aa597e7의 최종 전체/전송/desktop/CI·기준선replay증명은 E47 진행 상태다.
 
 S1은 전수 검색이나 영구 색인이 아니다. 기존 list 반환형의 빈 결과는 보조 검색 중단 경고를 담을 수 없으므로 도구 설명에 한계를 명시하고 결과가 있으면 세부 진단을 붙이는 조정이 계획에 기록됐다. S2는 LoC와 IA 목록의 언어·형식 필터이며 번역·본문 판독·권리 인증이 아니다. IA는 texts만 검색하고 책·신문·필사본 하위 분류를 보장하지 않는다. LoC의 현 네트워크403은 실패로 남는다.
 
@@ -69,4 +95,4 @@ S1은 전수 검색이나 영구 색인이 아니다. 기존 list 반환형의 �
 
 ## 최종 대조
 
-미실시. 최종 제품 기준, 실제 검사, 검토 판정, 남은 한계를 받은 뒤 `REQUEST_COVERAGE.md`와 함께 대조한다.
+제품범위·실험기각/복구·실제metadata확보/실패·299파일동일성·로컬검사·정확CI129·ClaudeR3·PRready/본문최신화까지 요청11항목을 대조했다. 결과는 **7확인/4제한검증/대기0**, 이와 별개로 **한국어 학술 관련도 목표1개는 미해결**이다. 채택범위의 새확정 제품불일치0·새필수제품수정0·전달문구새불일치0, 열린P1/P2=0이다. 코드패치는전달가능하지만전체사용자목표완료로판정하지않는다. 최신인계는현재제품000594f/운영21/개발22·S1K2S2만채택·K1미해결과복붙용리뷰시작문구를제공한다. 부모의최종문서전용commit이후HEAD가바뀌어도제품검사기준000594f와구별해야한다.
