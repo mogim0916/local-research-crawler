@@ -301,11 +301,12 @@ def type_penalty(record: Mapping[str, Any], query: Query) -> float:
     return penalty
 
 
-def _fusion(ranks: Mapping[str, int] | None) -> float:
+def _fusion(ranks: Mapping[str, int] | None, *, hangul: bool = False) -> float:
     total = 0.0
     for name, rank in (ranks or {}).items():
         group = name.partition(":")[2]
-        total += _GROUP_WEIGHT.get(group, 1.0) / (_RRF_K + rank)
+        native = 2.0 if hangul and name.partition(":")[0] == "kci" else 1.0
+        total += native * _GROUP_WEIGHT.get(group, 1.0) / (_RRF_K + rank)
     return total
 
 
@@ -329,7 +330,7 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     top = max(known, default=0.0)
     normalized = sorted(v / top for v in known) if top > 0 else []
     median = statistics.median(normalized) if normalized else 0.0
-    fusions = [_fusion(record.get("_ranks")) for record in records]
+    fusions = [_fusion(record.get("_ranks"), hangul=q.hangul) for record in records]
     best_fusion = max(fusions, default=0.0) or 1.0
     use_recency = bool(year_from is not None or q.wants_recent) and now_year is not None
     entries = []

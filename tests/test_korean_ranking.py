@@ -40,6 +40,13 @@ def test_function_word_only_query_remains_scorable():
     assert ranking.Query("뇌 및 MRI").terms == [("c", "뇌"), ("w", "mri")]
 
 
+def test_native_kci_rank_equals_two_broad_sources_only_for_hangul():
+    broad = ranking._fusion({"crossref": 2, "openalex": 2}, hangul=True)
+    assert ranking._fusion({"kci": 2}, hangul=True) == broad
+    assert ranking._fusion({"kci": 2}) == broad / 2
+    assert ranking._fusion({"kci:classics": 2}, hangul=True) == broad / 2
+
+
 @pytest.mark.parametrize("alias,resolved", [("역사학", "humanities"), ("history", "humanities"),
     ("컴퓨터 과학", "computer_science"), ("교육학", "education"), ("정치학", "social_sciences"),
     ("심리학", "psychology"), (" PHYSICS ", "physics"), ("computer science", "computer_science")])
