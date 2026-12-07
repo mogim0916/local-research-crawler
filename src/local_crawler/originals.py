@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,25 @@ def _is_link(path: Path) -> bool:
         return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
     except FileNotFoundError:
         return False
+
+
+def _read_existing_content(path: Path) -> bytes:
+    """Bound only Windows comparison-read contention after exclusive publish."""
+    deadline = time.monotonic() + 0.25
+    for attempt in range(5):
+        if _is_link(path) or _is_link(path.parent) or _is_link(path.parent.parent):
+            raise OSError("Original store symlink paths are unsupported.")
+        try:
+            return path.read_bytes()
+        except PermissionError as error:
+            if os.name != "nt" or error.errno != errno.EACCES or attempt == 4:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.01 * 2 ** attempt, remaining))
+            if time.monotonic() >= deadline:
+                raise
 
 
 class OriginalStore:
@@ -57,7 +77,7 @@ class OriginalStore:
                 else:
                     os.link(temporary, io_path)
             except FileExistsError:
-                if io_path.read_bytes() != content:
+                if _read_existing_content(io_path) != content:
                     raise OSError("Existing original differs from its content digest.")
         finally:
             Path(temporary).unlink(missing_ok=True)

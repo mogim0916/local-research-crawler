@@ -144,6 +144,8 @@ class LibraryStore:
         _safe_path(self.configured_db)
         nearest = self.configured_db
         while not path_for_io(nearest).exists():
+            if nearest == nearest.parent:
+                _fail()
             nearest = nearest.parent
         core._safe_path(nearest, directory=path_for_io(nearest).is_dir(), local=True)
         if nearest == self.configured_db and path_for_io(nearest).is_dir():

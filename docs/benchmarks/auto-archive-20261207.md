@@ -28,6 +28,19 @@
 
 SA-02는 같은 문서 bytes·다른 첫 sidecar·local 시각1/remote 시각999의 실제 codec/store 대조로 확인했다. 이전 코드는 BundleError 뒤 선택 표시가 사라지고 준비가 대기했으며, 수정 코드는 명시적 로컬 전체 판본을 revision2로 게시하면서 양쪽 DB·뉴스·FTS·sidecar와 원격 보존본을 유지했다. `root-review/sidecar-conflict/`에 옛 Git 소스와 전후 해시를 보존했다. 새 임시 파일 개수 표시 회귀의 첫 실행은 event 연결 전 1fail/6pass였고 `review-fix-sync-current.xml`에 보존한다.
 
+## 두 번째 검토와 추가 경계
+
+`8a2b154`의 두 후속 검토는 기존 지적과 bootstrap을 닫고 request_changes였다. Astra는 실제 재현으로 로컬 선택의 pending 전 취소와 미게시 임시 파일만 있는 seed를 확인했다. Claude는 같은 pending 창과 없는 드라이브의 상위 경로 무한 탐색을 지적했다. 이 판정들이 끝난 뒤에만 다음 수정을 진행했다.
+
+- 로컬 선택의 conflict를 파일 검증 동안 보존하고 새 base/publishing/pending을 한 번에 기록한다. make_pending 진입·해시 직후 취소, journal 실패 후 양쪽 선택 재실행 6개가 통과했다.
+- 빈 shard·임시 파일·sidecar만으로 seed하거나 키를 생성하지 않는다. 실제 DB 행이나 비어 있지 않은 canonical 문서를 확인한다.
+- 두 상위 경로 탐색은 루트에서 거절하며 끝나지 않는 반복을 하지 않는다. seed 준비의 원본 탐색도 취소·시간·파일 수를 제한한다.
+- 첫 수정판 전체는 **1 fail·3,585 pass·7 skip·경고7(310.09초)**였다. Windows rename의 FileExists 뒤 기존 bytes 비교 읽기가 동시 실행에서 EACCES로 실패했다. 별도 실제 200회×6스레드에서도 55회 실패했으며, 해당 비교 읽기에만 짧고 제한된 재시도를 넣었다. 이후 같은1,200회 저장 실패0, 원본 검사18개가 통과했고 손상 bytes는 계속 거절한다.
+
+합성 Site의 수정판 실제 HTTPS91회/49.547초 검사에서 새 복제 PC의 configured 부모가 복원 전후 계속 없는 상태임을 추가로 확인했다. 정확한 소스7개 전후 SHA가 같았고 최종 권한을 반납했다(`local-wire/hosted-run-20261207-155400-875800/receipt.json`). 후보15도 EXE35×2/privacy hit0/소스384/seed bootstrap 모의10+실제 dry-run 무변경을 통과했지만 새 지적 때문에 최종 전달 승인으로 쓰지 않는다.
+
+R3 코드·전체 검사·CI·검토·후보16의 결과는 별도로 결속한다. 기록 담당 3파일은 revision-2를 계속 유지하며 이후 사건은 별도 delta에 남긴다.
+
 ## 근거 위치
 
 모두 개발 PC의 저장소 상대 경로이며 새 clone에는 없을 수 있다.

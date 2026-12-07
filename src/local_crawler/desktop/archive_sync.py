@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -120,27 +121,59 @@ class ArchiveSync:
                 and head["head_object"] == object_id)
 
     @staticmethod
-    def _has_data(db):
+    def _has_data(db, *, cancel=None, timeout=900):
         """Only inspect an existing archive read-only; never create an empty DB."""
+        budget = core._Budget(cancel, None, timeout, 0)
+        budget.check()
         path = core._normal(db)
         # LibraryStore already checks the complete lexical configured path.
         # A fresh Windows workspace need not contain its data/ directory yet.
         nearest = path
         while not core._fs(nearest).exists():
+            budget.check()
+            if nearest == nearest.parent:
+                raise ArchiveSyncError("보관함이 있는 드라이브를 확인할 수 없어 시작을 멈췄어요.")
             nearest = nearest.parent
         core._safe_path(nearest, directory=core._fs(nearest).is_dir(), local=True)
         if not core._fs(path).exists():
-            # Orphan original files are valuable too. They require recovery.
-            originals = path.parent / "originals"
-            return core._fs(originals).exists()
-        core._safe_path(path, local=True)
-        with sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5) as db:
-            names = core._schema(db)
-            for name in ("archive_pages", "news_items", "news_state", "news_checks"):
-                if name in names and db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
-                    return True
-        originals = path.parent / "originals"
-        return core._fs(originals).exists() and any(core._fs(originals).iterdir())
+            return ArchiveSync._has_originals(path.parent / "originals", budget)
+        else:
+            core._safe_path(path, local=True)
+            with sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5) as db:
+                db.set_progress_handler(lambda: (budget.check() or 0), 1000)
+                names = core._schema(db)
+                for name in ("archive_pages", "news_items", "news_state", "news_checks"):
+                    if name in names and db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
+                        return True
+        return ArchiveSync._has_originals(path.parent / "originals", budget)
+
+    @staticmethod
+    def _has_originals(originals, budget):
+        """A shard or an unpublished acquisition is not populated seed data."""
+        if not os.path.lexists(core._fs(originals)):
+            return False
+        core._safe_path(originals, directory=True, local=True)
+        found = False
+        count = 0
+        with os.scandir(core._fs(originals)) as shards:
+            for shard in shards:
+                budget.check()
+                if len(shard.name) != 2 or any(c not in "0123456789abcdef" for c in shard.name):
+                    raise ArchiveSyncError("원본 보관함의 파일 구조를 확인하지 못했어요.")
+                parent = core._safe_path(core._normal(shard.path), directory=True, local=True)
+                with os.scandir(core._fs(parent)) as files:
+                    for item in files:
+                        budget.check()
+                        count += 1
+                        if count > core._MAX_FILES:
+                            raise ArchiveSyncError("원본 파일 수가 준비 검사 한도를 넘었습니다.")
+                        name = f"originals/{shard.name}/{item.name}"
+                        if not core._valid_name(name) and not core._ORIGINAL_TEMP.fullmatch(name):
+                            raise ArchiveSyncError("원본 보관함의 파일 구조를 확인하지 못했어요.")
+                        info = core._original_entry(core._normal(item.path))
+                        if core._valid_name(name) and not name.endswith(".json") and info.st_size:
+                            found = True
+        return found
 
     async def _build(self, previous):
         job_id, folder = self.library.new_job()
@@ -190,11 +223,16 @@ class ArchiveSync:
                    key_id=head["key_id"], base_revision=head["head_revision"],
                    base_object=head["head_object"], phase=phase, pending=None, conflict=None)
 
-    async def _publish(self, job_id, publication, expected_revision):
+    async def _publish(self, job_id, publication, expected_revision, *, base_head=None):
         self._hold()
         pending = await self._cpu(self.library.make_pending, publication, job_id, expected_revision,
                                   **self._pending_options())
-        self._save(phase="publishing", pending=pending, conflict=None)
+        base = {} if base_head is None else {
+            "key_id": base_head["key_id"], "base_revision": base_head["head_revision"],
+            "base_object": base_head["head_object"]}
+        # Keep the old conflict durable through every cancellable file/hash step.
+        # The new base and its resumable publication become visible together.
+        self._save(**base, phase="publishing", pending=pending, conflict=None)
         return await self._send_pending(publication, expected_revision)
 
     async def _send_pending(self, publication, expected_revision):
@@ -261,11 +299,8 @@ class ArchiveSync:
                 # between versions; the remote copy remains in its staged version
                 # and immutable objects. Do not apply its bytes as merge rules.
                 job, result = await self._build(None)
-                # Advance only the base metadata, retaining this PC's active DB
-                # and both preserved versions before the new CAS publication.
-                self._adopt(head, phase="running")
                 if result["changed"]:
-                    head = await self._publish(job, result, head["head_revision"])
+                    head = await self._publish(job, result, head["head_revision"], base_head=head)
                 else:
                     self._adopt(head)
             self._conflict_head = self._conflict_manifest = None
@@ -303,7 +338,7 @@ class ArchiveSync:
                     if self.state["phase"] == "clean":
                         self._allow_release(None)
                     raise ArchiveSyncError("최초 자료가 있는 PC에서 공유 보관함을 먼저 준비해 주세요.")
-                if not await self._cpu(self._has_data, self.settings.db_path):
+                if not await self._cpu(self._has_data, self.settings.db_path, **self._pending_options()):
                     self._allow_release(None)
                     raise ArchiveSyncError("최초 게시할 자료가 없습니다. 빈 보관함을 정본으로 만들지 않았어요.")
                 credentials = ArchiveCredentials(generate_archive_key(), "seed_candidate")
@@ -313,7 +348,7 @@ class ArchiveSync:
                     self._allow_release(None)
                 raise ArchiveSyncError("최초 자료 PC의 공유 준비가 끝난 뒤 다시 열어주세요.")
             if (self.state["key_id"] not in {None, credentials.key_id}
-                    or not await self._cpu(self._has_data, self.settings.db_path)):
+                    or not await self._cpu(self._has_data, self.settings.db_path, **self._pending_options())):
                 raise ArchiveSyncError("최초 보관함의 자료 또는 열쇠를 확인하지 못해 게시하지 않았어요.")
             self.secret = credentials.secret
             self._save(key_id=credentials.key_id)
@@ -354,7 +389,7 @@ class ArchiveSync:
                 self.library.active_db(self.state)
             elif self.state["base_revision"] == 0:
                 # Do not discard pre-existing local research when importing.
-                if await self._cpu(self._has_data, self.library.active_db(self.state)):
+                if await self._cpu(self._has_data, self.library.active_db(self.state), **self._pending_options()):
                     await self._conflict(head)
                 else:
                     version, _ = await self._stage(head)
