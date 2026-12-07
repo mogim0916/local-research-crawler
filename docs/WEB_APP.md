@@ -4,7 +4,9 @@ Windows의 **로컬 연구 크롤러** 아이콘을 누르면 내 PC의 서버�
 
 ## 설치와 시작
 
-처음 설치할 때 저장소 루트에서 실행합니다. Python 설치·가상환경 준비는 [README](../README.md#다른-컴퓨터에서-시작하기)를 참고하세요.
+일반 Windows 사용과 다른 PC 설치는 [독립 설치판 안내](WINDOWS_INSTALL.md)를 따르세요. ZIP을 모두 풀고 EXE를 열어 설치하며 별도 Python·PowerShell 준비가 필요하지 않습니다. 연결 설정 후 아이콘이 공유 실행 권한을 확인하고 그 PC의 서버·비공개 터널·브라우저를 시작합니다.
+
+아래 명령은 **저장소를 사용하는 개발용 실행 경로**입니다. Python 설치·가상환경 준비는 [README](../README.md#다른-컴퓨터에서-시작하기)를 참고하세요. 이 개발 경로는 관리 설치판의 공유 잠금·자동 터널 계약에 참여하지 않습니다.
 
 ```powershell
 pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
@@ -31,7 +33,7 @@ pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
 .\.venv\Scripts\python.exe -m local_crawler.desktop uninstall-shortcuts --project-dir .
 ```
 
-콘솔의 `stop`이 `confirmation_required`를 반환하면 원격 연결 종료의 영향을 확인한 뒤 `--yes`를 붙여 실행할 수 있습니다. 바로가기 해제는 앱 종료나 보관함·원본 삭제를 수행하지 않습니다. 로그인 자동 시작과 비공개 터널 자동 실행은 설정하지 않습니다.
+개발용 콘솔의 `stop`이 `confirmation_required`를 반환하면 원격 연결 종료의 영향을 확인한 뒤 `--yes`를 붙여 실행할 수 있습니다. 바로가기 해제는 앱 종료나 보관함·원본 삭제를 수행하지 않습니다. 개발 경로는 비공개 터널을 자동 실행하지 않습니다. 로그인·재부팅 자동 시작은 두 실행 경로 모두 설정하지 않습니다.
 
 ## 화면에서 자료 읽기
 

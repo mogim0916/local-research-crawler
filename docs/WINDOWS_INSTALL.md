@@ -1,6 +1,6 @@
 # 다른 Windows PC에서 앱 열기
 
-**현재 개발·검토 중인 배포 초안이다.** 실제 서비스 인증과 기존 수동 연결 이전, 다른 PC 확인, 새 범위의 지정 독립 검토가 남아 있다. 초기 제품의 승인과 구별한다. 최신 상태는 [CURRENT_STATE](CURRENT_STATE.md)를 확인한다.
+제품 `2c02944`의 독립 코드 검토와 Windows·Ubuntu CI, 배포 EXE 검사를 통과했다. 첫 PC에서는 실제 공유 서비스 인증·관리 서버/터널 시작·정상 종료/재실행·ChatGPT 플러그인 호출을 확인했다. 마지막 아이콘 화면과 Plugins Refresh는 사용자 확인을 기다리며, 물리 두 번째 PC와 실제 Windows 로그아웃은 아직 시험하지 않았다. 최신 전달 상태는 [CURRENT_STATE](CURRENT_STATE.md)를 확인한다.
 
 ## 설치와 평소 실행
 

@@ -1,6 +1,6 @@
 # 다른 Windows PC와 한 PC 자동 허용 실행 계획
 
-상태: 제품 `73a3b90`의 두 독립 코드 승인·CI93·EXE후보10과 실제 비공개 조정 API 검사를 통과했다. 첫 PC 파일/보호 설정을 준비했고 기존 수동 서버·터널의 사용자 정상 종료 후 운영 전환을 기다린다. 다른 PC에는 그 PC의 서버와 화면을 설치한다. 공유 잠금으로 한 PC만 자동 허용하며 수동 전환 안내나 고정 호스트로 대체하지 않는다. 사용자 최근 두 발화는 상태 질문으로, 이 선택은 유지된다.
+상태(2026-12-07): 제품 `2c02944`의 두 독립 코드 승인·CI99·EXE후보13과 실제 비공개 조정 API 검사를 통과했다. 기존 수동 연결 종료 확인 뒤 첫 PC의 관리 서버·터널 ready, 공유 권한 확인, 정상 종료/재실행과 실제 ChatGPT 플러그인 호출을 확인했다. 마지막 사용자 화면 확인·Plugins Refresh와 recorder 최종 의도 감사·PR 전달은 대기 중이다. 다른 PC에는 그 PC의 서버와 화면을 설치한다. 공유 잠금으로 한 PC만 자동 허용하며 이 선택은 유지된다.
 
 Claude Code Opus5.5/xhigh·Autocompact1M가 계획·검토, Codex가 구현·실행을 맡는다. 18:50 KST에 중단된 계획 UUID를 재개해 실행 순서를 받았다. 분실 복구를 위해 key digest가 다르면 인수하자는 추가 제안은 지연된 옛 Worker가 새 owner를 덮어쓰는 root 반례 뒤 planner가 철회했다. 이번에는 key_epoch·강제 해제·시간 기반 자동 인수를 넣지 않는다.
 
@@ -12,9 +12,9 @@ Claude Code Opus5.5/xhigh·Autocompact1M가 계획·검토, Codex가 구현·실
 - Windows 정상 종료는 숨김 top-level 창 알림과 짧은 정리 예산으로 최선 노력 처리한다. 미확인·시간 초과·강제 종료·전원 차단은 복구 증명을 남긴다. 보유 PC를 영구히 잃으면 자동 복구하지 않으며, 옛 자격 무효화와 새 격리 조정 서비스/D1로의 소유자 운영 이전이 필요하다. 키만 바꿔 슬롯이 풀린다고 주장하지 않는다.
 - 연결5항목은 사용자 DPAPI로 보호한다. 명시적 AES-GCM/PBKDF2 내보내기에는 기기 신원·proof·DB·원문·자료원 키가 없다. 같은 origin/tunnel의 인증값 복구는 기존 기기·claim 바이트와 옛 암호화 프로필을 보존한다.
 
-## 남은 실행 순서와 완료 기준
+## 실행 순서와 완료 기준
 
-1. 최종 고정 소스의 전체 회귀·Ruff·JS/Node·STDIO/HTTP21도구·desktop·실행파일25검사·privacy·한글/공백 이동 설치와 두 OS CI를 결속한다. 원 실패와 skip을 보존한다.
+1. 최종 고정 소스의 전체 회귀·Ruff·JS/Node·STDIO/HTTP21도구·desktop·실행파일30검사·privacy·한글/공백 설치와 두 OS CI를 결속한다. 원 실패와 skip을 보존하며 후보가 다른 이동 설치 검사를 최신 후보의 결과로 바꾸지 않는다.
 2. 같은 코드·고정 recorder 기록으로 지정 독립 검토자의 후속 판정을 받는다. 두 새 맥락 첫 판정 전에는 상대 결론을 공유하지 않았고, 이후 지적 폐쇄 확인을 별도로 수행한다.
 3. owner-private Sites에 조정 서비스를 게시한다. 공식 service access와 별도 앱 digest 인증을 유지한다. source/build/native private publication을 사용하며 audience는 owner1명·그룹0·외부0 그대로 둔다. 원문·보관함·플러그인 실행은 PC에 있다.
 4. 호스팅의 인증/헤더 전달·migration·동시 claim·같은 owner 재시작과 옛 release 거절·반납을 실제 API로 검사한다. 시험 proof를 claim 전에 별도 DPAPI에 저장하고 최종 active:false 전에는 지우지 않는다. 로컬 Wrangler와 실제 호스팅을 구별한다.

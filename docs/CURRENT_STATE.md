@@ -1,14 +1,14 @@
 # 현재 상태
 
-갱신: **2026-12-06 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-07 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 현재 개발 브랜치 `improvement/web-launcher-expansion-20261206`은 PR #7 병합 `ad4287e` 위의 **0.4.0**이며 아직 병합 전이다. 과거 전달 이력은 아래와 Git 이력에서 확인한다.
-- 개발 코드의 CLI·MCP STDIO·인증 HTTP MCP/REST는 도구 **21개**와 별도 로컬 웹 UI를 제공한다. 실행 중인 기존 원격 서버의 도구 수와는 구별한다. 상세 기능은 [README](../README.md)에 있다.
+- 개발 코드와 첫 PC의 관리 서버는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **21개**와 별도 로컬 웹 UI를 제공한다. ChatGPT 연결의 도구 목록 캐시는 Plugins Refresh와 실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
-- 12-01 ChatGPT Chat·웹 Work·Codex Cloud 호출을 확인했고, 12-02 원격 검색·본문 읽기를 재확인했다. 12-03 사용자 PC에서 PR #1 반영 후 ChatGPT의 `list_news_outlets` 실제 호출(30곳)을 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **자동 시작은 미설정**이다.
-- HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. Windows 실행기는 PowerShell 7을 사용한다.
+- 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
+- HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. 일반 사용자는 [독립 Windows 설치판](WINDOWS_INSTALL.md)을 사용한다. 저장소 개발용 설치 경로는 Python·PowerShell 7을 사용한다.
 
 ## 검증과 한계
 
@@ -126,6 +126,17 @@
 - **계획·검토** — Claude Opus5.5/xhigh·Autocompact1M 계획을 18:50 KST에 같은 UUID로 재개해 완료했다. key digest만 바꿔 인수하는 제안은 지연된 옛 Worker 반례 뒤 planner가 철회했으며 key_epoch/강제 인수는 구현하지 않았다. 새 맥락 Astra/Max와 새 Claude Opus5.5/xhigh가 같은 e571/기록 사본에서 첫 검토를 독립 수행했다. 후속 코드 판정은 두 검토자 모두 **approve**, P3-07까지 폐쇄했다(Astra R4+부록, Claude R2/R3). recorder는 계속 가동하며 최종 의도 감사는 아직 하지 않았다.
 - **실제 공유 서비스** — owner1명·그룹0·외부0의 [비공개 조정 Site](https://research-crawler-pc-lock-20261206.mogim0916.chatgpt.site)를 native private publication으로 게시했다. Site 소스 `92fc3e7`, 환경 revision1. 실제 API의 이중 인증/Origin 거절·두 논리 기기 동시 획득(1 owned/1 busy)·같은 기기 새 세대/옛 release 거절·다음 기기 획득/옛 verify 거절·정지 반납 후 active:false를 확인했다. 시험 proof는 사전 DPAPI 보관했고 남은 claim0이다(`hosted-api-20261206-01.json`). 두 번째 물리 PC나 크롤러 실행 검사는 아니다.
 - **운영·남은 일** — 첫 PC의 보호 연결을 준비했으며 기존 명시적 터널 설정을 bounded parser로 읽었다. raw key는 기록하지 않았고 기존 runtime 키는 재사용하여 폐기한 것으로 주장하지 않는다. 후보10 프로그램 파일을 사용자 앱 폴더에 준비하고 기존 소유 바로가기3개의 정확한 bytes/COM을 보존했다. 아직 바로가기는 전환하지 않았다(`first-pc-handoff-73a3b90/receipt.json`). 기존 8765/PID7636 서버·터널·운영 `.env`·DB·inbox는 변경하지 않았다. 사용자에게 기존 수동 서버·터널의 정상 종료를 요청한 상태다. 종료 확인 뒤 일관된 DB 백업/사본 검사·아이콘 전환·관리 앱/터널 ready·Plugin 대표 호출·마지막 UI를 확인한다. 실제 두 번째 물리 PC는 미검증이다. 필수 전환과 recorder 최종 대조 전 PR은 draft로 유지한다.
+
+## 2026-12-07 첫 PC 운영 전환과 최종 설치판 (마지막 사용자 확인 중)
+
+- **운영 전환** — 사용자 정상 종료 보고 뒤 기존 8765 listener와 명명된 터널 프로세스가 없음을 확인했다. 단일 일관된 SQLite 백업과 그 사본의 새 Archive 적용을 검사했다. 원본 DB SHA 유지, 자료·FTS 각각 **7,599행**의 전체 값 SHA가 사본 적용 전후 같았다. 백업 DB의 물리 SHA 변화는 journal metadata와 구별한다. 근거·현재 유효 백업은 `tmp/web-app-expansion-20261206/windows-portable/first-pc-switch-20261207-03/receipt.json`과 같은 폴더의 `archive-consistent-validated.db`다. 기존 source 링크3개의 bytes/COM을 보존하고 frozen 링크4개를 설치했다. 보관 링크는 바탕화면 대신 `preserved-source-shortcuts/`에 이동·SHA 확인했다.
+- **실패와 보존** — 첫 시도는 원본 약3GB와 두 사본의 필요 공간을 root가 먼저 계산하지 않아 두 번째 scratch 복사 중 diskfull로 중단됐다. 압축 중·후 첫 scratch에서 IOERR_READ가 관찰되어 유효 백업으로 인정하지 않았다. 실패 메타데이터와 가능한 SHA를 보존한 뒤 이번에만 만든 중복 미완성/미확정 scratch DB·sidecar만 정리했다. 원본·이전 자료·기존 증거는 삭제하지 않았다. 공간 회복은 Astra 읽기 전용 진단에서도 확인했지만 압축/여유 변화의 내부 원인은 미확정이다. 02는 공간 사전 검사에서 중단, 03은 압축 없는 사본 한 개와 SQLite 명시적 close·디스크 중단선으로 성공했다. 상세는 `first-pc-switch-20261207-01/`, `-02/`, `-03/`와 `astra-independent-round4/disk-diagnostic-20261207.*`에 남긴다.
+- **실제 시작 오류** — 후보10의 첫 실제 실행은 백엔드가 열리기 전 `FileNotFoundError`로 종료됐다. 기기/claim 증명은 복구용 DPAPI에 유지했고 강제 해제하지 않았다. 원인은 기반 Python의 SSLContext 패치가 읽는 별도 공개 CA 정책 파일(906B, TRUSTED CERTIFICATE)이 frozen `_internal`에 누락된 것이다. native SSL/DLL 오류라는 초기 추정은 합성 대조 뒤 철회했다. 실제 키·네트워크 없는 frozen importer 대조는 `frozen-ssl-diagnostic/report.md`에 있다. 사용자의 메모장 관찰은 실행 성공이나 어떤 파일을 열었는지의 증거로 해석하지 않는다.
+- **수정·최종 제품** — 제품 기준 **`2c02944`**, 고정 소스 346개(`final-checks-2c02944/source-files.json`). `59d58f0`에서 SSL sibling 공개 정책 파일을 AST로 제한 수집·원형 보존했다(PRIVATE KEY 거부, TRUSTED AUX 유지). 실제 시작에서 추가 발견한 Docket 동적 의존성 `burner_redis` 누락은 `31d4943`에서 수집하고 합성 실제 MCP lifespan 시작/종료를 selftest에 넣었다. `2c02944`는 selftest의 외부 `FASTMCP_`/`DOCKET_` 설정 입력을 격리·복원한다. 운영 앱 설정을 바꾸는 수정은 아니다. 원 실패와 좁은 회귀는 각 진단·검토 폴더에 보존한다.
+- **검사·배포물** — 정확한 제품의 [CI99](https://github.com/mogim0916/local-research-crawler/actions/runs/47731334911)는 Windows **3,148 pass·43 skip**, Ubuntu **3,121 pass·70 skip**(각 경고4), Ruff·Node11·STDIO/HTTP21도구·desktop·wheel·새 venv를 통과했다. 후보13 ZIP SHA는 `cab4b973162fd4e67f4149b81d4b12e7522c7e9ea07b35d320497260d1c324f3`. 실제 EXE **30검사**, privacy **2,279파일·합성3·hit0**, 고정 소스/정확한 Git archive 일치를 확인했다(`final-checks-2c02944/artifact-final-validation-receipt.json`). selftest 차단은 Python socket API 범위이며 event-loop 내부 깨우기는 허용한다. native 네트워크 전체 관찰을 주장하지 않는다. 후보13 추가 이동 설치 사본은 공간 때문에 만들지 않았고, 같은 PC의 실제 사용자 설치로 별도 확인했다.
+- **첫 PC 실제 확인** — 후보13의 사용자별 버전 설치·COM 바로가기4개·정책 파일 SHA를 확인한 뒤 관리 앱 **ready**, 자기 backend **8765**, tunnel **ready**, 공유 권한 **verified**를 확인했다. 정상 종료 후 자기 listener 폐쇄·확인된 release 뒤 DPAPI claim 정리·hosted slot `active:false`, 재실행 후 같은 ready 상태를 확인했다. 첫 lifecycle 하니스의 PID 퇴장 대기 부족 실패는 원본을 보존하고 대기 후 성공과 구별했다(`first-pc-lifecycle-20261207-01/`, `-02/`). 이후 실제 `재희의 연구 크롤러` 플러그인 namespace의 `list_news_outlets`가 30곳을 반환했다(`-02/native-plugin-catalog.json`). raw MCP 호출만으로 원격 전송 경로를 확정하지 않는다.
+- **자료 보존·공간** — 실제 시작·종료·재실행 후에도 원본의 자료·FTS 각 **7,599행 전체 값 SHA**가 전환 전 유효 백업과 일치했다(`post-transition-archive-content-20261207.json`). 정상 WAL 활동이 있는 원본의 물리 DB SHA 일치를 주장하지 않는다. C 여유 공간은 1GB 미만으로 대량 수집에 부족하다. 공개 배포물 압축은 bytes 보존만 확인했으며 공간 확보 성공으로 기록하지 않는다. 추가 정리는 정확한 복구 bytes·SHA·복원 절차가 남는 이번 빌드의 중복 컴파일 캐시에 한정했다(`redundant-build-archive-cleanup*.json`). 원문·유효 백업·고유 증거·운영 환경은 보존했고 수집 10GB 중단선은 유지한다.
+- **검토·남은 일** — 대화 이력 없는 두 독립 첫 검토 이후 후속 폐쇄 확인까지 받았다. 최신 Astra/Max 부록은 관련 8검사와 원 반례 폐쇄로 **approve**; Claude Opus5.5/xhigh·Autocompact1M 최신 16turn 재검토도 `2c02944`와 recorder revision2 세 파일을 읽고 **approve**다(`astra-independent-round4/appendix-envclosure.*`, `claude-independent-env-closure-20261207/`). 당시 코드 승인과 이후 실제 실행 근거를 구별한다. recorder 최종 의도 대조를 진행 중이며 새 아이콘의 마지막 사용자 화면 확인·Plugins Refresh/새 도구 호출은 대기 중이다. 물리 두 번째 PC·실제 Windows 로그아웃은 미검증이다. [PR #8](https://github.com/mogim0916/local-research-crawler/pull/8)은 최종 전달 전 draft이며 병합하지 않았다. 기존 runtime 키는 재사용했으므로 비참여 수동 실행 자격까지 폐기한 것으로 주장하지 않는다.
 
 ## 다음 작업
 
