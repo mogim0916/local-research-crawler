@@ -1,6 +1,6 @@
 # 자동 보관함 공유 구현·검토 기록
 
-후속 범위 D01. 기반 제품 PR #8과 구별하며 [PR #9](https://github.com/mogim0916/local-research-crawler/pull/9)에서 진행한다. 사용자의 선택은 자동 방식이며, 기존 운영 서버를 중단하거나 개발 중 실제 보관 자료를 게시하지 않는다.
+후속 범위 D01. 기반 제품 PR #8과 구별하며 [PR #9](https://github.com/mogim0916/local-research-crawler/pull/9)에서 전달한다. 최종 제품은 `75472be`이며 두 지정 코드 검토가 승인했다. 현재 실행을 유지한 채 새 프로그램/아이콘을 다음 정상 실행용으로 설치했고, 최초 실제 자료 게시는 다음 실행에서 시작된다. 아래 첫·두 번째 판정과 원 실패는 최종 결과와 구별해 보존한다.
 
 ## 첫 고정판과 검증
 
@@ -39,7 +39,18 @@ SA-02는 같은 문서 bytes·다른 첫 sidecar·local 시각1/remote 시각999
 
 합성 Site의 수정판 실제 HTTPS91회/49.547초 검사에서 새 복제 PC의 configured 부모가 복원 전후 계속 없는 상태임을 추가로 확인했다. 정확한 소스7개 전후 SHA가 같았고 최종 권한을 반납했다(`local-wire/hosted-run-20261207-155400-875800/receipt.json`). 후보15도 EXE35×2/privacy hit0/소스384/seed bootstrap 모의10+실제 dry-run 무변경을 통과했지만 새 지적 때문에 최종 전달 승인으로 쓰지 않는다.
 
-R3 코드·전체 검사·CI·검토·후보16의 결과는 별도로 결속한다. 기록 담당 3파일은 revision-2를 계속 유지하며 이후 사건은 별도 delta에 남긴다.
+## 최종 고정판과 전달
+
+- **코드:** `75472be977dfc432d4d9509684f17bb918cabfca`. 두 R3 **approve**·미해결 확정 지적 없음. Astra는 관련35개/40.82초와 소스385·기록3 SHA를 확인했고 Claude는 실제Opus5.5/xhigh/1M·6턴의 정적 재검토다. 승인 범위와 배포 검증을 구별한다.
+- **검사:** 로컬 전체 **3,605 pass·7 skip·경고7/343.41초**. [CI112](https://github.com/mogim0916/local-research-crawler/actions/runs/47769649829) Windows **3,569/43skip/경고6**, Ubuntu **3,490/122skip/경고6**, Ruff·Node25·STDIO/HTTP21도구·desktop·wheel·새 venv 모든 단계 통과.
+- **실제 합성 HTTPS:** 정확한 R3로 **100회/61.047초**, 기존rev5→7, 8MiB part, A→B→A·실제 commit 응답4회 유실/반납0/복구, 새 replica 부모 전후 부재, 소스7 SHA 동일·최종active:false/claim0. `local-wire/hosted-run-20261207-161546-893000/receipt.json`.
+- **후보16:** 실제EXE35×2(보관함5×2 포함), privacy2,279파일/합성3/hit0, source385/정확Gitarchive·CA/native·bootstrap10/embedded3/dry-run 무변경. Release `91c17d2b602b00e85bb8acb20836a429de9c505292cb35fce7bdb7105002ad4b`, ZIP SHA `76c469a73ec707600a13eac72b109034bb2205435fb1e87cfd0da0afde04956e`.
+- **운영 서비스:** 기존 Site를 owner1·그룹0·외부0의 비공개 범위 그대로 version2/source `fb5e9c16`/env revision1로 게시했다. 성공한 native deployment 영수증은 `production-deployment-receipt.json`이다.
+- **첫 PC:** 새 프로그램과 COM아이콘4개를 설치했고 이전 링크 bytes는 보존했다. 현재 실행은 종료/재시작하지 않았으며 전후 ready/build/port/권한verified/tunneltrue가 정확히 같다. `first-pc-next-launch-75472be/receipt.json`. 설치 과정에서 운영 DB·DPAPI 프로필을 열거나 실제 자료를 업로드하지 않았다.
+
+실제3GB 최초 게시, 물리 두 번째 Windows PC, 실제 Windows 로그아웃·강제 종료와 운영 규모의 시간·공간 증가 실측은 미검증이다. 현재 사용을 유지한다는 조건에 따라 최초 실제 seed는 다음 정상 앱 실행으로 남긴다. 이를 구현 누락이나 이미 실행한 검사로 바꾸지 않는다. 기록 담당의 최종 D01 의도 대조와 PR 상태는 CURRENT_STATE에 결속한다. 이전 고정 기록은 보존하며 이후 기록은 새 판으로 합친다.
+
+Session recorder 최종 대조는 **12기준 중10확인/2제한검증, 새확정 불일치0/필수수정0**으로 납품가능이다. 기존24항목 감사를 되돌리지 않고 D01와 연결 부분만 확인했다. 최종 기록3개 SHA와 근거는 `final-intent-audit-75472be/revision-1/manifest.json`, 자세한 의도 판정은 `tmp/web-app-expansion-20261206/handoff/D01-final-intent-review-20261207.{md,json}`에 보존한다. 현재 oldruntime ready와 다음 정상 실행의 새 기능 활성화를 구별했다.
 
 ## 근거 위치
 
@@ -51,4 +62,5 @@ R3 코드·전체 검사·CI·검토·후보16의 결과는 별도로 결속한�
 - 최소 재현·수정: `root-review/bootstrap-seed/`, `root-review/original-temp/`, `review-fix-sync*.xml`
 - 실제 합성 전송: `local-wire/run-20261207-145726/`, `local-wire/hosted-run-20261207-150520-999600/`
 - 패키징 첫 판: `build-candidate-14/`, `artifact-validation-14/`
+- 최종 판: `review-round-3/`, `astra-review-3/`, `claude-review-3/`, `artifact-validation-16/`, `ci112-receipt.json`, `final-code-integrity.json`
 - 동결 뒤 기록: Session recorder가 지정한 별도 `D01-after-freeze-20261207.md/.json`

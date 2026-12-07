@@ -83,106 +83,61 @@ pr8-ready-20261207.json을 직접 읽어 2026-12-07T03:16:49Z의 draft=false/mer
 
 최종3기록·SHA 사본은 tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-final/revision-1/manifest.json에 고정한다. 공개 발화는 local snapshot41/273개(사용자31·assistant242)이며 Git에 올리지 않는다. 기록자는 다음 새 사용자 발화에 대응할 수 있도록 유지하되 의미 없는 반복 조회는 하지 않는다. 이후 새 사실이 오면 완료된 이번 감사와 별도의 delta로 누적한다.
 
-## 후속 delta D01 — 기존 감사 완료 유지
 
-U33 “그럼 PR을 병합할게. 따로 크롤러 사용에 영향을 끼치지 않게 전에 하던 컴퓨터 간 연결을 패치해줄래?”로 새 작업을 시작한다. 사용자가 PR8 병합을 맡고 root는 병합하지 않는다. 실제 병합 여부는 미조회다. 현재 앱·자료·사용에 영향을 주지 않는 별도 패치라는 조건 아래, 기존 PC전환/연결 이전 안정화와 자료공유 확장 중 범위를 root가 async 질문1개로 확인 중이다. 새 구현/검사는 아직 없으며 이 이전24항목 감사의 완료/21확인3부분검증 판정을 되돌리지 않는다. 상세는 local connection-followup-delta-20261207.md/json에 별도 누적한다.
+---
 
-### 범위 선택 후속
+# D01 보관함 자동 공유 — 최종 의도 대조
 
-사용자 구조화 답변의 answer 값 “다른 PC에서도 같은 보관 자료를 사용할 수 있게 확장하기”을 API와 직접 대조했다. 기존 연결 안정화만의 수정이 아니라 새 보관 자료 공유/이전 범위다. root는 자동 공유 저장소 방식과 앱 자료묶음 export/import 중 선택을 추가로 물었다. 자동 방식을 선택하면 공유 저장 위치도 필요하며 아직 정해지지 않았다. 실행 DB 단순복사·다중PC DB sync 금지는 유지하고 일관 백업·원문·서지·FTS 보존으로 설계한다는 root 인계다. Claude 계획은 준비 중이며 실제 호출·완성 계획·코드·검사 결과로 승격하지 않는다. 이전 완료 감사는 그대로 유지한다.
+**감사 완료·납품 가능. 새 확정 제품 불일치 0건, 필수 수정 0건**이다. 제품 기준은 75472be977dfc432d4d9509684f17bb918cabfca이며 D01 수용 항목12개 중 **10개 확인·2개 제한 검증**이다. 이전24항목 감사(21확인/3부분검증)는 닫힌 기준으로 유지하고 재개하지 않았다.
 
-## 66. 후속 전용 브랜치와 Claude 계획 최대 turn 중단
+사용자 원문은 “그럼 PR을 병합할게. 따로 크롤러 사용에 영향을 끼치지 않게 전에 하던 컴퓨터 간 연결을 패치해줄래?”, 선택 답변 “다른 PC에서도 같은 보관 자료를 사용할 수 있게 확장하기”, “자동으로 해줘”다. 새 클라우드 계정을 사용자에게 추정 지정하지 않고 기존 owner-private Site/D1/R2에 자동 기능을 붙였다. 현재 사용 보존 조건 때문에 새 기능의 첫 실제 자료 게시를 **다음 정상 앱 실행**으로 준비했다. 현재 oldbuild의 ready를 새 자동기능이 이미 활성화된 것으로 해석하지 않는다.
 
-H/E: root가6a148ba 기준 feature/shared-archive-20261207 브랜치를 만들었고 기록자는 .git/HEAD ref에서 이름만 직접 확인했다. 원PR8/설치판은 건드리지 않았다는 root 인계다. 현재 C여유 약125GB는 root 관찰이며 원인 확인이나 우리 정리의 효과로 주장하지 않는다. 기록자는 저장장치·운영자료를 조사하지 않았다.
+같은 기록자가 계획·현소스·명명된 receipt를 직접 읽기 전용 대조했다. 제품 수정·검사 실행·운영 .env/키/DPAPI/DB본문·외부네트워크 접근은 하지 않았다. 공개 대화 기록 API만 사용했다. 이 감사는 두 코드 검토를 대체하지 않는다.
 
-claude-plan-01/planning-invocation.json을 직접 읽었다. actual claude-opus-5-5/xhigh/Autocompact1M/context1000000/동일planner UUID ebd3…c65a, exit1/is_errortrue/result_type error_max_turns/num_turns10이다. 호출 max-turns9와 실제 count10을 그대로 구분한다. 최종 계획이 생성되지 않았고 구독한도 오류가 아니다. 원stdout/stderr/request/invocation은 tmp/shared-archive-20261207/claude-plan-01에 보존한다는 root 인계와 해당 파일 목록을 확인했다.
+## 수용 항목
 
-H: 같은 UUID plan02는 추가 읽기 없이 결론만 작성하도록 max3으로재개 중(session6853)이며 아직 결과가 없다. 자동공유 vs 명시적 자료묶음export/import 선택 답변은 여전히미정이고 제품코드변경도없다. 계획 승인/완성·새 기능·공유저장위치 확정으로 승격하지 않는다. 기존2c 감사완료는 유지하며 새D01에만누적한다.
+|ID|사용자 의도|소스 근거|판정·확인|한계|
+|---|---|---|---|---|
+|D01-01|U33·U34·U35: 별도 패치로 같은 보관함을 자동 사용|docs/AUTOMATIC_ARCHIVE.md:1<br>docs/SHARED_ARCHIVE_PLAN.md:5|확인 — 정확 원문3개와 자동 선택을 대조했다. PR8/기존24항목 감사와 별도 D01·feature브랜치/PR9로 개발했다.|PR8 병합은 사용자 담당이며 root는 병합하지 않았다.|
+|D01-02|다른 PC의 시작에서 최신 자료를 자동 준비|src/local_crawler/desktop/archive_sync.py:322<br>src/local_crawler/desktop/host.py:338<br>src/local_crawler/desktop/library.py:275|제한 검증 — claim→검증/stage→durable running→활성DB backend/tunnel 순서를 직접 확인했다. exact754 실제HTTPS100회에서 missing-parent replica를 포함해 A→B→A가 성공했다.|두 논리PC/한Windows호스트다. 물리두번째PC·실제첫seed는 미실행이다.|
+|D01-03|종료하면 자동 저장 뒤 다른 PC로 인계|src/local_crawler/desktop/host.py:435<br>src/local_crawler/desktop/archive_sync.py:424<br>src/local_crawler/desktop/managed.py:167|확인 — writer/gate·자기tunnel/backend 정지→snapshot/commit→clean→release를 확인했다. 실제 ACK유실에서 claim보존/release0 후재개·finalslot비움이 확인됐다.|OS강제종료 안에 대용량 저장/반납을 보장하지 않고 미완상태를 보존한다.|
+|D01-04|현재 크롤러 사용과 운영자료에 영향을 주지 않기|src/local_crawler/desktop/frozen_install.py:56<br>services/pc-lock-coordinator/queries.json:2|확인 — production v2 게시 후 기존STATUS가 before/after 정확히 같고 ready/oldbuild/verified/tunneltrue였다. 새파일·COM4만준비했고 appstartstop/DB/profile/upload는false다.|기존 프로그램13/old4링크bytes는보존한다. 현재oldready를새공유활성화로바꾸지않는다.|
+|D01-05|DB 본문·FTS·뉴스·서지·원문 이력 보존|src/local_crawler/archive_bundle.py:309<br>src/local_crawler/archive_bundle.py:325<br>src/local_crawler/archive_bundle.py:585<br>src/local_crawler/archive_sync_bundle.py:439|확인 — mode=ro/고정readtransaction backup API·전체값hash·schema/FTS검사·원본/sidecar/capture inventory·새판본게시를 직접 확인했다. 실제왕복에서5표값/원본9→12와이전판본보존을대조했다.|전체연구 raw/replay·inbox·모든작업폴더백업이아니며 fileURI를재작성하지않는다. 실제3GB원자료왕복은미실행이다.|
+|D01-06|원격 자료 암호화·인증과 자료키 분리|src/local_crawler/archive_bundle.py:704<br>src/local_crawler/archive_bundle.py:794<br>src/local_crawler/desktop/profile.py:214<br>src/local_crawler/desktop/profile.py:572|확인 — GCM tag검증후ZIP해석·독립랜덤자료키·DPAPI단일blob·v1/v2연결전송·repair/import시기존키/기기/claim보존을확인했다. 서버는암호문만보관한다.|privacy합성3값 hit0는보편적 secret부재증명이아니다. 키분실시원격평문복구·키교체/GC는범위밖이다.|
+|D01-07|한PC 권한·최신head·늦은응답 보호|services/pc-lock-coordinator/archive-queries.json:6<br>services/pc-lock-coordinator/archive-queries.json:10<br>services/pc-lock-coordinator/archive.mjs:107<br>services/pc-lock-coordinator/queries.json:7|확인 — 현재owner/proof/generation과expectedhead를SQL에서fence하며R2 partACK후D1기록·seal·headCAS로게시한다. legacyclaim/release는library활성뒤차단,verify는유지한다.|knownrevision만으로localclean을서버가증명하지못하므로클라이언트정지/게시순서도필수다. 비참여CLI/예약writer는계약밖이다.|
+|D01-08|취소·충돌·응답유실에서도 양쪽 자료와 복구 보존|src/local_crawler/desktop/archive_sync.py:226<br>src/local_crawler/desktop/archive_sync.py:283<br>src/local_crawler/desktop/library.py:184|확인 — make_pending 완료전 conflict/base보존,단일journal save로base/pending/phase전이,로컬선택전체판본·실패UI복원·dirty상태반납금지를직접확인했다. R3중단6경우/재시작통과근거와결합했다.|실제전원차단을시험한것은아니다. 서로다른계보/행을자동병합하지않는다.|
+|D01-09|새 PC·공간·불완전 원본·Windows 경로 경계|src/local_crawler/desktop/archive_sync.py:124<br>src/local_crawler/desktop/archive_sync.py:151<br>src/local_crawler/desktop/archive_remote.py:350<br>src/local_crawler/originals.py:28|확인 — 부모없는설정경로/없는drive루프종료,진짜자료seed자격,whole+part공간예산,unknown/temp미삭제·엄격known2alias privatecopy,Windows EACCES최대5회/.25초만재시도를확인했다. 최초실패와R3폐쇄를보존했다.|진단temp는읽거나게시하지않는다. sidecar만있는판본은자료로판정하지않되원위치보존한다.|
+|D01-10|정확한 코드의 새 설치판과 회귀 확인|packaging/windows/app_entry.py:10<br>src/local_crawler/desktop/frozen_install.py:56<br>src/local_crawler/desktop/selftest.py:75|확인 — exact754/R3둘approve·전체3605/CI112·후보16 EXE35·archive5·source385/Gitarchive·seed10mock/embedded3/dryrun0을구분해결속했다.|dryrun만으로실제childargv전달을증명하지않는다. 실제COM4와소스전달경로를별도로확인했다.|
+|D01-11|현재 사용을 유지한 배포·자동활성화 준비|src/local_crawler/desktop/frozen_install.py:56<br>src/local_crawler/desktop/__main__.py:125<br>src/local_crawler/desktop/archive_sync.py:337|제한 검증 — production nativev2/owner1·group0·external0/env1과candidate16설치/launch에만seedflag·기존자료미접근을확인했다. 첫실제자료게시를다음정상시작에미뤄현재사용을보존했다.|실제3GB seed·그종료시간·원격대용량quota/peakRAM·물리2PC는미실행이다. 이것을현재활성화성공으로쓰지않는다.|
+|D01-12|Claude 계획/두 fresh 검토·지속 기록·별도 PR 전달|docs/SESSION_RECORD_20261206.md:1<br>docs/AUTO_ARCHIVE_CONTRACT.md:1|확인 — 계획01max-turn실패/02·03·04완료,원안7정정/6필수조건,두fresh초기request_changes→R2→R3approve와실제근거를직접대조했다. 별도PR9/미병합·필수수정없음으로전달가능하다.|PR9 ready는root의마지막전달행위다. 추가GUI답변/Refresh를납품관문으로만들지않는다.|
 
-## 67. Claude 계획완료와 부모의 보존·암호화 설계 보완
+## 실패와 수정의 연결
 
-E: plan02/plan.md·planning-invocation과 docs/SHARED_ARCHIVE_PLAN.md를 직접 읽었다. 같은planner UUID/actualOpus5.5/context1M·xhigh/autocompact1M·1turn·exit0/is_errorfalse/resultsuccess/globalsettings불변으로 최종 계획이 생성됐다. plan01 max-turn실패 원근거는 그대로 보존하며 구독quota가 아니다.
+|단계|사실과 결과|
+|---|---|
+|공통코어|Claude01 max-turn오류는구독quota가아님. 계획02완료 뒤 root가backup API/뉴스보존/암호화/시계병합금지를보완했다. FTS124100→1936400 VMops 반례와외부FTS루프2400→9600 대조, 긴stage3+기존긴fixture33실패를보존하고코어53/1skip·별도기존125로검사했다.|
+|자동선택·계획|U35 자동으로확정. 계획03/04가7정정·6필수조건을구체화했다. 원안의hardlink/별도키레코드/무조건취소반납/replica-localfallback을최종계약으로승계하지않았다.|
+|eb4902/R1|두fresh초기판정request_changes. 없는data부모·sidecar충돌·crashartifact·DTO/공간/R2helper·seedflag를수정했다. 당시로컬85/격리HTTPS90/CI108성공이모든문제부재증명은아니었다.|
+|8a2b154/384files R2|oldSA01–06/bootstrapclosed. 새atomicpending P2·temp-onlyseed P2·missingdrive P3와전체검사1fail3585pass7skip/Windows실제200x6의55실패를보존했다. “8a384”는SHA+파일수축약으로별도commit이아니다.|
+|75472be/385files R3|두R2최종뒤atomicstate·진짜seed자격·drive끝조건·boundedEACCES를고쳤다. 실제stress200x6 실패0, root관련117/1skip·두R3approve(Astra35/40.82초,Claude정적6turn),최종전체3605/7skip와CI112를결속했다.|
 
-계획은 공통코어를 먼저 만들고 자동공유/명시적export-import 앱통합은 선택뒤정하는 구조다. root는 Claude 원안의 VACUUM INTO 대신 readonly backup API, fetched_at기준 자동최신판정/병합과뉴스생략의배제, 평문자료secret-free가정금지를 명시했다. 원취득시각은 재추출에서도 유지될수있어시계값만으로새자료를결정하지않는다. 과거1GB미만공간도현재고정수치로쓰지않는다. 이차이는원Claude계획을지우지않고부모결정으로기록한다.
+원보고서·실패·하니스초기오류·원source/단계별manifest·기록revision1/2는 덮어쓰지 않았다. 상세 시간순 기록은 SESSION_RECORD의D01/AFD절과 로컬 D01-after-freeze-20261207.md/json에 있다. 코드상 새 gap은 발견하지 못했다.
 
-현재공통코어계약은 SQLite전체의raw열/payload/FTS·shadow/news항목·상태·체크·sequence와 originals의첫/capture sidecar·깊은이력·미참조원본까지보존하는것이다. fileURL/원문수치·수식·인용/검토근거를자동치환하지않고설정·자격·DPAPI·claim·임의inbox/전체연구폴더를묶지않는다. streamAES256GCM/인증header·16Btag/인증전ZIP해석없음/private scratch·초기32GiB상한·검증후새디렉터리stage만을계획했다. 현재DB덮어쓰기/기존자료병합/활성화/서버재시작은이단계에서하지않는다.
+## 최종 실행·배포 근거
 
-H: root가 사용자 허용 GPT6.1Sol/High archive_bundle_core에게새모듈+새합성검사2파일만위임했고기존파일·운영접근은금지했다. worker실제결과는아직없다. 읽기전용Sol inventory는보존계약8항목확인으로완료됐다는인계지만기록자가해당원보고서를읽거나제품결함/검사통과로인증한것은아니다. root공식문서조회는SQLite backup/cryptography계약을확인했고검색에비밀/코드를보내지않았다는인계다. 기록자직접외부조회는없다. 자동vs수동선택·저장위치/인증은여전히미정이며새묶음/앱통합/후속PR완료로표시하지않는다. 이전24항목감사완료는유지한다.
+공통prefix는 tmp/shared-archive-20261207/다. 로컬근거는다른clone에없을수있다.
 
-## 68. 공통 코어 초기검사와 FTS 비용 대조·부모 보완
+- full-round3.log/XML:3605pass7skip7warnings343.41초. ci112-receipt.json:exact754/run47769649829·전단계성공,Windows3569pass43skip6warnings268.99초/Ubuntu3490pass122skip6warnings137.10초. clone/platform skip을 운영자료검증으로 세지 않는다.
+- local-wire/hosted-run-20261207-161546-893000/receipt.json:exact754·격리privateHTTPS100회61.047초,두논리PC A→B→A/DB5표값·원본9→12/8MiB·실제commitACK유실후반납0·복구,missingparent전후absenttrue/7source전후동일/finalactivefalse/claim0. 실제호스팅이지만production3GB/물리2PC/GUI는아니다.
+- artifact-validation-16/artifact-final-validation-receipt.json:release91c17d2b602b00e85bb8acb20836a429de9c505292cb35fce7bdb7105002ad4b,ZIP76c469a73ec707600a13eac72b109034bb2205435fb1e87cfd0da0afde04956e. EXE35검사2회·archive5·privacy2279파일/합성3hit0·385source/Gitarchive·seedmock10/embedded3·actualdryrun0/nochange. worker receipt의delivery_approved=false는오프라인하니스가납품승인을하지않은범위표시이며다음실제설치근거와구별한다.
+- production-deployment-receipt.json:기존URL/nativeprivateversion2/sourcefb5e9c16fc28c6bb5bb9270861b7da0ea209c75e/envrevision1·owner1/groups0/external0/deploymentsuccess. 운영자료upload와runtime재시작은false다.
+- first-pc-next-launch-75472be/receipt.json:프로그램16/COM4target·인자확인·old4linkbytes백업·oldprogram13보존. production게시후runtimeSTATUS가전후정확히같은oldbuild38c73e/ready/verified/tunneltrue다. appstartstop/DBopen/profileopenchange/realarchiveupload모두false다. 다음정상실행용준비와현재실제활성화를명확히구분한다.
+- final-code-integrity.json:product/test/config374개changed없음. reviewmanifest385개와모집단이달라수치차이를파일유실로해석하지않는다.
 
-H: 새코어 worker의초기26합성검사/Ruff통과보고는최종검증이아니다. root는FTS무색인중첩scan·posting무결성·암호최소12자·같은볼륨동시사본공간·허용DDL검사5항목을검토해현재보완중이다. 이사항은신규미완성코어에대한부모검토이며이전배포2c의새확정결함으로합치지않는다.
+## 전달 판정과 남은 검증 범위
 
-E: root-review/fts-query-scaling.json은synthetic_only/initial_draft_query_reproduction=true다. 100→400행에서초안SQL의대략VMops124,100→1,936,400(약15.6배), FTS를바깥루프로둔대조2,400→9,600(4배)을직접확인했다. queryplan도초안SCAN p+SCAN f LEFT-JOIN과대조SCAN f+archive_pages index search를구분한다. 이는독립합성SQL비용대조이며최종모듈전체성능·실제운영자료·벽시계지연실측이아니다.
+D01 구현·검토·배포준비는 사용자 요청에 부합한다. 실제운영3GBseed/큰자료종료시간·quota/peakRAM,물리두번째PC,실제전원손실/OS로그오프는 수행하지 않았다. 이한계는 성공으로채우지않으며 현재사용을유지한단계적적용을실패나필수추가답변관문으로바꾸지않는다. CLI/STDIO/예약수집의비참여·키분실·자동GC없음·자료증가한계도안내에남긴다.
 
-H: 첫긴fixture경로실패는fixture이름을짧게조정했고기존OriginalStore/운영코드는바꾸지않았다. 자동vs수동방식선택은아직pending이며현재앱설정/서버/DB/원문은사용하지않았다는인계다. root보완후최종검사·계획/독립검토·앱통합·운영실행은각각별도근거를기다리며초기26pass만으로완료로쓰지않는다.
+PR8 병합은사용자담당이고root는병합하지않았다. PR9는감사시점draft이며root가최종문서/ready전달을마무리할수있다. 새GUI답변/Refresh를인위적납품차단으로추가하지않는다. 이후첫실제seed/두PC결과는새delta로기록한다.
 
-## 69. 긴 경로 실패 독립 분리: 신규 코어3건과 기존 조건33건
-
-E: root-review/long-path-initial-failure.json을직접읽었다. root결합합성회귀는36fail127pass1skip4warnings36.41초다. 새bundle stage3fail은긴capture sidecar의target_file.open(xb)에서Windows일반경로길이를넘어FileNotFoundError가난신규코어결함이며실제수정이필요하다. 앞절의첫fixture짧은이름조정만으로새코어긴경로지원이해결됐다고쓰지않는다.
-
-나머지33fail은변경없는기존OriginalStore의os.link capture경로가긴basetemp에서제한을넘은별도조건이다. 원metadata는full_original_tool_output_was_truncated=true를명시한다. 실패metadata/가능한원근거를보존하되전체원툴출력이완전하게남았다고주장하지않는다. operating_data_used=false/existing_originals_code_modified=false를확인했다.
-
-E/H: 기존archive/originals/news_monitor/longdoc4묶음만짧은새합성tmp/rb01에서다시실행한로그/XML은125pass4warnings14.09초다. txt끝의실제집계를직접읽었고기존코드의조건차이대조로둔다. 신규코어3fail폐쇄나최종전체검사통과를이수치로대체하지않는다.
-
-H: root가새코어worker를재개해내부검증후extended localdrive FS I/O·긴scratch회귀를보완중이다. OS설정/기존OriginalStore/운영자료는바꾸지않았고아직앱통합/배포완료가아니다. 새후속코어결함과이전2c완료감사는분리하며자동vs명시적통합선택도미정이다.
-
-## 70. 공통 코어 최종 제한검사와 진행중 체크포인트
-
-E/H: root-review/bundle-final.txt끝의53pass1skip24.22초와XML파일존재를직접확인했다. skip은Windows symlink권한이라는root인계다. 기존관련4묶음125pass4warnings14.09초는별도짧은basetemp로그이며새bundle/전체제품실행수치와합산하지않는다. 새2파일Ruff최종통과는root인계다. 기록자는어떤제품검사도실행하지않았다.
-
-source2파일의실제SHA를읽기전용계산했다. archive_bundle.py40,081B/e78b259d9826fb2f2581516e5fb9c8f527d9d09cea515fd3d8eab91b1cd8ccf1, test_archive_bundle.py24,140B/e604b9369475fa77305a4e7d3fa0edfd26c581c417641c99e840dcc7af1db4b7로worker인계prefix와일치한다. 이시점은공통코어작업중내용이며아직commitSHA라고쓰지않는다.
-
-H: worker2단계수정은긴capture·DB경로260자초과에서내부검증후extended localdrive I/O를사용하고readonlyURI를유지해신규3fail을닫았다. 원root긴경로3+기존조건33실패는보존한다. SQLliteral의공백정규화반례도수정·합성확인됐고큰base64JSON대신chunk-framed값hash를사용한다. 검사통과는원문내용을receipt에노출했다는뜻이아니다. OS설정·기존OriginalStore·운영앱/자료는바꾸지않았다는인계를유지한다.
-
-root가계획/CURRENT에코어결과와통합방식pending을갱신할예정이다. 자동vs직접파일선택은여전히미정이며공통코어통과를전체제품·자동공유·앱배포완료로쓰지않는다. root는새feature브랜치에서공통코어+계획+기록의진행중commit을준비하며PR8병합은사용자가맡는다. 새PRready지시나새범위최종감사완료가아니다.
-
-3기록을 tmp/shared-archive-20261207/pre-commit-record-snapshot/revision-1/manifest.json으로고정하고rootcheckpoint동안tracked3만동결한다. 기존24ID/2c감사21확인3부분검증은그대로두고새D01진척과소스2SHA를별도manifest에결속한다. 요청대로공개스냅샷반복은하지않고현재snapshot43을유지한다. 새선택/근거가오면delta로이어간다.
-
-## 71. 자동 방식 확정·기존 비공개 R2/D1 후보 조사
-
-U35 정확 원문 “자동으로 해줘”를 공개 API에서 직접 확인했다. D01의 자동vs수동 선택은자동으로확정됐으며더이상그질문답변을기다리지않는다. 이선택이R2구성완료나저장소특정구현승인을대화원문으로제공한것은아니며root가요청범위안에서설계를구체화한다.
-
-H: root는Sites스킬/스토리지지침에서기존비공개Site의R2 binding자동provision지원가능성을확인했다. native조회 project appgprj_6b14fe731b7c8191a320fd1e0b08948d/slug research-crawler-pc-lock-20261206은active/version1/currentuserowner이고custom정책owner1/groups0/external0을유지한다. service access는존재만확인했으며원토큰출력/파일저장없이rootfunctions메모리만유지한다는인계다. 기록자는nativeSite/credentials/키/DB에접근하지않는다.
-
-현재후보는이기존owner-privateR2와D1공유슬롯에선택적자동동기화를붙여새클라우드계정질문없이진행할수있는지Claude계획을재개해검토하는것이다. R2직접ACK가디스크폴더동기화지연보다명확한게시근거가될수있음을root가공식문서에서확인했다는인계이며기록자가외부문서를조회하거나실제속도/게시성공을측정한것은아니다.
-
-아직R2실제provision/새코드배포/운영보관자료upload는없다. 7370911공통코어의제한합성검사통과와전체자동기능완료를구별한다. 현재사용·설치판·원문보존,실행SQLite단순복사/다중PCDBsync금지와기존2c감사완료는유지한다. 새동기화계획/앱통합/보안검토/전체검사/배포/최종감사는미완이다.
-
-공개스냅샷44는294개(사용자34/assistant260)다. 직전경계가최근100item밖으로밀린turn은olderitem2페이지를읽어경계뒤공개발화만추가했고system/추론/도구/명령은저장하지않았다. 이전공개전사와immutable기록은그대로보존한다.
-
-## 72. 자동 계획03·04 정정 수용과 구성요소 합성검사·통합 진행
-
-E: claude-plan-03/04의plan.md와invocation을직접읽었다. 동일planner UUID/actualOpus5.5/xhigh/autocompact1M/context1000000·globalsettings불변이며03은12turn/04는1turn·각exit0/is_errorfalse/success다. 이는계획·조건부구현방향확인이며새코드독립approve/운영완료가아니다. plan03은원안이고최신계약은plan04의정정으로읽는다.
-
-설계는기존owner-private D1/R2의암호화immutable snapshot/원본pack,8MiB part의SHA검사→R2 putACK→D1 part기록→seal→fenced head CAS다. root7정정은자동snapshot DB만DEFLATE/수동coreSTORED, hardlink재사용철회·core st_nlink거절유지/복사검증, archive키를동일DPAPI blob에서원자저장, 이미자동요청한소유자--archive-seed로충분·library없는replica의임의local실행철회, 이전running/publish_pending취소때반납금지, already_committed멱등성공도현재slot fencing, knownrevision만으로localclean을증명할수없음을모두수용했다. 원03의별도archive레코드·hardlink·시작취소무조건release·library없는replica fallback을현재채택설계로표시하지않는다.
-
-계획04 필수6조건은모든멱등성공/head조회권한의수정형SLOT_OK no-op와stale세대409,필요할때만v2profile쓰기/rollback·키보존,nonempty/nonreplica/no-library조건seed와취소후sealedpack재사용, GCM tag검증후ZIP해석·DB선언SHA/CRC·32GiB/디스크/취소/시간한도,원본복사hash재검증/배타게시/GC없음·판본공간증가,이전dirty/pending/conflict/변경감지상태의취소release0회다. 조건부계획승인이실제모두구현검증됐다는뜻은아니다.
-
-H: 구성요소worker검사는profile122pass1skip,codec36pass+readonlycontrol1,common53pass1skip,remote43pass,serviceNode23/SQL12pass,OriginalStorelongpath68pass다. 각구성요소범위·대조가있어합산전체통과로쓰지않고원receipt경로/동일source최종검증을아직직접대조하지않았다. workerfrozen뒤rootArchiveSync와journal/ownership/hostUI/prepare+CI통합작업을새로분담해진행중이다. Foundation7370911push는앞선체크포인트이며이번통합완료커밋으로세지않는다.
-
-기존비공개Site source열기/682dependency설치/새migration0001생성까지만진행했고배포/R2provision/seed/upload/기존runtime변경은아직없다는root인계다. 서버가localclean을증명할수없음·비참여CLI/예약작업·강제종료/오프라인소유권유지·키분실·다른계보자동병합금지·실제binarydispatch/seed/2PC단계분리의한계도계획에명시됐다. 기존완료감사는유지하고D01전체자동기능/새독립검토·배포·최종감사는미완이다.
-
-## 73. 첫 통합 전체검사·로컬 wire 왕복과 fresh 검토용 기록 동결
-
-E: full-first.log의 실제 집계는 3,516 pass·6 skip·경고7·278.93초다. XML은 tests3,522/skip6/failures0/errors0/time278.783초여서 stdout 시간과 구분한다. Ruff·Node25·21도구 전송·desktop 통과는 root 인계다. 이후 CPU hash 취소와 seed guard 두 사례 검사는 진행 중이므로 이 앞선 전체 결과를 최신 추가 변경의 검증으로 자동 승계하지 않는다.
-
-E: local-wire/run-20261207-145726/receipt.json을 직접 읽었다. 실제 빌드된 로컬 loopback Worker/D1·R2 경로에서 합성 논리기기 A→B→A 왕복이 success/85HTTP/11.297초다. DB5표(archive_pages/FTS/news_items/news_checks/news_state)의 값 hash와 원본9→12파일을 대조했고 8MiB part PUT/GET이 있다. 실제 Worker commit200 응답을 네 번 전송 단계에서 버려 B를 pending으로 만들었을 때 claim bytes는 유지되고 release 요청은0회다. B가 같은revision3을 복구/반납한 뒤 A가 B의 DB/원본12개를 복원하고 원래 A판본도 보존했다. 마지막 generation4·active0/Worker종료·포트폐쇄, 대상source 전후SHA 일치를 확인했다. 이는 Sites platform인증·실제호스팅quota·물리2PC·브라우저/운영runtime 검사가 아니다.
-
-H: host72/launcher94 구성요소 검사를 확인했다는 root 인계다. root는 마지막 CPU hash취소·seedguard 검사를 더 진행 중이다. 이전 구성요소 결과와 합산한 새 전체통과 수를 만들지 않는다. 기존 감사와 새 D01 최종 검토는 구분한다.
-
-H: 검증 전용의 별도 owner-private Site appgprj_6b164acdc7408191a8d618ec16f117f3만 새로 만들었다(owner1/groups0/external0/envrevision1, 합성키 digest secret). 처음 빈 remote source에서 manifest가 없어 source open이 실패했고 같은ID를 project setup 후 다시 열어 수정했다. 682dependencies설치·package/build진행 단계다. 기록자는 secret 값/서비스접근/운영자료를 읽지 않았다. 기존 production Site는 source build통과/R2선언만 있으며 publish/seed/install/기존runtime변경은 없다. 두 Site를 같은 실제운영배포 근거로 합치지 않는다.
-
-E/H: docs/AUTOMATIC_ARCHIVE.md를 읽어 자동 공유 사용·암호화/원본/뉴스·미완게시 소유권유지·복제판본보존·비참여CLI/예약작업·키/연결파일 범위를 확인했다. 사용법 문서는 실제 설치·호스팅 성공 영수증이 아니다. root의 계획 문서 갱신은 현재 통합 진척과 별도로 남긴다.
-
-3기록을 tmp/shared-archive-20261207/fresh-review-record-snapshot/revision-1/manifest.json으로 고정한다. fresh 독립 검토/commit 동안 tracked3는 수정하지 않는다. 새 사건은 NEW tmp D01-after-freeze-20261207.md/json에만 이어 쓰며 고정 기록 사본과 로컬 공개스냅샷44는 그대로 둔다. D01 최종 의도감사는 fresh 검토와 실제검사 뒤 별도 단계이며 지금 닫지 않는다. 이전2c의 완료감사/24ID/21확인3부분검증은 유지한다.
-
-## 74. 동결 직전 추가 로컬검사와 격리 privateSite HTTPS 성공
-
-H: root integration-final-local은86pass1skip3warnings53.32초(library60/lifecycle20/host6)이고 library취소회귀60pass1skip·Event kwargs반영, lifecycle worker의seedguard2사례추가22pass를별도로확인했다는인계다. 앞선전체3,516pass를새추가변경전체검증으로바꾸지않으며구성요소중복을합산하지않는다.
-
-H/E: 별도검증Site appgprj_6b164acdc7408191a8d618ec16f117f3는version1/source d137447dfff327603c656d09edee7884c06c9a9c/nativeprivatepublish성공/envrevision1·owner1/groups0/external0이라는root인계다. hosted-run-20261207-150520-999600/receipt.json을직접읽어actualhosted_https=true/success/90HTTP/55.782초,revision0→3/finalactive=false/finalclaimfilesabsent=true·대상source전후SHA일치를확인했다. 합성논리A→B→A에서DB5표값hash·원본9→12파일왕복,실제성공commit응답유실후claimbytes보존/release0·복구후반납과8MiBpart전송을확인했다. 원로컬85HTTP와새실제HTTPS90HTTP는각각별도근거다.
-
-이결과는격리private검증Site/한Windows호스트의두논리기기·합성자료다. 운영coordinator/연구원문/설치판은무접촉이고브라우저UI·물리2PC는시험하지않았다. 직접SQL조회없이최종슬롯은HTTPstatus로확인했으며service token은메모리만·합성DPAPI설정은dummy라는receipt한계를유지한다. 기존productionSite는v1/source92fc3e7그대로이며자동공유patchpublish/seed/install/runtime전환은없다.
-
-root는이후frozenEXE Archivecodec selftest한검사추가뒤commit/freshreview를진행할예정이다. 그변경과향후판정은NEWtmpdelta에만기록한다. 요청한최신사실을포함한reviewpacket은 tmp/shared-archive-20261207/fresh-review-record-snapshot/revision-2/manifest.json이며revision-1은수정하지않고보존한다. 더이상tracked기록을변경하지않고root해제까지동결한다. D01최종의도감사는fresh검토/실제운영확인뒤별도이며기존2c완료감사는유지한다.
+공개발화는local-only snapshot45/315개(사용자34·assistant281)로보존했고기존base44는불변이다. 최종고정3파일의manifest는 tmp/shared-archive-20261207/final-intent-audit-75472be/revision-1/manifest.json이다.
