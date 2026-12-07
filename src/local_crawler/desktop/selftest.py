@@ -1,7 +1,7 @@
 """Offline package-resource/parser checks using only freshly authored bytes."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import asyncio
 from importlib.resources import files
 from io import BytesIO
@@ -171,6 +171,37 @@ def _run_self_test():
             "redis_ipv6_probe_disabled": True}
 
 
+@contextmanager
+def _isolated_fastmcp_settings(folder):
+    prefixes = ("FASTMCP_", "DOCKET_")
+    saved = {name: os.environ[name] for name in tuple(os.environ) if name.upper().startswith(prefixes)}
+    try:
+        for name in saved:
+            del os.environ[name]
+        os.environ.update(FASTMCP_ENV_FILE=str(folder / ".env"),
+                          FASTMCP_DOCKET_URL="memory://", FASTMCP_HOME=str(folder / "fastmcp"),
+                          FASTMCP_CHECK_FOR_UPDATES="off")
+        with ExitStack() as stack:
+            # Also isolate modules imported before this standalone diagnostic.
+            settings_module = sys.modules.get("fastmcp.settings")
+            package = sys.modules.get("fastmcp")
+            if settings_module is not None:
+                stack.enter_context(patch.dict(settings_module.Settings.model_config, {"env_file": None}))
+            if package is not None and settings_module is not None:
+                safe = settings_module.Settings(
+                    _env_file=None, home=folder / "fastmcp", server_auth=None, check_for_updates="off",
+                    docket=settings_module.DocketSettings(_env_file=None, url="memory://"),
+                    experimental=settings_module.ExperimentalSettings(_env_file=None))
+                for name in type(safe).model_fields:
+                    stack.enter_context(patch.object(package.settings, name, getattr(safe, name)))
+            yield
+    finally:
+        for name in tuple(os.environ):
+            if name.upper().startswith(prefixes):
+                del os.environ[name]
+        os.environ.update(saved)
+
+
 def run_self_test():
     """Run only with an isolated cwd, never a user's project or dotenv file."""
     original = Path.cwd()
@@ -180,7 +211,8 @@ def run_self_test():
             raise ValueError("설치 검사의 임시 폴더를 확인할 수 없습니다.")
         try:
             os.chdir(folder)
-            result = _run_self_test()
+            with _isolated_fastmcp_settings(folder):
+                result = _run_self_test()
             if list(folder.iterdir()):
                 raise ValueError("설치 검사가 검사 폴더에 파일을 남겼습니다.")
             return result

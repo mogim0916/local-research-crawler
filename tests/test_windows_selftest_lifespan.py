@@ -1,5 +1,7 @@
 """A real synthetic MCP lifespan must expose missing dynamic dependencies."""
 import importlib
+import builtins
+import os
 from pathlib import Path
 import socket
 
@@ -40,3 +42,31 @@ def test_missing_dynamic_memory_backend_fails_selftest_and_restores_cwd(monkeypa
     assert any(isinstance(error, ModuleNotFoundError) and "synthetic missing burner_redis" in str(error)
                for error in leaves(failure.value))
     assert Path.cwd() == original_cwd
+
+
+def test_external_fastmcp_file_and_cached_settings_are_isolated_and_restored(tmp_path, monkeypatch):
+    import fastmcp
+    settings_module = importlib.import_module("fastmcp.settings")
+    external = tmp_path / "external-synthetic.env"
+    external.write_text("FASTMCP_LOG_LEVEL=ERROR\n", encoding="utf-8")
+    monkeypatch.setenv("FASTMCP_ENV_FILE", str(external))
+    monkeypatch.setenv("FASTMCP_DOCKET_URL", "redis://synthetic.invalid/0")
+    monkeypatch.setenv("DOCKET_NAME", "synthetic-external-setting")
+    monkeypatch.setitem(settings_module.Settings.model_config, "env_file", str(external))
+    original_settings = fastmcp.settings
+    original_docket = original_settings.docket
+    original_env = {n: v for n, v in os.environ.items() if n.startswith(("FASTMCP_", "DOCKET_"))}
+    original_open = builtins.open
+    reads = []
+
+    def tracked_open(file, *args, **kwargs):
+        if isinstance(file, (str, bytes, Path)) and Path(file).resolve() == external.resolve():
+            reads.append(True)
+        return original_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracked_open)
+    result = run_self_test()
+    assert result["status"] == "passed" and not reads
+    assert fastmcp.settings is original_settings and fastmcp.settings.docket is original_docket
+    assert settings_module.Settings.model_config["env_file"] == str(external)
+    assert {n: v for n, v in os.environ.items() if n.startswith(("FASTMCP_", "DOCKET_"))} == original_env
