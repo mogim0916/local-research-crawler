@@ -1,10 +1,15 @@
 # Public-code-only onedir build; user settings and the source checkout are not data files.
 import os
 from pathlib import Path
+import runpy
+import ssl
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 source = Path(os.environ["LRC_BUILD_SOURCE"]).resolve()
 datas, binaries, hiddenimports = [], [], []
+runtime_policy = runpy.run_path(str(source / "packaging/windows/runtime_ssl.py"))[
+    "collect_runtime_ssl_policy"](Path(ssl.__file__))
+datas += [(item["source_path"], ".") for item in runtime_policy["policies"]]
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
                 "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
                 "fontTools", "lxml", "lupa", "docket"):

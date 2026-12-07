@@ -65,6 +65,13 @@ def main():
             "from local_crawler import __version__;print(json.dumps({'source_build_id':build_id(),'version':__version__}))")
     provenance = json.loads(subprocess.check_output([str(python), "-X", "utf8", "-c", code], cwd=source, env=env))
     provenance.update(source_commit=commit)
+    policy_code = ("import json,runpy,ssl;from pathlib import Path;"
+                   "p=runpy.run_path('packaging/windows/runtime_ssl.py')['collect_runtime_ssl_policy']"
+                   "(Path(ssl.__file__));"
+                   "[item.pop('source_path') for item in p['policies']];print(json.dumps(p))")
+    runtime_policy = json.loads(subprocess.check_output(
+        [str(python), "-X", "utf8", "-c", policy_code], cwd=source, env=env))
+    (output / "runtime-ssl-policy.json").write_text(json.dumps(runtime_policy, indent=2), encoding="utf-8")
     (source / "src/local_crawler/_build_info.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
     run("project-install", [str(python), "-m", "pip", "install", "--no-build-isolation", "--no-deps", "."])
     env["LRC_BUILD_SOURCE"] = str(source)
@@ -94,6 +101,7 @@ def main():
             if path.is_file():
                 package.write(path, "LocalResearchCrawler/" + path.relative_to(bundle).as_posix())
     receipt = {"source_commit": commit, "source_build_id": provenance["source_build_id"],
+               "runtime_ssl_policy": runtime_policy,
                "release_id": manifest["release_id"], "files": len(manifest["files"]),
                "zip_sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(), "checks": checks,
                "artifact": str(zip_path), "status": "candidate_not_reviewed"}

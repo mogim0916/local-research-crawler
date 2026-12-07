@@ -93,6 +93,8 @@ def run_self_test():
         from .packaging import is_frozen
         import certifi
         import feedparser
+        import httpx
+        import ssl
         from docx import Document
         root = files("local_crawler")
         for name in ("sources.json", "reviewed_extractions.json", "news_outlets.json", "devdocs_sites.json"):
@@ -102,6 +104,12 @@ def run_self_test():
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
         require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        context = ssl.create_default_context(cafile=certifi.where())
+        require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
+                "verified_tls_context")
+        with httpx.Client(trust_env=False) as client:
+            require(not client.is_closed, "http_client_configuration")
+        require(client.is_closed, "http_client_closed")
         _server_configurations(require)
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
