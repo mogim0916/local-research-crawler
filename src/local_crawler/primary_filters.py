@@ -33,11 +33,18 @@ _MATERIAL_ALIASES.update({
 })
 
 
+def _space_separators(value):
+    return "".join(" " if unicodedata.category(char) == "Zs" else char for char in value)
+
+
 def _filter(value, aliases, name, supported):
     message = f"{name} must select a supported value: {', '.join(supported)} (or None)."
     if value is None:
         return None
-    if not isinstance(value, str) or not 1 <= len(value) <= 80 or not value.isprintable():
+    if not isinstance(value, str) or not 1 <= len(value) <= 80:
+        raise ValueError(message)
+    value = _space_separators(value)
+    if not value.isprintable():
         raise ValueError(message)
     key = unicodedata.normalize("NFC", value).strip().casefold()
     if key not in aliases:
@@ -48,7 +55,10 @@ def _filter(value, aliases, name, supported):
 def validate_primary_search(query, limit=10, language=None, material_type=None,
                             year_from=None, year_to=None) -> dict:
     """Validate before selecting providers or launching any metadata requests."""
-    if not isinstance(query, str) or not query.isprintable():
+    if not isinstance(query, str):
+        raise ValueError("query must contain 1 to 500 printable characters.")
+    query = _space_separators(query)
+    if not query.isprintable():
         raise ValueError("query must contain 1 to 500 printable characters.")
     query = unicodedata.normalize("NFC", query).strip()
     if not 1 <= len(query) <= 500:

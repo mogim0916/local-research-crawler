@@ -69,7 +69,7 @@ v0.4는 학문 분야 제한을 완화하고, 긴 PDF와 EPUB을 읽고, 원전�
 
 ## Wave 4 — 원문과 자료원
 
-- **W4 일부 반영** — `export_citations`와 HAL 명시 선택을 연결했다. 인문 원문 경로·`search_primary_sources`·뉴스 본문 추출의 추가 개선은 공식 API·약관·robots 확인 후 별도로 진행한다. `search_primary_sources`는 현재 공개 도구 21개에 포함되지 않는다.
+- **W4 일부 반영** — `export_citations`와 HAL 명시 선택을 연결했다. 인문 원문 경로·`search_primary_sources`·뉴스 본문 추출의 추가 개선은 공식 API·약관·robots 확인 후 별도로 진행한다. `search_primary_sources`는 후속 PR #10에서 공개 도구22개에 포함했다(LoC·Internet Archive); 한국 고전 전용 API·다른 원문 경로는 후속이다.
 
 ## Wave 5 — 보관함
 
