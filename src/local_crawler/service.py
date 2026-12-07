@@ -1209,7 +1209,14 @@ class CrawlerService:
             detail="full",
         )
         self._remember_bibliography(result.get("results") or [])
-        return compact_result(result) if detail == "compact" else result
+        if detail == "compact":
+            projected = compact_result(result)
+            route = result.get("routing") or {}
+            hints = {key: route[key] for key in ("discipline_alias", "related_tools") if key in route}
+            if hints:
+                projected["routing_details"] = hints
+            return projected
+        return result
 
     async def resolve_paper(self, identifier: str, sources: list[str] | None = None,
                             refresh: bool = False) -> dict:

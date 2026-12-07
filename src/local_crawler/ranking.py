@@ -35,11 +35,9 @@ Final order is a blend of relevance and influence, restricted to on-topic record
    records below the gate.
 
 Ties keep the original round-robin order of the providers, so the result is stable. English
-terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer.
-Han and kana terms match through overlapping character pairs. Hangul queries instead use
-contiguous Korean text (joining whitespace only), conservative query-particle alternatives,
-all terms for 1..3 terms or all but one for longer queries, provider fusion weight 3.0,
-and relevance order without citation interleaving. No translation or synonym expansion is done.
+terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
+Han and kana terms match through overlapping character pairs, which tolerates Korean particles
+attached to a stem. No translation or synonym expansion is done.
 """
 
 from __future__ import annotations
@@ -76,19 +74,6 @@ _FIELD_PREFIX = re.compile(r"\b(?:all|ti|au|abs|co|jr|cat|rn|id|submittedDate):"
 _QUOTED = re.compile(r'"([^"]{2,200})"')
 _RECENT_CUES = frozenset({"recent", "recently", "latest", "current", "currently", "emerging",
                           "contemporary", "nowadays", "sota"})
-_HANGUL = re.compile(r"[가-힣]")
-_KOREAN_RUN = re.compile(r"[가-힣]+(?:[ \t]+[가-힣]+)*")
-_PARTICLES = ("으로부터", "에게서", "에서", "으로", "에게", "까지", "부터", "처럼",
-              "보다", "하고", "이며", "의", "을", "를", "은", "는", "이", "가", "와", "과", "도", "에", "로")
-_KOREAN_FUNCTION_WORDS = frozenset({"및", "또는", "혹은", "그리고", "등", "대한", "관한",
-                                    "위한", "통한", "따른", "의한", "대해", "관해"})
-HANGUL_FUSION_WEIGHT = 3.0
-
-
-def _korean_forms(term: str) -> tuple[str, ...]:
-    # Keep the original: suffixes can also be part of a noun (e.g. 민주주의).
-    return (term, *(term[:-len(suffix)] for suffix in _PARTICLES
-                    if term.endswith(suffix) and len(term) - len(suffix) >= 2))
 
 # Provider-declared work types (Crossref, OpenAlex, Europe PMC, PubMed spelled alike after lowering).
 _STRONG_TYPES = frozenset({
@@ -180,7 +165,7 @@ def _pairs(run: str) -> frozenset[str]:
 class _Text:
     """Pre-tokenized text: ordered stems (stopwords removed) plus CJK character pairs."""
 
-    __slots__ = ("stems", "stemset", "pairs", "adjacent", "flat", "empty", "korean_runs")
+    __slots__ = ("stems", "stemset", "pairs", "adjacent", "flat", "empty")
 
     def __init__(self, text: str):
         self.stems: list[str] = []
@@ -196,8 +181,6 @@ class _Text:
         self.pairs = frozenset(pair_set)
         self.adjacent = frozenset(zip(self.stems, self.stems[1:]))
         self.flat = "".join(runs)  # CJK runs without spaces, for adjacency of spaced Korean terms
-        # Join whitespace only: Latin text and punctuation remain boundaries.
-        self.korean_runs = tuple(re.sub(r"\s+", "", run) for run in _KOREAN_RUN.findall(fold(text or "")))
         self.empty = not (self.stems or pair_set)
 
 
@@ -206,7 +189,6 @@ class Query:
 
     def __init__(self, text: str):
         text = _FIELD_PREFIX.sub(" ", text or "")
-        self.hangul = bool(_HANGUL.search(fold(text)))
         self.phrases: list[list[str]] = []
         for quoted in _QUOTED.findall(text):
             stems = _Text(quoted).stems
@@ -226,11 +208,8 @@ class Query:
             if item not in seen:
                 seen.add(item)
                 self.terms.append(item)
-        if len(self.terms) > 1 and not self.hangul:  # retain 뇌/암/법 in mixed Korean queries
+        if len(self.terms) > 1:  # single CJK characters are too ambiguous unless alone
             self.terms = [t for t in self.terms if not (t[0] == "c" and len(t[1]) < 2)] or self.terms
-        if self.hangul:
-            topical = [term for term in self.terms if term[1] not in _KOREAN_FUNCTION_WORDS]
-            self.terms = topical or self.terms
         self.stems = [value for kind, value in self.terms if kind == "w"]
         # Neighbouring terms of the same script: adjacency is only judged between like terms.
         self.pair_terms = [(left[0], left[1], right[1]) for left, right in zip(self.terms, self.terms[1:])
@@ -245,22 +224,11 @@ class Query:
         for kind, value in self.terms:
             if kind == "w":
                 total += 1.0 if any(value in text.stemset for text in texts) else 0.0
-            elif self.hangul and re.fullmatch(r"[가-힣]+", value):
-                total += float(any(form in run for form in _korean_forms(value)
-                                   for text in texts for run in text.korean_runs))
             else:
                 needed = _pairs(value)
                 best = max((len(needed & text.pairs) / len(needed) for text in texts), default=0.0)
                 total += best if best >= 0.6 else 0.0
         return total / len(self.terms)
-
-    def passes_gate(self, coverage: float) -> bool:
-        if not self.terms:
-            return True
-        if self.hangul:
-            required = len(self.terms) if len(self.terms) <= 3 else len(self.terms) - 1
-            return coverage * len(self.terms) >= required - 1e-9
-        return coverage >= ON_TOPIC_MIN_COVERAGE
 
     def phrase(self, text: _Text) -> float:
         if self.phrases:
@@ -301,12 +269,11 @@ def type_penalty(record: Mapping[str, Any], query: Query) -> float:
     return penalty
 
 
-def _fusion(ranks: Mapping[str, int] | None, *, hangul: bool = False) -> float:
+def _fusion(ranks: Mapping[str, int] | None) -> float:
     total = 0.0
     for name, rank in (ranks or {}).items():
         group = name.partition(":")[2]
-        native = 2.0 if hangul and name.partition(":")[0] == "kci" else 1.0
-        total += native * _GROUP_WEIGHT.get(group, 1.0) / (_RRF_K + rank)
+        total += _GROUP_WEIGHT.get(group, 1.0) / (_RRF_K + rank)
     return total
 
 
@@ -330,7 +297,7 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     top = max(known, default=0.0)
     normalized = sorted(v / top for v in known) if top > 0 else []
     median = statistics.median(normalized) if normalized else 0.0
-    fusions = [_fusion(record.get("_ranks"), hangul=q.hangul) for record in records]
+    fusions = [_fusion(record.get("_ranks")) for record in records]
     best_fusion = max(fusions, default=0.0) or 1.0
     use_recency = bool(year_from is not None or q.wants_recent) and now_year is not None
     entries = []
@@ -348,12 +315,11 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
                    "title_phrase": q.phrase(title), "abstract_phrase": q.phrase(abstract),
                    "citation": citation, "rank_fusion": fusions[index] / best_fusion,
                    "recency": recency}
-        score = sum((HANGUL_FUSION_WEIGHT if q.hangul and name == "rank_fusion" else WEIGHTS[name])
-                    * signals[name] for name in WEIGHTS) - penalty
+        score = sum(WEIGHTS[name] * signals[name] for name in WEIGHTS) - penalty
         covered = text_cov > 0 or not q.terms
-        on_topic = q.passes_gate(text_cov)
+        on_topic = text_cov >= ON_TOPIC_MIN_COVERAGE or not q.terms
         influence = None
-        if value is not None and penalty == 0 and not q.hangul:
+        if value is not None and penalty == 0:
             if use_recency:
                 if year is not None and value / max(1, now_year - year + 1) >= INFLUENCE_MIN_RATE:
                     influence = value / max(1, now_year - year + 1)
@@ -453,17 +419,12 @@ def match_diagnostics(records: list[dict], query: str, limit: int) -> dict:
 
 
 def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, uncovered: int,
-                     recency: bool, classics: bool, below_gate: int = 0, hangul: bool = False) -> str:
+                     recency: bool, classics: bool, below_gate: int = 0) -> str:
     """One line saying exactly what ranking did, for routing/summary output."""
     parts = ["blended: relevance + influential works (on-topic only); "
              f"fused up to {pool} candidates per source by title/abstract term coverage (stemmed; Hangul by "
              "character pairs), phrase, citations (log), cross-source agreement; "
              "the top places alternate relevance and most-cited on-topic picks"]
-    if hangul:
-        parts = [f"Hangul relevance: fused up to {pool} candidates per source by contiguous Korean "
-                 "term coverage (whitespace joined; query-particle alternatives), title/abstract, "
-                 "phrase, citations (log) and provider rank (weight 3); all terms required for 1-3 "
-                 "terms, at most one missing for longer queries; no influence interleaving"]
     if recency:
         parts.append("influence = citations per year; small recency term")
     if classics:
@@ -474,9 +435,7 @@ def describe_ranking(*, pool: int, merged: int, versions: int, demoted: int, unc
     if demoted:
         done.append(f"demoted {demoted} non-article record(s)")
     if below_gate > uncovered:
-        done.append(f"placed {below_gate - uncovered} record(s) below the lexical gate "
-                    "below on-topic ones" if hangul else
-                    f"placed {below_gate - uncovered} record(s) matching under half the query terms "
+        done.append(f"placed {below_gate - uncovered} record(s) matching under half the query terms "
                     "below on-topic ones")
     if uncovered:
         done.append(f"placed {uncovered} record(s) with no query-term match last")
@@ -624,10 +583,6 @@ def compact_result(result: Mapping[str, Any]) -> dict:
            "note": "Metadata only; full text has not been read. Use resolve_paper/read_paper on an identifier."}
     if result.get("match_diagnostics"):
         out["match_diagnostics"] = result["match_diagnostics"]
-    details = {key: routing[key] for key in ("discipline_alias", "related_tools", "ranking_language_mode")
-               if key in routing}
-    if details:
-        out["routing_details"] = details
     if len(result.get("warnings") or []) > 8:
         out["warnings_omitted"] = len(result["warnings"]) - 8
     return out

@@ -1088,10 +1088,8 @@ class ScholarlySearch:
             routing = dict(routing, ranking=ranking.describe_ranking(
                 pool=pool_size, merged=merged, versions=version_merged, demoted=demoted,
                 uncovered=uncovered, recency=recency, classics=classics,
-                below_gate=below_gate, hangul=ranking.Query(query).hangul),
+                below_gate=below_gate),
                 pool_size_per_source=pool_size)
-            if ranking.Query(query).hangul:
-                routing["ranking_language_mode"] = "hangul"
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}
                         for s in statuses)

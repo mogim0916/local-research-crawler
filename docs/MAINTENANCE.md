@@ -20,7 +20,7 @@
 | JATS 목록·표·인용·그림 참조 | `jats.py` | `test_jats*.py` |
 | PDF·DOCX 누락·글리프 | `documents.py` | `test_documents.py`, `test_pdf_*.py`, `test_docx_source_quality.py` |
 | 저장·FTS·import | `archive.py` | `test_archive.py`, `test_persistent_*import*.py` |
-| 한국어 학술 순위·분야명·보관함 합성어 | `ranking.py`, `scholarly.py`, `archive.py` | `test_korean_ranking.py`, `test_archive_korean.py` |
+| 한국어 분야명·보관함 합성어 | `scholarly.py`, `archive.py` | `test_korean_routing.py`, `test_archive_korean.py` |
 | 응답 구간·필드·경고 | `response_projection.py`, `service.py` | `test_response_projection.py`, `test_archive_response_transports.py` |
 | 품질 보류 적용 | `review_registry.py`, `reviewed_extractions.json`, `corpus_review_overlay.py` | `test_corpus_review_overlay.py` |
 | MCP·HTTP·터널 | `server.py`, `config.py`, `windows/run-*.ps1` | `test_transports.py`, `scripts/smoke_transports.py` |
