@@ -232,7 +232,8 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
                         raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
                     shutdown()
                     return {"status": "stopping"}
-                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox", "connection_export"}:
+                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox", "connection_export",
+                                                  "archive_cancel", "archive_resolve"}:
                     return await local_action(operation, body)
                 result, status = await proxy.call(operation, body)
                 return JSONResponse(result, status_code=status)

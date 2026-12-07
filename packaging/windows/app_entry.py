@@ -12,6 +12,8 @@ def normal(argv):
     from local_crawler.desktop.frozen_install import prepare_install
     from local_crawler.desktop.installation import default_install_root, verify_bundle
     args = parser().parse_args(argv)
+    if args.archive_seed and (not args.managed or args.action != "launch"):
+        raise ValueError("시작본 지정은 공유 앱의 정상 실행에서만 사용할 수 있습니다.")
     bundle = Path(sys.executable).parent.resolve(strict=True)
     manifest = verify_bundle(bundle)
     installed = default_install_root() / ("app-" + manifest["release_id"][:24])
@@ -20,7 +22,7 @@ def normal(argv):
     if args.action == "install-shortcuts" or (args.action == "launch" and bundle != installed.resolve()):
         result = prepare_install(bundle, workspace=args.project_dir.absolute(),
                                  desktop_dir=args.desktop_dir, programs_dir=args.programs_dir,
-                                 dry_run=args.dry_run)
+                                 dry_run=args.dry_run, archive_seed=args.archive_seed)
         if args.action == "install-shortcuts" or args.dry_run:
             return 0
         executable = result["installation"]["executable"]
@@ -31,6 +33,8 @@ def normal(argv):
         env = {key: value for key, value in os.environ.items() if key.upper() in keep}
         launch_args = [executable, "launch", "--project-dir", result["workspace"],
                        "--open", args.open_mode, "--backend-port", str(args.backend_port)]
+        if args.archive_seed:
+            launch_args.append("--archive-seed")
         if args.ui_port is not None:
             launch_args.extend(["--ui-port", str(args.ui_port)])
         if args.bootstrap_out is not None:

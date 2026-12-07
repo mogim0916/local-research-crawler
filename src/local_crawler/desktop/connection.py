@@ -1,4 +1,4 @@
-"""Explicit settings-only transfer; fixed per-user paths for shared execution."""
+"""Explicit connection/key transfer; fixed per-user paths for shared execution."""
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +19,9 @@ def managed_paths():
 
 
 class ConnectionActions:
-    def __init__(self, settings):
+    def __init__(self, settings, *, archive_credentials_provider=None):
         self.settings = settings
+        self.archive_credentials_provider = archive_credentials_provider
         self._busy = asyncio.Lock()
 
     async def __call__(self, operation, body):
@@ -32,5 +33,12 @@ class ConnectionActions:
         if self._busy.locked():
             raise ProxyError("연결 설정을 준비하고 있습니다. 잠시 뒤 다시 시도하세요.", 429)
         async with self._busy:
-            raw = await asyncio.to_thread(export_activation, self.settings, body["password"])
+            def export():
+                credentials = (None if self.archive_credentials_provider is None else
+                               self.archive_credentials_provider())
+                if credentials is None:
+                    return export_activation(self.settings, body["password"])
+                return export_activation(self.settings, body["password"], archive_secret=credentials.secret)
+
+            raw = await asyncio.to_thread(export)
             return {"activation": raw.decode("utf-8"), "filename": "crawler-connection.lrc-activation.json"}

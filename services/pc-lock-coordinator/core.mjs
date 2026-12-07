@@ -6,7 +6,7 @@ const MAX_BODY = 4096;
 const MAX_DISCARD = 65536; // Rejected transport bytes, never parsed/accepted input.
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-export { queries };
+export { queries, hash, authorized, reply, readBody, validBody, discardUnreadBody };
 
 async function hash(value) {
   const result = await crypto.subtle.digest("SHA-256", encoder.encode(value));
@@ -30,11 +30,11 @@ function reply(status, body) {
   }});
 }
 
-async function readBody(request) {
+async function readBody(request, limit = MAX_BODY) {
   if ((request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase() !== "application/json")
     throw new Error("invalid_body");
   const length = request.headers.get("content-length");
-  if (length && (!/^\d+$/.test(length) || Number(length) > MAX_BODY)) throw new Error("too_large");
+  if (length && (!/^\d+$/.test(length) || Number(length) > limit)) throw new Error("too_large");
   if (!request.body) throw new Error("invalid_body");
   const reader = request.body.getReader();
   const chunks = [];
@@ -44,7 +44,7 @@ async function readBody(request) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
-      if (size > MAX_BODY) throw new Error("too_large");
+      if (size > limit) throw new Error("too_large");
       chunks.push(next.value);
     }
   } finally {

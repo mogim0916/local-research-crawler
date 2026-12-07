@@ -47,7 +47,7 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
       - name: Check coordinator SQL and activation UI logic
-        run: node --test services/pc-lock-coordinator/core.test.mjs tests/desktop-transfer.test.cjs
+        run: node --test services/pc-lock-coordinator/core.test.mjs services/pc-lock-coordinator/archive.test.mjs tests/desktop-transfer.test.cjs
       - name: Smoke STDIO and authenticated HTTP transports
         run: python scripts/smoke_transports.py
       - name: Smoke isolated desktop lifecycle

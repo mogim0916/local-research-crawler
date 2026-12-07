@@ -7,6 +7,8 @@ let status = null;
 let pending = 0;
 let activePane = "research";
 let appStopped = false;
+let shutdownRequested = false;
+let statusTimer = null;
 const sources = [["crossref","Crossref"],["openalex","OpenAlex"],["semanticscholar","Semantic Scholar"],["arxiv","arXiv"],["pubmed","PubMed"],["europepmc","Europe PMC"],["eric","ERIC"],["kci","KCI"],["hal","HAL"]];
 function node(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; }
 function clear(e) { e.replaceChildren(); }
@@ -102,10 +104,23 @@ function render(data, op, args={}) {
   details(results,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,truncated:data.truncated});
 }
 async function refreshStatus() {
-  try { const nextStatus=await api("status");if(appStopped)return;status=nextStatus; $("connection").textContent="준비됨 · v"+status.version; clear($("banners")); for(const b of status.banners||[])$("banners").append(node("p",b,"notice"));
+  try { const nextStatus=await api("status");if(appStopped)return;status=nextStatus; $("connection").textContent=(status.status==="ready"?"준비됨 · v"+status.version:({preparing:"보관함 준비 중",starting:"시작 중",stopping:"보관함 저장·종료 중",archive_error:"준비 확인 필요",archive_pending:"저장·반납 확인 필요",stopped:"종료됨"}[status.status]||status.status)); clear($("banners")); for(const b of status.banners||[])$("banners").append(node("p",b,"notice"));
+    if(status.archive_sync){
+      const sync=status.archive_sync;
+      $("banners").append(node("p",sync.message||"보관함 상태를 확인하고 있습니다.","notice"));
+      if(Number.isInteger(sync.unpublished_original_count)&&sync.unpublished_original_count>0)$("banners").append(node("p",`수집 중 남은 미게시 임시 파일 ${sync.unpublished_original_count}개는 이 PC에 보존했어요. 보관함의 정상 원본과 구분하며 자동 삭제하거나 전송하지 않습니다.`,"notice"));
+      if(Number.isFinite(sync.total)&&sync.total>0){const progress=node("progress");progress.max=sync.total;progress.value=sync.done||0;progress.setAttribute("aria-label","보관함 준비·저장 진행률");$("banners").append(progress,node("span",`${sync.done||0} / ${sync.total}`,"small"));}
+      if(status.archive_error)$("banners").append(node("p",status.archive_error,"warning"));
+      if(sync.conflict&&status.status==="preparing"){$("banners").append(node("p","두 보관함을 모두 보존했습니다. 사용할 자료를 선택하세요.","warning"));for(const [choice,label] of [["remote","원격 최신본으로 시작"],["local","이 PC 판본을 새 최신본으로 올리기"]])$("banners").append(button(label,async()=>{try{await api("archive_resolve",{choice});await refreshStatus();}catch(e){error(e.message);}}));}
+      if(["preparing","stopping"].includes(status.status))$("banners").append(button("동기화 취소",async()=>{try{await api("archive_cancel");await refreshStatus();}catch(e){error(e.message);}}));
+      document.querySelectorAll(".pane form button,.pane form input,.pane form select,.pane form textarea").forEach(e=>{e.disabled=status.status!=="ready";});
+      $("shutdown").textContent=["archive_pending","archive_error"].includes(status.status)?"화면 닫고 복구 기록 보존":"앱 종료";
+      if(status.status==="stopped"){showShutdown();return;}
+    }
     $("connection-export-form").hidden = status.connection_transfer_available !== true;
     const c=$("status-card");clear(c);const d=node("dl");for(const [label,value] of [["앱 상태",({ready:"준비됨",starting:"시작 중",stopping:"종료 중",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["터널 상태",status.tunnel_checked?(status.tunnel_ready?"앱 연결 준비됨":"연결 확인 필요"):"이 화면에서 확인하지 않음"],["컴퓨터 전환",status.shared_execution?"다른 PC로 옮기기 전에 이 앱을 종료하세요":"공유 연결 미설정"]])d.append(node("dt",label),node("dd",value));c.append(d);details(c,"자료원 키 설정 여부",status.keys_configured);
-  } catch(e){if(!appStopped){$("connection").textContent="연결 확인 필요";error(e.message);}}
+  } catch(e){if(!appStopped){$("connection").textContent=shutdownRequested?"종료 결과 미확인":"연결 확인 필요";error(shutdownRequested?"앱 연결이 닫혔습니다. 보관함 저장·권한 반납의 완료는 확인하지 못했습니다. 다음 실행에서 복구 상태를 확인하세요.":e.message);}}
+  finally {if(status?.archive_sync&&!appStopped){clearTimeout(statusTimer);statusTimer=setTimeout(refreshStatus,500);}}
 }
 for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="checkbox";i.value=id;l.append(i,document.createTextNode(label));$("source-options").append(l);}
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>switchPane(b.dataset.pane)));
@@ -123,6 +138,6 @@ $("inbox-parse").addEventListener("click",()=>run("inbox_parse",{name:$("inbox-f
 $("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
 $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
-function showShutdown(){appStopped=true;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1","앱 종료를 요청했어요"),node("p","서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
-$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});showShutdown();}catch(e){error(e.message);}});
+function showShutdown(){appStopped=true;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
+$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
 (async()=>{try{const url=new URL(location.href);const code=url.searchParams.get("b");if(code){url.searchParams.delete("b");history.replaceState(null,"",url.pathname+url.search);const r=await fetch("/ui/api/session",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",body:JSON.stringify({code})});const d=await r.json();if(!r.ok)throw new Error(d.error||"앱 시작 코드를 확인하세요.");token=d.session;sessionStorage.setItem(sessionKey,token);}await refreshStatus();}catch(e){$("connection").textContent="앱 아이콘으로 열기";error(e.message);}})();

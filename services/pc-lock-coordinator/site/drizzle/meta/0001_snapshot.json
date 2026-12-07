@@ -1,0 +1,322 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "f647a134-4dc2-4509-b8bf-a9ec666f5d26",
+  "prevId": "9eb587e1-4f2d-4e4e-ac73-63ff4a398364",
+  "tables": {
+    "archive_library": {
+      "name": "archive_library",
+      "columns": {
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_id": {
+          "name": "key_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_revision": {
+          "name": "head_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_object": {
+          "name": "head_object",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_kind": {
+          "name": "head_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_owner_id": {
+          "name": "head_owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_generation": {
+          "name": "head_generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "archive_slot": {
+          "name": "archive_slot",
+          "value": "\"archive_library\".\"slot\" = 'crawler'"
+        },
+        "archive_revision": {
+          "name": "archive_revision",
+          "value": "\"archive_library\".\"head_revision\" > 0 AND \"archive_library\".\"head_generation\" > 0"
+        },
+        "archive_head_kind": {
+          "name": "archive_head_kind",
+          "value": "\"archive_library\".\"head_kind\" IN ('seed','final')"
+        }
+      }
+    },
+    "archive_objects": {
+      "name": "archive_objects",
+      "columns": {
+        "object_id": {
+          "name": "object_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_id": {
+          "name": "key_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "part_count": {
+          "name": "part_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "total_size": {
+          "name": "total_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "sha256": {
+          "name": "sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'open'"
+        },
+        "parts_digest": {
+          "name": "parts_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "archive_object_kind": {
+          "name": "archive_object_kind",
+          "value": "\"archive_objects\".\"kind\" IN ('snapshot','pack')"
+        },
+        "archive_object_state": {
+          "name": "archive_object_state",
+          "value": "\"archive_objects\".\"state\" IN ('open','sealed')"
+        },
+        "archive_object_size": {
+          "name": "archive_object_size",
+          "value": "\"archive_objects\".\"total_size\" BETWEEN 1 AND 34359738368 AND (\"archive_objects\".\"kind\" != 'pack' OR \"archive_objects\".\"total_size\" <= 268435456)"
+        },
+        "archive_object_parts": {
+          "name": "archive_object_parts",
+          "value": "\"archive_objects\".\"part_count\" BETWEEN 1 AND 4096 AND \"archive_objects\".\"part_count\" = ((\"archive_objects\".\"total_size\" + 8388607) / 8388608)"
+        }
+      }
+    },
+    "archive_parts": {
+      "name": "archive_parts",
+      "columns": {
+        "object_id": {
+          "name": "object_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "idx": {
+          "name": "idx",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "sha256": {
+          "name": "sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "size": {
+          "name": "size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "archive_parts_object_id_archive_objects_object_id_fk": {
+          "name": "archive_parts_object_id_archive_objects_object_id_fk",
+          "tableFrom": "archive_parts",
+          "tableTo": "archive_objects",
+          "columnsFrom": [
+            "object_id"
+          ],
+          "columnsTo": [
+            "object_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "archive_parts_object_id_idx_pk": {
+          "columns": [
+            "object_id",
+            "idx"
+          ],
+          "name": "archive_parts_object_id_idx_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "archive_part_index": {
+          "name": "archive_part_index",
+          "value": "\"archive_parts\".\"idx\" BETWEEN 0 AND 4095"
+        },
+        "archive_part_size": {
+          "name": "archive_part_size",
+          "value": "\"archive_parts\".\"size\" BETWEEN 1 AND 8388608"
+        }
+      }
+    },
+    "runtime_slot": {
+      "name": "runtime_slot",
+      "columns": {
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "proof_hash": {
+          "name": "proof_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "device_label": {
+          "name": "device_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "acquired_at": {
+          "name": "acquired_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "crawler_slot": {
+          "name": "crawler_slot",
+          "value": "\"runtime_slot\".\"slot\" = 'crawler'"
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}
