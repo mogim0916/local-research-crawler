@@ -16,7 +16,7 @@ from local_crawler.providers.pubmed import _RequestGate
 
 @pytest.fixture(autouse=True)
 def isolated_gate(monkeypatch):
-    monkeypatch.setattr(primary, "_ARCHIVE_GATE", _RequestGate(0, cooldown=60))
+    monkeypatch.setattr(primary, "_ARCHIVE_GATE", _RequestGate(0, cooldown=60, clock=lambda: 0.0))
 
 
 class Fetcher:

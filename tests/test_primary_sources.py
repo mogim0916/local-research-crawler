@@ -16,7 +16,8 @@ from local_crawler.providers.pubmed import _RequestGate
 
 @pytest.fixture(autouse=True)
 def isolated_gate(monkeypatch):
-    monkeypatch.setattr(primary, "_LOC_GATE", _RequestGate(0, cooldown=3600))
+    # Exercise cooldown state without depending on the OS clock's tick/rounding.
+    monkeypatch.setattr(primary, "_LOC_GATE", _RequestGate(0, cooldown=3600, clock=lambda: 0.0))
 
 
 class Fetcher:
