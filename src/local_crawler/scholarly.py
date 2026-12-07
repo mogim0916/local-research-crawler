@@ -56,6 +56,14 @@ _BROAD = {"auto", "general", "multidisciplinary", "social_sciences", "humanities
           "education", "philosophy", "psychology", "economics", "linguistics", "writing_language"}
 _LIFE_SCIENCE_BROAD = {"psychology"}
 _DISCIPLINE_ALIASES = {
+    "history": "humanities", "역사": "humanities", "역사학": "humanities", "사학": "humanities",
+    "인문학": "humanities", "심리학": "psychology", "심리": "psychology",
+    "철학": "philosophy", "언어학": "linguistics", "교육학": "education", "교육": "education",
+    "경제학": "economics", "사회학": "social_sciences", "사회과학": "social_sciences",
+    "정치학": "social_sciences", "의학": "medicine", "생물학": "biology",
+    "수학": "mathematics", "통계학": "statistics", "물리학": "physics",
+    "화학": "chemistry", "공학": "engineering", "컴퓨터과학": "computer_science",
+    "컴퓨터공학": "computer_science", "인공지능": "computer_science",
     "psychology_and_cognitive_science": "psychology",
     "mathematics_and_statistics": "mathematics",
     "computer_science_and_ai": "computer_science",
@@ -767,7 +775,8 @@ class ScholarlySearch:
         requested_discipline = discipline
         discipline_note = None
         if isinstance(discipline, str):
-            discipline = _DISCIPLINE_ALIASES.get(discipline, discipline)
+            normalized = re.sub(r"\s+", "", unicodedata.normalize("NFC", discipline)).lower()
+            discipline = _DISCIPLINE_ALIASES.get(normalized, normalized)
         if not isinstance(discipline, str) or discipline not in _BROAD | _STEM | _BIOMEDICAL:
             discipline = "auto"
             discipline_note = "Unknown or unspecified discipline; routed as auto."
@@ -816,6 +825,10 @@ class ScholarlySearch:
                        + ("; " + ", ".join(dropped) + " dropped (little or no Korean coverage)" if dropped else "")
                        + "; Crossref and OpenAlex kept.")
         return {"discipline": discipline, "requested_discipline": requested_discipline,
+                **({"related_tools": ["search_primary_sources"]} if discipline == "humanities" else {}),
+                **({"discipline_alias": {"input": requested_discipline, "resolved": discipline}}
+                   if isinstance(requested_discipline, str) and requested_discipline != discipline
+                   and discipline_note is None else {}),
                 **({"discipline_note": discipline_note} if discipline_note else {}),
                 "selected_sources": selected,
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
@@ -1074,8 +1087,10 @@ class ScholarlySearch:
             routing = dict(routing, ranking=ranking.describe_ranking(
                 pool=pool_size, merged=merged, versions=version_merged, demoted=demoted,
                 uncovered=uncovered, recency=recency, classics=classics,
-                below_gate=below_gate),
+                below_gate=below_gate, hangul=ranking.Query(query).hangul),
                 pool_size_per_source=pool_size)
+            if ranking.Query(query).hangul:
+                routing["ranking_language_mode"] = "hangul"
         statuses = [part[1] for part in parts]
         has_error = any(s["status"] in {"error", "unconfigured", "not_configured", "unavailable"}
                         for s in statuses)

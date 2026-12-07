@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-논문·대학 학습 자료·기사·정부 공개 문서·개발 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. Windows 아이콘으로 여는 로컬 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 도구 **21개**를 제공합니다.
+논문·대학 학습 자료·기사·정부 공개 문서·인문 원전 후보·개발 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. Windows 아이콘으로 여는 로컬 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 도구 **22개**를 제공합니다.
 
 모델에게 “전두엽과 도덕적 추론의 관련성을 조사해줘”처럼 질문하면 모델이 검색어와 자료원을 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다.
 
@@ -101,6 +101,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 선택한 과학·학술 매체 피드의 새 글 모니터링 | `monitor_news`, `list_news_outlets` |
 | SEC 회사별 공시 목록 | `search_filings` |
 | World Bank·Federal Register 문서 검색 | `search_public_documents` |
+| LoC·Internet Archive 원전 후보 검색 | `search_primary_sources` |
 | 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
 | 작은 문서 하위 경로 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
@@ -117,7 +118,16 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 `read_paper`는 본문이 없는 구독 미리보기를 전문으로 취급하지 않습니다. 반복 인코딩 손상 신호가 있는 PDF는 원본 대조가 필요하며, 추출 문자를 추정해 고치지 않습니다. DOI 등으로 해석한 서지와 같은 서비스에서 검색 직후 선택한 정확한 URL의 서지는 보관함에 출처와 함께 연결합니다. URL 연결은 5분 동안 유지되며 충돌한 서지를 추정 병합하지 않습니다. 원문 DOI나 알려진 최종 주소가 다른 작품을 가리키면 해당 논문의 읽기 성공으로 반환하지 않습니다. 뒤늦은 URL 모호성이 확인되면 실제 주입한 서지만 철회하고 원문 값·과거 주장은 보존합니다. `year`만 아는 경우 발행일을 만들어 넣지 않고, 공공자료의 `document_date`도 발행일과 구분합니다. 이 연결은 원문 서지 검증을 뜻하지 않습니다.
 
-`search_archive`는 낱말 전체가 일치하는 결과를 먼저 보여 주고, 남는 자리를 접두 일치로 채웁니다. 그래서 `전두엽`으로 “전두엽이”를 찾을 수 있으며 각 결과의 `match`가 `exact`·`prefix`를 구분합니다. 합성어 중간(“복내측전전두피질” 속 `전전두피질`)은 찾지 않습니다.
+`search_archive`는 낱말 전체(`exact`), 접두(`prefix`), 제한된 한글 합성어 중간 일치(`infix`) 순으로 보여 줍니다. `전두엽`으로 “전두엽이”, `전전두피질`로 “복내측전전두피질”을 찾을 수 있습니다. 중간 검색은 현대 한글 3–32음절 질의와 64음절 이하 한글 어휘만 대상으로 하며, 사전순 최대 5만 어휘·100만 글자·350ms 등 작업 상한을 둡니다. `match_details`에 보조 검색 한도를 표시합니다. 뒤쪽 어휘·숫자/외국어 혼합 합성어 등은 빠질 수 있고, 빈 결과가 부재의 증거는 아닙니다. 원문과 영구 색인은 바꾸지 않습니다.
+
+한국어 분야명(예: `교육학`, `심리학`, `컴퓨터 과학`, `역사학`)과 `history`도 기존 분야로 연결하며 `requested_discipline`·`discipline_alias`에 원 요청과 해석을 남깁니다. 인문학 분야에는 원전 후보 검색 도구를 안내하고 자동 추가 호출하지 않습니다.
+
+`search_primary_sources`는 의회도서관(`loc`)의 책·필사본·신문·지도·이미지/음성 자료 메타데이터와 Internet Archive(`internetarchive`)의 텍스트 자료를 검색합니다. `language`, `material_type`, `year_from`/`year_to`로 소장 목록을 좁힙니다. Internet Archive에서 세부 자료 유형이 지원되지 않으면 `unsupported_filter`로 알립니다. 한국어 자료·원어 표기의 수록 범위는 고르지 않고 번역하지 않습니다. 검색 결과는 원전 여부·저작권·본문 접근·OCR 정확성 인증이 아닙니다. 실제 파일 주소가 없는 경우 다운로드 주소를 만들지 않습니다. 이번 PC 실측에서 LoC는403, Internet Archive는 영어·한국어·프랑스어 날짜 필터 표본이 성공했으며 전체 소장 범위의 검색 품질을 인증하지 않습니다. [공식 API 근거](docs/PRIMARY_SOURCE_APIS.md).
+
+```text
+python -m local_crawler primary-sources "조선" --sources internetarchive --language ko --limit 5
+python -m local_crawler primary-sources "Korea" --sources loc --material-type map
+```
 
 긴 Latin 단어에서 `Schr¨ odinger`처럼 분리된 분음 부호가 있는 경우에는 제한된 후보에서 실제 저장 문자열을 확인한 뒤 `split_diaeresis`로 추가할 수 있습니다. 저장 원문과 색인은 바꾸지 않으며 후보 수·검토량 상한 때문에 뒤쪽 일치는 놓칠 수 있습니다.
 

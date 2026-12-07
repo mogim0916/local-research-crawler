@@ -155,7 +155,7 @@ def _run_self_test():
             require(bool(root.joinpath(name).read_bytes()), name)
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
-        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 22, "tool_catalogue")
         context = ssl.create_default_context(cafile=certifi.where())
         require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
                 "verified_tls_context")

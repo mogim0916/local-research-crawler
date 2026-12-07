@@ -40,6 +40,14 @@ def _legacy_nature_cache(page: dict) -> bool:
 
 
 _HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
+_KOREAN_INFIX_TERM = re.compile("[가-힣]{3,32}")
+_KOREAN_INFIX_VOCABULARY_LIMIT = 50_000
+_KOREAN_INFIX_CHARACTER_LIMIT = 1_000_000
+_KOREAN_INFIX_PER_TERM_LIMIT = 64
+_KOREAN_INFIX_EXPANSION_LIMIT = 256
+_KOREAN_INFIX_SECONDS = 0.35
+_KOREAN_INFIX_VM_STEPS = 2_000_000
+_KOREAN_INFIX_PROGRESS_INTERVAL = 1_000
 
 
 def _allows_prefix(term: str) -> bool:
@@ -628,6 +636,12 @@ class Archive:
         finds `Researchers`. Those extra results come after all exact ones,
         never repeat a URL, and are tagged `"match": "prefix"`.
 
+        A bounded Korean compound fallback expands modern Hangul terms of
+        3--32 syllables using only a limited part of the existing FTS vocabulary.
+        It adds ``infix`` results after exact/prefix results, preserving every
+        query term. This aid is incomplete and reports its limits per hit; it
+        does not scan document bodies or create a persistent index.
+
         A final bounded, indexed fallback handles a single long Latin word
         whose diaeresis was extracted as a spacing accent and word break. Only
         candidates with that literal stored pattern get ``split_diaeresis``.
@@ -658,6 +672,14 @@ class Archive:
                     connection, expression, limit - len(results),
                     tuple(result["url"] for result in results), "prefix",
                 )
+            if len(results) < limit and any(_KOREAN_INFIX_TERM.fullmatch(term) for term in terms):
+                extra, details = self._korean_infix_rows(
+                    connection, terms, quoted, limit - len(results),
+                    tuple(result["url"] for result in results),
+                )
+                results += extra
+                for result in results:
+                    result["match_details"] = {"infix_search": details}
             fallback = _split_diaeresis_fallback(terms)
             if len(results) < limit and fallback is not None:
                 expression, pattern = fallback
@@ -669,6 +691,115 @@ class Archive:
                         include_urls=urls,
                     )
         return results
+
+    @classmethod
+    def _korean_infix_rows(cls, connection, terms, quoted, limit, exclude_urls):
+        """Expand indexed vocabulary only, with independent work budgets.
+
+        The TEMP virtual table references main's existing unicode61 index. Its
+        creation works on a read-only main DB and never migrates archive data.
+        Alphabetic bounds skip non-Hangul-leading vocabulary; mixed-script
+        tokens and compounds over 64 syllables are deliberately unsupported.
+        The deadline/progress handler is cooperative, not a hard realtime bound.
+        """
+        eligible = list(dict.fromkeys(term for term in terms if _KOREAN_INFIX_TERM.fullmatch(term)))
+        expanded = {term: [] for term in eligible}
+        details = {
+            "status": "bounded", "bounded": True, "complete": False,
+            "vocabulary_terms_examined": 0, "expanded_term_count": 0,
+            "stopped_by": [],
+            "limits": {"vocabulary_terms": _KOREAN_INFIX_VOCABULARY_LIMIT,
+                       "vocabulary_characters": _KOREAN_INFIX_CHARACTER_LIMIT,
+                       "expansions_per_term": _KOREAN_INFIX_PER_TERM_LIMIT,
+                       "total_expansions": _KOREAN_INFIX_EXPANSION_LIMIT,
+                       "seconds": _KOREAN_INFIX_SECONDS,
+                       "vm_steps": _KOREAN_INFIX_VM_STEPS},
+        }
+        deadline = time.monotonic() + _KOREAN_INFIX_SECONDS
+        vm_steps = 0
+
+        def stopped(reason):
+            if reason not in details["stopped_by"]:
+                details["stopped_by"].append(reason)
+
+        def progress():
+            nonlocal vm_steps
+            vm_steps += _KOREAN_INFIX_PROGRESS_INTERVAL
+            if vm_steps >= _KOREAN_INFIX_VM_STEPS:
+                stopped("vm_steps")
+                return 1
+            if time.monotonic() >= deadline:
+                stopped("deadline")
+                return 1
+            return 0
+
+        connection.set_progress_handler(progress, _KOREAN_INFIX_PROGRESS_INTERVAL)
+        try:
+            try:
+                connection.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS temp.archive_infix_vocab "
+                    "USING fts5vocab(main, archive_fts, 'row')"
+                )
+            except sqlite3.OperationalError as error:
+                if "no such module: fts5vocab" not in str(error).lower():
+                    raise
+                details["status"] = "unavailable"
+                return [], details
+            cursor = connection.execute(
+                "SELECT term FROM temp.archive_infix_vocab "
+                "WHERE term >= ? AND term < ? ORDER BY term LIMIT ?",
+                ("가", "힤", _KOREAN_INFIX_VOCABULARY_LIMIT + 1),
+            )
+            characters = 0
+            try:
+                for row in cursor:
+                    if time.monotonic() >= deadline:
+                        stopped("deadline")
+                        break
+                    if details["vocabulary_terms_examined"] >= _KOREAN_INFIX_VOCABULARY_LIMIT:
+                        stopped("vocabulary_terms")
+                        break
+                    token = row[0]
+                    if characters + len(token) > _KOREAN_INFIX_CHARACTER_LIMIT:
+                        stopped("vocabulary_characters")
+                        break
+                    details["vocabulary_terms_examined"] += 1
+                    characters += len(token)
+                    if not 3 <= len(token) <= 64 or not re.fullmatch("[가-힣]+", token):
+                        continue
+                    for term, alternatives in expanded.items():
+                        if token.find(term) <= 0:
+                            continue
+                        if len(alternatives) >= _KOREAN_INFIX_PER_TERM_LIMIT:
+                            stopped("expansions_per_term")
+                            continue
+                        if details["expanded_term_count"] >= _KOREAN_INFIX_EXPANSION_LIMIT:
+                            stopped("total_expansions")
+                            break
+                        alternatives.append(token)
+                        details["expanded_term_count"] += 1
+                    if details["expanded_term_count"] >= _KOREAN_INFIX_EXPANSION_LIMIT:
+                        stopped("total_expansions")
+                        break
+            finally:
+                cursor.close()
+            if not details["expanded_term_count"] or "deadline" in details["stopped_by"]:
+                return [], details
+            groups = []
+            for term, phrase in zip(terms, quoted):
+                alternatives = [f"{phrase}*" if _allows_prefix(term) else phrase]
+                alternatives += ['"' + token.replace('"', '""') + '"'
+                                 for token in expanded.get(term, ())]
+                groups.append("(" + " OR ".join(alternatives) + ")")
+            rows = cls._search_rows(connection, " AND ".join(groups), limit, exclude_urls, "infix")
+            return rows, details
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_INTERRUPT or not details["stopped_by"]:
+                raise
+            details["status"] = "interrupted"
+            return [], details
+        finally:
+            connection.set_progress_handler(None, 0)
 
     @staticmethod
     def _split_diaeresis_candidates(connection, expression, pattern):
@@ -699,9 +830,6 @@ class Archive:
 
     @staticmethod
     def _search_rows(connection, expression, limit, exclude_urls, match, *, include_urls=()):
-        # Infix matches inside Korean compounds (`전전두피질` within
-        # `복내측전전두피질`) are intentionally out of scope: they would need a
-        # trigram index and a migration of the operator's live archive.
         exclusion = ""
         if exclude_urls:
             exclusion = f"AND archive_fts.url NOT IN ({','.join('?' * len(exclude_urls))})"

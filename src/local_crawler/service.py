@@ -45,6 +45,8 @@ from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
                            pmc_dataset_versions, pmc_dataset_object_url)
 from .scholarly_landing import assess_fulltext_body
 from .public_documents import WorldBankDocuments, FederalRegister
+from .primary_sources import LibraryOfCongress
+from .primary_archive import InternetArchive
 from .source_public_text import extract_official_plain_text
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
@@ -615,6 +617,8 @@ class CrawlerService:
         self.filings = SecFilings(self.fetcher, contact_email=settings.sec_contact_email)
         self.public_documents = {"worldbank": WorldBankDocuments(self.fetcher),
                                  "federalregister": FederalRegister(self.fetcher)}
+        self.primary_sources = {"loc": LibraryOfCongress(self.fetcher),
+                                "internetarchive": InternetArchive(self.fetcher)}
         # Process-local handoff only: a bare URL in another service proves no bibliography.
         self._citation_registry: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
@@ -1100,6 +1104,64 @@ class CrawlerService:
                 "metadata_only": True, "full_text_read": False,
                 "coverage": "First bounded page per selected source, not an exhaustive public-record search."}
 
+    async def search_primary_sources(
+        self, query: str, sources: list[str] | None = None, limit: int = 10,
+        language: str | None = None, material_type: str | None = None,
+        year_from: int | None = None, year_to: int | None = None,
+    ) -> dict:
+        """Discover candidate primary sources in Library of Congress and Internet Archive metadata.
+
+        sources supports loc and internetarchive (both by default). language and material_type filter
+        provider catalogue metadata; no translation is performed. Holdings and
+        language coverage are uneven, including limited Korean coverage. A result
+        is a candidate primary source, not a verified original or quality rating.
+        Inspect rights and access restrictions before reuse. Provider OCR is
+        unverified; this tool neither performs OCR nor transcribes recordings.
+        Metadata and file links are not proof that full text was read. Use
+        scrape_url on a selected text/PDF candidate; image-only originals require
+        inspecting the source. Only one bounded page is searched.
+        material_type: text/book, manuscript, newspaper, map, photo or audio.
+        Internet Archive searches texts only; other types return unsupported_filter
+        without a request. LoC's text filter means book records. Neither index
+        certifies that a result is a historical primary source.
+        language accepts catalogue names (e.g. korean, english, french) or common
+        codes (e.g. ko, en); omit filters to search all indexed material.
+        """
+        if sources is not None and (not isinstance(sources, list) or not sources
+                                    or any(source not in self.primary_sources for source in sources)):
+            raise ValueError('sources must contain loc and/or internetarchive.')
+        selected = list(dict.fromkeys(sources or self.primary_sources))
+        responses = await asyncio.gather(*(
+            self.primary_sources[source].search(
+                query, limit=limit, language=language, material_type=material_type,
+                year_from=year_from, year_to=year_to) for source in selected), return_exceptions=True)
+        statuses, warnings, groups = [], [], []
+        for source, response in zip(selected, responses):
+            if isinstance(response, Exception):
+                groups.append([])
+                statuses.append({"source": source, "status": "error", "result_count": 0,
+                                 "error_type": type(response).__name__})
+                warnings.append(f"{source}: metadata request failed; not a valid empty result.")
+                continue
+            groups.append(response["results"])
+            statuses.append({"source": source, "status": response["status"],
+                             "result_count": len(response["results"]),
+                             **{key: response[key] for key in ("errors", "total_reported", "has_more",
+                                "pagination_known", "returned_records", "language", "material_type")
+                                if key in response}})
+            warnings.extend(f"{source}: {warning}" for warning in response.get("warnings", []))
+        results, seen = [], set()
+        for group in zip_longest(*groups):
+            for record in group:
+                if record is not None and record["landing_url"] not in seen:
+                    results.append(record)
+                    seen.add(record["landing_url"])
+        failed = any(status["status"] not in {"ok", "empty"} for status in statuses)
+        return {"results": results[:limit], "sources": statuses, "warnings": warnings,
+                "status": "partial" if failed and results else "error" if failed else "ok" if results else "empty",
+                "metadata_only": True, "full_text_read": False,
+                "coverage": "First bounded page per source, provider order interleaved; not exhaustive."}
+
     async def search_papers(self, query: str, limit: int = 5,
                             sort_by: Literal["submittedDate", "lastUpdatedDate", "relevance"] = "submittedDate") -> dict:
         """Search arXiv metadata: title, authors, abstract, dates and PDF links.
@@ -1501,7 +1563,12 @@ class CrawlerService:
         """Search saved text offline with FTS5; return source links, excerpts and extraction warnings.
 
         Whole-word matches come first, then prefix matches that tolerate Korean particles and
-        endings; each result is marked `match`. Substrings inside compound words are not matched.
+        endings; each result is marked `match`. A bounded FTS vocabulary fallback
+        finds some Korean compound infixes (3-32 syllables), marked `infix`.
+        This fallback is incomplete: term/time/work limits or unavailable SQLite
+        support can miss hits. Per-hit match_details reports attempted limits;
+        an empty list does not prove that no compound match exists. No semantic
+        search, morphological analyser or automatic index migration is used.
         """
         return self.archive.search(query, limit)
 

@@ -55,7 +55,7 @@ python scripts/smoke_transports.py --output tmp/new-transport-run/receipt.json
 python scripts/smoke_desktop.py --evidence-dir tmp/new-desktop-run
 ```
 
-전송 스모크는 임시 프로젝트의 합성 DB로 **21개 도구**, 등록부·캐시 문서 질의·`resolve=False` 인용 내보내기를 확인한다. Bearer·Origin·로컬 경로·64 KiB 요청 제한과 신원 증명 Host/Origin 보호도 확인한다. 외부 사이트와 키 준비 상태에 의존하지 않는다. 데스크톱 스모크는 실제 루프백 포트와 별도 상태 폴더를 쓰며 운영 서버·보관함을 대상으로 실행하지 않는다. 신원 증명은 빌드 해시를 포함하므로 다른 작업자의 제품 소스 수정이 멈춘 시점에 실행한다.
+전송 스모크는 임시 프로젝트의 합성 DB로 **22개 도구**, 등록부·캐시 문서 질의·`resolve=False` 인용 내보내기를 확인한다. Bearer·Origin·로컬 경로·64 KiB 요청 제한과 신원 증명 Host/Origin 보호도 확인한다. 외부 사이트와 키 준비 상태에 의존하지 않는다. 데스크톱 스모크는 실제 루프백 포트와 별도 상태 폴더를 쓰며 운영 서버·보관함을 대상으로 실행하지 않는다. 신원 증명은 빌드 해시를 포함하므로 다른 작업자의 제품 소스 수정이 멈춘 시점에 실행한다.
 
 ## 아이콘·브라우저 검증
 
