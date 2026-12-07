@@ -7,7 +7,7 @@
 - 브랜치: `improvement/web-launcher-expansion-20261206`; 기준 main 병합: `ad4287e`(PR #7).
 - 최초 읽기에서 작업 경로와 Git 상태를 확인했다. tracked 변경은 없었다.
 - 현재 파일은 Git 추적 사본 docs/SESSION_RECORD_20261206.md다. 로컬 원본과 공개 발화는 tmp/web-app-expansion-20261206/handoff/에 보존한다.
-- 최신 상태: 제품2c02944/후보13 두 code approve·실제 backend/tunnel/native Plugin·정상 종료/재실행·7599행 데이터보존·CI99를 확인했다. 최종 의도대조 초안19확인/5부분완료이며 사용자 최신 아이콘 준비됨·Plugin Refresh 답변과 PR ready인계는 대기다.
+- 최신 상태: 의도감사 완료: 제품2c/후보13/실제 운영·native Plugin·데이터보존·CI99와 두 코드승인을 대조해 새확정 제품불일치0·필수수정없음·납품가능이다. PR8 ready/미병합, CI103 checkpoint73f도success. 수동미확인4범위는 비차단 한계이며 사용자답변대기작업이 아니다.
 
 ## 1. 이 기록의 성격과 한계
 
@@ -69,6 +69,8 @@
 30. U(실행 관련 사용자 관찰): “안 열려. 메모장으로 열면 이상한 문구만 나와” (구조화된 공개 답변의 answer 값). 어떤 파일을 열었는지는 확인되지 않았다.
 
 31. U(Claude 호출 상태 질문): “Claude 호출은 이제 안하는거야?”
+
+32. U(전달 보류 정정 질문): “누구 답변을? 작업이 끝났는데?”
 
 ## 3. 사용자 의도와 계획에서 구체화한 범위
 
@@ -498,3 +500,15 @@ post-transition-archive-content receipt의consistent readonly snapshot은archive
 문서상태 정정 재확인(최종 초안): FINAL-DOC-01 closed: root가 CURRENT_STATE 최신12-07 section·WINDOWS_INSTALL·WINDOWS_MULTI_PC_PLAN·WEB_APP 상태/일반설치 안내를 갱신했고 기록자가 실제 문구를 다시 읽었다. 최신2c/CI99/후보13·실제 native Plugin/정상종료·재실행과 사용자 UI/Refresh 대기를 구별한다. 과거 날짜의 운영 미변경/pending 이력은 역사로 보존한다.
 
 기록3개 최종초안 체크포인트(임시동결): 후보13 중복 정리 공개 receipt를 직접 재독했다. .pkg23,301,623B와PYZ23,270,646B는 retained verified EXE의 suffix/CArchive entry에서 byte-for-byte 복원 검증·SHA·recipe를 보존한 뒤 두 중복만 정리했다. before_free619,315,200→after665,886,720B이며 original_data_or_evidence_deleted=false다. 후보10 PYZ는 여전히 제외한다. root4문서는bbe84fb 문서전용commit이며제품2c의346파일은동일하다는인계다. FINAL-DOC-01은재독후closed다. 19확인/5부분완료초안과기록3개를 tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-draft/revision-1/manifest.json으로고정하고rootcommit동안tracked3만동결한다. 사용자답변2개는미확인으로보존하며영구종료/작업완료판정이아니다. rootresume후계속갱신한다.
+
+체크포인트73f6d53 push·기록 재개: root가3파일 SHA/bytes·JSON24개 고유ID·상대링크·2c후문서전용 변경을 검증하고73f6d53363213ab642c62b4f7ba05465fb7d68e8로commit/push·clean을 확인했다. 기록자는 validation receipt의 passed/3파일/24ID/19확인5부분완료/final_complete=false/운영자료비접근을 직접 읽었다. 첫root하니스 lowercase id KeyError는 실제ID키로 정정 후통과한 검사기 가정 오류이며 제품실패가아니다. tracked3 RESUME 지시를 받았고 고정manifest/사본은 그대로 둔다. 다음 사용자답변까지 이 새사실은tmp에먼저누적하며 현재전달된tracked checkpoint를 불필요하게바꾸지않는다. UI/Refresh두빈칸·PR8draft/미병합·기록활성을유지하며영구종료하지않는다.
+
+## 64. 사용자 완료 지적·불필요한 대기 해제·PR ready와 의도감사 완료
+
+U32를 공개 API 원문과 정확 대조했다. root는 추가 UI/Refresh 질문의 답변대기를 구현·검토·실제운영 완료와 구분하지 못해 불필요하게 전달을 보류했다고 인정하고 정정했다. 이 발화는 GUI성공/Refresh완료·공유잠금제거·새구현허가가 아니다. 최신 아이콘 사용자화면/Refresh후 새도구/물리2PC/실제Windows로그아웃의미실행4범위는검증한계로남기며추가답변대기나납품차단사유로두지않는다. 앞선초안의pending은당시분류였고최신현재상태는이정정을따른다.
+
+E: pr8-ready-20261207.json은 statusready_for_review/draftfalse/mergedfalse/head73f6d53363213ab642c62b4f7ba05465fb7d68e8/product2c/updated2026-12-07T03:16:49Z다. checkpoint CI103/run47734786282success를결속한다. 기록자는외부조회나PR변경을하지않고지정공개metadata만읽었다. rootCURRENT_STATE/PLAN/INSTALL의최신문구도재독해추가수동확인을검증한계로분류하고실제ready/미병합임을확인했다. 기존FINAL-DOC-01은closed를유지한다.
+
+같은기록자의최종24항목의도감사는완료했다. 새확정제품불일치0·필수수정없음·납품가능이다. 최종분류21확인/3부분검증은초안19확인/5부분완료에서I21PRready와I23감사완료두절차를확인으로옮긴것이다. UI/Refresh새실측으로빈칸을채운것이아니다. 자세한sourcefile:line·근거·한계는최종보고서MD/JSON에있다. 기록자는제품·테스트실행·운영본문/비밀접근·Git mutation없이기록3개만마무리했다.
+
+최종고정사본 tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-final/revision-1/manifest.json은이전초안/revision사본과별도로보존한다. root최종문서commit/push를위해tracked3를동결하고기록담당은다음사용자발화에대응가능하게유지한다. 의미없는반복public조회는하지않으며,이후새사실이오면이번완료감사와분리한delta로누적한다. 공개원문snapshot41/273개(사용자31/assistant242)는로컬only다.

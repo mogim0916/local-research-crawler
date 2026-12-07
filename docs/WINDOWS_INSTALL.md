@@ -1,6 +1,6 @@
 # 다른 Windows PC에서 앱 열기
 
-제품 `2c02944`의 독립 코드 검토와 Windows·Ubuntu CI, 배포 EXE 검사를 통과했다. 첫 PC에서는 실제 공유 서비스 인증·관리 서버/터널 시작·정상 종료/재실행·ChatGPT 플러그인 호출을 확인했다. 마지막 아이콘 화면과 Plugins Refresh는 사용자 확인을 기다리며, 물리 두 번째 PC와 실제 Windows 로그아웃은 아직 시험하지 않았다. 최신 전달 상태는 [CURRENT_STATE](CURRENT_STATE.md)를 확인한다.
+제품 `2c02944`의 독립 코드 검토와 Windows·Ubuntu CI, 배포 EXE 검사를 통과했고 개발·검토를 완료했다. 첫 PC에서는 실제 공유 서비스 인증·관리 서버/터널 시작·정상 종료/재실행·ChatGPT 플러그인 호출을 확인했다. 최신 아이콘의 최종 사용자 화면 관찰·Plugins Refresh 후 새 도구 호출·물리 두 번째 PC·실제 Windows 로그아웃은 미검증 범위로 남긴다. 최신 전달 상태는 [CURRENT_STATE](CURRENT_STATE.md)를 확인한다.
 
 ## 설치와 평소 실행
 
