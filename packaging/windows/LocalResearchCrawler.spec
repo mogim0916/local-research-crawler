@@ -1,5 +1,6 @@
 # Public-code-only onedir build; user settings and the source checkout are not data files.
 import os
+from importlib.util import find_spec
 from pathlib import Path
 import runpy
 import ssl
@@ -12,7 +13,9 @@ runtime_policy = runpy.run_path(str(source / "packaging/windows/runtime_ssl.py")
 datas += [(item["source_path"], ".") for item in runtime_policy["policies"]]
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
                 "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
-                "fontTools", "lxml", "lupa", "docket"):
+                "fontTools", "lxml", "lupa", "docket", "burner_redis"):
+    if package == "burner_redis" and find_spec(package) is None:
+        raise RuntimeError("The pinned in-process MCP task backend is missing")
     data, binary, hidden = collect_all(package, include_py_files=False,
         filter_submodules=lambda name: not (name.endswith(".__main__") or ".cli" in name))
     datas += data
@@ -30,6 +33,9 @@ a = Analysis([str(source / "packaging/windows/app_entry.py")],
     runtime_hooks=[], excludes=["playwright", "tkinter"], noarchive=False, optimize=0)
 # Metadata hooks may add it again after collect_all. Never ship pip's local path.
 a.datas = [item for item in a.datas if not item[0].replace("\\", "/").endswith("/direct_url.json")]
+if not any(item[0].replace("\\", "/").startswith("burner_redis/")
+           and item[0].lower().endswith(".pyd") for item in a.binaries):
+    raise RuntimeError("The in-process MCP task backend extension was not collected")
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [("X utf8", None, "OPTION")], exclude_binaries=True,
     name="LocalResearchCrawler", debug=False, bootloader_ignore_signals=False,

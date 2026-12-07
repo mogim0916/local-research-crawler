@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import asyncio
 from importlib.resources import files
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory, gettempdir
@@ -43,7 +45,7 @@ def _epub():
     return output.getvalue()
 
 
-def _server_configurations(require):
+def _server_configurations(require, folder):
     """Load frozen dynamic protocols without serving, sockets, env or a real DB."""
     from ..config import Settings
     from ..server import TOOL_NAMES, create_http_app
@@ -57,23 +59,20 @@ def _server_configurations(require):
     # This cannot read archives or perform research. It only lets the shipped
     # FastAPI/FastMCP/Uvicorn configuration import its dynamic protocol classes.
     service_type = type("OfflineConfigurationService", (), {name: empty for name in (*TOOL_NAMES, "aclose")})
-    with TemporaryDirectory(prefix="lrc-offline-selftest-") as temporary:
-        folder = Path(temporary).resolve()
-        if folder.parent != Path(gettempdir()).resolve():
-            raise ValueError("설치 검사의 임시 폴더를 확인할 수 없습니다.")
-        settings = Settings(db_path=folder / "never-opened.db", bearer_token="synthetic-selftest-token-" * 3)
-        backend = create_http_app(settings, service_type())
-        config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
-        config.load()
-        require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
-        ui = create_ui_app(port=12345, state={}, control_key=b"s" * 32, sessions=Sessions(),
-                           proxy=None, get_status=lambda: {}, shutdown=lambda: None)
-        config = uvicorn.Config(ui, log_config=None, access_log=False, proxy_headers=False)
-        config.load()
-        require(config.loaded and not list(folder.iterdir()), "uvicorn_ui_configuration")
+    settings = Settings(db_path=folder / "never-opened.db", bearer_token="synthetic-selftest-token-" * 3)
+    backend = create_http_app(settings, service_type())
+    config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
+    config.load()
+    require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
+    ui = create_ui_app(port=12345, state={}, control_key=b"s" * 32, sessions=Sessions(),
+                       proxy=None, get_status=lambda: {}, shutdown=lambda: None)
+    config = uvicorn.Config(ui, log_config=None, access_log=False, proxy_headers=False)
+    config.load()
+    require(config.loaded and not list(folder.iterdir()), "uvicorn_ui_configuration")
+    return backend
 
 
-def run_self_test():
+def _run_self_test():
     checks, network = {}, []
     def require(condition, name):
         if not condition:
@@ -82,9 +81,17 @@ def run_self_test():
     def blocked(*args, **kwargs):
         network.append("attempted")
         raise ValueError("설치 검사는 네트워크를 사용하지 않습니다.")
-    with ExitStack() as stack:
-        for target in ("socket.create_connection", "socket.getaddrinfo", "socket.socket.connect", "socket.socket.connect_ex"):
+    def network_guard():
+        stack = ExitStack()
+        # redis-py otherwise probes IPv6 by binding ::1 during import. The
+        # synthetic memory backend does not use TCP; skip that capability probe.
+        stack.enter_context(patch("socket.has_ipv6", False))
+        for target in ("socket.create_connection", "socket.getaddrinfo", "socket.socket.connect",
+                       "socket.socket.connect_ex", "socket.socket.bind", "socket.socket.listen"):
             stack.enter_context(patch(target, blocked))
+        return stack
+
+    with network_guard():
         from .. import __version__
         from ..documents import parse_document_bytes
         from ..extraction import extract_html_page
@@ -110,7 +117,7 @@ def run_self_test():
         with httpx.Client(trust_env=False) as client:
             require(not client.is_closed, "http_client_configuration")
         require(client.is_closed, "http_client_closed")
-        _server_configurations(require)
+        backend = _server_configurations(require, Path.cwd())
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
         doc = Document()
@@ -137,7 +144,45 @@ def run_self_test():
         if is_frozen():
             from .tunnel import bundled_runtime, verify_runtime
             require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
+
+    async def lifespan():
+        async with asyncio.timeout(10):
+            try:
+                async with backend.router.lifespan_context(backend):
+                    require(True, "mcp_backend_lifespan")
+                require(True, "mcp_backend_shutdown")
+            finally:
+                from docket._redis_memory import clear_memory_servers
+                await clear_memory_servers()
+
+    # Windows' loop creates an internal wakeup socketpair before the test guard.
+    # No app listener is served. Native extension socket calls are not observed.
+    loop = asyncio.new_event_loop()
+    try:
+        with network_guard():
+            loop.run_until_complete(lifespan())
+    finally:
+        loop.close()
     require(not network, "network_disabled")
     return {"status": "passed", "version": __version__, "frozen": is_frozen(),
             "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,
-            "checks": checks, "network_attempts": len(network)}
+            "checks": checks, "network_attempts": len(network),
+            "guard_scope": "python_socket_api", "event_loop_internal_wakeup_allowed": True,
+            "redis_ipv6_probe_disabled": True}
+
+
+def run_self_test():
+    """Run only with an isolated cwd, never a user's project or dotenv file."""
+    original = Path.cwd()
+    with TemporaryDirectory(prefix="lrc-offline-selftest-") as temporary:
+        folder = Path(temporary).resolve()
+        if folder.parent != Path(gettempdir()).resolve():
+            raise ValueError("설치 검사의 임시 폴더를 확인할 수 없습니다.")
+        try:
+            os.chdir(folder)
+            result = _run_self_test()
+            if list(folder.iterdir()):
+                raise ValueError("설치 검사가 검사 폴더에 파일을 남겼습니다.")
+            return result
+        finally:
+            os.chdir(original)
