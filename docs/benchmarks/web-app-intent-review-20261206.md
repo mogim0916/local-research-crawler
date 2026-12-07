@@ -82,3 +82,59 @@ FINAL-DOC-01은 root가 CURRENT_STATE 최신12-07 section·WINDOWS_INSTALL·WIND
 pr8-ready-20261207.json을 직접 읽어 2026-12-07T03:16:49Z의 draft=false/merged=false/head73f6d53/product2c를 확인했다. 같은 receipt는 checkpoint73f6d53 CI103/run47734786282 success를 결속한다. 제품 자체는 exact2c CI99·후보13·실제 운영 근거를 사용하며 문서전용 후속 CI와 섞지 않는다. 병합은 하지 않았다.
 
 최종3기록·SHA 사본은 tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-final/revision-1/manifest.json에 고정한다. 공개 발화는 local snapshot41/273개(사용자31·assistant242)이며 Git에 올리지 않는다. 기록자는 다음 새 사용자 발화에 대응할 수 있도록 유지하되 의미 없는 반복 조회는 하지 않는다. 이후 새 사실이 오면 완료된 이번 감사와 별도의 delta로 누적한다.
+
+## 후속 delta D01 — 기존 감사 완료 유지
+
+U33 “그럼 PR을 병합할게. 따로 크롤러 사용에 영향을 끼치지 않게 전에 하던 컴퓨터 간 연결을 패치해줄래?”로 새 작업을 시작한다. 사용자가 PR8 병합을 맡고 root는 병합하지 않는다. 실제 병합 여부는 미조회다. 현재 앱·자료·사용에 영향을 주지 않는 별도 패치라는 조건 아래, 기존 PC전환/연결 이전 안정화와 자료공유 확장 중 범위를 root가 async 질문1개로 확인 중이다. 새 구현/검사는 아직 없으며 이 이전24항목 감사의 완료/21확인3부분검증 판정을 되돌리지 않는다. 상세는 local connection-followup-delta-20261207.md/json에 별도 누적한다.
+
+### 범위 선택 후속
+
+사용자 구조화 답변의 answer 값 “다른 PC에서도 같은 보관 자료를 사용할 수 있게 확장하기”을 API와 직접 대조했다. 기존 연결 안정화만의 수정이 아니라 새 보관 자료 공유/이전 범위다. root는 자동 공유 저장소 방식과 앱 자료묶음 export/import 중 선택을 추가로 물었다. 자동 방식을 선택하면 공유 저장 위치도 필요하며 아직 정해지지 않았다. 실행 DB 단순복사·다중PC DB sync 금지는 유지하고 일관 백업·원문·서지·FTS 보존으로 설계한다는 root 인계다. Claude 계획은 준비 중이며 실제 호출·완성 계획·코드·검사 결과로 승격하지 않는다. 이전 완료 감사는 그대로 유지한다.
+
+## 66. 후속 전용 브랜치와 Claude 계획 최대 turn 중단
+
+H/E: root가6a148ba 기준 feature/shared-archive-20261207 브랜치를 만들었고 기록자는 .git/HEAD ref에서 이름만 직접 확인했다. 원PR8/설치판은 건드리지 않았다는 root 인계다. 현재 C여유 약125GB는 root 관찰이며 원인 확인이나 우리 정리의 효과로 주장하지 않는다. 기록자는 저장장치·운영자료를 조사하지 않았다.
+
+claude-plan-01/planning-invocation.json을 직접 읽었다. actual claude-opus-5-5/xhigh/Autocompact1M/context1000000/동일planner UUID ebd3…c65a, exit1/is_errortrue/result_type error_max_turns/num_turns10이다. 호출 max-turns9와 실제 count10을 그대로 구분한다. 최종 계획이 생성되지 않았고 구독한도 오류가 아니다. 원stdout/stderr/request/invocation은 tmp/shared-archive-20261207/claude-plan-01에 보존한다는 root 인계와 해당 파일 목록을 확인했다.
+
+H: 같은 UUID plan02는 추가 읽기 없이 결론만 작성하도록 max3으로재개 중(session6853)이며 아직 결과가 없다. 자동공유 vs 명시적 자료묶음export/import 선택 답변은 여전히미정이고 제품코드변경도없다. 계획 승인/완성·새 기능·공유저장위치 확정으로 승격하지 않는다. 기존2c 감사완료는 유지하며 새D01에만누적한다.
+
+## 67. Claude 계획완료와 부모의 보존·암호화 설계 보완
+
+E: plan02/plan.md·planning-invocation과 docs/SHARED_ARCHIVE_PLAN.md를 직접 읽었다. 같은planner UUID/actualOpus5.5/context1M·xhigh/autocompact1M·1turn·exit0/is_errorfalse/resultsuccess/globalsettings불변으로 최종 계획이 생성됐다. plan01 max-turn실패 원근거는 그대로 보존하며 구독quota가 아니다.
+
+계획은 공통코어를 먼저 만들고 자동공유/명시적export-import 앱통합은 선택뒤정하는 구조다. root는 Claude 원안의 VACUUM INTO 대신 readonly backup API, fetched_at기준 자동최신판정/병합과뉴스생략의배제, 평문자료secret-free가정금지를 명시했다. 원취득시각은 재추출에서도 유지될수있어시계값만으로새자료를결정하지않는다. 과거1GB미만공간도현재고정수치로쓰지않는다. 이차이는원Claude계획을지우지않고부모결정으로기록한다.
+
+현재공통코어계약은 SQLite전체의raw열/payload/FTS·shadow/news항목·상태·체크·sequence와 originals의첫/capture sidecar·깊은이력·미참조원본까지보존하는것이다. fileURL/원문수치·수식·인용/검토근거를자동치환하지않고설정·자격·DPAPI·claim·임의inbox/전체연구폴더를묶지않는다. streamAES256GCM/인증header·16Btag/인증전ZIP해석없음/private scratch·초기32GiB상한·검증후새디렉터리stage만을계획했다. 현재DB덮어쓰기/기존자료병합/활성화/서버재시작은이단계에서하지않는다.
+
+H: root가 사용자 허용 GPT6.1Sol/High archive_bundle_core에게새모듈+새합성검사2파일만위임했고기존파일·운영접근은금지했다. worker실제결과는아직없다. 읽기전용Sol inventory는보존계약8항목확인으로완료됐다는인계지만기록자가해당원보고서를읽거나제품결함/검사통과로인증한것은아니다. root공식문서조회는SQLite backup/cryptography계약을확인했고검색에비밀/코드를보내지않았다는인계다. 기록자직접외부조회는없다. 자동vs수동선택·저장위치/인증은여전히미정이며새묶음/앱통합/후속PR완료로표시하지않는다. 이전24항목감사완료는유지한다.
+
+## 68. 공통 코어 초기검사와 FTS 비용 대조·부모 보완
+
+H: 새코어 worker의초기26합성검사/Ruff통과보고는최종검증이아니다. root는FTS무색인중첩scan·posting무결성·암호최소12자·같은볼륨동시사본공간·허용DDL검사5항목을검토해현재보완중이다. 이사항은신규미완성코어에대한부모검토이며이전배포2c의새확정결함으로합치지않는다.
+
+E: root-review/fts-query-scaling.json은synthetic_only/initial_draft_query_reproduction=true다. 100→400행에서초안SQL의대략VMops124,100→1,936,400(약15.6배), FTS를바깥루프로둔대조2,400→9,600(4배)을직접확인했다. queryplan도초안SCAN p+SCAN f LEFT-JOIN과대조SCAN f+archive_pages index search를구분한다. 이는독립합성SQL비용대조이며최종모듈전체성능·실제운영자료·벽시계지연실측이아니다.
+
+H: 첫긴fixture경로실패는fixture이름을짧게조정했고기존OriginalStore/운영코드는바꾸지않았다. 자동vs수동방식선택은아직pending이며현재앱설정/서버/DB/원문은사용하지않았다는인계다. root보완후최종검사·계획/독립검토·앱통합·운영실행은각각별도근거를기다리며초기26pass만으로완료로쓰지않는다.
+
+## 69. 긴 경로 실패 독립 분리: 신규 코어3건과 기존 조건33건
+
+E: root-review/long-path-initial-failure.json을직접읽었다. root결합합성회귀는36fail127pass1skip4warnings36.41초다. 새bundle stage3fail은긴capture sidecar의target_file.open(xb)에서Windows일반경로길이를넘어FileNotFoundError가난신규코어결함이며실제수정이필요하다. 앞절의첫fixture짧은이름조정만으로새코어긴경로지원이해결됐다고쓰지않는다.
+
+나머지33fail은변경없는기존OriginalStore의os.link capture경로가긴basetemp에서제한을넘은별도조건이다. 원metadata는full_original_tool_output_was_truncated=true를명시한다. 실패metadata/가능한원근거를보존하되전체원툴출력이완전하게남았다고주장하지않는다. operating_data_used=false/existing_originals_code_modified=false를확인했다.
+
+E/H: 기존archive/originals/news_monitor/longdoc4묶음만짧은새합성tmp/rb01에서다시실행한로그/XML은125pass4warnings14.09초다. txt끝의실제집계를직접읽었고기존코드의조건차이대조로둔다. 신규코어3fail폐쇄나최종전체검사통과를이수치로대체하지않는다.
+
+H: root가새코어worker를재개해내부검증후extended localdrive FS I/O·긴scratch회귀를보완중이다. OS설정/기존OriginalStore/운영자료는바꾸지않았고아직앱통합/배포완료가아니다. 새후속코어결함과이전2c완료감사는분리하며자동vs명시적통합선택도미정이다.
+
+## 70. 공통 코어 최종 제한검사와 진행중 체크포인트
+
+E/H: root-review/bundle-final.txt끝의53pass1skip24.22초와XML파일존재를직접확인했다. skip은Windows symlink권한이라는root인계다. 기존관련4묶음125pass4warnings14.09초는별도짧은basetemp로그이며새bundle/전체제품실행수치와합산하지않는다. 새2파일Ruff최종통과는root인계다. 기록자는어떤제품검사도실행하지않았다.
+
+source2파일의실제SHA를읽기전용계산했다. archive_bundle.py40,081B/e78b259d9826fb2f2581516e5fb9c8f527d9d09cea515fd3d8eab91b1cd8ccf1, test_archive_bundle.py24,140B/e604b9369475fa77305a4e7d3fa0edfd26c581c417641c99e840dcc7af1db4b7로worker인계prefix와일치한다. 이시점은공통코어작업중내용이며아직commitSHA라고쓰지않는다.
+
+H: worker2단계수정은긴capture·DB경로260자초과에서내부검증후extended localdrive I/O를사용하고readonlyURI를유지해신규3fail을닫았다. 원root긴경로3+기존조건33실패는보존한다. SQLliteral의공백정규화반례도수정·합성확인됐고큰base64JSON대신chunk-framed값hash를사용한다. 검사통과는원문내용을receipt에노출했다는뜻이아니다. OS설정·기존OriginalStore·운영앱/자료는바꾸지않았다는인계를유지한다.
+
+root가계획/CURRENT에코어결과와통합방식pending을갱신할예정이다. 자동vs직접파일선택은여전히미정이며공통코어통과를전체제품·자동공유·앱배포완료로쓰지않는다. root는새feature브랜치에서공통코어+계획+기록의진행중commit을준비하며PR8병합은사용자가맡는다. 새PRready지시나새범위최종감사완료가아니다.
+
+3기록을 tmp/shared-archive-20261207/pre-commit-record-snapshot/revision-1/manifest.json으로고정하고rootcheckpoint동안tracked3만동결한다. 기존24ID/2c감사21확인3부분검증은그대로두고새D01진척과소스2SHA를별도manifest에결속한다. 요청대로공개스냅샷반복은하지않고현재snapshot43을유지한다. 새선택/근거가오면delta로이어간다.

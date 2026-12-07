@@ -139,6 +139,13 @@
 - **최종 검토·전달** — 대화 이력 없는 두 독립 첫 검토 이후 후속 폐쇄 확인까지 받았다. 최신 Astra/Max 부록은 관련 8검사와 원 반례 폐쇄로 **approve**; Claude Opus5.5/xhigh·Autocompact1M 최신 16turn 재검토도 `2c02944`와 recorder revision2 세 파일을 읽고 **approve**다(`astra-independent-round4/appendix-envclosure.*`, `claude-independent-env-closure-20261207/`). 당시 코드 승인과 이후 실제 실행 근거를 구별한다. recorder가 24항목을 직접 대조했고 새 확정 제품 불일치·필수 수정은 없다. [PR #8](https://github.com/mogim0916/local-research-crawler/pull/8)을 **ready for review로 전환했으며 미병합**이다(`pr8-ready-20261207.json`). 문서·기록 체크포인트 `73f6d53`의 [CI103](https://github.com/mogim0916/local-research-crawler/actions/runs/47734786282)도 성공했다. 사용자가 작업 완료를 지적한 뒤 root가 추가 수동 확인을 전달 필수 관문으로 잡았던 판단을 바로잡았다.
 - **검증 한계** — 최신 frozen 아이콘의 최종 사용자 화면 관찰·Plugins Refresh 후 새 도구 호출·물리 두 번째 PC·실제 Windows 로그아웃은 미확인으로 남긴다. 추가 사용자 답변을 기다리는 작업이나 필수 수정으로 취급하지 않으며 성공으로 채우지도 않는다. 기존 runtime 키는 재사용했으므로 비참여 수동 실행 자격까지 폐기한 것으로 주장하지 않는다.
 
+## 2026-12-07 보관 자료의 PC 간 이전 후속 작업 (진행 중)
+
+- **요청·범위** — 사용자가 PR #8 병합을 맡고, 기존 사용에 영향을 주지 않는 별도 패치를 요청했다. 추가 답변에서 범위를 **다른 PC에서도 같은 보관 자료 사용**으로 확정했다. 브랜치는 `feature/shared-archive-20261207`; [실행 계획](SHARED_ARCHIVE_PLAN.md)을 따른다.
+- **설계·구현** — Claude Opus5.5/xhigh·Autocompact1M가 같은 계획 세션에서 새 범위를 검토했다. 호출01은 지정 턴 수 제한으로 결론 없이 종료(구독 한도 아님), 호출02는 1turn·exit0·is_error=false로 완료했다. GPT-6.1 Sol/High의 보존 계약 확인 뒤 두 이전 방식에 공통인 새 `archive_bundle.py`를 구현했다. 암호화 snapshot/export와 검증/stage만 제공하며 현재 자료에 대한 자동 병합·교체·활성화는 하지 않는다. Windows 긴 DB/취득 파일 경로도 내부 I/O에서 처리하고 공개 URI는 보존한다.
+- **운영·검증** — 설치판·서버·운영 `.env`·DB·원본은 유지한다. 부모 합성 검사에서 새 코어 **53 pass·1 skip(Windows symlink 권한)**, 기존 관련 네 묶음 **125 pass·경고4**, 새 두 파일 Ruff 통과. 초기 FTS 탐색·긴 경로 실패와 수정 후 결과를 `tmp/shared-archive-20261207/root-review/`에 구별해 보존한다. 앱 통합·새 지정 독립 최종 검토·배포·실제 대용량/두 번째 PC는 미완이며 이전 제품의 CI/검토로 새 코어를 승인하지 않는다.
+- **남은 선택** — 공유 저장소로 자동 이어 쓰기와 앱의 자료 묶음 내보내기/가져오기 중 사용 방식 답변을 기다린다. 자동이면 공유 저장 위치·인증 방식도 필요하다. 이 선택은 이전 제품의 추가 화면 확인과 달리 새 기능의 구현 흐름을 정하는 요구사항이다.
+
 ## 다음 작업
 
 새 요청의 범위에 맞춰 [유지보수 안내](MAINTENANCE.md)에서 진입점을 찾는다. 개선 작업 후보와 순서·완료 기준은 [개선 계획](IMPROVEMENT_PLAN.md)에 있다. 자동 시작·별도 서버 배포·추가 형식은 후속 후보이며 자동 실행할 작업 목록이 아니다.

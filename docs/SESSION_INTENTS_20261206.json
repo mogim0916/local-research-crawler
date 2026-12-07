@@ -3,7 +3,7 @@
   "record_date": "2026-12-06",
   "initial_head": "816db075573e7ccb56173a48201dbc7d74e77500",
   "branch": "improvement/web-launcher-expansion-20261206",
-  "status": "final_intent_audit_complete_deliverable_recorder_available",
+  "status": "completed_baseline_with_archive_sharing_delta_selection_pending",
   "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
   "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
   "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
@@ -1640,10 +1640,10 @@
   ],
   "latest_milestone": "의도감사 완료: 제품2c/후보13/실제 운영·native Plugin·데이터보존·CI99와 두 코드승인을 대조해 새확정 제품불일치0·필수수정없음·납품가능이다. PR8 ready/미병합, CI103 checkpoint73f도success. 수동미확인4범위는 비차단 한계이며 사용자답변대기작업이 아니다.",
   "public_snapshot_counts": {
-    "snapshot": 41,
-    "messages": 273,
-    "users": 31,
-    "assistants": 242
+    "snapshot": 43,
+    "messages": 282,
+    "users": 33,
+    "assistants": 249
   },
   "record_file": "docs/SESSION_RECORD_20261206.md",
   "checklist_file": "docs/SESSION_INTENTS_20261206.json",
@@ -1654,8 +1654,8 @@
   "latest_known_source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
   "tracked_record_freeze": {
     "active": true,
-    "reason": "final3records rootcommit/push checkpoint; future new user delta only",
-    "recorder_available": true
+    "reason": "D01 common-core in-progress checkpoint root commit only",
+    "previous_completed_audit_preserved": true
   },
   "claude_resume_instruction": {
     "date": "2026-12-06",
@@ -1884,7 +1884,7 @@
     }
   },
   "recording_snapshot_frozen_for_handoff": false,
-  "latest_repository_head": "73f6d53363213ab642c62b4f7ba05465fb7d68e8",
+  "latest_repository_head": "6a148ba9926c721abe8f307b10f9a4cc49ac71c5",
   "recorder_active_instruction": {
     "user_quote_number": 19,
     "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
@@ -3616,5 +3616,304 @@
       "mandatory_fixes": 0
     },
     "reason": "I21 PR ready 실제 근거와 I23 의도감사 완료로 두 항목을 확인으로 변경했다. UI/Refresh 새 실측이 생긴 것은 아니며 세 항목의 부분검증 범위는 유지한다."
-  }
+  },
+  "followup_deltas": [
+    {
+      "id": "D01-CONNECTION-20261207",
+      "user_quote": "그럼 PR을 병합할게. 따로 크롤러 사용에 영향을 끼치지 않게 전에 하던 컴퓨터 간 연결을 패치해줄래?",
+      "quote_source": "read_thread public userMessage directly matched",
+      "status": "common_core_root_checks_passed_integration_mode_pending",
+      "baseline": {
+        "product_source": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "final_document_commit": "6a148ba9926c721abe8f307b10f9a4cc49ac71c5",
+        "intent_audit": "complete",
+        "counts": {
+          "confirmed": 21,
+          "limited_verification": 3,
+          "mandatory_fixes": 0
+        },
+        "PR8": "ready at prior delivery; user says they will merge; actual merge not checked"
+      },
+      "explicit_constraints": [
+        "사용자가 PR8 병합을 맡음; root는 병합하지 않음",
+        "현재 크롤러 사용과 앱·자료 보존에 영향을 주지 않는 별도 후속 패치"
+      ],
+      "unknowns": [
+        "자동공유 저장소 vs 자료묶음 export/import 선택 미정",
+        "자동 선택 시 공유저장 위치 미정",
+        "최종설계·구현·검사·후속PR 미완"
+      ],
+      "root_handoff": {
+        "async_scope_question": 1,
+        "product_inspection": "read-only first",
+        "new_code_change_reported": false
+      },
+      "recorder_role": "record only; no implementation/tests/Git mutations/operating access",
+      "baseline_audit_reopened": false,
+      "recorded_at_utc": "2026-12-07T04:15:24.528Z",
+      "public_snapshot": {
+        "number": 43,
+        "total": 282,
+        "users": 33,
+        "assistants": 249
+      },
+      "initial_scope_question_resolved": true,
+      "scope_selected": {
+        "exact_answer": "다른 PC에서도 같은 보관 자료를 사용할 수 있게 확장하기",
+        "source": "public structured answer directly matched",
+        "meaning": "새 보관 자료 portability/shared archive 범위",
+        "connection_stability_only": false
+      },
+      "mechanism_choices_pending": [
+        "자동 공유 저장소(저장 위치 필요)",
+        "앱에서 자료묶음 export/import"
+      ],
+      "constraints_confirmed": [
+        "현재 크롤러 사용·자료 보존",
+        "실행 중 SQLite 단순복사·다중PC DB sync 금지",
+        "일관된 백업과 원문·서지·FTS 보존 설계"
+      ],
+      "next_planning": "Claude common-core plan complete; integration choice pending",
+      "initial_unknowns_preserved": [
+        "기존 연결 이전/PC전환 안정화인지 자료공유 확장인지 미정",
+        "새 범위/계획/구현/검증/후속PR은 아직 미확정"
+      ],
+      "branch": {
+        "name": "feature/shared-archive-20261207",
+        "base": "6a148ba9926c721abe8f307b10f9a4cc49ac71c5",
+        "direct_HEAD_ref_checked": true,
+        "created_by_root": true
+      },
+      "prior_PR8_and_installed_app": "unchanged root report",
+      "disk_space_observation": {
+        "root_reported_free_GB": 125,
+        "cause": "unknown",
+        "not_attributed_to_our_cleanup": true,
+        "recorder_probed": false
+      },
+      "planning_attempts": [
+        {
+          "id": "claude-plan-01",
+          "path": "tmp/shared-archive-20261207/claude-plan-01/planning-invocation.json",
+          "direct_metadata_read": true,
+          "actual_model": "claude-opus-5-5",
+          "effort": "xhigh",
+          "autocompact": "1M",
+          "actual_context": 1000000,
+          "session_id": "ebd3d2a6-745c-4e99-af72-30d16878c65a",
+          "exit_code": 1,
+          "is_error": true,
+          "result_type": "error_max_turns",
+          "requested_max_turns": 9,
+          "actual_num_turns": 10,
+          "final_plan_generated": false,
+          "subscription_quota": false,
+          "original_evidence_preserved": true
+        },
+        {
+          "id": "claude-plan-02",
+          "same_session_resume": true,
+          "requested_max_turns": 3,
+          "root_request": "추가 읽기 없이 결론 작성",
+          "status": "completed",
+          "session": 6853,
+          "final_outcome": "plan.md created",
+          "actual_model": "claude-opus-5-5",
+          "context": 1000000,
+          "num_turns": 1,
+          "exit_code": 0,
+          "is_error": false,
+          "result_type": "success",
+          "global_settings_changed": false,
+          "direct_metadata_read": true
+        }
+      ],
+      "product_code_changed": "new isolated core worker underway; no changes to existing/runtime reported",
+      "mechanism_selection": "pending automatic shared store vs explicit export/import",
+      "current_plan": {
+        "path": "docs/SHARED_ARCHIVE_PLAN.md",
+        "Claude_original": "tmp/shared-archive-20261207/claude-plan-02/plan.md",
+        "both_directly_read": true,
+        "status": "common core implementation begun; app integration mode pending",
+        "root_adjustments": [
+          "VACUUM INTO 대신 readonly SQLite backup API",
+          "fetched_at만으로 최신판본 비교/자동병합하지 않음",
+          "뉴스 table/state/check/sequence 누락하지 않음",
+          "평문연구자료 secret-free 가정하지 않고 stream AES256GCM bundle",
+          "과거1GB미만 공간은현재고정값아님"
+        ],
+        "scope_contract": [
+          "SQLite 전체 raw열/payload/fetched_at/FTS/shadow/news/AUTOINCREMENT 보존",
+          "originals 현재/깊은이력/미참조 bytes와첫/capture sidecar보존",
+          "원fileURL/인용/수치/수식/추출·검토근거 자동치환없음",
+          "자격/DPAPI/claim/.env/임의inbox/전체연구작업폴더 묶지않음",
+          "인증 tag 검증전ZIP해석/게시없음,명시적private scratch",
+          "32GiB초기상한·새디렉터리stage만·기존DB교체/병합/활성화/서버재시작없음",
+          "자동방식 목적지/인증/head세대/게시순서 추후선택 필요"
+        ]
+      },
+      "core_worker": {
+        "root_reported_agent": "archive_bundle_core",
+        "model": "GPT-6.1 Sol",
+        "effort": "High",
+        "ownership": [
+          "new src/local_crawler/archive_bundle.py",
+          "new synthetic test file"
+        ],
+        "existing_files_modify_forbidden": true,
+        "operating_access_forbidden": true,
+        "status": "new2files core checked; app integration mode/whole product/independent review/deployment not complete"
+      },
+      "readonly_inventory": {
+        "root_reported_complete": true,
+        "preservation_contract_checks": 8,
+        "reviewed_by_recorder": false,
+        "meaning": "read-only inventory, not product quality certification"
+      },
+      "official_docs_root_report": {
+        "providers": "read-docs/Firecrawl",
+        "private_queries_sent": false,
+        "recorder_external_fetch": false
+      },
+      "initial_core_report": {
+        "worker_reported_tests_passed": 26,
+        "Ruff": "passed root/worker report",
+        "final": false
+      },
+      "root_review_open_items": [
+        "FTS 무색인 중첩 scan",
+        "FTS posting 자체 무결성",
+        "최소 암호12자",
+        "같은볼륨 동시사본 디스크 예산",
+        "허용 DDL 검증"
+      ],
+      "fts_query_scaling": {
+        "path": "tmp/shared-archive-20261207/root-review/fts-query-scaling.json",
+        "directly_read": true,
+        "synthetic_only": true,
+        "initial_draft_query": true,
+        "rows": [
+          100,
+          400
+        ],
+        "draft_approx_VMops": [
+          124100,
+          1936400
+        ],
+        "fts_outer_approx_VMops": [
+          2400,
+          9600
+        ],
+        "ratios": {
+          "draft": 15.6035455278,
+          "fts_outer": 4
+        },
+        "final_module_benchmark": false,
+        "production_DB_used": false
+      },
+      "fixture_followup": {
+        "root_report": "첫 긴 fixture path 실패를 짧은 fixture 이름으로 조정",
+        "existing_OriginalStore_changed": false,
+        "operating_code_changed": false
+      },
+      "operating_runtime_touched": false,
+      "long_path_root_reproduction": {
+        "receipt": "tmp/shared-archive-20261207/root-review/long-path-initial-failure.json",
+        "directly_read": true,
+        "combined": {
+          "failed": 36,
+          "passed": 127,
+          "skipped": 1,
+          "warnings": 4,
+          "seconds": 36.41
+        },
+        "new_core_failures": 3,
+        "new_core_defect": "stage capture sidecar target_file.open(xb) FileNotFoundError above normal Windows path limit",
+        "new_core_fix_required": true,
+        "existing_unchanged_failures": 33,
+        "existing_condition": "OriginalStore os.link capture path above normal limit with long basetemp",
+        "full_original_tool_output_truncated": true,
+        "failure_metadata_preserved": true,
+        "operating_data_used": false,
+        "existing_OriginalStore_changed": false
+      },
+      "existing_short_basetemp_control": {
+        "path": "tmp/rb01",
+        "tests": "existing archive/originals/news_monitor/longdoc four groups only",
+        "passed": 125,
+        "warnings": 4,
+        "seconds": 14.09,
+        "log": "tmp/shared-archive-20261207/root-review/existing-regression-short.txt",
+        "XML": "tmp/shared-archive-20261207/root-review/existing-regression-short.xml",
+        "log_tail_directly_read": true
+      },
+      "long_path_fix": {
+        "worker_resumed": true,
+        "scope": "new core only, internal validated extended localdrive FS I/O and long scratch regression",
+        "status": "closed for new core by worker+root synthetic checks",
+        "OS_settings_changed": false,
+        "existing_OriginalStore_changed": false,
+        "long_capture_and_DB_paths_gt260": true,
+        "readonly_URI_kept": true,
+        "initial_failure_evidence_preserved": true
+      },
+      "core_final_root_checks": {
+        "new_bundle": {
+          "log": "tmp/shared-archive-20261207/root-review/bundle-final.txt",
+          "XML": "tmp/shared-archive-20261207/root-review/bundle-final.xml",
+          "log_directly_read": true,
+          "passed": 53,
+          "skipped": 1,
+          "seconds": 24.22,
+          "skip_reason_root_report": "Windows symlink privilege"
+        },
+        "existing_four_groups": {
+          "passed": 125,
+          "warnings": 4,
+          "seconds": 14.09,
+          "log": "tmp/shared-archive-20261207/root-review/existing-regression-short.txt",
+          "separate_short_basetemp": true
+        },
+        "Ruff_new_two_files": "passed root report",
+        "source_sha256": [
+          {
+            "path": "src/local_crawler/archive_bundle.py",
+            "bytes": 40081,
+            "sha256": "e78b259d9826fb2f2581516e5fb9c8f527d9d09cea515fd3d8eab91b1cd8ccf1"
+          },
+          {
+            "path": "tests/test_archive_bundle.py",
+            "bytes": 24140,
+            "sha256": "e604b9369475fa77305a4e7d3fa0edfd26c581c417641c99e840dcc7af1db4b7"
+          }
+        ],
+        "not_whole_product_suite": true,
+        "not_app_integration_or_deployment": true
+      },
+      "final_core_followup_root_report": [
+        "SQL literal spaces normalization counterexample fixed and synthetic confirmed",
+        "whole-value digest uses chunk-framed hashing instead of one large base64 JSON; no body content copied into receipt"
+      ],
+      "record_checkpoint": {
+        "path": "tmp/shared-archive-20261207/pre-commit-record-snapshot/revision-1/",
+        "files": 3,
+        "manifest": "manifest.json",
+        "tracked_records_frozen_for_root_commit": true,
+        "baseline_final_audit_unchanged": true,
+        "new_scope_final_audit": false
+      },
+      "new_scope_gates": {
+        "common_core_root_checks": "passed limited synthetic scope",
+        "mode_selection": "pending",
+        "app_integration": "not complete",
+        "whole_product_validation": "not complete",
+        "deployment": "not complete",
+        "new_PR_ready": "not instructed",
+        "new_final_intent_audit": "not assigned"
+      }
+    }
+  ],
+  "recorder_availability": "active for new connection delta; previous audit remains complete",
+  "current_working_branch": "feature/shared-archive-20261207",
+  "latest_followup_milestone": "공통코어53pass1skip와기존4묶음125pass를각각확인했다. 새코어긴경로수정은닫혔지만앱통합방식선택/전체제품/새독립검토·배포/후속PR/새범위최종감사는미완이다. 이전2c감사완료는유지한다."
 }
