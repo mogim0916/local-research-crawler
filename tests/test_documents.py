@@ -76,8 +76,11 @@ def test_encrypted_pdf_fails_clearly():
 
 def test_pdf_page_limit(monkeypatch):
     monkeypatch.setattr(documents, "MAX_PDF_PAGES", 1)
-    with pytest.raises(DocumentParseError, match="page Lite limit"):
-        parse_document_bytes(make_pdf("One", "Two"), ".pdf")
+    result = parse_document_bytes(make_pdf("One", "Two"), ".pdf")
+    assert result["coverage"]["status"] == "partial"
+    assert result["page_window"] == "1"
+    assert result["next_pages"] == "2-2"
+    assert "Two" not in result["markdown"]
 
 
 def test_pdf_stream_limit(monkeypatch):

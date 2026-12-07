@@ -1,4 +1,4 @@
-param([string]$Python = '', [switch]$Browser)
+param([string]$Python = '', [switch]$Browser, [switch]$AppShortcuts)
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectDir
@@ -36,3 +36,8 @@ if (-not (Test-Path -LiteralPath '.env')) {
 }
 New-Item -ItemType Directory -Force -Path 'inbox', 'data' | Out-Null
 & $venvPython -m local_crawler doctor
+if ($LASTEXITCODE -ne 0) { throw 'Configuration check failed.' }
+if ($AppShortcuts) {
+    & $venvPython -m local_crawler.desktop install-shortcuts --project-dir $projectDir
+    if ($LASTEXITCODE -ne 0) { throw 'App shortcut installation failed.' }
+}

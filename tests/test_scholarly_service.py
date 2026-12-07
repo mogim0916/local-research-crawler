@@ -382,7 +382,7 @@ def test_rest_new_workflow_and_strict_parameters(crawler):
         assert read.status_code == 200
         assert read.json()["document"]["engine"] == "jats"
         invalid = client.post("/api/literature/search", headers=auth,
-                              json={"query": "topic", "sources": ["arxiv"] * 6})
+                              json={"query": "topic", "sources": ["arxiv"] * 10})
         assert invalid.status_code == 422
 
 

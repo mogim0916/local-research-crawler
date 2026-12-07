@@ -11,27 +11,36 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi import Depends
 from fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from . import __version__
 from .browser import browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
+from .originals import OriginalStore
 from .service import CrawlerService
 from .research import ArxivSearchError
+from .desktop.identity import BackendIdentity, PROOF_PATH
 
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
               "search_public_documents", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
-              "monitor_news", "list_news_outlets")
+              "monitor_news", "list_news_outlets", "map_docs", "query_docs",
+              "export_citations", "explore_citations")
+
+LiteratureSource = Annotated[
+    Literal["arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"],
+    BeforeValidator(lambda value: value.lower() if isinstance(value, str) else value),
+]
+BoundedIdentifier = Annotated[str, Field(min_length=1, max_length=4096)]
 
 # Official API hosts the literature providers call; `doctor --network` checks DNS, TCP and TLS only.
 DOCTOR_DNS_HOSTS = ("api.crossref.org", "api.openalex.org", "export.arxiv.org",
@@ -94,13 +103,20 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "Use resolve_paper and read_paper to find and read selected full texts; "
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
+                      "HAL is available only when explicitly selected with sources=[\"hal\"]. "
+                      "Use map_docs/query_docs for scoped developer documentation and preserve each "
+                      "section's URL, capture time and source hash when citing it. "
+                      "Use export_citations for BibTeX, RIS or CSL-JSON; inspect metadata_basis and "
+                      "unresolved items. explore_citations is a one-hop, non-exhaustive provider index. "
+                      "PDF pages and EPUB chapters can be read in windows; partial coverage never "
+                      "means that the whole document has been read. Check coverage and next ranges. "
                       "Check per-source errors and access status rather than treating them as no results. "
                       "Use search_web for university, government and media sources, search_news for news, "
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
                       "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
-                      "Store full documents locally and use search_archive/read_archive for reuse. "
+                      "Store obtained document text locally and use search_archive/read_archive for reuse. "
                       "Use list_sources for personalized study source candidates and discover_resources "
                       "for course materials. Quality flags are heuristics, not a model's verification. "
                       "PDF properties may be stale; text may lose mathematical signs or figure meaning. "
@@ -116,12 +132,19 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
 class TokenMiddleware:
     """Protect MCP, REST and docs with one configured bearer; no browser cross-origin use."""
-    def __init__(self, app, token: str):
+    def __init__(self, app, token: str, identity: BackendIdentity | None = None):
         self.app, self.token = app, token
+        self.identity = identity
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+        # This challenge proves ownership without first disclosing the bearer.
+        # No other path or method gains a pre-authentication exception.
+        if (self.identity is not None and scope.get("path") == PROOF_PATH
+                and scope.get("method") == "GET"):
+            await self.identity.respond(scope, receive, send)
             return
         headers = dict(scope.get("headers", []))
         authorization = headers.get(b"authorization", b"").decode("latin-1")
@@ -165,6 +188,7 @@ class ScrapeInput(Input):
     url: str = Field(min_length=1, max_length=4096)
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
+    pages: str | None = Field(default=None, max_length=32)
 
 
 class CrawlInput(Input):
@@ -202,7 +226,7 @@ class PaperInput(Input):
 
 class LiteratureInput(Input):
     query: str = Field(min_length=1, max_length=500)
-    sources: list[str] | None = Field(default=None, max_length=5)
+    sources: list[LiteratureSource] | None = Field(default=None, max_length=9)
     limit: int = Field(default=10, ge=1, le=50)
     year_from: int | None = Field(default=None, ge=1000, le=2100)
     year_to: int | None = Field(default=None, ge=1000, le=2100)
@@ -214,12 +238,13 @@ class LiteratureInput(Input):
 
 class ResolveInput(Input):
     identifier: str = Field(min_length=1, max_length=4096)
-    sources: list[str] | None = Field(default=None, max_length=5)
+    sources: list[LiteratureSource] | None = Field(default=None, max_length=9)
     refresh: bool = False
 
 
 class ReadPaperInput(ResolveInput):
     ttl_hours: int = Field(default=24, ge=0, le=720)
+    pages: str | None = Field(default=None, max_length=32)
 
 
 class WebInput(Input):
@@ -245,7 +270,18 @@ class PublicDocumentsInput(Input):
     year_to: int | None = Field(default=None, ge=1000, le=2100)
 
 
-class DocumentInput(Input):
+class WindowInput(Input):
+    pages: str | None = Field(default=None, max_length=32)
+    chapters: str | None = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.pages is not None and self.chapters is not None:
+            raise ValueError("pages and chapters are mutually exclusive")
+        return self
+
+
+class DocumentInput(WindowInput):
     url_or_path: str = Field(min_length=1, max_length=4096)
 
 
@@ -254,11 +290,58 @@ class ArchiveInput(Input):
     limit: int = Field(default=10, ge=1, le=50)
 
 
-class ReadInput(Input):
+class ReadInput(WindowInput):
     url: str = Field(min_length=1, max_length=4096)
     offset: int = Field(default=0, ge=0)
     max_chars: int = Field(default=12000, ge=100, le=40000)
     field: str | None = Field(default=None, max_length=4096)
+
+    @model_validator(mode="after")
+    def validate_field_window(self):
+        if self.field is not None and (self.pages is not None or self.chapters is not None):
+            raise ValueError("field cannot be combined with pages or chapters")
+        return self
+
+
+class DocsMapInput(Input):
+    site: str | None = Field(default=None, min_length=1, max_length=100)
+    root_url: str | None = Field(default=None, min_length=1, max_length=4096)
+    filter: str = Field(default="", max_length=500)
+    limit: int = Field(default=100, ge=1, le=500)
+    offset: int = Field(default=0, ge=0, le=10000)
+    ttl_hours: int = Field(default=24, ge=0, le=720)
+
+
+class DocsQueryInput(Input):
+    query: str = Field(min_length=1, max_length=2000)
+    site: str | None = Field(default=None, min_length=1, max_length=100)
+    root_url: str | None = Field(default=None, min_length=1, max_length=4096)
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10)
+    max_pages: int = Field(default=5, ge=1, le=8)
+    max_sections: int = Field(default=6, ge=1, le=10)
+    max_chars_per_section: int = Field(default=4000, ge=500, le=12000)
+    ttl_hours: int = Field(default=24, ge=0, le=720)
+
+
+class CitationExportInput(Input):
+    items: list[BoundedIdentifier] = Field(min_length=1, max_length=50)
+    format: Literal["bibtex", "ris", "csl_json"] = "bibtex"
+    resolve: bool = True
+
+
+class CitationExploreInput(Input):
+    identifier: str = Field(min_length=1, max_length=4096)
+    direction: Literal["both", "references", "cited_by"] = "both"
+    limit: int = Field(default=20, ge=1, le=50)
+    cursor: str | None = Field(default=None, max_length=8192)
+    year_from: int | None = Field(default=None, ge=1000, le=2100)
+    year_to: int | None = Field(default=None, ge=1000, le=2100)
+
+    @model_validator(mode="after")
+    def validate_years(self):
+        if self.year_from is not None and self.year_to is not None and self.year_from > self.year_to:
+            raise ValueError("year_from must not exceed year_to")
+        return self
 
 
 class SourcesInput(Input):
@@ -273,7 +356,7 @@ class ResourcesInput(Input):
     limit: int = Field(default=50, ge=1, le=100)
 
 
-def create_http_app(settings: Settings, service: CrawlerService | None = None) -> FastAPI:
+def create_http_app(settings: Settings, service: CrawlerService | None = None, *, admission=None) -> FastAPI:
     token = settings.require_http_token()
     service = service or CrawlerService(settings, allow_local_files=False)
     # Caller-injected services must also obey HTTP's local-file boundary.
@@ -287,7 +370,12 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
 
     app = FastAPI(title="Local Research Crawler", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(HTTPBearer())])
-    app.add_middleware(TokenMiddleware, token=token)
+    identity = BackendIdentity(token, settings.db_path, TOOL_NAMES, settings=settings)
+    if admission is not None:
+        from .desktop.managed import OwnershipMiddleware
+        app.add_middleware(OwnershipMiddleware, gate=admission)
+    app.add_middleware(TokenMiddleware, token=token, identity=identity)
+    app.state.backend_identity = identity
 
     @app.exception_handler(ValueError)
     async def value_error(_request: Request, exc: ValueError):
@@ -370,6 +458,22 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None) -
     async def resources(body: ResourcesInput):
         return await service.discover_resources(**body.model_dump())
 
+    @app.post("/api/docs/map", operation_id="map_docs")
+    async def docs_map(body: DocsMapInput):
+        return await service.map_docs(**body.model_dump())
+
+    @app.post("/api/docs/query", operation_id="query_docs")
+    async def docs_query(body: DocsQueryInput):
+        return await service.query_docs(**body.model_dump())
+
+    @app.post("/api/citations/export", operation_id="export_citations")
+    async def citation_export(body: CitationExportInput):
+        return await service.export_citations(**body.model_dump())
+
+    @app.post("/api/citations/explore", operation_id="explore_citations")
+    async def citation_explore(body: CitationExploreInput):
+        return await service.explore_citations(**body.model_dump())
+
     app.mount("/mcp", mcp_app)
     return app
 
@@ -398,6 +502,7 @@ def main() -> None:
     scrape.add_argument("url")
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
+    scrape.add_argument("--pages", help="PDF page window, such as 401-500")
     papers = commands.add_parser("papers")
     papers.add_argument("query")
     papers.add_argument("--limit", type=int, default=5)
@@ -421,6 +526,7 @@ def main() -> None:
     read_paper.add_argument("--sources", nargs="+", default=None)
     read_paper.add_argument("--ttl-hours", type=int, default=24)
     read_paper.add_argument("--refresh", action="store_true")
+    read_paper.add_argument("--pages", help="PDF page window, such as 401-500")
     web = commands.add_parser("web", help="Discover university, government and media sources")
     web.add_argument("query")
     web.add_argument("--limit", type=int, default=10)
@@ -455,6 +561,9 @@ def main() -> None:
     outlets_cmd.add_argument("--category")
     parse = commands.add_parser("parse")
     parse.add_argument("url_or_path")
+    parse_window = parse.add_mutually_exclusive_group()
+    parse_window.add_argument("--pages", help="PDF page window, such as 401-500")
+    parse_window.add_argument("--chapters", help="EPUB chapter window, such as 1-3")
     search = commands.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
@@ -462,12 +571,42 @@ def main() -> None:
     read.add_argument("url")
     read.add_argument("--offset", type=int, default=0)
     read.add_argument("--max-chars", type=int, default=12000)
-    read.add_argument("--field", help="Stored field or JSON Pointer; empty string selects the whole object")
+    read_window = read.add_mutually_exclusive_group()
+    read_window.add_argument("--field", help="Stored field or JSON Pointer; empty string selects the whole object")
+    read_window.add_argument("--pages", help="Archived PDF page window")
+    read_window.add_argument("--chapters", help="Archived EPUB chapter window")
     crawl = commands.add_parser("crawl")
     crawl.add_argument("start_url")
     crawl.add_argument("--url-prefix", default="")
     crawl.add_argument("--max-pages", type=int, default=15)
     crawl.add_argument("--max-depth", type=int, default=2)
+    docs_map = commands.add_parser("docs-map", help="List registered documentation sites or map a scoped site")
+    docs_map.add_argument("--site")
+    docs_map.add_argument("--root-url")
+    docs_map.add_argument("--filter", default="")
+    docs_map.add_argument("--limit", type=int, default=100)
+    docs_map.add_argument("--offset", type=int, default=0)
+    docs_map.add_argument("--ttl-hours", type=int, default=24)
+    docs_query = commands.add_parser("docs-query", help="Read relevant sections with source provenance")
+    docs_query.add_argument("query")
+    docs_query.add_argument("--site")
+    docs_query.add_argument("--root-url")
+    docs_query.add_argument("--urls", nargs="+")
+    docs_query.add_argument("--max-pages", type=int, default=5)
+    docs_query.add_argument("--max-sections", type=int, default=6)
+    docs_query.add_argument("--max-chars-per-section", type=int, default=4000)
+    docs_query.add_argument("--ttl-hours", type=int, default=24)
+    export = commands.add_parser("export-citations", help="Export bibliographic metadata with provenance")
+    export.add_argument("items", nargs="+")
+    export.add_argument("--format", choices=["bibtex", "ris", "csl_json"], default="bibtex")
+    export.add_argument("--no-resolve", dest="resolve", action="store_false", default=True)
+    explore = commands.add_parser("explore-citations", help="Explore one hop in the OpenAlex citation index")
+    explore.add_argument("identifier")
+    explore.add_argument("--direction", choices=["both", "references", "cited_by"], default="both")
+    explore.add_argument("--limit", type=int, default=20)
+    explore.add_argument("--cursor")
+    explore.add_argument("--year-from", type=int)
+    explore.add_argument("--year-to", type=int)
     args = parser.parse_args()
     if args.project_dir:
         os.chdir(args.project_dir.resolve())
@@ -485,6 +624,10 @@ def main() -> None:
                       "browser": browser_status(settings),
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),
                       "sec_contact_configured": bool(settings.sec_contact_email),
+                      "ui_port": settings.ui_port, "app_mcp": settings.app_mcp,
+                      "keep_originals": settings.keep_originals,
+                      "originals": OriginalStore(settings.db_path,
+                                                 enabled=settings.keep_originals == "documents").stats(),
                       "tools": list(TOOL_NAMES)}
             if args.network:
                 report["network"] = asyncio.run(network_report())
@@ -499,7 +642,9 @@ def main() -> None:
                          "public-documents": "search_public_documents",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",
                          "crawl": "crawl_docs", "sources": "list_sources", "resources": "discover_resources",
-                         "monitor-news": "monitor_news", "news-outlets": "list_news_outlets"}
+                         "monitor-news": "monitor_news", "news-outlets": "list_news_outlets",
+                         "docs-map": "map_docs", "docs-query": "query_docs",
+                         "export-citations": "export_citations", "explore-citations": "explore_citations"}
                 params = {k: v for k, v in vars(args).items()
                           if k not in {"command", "project_dir", "transport", "host", "port"}}
                 if args.command == "news":
@@ -525,8 +670,12 @@ def main() -> None:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
         elif args.transport == "http":
             import uvicorn
-            uvicorn.run(create_http_app(settings), host=args.host, port=args.port,
-                        limit_concurrency=32, timeout_keep_alive=10)
+            from .desktop.sockets import reserve_socket
+            with reserve_socket(args.port, args.host) as listener:
+                config = uvicorn.Config(create_http_app(settings), host=args.host, port=args.port,
+                                        limit_concurrency=32, timeout_keep_alive=10,
+                                        proxy_headers=False)
+                uvicorn.Server(config).run(sockets=[listener])
         else:
             build_mcp(CrawlerService(settings)).run(transport="stdio", show_banner=False)
     except (ValueError, OSError, ArxivSearchError) as exc:

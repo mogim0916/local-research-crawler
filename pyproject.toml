@@ -1,6 +1,6 @@
 [project]
 name = "local-crawler"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local research crawler: articles, arXiv, documents and an offline archive"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
   "httpcore>=1.0,<2",
   "trafilatura>=2.0,<3",
   "markdownify>=1.2,<2",
+  "beautifulsoup4>=4.12,<5",
   "lxml>=6,<7",
   "ddgs>=9,<10",
   "feedparser>=6.0,<7",
@@ -20,6 +21,7 @@ dependencies = [
   "python-docx>=1.2,<2",
   "python-dotenv>=1.0,<2",
   "defusedxml>=0.7,<1",
+  "cryptography>=50,<51",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +31,9 @@ browser = ["playwright>=1.65,<1.66"]
 
 [project.scripts]
 local-crawler = "local_crawler.server:main"
+
+[project.gui-scripts]
+local-crawler-app = "local_crawler.desktop.__main__:main"
 
 [build-system]
 requires = ["hatchling"]

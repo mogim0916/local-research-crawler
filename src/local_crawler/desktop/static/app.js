@@ -1,0 +1,128 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const results = $("results");
+const sessionKey = "lrc-ui-session";
+let token = sessionStorage.getItem(sessionKey);
+let status = null;
+let pending = 0;
+let activePane = "research";
+let appStopped = false;
+const sources = [["crossref","Crossref"],["openalex","OpenAlex"],["semanticscholar","Semantic Scholar"],["arxiv","arXiv"],["pubmed","PubMed"],["europepmc","Europe PMC"],["eric","ERIC"],["kci","KCI"],["hal","HAL"]];
+function node(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; }
+function clear(e) { e.replaceChildren(); }
+function error(message) { if(appStopped)return;const e=$("error");e.textContent=String(message);e.hidden=false;e.tabIndex=-1;e.focus({preventScroll:true});e.scrollIntoView({block:"center"}); }
+function switchPane(name) { if(appStopped)return;activePane = name; document.querySelectorAll(".pane").forEach(e => { e.hidden = e.id !== "pane-" + name; }); document.querySelectorAll("nav button").forEach(e => e.classList.toggle("selected", e.dataset.pane === name)); clear(results); $("error").hidden = true; }
+function button(text, action, cls="secondary") { const e = node("button", text, cls); e.type = "button"; e.addEventListener("click", action); return e; }
+function external(parent, raw) { try { const u = new URL(raw); if (!["https:","http:"].includes(u.protocol)) return; const a = node("a", "원문 사이트 · " + u.hostname, "source-link"); a.href = u.href; a.target = "_blank"; a.rel = "noopener noreferrer"; parent.append(a); } catch (_) {} }
+function details(parent, label, value) { if (value === undefined || value === null) return; const d = node("details"); d.append(node("summary", label), node("pre", JSON.stringify(value, null, 2))); parent.append(d); }
+function warning(parent, values) { if (!values) return; for (const text of (Array.isArray(values) ? values : [values]).slice(0,12)) parent.append(node("p", typeof text === "string" ? text : JSON.stringify(text), "warning")); }
+async function api(op, args={}) {
+  if (!token) throw new Error("앱 아이콘을 다시 눌러 연구실을 여세요.");
+  pending++; $("activity").textContent = "자료를 확인하고 있습니다…"; $("error").hidden = true;
+  try {
+    let r;try{r=await fetch("/ui/api/" + encodeURIComponent(op), {method:"POST", headers:{"Content-Type":"application/json","X-LRC-Session":token}, body:JSON.stringify(args), credentials:"omit"});}catch(_){if(!appStopped)$("connection").textContent="연결 끊김";throw new Error("앱 서버에 연결할 수 없어요. 종료된 화면이라면 바탕화면·시작 메뉴의 앱 아이콘으로 다시 열어 주세요.");}
+    const data = await r.json();
+    if (!r.ok) { if (r.status === 401) { token = null; sessionStorage.removeItem(sessionKey); } throw new Error(data.error || "작업을 완료하지 못했습니다."); }
+    return data;
+  } finally { pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
+}
+async function run(op, args) { try { const data = await api(op,args); if(!appStopped)render(data,op,args); } catch (e) { error(e.message); } }
+function optional(obj, key, value) { if (value !== "" && value !== null && value !== undefined) obj[key] = value; return obj; }
+function number(id) { return $(id).value === "" ? null : Number($(id).value); }
+function selectedId(item) { return (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || item.id || item.url || item.landing_url || item.fulltext_url; }
+function graphId(item) { return item.identifiers?.openalex || (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || (/^(?:openalex:|https:\/\/openalex.org\/W|doi:10\.)/.test(item.id || "") ? item.id : null); }
+function citationFormat() { return $("citation-format").value; }
+function card(item, op) {
+  const c = node("article", undefined, "result-card"); c.append(node("h3", item.title || item.name || item.url || item.id || "자료"));
+  const meta = node("div", undefined, "meta");
+  for (const text of [item.year || item.published_at, item.source_engine || item.source, item.language, item.status]) if (text) meta.append(node("span", text, "tag"));
+  c.append(meta);
+  const authors = item.authors || item.authors_display; if (authors) c.append(node("p", Array.isArray(authors) ? authors.join(" · ") : authors, "small"));
+  if (item.abstract || item.snippet || item.description) c.append(node("p", String(item.abstract || item.snippet || item.description).slice(0,900), "abstract"));
+  const url = item.url || item.landing_url || item.fulltext_url || item.scopes?.[0]; if (url) external(c,url);
+  const actions = node("div", undefined, "actions"); const id = selectedId(item);
+  const catalog = ["map_docs","list_sources","list_news_outlets"].includes(op);
+  if (op === "map_docs") {
+    if (item.scopes) actions.append(button("이 문서 범위 선택",()=>{$("docs-site").value=item.id;$("docs-root").value="";switchPane("docs");}));
+    else if (url) actions.append(button("이 문서에서 질문 찾기",()=>run("query_docs",{...docScope(),urls:[url],query:$("docs-query").value || item.title || "overview"})));
+  } else if (!catalog && (url || id)) {
+    const scholarly = ["search_literature","search_papers","resolve_paper","explore_citations"].includes(op);
+    actions.append(button(op === "search_archive" ? "보관 본문 읽기" : "원문 읽기",()=>run(op === "search_archive" ? "read_archive" : scholarly ? "read_paper" : "scrape_url", op === "search_archive" ? {url} : scholarly ? {identifier:id} : {url})));
+  }
+  if (id && !["map_docs","list_sources","list_news_outlets"].includes(op)) {
+    actions.append(button("인용 내보내기", () => run("export_citations", {items:[id],format:citationFormat()}), "quiet"));
+    const seed=graphId(item);if (seed) actions.append(button("인용 탐색", () => run("explore_citations", {identifier:seed,direction:"both",limit:20}), "quiet"));
+  }
+  c.append(actions); details(c,"출처·접근 정보", {identifiers:item.identifiers, provenance:item.provenance, open_access:item.open_access, source_url:url}); return c;
+}
+function documentView(parent, value, wrapper, op, args) {
+  parent.append(node("h2", value.title || "읽은 문서"));
+  if (wrapper?.status) parent.append(node("p", "읽기 상태: " + wrapper.status, "small"));
+  const coverage = value.coverage || wrapper?.coverage;
+  if (coverage) parent.append(node("p", "추출 범위: " + (coverage.status === "complete" ? "전체 범위" : "일부 범위") + " · " + JSON.stringify(coverage), "warning"));
+  warning(parent, value.warnings); if (value.quality?.body_usable === false) parent.append(node("p","추출 품질이 보류된 문서입니다. 원본을 대조하세요.","warning"));
+  if (value.url || value.final_url) external(parent,value.final_url || value.url);
+  if (value.markdown) parent.append(node("pre",value.markdown));
+  const next = node("div",undefined,"actions"); const url = value.url || wrapper?.url;
+  const range={};optional(range,"pages",value.page_window);optional(range,"chapters",value.chapter_window);
+  const offset=value.next_offset ?? (value.truncated && value.markdown ? [...value.markdown].length : null);
+  if (url && offset !== null) next.append(button("다음 본문 구간",()=>run("read_archive",{url,offset,...range})));
+  const extract=(r)=>{if(url.startsWith("file:")){const name=op==="inbox_parse"?args.name:decodeURIComponent(new URL(url).pathname.split("/").pop());run("inbox_parse",{name,...r});}else run("parse_document",{url_or_path:url,...r});};
+  for(const kind of ["pages","chapters"]){
+    const missing=value["missing_"+kind];
+    const requested=missing?.length ? (missing[0]===missing[missing.length-1]?String(missing[0]):missing[0]+"-"+missing[missing.length-1]) : value["next_extraction_"+kind] || (op!=="read_archive" ? value["next_"+kind] : null);
+    if(url && requested)next.append(button((kind==="pages"?"PDF 쪽 추출 · ":"EPUB 장 추출 · ")+requested,()=>extract({[kind]:requested})));
+  }
+  if(url)next.append(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
+  parent.append(next); details(parent,"수집·구조·품질 정보",{original:value.original,coverage, page_window:value.page_window,chapter_window:value.chapter_window,fetched_at:value.fetched_at,bibliographic_link:value.bibliographic_link,quality:value.quality});
+}
+function render(data, op, args={}) {
+  clear(results); warning(results,data.warnings);
+  if (data.status && !["ok","read","cached"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
+  if (op === "export_citations" && data.content) {
+    const ext = {bibtex:"bib",ris:"ris",csl_json:"json"}[data.format] || "txt";
+    results.append(node("h2","인용 내보내기 · "+(data.exported ?? "")),node("pre",data.content));
+    results.append(button("파일 내려받기",()=>{const u=URL.createObjectURL(new Blob([data.content],{type:data.mime_type || "text/plain"})); const a=node("a");a.href=u;a.download="citations."+ext;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);}));
+    details(results,"내보내기 판정",data.items); return;
+  }
+  if (data.sections) {
+    for (const s of data.sections) { const c=node("article",undefined,"section-card");c.append(node("h2",Array.isArray(s.heading_path)?s.heading_path.join(" › "):s.title || "관련 구간")); external(c,s.url || s.source_url); c.append(node("pre",s.text || "")); if(s.truncated)c.append(node("p","이 구간은 표시 한도에서 잘렸습니다. 이어 읽기 정보를 확인하세요.","warning")); details(c,"구간 출처",s);results.append(c); }
+    if (!data.sections.length) results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
+    details(results,"탐색·수집 상태",{pages:data.pages,discovery:data.discovery,limits:data.limits,as_of:data.as_of,warnings:data.warnings}); return;
+  }
+  if (data.document || data.markdown || (op==="read_archive" && data.missing_pages?.length) || (op==="read_archive" && data.missing_chapters?.length)) { documentView(results,data.document || data,data,op,args); details(results,"읽기 시도와 판정",data.attempts); return; }
+  if (data.references || data.cited_by) {
+    for (const [key,label] of [["references","참고문헌"],["cited_by","피인용 문헌"]]) {const branch=data[key];if(!branch)continue;results.append(node("h2",label+" · 반환 "+(branch.returned??branch.results?.length??0)+" / 색인 보고 "+(branch.reported_count??"미확인")));warning(results,branch.warnings);for(const item of branch.results||[])results.append(card(item,op));}
+    if(data.next_cursor)results.append(button("다음 인용 묶음",()=>run("explore_citations",{...args,identifier:args.identifier||graphId(data.seed)||data.seed?.id,direction:data.direction||"both",limit:data.limit_per_direction||20,cursor:data.next_cursor})));
+    details(results,"인용 색인 범위",{status:data.status,seed:data.seed,next_cursor:data.next_cursor}); return;
+  }
+  const list = Array.isArray(data) ? data : data.results || data.entries || data.outlets || data.sources || data.sites;
+  if (Array.isArray(list)) { for (const item of list) results.append(card(typeof item === "string"?{title:item}:item,op)); if (!list.length) results.append(node("p","조건에 맞는 결과가 없습니다. 자료원 상태도 함께 확인하세요.","empty")); }
+  else results.append(node("pre",JSON.stringify(data,null,2)));
+  details(results,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,truncated:data.truncated});
+}
+async function refreshStatus() {
+  try { const nextStatus=await api("status");if(appStopped)return;status=nextStatus; $("connection").textContent="준비됨 · v"+status.version; clear($("banners")); for(const b of status.banners||[])$("banners").append(node("p",b,"notice"));
+    $("connection-export-form").hidden = status.connection_transfer_available !== true;
+    const c=$("status-card");clear(c);const d=node("dl");for(const [label,value] of [["앱 상태",({ready:"준비됨",starting:"시작 중",stopping:"종료 중",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["터널 상태",status.tunnel_checked?(status.tunnel_ready?"앱 연결 준비됨":"연결 확인 필요"):"이 화면에서 확인하지 않음"],["컴퓨터 전환",status.shared_execution?"다른 PC로 옮기기 전에 이 앱을 종료하세요":"공유 연결 미설정"]])d.append(node("dt",label),node("dd",value));c.append(d);details(c,"자료원 키 설정 여부",status.keys_configured);
+  } catch(e){if(!appStopped){$("connection").textContent="연결 확인 필요";error(e.message);}}
+}
+for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="checkbox";i.value=id;l.append(i,document.createTextNode(label));$("source-options").append(l);}
+document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>switchPane(b.dataset.pane)));
+$("research-form").addEventListener("submit",e=>{e.preventDefault();const args={query:$("research-query").value,discipline:$("research-discipline").value||"auto",limit:number("research-limit"),open_access_only:$("research-oa").checked};const chosen=[...$("source-options").querySelectorAll("input:checked")].map(i=>i.value);if(chosen.length)args.sources=chosen;optional(args,"year_from",number("research-from"));optional(args,"year_to",number("research-to"));run("search_literature",args);});
+$("identifier-form").addEventListener("submit",e=>{e.preventDefault();const a={identifier:$("paper-identifier").value};optional(a,"pages",$("paper-pages").value);run("read_paper",a);});
+$("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={limit:number("web-limit")};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="search_web"){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
+$("list-sources").addEventListener("click",()=>run("list_sources",{}));$("list-news").addEventListener("click",()=>run("list_news_outlets",{}));
+function docScope(){const a={};if($("docs-root").value)a.root_url=$("docs-root").value;else if($("docs-site").value)a.site=$("docs-site").value;return a;}
+$("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});
+$("docs-map").addEventListener("click",()=>run("map_docs",{...docScope(),filter:$("docs-query").value,limit:100}));$("docs-registry").addEventListener("click",()=>run("map_docs",{}));
+function rangeArgs(){const a={};optional(a,"pages",$("document-pages").value);optional(a,"chapters",$("document-chapters").value);return a;}
+$("document-form").addEventListener("submit",e=>{e.preventDefault();if(!$("document-url").value){error("문서 URL을 입력하세요.");return;}run("parse_document",{url_or_path:$("document-url").value,...rangeArgs()});});
+$("inbox-list").addEventListener("click",async()=>{try{const d=await api("inbox_list");clear($("inbox-files"));for(const name of d.files||[]){const o=node("option",name);o.value=name;$("inbox-files").append(o);}if(!d.files?.length)$("inbox-files").append(node("option","선택할 문서가 없습니다."));}catch(e){error(e.message);}});
+$("inbox-parse").addEventListener("click",()=>run("inbox_parse",{name:$("inbox-files").value,...rangeArgs()}));$("inbox-open").addEventListener("click",()=>run("open_inbox",{}));
+$("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
+$("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
+$("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
+function showShutdown(){appStopped=true;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1","앱 종료를 요청했어요"),node("p","서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
+$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});showShutdown();}catch(e){error(e.message);}});
+(async()=>{try{const url=new URL(location.href);const code=url.searchParams.get("b");if(code){url.searchParams.delete("b");history.replaceState(null,"",url.pathname+url.search);const r=await fetch("/ui/api/session",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",body:JSON.stringify({code})});const d=await r.json();if(!r.ok)throw new Error(d.error||"앱 시작 코드를 확인하세요.");token=d.session;sessionStorage.setItem(sessionKey,token);}await refreshStatus();}catch(e){$("connection").textContent="앱 아이콘으로 열기";error(e.message);}})();

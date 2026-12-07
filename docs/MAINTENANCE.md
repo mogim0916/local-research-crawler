@@ -2,6 +2,7 @@
 
 [AGENTS.md](../AGENTS.md) → [현재 상태](CURRENT_STATE.md) 순서로 읽고 필요한 부분만 아래에서 찾는다.
 설치·검사는 [DEVELOPMENT](DEVELOPMENT.md), 연결·재시작은 [CLOUD_CONNECTION](CLOUD_CONNECTION.md)를 참고한다.
+아이콘 실행·화면 사용·포트와 이어 읽기 규칙은 [WEB_APP](WEB_APP.md)에 있다.
 최신 사용자 요청이 우선이며, 현재 코드와 실행 상태를 과거 검증 기록과 구별한다.
 
 ## 증상별 진입점
@@ -21,6 +22,10 @@
 | 응답 구간·필드·경고 | `response_projection.py`, `service.py` | `test_response_projection.py`, `test_archive_response_transports.py` |
 | 품질 보류 적용 | `review_registry.py`, `reviewed_extractions.json`, `corpus_review_overlay.py` | `test_corpus_review_overlay.py` |
 | MCP·HTTP·터널 | `server.py`, `config.py`, `windows/run-*.ps1` | `test_transports.py`, `scripts/smoke_transports.py` |
+| 아이콘·앱 시작/종료·포트·세션·로그 | `desktop/`, `config.py`, `windows/setup.ps1` | `test_desktop_*.py`, `scripts/smoke_desktop.py`, `scripts/windows_icon_test.py` |
+| 개발 문서 탐색·구간·버전·원문 출처 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | `test_devdocs*.py`, `test_devdocs_integration.py`, `scripts/benchmark_devdocs.py` |
+| PDF 쪽 창·EPUB 장·원본 재사용 | `documents.py`, `epub.py`, `zip_safety.py`, `originals.py`, `archive.py` | `test_longdoc_*.py`, `test_epub*.py`, `test_longdoc_service.py` |
+| HAL·인용 내보내기·참고문헌/피인용 | `hal.py`, `scholarly.py`, `citations_export.py`, `citation_graph.py`, `providers/openalex.py` | `test_hal*.py`, `test_citations_export.py`, `test_citation_graph.py`, `test_expansion_interfaces.py` |
 
 ## 수정과 검사
 
@@ -30,6 +35,7 @@
 - fixture의 출처·변형은 [NOTICE](../tests/fixtures/NOTICE.md)에 남긴다. 원문 수치·수식·부정어를 임의 교정하지 않는다.
 - 도구 변경 시 `TOOL_NAMES`, CLI/REST, 입력 명세, 사용 안내와 도구 수를 가정한 검사를 함께 확인한다.
 - `scripts/smoke_transports.py`는 합성 보관함으로 실제 STDIO·루프백 HTTP를 검사한다. pytest 통과와 별개다.
+- `scripts/smoke_desktop.py`는 격리 프로젝트의 수명주기·포트·세션·인증 보호를 검사한다. 실제 아이콘 설치와 실제 브라우저 조작은 별도 근거로 남긴다. `scripts/e2e_web_ui.py`는 합성 브라우저 시나리오 준비 도구이며 실행만으로 화면 검사가 완료된 것은 아니다.
 - 결과에는 대상 코드·검사 범위·pass/skip을 적는다. 과거 CI는 새 변경의 검증이 아니며 원문 없는 clone의 skip도 품질 통과가 아니다.
 
 ## 원문과 품질 근거 보존
@@ -39,12 +45,15 @@
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.
 - 정리는 참조·실제 경로·사용 여부를 확인한 재생성 가능 항목에 한정하고, 계획과 실제 삭제를 구별한다.
+- 원본 PDF·DOCX·EPUB의 내용 해시·취득 근거는 DB 옆 `originals/`에 보존한다. `doctor`의 개수·크기를 확인하고, `CRAWLER_KEEP_ORIGINALS=off`를 기존 원본 삭제로 해석하지 않는다. 자동 삭제는 없다.
 
 ## DB와 운영 경계
 
 - 메인 DB 대신 별도 임시 DB에서 수정 사항을 확인한다. 운영 반영에는 일관된 SQLite 백업을 사용하며 실행 중인 DB를 단순 복사·동기화하지 않는다.
 - import 전후 본문·payload·취득 시각·FTS, 더 최신인 자료와 대상 밖 행의 보존을 확인한다.
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
+- 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.
+- `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.
 - 비밀값을 로그·문서에 넣지 않고 인증·Origin·공개 주소·다운로드 보호를 검사 편의를 위해 해제하지 않는다.
 - 대량 수집·재처리·import 스크립트를 기본 진단처럼 실행하지 않는다. 필요한 경우 입력·별도 출력·예산·중단 조건을 먼저 확인한다.

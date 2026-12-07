@@ -1,0 +1,3620 @@
+{
+  "schema_version": 1,
+  "record_date": "2026-12-06",
+  "initial_head": "816db075573e7ccb56173a48201dbc7d74e77500",
+  "branch": "improvement/web-launcher-expansion-20261206",
+  "status": "final_intent_audit_complete_deliverable_recorder_available",
+  "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
+  "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
+  "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
+  "final_intent_review": {
+    "status": "complete_deliverable_with_validation_limits",
+    "source": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "counts": {
+      "confirmed": 21,
+      "limited_verification": 3,
+      "confirmed_product_mismatch": 0,
+      "mandatory_fixes": 0
+    },
+    "product_mismatch": 0,
+    "mandatory_fixes": 0,
+    "report": "docs/benchmarks/web-app-intent-review-20261206.md",
+    "json": "tmp/web-app-expansion-20261206/handoff/intent-review.json",
+    "final_complete": true
+  },
+  "items": [
+    {
+      "ID": "I01",
+      "user_intent": "요청 1: 분과·언어별 실제 사용으로 우선 보완점 파악",
+      "scope_decision": "8분과·8언어 평가와 우선 결함을 출발 근거로 삼는다.",
+      "evidence": [
+        "docs/benchmarks/usability-20261205.md",
+        "docs/CURRENT_STATE.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "새 전체 분과 평가·일반 검색 품질 인증을 했다는 뜻은 아니다.",
+      "intent_review": {
+        "ID": "I01",
+        "user_intent": "분과·언어별 실제 사용으로 우선 보완점 파악",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/usability-20261205.md",
+            "line": 7
+          }
+        ],
+        "evidence": [
+          "docs/benchmarks/usability-20261205.md"
+        ],
+        "assessment": "8분과·8언어·32과제·64검색·122호출·581건 메타데이터 판정을 출발 근거로 사용했다.",
+        "remaining": "새 전체 분과 평가·일반 검색 품질 인증을 했다는 뜻은 아니다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/usability-20261205.md",
+            "line": 7,
+            "why": "8분과/8언어와 고정32과제·64검색·581메타데이터 판정; 제품 성능 인증과 구별"
+          }
+        ],
+        "assessment": "사용 과제로 우선 보완점을 찾겠다는 이전 단계 의도와 보고서가 맞는다. 581건은 본문 과학적 검토가 아니다.",
+        "remaining": "과거 모든 내부 에이전트 도구 원문을 다시 열람한 것은 아니다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I02",
+      "user_intent": "요청 2: 명확한 계획에 따라 Sol 작업자가 수정",
+      "scope_decision": "계획·부모 검토·분리 작업자 수정 후 회귀 확인.",
+      "evidence": [
+        "docs/USABILITY_FIX_PLAN.md",
+        "docs/benchmarks/usability-fixes-20261206.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "정확한 재실행은 이전 보존 재현 근거를 사용했으며 이번 기록자는 실행하지 않았다.",
+      "intent_review": {
+        "ID": "I02",
+        "user_intent": "명확한 계획, Sol 작업자 수정·부모 통합",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/USABILITY_FIX_PLAN.md",
+            "line": 11
+          },
+          {
+            "path": "src/local_crawler/providers/kci.py",
+            "line": 298
+          },
+          {
+            "path": "src/local_crawler/scholarly_landing.py",
+            "line": 373
+          }
+        ],
+        "evidence": [
+          "docs/benchmarks/usability-fixes-20261206.md"
+        ],
+        "assessment": "역할 명세와 No Data 정상 빈 응답/Nature 미리보기 거절의 실제 분기를 확인했다.",
+        "remaining": "정확한 재실행은 이전 보존 재현 근거를 사용했으며 이번 기록자는 실행하지 않았다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/USABILITY_FIX_PLAN.md",
+            "line": 11,
+            "why": "부모 계획/검토와 Sol 작업자 역할"
+          },
+          {
+            "path": "src/local_crawler/providers/kci.py",
+            "line": 298,
+            "why": "정확한 No Data의 정상 빈 응답 분기"
+          },
+          {
+            "path": "src/local_crawler/scholarly_landing.py",
+            "line": 373,
+            "why": "Nature 초록/구독미리보기 본문 거절"
+          }
+        ],
+        "assessment": "계획 뒤 구현이라는 앞선 의도가 문서와 현재 남은 구현으로 확인된다.",
+        "remaining": "옛 2,127건 검증을 현재 0.4.0 인증으로 재사용하지 않는다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I03",
+      "user_intent": "요청 3~4: Astra 독립 검토·수정·재검토",
+      "scope_decision": "Astra 지적과 후속 수정·재검토 및 PR #7 병합을 구별한다.",
+      "evidence": [
+        "docs/INDEPENDENT_REVIEW_FIX_PLAN.md",
+        "docs/CURRENT_STATE.md",
+        "base ad4287e"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "옛 승인만으로 최신 2c delta 승인을 대체하지 않았다.",
+      "intent_review": {
+        "ID": "I03",
+        "user_intent": "Astra 독립 검토·수정·재검토",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/independent-review-fixes-20261206.md",
+            "line": 29
+          },
+          {
+            "path": "src/local_crawler/providers/pubmed.py",
+            "line": 415
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 153
+          }
+        ],
+        "evidence": [
+          "docs/benchmarks/independent-review-fixes-20261206.md"
+        ],
+        "assessment": "이전10지적 폐쇄, 질의 소실 표시와 중앙 보존 경로를 확인했다. PR7 병합 단계와 PR8을 구별했다.",
+        "remaining": "옛 승인만으로 최신 2c delta 승인을 대체하지 않았다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/benchmarks/independent-review-fixes-20261206.md",
+            "line": 29,
+            "why": "Astra 3차 approve/10항목 closed의 이전 단계 근거"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 125,
+            "why": "중앙 저장 경로의 문서 보존"
+          },
+          {
+            "path": "src/local_crawler/providers/pubmed.py",
+            "line": 415,
+            "why": "필수 주제어 소실 query_degraded"
+          }
+        ],
+        "assessment": "앞선 Astra 독립 검토·수정·재검토는 별도 단계로 확인된다. 현재 Claude 최종 승인과 혼합하지 않았다.",
+        "remaining": "PR #7 병합 base는 제공된 계획/CURRENT_STATE에 근거하며 원격 GitHub를 재조회하지 않았다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I04",
+      "user_intent": "요청 5: 기존 기능 완성도 개선과 지원 범위 확대",
+      "scope_decision": "M1–M4 필수 묶음 구현을 실제 사용 경로에 연결한다.",
+      "evidence": [
+        "docs/WEB_APP_EXPANSION_PLAN.md §§1,7",
+        "docs/benchmarks/web-app-expansion-20261206.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "M1–M4 세부는 Claude 계획으로 구체화한 설계이며 사용자 개별 승인 발언으로 소급하지 않는다.",
+      "intent_review": {
+        "ID": "I04",
+        "user_intent": "기존 기능 다듬기와 지원 범위 확대",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 32
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 461
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 646
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 12
+          }
+        ],
+        "evidence": [
+          "docs/WEB_APP_EXPANSION_PLAN.md",
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/CI99-Windows.txt"
+        ],
+        "assessment": "M1–M4와 신규4도구가 21개 MCP/REST/CLI·고정 UI 프록시로 이어진다.",
+        "remaining": "M1–M4 세부는 Claude 계획으로 구체화한 설계이며 사용자 개별 승인 발언으로 소급하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 32,
+            "why": "신규4개 포함21도구 목록"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 458,
+            "why": "신규REST4경로"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 643,
+            "why": "CLI dispatch"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 116,
+            "why": "신규query_docs와범위입력폼"
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 11,
+            "why": "21개고정프록시연결목록"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 53,
+            "why": "export_citations·explore_citations버튼"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 117,
+            "why": "map_docs버튼"
+          }
+        ],
+        "assessment": "M1~M4 주요 사용자 흐름은 연결됐다. 크게 확장한다는 요청을 실행기·개발문서·장문/EPUB·연구흐름으로 구체화한 점은 사용자 세부 승인과 별개인 계획 결정이다.",
+        "remaining": "주요흐름/진단보완/EPUB정량/수동GUI/최신CI까지확인. Claude R2closure·최종R3·PR·마지막delta를남겨전체완료판정아님."
+      }
+    },
+    {
+      "ID": "I05",
+      "user_intent": "요청 5·7~8: Claude Code 계획·검토, Codex 구현·실행",
+      "scope_decision": "Claude Opus 5.5/xhigh의 읽기 전용 검토와 구현자의 역할을 구분한다.",
+      "evidence": [
+        "r1-desktop/claude-round2/{review.md,review-invocation.json}",
+        "r2-capabilities/claude/review-invocation.json",
+        "r2-capabilities/claude/source-preservation-after-review.json",
+        "r2-capabilities/document-fixes/{reproduction.md,contract-followup.md}",
+        "r2-capabilities/citation-fixes/result.md",
+        "r2-capabilities/claude-round2/{review-invocation.json,review.stdout.jsonl 최종result}"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "계획 승인과 코드 승인, recorder 의도 점검은 서로 다른 관문이다.",
+      "intent_review": {
+        "ID": "I05",
+        "user_intent": "Claude 계획·검토, Codex 구현·실행",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 6
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/claude-frozen-runtime-plan-20261207/planning-invocation.json",
+          "tmp/web-app-expansion-20261206/windows-portable/claude-lifespan-plan-20261207/planning-invocation.json",
+          "tmp/web-app-expansion-20261206/windows-portable/claude-independent-env-closure-20261207/review-invocation.json"
+        ],
+        "assessment": "TLS계획5turn·lifespan계획3turn·최신독립closure16turn actual Opus5.5/읽기전용을 확인했다. U31은 상태 질문이다.",
+        "remaining": "계획 승인과 코드 승인, recorder 의도 점검은 서로 다른 관문이다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 6,
+            "why": "Claude 계획/검토와 Codex 구현 역할"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 44,
+            "why": "실제 claude-opus-5-5"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 52,
+            "why": "is_error true"
+          }
+        ],
+        "assessment": "재개R2최종보고서를읽어원P2다섯해소와신규보존P2한건의수정요청을구분했다. CLIexit0/is_errorfalse/54turn이지만최종decision은request_changes다.",
+        "remaining": "root의R2b-P2-1재현/수정과P3-A구체재현·후속독립검토/R3/PR을추적. 기록자는구현하지않고새최종의도판정은요청때만."
+      }
+    },
+    {
+      "ID": "I06",
+      "user_intent": "요청 8: Claude 호출의 Autocompact 1M",
+      "scope_decision": "호출 옵션·자식 환경·실제 모델/컨텍스트를 확인하되 정확한 compaction 시점은 보장하지 않는다.",
+      "evidence": [
+        "r1-desktop/claude-round2/review-invocation.json",
+        "r2-capabilities/claude/review-invocation.json"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "정확히 1M에 compaction이 실행된다는 보장은 하지 않는다.",
+      "intent_review": {
+        "ID": "I06",
+        "user_intent": "Claude Autocompact 1M",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 3
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/claude-independent-env-closure-20261207/review-invocation.json"
+        ],
+        "assessment": "xhigh/--autocompact1M와 process-local 1000000 환경 및 실제 contextWindow1000000을 구별해 확인했다.",
+        "remaining": "정확히 1M에 compaction이 실행된다는 보장은 하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 61,
+            "why": "contextWindow1000000"
+          },
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 3,
+            "why": "계획자 모델 역할"
+          }
+        ],
+        "assessment": "1M 호출 설정과 실제 1M 컨텍스트는 확인된다. 정확한 1M 토큰 시점 compact 발동은 확인하지 않았다.",
+        "remaining": "재개최종receiptactualOpus5.5/context1000000/xhigh1M·읽기전용/54turn확인. 정확한compact발동시점보장아님. 추가검토호출도최종metadata로대조."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I07",
+      "user_intent": "요청 5~6·12: 아이콘으로 서버와 브라우저 준비",
+      "scope_decision": "바탕화면·시작 메뉴 바로가기, PowerShell 없는 일상 시작, 재클릭·동시 실행.",
+      "evidence": [
+        "r3-final/user-shortcuts/{user-observation.json,round-trip.json}",
+        "r1-desktop/",
+        "docs/WEB_APP.md"
+      ],
+      "verification_status": "limited_verification",
+      "remaining": "최신 frozen13의 사용자 아이콘/GUI 수동 관찰은 미실행이다. 실제 준비·정상종료/재실행은 확인됐다. 비차단 검증 한계로 남기며 추가 사용자 답변을 요구하지 않는다.",
+      "intent_review": {
+        "ID": "I07",
+        "user_intent": "아이콘→그 PC 서버와 브라우저",
+        "verdict": "limited_verification",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/frozen_install.py",
+            "line": 56
+          },
+          {
+            "path": "src/local_crawler/desktop/__main__.py",
+            "line": 76
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 253
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-runtime-upgrade13-20261207-01/receipt.json",
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-live-20261207-03/receipt.json",
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-lifecycle-20261207-02/receipt.json"
+        ],
+        "assessment": "COM4 설치·실제 backend8765/UI8766·tunnel ready/shared verified·정상 종료 뒤 새PID18380 준비를 확인했다.",
+        "remaining": "최신 frozen13의 사용자 아이콘/GUI 수동 관찰은 미실행이다. 실제 준비·정상종료/재실행은 확인됐다. 비차단 검증 한계로 남기며 추가 사용자 답변을 요구하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false,
+        "delivery_blocker": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/shortcuts.py",
+            "line": 16,
+            "why": "pythonw.exe 대상"
+          },
+          {
+            "path": "src/local_crawler/desktop/shortcuts.py",
+            "line": 27,
+            "why": "바탕화면·시작메뉴 실행/종료3링크"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 191,
+            "why": "ready후 부트스트랩 발급·기본 브라우저"
+          },
+          {
+            "path": "src/local_crawler/desktop/__main__.py",
+            "line": 65,
+            "why": "기존호스트 재사용·새탭"
+          }
+        ],
+        "assessment": "PowerShell 대신 아이콘을 눌러 서버+브라우저를 여는 사용자의 선택에 직접 부합한다.",
+        "remaining": "설치 관찰은 사용자PC·당시 소스의 실제 사용이고 최신 소스의 GUI 단계 전체 재실행은 아니다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I08",
+      "user_intent": "계획 M1: 기존 서버와 안전 공존·소유 서버만 종료",
+      "scope_decision": "증명 실패에는 인증값을 보내지 않고 임시 포트. 강제 종료 뒤 재실행.",
+      "evidence": [
+        "r3-final/occupied-crash/receipt.json",
+        "r1-desktop/claude-round2/review.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "현재 전환은 사용자가 옛 수동 서버를 종료한 뒤 진행한 승인된 변경이다. 옛 PID를 지금도 유지한다고 쓰지 않는다.",
+      "intent_review": {
+        "ID": "I08",
+        "user_intent": "기존 서버 보호·자기 서버만 정지",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 141
+          },
+          {
+            "path": "src/local_crawler/desktop/verified_transport.py",
+            "line": 20
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 358
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-lifecycle-20261207-02/receipt.json",
+          "tmp/web-app-expansion-20261206/r3-final/occupied-crash/receipt.json"
+        ],
+        "assessment": "관리 모드는 점유 backend 재사용을 거절하고 자기 tunnel/service만 정지한다. 개발 모드는 같은 TCP 증명 뒤 인증한다.",
+        "remaining": "현재 전환은 사용자가 옛 수동 서버를 종료한 뒤 진행한 승인된 변경이다. 옛 PID를 지금도 유지한다고 쓰지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 118,
+            "why": "증명 실패시 임시포트로 독립호스트"
+          },
+          {
+            "path": "src/local_crawler/desktop/verified_transport.py",
+            "line": 28,
+            "why": "재연결없는 단일TCP"
+          },
+          {
+            "path": "src/local_crawler/desktop/verified_transport.py",
+            "line": 49,
+            "why": "사전증명 후 같은연결 인증요청"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 220,
+            "why": "소유서버/tasks/sockets만 종료"
+          }
+        ],
+        "assessment": "원격/미확인 서버를 자동 재시작하거나 인증값을 전달하지 않는 경계를 소스와 실행 근거에서 확인했다.",
+        "remaining": "기존 운영8765의 최신 배포·원격21도구 반영은 별도이며 이 점검에서 접근하지 않았다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I09",
+      "user_intent": "계획 M1: 웹 앱 인증과 안전한 로컬 문서 읽기",
+      "scope_decision": "브라우저에 Bearer 미전달, Host/Origin/CSP, inert 원문, 고정 inbox 경계.",
+      "evidence": [
+        "e2e/native-browser/browser-review.json",
+        "r1-desktop/claude-round2/review.md",
+        "docs/WEB_APP.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "일반 임의 로컬 파일 읽기 권한을 웹 UI에 제공하지 않는다.",
+      "intent_review": {
+        "ID": "I09",
+        "user_intent": "웹 인증·안전한 로컬 읽기",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/ui_app.py",
+            "line": 64
+          },
+          {
+            "path": "src/local_crawler/desktop/local_actions.py",
+            "line": 23
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 60
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 11
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/CI99-Windows.txt"
+        ],
+        "assessment": "Host/loopback/Origin·64KiB JSON·한정 프록시·textContent·고정 inbox만 접근하는 흐름을 확인했다.",
+        "remaining": "일반 임의 로컬 파일 읽기 권한을 웹 UI에 제공하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/ui_app.py",
+            "line": 64,
+            "why": "정확Host·루프백·Origin/JSON/크기"
+          },
+          {
+            "path": "src/local_crawler/desktop/ui_app.py",
+            "line": 191,
+            "why": "1회용코드를탭세션으로교환"
+          },
+          {
+            "path": "src/local_crawler/desktop/local_actions.py",
+            "line": 23,
+            "why": "고정inbox최상위목록"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 11,
+            "why": "textContent 렌더"
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 57,
+            "why": "서버측Bearer"
+          }
+        ],
+        "assessment": "UI와 로컬 파일 경계가 실용적 웹앱 흐름에 맞게 분리돼 있다.",
+        "remaining": "symlink2skip은 권한한계이며 그 검사를 로컬에서 통과했다고 표시하면 안 된다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I10",
+      "user_intent": "요청 10: Firecrawl에서 사용한 개발 문서 흐름의 자체 지원",
+      "scope_decision": "공식 범위의 map_docs/query_docs, 제한 발견과 원문 구간. 완전한 Firecrawl 동등성은 범위 아님.",
+      "evidence": [
+        "live/devdocs-integrated-fixed/gate-summary.json",
+        "docs/WEB_APP_EXPANSION_PLAN.md §5",
+        "docs/benchmarks/web-app-expansion-20261206.md",
+        "parent milestone: H1 P3 9fail→74pass"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "전체 Firecrawl 동등성/외부모델 API 의존은 요청 범위가 아니다. Python 루트 발견의 asyncio 필터0 한계는 유지된다.",
+      "intent_review": {
+        "ID": "I10",
+        "user_intent": "실제 Firecrawl 사용 흐름 자체 지원",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 487
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 596
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1667
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/live/devdocs-postreview/",
+          "docs/WEB_APP_EXPANSION_PLAN.md"
+        ],
+        "assessment": "공식 범위 발견·map/query·cached final scope 재검증·nested sitemap 진단 전파를 확인했다.",
+        "remaining": "전체 Firecrawl 동등성/외부모델 API 의존은 요청 범위가 아니다. Python 루트 발견의 asyncio 필터0 한계는 유지된다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 471,
+            "why": "발견진단반환계약"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1661,
+            "why": "기존index지원분기유지"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1677,
+            "why": "d4의nested오류/상한전파"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1710,
+            "why": "구조화sitemap_discovery응답"
+          }
+        ],
+        "assessment": "7b95에서실제진단불일치를코드경로로찾았고부모합성재현이확인했다. 부모수정d4의nested전파·정상경로유지및136관련pass를직접읽어해당차이의수정반영을확인했다.",
+        "remaining": "진단수정d4는local전체/CI71,후속92는CI72까지확인. Claude독립재개에원P2와새SHA/diff전달·최종closure확인. 이전고정A/B/C를새온라인실측으로세지않음."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I11",
+      "user_intent": "계획 M2: 개발 문서 출처·버전·정확한 구간",
+      "scope_decision": "URL/최종 URL/취득 시각/해시/버전/문자 범위. 이미 읽은 캐시는 네트워크 없이 질의.",
+      "evidence": [
+        "live/devdocs-integrated-fixed/gate-summary.json",
+        "docs/benchmarks/web-app-expansion-20261206.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "실제 A/B/C 각3/3·C0network 근거는 4f5 코드 측정이다. 이후 해당 기능 변경 없음이라는 범위에서 재사용하며 2c 새 실측이라고 쓰지 않는다.",
+      "intent_review": {
+        "ID": "I11",
+        "user_intent": "개발 문서 정확 구간·출처·캐시",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 688
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 787
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 604
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/live/devdocs-postreview/",
+          "tests/test_devdocs.py:95"
+        ],
+        "assessment": "문자열 slice와 출처 metadata, 현재 finalURL 범위검사 및 canonical 응답 복사 fallback을 확인했다. 저장 원값은 바꾸지 않는다.",
+        "remaining": "실제 A/B/C 각3/3·C0network 근거는 4f5 코드 측정이다. 이후 해당 기능 변경 없음이라는 범위에서 재사용하며 2c 새 실측이라고 쓰지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 647,
+            "why": "URL/시간/HTTP검증자/원문hash/판본저장"
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 746,
+            "why": "저장원문의정확slice"
+          },
+          {
+            "path": "src/local_crawler/devdocs.py",
+            "line": 754,
+            "why": "구간좌표/제목경로/출처"
+          },
+          {
+            "path": "src/local_crawler/markdown_source.py",
+            "line": 24,
+            "why": "엄격UTF8·원문보존"
+          }
+        ],
+        "assessment": "단순 요약이 아니라 원문 위치와 출처를 반환하는 계약이 코드에 있다. 수치동등화는 ranking에만 적용한다.",
+        "remaining": "깊은PythonAPI의루트발견/사이트전체품질은 확인되지 않았고 알려진좁은판본URL을사용해야한다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I12",
+      "user_intent": "계획 M3: 긴 PDF를 창 단위로 읽고 원본 재사용",
+      "scope_decision": "3,000쪽 총상한/300쪽 창, partial 표시·동일 원본 창 병합·재다운로드 0.",
+      "evidence": [
+        "live/{longdoc-original,longdoc-replay,longdoc-visual}/",
+        "docs/benchmarks/web-app-expansion-20261206.md",
+        "live/longdoc-replay-r2-fixed/result.json"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "336쪽 실제 원본의 오프라인 창 재생이며 모든 페이지 시각 QC나 과학적 타당성 검증은 아니다.",
+      "intent_review": {
+        "ID": "I12",
+        "user_intent": "PDF 3000쪽/300쪽 창·동일 원본 병합",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/documents.py",
+            "line": 15
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 75
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 314
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/live/longdoc-replay-r2-fixed/result.json"
+        ],
+        "assessment": "기본 첫창·legacy 작은PDF 경로·writer lock 병합·원본 재사용을 확인했다.",
+        "remaining": "336쪽 실제 원본의 오프라인 창 재생이며 모든 페이지 시각 QC나 과학적 타당성 검증은 아니다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/documents.py",
+            "line": 15,
+            "why": "총3000/창300"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 77,
+            "why": "명시창/장문은첫범위,작은legacy는기존경로"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 317,
+            "why": "같은writer lock 원자병합"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 322,
+            "why": "cache-only옛원본승격거절"
+          },
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 431,
+            "why": "단순추가snapshot중단"
+          }
+        ],
+        "assessment": "R2 지적과 후속 legacy 호환성 수정이 현재 코드에 반영되어 있다. 3000쪽의최대실측지연이나수학적정확성인증은아니다.",
+        "remaining": "Claude의P2closure와후속delta검토. 336쪽근거는288단계offline이며7b95실제재생새실행으로세지않는다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I13",
+      "user_intent": "계획 M3/F5: 보관함 범위·이어 읽기 의미 보존",
+      "scope_decision": "next_offset 표시 이동과 미추출 창을 구분하고 read_archive는 새 추출하지 않는다.",
+      "evidence": [
+        "docs/WEB_APP.md",
+        "docs/WEB_APP_EXPANSION_PLAN.md §§6.3–6.4",
+        "r2-capabilities/history-response/{before.json,initial-tests.txt,after-checks.json,related.txt,ruff.txt}"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "read_archive는 새 원문을 추출하지 않는다. complete coverage만으로 빈 창을 read로 승격하지 않는다.",
+      "intent_review": {
+        "ID": "I13",
+        "user_intent": "보관함 범위/이어 읽기 의미",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1600
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 75
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 105
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1421
+          }
+        ],
+        "evidence": [
+          "tests/test_document_history_refresh.py:11",
+          "tmp/web-app-expansion-20261206/r3-final/cache-scope-reproduction/"
+        ],
+        "assessment": "표시 next_offset과 새 추출 next_pages를 구별하며 빈 선택창 자체를 body 평가한다. 보존 이력은 기본응답에서 개수/field로 제한한다.",
+        "remaining": "read_archive는 새 원문을 추출하지 않는다. complete coverage만으로 빈 창을 read로 승격하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 1595,
+            "why": "offline read_archive"
+          },
+          {
+            "path": "src/local_crawler/response_projection.py",
+            "line": 253,
+            "why": "저장단위선택만수행"
+          },
+          {
+            "path": "src/local_crawler/documents.py",
+            "line": 395,
+            "why": "빈legacy쪽은빈span으로이미검사됨"
+          },
+          {
+            "path": "src/local_crawler/service.py",
+            "line": 105,
+            "why": "기본응답은이력개수+field참조"
+          }
+        ],
+        "assessment": "표시 next_offset와미추출범위,offline읽기·명시field이력읽기가구별된다. 보관이력을삭제하지않고기본응답에서제외한다.",
+        "remaining": "최신92CI72까지확인. Claude/R3/PR뒤delta에서도같은범위로이어읽기/field이력보존계약유지확인."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I14",
+      "user_intent": "계획 M3: EPUB2/3 장 순서와 안전 검사",
+      "scope_decision": "spine 순서, chapters 선택, ZIP slip/폭탄/DRM·암호화 거절.",
+      "evidence": [
+        "docs/WEB_APP.md",
+        "e2e/native-browser/browser-review.json",
+        "docs/benchmarks/web-app-expansion-20261206.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "합성 원 XHTML node groundtruth다. 실제 서적 전체/브라우저 렌더 QA는 아니다.",
+      "intent_review": {
+        "ID": "I14",
+        "user_intent": "EPUB2/3 spine·안전 검사",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 125
+          },
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 134
+          },
+          {
+            "path": "src/local_crawler/zip_safety.py",
+            "line": 13
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/receipt.json"
+        ],
+        "assessment": "spine 순서·DRM/ZIP 보호와 정적 EPUB2/3 각1404/1404자·42 exact 검사를 대조했다.",
+        "remaining": "합성 원 XHTML node groundtruth다. 실제 서적 전체/브라우저 렌더 QA는 아니다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 125,
+            "why": "spine순서"
+          },
+          {
+            "path": "src/local_crawler/epub.py",
+            "line": 134,
+            "why": "콘텐츠암호화거절·font난독화만허용"
+          },
+          {
+            "path": "src/local_crawler/zip_safety.py",
+            "line": 13,
+            "why": "ZIP크기/경로/중복/암호화/중첩거절"
+          },
+          {
+            "path": "tests/test_epub.py",
+            "line": 36,
+            "why": "구조·부호·한글·각주표본원문단언"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 48,
+            "why": "출력과독립된원node groundtruth"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 91,
+            "why": "sourcebody.itertext로기대값확인"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r3-final/epub-visible-text/replay.py",
+            "line": 228,
+            "why": "비율과criticalexact단언모두필수"
+          }
+        ],
+        "assessment": "IR02정량근거공백은정적합성XHTML6장대조로보완됐다. spine2→3→1과ZIP3→2→1을구별하고각버전1404/1404·42exact검사가통과했다. 원문공백외codepoint/부호/부정어/코드/MathMLinner/ruby를대조했다.",
+        "remaining": "CSS/브라우저render visibletext측정·실제책전체QA·수학적/과학적타당성인증은아니다. SequenceMatcher정의와공백제거만한정규화한계유지. 기록자는replay실행안함."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I15",
+      "user_intent": "계획 M4: HAL 연결·분야 auto",
+      "scope_decision": "HAL 명시 검색/판본 해석/원문 후보. 기본 라우팅 미편입. 알 수 없는 분야 안내.",
+      "evidence": [
+        "live/{research-workflows,hal-body}/",
+        "README.md",
+        "docs/WEB_APP.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "HAL 본문은 needs_review 근거이며 확보 성공으로 올리지 않는다. 기본 순위 편입은 후속이다.",
+      "intent_review": {
+        "ID": "I15",
+        "user_intent": "HAL 명시 연결·분야 auto",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 31
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 740
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 772
+          }
+        ],
+        "evidence": [
+          "docs/benchmarks/web-app-expansion-20261206.md"
+        ],
+        "assessment": "HAL provider·식별자·명시 source와 알 수 없는 분야 auto/안내를 확인했다.",
+        "remaining": "HAL 본문은 needs_review 근거이며 확보 성공으로 올리지 않는다. 기본 순위 편입은 후속이다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 31,
+            "why": "HAL9번째명시자료원"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 142,
+            "why": "HAL식별자정규화"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 740,
+            "why": "실제HALprovider등록"
+          },
+          {
+            "path": "src/local_crawler/scholarly.py",
+            "line": 772,
+            "why": "알수없는분야auto·안내"
+          }
+        ],
+        "assessment": "명시HAL실연동·판본·원문후보·분야auto라는계획범위에맞는다. HAL본문을읽었다고주장하지않는다.",
+        "remaining": "needs_review본문확보와HAL기본편입은후속사항이며전체자료원품질인증아님."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I16",
+      "user_intent": "계획 M4: 세 형식 인용 내보내기와 1홉 탐색",
+      "scope_decision": "BibTeX/RIS/CSL-JSON, 제공 필드·날짜 정밀도 보존, OpenAlex 비망라 1단계.",
+      "evidence": [
+        "live/{doi-policy,doi-followup,research-workflows}/",
+        "e2e/native-browser/download-review.json",
+        "r2-capabilities/citation-fixes/result.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "날짜·저자 선택값을 임의 교정하지 않으며 탐색은 비망라 1홉이다.",
+      "intent_review": {
+        "ID": "I16",
+        "user_intent": "3형식 인용·1홉 탐색",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 156
+          },
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 186
+          },
+          {
+            "path": "src/local_crawler/citation_graph.py",
+            "line": 44
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/r2-capabilities/citation-fixes/result.md"
+        ],
+        "assessment": "7필드 원claim 충돌, DOI 일치 근거 없는 venue 생략, OpenAlex 방향별 상한/커서를 확인했다.",
+        "remaining": "날짜·저자 선택값을 임의 교정하지 않으며 탐색은 비망라 1홉이다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 156,
+            "why": "7필드원claim충돌"
+          },
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 186,
+            "why": "DOI근거없는mergedvenue생략"
+          },
+          {
+            "path": "src/local_crawler/citations_export.py",
+            "line": 354,
+            "why": "resolved경로에도충돌반영"
+          },
+          {
+            "path": "src/local_crawler/citation_graph.py",
+            "line": 44,
+            "why": "OpenAlex1홉·방향별상한·커서"
+          }
+        ],
+        "assessment": "원값교정없이차이를보고하고근거없는venue만생략하는R2수정이실제코드에반영됐다. 15개실측대조가모든서지확정을뜻하지않는다.",
+        "remaining": "Claude독립closure·출력의비망라성과지정메타데이터basis한계유지."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I17",
+      "user_intent": "계획 F6: 기존 사용 경로와 회귀 보호",
+      "scope_decision": "CLI/인증 HTTP/STDIO/MCP 21도구 및 보안·출력 예산 유지.",
+      "evidence": [
+        "r2-capabilities/final-checks/checks.json",
+        "docs/benchmarks/web-app-expansion-20261206.md",
+        "r2-capabilities/round2-checks/pytest.txt",
+        "r2-capabilities/compatible-checks/ (진행중; 최종 결과미확인)"
+      ],
+      "verification_status": "limited_verification",
+      "remaining": "Plugin Refresh 뒤 신규21개 metadata/새도구 호출의 수동 확인은 미실행이다. 실제 native 대표 호출 성공과 구별하는 비차단 검증 한계이며 추가 사용자 답변을 요구하지 않는다.",
+      "intent_review": {
+        "ID": "I17",
+        "user_intent": "21도구 전송·기존 경로 회귀",
+        "verdict": "limited_verification",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 84
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 359
+          },
+          {
+            "path": "src/local_crawler/desktop/proxy.py",
+            "line": 12
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/CI99-Windows.txt",
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-lifecycle-20261207-02/native-plugin-catalog.json"
+        ],
+        "assessment": "CI STDIO/HTTP21·인증보호와 native Plugin list_news_outlets30 성공을 확인했다. raw connected MCP 호출의 transport는 그 호출만으로 확정하지 않는다.",
+        "remaining": "Plugin Refresh 뒤 신규21개 metadata/새도구 호출의 수동 확인은 미실행이다. 실제 native 대표 호출 성공과 구별하는 비차단 검증 한계이며 추가 사용자 답변을 요구하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false,
+        "delivery_blocker": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 128,
+            "why": "21도구MCP등록"
+          },
+          {
+            "path": "src/local_crawler/server.py",
+            "line": 133,
+            "why": "Bearer·Origin·크기보호"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 42,
+            "why": "전체suite·전송·desktopCI"
+          }
+        ],
+        "assessment": "최신92b19CI72의양OSpytest/Ruff/전송21/desktop/wheel/freshvenv후속단계성공을직접receipt와log집계로확인했다. 7b95CI70/d4CI71·로컬2802결과를시간·source별로분리했다.",
+        "remaining": "현재92소스의CI대기는해소됐다. 이후productdelta가생기면다시검증하고Claude/R3/PR/마지막delta는대기."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I18",
+      "user_intent": "계획: 패키지 설치와 GUI 자원 포함",
+      "scope_decision": "새 venv의 실제 wheel 0.4.0/site-packages/JSON·static·아이콘·gui entry/desktop/pip check.",
+      "evidence": [
+        "r3-final/wheel/{checks.json,installed-origin.txt,pip-check.txt}",
+        "r3-final/wheel-r2-fixed/{checks.json,installed-origin.txt,installed-gui-entry-status.txt}",
+        "r3-final/wheel-compatible/{checks.json,transports.json}"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "후보13 relocation은 공간 부족으로 생략했고 이전 같은PC 이동시험을 13 새검사로 쓰지 않는다. 물리 두번째PC는 미실행이다.",
+      "intent_review": {
+        "ID": "I18",
+        "user_intent": "설치 패키지와 GUI 자원 포함",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "pyproject.toml",
+            "line": 33
+          },
+          {
+            "path": "packaging/windows/LocalResearchCrawler.spec",
+            "line": 9
+          },
+          {
+            "path": "packaging/windows/runtime_ssl.py",
+            "line": 21
+          },
+          {
+            "path": "src/local_crawler/desktop/selftest.py",
+            "line": 175
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/artifact-final-validation-receipt.json"
+        ],
+        "assessment": "현재 실제 EXE30/TLS·httpx·MCP lifespan·CA/pyd 무결성·privacy 합성3 hit0·346 source archive 결속과 cleanwheel CI를 확인했다.",
+        "remaining": "후보13 relocation은 공간 부족으로 생략했고 이전 같은PC 이동시험을 13 새검사로 쓰지 않는다. 물리 두번째PC는 미실행이다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "pyproject.toml",
+            "line": 33,
+            "why": "GUIentrypoint"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 59,
+            "why": "신규JSON/static/icon/GUIwheel자원"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 76,
+            "why": "새venv wheel실제설치·desktopsmoke"
+          }
+        ],
+        "assessment": "저장소의editable실행과wheel의자원/새설치를실행근거로구별해검증했다.",
+        "remaining": "92b19최신CI72도양OSfresh-wheel설치/desktop까지성공. 후속제품변경이생기면패키지영향을재대조하되현재는Claude/R3/PR후delta대기."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I19",
+      "user_intent": "계획: 실제 브라우저 흐름과 종료",
+      "scope_decision": "합성 실제 Chrome 관찰과 HTTP/CLI 종료 검사를 구별한다.",
+      "evidence": [
+        "e2e/native-browser/{browser-review.json,download-review.json}",
+        "r3-final/user-shortcuts/user-observation.json"
+      ],
+      "verification_status": "limited_verification",
+      "remaining": "최신 frozen13의 사용자 아이콘/GUI 수동 관찰은 미실행이다. 실제 준비·정상종료/재실행은 확인됐다. 비차단 검증 한계로 남기며 추가 사용자 답변을 요구하지 않는다.",
+      "intent_review": {
+        "ID": "I19",
+        "user_intent": "실제 UI 흐름과 종료",
+        "verdict": "limited_verification",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 105
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 126
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 358
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/first-pc-lifecycle-20261207-02/receipt.json",
+          "tmp/web-app-expansion-20261206/r3-final/user-shortcuts/gui-shutdown-confirmed.json"
+        ],
+        "assessment": "소스 UI 종료 안내·늦은응답 guard와 현재 native 정상 종료·반납·재실행을 구별했다.",
+        "remaining": "최신 frozen13의 사용자 아이콘/GUI 수동 관찰은 미실행이다. 실제 준비·정상종료/재실행은 확인됐다. 비차단 검증 한계로 남기며 추가 사용자 답변을 요구하지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false,
+        "delivery_blocker": false
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 13,
+            "why": "연결오류focus/scroll·종료뒤오류무시"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 29,
+            "why": "늦은run응답의renderguard"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 105,
+            "why": "늦은status응답guard"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 124,
+            "why": "accepted안내·폼숨김·버튼중지·세션제거"
+          },
+          {
+            "path": "src/local_crawler/desktop/static/app.js",
+            "line": 125,
+            "why": "수락응답후showShutdown"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 214,
+            "why": "소유호스트종료정리"
+          }
+        ],
+        "assessment": "이전안전중단/옛탭가능성의무변화관찰과구별되는새source-bound GUI종료증거를확인했다. fresh서버는부모가미리띄웠고사용자가정확한아이콘재클릭으로새탭을연뒤큰종료요청안내를관찰했다. OSreceipt는해당호스트와소유두포트종료를확인한다.",
+        "remaining": "새콜드스타트아님/브라우저자동조작·ComputerUse우회없음/첫무변화원인미확정을유지. 92CI72통과확인. Claude최종검토/R3/PR뒤delta대기."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I20",
+      "user_intent": "사용자 AGENTS: 운영·비밀값·원문 증거 보존",
+      "scope_decision": "운영 .env/DB/터널/기존 서버 미변경, 실패·원문·검토·manifest 보존.",
+      "evidence": [
+        "r3-final/{secret-scan.json,preservation.json}",
+        "docs/CURRENT_STATE.md",
+        "r2-capabilities/claude/source-preservation-after-review.json"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "DB 파일 physical SHA/WAL 불변·보편적 secret 부재를 주장하지 않는다. 운영전환 자체는 사용자 종료 뒤 승인된 별도 작업이며 영구 미변경 약속이 아니다.",
+      "intent_review": {
+        "ID": "I20",
+        "user_intent": "운영·비밀·원문·증거 보존",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 153
+          },
+          {
+            "path": "src/local_crawler/originals.py",
+            "line": 27
+          },
+          {
+            "path": "src/local_crawler/desktop/profile.py",
+            "line": 464
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/post-transition-archive-content-20261207.json",
+          "tmp/web-app-expansion-20261206/windows-portable/redundant-build-archive-cleanup-20261207.json"
+        ],
+        "assessment": "일관된 readonly 사후 snapshot의7599/7599 전체값SHA가 사전backup과 같음·검사source write없음을 확인했다. 최초diskfull/불확정backup/제한cleanup 실패도 보존했다.",
+        "remaining": "DB 파일 physical SHA/WAL 불변·보편적 secret 부재를 주장하지 않는다. 운영전환 자체는 사용자 종료 뒤 승인된 별도 작업이며 영구 미변경 약속이 아니다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "current_code_review_overlay": {
+        "id": "R2b-P2-1",
+        "status": "root_fix4760_targeted_pass_independent_closure_pending",
+        "source": "archive.py127-129 at662/product92",
+        "note": "원본없는행에carried documenthistory가있어도다음원본없는저장의earlyreturn이보존이력을버림. 이전의도점검에서보존전범위를인증한것은아님. root4760c23에서수정했고177관련pass/Ruff근거와새소스분기를읽었으나독립closure는아직없음."
+      },
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "src/local_crawler/archive.py",
+            "line": 125,
+            "why": "이전원본/캡처/추출물보존"
+          },
+          {
+            "path": "src/local_crawler/originals.py",
+            "line": 27,
+            "why": "fsync/해시/배타hardlink원본보존"
+          },
+          {
+            "path": "src/local_crawler/originals.py",
+            "line": 93,
+            "why": "자동삭제없음"
+          },
+          {
+            "path": "src/local_crawler/desktop/host.py",
+            "line": 120,
+            "why": "외부서버보호"
+          }
+        ],
+        "assessment": "보존경계는소스·지정해시/비밀값receipt에서확인했다. 기록자가운영.env/DB를읽거나전체비밀부재를인증한것은아니다.",
+        "remaining": "새기록추가후최종실제값scan은root영역. 운영상태주장은소유검사기록범위에한정."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I21",
+      "user_intent": "요청 4~5: 독립 재검토 후 PR 전달",
+      "scope_decision": "R2/R3 P1/P2 수정·재검토와 최종 SHA 검사 후 PR 생성, 병합·운영 배포 별도.",
+      "evidence": [
+        "docs/WEB_APP_EXPANSION_PLAN.md §8",
+        "r2-capabilities/claude/review-invocation.json"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "병합은 수행하지 않았다. 수동 확인4범위는 명시한 검증 한계이며 전달을 막는 작업이 아니다.",
+      "intent_review": {
+        "ID": "I21",
+        "user_intent": "독립 재검토 후 PR 전달",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 34
+          },
+          {
+            "path": "docs/WINDOWS_MULTI_PC_PLAN.md",
+            "line": 7
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/astra-independent-round4/appendix-envclosure.md",
+          "tmp/web-app-expansion-20261206/windows-portable/claude-independent-env-closure-20261207/review.md",
+          "tmp/web-app-expansion-20261206/r3-final/pr-create.json",
+          "tmp/web-app-expansion-20261206/windows-portable/pr8-ready-20261207.json"
+        ],
+        "assessment": "최신2c 양 코드 approve·의도감사 필수수정없음과 PR8 ready_for_review(draft=false)/미병합을 직접 receipt로 대조했다. checkpoint73f CI103 success도 결속한다.",
+        "remaining": "병합은 수행하지 않았다. 수동 확인4범위는 명시한 검증 한계이며 전달을 막는 작업이 아니다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/WEB_APP_EXPANSION_PLAN.md",
+            "line": 34,
+            "why": "R1→R2→R3/P1P2해결후재검토"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2/review-invocation.json",
+            "line": 52,
+            "why": "quota오류종료"
+          }
+        ],
+        "assessment": "새확장의독립재검토후PR이라는인계요청은아직완료되지않았다. 현재과정은사용자가택한Claude대기를따른다.",
+        "remaining": "원래5P2close와신규1open을분리. 신규보존문제수정·재검토승인/R3/PR/마지막delta미완. request_changes를approve로표시하지않음."
+      }
+    },
+    {
+      "ID": "I22",
+      "user_intent": "요청 13: 서브에이전트가 대화·의도·작업을 파일로 정리",
+      "scope_decision": "정확 인용과 재구성/unknown 분리, Markdown+구조화 목록. 원래 전체 대화가 아님.",
+      "evidence": [
+        "docs/SESSION_RECORD_20261206.md",
+        "docs/SESSION_INTENTS_20261206.json",
+        "tmp/web-app-expansion-20261206/handoff/ (보존 원본·로컬 공개 발화)",
+        "docs/benchmarks/web-app-intent-review-20261206.md"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "완전한 채팅 시스템/도구/추론 원문을 기록했다는 뜻이 아니다. raw 공개발화는 Git에 넣지 않는다.",
+      "intent_review": {
+        "ID": "I22",
+        "user_intent": "대화·의도·작업 파일 기록",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1
+          },
+          {
+            "path": "docs/SESSION_INTENTS_20261206.json",
+            "line": 1
+          },
+          {
+            "path": "docs/benchmarks/web-app-intent-review-20261206.md",
+            "line": 1
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl"
+        ],
+        "assessment": "24개 안정 ID·정확 인용/재구성/unknown·원 실패·정정·고정 기록 packet과 local-only 공개 발화를 보존했다.",
+        "remaining": "완전한 채팅 시스템/도구/추론 원문을 기록했다는 뜻이 아니다. raw 공개발화는 Git에 넣지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "current_workflow_overlay": "2026-12-07: TLS59d patch candidate11 and independent delta/actual managed start pending; ongoing recorder active; prior item intent_review is historical, final audit not assigned.",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1,
+            "why": "durable대화/작업요약"
+          },
+          {
+            "path": "docs/SESSION_INTENTS_20261206.json",
+            "line": 1,
+            "why": "의도별24항목"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
+            "line": 1,
+            "why": "공개발화만로컬보존"
+          },
+          {
+            "path": "docs/benchmarks/web-app-intent-review-20261206.md",
+            "line": 1,
+            "why": "다른세션/PR에서읽을추적Markdown사본"
+          }
+        ],
+        "assessment": "파일기록과같은기록자의의도대조를진행중검토까지수행했고추적보고서에도보존했다. 공개발화원문은local만두며전체도구대화를복원했다고하지않는다.",
+        "remaining": "root의문서commit/push와13:50Claude재개는예정. 최종Claude/R3/PR뒤같은agent가진짜마지막delta를확인한다."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    },
+    {
+      "ID": "I23",
+      "user_intent": "요청 14: 구현자가 아니라 작업을 계속 따라가는 기록자",
+      "scope_decision": "R2 지적→재현→수정→재검토→CI→PR→최종 인계까지 milestone별 갱신. 소스 수정·남은 일 구현 금지.",
+      "evidence": [
+        "docs/SESSION_RECORD_20261206.md §2/§8",
+        "user_correction_14"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "기록자는 다음 사용자 발화에 응답 가능하게 유지한다. 불필요한 사용자 답변 대기나 반복 조회를 최종감사 미완 사유로 두지 않는다.",
+      "intent_review": {
+        "ID": "I23",
+        "user_intent": "계속 기록하고 마지막 의도 대조",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/handoff/intent-review.json"
+        ],
+        "assessment": "같은 지속 기록자가 계획·24항목·현소스/지정proof를 직접 읽기 전용 대조해 의도감사를 완료했다. 새확정 제품불일치0/필수수정없음/납품가능이다.",
+        "remaining": "기록자는 다음 사용자 발화에 응답 가능하게 유지한다. 불필요한 사용자 답변 대기나 반복 조회를 최종감사 미완 사유로 두지 않는다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님",
+      "current_workflow_overlay": "2026-12-07: TLS59d patch candidate11 and independent delta/actual managed start pending; ongoing recorder active; prior item intent_review is historical, final audit not assigned.",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "incomplete",
+        "source_refs": [
+          {
+            "path": "docs/SESSION_RECORD_20261206.md",
+            "line": 1,
+            "why": "지속기록/역할정정·정정된재개시각을보존"
+          },
+          {
+            "path": "tmp/web-app-expansion-20261206/handoff/intent-review.md",
+            "line": 1,
+            "why": "구현없이읽기전용으로직접점검"
+          },
+          {
+            "path": "docs/benchmarks/web-app-intent-review-20261206.md",
+            "line": 1,
+            "why": "구현없이기록/독립대조진행상태"
+          }
+        ],
+        "assessment": "사용자새원문에따라Session recorder를계속가동한다. 단계완료는send_message로보고하고대기는60초이하,새명시근거/공개발화가있을때만추가한다. 제품구현/검사/Git/운영secret접근없음.",
+        "remaining": "구현·Claude코드검토·PR마무리후root가명시요청할때만진짜최종검토수행. 지금은진행중대조를보존하고기록누적만계속."
+      }
+    },
+    {
+      "ID": "I24",
+      "user_intent": "계획: 최종 CI를 과거 CI와 구별",
+      "scope_decision": "현재 push CI run 47601801068의 OS별 완료를 실제 결과로 확인한다.",
+      "evidence": [
+        "https://github.com/mogim0916/local-research-crawler/actions/runs/47601801068",
+        "parent milestone handoff",
+        "parent milestone: 288cb0e CI run47604056067 결과미확인; df5ea34 push새CI조회전",
+        "parent milestone: run47604789853 source7b95b9f"
+      ],
+      "verification_status": "confirmed",
+      "remaining": "clone/platform skip은 검사 성공 건수에 합산하지 않으며 operating PC 원자료 검사와 구별한다.",
+      "intent_review": {
+        "ID": "I24",
+        "user_intent": "정확한 최신 SHA의 CI 확인",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 42
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 76
+          }
+        ],
+        "evidence": [
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/CI99-Windows.txt",
+          "tmp/web-app-expansion-20261206/windows-portable/final-checks-2c02944/CI99-Ubuntu.txt"
+        ],
+        "assessment": "exact2c CI99 Windows3148pass43skip4warn193.70초/Ubuntu3121pass70skip4warn77.82초, Node11 및 후속 전단계 통과를 구별했다.",
+        "remaining": "clone/platform skip은 검사 성공 건수에 합산하지 않으며 operating PC 원자료 검사와 구별한다.",
+        "source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+        "executed_tests": false
+      },
+      "current_workflow_overlay": "2026-12-07: TLS59d patch candidate11 and independent delta/actual managed start pending; ongoing recorder active; prior item intent_review is historical, final audit not assigned.",
+      "historical_intent_review": {
+        "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+        "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+        "verdict": "confirmed",
+        "source_refs": [
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 42,
+            "why": "전체suite실제CI"
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "line": 76,
+            "why": "fresh-wheel실제설치/desktopCI"
+          },
+          {
+            "path": "scripts/smoke_transports.py",
+            "line": 367,
+            "why": "설치scheme의CLI실행기경로사용 위치"
+          }
+        ],
+        "assessment": "product92CI72와문서commit662CI73의source동일성guard및각각의head/run/양OS완료집계를구별해확인했다. CI73도모든후속단계success다.",
+        "remaining": "CI73완료와별개로R2최종승인/R3/PR/마지막delta대기. 제품추가변경발생시새SHA검증필요."
+      },
+      "latest_workflow_overlay": "최종감사완료/PRready; partial는비차단검증한계,사용자답변대기아님"
+    }
+  ],
+  "latest_milestone": "의도감사 완료: 제품2c/후보13/실제 운영·native Plugin·데이터보존·CI99와 두 코드승인을 대조해 새확정 제품불일치0·필수수정없음·납품가능이다. PR8 ready/미병합, CI103 checkpoint73f도success. 수동미확인4범위는 비차단 한계이며 사용자답변대기작업이 아니다.",
+  "public_snapshot_counts": {
+    "snapshot": 41,
+    "messages": 273,
+    "users": 31,
+    "assistants": 242
+  },
+  "record_file": "docs/SESSION_RECORD_20261206.md",
+  "checklist_file": "docs/SESSION_INTENTS_20261206.json",
+  "local_public_snapshot_files": [
+    "tmp/web-app-expansion-20261206/handoff/session-visible-messages.jsonl",
+    "tmp/web-app-expansion-20261206/handoff/session-visible-messages.md"
+  ],
+  "latest_known_source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+  "tracked_record_freeze": {
+    "active": true,
+    "reason": "final3records rootcommit/push checkpoint; future new user delta only",
+    "recorder_available": true
+  },
+  "claude_resume_instruction": {
+    "date": "2026-12-06",
+    "time": "13:50",
+    "timezone": "Asia/Seoul",
+    "source_user_quotes": [
+      15,
+      16
+    ],
+    "same_claude_model_required": true,
+    "approval_status": "not_approved",
+    "r2_p2_closure": "unconfirmed",
+    "r3_status": "not_performed"
+  },
+  "progress_intent_review": {
+    "source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+    "status": "prior_progress_snapshot_preserved_new_code_review_open1_recorded_no_new_final_verdict",
+    "counts": {
+      "confirmed": 20,
+      "incomplete": 4,
+      "actual_mismatch": 0,
+      "total": 24
+    },
+    "artifacts": [
+      "docs/benchmarks/web-app-intent-review-20261206.md",
+      "tmp/web-app-expansion-20261206/handoff/intent-review.md",
+      "tmp/web-app-expansion-20261206/handoff/intent-review.json"
+    ],
+    "recorder_executed_tests": false,
+    "remaining": "R2closure/최종R3/PR/마지막delta",
+    "tracked_report": "docs/benchmarks/web-app-intent-review-20261206.md",
+    "ci": {
+      "head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+      "product_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+      "run_id": 47608935718,
+      "status": "completed_success_all_stages_both_OS"
+    },
+    "repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+    "latest_code_review": {
+      "reviewed_repository_head": "662c7e259068ce33b5288b6e8696fc4373a27990",
+      "product_source_head": "92b19b7cf1e71642d92c5ac3e667d540a293c84a",
+      "decision": "request_changes",
+      "executed_checks": false,
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "autocompact": "1M",
+      "context_window": 1000000,
+      "receipt_turns": 54,
+      "exit_code": 0,
+      "is_error": false,
+      "original_p2": {
+        "P2-1": "closed",
+        "P2-2": "closed",
+        "P2-3": "closed",
+        "P2-4": "closed_original_scope",
+        "P2-5": "closed"
+      },
+      "new_p1": [],
+      "new_p2": [
+        {
+          "id": "R2b-P2-1",
+          "path": "src/local_crawler/archive.py",
+          "lines": "127-129",
+          "at_head": "662c7e2/product92b19",
+          "title": "no-original→no-original save drops carried document history",
+          "basis": "Claude code path confirmed, not executed; occurrence frequency not measured",
+          "input": "extensionless /files/123: PDF A→ttl0 HTML→ttl0 HTML again; keep documents/off",
+          "effect": "previous_originals/document_captures disappear at second HTML save; off loses extraction, documents leaves original unreferenced",
+          "root_next": "root to reproduce and fix; recorder no implementation",
+          "fix_state": "root implemented4760c23; targeted177pass/Ruff; independent re-review pending; not reviewer closed yet"
+        }
+      ],
+      "new_p3": [
+        "P3-A same-SHA nonwindow prior-current extraction snapshot missing; no within-single-version product text-change route found; root plans concrete reproduction with newP2",
+        "P3-B injected default range carried to fresh dynamic/HTML fetch yields explicit error, not false success",
+        "P3-C byte-volatile PDF captures/history hashing growth, impact not measured"
+      ],
+      "prior_p3_closed": [
+        1,
+        4,
+        6,
+        11,
+        12
+      ],
+      "prior_p3_carried_not_rereviewed": [
+        2,
+        3,
+        5,
+        7,
+        8,
+        9,
+        10
+      ],
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2-resumed/review.md",
+        "tmp/web-app-expansion-20261206/r2-capabilities/claude-round2-resumed/review-invocation.json"
+      ]
+    },
+    "latest_code_review_fix": {
+      "head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+      "owner": "root_only",
+      "scope": [
+        "R2b-P2-1 carried history after no-original→no-original save",
+        "P3-A same-SHA prior-current extraction snapshot"
+      ],
+      "status": "implemented_targeted_checks_pass_independent_closure_pending",
+      "source_read": [
+        "src/local_crawler/archive.py:125 _document_content_changed",
+        "src/local_crawler/archive.py:153 _retain_document_history"
+      ],
+      "rules": "carry existing refs/captures even without originals; snapshot actual replaced/lost indexed source text or retired hash review; no snapshot for pure added units/metadata-only/empty generated PDF headings",
+      "tests": "new five parameterized cases plus two strengthened existing full-save cases",
+      "reproduction": {
+        "initial": "5failed2passed24deselected includes2unsupported fixture TypeError and3realP3assert failures; setup errors not P2 reproduction",
+        "intermediate_related": "2unsupported fixture TypeError/175pass19.49s; not product repro",
+        "corrected_original_helper_replay": "authored HTML; exact Git662 AST helper substituted only in isolated pytest memory; documents/off two KeyError previous_originals/3deselected1.38s",
+        "original_helper_hash_basis": "LF Git-extracted function text SHA1cd1bbc663220d2cf9e12037c6c8df2a99041dcf5a93ccdf8434bbc2050b2ec5; saved Windows CRLF file raw SHA5419806845f8d412e7b38494e979fd3baF1738F196D9F94A4F315E5029839E68 is distinct; LF normalization matches",
+        "source_files_mutated_by_replay": false,
+        "hash_binding": {
+          "path": "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/original-helper-binding.json",
+          "basis": "Git-extracted LF string compiled",
+          "compiled_sha256": "1cd1bbc663220d2cf9e12037c6c8df2a99041dcf5a93ccdf8434bbc2050b2ec5",
+          "dump_raw_sha256": "5419806845f8d412e7b38494e979fd3baf1738f196d9f94a4f315e5029839e68",
+          "CRLF_to_LF_matches": true
+        }
+      },
+      "related_checks": {
+        "passed": 177,
+        "warnings": 1,
+        "seconds": 19.39,
+        "ruff": "passed",
+        "executed_by": "root",
+        "recorder_executed": false
+      },
+      "full_suite": {
+        "initial_failure": {
+          "first_run_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+          "passed": 2802,
+          "skipped": 2,
+          "failed": 5,
+          "warnings": 4,
+          "seconds": 107.82,
+          "log": "tmp/web-app-expansion-20261206/r3-final/history-fixed-checks/pytest.txt",
+          "failures": "synthetic collector-dispatch schedules stopped at independent production free-space floor before archive dispatch",
+          "preservation_regressions": "passed per parent report; no failed history test in reported failure list",
+          "status": "initial_failure_preserved_test_resource_condition_fixed_targeted_only_full_rerun_pending"
+        },
+        "latest_pass": {
+          "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+          "passed": 2807,
+          "skipped": 2,
+          "warnings": 4,
+          "pytest_seconds": 107.49,
+          "command_wall_seconds": 109.438,
+          "ruff": "exit0",
+          "javascript": "exit0",
+          "transports21": "exit0",
+          "desktop": "exit0",
+          "source_files_unchanged": 283,
+          "evidence": "tmp/web-app-expansion-20261206/r3-final/history-final-checks/checks.json"
+        },
+        "independent_re_review": "pending_not_approve"
+      },
+      "ci": {
+        "product_fix74": {
+          "head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+          "run_id": 47611601237,
+          "status": "both_OS_success_parent_connector_report"
+        },
+        "fixture75": {
+          "head": "7a53c35842d168ec1f80286c10779d1d5e78c5fe",
+          "run_id": 47612250758,
+          "status": "all_stages_success_parent_connector_report_logs_read",
+          "windows": {
+            "passed": 2767,
+            "skipped": 42,
+            "warnings": 4,
+            "seconds": 110.48
+          },
+          "ubuntu": {
+            "passed": 2766,
+            "skipped": 43,
+            "warnings": 4,
+            "seconds": 62.13
+          },
+          "evidence": [
+            "tmp/web-app-expansion-20261206/r3-final/ci-run75-windows-logs.json",
+            "tmp/web-app-expansion-20261206/r3-final/ci-run75-ubuntu-logs.json"
+          ],
+          "source_metadata_basis": "parent connector report; test counts directly read from named CI75 logs"
+        }
+      },
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/reproduction.md",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/initial.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/related.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/original-helper-replay.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/related-fixed.txt",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/ruff-fixed.txt"
+      ],
+      "test_fixture_commit": "7a53c35842d168ec1f80286c10779d1d5e78c5fe"
+    },
+    "test_resource_condition": {
+      "receipt_free_bytes": 9257984000,
+      "parent_initial_free_bytes": 9258151936,
+      "production_floor_bytes": 10000000000,
+      "measurement_note": "서로다른전달/receipt값이며동일측정이라고단정하지않음.둘다floor미달",
+      "production_collector_changed": false,
+      "mock_scope": "only collector test-module c.shutil SimpleNamespace free20_000_000_000; global shutil and runtime policy unchanged",
+      "test_locations": [
+        "tests/test_bounded_run_allowlist.py checkpoint",
+        "tests/test_collection_policy.py scheduler",
+        "tests/test_collector_run_stop_target.py shares checkpoint; independent minimum_free9_999_999_999 stop case retained"
+      ],
+      "related": {
+        "passed": 50,
+        "warnings": 1,
+        "seconds": 3.88
+      },
+      "source_commit": "test-only followup not yet supplied",
+      "evidence": [
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/local-resource-condition.json",
+        "tmp/web-app-expansion-20261206/r2-capabilities/history-final-fix/scheduler-determinism.txt"
+      ],
+      "recorder_executed": false
+    }
+  },
+  "recording_snapshot_frozen_for_handoff": false,
+  "latest_repository_head": "73f6d53363213ab642c62b4f7ba05465fb7d68e8",
+  "recorder_active_instruction": {
+    "user_quote_number": 19,
+    "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
+    "active": true,
+    "report_by": "send_message",
+    "wait_max_seconds": 60,
+    "final_review_only_when_explicitly_requested_after_work": true
+  },
+  "final_full_review_request": {
+    "user_quote_number": 20,
+    "text": "개발 끝내고, 맥락 없는 GPT-6 Astra, Max와, 맥락 없는 Claude Opus 5.5, Extra High를 호출해서 코드와 Session recorder가 기록한 것들을 주고 검토하게",
+    "after_development": true,
+    "reviewers": [
+      {
+        "name": "GPT-6 Astra",
+        "effort": "Max",
+        "history": "fresh/no prior conversation"
+      },
+      {
+        "name": "Claude Opus 5.5",
+        "effort": "Extra High",
+        "history": "fresh/no prior conversation"
+      }
+    ],
+    "same_packet": "code + Session recorder records",
+    "status": "initial_scope_both_fresh_reports_and_final_followups_completed"
+  },
+  "public_record_freeze": {
+    "base_files": [
+      "session-visible-messages.md",
+      "session-visible-messages.jsonl"
+    ],
+    "base_count": 149,
+    "through_quote": 20,
+    "freeze_checkpoint_parent_kst": "2026-12-06 14:23:03",
+    "base_frozen": false,
+    "new_records_separate_files": [
+      "session-visible-messages-after-freeze.md",
+      "session-visible-messages-after-freeze.jsonl"
+    ],
+    "after_count": 2,
+    "after_files_not_added_to_fixed_packet": true,
+    "intermediate_reviewer_comments_or_verdicts_not_exchanged": true,
+    "frozen_149_archived": true,
+    "merged_after_both_final_reviews": true,
+    "merged_message_count": 170,
+    "frozen_158_archived": true
+  },
+  "fresh_final_review_execution": {
+    "reviewed_head": "66001f3826860b2c5c3d3d6159c8afe353c00264",
+    "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+    "same_packet_tracked_files": 341,
+    "claude": {
+      "decision": "approve",
+      "confirmed_P1": 0,
+      "confirmed_P2": 0,
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "context_window": 1000000,
+      "turns": 97,
+      "exit_code": 0,
+      "is_error": false,
+      "read_only": true,
+      "prior_R2b_P2_1": "closed",
+      "P3_A": "closed",
+      "artifact": "r3-final/fresh-review/review.md"
+    },
+    "astra": {
+      "decision": "request_changes",
+      "confirmed_P1": 0,
+      "confirmed_P2": [
+        "ASF-1",
+        "ASF-2"
+      ],
+      "artifact": "r3-final/astra-fresh/review.md",
+      "sha_recomputed_files": 341
+    },
+    "verdicts_shared_before_both_finished": false,
+    "root_reproduction": {
+      "ASF_1": "2 fail/0.78s; memory + deepcopy callback cold; no SQLite restart claim",
+      "ASF_2": "1 fail/1 pass/1.24s; complete blank selection vs partial control"
+    },
+    "current_resolution": "root fixes implemented; independent re-review pending; not final approval"
+  },
+  "readability_followup": {
+    "status": "plan_only_until_tracked_thaw",
+    "scope": "본문띄어쓰기/모델·숫자·경로주변공백만보완",
+    "preserve": "인용원문·수치·정정이력·경로자체/JSON키·source코드불변"
+  },
+  "post_fresh_fixes": {
+    "head": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "findings": [
+      "ASF-1",
+      "ASF-2"
+    ],
+    "source_read": [
+      "devdocs.py:574-578",
+      "service.py:1420-1433",
+      "service.py:1456-1460"
+    ],
+    "initial_expanded": "9 fail/39 pass/6.19s",
+    "targeted": "175 pass/4 warnings/18.13s",
+    "original_reproductions": "4 pass/1 warning/1.15s",
+    "full": "2820 pass/2 skip/4 warnings/108.56s",
+    "source_files_unchanged": 283,
+    "ruff_js_transports21_desktop": "all exit 0",
+    "current_live_docs": {
+      "artifact": "live/devdocs-postreview/receipt.json",
+      "required_paths": 9,
+      "all_gate_summary_true": true,
+      "code_source_registry_bound": true,
+      "http_total": 27,
+      "discovery_max": 11,
+      "cache_network": 0
+    },
+    "old_receipt_correction": "integrated-fixed receipt has code_head=8751e086 and source_file_sha256; Claude report source-binding omission observation is incorrect; old registry differs from current",
+    "ci": {
+      "run_id": 47614124422,
+      "number": 77,
+      "ubuntu": "success",
+      "windows": "in progress",
+      "provenance": "root connector report"
+    },
+    "review_status": "pending both same-reviewer rechecks"
+  },
+  "fix_confirmation_review": {
+    "head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "product": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "status": "active_both_followup_reviewers",
+    "initial_nohistory_reports_preserved": true,
+    "completed_initial_reports_now_shared_for_followup": true,
+    "packet_template_correction_before_launch": true,
+    "full_checks": "r3-final/astra-fixed-checks/checks.json",
+    "configured_secret_scan_root_report": {
+      "files": 343,
+      "configured_values": 4,
+      "hits": 0
+    },
+    "tracked_frozen": true,
+    "public_base_frozen": 158
+  },
+  "latest_verified_ci": {
+    "source": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "run": "CI99",
+    "bothOSallsteps": "success",
+    "Windows": "3148pass43skip4warnings193.70s",
+    "Ubuntu": "3121pass70skip4warnings77.82s"
+  },
+  "pending_document_ci": {
+    "number": 78,
+    "run_id": 47614476039,
+    "head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "status": "in_progress_root_report"
+  },
+  "fix_confirmation_outcome": {
+    "repository_head": "c350a34529b87211f5f316324ac0644e1df1078e",
+    "product": "4f5b099f158c35a1e2326601d03b74413c306765",
+    "claude": {
+      "decision": "approve",
+      "ASF_1": "closed",
+      "ASF_2": "closed",
+      "P1": 0,
+      "P2": 0,
+      "turns": 44
+    },
+    "astra": {
+      "decision": "approve",
+      "ASF_1": "closed",
+      "ASF_2": "closed",
+      "P1": 0,
+      "P2": 0
+    },
+    "not_new_nohistory_review": true
+  },
+  "canonical_p3_followup": {
+    "status": "root f38c01b fixed; full suite/CI79/both reviewer delta pending",
+    "source_read": "devdocs.py:574-584",
+    "scope_contract": "reject out-of-scope final; fallback response-only canonical to in-scope final; stored original unchanged",
+    "initial": "2 fail/13 pass/0.67s",
+    "fixed_targeted": "80 pass/1 warning/3.17s",
+    "ruff": "root reported pass",
+    "old_expectation": "preserved Git4f5 tests",
+    "evidence": "r3-final/cache-scope-reproduction/canonical-{initial,fixed}.txt"
+  },
+  "record_correction_pending": {
+    "id": "P3-R2-1",
+    "status": "corrected after thaw",
+    "current_product_source_head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "historical_value_preserved": true
+  },
+  "latest_product_source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
+  "canonical_final_checks": {
+    "artifact": "r3-final/canonical-final-checks/checks.json",
+    "head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "pytest": "2820 pass/2 skip/4 warnings/109.12s",
+    "all_exit_codes": 0,
+    "source_files_unchanged": 283
+  },
+  "canonical_final_delta_review": {
+    "status": "both_same_reviewers_active",
+    "packet": "r3-final/fresh-review-round3/",
+    "head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "tracked_frozen": 341,
+    "CI79": {
+      "run_id": 47615183985,
+      "status": "in progress root report"
+    }
+  },
+  "canonical_final_delta_status": {
+    "claude": "approve/24turn/ASF1·2closed/canonical P3 resolved/noP1P2; original read",
+    "astra": "approve/ASF1·2closed/canonical P3 resolved/noP1P2; original read",
+    "repository_head": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "tracked_frozen": false
+  },
+  "final_record_cleanup_pending": [
+    "readability spacing only; preserve quotes/numbers/corrections",
+    "active freeze current product SHA f38; preserve historical freeze",
+    "qualify historical pending statements by milestone"
+  ],
+  "freeze_history": [
+    {
+      "active": true,
+      "head": "4f5b099f158c35a1e2326601d03b74413c306765",
+      "product_source_head": "4760c23ba5e4464ce6cf132804650c6f2b62b197",
+      "files": [
+        "docs/SESSION_RECORD_20261206.md",
+        "docs/SESSION_INTENTS_20261206.json",
+        "docs/benchmarks/web-app-intent-review-20261206.md"
+      ],
+      "rule": "root requested re-review freeze after this update; tmp only until thaw",
+      "note": "historical active freeze carried stale product4760; corrected after thaw, see P3-R2-1"
+    },
+    {
+      "head": "73a3b90",
+      "root_checkpoint_commit": "20c88d4",
+      "record_files": 3,
+      "root_other_docs": 2,
+      "freeze_sha256": {
+        "record": "1163ba6d976095cc6dfdb1635dde5c045cc0058eba9e61a0af338cdbfc526a2a",
+        "intents": "d48a2fe55a6035e4ad8502682b76a6d05ded8d4020c13be02db53e53464113e5",
+        "review": "c1bdaa41a1b449b25d4cd342f6254153152ce8f615dd96129489e1da561e235b"
+      },
+      "resumed_by_root_explicit_notice": true
+    }
+  ],
+  "pr": {
+    "number": 8,
+    "url": "https://github.com/mogim0916/local-research-crawler/pull/8",
+    "draft": false,
+    "merged": false,
+    "transition_head": "73f6d53363213ab642c62b4f7ba05465fb7d68e8",
+    "updated_at": "2026-12-07T03:16:49Z",
+    "receipt": "windows-portable/pr8-ready-20261207.json"
+  },
+  "scope_extension": {
+    "user_quote_number": 21,
+    "user_text": "패치 끝내기 전에, 다른 컴퓨터에서도 서버를 웹 앱으로 열 수 있게 해줄래?",
+    "api_verified": true,
+    "status": "selected plan completed and F1 corrected; implemented4dda; exactnewfull/build09/rechecks and actualservice gates pending",
+    "options_root_asked": [
+      "independent Windows install with local server+web UI",
+      "remote browser to current PC server",
+      "both"
+    ],
+    "selected_option": "independent Windows install with each-PC local backend and browser UI",
+    "final_recorder_intent_review": "deferred until added scope implementation/reviews",
+    "operating_protection": "preserved",
+    "user_quotes": [
+      {
+        "number": 21,
+        "text": "패치 끝내기 전에, 다른 컴퓨터에서도 서버를 웹 앱으로 열 수 있게 해줄래?"
+      },
+      {
+        "number": 22,
+        "selected_answer": "다른 Windows PC에도 앱을 설치해 그 PC의 서버와 화면을 함께 실행",
+        "structured_choice_reply": true
+      },
+      {
+        "number": 23,
+        "text": "근데 서버를 열면 플러그인이 사용될 수 있는 방식이니까, 한 번에 한 컴퓨터에서만 열도록 설정해야 할 것 같아."
+      },
+      {
+        "number": 24,
+        "text": "난 웹 앱을 열면 자동으로 해당 컴퓨터에서 powershell에서 켜지는 서버가 열리는 방식을 생각했어."
+      }
+    ],
+    "single_PC_plugin_connection_required": true,
+    "single_PC_requirement_cancelled": false,
+    "remote_UI_selected": false,
+    "root_proposed_behavior": "if other PC owns shared plugin connection reject new start and preserve existing connection",
+    "cross_machine_exclusion_implemented": false,
+    "tunnel_autostart_currently_configured": false,
+    "user_quote_25": {
+      "selected_answer": "공유 잠금도 추가해 한 대만 자동 허용",
+      "api_verified": true
+    },
+    "automatic_global_shared_lock_required": true,
+    "manual_stop_start_alternative_selected": false,
+    "planner_root_report": {
+      "model": "Claude Opus5.5",
+      "effort": "xhigh",
+      "context": "1M",
+      "fresh": true,
+      "session": 90207
+    },
+    "tunnel_research": "windows-portable/tunnel-exclusivity-report.md/json; public v0.0.21 contracts, no operating API; not independent network verification by recorder",
+    "isolated_build_root_report": "new build-venv pinned requirements + PyInstaller6.22.3 installing; operating venv/env/DB untouched",
+    "actual_shared_service": {
+      "candidate": "new owner-private unpublished Sites candidate",
+      "host_auth_finalized": false,
+      "published": false,
+      "credentials_recorded": false,
+      "access_token_not_read_or_saved_by_recorder": true
+    },
+    "new_scope_review_complete": false,
+    "selection_changed": false,
+    "status_questions": [
+      {
+        "quote": 27,
+        "text": "무슨 일이야??",
+        "classification": "status question, not cancellation"
+      },
+      {
+        "quote": 28,
+        "text": "근데 뭐 그럼 공유 잠금 빼면 다른건 다 괜찮은거고?",
+        "classification": "status question, not sharedlock removal instruction"
+      }
+    ],
+    "root_option_explanation_not_user_selection": true
+  },
+  "quota_continuity_request": {
+    "user_quote_number": 26,
+    "user_text": "도중에 Claude가 한도에 부딪힐 수 있거든. 그 때 한도를 기다리는 동안 무엇을 할건지 계획을 세워둬. 넌 네 일에 집중하고, 서브에이전트 GPT 6 Astra, Max에게 해당 상황에 대한 계획 수립을 요청해줘. 그리고 그 상황에는 그 매뉴얼대로 작업하고.",
+    "api_verified": true,
+    "assigned_agent_root_report": {
+      "model": "GPT-6 Astra",
+      "effort": "Max",
+      "fork": "none",
+      "agent": "/root/claude_quota_playbook",
+      "only_owned_tracked": "docs/CLAUDE_LIMIT_CONTINUITY.md"
+    },
+    "status": "manual in progress; current Claude planner limit not confirmed; planner still active",
+    "does_not_replace_required_Claude_review": true,
+    "manual_status": "docs/CLAUDE_LIMIT_CONTINUITY.md completed/read by recorder; root docs-only42cf0b5",
+    "current_limit_now_confirmed": false,
+    "historical_limit_confirmed": true,
+    "latest_quota_event_status": "successful planner resume+correction complete"
+  },
+  "current_quota": {
+    "confirmed": true,
+    "role": "planner selected mandatory shared-lock scope",
+    "actual_model": "claude-opus-5-5",
+    "turns": 17,
+    "exit_code": 1,
+    "is_error": true,
+    "result_type": "success",
+    "final_plan_produced": true,
+    "error_reset": "2026-12-06 18:50 Asia/Seoul",
+    "reset_utc": "2026-12-06T09:50:00Z",
+    "claude_session_uuid": "ebd3d2a6-745c-4e99-af72-30d16878c65a",
+    "exec_session_id": 40365,
+    "checkpoint": "windows-portable/quota-20261206-1850/checkpoint.json",
+    "source_file_count": 284,
+    "no_probe_calls_before_reset": true,
+    "same_uuid_resume_planned": true,
+    "not_background_schedule": true,
+    "resumed_at_utc": "2026-12-06T09:50:22.884044+00:00",
+    "resumed_at_KST": "2026-12-06 18:50:22",
+    "same_uuid_resumed": true,
+    "exec_session_id_after_resume": 88738,
+    "currently_waiting_for_reset": false,
+    "current_role_status": "planner completed40turn and1turn F1 correction; no current quota wait",
+    "actual_init_root_report": "claude-opus-5-5/ReadGlobGrep",
+    "final_metadata_received": true,
+    "event_kind": "historical17turn quota, then successful40turn resume and1turn correction",
+    "original_quota_final_plan_produced": false
+  },
+  "working_source_state": {
+    "last_committed_product": "f38c01ba7453ad3870705e886dccae937b34f88e",
+    "root_dirty": [
+      "src/local_crawler/desktop/identity.py",
+      "src/local_crawler/desktop/packaging.py",
+      "tests/test_desktop_packaging.py"
+    ],
+    "S1_checks": "root reports 40 pass/4 warnings/5.71s+Ruff",
+    "production_shared_coordinator_implemented": false
+  },
+  "current_preparation_commit": {
+    "head": "eebf591",
+    "status": "local not pushed; draft not new-scope approved",
+    "root_reported_changes": [
+      "frozen identity",
+      "coordinator SQL/core",
+      "Python ownership client",
+      "installation draft"
+    ],
+    "connected_to_app_or_tunnel_or_real_service": false
+  },
+  "new_scope_draft_checks": {
+    "sql_race_root_report": "2 pytest/0.74s; 12 independent SQLite connections exactly1owner",
+    "core_http_direct_log": "4 Node tests/140.7373ms",
+    "client_direct_log": "10 pytest/0.78s",
+    "ordering": {
+      "initial": "9 pass/0.20s; not failure reproduction",
+      "refined": "18 pass/0.68s",
+      "fixed": "18 pass/0.84s",
+      "intentional_mutant": "1 fail/8 deselected/0.17s; removed only local validity check",
+      "initial_mutation_setup_failure": "preserved; not counted as product reproduction",
+      "historical_source_replay": false
+    },
+    "installation_direct_log": "13 pytest/0.83s",
+    "ruff": "root reported pass",
+    "no_actual_packaged_EXE_or_multi_PC_or_service_guarantee": true
+  },
+  "quota_reconstruction_followup": {
+    "status": "exact receipt directly read;284sha match and source copies preserved",
+    "receipt_utc": "2026-12-06T06:29:46.031826+00:00",
+    "local_kst": "2026-12-06 15:29:46",
+    "initial_UTC_wording_corrected": true,
+    "artifact": "tmp/web-app-expansion-20261206/windows-portable/quota-20261206-1850/reconstruction-at-followup/reconstruction.json",
+    "different_tmp_roots_distinguished": true
+  },
+  "packaged_candidates": {
+    "candidate01": {
+      "source": "3979abe",
+      "files": 2251,
+      "build": "success",
+      "selftest": "failed missing docket/lua/progress_write.lua",
+      "original_preserved": true
+    },
+    "resource_probe01": {
+      "kind": "diagnostic copy with extra public resources not in original manifest",
+      "selftest": "18 checks/0network passed",
+      "is_release": false
+    },
+    "candidate02": {
+      "source": "816c03b",
+      "files": 2267,
+      "selftest": {
+        "exit_code": 0,
+        "seconds": 4.484,
+        "checks": 18,
+        "network_attempts": 0
+      },
+      "full_browser_cold_or_other_PC_test": false,
+      "path_audit": {
+        "artifact": "windows-portable/build-candidate-02/path-audit.json",
+        "status": "requires_review",
+        "embedded_modules": 4207,
+        "code_objects": 70368,
+        "known_secrets_checked": 0,
+        "build_path_pattern_count": 2,
+        "hits": [
+          "late dist-info direct_url.json"
+        ],
+        "values_not_reported": true
+      }
+    },
+    "candidate03": {
+      "source": "9626af7ade2ea6cfc5230cc3e0e4e26be818c766",
+      "release_id": "e6d7c0354eaa7204d9201436360da1645a1224aa6d7ba0361ee58a09bd639f8f",
+      "files": 2266,
+      "zip_sha256": "9e55b0715ee8b0c9b556afde736a76a4d8d3d3c82f1285952fc397ca76c6e351",
+      "build": "exit0",
+      "selftest": {
+        "exit": 0,
+        "checks": 18,
+        "utf8": 1,
+        "network_attempts": 0,
+        "seconds": 4.391,
+        "time_field": "elapsed_seconds"
+      },
+      "path_audit": {
+        "status": "passed",
+        "verified_files": 2266,
+        "embedded_modules": 4207,
+        "code_objects": 70368,
+        "known_secrets_checked": 0,
+        "patterns": 2,
+        "hits": []
+      },
+      "normal_entry": "root reports still fail closed",
+      "release_or_other_PC_or_real_service_completed": false
+    },
+    "candidate04": {
+      "source": "1a17e1c0a15076731560e113a0de40fa74ca3b32",
+      "release_id": "b48df7dd54b7957d19f4520cd44b49a78c945b8cc9a8e3f26ea38b844f79f77f",
+      "files": 2277,
+      "zip_sha256": "02f51cb3f51caa67289346352f7d18bbad663f50f30456cf2d38d39edbe2fce1",
+      "selftest": {
+        "exit": 0,
+        "elapsed_seconds": 5.093,
+        "checks": 23,
+        "utf8": 1,
+        "network_attempts": 0,
+        "activation_crypto": true,
+        "pinned_tunnel_integrity": true
+      },
+      "path_audit": {
+        "status": "passed",
+        "modules": 4216,
+        "code_objects": 70525,
+        "hits": 0,
+        "known_secrets_checked": 0
+      },
+      "actual_daemon_or_server_or_GUI_or_other_PC": false
+    },
+    "candidate05": {
+      "source": "e57183955913e5276e9bef85a97ca525218ae4ef",
+      "release_id": "86d1237d0bd48a7928b46485c8a23b1f96babb890d40873d34787afed1108fab",
+      "files": 2277,
+      "zip_sha256": "3be4e5a4d60c8476dd32b848ce4d1712ae7873b44f6fff03b6cba0b0e2b0f32e",
+      "frozen_selftest": {
+        "exit": 0,
+        "checks": 25,
+        "seconds": 5.422,
+        "UTF8": 1,
+        "network": 0
+      },
+      "privacy": {
+        "files": 2277,
+        "modules": 4216,
+        "code_objects": 70533,
+        "synthetic_exact_values_checked": 3,
+        "builduser_path_patterns": 2,
+        "hits": 0,
+        "operating_secrets_checked": false
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_PC": false,
+        "Korean_and_space_path": true,
+        "verified_files": 2277,
+        "real_COM_links": 3,
+        "repeat_install": "already_installed",
+        "EXE_checks": 25,
+        "seconds": 5.313,
+        "network": 0,
+        "synthetic_workspace_SHA_preserved": true,
+        "operating_paths_used": false,
+        "normal_managed_shared_connection_tested": false,
+        "PATH_System32_only": "root report"
+      }
+    },
+    "candidate06": {
+      "source": "07cc42b",
+      "project_install_exit": 1,
+      "error": "WinError32 locked local-crawler.exe; shared buildenvironment overlap",
+      "built_release": false
+    },
+    "candidate07": {
+      "source": "07cc42b7d2069f60986c8adfdea65ff6d6fe3c68",
+      "release_id": "bcd58b352ac76a0064113e20caabc495846c000d09ea1f36239adac9a7ad7df8",
+      "files": 2277,
+      "zip_sha256": "0e4f63d5814795d132f33cd26867ca5ce5fea73a5ec2a46c8539837f61f91083",
+      "project_install_exit": 0,
+      "PyInstaller_exit": 0,
+      "read_status": "receipt already complete during recorder direct read; root handoff said in progress",
+      "EXE_privacy_transport_checks": "not yet received",
+      "canaries": "3clearlysynthetic child-only; actualoperating keys0 root report"
+    },
+    "candidate08": {
+      "source": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+      "release_id": "0e520fc174ce69ba4af52ab0e64a285672a0ec3fc9e9073547dbfc441ae80288",
+      "files": 2277,
+      "zip_sha256": "038953604a7769f732c82d728d23644c047d1cd220adba2b272c333d19ae6a1c",
+      "install_and_build_exit": 0,
+      "actual_EXE": {
+        "checks": 25,
+        "seconds": 6.297,
+        "UTF8": 1,
+        "network_attempts": 0
+      },
+      "privacy": {
+        "modules": 4216,
+        "code_objects": 70537,
+        "synthetic_exact_values": 3,
+        "path_patterns": 2,
+        "hits": 0
+      },
+      "operating_secrets_checked": false,
+      "normal_actual_connection": false
+    },
+    "candidate09": {
+      "source": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+      "release_id": "036b86e04e6f04f4aedb44953266f2b9cd41f205534aea48bad85301d0666c39",
+      "files": 2277,
+      "zip_sha256": "66f7b53b47cfff39d49fbbbcefcf149351ec392e56a708289c39a8334906b43c",
+      "EXE_checks": 25,
+      "EXE_seconds": 5.703,
+      "UTF8": 1,
+      "network": 0,
+      "privacy": {
+        "modules": 4217,
+        "code_objects": 70575,
+        "synthetic_exact_values": 3,
+        "path_patterns": 2,
+        "hits": 0
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_physical_PC": false,
+        "real_COM_links": 4,
+        "repeat_install": "already_installed",
+        "checks": 25,
+        "seconds": 5.063,
+        "synthetic_workspace_preserved": true,
+        "normal_managed_connection": false
+      },
+      "before_latest_P3_07_patch": true
+    },
+    "candidate10": {
+      "source": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+      "release_id": "393c6599602441a97b5792f483b77f7d1e61497e8faf6191560b5ef60aafcc01",
+      "zip_sha256": "02a0733d09587997d136ba1ac1c2a9890a109c5fe82b4fa8133de64e4167c67f",
+      "files": 2277,
+      "build_exits": [
+        0,
+        0
+      ],
+      "EXE_checks": 25,
+      "EXE_seconds": 5.39,
+      "network": 0,
+      "privacy": {
+        "synthetic_only": true,
+        "known_values": 3,
+        "hits": 0
+      },
+      "relocation": {
+        "same_PC": true,
+        "second_physical_PC": false,
+        "real_COM_links": 4,
+        "checks": 25,
+        "seconds": 5.125,
+        "UTF8": 1,
+        "network": 0,
+        "repeat": "already_installed",
+        "synthetic_workspace_preserved": true
+      },
+      "operating_install_modified": false,
+      "operating_environment_read": false,
+      "GUI_launched": false,
+      "normal_managed_connection_tested": false,
+      "source_paths_modified": false,
+      "actual_live_start_attempted": true,
+      "actual_live_start_status": "failed beforebackend/FileNotFound inner; causeunknown",
+      "offline_success_does_not_prove_normal_start": true
+    }
+  },
+  "crypto_profile_draft_root_report": {
+    "agent": "/root/windows_profile_crypto",
+    "model": "GPT-6.1 Sol",
+    "effort": "High",
+    "files": [
+      "profile.py",
+      "test_desktop_profile.py"
+    ],
+    "scope": "synthetic DPAPI/AESGCM draft; no operating keys; root integration pending"
+  },
+  "new_scope_component_checks": {
+    "profile": {
+      "artifact": "windows-portable/profile-crypto/receipt.json",
+      "tests": "51pass1directory-symlink privilege skip/4.40s",
+      "source_explicit": true,
+      "synthetic_real_windows_DPAPI_ACL": true,
+      "real_junction_passed": true,
+      "initial": "wrong installed-wheel import collection1error0.25s; then src-first",
+      "security_approval": "pending",
+      "operational_access": false,
+      "network_calls": 0
+    },
+    "frozen_install": {
+      "artifact": "windows-portable/frozen-install/pytest-20261206-01.log",
+      "tests": "35pass3.99s",
+      "COM": "synthetic temporary paths only",
+      "ruff": "pass"
+    },
+    "owned_process": {
+      "artifact": "windows-portable/owned-process/verification.json",
+      "tests": "33pass0skip",
+      "source": "PYTHONPATH=src not installedwheel",
+      "limitations": "CreateProcess suspended→AssignJob not atomic; narrow suspended-root orphan window; no operating process touched",
+      "initial_assertion_corrected": "detached stdout character stream filetypes/visibility instead of None",
+      "ruff": "pass"
+    },
+    "managed_host": {
+      "artifact": "windows-portable/managed-host-tests.txt",
+      "tests": "14pass3warnings7.38s",
+      "tunnel": "fake",
+      "order": "claim→backend→tunnel→quiesce→release",
+      "real_service": false
+    },
+    "coordinator_site": {
+      "local_build": "complete; some route classifications unknown",
+      "schema": "0000_sudden_switch.sql schema-only root report",
+      "published": false
+    },
+    "overall": "draft integration; no actualservice/legacy handoff/newPC/Claude approval"
+  },
+  "new_scope_integrated_checks": {
+    "head": "1a17e1c0a15076731560e113a0de40fa74ca3b32",
+    "source_files": 335,
+    "local": "3019pass3skip4warnings130.55s",
+    "transports": "STDIO/HTTP21 passed",
+    "desktop": "passed",
+    "PR8": "root reports pushed and draft description updated",
+    "new_scope_approval": false
+  },
+  "latest_ci_attempt": {
+    "number": 93,
+    "run_id": 47643483835,
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "both_os_all_steps": "success root connector",
+    "windows": "3138pass43skip4warnings188.99s",
+    "ubuntu": "3111pass70skip4warnings78.41s",
+    "Node": 11,
+    "transports": 21,
+    "desktop": "pass",
+    "wheel_and_cleanvenv": "pass",
+    "status": "completed success"
+  },
+  "local_D1_attempts": {
+    "scope": "localWrangler+localD1 synthetic clients; not Sites-hosted auth",
+    "initial": "AssertionError after unauthorized check",
+    "diagnostic": "AssertionError after unauthorized check",
+    "final": "ReadTimeout",
+    "warm": "RuntimeError in diagnostic hook",
+    "logged": "ReadTimeout",
+    "routes": {
+      "status": "diagnostic_only",
+      "checks": [],
+      "observed": [
+        "GET unauthorized401",
+        "query404",
+        "wrong verify409",
+        "authorized status200"
+      ]
+    },
+    "matrix_passed": false,
+    "production_published": false,
+    "own_created_trees_stopped": true
+  },
+  "activation_extension_fix": {
+    "root_report": "export .lrc-activation changed to .lrc-activation.json to match setup filter",
+    "Node_handler_tests": 2,
+    "actual_GUI": false
+  },
+  "acl_test_only_commit": {
+    "head": "40dedf00fc254c9bcab15414fb75aff326845040",
+    "pushed": true,
+    "delta": "tests/test_desktop_profile.py only compared with335manifest",
+    "product_source_changed": false,
+    "evidence": "windows-portable/integration-checks-1a17e1c/after-acl-check-only-delta.json"
+  },
+  "keepalive_diagnostics": {
+    "scope": "localWrangler+localD1 synthetic only",
+    "original": "unauthorizedPOST401→sameconnectionGET8s timeout; close request→GET200/0.016s",
+    "body_cancel_force_dynamic": "still GET8.015s timeout",
+    "response_connection_close": "root reports proxy strips it; ineffective",
+    "bounded_discard": "under investigation",
+    "matrix_passed": false,
+    "receipts_preserved": true
+  },
+  "artifact_preservation_limitation": {
+    "root_error": true,
+    "initial_archive": "coordinator-local-pre-body-cancel.zip failed pre-1980 timestamp then next build proceeded",
+    "original_full_compiled_artifact_preserved": false,
+    "original_sources_4_and_HTTP_receipts_preserved": true,
+    "partial_archive_preserved": true,
+    "reconstruction_artifact": "windows-portable/coordinator-pre-cancel-reconstruction.json",
+    "reconstruction_sources_match": 4,
+    "reconstruction_dist_server_hash_matches": false,
+    "reconstruction_known_manifest_match": false,
+    "reconstructed_archive_is_original_or_byte_equivalent": false,
+    "reason": "newly rebuilt dist differs; original four source SHA retained",
+    "future_procedure": "strict_timestamps=False fullpublicZIP+testzip verification before mutation",
+    "latest_public_zip_root_report": "coordinator-close-rejected-public.zip63members/SHA48afc992… verified",
+    "research_and_operating_data_impacted": false
+  },
+  "e571_integration": {
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "frozen_files": 336,
+    "pytest": "3092pass3skip4warnings127.85s",
+    "candidate05_build": "built and offline selftest passed; not shipped/newscope approved",
+    "synthetic_values_recorded": false,
+    "source_selftest": "dummy services load Uvicorn backend/UI config; no socket/server/MCP success claim",
+    "ruff": "passed",
+    "node": "11pass",
+    "transports": "STDIO/HTTP21 passed",
+    "desktop": "passed"
+  },
+  "local_D1_digest_matrix": {
+    "artifact": "windows-portable/coordinator-local-worker-digest-auth-receipt.json",
+    "status": "passed",
+    "checks": [
+      "unauthenticated rejected",
+      "12concurrent exact1owner",
+      "origin/body/field boundaries",
+      "release→new generation and staleowner denied"
+    ],
+    "claim_http_counts": {
+      "200": 1,
+      "409": 11,
+      "503": 0
+    },
+    "generations": [
+      5,
+      6
+    ],
+    "own_trees_and_handles_stopped": true,
+    "production_published": false,
+    "actual_Sites_auth_verified": false
+  },
+  "provision_security_change": {
+    "root_commit": "6bb898f",
+    "worker_accepts": "SHA256 digest not raw app key",
+    "raw_key": "generated firstPC helper and DPAPI only",
+    "worker_checks_root_report": "115pass1skip",
+    "IPv6_test_CRLF_initial_failure": "preserved test setup issue",
+    "config_checks_direct_log": "64pass3warnings4.32s",
+    "Node_root_report": "11pass",
+    "actual_operating_provision": false
+  },
+  "long_path_followup": {
+    "root_commit": "71eca06",
+    "actual_candidate04_failure": "264char file copy",
+    "fix": "installation I/O extended path only",
+    "helper_root_report": "405char synthetic copy/verify41pass",
+    "root_integration_report": "53pass",
+    "partial_preserved": true,
+    "candidate05_real_relocation_pending": true
+  },
+  "startup_stop_followup": {
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "initial_direct_log": "3fail3warnings5.24s",
+    "fixed_direct_log": "47pass3warnings13.09s",
+    "behaviors_root_report": [
+      "managed duplicate launch waits100s",
+      "authenticated status/stop during startup",
+      "cancel tunnel readiness",
+      "manualcancel while saving prevents automatic server start"
+    ]
+  },
+  "pre_review_record_snapshot": {
+    "path": "tmp/web-app-expansion-20261206/windows-portable/pre-review-snapshot-e571839/",
+    "files": 3,
+    "manifest": "manifest.json",
+    "snapshot_immutable": true,
+    "live_originals_continue": true,
+    "final_intent_audit": false
+  },
+  "new_scope_fresh_Astra_review": {
+    "status": "initial final request_changes",
+    "agent": "/root/windows_fresh_astra_review",
+    "requested_model": "GPT-6 Astra",
+    "requested_effort": "Max",
+    "fork_turns": "none",
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "record_packet": "windows-portable/pre-review-snapshot-e571839/ immutable3copies",
+    "initial_verdict_not_shared_to_other_new_reviewer": true,
+    "does_not_close_Claude_selected_plan_or_real_connection_or_final_intent_gate": true,
+    "intermediate_finding": "stale old release can delete reclaimed same generation and admit B during A active request",
+    "findings": [
+      {
+        "id": "ASTRA-WIN-01",
+        "severity": "P1",
+        "issue": "stale release removes reclaimed same generation"
+      },
+      {
+        "id": "ASTRA-WIN-02",
+        "severity": "P2",
+        "issue": "401 claim state blocks GUI/helper credential repair"
+      },
+      {
+        "id": "ASTRA-WIN-03",
+        "severity": "P2",
+        "issue": "fetch continues after total discovery bytes exhausted"
+      }
+    ],
+    "own_executed_checks": {
+      "existing": "20pass3warnings5.10s",
+      "reproductions": "3fail1warning1.32s",
+      "generation_memory_analysis": "2pass0.10s"
+    },
+    "frozen_sources_matched": 336,
+    "frozen_record_copies_matched": 3,
+    "product_or_operating_state_not_edited": true
+  },
+  "current_source_freeze": {
+    "head": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "source_files": 346,
+    "product_source_unchanged_root_report": true,
+    "recorder_originals_active": true
+  },
+  "validation_receipt": "windows-portable/integration-checks-e571839/validation-receipt.json",
+  "Claude_resume_preparation": {
+    "path": "windows-portable/claude-shared-resumed-1850/",
+    "prompt_and_time_guard_prepared": true,
+    "AST_checked": true,
+    "CLI_called": true,
+    "scheduled_reset_local": "2026-12-06 18:50 Asia/Seoul",
+    "actual_started_UTC": "2026-12-06T09:50:22.884044+00:00",
+    "not_quota_probe": true
+  },
+  "stale_release_reproduction": {
+    "severity_root_report": "P1 intermediate Astra finding",
+    "final_reviewer_decision": false,
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "root_artifacts": "windows-portable/root-stale-release-repro/{test_stale_release.py,pytest.txt,stale-release-evidence.json}",
+    "reviewer_original": "windows-portable/astra-independent-round1/test_stale_release.py",
+    "root_result": "1fail0.75s",
+    "recorder_read_only": true,
+    "real_components": [
+      "SharedOwnership",
+      "AdmissionGate",
+      "committed coordinator SQL"
+    ],
+    "environment": "inmemorySQLite+httpxMockTransport; no sockets/credentials/operating state/productwrites",
+    "trace": [
+      "A gen1 claim",
+      "release remote pending then client timeout",
+      "sameA gen1 reclaim",
+      "A request admitted",
+      "old release commits and clears slot",
+      "B gen2 admitted while A active"
+    ],
+    "simultaneous_admitted_requests": true,
+    "product_fixed": false,
+    "source_still_frozen": true,
+    "production_publishing_and_transition_deferred": true
+  },
+  "lost_PC_recovery_investigation": {
+    "root_report": "credential invalidation alone may not isolate stale client; explicit newcoordinator/D1 migration under public-source investigation",
+    "confirmed_implemented": false
+  },
+  "isolated_fix_worktree": {
+    "path": "tmp/wr-e571",
+    "original_e571_unchanged": false,
+    "bundle05_not_updated": true,
+    "logs_directly_read": {
+      "folder": "windows-portable/root-stale-release-repro/",
+      "before": "8fail1pass64deselected1warning2.33s",
+      "after": "171pass3warnings10.25s",
+      "extra": "2pass67deselected0.96s",
+      "repair_UI": "151pass1skip3warnings14.67s"
+    },
+    "ruff_JS": "root reports pass",
+    "budget_worker": {
+      "model": "GPT-6.1 Sol",
+      "effort": "High",
+      "agent": "windows_budget_fix",
+      "ownership": "worktree network.py/devdocs.py + dedicated tests only",
+      "initial": "11fail3pass",
+      "related": "246pass",
+      "final_pending": true
+    },
+    "actual_service_unchanged": true,
+    "head": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "frozen_files": 339,
+    "original_review_source_files_unchanged": 336,
+    "full": "3081pass45skip4warnings128.10s",
+    "ruff": "pass",
+    "core_Node": 9,
+    "UI_Node": 2,
+    "desktop": "passed",
+    "transports": "STDIO/HTTP21 passed after sequential build environment recovery",
+    "followup_root_report": "29pass2.69s/339sha match; final pending malformedLocation partial byte reproduction",
+    "malformed_fix": {
+      "before": "2fail19deselected1warning0.87s",
+      "after": "254pass1warning6s",
+      "log_folder": "repair-checks-07cc42b/",
+      "after_source_binding": "0d81 later source, not07cc despite folder name",
+      "change": "convert _chain URL ValueError into redacted CrawlerNetworkError for existing charge path"
+    },
+    "source_files_unchanged": 339,
+    "CI": "no current0d81CI receipt; do not reusee571CI87",
+    "review_Astra": "approve0d81 only; rootoriginale571notapplied",
+    "historical_original_e571_unchanged_until_FF": true,
+    "original_application_done": true,
+    "current_followups_pending": true,
+    "historical_original_application_and_reviews_pending": true
+  },
+  "public_raw_pre_new_scope_findings": {
+    "files": [
+      "session-visible-messages-frozen-206.md",
+      "session-visible-messages-frozen-206.jsonl"
+    ],
+    "count": 206,
+    "through_quote": 26,
+    "local_only": true,
+    "does_not_contain_newAstra_intermediate_or_final_findings": true
+  },
+  "build_environment_ordering_error": {
+    "root_acknowledged": true,
+    "non_operating_build_venv_only": true,
+    "overlap": "project install update + actual installed CLI smoke",
+    "candidate06": "project-install exit1 WinError32 local-crawler.exe locked",
+    "transport_smoke": "Installed CLI doctor failed",
+    "raw_failure_preserved": true,
+    "remediation": "finish all checks/minimalreview tests before sequential candidate07 build",
+    "operating_venv_changed": false
+  },
+  "fresh_Claude_independent_snapshot": {
+    "artifact": "windows-portable/fresh-claude-snapshot-receipt.json",
+    "source": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "source_files_verified": 336,
+    "frozen_records_verified": 3,
+    "first_Gitarchive_failed_raw_LF_CRLF_hash": true,
+    "failed_temp_preserved": "lrc-fresh-review-e571-2dobcin_",
+    "success_temp": "lrc-fresh-review-e571-c6ddfo9o",
+    "allowlisted_public_byte_copy": true,
+    "other_new_reviewer_reports_included": false,
+    "operating_data_credentials_copied": false,
+    "Claude_invoked": false
+  },
+  "new_scope_Astra_round2": {
+    "head": "07cc42b7d2069f60986c8adfdea65ff6d6fe3c68",
+    "verdict": "request_changes",
+    "WIN01": "closed",
+    "WIN02": "closed",
+    "WIN03": "original passes but adjacentP2 ASTRA-R2-01 remains",
+    "tests": "29pass2.69s+2fail0.75s",
+    "source_files": 339,
+    "original_root_unchanged": 336,
+    "malformed_trigger": "Location http://[; urljoin ValueError bypasses error byte accounting",
+    "observed": "3resource requests/18actual bytes/budget0"
+  },
+  "new_scope_Astra_round3": {
+    "status": "final approve",
+    "head": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "root_reported_checks": "28pass0.95s/339hashmatch/original336unchanged",
+    "budget_observation_root_report": {
+      "limit": 10,
+      "actual_bytes": 6,
+      "estimated_bytes": 4,
+      "third_resource_request_blocked": true
+    },
+    "no_final_approve_claim": true,
+    "WIN01": "closed maintained",
+    "WIN02": "closed maintained",
+    "WIN03": "closed",
+    "ASTRA_R2_01": "closed",
+    "new_P1_P2": 0,
+    "independent_checks": "28pass0fail1warning0.95s",
+    "hash_files": 339,
+    "original_e571_unchanged": 336,
+    "malformed_after_source_binding_correction": "254pass was dirty precommit evidence, not clean0d81 execution",
+    "actual_bytes": 6,
+    "estimated_bytes": 4,
+    "charged_bytes": 10,
+    "third_request_blocked": true,
+    "does_not_close_deployment_otherPC_Claude_or_final_recorder_gates": true
+  },
+  "new_scope_fresh_Claude_review": {
+    "source_head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "started_at_utc": "2026-12-06T09:52:23.516221+00:00",
+    "session_uuid": "244fb82d-8d10-4945-a1da-e59ecf3acee9",
+    "exec_session_id": 8976,
+    "resume": false,
+    "fresh_nohistory": true,
+    "requested_model": "claude-opus-5-5",
+    "effort": "xhigh",
+    "autocompact": "1M",
+    "process_local_only": true,
+    "global_settings_changed": false,
+    "source_files": 336,
+    "frozen_records": 3,
+    "other_new_reviewer_verdict_included": false,
+    "status": "completed request_changes on e571",
+    "actual_init_not_yet_received_by_recorder": false,
+    "final_metadata_received": true,
+    "head": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "tools": [
+      "Glob",
+      "Grep",
+      "Read"
+    ],
+    "metadata_turns": 92,
+    "read_calls_root_report": 91,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true,
+    "source_hash_not_recomputed_by_Claude": true,
+    "P1": 0,
+    "P2": [
+      {
+        "id": "LRC-E571-P2-01",
+        "issue": "Windows session shutdown missing orderly release"
+      }
+    ],
+    "P3": [
+      "transient failure permanent termination",
+      "samegeneration stale release",
+      "syncedshortcut missing release",
+      "blocking notification",
+      "credentialrepair UI missing",
+      "holderlabel missing"
+    ],
+    "same_e571336_and_frozen_records3_as_Astra": true,
+    "initial_verdicts_not_shared_before_both_completed": true
+  },
+  "new_public_user_message_pending_parent_context": {
+    "count": 0,
+    "ledger_quote_classification_pending": false
+  },
+  "resumed_planner_outcome": {
+    "original_resume_turns": 40,
+    "original_resume_exit": 0,
+    "recheck_turns": 1,
+    "recheck_exit": 0,
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "original_F1": "mandatory P1 key_epoch-different-key recovery proposal",
+    "counterexample": "planner-f1-safety/test_key_epoch_proposal.py 1fail0.18s, in-memory proposedSQL not productSQL",
+    "failure": "old authorized worker overwrites new-key owner",
+    "recheck_artifact": "windows-portable/claude-plan-f1-recheck/plan.md",
+    "F1_withdrawn": true,
+    "mandatory_P1_removed": true,
+    "DDL_keyepoch_forcedrecovery_applied": false,
+    "current_nonexpiring_protocol_publication_per_plan": "allowed with documented permanentloss isolatedmigration and actualAPI tests pending",
+    "G0_service_access": "planner accepts Site-specific service access for owner dailyPC; actualauth/header/migration still pending",
+    "not_code_or_operating_approval": true
+  },
+  "source_transition": {
+    "from": "e57183955913e5276e9bef85a97ca525218ae4ef",
+    "worktree_approved_previous": "0d81ac1842d7ec9a77153538a2ff4dac2079fe75",
+    "now": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+    "mainroot_FF_applied": true,
+    "origin_pushed": true,
+    "root_worktree_source_bytes_match": 343,
+    "EOL_indexstat_false_modified_freeze_failures": 2,
+    "index_refresh_root_only": true,
+    "cached_diff_after_refresh": 0,
+    "substantive_source_change_from_EOL_refresh": false
+  },
+  "current_4dda_related_checks": {
+    "final47": "47pass4.95s",
+    "first": "112pass1skip3warnings21.37s",
+    "second": "59pass1skip3warnings14.39s",
+    "third": "1fail51pass3warnings8.76s; old test expected launch instead of4threpairaction",
+    "listener": "8pass3warnings5.42s",
+    "native_initial": "17pass1skip3.01s",
+    "native_bounded": "20pass1skip3.28s; nonWindowsguard skip",
+    "evidence": "windows-portable/session-shutdown-repair/root-*.txt and HANDOFF-bounded.md",
+    "actual_logoff_reboot": false,
+    "not_clean_4dda_fullsuite": true
+  },
+  "current_4dda_features_root_report": [
+    "F2/F5 transientverify vs definiteauthloss/repair",
+    "F3hiddenwindow boundedEND1.8s/rootcleanup1.5s",
+    "claimstartup cancellation and OS callback await interruption",
+    "async browser failure notification",
+    "missing-release clear guidance",
+    "4thStartMenu repair shortcut",
+    "pseudonymous PC label"
+  ],
+  "current_4dda_gates": {
+    "whole_suite": "exact730e3176 verifies same productbytes, notclean4dda run",
+    "build09": "EXE/privacy/relocation pass before latestrepairline",
+    "both_reviewer_followups": "730eapprove done; tinydelta pending",
+    "CI": "91Pythonpass/UI2fail; testfilterfix pendingCI",
+    "actual_Site_published": false,
+    "operating_transition": false,
+    "final_recorder_intent_audit": false
+  },
+  "F2_worker_constraint_violation": {
+    "artifact": "windows-portable/transient-ownership-repair/result.md",
+    "forbidden_installed_CLI_execution_count": 1,
+    "result": "instance proof mismatch",
+    "operating_resources_accessed": false,
+    "corrected_harness": "absolutePYTHONPATH sourcePython spawn only;21STDIO/loopbackHTTP passed; not installedCLI validation"
+  },
+  "pre_review_record_snapshot_current": {
+    "path": "tmp/web-app-expansion-20261206/windows-portable/pre-review-snapshot-tls-59d58f0/revision-2/",
+    "files": 3,
+    "manifest": "manifest.json",
+    "immutable_copies": true,
+    "live_originals_continue": true,
+    "final_audit": false
+  },
+  "metadata_correction": {
+    "no_new_product_or_review_result": true,
+    "completed_flags_aligned_to_verified40turn_plan_92turn_review_1turn_correction": true,
+    "first_snapshot_preserved": true
+  },
+  "latest_committed_product_source": "2c02944a3af3d8b3553f03a997979c238394d265",
+  "source_transition_730e": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "product_source_commit": "4dda204872b5c67e9ca875a78a4fdc05f208673b",
+    "source_files": 343,
+    "recorder_src_manifest_deltas_from4dda": 0,
+    "test_only_delta": "fake manager label and401 exception contract",
+    "CI89_test_failures_preserved": true
+  },
+  "new_scope_Astra_round4": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "decision": "approve",
+    "new_P1_P2": 0,
+    "independent_checks": "64pass1skip",
+    "source_hashes_matched": 343,
+    "record_snapshot_hashes_matched": 3,
+    "record_snapshot": "pre-review-snapshot-4dda204/revision-2/",
+    "actual_OS_or_operating_service_executed": false,
+    "prior_Astra_and_Claude7_closed": true
+  },
+  "new_scope_Claude_round2": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "decision": "approve",
+    "prior7": "closed",
+    "new_P1_P2": 0,
+    "new_nonblocking_P3": "P3-07 unconfiguredrepair rejects import",
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "turns": 27,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true
+  },
+  "latest_whole_suite": {
+    "head": "730e97a641daf1046dda6b4bc351fe38fc8a822c",
+    "passed": 3176,
+    "skipped": 4,
+    "warnings": 4,
+    "seconds": 139.57,
+    "transports21": "pass",
+    "desktop": "pass"
+  },
+  "working_product_delta": {
+    "base_product": "4dda",
+    "path": "desktop/__main__.py",
+    "reason": "nonblockingP3-07 unconfiguredrepair",
+    "one_line": "repair=repair and connection is not None",
+    "root_initial_reproduction": "configured true/false:1pass1fail",
+    "regressions": "root reported pytest53/Node11/Ruff; Astraactualcrypto2pass1.85s",
+    "Astra_appendix": "approve/P3-07closed",
+    "new_commit_not_received": false,
+    "candidate10": "built+artifact validation passed",
+    "status": "committed and both rechecksclosed",
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a"
+  },
+  "new_scope_Astra_R4_appendix": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "decision": "approve",
+    "P3_07": "closed",
+    "new_P1_P2": 0,
+    "independent": "actualsyntheticDPAPI/encryptedactivation/SetupProxy import2states2pass1.85s; UI/backend/native mocked",
+    "sourcefiles": 343,
+    "claim_device_profile_preserved": true
+  },
+  "new_scope_Claude_round3": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "decision": "approve",
+    "P3_07": "closed",
+    "new_P1_P2": 0,
+    "actual_model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "turns": 2,
+    "exit_code": 0,
+    "is_error": false,
+    "static_only": true,
+    "same_fresh_reviewer_resume": true
+  },
+  "site_preparation": {
+    "head": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "owner_native_root_report": {
+      "owners": 1,
+      "groups": 0,
+      "external": 0
+    },
+    "API_validation_profile": "separateDPAPI profile prepared; primaryunchanged; recorder did not read profile",
+    "raw_app_key_recorded": false,
+    "actual_digest_value_recorded": false,
+    "native_secret_revision_root_report": 1,
+    "source_prepared_public_files": 10,
+    "D1": "DB",
+    "published": true,
+    "actual_API_tested": true,
+    "operating_transition": false,
+    "build_package": "in progress root report",
+    "initial_prepare_attempts": "2byteguardrejectionsLFmigration/CRLFinput",
+    "preparation_sql_copy_only_newline_normalized": true,
+    "migration_existing_bytes_preserved": true,
+    "original_git_sql_sha": "78e13a9e6dc724872e91301472d402020022bc394324387aa08c78a79f39bba0",
+    "preserved_migration_sql_sha": "d66e06c8630bab05451e90ad3343aa725339e8e735209984422e241b0dcae5e9",
+    "original_and_preserved_hashes_not_equated": true,
+    "historical_preparation_was_unpublished": true,
+    "production_url": "https://research-crawler-pc-lock-20261206.mogim0916.chatgpt.site",
+    "site_source_commit": "92fc3e7b42b622c6ab16eab8560d966bf40b9254",
+    "env_revision": 1,
+    "groups": 0,
+    "external": 0,
+    "owner_count_root_report": 1
+  },
+  "current_product_gates": {
+    "head": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "both_code_reviewers": "approve latest2c",
+    "candidate13": "30offline checks/privacy/sourceattestation pass",
+    "actual_managed_backend": true,
+    "actual_tunnel_ready": true,
+    "actual_native_plugin_catalog30": true,
+    "actual_connected_mcp_catalog30": true,
+    "orderly_stop_release_restart": true,
+    "current_pid": 18380,
+    "UI_port": 8766,
+    "backend_port": 8765,
+    "data_values_preserved_7599": true,
+    "CI99": "bothOS allsteps pass",
+    "user_GUI_success_confirmed": false,
+    "Plugin_Refresh_confirmed": false,
+    "user_pending": [],
+    "PR": "8 ready_for_review/unmerged",
+    "final_recorder_intent_audit": "complete",
+    "final_complete": true,
+    "manual_validation_limits": [
+      {
+        "id": "GUI-LATEST",
+        "status": "unverified_not_blocking",
+        "fact": "최신 frozen13 아이콘의 최종 사용자 화면 관찰 미실행"
+      },
+      {
+        "id": "PLUGIN-REFRESH",
+        "status": "unverified_not_blocking",
+        "fact": "Refresh 뒤 신규21도구 metadata/새도구 호출 수동 확인 미실행"
+      },
+      {
+        "id": "SECOND-PC",
+        "status": "unverified_not_blocking",
+        "fact": "물리 두번째 Windows PC 미실행; 같은PC 이동/두논리기기와구별"
+      },
+      {
+        "id": "WINDOWS-LOGOFF",
+        "status": "unverified_not_blocking",
+        "fact": "실제 Windows 로그아웃 미실행; 합성 OS 메시지·정상 앱 종료와구별"
+      }
+    ],
+    "delivery_ready": true
+  },
+  "hosted_API_validation": {
+    "artifact": "windows-portable/hosted-api-20261206-01.json",
+    "status": "passed",
+    "checks": 10,
+    "root_observations": [
+      "401/401/401",
+      "foreign403",
+      "logical2:1owned1busy",
+      "newgeneration oldrelease409",
+      "nextowner oldverify/release409",
+      "finalactiveFalse/probeclaims0"
+    ],
+    "credentials_reported": false,
+    "servers_started": false,
+    "second_physical_PC": false,
+    "probe_claims_retained": []
+  },
+  "first_PC_provisioning_metadata": {
+    "prepared": true,
+    "ownership_granted": false,
+    "manual_processes_untouched": true,
+    "operating_env_unchanged": true,
+    "old_runtime_key_reused_not_revoked": true,
+    "raw_keys_or_digests_read_by_recorder": false
+  },
+  "first_PC_handoff_metadata": {
+    "program_files_staged": true,
+    "old_source_links_backed_up": 3,
+    "shortcuts_modified": false,
+    "DB_opened_or_copied": false,
+    "processes_untouched": true,
+    "operating_env_modified": false,
+    "user_manual_server_tunnel_stop_requested": true,
+    "user_reply": "PR을 병합할 필요는 없어? 기존 서버는 종료해뒀어.",
+    "old8765_PID7636": "root readonly confirmed unchanged",
+    "readonly_confirmed_at_utc": "2026-12-07T00:42:57Z",
+    "root_8765_listener_present": false,
+    "root_named_tunnel_cloudflared_processes_present": false,
+    "old_PID7636_statement_historical": true,
+    "next_planned": [
+      "consistentDBbackup",
+      "schema check on copy",
+      "preserve3ownedlinks then switch4frozenlinks",
+      "managed backend/tunnel ready",
+      "remote call",
+      "userUI confirmation"
+    ],
+    "next_steps_not_completed_at_this_milestone": true
+  },
+  "latest_user_message29": {
+    "text": "PR을 병합할 필요는 없어? 기존 서버는 종료해뒀어.",
+    "api_verified": true,
+    "classification": "PRmerge necessity question+normalstop report; not merge instruction",
+    "root_answer": "merge after finalchecks if desired; reviewedbuild can switch beforemerge"
+  },
+  "first_PC_switch_failure": {
+    "date": "2026-12-07",
+    "artifact": "windows-portable/first-pc-switch-20261207-01/receipt.json",
+    "status": "failed",
+    "error_type": "OperationalError/SQLITE_FULL",
+    "source_DB_bytes": 2992750592,
+    "root_preflight_error": "did not budget both DB copies before starting",
+    "first_consistent_backup_created": true,
+    "initial_snapshot_quick_check": "passed root report",
+    "initial_source_data_SHA_read": "passed root report",
+    "second_schema_copy": "failed diskfull",
+    "new_app_started": false,
+    "operating_env_modified": false,
+    "links_switched": false,
+    "current_backup_validity": "firstscratch IOERR266/unconfirmed, then task-derivedscratch removed; new03running",
+    "original_DB_corruption": "no evidence; sourcequickcheckok archive_pages7599/archive_fts7599",
+    "first_compression_attempt": "failed diskfull",
+    "regenerable_cache_cleanup_root_report": "5pyc only after sourcepy exists verified; not enoughspace",
+    "recorder_DB_or_keys_access": false,
+    "initial_compression_retry": "completed physical~1.758GB but laterfree0, not validity proof"
+  },
+  "derived_partial_cleanup": {
+    "artifact": "windows-portable/first-pc-switch-20261207-01/derived-partial-cleanup-receipt.json",
+    "only_task_created_incomplete_redundant_schema_DB": true,
+    "bytes": 1513193472,
+    "sha256": "415A789D853F6A2C1919DD99462D231F55ABE88754D3391822097440270E67BA",
+    "source_DB_untouched": true,
+    "first_backup_retained": true,
+    "shortcuts_not_switched": true,
+    "original_or_prior_evidence_removed": false,
+    "space_recovered_root_report": "about1.49GB"
+  },
+  "pending_lowdisk_recovery": {
+    "source_original": "quickcheckOK/sourceSHAunchanged",
+    "new03_backup": "quickcheckOK/allvaluesSHApreserved; physicalbackupheaderhashdiffers",
+    "link_switch": "4COMverified/3oldlinksbackedup",
+    "new_failure": "actualfrozenstart beforebackend; causeunknown"
+  },
+  "unconfirmed_scratch_cleanup": {
+    "artifact": "windows-portable/first-pc-switch-20261207-01/unconfirmed-scratch-cleanup-receipt.json",
+    "scope": "newderivedscratchbackup from failedswitch only; not certifiedbackup",
+    "bytes": 2992750592,
+    "sha256": null,
+    "hash_read_error": "IOException",
+    "known_read_result": "postcompressionIOERR_READ266/validityunconfirmed",
+    "zero_WAL_and_SHM_cleanup_root_report": true,
+    "original_DB_retained": true,
+    "original_quickcheck": "ok; archive_pages7599/archive_fts7599",
+    "original_source_SHA256": "E710F9ACFE6D15391F75ED3E2100EA2C643B4097A6F1054EA6276AE08DF6505C",
+    "old_evidence_links_retained": true,
+    "prior_partial_cleanup_FirstBackupRetained_was_historical_step": true
+  },
+  "lowdisk_observations": {
+    "root_stable_at_utc": "2026-12-07T00:57:35Z",
+    "root_free_bytes_threechecks": 4486889472,
+    "Astra_readonly_at_utc": "2026-12-07T00:58:10Z",
+    "Astra_free_bytes": 4486696960,
+    "pagefile9GBunchanged_root_report": true,
+    "N_is_MYBOX_virtual_not_distinct_physical_drive": true,
+    "no_confirmed_cache_surge_or_largewriter": true,
+    "cause_of_free_changes": "not confirmed"
+  },
+  "switch_attempt02": {
+    "artifact": "windows-portable/first-pc-switch-20261207-02/receipt.json",
+    "status": "failed AssertionError",
+    "free_before": 0,
+    "new_app_started": false,
+    "DBcopy_created": false
+  },
+  "switch_attempt03": {
+    "artifact": "windows-portable/first-pc-switch-20261207-03/receipt.json",
+    "status": "switched_not_launched",
+    "exec_session": 81049,
+    "free_before": 4486078464,
+    "strategy": "single plainSQLitebackup/explicitclose/no compression",
+    "preflight_root_report": "DBbytes+768MB",
+    "progress_floor_root_report": "256MB",
+    "explicit_close": true,
+    "new_app_started": false,
+    "links_not_switched": false,
+    "backup_quick_check": "ok",
+    "archive_pages_before_after": 7599,
+    "archive_fts_before_after": 7599,
+    "all_values_metadata_before_after_equal": true,
+    "copy_schema_and_all_values_preserved": true,
+    "original_DB_SHA256": "e710f9acfe6d15391f75ed3e2100ea2c643b4097a6f1054ea6276ae08df6505c",
+    "original_db_unchanged": true,
+    "backup_physical_sha_before": "1a2d56c65ad3aadd9ae6c435b55fce56ba78b79dadd90074f3369e64d8a7f806",
+    "backup_physical_sha_after": "920cbfe4c8bfdb5ddc83609687a33f9d2e34de5324342e326d069337cfa64075",
+    "physical_bytes_not_identical": true,
+    "physical_difference_root_explanation": "journal/header metadata; not data value mismatch",
+    "old_source_links_preserved": 3,
+    "backup_suffix": ".pre-frozen-73a3b90.backup",
+    "real_COM_links_verified": 4,
+    "operating_env_modified": false,
+    "free_after_backup_validation": 1492418560
+  },
+  "first_live_failure": {
+    "artifact": "windows-portable/first-pc-live-20261207-01/receipt.json",
+    "source": "73a3b90a56ba12c91381d6787f7ebcd8ab0ed50a",
+    "pid": 13812,
+    "process_created": "134410788689643918",
+    "status": "failed",
+    "exit_code": 1,
+    "outer_receipt_error": "RuntimeError",
+    "desktop_log_inner_error_root_report": "FileNotFoundError",
+    "root_event_trace": [
+      "host_starting",
+      "~79ms retained_for_recovery",
+      "stopped",
+      "desktop_failed"
+    ],
+    "backend_opened": false,
+    "GUI_opened": false,
+    "credentials_reported": false,
+    "old_manual_processes_touched": false,
+    "device_claim": "root reports DPAPI created/uncertainretained; noforceclear; recorderdidnotread",
+    "cause": "Codex patched SSLContext.__new__ missing public stdlib sibling codex-rejected-cas.pem",
+    "root_controls": [
+      "installedcertifi/cacert.pem exists",
+      "offline25 passed",
+      "sourceSharedOwnership constructor/settingsload network0 passed"
+    ],
+    "user_GUI_once_click_text_or_ready_request": "user replied U30; no successful start confirmed",
+    "UI_bypass": false,
+    "cause_updated_after_initial_unknown": true
+  },
+  "tls_frozen_runtime_fix": {
+    "source": "59d58f0f810fabf1f1d318afa85719f180f0a9e0",
+    "source_manifest_files": 345,
+    "diagnostic_report": "windows-portable/frozen-ssl-diagnostic/report.md",
+    "cause": "Codex patched SSLContext.__new__ missing public stdlib sibling codex-rejected-cas.pem",
+    "public_sidecar_bytes": 906,
+    "policy_preserved": true,
+    "CA_bundle_rewritten": false,
+    "TLS_verification_disabled": false,
+    "native_failure_description_corrected": true,
+    "diagnosis_actual_bootloader_relaunch": false,
+    "planner": {
+      "artifact": "windows-portable/claude-frozen-runtime-plan-20261207/plan.md",
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "context": 1000000,
+      "turns": 5,
+      "exit_code": 0,
+      "is_error": false,
+      "kind": "planning confirmation only",
+      "certificate_only_proposal_corrected": "allow CERTIFICATE and TRUSTED CERTIFICATE; reject private keys"
+    },
+    "root_checks": {
+      "tests_passed": 7,
+      "Ruff": "passed",
+      "source_selftest_checks": 27,
+      "network_attempts": 0,
+      "frozen_expected_checks": 28
+    },
+    "build11": "pending",
+    "Astra_independent_delta": "pending",
+    "Claude_independent_delta": "packet preparation",
+    "actual_managed_start": "not successful yet",
+    "final_intent_audit": false
+  },
+  "latest_user_message30": {
+    "exact_answer": "안 열려. 메모장으로 열면 이상한 문구만 나와",
+    "source": "public structured answer",
+    "file_opened": "unknown",
+    "new_host_log_observed": false,
+    "normal_EXE_execution_confirmed": false
+  },
+  "shortcut_backup_relocation": {
+    "receipt": "windows-portable/first-pc-switch-20261207-03/preserved-source-shortcuts/relocation-receipt.json",
+    "preserved": 3,
+    "executable_links_removed": false,
+    "active_links_retained_root_report": 4
+  },
+  "latest_user_message31": {
+    "exact": "Claude 호출은 이제 안하는거야?",
+    "classification": "status question; no role cancellation or model replacement inferred"
+  },
+  "runtime_lifespan_followup": {
+    "source": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "prior_source": "31d4943e9e8720ad5efa2e91cb35812ba17f1246",
+    "candidate11": "28 offline checks/privacy passed; installed CA/COM4 verified",
+    "live02": "TLS/claim then burner_redis ModuleNotFoundError; failed before normal backend readiness",
+    "candidate12": {
+      "status": "offline passed, not operating installed",
+      "checks": 30,
+      "seconds": 5.672,
+      "privacy_files": 2279,
+      "synthetic_canaries": 3,
+      "hits": 0,
+      "source_files": 346,
+      "Python_socket_attempts": 0,
+      "native_sockets_observed": false
+    },
+    "lifespan_planner": {
+      "turns": 3,
+      "actual_model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "context": 1000000,
+      "exit_code": 0,
+      "kind": "plan only"
+    },
+    "Claude31d": {
+      "decision": "approve code/static",
+      "turns": 5,
+      "actual_model": "claude-opus-5-5",
+      "exit_code": 0,
+      "record_snapshot": "TLS59d revision-1",
+      "limitation_correction_needed": "Site published and primary protected provisioning/link transition already done; actual managed runtime still pending"
+    },
+    "Astra31d": {
+      "decision": "request_changes",
+      "P2": "ASTRA-LIFESPAN-01",
+      "synthetic_external_env_reads": 2,
+      "tests": "1fail11pass"
+    },
+    "root_fix": {
+      "files": 2,
+      "lines": 64,
+      "related_passed": 10,
+      "Ruff": "passed",
+      "scope": "selftest only env/cached Settings isolation and restoration"
+    },
+    "candidate13": "EXE30/privacy2279/source346 pass",
+    "both_independent_P2_closure": "Astra/Claude approve latest2c",
+    "actual_runtime_remote_UI": "managed runtime/tunnel/nativePlugin pass; userUI/Refresh pending",
+    "final_intent_audit": false
+  },
+  "bundle_storage_followup": {
+    "compression": {
+      "before_free": 686227456,
+      "after_free": 384606208,
+      "manifest_bytes_unchanged": true,
+      "space_recovery_claim": false
+    },
+    "duplicate_archive_cleanup": {
+      "removed": 20,
+      "before_free": 392015872,
+      "after_free": 859807744,
+      "byte_exact_restore_verified": true,
+      "excluded_candidate10_PYZ": true,
+      "unique_evidence_deleted": false
+    },
+    "further_dist_cleanup": "considered, not executed"
+  },
+  "final_document_status_correction": {
+    "id": "FINAL-DOC-01",
+    "status": "closed_after_reading_root_docs",
+    "resolution": "FINAL-DOC-01 closed: root가 CURRENT_STATE 최신12-07 section·WINDOWS_INSTALL·WINDOWS_MULTI_PC_PLAN·WEB_APP 상태/일반설치 안내를 갱신했고 기록자가 실제 문구를 다시 읽었다. 최신2c/CI99/후보13·실제 native Plugin/정상종료·재실행과 사용자 UI/Refresh 대기를 구별한다. 과거 날짜의 운영 미변경/pending 이력은 역사로 보존한다."
+  },
+  "final_intent_checkpoint": {
+    "path": "tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-final/revision-1/",
+    "files": 3,
+    "manifest": "manifest.json",
+    "immutable": true,
+    "final_user_answers_pending": 0,
+    "validation_limits_not_erased": true,
+    "final_complete": true
+  },
+  "storage_candidate13_direct_receipt": {
+    "path": "windows-portable/redundant-build-archive-cleanup-candidate13-20261207.json",
+    "removed": 2,
+    "bytes": [
+      23301623,
+      23270646
+    ],
+    "before_free": 619315200,
+    "after_free": 665886720,
+    "exact_recovery_verified": true,
+    "unique_evidence_deleted": false
+  },
+  "record_checkpoint_delivery": {
+    "record_commit": "73f6d53363213ab642c62b4f7ba05465fb7d68e8",
+    "pushed": true,
+    "root_clean_after_push": true,
+    "validation_receipt": "windows-portable/final-record-checkpoint-validation-20261207.json",
+    "validation_directly_read": true,
+    "product_source": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "tracked_records_resumed": true,
+    "latest_user_gates": [
+      "UI pending",
+      "Plugin Refresh pending"
+    ],
+    "PR8": "draft/unmerged",
+    "root_harness_error": "initial lowercase id assumption KeyError; corrected to actual ID, then24 unique validated; not product failure",
+    "final_complete": false
+  },
+  "latest_user_message32": {
+    "exact": "누구 답변을? 작업이 끝났는데?",
+    "meaning": "작업완료 지적/누구 답변 대기인지 질문",
+    "not_evidence_of_GUI_or_Refresh_success": true
+  },
+  "PR": {
+    "number": 8,
+    "url": "https://github.com/mogim0916/local-research-crawler/pull/8",
+    "draft": false,
+    "merged": false,
+    "transition_head": "73f6d53363213ab642c62b4f7ba05465fb7d68e8",
+    "updated_at": "2026-12-07T03:16:49Z",
+    "receipt": "windows-portable/pr8-ready-20261207.json"
+  },
+  "validation_limits": [
+    {
+      "id": "GUI-LATEST",
+      "status": "unverified_not_blocking",
+      "fact": "최신 frozen13 아이콘의 최종 사용자 화면 관찰 미실행"
+    },
+    {
+      "id": "PLUGIN-REFRESH",
+      "status": "unverified_not_blocking",
+      "fact": "Refresh 뒤 신규21도구 metadata/새도구 호출 수동 확인 미실행"
+    },
+    {
+      "id": "SECOND-PC",
+      "status": "unverified_not_blocking",
+      "fact": "물리 두번째 Windows PC 미실행; 같은PC 이동/두논리기기와구별"
+    },
+    {
+      "id": "WINDOWS-LOGOFF",
+      "status": "unverified_not_blocking",
+      "fact": "실제 Windows 로그아웃 미실행; 합성 OS 메시지·정상 앱 종료와구별"
+    }
+  ],
+  "workflow_pending": [],
+  "classification_change": {
+    "previous": {
+      "confirmed": 19,
+      "partial": 5
+    },
+    "current": {
+      "confirmed": 21,
+      "limited_verification": 3,
+      "confirmed_product_mismatch": 0,
+      "mandatory_fixes": 0
+    },
+    "reason": "I21 PR ready 실제 근거와 I23 의도감사 완료로 두 항목을 확인으로 변경했다. UI/Refresh 새 실측이 생긴 것은 아니며 세 항목의 부분검증 범위는 유지한다."
+  }
+}

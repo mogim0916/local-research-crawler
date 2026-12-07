@@ -32,6 +32,20 @@ _FIELDS = (
 )
 
 
+def normalize_hal_identifier(value: str) -> str:
+    """Accept a HAL deposit ID or an exact HTTPS deposit URL, retaining version."""
+    if not isinstance(value, str) or len(value) > 2048:
+        raise ValueError("Invalid HAL identifier.")
+    value = value.removeprefix("hal:")
+    if value.startswith("https://"):
+        if not _hal_url(value):
+            raise ValueError("Invalid HAL deposit URL.")
+        value = urlsplit(value).path.strip("/")
+    if not re.fullmatch(r"[a-z][a-z0-9-]*-[0-9]{5,12}(?:v[1-9][0-9]{0,5})?", value):
+        raise ValueError("Invalid HAL deposit identifier.")
+    return value
+
+
 class HALProviderError(RuntimeError):
     def __init__(self, code: str, *, status_code: int | None = None):
         self.provider = "hal"
@@ -157,7 +171,7 @@ class HALProvider:
     def __init__(self, fetcher):
         self.fetcher = fetcher
 
-    async def search(self, query, limit=100, year_from=None, year_to=None, *, cursor_mark="*", files_only=True):
+    async def search(self, query, limit=100, year_from=None, year_to=None, *, cursor_mark="*", files_only=True, _relevant=False, _filters=()):
         if (not isinstance(query, str) or not 1 <= len(query.strip()) <= 1000
                 or any(ord(char) < 32 for char in query)):
             raise ValueError("query must contain 1 to 1000 printable characters.")
@@ -175,6 +189,10 @@ class HALProvider:
             raise ValueError("cursor_mark must be a nonempty printable ASCII cursor.")
         params = [("q", query.strip()), ("rows", str(limit)), ("fl", _FIELDS), ("wt", "json"),
                   ("sort", "docid asc"), ("cursorMark", cursor_mark)]
+        if _relevant:
+            params = [(key, value) for key, value in params if key not in {"sort", "cursorMark", "fl"}]
+            params.extend([("sort", "score desc"), ("start", "0"), ("fl", _FIELDS + ",version_i")])
+        params.extend(("fq", value) for value in _filters)
         if files_only:
             params.extend([("fq", "submitType_s:file"), ("fq", "fileMain_s:[* TO *]")])
         if year_from is not None or year_to is not None:
@@ -200,6 +218,12 @@ class HALProvider:
             if not isinstance(docs, list) or len(docs) > limit or not all(isinstance(item, dict) for item in docs):
                 raise ValueError
             results = [record for item in docs if (record := _normalize(item))]
+            if _relevant:
+                versions = {str(item.get("docid")): item.get("version_i") for item in docs}
+                for record in results:
+                    version = versions.get(record["identifiers"]["hal_docid"])
+                    if isinstance(version, int) and not isinstance(version, bool) and 1 <= version <= 999999:
+                        record["hal_version"] = version
             if files_only:
                 results = [record for record in results if record["fulltext_urls"]]
             cursor = payload.get("nextCursorMark")
@@ -216,3 +240,82 @@ class HALProvider:
                 "total": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None,
                 "cursor_mark": cursor_mark, "next_cursor_mark": cursor,
                 "has_more": bool(docs and cursor and cursor != cursor_mark)}
+
+    async def search_relevant(self, query, limit=10, year_from=None, year_to=None, open_access_only=False):
+        result = await HALProvider.search(self, query, limit, year_from, year_to,
+                                          files_only=False, _relevant=True)
+        return self._scholarly_result(result)
+
+    @staticmethod
+    def _scholarly_result(result):
+        valid = []
+        for record in result["results"]:
+            identifier = record["identifiers"]["hal"]
+            try:
+                landing_id = normalize_hal_identifier(record.get("landing_url"))
+                landing_base = re.sub(r"v[1-9][0-9]*$", "", landing_id)
+                identifier_base = re.sub(r"v[1-9][0-9]*$", "", identifier)
+                if landing_base != identifier_base:
+                    continue
+                version_match = re.search(r"v([1-9][0-9]*)$", landing_id)
+                declared_version = re.search(r"v([1-9][0-9]*)$", identifier)
+                version = int(version_match[1]) if version_match else None
+                if ((version and record.get("hal_version") and version != record["hal_version"])
+                        or (version and declared_version and version != int(declared_version[1]))):
+                    continue
+                if landing_base == identifier:
+                    identifier = landing_id
+            except ValueError:
+                pass
+            if not re.search(r"v[1-9][0-9]*$", identifier) and record.get("hal_version"):
+                identifier += "v" + str(record["hal_version"])
+            record["identifiers"]["hal"] = identifier
+            record["id"] = "hal:" + identifier
+            record["venue"] = record.get("journal")
+            for location in record["fulltext_urls"]:
+                location["host_type"] = "repository"
+                # /document is HAL's primary file endpoint, not a landing page.
+                location["format"] = "pdf" if location["url"].endswith("/document") else location["format"]
+            # Bind a latest-version file link to this explicit deposit version.
+            # HAL's versioned deposit paths are documented in its principles.
+            if re.search(r"v[1-9][0-9]*$", identifier):
+                bound = []
+                for location in record["fulltext_urls"]:
+                    parts = urlsplit(location["url"])
+                    file_id = parts.path.split("/")[1]
+                    if file_id == identifier:
+                        bound.append(location)
+                    elif file_id == re.sub(r"v[1-9][0-9]*$", "", identifier):
+                        location["provider_url"] = location["url"]
+                        location["url"] = parts._replace(path=parts.path.replace("/" + file_id + "/", "/" + identifier + "/", 1)).geturl()
+                        location["version_basis"] = "HAL versioned deposit path; file identity still requires fetch verification"
+                        bound.append(location)
+                record["fulltext_urls"] = bound
+            valid.append(record)
+        if len(valid) != len(result["results"]):
+            result["warnings"].append("HAL records with conflicting deposit or version identities were omitted.")
+        result["results"] = valid
+        warnings = result.get("warnings", [])
+        result["info_warnings"] = warnings[:1]
+        result["status"] = "partial" if len(warnings) > 1 else "ok"
+        return result
+
+    async def resolve(self, identifier):
+        requested = normalize_hal_identifier(identifier)
+        match = re.fullmatch(r"(.+?)(?:v([1-9][0-9]*))?", requested)
+        base, version = match.groups()
+        result = await HALProvider.search(self, f'halId_s:"{base}"', limit=10,
+                                          files_only=False, _relevant=True,
+                                          _filters=(f"version_i:{version}",) if version else ())
+        result = self._scholarly_result(result)
+        result["results"] = [r for r in result["results"] if (
+            r["identifiers"]["hal"] == requested if version else
+            re.sub(r"v[1-9][0-9]*$", "", r["identifiers"]["hal"]) == base)]
+        return result
+
+
+class ScholarlyHALProvider(HALProvider):
+    """Interactive adapter; the harvest client's cursor search stays unchanged."""
+
+    async def search(self, query, limit=10, year_from=None, year_to=None, open_access_only=False):
+        return await self.search_relevant(query, limit, year_from, year_to, open_access_only)

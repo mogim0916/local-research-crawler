@@ -122,6 +122,78 @@ def _archive_save_values(page, fetched_at, preserve_newer, expected_previous_pay
     return _archive_values(page, fetched_at)
 
 
+def _document_content_changed(previous: dict, current: dict) -> bool:
+    """Distinguish replaced text from added units and empty generated headings."""
+    if previous.get("markdown") == current.get("markdown"):
+        return False
+    if previous.get("engine") not in {"pypdf", "epub"} or previous.get("engine") != current.get("engine"):
+        return True
+    from .documents import document_index
+    try:
+        chapters = previous["engine"] == "epub"
+        old_index = document_index(previous, chapters=chapters)
+        new_index = document_index(current, chapters=chapters)
+        if not old_index or not new_index or not old_index.keys() <= new_index.keys():
+            return True
+        for number, span in old_index.items():
+            old = previous["markdown"][slice(*span)]
+            new = current["markdown"][slice(*new_index[number])]
+            if not chapters:
+                prefix = f"## Page {number}\n\n"
+                old, new = old.removeprefix(prefix), new.removeprefix(prefix)
+            if old != new:
+                return True
+        return False
+    except (KeyError, TypeError, ValueError, IndexError):
+        # Without a reliable old index, preserve the earlier extraction rather
+        # than assuming a changed representation added no new loss.
+        return True
+
+
+def _retain_document_history(previous: dict, current: dict, fetched_at: float) -> dict:
+    """Carry document evidence through every save path under the writer lock."""
+    old_original, new_original = previous.get("original") or {}, current.get("original") or {}
+    if not (old_original or new_original or any(previous.get(key) for key in (
+            "previous_originals", "document_captures", "page_revisions", "document_revisions"))):
+        return current
+
+    def union(old, new):
+        result, seen = [], set()
+        for item in [*(old or []), *(new or [])]:
+            digest = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False,
+                                               allow_nan=False).encode("utf-8")).hexdigest()
+            if digest not in seen:
+                result.append(item)
+                seen.add(digest)
+        return result
+
+    current = dict(current)
+    references = union(previous.get("previous_originals"), current.get("previous_originals"))
+    captures = union(previous.get("document_captures"), current.get("document_captures"))
+    same = old_original.get("sha256") == new_original.get("sha256")
+    if not same:
+        if old_original:
+            references = union(references, [old_original])
+        evidence = {key: value for key, value in previous.items() if key != "document_captures"}
+        captures = union(captures, [{"capture": evidence, "fetched_at": fetched_at}])
+    else:
+        for key in ("page_revisions", "document_revisions"):
+            history = union(previous.get(key), current.get(key))
+            if history:
+                current[key] = history
+        if (old_original.get("sha256") and previous.get("markdown") != current.get("markdown")
+                and (_document_content_changed(previous, current)
+                     or (previous.get("quality") or {}).get("reviewed_extraction_findings"))):
+            evidence = {key: value for key, value in previous.items()
+                        if key not in {"document_revisions", "document_captures"}}
+            current["document_revisions"] = union(current.get("document_revisions"), [evidence])
+    if references or "previous_originals" in current:
+        current["previous_originals"] = references[-10:]
+    if captures:
+        current["document_captures"] = captures
+    return current
+
+
 class _ImportFtsRows:
     """Keep actual FTS rowids from a snapshot acquired under the writer lock."""
 
@@ -239,6 +311,180 @@ class Archive:
                                        (values[0],)).fetchone()
             return json.loads(saved["payload"])
 
+    def merge_document_window(self, page: dict, *, fetched_at: float | None = None) -> dict:
+        """Merge one same-original extraction under the archive writer lock.
+
+        The existing acquisition timestamp survives a cache-only extraction.
+        Changed originals start independent captures; previous evidence remains.
+        """
+        from .documents import (DocumentParseError, indexed_blocks, document_index,
+                                _pdf_quality_signals, _pdf_math_glyph_diagnostic,
+                                _pdf_statistical_glyph_diagnostic, _pdf_text_metrics)
+
+        original = page.get("original") or {}
+        digest = original.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Document window requires a valid original SHA256.")
+        index_key = "page_index" if "page_index" in page else "chapter_index"
+        count_key = "page_count" if index_key == "page_index" else "chapter_count"
+        kind = "Page" if index_key == "page_index" else "Chapter"
+        total = page.get(count_key)
+        if type(total) is not int or not 1 <= total <= 3000:
+            raise ValueError("Document window requires a valid unit count.")
+
+        def blocks_from(payload):
+            index = document_index(payload, chapters=kind == "Chapter")
+            text = payload.get("markdown")
+            if not isinstance(index, dict) or not index or not isinstance(text, str):
+                raise ValueError("Document window requires indexed Markdown.")
+            blocks = {}
+            for key, span in index.items():
+                if (not isinstance(key, str) or not re.fullmatch(r"[1-9][0-9]{0,3}", key)
+                        or not 1 <= int(key) <= total or not isinstance(span, list) or len(span) != 2
+                        or any(type(value) is not int for value in span)
+                        or not 0 <= span[0] <= span[1] <= len(text)):
+                    raise ValueError("Invalid document block index.")
+                blocks[key] = text[span[0]:span[1]] or f"## {kind} {int(key)}\n\n"
+            return blocks
+
+        incoming = blocks_from(page)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
+                                       (page.get("url"),)).fetchone()
+            previous = json.loads(prior["payload"]) if prior else None
+            same = bool(previous and (previous.get("original") or {}).get("sha256") == digest)
+            if previous and not same and fetched_at is None:
+                raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
+            timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
+            merged = dict(previous) | page if same else dict(page)
+            revisions = list(previous.get("page_revisions", [])) if same else []
+            blocks = {}
+            if same:
+                if previous.get(count_key) != total:
+                    raise DocumentParseError("original_structure_conflict: same original has a changed unit count.")
+                blocks = blocks_from(previous)
+                for number, block in incoming.items():
+                    if number in blocks and blocks[number] != block:
+                        revisions.append({"unit": kind.lower(), "number": int(number),
+                                          "previous_markdown": blocks[number],
+                                          "previous_sha256": hashlib.sha256(blocks[number].encode("utf-8")).hexdigest(),
+                                          "replacement_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
+                                          "reprocessed_at": time.time()})
+            blocks.update(incoming)
+            merged["markdown"], merged[index_key] = indexed_blocks(blocks, total, kind=kind)
+            merged["page_revisions"] = revisions
+            merged["windows"] = list(dict.fromkeys([*(previous.get("windows", []) if same else []),
+                                                    *page.get("windows", [])]))
+            complete = len(blocks) == total
+            merged["coverage"] = {"status": "complete" if complete else "partial", "extracted": len(blocks),
+                                  "total": total, "ratio": round(len(blocks) / total, 6)}
+            missing = [number for number in range(1, total + 1) if str(number) not in blocks]
+            next_key = "next_pages" if kind == "Page" else "next_chapters"
+            if missing:
+                first = missing[0]
+                last = first
+                while last + 1 in missing and last - first + 1 < 300:
+                    last += 1
+                merged[next_key] = str(first) if first == last else f"{first}-{last}"
+                merged["full_text"] = False
+            else:
+                merged[next_key] = None
+                # Complete coverage does not establish body or character fidelity.
+                if merged.get("full_text") is False and not (merged.get("quality") or {}).get("body_usable_reasons"):
+                    merged.pop("full_text", None)
+            if kind == "Page":
+                metrics = {item["page_number"]: item for item in (previous.get("page_text_metrics", []) if same else [])}
+                metrics.update({item["page_number"]: item for item in page.get("page_text_metrics", [])})
+                for key, block in blocks.items():
+                    number = int(key)
+                    if number not in metrics or (key in incoming and not any(
+                            item.get("page_number") == number for item in page.get("page_text_metrics", []))):
+                        prefix = f"## Page {number}\n\n"
+                        text = block[len(prefix):] if block.startswith(prefix) else block
+                        item = _pdf_text_metrics(text)
+                        item.update(page_number=number, signal_codes=_pdf_quality_signals(item, per_page=True))
+                        metrics[number] = item
+                merged["page_text_metrics"] = [metrics[key] for key in sorted(metrics)]
+                quality = dict(page.get("quality") or {})
+                if merged["markdown"] != page["markdown"]:
+                    findings = quality.pop("reviewed_extraction_findings", [])
+                    quality.pop("resolved_extraction_findings", None)
+                    reviewed_reasons = {item.get("reason") for item in findings if isinstance(item, dict)}
+                    merged["warnings"] = [warning for warning in merged.get("warnings", []) if warning not in reviewed_reasons]
+                sums = {}
+                for item in metrics.values():
+                    for key, value in item.items():
+                        if key != "page_number" and type(value) is int:
+                            sums[key] = sums.get(key, 0) + value
+                for key in ("replacement_characters", "control_characters", "glyph_name_characters",
+                            "dingbat_characters", "mixed_dingbat_run_characters"):
+                    sums[key.removesuffix("s") + "_ratio"] = round(sums.get(key, 0) / max(sums.get("text_characters", 0), 1), 6)
+                reasons = _pdf_quality_signals(sums, per_page=False)
+                for item in metrics.values():
+                    reasons.extend(reason for reason in item.get("signal_codes", []) if reason not in reasons)
+                empty = [number for number, item in metrics.items() if not item.get("text_characters")]
+                cover = re.sub(r"\s+", " ", blocks.get("1", "")).casefold()
+                cover_only = (len(metrics) > 1 and len(metrics) - len(empty) == 1
+                              and "to cite this version" in cover and re.search(r"\bhal\s+id\s*:", cover))
+                if cover_only:
+                    reasons.insert(0, "cover_metadata_only")
+                for key, diagnostic in (("math_glyph_name_diagnostic", _pdf_math_glyph_diagnostic),
+                                        ("statistical_glyph_name_diagnostic", _pdf_statistical_glyph_diagnostic)):
+                    quality.pop(key, None)
+                    value = diagnostic(list(metrics.values()))
+                    if value:
+                        quality[key] = value
+                quality.pop("legacy_font_encoding_diagnostic", None)
+                legacy = [number for number, item in metrics.items()
+                          if "repeated_legacy_font_encoding" in item.get("signal_codes", [])]
+                if legacy:
+                    quality["legacy_font_encoding_diagnostic"] = {"pages": sorted(legacy), "repair_applied": False}
+                quality.pop("split_diaeresis_diagnostic", None)
+                split = [number for number, item in metrics.items() if item.get("split_diaeresis_words")]
+                if split:
+                    quality["split_diaeresis_diagnostic"] = {"pages": sorted(split), "repair_applied": False}
+                quality.update(text_metrics=sums, body_usable=False if reasons else None,
+                               body_usable_reasons=reasons, empty_text_pages=sorted(empty),
+                               text_page_count=len(metrics) - len(empty),
+                               text_page_coverage_ratio=round((len(metrics) - len(empty)) / max(len(metrics), 1), 6),
+                               document_coverage_ratio=round(len(blocks) / total, 6))
+                merged["quality"] = quality
+                merged["content_scope"] = ("cover_metadata_only" if cover_only else
+                                           "suspect_text_extraction" if reasons else "pdf_text_unverified")
+                if reasons:
+                    merged["full_text"] = False
+                    warning = "One or more extracted pages have text-quality signals; compare the original before using this as full text."
+                    merged["warnings"] = list(dict.fromkeys([*merged.get("warnings", []), warning]))
+            if kind == "Chapter":
+                records = {item["number"]: item for item in (previous.get("chapters", []) if same else [])}
+                records.update({item["number"]: item for item in page.get("chapters", [])})
+                merged["chapters"] = [records[number] for number in sorted(records)]
+            # New units retain their evidence in the merged blocks themselves.
+            # Snapshot only replaced content or a prior hash-bound review that
+            # no longer applies; ordinary additive windows must remain linear.
+            history = list(previous.get("document_revisions", [])) if same else []
+            changed_units = same and len(revisions) > len(previous.get("page_revisions", []))
+            retired_review = same and (previous.get("quality") or {}).get("reviewed_extraction_findings") and not (
+                merged.get("quality") or {}).get("reviewed_extraction_findings")
+            if same and previous["markdown"] != merged["markdown"] and (changed_units or retired_review):
+                history.append({key: value for key, value in previous.items()
+                                if key not in {"document_revisions", "document_captures"}})
+            if history:
+                merged["document_revisions"] = history
+            merged["capture_id"] = (previous.get("capture_id") if same else None) or hashlib.sha256(
+                (digest + ":" + str(timestamp)).encode("ascii")).hexdigest()
+            merged["raw_sha256"] = digest
+            merged["extraction_revision_sha256"] = hashlib.sha256(merged["markdown"].encode("utf-8")).hexdigest()
+            if same:
+                merged["reprocessed_at"] = time.time()
+                if fetched_at is None and "fetched_at" in previous:
+                    merged["fetched_at"] = previous["fetched_at"]
+            values = _archive_save_values(merged, timestamp, False, None)
+            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?", (page["url"],)).fetchone()
+            return json.loads(saved["payload"])
+
     @contextmanager
     def import_writer(self) -> Iterator[Callable[..., bool]]:
         """Reuse a connection during one reviewed import, with a commit per page.
@@ -282,15 +528,15 @@ class Archive:
         ).fetchone()
         if prior is not None:
             previous = json.loads(prior["payload"])
+            current = _retain_document_history(previous, json.loads(values[5]), prior["fetched_at"])
             history = previous.get("cache_revalidation")
             if not history and revalidate_legacy and _legacy_nature_cache(previous):
                 history = {"reason": "legacy_nature_preview_ui", "status": "refetched_and_classified",
                            "previous_capture": previous, "previous_fetched_at": prior["fetched_at"],
                            "bibliographic_metadata_verified": False}
             if history:
-                current = json.loads(values[5])
                 current["cache_revalidation"] = history
-                values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
+            values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
         rowids = None
         if preserve_newer:
             # Keep the equality decision and any repair under the same

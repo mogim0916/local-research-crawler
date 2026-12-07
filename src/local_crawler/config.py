@@ -33,6 +33,9 @@ class Settings:
     # Optional headless Chromium rendering for JavaScript pages; off unless CRAWLER_BROWSER=on.
     browser: bool = False
     browser_executable: str = ""
+    ui_port: int = 8766
+    app_mcp: str = "auto"
+    keep_originals: str = "documents"
 
     def __post_init__(self):
         if self.profile not in {"lite", "full"}:
@@ -40,6 +43,12 @@ class Settings:
         if (type(self.max_download_bytes) is not int
                 or not MIB <= self.max_download_bytes <= MAX_DOWNLOAD_MB * MIB):
             raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
+        if type(self.ui_port) is not int or not 0 <= self.ui_port <= 65535:
+            raise ValueError("CRAWLER_UI_PORT must be an integer from 0 to 65535.")
+        if self.app_mcp not in {"auto", "off"}:
+            raise ValueError("CRAWLER_APP_MCP must be auto or off.")
+        if self.keep_originals not in {"documents", "off"}:
+            raise ValueError("CRAWLER_KEEP_ORIGINALS must be documents or off.")
 
     @staticmethod
     def _download_bytes_from_env(raw: str) -> int:
@@ -81,7 +90,19 @@ class Settings:
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
             browser=cls._browser_from_env(os.getenv("CRAWLER_BROWSER", "")),
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),
+            ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
+            app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
+            keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",
         )
+
+    @staticmethod
+    def _ui_port_from_env(raw: str) -> int:
+        raw = raw.strip()
+        if not raw:
+            return 8766
+        if not raw.isascii() or not raw.isdecimal() or not 0 <= int(raw) <= 65535:
+            raise ValueError("CRAWLER_UI_PORT must be an integer from 0 to 65535.")
+        return int(raw)
 
     def require_http_token(self) -> str:
         if len(self.bearer_token) < 32 or self.bearer_token.lower().startswith("change-me"):

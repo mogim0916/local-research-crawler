@@ -1,0 +1,220 @@
+"""Offline package-resource/parser checks using only freshly authored bytes."""
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+import asyncio
+from importlib.resources import files
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory, gettempdir
+from unittest.mock import patch
+from zipfile import ZIP_STORED, ZipFile
+
+
+def _pdf():
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, TextStringObject
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for number in (1, 2):
+        page = writer.add_blank_page(width=612, height=792)
+        literal = BytesIO()
+        TextStringObject(f"Synthetic page {number}: 1.25 NOT 12.5").write_to_stream(literal)
+        content = DecodedStreamObject()
+        content.set_data(b"BT /F1 12 Tf 72 720 Td " + literal.getvalue() + b" Tj ET")
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        page[NameObject("/Contents")] = content
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def _epub():
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_STORED) as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        archive.writestr("book.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Synthetic book</dc:title><dc:language>en</dc:language><dc:identifier>urn:self-test</dc:identifier></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="two"/><itemref idref="one"/></spine></package>')
+        for name in ("one", "two"):
+            archive.writestr(name + ".xhtml", f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{name}</title></head><body><h1>{name}</h1><p>Synthetic {name}: 1.25 NOT 12.5.</p></body></html>')
+        archive.writestr("nav.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><nav><ol><li><a href="two.xhtml">two</a></li><li><a href="one.xhtml">one</a></li></ol></nav></body></html>')
+    return output.getvalue()
+
+
+def _server_configurations(require, folder):
+    """Load frozen dynamic protocols without serving, sockets, env or a real DB."""
+    from ..config import Settings
+    from ..server import TOOL_NAMES, create_http_app
+    from .session import Sessions
+    from .ui_app import create_ui_app
+    import uvicorn
+
+    async def empty(_self):
+        return {}
+
+    # This cannot read archives or perform research. It only lets the shipped
+    # FastAPI/FastMCP/Uvicorn configuration import its dynamic protocol classes.
+    service_type = type("OfflineConfigurationService", (), {name: empty for name in (*TOOL_NAMES, "aclose")})
+    settings = Settings(db_path=folder / "never-opened.db", bearer_token="synthetic-selftest-token-" * 3)
+    backend = create_http_app(settings, service_type())
+    config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
+    config.load()
+    require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
+    ui = create_ui_app(port=12345, state={}, control_key=b"s" * 32, sessions=Sessions(),
+                       proxy=None, get_status=lambda: {}, shutdown=lambda: None)
+    config = uvicorn.Config(ui, log_config=None, access_log=False, proxy_headers=False)
+    config.load()
+    require(config.loaded and not list(folder.iterdir()), "uvicorn_ui_configuration")
+    return backend
+
+
+def _run_self_test():
+    checks, network = {}, []
+    def require(condition, name):
+        if not condition:
+            raise ValueError("설치 검사 실패: " + name)
+        checks[name] = "passed"
+    def blocked(*args, **kwargs):
+        network.append("attempted")
+        raise ValueError("설치 검사는 네트워크를 사용하지 않습니다.")
+    def network_guard():
+        stack = ExitStack()
+        # redis-py otherwise probes IPv6 by binding ::1 during import. The
+        # synthetic memory backend does not use TCP; skip that capability probe.
+        stack.enter_context(patch("socket.has_ipv6", False))
+        for target in ("socket.create_connection", "socket.getaddrinfo", "socket.socket.connect",
+                       "socket.socket.connect_ex", "socket.socket.bind", "socket.socket.listen"):
+            stack.enter_context(patch(target, blocked))
+        return stack
+
+    with network_guard():
+        from .. import __version__
+        from ..documents import parse_document_bytes
+        from ..extraction import extract_html_page
+        from ..server import TOOL_NAMES
+        from .identity import build_id
+        from .packaging import is_frozen
+        import certifi
+        import feedparser
+        import httpx
+        import ssl
+        from docx import Document
+        root = files("local_crawler")
+        for name in ("sources.json", "reviewed_extractions.json", "news_outlets.json", "devdocs_sites.json"):
+            require(bool(json.loads(root.joinpath(name).read_text(encoding="utf-8"))), name)
+        for name in ("desktop/static/index.html", "desktop/static/app.js", "desktop/static/app.css", "desktop/assets/app.ico"):
+            require(bool(root.joinpath(name).read_bytes()), name)
+        for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
+            require(bool(root.joinpath(name).read_bytes()), name)
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        context = ssl.create_default_context(cafile=certifi.where())
+        require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
+                "verified_tls_context")
+        with httpx.Client(trust_env=False) as client:
+            require(not client.is_closed, "http_client_configuration")
+        require(client.is_closed, "http_client_closed")
+        backend = _server_configurations(require, Path.cwd())
+        pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
+        require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
+        doc = Document()
+        doc.add_paragraph("Synthetic document: 1.25 NOT 12.5.")
+        output = BytesIO()
+        doc.save(output)
+        parsed = parse_document_bytes(output.getvalue(), ".docx")
+        require("1.25 NOT 12.5" in parsed["markdown"], "docx")
+        epub = parse_document_bytes(_epub(), ".epub", chapters="1-2")
+        require(epub["markdown"].index("Synthetic two") < epub["markdown"].index("Synthetic one"), "epub_spine")
+        text = b"<html><head><title>Synthetic</title></head><body><article><h1>Synthetic</h1><p>" + b"Original 1.25 NOT 12.5. " * 100 + b"</p></article></body></html>"
+        require("1.25 NOT 12.5" in extract_html_page(text, "https://example.test/synthetic")["markdown"], "html")
+        require(bool(feedparser.parse(b"<rss version='2.0'><channel><title>Synthetic</title><item><title>1.25 NOT 12.5</title></item></channel></rss>").entries), "feedparser")
+        with open(certifi.where(), "rb") as stream:
+            require(b"BEGIN CERTIFICATE" in stream.read(), "certificates")
+        require(not is_frozen() or sys.flags.utf8_mode == 1, "utf8")
+        runtime_id = build_id()
+        require(len(runtime_id) == 64, "build_identity")
+        from .profile import ConnectionSettings, export_activation, import_activation
+        connection = ConnectionSettings("https://synthetic.example.invalid", "s" * 40, "a" * 40,
+                                        "tunnel_" + "b" * 32, "t" * 40)
+        require(import_activation(export_activation(connection, "synthetic-test-password"),
+                                  "synthetic-test-password") == connection, "activation_crypto")
+        if is_frozen():
+            from .tunnel import bundled_runtime, verify_runtime
+            require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
+
+    async def lifespan():
+        async with asyncio.timeout(10):
+            try:
+                async with backend.router.lifespan_context(backend):
+                    require(True, "mcp_backend_lifespan")
+                require(True, "mcp_backend_shutdown")
+            finally:
+                from docket._redis_memory import clear_memory_servers
+                await clear_memory_servers()
+
+    # Windows' loop creates an internal wakeup socketpair before the test guard.
+    # No app listener is served. Native extension socket calls are not observed.
+    loop = asyncio.new_event_loop()
+    try:
+        with network_guard():
+            loop.run_until_complete(lifespan())
+    finally:
+        loop.close()
+    require(not network, "network_disabled")
+    return {"status": "passed", "version": __version__, "frozen": is_frozen(),
+            "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,
+            "checks": checks, "network_attempts": len(network),
+            "guard_scope": "python_socket_api", "event_loop_internal_wakeup_allowed": True,
+            "redis_ipv6_probe_disabled": True}
+
+
+@contextmanager
+def _isolated_fastmcp_settings(folder):
+    prefixes = ("FASTMCP_", "DOCKET_")
+    saved = {name: os.environ[name] for name in tuple(os.environ) if name.upper().startswith(prefixes)}
+    try:
+        for name in saved:
+            del os.environ[name]
+        os.environ.update(FASTMCP_ENV_FILE=str(folder / ".env"),
+                          FASTMCP_DOCKET_URL="memory://", FASTMCP_HOME=str(folder / "fastmcp"),
+                          FASTMCP_CHECK_FOR_UPDATES="off")
+        with ExitStack() as stack:
+            # Also isolate modules imported before this standalone diagnostic.
+            settings_module = sys.modules.get("fastmcp.settings")
+            package = sys.modules.get("fastmcp")
+            if settings_module is not None:
+                stack.enter_context(patch.dict(settings_module.Settings.model_config, {"env_file": None}))
+            if package is not None and settings_module is not None:
+                safe = settings_module.Settings(
+                    _env_file=None, home=folder / "fastmcp", server_auth=None, check_for_updates="off",
+                    docket=settings_module.DocketSettings(_env_file=None, url="memory://"),
+                    experimental=settings_module.ExperimentalSettings(_env_file=None))
+                for name in type(safe).model_fields:
+                    stack.enter_context(patch.object(package.settings, name, getattr(safe, name)))
+            yield
+    finally:
+        for name in tuple(os.environ):
+            if name.upper().startswith(prefixes):
+                del os.environ[name]
+        os.environ.update(saved)
+
+
+def run_self_test():
+    """Run only with an isolated cwd, never a user's project or dotenv file."""
+    original = Path.cwd()
+    with TemporaryDirectory(prefix="lrc-offline-selftest-") as temporary:
+        folder = Path(temporary).resolve()
+        if folder.parent != Path(gettempdir()).resolve():
+            raise ValueError("설치 검사의 임시 폴더를 확인할 수 없습니다.")
+        try:
+            os.chdir(folder)
+            with _isolated_fastmcp_settings(folder):
+                result = _run_self_test()
+            if list(folder.iterdir()):
+                raise ValueError("설치 검사가 검사 폴더에 파일을 남겼습니다.")
+            return result
+        finally:
+            os.chdir(original)

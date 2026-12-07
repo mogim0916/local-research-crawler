@@ -1,0 +1,12 @@
+{
+  "version": "0.0.21",
+  "source_commit": "714f2d67844b660af25754f1d19b0360b346b13b",
+  "release_url": "https://github.com/openai/tunnel-client/releases/tag/v0.0.21",
+  "archive_url": "https://github.com/openai/tunnel-client/releases/download/v0.0.21/tunnel-client-v0.0.21-windows-amd64.zip",
+  "archive_sha256": "2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a",
+  "binaries": {
+    "tunnel-client.exe": "e0b2f25d08f24a4ddb7a04f3d43b62f88d4b18a5b20f2e478295cd8f353f21e5",
+    "cloudflared.exe": "48932dd962764eab414dd38b8975ae5c04a214aec27312bc6837ea130fc8d9d3"
+  },
+  "notices": ["LICENSE", "NOTICE", "tunnel-client-v0.0.21-windows-amd64-licenses.txt", "tunnel-client-v0.0.21-windows-amd64.spdx.json", "cloudflared-manifest.json"]
+}

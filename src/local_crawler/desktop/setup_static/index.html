@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>로컬 연구실 · 이 PC 연결 설정</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">로컬 연구실</p>
+    <h1 id="setup-title">이 PC의 연결을 준비해요</h1>
+    <p id="setup-introduction">기존 PC의 연구실에서 내보낸 <strong>암호화된 연결 설정 파일</strong>과 내보낼 때 정한 암호를 입력해 주세요.</p>
+    <p class="notice" id="setup-notice">연결 설정은 이 Windows 사용자만 읽을 수 있도록 보호해 저장합니다. 설정을 마치면 서버와 연구실 화면이 열립니다. 보관 자료는 이 파일에 포함되지 않습니다.</p>
+    <form id="setup-form" autocomplete="off">
+      <label for="activation-file">암호화된 연결 설정 파일 (.json, 최대 48 KB)</label>
+      <input id="activation-file" type="file" accept=".json,application/json" required>
+      <label for="activation-password">내보낼 때 정한 암호</label>
+      <input id="activation-password" type="password" minlength="12" maxlength="1024" autocomplete="off" spellcheck="false" required>
+      <p class="hint">암호는 12자 이상입니다. 암호를 잊었다면 기존 PC에서 새 파일을 내보내 주세요.</p>
+      <div class="actions">
+        <button id="import-button" type="submit" disabled>연결 설정 가져오기</button>
+        <button id="cancel-button" type="button" class="secondary" disabled>취소하고 닫기</button>
+      </div>
+    </form>
+    <p id="message" role="status" aria-live="polite">안전한 설정 화면을 준비하고 있습니다…</p>
+  </main>
+</body>
+</html>

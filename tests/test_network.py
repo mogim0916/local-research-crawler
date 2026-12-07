@@ -189,7 +189,13 @@ async def test_robots_wildcards_and_end_anchors():
 
 
 @pytest.mark.asyncio
-async def test_robots_cache_single_flight_and_ttl():
+async def test_robots_cache_single_flight_and_ttl(monkeypatch):
+    from types import SimpleNamespace
+    from local_crawler import network
+    # Windows timers may wake early; advance only the fetcher's cache clock,
+    # leaving asyncio's real clock and single-flight scheduling intact.
+    now = [0.0]
+    monkeypatch.setattr(network, "time", SimpleNamespace(monotonic=lambda: now[0]))
     robots_requests = 0
 
     async def handler(request):
@@ -203,7 +209,7 @@ async def test_robots_cache_single_flight_and_ttl():
     async with make_fetcher(handler, robots_ttl=0.05) as fetcher:
         await asyncio.gather(*(fetcher.fetch(f"https://example.com/{i}") for i in range(5)))
         assert robots_requests == 1
-        await asyncio.sleep(0.06)
+        now[0] += 0.06
         await fetcher.fetch("https://example.com/later")
         assert robots_requests == 2
 

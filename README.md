@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-논문·대학 학습 자료·기사·정부 공개 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. CLI, 로컬 MCP(STDIO), 인증된 HTTP MCP를 제공합니다.
+논문·대학 학습 자료·기사·정부 공개 문서·개발 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. Windows 아이콘으로 여는 로컬 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 도구 **21개**를 제공합니다.
 
 모델에게 “전두엽과 도덕적 추론의 관련성을 조사해줘”처럼 질문하면 모델이 검색어와 자료원을 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다.
 
@@ -18,12 +18,22 @@ cd local-research-crawler
 ### Windows
 
 ```powershell
-pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe'
+pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
 .\.venv\Scripts\python.exe -m local_crawler doctor
 .\.venv\Scripts\python.exe -m local_crawler sources --limit 3
 ```
 
-`-Python`에는 설치된 Python 실행 파일 경로를 넣습니다. 설정 스크립트는 `.venv`와 로컬 `.env`를 만들고, `.env`가 없을 때 HTTP용 임의 토큰을 생성합니다. 기존 설정은 덮어쓰지 않습니다. 개발용 검사는 추가로 설치합니다.
+`-Python`에는 설치된 Python 실행 파일 경로를 넣습니다. 설정 스크립트는 `.venv`와 로컬 `.env`를 만들고, `.env`가 없을 때 HTTP용 임의 토큰을 생성합니다. 기존 설정은 덮어쓰지 않습니다.
+
+`-AppShortcuts`는 바탕화면과 시작 메뉴에 **로컬 연구 크롤러** 아이콘을 설치합니다. 이후에는 아이콘을 누르면 서버와 기본 브라우저가 함께 열리므로 평소에 PowerShell을 열 필요가 없습니다. 브라우저 창을 닫아도 서버는 계속 실행되며, 앱의 **앱 종료** 또는 시작 메뉴의 **로컬 연구 크롤러 종료**로 멈춥니다. 기존 설치에는 다음 명령으로 바로가기만 추가할 수 있습니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m local_crawler.desktop install-shortcuts --project-dir .
+```
+
+앱의 학술 탐색·개발 문서·PDF/EPUB 읽기·보관함 사용과 포트·보안·문제 해결은 [웹 앱 안내](docs/WEB_APP.md)에 있습니다. 앱은 재부팅 자동 시작이나 비공개 터널의 자동 실행을 설정하지 않습니다.
+
+개발용 검사는 추가로 설치합니다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
@@ -93,10 +103,13 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 작은 문서 하위 경로 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
+| 개발 문서 지도·질문과 관련된 원문 구간 | `map_docs`, `query_docs` |
+| BibTeX·RIS·CSL-JSON 내보내기 | `export_citations` |
+| 참고문헌·피인용 1단계 탐색 | `explore_citations` |
 
-학술 색인은 arXiv·PubMed·Europe PMC·Crossref·OpenAlex·Semantic Scholar·ERIC(교육)·KCI(한국학술지인용색인)를 지원합니다. 기본은 Crossref·OpenAlex·Semantic Scholar이고, 심리·의학 분야나 임상 용어가 있으면 Europe PMC·PubMed를, 컴퓨터·수학·물리·통계 분야에서는 arXiv를, `education` 분야에서는 ERIC를 더하며, 한글이 들어간 질의는 KCI를 먼저 검색하고 arXiv는 뺍니다. 선택 이유는 결과의 `routing.reason`에 적히고, `sources`를 직접 지정하면 그대로 따릅니다. 결과는 관련도로 다시 정렬한 간략 형식(`detail="full"`이면 전체 필드)입니다. Semantic Scholar는 키 없이도 되지만 공용 한도 때문에 자주 429를 받으므로 [무료 API 키](https://www.semanticscholar.org/product/api#api-key-form)를 `SEMANTIC_SCHOLAR_API_KEY`에 넣기를 권합니다. KCI는 [KCI Open API](https://open.kci.go.kr/)에서 무료 키를 신청해 `KCI_API_KEY`에 넣어야 하며, 없으면 요청 없이 `unconfigured`와 안내만 보고합니다. `doctor`는 네트워크 없이 `semantic_scholar_key_configured`, `kci_key_configured`와 브라우저 렌더링 상태(`browser`)를 보여줍니다(키 값은 출력하지 않습니다). 대학·정부·언론의 일반 검색과 본문 추출은 자료원의 공개 범위와 접근 조건에 따라 달라집니다. 142개 자료원 카탈로그는 후보 목록이며 전부의 수집 성공을 뜻하지 않습니다.
+학술 검색 어댑터는 arXiv·PubMed·Europe PMC·Crossref·OpenAlex·Semantic Scholar·ERIC(교육)·KCI(한국학술지인용색인)·HAL의 **9개**입니다. HAL은 `--sources hal` 또는 MCP의 `sources=["hal"]`로 직접 선택하며 기본·분야 자동 라우팅에는 포함하지 않습니다. 알 수 없는 분야 이름은 `auto`로 처리하고 `routing.discipline_note`에 안내합니다. 기본은 Crossref·OpenAlex·Semantic Scholar이고, 심리·의학 분야나 임상 용어가 있으면 Europe PMC·PubMed를, 컴퓨터·수학·물리·통계 분야에서는 arXiv를, `education` 분야에서는 ERIC를 더하며, 한글이 들어간 질의는 KCI를 먼저 검색하고 arXiv는 뺍니다. 선택 이유는 결과의 `routing.reason`에 적히고, `sources`를 직접 지정하면 그대로 따릅니다. 결과는 관련도로 다시 정렬한 간략 형식(`detail="full"`이면 전체 필드)입니다. Semantic Scholar는 키 없이도 되지만 공용 한도 때문에 자주 429를 받으므로 [무료 API 키](https://www.semanticscholar.org/product/api#api-key-form)를 `SEMANTIC_SCHOLAR_API_KEY`에 넣기를 권합니다. KCI는 [KCI Open API](https://open.kci.go.kr/)에서 무료 키를 신청해 `KCI_API_KEY`에 넣어야 하며, 없으면 요청 없이 `unconfigured`와 안내만 보고합니다. `doctor`는 네트워크 없이 `semantic_scholar_key_configured`, `kci_key_configured`와 브라우저 렌더링 상태(`browser`)를 보여줍니다(키 값은 출력하지 않습니다). 대학·정부·언론의 일반 검색과 본문 추출은 자료원의 공개 범위와 접근 조건에 따라 달라집니다. 142개 자료원 카탈로그는 위 9개 검색 어댑터와 다른 후보 목록이며 전부의 수집 성공을 뜻하지 않습니다.
 
-검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다.
+검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다. 쪽·장을 선택했다면 같은 범위를 유지한 채 문자 위치를 이어 갑니다. 부분 본문을 읽었다고 문서 전체를 읽은 것은 아닙니다.
 
 학술 검색의 `lexical_match`와 `match_diagnostics`는 제목·초록의 질의어 일치 정도와 후보 부족을 보여 줍니다. 의미적 관련성이나 과학적 타당성 인증은 아닙니다. 공급자별 `sources`에서 실제 요청 여부·소요 시간·키 설정·재시도 대기를 확인할 수 있습니다. PubMed가 필수 긍정 주제어·Boolean 구획을 제거한 검색은 `query_degraded`로 구분하고 그 후보를 합성하지 않습니다. 정상 상대 날짜 필터는 주제어 소실로 처리하지 않으며, 해석하지 못한 문법은 진단에 표시합니다. 비영어 주제는 원어와 영어를 따로 검색해 비교하세요. 자동 번역은 하지 않습니다.
 
@@ -107,6 +120,23 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 긴 Latin 단어에서 `Schr¨ odinger`처럼 분리된 분음 부호가 있는 경우에는 제한된 후보에서 실제 저장 문자열을 확인한 뒤 `split_diaeresis`로 추가할 수 있습니다. 저장 원문과 색인은 바꾸지 않으며 후보 수·검토량 상한 때문에 뒤쪽 일치는 놓칠 수 있습니다.
 
 사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
+
+### 개발 문서·긴 PDF·EPUB·인용
+
+```text
+python -m local_crawler docs-map
+python -m local_crawler docs-query "context window" --site claude-code
+python -m local_crawler parse https://example.org/book.pdf --pages 401-500
+python -m local_crawler parse book.epub --chapters 2-4
+python -m local_crawler export-citations https://example.org/saved-article --format ris --no-resolve
+python -m local_crawler explore-citations doi:10.1038/nature14539 --direction references
+```
+
+예시 URL·파일은 자신의 자료로 바꾸세요. `map_docs`는 등록부·범위 안의 문서 지도를, `query_docs`는 원문 구간과 URL·취득 시각·해시·문자 범위·버전 정보를 반환합니다. 문서 전체나 사이트 전체의 읽기를 보장하지 않습니다.
+
+PDF는 총 3,000쪽·한 창 300쪽까지입니다. 300쪽 초과 문서를 범위 없이 읽으면 처음 1–300쪽과 `coverage.status="partial"`을 반환합니다. `scrape_url`·`read_paper`·`parse_document`의 `pages`, `parse_document`·`read_archive`의 `chapters`로 범위를 고릅니다. `read_archive`도 `pages`를 받으며 새 추출은 하지 않습니다. `pages`와 `chapters`는 상호배타이고, 보관함의 `field` 선택과도 함께 사용할 수 없습니다. 미추출 범위와 표시용 이어읽기 값은 [웹 앱 안내](docs/WEB_APP.md#긴-pdfepub과-이어-읽기)에서 구분합니다.
+
+인용은 BibTeX·RIS·CSL-JSON으로 내보내며 항목별 `metadata_basis`와 미해결·모호성 판정을 확인합니다. 연도만 아는데 월·일을 만들지 않습니다. 인용 탐색은 OpenAlex 색인 한 단계이며 `reported_count`가 실제 반환 수와 다를 수 있습니다. 두 기능 모두 원문 서지의 독립 검증이나 망라적 인용 목록을 뜻하지 않습니다.
 
 ## 뉴스 모니터링
 
@@ -131,6 +161,8 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 `.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
 
 `CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. 큰 PDF를 읽을 때만 늘리세요. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
+
+웹 앱은 `CRAWLER_UI_PORT=8766`, `CRAWLER_APP_MCP=auto`(`off` 선택 가능), `CRAWLER_KEEP_ORIGINALS=documents`(`off` 선택 가능)를 사용합니다. 기본은 PDF·DOCX·EPUB 원본을 DB 옆 `originals/`에 보존하고 자동 삭제하지 않습니다. `doctor`의 `originals`에서 개수·바이트 수를 확인하세요. 보존을 꺼도 기존 원본은 지워지지 않으며 후속 쪽·장 추출에 재다운로드가 필요할 수 있습니다.
 
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
@@ -159,7 +191,7 @@ python -m ruff check src tests
 python -m pytest -q
 ```
 
-GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 빌드를 수행합니다. 로컬 대량 수집 자료가 필요한 회귀는 자료가 없으면 skip되며, 일반 검사는 외부 사이트 대량 수집을 시작하지 않습니다. 변경은 브랜치와 Pull Request로 검토할 수 있습니다.
+GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, STDIO·HTTP 전송/격리 데스크톱 스모크, wheel 자원·새 가상환경 검사를 수행하도록 구성되어 있습니다. 로컬 대량 수집 자료가 필요한 회귀는 자료가 없으면 skip되며, 일반 검사는 외부 사이트 대량 수집을 시작하지 않습니다. 변경은 브랜치와 Pull Request로 검토할 수 있습니다.
 
 검색 순위·원문 확보·뉴스 품질은 8개 분과 고정 벤치마크와 블라인드 판정으로 비교합니다. 과제·점수·재현 방법은 [연구 품질 벤치마크 v1](docs/benchmarks/research-quality-v1/README.md)에 있습니다. 실제 사이트에 많은 요청을 보내므로 필요할 때만 별도 DB로 실행하세요.
 
@@ -167,6 +199,6 @@ GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, wheel 
 
 ## 추출의 한계
 
-HTML·PDF·DOCX·JATS·텍스트를 지원합니다. 스캔 OCR, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
+HTML·PDF·DOCX·EPUB·JATS·텍스트를 지원합니다. EPUB DRM·암호화 콘텐츠는 지원하지 않습니다. 스캔 OCR, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두 기준이며 의미 검색, 한국어 형태소 분석, 합성어 중간 일치를 제공하지 않습니다.
 
 확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.

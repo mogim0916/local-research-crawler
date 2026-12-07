@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "frozen_before_implementation": true,
+  "baseline_code": "ad4287e",
+  "independent_evidence": "tmp/web-app-expansion-20261206/baseline/independent-doc-evidence.json",
+  "site": "claude-code",
+  "root_url": "https://code.claude.com/docs/en/",
+  "urls": ["https://code.claude.com/docs/en/model-config", "https://code.claude.com/docs/en/env-vars"],
+  "queries": [
+    {"id": "Q1", "query": "How do I choose a specific Claude model with --model?", "required": true, "markers": ["--model", "claude-opus-5-5"]},
+    {"id": "Q2", "query": "How do I set --effort xhigh and which effort levels are supported?", "required": true, "markers": ["xhigh", "effort"]},
+    {"id": "Q3", "query": "Set the auto compact window to 1M with --autocompact or CLAUDE_CODE_AUTO_COMPACT_WINDOW", "required": true, "markers": ["--autocompact", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"]},
+    {"id": "Q4", "query": "Can automatic compaction happen before the nominal context window to leave space?", "required": false, "evaluation": "record found or not found and compare the actual section; do not invent a threshold"}
+  ],
+  "modes": ["known_urls", "site_discovery", "cached_no_network"],
+  "gates": {"required_claims_found": 3, "max_response_bytes": 49152, "known_url_seconds": 30, "site_discovery_seconds": 60, "cache_seconds": 3, "site_discovery_requests": 12},
+  "comparison_note": "Exact flags/model identifiers are frozen against independently captured current documents and CLI 2.1.337. Report later source drift separately, preserving the original inputs. Scientific validity is outside this benchmark."
+}

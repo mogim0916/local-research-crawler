@@ -1,0 +1,12 @@
+[
+  {"title":"Only a title"},
+  {"title":"Annual report","year":2024,"authors":["Research Council"],"metadata_basis":"resolved_provider","work_type":"report"},
+  {"title":"Month precision","published_at":"2024-02","metadata_basis":"resolved_provider","authors":["Lee, J."]},
+  {"title":"Leap day","published_at":"2024-02-29","metadata_basis":"resolved_provider","work_type":"journal-article","venue":"Synthetic Journal","doi":"10.1234/leap"},
+  {"title":"한글과 français {A} & B_%","authors":["WHO and Collaborators"],"metadata_basis":"resolved_provider"},
+  {"title":"Explicit structured name","authors":[{"family":"van Example","given":"Alex","suffix":"Jr."}],"metadata_basis":"resolved_provider","year":2023},
+  {"title":"Page extraction","url":"https://example.org/report","published_at":"2020","publisher":"Example Office","work_type":"journal-article"},
+  {"title":"Archived bibliography","metadata_basis":"archived_bibliographic_source","doi":"https://doi.org/10.1234/ARCHIVE","authors":["A. Author","B. Author"]},
+  {"title":"Escaped \\ math $ ^ ~ #","metadata_basis":"resolved_provider","year":2022},
+  {"title":"Missing year stays missing","metadata_basis":"resolved_provider","authors":[],"landing_url":"https://example.org/no-year"}
+]

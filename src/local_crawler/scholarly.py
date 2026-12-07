@@ -28,7 +28,7 @@ from .metadata_cache import MetadataCache
 from .research import ArxivSearch, _prepare_query
 
 
-KNOWN_SOURCES = ("crossref", "openalex", "europepmc", "arxiv", "pubmed", "semanticscholar", "eric", "kci")
+KNOWN_SOURCES = ("crossref", "openalex", "europepmc", "arxiv", "pubmed", "semanticscholar", "eric", "kci", "hal")
 _DEFAULT_SOURCES = ("crossref", "openalex", "semanticscholar")
 _STEM = {"computer_science", "mathematics", "physics", "statistics", "engineering", "chemistry",
          "natural_sciences", "stem"}
@@ -81,6 +81,7 @@ _RESOLVE_SOURCES = {
     "pmcid": ("europepmc", "pubmed"),
     "arxiv": ("arxiv",),
     "openalex": ("openalex",),
+    "hal": ("hal",),
 }
 
 
@@ -138,6 +139,9 @@ def normalize_identifier(identifier: str) -> str:
             raise ValueError("Invalid identifier URL.")
         parsed = urlsplit(value)
         host = parsed.hostname
+        if host == "hal.science" or (host or "").endswith(".hal.science"):
+            from .hal import normalize_hal_identifier
+            return "hal:" + normalize_hal_identifier(value)
         if host in {"doi.org", "dx.doi.org", "www.doi.org"}:
             return f"doi:{canonical_doi(value)}"
         if re.search(r"%(?![0-9a-fA-F]{2})", parsed.path):
@@ -183,6 +187,9 @@ def normalize_identifier(identifier: str) -> str:
     elif kind == "arxiv" or (not kind and _ARXIV.fullmatch(value)):
         if _ARXIV.fullmatch(value):
             return "arxiv:" + value
+    elif kind == "hal":
+        from .hal import normalize_hal_identifier
+        return "hal:" + normalize_hal_identifier(value)
     raise ValueError("Unrecognized scholarly identifier.")
 
 
@@ -191,6 +198,8 @@ def _work_value(kind: str, value: str) -> str:
         return re.sub(r"v[1-9]\d*$", "", value).translate(_ASCII_LOWER)
     if kind == "pmcid":
         return re.sub(r"\.[1-9]\d*$", "", value)
+    if kind == "hal":
+        return re.sub(r"v[1-9]\d*$", "", value)
     return value
 
 
@@ -208,7 +217,7 @@ def _keys(record: dict) -> set[tuple[str, str]]:
 def _matches_identifier(record: dict, identifier: str) -> bool:
     kind, value = identifier.split(":", 1)
     candidates = record["identifier_aliases"].get(kind, [])
-    if kind == "arxiv":
+    if kind in {"arxiv", "hal"}:
         if not re.search(r"v[1-9]\d*$", value):
             return any(_work_value(kind, candidate) == _work_value(kind, value)
                        for candidate in candidates)
@@ -711,13 +720,14 @@ class ScholarlySearch:
         self._cache = MetadataCache(max_entry_bytes=2 * 1024 * 1024, max_bytes=16 * 1024 * 1024)
         # Only these providers lack their own failure cooldown. Serialize distinct
         # queries too, so callers already waiting cannot race past a new 429.
-        self._rate_locks = {name: asyncio.Lock() for name in ("crossref", "openalex")}
+        self._rate_locks = {name: asyncio.Lock() for name in ("crossref", "openalex", "hal")}
         self._cooling_until: dict[str, float] = {}
 
     async def aclose(self) -> None:
         await self._cache.aclose()
 
     def _default_providers(self, fetcher):
+        from .hal import ScholarlyHALProvider
         from .providers.crossref import CrossrefProvider
         from .providers.eric import EricProvider
         from .providers.kci import KciProvider
@@ -727,6 +737,7 @@ class ScholarlySearch:
 
         email = getattr(self.settings, "scholarly_contact_email", "")
         return {
+            "hal": ScholarlyHALProvider(fetcher),
             "arxiv": _ArxivProvider(fetcher),
             "crossref": CrossrefProvider(fetcher, contact_email=email),
             "openalex": OpenAlexProvider(fetcher, api_key=getattr(self.settings, "openalex_api_key", "")),
@@ -754,10 +765,12 @@ class ScholarlySearch:
 
     def _routing(self, sources, discipline, query: str | None = None):
         requested_discipline = discipline
+        discipline_note = None
         if isinstance(discipline, str):
             discipline = _DISCIPLINE_ALIASES.get(discipline, discipline)
         if not isinstance(discipline, str) or discipline not in _BROAD | _STEM | _BIOMEDICAL:
-            raise ValueError("Unknown discipline; use auto, a broad field, STEM field, or medicine.")
+            discipline = "auto"
+            discipline_note = "Unknown or unspecified discipline; routed as auto."
         explicit = self._source_names(sources)
         hangul = bool(query and _HANGUL.search(query))
         inferred = False
@@ -803,6 +816,7 @@ class ScholarlySearch:
                        + ("; " + ", ".join(dropped) + " dropped (little or no Korean coverage)" if dropped else "")
                        + "; Crossref and OpenAlex kept.")
         return {"discipline": discipline, "requested_discipline": requested_discipline,
+                **({"discipline_note": discipline_note} if discipline_note else {}),
                 "selected_sources": selected,
                 "mode": "explicit" if explicit is not None else "broad" if discipline in _BROAD else "discipline",
                 "reason": reason, "keyword_inference": inferred,

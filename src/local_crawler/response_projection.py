@@ -16,7 +16,8 @@ _CITATION_FIELDS = (
 )
 _BODY_FIELDS = (
     "final_url", "canonical_url", "doi", "pmid", "pmcid", "publisher", "journal", "volume", "issue",
-    "page_count", "fetched_at", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
+    "page_count", "chapter_count", "coverage", "page_window", "chapter_window", "next_pages", "next_chapters",
+    "original", "fetched_at", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
     "acquisition_source", "api_source_url", "identity_provenance", "source_provenance",
     "title_provenance", "author_provenance", "date_provenance", "date_precision", "access_provenance",
     "year_provenance", "bibliographic_source", "bibliographic_link", "bibliographic_conflicts",
@@ -224,7 +225,8 @@ def _slice_response(header: dict, key: str, text: str, offset: int, max_chars: i
 
 
 def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_000,
-                             *, field: str | None = None) -> dict:
+                             *, field: str | None = None, pages: str | None = None,
+                             chapters: str | None = None) -> dict:
     """Return an excerpt with a 48 KiB ceiling on compact UTF-8 structured JSON.
 
     Offsets count characters in the chosen representation. Default excerpts
@@ -234,6 +236,10 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
     """
     if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
         raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
+    if pages is not None or chapters is not None:
+        if field is not None or (pages is not None and chapters is not None):
+            raise ValueError("Choose one of field, pages, or chapters.")
+        return project_document_window(page, pages=pages, chapters=chapters, offset=offset, max_chars=max_chars)
     header = _body_header(page)
     if field is None:
         return _slice_response(header, "markdown", page["markdown"], offset, max_chars)
@@ -242,3 +248,46 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
     value = _field_value(page, field)
     header.update(view="field", field=field, encoding="json")
     return _slice_response(header, "value_json", _JSON.encode(value), offset, max_chars)
+
+
+def project_document_window(page: dict, *, pages: str | None = None, chapters: str | None = None,
+                            offset: int = 0, max_chars: int = 12_000) -> dict:
+    """Read stored units only; extraction and network access are caller operations."""
+    from .documents import document_index, parse_range
+
+    if (pages is None) == (chapters is None):
+        raise ValueError("Choose exactly one of pages or chapters.")
+    if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
+        raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
+    kind = "pages" if pages is not None else "chapters"
+    count_key = "page_count" if kind == "pages" else "chapter_count"
+    total = page.get(count_key)
+    if type(total) is not int or not document_index(page, chapters=kind == "chapters"):
+        raise ValueError("Stored document has no unit index; parse_document with a range to create one.")
+    first, last, normalized, clipped = parse_range(pages if pages is not None else chapters, total)
+    index, text = document_index(page, chapters=kind == "chapters"), page["markdown"]
+    returned, missing, pieces, spans, position = [], [], [], [], 0
+    for number in range(first, last + 1):
+        if str(number) not in index:
+            missing.append(number)
+            continue
+        start, end = index[str(number)]
+        block = text[start:end]
+        returned.append(number)
+        spans.append((number, position, position + len(block)))
+        pieces.append(block)
+        position += len(block) + 2
+    selected = "\n\n".join(pieces)
+    header = _body_header(page)
+    header.update({kind[:-1] + "_window": normalized, kind + "_returned": returned, "missing_" + kind: missing,
+                   "next_" + kind: "3000-3000", "range_clipped": clipped})
+    if missing:
+        header["extraction_required"] = "Use parse_document or read_paper with the requested range; archive reads do not extract."
+    result = _slice_response(header, "markdown", selected, offset, max_chars)
+    end = result["next_offset"] if result["next_offset"] is not None else len(selected)
+    result[kind + "_returned"] = [number for number, start, stop in spans
+                                  if (stop > offset and start < end)
+                                  or (start == stop and offset <= start <= end)]
+    pending = [number for number, start, stop in spans if stop > end]
+    result["next_" + kind] = (str(pending[0]) if pending[0] == last else f"{pending[0]}-{last}") if pending else None
+    return result
