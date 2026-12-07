@@ -1,13 +1,13 @@
 # 2026-12-06 크롤러 대화·의도·작업 기록
-<!-- Git 추적 요약 기록. 공개 발화 전체는 로컬 tmp/handoff에만 보존한다. -->
+<!-- Git 추적 요약 사본. 공개 발화 원문은 로컬에만 보존한다. -->
 
 - 작성 역할: 사용자 요청에 따라 분리한 기록 담당 서브에이전트.
 - 기준 날짜: 2026-12-06 KST. 개별 발화·작업의 원래 시각은 제공되지 않았다.
 - 최초 기록 기준 HEAD: `816db075573e7ccb56173a48201dbc7d74e77500`.
 - 브랜치: `improvement/web-launcher-expansion-20261206`; 기준 main 병합: `ad4287e`(PR #7).
 - 최초 읽기에서 작업 경로와 Git 상태를 확인했다. tracked 변경은 없었다.
-- 현재 파일은 Git 추적 사본 `docs/SESSION_RECORD_20261206.md`다. 로컬 원본/공개발화는 `tmp/web-app-expansion-20261206/handoff/`에 보존한다.
-- 최신 상태: 73a3의CI93양OS·비공개Site게시·실제API10검사는통과했다. 첫PC연결설정/프로그램stage만끝났고old8765/수동터널은사용자normalstop답변대기다. 운영전환·실제관리앱/Plugin·최종의도감사는미완이다.
+- 현재 파일은 Git 추적 사본 docs/SESSION_RECORD_20261206.md다. 로컬 원본과 공개 발화는 tmp/web-app-expansion-20261206/handoff/에 보존한다.
+- 최신 상태: 제품2c02944/후보13 두 code approve·실제 backend/tunnel/native Plugin·정상 종료/재실행·7599행 데이터보존·CI99를 확인했다. 최종 의도대조 초안19확인/5부분완료이며 사용자 최신 아이콘 준비됨·Plugin Refresh 답변과 PR ready인계는 대기다.
 
 ## 1. 이 기록의 성격과 한계
 
@@ -63,6 +63,12 @@
 
 27. “무슨 일이야??”
 28. “근데 뭐 그럼 공유 잠금 빼면 다른건 다 괜찮은거고?”
+
+29. “PR을 병합할 필요는 없어? 기존 서버는 종료해뒀어.”
+
+30. U(실행 관련 사용자 관찰): “안 열려. 메모장으로 열면 이상한 문구만 나와” (구조화된 공개 답변의 answer 값). 어떤 파일을 열었는지는 확인되지 않았다.
+
+31. U(Claude 호출 상태 질문): “Claude 호출은 이제 안하는거야?”
 
 ## 3. 사용자 의도와 계획에서 구체화한 범위
 
@@ -169,7 +175,7 @@ D/H: 기존 8765/PID 7636·운영 DB 수집 내용·.env·터널은 변경하지
 - 점유·재시작 E: `tmp/web-app-expansion-20261206/r3-final/occupied-crash/receipt.json`.
 - 비밀값·보존 E: `tmp/web-app-expansion-20261206/r3-final/{secret-scan.json,preservation.json}`.
 - CI H: `https://github.com/mogim0916/local-research-crawler/actions/runs/47601801068`(최종 결과 재확인 필요).
-- 구조화 목록: `docs/SESSION_INTENTS_20261206.json`. 상태의 evidence_supported는 최종 독립 승인과 다르다.
+- 구조화 목록: 같은 폴더의 `SESSION_INTENTS_20261206.json`. 상태의 evidence_supported는 최종 독립 승인과 다르다.
 - 공개 발화 로컬 스냅샷: 같은 폴더의 `session-visible-messages.jsonl`, `session-visible-messages.md`.
 - 첫 공개 발화 수집: 6 turn/사용자13/assistant103, 패턴 마스킹 0건, truncation 감지 0건. 최종 실제 비밀값 스캔은 별도다.
 
@@ -414,3 +420,81 @@ E/H: exact73a3 CI93run47643483835는두OS전단계성공이라는rootconnector�
 coordinator-private-publication-receipt에서owner-private Site native게시성공/productionURL https://research-crawler-pc-lock-20261206.mogim0916.chatgpt.site/Sitecommit92fc3e7/envrevision1·groups0/external0·rawcredential미기록을메타데이터로확인했다. owner1은rootnative확인이다. hosted-api-20261206-01은실제비공개API10checks passed/credentials미기록/서버미시작/물리secondPC미시험/probeclaims0이다. root인계세부는401세건·foreign403·논리두기기1owned1busy·재시작세대oldrelease409·다음owner에서oldverify/release409·finalactiveFalse다. 실제hostedAPI검사를로컬mock이나정상앱/터널운영검사와합치지않는다.
 first-pc-provisioning receipt는DPAPIprimary 연결준비완료이나ownership_granted=false/기존수동프로세스무접촉/운영.env불변/옛runtimekey재사용·미폐기다. 명시적tunnel.env의boundedparser사용은root인계이며기록자는.env/보호profile/키·digest값을읽거나저장하지않고receipt메타데이터만다뤘다. first-pc-handoff는사용자앱폴더에프로그램만stage/기존source바로가기3개exact bytes·COM백업/링크미전환/DB미오픈·미복사/프로세스·운영env불변을확인했다.
 old8765/PID7636은root읽기전용재확인에서그대로다. root가사용자에게기존수동서버·터널의normal stop을async요청했고답변은아직없다. 미참여옛서버/수동터널전환전이므로실제관리앱시작·단일PC운영전환·Plugin실호출·최종의도감사는미완이다. rootCURRENT/PLAN/PR8draft현황갱신은인계다. 소유3기록반영뒤체크포인트5docs commit을위해tracked3파일을동결하며root resume통지전까지수정하지않는다. 기록자는stage/commit을실행하지않고tmp원본·공개발화는계속누적할수있다.
+
+## 56. 12월7일 사용자정상종료보고·체크포인트동결해제
+
+U29 원문을API공개발화와정확대조했다. 사용자는PR병합필요성을묻고기존서버종료를보고했다. 병합실행명령으로해석하지않는다. root는최종검증후병합해도되고검토된빌드로먼저전환할수있다고답했다. 기존자동공유잠금선택은유지된다.
+H: 기존기록3+rootCURRENT/PLAN 체크포인트는20c88d4로commit됐고제품73a3는동일하다. root가tracked3 resume를명시해동결을해제한다. 동결중기록자는Git mutation/운영조작없이공개발화변화만관찰했고새발화없을때중복기록을추가하지않았다. 2026-12-07 00:42:57UTC=09:42:57KST root읽기전용확인은8765listener없음/tunnel·cloudflared이름프로세스없음이다. 이는사용자종료보고와별도OS관찰이며과거PID7636관찰을현재실행상태로계속주장하지않는다.
+root의다음순서는일관된DBbackup/사본schema검사→기존소유3링크보존/frozen4링크전환→관리앱실제backend/tunnelready/원격호출→사용자UI확인이다. 이시점에는계획순서이지완료결과가아니다. 기록자는DB·키·DPAPI바이트에접근하거나제품검사를실행하지않고지정된후속메타데이터를기다린다. 최종의도감사는그뒤별도요청예정이며아직미실행이다. 공개스냅샷33은242개(사용자28/assistant214),새마스킹·잘림0이며로컬only다.
+
+## 57. 실제전환의diskfull·DB검증보류와파생사본한정복구
+
+H/E: root switch_first_pc_20261207.py는sourceDB2,992,750,592B의일관된backup을만들고snapshot quick_check/자료SHA읽기까지통과했으나두번째schema검사용copy중SQLITE_FULL/OperationalError로중단됐다. 두사본공간preflight를누락한root순서실수다. 초기first-pc-switch-20261207-01/receipt는failed/제품73a3/userreportedstopped=true/new_app_started=false/operating_env_modified=false/이번단계old_links_preserved배열비어있음/OperationalError를직접확인했다. 기존DB·links변경전실패이며oldlistener정지상태는root인계다. 이단계의빈배열은링크백업/전환단계에아직도달하지못한것이고이전handoff백업3개를삭제했다는뜻이아니다.
+NTFS backup압축첫시도도diskfull로실패했다. root는원py존재를확인한src/__pycache__재생성가능pyc5개만지웠으나여전히부족했다고보고했다. 첫backup의후속RO확인에서IOERR_READ266,원DB RO open도diskfull상태에서실패해손상확정으로분류하지않는다. 처음quick_check통과와현재다시valid확인pending을구분한다. 기록자는DB본문·키·DPAPI를열거나압축·삭제·검사를실행하지않았다.
+derived-partial-cleanup-receipt를직접읽었다. 삭제대상은이번task가만든미완성중복archive-schema-check.db1,513,193,472B/SHA415A789D853F6A2C1919DD99462D231F55ABE88754D3391822097440270E67BA뿐이다. SourceDatabaseUntouched/FirstBackupRetained/NoShortcutsSwitched=true이고원본/이전증거는삭제하지않았다. 약1.49GB공간확보는root인계로두며원원문/추출/운영data정리로확대하지않는다. 이후fullbackup NTFS압축exec7567과source·backup RO재검사exec58158는진행중이다. 완료·backup현재valid·schema통과·링크전환·새앱/터널실행으로표시하지않고최종의도감사도미실행으로둔다.
+
+## 58. 원본quick_check OK·미확정scratch정리·03 plain재시도
+
+H/E: compact7567은3GBbackup을physical약1.758GB로압축성공했지만뒤Cfree0이관찰됐다. readonly58158은원본quick_check ok/archive_pages7599·archive_fts7599를확인했으나첫backup은post-compression IOERR_READ266이어서valid미확정이다. 압축성공과DB검증성공을같다고쓰지않는다. 02재시도는기존압축dir에단일copy전략을준비했지만receipt의free_before0/AssertionError/new_app_startedfalse로DB사본생성전에중단됐다.
+unconfirmed-scratch-cleanup-receipt를직접읽었다. 이번turn생성scratch backup2,992,750,592B만0WAL/SHM과정리했고SHA읽기가IOException이라SHA256=null이다. 확정해시를만들지않는다. 원본DB보존/기존증거·links보존true와원본SHAE710F9ACFE6D15391F75ED3E2100EA2C643B4097A6F1054EA6276AE08DF6505C를메타데이터로확인했다. 앞절partial정리시FirstBackupRetained=true는그시점의사실이고현재는이새미확정파생scratch만제거한후다. 이전확정백업이나연구원문을삭제했다는뜻이아니다. 기록자는DB본문을읽지않았다.
+root의00:57:35UTC Cfree4,486,889,472B세차례안정과Astra읽기전용00:58:10UTC 4,486,696,960B확인은별도관찰이다. Pagefile9GB변화없음/N는MYBOX가상drive라별도physicaldrive아님/cache급증·대량writer증거없음/공간변화원인미확정이라는root인계를보존한다. 원본손상증거없음·원본quick_check OK와미확정backup은구분한다.
+03 backup_and_switch_20261207_plain.py는새plain folder에단일SQLitebackup/DBbytes+768MB preflight/진행floor256MB/explicitclose/backup사본Archive전후all-valuesSHA·원본보존을검사중(exec81049)이다. 읽을때03receipt는running/free_before4,486,078,464B/new_app_startedfalse였다. 아직schema/전환완료·링크교체·앱실행으로표시하지않는다. 처음두copy공간누락과후속불확정압축시도,원본보존·제한된cleanup을함께기록하며최종의도감사는미실행이다.
+
+## 59. 03 backup·데이터보존·4링크전환완료, 첫실제frozen시작실패
+
+E/H: 03 receipt는switched_not_launched다. plain단일SQLitebackup/explicitclose/quick_check ok,동일사본Archive적용전후archive_pages7599·archive_fts7599의전체저장값SHA metadata일치를확인했다. 원DBSHA e710f9acfe6d15391f75ed3e2100ea2c643b4097a6f1054ea6276ae08df6505c는그대로/original_db_unchanged=true다. 단,backup물리파일SHA는before1a2d56c65ad3aadd9ae6c435b55fce56ba78b79dadd90074f3369e64d8a7f806→after920cbfe4c8bfdb5ddc83609687a33f9d2e34de5324342e326d069337cfa64075로다르다. journal/header metadata차이라는root설명과전체data값hash일치를구분해파일bytes같다고쓰지않는다.
+기존ownedsource3링크는.pre-frozen-73a3b90.backup으로보존하고frozen4COM검증을마쳤다. operating_env_modified=false/new_app_started=false/free_after_backup_validation1,492,418,560B다. 03 DB검사·링크전환완료는인정하되관리앱실행성공으로합치지않는다.
+first-pc-live-20261207-01/receipt는source73a3/PID13812/process생성/GUIfalse/oldmanual무접촉/credentials미기록/exit1/outer RuntimeError를직접확인했다. root로그인계는host_starting→약79ms retained_for_recovery→stopped→desktop_failed FileNotFoundError다. backend가열리기전실패라새운영서버·터널ready·원격호출성공을주장하지않는다. claim/device는DPAPI로생성·불확정복구보존되고forceclear는없다는인계이며기록자는그bytes를열지않았다.
+certifi/cacert.pem이설치에존재하고오프라인25검사통과·sourceSharedOwnership 합성constructor/운영settings로드/network0검사통과는root확인이다. 이것만으로actualfrozen실패원인을확정/제외하지않고원인미확정으로둔다. 제품73a3는변경되지않았고user에게새바탕화면아이콘한번열어오류text또는준비됨을보고하도록async요청한답변대기다. 사용자실제GUI관찰은별도근거가필요하며rootUI우회는없다. 최종완료·최종의도감사는아직미실행이다.
+
+## 60. frozen TLS 원인 정정·59d58f0 패치와 독립 delta 검토 준비
+
+E: frozen-ssl-diagnostic/report.md를 직접 읽었다. Codex build-base Lib/ssl.py의 SSLContext.__new__ 439–442행이 dirname(__file__) 옆 codex-rejected-cas.pem을 읽는데 frozen _internal에 그 공개 906B 파일이 누락됐다. certifi CA는 존재하며 별개다. frozen loader 대조에서 ssl.__file__만 base Lib/ssl.py로 바꾸자 동일 frozen _ssl.pyd/인증서 상태에서 SSLContext와 합성 SharedOwnership 생성이 성공했다. DLL 세 파일의 base/설치 SHA 일치와 direct native SSL_CTX_new 성공도 확인돼, 앞선 공개 발화의 “네이티브 SSLContext 실패”는 Python wrapper의 patched load_verify_locations 내부 FileNotFoundError로 정정한다. 원 발화·진단 원문은 고치거나 삭제하지 않는다. 진단은 합성·소켓 guard이며 actual bootloader 재실행이 아니다. 성공 대조의 aclose NoEventLoopError는 cleanup harness 한계로 별도 보존한다.
+
+E/H: Claude 동일 planner 세션의 계획 확인은 actual claude-opus-5-5/xhigh/1M·5turn·exit0/is_errorfalse·읽기 전용이며 독립 코드 승인/운영 완료가 아니다. 계획의 CERTIFICATE-only 제안은 실제 파일의 TRUSTED CERTIFICATE/distrust AUX를 유지해야 하므로 root가 CERTIFICATE와 TRUSTED CERTIFICATE 양쪽을 허용하는 설계로 정정했다. 공개 파일 bytes/정책을 그대로 패키징하며 TLS 검증을 끄거나 CA bundle을 재작성하지 않는다. private key 거절·크기 상한·실제 ssl.py AST sibling 참조 수집·참조 누락 시 fail-closed·spec 포함·ssl.py/정책 SHA 영수증·실제 SSLContext/httpx 생성 및 close selftest가 변경 범위다.
+
+H: root 제품 5파일 152행 패치는 59d58f0f810fabf1f1d318afa85719f180f0a9e0으로 push됐고 source manifest는 345개다. 관련 7검사/Ruff와 source selftest 27개(기존 source24+신규3), network_attempts0가 통과했다. frozen은 28개를 기대하며 후보11 빌드와 별도 Astra tiny delta 검토는 진행 중이다. 기존 73a3 CI93/후보10/이전 승인만으로 이 패치를 전체 통과 또는 운영 성공이라고 쓰지 않는다. 서비스 SQL/키/profile은 바꾸지 않았다는 root 인계이며 기록자는 보호 자료에 접근하지 않았다.
+
+U30은 API 공개 스냅샷의 정확 답변과 대조했다. 사용자가 어떤 파일을 메모장으로 열었는지 미확정이고 새 host log도 없으므로 정상 EXE 실행/성공으로 세지 않는다. E: 03/preserved-source-shortcuts/relocation-receipt.json은 기존 source backup 링크 3개의 보존 위치·SHA와 no_executable_links_removed=true를 확인한다. root는 원 SHA와 대조 후 Desktop/Start Menu의 보관용 파일만 이 폴더로 옮겼고 실행 링크 4개는 유지했다고 인계했다. 기록자가 직접 이동하거나 GUI를 우회한 것은 아니다.
+
+현재 3개 기록의 TLS 검토용 고정 사본은 pre-review-snapshot-tls-59d58f0/revision-1/manifest.json으로 묶는다. 공개 발화 원문은 로컬에만 두고 사본에 넣지 않는다. 기존 기록과 첫 실패·정정·백업의 물리 해시 차이는 보존하며, 원본 기록은 계속 가동한다. 실제 새 빌드 설치/관리 backend/터널 ready/원격 호출/사용자 GUI 확인과 마지막 의도 감사는 미완이다.
+
+## 61. TLS 고정 사본 이후 공개 발화 증분
+
+U31은 Claude 호출 여부를 묻는 상태 질문으로 기록한다. 역할 취소나 모델 대체 지시를 추정하지 않는다. 공개 발화 스냅샷35는257개(사용자30/assistant227)이며, TLS revision-1 고정3파일은 변경하지 않고 이 이후 내용만 원본 기록에 누적한다. 실제 Claude 새 호출·승인 여부는 해당 invocation receipt가 도착할 때 별도로 기록한다. 최종 의도 감사는 아직 요청되지 않았다.
+
+## 62. 후보11 설치 후 동적 import 실패·31d 후보12·2c02944 설정 격리 수정
+
+E/H: 후보11은 실제 EXE 28검사/privacy를 통과했다는 root 인계다. first-pc-tls-upgrade-20261207-01/receipt.json은 source59d/installed_not_launched/CA 정책 SHA 검증·실제 COM4 검증/이전4링크·버전 보존/DB 미접근·미복사/profile 미변경이다. 이후 actual live02는 TLS·claim 다음 ASGI Docket의 동적 burner_redis import 누락으로 ModuleNotFoundError/exit1이라는 root host.log 관찰이다. 공유 gate는 정리했고 강제 해제는 없었다. 기록자는 로그·DB본문·profile을 열지 않았다. TLS 패키징 해결과 정상 서버 시작 성공은 별개다.
+
+E/H: source31d4943e9e8720ad5efa2e91cb35812ba17f1246은 burner_redis collect_all·find_spec 및 .pyd 누락 시 빌드 거절, FakeService의 실제 MCP lifespan 시작/종료를 추가했다. 동일 Claude planner의 claude-lifespan-plan-20261207/plan.md와 metadata는 actual Opus5.5/xhigh/1M·3turn·exit0/is_errorfalse의 계획 확인이다. 빈 cwd/10초 상한/Python socket guard 및 loop 내부 wakeup 예외·native 소켓 비관측을 명시했다. candidate11은 새 selftest 코드가 없으므로 음성 대조가 될 수 없다는 계획 정정도 보존한다. source9검사/Ruff/selftest29 통과는 root 인계다.
+
+E: final-checks-31d4943/artifact-final-validation-receipt.json은 후보12 passed/실제 EXE30검사5.672초·MCP lifespan 시작/종료·Python socket API 시도0·UTF8·CA와 burner .pyd manifest SHA/크기 일치를 확인한다. privacy는 공개2279파일·합성 canary3개 hit0이며 운영 키 검사가 아니다. worktree source346개 불변 및 exact Git archive346개 일치를 확인했다. native 확장 소켓은 관측하지 못하며 내부 loop wakeup은 허용한다. relocation은 공간 부족으로 생략했고 이전 후보의 이동검사를 새판 근거로 재사용하지 않았다. 후보12 실제 운영 설치/관리 연결/물리 두번째PC는 미실행이다.
+
+E: claude-independent-runtime-final-20261207/review.md와 invocation은 source31d의 6파일 delta+진단에 대한 정적 코드 approve·actualOpus5.5/context1M·5turn·exit0/is_errorfalse다. 고정 기록은 TLS59d revision-1이며 이후 Docket 사실은 보충 brief만 받았다고 명시한다. 보고서의 Site 미게시·첫 PC 보호설정 미완 서술은 현재 사실과 다르다. 실제 게시/hosted API/보호설정은 앞선 §55에 이미 기록돼 있고, 기존수동서버 종료/링크 전환도 §56–59에 있다. root가 정정 확인을 요청할 예정이며 원 보고서는 보존한다. 해당 approve가 실제 운영·의도 전체 완료라는 뜻은 아니다.
+
+E: Astra appendix-lifespan은 동일31d에서 request_changes/P2 ASTRA-LIFESPAN-01을 확정했다. 합성 공개 FASTMCP_ENV_FILE을 첫 import가2회 읽는데도 selftest passed여서 “빈 cwd라 사용자 설정을 읽지 않는다”는 보장이 성립하지 않았다. 실제 비밀 노출을 재현한 것은 아니다. 독립 검사1fail11pass3warnings10.31초/대상6파일 불변이다. timeout·cwd·IPv6 복원/TLS·import 누락 검출/삼킨 socket 차단도 최종 실패시키는 경계는 통과했다. Claude의 설정 비접근 서술과 이 반례를 구분해 보존한다.
+
+H: root는 2c02944a3af3d8b3553f03a997979c238394d265에서 selftest+test2파일64행을 수정했다. FASTMCP/DOCKET 입력을 검사 구간에서 격리·복원하고 memory URL/빈 env/Home TMP를 사용한다. 이미 cached된 Settings의 cls.env_file을 임시 None으로 두고 동일 settings 객체의 안전 필드를 변경 후 원복하는 경로도 검사했다. cached file read 없음·환경/Settings 복원 포함10pass/Ruff라는 인계다. 후보13 빌드와 양 독립 검토의 P2 closure는 진행 중이며 승인/실제 runtime 성공으로 적지 않는다. 실제 backend/터널 ready/대표 원격 호출/UI/최종 의도 감사는 계속 미완이다. U31 이후에도 TLS계획5turn·lifespan계획3turn·독립 코드5turn 실제 Claude 호출 metadata가 있어 역할이 중단된 것은 아니다.
+
+E: public-bundle-compression-20261207.json은 후보8–11의 manifest 논리 bytes를 모두 보존했지만 free_before686,227,456→after384,606,208B로 감소했다. status passed는 bytes 검증이지 공간 확보 성공이 아니다. 이후 redundant-build-archive-cleanup-20261207.json은 retained verified EXE suffix/CArchive와 완전히 같은 중복 compiler .pkg/PYZ20파일만 byte-for-byte 복원 검증·recipe/크기/SHA 보존 후 정리했고 free392,015,872→859,807,744B가 됐다. SSL 원재현이 참조하는 candidate10 PYZ는 제외했다. dist/ZIP/source/logs/원문/기존 증거의 고유 내용은 보존했다. 추가 public dist 복제 정리는 검토 중일 뿐 아직 실행하지 않았다는 root 인계를 구분한다. 기록자가 파일을 삭제하거나 운영 보호를 바꾸지 않았다.
+
+TLS revision-1은 불변 보존하고 최신 3개 기록의 revision-2를 별도로 만든다. 경로 이름의59d는 최초 TLS packet 계열이고 이 revision의 실제 제품 기준은2c02944다. 공개 원문은 사본에 넣지 않고 로컬 스냅샷37(261개: 사용자30/assistant231)에만 보존한다. 원본은 계속 활성 상태이며 최종 의도 감사를 수행한 것은 아니다.
+
+## 63. 2c 후보13 실제 운영 성공과 최종 의도 대조 초안
+
+E/H: Astra envclosure approve/외부 합성 env read2→0·예외/timeout/cached 복원 독립8pass/대상2파일 불변을 직접 읽었다. Claude envclosure도actualOpus5.5/xhigh/context1M·16turn·exit0/is_errorfalse approve다. revision-2 기록3개 실제 읽은 줄·I07/U21–25를 명시하며 원 Site 미게시/빈 cwd 설정 비접근 보장을 정정했다. 당시 운영pending은 그 시점이고 아래 실제 후속으로 갱신한다.
+
+후보13 artifact-final-validation-receipt는 source2c/EXE30검사5.657초·실제 MCP lifespan/TLS·CA/pyd·합성 외부 env challenge·privacy2279/합성3hit0·source346개 exactarchive 결속을 확인했다. 실제 설치receipt는 COM4/policyhash·옛11링크4보존/DB·profile 미접근이다. live03 PID15524의ready/backend8765/UI8766/tunnelready/sharedverified를 확인했다. lifecycle01은nativeStop 뒤 mutex 해제와PID퇴거 사이 harness즉시assert race로 실패했다는root인계이며 원실패는 보존한다. 02receipt는PID퇴거 wait 보완 뒤 정상정지/포트닫힘/durable claimclear/hostedslotinactive→새PID18380 ready·tunnel/sharedverified다. 실제 사용자GUI 시험은false다.
+
+native-plugin-catalog.json은 재희의 연구 크롤러 mcp__codex_apps__app_d49078c741ae/list_news_outlets 실제30곳 반환이다. 이전mcp__local_research_crawler 호출은connected surface 성공이지만 그 호출만으로정확transport를확정하지못하므로실제Plugin증거와구별한다. 재시작후connectedcatalog30도성공이라는root인계다. Pluginmetadata17 cached라사용자Refresh답변대기이며API가Refresh를제공하지않는다고설명했다.
+
+post-transition-archive-content receipt의consistent readonly snapshot은archive_pages/FTS각7599행 전체값SHA가사전backup과완전히일치한다. sourcewrite없음/정상WALmetadata때문에물리filebytes비교안함이다. 기록자는DB본문에접근하지않았다. CI99 exact2c의원로그Windows3148pass43skip4warnings193.70초/Ubuntu3121pass70skip4warnings77.82초와Node11을직접확인했다. STDIOHTTP21/desktop/wheelcleanvenv등양OS전단계성공은rootconnector인계와구별해보존한다.
+
+현재물리2ndPC/실제Windows로그아웃은미시험이다. 기존runtimekey재사용·비참여수동서버는공유참여계약밖이므로절대적전세계한PC보장으로과장하지않는다. 현재C약750MB는root시점관찰,compiler중복13두개추가정리는exactEXE복원검증후별도receipt보존이라는인계다. 고유ZIP/dist/source/log/원문/유효backup은보존한다. 압축의free감소이력은그대로유지한다.
+
+같은기록자가24항목의최신source/계획/지정receipt를실제로읽기전용대조했다. 최종초안은19확인/5부분완료(I07/I17/I19/I21/I23),새확정제품불일치0이다. 부분완료는최신frozen아이콘준비됨/PluginsRefresh사용자답변2개와PRready/마지막인계때문이다. 문서CURRENT/WINDOWS_INSTALL/PLAN의낡은현재상태는FINAL-DOC-01로root에알렸다. 상세는docs/benchmarks/web-app-intent-review-20261206.md와localintent-review.json이다. 이전진행중보고서는로컬before-final-draft사본/TLSrevision-2/ledger에보존했고최신사용자답변전에는완료로승격하지않는다. 공개원문은snapshot39/267개(사용자30/assistant237)로로컬only이며기록자는계속활성상태다.
+
+문서상태 정정 재확인(최종 초안): FINAL-DOC-01 closed: root가 CURRENT_STATE 최신12-07 section·WINDOWS_INSTALL·WINDOWS_MULTI_PC_PLAN·WEB_APP 상태/일반설치 안내를 갱신했고 기록자가 실제 문구를 다시 읽었다. 최신2c/CI99/후보13·실제 native Plugin/정상종료·재실행과 사용자 UI/Refresh 대기를 구별한다. 과거 날짜의 운영 미변경/pending 이력은 역사로 보존한다.
+
+기록3개 최종초안 체크포인트(임시동결): 후보13 중복 정리 공개 receipt를 직접 재독했다. .pkg23,301,623B와PYZ23,270,646B는 retained verified EXE의 suffix/CArchive entry에서 byte-for-byte 복원 검증·SHA·recipe를 보존한 뒤 두 중복만 정리했다. before_free619,315,200→after665,886,720B이며 original_data_or_evidence_deleted=false다. 후보10 PYZ는 여전히 제외한다. root4문서는bbe84fb 문서전용commit이며제품2c의346파일은동일하다는인계다. FINAL-DOC-01은재독후closed다. 19확인/5부분완료초안과기록3개를 tmp/web-app-expansion-20261206/windows-portable/final-intent-snapshot-2c02944-draft/revision-1/manifest.json으로고정하고rootcommit동안tracked3만동결한다. 사용자답변2개는미확인으로보존하며영구종료/작업완료판정이아니다. rootresume후계속갱신한다.
