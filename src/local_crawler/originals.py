@@ -9,8 +9,20 @@ import re
 import tempfile
 import time
 
+from .fs_paths import path_for_io
+
 _EXTENSIONS = {"pdf", "docx", "epub"}
 _HEADERS = {"content-type", "content-length", "etag", "last-modified", "content-disposition"}
+
+
+def _is_link(path: Path) -> bool:
+    path = path_for_io(path)
+    if path.is_symlink():
+        return True
+    try:
+        return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except FileNotFoundError:
+        return False
 
 
 class OriginalStore:
@@ -25,10 +37,11 @@ class OriginalStore:
 
     @staticmethod
     def _publish(path: Path, content: bytes):
-        if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        if _is_link(path) or _is_link(path.parent) or _is_link(path.parent.parent):
             raise OSError("Original store symlink paths are unsupported.")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(prefix=".original-", dir=path.parent)
+        io_path = path_for_io(path)
+        io_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".original-", dir=io_path.parent)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(content)
@@ -39,9 +52,9 @@ class OriginalStore:
             # Hard-link publication is atomic and exclusive even between processes.
             # Replacing an existing digest would violate the immutable-store contract.
             try:
-                os.link(temporary, path)
+                os.link(temporary, io_path)
             except FileExistsError:
-                if path.read_bytes() != content:
+                if io_path.read_bytes() != content:
                     raise OSError("Existing original differs from its content digest.")
         finally:
             Path(temporary).unlink(missing_ok=True)
@@ -63,11 +76,11 @@ class OriginalStore:
         # A new acquisition may have different provenance but the bytes stay immutable.
         encoded = json.dumps(metadata, ensure_ascii=False, allow_nan=False, sort_keys=True).encode("utf-8")
         sidecar = path.with_suffix(path.suffix + ".json")
-        if not sidecar.exists():
+        if not path_for_io(sidecar).exists():
             try:
                 self._publish(sidecar, encoded)
             except OSError:
-                if not sidecar.exists():
+                if not path_for_io(sidecar).exists():
                     raise
         capture = path.with_name(path.name + ".capture-" + hashlib.sha256(encoded).hexdigest() + ".json")
         self._publish(capture, encoded)
@@ -78,10 +91,10 @@ class OriginalStore:
             return None
         path = self._path(original.get("sha256"), original.get("ext"))
         # Never follow payload-supplied paths, suffixes, or filesystem symlinks.
-        if self.root.is_symlink() or path.parent.is_symlink() or path.is_symlink():
+        if _is_link(self.root) or _is_link(path.parent) or _is_link(path):
             return None
         try:
-            content = path.read_bytes()
+            content = path_for_io(path).read_bytes()
         except FileNotFoundError:
             return None
         if type(original.get("size")) is not int or len(content) != original["size"]:
@@ -91,6 +104,6 @@ class OriginalStore:
         return content
 
     def stats(self) -> dict:
-        files = [path for path in self.root.glob("*/*") if path.is_file() and path.suffix[1:] in _EXTENSIONS]
+        files = [path for path in path_for_io(self.root).glob("*/*") if path.is_file() and path.suffix[1:] in _EXTENSIONS]
         return {"count": len(files), "size_bytes": sum(path.stat().st_size for path in files),
                 "automatic_deletion": False}

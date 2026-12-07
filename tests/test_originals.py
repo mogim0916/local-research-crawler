@@ -1,10 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 
 import pytest
 
 from local_crawler.originals import OriginalStore
+from local_crawler.fs_paths import path_for_io
 
 
 def test_original_immutable_content_addressed_and_provenance(tmp_path):
@@ -52,3 +55,44 @@ def test_original_disabled_does_not_write_and_missing_returns_none(tmp_path):
     ref = store.save(b"original", ".pdf", url="https://example.org/a")
     assert ref["stored"] is False and not store.root.exists() and store.read(ref) is None
     assert store.read(ref | {"stored": True}) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended local-drive paths")
+def test_original_store_long_service_version_path(tmp_path):
+    runtime = (tmp_path / ("Runtime-" + "x" * 100) / ("archive-" + "y" * 90) /
+               "versions" / ("v" * 32))
+    Path("\\\\?\\" + str(runtime)).mkdir(parents=True)
+    store = OriginalStore(runtime / "archive.db")
+    assert len(str(store.root)) > 260
+    content = b"synthetic immutable bytes"
+    reference = store.save(content, "pdf", url="file:///C:/unchanged/paper.pdf", fetched_at=1)
+    path = store._path(reference["sha256"], "pdf")
+    io_path = Path("\\\\?\\" + str(path))
+    first_sidecar = io_path.with_suffix(".pdf.json").read_bytes()
+    assert store.read(reference) == content
+    assert store.save(content, "pdf", url="https://example.org/reacquired", fetched_at=2) == reference
+    assert io_path.read_bytes() == content
+    assert io_path.with_suffix(".pdf.json").read_bytes() == first_sidecar
+    assert json.loads(first_sidecar)["url"] == "file:///C:/unchanged/paper.pdf"
+    captures = list(io_path.parent.glob("*.capture-*.json"))
+    assert len(captures) == 2
+    for capture in captures:
+        assert capture.name.endswith(".capture-" + sha256(capture.read_bytes()).hexdigest() + ".json")
+    with pytest.raises(OSError, match="Existing original differs"):
+        store._publish(path, b"different collision bytes")
+    assert io_path.read_bytes() == content
+    changed = store.save(b"new original", "pdf", url="https://example.org/new", fetched_at=3)
+    assert changed["sha256"] != reference["sha256"]
+    assert store.read(changed) == b"new original"
+    assert store.stats() == {"count": 2, "size_bytes": len(content) + len(b"new original"),
+                             "automatic_deletion": False}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows filesystem spelling")
+def test_path_for_io_keeps_existing_extended_unc_and_relative_spelling():
+    ordinary = Path(r"C:\synthetic\archive.db")
+    extended = Path(r"\\?\C:\synthetic\archive.db")
+    assert path_for_io(ordinary) == extended
+    assert path_for_io(extended) == extended
+    for path in (Path(r"\\server\share\archive.db"), Path("relative/archive.db")):
+        assert path_for_io(path) == path

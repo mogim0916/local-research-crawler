@@ -4,7 +4,7 @@
 
 ## 프로그램과 운영
 
-- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 현재 개발 브랜치 `improvement/web-launcher-expansion-20261206`은 PR #7 병합 `ad4287e` 위의 **0.4.0**이며 아직 병합 전이다. 과거 전달 이력은 아래와 Git 이력에서 확인한다.
+- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 후속 자동 공유 개발은 `feature/shared-archive-20261207`의 **0.4.0**이다. 기반 PR #8은 사용자가 병합하며, 마지막 원격 조회의 main은 PR #7 병합 `ad4287e`였다. 과거 전달 이력은 아래와 Git 이력에서 확인한다.
 - 개발 코드와 첫 PC의 관리 서버는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **21개**와 별도 로컬 웹 UI를 제공한다. ChatGPT 연결의 도구 목록 캐시는 Plugins Refresh와 실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
@@ -144,7 +144,9 @@
 - **요청·범위** — 사용자가 PR #8 병합을 맡고, 기존 사용에 영향을 주지 않는 별도 패치를 요청했다. 추가 답변에서 범위를 **다른 PC에서도 같은 보관 자료 사용**으로 확정했다. 브랜치는 `feature/shared-archive-20261207`; [실행 계획](SHARED_ARCHIVE_PLAN.md)을 따른다.
 - **설계·구현** — Claude Opus5.5/xhigh·Autocompact1M가 같은 계획 세션에서 새 범위를 검토했다. 호출01은 지정 턴 수 제한으로 결론 없이 종료(구독 한도 아님), 호출02는 1turn·exit0·is_error=false로 완료했다. GPT-6.1 Sol/High의 보존 계약 확인 뒤 두 이전 방식에 공통인 새 `archive_bundle.py`를 구현했다. 암호화 snapshot/export와 검증/stage만 제공하며 현재 자료에 대한 자동 병합·교체·활성화는 하지 않는다. Windows 긴 DB/취득 파일 경로도 내부 I/O에서 처리하고 공개 URI는 보존한다.
 - **운영·검증** — 설치판·서버·운영 `.env`·DB·원본은 유지한다. 부모 합성 검사에서 새 코어 **53 pass·1 skip(Windows symlink 권한)**, 기존 관련 네 묶음 **125 pass·경고4**, 새 두 파일 Ruff 통과. 초기 FTS 탐색·긴 경로 실패와 수정 후 결과를 `tmp/shared-archive-20261207/root-review/`에 구별해 보존한다. 앱 통합·새 지정 독립 최종 검토·배포·실제 대용량/두 번째 PC는 미완이며 이전 제품의 CI/검토로 새 코어를 승인하지 않는다.
-- **남은 선택** — 공유 저장소로 자동 이어 쓰기와 앱의 자료 묶음 내보내기/가져오기 중 사용 방식 답변을 기다린다. 자동이면 공유 저장 위치·인증 방식도 필요하다. 이 선택은 이전 제품의 추가 화면 확인과 달리 새 기능의 구현 흐름을 정하는 요구사항이다.
+- **자동 통합 진행** — 사용자의 **“자동으로 해줘”** 답변으로 방식 선택은 완료됐다. 기존 owner-private Site에 R2 저장소를 붙이는 경로를 조사하고 Claude 후속 계획을 호출했다(`claude-plan-03/`). native 조회의 소유자1·그룹0·외부0과 서비스 소스 `92fc3e7`의 `d1: DB/r2: null`을 확인했다. 별도 source checkout만 준비했고 아직 R2 binding 생성·게시본 수정·운영 자료 업로드는 하지 않았다. 자동 서비스·앱 통합, 호환성·복구·새 검토와 배포를 이어간다.
+- **통합 코드와 검사 갱신** — 계획03(12turn)·04(1turn)는 Opus5.5/xhigh/1M로 완료됐다. DPAPI 자료 키·분할 암호문·v2 공유 서버·private journal·활성 DB·시작/종료 UI를 연결했다. 부모 첫 전체 **3,516 pass·6 skip·경고7(278.93초)**, Ruff·Node25·21도구 전송·desktop 통과. 추가 hash 취소 보강은 후속 관련 검사로 확인한다. built Worker 로컬 HTTP85회 A→B→A, 8MiB part·DB5표/원본9→12파일 원형 일치·commit 응답 유실 뒤 반납0/재개·active0을 확인했다(`tmp/shared-archive-20261207/local-wire/run-20261207-145726/receipt.json`). 실제 비공개 호스팅은 별도 합성 Site `appgprj_6b164acdc7408191a8d618ec16f117f3`를 준비 중이다. 운영 Site 게시·운영 자료 업로드·설치판 전환은 아직 없으며 fresh Astra/Max·fresh Claude 독립 검토와 배포가 남아 있다. 상세 [계획](SHARED_ARCHIVE_PLAN.md), [사용·복구 안내](AUTOMATIC_ARCHIVE.md).
+- **검토 전 확정 근거** — pending hash 취소·수명주기·Host 관련 부모 **86 pass·1 skip** 후 seed guard 추가22개가 통과했다. 격리 owner-private Site version1/source `d137447`을 게시하고 실제 HTTPS90회/55.782초로 A→B→A·8MiB·실제 commit 응답4회 유실/반납0/복구·최종 active:false/남은 claim0을 확인했다(`local-wire/hosted-run-20261207-150520-999600/receipt.json`). 모두 합성 자료이며 물리 두 번째 PC 시험은 아니다. 새 설치판 selftest의 보관함 왕복도 검사하며 임시 정리의 긴 경로 실패는 `selftest-source*`에 보존한다. 기록 담당 tracked3파일은 fresh 검토용 revision-2로 동결하고 이후 사건은 별도 tmp delta에 누적한다.
 
 ## 다음 작업
 

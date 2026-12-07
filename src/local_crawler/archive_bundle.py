@@ -571,7 +571,8 @@ class _EncryptedWriter(io.RawIOBase):
         return len(data)
 
 
-def _write_zip(encrypted, entries, paths, manifest, password, budget):
+def _write_zip(encrypted, entries, paths, manifest, password, budget, *,
+               compression=zipfile.ZIP_STORED, compresslevel=None):
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     header = _json({"version": 1, "cipher": "AES-256-GCM", "kdf": "PBKDF2-SHA256",
                     "iterations": _ITERATIONS, "salt": salt.hex(), "nonce": nonce.hex()})
@@ -582,7 +583,8 @@ def _write_zip(encrypted, entries, paths, manifest, password, budget):
     with _fs(encrypted).open("xb") as handle:
         handle.write(aad)
         writer = _EncryptedWriter(handle, cipher, budget, encrypted.parent)
-        with zipfile.ZipFile(writer, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        with zipfile.ZipFile(writer, "w", compression=compression,
+                             compresslevel=compresslevel, allowZip64=True) as archive:
             archive.writestr("manifest.json", _json(manifest))
             for name, details in entries.items():
                 digest, size = hashlib.sha256(), 0

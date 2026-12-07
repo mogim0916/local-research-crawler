@@ -118,7 +118,8 @@ def read_state(folder: Path, project_fp: str) -> tuple[dict, bytes] | None:
             return None
         state = json.loads(state_path.read_text(encoding="utf-8"))
         if (not isinstance(state, dict) or state.get("project_fp") != project_fp
-                or state.get("state") not in {"starting", "ready", "stopping", "stopped"}
+                or state.get("state") not in {"starting", "preparing", "ready", "archive_error",
+                                             "archive_pending", "stopping", "stopped"}
                 or type(state.get("pid")) is not int
                 or not isinstance(state.get("instance_id"), str)
                 or len(state["instance_id"]) != 32
@@ -144,7 +145,7 @@ async def native_request(folder: Path, project_fp: str, action: str, *, wait: fl
     deadline = time.monotonic() + wait
     while True:
         saved = read_state(folder, project_fp)
-        if saved and (saved[0]["state"] == "ready"
+        if saved and (saved[0]["state"] in {"ready", "preparing", "archive_error", "archive_pending", "stopping"}
                       or action in {"status", "stop"} and saved[0]["state"] == "starting"):
             state, key = saved
             challenge = nonce()

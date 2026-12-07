@@ -17,7 +17,7 @@ import uvicorn
 from .identity import APP, BackendIdentity, build_id, project_fingerprint, verify_backend
 from .instance import atomic_json, process_created
 from .local_actions import LocalActions
-from .ownership import OwnershipLost, OwnershipUnavailable
+from .ownership import OwnershipAuthenticationRejected, OwnershipBusy, OwnershipLost, OwnershipUnavailable
 from .proxy import OperationProxy, ProxyError
 from .session import Sessions
 from .sockets import reserve_socket
@@ -25,6 +25,21 @@ from .ui_app import create_ui_app
 
 _OWNERSHIP_CHECK_SECONDS = 10
 _SYSTEM_SHUTDOWN_BUDGET = 1.5
+
+
+class _PreparingProxy:
+    """The UI exists before the archive and backend become available."""
+    def __init__(self, host):
+        self.host, self.target = host, None
+
+    async def call(self, operation, body):
+        if self.target is None or self.host.state["state"] != "ready":
+            raise ProxyError("보관함을 준비하거나 저장하고 있습니다. 앱 상태를 확인하세요.", 503)
+        return await self.target.call(operation, body)
+
+    async def aclose(self):
+        if self.target is not None:
+            await self.target.aclose()
 
 
 def notify_background(callback, title, message, logger):
@@ -69,8 +84,16 @@ class DesktopHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, *,
                  ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
                  browser_opener=bounded_browser_open, notify=None, service_factory=None,
-                 startup_timeout=20, managed=None, tunnel=None, connection_action=None):
+                 startup_timeout=20, managed=None, tunnel=None, connection_action=None,
+                 archive_sync=None):
+        from .. import __version__
+        self.version = __version__
         self.settings, self.folder, self.key = settings, folder, control_key
+        self.active_settings = settings
+        self.archive_sync = archive_sync
+        self.archive_error = None
+        self._ui_count = 0
+        self._archive_dismiss = asyncio.Event()
         self.logger, self.redactor = logger, redactor
         self.ui_port = settings.ui_port if ui_port is None else ui_port
         self.backend_port, self.open_mode = backend_port, open_mode
@@ -80,6 +103,8 @@ class DesktopHost:
         self.managed, self.tunnel, self.connection_action = managed, tunnel, connection_action
         if (managed is None) != (tunnel is None):
             raise ValueError("공유 실행 권한과 앱 연결을 함께 준비하세요.")
+        if archive_sync is not None and managed is None:
+            raise ValueError("자동 보관함은 공유 실행 권한과 함께 준비하세요.")
         if not 0 < startup_timeout <= 20:
             raise ValueError("Invalid startup timeout")
         self.startup_timeout = startup_timeout
@@ -101,6 +126,12 @@ class DesktopHost:
 
     def _save_state(self):
         atomic_json(self.folder / "state.json", self.state)
+
+    def _save_archive_state(self):
+        try:
+            self._save_state()
+        except OSError:
+            self.logger.warning("archive_state_write_failed")
 
     def status(self) -> dict:
         verification = (getattr(self.managed.gate, "verification_state", "pending")
@@ -124,6 +155,8 @@ class DesktopHost:
                 "device_label": self.managed.label if self.managed else None,
                 "shared_execution_verification": verification,
                 "connection_transfer_available": self.connection_action is not None,
+                "archive_sync": self.archive_sync.status() if self.archive_sync else None,
+                "archive_error": self.archive_error,
                 "keys_configured": {"openalex": bool(self.settings.openalex_api_key),
                                     "semantic_scholar": bool(self.settings.semantic_scholar_api_key),
                                     "kci": bool(self.settings.kci_api_key),
@@ -136,13 +169,16 @@ class DesktopHost:
             self.system_shutdown = True
         if self.managed:
             self.managed.block()
+        if self.archive_sync:
+            if self.state["state"] in {"preparing", "stopping"} or system_shutdown:
+                self.archive_sync.cancel()
+            if self.state["state"] in {"archive_pending", "archive_error"}:
+                self._archive_dismiss.set()
         self.stop_event.set()
 
     async def _start_backend(self):
-        from .. import __version__
         from ..server import TOOL_NAMES, create_http_app
         from ..service import CrawlerService
-        self.version = __version__
         if self.managed:
             configured = True
         else:
@@ -152,12 +188,12 @@ class DesktopHost:
             except ValueError:
                 configured = False
         port = self.backend_port if configured and self.settings.app_mcp != "off" else 0
-        active = self.settings if configured else replace(self.settings, bearer_token=secrets.token_urlsafe(48))
+        active = self.active_settings if configured else replace(self.active_settings, bearer_token=secrets.token_urlsafe(48))
         if self.managed:
             # This token belongs only to this guarded server and its owned child.
             # Never attach a managed tunnel to an unfenced external backend.
             port = self.backend_port
-            active = replace(self.settings, bearer_token=secrets.token_urlsafe(48))
+            active = replace(self.active_settings, bearer_token=secrets.token_urlsafe(48))
         if not configured:
             # An invalid placeholder is never an authentication credential and
             # must not make every occurrence of a one-letter placeholder fail.
@@ -206,9 +242,23 @@ class DesktopHost:
         self.tasks.append(asyncio.create_task(managed_serve()))
 
     async def _local_action(self, operation, body):
+        if self.archive_sync and operation in {"archive_cancel", "archive_resolve"}:
+            if operation == "archive_cancel":
+                if body:
+                    raise ProxyError("잘못된 취소 요청입니다.", 422)
+                self.archive_sync.cancel()
+                if self.state["state"] != "stopping":
+                    self.shutdown()
+                return {"status": "cancelling"}
+            if set(body) != {"choice"} or body["choice"] not in {"remote", "local"}:
+                raise ProxyError("보관함 선택을 확인하세요.", 422)
+            await self.archive_sync.resolve_conflict(body["choice"])
+            return {"status": "preparing"}
         if operation == "connection_export" and self.connection_action:
             return await self.connection_action(operation, body)
-        action = LocalActions(self.settings, self.folder / "logs")
+        if self.archive_sync and self.state["state"] != "ready" and operation != "open_logs":
+            raise ProxyError("보관함 준비가 끝난 뒤 다시 시도하세요.", 503)
+        action = LocalActions(self.active_settings, self.folder / "logs")
         if operation == "inbox_parse" and self.managed:
             entered = False
             try:
@@ -250,7 +300,210 @@ class DesktopHost:
                     task.cancel()
             await asyncio.gather(startup, stopped, return_exceptions=True)
 
+    async def _open_archive_ui(self):
+        try:
+            ui = reserve_socket(self.ui_port)
+        except OSError:
+            ui = reserve_socket(0)
+            self.banner.append("기본 앱 주소를 사용 중이라 새 주소로 화면을 열었습니다.")
+        self.sockets.append(ui)
+        self.state["ui_port"] = ui.getsockname()[1]
+        self.proxy = _PreparingProxy(self)
+        self._serve(create_ui_app(
+            port=self.state["ui_port"], state=self.state, control_key=self.key,
+            sessions=self.sessions, proxy=self.proxy, get_status=self.status,
+            shutdown=self.shutdown, local_action=self._local_action), ui)
+        self._ui_count = 1
+        deadline = time.monotonic() + self.startup_timeout
+        while not self.servers[0].started:
+            if self.tasks[0].done() or time.monotonic() >= deadline:
+                raise TimeoutError("앱 화면을 준비하지 못했습니다.")
+            await asyncio.sleep(.02)
+        self._save_state()
+        code = self.sessions.issue()
+        self.redactor.add(code)
+        url = f"http://127.0.0.1:{self.state['ui_port']}/?b={code}"
+        self._archive_url = url
+        if self.bootstrap_out:
+            atomic_json(Path(self.bootstrap_out), {"url": url, "instance_id": self.state["instance_id"],
+                                                   "ui_port": self.state["ui_port"], "backend_port": 0})
+        if self.open_mode == "default":
+            if not await asyncio.to_thread(self.browser_opener, url):
+                notify_background(self.notify, "브라우저를 열지 못했습니다",
+                                  "앱 화면을 다음 주소에서 여세요:\n" + url, self.logger)
+
+    async def _run_archive(self):
+        """Keep the control screen available through preparation and publication."""
+        try:
+            self.state["state"] = "preparing"
+            self.backend_connected = False
+            self._save_state()
+            if self.stop_event.is_set():
+                return
+            await self._open_archive_ui()
+            if not await self._until_stop(self.managed.acquire):
+                return
+
+            async def prepare():
+                path = await self.archive_sync.prepare()
+                self.active_settings = replace(self.settings, db_path=path)
+
+            if not await self._until_stop(prepare):
+                return
+            await self.archive_sync.mark_running()
+            if self.stop_event.is_set():
+                return
+            # The potentially large transfer is outside the backend start budget.
+            deadline = time.monotonic() + self.startup_timeout
+            active = await asyncio.wait_for(self._start_backend(), self.startup_timeout)
+            from ..server import TOOL_NAMES
+            identity = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
+            self.proxy.target = OperationProxy(
+                self.state["backend_port"], active.bearer_token, self.redactor, identity=identity,
+                connection_state=lambda value: setattr(self, "backend_connected", value))
+            while True:
+                if self.stop_event.is_set():
+                    return
+                if any(task.done() for task in self.tasks):
+                    raise OSError("앱 서버가 준비 전에 종료됐습니다.")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("앱 준비 시간이 초과됐습니다.")
+                if all(server.started for server in self.servers):
+                    if await verify_backend(self.state["backend_port"], identity):
+                        break
+                await asyncio.sleep(.05)
+            self.backend_connected = True
+            self._save_state()
+            if not await self._connect_tunnel(active):
+                return
+            await self._verify_shared()
+            if self.stop_event.is_set():
+                return
+            self.state["state"] = "ready"
+            self._save_state()
+            if self.bootstrap_out:
+                atomic_json(Path(self.bootstrap_out), {
+                    "url": self._archive_url, "instance_id": self.state["instance_id"],
+                    "ui_port": self.state["ui_port"], "backend_port": self.state["backend_port"]})
+            checked_at = time.monotonic()
+            while not self.stop_event.is_set():
+                if any(task.done() for task in self.tasks) or not self.tunnel.is_running():
+                    raise OSError("앱 연결이 종료됐습니다.")
+                if not self.managed.gate.accepting:
+                    raise OwnershipLost("이 컴퓨터의 실행 권한이 종료됐습니다.")
+                if time.monotonic() - checked_at >= _OWNERSHIP_CHECK_SECONDS:
+                    await self._verify_shared()
+                    checked_at = time.monotonic()
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), .25)
+                except TimeoutError:
+                    pass
+        except OwnershipAuthenticationRejected:
+            # Let the launcher reopen the existing credential-repair flow.
+            self._archive_dismiss.set()
+            raise
+        except Exception as exc:
+            from .archive_sync import ArchiveSyncError
+            self.logger.warning("archive_host_failed type=%s", type(exc).__name__)
+            self.archive_error = (str(exc) if isinstance(exc, (ArchiveSyncError, OwnershipBusy)) else
+                                  "보관함 준비 또는 앱 실행을 완료하지 못했습니다. 기존 자료와 복구 기록은 보존합니다.")
+            self.state["state"] = "archive_error"
+            self._save_archive_state()
+            if self._ui_count and not self.stop_event.is_set():
+                await self.stop_event.wait()
+        finally:
+            if self.system_shutdown:
+                try:
+                    async with asyncio.timeout(_SYSTEM_SHUTDOWN_BUDGET):
+                        await self._cleanup_archive()
+                except TimeoutError:
+                    self.logger.warning("system_shutdown_incomplete_ownership_retained")
+                    for server in self.servers:
+                        server.should_exit = server.force_exit = True
+                    for task in self.tasks:
+                        if not task.done():
+                            task.cancel()
+                    for listener in self.sockets:
+                        listener.close()
+            else:
+                await self._cleanup_archive()
+
+    async def _cleanup_archive(self):
+        self.managed.block()
+        self.state["state"] = "stopping"
+        self._save_archive_state()
+        quiesced = True
+        if self.managed.gate is not None:
+            quiesced = await self.managed.gate.drained(timeout=.25 if self.system_shutdown else 12)
+        try:
+            quiesced = await self.tunnel.stop() and quiesced
+        except Exception:
+            quiesced = False
+        # The UI remains live while all writers and their owned transport stop.
+        for server in self.servers[self._ui_count:]:
+            if self.system_shutdown:
+                server.config.timeout_graceful_shutdown = .2
+            server.should_exit = True
+        try:
+            await asyncio.wait_for(asyncio.gather(
+                *self.tasks[self._ui_count:], return_exceptions=True), 12)
+        except TimeoutError:
+            quiesced = False
+        for resource in (self.proxy, self.owned_service):
+            if resource is not None:
+                try:
+                    await resource.aclose()
+                except Exception:
+                    quiesced = False
+        released = False
+        if quiesced and self.managed.confirmed and not self.system_shutdown:
+            try:
+                await self.archive_sync.finish()
+            except Exception as exc:
+                self.logger.warning("archive_finish_failed type=%s", type(exc).__name__)
+            if self.archive_sync.can_release:
+                try:
+                    released = await self.managed.finish(quiesced=True)
+                except Exception as exc:
+                    self.logger.warning("archive_release_failed type=%s", type(exc).__name__)
+        if not released:
+            try:
+                # Close the client while retaining its durable ownership proof.
+                await self.managed.finish(quiesced=False)
+            except Exception as exc:
+                self.logger.warning("archive_owner_close_failed type=%s", type(exc).__name__)
+        try:
+            await self.archive_sync.aclose()
+        except Exception as exc:
+            self.logger.warning("archive_client_close_failed type=%s", type(exc).__name__)
+        if not released and not self.system_shutdown:
+            self.archive_error = "보관함 저장 또는 실행 권한 반납을 확인하지 못했습니다. 자료와 복구 기록을 보존했습니다."
+            self.state["state"] = "archive_pending"
+            self._save_archive_state()
+            if self._ui_count:
+                await self._archive_dismiss.wait()
+        self.state["state"] = "stopped"
+        self._save_archive_state()
+        if self._ui_count and not self.system_shutdown:
+            # Allow the polling screen to observe the final result before closing.
+            await asyncio.sleep(1)
+        for server in self.servers[:self._ui_count]:
+            server.should_exit = True
+        try:
+            if self._ui_count:
+                await asyncio.wait_for(asyncio.gather(*self.tasks[:self._ui_count], return_exceptions=True), 12)
+        finally:
+            for listener in self.sockets:
+                listener.close()
+            try:
+                (self.folder / "control.key").unlink(missing_ok=True)
+            except OSError:
+                self.logger.warning("stopped_state_cleanup_failed")
+        self.logger.info("host_stopped")
+
     async def run(self):
+        if self.archive_sync is not None:
+            return await self._run_archive()
         try:
             self._save_state()
             self.logger.info("host_starting")

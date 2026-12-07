@@ -3,7 +3,7 @@
   "record_date": "2026-12-06",
   "initial_head": "816db075573e7ccb56173a48201dbc7d74e77500",
   "branch": "improvement/web-launcher-expansion-20261206",
-  "status": "completed_baseline_with_archive_sharing_delta_selection_pending",
+  "status": "completed_baseline_with_automatic_shared_archive_delta_in_progress",
   "role": "지속 기록자; 소스 수정·남은 일 구현 금지. 최종 단계에서 별도 독립 의도부합 검토.",
   "evidence_path_base": "tmp/web-app-expansion-20261206 (docs/, README.md, URL 제외)",
   "provenance_note": "초기에는 부모 전달 사용자 인용·문서에 기반. 이후 read_thread API의 6 turn/사용자13/공개assistant103 발화를 직접 열람·로컬 보존. 추론·시스템·명령·도구 출력은 제외, AGENTS/환경 제공은 API 사용자 발화에 없음. 스냅샷 이후 추가 발화는 후속 누적. E는 지정 요약 직접 열람이며 재실행 아님.",
@@ -1640,10 +1640,10 @@
   ],
   "latest_milestone": "의도감사 완료: 제품2c/후보13/실제 운영·native Plugin·데이터보존·CI99와 두 코드승인을 대조해 새확정 제품불일치0·필수수정없음·납품가능이다. PR8 ready/미병합, CI103 checkpoint73f도success. 수동미확인4범위는 비차단 한계이며 사용자답변대기작업이 아니다.",
   "public_snapshot_counts": {
-    "snapshot": 43,
-    "messages": 282,
-    "users": 33,
-    "assistants": 249
+    "snapshot": 44,
+    "messages": 294,
+    "users": 34,
+    "assistants": 260
   },
   "record_file": "docs/SESSION_RECORD_20261206.md",
   "checklist_file": "docs/SESSION_INTENTS_20261206.json",
@@ -1654,8 +1654,9 @@
   "latest_known_source_head": "2c02944a3af3d8b3553f03a997979c238394d265",
   "tracked_record_freeze": {
     "active": true,
-    "reason": "D01 common-core in-progress checkpoint root commit only",
-    "previous_completed_audit_preserved": true
+    "reason": "D01 final revision2 frozen for commit/fresh independent review",
+    "packet": "tmp/shared-archive-20261207/fresh-review-record-snapshot/revision-2/manifest.json",
+    "new_events_file": "tmp/web-app-expansion-20261206/handoff/D01-after-freeze-20261207.json"
   },
   "claude_resume_instruction": {
     "date": "2026-12-06",
@@ -1884,7 +1885,7 @@
     }
   },
   "recording_snapshot_frozen_for_handoff": false,
-  "latest_repository_head": "6a148ba9926c721abe8f307b10f9a4cc49ac71c5",
+  "latest_repository_head": "7370911b19d23495389c00f377c54d14b09a26e3",
   "recorder_active_instruction": {
     "user_quote_number": 19,
     "text": "Session recorder는 계속 가동해둬. 작업을 끝내고 최종 검토를 맡길거야",
@@ -3622,7 +3623,7 @@
       "id": "D01-CONNECTION-20261207",
       "user_quote": "그럼 PR을 병합할게. 따로 크롤러 사용에 영향을 끼치지 않게 전에 하던 컴퓨터 간 연결을 패치해줄래?",
       "quote_source": "read_thread public userMessage directly matched",
-      "status": "common_core_root_checks_passed_integration_mode_pending",
+      "status": "isolated_hosted_HTTPS_passed_fresh_reviews_and_production_validation_pending",
       "baseline": {
         "product_source": "2c02944a3af3d8b3553f03a997979c238394d265",
         "final_document_commit": "6a148ba9926c721abe8f307b10f9a4cc49ac71c5",
@@ -3639,9 +3640,8 @@
         "현재 크롤러 사용과 앱·자료 보존에 영향을 주지 않는 별도 후속 패치"
       ],
       "unknowns": [
-        "자동공유 저장소 vs 자료묶음 export/import 선택 미정",
-        "자동 선택 시 공유저장 위치 미정",
-        "최종설계·구현·검사·후속PR 미완"
+        "기존 owner-private R2/D1 사용의 최종 자동동기화 설계/보안/검토는 아직 미확정",
+        "R2 실제 provision·코드배포·운영자료upload·앱통합·전체검사·신규PR 미완"
       ],
       "root_handoff": {
         "async_scope_question": 1,
@@ -3650,12 +3650,13 @@
       },
       "recorder_role": "record only; no implementation/tests/Git mutations/operating access",
       "baseline_audit_reopened": false,
-      "recorded_at_utc": "2026-12-07T04:15:24.528Z",
+      "recorded_at_utc": "2026-12-07T06:08:01.141Z",
       "public_snapshot": {
-        "number": 43,
-        "total": 282,
-        "users": 33,
-        "assistants": 249
+        "number": 44,
+        "total": 294,
+        "users": 34,
+        "assistants": 260,
+        "older_item_pages_for_boundary": 2
       },
       "initial_scope_question_resolved": true,
       "scope_selected": {
@@ -3664,16 +3665,13 @@
         "meaning": "새 보관 자료 portability/shared archive 범위",
         "connection_stability_only": false
       },
-      "mechanism_choices_pending": [
-        "자동 공유 저장소(저장 위치 필요)",
-        "앱에서 자료묶음 export/import"
-      ],
+      "mechanism_choices_pending": [],
       "constraints_confirmed": [
         "현재 크롤러 사용·자료 보존",
         "실행 중 SQLite 단순복사·다중PC DB sync 금지",
         "일관된 백업과 원문·서지·FTS 보존 설계"
       ],
-      "next_planning": "Claude common-core plan complete; integration choice pending",
+      "next_planning": "automatic plan03+04 complete; implementation integration in progress",
       "initial_unknowns_preserved": [
         "기존 연결 이전/PC전환 안정화인지 자료공유 확장인지 미정",
         "새 범위/계획/구현/검증/후속PR은 아직 미확정"
@@ -3726,10 +3724,42 @@
           "result_type": "success",
           "global_settings_changed": false,
           "direct_metadata_read": true
+        },
+        {
+          "id": "claude-plan-03",
+          "path": "tmp/shared-archive-20261207/claude-plan-03/",
+          "plan_and_invocation_directly_read": true,
+          "actual_model": "claude-opus-5-5",
+          "effort": "xhigh",
+          "autocompact": "1M",
+          "context": 1000000,
+          "num_turns": 12,
+          "exit_code": 0,
+          "is_error": false,
+          "result_type": "success",
+          "global_settings_changed": false,
+          "same_planner_session": true,
+          "meaning": "planning only"
+        },
+        {
+          "id": "claude-plan-04",
+          "path": "tmp/shared-archive-20261207/claude-plan-04/",
+          "plan_and_invocation_directly_read": true,
+          "actual_model": "claude-opus-5-5",
+          "effort": "xhigh",
+          "autocompact": "1M",
+          "context": 1000000,
+          "num_turns": 1,
+          "exit_code": 0,
+          "is_error": false,
+          "result_type": "success",
+          "global_settings_changed": false,
+          "same_planner_session": true,
+          "meaning": "accept7rootcorrections and conditional plan approval with6requirements, not code approve"
         }
       ],
       "product_code_changed": "new isolated core worker underway; no changes to existing/runtime reported",
-      "mechanism_selection": "pending automatic shared store vs explicit export/import",
+      "mechanism_selection": "automatic confirmed; storage implementation candidate under planning",
       "current_plan": {
         "path": "docs/SHARED_ARCHIVE_PLAN.md",
         "Claude_original": "tmp/shared-archive-20261207/claude-plan-02/plan.md",
@@ -3895,25 +3925,332 @@
         "whole-value digest uses chunk-framed hashing instead of one large base64 JSON; no body content copied into receipt"
       ],
       "record_checkpoint": {
-        "path": "tmp/shared-archive-20261207/pre-commit-record-snapshot/revision-1/",
+        "path": "tmp/shared-archive-20261207/fresh-review-record-snapshot/revision-2/",
         "files": 3,
         "manifest": "manifest.json",
-        "tracked_records_frozen_for_root_commit": true,
-        "baseline_final_audit_unchanged": true,
-        "new_scope_final_audit": false
+        "tracked_frozen_for_commit_and_fresh_review": true,
+        "future_events_file": "tmp/web-app-expansion-20261206/handoff/D01-after-freeze-20261207.json",
+        "baseline_audit_preserved": true,
+        "new_scope_final_audit": false,
+        "supersedes_for_review": "../revision-1/manifest.json retained unchanged"
       },
       "new_scope_gates": {
         "common_core_root_checks": "passed limited synthetic scope",
-        "mode_selection": "pending",
-        "app_integration": "not complete",
-        "whole_product_validation": "not complete",
+        "mode_selection": "automatic confirmed by user",
+        "app_integration": "local86/1skip plus lifecycle22 passed, frozen EXE codec selftest addition pending next root commit",
+        "whole_product_validation": "first integrated suite passed; newest source needs binding",
         "deployment": "not complete",
         "new_PR_ready": "not instructed",
-        "new_final_intent_audit": "not assigned"
+        "new_final_intent_audit": "after fresh reviews and actual tests, not done",
+        "storage_implementation": "planning candidate, not provisioned",
+        "fresh_independent_reviews": "pending commit/fresh reviews",
+        "hosted_verification": "isolated privateSite published+actual90HTTPS success",
+        "production_deployment_seed_install": "not done"
+      },
+      "common_checkpoint_receipt_direct_read": {
+        "path": "tmp/shared-archive-20261207/root-review/common-core-checkpoint.json",
+        "status": "passed_common_core_only",
+        "source_hashes_match_record": true,
+        "XML_bundle": {
+          "tests": 54,
+          "skipped": 1,
+          "failures": 0,
+          "errors": 0,
+          "time": 24.172
+        },
+        "stdout_bundle": {
+          "passed": 53,
+          "skipped": 1,
+          "time": 24.22
+        },
+        "XML_existing": {
+          "tests": 125,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "time": 14.031
+        },
+        "stdout_existing": {
+          "passed": 125,
+          "warnings": 4,
+          "time": 14.09
+        },
+        "scope": "common core only; integration/independent final/physicalsecondPC not complete; operatingfalse/installedappmodifiedfalse"
+      },
+      "PR8_latest_root_readonly_query": {
+        "state": "open",
+        "merged": false,
+        "head": "6a148ba",
+        "root_merged": false,
+        "user_intention_not_completion_proof": true
+      },
+      "in_progress_delivery": {
+        "commit": "7370911b19d23495389c00f377c54d14b09a26e3",
+        "branch": "feature/shared-archive-20261207",
+        "pushed": true,
+        "root_clean_confirmed": true,
+        "frozen3_records_and_core2_hashes_verified": true,
+        "stable_intent_ids": 24,
+        "relative_links_passed": true,
+        "PR8_untouched": true,
+        "installed_app_server_real_data_untouched": true,
+        "new_PR_created": false,
+        "new_scope_complete": false,
+        "mode_question": "pending",
+        "tracked_records_resumed_for_next_new_delta": true
+      },
+      "automatic_mode_selected": {
+        "exact_user_quote": "자동으로 해줘",
+        "public_API_directly_matched": true,
+        "mode": "automatic",
+        "automatic_vs_manual_question_pending": false
+      },
+      "storage_candidate_root_report": {
+        "provider": "existing owner-private Sites project R2 automatic binding provision capability",
+        "project_id": "appgprj_6b14fe731b7c8191a320fd1e0b08948d",
+        "slug": "research-crawler-pc-lock-20261206",
+        "native_project_status": "active/version1/current user owner",
+        "audience": {
+          "owner": 1,
+          "groups": 0,
+          "external": 0,
+          "custom_policy_unchanged": true
+        },
+        "service_access": "presence only checked; raw token not output/file saved; root functions memory only",
+        "existing_D1_shared_slot": "optional automatic sync extension candidate",
+        "new_cloud_account_question": "may be avoidable; Claude plan feasibility preparation",
+        "R2_actually_provisioned": false,
+        "new_code_deployed": false,
+        "operating_archive_uploaded": false,
+        "recorder_native_access": false
+      },
+      "official_storage_guidance_root_report": {
+        "sources": "Sites skill/storage guidance + official R2 ACK docs",
+        "direct_R2_ACK_vs_syncfolder_delay": "root confirmed rationale; not implemented/performance measured",
+        "recorder_external_fetch": false
+      },
+      "automatic_architecture_plan": {
+        "basis": "plan03 as corrected by plan04/root, not original plan03 in isolation",
+        "storage": "existing owner-private Site D1 + R2, encrypted immutable snapshot/pack objects",
+        "parts": "8MiB parts, partSHA checked before R2 put ACK then D1 row; seal and head CAS under current slot",
+        "root7corrections": [
+          "auto snapshot DB DEFLATE, manual core STORED",
+          "no hardlink reuse; keep st_nlink guard, copy+reverify",
+          "archive key stored atomically in same DPAPI blob, not two-record partialwrite",
+          "owner --archive-seed sufficient after automaticrequest; no-library replica stops/releases rather than silently usinglocal",
+          "prior running/publish_pending/conflict/changed state cancellation must not release",
+          "already_committed response must be fenced by current slot",
+          "known_revision release is not proof of clean localstate; ordered client state and failure tests required"
+        ],
+        "six_required_conditions": [
+          "all idempotent success/head/read authorization uses modifying SLOT_OK no-op; stale gen409",
+          "v2 profile only written at seedkey/import; rollback/identity/key preserved",
+          "seed only no library+nonempty configured archive+notreplica; sealedpack reuse journal",
+          "GCMtag before ZIP interpretation, declared DB SHA/CRC/32GiB+disk/cancel/time bounds",
+          "copy originals+hash/exclusive publication; no automaticGC, version disk growth budget",
+          "no release for prior dirty/pending/conflict/startcancel; clean-start release or no-library replica only"
+        ],
+        "retained_limits": [
+          "server cannot prove client local clean/latest upload by revision alone",
+          "nonparticipating CLI/STDIO/scheduled writers are outside managed contract",
+          "offline/forced stop retains owner; no TTL/forceclear",
+          "archive key loss cannot recover remote plaintext",
+          "different lineages not automatically merged",
+          "actual private binary dispatch/D1/R2/seed/secondPC are separate proof stages"
+        ]
+      },
+      "component_worker_checks_root_report": {
+        "profile": {
+          "passed": 122,
+          "skipped": 1
+        },
+        "codec": {
+          "passed": 36,
+          "readonly_control_passed": 1
+        },
+        "common_core": {
+          "passed": 53,
+          "skipped": 1
+        },
+        "remote_client": {
+          "passed": 43
+        },
+        "service": {
+          "Node_passed": 23,
+          "SQL_passed": 12
+        },
+        "OriginalStore_longpath": {
+          "passed": 68
+        },
+        "aggregate_total_not_asserted": true,
+        "not_full_product_suite": true
+      },
+      "integration_work_root_report": {
+        "component_workers_frozen_before_new_integration": true,
+        "root": "ArchiveSync",
+        "workers": [
+          "journal",
+          "ownership",
+          "host/UI",
+          "prepare+CI"
+        ],
+        "status": "in progress"
+      },
+      "platform_preparation_root_report": {
+        "existing_private_site_source_opened": true,
+        "dependencies_installed": 682,
+        "migration0001_generated_only": true,
+        "deployed": false,
+        "R2_provisioned": false,
+        "seeded": false,
+        "uploaded": false,
+        "existing_runtime_changed": false,
+        "recorder_credential_or_operating_access": false
+      },
+      "first_integrated_full_checks": {
+        "log": "tmp/shared-archive-20261207/full-first.log",
+        "XML": "tmp/shared-archive-20261207/full-first.xml",
+        "direct_log_and_XML_read": true,
+        "passed": 3516,
+        "skipped": 6,
+        "warnings": 7,
+        "stdout_seconds": 278.93,
+        "XML_tests": 3522,
+        "XML_seconds": 278.783,
+        "Ruff": "passed root report",
+        "Node": 25,
+        "transports": "21 passed root report",
+        "desktop": "passed root report",
+        "latest_CPU_hash_cancel_seed_guard_tests": "in progress; not covered by this prior full suite unless same source proof later"
+      },
+      "actual_local_wire": {
+        "receipt": "tmp/shared-archive-20261207/local-wire/run-20261207-145726/receipt.json",
+        "directly_read": true,
+        "success": true,
+        "local_only": true,
+        "requests": 85,
+        "duration_seconds": 11.297,
+        "sequence": "synthetic A seed/final→B restore/change/ACKloss/recover/release→A restoreB/release",
+        "five_tables_exact_values": true,
+        "original_file_counts": [
+          9,
+          12
+        ],
+        "eight_MiB_part": true,
+        "real_200_commit_responses_dropped": 4,
+        "pending_preserved_claim_bytes": true,
+        "release_sent_on_ACKloss": false,
+        "final_active": 0,
+        "final_revision": 3,
+        "generation": 4,
+        "worker_stopped": true,
+        "port_closed": true,
+        "source_before_after_hashes_match": true,
+        "limitations": [
+          "loopback Worker only; no Sites platform authentication or deployed storage quota validation",
+          "commit response loss is transport injection after real Worker 200 responses",
+          "two logical synthetic PCs on one Windows host; no browser/UI or operational runtime"
+        ],
+        "not_Sites_hosted_or_physical_second_PC": true
+      },
+      "additional_components_root_report": {
+        "host_passed": 72,
+        "launcher_passed": 94,
+        "latest_CPU_hash_cancel_seed_guard_two_cases": "in progress"
+      },
+      "private_verification_site_root_report": {
+        "id": "appgprj_6b164acdc7408191a8d618ec16f117f3",
+        "separate_from_production": true,
+        "audience": {
+          "owner": 1,
+          "groups": 0,
+          "external": 0
+        },
+        "environment_revision": 1,
+        "secret": "synthetic key digest only; actual value not read/recorded by recorder",
+        "first_source_open_failure": "empty new remote missing manifest",
+        "same_project_setup_fixed": true,
+        "source_opened": true,
+        "dependencies_installed": 682,
+        "packaging_build": "in progress",
+        "published": true,
+        "publication": "native owner-private success",
+        "version": 1,
+        "source_commit": "d137447dfff327603c656d09edee7884c06c9a9c",
+        "synthetic_only": true
+      },
+      "production_preservation_root_report": {
+        "existing_site_source_build": "passed",
+        "R2": "declaration only",
+        "published": false,
+        "seeded": false,
+        "installed": false,
+        "current_runtime_changed": false,
+        "published_version": 1,
+        "published_source_unchanged": "92fc3e7",
+        "automatic_patch_published": false
+      },
+      "documentation_progress": {
+        "path": "docs/AUTOMATIC_ARCHIVE.md",
+        "directly_read": true,
+        "root_reports_plan_updates": true,
+        "meaning": "usage/design documentation, not deployment proof"
+      },
+      "latest_local_followup_root_report": {
+        "integration_final_local": {
+          "passed": 86,
+          "skipped": 1,
+          "warnings": 3,
+          "seconds": 53.32,
+          "components": {
+            "library": 60,
+            "lifecycle": 20,
+            "host": 6
+          }
+        },
+        "lifecycle_seed_guard_extra": {
+          "passed": 22,
+          "additional_cases": 2
+        },
+        "library_cancel": {
+          "passed": 60,
+          "skipped": 1
+        },
+        "root_Event_kwargs": "integrated",
+        "not_new_whole_suite": true
+      },
+      "actual_hosted_https": {
+        "receipt": "tmp/shared-archive-20261207/local-wire/hosted-run-20261207-150520-999600/receipt.json",
+        "directly_read": true,
+        "success": true,
+        "hosted_https": true,
+        "project": "appgprj_6b164acdc7408191a8d618ec16f117f3",
+        "requests": 90,
+        "seconds": 55.782,
+        "initial_revision": 0,
+        "final_revision": 3,
+        "final_active": false,
+        "final_claim_files_absent": true,
+        "source_before_after_hashes_match": true,
+        "sequence": "logicalA→B→A exact5tables/original9→12; real commit ACKloss pending claim maintained release0 then recovery",
+        "eight_MiB_part": true,
+        "limits": [
+          "isolated private test Site only; operational coordinator and research data untouched",
+          "two logical PCs on one Windows host; no browser/UI or physical second PC",
+          "no direct SQL inspection; final ownership is verified through native HTTP status",
+          "ACK loss is injected only after real successful commit responses",
+          "received service token stays in memory; DPAPI profiles contain dummy connection settings"
+        ],
+        "not_production_coordinator_or_operating_data_or_physical_second_PC": true
       }
     }
   ],
   "recorder_availability": "active for new connection delta; previous audit remains complete",
   "current_working_branch": "feature/shared-archive-20261207",
-  "latest_followup_milestone": "공통코어53pass1skip와기존4묶음125pass를각각확인했다. 새코어긴경로수정은닫혔지만앱통합방식선택/전체제품/새독립검토·배포/후속PR/새범위최종감사는미완이다. 이전2c감사완료는유지한다."
+  "latest_followup_milestone": "local86/1skip seedguard22 + isolatedprivateSite90HTTPS success; no production update; fresh review pending",
+  "current_source_context": {
+    "deployed_previous_product": "2c02944a3af3d8b3553f03a997979c238394d265",
+    "D01_base_commit": "7370911b19d23495389c00f377c54d14b09a26e3",
+    "D01_integration_source": "working changes root commit pending; first-suite wire source SHA in receipts"
+  }
 }
