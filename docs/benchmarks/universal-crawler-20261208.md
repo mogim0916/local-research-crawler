@@ -82,3 +82,29 @@ R5 `96227c7`은 삼자 P2의 실제 반례 네 경로를 수정했다. 짧은 �
 같은20질의의 R5 **회귀 재생**은 기본 관련12→10/23, 무관10/모호5 유지였다. 추가 손실2개는 실제 취득·eligible이지만 `strong/phrase_match`→`weak/short_compound_only`로 바뀌어 sections와 unverified 모두0이었다. 개별 사례/정답을 열지 않은 채 `intent-regression-r5-evaluation/AGGREGATE.json`·`LOSS-OUTPUT-TRACE.json`의 기계 관측으로 후속 보완을 계획한다. 호스트 조건은 변화0이다. 이 결과를 새 블라인드 평가나 관련 재현율 개선으로 부르지 않는다.
 
 CI150은 계정 수준 제한으로 양OS 작업 시작0이었다. R5 [CI152](https://github.com/mogim0916/local-research-crawler/actions/runs/48033148350)도 양OS steps/logs가 없으며 새 Linux 통과가 아니다. 운영 설치판21도구·서버·DB·`.env`는 유지한다. 한국어 학술 B1·OCR·자동 번역·전 장르/언어/사이트 의미 품질과 운영 규모는 미해결이다. 보존 실패/개별 판정/동결본·호출·해시 근거는 로컬 `tmp/universal-crawler-20261208/`에 남긴다.
+
+### R6 동결본 — 약한 자료의 정직한 노출
+
+코드 `3749614c526e527412f0fdc8d97cd63e0624d07b`는 지정 Gemini의 R6 상세 계획을 받은 뒤 축A만 적용했다. 약한 문서가 구간 선택에서 빠지면 하드 거부와 구별해 별도 발췌 후보로 노출하고, 이미 구간이 있는 URL은 중복하지 않는다. 후보 우선순위·2개/각1,200자·48KiB 절단과 실제 누락 수량을 보고한다. 확신을 다시 올리는 축B는 채택하지 않았다. 기존 네 P2 수정과 강제 제외·원문·보관·보안을 유지한다. 원 red6건, 개발 중 Counter import/검사 경로 오류, 추가 하니스의 파일명/잘못된 direct-status 가정은 각각 원형을 보존했고 제품 결함과 구별했다.
+
+- 로컬 Windows/Python3.12.16 전체 **5,069pass/8skip/경고6·390.19초**. Ruff·JS 구문, 실제23도구의 STDIO/REST/HTTPMCP·Desktop23·Node25 통과. 관련111개는 전체와 중복이므로 합산하지 않는다. 새 weak 발췌의 실제 saved true/false·원문 구간/SHA/quality·다섯 수량·페이지 상태를 세 전송에서 확인했다.
+- 새 wheel116파일/아이콘과 source/snapshot 일치. **기존 R5 격리venv를 R6 wheel로 갱신**해 의존성 불변/pipcheck·실제 site-packages116·격리 packagedCLI 시작/health23/종료/포트폐쇄·Desktop23을 확인했다. R6 새 venv 생성이라고 부르지 않는다. 운영 `.venv`·설치·서버·DB는 유지했다.
+- 고정18계약18/18(의미18건 `not_assessed`), 기관29의110회 재사용/native0·24과제43구간/40본문SHA/4원본, PDF301/PDF310/EPUB301×fresh/cache/restart9경로의 DB/응답/range/원본/FTS/coverage 불일치0·캐시6회0fetch를 확인했다. 새 weak 누락 경로의 일반 의미 품질을 이 계약으로 인증하지 않는다.
+- 같은20질의의 R5→R6 관련 구간은 두 조건 모두20/20질의 text/URL/range/content+rawSHA가 같다. 기본 related R/I/A는10/10/5, host는12/6/2다. 별도 unverified R/I/A는 기본4/4/6·host1/3/0이고, **새 weak2개만** 직접 조인하면 기본R2/I0, hostR0/I2다. 기본의 추가 관련 손실2개는 unverified에 노출됐으며 related 복귀는0이다. 약한 적격 중 발췌도 없는 문서 수는 두 조건0이었다. `limits`/handoff 합계 다섯 값은 기본14/14/0/2/0, host4/4/0/2/0이며, 이는20질의 합계이고 개별 응답은 최대2조각이다. `sections`와 `unverified` 교집합0이며 합집합을 관련 재현율로 세지 않는다.
+- 마지막 fixed6/full23catalogue 여정은 R5 source의11actualMCP/사용5도구/본문18+qualified metadata1이며, 별도 fresh 판정11/12점·근거19개 관련/unsupported1옵션2주장·범위초과1옵션을 보존한다. R6/실웹/전23기능/Firecrawl 선호의 검증으로 바꾸지 않는다.
+
+동결 source357파일 manifest SHA `c353aae645af489c01a0998b87cca44b27265d0302efa4a3b686ee0451707fd6`, runtime116 별도 map SHA `1c2e9bb15d7dcc1bad88127c540a81b2fd523a433b2a1fd05abd2749f42417fb`, QA19파일 manifest 실제 bytes SHA `4c6f37da343a27b901711dbace083bed3fad4f0ac2604ea39e2cc35898e76a25`다. `review-r6/`, `qa/intent-transport-r6/`, `qa/wheel-intent-r6/`, `qa/wheel-upgrade-r6/`, `evaluation/final-intent-r6/`, `merge-review-verification-r6out/`, `intent-regression-r6-evaluation/`와 기관 `replay-universal-r6-01/`을 따른다. [CI154](https://github.com/mogim0916/local-research-crawler/actions/runs/48037250897)는 양OS steps/logs=null/테스트 시작0이며, 새 Linux 통과가 아니다.
+
+### 같은 R6 코드·QA의 삼자 최종 판정
+
+| 검토자 | 실제 설정·검토 범위 | 코드 판정 | 열린 P1/P2 |
+| --- | --- | --- | --- |
+| Claude Code | Opus5.5/xhigh/Autocompact1M, 같은 대화 재개·Read/Glob/Grep만·17turn·exit0/is_error=false | approve_with_nits | 0/0 |
+| Antigravity Gemini | Neon/xhigh, 주 계획 대화 재개·read_file만·13turn·SUCCESS/exit0 | approve_with_nits | 0/0 |
+| 기록자 직접 인계 Astra | 최초 fresh gpt-6-astra/max/fork-none의 독립 후속, 타현재결론/원계획/개별gold 미열람·격리 검사616pass/경고4·29.92초 | approve | 0/0 |
+
+Astra는 원15호출·실제 UI 후속4힌트·timeout1시도·새 약한 적격 우선순위/2개상한/NFD/중복/0자동저장·실제56,246→45,013bytes 절단과 계수를 확인했다. 실제 소스·scratch357/116·QA19 전후 불일치0·외부 socket/DNS0이며 내부 loopback은 별도213건이다. 자신의 F1~4/UI P2/시도수 지적을 해당 결함 범위에서 닫았다. Claude·Gemini의 현재 판정을 전달하기 전에 Astra의 판정이 고정됐다. Gemini는 계획자 겸 검토자이며 fresh 독립 첫 검토로 세지 않는다. Gemini가 R6에서 언급한 R4 네 지적은 통합 네 항목이며, 원 작성자 수(Claude1/Gemini2/Astra1)와 구별한다.
+
+비차단 의견은 띄어진 짧은 개념쌍의 과신·`정의`/`도`/`만` 휴리스틱·다중 공급자 순위 결합·극단적 마감의 저장 결과 표시·메타데이터 설명/극단적 절단 UI 안내에 남는다. 새 필수 수정은 없으며 승인 후 런타임을 다시 바꾸지 않았다. 전체 의미 목표·Firecrawl 우선 선택·CI/Linux·운영 반영은 미완으로 유지한다. 최종 기록 변경은 문서만이며 검증 런타임과 구별한다.
+
+각 보고서 실제 bytes SHA는 Claude `7274608d39667887c5e4a2744d62df179d1e4da086873dc074f34573436b7dd1`, Gemini `7702e26ac8561a1f15f57a28808fdc6a2ab0e8fb5e2696081cf53284b62700eb`, Astra `0adf282a83573ae1651c397b6f76b6edc5c1129fdc5f3b7a24a44e7224c369c5`다. Astra receipt `570e4a39ab508185bab807847b2bafa375dffd183a0a68a18c05138b1c75fc13`, 부모 최종 packet 감사 `b034a185b7e2fa60869f3e96fd4234c0ea2c205992731e83c2217e0aa5af33da`를 연결한다. 보고서는 `review-r6/{claude,gemini}/review.md`와 `astra-universal-r6/{REPORT.md,INDEPENDENT_REVIEW_RECEIPT.json}`에 원형 보존한다.

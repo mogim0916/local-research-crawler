@@ -4,19 +4,19 @@
 
 ## 2026-12-08 범용 탐구 확장
 
-- **현재는 R15 R6 검증 중이며 최종 승인이 아니다.** 지정 Gemini Neon/xhigh의 읽기 전용 상세 계획을 받아 공급자 순위 보호·의도 단서의 읽기 슬롯 배분, 별도 미확인 발췌, 후속 원문 도구 안내를 구현했다. R4 삼자 검토의 확정 P2 네 결함은 재현 뒤 수정했다. 짧은 한글의 접두 일치는 높은 확신/자동 보관으로 승격하지 않으며, 후속 UI 검색은 의도 네 인자를 보존한다. R5 재생의 추가 관련2문서 누락을 발견해 지정 Gemini 후속 계획의 축A를 적용했다. 구간에서 빠진 약한 적격 자료도 별도 발췌 후보로 노출하며, 상한·응답 절단·마감으로 빠진 수량을 보고한다. [상세 계획](plans/UNIVERSAL_CRAWLER_20261208.md).
+- **후속 패치의 구현·삼자 코드 검토를 마쳤으며, 전체 검색 품질 목표는 부분 달성이다.** 지정 Gemini Neon/xhigh의 읽기 전용 상세 계획 뒤 공급자 순위·의도 단서의 읽기 슬롯 배분, 별도 미확인 발췌, 후속 원문 안내를 구현했다. 짧은 한글의 접두 일치는 높은 확신/자동 보관으로 승격하지 않으며 UI 후속 탐색은 의도 네 인자를 보존한다. R5의 추가 관련2문서 누락은 Gemini 후속 계획의 축A로 보완해 별도 약한 발췌와 실제 생략 수량을 보고한다. [상세 계획](plans/UNIVERSAL_CRAWLER_20261208.md).
 - 개발판 **23도구**의 `research_web`로 장르 무관 검색/직접 URL/임의 사이트→본문 구간·출처·보관을 연결한다. 위키 표/정보상자·JSON-LD/OG·Met 원기록·일반 텍스트·한국어 보조 일치를 지원한다. `context`/`must_include`/`exclude_terms`/`entity_type`, 긍정 설명과 주제 부정 분리, 불확실 자료의 비자동보관·호스트 인용 전 확인을 제공한다. `unverified_excerpts`는 관련 `sections`와 별개이며 미열람 후보/미확인 조각을 관련 근거로 합산하지 않는다.
-- R5 `96227c7` 전체 **5,060pass/8skip/경고6·391.15초**, 23도구 전송·Desktop·Node·wheel/새 venv·고정18계약·기관29재생·병합문서9경로는 통과했다. CI150은 계정 제한으로 양OS 모두 시작하지 못했고 R5 CI152도 steps/logs가 없으며 Linux 새 통과가 아니다. R6 관련285개는 통과했으나 새 전체·정확 소스 전송/패키지·삼자 재검토는 대기다. 마감 뒤 분석 결과를 새로 저장하지 않는다.
-- **의미 품질은 아직 완료로 세지 않는다.** R4 새 합성20질의의 관련 문서는 기준14/23→기본12/23, 무관 문서는14→10이었다. 관련 손실2개는 별도 미확인 발췌로 반환됐으며 관련 재현율 회복이 아니다. 전체23도구의 별도6질의 실제 MCP 여정은11호출·선택본문21개와 명시적 비본문1개, 독립 판정11/12점·근거 범위 초과1건이었다. 작은 합성 시험이며 Firecrawl 비교·전 장르 인증이 아니다. 원 실패와 이전 의미 평가를 보존한다. R5는 같은 자료 재생을 새 블라인드로 부르지 않는다.
+- **R6 코드 `3749614`** 전체 **5,069pass/8skip/경고6·390.19초**, 실제23도구 전송·Desktop·Node25·관련111개·wheel116파일·R5 격리venv의 새wheel 갱신/실제CLI를 통과했다. 새 R6 venv 생성으로 세지 않는다. 고정18계약·기관29재생·병합문서9경로도 통과했다. 같은 source357/runtime116·QA19에서 Claude Opus5.5/xhigh/1M와 Gemini Neon/xhigh는 **approve_with_nits**, 기록자가 직접 인계한 독립 Astra/Max는 **approve**이며 열린 P1/P2=0이다. Astra는 관련616개와 별도 합성 입력을 실행했고 C/G는 명령 실행 없는 읽기 전용이다. CI154는 양OS steps/logs가 없으며 Linux 새 통과가 아니다. CI150의 계정 수준 제한 원인은 별도 확인했다.
+- **의미 품질은 아직 완료로 세지 않는다.** 같은 합성20질의의 기본 관련 문서는 기준14/23→R4 12/23→R5/R6 10/23이며 무관 문서는14→10이다. R6는 R5 추가 손실2개를 별도 약한 발췌로 노출했고 관련 구간 복귀는0이다. 새 약한 발췌2개는 기본 조건에서 관련2·호스트 조건에서 무관2였으므로 의미 정확성 회복으로 부르지 않는다. 마지막 전체23도구/고정6질의 AI 여정은 R5의11호출·선택본문18/비본문1·독립11/12점·범위 초과1옵션/unsupported2주장이며 R6 호스트 증거가 아니다. 작은 합성 재생이며 Firecrawl 비교·전 장르 인증이 아니다. 원 실패와 이전 판정·개별 미공개 입력/정답을 보존한다.
 - 직전 R3b의 고정18 원문 계약은18/18·기관29 원문 재사용은110회, 의미 판정은 `not_assessed`다. 이는 R4 통과가 아니다. 앞선 일본어 문자 판정 실패·전체/CI 실패·의미 평가·삼자 수정 요청도 보존한다. [검증 기록](benchmarks/universal-crawler-20261208.md), [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/universal-crawler-20261208/`를 따른다.
-- [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 **draft**다. 운영 설치판/서버 **21도구**, `.env`·DB·터널·Plugins Refresh는 변경하지 않았다. 한국어 학술 순위 B1·자동 번역·OCR·전 사이트/전 장르 품질 인증은 미해결이며, `.bin`/HWPX 공유에는 참여 PC의 새 버전이 필요하다.
+- [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 **draft**다. 삼자 승인과 전체 목표/원격CI 미완을 구별한다. 비차단 한계는 떨어진 짧은 개념쌍의 오의미 과신, 제한된 조사/불용어, 극단적 마감의 저장 결과 표시·응답 절단 안내 등이다. 운영 설치판/서버 **21도구**, `.env`·DB·터널·Plugins Refresh는 변경하지 않았다. 한국어 학술 순위 B1·자동 번역·OCR·전 사이트/전 장르 품질 인증은 미해결이며, `.bin`/HWPX 공유에는 참여 PC의 새 버전이 필요하다.
 
 ## 2026-12-08 기관·한국 입학 자료 후속
 
 - PR #10 위의 `feature/institutional-site-coverage-20261208`에서 문서·정책·입학 프로필23개, 선택형 웹 분류3개, 한글 문서 부분 일치/입학 별칭, 안전한 첨부·PDF.js·HTML 이동, 제한 HWPX·공개 Apple DocC·Google Markdown을 구현했다. 학술 순위와 운영 설치판/서버21도구는 갱신하지 않았다.
 - [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. R3 기반 `6b3e02c`는 전체4,339pass/7skip·전송/desktop22 및 [CI136](https://github.com/mogim0916/local-research-crawler/actions/runs/47984883974)의 Windows4,303pass/43skip·Ubuntu4,224pass/122skip를 통과했다. 이는 새 범용 코드의 검사 결과가 아니다.
 - NVIDIA·어디가 자동 본문 요청은0회다. 고려대 표본 PDF/아주대 HWPX 암호화와 KAIST JS 의존 모집요강은 미지원/제한으로 유지한다. 학년도·전형·최신판·예측 정확성은 인증하지 않는다. 한국어 학술 관련도 회복도 별도 미해결이다.
-- [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 draft다. 최종 삼자 승인·CI 연결은 진행 중이며 [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
+- [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 draft다. 최종 삼자 코드 검토는 상단 R6에 포함해 완료했으며 CI154는 실행 단계가 없다. [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
 - R1 `98c6c6f`의 [CI132](https://github.com/mogim0916/local-research-crawler/actions/runs/47974316596)는 양OS 통과했으나 삼자 첫 검토는 모두 수정 요청이었다. R2 `59f1df8`의 [CI134](https://github.com/mogim0916/local-research-crawler/actions/runs/47981052379)는 Ubuntu4,199pass/122skip, Windows4,277pass/43skip/ZIP64호환1fail였다. R3에서 검증된 ZIP64 확장 읽기 view, 인라인 HTML 표 오인, 응답의 필수 품질/학년도 관찰 보존, 입학 복합 질의를 수정했다. 이전 검사·CI를 R3 통과로 사용하지 않는다.
 
 ## 프로그램과 운영
