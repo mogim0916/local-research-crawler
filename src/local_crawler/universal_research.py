@@ -406,7 +406,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                           and not (row["url"] in seen or seen.add(row["url"]))]
             ranked = direct is None and not (entry or {}).get("access_policy") == "metadata_only"
             if ranked:
-                candidates, _ = rank_web_candidates(candidates, plan)
+                candidates, _ = rank_web_candidates(candidates, plan, use_provider_prior=(mode == "web_discovery"))
             preliminary = intent_diagnostics(plan, candidates, [])
             page_limit = min(max_pages, 2) if preliminary["clarification_needed"] else max_pages
             targets = candidates
@@ -425,12 +425,16 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 row.setdefault("provider_rank", index)
                 row.setdefault("selection_reason", "selected_hybrid" if id(row) in selected_ids else "not_read_page_limit")
             for row in targets[:page_limit]:
-                await read_candidate(row)
                 attempts += 1
+                await read_candidate(row)
             if len(candidates) > attempts and attempts >= page_limit:
                 budget.limits.append("page_selection_limit")
     except TimeoutError:
         budget.limits.append("total_timeout")
+        for row in candidates:
+            if (row.get("read_attempted") and not row.get("fetched")
+                    and not any(failure["url"] == row["url"] for failure in failed)):
+                failed.append({"url": row["url"], "status": "total_timeout", "stage": "read"})
 
     pages, loaded, rejected, alignments, unverified = [], [], [], [], []
     precomputed = {}
@@ -560,7 +564,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if not pages and candidates:
         if failed_urls and all(row["status"] == "metadata_only" for row in failed_urls):
             status = "metadata_only"
-        elif not failed_urls:
+        elif not failed_urls and "total_timeout" not in budget.limits:
             status = "no_aligned_candidates" if direct is None else "metadata_only"
     if not sections and rejected and direct is None:
         status = "no_aligned_candidates"

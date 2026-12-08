@@ -142,7 +142,8 @@ def test_nonadjacent_cooccurrence_is_weaker_than_a_body_phrase():
     plan = build_query_plan("사회 운동")
     weak = evaluate_document_alignment(page("상호작용 안내", "사회적 교류를 설명한다. " + "기록 " * 80 + "운동으로 몸을 움직인다."), plan)
     strong = evaluate_document_alignment(page("기록", "사회 운동의 전개를 설명한다."), plan)
-    assert weak["level"] == "weak" and weak["reason"] == "weak_nonadjacent_context"
+    assert weak["level"] == "weak" and weak["reason"] == "short_compound_only"
+    assert weak["weak_short_terms"] == ["사회"]
     assert strong["score"] > weak["score"]
 
 

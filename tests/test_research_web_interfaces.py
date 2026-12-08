@@ -557,12 +557,13 @@ assert.ok(refinement.map(e=>e.textContent||"").join("\n").includes(malicious));
 context.render({status:"ok",sections:[],intent_diagnostics:{caller_handoff:{verification_required:true}}},"query_docs",{});
 assert.ok(flatten(el("results")).some(e=>String(e.textContent||"").includes("자동 진단만으로 의미를 확인한 것은 아니에요")));
 const digest="a".repeat(64);
+const followupHints={context:"game mythology",must_include:["Elden Ring","myth"],exclude_terms:["exercise equipment"],entity_type:"game"};
 context.render({status:"partial",query:"Elden Ring",sections:[{text:"CONFIRMED_SOURCE_SECTION",url:"https://culture.example/related"}],
  unverified_excerpts:[
   {url:"https://culture.example/unsaved",title:malicious,text:"UNVERIFIED_UNSAVED "+malicious,char_range:[0,33],content_sha256:digest,archive_saved:false,reason:"partial_term_only",support_level:"unverified_lexical_gap",semantic_truth_verified:false},
   {url:"https://culture.example/saved",title:"Saved source fragment",text:"UNVERIFIED_SAVED",char_range:[20,40],content_sha256:digest,archive_saved:true,reason:"metadata_only_match",support_level:"unverified_lexical_gap",semantic_truth_verified:false},
   {url:"https://culture.example/hard-conflict",text:"HARD_CONFLICT_SHOULD_NOT_RENDER",reason:"topical_denial_conflict",archive_saved:false}],
- intent_diagnostics:{caller_handoff:{verification_required:true,unread_candidates_count:3,unverified_excerpts_count:2,suggested_next_tools:["scrape_url","query_docs","read_archive"]}}},"research_web",{query:"Elden Ring"});
+ intent_diagnostics:{caller_handoff:{verification_required:true,unread_candidates_count:3,unverified_excerpts_count:2,suggested_next_tools:["scrape_url","query_docs","read_archive"]}}},"research_web",{query:"Elden Ring",...followupHints,sources:["met"],category:"technology",domains:["culture.example"]});
 const tree=flatten(el("results"));const fragmentBox=tree.find(e=>e.className==="unverified-excerpts");
 assert.ok(fragmentBox);assert.equal(fragmentBox.open,undefined);const fragments=flatten(fragmentBox);const fragmentText=fragments.map(e=>e.textContent||"").join("\n");
 assert.ok(fragmentText.includes("어휘 근거 미확인"));assert.ok(fragmentText.includes("추가로 확인하기 전에는 인용하지 마세요"));
@@ -573,8 +574,12 @@ assert.ok(!fragments.some(e=>String(e.className||"").includes("section-card")));
 const savedCard=fragmentBox.children.find(e=>e.tag==="article"&&flatten(e).some(c=>c.textContent==="Saved source fragment"));
 const follow=flatten(savedCard).find(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기");follow.handlers.click();
 assert.equal(calls.at(-1).op,"read_archive");assert.equal(calls.at(-1).args.url,"https://culture.example/saved");assert.equal(calls.at(-1).args.offset,40);
+assert.deepEqual(Object.keys(calls.at(-1).args).sort(),["offset","url"]);
 const read=fragments.find(e=>e.tag==="button"&&e.textContent==="원문 더 읽고 확인");read.handlers.click();assert.equal(calls.at(-1).op,"scrape_url");
+assert.deepEqual(Object.keys(calls.at(-1).args),["url"]);
 const deepen=fragments.find(e=>e.tag==="button"&&e.textContent==="이 사이트에서 더 찾기");deepen.handlers.click();assert.equal(calls.at(-1).op,"query_docs");assert.equal(calls.at(-1).args.query,"Elden Ring");
+assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args)),{query:"Elden Ring",root_url:"https://culture.example/",...followupHints});
+assert.notEqual(calls.at(-1).args.must_include,followupHints.must_include);assert.notEqual(calls.at(-1).args.exclude_terms,followupHints.exclude_terms);
 context.render({status:"partial",sections:[],unverified_excerpts:[{url:"javascript:alert(1)",title:malicious,text:malicious,reason:"metadata_only_match"}]},"research_web",{});
 const unknown=flatten(el("results"));assert.ok(unknown.some(e=>String(e.textContent||"").includes("보관 여부를 확인하지 못했어요")));assert.ok(!unknown.some(e=>e.tag==="a"||e.tag==="button"));
 assert.equal(vm.runInContext("activePane",context),"web");
@@ -627,6 +632,123 @@ el("web-form").handlers.submit({preventDefault(){}});console.log(JSON.stringify(
     calls = json.loads(result.stdout)
     assert len(calls) == 1 and calls[0]["operation"] == "research_web"
     return calls[0]["args"]
+
+
+def real_docs_followup_payload(tmp_path, action, source_args, saved):
+    """Click shipped follow-up actions; retain their exact payload for the real backend."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the frontend/backend follow-up contract")
+    harness = tmp_path / "docs-followup.cjs"
+    harness.write_text(r'''
+const fs=require("node:fs"),vm=require("node:vm"),assert=require("node:assert/strict");
+class Element {
+ constructor(tag="div"){this.tag=tag;this.children=[];this.value="";this.checked=false;this.handlers={};this.classList={toggle(){}};}
+ append(...e){this.children.push(...e);}replaceChildren(){this.children=[];}
+ addEventListener(name,fn){this.handlers[name]=fn;}querySelectorAll(){return [];}setAttribute(){}focus(){}scrollIntoView(){}
+ set innerHTML(_){throw Error("unsafe HTML sink");}set outerHTML(_){throw Error("unsafe HTML sink");}
+}
+const ids={},el=id=>ids[id]??=new Element(),input=JSON.parse(process.argv[3]);
+const args=input.args,before=JSON.stringify(args);
+for(const [key,value] of Object.entries({"docs-query":args.query,"docs-root":"https://culture.example/",
+ "docs-context":args.context,"docs-must-include":args.must_include.join("\n"),
+ "docs-exclude-terms":args.exclude_terms.join("\n"),"docs-entity-type":args.entity_type}))el(key).value=value;
+const context={document:{getElementById:el,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]},
+ URL,Blob,console,setTimeout,clearTimeout,location:{href:"http://127.0.0.1:8766/"},history:{replaceState(){}},
+ sessionStorage:{getItem:()=>"synthetic-session",setItem(){},removeItem(){}},fetch:async()=>({ok:true,json:async()=>({status:"ready"})})};
+vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[2],"utf8"),context);
+const calls=[];context.run=(operation,args)=>calls.push({operation,args});
+const flatten=e=>[e,...(e.children||[]).flatMap(flatten)];
+let label;
+if(input.action==="unverified"){
+ context.render({status:"partial",sections:[],unverified_excerpts:[{url:"https://culture.example/article",title:"<img src=x onerror=alert(1)>",
+  text:"Unverified source fragment",reason:"partial_term_only",archive_saved:input.saved,char_range:[0,12]}]},"research_web",args);
+ label="이 사이트에서 더 찾기";
+}else if(input.action==="mapped_page"){
+ context.render({entries:[{url:"https://culture.example/article",title:"Mapped source"}]},"map_docs",{});
+ label="이 문서에서 질문 찾기";
+}else{
+ context.render({sites:[{id:"ui-profile",scopes:["https://culture.example/"],title:"Registered source"}]},"map_docs",{});
+ label="이 문서 범위 선택";
+}
+const buttons=flatten(el("results"));buttons.find(e=>e.tag==="button"&&e.textContent===label).handlers.click();
+if(input.action==="selected_profile")el("docs-form").handlers.submit({preventDefault(){}});
+assert.equal(JSON.stringify(args),before,"A follow-up must not mutate original hint arrays");
+assert.equal(calls.length,1);assert.equal(calls[0].operation,"query_docs");console.log(JSON.stringify(calls[0]));
+''', encoding="utf-8")
+    app = Path(server.__file__).parent / "desktop/static/app.js"
+    result = subprocess.run([node, str(harness), str(app), json.dumps({"action": action,
+        "args": source_args, "saved": saved})], capture_output=True, text=True, encoding="utf-8", check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)["args"]
+
+
+@pytest.mark.parametrize("action,saved", [("unverified", False), ("unverified", True),
+                                        ("mapped_page", False), ("selected_profile", False)])
+def test_actual_ui_docs_followup_preserves_all_intent_hints_without_source_writes(
+    tmp_path, settings, monkeypatch, action, saved
+):
+    from local_crawler.devdocs import DevDocs
+
+    hints = {"context": "game mythology", "must_include": ["Elden Ring", "myth"],
+             "exclude_terms": ["exercise equipment", "weight lifting"], "entity_type": "game"}
+    original = {"query": "Elden Ring", **hints, "sources": ["met"], "category": "technology",
+                "domains": ["culture.example"], "language": "en", "max_pages": 1,
+                "save_to_archive": saved, "include_candidates": True}
+    payload = real_docs_followup_payload(tmp_path, action, original, saved)
+    assert set(payload) <= {"query", "root_url", "site", "urls", *hints}
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    service.devdocs.registry = [{"id": "ui-profile", "scopes": ["https://culture.example/"]}]
+    markdown = "# Elden Ring game mythology\n\nElden Ring is a game with myth and mythology. The game narrative explains its fictional world.\n"
+    digest = hashlib.sha256(markdown.encode()).hexdigest()
+    service.archive.save({"url": URL, "final_url": URL, "title": "Elden Ring game mythology",
+        "markdown": markdown, "engine": "synthetic-interface-fixture", "warnings": [], "resources": [],
+        "quality": {"body_usable": True}, "devdocs": {"representation": "markdown-original",
+        "retrieved_at": datetime.now(UTC).isoformat(), "content_sha256": digest, "raw_sha256": digest,
+        "anchors": {}, "version_label": {"kind": "unknown", "value": None, "alias": False}}})
+    captured = service.archive.get(URL, 3600)
+    mapping_calls, writes = [], []
+
+    def forbidden_write(*_args, **_kwargs):
+        writes.append(True)
+        raise AssertionError("A cached follow-up must not rewrite source text or original bytes")
+
+    monkeypatch.setattr(service.archive, "save", forbidden_write)
+    monkeypatch.setattr(service, "_save_capture", forbidden_write)
+    monkeypatch.setattr(service.originals, "save", forbidden_write)
+
+    async def mapping(_reader, entry, root, scopes, ttl_hours, query=""):
+        mapping_calls.append({"site": (entry or {}).get("id"), "root": root, "query": query})
+        return {"entries": [{"url": URL, "title": "Elden Ring game mythology"}], "truncated": False,
+                "discovery": {"requests": 0, "errors": [], "limits_reached": []}}
+
+    monkeypatch.setattr(DevDocs, "_mapping", mapping)
+    with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+        assert client.post("/api/docs/query", json=payload).status_code == 401
+        assert client.post("/api/docs/query", json=payload,
+                           headers=AUTH | {"Origin": "https://untrusted.example"}).status_code == 403
+        assert not mapping_calls
+        response = client.post("/api/docs/query", json=payload, headers=AUTH)
+        assert response.status_code == 200, response.text
+        found = response.json()
+    plan = found["intent_diagnostics"]["query_plan"]
+    assert {key: payload.get(key) for key in hints} == hints
+    assert plan["context_terms"] == ["game", "mythology"]
+    assert {key: plan[key] for key in ("must_include", "exclude_terms", "entity_type")} == {
+        key: hints[key] for key in ("must_include", "exclude_terms", "entity_type")}
+    assert found["sections"]
+    for section in found["sections"]:
+        assert section["content_sha256"] == digest
+        assert markdown[slice(*section["char_range"])] == section["text"]
+    assert not writes and service.archive.get(URL, 3600) == captured
+    if action == "mapped_page":
+        assert mapping_calls == [] and payload["urls"] == [URL]
+    else:
+        assert len(mapping_calls) == 1
+        if action == "selected_profile":
+            assert payload["site"] == "ui-profile" and "root_url" not in payload
+        else:
+            assert payload["root_url"] == "https://culture.example/" and "urls" not in payload
 
 
 @pytest.mark.parametrize("mode,overrides,providers", [

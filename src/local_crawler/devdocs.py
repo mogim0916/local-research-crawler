@@ -1327,7 +1327,7 @@ class DevDocs:
                     candidates = mapped["entries"]
                     candidates = rank_candidates(candidates, query + (" 모집안내" if admission_alias else ""))
                     if enforce:
-                        candidates, _ = rank_web_candidates(candidates, plan)
+                        candidates, _ = rank_web_candidates(candidates, plan, use_provider_prior=False)
                 targets = [row for row in candidates if not enforce or urls is not None
                            or row.get("intent_alignment", {}).get("eligible", True)]
                 for candidate in targets[:max_pages]:
