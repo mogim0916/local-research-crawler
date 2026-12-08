@@ -44,7 +44,7 @@ _MAX_ROW = 256 * _CHUNK
 _FAILURE = "Invalid archive bundle or password."
 _HEX = re.compile(r"[0-9a-f]{64}")
 _ORIGINAL = re.compile(
-    r"originals/([0-9a-f]{2})/([0-9a-f]{64})\.(pdf|docx|epub|hwpx)"
+    r"originals/([0-9a-f]{2})/([0-9a-f]{64})\.(pdf|docx|epub|hwpx|bin)"
     r"(?:\.json|\.capture-([0-9a-f]{64})\.json)?"
 )
 _ORIGINAL_TEMP = re.compile(r"originals/[0-9a-f]{2}/\.original-[a-z0-9_]{8}")
@@ -450,7 +450,7 @@ def _references(payload, references, invalid):
             if "sha256" in value and "ext" in value:
                 sha, ext, size = value.get("sha256"), value.get("ext"), value.get("size")
                 if (isinstance(sha, str) and _HEX.fullmatch(sha)
-                        and ext in ("pdf", "docx", "epub", "hwpx") and type(size) is int and size >= 0):
+                        and ext in ("pdf", "docx", "epub", "hwpx", "bin") and type(size) is int and size >= 0):
                     if value.get("stored") is True:
                         references.add((f"originals/{sha[:2]}/{sha}.{ext}", size))
                 else:

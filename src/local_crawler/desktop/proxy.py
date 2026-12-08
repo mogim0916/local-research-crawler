@@ -19,6 +19,7 @@ _OPERATIONS = {
     "resolve_paper": ("/api/literature/resolve", "ResolveInput", 60),
     "read_paper": ("/api/literature/read", "ReadPaperInput", 180),
     "search_web": ("/api/web/search", "WebInput", 90),
+    "research_web": ("/api/web/research", "ResearchWebInput", 180),
     "search_filings": ("/api/filings/search", "FilingsInput", 90),
     "search_public_documents": ("/api/public-documents/search", "PublicDocumentsInput", 90),
     "search_primary_sources": ("/api/primary-sources/search", "PrimarySourcesInput", 90),

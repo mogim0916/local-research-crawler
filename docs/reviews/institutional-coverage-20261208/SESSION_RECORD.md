@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 세션 기록 — 2026-12-08
 
-상태: **R2 삼자 request_changes·CI134 Windows1fail 뒤 R3 수정·소스 동결, 전체QA/새패킷 대기.** R3 docs188pass/HWPX84pass·소유SHA는확인했으나새전체/정확CI/후속검토완료는아니다. R1/R2고정소스·판정·실패·반례·원snapshot은보존한다. 전체사이트·현재입시적용성은인증하지않았다.
+상태: **범용 V1은 전체4626pass/8skip·실23도구전송/desktop·wheel113 일치의 WIP 체크포인트다. 새 R15 의도·다의어 집중 계획/구현/QA 전에는 최종 승인하지 않는다.** 사용자경험과현재합성재현을구별하고기존기관/한국어/원문/운영보존을유지한다. fresh범용Astra는아직생성하지않았으며최종삼자검토는R15전략통합뒤진행한다.
 
 ## 요청과 역할
 
@@ -108,8 +108,60 @@ Claude Code Opus 5.5 / xhigh / Autocompact 1M를 읽기 전용 계획·통합 �
 
 | E61 | R3 부모 source 동결·commit용 기록 HOLD | 부모요청·저장수행 | docs893dcce3/HWPX5405b440고정·새전체/replay29+추가3/native0·전송/desktop/wheel/QA는`qa/r3`에서진행중. 188/84좁은검증과전체최종을구별. CI병렬용commit을위해소유3md현상태저장후HOLD,부모새고정hash/패킷신호전AstraR3호출금지. CURRENT/benchmark는부모소유. |
 
+| E62 | R3 core 체크포인트·원반례 재사용 확인 | manifest/328+126SHA·로그/receipt 직접 확인 | 정확6b3e02cdb8ba37efde3d1f39e2f2e5993bb7e30a·r3snapshot·manifestSHA c196e60b…17932,source328 snapshot/작업트리와QA126SHA불일치0. 전체4339pass/7skip/경고6/355.57초·Ruff/Node25/전송22/desktop22·107runtimewheelSHA1cce3d9c…bf50f확인. `r3-docs/receipt.json`/originalclosure에서Astra원literal/escaped각Restrictions1절·동일HWPX5URL→4sections/5pages/47408B/partial·전반환절limited/full_textfalse/원warnings/offset·저장완전본문5보존. E60KeyError는qualitywarnings위치에대한검사가정오류였고원형전체비교로바꿨다는receipt원인확인. 아직최종코드판정아님. |
+| E63 | 사용자 전방향 범용 확장·목적·계획역할 변경 | 실제전달request.md 원문 직접 확인 | 아래원문추가. 기존요청취소가아닌확장으로R13/R14추가. 이미PR11draft생성사실을보존·계속draft/추가PR·ready·merge/운영갱신미수행은부모보고. 새별도승인관문을요구한것으로해석하지않음. 게임/서브컬처/대중문화·예술·역사와학술/기관의차이를존중하며카테고리등록만으로전방향완료라부르지않음. |
+| E64 | 새 범위 Gemini 상세 주계획 실제 시작 | request/invocation/actual init 직접 확인 | `universal-plan-r1`:04:18:30Z·같은a960conversation actualgemini-4-neon-xhigh/xhigh·read_fileonly허용·별도universal-plan snapshot/commit6b3e02c·MANIFEST SHA08d1fef9…06bda확인·global변경false. 새범위는Claude옛계획대신Gemini주계획,개발root·아직계획완료/새구현/승인아님. 새상세계획뒤개발,최종삼자검토는새범위통합후로연기·AstraR3미호출. 기관coreCI136Ubuntu성공/Windows대기는부모보고로구분. |
+| E65 | R3 추가복합질의는 사후 어휘회귀 | receipt/실제top2 직접 확인 | `replay-r3-final-01`고정29/24·110reuse/새0와별도 `replay-r3-multiterm-01`3질의/3nonempty·1reuse/새0은부모보고+대표query직접열람. 실제top2는표지+Page16지역균형제목,표지+Page76연락처,표지+Page64양식이었다. 단어일치본문이gate로전부탈락하지않음을보일뿐최선답/의미관련도/입시적용성통과로세지않음. MMU2024/2027·연세2027/2028관찰list복구도응답계약과품질인증구별. |
+
+| E66 | 기관 core 정확CI136 양OS 전단계 성공 | jobs/실로그 직접 확인 | `qa/r3/ci136-*`:정확6b3e02c·양OS17단계completed/success·실패/skip단계0. Ubuntu4224pass/122testskip/경고6/146.71초,실제WindowsPython3.12.10 4303pass/43testskip/경고6/311.90초·Node25/전송22/desktop/wheel/cleanvenv성공. CI134ZIP64원실패의실제구런타임검증을새근거로확인·oldmodule시험과구별. 기관core만검증하며Gemini계획중/미구현새범용기능의성공으로전용하지않음. 범용정찰6검색의오류/빈domain결과관찰은부모보고·전방향지원성공아님. |
+
+| E67 | 새 범용 목표의 첫 독립검토 인계 규칙 | 부모명시지시·미호출 | 실제범용구현/새동결뒤기록자가fresh `gpt-6-astra/max/forknone`(예universal_independent_r1)을직접생성한다. 옛R1/R2통합문맥이있는자식의재사용보다새목표첫독립성을우선. 첫중립입력은R01~14/실제구현/고정소스/QA만·Gemini새주계획내용/다른범용첫검토결론/전체실시간기록제외. Claude기존지정Opus/1M와GeminiNeon통합검토는유지. 지금은계획진행중이라새agent생성0·부모ready/freeze신호대기. |
+
+| E68 | Gemini 새 범위 상세 주계획 완료 | invocation 완료/plan 구조 직접 확인 | `universal-plan-r1/plan.md` 8절의API/자료원·언어·에이전트/소유권/평가/완료구조확인. actualgemini-4-neon-xhigh/xhigh·read_fileonly·4턴·SUCCESS/exit0. 시작04:18:30.079216→종료04:25:31.830282벽시계421.751066초,provider duration4987.829는이번wall아님·누적형의정확의미미확정. 새research_web/23도구·범용roots/wiki/infobox/JSONLD·한글NFC/spacing·조건부Wikimedia/primarysource·전계층·통제toolchoice/e2e등은계획후보이며아직제품구현/승인아님. root채택상세계획파일작성후독립helper부터착수·구체gap후속계획은부모예정. 첫범용Astra에는이계획내용전달금지유지. |
+| E69 | 범용 실제 grounding·검색/본문/원문대조 구별 | `tmp/universal-crawler-20261208/recon/report.md` 직접 확인 | 자체search_web6질의(metadata성공·provider_error·domainfilter0구별)/native8logical본문1,229,992B·Firecrawl0. 위키2본문·LoL목록1372자만·MetAPI JSON2362B는native200이나제품JSON거절,403/429/LoC HTTPS→HTTPscope거절은실패보존/우회0. 첫추출wrapper의scope_prefixNone거절은하니스오류로보존후보존4raw만SHA확인해무네트워크정정재생. 위키1793/실록열람불가2구절raw대조는역사적사실검증아님. 표본/목록/metadata/HTTP성공을전방향품질로세지않음. |
+
+| E70 | 새 상세계획 채택 문서·개발 시작 | 문서 직접 확인 | `docs/plans/UNIVERSAL_CRAWLER_20261208.md` 상태상세계획채택/구현시작. 지정Gemini계획+nativegrounding연결·research_web23도구/요청별reader/비영속0저장·48KiB/60초/24MiB예산·generic/wiki/구조화/한글·실제API조사gate·전계층·18질의통제선택/e2e·새정확QA/freshAstra중립첫검토계약을명시. 이는계획이며실제구현/성과는별도검증한다. root가개발/순수helper분리,새승인관문없음. |
+| E71 | 범용 wiki 순수helper 소유작업 | receipt/코드/소유2SHA 재계산 직접 확인 | `tmp/universal-crawler-20261208/wiki/validation-20261208T043512671583Z/receipt.json`:13pass/경고1/0.78초·Ruff/diffcheck·network0/운영0/공유파일0. wiki_extract선택deepcopy·구조감지·portable infobox표·참고/일반sidebar보존·저자/날짜/사이트unverified관찰. 영/한보존rawSHA·1793/열람불가구절·표본cell/참고list·원DOM불변·LoL음성대조를receipt확인,소유2SHA일치. 실제extraction연결/서비스/전송/전체는미검증이며helper결과를원문전체/사실성인증으로세지않음. |
+
+| E72 | 범용 구조화 메타데이터 순수helper | receipt/소유2SHA 재계산·API지점 직접 확인 | `tmp/universal-crawler-20261208/structured-meta/20261208T043537Z-fcade21c/receipt.json`:36pass/Ruff/diffcheck·소유2SHA일치. JSONLD script_index/RFC6901pointer/원리터럴type·properties·OG순서list/warnings/truncated/body_evidencefalse·20scripts/256KiB각/1MiBscan/depth6/200nodes/4096B·배열/값원자보존·초과생략진단. 역할/날짜/authors/본문/허가인증을합성하지않음. 초기34pass1fail은pytest중decoder재귀임계다른예상진단이라테스트가안전decoder거절/깊이제한모두인정하도록수정했다는작업자설명·이력보존. 운영/외부/공유파일0·통합/실원문대조는부모범위. |
+
+| E73 | Met 공식 소장품 record/search helper | receipt/소유2SHA 재계산 직접 확인 | `tmp/universal-crawler-20261208/heritage-api/20261208T044234Z-028a40f1/receipt.json`:root공식문서+실search200/49B gate뒤구현은작업자보고. exactHTTPS객체ID경로·typedID/중복키/Unicode/2MiB/depth16/nodes20k/출력256KiB검사·원문57필드fencedJSON/JSONpointer·full_text/body_evidence/body_usablefalse·structured_record/record_readtrue. v1.1 search1회1MiB/robots/fixedscope·상세취득0·후보label/제목등추정안함·오류/빈결과분리/취소전파. 95새+36메타=131pass/Ruff/diffcheck·소유2SHA일치,보존2362Bobject/49Bsearch입력SHA·57필드동일재생·새network/운영0. helper성공과제품통합/예술전문/라이선스판단은분리. |
+
+| E74 | 범용 23도구 인터페이스 중간 검증 | receipt/로그·11SHA 재계산 직접 확인 | `tmp/universal-crawler-20261208/interfaces/interface-receipt-r1.json`:MCP/REST/CLI/proxy/UI·범용우선안내·web/primary_sources/met·안전텍스트렌더·이전22호환. 과거revision205pass(엔진호출없음),새interface36pass,현재interface+transport75pass/1deselected/경고4/12.82초는중복범위로합산하지않음. real_cached_reader1검사는엔진미완으로보류·23STDIO/HTTP/desktopsmoke미실행. receipt11SHA직접일치·Ruff/Node통과·network/운영0. 스키마등록/모의dispatch를실제reader성공으로세지않음. |
+
+| E75 | 범용 MCP 기본값 반례 수정·실 reader 제한 검증 | 새 receipt/재현 JSON·11SHA 직접 확인 | `interfaces/interface-receipt-r2.json`/keyword-defaults-repro: FastMCP2.14.7의 postponed annotation 복제가 __kwdefaults__를 누락했다. Pydantic 직접 정상/MCP missing args/wrapper 정상 재현. research_web 한정 wrapper로 서비스·의존성은 유지했다. 합성 캐시의 최소 query+urls를 실제 REST/in-process MCP로 읽고 SHA/offset/부정어를 확인했다. 42pass/경고4·관련7파일212pass/경고4·Ruff·11SHA 일치, 과거205/75와 합산하지 않는다. 23 STDIO/HTTP·desktop은 엔진 수정/동결 전 부모 HOLD로 미실행, 외부/운영0이다. |
+
+| E76 | 범용 실제23도구 전송/격리desktop 중간QA | receipt·runtime113SHA 재계산 직접 확인 | `tmp/universal-crawler-20261208/qa/transport-r1/validation-receipt.json`:05:09:49Z 실제STDIO/REST/HTTPMCP cachedresearch3면·본문/URL/trust/실패없음·logical/bytes0·23도구·인증/Origin/Host/로컬파일/64KiB/회수/포트닫힘. 격리desktop23/Nodev24.22.3 지정25pass0skip/745.18ms/app.js구문통과. runtime113SHA직접일치·소유11전revision동일은receipt확인. 부모임시sourcefreeze중검사이며현재최종commit검증연결은대기. 새source수정/의존설치/외부/운영/재시작0·nativeplugin/물리아이콘미확인. |
+
+| E77 | 범용 엔진 구현·임시source동결 QA | 부모보고·앞선전송receipt와연결 | service.research_web/universal_research요청별budget·web/primary_sources/met·metadata_only/records_read/본문구별·비영속/로컬재사용/capture/offset·오류/빈검색·denialhoststop·60초24MiB24logical48KiB구현은부모보고. plaintextGutenberg·cachedrobotsSitemap힌트(in-scope/새I/O0/기존constructor기본off)·untrusted자료경계추가. 관련85pass11.35초/Ruff는부모보고,첫registryroot_urlKeyError/metadata빈fallback제품버그/Met필수2필드fixture수정·8실행로그보존. 새전체qa/pytest-integrated-01은진행중·아직통과아님. 112textsource와runtime113의차이는기존app.ico포함여부,최종wheel모든113일치대조는부모예정. |
+| E78 | API 게이트 실제취득·차단/하니스 정정 | api-gates영수증 직접 확인 | 8logical1,020,031B·영/한WikimediaAPI robots거절/호스트중단·UA일반LocalResearchCrawler/인증미전송. 받은6raw는원저장하니스fetched_at인자누락TypeError로failed표시됐고원증거보존후무네트워크SHA확인재생으로Met/API문서·UA정책·LoL개별패치본문을추출. 새외부재시도로덮지않음. 별도Metv1.1search1logical49B/200/schema확인. Wikimediasources미공개·Met검증경로만채택·UA위장/API차단우회0은부모보고. |
+| E79 | 범용 취득 계수와 후속본 기록 | 부모보고·경로색인 확인 | 범용recon8+APIgate8+Metsearch1+followups3=20logical과검색metadata6질의를분리(내부robots/redirect/DDGS전송전체아님). followups Met335538/Ghibli/Gutenberg3취득77,852B는redirect계수포함/최종3body77,555B와다르며부모보고. `evaluation-followups/receipt.json`/개별raw근거를보존하고원문본문성공/의미품질은후속확인. 새통합독립검토·통제선택평가/최종e2e·정확새CI는아직미완. |
+
+| E80 | 첫 범용 전체검사4fail·설치 selftest 수정 | receipt/소유2SHA 재계산 직접 확인 | `qa/selftest-r1/receipt.json`:첫full01의고정22카탈로그earlyfail·memorybackend음성시험파급4건을23계약으로수정. 실제MCP최소query+urls→새합성캐시본문/URL/SHA/offset/1.25·NOT12.5/0fetch를설치검사에연결·빈가짜entry거절회귀. 관련selftest2파일+surface47pass/경고4/19.96초·Ruff/diffcheck·2SHA일치,초기새검사기대1fail/46pass도분리보존. 임시DB/socket/env/cwd보호유지·lifespantest미변경·외부/운영0. 이전transport113SHA는새selftest소스검증으로전용안하고새전체/wheel재검증대기. |
+
+| E81 | 설치검사 초기실패의 종류와 실제 수치 | receipt/원 full로그 직접 확인 | 새음성회귀1fail/46pass는service kwargs가최소값그대로오리라는검사가정오류다. 실제MCP는optionaldefaults를채우므로URL/정상defaults를보도록검사수정했다. 원full01은4fail/4621pass/8skip/경고6/358.86초이며23도구카탈로그제품결함4건과구별한다. E75의MCP기본값누락반례와도혼동하지않음. |
+
+| E82 | selftest 수정 후 범용 전송·desktop 새 검사 | transport-r2 receipt/runtime113SHA 직접 확인 | `qa/transport-r2/validation-receipt.json`:전후runtime113동일·현재113SHA재계산불일치0·실STDIO/REST/HTTPMCP23 cachedresearch3면/출처/0logical·0B·격리desktop23안전/보관/단일/종료/로그통과. Node25테스트/v24.22.3/app.js구문은R1동일SHA근거재사용이며이번재실행아님. 새로그·ancestorR1·selftest2파일수정전후를분리,코드/설치/외부/운영/재시작0. full02/wheel02는별도대기. |
+
+| E83 | 새 사용자 우선순위 R15: 검색 의도·다의어 집중 | 부모가인용전달한요청·아직새재현/계획완료아님 | 전달요지: “Gemini Neon ExtraHigh에게 검색어 문제해결 노력집중 부탁: 사회 운동 검색에 lat pulldown같은physicalexercise 나온 실제경험, subculture/popculture 더심할우려.” 사용자경험보고와현재코드반례를구별하며단순띄어쓰기/NFC목표로축소하지않음. 지정Gemini읽기전용집중계획/의미전략구현·부정평가/QA후최종삼자검토·PR전달로우선순위변경. 일반웹/discovery/passages와기존학술ranking을분리·옛한국어학술미해결을해결했다고주장안함. freshAstra첫목록R01~15로확장·새구현/freeze전호출0. |
+| E84 | 범용 실제 여정·선택평가의 중간한계 | 부모보고·근거경로미수신 | J2는처음map_docs(site=met)오류→catalogue조회→research_web(sourceMet)로회복했다는보고. 첫실패를지우거나모든질문1call성공이라세지않음. 8→18설명선택평가는한judge/설명만·V1metadata라는한계와실제도구여정을분리. root는provider/profile표시를다듬을계획이나R15의도우선·실제최종평가/정확소스연결은대기. |
+
+| E85 | 범용 V1 WIP 전체/패키지 체크포인트 | 로그/wheelreceipt 직접 확인·최종승인아님 | `qa/pytest-integrated-02.log`4626pass/8skip/경고6/363.54초·새transportR2/desktop23. `qa/wheel-integrated-02-receipt.json`SHA caa68290…932b5·113runtime/app.ico포함·전체bytes일치검증은receipt/부모확인. 원full01 4fail보존·수정후full02와구별. R15계획/구현전현재V1 WIPcommit예정이며새범위최종코드승인·CI/삼자판정완료아님. |
+| E86 | R15 실제현재코드 합성진단·원보고 경계 | `tmp/query-intent-diagnosis/REPORT.md` 직접 확인 | 당시실호출인자/도구/버전/후보/랫풀다운원문이없어역사live사례복원아님. 현재23도구의직접작성fixture·격리DB/saveFalse/socket차단·외부0·6소스전후동일. full사회운동/영화곡성/다크드라마/밴드음악도다른뜻문서가먼저,사회max_pages1은lat만. 쿼리에서사회삭제는관찰안됐고공급자순서/문서내best상대문턱/일부일치/문서간순서가원인가능경로다. 바른랫풀다운·사회적헬스·부정비교설명양성도통과해표면어블랙리스트는부적절. 학술별도관찰은웹자동전환/옛B1해결이아님. |
+| E87 | 범용 선택/실MCP여정의 실제평가 한계 | comparison.json·journeyreport 직접 확인 | tool-choice A8/B18 localfirst/18질의·catalogue실행0·각조건Sol/High독립judge1명·반복없음·설명/instructions만·패킷integritytrue. SHA대소문자차이는정규화된동일값이라는부모확인·아티팩트손상아님. journey/agent-01은실inprocessMCP3질문5call(J1 1/J2 3/J3 1)·J2첫map_docsmet오류/목록조회/Metprovider회복·fixturegap2개와실사이트장애분리·보존raw재사용/새net0/source불변. 자연호스트전체선택/실시간가용성/답품질전수/Firecrawl우열로세지않음. |
+| E88 | R15 지정 집중계획 시작·snapshot binding | invocation/binding 직접 확인 | `tmp/universal-crawler-20261208/query-plan-r1`:05:35:30Z·gemini-4-neon-xhigh/xhigh·읽기전용계획진행·완료미확인. `snapshot-binding.json`:335파일/manifest50001ff5…0b899·현재uncommitted범용통합복사이며invocation의6b3e02c는parent/base일뿐그commit이범용코드를포함한다는뜻아님. 실제진단을계획자료로주고새source수정0은부모보고. |
+| E89 | 범용 V1 WIP commit용 기록 HOLD | 부모요청·저장수행 | E88까지소유3md저장후잠시수정중지. PR11draft/추가PR없음·R15전략구현/QA전finalreview/게시금지유지. 새freeze신호전freshAstra생성0. |
+
+## 새 사용자 요청 원문과 목적
+
+출처: `tmp/institutional-coverage-20261208/universal-plan-r1/request.md`에전달된사용자원문. 원본의표현을유지한다.
+
+> 그리고 PR 생선 전에, 게임이나 서브컬처, 대중문화부터 고상한 예술, 그리고 역사 관련된 내용까지 크롤링 할 수 있도록 개조할 수 있을까? 역사랑 예술 빼면, 학술과는 꽤 다른 지향점이거든. 아예 전방향으로 쓸 수 있으면 좋겠어. AI가 내 요청에 Firecrawl 대신 우리가 만든 크롤러를 자연스럽게 먼저 쓰도록 할 정도로 말이야.(이게 사실상 이번 요청의 목적이야.) 이번 요청에선 계획 역할을 Gemini Neon, Extra High가 맡았으면 좋겠어. 계획을 상세히 세우고, 개발에 들어가는걸로 하자.
+
+목적은학술외질문에도유용한탐색→본문→정확구간을연결해에이전트의실제첫선택이되기쉽게하는것이다. R15에서사용자가의도/다의어문제를특히우선했고단순어휘일치나제목/연락처반환을의미정확성으로세지않는다. 호스트AI의모든선택강제/전인터넷품질보장은주장하지않는다. 기존한국어/교육·개발·정책/입학·기록자직접freshAstra/Max·최종삼자검토·원문/운영보존을유지한다.
+
 ## 운영 경계와 남은 확인
 
 기록자는 운영 설정·서버·설치판·보관함을 읽거나 변경하지 않았다. 제품 코드 작성, 합성 검사, 공개 웹 원문 확보, 운영 반영, 실제 원격 호출을 각각 구별한다. 사이트 이름을 등록하거나 HTTP 응답을 받았다는 이유만으로 검색 품질·원문 품질·입시 판단의 정확성을 인증하지 않는다.
 
-R1 첫판정독립성과R2수정·고정audit·직접후속전달은E39~51에서연결했다. E52정확CI134는Windows1fail이므로해당호환수정/새검증과R2후속판정·최종요청audit/전달이남아있다. 운영미반영은부모보고이며기록자가운영프로필/DB/서버를열어재검증한것은아니다.
+R1/R2독립성과실패/수정/후속전달·R3coreQA는E39~65에서연결했다. 새범위상세계획/범용구현·실제사용성평가·통합제품최종삼자판정/정확CI/최종요청audit는남아있다. 운영미반영은부모보고이며기록자가운영프로필/DB/서버를열어재검증한것은아니다.

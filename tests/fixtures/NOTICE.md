@@ -90,3 +90,8 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 - 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.
 
 - R2 회귀의 대형 EPUB·301쪽/장 문서·압축 크기 위조·Unicode HTML·긴 한글/HTML표 입력도 합성 자료다. 압축 안전 재현은 64KiB 입력으로 제한하며 GiB급/OOM 실행은 하지 않는다. 원문 캡처는 Git에 넣지 않는다.
+
+## 범용 웹 탐구 확장 (2026-12-08)
+
+- `test_wiki_extraction.py`, `test_structured_metadata.py`, `test_heritage_api.py`, `test_korean_matching.py`, `test_devdocs_generic_depth.py`, `test_robot_sitemap_hints.py`, `test_universal_research.py`, `test_research_web_interfaces.py`, `test_web_originals.py`는 직접 작성한 HTML·JSON·텍스트·가짜 HTTP/DOM·임시 보관함을 사용한다. 실제 계정·운영 보관함·게임/영화 전체 원문은 fixture에 포함하지 않는다.
+- 실제 위키·게임 패치·작품 설명·공개 원기록·역사 텍스트와403/429/robots 실패는 `tmp/universal-crawler-20261208/`에 보존한다. 고정 평가 명세의 짧은 원문 구절·필드/셀 관찰과 전체 원본은 구별한다. 새 clone의 합성 통과를 외부 자료원 전체의 의미 품질 통과로 확대하지 않는다.

@@ -686,6 +686,27 @@ class SafeFetcher:
         finally:
             state.users -= 1
 
+    def cached_sitemaps(self, url: str) -> list[str]:
+        """Return same-origin hints from an unexpired robots cache, without I/O.
+
+        A hint grants no access: the caller still checks scope, robots and size.
+        """
+        clean = normalize_url(url)
+        policy = self._robots.get(_origin(clean))
+        if policy is None or policy.expires <= time.monotonic():
+            return []
+        result = []
+        for raw in policy.parser.sitemaps:
+            if len(result) >= 5:
+                break
+            try:
+                target = normalize_url(raw)
+            except ValueError:
+                continue
+            if len(target) <= 4096 and _origin(target) == _origin(clean) and target not in result:
+                result.append(target)
+        return result
+
     async def fetch(
         self, url: str, *, respect_robots: bool = True,
         scope_prefix: str | None = None, max_bytes: int | None = None,

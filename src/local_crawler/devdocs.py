@@ -20,6 +20,7 @@ import re
 import time
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
+from trafilatura.utils import decode_file
 
 from defusedxml import ElementTree as ET
 from .extraction import extract_html_page
@@ -29,7 +30,9 @@ from .network import normalize_url, url_in_scope
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .documents import parse_document_bytes
 from .docc import is_docc_url, parse_docc
+from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import navigation_links, embedded_documents
+from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
@@ -168,19 +171,35 @@ def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
     return list(dict.fromkeys(meaningful or result))
 
 
+def _matching_tokens(text, terms, auxiliary=()):
+    tokens = set(_ranking_tokens(text, preserve=terms))
+    exact = set(tokenize(unicodedata.normalize("NFC", text)))
+    weights = {}
+    for match in auxiliary_matches(text, auxiliary):
+        for part in match.term.parts:
+            if part in terms:
+                tokens.add(part)
+                if part not in exact:
+                    weights[part] = AUXILIARY_WEIGHT
+    return tokens, weights
+
+
 def rank_candidates(entries: list[dict], query: str) -> list[dict]:
     """Metadata-only BM25; title/path weights favor focused documentation pages."""
     terms = set(_ranking_tokens(query))
     explicit = _quoted_identifiers(query)
+    auxiliary = auxiliary_terms(query)
     fields = []
     for row in entries:
-        title = set(_ranking_tokens(row.get("title", ""), preserve=terms))
-        description = set(_ranking_tokens(row.get("description", ""), preserve=terms))
+        title, title_weights = _matching_tokens(row.get("title", ""), terms, auxiliary)
+        description, description_weights = _matching_tokens(row.get("description", ""), terms, auxiliary)
         parts = urlsplit(row["url"])
         path = unquote(parts.path + " " + parts.query)
         path = re.sub(r"\.(?:md|mdx|html?)$", "", path, flags=re.I)
-        location = set(_ranking_tokens(path, preserve=terms))
-        counts = Counter({token: 3 * (token in title) + (token in description) + 2 * (token in location)
+        location, location_weights = _matching_tokens(path, terms, auxiliary)
+        counts = Counter({token: 3 * (token in title) * title_weights.get(token, 1)
+                          + (token in description) * description_weights.get(token, 1)
+                          + 2 * (token in location) * location_weights.get(token, 1)
                           for token in title | description | location})
         fields.append(counts)
     df = Counter(term for counts in fields for term in terms if counts[term])
@@ -292,7 +311,7 @@ def _protected_blocks(text: str):
     return spans, code_count, table_count
 
 
-def _term_position(text: str, terms: set[str]):
+def _lexical_term_position(text: str, terms: set[str]):
     """Find an index match with its original character position, including NFD."""
     normalized = unicodedata.normalize("NFC", text).casefold()
     exact = next((match.start() for match in _TOKEN.finditer(normalized) if match.group() in terms), None)
@@ -333,6 +352,15 @@ def _term_position(text: str, terms: set[str]):
         hangul_state = (1 if 0x1100 <= point <= 0x1112 else
                         2 if 0xAC00 <= point <= 0xD7A3 and (point - 0xAC00) % 28 == 0 else 0)
     return start
+
+
+def _term_position(text: str, terms: set[str], auxiliary=()):
+    lexical = _lexical_term_position(text, terms)
+    positions = [match.start for match in auxiliary_matches(text, auxiliary)
+                 if terms.intersection(match.term.parts)]
+    if lexical is not None:
+        positions.append(lexical)
+    return min(positions, default=None)
 
 
 def index_sections(text: str) -> tuple[list[Section], int]:
@@ -419,7 +447,7 @@ def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return blocks
 
 
-def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
+def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=()):
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
     if exclusions:
@@ -439,28 +467,28 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
         spans = []
         for left, right in clean:
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
-            span = _excerpt(text, subset, terms, maximum)
-            if span and terms.intersection(_ranking_tokens(text[span[0]:span[1]], preserve=terms)):
+            span = _excerpt(text, subset, terms, maximum, auxiliary)
+            if span and terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary)[0]):
                 spans.append(span)
-        return max(spans, key=lambda s: len(terms.intersection(_ranking_tokens(text[s[0]:s[1]], preserve=terms))), default=None)
+        return max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary)[0])), default=None)
     if section.end - section.start <= maximum:
         return section.start, section.end
     blocks = _blocks(text, section.start, section.end)
     eligible = [(a, b) for a, b in blocks if b - a <= maximum]
-    if not eligible or not any(terms.intersection(_ranking_tokens(text[a:b], preserve=terms)) for a, b in eligible):
+    if not eligible or not any(terms.intersection(_matching_tokens(text[a:b], terms, auxiliary)[0]) for a, b in eligible):
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
             body = text[left:right]
             if _protected_blocks(body)[0] or any("|" in line for line in body.splitlines()):
                 continue
-            found = _term_position(body, terms)
+            found = _term_position(body, terms, auxiliary)
             if found is not None:
                 left += max(0, found - maximum // 4)
                 return left, min(right, left + maximum)
         return None
-    start, end = max(eligible, key=lambda span: (len(terms.intersection(_ranking_tokens(text[span[0]:span[1]], preserve=terms))),
+    start, end = max(eligible, key=lambda span: (len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary)[0])),
                                                -(span[0] - section.start)))
-    if not terms.intersection(_ranking_tokens(text[start:end], preserve=terms)):
+    if not terms.intersection(_matching_tokens(text[start:end], terms, auxiliary)[0]):
         return None
     for left, right in reversed(blocks):
         if right == start and end - left <= maximum:
@@ -556,8 +584,16 @@ def _error(exc) -> str:
         return "encrypted_document"
     if message.startswith("unsupported_document_format:"):
         return "unsupported_format"
-    if message.startswith(("hwpx_", "docc_")):
+    if message.startswith(("hwpx_", "docc_", "heritage_")):
         return "parser_limit" if "limit" in message else "unsupported_format"
+    if "recognized bot challenge" in message or "recognized browser/human verification" in message:
+        return "challenge"
+    if "recognized login" in message:
+        return "login_required"
+    if "access-denied" in message:
+        return "access_denied"
+    if message.startswith("source_host_stopped"):
+        return "source_host_stopped"
     if "robots" in message:
         return "robots_disallowed" if "disallow" in message else "robots_unavailable"
     if "scope" in message:
@@ -642,6 +678,13 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None):
                 add(urljoin(endpoint, match.group(2)), match.group(1), match.group(3) or "", "llms")
         except Exception as exc:
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "llms"})
+    if hints.get("robots_sitemap_hints"):
+        cached_sitemaps = getattr(budget.fetcher, "cached_sitemaps", None)
+        if callable(cached_sitemaps):
+            for target in cached_sitemaps(root)[:5]:
+                clean = _clean_link(target, root, scopes)
+                if clean and url_in_scope(clean, origin) and clean not in sitemaps:
+                    sitemaps = [*sitemaps, clean]
     children = []
     for endpoint in dict.fromkeys(sitemaps):
         if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
@@ -778,12 +821,15 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
-                 registry=None, save_original=None, document_semaphore=None):
+                 registry=None, save_original=None, document_semaphore=None, generic_link_depth=0):
+        if type(generic_link_depth) is not int or generic_link_depth not in (0, 1):
+            raise ValueError("generic_link_depth must be 0 or 1.")
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
         self.extract_html = extract_html
         self.max_download_bytes = max_download_bytes
         self.save_original = save_original
         self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
+        self.generic_link_depth = generic_link_depth
         self.registry = registry if registry is not None else json.loads(
             files("local_crawler").joinpath("devdocs_sites.json").read_text(encoding="utf-8"))["sites"]
         self._pages, self._maps, self._indexes = OrderedDict(), OrderedDict(), OrderedDict()
@@ -825,7 +871,10 @@ class DevDocs:
             cache.popitem(last=False)
 
     async def _mapping(self, entry, root, scopes, ttl_hours, query=""):
-        discovery = (entry or {}).get("discovery") or {}
+        discovery = copy.deepcopy((entry or {}).get("discovery") or {})
+        if entry is None and self.generic_link_depth:
+            discovery["link_depth"] = self.generic_link_depth
+            discovery["robots_sitemap_hints"] = True
         if (entry or {}).get("access_policy") == "metadata_only":
             candidates = [root, *(entry or {}).get("policy_urls", [])]
             rows = [{"url": url, "title": "", "description": "", "source": "registry_metadata", "lastmod": None}
@@ -864,8 +913,9 @@ class DevDocs:
         entry, root, scopes, scope = self._scope(site, root_url)
         mapped = await self._mapping(entry, root, scopes, ttl_hours, filter)
         terms = set(_ranking_tokens(filter))
-        rows = [row for row in mapped["entries"] if not terms or terms <= set(_ranking_tokens(
-            unquote(row["url"]) + " " + row["title"] + " " + row["description"], preserve=terms))]
+        auxiliary = auxiliary_terms(filter)
+        rows = [row for row in mapped["entries"] if not terms or terms <= _matching_tokens(
+            unquote(row["url"]) + " " + row["title"] + " " + row["description"], terms, auxiliary)[0]]
         end = offset + limit
         return _bounded({"status": "metadata_only" if mapped["discovery"].get("metadata_only") else
                          "partial" if mapped["truncated"] else "ok", "scope": scope,
@@ -939,6 +989,10 @@ class DevDocs:
                 mime = response.content_type.split(";", 1)[0].strip().lower()
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+                if is_heritage_record_url(response.url):
+                    async with self.document_semaphore:
+                        page = await asyncio.to_thread(parse_heritage_record, response.content, response.url)
+                    break
                 if is_docc_url(response.url):
                     async with self.document_semaphore:
                         page = await asyncio.to_thread(parse_docc, response.content, response.url)
@@ -963,6 +1017,14 @@ class DevDocs:
                                                or mime != "text/plain"):
                     page = parse_markdown_source(response.content, response.content_type, response.url)
                     break
+                if mime == "text/plain":
+                    page = {"title": response.url.rsplit("/", 1)[-1], "authors": [], "published_at": None,
+                            "markdown": decode_file(response.content), "engine": "plain-text",
+                            "representation": "text-original", "content_kind": "plain_text", "links": [],
+                            "quality": {"status": "extracted", "text_fidelity_verified": False,
+                                        "source_completeness_verified": False, "encoding_inferred": True},
+                            "warnings": ["Plain text was decoded without inferring author, publication date or claim validity."]}
+                    break
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
                     raise ValueError("unsupported MIME")
                 # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
@@ -970,7 +1032,7 @@ class DevDocs:
                 if not fallback.get("markdown", "").strip():
                     from .browser import js_shell_candidate
                     raise ValueError("js_shell: empty HTML body" if js_shell_candidate("", response.content) else "empty HTML body")
-                fallback["representation"] = "html-extracted"
+                fallback.setdefault("representation", "html-extracted")
                 links = markdown_alternates(response.url, scopes, headers=response.headers,
                                              html_content=response.content)
                 for candidate in links:
@@ -993,7 +1055,8 @@ class DevDocs:
                 break
             except Exception as exc:
                 # Never use alternate requests to bypass policy/HTTP denial.
-                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "redirect_out_of_scope", "too_large", "budget_exhausted"}
+                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "redirect_out_of_scope", "too_large", "budget_exhausted",
+                                    "challenge", "login_required", "access_denied", "source_host_stopped"}
                         or getattr(exc, "status_code", None) in {403, 429}):
                     raise
                 if not requests:
@@ -1007,7 +1070,7 @@ class DevDocs:
             page["admissions_context"] = context
         headers = response.headers
         canonical, anchors = response.url, {}
-        if page.get("representation") == "html-extracted":
+        if page.get("representation") in {"html-extracted", "html-mediawiki"}:
             try:
                 tree = parse_html_tree(response.content, response.url)
                 if tree is None:
@@ -1061,6 +1124,7 @@ class DevDocs:
                     "pages": [], "sections": [], "not_selected_candidates": mapped["entries"],
                     "truncated": False, "warnings": [entry.get("access_note", "Review current access policy.")]}
         original_terms = set(_ranking_tokens(query))
+        auxiliary = auxiliary_terms(query)
         terms = set(original_terms)
         admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in original_terms)
         if admission_alias:
@@ -1107,7 +1171,7 @@ class DevDocs:
                         page_rows.append({"url": url, "status": _error(exc),
                                           **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
                                           **({"error_code": str(exc).split(": ", 1)[0]}
-                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_")) else {})})
+                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
                 if not candidates:
                     warnings.append("no_document_candidates")
         except TimeoutError:
@@ -1124,25 +1188,26 @@ class DevDocs:
             rows, excluded = indexed
             for row in rows:
                 counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
-                for additional in set(_ranking_tokens(row.index_text, preserve=terms)) - set(counts):
+                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary)
+                for additional in tokens - set(counts):
                     counts[additional] = 1
-                corpus.append((page, row, counts, excluded))
-        df = Counter(term for _, _, counts, _ in corpus for term in terms if counts[term])
-        average = sum(sum(counts.values()) for _, _, counts, _ in corpus) / max(1, len(corpus))
+                corpus.append((page, row, counts, excluded, weights))
+        df = Counter(term for _, _, counts, _, _ in corpus for term in terms if counts[term])
+        average = sum(sum(counts.values()) for _, _, counts, _, _ in corpus) / max(1, len(corpus))
         scored = []
-        for page, section, counts, excluded in corpus:
+        for page, section, counts, excluded, weights in corpus:
             score, matched = 0.0, sorted(terms & set(counts))
             if admission_alias and not relevant_terms.intersection(matched):
                 continue
             length = sum(counts.values())
-            headings = set(_ranking_tokens(" ".join(section.heading_path), preserve=terms))
+            headings = _matching_tokens(" ".join(section.heading_path), terms, auxiliary)[0]
             for term in matched:
                 frequency = counts[term]
                 idf = math.log(1 + (len(corpus) - df[term] + .5) / (df[term] + .5))
                 value = idf * frequency * 2.2 / (frequency + 1.2 * (.25 + .75 * length / max(average, 1)))
-                score += value * (2 if term in headings else 1)
+                score += value * (2 if term in headings else 1) * weights.get(term, 1)
                 if term.startswith("--") or "_" in term or "." in term or term in explicit_terms:
-                    score += 2
+                    score += 2 * weights.get(term, 1)
             if matched:
                 scored.append((score, page, section, matched, excluded))
         best = max((row[0] for row in scored), default=0)
@@ -1150,7 +1215,7 @@ class DevDocs:
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
-            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section)
+            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary)
             if span is None:
                 warnings.append("oversized_protected_block")
                 if continuation is None:
@@ -1158,7 +1223,7 @@ class DevDocs:
                         body = page["markdown"][left:right]
                         if (right - left > max_chars_per_section
                                 and (_protected_blocks(body)[0] or "|" in body)
-                                and excerpt_terms.intersection(_ranking_tokens(body, preserve=excerpt_terms))):
+                                and excerpt_terms.intersection(_matching_tokens(body, excerpt_terms, auxiliary)[0])):
                             continuation = {"url": page["url"], "offset": left,
                                 "reason": "oversized_protected_block", "limited": True,
                                 "reader": "read_archive" if self.save_page else "source_url"}
@@ -1167,15 +1232,21 @@ class DevDocs:
             start, end = span
             text = page["markdown"][start:end]
             _, codes, tables = _protected_blocks(text)
-            if admission_alias and not relevant_terms.intersection(_ranking_tokens(text, preserve=relevant_terms)):
+            if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary)[0]):
                 continue
-            if not terms.intersection(_ranking_tokens(_indexed_text(page["markdown"], start, end,
-                                                              _excluded_ranges(page["markdown"])), preserve=terms)):
+            if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
+                                                              _excluded_ranges(page["markdown"])), terms, auxiliary)[0]):
                 continue
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
             meta.pop("attempted_urls", None)
             anchor = anchors.get(section.heading_path[-1]) if section.heading_path else None
+            kinds = ["admissions_guide_alias"] if admission_alias and "모집안내" in (
+                _ranking_tokens(text, preserve={"모집안내"})) and "모집요강" not in (
+                _ranking_tokens(text, preserve={"모집요강"})) else (
+                    ["query_terms"] if terms.intersection(_ranking_tokens(text, preserve=terms)) else [])
+            kinds.extend(sorted({match.term.kind for match in auxiliary_matches(text, auxiliary)
+                                 if terms.intersection(match.term.parts)}))
             sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [section.start, section.end],
                 "score": round(score, 4), "matched_terms": matched, "excluded_regions": excluded,
@@ -1184,9 +1255,7 @@ class DevDocs:
                 "truncated": start != section.start or end != section.end,
                 "continue": {"url": page["url"], "offset": end} if end < section.end else None,
                 "academic_years": sorted(set(re.findall(r"20\d{2}(?=\s*학년도)", text))),
-                "match_kinds": ["admissions_guide_alias"] if admission_alias and "모집안내" in (
-                    _ranking_tokens(text, preserve={"모집안내"})) and "모집요강" not in (
-                    _ranking_tokens(text, preserve={"모집요강"})) else ["query_terms"],
+                "match_kinds": kinds,
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
         requested_years = set(re.findall(r"20\d{2}(?=\s*학년도)", query))
@@ -1208,6 +1277,8 @@ class DevDocs:
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
                                     "admissions_guide_alias": {"모집요강": ["모집안내", "모집 안내"]} if admission_alias else {},
                                     "hangul_infix": "NFC index-only; 2..32 Hangul syllables, at most 64 query terms; no stemming/translation",
+                                    "auxiliary_matching": {"weight": AUXILIARY_WEIGHT, "max_terms": 64,
+                                        "max_compact_chars": 32, "kinds": ["korean_spacefold", "letter_digit_boundary"]},
                                     "ranking_only": "conversational grammar excluded; exact identifiers plus lexical components"},
             "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.page_requests,
                        "max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES},

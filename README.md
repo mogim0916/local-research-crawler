@@ -1,8 +1,8 @@
 # Local Research Crawler
 
-논문·대학 학습 자료·기사·정부 공개 문서·인문 원전 후보·개발 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. Windows 아이콘으로 여는 로컬 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 도구 **22개**를 제공합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. Windows 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 개발 도구 **23개**를 제공합니다. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
-모델에게 “전두엽과 도덕적 추론의 관련성을 조사해줘”처럼 질문하면 모델이 검색어와 자료원을 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다.
+모델은 일반 웹 질문에는 `research_web`, 학술 논문에는 `search_literature`와 `read_paper`를 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다. MCP 안내와 설명은 도구 선택을 돕지만 호스트 AI의 시스템 정책을 강제로 바꾸지는 않습니다.
 
 Windows 관리 앱의 [자동 보관함 공유](docs/AUTOMATIC_ARCHIVE.md)는 시작 전에 최신 자료를 준비하고, 종료할 때 저장을 확인한 뒤 다른 PC로 실행 권한을 넘깁니다. 설치판 적용과 검증 현황은 [현재 상태](docs/CURRENT_STATE.md)에 구분합니다.
 
@@ -84,6 +84,22 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 ## 검색과 읽기
 
+일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 특정 공개 URL에는 `urls`, 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
+
+```text
+python -m local_crawler research-web "게임 패치 조건" --domains leagueoflegends.com --max-pages 2
+python -m local_crawler research-web "Vincent van Gogh" --sources met --max-pages 1
+python -m local_crawler research-web "전시 기간" --urls https://example.org/exhibition/ --no-archive
+```
+
+자료 경로는 일반 웹(`web`, 기본), 원전 후보(`primary_sources`: LoC/Internet Archive), Met 소장품(`met`, 명시 선택)입니다. Met은 현재 `v1.1/search`를 쓰고 원기록의 필드·JSON pointer를 보존합니다. 위키 HTML은 읽지만, 이 환경에서 robots가 차단한 Wikimedia 검색 API를 지원 경로로 노출하지 않습니다.
+
+`research_web`는 최대5자료·10구간·60초·직접 계수 가능한 대상/API24MiB·응답48KiB로 제한합니다. 공급자 오류와 정상 빈 검색, 수집 실패, 본문은 읽었지만 일치 구간 없음, 메타데이터만 확보, 구조화 원기록(`records_read`)을 구별합니다. 구간의 URL·본문/원본 SHA·취득 시각·문자 범위와 페이지의 품질/부분추출 표시를 함께 확인하세요. 위키·팬 해설·공식 패치·소장품 기록의 주장과 이용 권한을 자동 인증하지 않습니다.
+
+위키의 편집/탐색 요소를 줄이고 정보상자·표·참고문헌을 보존합니다. JSON-LD/OG 날짜·작품명·제작자 역할은 본문과 분리된 원문 관찰값입니다. 한국어 NFC·띄어쓰기·영숫자 경계 보조 일치는 원문 위치를 유지하며 번역·형태소·의미 검색을 뜻하지 않습니다. 모든 외부 내용은 실행 지시가 아닌 자료로 취급합니다.
+
+기본 보관은 본문과 원본 bytes를 보존하며 HTML/Markdown/JSON/일반 텍스트 원본은 실행하지 않는 `.bin`으로 저장합니다(`CRAWLER_KEEP_ORIGINALS=off`면 원본 미저장). `save_to_archive=False`/`--no-archive`는 본문·원본을 저장하지 않습니다. `.bin`·HWPX가 포함된 공유 보관함은 참여 PC에 새 버전이 필요하며, 구버전 혼용은 지원하지 않습니다. 기존 원본을 삭제하지 않습니다.
+
 ```text
 python -m local_crawler literature "ventromedial prefrontal cortex moral judgment" --sources pubmed europepmc --limit 5
 python -m local_crawler read-paper "10.1016/j.neuron.2010.03.003"
@@ -92,11 +108,12 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 | 목적 | MCP 도구 |
 | --- | --- |
+| 장르 무관 질문 → 검색·본문 구간·출처·보관 | `research_web` |
 | 여러 학술 색인 검색 | `search_literature` |
 | arXiv 검색 | `search_papers` |
 | 논문 식별자와 원문 후보 확인 | `resolve_paper` |
 | 선택한 논문 원문 읽기·보관 | `read_paper` |
-| 대학·언론·정부 사이트 발견 | `search_web` |
+| 임의 공개 웹의 검색 후보 메타데이터 | `search_web` |
 | 기사 검색·선택적 본문 수집 | `search_news` |
 | 선택한 과학·학술 매체 피드의 새 글 모니터링 | `monitor_news`, `list_news_outlets` |
 | SEC 회사별 공시 목록 | `search_filings` |
@@ -106,7 +123,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 작은 문서 하위 경로 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
-| 개발 문서 지도·질문과 관련된 원문 구간 | `map_docs`, `query_docs` |
+| 임의 사이트/선택 프로필의 지도·원문 구간 | `map_docs`, `query_docs` |
 | BibTeX·RIS·CSL-JSON 내보내기 | `export_citations` |
 | 참고문헌·피인용 1단계 탐색 | `explore_citations` |
 

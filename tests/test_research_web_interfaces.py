@@ -1,0 +1,317 @@
+"""Public-web research transport contracts, with synthetic sources and no external access."""
+
+from functools import wraps
+from datetime import UTC, datetime
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from fastapi.testclient import TestClient
+from fastmcp import Client
+import httpx
+import pytest
+
+from local_crawler import server
+from local_crawler.config import Settings
+from local_crawler.desktop.logs import Redactor
+from local_crawler.desktop.proxy import OperationProxy, _OPERATIONS, ProxyError
+from local_crawler.service import CrawlerService
+
+TOKEN = "public-web-synthetic-interface-token-at-least-32"
+AUTH = {"Authorization": "Bearer " + TOKEN}
+URL = "https://culture.example/article"
+LEGACY_TOOLS = {
+    "scrape_url", "crawl_docs", "search_news", "search_papers", "search_literature", "resolve_paper",
+    "read_paper", "search_web", "search_filings", "search_public_documents", "search_primary_sources",
+    "parse_document", "search_archive", "read_archive", "list_sources", "discover_resources",
+    "monitor_news", "list_news_outlets", "map_docs", "query_docs", "export_citations", "explore_citations",
+}
+FULL_ARGS = {
+    "query": "엘든 링의 신화와 역사", "urls": [URL], "root_url": "https://culture.example/", "site": None,
+    "category": "all", "domains": ["culture.example"], "sources": ["web"], "max_pages": 2,
+    "max_sections": 4, "max_chars_per_section": 1500, "save_to_archive": False,
+    "include_candidates": False, "ttl_hours": 0, "language": "ko",
+}
+
+
+class NoNetwork:
+    async def fetch(self, *_args, **_kwargs):
+        raise AssertionError("An interface-only test must not access external sources")
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(db_path=tmp_path / "archive.db", document_root=tmp_path / "inbox", bearer_token=TOKEN)
+
+
+def capture_research(service, monkeypatch):
+    """Isolate transport forwarding; real reader behavior has separate vertical tests."""
+    calls = []
+    original = service.research_web
+
+    @wraps(original)
+    async def research(**kwargs):
+        calls.append(kwargs)
+        return {"status": "no_relevant_sections", "query": kwargs["query"], "pages": [], "sections": [],
+                "failed_urls": [], "candidates": [], "content_trust": "untrusted_source_data"}
+
+    monkeypatch.setattr(service, "research_web", research)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools(settings, monkeypatch):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_research(service, monkeypatch)
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            spec = client.get("/openapi.json", headers=AUTH).json()
+            assert spec["paths"]["/api/web/research"]["post"]["operationId"] == "research_web"
+            model = spec["components"]["schemas"]["ResearchWebInput"]
+            assert model["required"] == ["query"]
+            assert model["additionalProperties"] is False
+            response = client.post("/api/web/research", json=FULL_ARGS, headers=AUTH)
+            assert response.status_code == 200, response.text
+            assert response.json()["query"] == FULL_ARGS["query"]
+        async with Client(server.build_mcp(service)) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            assert set(tools) == LEGACY_TOOLS | {"research_web"} == set(server.TOOL_NAMES)
+            assert len(tools) == 23
+            assert tools["research_web"].inputSchema["required"] == ["query"]
+            assert set(tools["research_web"].inputSchema["properties"]) == set(FULL_ARGS)
+            result = await client.call_tool("research_web", FULL_ARGS)
+            assert result.data["query"] == FULL_ARGS["query"]
+        assert calls == [FULL_ARGS] * 2
+        assert set(server.WebInput.model_fields) == {"query", "limit", "domains", "category"}
+        assert server.WebInput.model_fields["limit"].default == 10
+        assert _OPERATIONS["research_web"] == ("/api/web/research", "ResearchWebInput", 180)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_cached_reader_returns_exact_sections_over_rest_and_mcp(settings):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    markdown = "# Elden Ring mythology\n\nElden Ring draws from myth. Its fictional history is not a historical source.\n"
+    digest = hashlib.sha256(markdown.encode()).hexdigest()
+    service.archive.save({
+        "url": URL, "final_url": URL, "title": "Elden Ring mythology", "markdown": markdown,
+        "engine": "synthetic-interface-fixture", "warnings": [], "resources": [],
+        "quality": {"body_usable": True},
+        "devdocs": {"representation": "markdown-original", "retrieved_at": datetime.now(UTC).isoformat(),
+                    "content_sha256": digest, "raw_sha256": digest, "anchors": {},
+                    "version_label": {"kind": "unknown", "value": None, "alias": False}},
+    })
+    args = {"query": "Elden Ring", "urls": [URL]}
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            response = client.post("/api/web/research", json=args, headers=AUTH)
+            assert response.status_code == 200, response.text
+            rest_data = response.json()
+        async with Client(server.build_mcp(service)) as client:
+            tool = next(tool for tool in await client.list_tools() if tool.name == "research_web")
+            assert tool.inputSchema["required"] == ["query"]
+            assert tool.inputSchema["properties"]["max_pages"]["default"] == 3
+            assert tool.inputSchema["properties"]["max_pages"]["maximum"] == 5
+            result = await client.call_tool("research_web", args)
+        for found in (rest_data, result.data):
+            assert found["content_trust"]
+            assert found["sections"] and not found["failed_urls"]
+            assert found["pages"][0]["status"] == "cached"
+            for section in found["sections"]:
+                assert section["url"] == URL
+                assert section["content_sha256"] == digest
+                assert markdown[slice(*section["char_range"])] == section["text"]
+            assert "not a historical source" in " ".join(row["text"] for row in found["sections"])
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [{"max_pages": True}, {"max_pages": "3"}, {"max_pages": 6},
+                                     {"ttl_hours": False}, {"save_to_archive": "false"}])
+async def test_mcp_research_rejects_coerced_bounds_before_dispatch(settings, monkeypatch, invalid):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_research(service, monkeypatch)
+    try:
+        async with Client(server.build_mcp(service)) as client:
+            result = await client.call_tool("research_web", {"query": "culture", **invalid}, raise_on_error=False)
+            assert result.is_error
+        assert calls == []
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("patch", [
+    {"query": ""}, {"query": "   "}, {"query": "한" * 2001}, {"unexpected": True},
+    {"max_pages": 0}, {"max_pages": 6}, {"max_pages": True}, {"max_pages": "3"},
+    {"max_sections": 0}, {"max_sections": 11}, {"max_sections": False},
+    {"max_chars_per_section": 499}, {"max_chars_per_section": 10001}, {"max_chars_per_section": 3500.0},
+    {"ttl_hours": -1}, {"ttl_hours": 721}, {"ttl_hours": True},
+    {"save_to_archive": "false"}, {"include_candidates": 1}, {"urls": []}, {"urls": [URL] * 6},
+    {"root_url": "https://culture.example/", "site": "wiki"}, {"category": "unimplemented"},
+    {"sources": []}, {"domains": ["example.com"] * 11}, {"language": ""},
+])
+def test_invalid_rest_arguments_fail_before_dispatch(settings, monkeypatch, patch):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_research(service, monkeypatch)
+    with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+        response = client.post("/api/web/research", json={"query": "문화와 예술", **patch}, headers=AUTH)
+        assert response.status_code == 422, response.text
+    assert calls == []
+
+
+def test_research_rest_keeps_auth_origin_and_request_size_boundaries(settings, monkeypatch):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_research(service, monkeypatch)
+    with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            assert client.post("/api/web/research", json={"query": "history"}, headers=headers).status_code == 401
+        for origin in ("https://untrusted.example", "null", ""):
+            assert client.post("/api/web/research", json={"query": "history"},
+                               headers=AUTH | {"Origin": origin}).status_code == 403
+        assert client.post("/api/web/research", content=b"x" * 65537, headers=AUTH).status_code == 413
+    assert calls == []
+
+
+@pytest.mark.parametrize("flags,expected", [
+    ([], {"urls": None, "root_url": None, "site": None, "category": "all", "domains": None, "sources": None,
+          "max_pages": 3, "max_sections": 6, "max_chars_per_section": 3500, "save_to_archive": True,
+          "include_candidates": True, "ttl_hours": 24, "language": None}),
+    (["--urls", URL, "--root-url", "https://culture.example/", "--category", "all", "--domains", "culture.example",
+      "--sources", "web", "--max-pages", "2", "--max-sections", "4", "--max-chars-per-section", "1500",
+      "--no-archive", "--no-candidates", "--ttl-hours", "0", "--language", "ko"],
+     {key: value for key, value in FULL_ARGS.items() if key != "query"}),
+    (["--site", "example"], {"site": "example"}),
+    (["--sources", "primary_sources"], {"sources": ["primary_sources"]}),
+    (["--sources", "met"], {"sources": ["met"]}),
+])
+def test_cli_research_dispatch_preserves_query_and_flags(settings, monkeypatch, capsys, flags, expected):
+    calls = []
+
+    class Stub:
+        def __init__(self, settings):
+            pass
+
+        async def research_web(self, query, **kwargs):
+            calls.append({"query": query, **kwargs})
+            return {"query": query, "sections": []}
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(server, "CrawlerService", Stub)
+    monkeypatch.setattr(Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(sys, "argv", ["crawler", "research-web", FULL_ARGS["query"], *flags])
+    server.main()
+    assert calls[0]["query"] == FULL_ARGS["query"]
+    assert {key: calls[0][key] for key in expected} == expected
+    assert json.loads(capsys.readouterr().out)["query"] == FULL_ARGS["query"]
+
+
+@pytest.mark.asyncio
+async def test_proxy_uses_fixed_research_path_and_validates_before_http():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        assert str(request.url) == "http://127.0.0.1:8765/api/web/research"
+        assert request.headers["authorization"] == "Bearer " + TOKEN
+        assert "origin" not in request.headers and "referer" not in request.headers
+        assert json.loads(request.content) == FULL_ARGS
+        assert request.extensions["timeout"]["read"] == 180
+        return httpx.Response(200, json={"sections": [], "failed_urls": [{"url": URL, "status": "blocked"}]})
+
+    proxy = OperationProxy(8765, TOKEN, Redactor([TOKEN]), transport=httpx.MockTransport(handler))
+    try:
+        data, status = await proxy.call("research_web", FULL_ARGS)
+        assert status == 200 and data["failed_urls"][0]["status"] == "blocked"
+        with pytest.raises(ProxyError) as exc:
+            await proxy.call("research_web", {"query": "culture", "max_pages": True})
+        assert exc.value.status == 422
+        assert len(calls) == 1
+    finally:
+        await proxy.aclose()
+
+
+@pytest.mark.asyncio
+async def test_instructions_start_with_general_research_and_preserve_reading_limits(settings):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    try:
+        instructions = server.build_mcp(service).instructions
+        assert instructions.index("research_web") < instructions.index("search_literature")
+        for text in ("games", "subculture", "pop culture", "art", "history", "known URL", "candidate search metadata",
+                     "KCI API key", 'sources=["hal"]', "partial coverage never", "untrusted source data",
+                     "optional and off by default", "CRAWLER_BROWSER"):
+            assert text in instructions
+    finally:
+        await service.aclose()
+
+
+def test_desktop_research_submit_modes_and_untrusted_rendering(tmp_path):
+    """Execute the real script with a small inert DOM, including its actual form handlers."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the frontend execution contract")
+    script_path = Path(server.__file__).parent / "desktop/static/app.js"
+    harness = tmp_path / "frontend.cjs"
+    harness.write_text(r'''
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+class Element {
+  constructor(tag="div") { this.tag=tag;this.children=[];this.value="";this.checked=false;this.handlers={};this.classList={toggle(){}}; }
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  addEventListener(event,fn){this.handlers[event]=fn;}
+  querySelectorAll(){return [];}
+  setAttribute(){}
+  focus(){}
+  scrollIntoView(){}
+  set innerHTML(_){throw Error("unsafe HTML sink");}
+  set outerHTML(_){throw Error("unsafe HTML sink");}
+}
+const ids={};const el=id=>ids[id]??=(new Element());
+const values={"web-kind":"research_web","web-query":"엘든 링의 신화","web-category":"all","web-domains":"culture.example",
+ "web-urls":"https://culture.example/article\nhttps://culture.example/history","web-root":"https://culture.example/",
+ "web-site":"","web-sources":"web","web-language":"ko","web-max-pages":"2","web-max-sections":"4","web-section-chars":"1500","web-ttl":"0","web-limit":"8"};
+for(const [id,value] of Object.entries(values))el(id).value=value;
+el("web-candidates").checked=true;
+const document={getElementById:el,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
+const context={document,URL,Blob,console,setTimeout,clearTimeout,location:{href:"http://127.0.0.1:8766/"},history:{replaceState(){}},
+ sessionStorage:{getItem:()=>"synthetic-session",setItem(){},removeItem(){}},fetch:async()=>({ok:true,json:async()=>({status:"ready"})})};
+vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[2],"utf8"),context);
+const calls=[];context.run=(op,args)=>calls.push({op,args});
+el("web-form").handlers.submit({preventDefault(){}});
+assert.equal(calls[0].op,"research_web");assert.equal(calls[0].args.query,"엘든 링의 신화");
+assert.equal(calls[0].args.max_pages,2);assert.equal(calls[0].args.save_to_archive,false);assert.equal(calls[0].args.include_candidates,true);
+assert.equal(calls[0].args.root_url,"https://culture.example/");assert.equal(calls[0].args.language,"ko");
+assert.equal(calls[0].args.urls.length,2);assert.equal(calls[0].args.limit,undefined);
+assert.equal(calls[0].args.sources[0],"web");
+el("web-kind").value="search_web";el("web-kind").handlers.change();el("web-form").handlers.submit({preventDefault(){}});
+assert.equal(calls[1].op,"search_web");assert.equal(calls[1].args.limit,8);assert.equal(calls[1].args.urls,undefined);assert.equal(el("web-query").maxLength,500);
+const malicious="<img src=x onerror=alert(1)>";
+context.render({status:"partial",content_trust:"untrusted_source_data",sections:[{text:malicious,url:"javascript:alert(1)",quality:{body_usable:false}}],
+ pages:[{url:"https://culture.example/article",quality:{body_usable:false},structured_metadata:{name:malicious}}],
+ failed_urls:[{url:"https://culture.example/failed",status:"blocked",error:malicious}],candidates:[{title:malicious,url:"javascript:alert(1)"}],
+ structured_metadata:{name:malicious},quality:{body_usable:false}},"research_web",{});
+function flatten(e){return [e,...(e.children||[]).flatMap(flatten)];}
+const rendered=flatten(el("results"));const text=rendered.map(e=>e.textContent||"").join("\n");
+assert.ok(text.includes(malicious));assert.ok(text.includes("읽지 못한 자료"));assert.ok(text.includes("body_usable"));assert.ok(text.includes("structured_metadata"));
+assert.ok(!rendered.some(e=>String(e.href||"").startsWith("javascript:")));
+assert.equal(vm.runInContext("activePane",context),"web");
+console.log(JSON.stringify({modes:2,safe_text:true,quality_and_failures:true}));
+''', encoding="utf-8")
+    result = subprocess.run([node, str(harness), str(script_path)], capture_output=True, text=True, encoding="utf-8", check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["safe_text"] is True
+    html = script_path.with_name("index.html").read_text(encoding="utf-8")
+    assert '<button data-pane="web" class="selected">' in html
+    assert html.index('<option value="research_web">') < html.index('<option value="search_web">')
+    assert '<input id="web-archive" type="checkbox" checked>' in html

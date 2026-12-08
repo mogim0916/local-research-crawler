@@ -57,7 +57,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
     async with Client(build_mcp(service)) as client:
         available = await client.list_tools()
         assert {tool.name for tool in available} == set(TOOL_NAMES)
-        assert len(available) == 22
+        assert len(available) == 23
         empty = await client.call_tool("search_archive", {"query": "science"})
         assert empty.data == []
         scraped = await client.call_tool("scrape_url", {"url": ARTICLE_URL, "mode": "static"})
@@ -90,6 +90,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
         ("POST", "/api/literature/resolve"),
         ("POST", "/api/literature/read"),
         ("POST", "/api/web/search"),
+        ("POST", "/api/web/research"),
         ("POST", "/api/filings/search"),
         ("POST", "/api/public-documents/search"),
         ("POST", "/api/primary-sources/search"),
@@ -154,10 +155,11 @@ async def test_mcp_advertises_korean_literature_search_guidance(service):
         tools = await client.list_tools()
         search = next(tool for tool in tools if tool.name == "search_literature")
 
-    for value in (initialized.instructions, search.description):
+    for value, lead in ((initialized.instructions, "For Korean scholarly topics, run two separate"),
+                        (search.description, "For Korean topics, run two separate")):
         assert value is not None
         text = " ".join(value.split())
-        assert "For Korean topics, run two separate" in text
+        assert lead in text
         assert "one with Korean search terms and one with their English translation." in text
         assert "Synthesize both result sets." in text
         assert "Without a KCI API key, coverage of Korean journals is limited." in text

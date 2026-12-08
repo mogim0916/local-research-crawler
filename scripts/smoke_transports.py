@@ -37,6 +37,7 @@ FIXTURE_TEXT = (
 FIXTURE_RESOURCE = "https://research.example/lecture-notes.pdf"
 DOCS_QUERY = {"query": "transportfixture", "root_url": "https://research.example/",
               "urls": [FIXTURE_URL]}
+RESEARCH_QUERY = {**DOCS_QUERY, "max_pages": 1, "max_sections": 2}
 EXPORT_QUERY = {"items": [FIXTURE_URL], "format": "bibtex", "resolve": False}
 ROOT = Path(__file__).resolve().parents[1]
 HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -146,8 +147,12 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 22, "Expected twenty-two MCP tools")
+        require(len(names) == 23, "Expected twenty-three MCP tools")
         for tool in listed["tools"]:
+            if tool["name"] == "research_web":
+                require({"query", "urls", "root_url", "site", "domains", "sources", "max_pages",
+                         "save_to_archive"} <= set(tool["inputSchema"]["properties"]),
+                        "STDIO public-web research arguments missing")
             if tool["name"] == "search_primary_sources":
                 require({"query", "language", "material_type", "sources"}
                         <= set(tool["inputSchema"]["properties"]), "Primary-source filters missing")
@@ -173,6 +178,8 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         require(bool(mapped["sites"]), "STDIO documentation registry missing")
         docs = await rpc.tool("query_docs", DOCS_QUERY)
         check_docs(docs, "STDIO")
+        researched = await rpc.tool("research_web", RESEARCH_QUERY)
+        check_research(researched, "STDIO")
         exported = await rpc.tool("export_citations", EXPORT_QUERY)
         check_export(exported, "STDIO")
         summary = {
@@ -187,6 +194,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
             "resource_listing": True,
             "docs_registry": True,
             "cached_docs_query": True,
+            "cached_web_research": True,
             "cached_citation_export": True,
             "stdout_jsonrpc_only": True,
             "messages_received": rpc.messages_received,
@@ -221,6 +229,16 @@ def check_docs(result: dict, transport: str) -> None:
     require(result["limits"]["page_requests"] == 0, f"{transport} docs query used the network")
 
 
+def check_research(result: dict, transport: str) -> None:
+    require(bool(result["sections"]), f"{transport} cached research sections missing")
+    require(result["sections"][0]["url"] == FIXTURE_URL, f"{transport} research provenance missing")
+    require("transportfixture" in result["sections"][0]["text"], f"{transport} research text missing")
+    require(not result["failed_urls"], f"{transport} cached research reported failures")
+    require(result["content_trust"], f"{transport} research source trust missing")
+    require(result["limits"]["logical_fetch_calls"] == 0, f"{transport} cached research fetched a source")
+    require(result["limits"]["downloaded_bytes"] == 0, f"{transport} cached research downloaded data")
+
+
 def check_export(result: dict, transport: str) -> None:
     require(result["exported"] == 1, f"{transport} cached citation export failed")
     require("Transport fixture" in result["content"], f"{transport} citation title missing")
@@ -247,7 +265,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 22, "HTTP health tool count mismatch")
+            require(len(ready.json()["tools"]) == 23, "HTTP health tool count mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,
@@ -281,13 +299,17 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             )
             sources = await rest.post("/api/sources", headers=headers, json={"limit": 2})
             require(bool(sources.json()["sources"]), "REST source catalogue missing")
-            for endpoint in ("/api/docs/map", "/api/docs/query", "/api/citations/export", "/api/citations/explore"):
+            for endpoint in ("/api/docs/map", "/api/docs/query", "/api/citations/export", "/api/citations/explore",
+                             "/api/web/research"):
                 require((await rest.post(endpoint, json={})).status_code == 401,
                         "New REST endpoint authentication was bypassed")
             mapped = await rest.post("/api/docs/map", headers=headers, json={})
             require(bool(mapped.json()["sites"]), "REST documentation registry missing")
             docs = await rest.post("/api/docs/query", headers=headers, json=DOCS_QUERY)
             check_docs(docs.json(), "REST")
+            researched = await rest.post("/api/web/research", headers=headers, json=RESEARCH_QUERY)
+            require(researched.status_code == 200, "REST cached research request failed")
+            check_research(researched.json(), "REST")
             exported = await rest.post("/api/citations/export", headers=headers, json=EXPORT_QUERY)
             check_export(exported.json(), "REST")
             denied = await rest.post(
@@ -312,6 +334,10 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                 "HTTP MCP catalogue mismatch",
             )
             for tool in listed:
+                if tool.name == "research_web":
+                    require({"query", "urls", "root_url", "site", "domains", "sources", "max_pages",
+                             "save_to_archive"} <= set(tool.inputSchema["properties"]),
+                            "HTTP public-web research arguments missing")
                 if tool.name in {"search_literature", "resolve_paper", "read_paper"}:
                     require("refresh" in tool.inputSchema["properties"],
                             "HTTP research metadata refresh parameter missing")
@@ -339,6 +365,8 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             require(bool(mapped.data["sites"]), "HTTP MCP documentation registry missing")
             docs = await mcp.call_tool("query_docs", DOCS_QUERY)
             check_docs(docs.data, "HTTP MCP")
+            researched = await mcp.call_tool("research_web", RESEARCH_QUERY)
+            check_research(researched.data, "HTTP MCP")
             exported = await mcp.call_tool("export_citations", EXPORT_QUERY)
             check_export(exported.data, "HTTP MCP")
         summary = {
@@ -363,6 +391,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             "instance_proof_host_origin_rejected": True,
             "rest_and_mcp_docs_registry": True,
             "rest_and_mcp_cached_docs_query": True,
+            "rest_and_mcp_cached_web_research": True,
             "rest_and_mcp_cached_citation_export": True,
         }
     finally:

@@ -11,6 +11,9 @@
 
 | 증상 | 모듈 | 관련 검사 |
 | --- | --- | --- |
+| 범용 질문·검색/읽기/보관·예산·실패 구분 | `universal_research.py`, `service.py` | `test_universal_research.py`, `test_research_web_interfaces.py`, `scripts/eval_universal.py` |
+| 위키·정보상자·문화/예술 구조화 원문 | `wiki_extract.py`, `structured_meta.py`, `heritage_api.py`, `extraction.py` | `test_wiki_extraction.py`, `test_structured_metadata.py`, `test_heritage_api.py` |
+| 한국어 띄어쓰기·영숫자·캐시된 Sitemap 힌트 | `korean_match.py`, `devdocs.py`, `network.py` | `test_korean_matching.py`, `test_devdocs_generic_depth.py`, `test_robot_sitemap_hints.py` |
 | 학술 검색·논문 식별·본문 경로 | `scholarly.py`, `providers/`, `pmc_fulltext.py`, `service.py` | `test_scholarly*.py`, `test_pmc_fulltext.py` |
 | 캐시·새로고침 | `metadata_cache.py`, `service.py` | `test_scholarly_cache.py` |
 | SEC·공공문서·뉴스 검색 | `filings.py`, `public_documents.py`, `news.py`, `discovery.py` | `test_filings.py`, `test_public_documents.py`, `test_news.py` |
@@ -49,7 +52,7 @@
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.
 - 정리는 참조·실제 경로·사용 여부를 확인한 재생성 가능 항목에 한정하고, 계획과 실제 삭제를 구별한다.
-- 원본 PDF·DOCX·EPUB의 내용 해시·취득 근거는 DB 옆 `originals/`에 보존한다. `doctor`의 개수·크기를 확인하고, `CRAWLER_KEEP_ORIGINALS=off`를 기존 원본 삭제로 해석하지 않는다. 자동 삭제는 없다.
+- 문서 원본과 범용 탐구의 비문서 원본(`.bin`)은 DB 옆 `originals/`에 보존한다. `.bin`은 opaque bytes이며 문서 파서 지원이나 HTML 실행 경로가 아니다. `CRAWLER_KEEP_ORIGINALS=off`는 기존 원본 삭제가 아니다. 공유 `.bin`/HWPX에는 새 버전 참여 PC가 필요하며 구버전 혼용은 검증하지 않았다.
 
 ## DB와 운영 경계
 

@@ -2,10 +2,19 @@
 
 갱신: **2026-12-08 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
+## 2026-12-08 범용 탐구 확장
+
+- **최우선 후속 R15:** 사용자가 사회 ‘운동’ 검색에 신체 운동이 나온 경험을 알렸고, 지정 Gemini Neon/xhigh에 의도·다의어 해결 집중 계획을 요청했다. 현재 합성 입력에서도 전체 ‘사회 운동’ 질의를 유지한 채 랫풀다운이 먼저 채택되는 경로를 재현했다. 후보 순서와 문서별 OR 채택을 고쳐야 하며, 영화/지역·드라마/다크모드 반례도 있다. `tmp/query-intent-diagnosis/`와 `tmp/universal-crawler-20261208/query-plan-r1/`에 근거/실제 호출을 보존한다. 사용자 당시 호출과 현재 재현이 같은 버전이라는 뜻은 아니다. 이 구현/의미 평가 전 최종 검토·전달을 완료로 세지 않는다.
+- 사용자의 주 목적은 게임·서브컬처·대중문화·예술·역사까지 AI가 먼저 쓰기 쉬운 범용 크롤러다. 지정 Gemini Neon/xhigh의 읽기 전용 상세 계획을 받은 뒤 [구현 계획](plans/UNIVERSAL_CRAWLER_20261208.md)에 따라 개발했다. 기존 학술·기관·입학 요청과 기록자/최종 삼자 검토도 유지한다.
+- `research_web` 한 개를 추가해 개발 **23도구**로 검색/직접 URL/임의 사이트→본문 구간·출처·실패·로컬 보관을 연결했다. 위키 표/정보상자·JSON-LD/OG·한국어 공백/영숫자 보조 일치·일반 텍스트·Met 공개 원기록을 지원한다. API 경로는 `web`/`primary_sources`/`met`이며 robots가 차단한 Wikimedia 검색 API는 활성화하지 않았다.
+- 원본 `.bin`은 비문서 bytes의 보존용이며 실행·추가 문서 파서가 아니다. 공유 PC에는 새 버전이 필요하다. 운영 설치판/서버 **21도구**와 `.env`·운영 DB·터널·Plugins Refresh는 변경하지 않았다.
+- 새 23도구 실제 STDIO/REST/HTTP MCP·격리 Desktop·Node25개 검사와 표적 회귀를 확인했다. 첫 전체4,621pass/8skip/4fail의 설치검사22고정 문제는 수정 후 **4,626pass/8skip/경고6·363.54초**를 통과했다. 새 wheel은 아이콘 포함113개 런타임 bytes와 일치한다. 이는 R15 의미 개선 전 범용 V1의 검사다. 원문18과제는 개발 재생 계약 통과이며 의미 정확도 인증이 아니다.
+- V1의 통제된 도구 설명/서버 안내 선택은 기존8/18→새18/18 local이었지만 각 조건 독립 평가자1명·실제 호스트 실행0의 제한 관찰이다. 별도 fresh AI가3질문에서 in-process MCP5회로 근거를 확보했고 Met 프로필 오선택/목록조회/공급자 호출의 실패·회복도 보존했다. 네트워크0 보존 원문 여정이며 실제 호스트 선택 보장이 아니다. 정확 최종 커밋 CI·fresh Astra를 포함한 삼자 최종 검토는 대기다. [검증 기록](benchmarks/universal-crawler-20261208.md)과 [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)를 따른다. PR #11은 draft다.
+
 ## 2026-12-08 기관·한국 입학 자료 후속
 
 - PR #10 위의 `feature/institutional-site-coverage-20261208`에서 문서·정책·입학 프로필23개, 선택형 웹 분류3개, 한글 문서 부분 일치/입학 별칭, 안전한 첨부·PDF.js·HTML 이동, 제한 HWPX·공개 Apple DocC·Google Markdown을 구현했다. 학술 순위와 운영 설치판/서버21도구는 갱신하지 않았다.
-- [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. R2 전체4,314pass/7skip·전송/desktop22·wheel107파일을 확인했고, 삼자 재검토에서 나온 후속 회귀를 R3에서 수정해 다시 검사 중이다.
+- [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. R3 기반 `6b3e02c`는 전체4,339pass/7skip·전송/desktop22 및 [CI136](https://github.com/mogim0916/local-research-crawler/actions/runs/47984883974)의 Windows4,303pass/43skip·Ubuntu4,224pass/122skip를 통과했다. 이는 새 범용 코드의 검사 결과가 아니다.
 - NVIDIA·어디가 자동 본문 요청은0회다. 고려대 표본 PDF/아주대 HWPX 암호화와 KAIST JS 의존 모집요강은 미지원/제한으로 유지한다. 학년도·전형·최신판·예측 정확성은 인증하지 않는다. 한국어 학술 관련도 회복도 별도 미해결이다.
 - [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 draft다. 최종 삼자 승인·CI 연결은 진행 중이며 [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
 - R1 `98c6c6f`의 [CI132](https://github.com/mogim0916/local-research-crawler/actions/runs/47974316596)는 양OS 통과했으나 삼자 첫 검토는 모두 수정 요청이었다. R2 `59f1df8`의 [CI134](https://github.com/mogim0916/local-research-crawler/actions/runs/47981052379)는 Ubuntu4,199pass/122skip, Windows4,277pass/43skip/ZIP64호환1fail였다. R3에서 검증된 ZIP64 확장 읽기 view, 인라인 HTML 표 오인, 응답의 필수 품질/학년도 관찰 보존, 입학 복합 질의를 수정했다. 이전 검사·CI를 R3 통과로 사용하지 않는다.
@@ -13,7 +22,7 @@
 ## 프로그램과 운영
 
 - [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 검색 후속은 `feature/korean-search-expansion-20261207`의 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10), 검증 제품 `000594f`(런타임 소스는 `7110551`과 같음)이다. 원격 재조회에서 PR #8·#9는 병합됐지만 #9는 이전 확장 브랜치 대상이어서 main은 #8 병합 `ad8f583`까지다. #10은 #9 최종 head 브랜치를 대상으로 검색 변경만 비교한다.
-- 검색 개발 코드는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **22개**이며, 기존 첫 PC 설치판·관리 서버의 **21개**와 구별한다. 이번 검색 패치는 운영 설치판·서버를 갱신하지 않았다. ChatGPT 도구 목록 캐시는 서버 갱신·Plugins Refresh·실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
+- 검색 개발 코드는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **23개**이며, 기존 첫 PC 설치판·관리 서버의 **21개**와 구별한다. 이번 패치는 운영 설치판·서버를 갱신하지 않았다. ChatGPT 도구 목록 캐시는 서버 갱신·Plugins Refresh·실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
 - HTTP 기본 주소는 `127.0.0.1:8765/mcp/`. PID·터널 health 포트는 실행마다 확인한다. 일반 사용자는 [독립 Windows 설치판](WINDOWS_INSTALL.md)을 사용한다. 저장소 개발용 설치 경로는 Python·PowerShell 7을 사용한다.

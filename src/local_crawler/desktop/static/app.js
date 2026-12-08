@@ -5,7 +5,7 @@ const sessionKey = "lrc-ui-session";
 let token = sessionStorage.getItem(sessionKey);
 let status = null;
 let pending = 0;
-let activePane = "research";
+let activePane = "web";
 let appStopped = false;
 let shutdownRequested = false;
 let statusTimer = null;
@@ -90,6 +90,13 @@ function render(data, op, args={}) {
   if (data.sections) {
     for (const s of data.sections) { const c=node("article",undefined,"section-card");c.append(node("h2",Array.isArray(s.heading_path)?s.heading_path.join(" › "):s.title || "관련 구간")); external(c,s.url || s.source_url); c.append(node("pre",s.text || "")); if(s.truncated)c.append(node("p","이 구간은 표시 한도에서 잘렸습니다. 이어 읽기 정보를 확인하세요.","warning")); details(c,"구간 출처",s);results.append(c); }
     if (!data.sections.length) results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
+    if (op === "research_web") {
+      if (data.failed_urls?.length) { results.append(node("h2","읽지 못한 자료")); for (const failed of data.failed_urls) { const c=node("article",undefined,"result-card");external(c,failed.url);warning(c,failed.error || failed.reason || failed.status || "읽기 실패");details(c,"실패 정보",failed);results.append(c); } }
+      if (data.candidates?.length) { results.append(node("h2","검색 후보 · 본문 확보와 별도"));for (const candidate of data.candidates) results.append(card(candidate,"search_web")); }
+      details(results,"탐구 경로와 자료 신뢰",{routing:data.routing,content_trust:data.content_trust,status:data.status});
+      details(results,"구조화 원문 정보",data.structured_metadata);
+      details(results,"전체 품질 관찰",data.quality);
+    }
     details(results,"탐색·수집 상태",{pages:data.pages,discovery:data.discovery,limits:data.limits,as_of:data.as_of,warnings:data.warnings}); return;
   }
   if (data.document || data.markdown || (op==="read_archive" && data.missing_pages?.length) || (op==="read_archive" && data.missing_chapters?.length)) { documentView(results,data.document || data,data,op,args); details(results,"읽기 시도와 판정",data.attempts); return; }
@@ -113,7 +120,7 @@ async function refreshStatus() {
       if(status.archive_error)$("banners").append(node("p",status.archive_error,"warning"));
       if(sync.conflict&&status.status==="preparing"){$("banners").append(node("p","두 보관함을 모두 보존했습니다. 사용할 자료를 선택하세요.","warning"));for(const [choice,label] of [["remote","원격 최신본으로 시작"],["local","이 PC 판본을 새 최신본으로 올리기"]])$("banners").append(button(label,async()=>{try{await api("archive_resolve",{choice});await refreshStatus();}catch(e){error(e.message);}}));}
       if(["preparing","stopping"].includes(status.status))$("banners").append(button("동기화 취소",async()=>{try{await api("archive_cancel");await refreshStatus();}catch(e){error(e.message);}}));
-      document.querySelectorAll(".pane form button,.pane form input,.pane form select,.pane form textarea").forEach(e=>{e.disabled=status.status!=="ready";});
+      document.querySelectorAll(".pane form button,.pane form input,.pane form select,.pane form textarea").forEach(e=>{e.disabled=status.status!=="ready";});webMode();
       $("shutdown").textContent=["archive_pending","archive_error"].includes(status.status)?"화면 닫고 복구 기록 보존":"앱 종료";
       if(status.status==="stopped"){showShutdown();return;}
     }
@@ -126,7 +133,9 @@ for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="c
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>switchPane(b.dataset.pane)));
 $("research-form").addEventListener("submit",e=>{e.preventDefault();const args={query:$("research-query").value,discipline:$("research-discipline").value||"auto",limit:number("research-limit"),open_access_only:$("research-oa").checked};const chosen=[...$("source-options").querySelectorAll("input:checked")].map(i=>i.value);if(chosen.length)args.sources=chosen;optional(args,"year_from",number("research-from"));optional(args,"year_to",number("research-to"));run("search_literature",args);});
 $("identifier-form").addEventListener("submit",e=>{e.preventDefault();const a={identifier:$("paper-identifier").value};optional(a,"pages",$("paper-pages").value);run("read_paper",a);});
-$("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={limit:number("web-limit")};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="search_web"){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
+function webMode(){const research=$("web-kind").value==="research_web";$("web-research-options").hidden=!research;$("web-research-options").querySelectorAll("input,textarea,select").forEach(e=>{e.disabled=!research||(status?.archive_sync&&status.status!=="ready");});$("web-limit-control").hidden=research;$("web-query").maxLength=research?2000:$("web-kind").value==="search_filings"?200:$("web-kind").value==="search_news"?300:500;}
+$("web-kind").addEventListener("change",webMode);webMode();
+$("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="research_web"){a.sources=[$("web-sources").value];a.max_pages=number("web-max-pages");a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value);optional(a,"site",$("web-site").value);optional(a,"language",$("web-language").value);}else a.limit=number("web-limit");if(["research_web","search_web"].includes(op)){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
 $("list-sources").addEventListener("click",()=>run("list_sources",{}));$("list-news").addEventListener("click",()=>run("list_news_outlets",{}));
 function docScope(){const a={};if($("docs-root").value)a.root_url=$("docs-root").value;else if($("docs-site").value)a.site=$("docs-site").value;return a;}
 $("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});

@@ -12,8 +12,8 @@
   <header><a class="brand" href="/"><img src="/favicon.ico" width="36" height="36" alt=""><span>로컬 연구 크롤러<small>질문에서 원문까지, 내 PC의 연구실</small></span></a><span id="connection" role="status">연결 중</span><button id="shutdown" class="quiet">앱 종료</button></header>
   <div class="layout">
     <nav aria-label="연구 메뉴">
-      <button data-pane="research" class="selected">학술 탐색</button>
-      <button data-pane="web">웹·공공·뉴스</button>
+      <button data-pane="web" class="selected">웹 탐구</button>
+      <button data-pane="research">학술 탐색</button>
       <button data-pane="docs">개발 문서</button>
       <button data-pane="documents">문서 읽기</button>
       <button data-pane="archive">내 보관함</button>
@@ -22,7 +22,7 @@
     </nav>
     <main>
       <div id="banners" aria-live="polite"></div>
-      <section id="pane-research" class="pane">
+      <section id="pane-research" class="pane" hidden>
         <p class="eyebrow">DISCOVER &amp; FOLLOW</p><h1>어떤 질문을 탐구할까요?</h1>
         <p class="intro">학술 색인에서 자료를 찾고, 원문과 인용을 이어 읽으세요. 한국어와 영어 질의를 따로 비교하면 범위를 더 살필 수 있습니다.</p>
         <form id="research-form">
@@ -33,9 +33,11 @@
         <div class="subcard"><h2>식별자로 바로 읽기</h2><form id="identifier-form" class="row"><label class="grow">DOI·PMID·arXiv·HAL 식별자 또는 원문 URL<input id="paper-identifier" required maxlength="4096" placeholder="10.… 또는 https://…"></label><label>PDF 쪽<input id="paper-pages" placeholder="예: 401-500"></label><button>원문 읽기</button></form></div>
         <div class="row small"><label>인용 형식<select id="citation-format"><option value="bibtex">BibTeX</option><option value="ris">RIS</option><option value="csl_json">CSL-JSON</option></select></label><span>결과에서 인용을 내보내거나 참고문헌·피인용을 탐색할 수 있습니다.</span></div>
       </section>
-      <section id="pane-web" class="pane" hidden>
-        <p class="eyebrow">BEYOND PAPERS</p><h1>질문에 맞는 공개 자료</h1><p class="intro">대학·정부·언론의 웹 자료와 공시를 탐색합니다. 자료원 정책에 따라 본문 확보 범위가 다릅니다.</p>
-        <form id="web-form"><label for="web-query">검색어 또는 회사·티커</label><div class="searchline"><input id="web-query" required maxlength="500"><button>자료 찾기</button></div><div class="row"><label>검색 범위<select id="web-kind"><option value="search_web">일반 웹</option><option value="search_public_documents">공공 문서</option><option value="search_news">뉴스</option><option value="search_filings">미국 SEC 공시</option></select></label><label>웹 분야<select id="web-category"><option value="all">전체</option><option value="university">대학</option><option value="government">정부</option><option value="news">언론</option><option value="technology">공식 기술 자료</option><option value="policy">약관·정책</option><option value="admissions">한국 대학 공식·입학정보</option></select></label><label>도메인 제한<input id="web-domains" placeholder="예: who.int, oecd.org"></label><label>결과 수<input id="web-limit" type="number" min="1" max="20" value="8"></label></div></form>
+      <section id="pane-web" class="pane">
+        <p class="eyebrow">EXPLORE THE WEB</p><h1>어떤 질문을 탐구할까요?</h1><p class="intro">게임·문화·예술·역사부터 생활과 기술까지, 공개 웹에서 자료를 찾고 질문에 맞는 원문 구간을 읽습니다. 출처와 읽지 못한 자료도 함께 확인하세요.</p>
+        <form id="web-form"><label for="web-query">탐구 질문·검색어 또는 회사·티커</label><div class="searchline"><input id="web-query" required maxlength="2000" placeholder="예: 엘든 링의 세계관은 어떤 신화에서 영향을 받았을까?"><button>자료 찾기</button></div><div class="row"><label>탐색 방식<select id="web-kind"><option value="research_web">질문 탐구 · 원문 구간 읽기</option><option value="search_web">웹 검색 · 후보만 보기</option><option value="search_public_documents">공공 문서</option><option value="search_news">뉴스</option><option value="search_filings">미국 SEC 공시</option></select></label><label>웹 분야<select id="web-category"><option value="all">전체</option><option value="university">대학</option><option value="government">정부</option><option value="news">언론</option><option value="technology">공식 기술 자료</option><option value="policy">약관·정책</option><option value="admissions">한국 대학 공식·입학정보</option></select></label><label>도메인 제한<input id="web-domains" placeholder="예: wikipedia.org, museum.go.kr"></label><label id="web-limit-control" hidden>결과 수<input id="web-limit" type="number" min="1" max="20" value="8"></label></div>
+          <details id="web-research-options"><summary>읽을 범위와 보관 설정</summary><p>URL을 입력하면 검색을 건너뛰고 해당 자료를 읽습니다. 사이트 범위는 문서 루트 또는 등록 이름 중 하나로 지정하세요.</p><label for="web-urls">직접 읽을 URL · 한 줄에 하나, 최대 5개</label><textarea id="web-urls" rows="2" maxlength="20484" placeholder="https://…"></textarea><div class="row"><label class="grow">문서 루트 URL<input id="web-root" type="url" maxlength="4096" placeholder="https://…/"></label><label>등록 사이트 이름<input id="web-site" maxlength="100" placeholder="선택 사항"></label><label>자료 경로<select id="web-sources"><option value="web">공개 웹</option><option value="primary_sources">원전 후보</option><option value="met">Met 소장품 원기록</option></select></label><label>언어 힌트<input id="web-language" maxlength="40" placeholder="예: ko (번역 아님)"></label></div><div class="row"><label>최대 문서 수<input id="web-max-pages" type="number" min="1" max="5" value="3" required></label><label>최대 구간 수<input id="web-max-sections" type="number" min="1" max="10" value="6" required></label><label>구간당 최대 글자 수<input id="web-section-chars" type="number" min="500" max="10000" value="3500" required></label><label>보관 본문 재사용 시간<input id="web-ttl" type="number" min="0" max="720" value="24" required></label></div><div class="row"><label class="check"><input id="web-archive" type="checkbox" checked>읽은 자료를 보관함에 저장</label><label class="check"><input id="web-candidates" type="checkbox" checked>검색 후보도 표시</label></div></details>
+        </form>
         <div class="row"><button id="list-sources" class="secondary">자료원 목록</button><button id="list-news" class="secondary">뉴스 매체 목록</button></div>
       </section>
       <section id="pane-docs" class="pane" hidden>

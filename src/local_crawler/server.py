@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from functools import wraps
 import hmac
 import inspect
 import json
 import os
 from pathlib import Path
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_type_hints
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -34,7 +35,7 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_public_documents", "search_primary_sources", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
-              "export_citations", "explore_citations")
+              "export_citations", "explore_citations", "research_web")
 
 LiteratureSource = Annotated[
     Literal["arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"],
@@ -81,6 +82,24 @@ async def network_report() -> dict:
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
+def _research_mcp_callable(method):
+    """Preserve keyword defaults when FastMCP resolves postponed annotations.
+
+    FastMCP 2.14.7's annotation-copy helper omits __kwdefaults__. Resolve the
+    annotations on this local wrapper first, without modifying the service or
+    the dependency. Use the REST field constraints for the same strict bounds.
+    """
+    @wraps(method)
+    async def call(**arguments):
+        return await method(**arguments)
+
+    call.__annotations__ = get_type_hints(method, include_extras=True)
+    for name, field in ResearchWebInput.model_fields.items():
+        if name in call.__annotations__:
+            call.__annotations__[name] = field.rebuild_annotation()
+    return call
+
+
 def build_mcp(service: CrawlerService) -> FastMCP:
     @asynccontextmanager
     async def lifespan(_):
@@ -91,11 +110,16 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
-        instructions=("Research tools for articles and papers. Use search_literature to investigate "
-                      "the user's question across scholarly indexes; choose suitable search terms "
-                      "and sources yourself. The user need not name an index. "
+        instructions=("Research the public web across games, subculture, pop culture, art, history and other topics. "
+                      "Use research_web for an open-ended question: find candidate sources, read selected pages "
+                      "and return relevant sections with provenance, quality limits and failures. "
+                      "No registered site or named index is required; choose suitable search terms and sources. "
+                      "Use scrape_url to read a known URL, map_docs/query_docs to explore or question a scoped site, "
+                      "and search_web when only candidate search metadata is needed. "
+                      "Use search_archive/read_archive to reuse saved evidence. "
+                      "For questions requiring scholarly evidence, use search_literature across scholarly indexes. "
                       "Literature results are compact by default (detail=\"full\" returns everything). "
-                      "For Korean topics, run two separate search_literature calls, one with Korean "
+                      "For Korean scholarly topics, run two separate search_literature calls, one with Korean "
                       "search terms and one with their English translation. Synthesize both result sets. "
                       "Without a KCI API key, coverage of Korean journals is limited. "
                       "Check KCI's status in the top-level sources field. The education discipline adds ERIC. "
@@ -104,15 +128,16 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
                       "HAL is available only when explicitly selected with sources=[\"hal\"]. "
-                      "Use map_docs/query_docs for scoped education, technology, policy and admissions sources; preserve each "
+                      "Use map_docs/query_docs for a registered profile or an arbitrary scoped public site; preserve each "
                       "section's URL, capture time and source hash when citing it. "
                       "Use export_citations for BibTeX, RIS or CSL-JSON; inspect metadata_basis and "
                       "unresolved items. explore_citations is a one-hop, non-exhaustive provider index. "
                       "PDF pages and EPUB chapters can be read in windows; partial coverage never "
                       "means that the whole document has been read. Check coverage and next ranges. "
                       "Check per-source errors and access status rather than treating them as no results. "
-                      "Use search_web for university, government, media, official technology, policy and Korean "
-                      "admissions search metadata. Category sites are non-exhaustive starting points; "
+                      "search_web defaults to general public-web search metadata; its university, government, media, "
+                      "technology, policy and Korean admissions categories are optional starting points. "
+                      "Category site: operators narrow engine queries and are not access allowlists; "
                       "policy hits do not establish crawling permission, and admissions hits do not verify "
                       "current admissions requirements. Use search_news for news, "
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
@@ -131,7 +156,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "without it, JS-only pages return a shell. Scanned PDFs are not supported."),
     )
     for name in TOOL_NAMES:
-        mcp.tool(name=name)(getattr(service, name))
+        method = getattr(service, name)
+        mcp.tool(name=name)(_research_mcp_callable(method) if name == "research_web" else method)
     return mcp
 
 
@@ -257,6 +283,31 @@ class WebInput(Input):
     limit: int = Field(default=10, ge=1, le=20)
     domains: list[str] | None = Field(default=None, max_length=10)
     category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
+
+
+class ResearchWebInput(Input):
+    query: str = Field(min_length=1, max_length=2000)
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5)
+    root_url: BoundedIdentifier | None = None
+    site: str | None = Field(default=None, min_length=1, max_length=100)
+    category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
+    domains: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    sources: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    max_pages: int = Field(default=3, ge=1, le=5, strict=True)
+    max_sections: int = Field(default=6, ge=1, le=10, strict=True)
+    max_chars_per_section: int = Field(default=3500, ge=500, le=10000, strict=True)
+    save_to_archive: bool = Field(default=True, strict=True)
+    include_candidates: bool = Field(default=True, strict=True)
+    ttl_hours: int = Field(default=24, ge=0, le=720, strict=True)
+    language: str | None = Field(default=None, min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if not self.query.strip():
+            raise ValueError("query must not be blank")
+        if self.site is not None and self.root_url is not None:
+            raise ValueError("site and root_url are mutually exclusive")
+        return self
 
 
 class FilingsInput(Input):
@@ -445,6 +496,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     async def web(body: WebInput):
         return await service.search_web(**body.model_dump())
 
+    @app.post("/api/web/research", operation_id="research_web")
+    async def research_web(body: ResearchWebInput):
+        return await service.research_web(**body.model_dump())
+
     @app.post("/api/filings/search", operation_id="search_filings")
     async def filings(body: FilingsInput):
         return await service.search_filings(**body.model_dump())
@@ -552,6 +607,22 @@ def main() -> None:
     web.add_argument("--domains", nargs="+")
     web.add_argument("--category", choices=["all", "university", "government", "news",
                                           "technology", "policy", "admissions"], default="all")
+    research_web = commands.add_parser("research-web", help="Find and read public-web evidence for a question")
+    research_web.add_argument("query")
+    research_web.add_argument("--urls", nargs="+")
+    research_web.add_argument("--root-url")
+    research_web.add_argument("--site")
+    research_web.add_argument("--category", choices=["all", "university", "government", "news",
+                                                   "technology", "policy", "admissions"], default="all")
+    research_web.add_argument("--domains", nargs="+")
+    research_web.add_argument("--sources", nargs="+")
+    research_web.add_argument("--max-pages", type=int, default=3)
+    research_web.add_argument("--max-sections", type=int, default=6)
+    research_web.add_argument("--max-chars-per-section", type=int, default=3500)
+    research_web.add_argument("--no-archive", dest="save_to_archive", action="store_false")
+    research_web.add_argument("--no-candidates", dest="include_candidates", action="store_false")
+    research_web.add_argument("--ttl-hours", type=int, default=24)
+    research_web.add_argument("--language")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")
@@ -666,7 +737,7 @@ def main() -> None:
                 service = CrawlerService(settings)
                 names = {"scrape": "scrape_url", "papers": "search_papers", "news": "search_news",
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
-                         "web": "search_web", "filings": "search_filings",
+                         "web": "search_web", "research-web": "research_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
                          "primary-sources": "search_primary_sources",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",

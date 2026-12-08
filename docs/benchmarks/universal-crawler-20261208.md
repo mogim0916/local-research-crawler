@@ -1,0 +1,43 @@
+# 범용 웹 탐구 검증 기록
+
+상태: **구현·통합 검사 진행 중**, 최종 삼자 검토 전. 기준은 기관 확장 기반 `6b3e02c`이고 새 기능의 과거 CI 대용을 하지 않는다. [상세 계획](../plans/UNIVERSAL_CRAWLER_20261208.md)과 [고정18과제](universal-crawler-20261208/spec.json)를 구별한다. 원문·실패·출력은 Git에 없는 `tmp/universal-crawler-20261208/`에 보존한다.
+
+## 네이티브 취득과 원문 재생
+
+| 근거 | 실제 범위 |
+| --- | --- |
+| `recon/` | 자체 검색6질의·대상8 logical호출·1,229,992B. LoL 목록·영/한 위키·Met JSON과403/429/범위 실패. 처음 wrapper의 scope 검사 오류는 원 실패를 보존하고 네트워크0 재생으로 정정 |
+| `api-gates/` | 공식 문서/프로토콜·LoL26.23/26.22 개별 본문 등8호출·1,020,031B. 한국/영어 Wikimedia API는 robots 차단, HTML 읽기와 구별 |
+| `api-gates/met-search-live-01/` | 추가 승인1호출·49B. 현재 Met `v1.1/search`의 실제 total116/3개 ID. 은퇴한 `v1/search`를 사용하지 않음 |
+| `evaluation-followups/` | 별도3호출·redirect 포함77,852B. Met335538 원기록·Ghibli 작품 설명·Gutenberg 원문 텍스트. 최종 본문 bytes77,555와 구별 |
+
+위 계수는 합계20 logical대상 호출이며 검색6질의의 내부 트래픽·robots/redirect 전체 홉을 계수한 값이 아니다. source bytes와 실제 전송/추정 charge는 각 원 영수증을 따른다. HTTP200·문서 길이·자료원 수를 품질 인증으로 세지 않는다. Firecrawl 자료 수집은 사용하지 않았다.
+
+Met은 공식 API 문서·키 없는 실제 객체/현재 검색 응답을 확인한 명시 선택 경로다. `records_read`는 구조화 원기록 확보이며 기사 전문이 아니다. 작품 제작연도·eBook 발행/갱신·웹 취득 시각·출판 시각도 구별한다. API의 공개영역 필드는 해당 레코드 관찰값이며 포괄적인 이용허가 판단이 아니다.
+
+## 계약 평가와 품질 한계
+
+`scripts/eval_universal.py`의 고정18과제는 정찰 뒤 선택한 대표 공학 평가이며 블라인드·사전등록·전수 조사가 아니다. 네이티브 원본10개·보존 거부4개·합성2개·검색 메타데이터2개를 구별한다. Met 검색에서 반환된3개 ID 중 실제 확보한 것은335538 원기록 한 개이며, 미보유2개는 **fixture gap**으로 표시하고 실제 사이트 실패로 세지 않는다.
+
+개발 재생은18개 계약 검사를 통과했다. 본문/원본 SHA·문자 범위, 수치/부정어, 표 셀, JSON pointer/타입, 비영속0저장, source 오류와 정상 빈 결과, 거부 미재시도를 검사한다. 처음 Hokusai 표 대조가 pipe Markdown만 허용해 실패한 것은 평가기 문제였다. 실제 안전한 HTML 표의 셀은 보존됐고, 원 cell명세를 유지한 채 두 표 형식을 비교하도록 수정했다. 최초 실패도 보존했다. `semantic_assessment`는 모든 과제에서 `not_assessed`이며18/18 답변 정확도라는 뜻이 아니다.
+
+## 도구 선택과 실제 여정
+
+`tool-choice/`는 실제22/23개 로컬 MCP 카탈로그와 같은7개 관련 Firecrawl 공개 도구 설명·같은18질문을 제공한 통제 평가다. 양쪽 모두 입력 schema를 제외하고 설명과 로컬 server instructions를 제공했다. 원문 전체·packet SHA·독립 Sol/High 판단을 보존했다.
+
+기존 조건 local8/18, 새 조건 local18/18을 관찰했다. 새 조건은 일반 질문에 `research_web`, 알려진 전체 URL에 `scrape_url`, 사이트 지도에 `map_docs`, 보관/학술/인용/원전에는 해당 전용 도구를 골랐다. **각 조건 평가자1명·반복 없음·실제 카탈로그 도구 실행0회**다. 완전한 호스트 도구 집합·호스트 정책·지연·추출 품질·Firecrawl 실제 성능의 비교가 아니다. 모든 AI가 먼저 선택한다는 보장은 하지 않는다.
+
+별도 fresh Sol/High의 실제 in-process MCP 여정은 `journey/agent-01/`에 있다. 알려진 후보를 준3질문에서 실제 MCP5회(J1 게임1회·J2 소장품3회·J3 원전1회)로 요청 근거를 확보했다고 평가했다. J2의 첫 `map_docs(site='met')` 오선택 실패와 목록 조회 뒤 `research_web(sources=['met'])` 회복을 보존한다. 소스 변경/소켓 시도/새 네이티브 요청은0이다. 이는 후보가 주어진 보존 원문 여정이며 검색 엔진의 실시간 발견이나 실제 호스트 전체 라우팅을 확인한 것은 아니다.
+
+## 자동 검사와 인계
+
+- 표적 순수/서비스/전송/UI·보관 검사와 실제23도구 STDIO/REST/HTTP MCP·격리 Desktop·Node25개 검사를 확인했다. `qa/transport-r2/`는 설치검사 수정 후113개 런타임 파일과 연결되며 Node는 같은 JS bytes의 앞선 결과를 재사용한다.
+- 첫 전체 검사4,621pass/8skip/4fail은 설치검사의 고정22조건 때문이었다. 23조건과 실제 `research_web` 오프라인 캐시·최소 MCP 인자·본문/offset/해시 검사를 넣고 관련47개를 다시 통과했다. 이후 전체4,626pass/8skip/경고6·363.54초와113개 런타임 bytes가 같은 wheel을 확인했다(`qa/pytest-integrated-02.log`, `qa/wheel-integrated-02-receipt.json`). 이는 검색 의도 R15 수정 전 V1 근거이며 새 의미 개선의 검증으로 쓰지 않는다.
+- 최종 source freeze·wheel 전 파일 바이트 확인·fresh Astra/Max 직접 중립 인계·Claude/Gemini 최종 검토는 아직 완료로 세지 않는다. [기록자 인계](../reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)에 실제 커밋/판정/남은 일을 연결한다.
+- NVIDIA·어디가 metadata-only, 일부403/429·robots·JS/로그인·암호화·HWP/OCR/영상전사 미지원, 학술 한국어 순위 미해결, 최신판/주장 진위/장르 전수 품질 미인증을 유지한다. 운영 설치판·터널·원격 Plugins Refresh는 변경하지 않았다. 공유 `.bin`/HWPX는 새 버전 참여 PC가 필요하다.
+
+## R15 의도·다의어 우선 개선
+
+사용자의 사회 ‘운동’→랫풀다운 경험은 당시 실제 호출/버전이 미확인인 보고다. 현재 V1의 독립 합성 진단에서는 전체 ‘사회 운동’ query를 보존해도 공급자 후보 순서·문서별 단어 하나의 OR 채택으로 랫풀다운이 먼저 반환됐고, max_pages1에서는 그것만 남았다. 영화 곡성/곡성군, 다크 드라마/다크모드, 음악 밴드/우주 문맥도 같은 경로를 재현했다. 정상 신체 운동·‘사회적’ 헬스·비교/부정 설명을 단순 금지어로 제거해서는 안 된다.
+
+`tmp/query-intent-diagnosis/{REPORT.md,results.json,summary.json,reproduce.py}`는 네트워크0·관련 소스6SHA 전후 동일인 합성 근거다. 사용자 지정 Gemini Neon/xhigh의 집중 계획은 `query-plan-r1/`에 별도 보존하며,335파일 작업트리 snapshot과 부모6b3e02c를 구별한다. 이 의미 개선·hard-negative/recall 평가와 최종 삼자 검토는 아직 완료되지 않았다.

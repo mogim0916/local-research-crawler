@@ -34,6 +34,8 @@ from .source_research_square_export import is_research_square_export, select_res
 from .source_sapiens import select_sapiens
 from .source_scholarly_html import select_scholarly_html
 from .source_springer_html import figure_caption_nodes, select_springer_html
+from .structured_meta import extract_structured_metadata
+from .wiki_extract import select_wiki_content
 
 MAX_RESOURCES = 200
 MAX_IMAGES = 100
@@ -1370,6 +1372,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         raise ExtractionError("HTML could not be parsed.")
     _check_interstitial(root, url)
     doi_metadata = _document_doi_metadata(root)
+    structured_metadata = extract_structured_metadata(root)
+    wiki_selection = select_wiki_content(root, url)
     if (urlsplit(url).hostname or "").lower() == "journals.plos.org":
         # The thumbnail carousel renders as an empty "Figures" heading; drop only that heading and
         # keep the carousel images so the image inventory (and its "Figure N" alt text) is unchanged.
@@ -1439,6 +1443,9 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     elif kff_selection is not None:
         content, kff_metadata = kff_selection
         adapter, resource_root = "kff-health-news-article", content
+    elif wiki_selection is not None:
+        content = resource_root = wiki_selection["content"]
+        adapter = "html-mediawiki"
     else:
         content, adapter, resource_root = _select_content(root, url)
     excelsior_h5p_ids = []
@@ -1584,9 +1591,13 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     replacements, math_count, code_count, warnings = _protect_special_content(
         content, preserve_tables=adapter in {"nikl-legacy-article", "federal-register-document"}
         or research_square_metadata is not None,
-        render_tables=learning is not None, inline_prose_marks=sep_prose_marks)
+        render_tables=learning is not None or adapter == "html-mediawiki", inline_prose_marks=sep_prose_marks)
     warnings.extend(decoding_warnings)
     warnings.extend(date_warnings)
+    if adapter == "html-mediawiki":
+        warnings.extend(wiki_selection["warnings"])
+    if structured_metadata:
+        warnings.extend(structured_metadata["warnings"])
     if excelsior_h5p_sources:
         warnings.append("저장된 HTML에 H5P 활동 데이터가 있습니다. 활동 데이터는 파싱하지 않았으며 본문은 정적 수업 텍스트만 포함합니다.")
     elif excelsior_h5p_ids:
@@ -1626,7 +1637,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         springer_body = adapter == "springer-nature-full-article"
         converter = _SpringerMarkdownConverter if springer_body else _SourceMarkdownConverter
         markdown = converter(
-            heading_style="ATX", bullets="-", wrap=False, semantic_inline_html=learning is not None,
+            heading_style="ATX", bullets="-", wrap=False,
+            semantic_inline_html=learning is not None or adapter == "html-mediawiki",
             transcript_inline_boundaries=adapter in {"stanford-see-transcript", "yale-open-course"},
             escape_literal_link_labels=adapter == "federal-register-document",
             federal_register_prose=adapter == "federal-register-document",
@@ -1677,6 +1689,9 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     return {
         "title": title, "authors": authors, "published_at": published_at,
         **doi_metadata,
+        **({"structured_metadata": structured_metadata} if structured_metadata else {}),
+        **({"representation": "html-mediawiki", "source_kind_hint": "wiki_mediawiki",
+            "wiki_observations": wiki_selection["observations"]} if adapter == "html-mediawiki" else {}),
         **({"federal_register": federal_register,
             "document_number": federal_register["document_number"],
             "observed_title": federal_register["observed_title"],

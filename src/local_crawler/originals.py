@@ -12,7 +12,9 @@ import time
 
 from .fs_paths import path_for_io
 
-_EXTENSIONS = {"pdf", "docx", "epub", "hwpx"}
+# ``bin`` retains opaque web/API response bytes. It grants no parser or browser
+# rendering support; the observed MIME stays in provenance, never the filename.
+_EXTENSIONS = {"pdf", "docx", "epub", "hwpx", "bin"}
 _HEADERS = {"content-type", "content-length", "etag", "last-modified", "content-disposition"}
 
 

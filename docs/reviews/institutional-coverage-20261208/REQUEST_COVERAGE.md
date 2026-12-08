@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 요청 대조 — 2026-12-08
 
-상태: **E61까지 R2 삼자 request_changes·CI134실패 뒤 R3 수정/소스동결, 새전체QA/패킷/후속판정 대기.** R3 docs188pass/HWPX84pass와로컬전체/코드승인을구별한다. 아래제한검증을전체사이트품질보장으로해석하지않는다. 요청출처는부모작업지시다.
+상태: **E89까지 범용 V1 WIP 전체4626pass/8skip·실23도구/desktop·wheel113 체크포인트, R15 집중 계획 진행 중이다.** 현재합성진단/선택설명평가/실MCP여정과의미전략최종완료는구별한다. R01~15·실패·보호경계를보존하고fresh최종삼자판정을미리완료로세지않는다.
 
 | ID | 요청·보존 조건 | 상태 | 확인할 근거 |
 | --- | --- | --- | --- |
@@ -13,11 +13,14 @@
 | R07 | 지정 Claude Code Opus 5.5/xhigh/Autocompact 1M 읽기 전용 계획·통합 검토 | 계획·첫검토 확인·후속필요 | E15계획65턴success·E39동일sessionresume실제Opus5.5/1M/ReadGlobGrep62턴success·P2 3건request_changes. 계획/완료/코드승인을구별. |
 | R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 수행 확인·R2후속판정대기 | R1forknone/gpt-6-astra/max직접생성·타모델계획/결론미전달·4반례request_changes보존. E49~50 R2source326/QA100SHA직접일치·새중립기록작성·동일지정자식directfollowup전달완료. |
 | R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 지정실제첫검토 확인·후속필요 | E17preflight와E39코드리뷰분리. actualgemini-4-neon-xhigh/xhigh·read_fileonly·SUCCESS/exit0/856.380초·P1 1/P2 5건request_changes. 다른모델대체없음·정적미실행을구별. |
-| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | R2로컬확인·CI134 Windows1fail | E49로컬4314pass/7skip/경고6·351.29초·Ruff/전송/desktop22·Node25·wheel107동일·재생29/24/새net0/오류0。E52CI134Ubuntu4199/122skip전단계성공·Windows4277pass/43skip/1fail(ZIP64extensible)·각경고6. 원실패/CI132는분리·R2성공으로대용안함. |
+| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 기관R3core QA/정확CI136 확인·새범위미검증 | E62 core전체4339/7skip·source328/QA126동일·전송/desktop22·Node25·wheel107동일. E66CI136양OS17단계성공·Ubuntu4224/122skip·실Windows3.12.10 4303/43skip·각경고6. CI134원실패보존·새범용기능검증으로대용안함. |
 | R11 | 원문·증거·운영 환경·비밀값 보존 | 기록자 준수 | 기록자 세 파일만 수정, 금지 경로 미열람. 부모 수행 범위는 영수증으로 별도 대조. |
 | R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | R1대조 확인·최종판정대기 | 24질의구간≠의미정확도,메뉴/null/암호화/metadata-only/KAIST미해결·학년도/캠퍼스/전형/개정판비인증·운영미반영을명시. 독립코드승인과전체지원완료분리. |
+| R13 | 게임·서브컬처·대중문화·예술·역사까지 전방향 탐구, AI가 우리 크롤러를 자연스럽게 먼저 사용 | 범용V1 WIP검증·R15/최종판정대기 | research_web23도구·wiki/구조화/Met/텍스트·full4626/8skip·실전송/desktop23·wheel113·선택A8/B18설명평가/실MCP3질문5call을구별. 첫J2오류/회복과fixturegap보존·전체사이트/자연호스트선택/의미품질인증아님. |
+| R14 | 새 범위의 상세 계획은 지정 Gemini Neon/Extra High가 맡고 이어 개발 | 지정상세계획완료·채택문서/개발시작확인 | E68actualgemini-4-neon-xhigh/xhigh/read_fileonly4턴SUCCESS·E70 `docs/plans/UNIVERSAL_CRAWLER_20261208.md` 상태채택/구현시작. 코드성공·최종삼자판정과별도. 새승인gate요청아님. |
+| R15 | 지정 Gemini Neon/Extra High가 검색 의도·다의어 해결에 집중; ‘사회 운동→lat pulldown’ 경험과 문화 영역 우려 | 집중 계획 진행·현재 합성 진단 확인·구현/평가 대기 | E86은 full query의 wrong-first 가능성을 현재 fixture로 확인했으며 역사 live 복원은 아니다. 사회 쿼리 삭제는 관찰하지 않았다. E88의 계획 snapshot335는 uncommitted copy이며6b는parent다. 바른 운동/사회적 건강/부정 비교 양성과 학술/웹 경로를 구별한다. |
 
-R1 자체 대조의 기록-제품 연결과 독립 코드 승인은 다르다. E38에서Astra가4개P2반례를확인했으므로구간해시/긴한글문단/EPUB/customHWPX수정과재검토가필요하다. 기관 전수 지원·입시 최신 적용성·KAIST JS/POST·암호화 문서·NVIDIA/어디가 본문은 제한/미해결로 유지한다. 정확CI132는E34에서확인했고,다른첫검토대조와수정후검증을완료로미리세지않는다.
+기관core의반례/수정/QA와새범용목표구현은다르다. 기존기관전수·입시최신적용성·KAIST JS/POST·암호화·NVIDIA/어디가본문제한은유지하고새R13의게임/문화/예술/역사탐구와실제에이전트첫사용목표도평가해야한다. 이미만든PR11은draft유지이며사용자의새범위요청을새PR생성이나ready/merge완료로채우지않는다. 최종삼자검토/직접Astra전달은새범위통합뒤진행한다.
 
 ## 삼자 첫 검토의 중복 통합 대장
 
@@ -38,7 +41,7 @@ R1 자체 대조의 기록-제품 연결과 독립 코드 승인은 다르다. E
 | I11 | multi-scope seed HTTP redirect allowed_scopes누락; G P2-5 | E51부모수정/registeredcrossscope회귀명·관련168pass·독립폐쇄대기. | 등록scope사이redirect성공·밖scope차단·중복/예산보호유지. |
 | I12 | inline-code HTML table리터럴을EOF표로오인; A R2-P2-1 | E54원반례보존→E59소유2SHA/188pass·R3수정후독립폐쇄대기. | inlinecode/comment리터럴과진짜표/펜스구별·원문offset/뒤heading보존. |
 | I13 | 응답budget이반환본문의필수추출제한metadata삭제; A R2-P2-2 | E54 원반례 보존 → E59 section 연결 quality 수정/188pass, R3 독립 폐쇄 대기. | 응답상한내본문별최소품질/full_text/보류경고보존·해당본문/metadata함께절제. |
-| I14 | CPython3.12.10 ZIP64extensible호환; 정확CI134 | E58private검증view수정·old/current격리module4positive/12negative·84pass/3SHA일치. 전체oldruntime/정확새CI·R3판정대기. I01inflate방어와분리. | 원본SHA/검사상한보존·직접parser호환·publicrouter보수거절범위·새정확CI. |
+| I14 | CPython3.12.10 ZIP64extensible호환; 정확CI134 | E58privateview/격리module/84pass뒤E66실제Windows3.12.10 CI136전체통과로호환실패폐쇄확인. 통합코드최종리뷰는새범위뒤예정. | 원본SHA/검사상한보존·직접parser호환과publicrouter보수거절범위구별. |
 | I15 | 입학별칭이복합질의의실제전형본문제외/표지로발췌; C R2-P2-2 | E56정적원지적보존→E59복합질의/phrasealias수정·188pass·R3독립폐쇄대기. | 단일별칭오탐억제와독립구체질의어일치보존·학년도만일치거절·원문offset회귀. |
 | I16 | metadata_projection이입학관찰dict내용삭제/list타입변형; G R2-P2-1 | E57실보존QA원지적→E59listatomicprojection수정·188pass·R3독립폐쇄대기. | 학년도/전형text·field·char_range와list계약유지·예산내의미있는partial/provenance표시·실제관찰구조회귀. |
 

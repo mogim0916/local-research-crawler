@@ -1,6 +1,30 @@
 # 기관·공식 사이트 확장 독립 리뷰 인계 — 2026-12-08
 
-상태: **R2 제품59f1df8의 Astra 판정은 request_changes: 새 P2 2건, 기존 4건 closed. 정확 CI134는 Windows 1fail이다.** 다른 두 R2 검토는 중단 근거를 보존하고 같은 모델·설정으로 재개했다. R1 제품·세 첫 판정·원 snapshot·반례는 보존한다. PR #11 draft는 부모 보고이며 코드 승인·최종 전달을 미리 완료로 세지 않는다.
+상태: **게임·서브컬처·대중문화·예술·역사까지 전방향 탐구와 자연스러운 첫 사용을 위한 지정 Gemini 상세 계획을 채택해 구현 중이다.** 기관 R3 core6b3e02c는확장목표의최종승인제품이아니다. wiki/구조화순수helper관련검증과제품통합/범용실측은구별한다. PR11draft유지·추가PR/ready/merge/운영갱신미수행은부모보고다.
+
+현재 범용 V1 WIP은 full4626pass/8skip/경고6/363.54초·실23도구전송/desktop·wheel113(app.ico포함) SHA `caa68290fdfa47a25d40308757257415e5a897a6d4ac757efb435d1a342932b5`로검증했다. R15전략구현전WIP commit이며최종승인제품이아니다. 원full01 4fail/4621pass와selftest수정을보존했다. 최종freshAstra는R15후실제freeze까지생성하지않는다.
+
+R15 집중계획의 `tmp/universal-crawler-20261208/query-plan-r1/snapshot-binding.json`은335파일 uncommitted 범용통합코드를명시한다. native invocation의6b3e02c는parent/base일뿐범용코드를담은commit이아니다. 실제GeminiNeon/xhigh계획은진행중이며 `tmp/query-intent-diagnosis/REPORT.md`의현재합성wrong-first/작은예산독점반례와역사사용자사례를구별한다. 표면어블랙리스트는바른운동/건강/부정비교글을망가뜨릴수있어양성경계도평가한다.
+
+최신 R15는 지정 Gemini Neon/Extra High에게 질의 의도·다의어 문제 해결을 우선 집중시키라는 요청이다. ‘사회 운동’에서 lat pulldown 같은 운동기구 결과가 나온 경험은 사용자 보고이며 현재 재현/원인은 아직 확인하지 않았다. 단순 띄어쓰기 개선과 의미 구분을 혼동하지 않는다. 새 집중 계획·전략 구현·의미 양성/부정 평가 뒤 최종 삼자검토를 진행하며, **fresh 범용 Astra는 아직 생성하지 않았다. 첫 중립 목록은 R01~15**로 갱신한다. 옛 학술순위 미해결·기존 요청/보호경계는 유지한다.
+
+실제 J2 여정의 첫 `map_docs(site=met)` 오류→catalogue→Met `research_web` 회복은 부모 보고로 보존한다. 모든 질문이 첫 호출부터 성공한 것으로 바꾸지 않는다. 설명만 보는 한 judge의 8→18 선택평가와 실제 도구 호출/본문 근거는 따로 판단한다. 새 API provider와 등록 site profile을 구별하는 사용성도 최종 확인할 대상이다.
+
+## 현재 범위와 다음 인계
+
+기존기관/한국어/입학/원문보존/기록자/Astra직접인계·최종Claude+Astra+Gemini검토는유지한다. 새요청원문은SESSION_RECORD E63아래에보존했다. R13은비학술질문에서도범용검색→원문→정확구간/출처가실제로유용해에이전트의첫선택이되기쉽게하는목표이며호스트AI선택강제/전인터넷품질보장은아니다. R14에따라이번새설계는옛Claude계획이아닌실제지정Gemini상세계획을먼저받고개발한다. 별도사용자승인관문은요청하지않았다.
+
+`universal-plan-r1/request.md`/invocation/actualinit을기록자가읽었다. actualgemini-4-neon-xhigh/xhigh·같은a960conversation·read_fileonly허용·계획snapshot `C:/Users/machu/crawler-review-20261208/universal-plan`/6b3e02c·MANIFEST SHA `08d1fef94564b24354d08d908f29295f140b9d79857f2e3234131b91b4a06bda`. 현재계획완료/새구현/승인은미확인이다. 최종삼자검토는새범위통합뒤로미뤘고**AstraR3는호출하지않았다.**
+
+그뒤지정Gemini상세계획은actual같은모델/xhigh/read_fileonly·4턴SUCCESS로완료했다. `universal-plan-r1/plan.md`/invocation에8절계획·시작/종료벽시계421.751066초가있고provider duration4987.829를이번wall로세지않는다. root의채택상세계획파일과구체gap보완후개발할예정이며계획완료를새구현성공으로세지않는다. 범용정찰`tmp/universal-crawler-20261208/recon/`은우리도구6검색/8logical본문·Firecrawl0·오류/빈필터결과·차단·목록/본문차이·JSON제품거절·위키제한대조를보존한grounding이며전방향지원인증이아니다.
+
+새범용구현의실제동결뒤에는기록자가**fresh GPT-6 Astra/Max/fork-none**을직접생성한다. 옛통합문맥이있는R1/R2자식은새목표첫검토에재사용하지않는다. 첫중립패킷에는요청R01~14·실제구현·고정소스·QA만주고Gemini새계획내용·다른범용첫판정·이실시간전체기록은보내지않는다. 현재는새agent생성0이며부모ready/freeze신호를기다린다. 지정Claude/Gemini통합검토와세첫판정의독립성을함께유지한다.
+
+기관 R3 core의별도snapshot `C:/Users/machu/crawler-review-20261208/r3`/manifest SHA `c196e60b0e429f0f9c9c340a02216b9eebed9675935a59d22fc79943c3e17932`은source328/QA126SHA를직접재계산해불일치0이다. 전체4339pass/7skip/경고6/355.57초·Ruff/Node25/전송22/desktop22·wheel107runtime SHA `1cce3d9c92c49cc3474c409e1a3d91ffec9e2382410cc6f6f17b6c2c912bf50f`를확인했다. CI136Ubuntu성공/Windows대기는부모보고이며새범위의검증으로쓰지않는다.
+
+추가3입학복합질의의3nonempty는사후어휘회귀다. 실제top2는표지+지역균형제목/연락처/양식이므로최선답·의미관련도·현재적용성성공으로세지않는다. MMU/Yonsei학년도/전형관찰list복구는응답계약복구다. 기존R1/R2실패·반례·판정·원snapshot과아래역사는모두보존한다.
+
+그뒤정확core [CI136](https://github.com/mogim0916/local-research-crawler/actions/runs/47984883974)의양OS17단계success를실로그/jobs로직접확인했다. Ubuntu4224pass/122skip/경고6/146.71초·실WindowsPython3.12.10 4303pass/43skip/경고6/311.90초,Node25/전송22/desktop/wheel/cleanvenv모두성공이다. 따라서ZIP64 CI134원실패는실제구런타임에서도새코드로통과했다. 새범용확장은아직계획중이므로이CI를그성공근거로전용하지않는다.
 
 현재 R3의 docs/HWPX 수정 소스를 동결해 새 전체QA/재생/패키지 검사를 진행한다. 기록자는188/84 관련검사·소유SHA를 확인했으며 새 전체·정확CI·후속판정은 아직 미확인이다. commit용 기록HOLD를 유지하고 새hash/패킷 신호 뒤 Astra/Max를 직접 후속 호출한다. 아래R2/R1패킷은 역사로 보존한다.
 
