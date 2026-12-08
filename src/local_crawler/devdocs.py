@@ -35,7 +35,7 @@ from .site_navigation import navigation_links, embedded_documents
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from .query_intent import (build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
-                           matched_query_terms, first_query_match_position)
+                           matched_query_terms, first_query_match_position, positive_index_text)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -187,7 +187,9 @@ def _matching_tokens(text, terms, auxiliary=(), *, plan=None):
                 if part not in exact:
                     weights[part] = AUXILIARY_WEIGHT
     if plan is not None:
-        for term in matched_query_terms(text, plan, terms):
+        supported = set(matched_query_terms(text, plan, terms))
+        tokens.difference_update(terms - supported)
+        for term in supported:
             tokens.add(term)
             if term not in exact:
                 weights[term] = min(weights.get(term, 1), AUXILIARY_WEIGHT)
@@ -1127,7 +1129,7 @@ class DevDocs:
         """Rank one shared section corpus without modifying any source text."""
         plan = plan or build_query_plan(query, scoped=True,
             aliases=ADMISSION_QUERY_ALIASES if admission_alias else None)
-        terms = set(_ranking_tokens(query)) | set(plan.core_terms)
+        terms = set(plan.core_terms)
         if admission_alias:
             terms.add("모집안내")
         relevant_terms = {term for term in terms if not re.fullmatch(
@@ -1147,8 +1149,11 @@ class DevDocs:
             accepted.append(page)
             document_context[page["url"]] = alignment
         loaded = accepted
+        verified_pool = any(document_context[page["url"]].get("support_level") in {"strong", "moderate"} for page in loaded)
         sections, corpus, continuation = [], [], None
         for page in loaded:
+            if enforce_alignment and verified_pool and document_context[page["url"]].get("support_level") == "weak_unverified":
+                continue
             key = (page["url"], _sha(page["markdown"]))
             indexed = self._indexes.get(key)
             if indexed is None:
@@ -1158,8 +1163,10 @@ class DevDocs:
                 self._indexes.move_to_end(key)
             rows, excluded = indexed
             for row in rows:
-                counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
+                counts = Counter(token.casefold() for token in _TOKEN.findall(positive_index_text(row.index_text, plan)))
                 tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan)
+                for unsupported in terms - tokens:
+                    counts.pop(unsupported, None)
                 for additional in tokens - set(counts):
                     counts[additional] = 1
                 corpus.append((page, row, counts, excluded, weights))
@@ -1301,11 +1308,7 @@ class DevDocs:
                         candidates, _ = rank_web_candidates(candidates, plan)
                 targets = [row for row in candidates if not enforce or urls is not None
                            or row.get("intent_alignment", {}).get("eligible", True)]
-                deferred = [row for row in candidates if row not in targets
-                            and row.get("intent_alignment", {}).get("probe_eligible")]
-                for candidate in (targets + deferred)[:max_pages]:
-                    if candidate in deferred and any(evaluate_document_alignment(page, plan)["eligible"] for page in loaded):
-                        break
+                for candidate in targets[:max_pages]:
                     url = candidate["url"]
                     try:
                         page, status = await self._page(url, scopes, entry, ttl_hours, budget)
@@ -1341,10 +1344,13 @@ class DevDocs:
                                    for row in sections):
             warnings.append("academic_year_mismatch")
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
+        if enforce and sections and any(row.get("support_level") == "weak_unverified"
+                and row.get("eligible") for row in selected["alignments"]):
+            warnings.append("intent_requires_verification")
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
             status = "partial" if loaded else "blocked" if any("robots" in row["status"] for row in page_rows) else "error"
-        if enforce and candidates and not sections and not failures and not budget.reasons:
+        if enforce and candidates and not sections and not failures and not budget.reasons and not warnings:
             status = "no_aligned_candidates"
         if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
             status = "blocked"

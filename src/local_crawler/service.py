@@ -1141,6 +1141,14 @@ class CrawlerService:
         context down to a bare homonym when retrying. Inspect ambiguous_query_intent,
         intent_diagnostics.clarification_needed and no_aligned_candidates; clarify
         the intended meaning or retry with sharper context rather than dropping terms.
+        context is only for positive topic clues; put unwanted meanings in
+        exclude_terms. must_include means concepts essential in the fetched body.
+        Lexical diagnostics do not verify meaning or truth: read the returned
+        sections and sources, check their fit to the user's intent before citing,
+        and honor caller_handoff. No automatic retry drops contextual terms.
+        Discovery queries above 500 characters after folding whitespace return
+        needs_query_refinement without a provider request. Known URL/scoped reads
+        keep the 2000-character query limit; refine long discovery queries explicitly.
         sources selects web/primary_sources/met providers; site accepts only a
         registered profile id listed by map_docs(), never site='met'.
 
@@ -1753,6 +1761,11 @@ class CrawlerService:
         entity_type. Never strip context down to a bare homonym when retrying.
         Inspect ambiguous_query_intent, intent_diagnostics.clarification_needed or
         no_aligned_candidates and clarify the intended meaning instead of dropping terms.
+        Use context only for positive topic clues, exclude_terms for unwanted
+        meanings, and must_include for concepts essential in the fetched body.
+        Lexical diagnostics do not verify meaning or truth. Read the returned
+        sections and sources, check their fit before citing, and honor caller_handoff.
+        Scoped queries keep the 2000-character limit; never silently drop context.
         site is only a registered map_docs() profile id; research_web sources selects
         discovery providers such as met. No external model API is called.
         """

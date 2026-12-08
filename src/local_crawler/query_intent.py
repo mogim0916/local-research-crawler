@@ -5,6 +5,7 @@ mentions are local lexical heuristics, not a linguistic safety guarantee.
 """
 
 from dataclasses import dataclass, field
+from collections import Counter
 import copy
 from itertools import islice
 import math
@@ -13,18 +14,18 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .korean_match import auxiliary_terms, _source_ranges
+from .query_language import query_tokens, quoted_literals, is_request_word, literal_variants
+from .query_polarity import denied_spans, MAX_DENIED_SPANS
 
 ENTITY_TYPES = frozenset(("any", "film_tv", "game", "book_comics", "music", "art_heritage",
                           "place", "person_org", "concept_event"))
-_GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻", "정의", "이란", "란",
+_GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻", "정의",
     "어떻게", "어떤", "있는", "하는", "해주세요", "대해", "및", "그리고", "the", "a", "an", "and", "or", "of",
     "to", "for", "in", "on", "what", "how", "is", "are", "please", "about", "explain")) | frozenset(
     "from with by at as was were be been being do does did which who when where can could would should "
     "i we you your my our me it its this that these those have has had will may into through than then "
     "there specific particular use choose".split())
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+")
-_CONTRAST = re.compile(r"아닌|아니라|뜻하지|의미하지|않습니다|않는다|달리|구별|비해|반면|말고|"
-                       r"다른|구분|\b(?:not|unlike|versus|vs|distinguished|rather|instead)\b|rather than|distinct from", re.I)
 _SCHEMA_TYPES = {
     "movie": "film_tv", "tvseries": "film_tv", "tvepisode": "film_tv", "video.movie": "film_tv",
     "videogame": "game", "videogameseries": "game", "book": "book_comics", "comicseries": "book_comics",
@@ -38,9 +39,6 @@ _SCHEMA_TYPES = {
     "musicrelease": "music", "musicplaylist": "music", "performinggroup": "music",
     "music.album": "music", "music.song": "music", "music.musician": "music", "music.playlist": "music",
     "video.tv_show": "film_tv", "video.episode": "film_tv", "met.collection_record": "art_heritage"}
-_PARTICLES = ("으로부터", "에게서", "에서는", "으로는", "에서", "에게", "으로", "부터", "까지", "처럼", "보다",
-              "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "만", "로", "란")
-_NONREGULAR = frozenset(("series", "species", "news", "means", "corps"))
 
 
 def _normalized(value):
@@ -64,8 +62,7 @@ def _hints(value, name, maximum):
 
 
 def _tokens(value):
-    value = re.sub(r"\b1\s+million\b", "1000000", _normalized(value))
-    return [match.group() for match in _TOKEN.finditer(value)]
+    return query_tokens(value)
 
 
 def _core(tokens, maximum, *, preserve=()):
@@ -74,7 +71,9 @@ def _core(tokens, maximum, *, preserve=()):
         if not isinstance(value, str):
             raise ValueError("tokens must contain strings.")
         value = _normalized(value).strip()
-        if not value or value in _GRAMMAR and value not in preserve or len(value) > 80:
+        functional = (value in _GRAMMAR or is_request_word(value)
+                      or any(form in _GRAMMAR or is_request_word(form) for form in literal_variants(value)[1:]))
+        if not value or functional and value not in preserve or len(value) > 80:
             continue
         key = "1000000" if value in {"1m", "1,000,000", "1000000"} else value
         if key not in seen:
@@ -85,43 +84,29 @@ def _core(tokens, maximum, *, preserve=()):
     return tuple(result)
 
 
-def _alias_forms(raw, *, short=False):
+def _alias_forms(raw, *, short=False, protected=False):
+    forms = list(literal_variants(raw, protected=protected))
+    # A one-syllable stem is allowed only in an adjacent multiword Hangul
+    # phrase, e.g. 엘든 링의. Bare names keep the conservative language rules.
     term = _normalized(raw)
-    forms = [term]
-    if re.fullmatch(r"[가-힣]{3,80}", term) or short and re.fullmatch(r"[가-힣]{2}", term):
-        for suffix in _PARTICLES:
-            stem = term[:-len(suffix)] if term.endswith(suffix) else ""
-            if len(stem) >= 2 or short and len(stem) == 1 and suffix in {"의", "은", "는"}:
-                forms.append(stem)
-                break
-    # Case, digits and identifier punctuation protect proper names and codes.
-    if re.fullmatch(r"[a-z]{4,40}", raw) and term not in _NONREGULAR:
-        if term.endswith("ies") and len(term) >= 6:
-            forms.append(term[:-3] + "y")
-        elif term.endswith(("sses", "shes", "ches", "xes", "zes")):
-            forms.append(term[:-2])
-        elif term.endswith("s") and not term.endswith(("ss", "us", "is", "ics", "ous")):
-            forms.append(term[:-1])
-        elif not term.endswith(("s", "is", "us", "ics")):
-            forms.append(term[:-1] + "ies" if term.endswith("y") and term[-2] not in "aeiou" else (
-                term + "es" if term.endswith(("ch", "sh", "x", "z")) else term + "s"))
+    if not protected and short and re.fullmatch(r"[가-힣]{2}", term) and term[-1] in "의은는":
+        forms.append(term[:-1])
     return tuple(dict.fromkeys(forms))
 
 
 def _alias_table(sources):
-    rows, protected = {}, set()
+    rows = {}
     for source in sources:
         source = unicodedata.normalize("NFC", source)
-        words = list(islice(_TOKEN.finditer(source), 128))
-        quoted = [(match.start(), match.end()) for match in re.finditer(r'''(["'`])(.{1,80}?)\1''', source)]
-        for index, match in enumerate(words):
-            raw, term = match.group(), _normalized(match.group())
-            short = index > 0 and bool(re.fullmatch(r"[가-힣]{2,80}", words[index - 1].group()))
-            if re.search(r"[A-Z]", raw) or any(left <= match.start() and match.end() <= right for left, right in quoted):
-                protected.add(term)
-            rows.setdefault(term, _alias_forms(raw, short=short))
-    return tuple((term, (term,) if term in protected else forms)
-                 for term, forms in rows.items())
+        raw_words = list(islice(_TOKEN.finditer(source), 128))
+        raw_by_token = {token: match.group() for match in raw_words for token in query_tokens(match.group())}
+        explicit = {token for literal in quoted_literals(source) for token in query_tokens(literal)}
+        words = query_tokens(source)
+        for index, term in enumerate(words):
+            raw = raw_by_token.get(term, term)
+            short = index > 0 and bool(re.fullmatch(r"[가-힣]{2,80}", words[index - 1]))
+            rows.setdefault(term, _alias_forms(raw, short=short, protected=term in explicit))
+    return tuple(rows.items())
 
 
 @dataclass(frozen=True)
@@ -137,12 +122,16 @@ class QueryPlan:
     provider_query: str
     _term_aliases: tuple = field(default=(), repr=False)
     profile_aliases: tuple = field(default=(), repr=False)
+    provider_query_whitespace_folded: bool = False
+    provider_query_too_long: bool = False
 
     def as_dict(self):
         return {"raw_query": self.raw_query, "core_terms": list(self.core_terms),
             "core_phrases": list(self.core_phrases), "context_terms": list(self.context_terms),
             "must_include": list(self.must_include), "exclude_terms": list(self.exclude_terms),
             "entity_type": self.entity_type, "clarity": self.clarity, "provider_query": self.provider_query,
+            "provider_query_whitespace_folded": self.provider_query_whitespace_folded,
+            "provider_query_too_long": self.provider_query_too_long,
             **({"profile_aliases": {term: list(values) for term, values in self.profile_aliases}}
                if self.profile_aliases else {})}
 
@@ -167,7 +156,7 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
         raise ValueError("tokens must contain strings.")
     # Compatibility-only argument: ranker expansions are not independent ideas.
     base = _tokens(query)[:128]
-    quoted = [match.group(2) for match in re.finditer(r'''(["'`])(.{1,80}?)\1''', query)]
+    quoted = quoted_literals(query)
     explicit_tokens = {term for phrase in quoted for term in _tokens(phrase)}
     core = _core(base, 32, preserve=explicit_tokens)
     if not core and base:
@@ -180,14 +169,12 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
     phrases = tuple(dict.fromkeys([*quoted, *(" ".join(pair) for pair in zip(raw_core, raw_core[1:]))]))[:8]
     explicit = bool(context or must or exclude or entity_type != "any" or scoped or quoted)
     clarity = "explicit" if explicit else "multi_term" if len(core) >= 2 else "ambiguous_bare"
-    provider = query
+    provider = " ".join(query.split())
+    whitespace_folded = provider != query
     if len(core) == 1 and (context_core or must):
         additions = [term for term in (*context_core, *_core(_tokens(" ".join(must)), 8)) if not _contains(provider, term)]
-        for term in dict.fromkeys(additions):
-            if len(provider) + len(term) + 1 <= 500:
-                provider += " " + term
-            if len(provider.split()) - len(query.split()) >= 2:
-                break
+        for term in list(dict.fromkeys(additions))[:2]:
+            provider += " " + term
     term_aliases = dict(_alias_table((query, context or "", *must, *exclude)))
     profile = []
     if aliases is not None:
@@ -200,8 +187,15 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
             values = tuple(dict.fromkeys(_normalized(_validated(value, "literal alias", 80)) for value in values))
             term_aliases[term] = tuple(dict.fromkeys((*term_aliases.get(term, (term,)), *values)))
             profile.append((term, values))
+    # Profile aliases chain through the same single-concept inflection forms.
+    if profile:
+        for concept in dict.fromkeys((*core, *context_core, *must, *exclude)):
+            forms = term_aliases.get(concept, (concept,))
+            expanded = [alias for key, values in profile if key in forms for alias in values]
+            if expanded:
+                term_aliases[concept] = tuple(dict.fromkeys((*forms, *expanded)))
     return QueryPlan(query, core, phrases, context_core, must, exclude, entity_type, clarity, provider,
-                     tuple(term_aliases.items()), tuple(profile))
+        tuple(term_aliases.items()), tuple(profile), whitespace_folded, len(provider) > 500)
 
 
 def _pattern(term):
@@ -245,31 +239,73 @@ def _matched(text, terms, plan=None):
     return [term for term in terms if _contains(text, term, plan)]
 
 
+def _comparison_query(plan):
+    return bool(re.search(r"비교|차이|구별|대조|다른\s*점|\b(?:compare|comparison|differences?|versus|vs)\b",
+                          _normalized(plan.raw_query)))
+
+
+def _polarity_view(text):
+    """Index views only: exact caller text and returned ranges are untouched."""
+    normalized = _normalized(text)
+    observations = denied_spans(normalized)
+    ranges = []
+    for left, right, _ in observations:
+        if ranges and left <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(right, ranges[-1][1]))
+        else:
+            ranges.append((left, right))
+    positive, negative, cursor = [], [], 0
+    for left, right in ranges:
+        positive.extend((normalized[cursor:left], " " * (right - left)))
+        negative.append(normalized[left:right])
+        cursor = right
+    positive.append(normalized[cursor:])
+    view = "".join(positive)
+    # A title/heading mentioning a homonym must not erase a prose denial of
+    # the requested sense. Headings can still supply context absent a denial.
+    prose = re.sub(r"(?m)^ {0,3}\#{1,6}[^\n]*", lambda match: " " * len(match.group()), view)
+    return {"positive": view, "prose": prose, "denied": "\n\x00\n".join(negative),
+            "ranges": ranges, "complete": len(observations) < MAX_DENIED_SPANS}
+
+
+def _support(view, terms, plan):
+    affirmative = _matched(view["positive"], terms, plan)
+    prose = _matched(view["prose"], terms, plan)
+    denied = _matched(view["denied"], terms, plan) if view["ranges"] else []
+    denied_only = [term for term in denied if term not in prose]
+    positive = [term for term in affirmative if term not in denied_only]
+    return positive, denied_only
+
+
+def positive_index_text(text, plan):
+    """Same-length NFC view for scoring; not a source replacement."""
+    return _normalized(text) if _comparison_query(plan) else _polarity_view(text)["positive"]
+
+
 def matched_query_terms(text, plan, terms=None):
-    """Return original concept labels, counting an alias as the same concept."""
-    return _matched(text, plan.core_terms if terms is None else terms, plan)
+    """Original concept labels supported outside topical-denial-only text."""
+    terms = plan.core_terms if terms is None else terms
+    if _comparison_query(plan):
+        return _matched(text, terms, plan)
+    return _support(_polarity_view(text), terms, plan)[0]
 
 
 def first_query_match_position(text, plan, terms=None):
-    """Return an original character offset, including NFC/NFD source mapping."""
+    """Original source offset of positive evidence, including NFC/NFD maps."""
+    indexed = positive_index_text(text, plan)
     spans = [span for term in (plan.core_terms if terms is None else terms)
-             for span in _match_spans(text, term, plan, limit=1)]
-    if not spans:
-        return None
-    span = min(spans)
-    return _source_ranges(text, [span])[0][0]
+             for span in _match_spans(indexed, term, plan, limit=1)]
+    return _source_ranges(text, [min(spans)])[0][0] if spans else None
 
 
 def _quorum(size):
-    return size if size <= 3 else min(6, max(3, math.ceil(size * .6)))
+    return min(2, size)
 
 
 def _enough(matched, plan):
-    if len(matched) < _quorum(len(plan.core_terms)):
-        return False
-    anchor = next((term for term in plan.core_terms if re.search(r"[가-힣a-z]", term)
-                   and not re.fullmatch(r"20\d{2}(?:학년도|년도|년)", term)), None)
-    return len(plan.core_terms) <= 3 or anchor is None or anchor in matched
+    # Minimum positive lexical evidence, never an arbitrary first-word gate.
+    return len(matched) >= _quorum(len(plan.core_terms)) and (
+        len(plan.core_terms) < 3 or any(re.search(r"[가-힣a-z]", term) for term in matched))
 
 
 def _phrase(text, plan):
@@ -277,10 +313,9 @@ def _phrase(text, plan):
 
 
 def _near(text, terms, plan=None):
-    normalized = _normalized(text)
     positions = sorted((start, index) for index, term in enumerate(terms)
-                       for start, _ in _match_spans(normalized, term, plan))
-    required, counts, left = max(2, _quorum(len(terms))), {}, 0
+                       for start, _ in _match_spans(text, term, plan))
+    counts, left = {}, 0
     for position, index in positions:
         counts[index] = counts.get(index, 0) + 1
         while positions[left][0] < position - 80:
@@ -289,21 +324,24 @@ def _near(text, terms, plan=None):
             if not counts[previous]:
                 del counts[previous]
             left += 1
-        if len(counts) >= required:
+        if len(counts) >= max(2, _quorum(len(terms))):
             return True
     return False
 
 
-def _exclusions(text, plan):
-    normalized, protected, conflicts = _normalized(text), 0, 0
+def _exclusions(text, plan, view=None):
+    view = view or _polarity_view(text)
+    positive = _support(view, (*plan.core_terms, *plan.context_terms), plan)[0]
+    protected, active = 0, 0
     for term in plan.exclude_terms:
-        for start, end in _match_spans(normalized, term, plan):
-            local = normalized[max(0, start - 120):end + 120]
-            if _CONTRAST.search(local) and (_phrase(local, plan) or _enough(_matched(local, plan.core_terms, plan), plan)):
+        for start, end in _match_spans(_normalized(text), term, plan):
+            # Only a syntactically denied/comparative object is protected.
+            # Ordinary 'other exercises'/'do not arch your back' is unrelated.
+            if positive and any(left <= start and end <= right for left, right in view["ranges"]):
                 protected += 1
             else:
-                conflicts += 1
-    return conflicts, protected > 0
+                active += 1
+    return active, protected > 0
 
 
 def _entity_signal(page, requested):
@@ -335,7 +373,8 @@ def _entity_signal(page, requested):
 
 
 def rank_web_candidates(entries, plan):
-    assessed = []
+    """Unread metadata is a ranked lead, not evidence for hard rejection."""
+    rows = []
     for index, original in enumerate(entries):
         row = copy.deepcopy(original)
         title = str(row.get("title", ""))[:1000]
@@ -345,138 +384,142 @@ def rank_web_candidates(entries, plan):
         except ValueError:
             path = ""
         text = title + "\n" + snippet + "\n" + path
-        matched = _matched(text, plan.core_terms, plan)
+        view = _polarity_view(text)
+        matched, denied = _support(view, plan.core_terms, plan)
+        context = _support(view, plan.context_terms, plan)[0]
+        active, contrast = _exclusions(text, plan, view)
+        title_hits = matched_query_terms(title, plan)
+        rows.append((index, row, view, matched, denied, context, active, contrast, title_hits))
+    df = Counter(term for _, _, _, matched, _, _, _, _, _ in rows for term in matched)
+    weights = {term: math.log(1 + (len(rows) + .5) / (df[term] + .5)) for term in plan.core_terms}
+    total = sum(weights.values()) or 1
+    for _, row, view, matched, denied, context, active, contrast, title_hits in rows:
+        coverage = sum(weights[term] for term in matched) / total
+        score = 3 * _phrase(view["positive"], plan) + 2.5 * coverage
+        score += 1.2 * sum(weights[term] for term in title_hits) / total
+        score += .8 * len(context) / max(1, len(plan.context_terms))
+        score += 1.2 * sum(_contains(view["positive"], term, plan) for term in plan.must_include) / max(1, len(plan.must_include))
+        score -= .6 * len(denied) + .8 * active
         missing = [term for term in plan.core_terms if term not in matched]
-        missing_must = [term for term in plan.must_include if not _contains(text, term, plan)]
-        conflict, contrast = _exclusions(text, plan)
-        coverage = len(matched) / max(1, len(plan.core_terms))
-        score = 3 * _phrase(text, plan) + 2.5 * coverage + 1.2 * len(_matched(title, plan.core_terms, plan)) / max(1, len(plan.core_terms))
-        score += .8 * len(_matched(text, plan.context_terms, plan)) / max(1, len(plan.context_terms))
-        score -= 2.5 * bool(conflict)
-        generated = row.get("title_generated") is True
-        enough = _enough(matched, plan) if plan.core_terms else True
-        title_conflict, _ = _exclusions(title, plan)
-        hard_conflict = bool(conflict and (not enough or title_conflict or conflict >= 3))
-        assessed.append((index, row, {"score": round(score, 4), "eligible": not hard_conflict and enough and not missing_must,
-            "reason": "metadata_alignment", "matched_terms": matched, "missing_terms": missing,
-            "missing_must_include": missing_must, "contrastive_mention": contrast},
-            generated, len(snippet.strip()) < 60 and len(title.strip()) < 120, hard_conflict))
-    full = any(alignment["eligible"] for _, _, alignment, _, _, _ in assessed)
-    probes, deferred = 0, 0
-    for _, row, alignment, generated, sparse, conflict in sorted(assessed, key=lambda item: (-item[2]["score"], item[0])):
-        if generated:
-            alignment.update(eligible=True, reason="generated_metadata_probe")
-        elif conflict:
-            alignment.update(eligible=False, reason="excluded_by_intent")
-        elif not alignment["eligible"]:
-            partial = len(plan.core_terms) in {2, 3} and len(alignment["matched_terms"]) < len(plan.core_terms)
-            if sparse and deferred < 5:
-                deferred += 1
-                alignment.update(probe_eligible=True, probe_rank=deferred,
-                    probe_block_reason="missing_must_include" if alignment["missing_must_include"] else "partial_term_only_in_metadata")
-            if sparse and probes == 0 and not (partial and full):
-                alignment.update(eligible=True, reason="sparse_metadata_probe")
-                probes += 1
-            elif alignment.get("probe_eligible"):
-                alignment.update(eligible=False, reason="sparse_metadata_deferred")
-            else:
-                alignment.update(eligible=False, reason="missing_must_include" if alignment["missing_must_include"] else "partial_term_only_in_metadata")
-        row["intent_alignment"] = alignment
-    ordered = sorted(assessed, key=lambda item: (not item[2]["eligible"], item[2]["reason"] == "sparse_metadata_probe", -item[2]["score"], item[0]))
-    summary = {"total": len(assessed), "eligible": sum(item[2]["eligible"] for item in assessed), "probes": probes,
-        "deferred_probes": sum(item[2]["reason"] == "sparse_metadata_deferred" for item in assessed),
-        "skipped_partial_term": sum(item[2]["reason"] == "partial_term_only_in_metadata" for item in assessed),
-        "skipped_missing_must": sum(item[2]["reason"] == "missing_must_include" for item in assessed),
-        "skipped_excluded_intent": sum(item[2]["reason"] == "excluded_by_intent" for item in assessed)}
+        row["intent_alignment"] = {"score": round(score, 4), "eligible": True,
+            "reason": "unread_metadata_soft_rank", "matched_terms": matched, "missing_terms": missing,
+            "missing_must_include": [term for term in plan.must_include if not _contains(view["positive"], term, plan)],
+            "denied_only_terms": denied, "contrastive_mention": contrast,
+            "metadata_is_body_evidence": False, "deprioritized_partial": bool(missing)}
+    ordered = sorted(rows, key=lambda item: (-item[1]["intent_alignment"]["score"], item[0]))
+    summary = {"total": len(rows), "eligible": len(rows), "probes": 0, "deferred_probes": 0,
+        "skipped_partial_term": 0, "skipped_missing_must": 0, "skipped_excluded_intent": 0,
+        "deprioritized_partial_term": sum(bool(row[1]["intent_alignment"]["missing_terms"]) for row in rows)}
     return [item[1] for item in ordered], summary
 
 
 def evaluate_document_alignment(page, plan):
     title, body = str(page.get("title") or ""), str(page.get("markdown") or "")
-    observed = title + "\n" + body
-    matched, title_matches, body_matches = (_matched(value, plan.core_terms, plan) for value in (observed, title, body))
-    missing = [term for term in plan.core_terms if term not in matched]
-    must_missing = [term for term in plan.must_include if not _contains(observed, term, plan)]
-    conflict, contrast = _exclusions(observed, plan)
+    body_view, title_view = _polarity_view(body), _polarity_view(title)
+    body_positive, denied = _support(body_view, plan.core_terms, plan)
+    body_context, denied_context = _support(body_view, plan.context_terms, plan)
+    title_positive = _support(title_view, plan.core_terms, plan)[0]
+    title_context = _support(title_view, plan.context_terms, plan)[0]
+    comparison = _comparison_query(plan)
+    matched = list(dict.fromkeys([term for term in (*title_positive, *body_positive)
+                                 if comparison or term not in denied]))
+    context = list(dict.fromkeys([term for term in (*title_context, *body_context)
+                                 if comparison or term not in denied_context]))
+    if comparison:
+        matched = list(dict.fromkeys([*matched, *denied]))
+    observed_positive = title_view["positive"] + "\n" + body_view["positive"]
+    must_missing = [term for term in plan.must_include if not _contains(observed_positive, term, plan)
+                    or term in denied or term in denied_context]
+    active, contrast = _exclusions(body, plan, body_view)
+    title_active = _exclusions(title, plan, title_view)[0]
+    active += title_active
     signal = _entity_signal(page, plan.entity_type)
-    phrase, title_phrase = _phrase(body, plan), _phrase(title, plan)
-    near = _near(body, plan.core_terms, plan)
+    phrase = _phrase(body_view["positive"], plan)
     coverage = len(matched) / max(1, len(plan.core_terms))
-    context = len(_matched(observed, plan.context_terms, plan)) / max(1, len(plan.context_terms))
-    discriminating = tuple(term for term in plan.context_terms if re.search(r"[가-힣a-z]", term))
-    context_matches = _matched(observed, discriminating, plan)
-    title_excluded, _ = _exclusions(title, plan)
-    strong_core = _enough(matched, plan) and (phrase or len(title_matches) >= _quorum(len(plan.core_terms)) and body_matches)
-    phrase_count = sum(len(_match_spans(body, value, plan)) for value in plan.core_phrases)
-    dominant_exclusion = conflict >= 3 and conflict > max(2, phrase_count * 2)
-    hard_exclusion = bool(conflict and (not strong_core or title_excluded and not title_phrase
-                                      or dominant_exclusion))
-    score = 2.5 * coverage + 3 * phrase + .8 * title_phrase + 1.4 * context
-    score += .8 if signal["match"] in {"match", "mixed"} else -.5 if signal["match"] == "conflict" else 0
-    eligible, level, reason = True, "medium", "lexical_alignment"
+    phrase_count = sum(len(_match_spans(body_view["positive"], value, plan)) for value in plan.core_phrases)
+    discriminating = [term for term in plan.context_terms if re.search(r"[가-힣a-z]", term)
+                      and not any(_contains(term, core, plan) and _contains(core, term, plan) for core in plan.core_terms)]
+    context_ok = bool(set(context) & set(discriminating))
+    must_extra = any(_contains(observed_positive, term, plan) and any(
+        word not in plan.core_terms and word not in _GRAMMAR for word in _tokens(term)) for term in plan.must_include)
+    strong_exclusion_context = (len(plan.core_terms) >= 2 and _enough(matched, plan)
+                                or context_ok or must_extra or signal["match"] in {"match", "mixed"})
+    hard_exclusion = bool(active and (not strong_exclusion_context
+        or title_active and len(title_positive) < max(1, len(plan.core_terms) / 2)
+        or active >= 2 and active > max(1, phrase_count + len(context))))
+    denied_count = len(denied) + len(denied_context)
+    denial_ratio = denied_count / max(1, len(matched) + len(context) + denied_count)
+    denial_conflict = bool(not comparison and body_view["complete"] and denied_count >= 2
+        and (len(denied) >= len(matched) or denial_ratio >= .35 and not context))
+    eligible, level, reason = True, "medium", "positive_lexical_support"
     if must_missing:
         eligible, level, reason = False, "mismatch", "missing_must_include"
     elif hard_exclusion:
         eligible, level, reason = False, "mismatch", "excluded_by_intent"
-    elif (len(plan.core_terms) == 1 and discriminating and signal["match"] == "conflict"
-          and not context_matches):
-        eligible, level, reason = False, "mismatch", "missing_context_alignment"
+    elif denial_conflict:
+        eligible, level, reason = False, "mismatch", "topical_denial_conflict"
+    elif len(plan.core_terms) == 1 and discriminating and not context_ok and not must_extra and signal["match"] not in {"match", "mixed"}:
+        eligible, level, reason = False, "mismatch", "unverified_bare_context"
+    elif plan.core_terms and not body_positive and not body_context and not must_extra and not comparison:
+        eligible, level, reason = False, "mismatch", "metadata_only_match"
     elif plan.core_terms and not _enough(matched, plan):
         eligible, level, reason = False, "mismatch", "partial_term_only"
-    elif len(plan.core_terms) >= 2 and not body_matches:
-        eligible, level, reason = False, "mismatch", "metadata_only_match"
-    elif not plan.core_terms:
-        level, reason = "weak", "no_core_terms"
-    elif phrase:
-        level, reason = "strong", "phrase_match"
-    elif len(title_matches) >= _quorum(len(plan.core_terms)) and body_matches:
-        level, reason = "strong", "title_context"
-    elif len(plan.core_terms) == 1:
-        level, reason = ("strong", "context_supported") if context else ("medium", "single_term_match")
-    elif not near:
-        level, reason, score = "weak", "weak_nonadjacent_context", score * .45
-    if eligible and len(plan.core_terms) == 1 and discriminating and signal["match"] == "conflict":
-        level, reason, score = "medium", "context_type_conflict", score * .7
-    if eligible and conflict:
-        score *= .8
-    return {"eligible": eligible, "level": level, "score": round(max(0, score), 4), "matched_terms": matched,
-        "missing_terms": missing, "missing_must_include": must_missing, "reason": reason,
-        "contrastive_mention": contrast, "entity_signal": signal,
-        "incidental_exclusion_mentions": conflict if eligible else 0}
+    elif len(plan.core_terms) == 1 and not context_ok and not must_extra and signal["match"] not in {"match", "mixed"}:
+        level, reason = "weak", "bare_meaning_unverified"
+    elif denied or signal["match"] == "conflict" or len(plan.core_terms) <= 3 and coverage < 1:
+        level, reason = "weak", "partial_meaning_support"
+    elif coverage >= .65 and (phrase
+            or len(title_positive) == len(plan.core_terms) and bool(body_positive or body_context or must_extra)):
+        level, reason = "strong", "phrase_match" if phrase else "title_context"
+    elif not phrase and not _near(body_view["positive"], plan.core_terms, plan) and not context_ok and not must_extra:
+        level, reason = "weak", "weak_nonadjacent_context"
+    score = 3 * coverage + 2.5 * phrase + .8 * len(title_positive) / max(1, len(plan.core_terms))
+    score += 1.4 * len(context) / max(1, len(plan.context_terms))
+    score += .8 if signal["match"] in {"match", "mixed"} else -.5 if signal["match"] == "conflict" else 0
+    score -= 1.5 * len(denied) + .8 * active
+    support_level = {"strong": "strong", "medium": "moderate", "weak": "weak_unverified", "mismatch": "mismatch"}[level]
+    return {"eligible": eligible, "level": level, "support_level": support_level,
+        "score": round(max(0, score), 4), "matched_terms": matched,
+        "missing_terms": [term for term in plan.core_terms if term not in matched],
+        "positive_body_terms": body_positive, "positive_context_terms": context,
+        "denied_only_terms": denied, "denied_only_context_terms": denied_context,
+        "topic_analysis_complete": body_view["complete"], "missing_must_include": must_missing,
+        "reason": reason, "contrastive_mention": contrast, "entity_signal": signal,
+        "incidental_exclusion_mentions": active if eligible else 0,
+        "semantic_truth_verified": False}
 
 
 def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False):
-    combined = " ".join(heading_path) + "\n" + text
-    matched = _matched(combined, plan.core_terms, plan)
-    size = len(plan.core_terms)
-    phrase, near = _phrase(combined, plan), _near(combined, plan.core_terms, plan)
-    exclusion, _ = _exclusions(combined, plan)
-    strong = document_alignment.get("eligible") and document_alignment.get("level") == "strong"
-    eligible = bool(matched) or not size
-    multiplier, bonus, level = 1.0, 0.0, "medium"
-    if not document_alignment.get("eligible", True):
-        eligible, level = False, "mismatch"
-    elif exclusion and not phrase:
-        eligible, level = False, "mismatch"
-    elif not size:
-        multiplier, level = .5, "weak"
-    elif not matched:
-        multiplier, level = .2, "weak"
-    elif phrase or len(matched) >= _quorum(size):
-        multiplier, bonus, level = 1.0, 1.2 if phrase else .4 if near else 0, "strong" if phrase else "medium"
-    elif strong:
-        multiplier, level = .7, "medium"
-    else:
-        eligible, multiplier, level = False, .25, "weak"
-    count = token_count or len(_tokens(text))
-    if not protected and count < 20 and len(text.strip()) < 120:
-        multiplier *= .55
-    if eligible:
-        bonus += 1.4 * len(_matched(combined, plan.context_terms, plan)) / max(1, len(plan.context_terms))
-        signal = document_alignment.get("entity_signal", {}).get("match")
-        bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
-    return {"eligible": eligible, "score_multiplier": round(multiplier, 4), "score_bonus": bonus,
-        "matched_terms": matched, "level": level}
+    view = _polarity_view(text)
+    matched, denied = _support(view, plan.core_terms, plan)
+    headings = _matched(" ".join(heading_path), plan.core_terms, plan)
+    comparison = _comparison_query(plan)
+    matched = list(dict.fromkeys([*matched, *(term for term in headings if comparison or term not in denied)]))
+    if comparison:
+        matched = list(dict.fromkeys([*matched, *denied]))
+    active, _ = _exclusions(text, plan, view)
+    phrase = _phrase(view["positive"], plan)
+    strong_document = document_alignment.get("level") == "strong"
+    eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
+    if not comparison and denied and not matched:
+        eligible = False
+    if active >= 2 and not phrase:
+        eligible = False
+    coverage = len(matched) / max(1, len(plan.core_terms))
+    multiplier = coverage ** 1.5 if plan.core_terms else .5
+    if strong_document and matched:
+        multiplier = max(multiplier, .7)
+    if active == 1:
+        multiplier *= .6
+    if not protected and (token_count or len(_tokens(text))) < 15 and coverage < 1:
+        multiplier *= .45
+    bonus = 2.5 * phrase + 1.0 * _near(view["positive"], plan.core_terms, plan)
+    bonus += .6 * len(_support(view, plan.context_terms, plan)[0]) / max(1, len(plan.context_terms))
+    signal = document_alignment.get("entity_signal", {}).get("match")
+    bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
+    level = "mismatch" if not eligible else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
+    return {"eligible": eligible, "score_multiplier": round(multiplier, 4), "score_bonus": round(bonus, 4),
+            "matched_terms": matched, "denied_only_terms": denied, "level": level}
 
 
 def intent_diagnostics(plan, candidates, alignments):
@@ -488,9 +531,11 @@ def intent_diagnostics(plan, candidates, alignments):
         for kind in signal.get("observed_entity_types", []):
             if kind not in senses:
                 senses.append(kind)
-    titles = [set(_core(_tokens(str(row.get("title") or "")[:300]), 16)) - set(plan.core_terms) for row in rows[:15]]
+    titles = [set(_core(_tokens(str(row.get("title") or "")[:300] + " " + str(row.get("snippet") or "")[:300]), 16))
+              - set(plan.core_terms) for row in rows[:15]]
     pairs = [len(a & b) / max(1, len(a | b)) for index, a in enumerate(titles) for b in titles[index + 1:] if a or b]
-    dispersion = len(senses) >= 2 or (len(titles) >= 4 and pairs and sum(pairs) / len(pairs) < .15)
+    dispersion = (len(senses) >= 2 or len(titles) >= 2 and pairs and sum(pairs) / len(pairs) < .12
+                  or any(row.get("reason") == "topical_denial_conflict" for row in alignment_rows))
     bare = plan.clarity == "ambiguous_bare"
     eligible = sum(bool(row.get("intent_alignment", {}).get("eligible", True)) for row in rows)
     confidence = "low" if bare or not alignment_rows else (
@@ -502,12 +547,21 @@ def intent_diagnostics(plan, candidates, alignments):
     reasons = [row.get("intent_alignment", {}).get("reason") for row in rows
                if row.get("intent_alignment", {}).get("eligible") is False]
     return {"clarity": plan.clarity, "clarification_needed": bool(bare and dispersion), "context_needed": bare,
-        "alignment_confidence": confidence, "query_plan": plan.as_dict(),
+        "alignment_confidence": confidence, "confidence_kind": "lexical_structural_support",
+        "query_plan": plan.as_dict(),
         "candidate_filter": {"total": len(rows), "eligible": eligible, "skipped": len(rows) - eligible,
             "skipped_partial_term": reasons.count("partial_term_only_in_metadata"),
             "skipped_missing_must": reasons.count("missing_must_include"),
-            "skipped_excluded_intent": reasons.count("excluded_by_intent")},
+            "skipped_excluded_intent": reasons.count("excluded_by_intent"),
+            "deprioritized_partial_term": sum(bool(row.get("intent_alignment", {}).get("missing_terms")) for row in rows)},
         "observed_senses": observations,
+        "caller_handoff": {"semantic_truth_verified": False, "verification_required": True,
+            "reasons": list(dict.fromkeys([*( ["unspecified_bare_context"] if bare else []),
+                *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
+                *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")
+                    for row in alignment_rows) else [])])),
+            "action_hint": "Before citing, read the exact source passages and check the user's intended meaning; "
+                           "discard off-sense passages or refine the query without losing context."},
         "note": "Deterministic lexical/structural alignment only, not semantic truth verification. "
                 "Bare input leaves context unspecified; observed diversity does not establish intended meaning. "
                 "Contrastive exclusions use a bounded local lexical heuristic. "

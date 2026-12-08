@@ -1,71 +1,78 @@
-# 범용·질의 의도 통합 검토 인계 — 2026-12-08
+# 범용 탐구·검색 의도 작업 인계 — 2026-12-08
 
-첫 통합 검토 기준은 **`f16b2a458b1baab3af232aece0e0a9dfb1d5666d`**다. 기록자가 직접 생성·인계한 fresh GPT-6 Astra/Max는 **request_changes/P1 0·P2 네 묶음, 목표 부분 달성**으로 판정했다. 별도 UI 범위 payload 결함은 작업트리에서 수정했으며, 그 뒤의 코드는 이 첫 판정 범위가 아니다. Gemini 첫 판정도 request_changes/P1 3·P2 4였지만, 이 중 병합 stale SHA 주장은 f16 합성3문서의 fresh/cache/restart 검증에서 재현되지 않았다. 다른 지적은 실제 반례를 바탕으로 수정 중이다. 아직 전체 코드 승인이나 목표 완료로 세지 않는다.
+정확 동결 **51b15a6183cd3200b605a22f0cc9df91f6948d83**의 로컬 전체·전송·패키지 검사는 통과했다. 그러나 세 지정 검토자는 모두 **request_changes**이며 새 독립 의미 평가에서도 개선을 확인하지 못했다. 사용자 목표는 부분 달성이다. 앞선 삼자 지적과 실패 평가를 통합해 지정 Gemini에게 R3 상세 재계획을 요청했으며, 지정 R3 상세 계획의 실제 완료는 확인했고, R3는 미커밋 개발 중이며 첫 표적337개는313pass/24fail로 조사 중이다. 새R3 동결·정확 QA·의미 평가·후속 폐쇄 검토가 남아 있다.
 
-Claude 첫 시도는 실제 지정 모델로 실행했으나 5시간 사용량 제한으로 종료됐다. 최종 검토서는 없으며 같은 모델·설정으로 15:50 KST reset 뒤 재개할 예정이다. 첫 시도의 `subtype=success`와 달리 `exit=1`, `is_error=true`였으므로 완료·승인으로 세지 않는다. 원 출력은 보존한다.
+## 사용자 목적과 보존 조건
 
-## 사용자 목적과 범위
+게임·서브컬처·대중문화부터 예술·역사, 기존 학술·교육·기술·정책·한국 입학 자료까지 AI가 자연스럽게 먼저 고를 만큼 유용한 탐색과 원문 읽기가 목적이다. 최신 R15는 ‘사회 운동’을 찾을 때 lat pulldown 같은 다른 뜻이 나온 경험을 계기로 질의 의도·다의어 해결에 지정 Gemini Neon/Extra High의 노력을 집중시킨 요청이다.
 
-게임·서브컬처·대중문화부터 예술·역사와 기존 학술·교육·기술·정책·한국 입학 자료까지, AI가 자연스럽게 우리 크롤러를 먼저 고를 만큼 유용한 탐색과 원문 읽기가 목적이다. 최신 R15는 ‘사회 운동’에서 lat pulldown 같은 다른 의미의 결과가 나온 경험을 바탕으로 질의 의도·다의어 해결을 지정 Gemini Neon/Extra High에게 집중시킨 요청이다.
+당시 호출 인자·도구·버전·후보·원문은 주어지지 않았다. 현재 합성 반례가 과거 live 사건의 정확한 복원은 아니다. 일반 웹/문서 보완과 한국어 학술 관련도 B1도 구별한다. 입시 자료는 판단의 근거 수집 대상이며 개인 합격확률 모델이나 예측 정확도 인증을 요청한 것은 아니다.
 
-당시 호출 인자·도구·버전·후보·원문은 주어지지 않았다. 현재 합성 반례가 과거 live 사건의 정확한 복원이라는 뜻은 아니다. 일반 웹/문서 경로의 보완과 기존 한국어 학술 순위의 미해결 문제도 구별한다. 입시자료는 판단의 근거 수집 대상이며 개인 합격확률 모델이나 예측 정확도 인증을 구현하지 않는다.
+요청 R01~15는 [REQUEST_COVERAGE.md](REQUEST_COVERAGE.md), 실제 실패·수정·호출·직접 감사는 [SESSION_RECORD.md](SESSION_RECORD.md)의 E01~127에 연결했다. 첫 범용 상세 계획과 R15 집중 계획을 지정 모델로 실제 완료한 뒤 개발했다. 계획 본문과 다른 현재 검토자의 결론은 fresh Astra 첫 입력에서 제외했다.
 
-요청 R01~15의 현재 대조는 [REQUEST_COVERAGE.md](REQUEST_COVERAGE.md), 실제 실패·수정·모델 호출과 시점별 근거는 [SESSION_RECORD.md](SESSION_RECORD.md)에 있다. Gemini 상세 계획을 먼저 완료하고 채택한 뒤 개발했다. 계획 본문은 fresh 독립 검토의 첫 입력에서 제외했다.
+## 현재 고정 패킷과 직접 Astra 인계
 
-## 고정 소스와 직접 전달한 패킷
-
-| 항목 | 현재 기준 |
+| 항목 | 기준 |
 | --- | --- |
+| 고정 제품 | `51b15a6183cd3200b605a22f0cc9df91f6948d83` |
 | 비교 기준 | `e4d437e75ed0f53d7af0b2a5cb59bf977ffc1ad1` |
-| immutable source | `C:/Users/machu/crawler-review-20261208/universal-intent-r1` |
-| source MANIFEST SHA | `bb86283aa42de1611001f3c89c4f9bd601bf24ce311308678e59e0608ab54ec5` |
-| 직접 감사 | source345개 snapshot/작업트리와 runtime114개 SHA 모두 일치 |
-| 별도 QA | `C:/Users/machu/crawler-review-20261208/universal-intent-r1-QA` |
-| QA MANIFEST SHA | `b094ad71c90a44c60e49df52ebcfd6864fdb2c97716e64643042d0a6bb5e5a0e`,13파일 재계산 일치 |
-| 전송 추가 영수증 SHA | `1c814442c1b328fc42bcf389d9c7afc52e21ba7f56a84b0c15963489cd1d336b` |
-| 중립 인계 | `tmp/universal-crawler-20261208/astra-universal-r1/NEUTRAL_HANDOFF.md` |
-| 중립 인계 SHA | `2b4162285cdf06e116648fbe7644be27906f536af14d1b276fcc570bb1a6f20d` |
+| 소스 | `C:/Users/machu/crawler-review-20261208/universal-intent-r2b` |
+| source MANIFEST SHA | `65bfaae6d86923c986df185a85d50de93c698e037f793cd24411d1adfee30a1e` |
+| 별도 QA | `C:/Users/machu/crawler-review-20261208/universal-intent-r2b-QA` |
+| 최초 QA10 MANIFEST SHA | `60805c6f950b8d5ad8563fdec7c158dec777c43eb3e128ad1fc9cad94fd24a24` |
+| 기록자 직접 감사 | source346개·runtime114개를 snapshot/작업트리 각각 재계산, QA10개와 함께 불일치0 |
+| 중립 후속 인계 | `tmp/universal-crawler-20261208/astra-universal-r2b/NEUTRAL_HANDOFF.md` |
+| 중립 인계 SHA | `463a368bae67205a1fd6a5d7ab7a859fef65efafcecc45c9895231c3c03b65da` |
+| 감사 영수증 SHA | `79b68a7535825e3416c928019aac9059270360ea2a9648c90a99e634776b195e` |
 
-기록자가 `fork_turns=none`, `model=gpt-6-astra`, `reasoning_effort=max`로 직접 생성한 작업자는 **`/root/institutional_recorder/universal_independent_r1`**다. 옛 R1/R2 자식은 재사용하지 않았다. 첫 입력은 R01~15·실제 구현/실패 수정·고정 소스·QA·한계만 담고, 새 Gemini 계획·현재 다른 검토 결론·실시간 원기록·heldout 라벨은 제외했다.
+기록자가 fresh `/root/institutional_recorder/universal_independent_r1`을 `fork_turns=none`, `model=gpt-6-astra`, `reasoning_effort=max`로 직접 생성했고 R2b도 같은 작업자에게 직접 followup했다. 자식 런타임의 별도 모델 자기 확인 수단은 없으므로 생성 설정을 런타임 인증으로 표현하지 않는다.
 
-검토자는 고정 소스와 별도 QA를 읽고 합성 표적 재현만 별도 임시 사본에서 실행할 수 있다. 제품/snapshot 수정, 운영 `.env`·`.tools`·DB·inbox·원문·개인계정 접근, 외부 요청, 의존성 설치, 원본 저장소에서의 제품 실행과 기존 자료 삭제는 금지했다. 코드 승인과 목표 달성/미해결을 따로 보고하도록 요청했다.
+첫 입력은 R01~15·실제 구현/실패 수정·고정 소스·QA·한계만 담았다. 원 기록, 새 Gemini 계획, 다른 현재 검토 결론, 평가 입력/라벨/출력은 제공하지 않았다. 검토자는 immutable snapshot을 새 짧은 임시 사본으로 복사해 표적 합성 검사만 실행했다. 제품·snapshot 변경, 외부 요청, 운영/비밀 경로 접근, 설치·의존성 변경·기존 자료 삭제와 원 repo 제품 실행은 금지했다.
 
-## 구현과 검증의 현재 경계
+## 정확51b의 실제 QA
 
-`research_web`를 추가해 개발 도구는23개다. 기존22개를 유지하며 검색/직접 URL/사이트에서 안전 읽기·관련 구간·출처·원본·보관·실패를 연결한다. web/primary_sources/met 공급자와 등록 site profile을 구별한다. wiki/infobox, JSON-LD/OG 관찰, Met 구조화 원기록, Gutenberg 텍스트와 요청별 reader/budget를 연결했다.
+- 최종 전체는 **4755pass/8skip/경고6·379.83초**다. 추가 전체 로그 SHA는 `948d5a8d5d468e8a8c43b8cba6d54cf357fe40362a901b596b5760e62db59107`이다. 중간31a419a의4753pass/8skip/2fail과 문법·인용어 복원 뒤235pass 로그도 보존했다.
+- 새 실제 STDIO/REST/HTTP MCP23에서 context/must_include·본문 SHA/offset·0fetch/0B를 확인했다. 격리 desktop23, Nodev24.22.3의25테스트·0skip·894.4518ms, 실제 JS→backend scope/provider6개·53deselected·경고4·5.13초도 통과했다. 전송 receipt SHA는 `2eedb4698991e76411050666cd4c4796a4312cb6f690639bd8d9e9ae0c0346bb`이며 기록자가 runtime114 전후/현재와 artifact SHA를 재계산해 불일치0을 확인했다.
+- wheel SHA는 `c59eb8e4cf97bb9c7fe3a20ada1c28cd61cd3c4de37d81d354e8c1e2cce2fef7`이다. 실제 ZIP 내 runtime114개가 영수증 SHA와 모두 일치한다. wheel 보충 JSON SHA는 `c3695bbf3099bda5f56fa10da5a937138e1c3df5e7ba3d9a28686df6d7fd265f`다. 기록자가 로컬 cleanvenv 설치를 새로 실행한 것은 아니다. 뒤에 CI144 두OS17단계 success와 실로그의51b checkout/전체검사 카운트를 확인했다. Windows4720pass/43skip·405.15초, Ubuntu4641pass/122skip·139.58초다. 두OS의 cleanvenv wheel/desktop 단계도 success다.
+- 고정18과제 계약18/18과 기관29과제 중24구간·24offset/hash·110원문 재사용·native0 완료는 부모 보고다. 문자·원본 무결성과 의미 정확도를 구별한다. 앞선 f16 개발18의 지연 저장 관측 사본 오류·정정 runner·원 실패도 보존했다.
 
-R15는 context/must_include/exclude_terms/entity_type, 후보 선택 전 정렬, 제한된 검증 읽기, 문서/구간 수용·모호성·저장 정책을 보완한다. 전달되지 않은 맥락이나 별칭을 만들어 내거나 외부 모델 API를 자동 호출하는 기능은 아니다. 문자·구절·구조 일치, metadata/structured record, 실행 통과를 의미적 진실로 인증하지 않는다.
+추가 QA 세 파일은 최초 QA10 manifest와 별도로 해시를 보존한다. Astra가 최종 판정할 때 전체/wheel/CI는 도착 전이었으며 그 보고의 당시 상태를 소급해 바꾸지 않는다. 전송 보충은 기록자의 직접 확인 서술로만 받았고 검토자가 추가 파일을 직접 읽었다고 주장하지 않았다.
 
-- 전체 Python 검사는 **4699pass·8skip·경고6·372.06초**다. 뒤에 UI 관찰값의 title/entity_type와 label 불일치를 한 번 보완했으므로 그 전체 결과를 JS 수정 뒤의 동일 전체 실행으로 표현하지 않는다.
-- 보완 뒤 실제 STDIO/REST/HTTP MCP23에서 context/must_include·본문 SHA/offset·0fetch/0B를 확인했고, 격리 desktop23과 Node25테스트/구문 검사를 통과했다. Node 버전은 v24.22.3,25는 테스트 수다. 새 UI 계약 검사는1pass/경고4/4.40초다.
-- 최종 wheel03은114runtime bytes와 일치한다. SHA는 `61832e6ac0e2509c82fcb48a8f38b85b504e184f36be8fa3f352fa7b7e6e84bf`다. wheel02는 JS 보완 전 패키지다.
-- 정확 f16의 **CI140/run48001308659는 진행 중**이다. 기관 core CI136과 범용 V1 b7bf664의 CI138 성공을 R15 최종 검증으로 대신하지 않는다.
-- 동결18개 재생은 engineering contract18/18이며 semantic은 모두 not_assessed다. 원7/18 실패는 지연 저장 전 관측 사본을 읽은 runner 오류였고, 저장 완료 DB 재조회와11개 본문/raw 대조로 정정했다. spec·원본·원 실패는 보존했다.
-- holdout은12사례·36문서를3조건으로 실행했다. 원문/hash/offset·exit0과 독립 의미 판정은 다르다. 첫 집계는 부모 보고 기준 새 기본값 recall5/15 대 옛11/15, irrelevant12/17 대11/22로 악화했다. 새 host11/15·9/20은 인자가 달라 인과 비교가 아니다. 기록자는 분모 정의/판정 원문을 아직 확인하지 않았다. 별도 조건 blind 판정 고정과 mapping 미열람을 구별하며, 수정 후 같은12개 재생은 새 blind가 아니다.
-- 설명만 보는18질의 선택 평가는 local-first A8/B18이었다. 각 조건 judge1명·실도구0·반복0이다. 실제 보존 MCP 여정은3질문/5call이며 첫 Met profile 오호출→목록 조회→provider 회복을 숨기지 않았다. 자연 호스트 전체의 선택이나 Firecrawl 우열을 보장하지 않는다.
+## 지정 삼자 검토의 현재 판정
 
-## 한계·운영과 다음 최소 행동
+Astra는 **F1 partial, F2/F3/F4 closed, 새 P1/P2 0, 기존 한P2 잔존**으로 수정 요청했다. 같은 원 입력15호출과 관련8파일302검사·경고4를 직접 실행했다. sparse 정답 회복, 등록 scope 사이2회 이동, research/hinted query_docs 입학 별칭은 폐쇄했다. 다만 `곡성 / context=2016 영화 / entity_type=film_tv`에서 타입 metadata 없는 곡성군 관광 글이 strong/high·성공·저장1행으로 남았다. 원본문/offset/hash가 정확하다고 질문의 뜻도 맞는 것은 아니다.
 
-NVIDIA/Adiga metadata-only, 암호화 PDF/HWPX 거절, KAIST JS/POST, 구형 HWP/OCR/영상·음성 전사, 자동 번역·의미 임베딩, 전 사이트 품질과 현재 입시 적용성은 미지원 또는 미인증이다. HWPX는 limited/full_text:false이며 일부 구절/셀만 원문 대조했다. 메타데이터의 학년도·캠퍼스·전형·개정·역할·약관 적용성을 자동 확정하지 않는다.
+- Astra 보고서: `astra-universal-r2b/REPORT.md`, SHA `ac66a4cc935048700cba9440edf9e459bd51160445279de1e1de2246870c4b76`.
+- Astra receipt SHA: `775df7af81ef176e904d82cfb0b9004a1d57746346278cee3662e3dc3fd8863e`.
 
-운영 설치판/서버/프로필/DB/원문/`.env` 미갱신은 부모 보고다. 기록자는 금지 경로를 열지 않았다. 운영 설치판21도구와 개발23도구, 코드 변경과 재시작/Plugins Refresh/실제 원격 호출을 구별한다. PR11은 이미 draft로 생성됐으며 draft 유지·추가 PR/ready/merge 미수행은 부모 보고다.
+Claude는 f16 첫 시도에서 실제5시간 사용량 제한으로 판정 없이 종료했다. `subtype=success`와 달리 exit1/is_error:true였고 원 출력은 보존했다. reset 뒤 같은 session의 Opus5.5/xhigh/1M·Read/Glob/Grep로51b를19턴 읽어 실제 성공 종료했으며 **P1 0/P2 2의 request_changes**다. 일반 부정어가 단일 개념의 제외를 무력화하는 문제와 한국어 짧은 요청/질문형의 과잉 필수화를 지적했다. 코드는 실행하지 않았다.
 
-다음은 정확 CI140·의미 판정 근거와 Claude 동일 모델 재개를 확인하고, 실제 반례 기반 수정이 끝난 새 고정 소스의 QA·독립 후속 검토를 연결하는 일이다. 타당한 필수 지적은 새 소스 기준으로 수정·재검증하고, 최종 요청 audit와 중립 후속 패킷을 갱신한다. 아직 끝나지 않은 검토자에게 다른 현재 판정을 보내지 않는다.
+Gemini는 같은 Neon/xhigh/read_file로51b 검토를 완료하고 **P1 3/P2 2의 request_changes**를 냈다. apostrophe/quote 토큰, 임의 첫 anchor·연도 분할, 문서/구간 제외 모순, provider500/newline 계약, mixed Latin·한글 조사를 정적으로 지적했다. 과거 PDF/EPUB stale SHA는 기존 archive486~489를 놓친 오탐이라 공식 철회했다. 독립 합성 PDF301/PDF310/EPUB301의 fresh/cache/restart9경로에서 기존 원자 SHA 갱신·DB/FTS/coverage/원본/section을 확인했고 제품 변경은0이다.
 
-Astra 최종 보고서는 `tmp/universal-crawler-20261208/astra-universal-r1/REPORT.md`(SHA `a11cacbfe10e31519296a1ae7e71535471e805f96412bcb9cd3483b77ee3964f`)와 `INDEPENDENT_REVIEW_RECEIPT.json`(SHA `5a6d96b8b941d8fc2412f989e32d9495e843eef92853fc71128a9cd689fece63`)이다. 핵심단서 없는 strong/high 승격, sparse 정답 회복 누락, 등록scope 재요청 예산, 기존 입학alias 손실을15개 합성 호출로 재현했다. 표적433검사는 통과했으나 누락 generator로 문서창 검사 수집은 실패해 범위를 분리했다. 원실패·모델독립성·전후소스/QA/사본 무결성은 영수증에 있다.
+두 외부 모델의 “정적 확정”은 직접 실행 증거와 구별한다. 세51b 판정이 끝난 뒤 통합했으며 진행 중인 첫 검토자에게 다른 현재 판정 본문을 먼저 보내지 않았다. Claude/Gemini 원문과 호출은 `tmp/universal-crawler-20261208/review-r2b/{claude,gemini}/`에 있다.
 
-## 보존한 이전 단계
+## 의미 평가와 새 R3 작업의 경계
 
-기관 R1/R2의 반례·request_changes, 압축 방어의 안전64KiB 재현, 실제 구런타임 CI134 실패와 CI136 통과, 모델 timeout/중단/동일 설정 재개, 범용 selftest22→23 수정, API/UI/runner의 의미 있는 실패는 모두 SESSION_RECORD에 누적했다. 원문과 영수증은 아래에 보존한다.
+f16의 옛12개는 새 기본값 recall5/15 대 옛11/15, irrelevant12/17 대11/22로 악화했다. 새 host11/15·9/20은 인자가 달라 인과 비교가 아니다. 실행/hash/offset 성공이나18/18 계약을 의미 개선으로 세지 않는다.
 
-- 기관 원문·검증·옛 검토: `tmp/institutional-coverage-20261208/`
-- HWPX 안전 재현: `tmp/r1-fix-prep/hwpx-safety/`
-- 범용 개발·원문·평가·현재 검토: `tmp/universal-crawler-20261208/`
-- R15 현재 합성 원인 진단: `tmp/query-intent-diagnosis/`
-- 원래 source snapshots: `C:/Users/machu/crawler-review-20261208/`의 각 고정 폴더
+별도 fresh 작성자의 새12개도 완전질의10층에서 baseline recall10/12·intrusion10/20 대51b 기본6/12·7/13, host6/12·6/12로 개선 성공이 아니었다는 부모 보고다. 호출자 맥락누락2층은 별도로 해석한다. gold35/36일치·1불일치는 원 두 판정을 유지한다. 집계 단위와 분모의 상세 판정 원문은 기록자가 아직 직접 확인하지 않았다.
 
-이전 계획·판정과 이번 제품의 실제 검사·승인을 섞지 않는다. 자료를 지우거나 기존 근거를 새 성공으로 덮어쓰지 않는다.
+부모는51b 동결 후 UTC07:07에 처음3사례 입력/원출력을 열어 진단했다. 해당 자료는 이제 DEV이며 같은 자료를 다시 돌려 새 blind라고 하지 않는다. 나머지9개 부모 미열람·엔진 개발자 전체 미열람은 부모 보고다. 기록자는 새/옛 원 평가 입력·라벨·출력 파일을 열지 않았다. 다만 R3 계획 첫28줄에 실린 DEV3사례의 인용/요약은 간접 열람했으므로 사례 내용에 전혀 노출되지 않았다고 주장하지 않는다. 나머지9개는 미열람이다.
 
-Gemini 원문은 `review-r1/gemini/review.md`(SHA `10fb1db921072ed85a0039bac4253bb46d0477a05206d14cc306d4373e3bb6d5`)에 보존한다. 정적 “확인”은 실제 재현으로 간주하지 않는다. 병합SHA 비재현 근거는 `merge-review-verification/REPORT.md`와 `receipt.json`이며 기존 archive 원자 갱신을 유지하고 제품 수정 없이 확인했다. 후속 수정에서 ranking.py/scholarly.py/archive.py 변경0은 부모 보고이고, 옛 기관 단계 archive 수정 이력과 구별한다.
+같은 지정 Gemini에게 삼자 지적과 개발용3사례를 통합한 **R3 primary 상세 재계획**을 요청했다. 이는 독립 첫 검토가 아니다. 재사용 invocation template의 `other_review_conclusions_provided=false`는 prompt와 달라 `query-replan-r3/context-disclosure.json`에서 true로 정정 공개했다. 계획은 실제 Neon/xhigh/read_file9턴으로 KST16:20:49에 완료됐고, 기록자는 첫28줄과7절 제목을 확인했다. SHA는8176f65a0bbdb07772ded44685ede5b22ece7b748eaeaf2733a99f62887be854다. 실제 채택/구현 완료는 아직 확인하지 않았다. 순수 언어 정규화 모듈은 별도 작업자가 기존 사례/집계를 보지 않고 구현 중이라는 앞선 보고다. 의미 gate는 상세 계획 수신 뒤 개발할 예정이다. 다음 Astra followup은 새 R3 동결·중립 패킷 뒤 기록자가 직접 한다.
 
-현재 후속 R2 개발은 끝났다는 부모 보고이며 전체 검사는 진행 중이다. 표적 engine83/관련348/추가28/UI59는 합산하지 않는다. 새 commit/패킷 전 기록 세 파일은 HOLD한다. Claude는 reset 뒤 새 R2에서 미완 첫 검토를 이어가고, Astra는 기록자가 동결 신호 후 같은 fresh 자식에게 직접 중립 인계한다. 새 독립 저자의12자료는 완전질의10·caller_context_gap2로 준비 중이며 옛12 재생과 다른 평가다. 아직 새 입력/기대값이나 새 모델 판정을 열람하지 않았다.
+## 남은 범위·운영·보존
+
+NVIDIA/Adiga metadata-only, 암호화 PDF/HWPX 거절, KAIST JS/POST, 구형HWP/OCR/영상·음성 전사·자동 번역과 전 사이트 품질은 미지원 또는 미인증이다. HWPX는 limited/full_text:false이며 일부 구절·셀만 대조했다. 학년도·캠퍼스·전형·개정·역할·약관 적용성·과학적 타당성·개인 합격확률을 자동 인증하지 않는다. 한국어 학술 순위 B1과 실제 호스트의 자연스러운 첫 선택·Firecrawl 대비 우열도 남아 있다.
+
+설명만 본 선택 평가는 local-first A8/B18이었지만 조건당 judge1명·실도구0·반복0이다. 별도 보존 MCP 여정3질문/5call은 Met profile 오호출→목록→provider 회복과 fixture gap을 함께 남겼다. 실제 전체 호스트 선택 보장은 아니다.
+
+운영 설치판/서버/프로필/DB/원문/`.env`와 Plugins Refresh를 갱신하지 않았다는 부모 보고를 유지한다. 기록자는 금지 경로를 열지 않았다. 운영21도구와 개발23도구, 제품 코드와 재시작·실제 원격 호출을 구별한다. PR11은 이미 draft로 생성됐으며 draft 유지·추가PR/ready/merge 미수행은 부모 보고다.
+
+원문·실패·옛 manifest·snapshot·판정을 삭제하거나 새 성공으로 덮지 않는다. 기관 R1/R2/R3는 `tmp/institutional-coverage-20261208/`, HWPX 안전 재현은 `tmp/r1-fix-prep/hwpx-safety/`, 범용 구현/평가는 `tmp/universal-crawler-20261208/`, 현재 합성 진단은 `tmp/query-intent-diagnosis/`에 보존한다. 다음은 지정 상세 계획 완료→실제 개발→정확 QA/평가→새 고정 패킷→기록자 직접 Astra와 지정 삼자 폐쇄 검토를 연결하는 일이다.
+
+R3 구현은 metadata soft rank, 본문 긍정/주제부정 분리, bare 모호성/context 확인, weak 자동보관 금지(직접URL 명시요청 예외)와 호스트 안내를 통합 중이라는 부모 보고다. query_language/query_polarity 순수 helper를 추가했다. 첫24실패는 기존 hard gate 기대 변경과 실제 회귀로 나누어 조사 중이며 아직 통과로 세지 않는다. 새R3 동결 뒤3차 blind와 실제 호스트 MCP 의미선택·삼자 폐쇄를 연결하고, 그 신호 전 Astra 추가 호출은 하지 않는다.
+
+R3 호스트 안내/UI 담당은 관련98개·경고4·14.05초와 Ruff/Node구문을 통과했다. 기록자는 receipt `qa/r3-caller-guidance/receipt.json`과 현재5개 SHA 일치를 확인했다. context/exclude/must 역할, 호스트 원문 인용 전 의도 확인, caller_handoff, 검색 미시작 refinement 안내를 연결했다. 계획의 자동 절단보다 root의500자 초과 무요청 계약을 따른 설명 작업이며, core HTTP0나 새 전체동결 통과를 이 합성 UI검사로 인증하지 않는다.
+
+현재 R3 표적은362pass/경고1·8.63초라는 부모 보고이며 전체 `full-pytest-01.log`는 진행 중이다. 공개 개발3개 재생은 원문/116소스SHA·network0로 유효 구간과 wrong body 거절을 관찰했으나 새 blind는 아니다. R2b의 별도 출력 blind점수 baseline0/24·새기본7/24·새host9/24는 문서recall 악화와 단위가 달라 두 결과를 함께 보존한다. 정확 새 source commit/패킷 전 기록3파일은 HOLD하고 새 동결 신호 전 Astra를 호출하지 않는다.

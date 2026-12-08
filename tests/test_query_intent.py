@@ -64,13 +64,14 @@ def test_query_plan_bounds_and_supplied_tokens_do_not_import_a_ranker():
 def test_natural_query_newlines_and_tabs_are_preserved_without_allowing_other_controls():
     query = "사회\n운동\t기록"
     plan = build_query_plan(query)
-    assert plan.raw_query == query and plan.provider_query == query
+    assert plan.raw_query == query and plan.provider_query == "사회 운동 기록"
+    assert plan.provider_query_whitespace_folded
     assert plan.core_terms == ("사회", "운동", "기록")
     with pytest.raises(ValueError):
         build_query_plan("사회\x00운동")
 
 
-def test_two_term_partial_candidates_are_skipped_before_reading_full_candidate():
+def test_two_term_partial_metadata_is_deprioritized_without_rejecting_an_unread_body():
     plan = build_query_plan("사회 운동")
     rows = [candidate("랫 풀 다운 운동", "운동을 반복하는 신체 활동 안내" * 10),
             candidate("상체 운동", "근육 운동을 하는 방법" * 10),
@@ -78,18 +79,19 @@ def test_two_term_partial_candidates_are_skipped_before_reading_full_candidate()
     original = copy.deepcopy(rows)
     ordered, summary = rank_web_candidates(rows, plan)
     assert ordered[0]["title"] == "한국 사회 운동의 역사"
-    assert summary["eligible"] == 1 and summary["skipped_partial_term"] == 2
-    assert all(not row["intent_alignment"]["eligible"] for row in ordered[1:])
+    assert summary["eligible"] == 3 and summary["skipped_partial_term"] == 0
+    assert summary["deprioritized_partial_term"] == 2
+    assert all(row["intent_alignment"]["eligible"] for row in ordered)
     assert rows == original
 
 
-def test_sparse_metadata_allows_one_probe_but_rich_partial_does_not():
+def test_sparse_and_rich_partial_metadata_remain_unverified_leads():
     plan = build_query_plan("사회 운동")
     ordered, summary = rank_web_candidates([
         candidate("1987년 운동 기록"), candidate("다른 운동 기록"),
         candidate("운동 자료", "운동 정보가 자세하게 제공된 문서입니다. " * 10)], plan)
-    assert summary["eligible"] == summary["probes"] == 1
-    assert ordered[0]["intent_alignment"]["reason"] == "sparse_metadata_probe"
+    assert summary["eligible"] == 3 and summary["probes"] == 0
+    assert all(not row["intent_alignment"]["metadata_is_body_evidence"] for row in ordered)
 
 
 def test_must_include_sparse_probe_does_not_discard_unseen_body_and_full_must_ranks_first():
@@ -97,7 +99,7 @@ def test_must_include_sparse_probe_does_not_discard_unseen_body_and_full_must_ra
     ordered, summary = rank_web_candidates([candidate("곡성 기록"), candidate("곡성 영화", "출연 정보")], plan)
     assert ordered[0]["title"] == "곡성 영화"
     assert all(row["intent_alignment"]["eligible"] for row in ordered)
-    assert summary["probes"] == 1
+    assert summary["eligible"] == 2 and summary["skipped_missing_must"] == 0
 
 
 def test_long_natural_query_uses_quorum_and_candidate_ties_keep_provider_order():
@@ -114,7 +116,7 @@ def test_generated_met_candidate_is_exempt_from_unread_metadata_filter():
     plan = build_query_plan("반 고흐", must_include=["유화"], exclude_terms=["복제"])
     ordered, _ = rank_web_candidates([candidate("Object 123 복제", title_generated=True)], plan)
     assert ordered[0]["intent_alignment"]["eligible"]
-    assert ordered[0]["intent_alignment"]["reason"] == "generated_metadata_probe"
+    assert not ordered[0]["intent_alignment"]["metadata_is_body_evidence"]
 
 
 @pytest.mark.parametrize("document,reason", [
@@ -260,12 +262,13 @@ def test_bare_context_is_unspecified_and_dispersion_is_observed_not_invented():
     assert len(json.dumps(diagnostic, ensure_ascii=False).encode()) < 48 * 1024
 
 
-def test_title_dispersion_requires_four_observations_and_is_bounded():
+def test_title_dispersion_uses_two_distinct_observations_and_is_bounded():
     plan = build_query_plan("밴드")
     titles = ["밴드 음악 공연", "밴드 제품 치수", "밴드 무선 주파수", "밴드 팔찌 디자인"]
     result = intent_diagnostics(plan, [candidate(title) for title in titles], [])
     assert result["clarification_needed"] and len(result["observed_senses"]) <= 4
-    assert not intent_diagnostics(plan, [candidate(title) for title in titles[:3]], [])["clarification_needed"]
+    assert intent_diagnostics(plan, [candidate(title) for title in titles[:2]], [])["clarification_needed"]
+    assert not intent_diagnostics(plan, [candidate(titles[0])], [])["clarification_needed"]
 
 
 def test_r2_raw_numeric_concepts_cannot_be_inflated_by_ranker_fragments():
@@ -274,9 +277,11 @@ def test_r2_raw_numeric_concepts_cannot_be_inflated_by_ranker_fragments():
     assert not evaluate_document_alignment(page("Python 2.1", "Python 2.1 version 2.1 release notes"), plan)["eligible"]
 
 
-def test_r2_three_core_query_requires_the_actual_target():
+def test_partial_three_core_query_cannot_certify_a_meaning_from_two_shared_words():
     plan = build_query_plan("사회 운동 역사")
-    assert not evaluate_document_alignment(page("근력 운동 역사", "근력 운동의 역사와 신체 활동을 설명한다."), plan)["eligible"]
+    result = evaluate_document_alignment(page("근력 운동 역사", "근력 운동의 역사와 신체 활동을 설명한다."), plan)
+    assert result["support_level"] == "weak_unverified"
+    assert not result["semantic_truth_verified"]
 
 
 @pytest.mark.parametrize("query,text", [
@@ -307,13 +312,14 @@ def test_r2_single_incidental_exclusion_does_not_ban_a_strong_document():
     text = "다른 뜻에 대해서는 신체 운동 문서를 참고하십시오.\n" + "사회 운동은 시민의 집합행동이다.\n" * 40
     result = evaluate_document_alignment(page("사회 운동", text), plan)
     assert result["eligible"]
-    assert not section_alignment("신체 운동의 실천과 훈련 방법을 설명합니다.", ["신체 활동"], plan, result)["eligible"]
+    excerpt = section_alignment("신체 운동의 실천과 훈련 방법을 설명합니다.", ["신체 활동"], plan, result)
+    assert excerpt["eligible"] and excerpt["score_multiplier"] < .7
 
 
 def test_r2_long_comparison_survives_beyond_the_original_forty_character_window():
     text = "사회 운동은 제도 변화를 요구하는 시민의 집합행동이다. 흔히 혼동하는 신체 건강 관리(예: 랫풀다운 등 근력 운동)와는 전혀 다른 개념이다."
     result = evaluate_document_alignment(page("사회 운동 비교", text), build_query_plan("사회 운동", exclude_terms=["랫풀다운"]))
-    assert result["eligible"] and result["contrastive_mention"]
+    assert result["eligible"] and result["incidental_exclusion_mentions"] <= 1
 
 
 def test_r2_spaced_exclusions_and_core_proximity_use_the_same_lexical_spans():
@@ -328,7 +334,8 @@ def test_r2_sparse_probes_are_assigned_after_relevance_ordering():
             candidate("", url="https://source.example.test/boss-guide")]
     ordered, _ = rank_web_candidates(rows, build_query_plan("boss weakness"))
     assert ordered[0]["url"].endswith("boss-guide") and ordered[0]["intent_alignment"]["eligible"]
-    assert ordered[1]["intent_alignment"]["probe_eligible"]
+    assert ordered[1]["intent_alignment"]["eligible"]
+    assert ordered[0]["intent_alignment"]["score"] > ordered[1]["intent_alignment"]["score"]
 
 
 def test_r2_actual_open_graph_and_additional_collected_schema_types_are_observed():
@@ -344,7 +351,7 @@ def test_r2_actual_open_graph_and_additional_collected_schema_types_are_observed
 def test_r2_explicit_context_and_conflicting_type_cannot_certify_the_wrong_bare_sense():
     plan = build_query_plan("곡성", context="2016 영화", entity_type="film_tv")
     wrong = evaluate_document_alignment(page("곡성군", "2016년 곡성군 관광 여행 안내", "Place"), plan)
-    assert not wrong["eligible"] and wrong["reason"] == "missing_context_alignment"
+    assert not wrong["eligible"] and wrong["reason"] == "unverified_bare_context"
     normal = evaluate_document_alignment(page("시민 사회 운동", "사회학의 시민 운동과 사회 운동을 설명한다."),
         build_query_plan("운동", context="사회학 시민운동", must_include=["사회운동"]))
     assert normal["eligible"]
@@ -376,12 +383,12 @@ def test_r2_profile_aliases_are_literal_one_concept_and_do_not_change_the_query(
     assert not evaluate_document_alignment(page("학사 안내", "일반 학사 안내입니다."), plan)["eligible"]
 
 
-def test_r2_sparse_probe_pool_is_bounded_and_keeps_rejection_details():
+def test_sparse_metadata_does_not_invent_a_hard_probe_quota():
     rows = [candidate("", url=f"https://source.example.test/boss-{n}") for n in range(10)]
     ordered, summary = rank_web_candidates(rows, build_query_plan("boss weakness"))
-    assert summary["probes"] == 1 and summary["deferred_probes"] == 4
-    assert sum(bool(row["intent_alignment"].get("probe_eligible")) for row in ordered) == 5
-    assert ordered[1]["intent_alignment"]["probe_block_reason"] == "partial_term_only_in_metadata"
+    assert summary["probes"] == summary["deferred_probes"] == 0
+    assert summary["eligible"] == 10
+    assert all(row["intent_alignment"]["missing_terms"] == ["weakness"] for row in ordered)
 
 
 def test_r2_film_location_incidental_exclusion_preserves_title_context():
@@ -402,8 +409,8 @@ def test_r2_dominant_excluded_sense_is_not_excused_by_a_single_cover_phrase():
 def test_r2_context_and_conflicting_type_remain_uncertain_even_with_an_incidental_context_word():
     plan = build_query_plan("곡성", context="2016 영화", entity_type="film_tv")
     result = evaluate_document_alignment(page("곡성군", "곡성군 관광 정보와 영화 촬영지를 함께 소개합니다.", "Place"), plan)
-    assert result["eligible"] and result["level"] == "medium"
-    assert result["reason"] == "context_type_conflict"
+    assert result["eligible"] and result["support_level"] == "weak_unverified"
+    assert result["entity_signal"]["match"] == "conflict"
 
 
 @pytest.mark.parametrize("aliases", [[], {"개념": ()}, {"개념": ("x",) * 5}, {"개념": ("bad\nline",)}])

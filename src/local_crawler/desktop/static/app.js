@@ -81,15 +81,17 @@ function documentView(parent, value, wrapper, op, args) {
 }
 function intentNotice(data) {
   const d=data.intent_diagnostics;const ambiguous=d?.clarification_needed||(Array.isArray(data.warnings)&&data.warnings.includes("ambiguous_query_intent"));
-  if(ambiguous)results.append(node("p","질문이 여러 뜻으로 읽힐 수 있어요. 찾으려는 의미를 대화 맥락이나 대상 유형에 덧붙여 주세요.","notice"));
+  if(data.status==="needs_query_refinement")results.append(node("p","검색어가 길어 웹 검색을 시작하지 않았어요. 원하는 뜻과 핵심 개념을 유지해 더 짧게 적거나, 읽을 주소·사이트 범위를 지정해 주세요.","notice"));
+  else if(ambiguous)results.append(node("p","질문이 여러 뜻으로 읽힐 수 있어요. 찾으려는 의미를 긍정 맥락이나 대상 유형에 덧붙여 주세요.","notice"));
   else if(data.status==="no_aligned_candidates")results.append(node("p","찾은 후보 중 질문의 뜻에 맞는 자료가 없었어요. 핵심어는 유지하고 맥락이나 꼭 확인할 구절을 더 구체적으로 적어 주세요.","notice"));
   else if(d?.alignment_confidence==="low")results.append(node("p","자료가 찾으려는 뜻과 맞는지 한 번 더 확인해 주세요. 필요하면 맥락이나 꼭 확인할 구절을 덧붙일 수 있어요.","notice"));
+  const handoff=data.caller_handoff||d?.caller_handoff;if(handoff){results.append(node("p","인용 전에 반환된 본문과 출처가 찾으려는 뜻에 맞는지 확인해 주세요. 자동 진단만으로 의미를 확인한 것은 아니에요.","notice"));details(results,"인용 전 확인할 사항",handoff);}
   if(d?.observed_senses?.length){const c=node("details");c.append(node("summary","뜻을 구분할 때 참고할 자료"),node("p","자료의 제목·기록 유형을 참고한 관찰이며, 질문의 뜻을 확정한 것은 아니에요.","small"));const kinds={film_tv:"영화·TV",game:"게임",book_comics:"책·만화",music:"음악",art_heritage:"미술·문화유산",place:"장소",person_org:"인물·단체",concept_event:"개념·사건",any:"구분되지 않은 유형"};for(const sense of d.observed_senses.slice(0,4)){const label=typeof sense.label==="string"&&sense.label.trim()?sense.label:typeof sense.title==="string"&&sense.title.trim()?sense.title:typeof sense.entity_type==="string"?"기록에 표시된 유형: "+(Object.hasOwn(kinds,sense.entity_type)?kinds[sense.entity_type]:sense.entity_type):null;if(label)c.append(node("p",label));}results.append(c);}
   details(results,"질문과 자료를 비교한 정보",d);details(results,"질문에 맞지 않아 제외한 자료",data.rejected_pages);
 }
 function render(data, op, args={}) {
-  clear(results); warning(results,Array.isArray(data.warnings)?data.warnings.filter(v=>v!=="ambiguous_query_intent"):data.warnings);intentNotice(data);
-  if (data.status && !["ok","read","cached","no_aligned_candidates"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
+  clear(results); warning(results,Array.isArray(data.warnings)?data.warnings.filter(v=>!["ambiguous_query_intent","needs_query_refinement"].includes(v)):data.warnings);intentNotice(data);
+  if (data.status && !["ok","read","cached","no_aligned_candidates","needs_query_refinement"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
   if (op === "export_citations" && data.content) {
     const ext = {bibtex:"bib",ris:"ris",csl_json:"json"}[data.format] || "txt";
     results.append(node("h2","인용 내보내기 · "+(data.exported ?? "")),node("pre",data.content));
@@ -98,7 +100,7 @@ function render(data, op, args={}) {
   }
   if (data.sections) {
     for (const s of data.sections) { const c=node("article",undefined,"section-card");c.append(node("h2",Array.isArray(s.heading_path)?s.heading_path.join(" › "):s.title || "관련 구간")); external(c,s.url || s.source_url); c.append(node("pre",s.text || "")); if(s.truncated)c.append(node("p","이 구간은 표시 한도에서 잘렸습니다. 이어 읽기 정보를 확인하세요.","warning")); details(c,"구간 출처",s);results.append(c); }
-    if (!data.sections.length) results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
+    if (!data.sections.length&&data.status!=="needs_query_refinement") results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
     if (op === "research_web") {
       if (data.failed_urls?.length) { results.append(node("h2","읽지 못한 자료")); for (const failed of data.failed_urls) { const c=node("article",undefined,"result-card");external(c,failed.url);warning(c,failed.error || failed.reason || failed.status || "읽기 실패");details(c,"실패 정보",failed);results.append(c); } }
       if (data.candidates?.length) { results.append(node("h2","검색 후보 · 본문 확보와 별도"));for (const candidate of data.candidates) results.append(card(candidate,"search_web")); }

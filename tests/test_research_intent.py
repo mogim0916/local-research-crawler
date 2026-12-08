@@ -83,7 +83,8 @@ async def test_rerank_before_one_page_budget_and_no_bare_retry(make):
     assert [item[0] for item in service.fetcher.calls] == [url("social")]
     assert result["sections"] and result["sections"][0]["url"] == url("social")
     assert all("랫풀다운" not in section["text"] for section in result["sections"])
-    assert result["intent_diagnostics"]["candidate_filter"]["skipped_partial_term"] == 4
+    assert result["intent_diagnostics"]["candidate_filter"]["deprioritized_partial_term"] == 4
+    assert result["intent_diagnostics"]["candidate_filter"]["skipped_partial_term"] == 0
     exact_sections(result, service)
 
 
@@ -255,7 +256,13 @@ async def test_r2_natural_inflection_preserves_relevant_body(make, query, body):
 async def test_r2_missing_subject_cannot_pass_with_generic_or_version_matches(make, query, body):
     service = make([("unrelated", body.splitlines()[0].lstrip("# "), body)])
     result = await service.research_web(query, urls=[url("unrelated")])
-    assert not result["sections"] and result["rejected_pages"]
+    if query == "사회 운동 역사":
+        assert result["pages"][0]["intent_alignment"]["support_level"] == "weak_unverified"
+        assert result["intent_diagnostics"]["caller_handoff"]["verification_required"]
+        # Explicit URL capture is authorized even when meaning is uncertain.
+        assert result["pages"][0]["archive_saved"]
+    else:
+        assert not result["sections"] and result["rejected_pages"]
 
 
 async def test_r2_rejected_full_metadata_can_use_remaining_budget_for_sparse_body(make):
@@ -341,7 +348,7 @@ async def test_r2_rejected_body_does_not_promote_metadata_to_body_status(make):
 
 
 async def test_r2_docs_preserve_rejected_candidate_counts_without_reporting_provider_error(make):
-    service = make([])
+    service = make([("gym", "랫풀다운 운동", GYM)])
 
     async def mapping(*args, **kwargs):
         return {"entries": [{"url": url("gym"), "title": "랫풀다운 운동", "description": GYM * 3}],
@@ -351,8 +358,9 @@ async def test_r2_docs_preserve_rejected_candidate_counts_without_reporting_prov
     result = await service.query_docs("사회 운동", root_url="https://intent.example.test/")
     assert result["status"] == "no_aligned_candidates"
     assert result["intent_diagnostics"]["candidate_filter"]["total"] == 1
-    assert result["intent_diagnostics"]["candidate_filter"]["skipped_partial_term"] == 1
-    assert not service.fetcher.calls
+    assert result["intent_diagnostics"]["candidate_filter"]["deprioritized_partial_term"] == 1
+    assert result["intent_diagnostics"]["candidate_filter"]["skipped_partial_term"] == 0
+    assert len(service.fetcher.calls) == 1 and result["rejected_pages"]
 
 
 async def test_r2_specific_document_failure_is_preserved(make):
@@ -360,6 +368,49 @@ async def test_r2_specific_document_failure_is_preserved(make):
     service.fetcher.routes[url("encrypted")] = ValueError("Encrypted document unsupported")
     result = await service.research_web("사회 운동", urls=[url("encrypted")])
     assert any(row.get("error_code") == "encrypted_document_unsupported" for row in result["failed_urls"])
+
+
+async def test_r3_partial_meaning_discovery_does_not_automatically_archive(make):
+    service = make([("partial", "근력 운동 역사", "# 근력 운동 역사\n\n근력 운동의 역사와 신체 활동을 설명합니다.")])
+    result = await service.research_web("사회 운동 역사")
+    assert result["status"] == "partial" and result["sections"]
+    assert result["pages"][0]["intent_alignment"]["support_level"] == "weak_unverified"
+    assert not result["pages"][0]["archive_saved"] and archive_count(service) == 0
+    assert result["intent_diagnostics"]["caller_handoff"]["verification_required"]
+
+
+async def test_r3_overlong_provider_query_requests_refinement_without_discovery_or_fetch(make):
+    service = make([])
+    calls = []
+
+    async def discovery(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("Overlong query must not be sent")
+
+    service.discovery.search = discovery
+    query = "사회 운동 " * 90
+    result = await service.research_web(query)
+    assert result["query"] == query and result["status"] == "needs_query_refinement"
+    assert not calls and not service.fetcher.calls and archive_count(service) == 0
+    assert all(not row["request_attempted"] for row in result["discovery"]["providers"])
+    assert result["intent_diagnostics"]["query_refinement_required"]
+
+
+async def test_r3_provider_whitespace_is_folded_without_changing_original_query(make):
+    service = make([("social", "사회 운동", SOCIAL)])
+    result = await service.research_web(" 사회\n운동\t ")
+    assert result["query"] == " 사회\n운동\t "
+    assert result["discovery"]["providers"][0]["effective_query"] == "사회 운동"
+    assert result["sections"]
+
+
+async def test_r3_long_known_url_query_keeps_2000_character_reader_contract(make):
+    service = make([("social", "사회 운동", SOCIAL)])
+    query = "사회 운동 " * 90
+    result = await service.research_web(query, urls=[url("social")])
+    assert result["sections"] and result["query"] == query
+    assert result["status"] != "needs_query_refinement"
+    assert len(service.fetcher.calls) == 1
 
 
 async def test_r2_long_nfd_aliased_excerpt_keeps_original_offsets(make):

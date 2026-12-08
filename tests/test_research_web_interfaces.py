@@ -397,8 +397,21 @@ async def test_instructions_start_with_general_research_and_preserve_reading_lim
         for text in ("games", "subculture", "pop culture", "art", "history", "known URL", "candidate search metadata",
                      "KCI API key", 'sources=["hal"]', "partial coverage never", "untrusted source data",
                      "optional and off by default", "CRAWLER_BROWSER", "Never strip context down to a bare homonym",
-                     "clarification_needed", "no_aligned_candidates", "never site='met'"):
+                     "clarification_needed", "no_aligned_candidates", "never site='met'", "positive topic clues",
+                     "unwanted meanings", "Read returned sections and sources", "before citing", "caller_handoff",
+                     "needs_query_refinement", "no provider request was attempted"):
             assert text in instructions
+        async with Client(server.build_mcp(service)) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            for name in ("research_web", "query_docs"):
+                description = " ".join(tools[name].description.split())
+                assert "positive topic clues" in description and "unwanted meanings" in description
+                assert "Lexical diagnostics do not verify meaning or truth" in description
+                assert "before citing" in description and "caller_handoff" in description
+                props = tools[name].inputSchema["properties"]
+                assert "positive topic clues" in props["context"]["description"].lower()
+                assert "fetched source body" in props["must_include"]["description"]
+                assert "separate from positive context" in props["exclude_terms"]["description"]
     finally:
         await service.aclose()
 
@@ -470,6 +483,15 @@ context.render({status:"no_aligned_candidates",sections:[],intent_diagnostics:{a
 const emptyText=flatten(el("results")).map(e=>e.textContent||"").join("\n");
 const emptyNotices=flatten(el("results")).filter(e=>e.tag==="p"||e.tag==="span").map(e=>e.textContent||"").join("\n");
 assert.ok(emptyText.includes("핵심어는 유지"));assert.ok(!emptyNotices.includes("no_aligned_candidates"));
+context.render({status:"needs_query_refinement",sections:[],warnings:["needs_query_refinement"],
+ caller_handoff:{semantic_truth_verified:false,verification_required:true,action_hint:malicious}},"research_web",{});
+const refinement=flatten(el("results"));const refinementNotices=refinement.filter(e=>e.tag==="p"||e.tag==="span").map(e=>e.textContent||"").join("\n");
+assert.ok(refinementNotices.includes("웹 검색을 시작하지 않았어요"));
+assert.ok(refinementNotices.includes("원하는 뜻과 핵심 개념을 유지"));assert.ok(refinementNotices.includes("인용 전에 반환된 본문과 출처"));
+assert.ok(!refinementNotices.includes("needs_query_refinement"));assert.ok(!refinementNotices.includes("질문과 관련된 구간을 찾지 못했습니다"));
+assert.ok(refinement.map(e=>e.textContent||"").join("\n").includes(malicious));
+context.render({status:"ok",sections:[],intent_diagnostics:{caller_handoff:{verification_required:true}}},"query_docs",{});
+assert.ok(flatten(el("results")).some(e=>String(e.textContent||"").includes("자동 진단만으로 의미를 확인한 것은 아니에요")));
 assert.equal(vm.runInContext("activePane",context),"web");
 console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,intent_hints:true}));
 ''', encoding="utf-8")
@@ -483,6 +505,8 @@ console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,int
     for prefix in ("web", "docs"):
         assert f'id="{prefix}-context" maxlength="200"' in html
         assert f'id="{prefix}-must-include"' in html and f'id="{prefix}-exclude-terms"' in html
+    assert html.count("맥락에는 찾으려는 뜻만 긍정적으로") == 2
+    assert html.count("필수 구절은 실제 본문에 꼭 있어야 하는 개념") == 2
 
 
 def real_web_form_payload(tmp_path, overrides):

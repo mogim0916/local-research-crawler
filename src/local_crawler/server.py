@@ -120,6 +120,12 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "No registered site or named index is required; choose suitable search terms and sources. "
                       "Preserve disambiguating conversation context in query and/or context, must_include, "
                       "exclude_terms or entity_type. Never strip context down to a bare homonym when retrying. "
+                      "Use context only for positive topic clues identifying the wanted meaning; put unwanted "
+                      "meanings in exclude_terms. Use must_include only for concepts essential in the fetched body. "
+                      "Lexical diagnostics do not verify meaning or truth. Read returned sections and sources, "
+                      "check their fit to the user's intent before citing, and honor caller_handoff. "
+                      "If discovery returns needs_query_refinement, no provider request was attempted: "
+                      "shorten the query while preserving its meaning, or supply a known URL/site scope. "
                       "Inspect ambiguous_query_intent, intent_diagnostics.clarification_needed and "
                       "no_aligned_candidates; clarify the intended meaning or retry with sharper context "
                       "rather than dropping terms. sources chooses discovery providers web, primary_sources "
@@ -301,11 +307,11 @@ IntentPhrase = Annotated[str, Field(min_length=1, max_length=80)]
 
 class QueryIntentInput(Input):
     context: str | None = Field(default=None, min_length=1, max_length=200,
-                               description="Short conversational context that distinguishes the intended meaning.")
+        description="Positive topic clues for the wanted meaning only; put unwanted meanings in exclude_terms.")
     must_include: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=6,
-        description="Required concepts or phrases; supply one phrase per item.")
+        description="Concepts required in the fetched source body; use only when their presence is essential.")
     exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
-        description="Clues for unrelated meanings; comparisons and negations need contextual review.")
+        description="Unwanted meanings to distinguish; keep these separate from positive context.")
     entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
 
 
