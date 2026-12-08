@@ -18,7 +18,10 @@ ENTITY_TYPES = frozenset(("any", "film_tv", "game", "book_comics", "music", "art
                           "place", "person_org", "concept_event"))
 _GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻", "정의", "이란", "란",
     "어떻게", "어떤", "있는", "하는", "해주세요", "대해", "및", "그리고", "the", "a", "an", "and", "or", "of",
-    "to", "for", "in", "on", "what", "how", "is", "are", "please", "about", "explain"))
+    "to", "for", "in", "on", "what", "how", "is", "are", "please", "about", "explain")) | frozenset(
+    "from with by at as was were be been being do does did which who when where can could would should "
+    "i we you your my our me it its this that these those have has had will may into through than then "
+    "there specific particular use choose".split())
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+")
 _CONTRAST = re.compile(r"아닌|아니라|뜻하지|의미하지|않습니다|않는다|달리|구별|비해|반면|말고|"
                        r"다른|구분|\b(?:not|unlike|versus|vs|distinguished|rather|instead)\b|rather than|distinct from", re.I)
@@ -65,13 +68,13 @@ def _tokens(value):
     return [match.group() for match in _TOKEN.finditer(value)]
 
 
-def _core(tokens, maximum):
+def _core(tokens, maximum, *, preserve=()):
     result, seen = [], set()
     for value in tokens:
         if not isinstance(value, str):
             raise ValueError("tokens must contain strings.")
         value = _normalized(value).strip()
-        if not value or value in _GRAMMAR or len(value) > 80:
+        if not value or value in _GRAMMAR and value not in preserve or len(value) > 80:
             continue
         key = "1000000" if value in {"1m", "1,000,000", "1000000"} else value
         if key not in seen:
@@ -164,14 +167,15 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
         raise ValueError("tokens must contain strings.")
     # Compatibility-only argument: ranker expansions are not independent ideas.
     base = _tokens(query)[:128]
-    core = _core(base, 32)
+    quoted = [match.group(2) for match in re.finditer(r'''(["'`])(.{1,80}?)\1''', query)]
+    explicit_tokens = {term for phrase in quoted for term in _tokens(phrase)}
+    core = _core(base, 32, preserve=explicit_tokens)
     if not core and base:
         # Standalone grammar words can also be exact programming identifiers.
         core = tuple(dict.fromkeys(_normalized(term).strip() for term in base
                                    if isinstance(term, str) and 0 < len(term.strip()) <= 80))[:32]
     context_core = _core(_tokens(context or ""), 8)
     must, exclude = _hints(must_include, "must_include", 6), _hints(exclude_terms, "exclude_terms", 8)
-    quoted = [match.group(2) for match in re.finditer(r'''(["'`])(.{1,80}?)\1''', query)]
     raw_core = [token for token in _tokens(query) if token in core]
     phrases = tuple(dict.fromkeys([*quoted, *(" ".join(pair) for pair in zip(raw_core, raw_core[1:]))]))[:8]
     explicit = bool(context or must or exclude or entity_type != "any" or scoped or quoted)

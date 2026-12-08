@@ -68,3 +68,5 @@ f16b2a4의 [CI140](https://github.com/mogim0916/local-research-crawler/actions/r
 Gemini 첫 정적 검토는 P1 3/P2 4, fresh Astra/Max의 첫 독립 검토는 P2 4묶음 수정 요청이었다. 이 숫자를 고유 확정 버그 수로 합하지 않는다. Gemini의 ‘창 병합 stale SHA’ 주장은 f16 PDF301/310·EPUB301의 fresh/cache/restart9경로에서 비재현이며, `archive.py`의 원자적 해시 갱신이 이미 막는다. `merge-review-verification/`에 반증을 보존하고 해당 코드 수정은 하지 않았다. Claude 첫 시도는 정확 모델/1M 설정으로 읽던 도중 계정5시간 사용량 제한에 걸려 판정 없이 종료됐다.
 
 R2는 원 독립 개념 분모와 한정 조사·복수형/숫자 표기 일치, 문장 주변 대조·부수 언급 보호, 점수순 sparse 후보·남은 예산 회복, 등록 scope 이동의 별도 요청 예산, 입학 프로필 별칭, 실제 UI payload, 수용 페이지 기준 metadata-only 판정 및 오류/후보 진단을 수정한다. 원문·query는 바꾸지 않고 한정 색인 별칭만 사용한다. `intent-dev/r2-f16-counterexamples.log`는 f16 원 실패를, 올바른 입학 scope로 정정한 별도 로그는 실제 별칭 실패를 보존한다. 새 엔진83·통합348·추가28·UI59 검사는 통과했으며 전체·최종동결 재생·새 source 검토는 별도 확인한다.
+
+R2 `31a419a` 첫 전체는4,753pass/8skip/경고6·2fail·373.61초였다. 기존 `test_devdocs_relevance.py`의 질문 문법이 정확한 flag보다 앞서는 후보 선택과 백틱 `is` 식별자 우선 구간 두 회귀를 고쳐 관련235개를 다시 통과했다. `intent-dev/r2-pytest-full.log`와 `r2-grammar-recovery.log`를 구별한다. 이때 새 평가 자료는 별도 fresh 저자가 source·기존 자료·판정·인터넷을 읽지 않고10개 완전 질의/2개 caller 맥락 누락의12사례·36문서로 작성했다. 동결 전 개발자에게 개별 입력/정답을 공개하지 않으며, 후자의 숨은 뜻 복원을 기본 엔진의 능력으로 인증하지 않는다.
