@@ -1,5 +1,6 @@
 """Small payloads verify preallocation and *actual* bounded inflation."""
 from io import BytesIO
+from hashlib import sha256
 import struct
 import zipfile
 import zlib
@@ -204,6 +205,61 @@ def test_small_single_disk_zip64_still_parses_within_fixed_caps(end64, member64,
 def test_bounded_zip64_extensible_data_remains_supported():
     content = zip64_end(recompress(make_hwpx()), extensible=b"x" * 128)
     assert hwpx.parse_hwpx(content)["engine"] == "hwpx"
+
+
+def test_zip64_private_view_only_changes_end_record_and_preserves_original():
+    classic_source = recompress(make_hwpx())
+    content = zip64_end(classic_source, extensible=b"x" * 128)
+    original_sha = sha256(content).hexdigest()
+    record_at = content.index(b"PK\x06\x06")
+    locator_at = content.index(b"PK\x06\x07")
+    view = hwpx._zip_metadata(content)
+    assert len(content) == len(view) + 128
+    assert content[:record_at] == view[:record_at]
+    assert struct.unpack_from("<Q", view, record_at + 4)[0] == 44
+    assert content[record_at + 12:record_at + 56] == view[record_at + 12:record_at + 56]
+    assert content[locator_at:] == view[record_at + 56:]
+    assert hwpx._zip_metadata(view) is view
+    # Compare the same member/central bytes in a classic container: the raw
+    # extensible container itself is what older ZipFile cannot open.
+    with zipfile.ZipFile(BytesIO(classic_source)) as source, zipfile.ZipFile(BytesIO(view)) as normalized:
+        assert source.namelist() == normalized.namelist()
+        for name in source.namelist():
+            left, right = source.getinfo(name), normalized.getinfo(name)
+            assert (left.header_offset, left.file_size, left.compress_size, left.CRC) == (
+                right.header_offset, right.file_size, right.compress_size, right.CRC)
+    assert hwpx.parse_hwpx(content)["engine"] == "hwpx"
+    assert sha256(content).hexdigest() == original_sha
+
+
+@pytest.mark.parametrize("variant", ["classic", "force_member", "fixed_zip64_end"])
+def test_zip_without_extensible_data_reuses_original_bytes(variant):
+    content = make_hwpx()
+    if variant == "force_member":
+        content = recompress(content, force_zip64=True)
+    elif variant == "fixed_zip64_end":
+        content = zip64_end(recompress(content))
+    assert hwpx._zip_metadata(content) is content
+
+
+def test_parser_and_sniffer_pass_only_the_validated_view_to_zipfile(monkeypatch):
+    content = zip64_end(recompress(make_hwpx()), extensible=b"x" * 128)
+    record_at = content.index(b"PK\x06\x06")
+    seen = []
+    real_zip = hwpx.ZipFile
+
+    def old_style_constructor(stream):
+        view = stream.getvalue()
+        assert len(view) == len(content) - 128
+        assert struct.unpack_from("<Q", view, record_at + 4)[0] == 44
+        assert view[:record_at] == content[:record_at]
+        seen.append(view)
+        return real_zip(stream)
+
+    monkeypatch.setattr(hwpx, "ZipFile", old_style_constructor)
+    assert hwpx.is_hwpx(content)
+    assert hwpx.parse_hwpx(content)["engine"] == "hwpx"
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])

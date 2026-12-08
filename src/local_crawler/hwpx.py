@@ -50,13 +50,16 @@ _LAYOUT = {"secPr", "ctrlData", "linesegarray", "lineseg", "cellAddr", "cellSpan
 _WRAPPERS = {"sec", "p", "run", "t", "subList", "ctrl"}
 
 
-def _zip_metadata(content: bytes) -> None:
-    """Bound metadata before ZipFile allocates its central directory/ZipInfos.
+def _zip_metadata(content: bytes) -> bytes:
+    """Validate metadata and return a private, bounded ZipFile reading view.
 
     Single-disk classic ZIP and ZIP64 records within the same input/entry caps
     are supported, including small members written with force_zip64. No member
     data is decompressed here. Count actual directory records, not just EOCD's
-    untrusted entry count. ZIP64 extensible data is bounded by the input cap.
+    untrusted entry count. Only after validation, remove ZIP64 end-record
+    extension bytes from this private view: older CPython ZipFile assumes a
+    fixed 56-byte ZIP64 end record. Members, central records and their offsets
+    are unchanged. The caller's immutable original bytes remain untouched.
     """
     end = content.rfind(b"PK\x05\x06", max(0, len(content) - 65557))
     if end < 0 or end + 22 > len(content):
@@ -65,6 +68,7 @@ def _zip_metadata(content: bytes) -> None:
     if end + 22 + comment != len(content) or disk or start_disk or disk_count != count:
         raise DocumentParseError("hwpx_zip_metadata: invalid or multi-disk ZIP end record.")
     central_end = end
+    extension = None
     locator = end - 20
     if locator >= 0 and content[locator:locator + 4] == b"PK\x06\x07":
         _, zip64_disk, location, disks = struct.unpack_from("<4sIQI", content, locator)
@@ -81,6 +85,8 @@ def _zip_metadata(content: bytes) -> None:
                 or disk_count != count):
             raise DocumentParseError("hwpx_zip_metadata: invalid ZIP64 bounds.")
         central_end = location
+        if record_size > 44:
+            extension = location, locator
     elif count == 65535 or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:
         raise DocumentParseError("hwpx_zip_metadata: ZIP64 end record is required.")
     if count > MAX_ENTRIES or size > MAX_CENTRAL_DIRECTORY_BYTES:
@@ -101,6 +107,15 @@ def _zip_metadata(content: bytes) -> None:
             raise DocumentParseError("hwpx_zip_metadata: central directory record exceeds its bounds.")
     if actual_count != count:
         raise DocumentParseError("hwpx_zip_metadata: central directory entry count disagrees with EOCD.")
+    if extension is None:
+        return content
+    # The complete directory and ZIP64 bounds have passed all limits. Make
+    # one bounded copy, changing only record_size and dropping extension data.
+    # No global stdlib patch or version-specific ZipFile override is needed.
+    location, locator = extension
+    fixed_record = bytearray(content[location:location + 56])
+    struct.pack_into("<Q", fixed_record, 4, 44)
+    return b"".join((memoryview(content)[:location], fixed_record, memoryview(content)[locator:]))
 
 
 class _BoundedInflater:
@@ -155,7 +170,7 @@ def is_hwpx(content: bytes, mime: str = "") -> bool:
                 return False
         return True
     try:
-        _zip_metadata(content)
+        content = _zip_metadata(content)
         with ZipFile(BytesIO(content)) as archive:
             if len(archive.infolist()) > MAX_ENTRIES:
                 return False
@@ -339,7 +354,7 @@ def parse_hwpx(content: bytes) -> dict:
     if len(content) > MAX_INPUT_BYTES:
         raise DocumentParseError("hwpx_input_limit: HWPX exceeds the input limit.")
     try:
-        _zip_metadata(content)
+        content = _zip_metadata(content)
         with ZipFile(BytesIO(content)) as archive:
             names = validate_zip(archive, max_entries=MAX_ENTRIES, max_entry_bytes=MAX_ENTRY_BYTES,
                                  max_expanded_bytes=MAX_EXPANDED_BYTES, max_ratio=200)

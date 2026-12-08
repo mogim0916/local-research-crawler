@@ -65,46 +65,65 @@ def _metadata_projection(value, maximum=1200):
         return copy.deepcopy(value)
     if isinstance(value, dict):
         result = {"metadata_truncated": True}
-        preferred = ("status", "full_text", "confidence", "engine", "warnings", "limitations",
-                     "pages_total", "pages_extracted", "page_ranges", "partial", "limited")
+        preferred = ("status", "full_text", "limited", "partial", "text_fidelity_verified",
+                     "source_completeness_verified", "scientific_validity_verified", "layout_preserved",
+                     "ocr_supported", "confidence", "engine", "limitations", "warnings",
+                     "pages_total", "pages_extracted", "page_ranges")
         for key in dict.fromkeys((*preferred, *value)):
             if key not in value:
                 continue
             remaining = maximum - _size(result) - len(key.encode("utf-8")) - 10
-            if remaining < 80:
+            if remaining < 8:
                 break
             candidate = _metadata_projection(value[key], min(350, remaining))
+            if isinstance(candidate, dict) and set(candidate) == {"metadata_truncated"}:
+                continue
             if _size({**result, key: candidate}) <= maximum:
                 result[key] = candidate
         return result
     if isinstance(value, list):
-        result = {"metadata_truncated": True, "total": len(value), "items": []}
-        for item in value[:6]:
-            candidate = _metadata_projection(item, max(40, maximum // 8))
-            if _size({**result, "items": [*result["items"], candidate]}) > maximum:
+        result = []
+        for item in value:
+            remaining = maximum - _size(result) - 1
+            if remaining < 8 or len(result) >= 32:
                 break
-            result["items"].append(candidate)
+            # Structured observations are atomic: preserve text/field/range
+            # together rather than replacing them with empty truncation stubs.
+            if _size(item) <= remaining:
+                result.append(copy.deepcopy(item))
+            elif isinstance(item, str):
+                candidate = _metadata_projection(item, remaining)
+                if _size([*result, candidate]) <= maximum:
+                    result.append(candidate)
         return result
     return str(value).encode("utf-8")[:max(0, maximum - 8)].decode("utf-8", errors="ignore") + "…"
 
 
 def _bounded(result: dict) -> dict:
-    """Remove whole records, never cut returned source text or offset metadata."""
+    """Bound whole records while retaining each section's exact page context."""
     while _size(result) > RESPONSE_BYTES:
-        target = next((key for key in ("sites", "entries", "not_selected_candidates", "pages", "sections")
+        target = next((key for key in ("sites", "entries", "not_selected_candidates")
                        if result.get(key)), None)
+        page_index = None
+        if target is None:
+            linked = {(row["url"], row.get("content_sha256")) for row in result.get("sections", [])}
+            page_index = next((index for index in range(len(result.get("pages", [])) - 1, -1, -1)
+                if (result["pages"][index].get("source_url", result["pages"][index]["url"]),
+                    result["pages"][index].get("content_sha256")) not in linked), None)
+            target = "pages" if page_index is not None else "sections" if result.get("sections") else None
         if target is None:
             raise ValueError("Documentation response metadata exceeds the response limit.")
-        removed = result[target].pop()
+        removed = result[target].pop(page_index) if page_index is not None else result[target].pop()
         result["truncated"] = True
         result.setdefault("warnings", [])
         if "response_byte_limit" not in result["warnings"]:
             result["warnings"].append("response_byte_limit")
         if target in {"entries", "sites"}:
             result["next_offset"] = result.get("offset", 0) + len(result[target])
-        if target == "sections":
+        if "sections" in result:
             result["status"] = "partial"
-            result.setdefault("continue", {"url": removed["url"], "offset": removed["char_range"][0]})
+        if target == "sections":
+            result["continue"] = {"url": removed["url"], "offset": removed["char_range"][0]}
     return result
 
 
@@ -228,17 +247,34 @@ class Section:
 def _protected_blocks(text: str):
     """Line-aligned fence/HTML-table spans and structural counts, source unchanged."""
     spans, fence, depth, start, cursor, code_count, table_count = [], None, 0, 0, 0, 0, 0
+    comment = False
     for line in text.splitlines(keepends=True):
         marker = _FENCE.match(line)
         if fence:
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
                 fence = None
                 spans.append((start, cursor + len(line), "code"))
-        elif not depth and marker:
+        elif not depth and marker and not comment:
             fence, start = marker.group(1), cursor
             code_count += 1
         else:
-            for tag in re.finditer(r"<\s*(/?)table\b[^>]*>", line, re.I):
+            # Outside a raw HTML block, tag literals in prose, inline code,
+            # comments and indented code do not begin a Markdown HTML table.
+            scan_line = line
+            if comment:
+                stop = line.find("-->")
+                if stop < 0:
+                    cursor += len(line)
+                    continue
+                scan_line, comment = " " * (stop + 3) + line[stop + 3:], False
+            comments = list(re.finditer(r"<!--.*?(?:-->|$)", scan_line))
+            for match in reversed(comments):
+                if not match.group().endswith("-->"):
+                    comment = True
+                scan_line = scan_line[:match.start()] + " " * len(match.group()) + scan_line[match.end():]
+            table_line = depth or re.match(r"^ {0,3}<table(?=[\s/>])", scan_line, re.I)
+            tags = re.finditer(r"<(/?)table(?=[\s/>])[^>]*>", scan_line, re.I) if table_line else ()
+            for tag in tags:
                 if tag.group(1) and depth:
                     depth = max(0, depth - 1)
                     if not depth:
@@ -1029,6 +1065,10 @@ class DevDocs:
         admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in original_terms)
         if admission_alias:
             terms.add("모집안내")
+        # Academic-year metadata alone cannot establish guide relevance, while
+        # actual track, campus and topic terms retain their normal matches.
+        relevant_terms = {term for term in terms if not re.fullmatch(
+            r"(?:20\d{2}(?:학년도|년도|년)?|학년도|년도)", term)} if admission_alias else terms
         explicit_terms = _quoted_identifiers(query)
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
@@ -1045,7 +1085,7 @@ class DevDocs:
                 else:
                     mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
                     candidates = mapped["entries"]
-                    candidates = rank_candidates(candidates, query + (" 모집안내 모집 안내" if admission_alias else ""))
+                    candidates = rank_candidates(candidates, query + (" 모집안내" if admission_alias else ""))
                 for candidate in candidates[:max_pages]:
                     url = candidate["url"]
                     try:
@@ -1055,11 +1095,12 @@ class DevDocs:
                         meta.pop("attempted_urls", None)
                         age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
                         page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
+                                          **({"source_url": page["url"]} if page["url"] != url else {}),
                                           "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []),
                                           **({"document_coverage": _metadata_projection(page["coverage"])} if "coverage" in page else {}),
                                           **({"extraction_quality": _metadata_projection(page["quality"])} if "quality" in page else {}),
                                           **({"full_text": _metadata_projection(page["full_text"])} if "full_text" in page else {}),
-                                          **({"admissions_context": _metadata_projection(page["admissions_context"])} if "admissions_context" in page else {}),
+                                          **({"admissions_context": copy.deepcopy(page["admissions_context"])} if "admissions_context" in page else {}),
                                           **meta})
                         loaded.append(page)
                     except Exception as exc:
@@ -1091,7 +1132,7 @@ class DevDocs:
         scored = []
         for page, section, counts, excluded in corpus:
             score, matched = 0.0, sorted(terms & set(counts))
-            if admission_alias and not {"모집요강", "모집안내"}.intersection(matched):
+            if admission_alias and not relevant_terms.intersection(matched):
                 continue
             length = sum(counts.values())
             headings = set(_ranking_tokens(" ".join(section.heading_path), preserve=terms))
@@ -1108,7 +1149,7 @@ class DevDocs:
         for score, page, section, matched, excluded in sorted(scored, key=lambda row: -row[0]):
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
-            excerpt_terms = {"모집요강", "모집안내"} if admission_alias else terms
+            excerpt_terms = relevant_terms
             span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section)
             if span is None:
                 warnings.append("oversized_protected_block")
@@ -1126,8 +1167,7 @@ class DevDocs:
             start, end = span
             text = page["markdown"][start:end]
             _, codes, tables = _protected_blocks(text)
-            if admission_alias and not {"모집요강", "모집안내"}.intersection(
-                    _ranking_tokens(text, preserve={"모집요강", "모집안내"})):
+            if admission_alias and not relevant_terms.intersection(_ranking_tokens(text, preserve=relevant_terms)):
                 continue
             if not terms.intersection(_ranking_tokens(_indexed_text(page["markdown"], start, end,
                                                               _excluded_ranges(page["markdown"])), preserve=terms)):
@@ -1144,7 +1184,8 @@ class DevDocs:
                 "truncated": start != section.start or end != section.end,
                 "continue": {"url": page["url"], "offset": end} if end < section.end else None,
                 "academic_years": sorted(set(re.findall(r"20\d{2}(?=\s*학년도)", text))),
-                "match_kinds": ["admissions_guide_alias"] if admission_alias and "모집요강" not in (
+                "match_kinds": ["admissions_guide_alias"] if admission_alias and "모집안내" in (
+                    _ranking_tokens(text, preserve={"모집안내"})) and "모집요강" not in (
                     _ranking_tokens(text, preserve={"모집요강"})) else ["query_terms"],
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})

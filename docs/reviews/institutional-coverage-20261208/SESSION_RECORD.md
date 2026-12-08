@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 세션 기록 — 2026-12-08
 
-상태: **R1 삼자 첫검토 request_changes 뒤 R2 수정·부모통합 완료, 새 전체검사·고정 패킷 대기.** R1제품 `98c6c6fc6982e1b46016ee9fa8f88ddaf3f7a858`의 320파일 snapshot/작업트리 SHA·전체4191pass/7skip·정확CI132·오프라인29과제24질의구간은 R1증거로 보존한다. R2재생29/24·새네트워크0과추가부산대metadata/원본PDF취득을구별했다. 전체사이트·현재입시적용성은인증하지않았다.
+상태: **R2 삼자 request_changes·CI134 Windows1fail 뒤 R3 수정·소스 동결, 전체QA/새패킷 대기.** R3 docs188pass/HWPX84pass·소유SHA는확인했으나새전체/정확CI/후속검토완료는아니다. R1/R2고정소스·판정·실패·반례·원snapshot은보존한다. 전체사이트·현재입시적용성은인증하지않았다.
 
 ## 요청과 역할
 
@@ -84,8 +84,32 @@ Claude Code Opus 5.5 / xhigh / Autocompact 1M를 읽기 전용 계획·통합 �
 | E47 | 비등록 한국대학 실제 검색·PDF취득 | 두receipt 직접 확인 | `r2-live-discovery/pusan-metadata.json`:검색1회·본문요청0·부산대공식PDF/입학처포함metadata5건(5건은부모보고·대표행직접확인),source6d7aee2f. 별도`pusan-source/receipt.json`:PDF1logical취득·92쪽103197자·원본bytes확인·정밀원문대조not_yet_assessed. 원래29과제재생/정찰계수와합산하지않음. |
 | E48 | R2 후보체크포인트용 기록 HOLD | 부모요청·수행 | 소유3md를E47까지저장후잠시수정중지. R2전체pass/manifest/새동결신호전Astra재호출금지. R1snapshot/원판정/실패근거유지. |
 
+| E49 | R2 고정·HOLD 해제·새제품 직접 감사 | HEAD/clean/manifest/326+100SHA 재계산·로그 직접 확인 | 정확59f1df8562726826e4278cc80e163dfe8f64e4e3·snapshotr2·manifestSHA ea80c3d1…c685c. source/doc/test326 snapshot/작업트리와QA100SHA불일치0·정규화18. 전체4314pass/7skip/경고6/351.29초·Ruff/Node25·전송22/desktop22receipt·관련docs168/1warn8.42초/windows81/1warn13.24초확인. 107runtime최종wheelSHA6e73f395…e9b6c3. 좁은archive writerlock내문서metadata SHA수정은부모승인범위·학술검색메서드미변경. CI134진행중·R1CI132로대용안함. |
+| E50 | R2 중립 인계·동일 Astra/Max 직접 후속 | 파일작성/hash·followup 도구 실제 수행 | 부모새neutral파일명시허용후 `astra-independent-r2/NEUTRAL_HANDOFF.md` SHA ce9e2f2a…fe3f69 작성. 요청12/실제경과/13복합판정→11그룹/안전HWPX확정/새manifest·QA·미완을전달,다른R2판정0. 기록자가기존gpt-6-astra/max/forknone자식 `/root/institutional_recorder/astra_independent_r1`에direct followup_task. 새r2snapshot만·제품/운영쓰기/외부금지·새짧은tmp합성재현허용. 원반례4폐쇄와새regression/코드승인vs목표제한구별요청. 호출완료가판정완료아님. |
+| E51 | 나머지 R2 통합 수정과 검증 연결 | 부모수정보고·diff/검사명/로그 대조 | I02/I05/I06/I10/I11등전11그룹수정은부모보고. `test_devdocs_r2_regressions.py`의status/긴복합어NFC·숫자·alias·HTMLtable/timeout/sourcebody·scope/anchor회귀와 `test_devdocs_document_windows.py`의301단위PDF/EPUB양순서/갱신/재시작/cache/redirect회귀명·관련168/81로그를직접확인. 제품fix동작독립전수재현은Astra등R2판정대기이며로그통과만으로닫지않음. |
+
+| E52 | 정확R2 CI134 실패/성공 분리·Astra 사실전달 | jobs/실로그 직접 확인·메시지 수행 | `qa/r2/ci134-{jobs,windows-logs,ubuntu-logs}.json`의structuredContent확인. Ubuntu4199pass/122skip/경고6/151.37초전단계success. WindowsPython3.12.10의ZIP64extensible단1fail/4277pass/43skip/경고6/354.79초·Badcentraloffset→hwpx_invalid_package,Run testsfailure뒤후속단계skip. 로컬3.12.16통과를CI통과로대체하지않음. 부모는읽기전용호환진단중·제품R2고정. 기록자가Astra에실제CI사실/3파일경로만추가전달했고다른R2판정은전달0. |
+
+| E53 | 두 R2 외부검토 중단·동일설정 재개 | observation/launcher수정/invocation 직접 확인 | `claude-review-r2`/`gemini-review-r2`의interruption-observation:04:02:38Z wrapper/CLI부재·stdout최종03:49·result/최종보고서없음·실exit불명. 완료/승인으로세지않고원stdout보존. Gemini첫준비는CP949로UTF8설정읽기실패→실제native요청전UTF8재작성,제품/global변경0(`launcher-correction.txt`). 04:03:21Z `*-review-r2-resume1`로동일Opus5.5/xhigh1M/읽기전용·동일GeminiNeonxhigh/읽기전용 재개invocation확인. 실제CI134실패만전달·AstraR2지적미전달/제품59고정은부모보고. |
+
+| E54 | Astra R2 최종판정·기존4폐쇄/새2반례 | 최종응답/JSON/receipt·보고서SHA 직접 확인 | `astra-independent-r2` reportSHA4c3a7e48…21a6e·request_changes/P2 2개:devdocs241 inline-code<table>를EOF표로오인(6620자관련절0/escaped대조1),devdocs94 응답budget으로HWPX5본문반환하면서pages0/full_text·limited품질·미검증경고전부소실(statusok/48561B). 기존4반례모두closed·HWPX안전출력101후거절/반환0·관련8파일276pass/경고3·source321/QA100SHA오류0·실행전후불변·외부0·제품0·다른R2미열람. Windows3.12.10ZIP64호환open은별도CI근거로기재. 부모에최종전달했고진행중두R2검토자에지적내용전달0. |
+
+| E55 | R3수정착수 기준·R2snapshot 독립성 보존 | 부모상태/판단 보고 | 부모가Astra새2P2/정확CI호환을R3수정대상으로채택. 실제외부resume1프로세스CIM관찰은부모보고·원중단시도완료로세지않음. 처음두R2판정전제품수정중지를자체관문으로뒀으나별도r2snapshot불변을근거로R3worktree수정을지금허용:리뷰는계속59snapshot,다른R2판정미제공·후속R3고정/QA별도. R3패킷에누락합성EPUBgenerator를추가할예정이며R2검토하니스누락을제품버그로세지않음. HWPX구zipfile격리모듈진단은host3.12.16에서공식3.12.10module만사용한것(전체구런타임시험아님);실제품수정/정확CI는후속근거대기. |
+
+| E56 | Claude R2 resume 완료·새복합질의지적 | report/invocation 직접 확인 | `claude-review-r2-resume1` 실제Opus5.5/xhigh/1M·같은계획session·ReadGlobGrep·3턴·exit0/success·P2 3개request_changes. ZIP64CI/inline표는기존R2와중복,모집요강+지역균형복합질의의별칭gate/발췌집중은새정적지적I15. 원C R1P2 3건모두closed·다른정적수정확인/잔여P3는report보존·직접실행0. 페이지품질dict절제의C비차단폐쇄와A의필수품질소실실반례는범위가달라I13을닫지않음. GeminiR2완료전구체내용전달0. |
+
+| E57 | Gemini R2 resume 완료·삼자R2통합 허용 | report/invocation 직접 확인 | 실제gemini-4-neon-xhigh/xhigh·read_fileonly·같은a960session·3턴·SUCCESS/exit0·P2 2건request_changes(P1 0). ZIP64CI와새metadata_projection이MMU/Yonsei관찰dict/list내용/타입을소실하는I16지적;원G R1 6건제품수정closed·직접실행0/QA정적대조. 시작04:03:21.143892→종료04:07:57.232709실벽시계276.088817초. provider duration3933.3002256은이번attempt벽시계가아니며대화누적처럼보이나필드정확의미미확정,65분R2호출로세지않음. 세R2완료뒤내용통합허용·원중단/재개/판정모두보존. |
+
+| E58 | R3 ZIP64 호환 수정·정밀 경계 확인 | README/receipt·소유3SHA 재계산 직접 확인 | `qa/r3/hwpx-zip64-compat/`:host3.12.16에서공식old3.12.10zipfile격리모듈로원실패재현,제품metadata/실제CDcaps후확장end만privateview에서제거/size44·원member/CD/offset/rawSHA보존·classic객체재사용·global/version분기없음. old/current4positive+12negative·constructor전거절/84pass0.40초/Ruff·3SHA일치(5405b440/3c689bd4/3903a22a). 실제MMU3문단5셀/137셀13표limited·Ajou암호화거절보존. 전체oldruntime/정확새CI는아직미검증,공개routerZIP64보수거절은그대로라직접parser호환과분리. 새외부/운영접근0은작업자/receipt범위. I14수정후R3통합/재검토대기. |
+
+| E59 | R3 docs 4그룹 수정·범위별 QA | 소유2SHA 재계산·로그 직접 확인 | `r3-docs/focused-tests-final.log`188pass/경고1/9.22초·Ruff통과,새20회귀·devdocsSHA893dcce3/testSHA12a93770일치. literal-table/진짜block표구별,반환section연결필수qualitycontext와48KiB,복합입학질의/phrasealias,학년도전형listatomicprojection은작업자수정보고·새tests/diff로R3재검토예정. 초기새검사/두번째로그는보존,최종과분리. 외부/운영0·전체QA/replay/후속판정은아직대기. I12/I13/I15/I16수정후검증단계이며독립폐쇄로미리세지않음. |
+
+| E60 | R3 docs 중간실패/좁은재검사 보존 | 로그 직접 확인 | `r3-docs/new-tests-first.log`는test_actual_hwpx_budget의warnings KeyError로1fail/38pass·경고1/1.21초,`new-tests-second.log`는42pass·경고1/1.16초다. 최종188pass와합산하거나초기실패를삭제하지않음. 이단계의수정원인은별도작업자설명미수신이라추정하지않고원로그/최종SHA로연결. |
+
+| E61 | R3 부모 source 동결·commit용 기록 HOLD | 부모요청·저장수행 | docs893dcce3/HWPX5405b440고정·새전체/replay29+추가3/native0·전송/desktop/wheel/QA는`qa/r3`에서진행중. 188/84좁은검증과전체최종을구별. CI병렬용commit을위해소유3md현상태저장후HOLD,부모새고정hash/패킷신호전AstraR3호출금지. CURRENT/benchmark는부모소유. |
+
 ## 운영 경계와 남은 확인
 
 기록자는 운영 설정·서버·설치판·보관함을 읽거나 변경하지 않았다. 제품 코드 작성, 합성 검사, 공개 웹 원문 확보, 운영 반영, 실제 원격 호출을 각각 구별한다. 사이트 이름을 등록하거나 HTTP 응답을 받았다는 이유만으로 검색 품질·원문 품질·입시 판단의 정확성을 인증하지 않는다.
 
-R1 자체 audit와 독립 패킷 발행·Astra 직접 전달은 E28~31, 정확CI132완료는E34에서확인했다. E38독립반례4개의제품수정/재검토와다른첫검토의완료대조·최종전달은남아있다. 운영 미반영은 부모보고이며 기록자가 운영 프로필/DB/서버를 열어 재검증한 것은 아니다.
+R1 첫판정독립성과R2수정·고정audit·직접후속전달은E39~51에서연결했다. E52정확CI134는Windows1fail이므로해당호환수정/새검증과R2후속판정·최종요청audit/전달이남아있다. 운영미반영은부모보고이며기록자가운영프로필/DB/서버를열어재검증한것은아니다.

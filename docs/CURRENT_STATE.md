@@ -5,10 +5,10 @@
 ## 2026-12-08 기관·한국 입학 자료 후속
 
 - PR #10 위의 `feature/institutional-site-coverage-20261208`에서 문서·정책·입학 프로필23개, 선택형 웹 분류3개, 한글 문서 부분 일치/입학 별칭, 안전한 첨부·PDF.js·HTML 이동, 제한 HWPX·공개 Apple DocC·Google Markdown을 구현했다. 학술 순위와 운영 설치판/서버21도구는 갱신하지 않았다.
-- [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. 네트워크0회의 보존 원문 재생과22도구 전송·격리 desktop·wheel 검사를 확인했으며 전체 회귀의 주입 fetcher 호환 실패3개는 수정 후 다시 검사 중이다.
+- [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. R2 전체4,314pass/7skip·전송/desktop22·wheel107파일을 확인했고, 삼자 재검토에서 나온 후속 회귀를 R3에서 수정해 다시 검사 중이다.
 - NVIDIA·어디가 자동 본문 요청은0회다. 고려대 표본 PDF/아주대 HWPX 암호화와 KAIST JS 의존 모집요강은 미지원/제한으로 유지한다. 학년도·전형·최신판·예측 정확성은 인증하지 않는다. 한국어 학술 관련도 회복도 별도 미해결이다.
-- 최종 코드 동결·삼자 검토·최종 검사 연결은 아직 진행 중이다. [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
-- R1 `98c6c6f`는 전체4,191pass/7skip, [CI132](https://github.com/mogim0916/local-research-crawler/actions/runs/47974316596)의 Windows4,155pass/43skip·Ubuntu4,076pass/122skip를 통과했으나 삼자 첫 검토는 모두 수정 요청이었다. R2에서 압축 출력 상한·문서 창/해시·긴 한글/HTML표·형식/HTML 호환·입학 질의 범위를 수정했고 전체·재생·재검토로 다시 확인 중이다. 이 이전 CI를 R2 통과로 사용하지 않는다.
+- [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 #10 대상 draft다. 최종 삼자 승인·CI 연결은 진행 중이며 [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
+- R1 `98c6c6f`의 [CI132](https://github.com/mogim0916/local-research-crawler/actions/runs/47974316596)는 양OS 통과했으나 삼자 첫 검토는 모두 수정 요청이었다. R2 `59f1df8`의 [CI134](https://github.com/mogim0916/local-research-crawler/actions/runs/47981052379)는 Ubuntu4,199pass/122skip, Windows4,277pass/43skip/ZIP64호환1fail였다. R3에서 검증된 ZIP64 확장 읽기 view, 인라인 HTML 표 오인, 응답의 필수 품질/학년도 관찰 보존, 입학 복합 질의를 수정했다. 이전 검사·CI를 R3 통과로 사용하지 않는다.
 
 ## 프로그램과 운영
 

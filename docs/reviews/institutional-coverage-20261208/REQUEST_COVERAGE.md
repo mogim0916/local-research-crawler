@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 요청 대조 — 2026-12-08
 
-상태: **E48까지 R1 삼자 첫판정 보존·R2 수정/부모통합, 새 전체검사/고정/후속검토 대기.** R1제품98c6c6f·고정320SHA/QA/CI132와수정후검증을구별한다. 기록자가 fresh Astra/Max를직접생성했고R2재호출은새동결신호대기다. 아래제한검증을전체사이트품질보장으로해석하지않는다. 요청출처는부모작업지시다.
+상태: **E61까지 R2 삼자 request_changes·CI134실패 뒤 R3 수정/소스동결, 새전체QA/패킷/후속판정 대기.** R3 docs188pass/HWPX84pass와로컬전체/코드승인을구별한다. 아래제한검증을전체사이트품질보장으로해석하지않는다. 요청출처는부모작업지시다.
 
 | ID | 요청·보존 조건 | 상태 | 확인할 근거 |
 | --- | --- | --- | --- |
@@ -11,9 +11,9 @@
 | R05 | 한국 대학 공식·입시 관련 사이트에서도 유용하게 작동 | 일부해결·잔여제한/최종대기 | SNU PDF·연세유효본문·MMU HWPX 제한추출, KU서울/세종범위분리+암호화PDF거절·KAIST정적모집요강구간0/JS·POST미해결·Adiga metadata-only. 학년도/전형/최신판미인증. |
 | R06 | 입시정보·대학 예측의 자료 수집 목적과 예측 모델을 구별 | 요청 확인 | 합격 확률 모델·예측 정확도 인증을 요청하지 않았음을 유지하고 결과 주장을 제한. |
 | R07 | 지정 Claude Code Opus 5.5/xhigh/Autocompact 1M 읽기 전용 계획·통합 검토 | 계획·첫검토 확인·후속필요 | E15계획65턴success·E39동일sessionresume실제Opus5.5/1M/ReadGlobGrep62턴success·P2 3건request_changes. 계획/완료/코드승인을구별. |
-| R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 수행 확인·수정/재검토 필요 | E28~38. exact98c6c6f·320SHA직접일치,패킷SHA681ea9ce…21d67. fork none/model gpt-6-astra/reasoning max로직접생성한 `/root/institutional_recorder/astra_independent_r1`. 첫전달에타모델계획/결론/지적제외·원기록미열람,독립반례4개로request_changes. |
+| R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 수행 확인·R2후속판정대기 | R1forknone/gpt-6-astra/max직접생성·타모델계획/결론미전달·4반례request_changes보존. E49~50 R2source326/QA100SHA직접일치·새중립기록작성·동일지정자식directfollowup전달완료. |
 | R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 지정실제첫검토 확인·후속필요 | E17preflight와E39코드리뷰분리. actualgemini-4-neon-xhigh/xhigh·read_fileonly·SUCCESS/exit0/856.380초·P1 1/P2 5건request_changes. 다른모델대체없음·정적미실행을구별. |
-| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 고정QA·정확CI132 확인 | 최종전체4191pass/7skip/경고6·342.62초·전송/desktop22·Node25·최종wheel106src동일,재생29/24/새net0/offsethash오류0. 첫전체3fail보존·수정후최종과분리. E34정확CI132양OS각17단계성공·Ubuntu4076/122skip·Windows4155/43skip·각경고6·Lint통과직접확인. |
+| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | R2로컬확인·CI134 Windows1fail | E49로컬4314pass/7skip/경고6·351.29초·Ruff/전송/desktop22·Node25·wheel107동일·재생29/24/새net0/오류0。E52CI134Ubuntu4199/122skip전단계성공·Windows4277pass/43skip/1fail(ZIP64extensible)·각경고6. 원실패/CI132는분리·R2성공으로대용안함. |
 | R11 | 원문·증거·운영 환경·비밀값 보존 | 기록자 준수 | 기록자 세 파일만 수정, 금지 경로 미열람. 부모 수행 범위는 영수증으로 별도 대조. |
 | R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | R1대조 확인·최종판정대기 | 24질의구간≠의미정확도,메뉴/null/암호화/metadata-only/KAIST미해결·학년도/캠퍼스/전형/개정판비인증·운영미반영을명시. 독립코드승인과전체지원완료분리. |
 
@@ -26,15 +26,20 @@ R1 자체 대조의 기록-제품 연결과 독립 코드 승인은 다르다. E
 | ID | 통합 대상·원 판정 | 현재 근거/상태 | 폐쇄 때 확인할 결과 |
 | --- | --- | --- | --- |
 | I01 | HWPX ZIP 읽기/중앙dir 예산; G P1-1 | E45안전64KiB재현으로선언100전65536inflate/CRC통과확인. 수정79pass/3SHA일치·101출력후거절/반환0·독립R2판정대기. GiBOOM실행아님. | memberdecoder clamp/실제누적40MiB·local/HTTP진입·EOCD/ZIP64/실제central할당선검사·stored/DEFLATE범위와회귀. |
-| I02 | 문서 unsupported/parser limit 상태 오분류; C P2-1·G P3-5 | 정적지적·부모수정/검사대기. HWP문구download→too_large·hwpxlimit→discoverybudget. | HWP/gzip/암호화HWPX/parserlimit의status/error_code일관성. |
+| I02 | 문서 unsupported/parser limit 상태 오분류; C P2-1·G P3-5 | E51부모수정/회귀명·관련168pass·R2전체4314pass·독립폐쇄대기. | HWP/gzip/암호화HWPX/parserlimit의status/error_code일관성. |
 | I03 | 기존허용2001entry EPUB router 거절; C P2-2·A F3·G P2-3a | A독립반례확인→E42소유3SHA/receipt98pass·기존입력재사용성공,통합/재검토대기. | EPUB할당10000/centraldir2MiB·각형식parser한도구별·공개URL서비스회귀. |
 | I04 | admissions preset이예시대학만site제한; C P2-3 | E41diff/소유4SHA직접일치·85pass보고、E47실검색1회부산대metadata5건/별도PDF1취득92쪽103197자·정밀대조미실시,후속판정대기. | ac.kr/adiga/kcue범위·미등록부산대defaultREST/MCP·명시jinhakoverride/all상업검색보존·UI/scope_note일치후속판정. |
-| I05 | 문서창덮어쓰기·stale해시·프로세스cache·원요청URL; A F1·G P2-2·C P3 | A해시반례직접재현,다른하위항목은정적지적·수정/추가재현대기. | parse↔query양방향PDF/EPUB창병합·complete보존·현재본문SHA/offset·같은프로세스cache갱신·요청/최종URL별도. |
-| I06 | 긴한국어문단infix/NFC발췌누락; A F2·G P2-4하위 | A6264자합성반례/독립낱말대조군재현·수정대기. | 짧은/긴본문동일한정규화·부분일치·정확원문offset유지. |
+| I05 | 문서창덮어쓰기·stale해시·프로세스cache·원요청URL; A F1·G P2-2·C P3 | A원반례보존→E51부모수정/관련81pass·R2전체4314pass·독립폐쇄대기. | parse↔query양방향PDF/EPUB창병합·complete보존·현재본문SHA/offset·같은프로세스cache갱신·요청/최종URL별도. |
+| I06 | 긴한국어문단infix/NFC발췌누락; A F2·G P2-4하위 | A원반례보존→E51부모수정/긴복합어NFC회귀/관련168pass·독립폐쇄대기. | 짧은/긴본문동일한정규화·부분일치·정확원문offset유지. |
 | I07 | customcontainer HWPX URLroute거절; A F4·G P2-3b | A독립재현→E42수정/공개scrape/query회귀·통합/재검토대기. | container→book.hpf가공개URL에서제한파서로연결·악성root거절유지. |
 | I08 | 빈/주석/UTF32 HTML ParserError·한글URL/anchordecode; G P2-1·C XHTML P3 | E43중간2SHA차이→E44 remove_comments추가수정설명·최신receipt3SHA일치/combined43pass·전체통합/R2판정대기. | binary선거절·빈본문정상실패·공통decode·ParserError포착·CP949/UTF32/한글링크원형·XHTML회귀·최종SHA연결. |
 | I09 | BOM/공백prefix PDF binary오분류; G P2-3c | E42선행ASCII공백/BOM1KiB수정·공개경로회귀·통합/재검토대기. | 파서허용PDF와router일치·HTML속PDF문자오판정거절. |
-| I10 | HTML표block절단/table_count0; G P2-4 | 보존QA에표있음/count0관찰·큰표분할은정적지적·수정대기. | nested/빈줄/긴표보호·codefence오탐방지·잘린표명시·실제반환count. |
-| I11 | multi-scope seed HTTP redirect allowed_scopes누락; G P2-5 | 정적지적·부모재현대기. | 등록scope사이redirect성공·밖scope차단·중복/예산보호유지. |
+| I10 | HTML표block절단/table_count0; G P2-4 | E51부모수정/nested/oversized/count회귀명·관련168pass·독립폐쇄대기. | nested/빈줄/긴표보호·codefence오탐방지·잘린표명시·실제반환count. |
+| I11 | multi-scope seed HTTP redirect allowed_scopes누락; G P2-5 | E51부모수정/registeredcrossscope회귀명·관련168pass·독립폐쇄대기. | 등록scope사이redirect성공·밖scope차단·중복/예산보호유지. |
+| I12 | inline-code HTML table리터럴을EOF표로오인; A R2-P2-1 | E54원반례보존→E59소유2SHA/188pass·R3수정후독립폐쇄대기. | inlinecode/comment리터럴과진짜표/펜스구별·원문offset/뒤heading보존. |
+| I13 | 응답budget이반환본문의필수추출제한metadata삭제; A R2-P2-2 | E54 원반례 보존 → E59 section 연결 quality 수정/188pass, R3 독립 폐쇄 대기. | 응답상한내본문별최소품질/full_text/보류경고보존·해당본문/metadata함께절제. |
+| I14 | CPython3.12.10 ZIP64extensible호환; 정확CI134 | E58private검증view수정·old/current격리module4positive/12negative·84pass/3SHA일치. 전체oldruntime/정확새CI·R3판정대기. I01inflate방어와분리. | 원본SHA/검사상한보존·직접parser호환·publicrouter보수거절범위·새정확CI. |
+| I15 | 입학별칭이복합질의의실제전형본문제외/표지로발췌; C R2-P2-2 | E56정적원지적보존→E59복합질의/phrasealias수정·188pass·R3독립폐쇄대기. | 단일별칭오탐억제와독립구체질의어일치보존·학년도만일치거절·원문offset회귀. |
+| I16 | metadata_projection이입학관찰dict내용삭제/list타입변형; G R2-P2-1 | E57실보존QA원지적→E59listatomicprojection수정·188pass·R3독립폐쇄대기. | 학년도/전형text·field·char_range와list계약유지·예산내의미있는partial/provenance표시·실제관찰구조회귀. |
 
-P3는원문에보존하고채택/보류를구별한다. R1후속구현은새기준/검증/패킷으로분리하며,세R2첫호출은부모의새동결신호뒤진행한다. 기록자는제품을수정하지않는다.
+R1의11그룹은각R2검토가원지적제품폐쇄를확인했고R2새5추적그룹(I12~16)은미해결이다. AstraR2는원4건직접closed/새P2 2,ClaudeR2원3건closed/P2 3,GeminiR2원6건제품closed/P2 2로모두request_changes다. 3개의ZIP64반복/정적vs실재현/품질소실서로다른경로를구별한다. 세R2가완료한뒤통합을허용했으며P3·중단·실패·원snapshot을보존한다. 기록자는제품을수정하지않는다.

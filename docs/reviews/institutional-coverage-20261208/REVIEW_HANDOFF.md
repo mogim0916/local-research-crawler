@@ -1,10 +1,32 @@
 # 기관·공식 사이트 확장 독립 리뷰 인계 — 2026-12-08
 
-상태: **R1 고정 패킷 발행·기록자 자체 audit·fresh Astra/Max 직접 전달·정확CI132 확인 완료. Astra 첫 검토 request_changes/P2 4건.** 제품 `98c6c6fc6982e1b46016ee9fa8f88ddaf3f7a858`이며 PR #11 draft는 부모 보고다. 수정 후 코드 승인·최종 전달을 완료로 미리 세지 않는다.
+상태: **R2 제품59f1df8의 Astra 판정은 request_changes: 새 P2 2건, 기존 4건 closed. 정확 CI134는 Windows 1fail이다.** 다른 두 R2 검토는 중단 근거를 보존하고 같은 모델·설정으로 재개했다. R1 제품·세 첫 판정·원 snapshot·반례는 보존한다. PR #11 draft는 부모 보고이며 코드 승인·최종 전달을 미리 완료로 세지 않는다.
 
-R2수정·부모통합은진행됐고새전체검사/고정패킷/삼자후속판정은대기다. 수정후보재생29/24·보존110재사용·새네트워크0·offset/hash오류0을확인했다. 추가비등록부산대검색1회metadata와별도PDF1취득(92쪽103197자/원본bytes확인·정밀대조미실시)을분리한다. R1증거를R2전체검증으로전용하지않는다.
+현재 R3의 docs/HWPX 수정 소스를 동결해 새 전체QA/재생/패키지 검사를 진행한다. 기록자는188/84 관련검사·소유SHA를 확인했으며 새 전체·정확CI·후속판정은 아직 미확인이다. commit용 기록HOLD를 유지하고 새hash/패킷 신호 뒤 Astra/Max를 직접 후속 호출한다. 아래R2/R1패킷은 역사로 보존한다.
 
-이후삼자첫검토는모두완료했고ClaudeP2 3건·AstraP2 4건·GeminiP1 1/P2 5건이모두request_changes였다. 독립성관문완료뒤통합을허용했으며[요청대조](REQUEST_COVERAGE.md)에11개추적그룹을남겼다. GeminiP1의CPython전개주장은정적가설로분리해부모가작은안전재현후채택/반박할예정이다. R1snapshot/원판정은보존하고R2고정신호전Astra재호출은하지않는다.
+세 R2 후속은 모두 완료했다. Claude는 P2 3건, Astra는 P2 2건, Gemini는 P2 2건으로 모두 request_changes이며 원 R1 지적의 제품 폐쇄를 확인했다. R3 대상은 inline-table 리터럴·필수 추출 품질 보존·ZIP64 구런타임 호환·입학 복합질의·학년도/전형 metadata projection의 5개 추적 그룹이다. 개별 등급·중복·정적/실제 재현은 요청 대장에 분리했다. R3 작업트리 수정과 진행 중이었던 R2 불변 snapshot 검토를 구별한다.
+
+R2전체4314pass/7skip/경고6/351.29초·source326+QA100SHA불일치0·Ruff/Node25/전송22/desktop22를기록자가확인했다. 수정후보재생29/24·보존110재사용·새네트워크0·offset/hash오류0이다. 추가비등록부산대검색1회metadata와별도PDF1취득(92쪽103197자/원본bytes확인·정밀대조미실시)을분리한다. R1증거를R2전체검증으로전용하지않는다.
+
+삼자첫검토는ClaudeP2 3건·AstraP2 4건·GeminiP1 1/P2 5건이모두request_changes였고완료뒤통합을허용했다。[요청대조](REQUEST_COVERAGE.md)의11추적그룹은13복합/중복원판정과구별한다. HWPX압축문제는이후실제CPython3.12.16/64KiB안전반례로선언전초과inflate를확인했고새decoder101생산후거절/79검사로강화했다. GiB/OOM실행은하지않았으며원가설/실패/수정근거를모두보존한다.
+
+## 현재 R2 패킷과 직접 후속 전달
+
+- 제품 `59f1df8562726826e4278cc80e163dfe8f64e4e3`, 새snapshot `C:/Users/machu/crawler-review-20261208/r2`. `MANIFEST.json`, `revision-r2.diff`, `changes.diff`, `src/`, 변경tests, `QA/`를리뷰기준으로삼는다.
+- `tmp/institutional-coverage-20261208/review-packet-r2/manifest.json` SHA `ea80c3d13f0a91f3697efced9e009fd95218b412323bf8e6b884970a9bdc685c`. 기록자직접재계산 source326/QA100모두일치·정규화차이18파일내용동일.
+- 새중립기록 `tmp/institutional-coverage-20261208/astra-independent-r2/NEUTRAL_HANDOFF.md` SHA `ce9e2f2a3ec3be3dd8fc4bbd7b14736abd40bd61ad02813471c3d50e2afe3f69`. 요청12·실제경과·복합11그룹·안전HWPX실재현·새QA/미완만담았고다른R2판정은없다.
+- 기록자가기존forknone/gpt-6-astra/max자식 `/root/institutional_recorder/astra_independent_r1`에직접followup_task했다. 같은모델설정·새r2snapshot·합성새짧은tmp만허용·제품/운영/외부금지를유지한다. 기존4반례폐쇄와새regression,code승인과사용자목표제한을구별하도록요청했다.
+- 최종R2wheel107runtime SHA `6e73f39569b1e351221ce6e285b2783c0b80f15a6f1ac2e0e6618c46cee9b6c3`. `QA/qa/r2/`의전체/Ruff/Node/전송/desktop및 `QA/r2-docs/`168pass·`QA/r2-windows/`81pass로그를확인했다. 정확CI134/run47981052379는동결시진행중·R1CI132로대용하지않는다.
+
+`archive.py`는부모승인하에writerlock내문서창metadata해시를좁게갱신했고학술검색메서드는변경하지않았다. 원문/자료/운영보존·metadata-only/암호화/KAIST/최신판제한은동일하다. 후속판정은아직미수신이다. 아래R1패킷은역사이며최신제품검증과구별한다.
+
+패킷이후실제CI134를확인했다:Ubuntu4199pass/122skip/경고6/151.37초전단계성공,WindowsPython3.12.10의 `test_bounded_zip64_extensible_data_remains_supported` 1fail/4277pass/43skip/경고6/354.79초다. Windows후속단계는skip이며전체green이아니다. 실로그는`qa/r2/ci134-*`에보존했고이실제사실만Astra에추가전달했다. 로컬3.12.16통과와호환진단/향후수정은구별한다.
+
+AstraR2최종은 `astra-independent-r2/INDEPENDENT_REVIEW.txt`(SHA `4c3a7e48ff10db965af932f92cc008b1d310c3687673197a9b1fa2660e121a6e`)/review.json/review_receipt.json에보존했다. 기존4반례는직접closed,새P2는inline-code `<table>`의EOF표오인·응답budget의HWPX필수추출제한metadata소실이다. 관련276pass/경고3·source321+QA100SHA오류0·외부/제품0,다른R2판정미열람을명시했다. 정확CI구런타임호환은open별도다. 두외부R2wrapper는result없이중단돼원stdout/관찰을보존했고동일지정모델/세션/읽기전용으로재개했다. 중단을코드판정완료나승인으로세지않는다.
+
+부모는 별도 R2 snapshot을 그대로 보존하며 작업트리에서 R3 수정을 시작하도록 허용했다. 진행 중인 두 검토자는 계속 59f1df8을 검토하고 다른 R2 판정을 받지 않는다. R3 코드·검사·새 고정 패킷과 후속 판정은 따로 확인한다. 다음 패킷의 합성 EPUB generator 추가는 검토 하니스 누락 보완이며 제품 버그로 세지 않는다.
+
+Gemini R2 완료의 실제 벽시계는04:03:21.143892→04:07:57.232709,276.088817초다. provider duration3933.30은이번attempt벽시계가아니며정확필드의미를단정하지않는다. 최종report/invocation은`gemini-review-r2-resume1/`,Claude는`claude-review-r2-resume1/`에보존했다. 같은지정모델/읽기전용·타R2결론미제공후각판정완료를구별한다.
 
 ## 첫 독립 검토에 전달할 범위
 
