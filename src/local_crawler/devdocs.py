@@ -17,14 +17,19 @@ import json
 import math
 import re
 import time
-from urllib.parse import urljoin, urlsplit
+import unicodedata
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from defusedxml import ElementTree as ET
 from lxml import html
 
-from .extraction import extract_html_page
+from .extraction import extract_html_page, _decode_html
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
 from .network import normalize_url, url_in_scope
+from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
+from .documents import parse_document_bytes
+from .docc import is_docc_url, parse_docc
+from .site_navigation import navigation_links, embedded_documents
 
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
@@ -57,7 +62,7 @@ def _size(value) -> int:
 def _bounded(result: dict) -> dict:
     """Remove whole records, never cut returned source text or offset metadata."""
     while _size(result) > RESPONSE_BYTES:
-        target = next((key for key in ("entries", "not_selected_candidates", "sections", "pages")
+        target = next((key for key in ("sites", "entries", "not_selected_candidates", "sections", "pages")
                        if result.get(key)), None)
         if target is None:
             raise ValueError("Documentation response metadata exceeds the response limit.")
@@ -66,8 +71,8 @@ def _bounded(result: dict) -> dict:
         result.setdefault("warnings", [])
         if "response_byte_limit" not in result["warnings"]:
             result["warnings"].append("response_byte_limit")
-        if target == "entries":
-            result["next_offset"] = result.get("offset", 0) + len(result["entries"])
+        if target in {"entries", "sites"}:
+            result["next_offset"] = result.get("offset", 0) + len(result[target])
         if target == "sections":
             result["status"] = "partial"
             result.setdefault("continue", {"url": removed["url"], "offset": removed["char_range"][0]})
@@ -96,11 +101,17 @@ def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
     For example auto-compact also matches 'auto compact', while --auto-compact
     remains an exact identifier. No stemming or source rewriting is performed.
     """
+    text = unicodedata.normalize("NFC", text)
     result = []
     for token in tokenize(text):
         result.append(token)
         result.extend(part for part in re.split(r"[-_.:/]+", token) if part)
     explicit = set(preserve) | _quoted_identifiers(text)
+    # Limited Korean substring matching is an index operation; source bytes,
+    # section text and char offsets are untouched. No translation or stemming.
+    for term in sorted(preserve)[:64]:
+        if re.fullmatch(r"[가-힣]{2,32}", term) and term in text:
+            result.append(term)
     meaningful = [token for token in result if token not in _QUERY_GRAMMAR or token in explicit]
     # Standalone language keywords (is/and/or/...) are legitimate technical
     # queries. Explicit inline-code/quoted identifiers also survive a question.
@@ -115,7 +126,8 @@ def rank_candidates(entries: list[dict], query: str) -> list[dict]:
     for row in entries:
         title = set(_ranking_tokens(row.get("title", ""), preserve=terms))
         description = set(_ranking_tokens(row.get("description", ""), preserve=terms))
-        path = urlsplit(row["url"]).path
+        parts = urlsplit(row["url"])
+        path = unquote(parts.path + " " + parts.query)
         path = re.sub(r"\.(?:md|mdx|html?)$", "", path, flags=re.I)
         location = set(_ranking_tokens(path, preserve=terms))
         counts = Counter({token: 3 * (token in title) + (token in description) + 2 * (token in location)
@@ -383,6 +395,8 @@ def _error(exc) -> str:
         return "robots_disallowed" if "disallow" in message else "robots_unavailable"
     if "scope" in message:
         return "redirect_out_of_scope"
+    if "js_shell" in message:
+        return "js_shell"
     if isinstance(exc, TimeoutError) or any(value in message for value in
                                            ("timeout", "timed out", "time limit", "time_limit")):
         return "timeout"
@@ -403,13 +417,25 @@ def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
     return clean if any(url_in_scope(clean, scope) for scope in scopes) else None
 
 
-async def _discover(budget, root, scopes, hints):
+def _document_link(url: str, title="") -> bool:
+    if document_suffix(url, "", b"") or re.search(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4)$", urlsplit(url).path, re.I):
+        return True
+    if re.search(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", title, re.I):
+        return True
+    try:
+        return any(re.search(r"\.(?:pdf|docx|epub|hwpx|hwp)$", value, re.I)
+                   for _, value in parse_qsl(urlsplit(url).query, max_num_fields=100))
+    except ValueError:
+        return False
+
+
+async def _discover(budget, root, scopes, hints, query=""):
     entries, seen = [], set()
     sitemap_count = 0
     def add(raw, title="", description="", source="link", lastmod=None):
         nonlocal sitemap_count
         clean = _clean_link(raw, root, scopes)
-        if not clean or clean in seen:
+        if not clean or clean in seen or len(entries) >= MAX_SITEMAP_URLS + MAX_LLMS_LINKS + 5000:
             return
         if source == "sitemap":
             sitemap_count += 1
@@ -419,11 +445,21 @@ async def _discover(budget, root, scopes, hints):
         seen.add(clean)
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
                         "source": source, "lastmod": lastmod})
+    if hints.get("include_root"):
+        add(root, hints.get("root_title", ""), source="registered_root")
+    for seed in hints.get("seed_urls", [])[:100]:
+        if isinstance(seed, dict):
+            add(seed.get("url", ""), seed.get("title", ""), source="registry_seed")
+        elif isinstance(seed, str):
+            add(seed, source="registry_seed")
     origin = root.split("/", 3)[:3]
     origin = "/".join(origin) + "/"
     llms = hints.get("llms_txt", [urljoin(root.rstrip("/") + "/", "llms.txt"), urljoin(origin, "llms.txt")])
     sitemaps = hints.get("sitemap", [urljoin(origin, "sitemap.xml")])
     for endpoint in dict.fromkeys(llms):
+        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.reasons.append("discovery_request_limit")
+            break
         if not url_in_scope(endpoint, origin):
             continue
         try:
@@ -440,6 +476,9 @@ async def _discover(budget, root, scopes, hints):
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "llms"})
     children = []
     for endpoint in dict.fromkeys(sitemaps):
+        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.reasons.append("discovery_request_limit")
+            break
         try:
             response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
             xml = ET.fromstring(response.content)
@@ -457,6 +496,9 @@ async def _discover(budget, root, scopes, hints):
         except Exception as exc:
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
     for endpoint in dict.fromkeys(children):
+        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.reasons.append("sitemap_child_limit")
+            break
         if not url_in_scope(endpoint, origin):
             continue
         try:
@@ -472,19 +514,75 @@ async def _discover(budget, root, scopes, hints):
         except Exception as exc:
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
     # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
+    followed = {root}
     if budget.discovery_requests < MAX_DISCOVERY_REQUESTS:
         try:
             response = await budget.fetch(root, next(scope for scope in scopes if url_in_scope(root, scope)),
                                           discovery=True, limit=MAX_DISCOVERY_BYTES)
-            tree = html.fromstring(response.content)
+            reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+            tree = html.fromstring(_decode_html(response.content, response.url)[0])
+            titles = tree.xpath("//title/text()")
+            context_title = hints.get("root_title") or (titles[0].strip() if titles else "")
             for node in tree.xpath("//a[@href]")[:5000]:
-                add(node.get("href"), " ".join(node.itertext()).strip(), source="seed_link")
+                target = urljoin(response.url, node.get("href"))
+                add(target, " ".join(node.itertext()).strip(),
+                    description=context_title if document_suffix(target, "", b"") else "", source="seed_link")
+            for row in navigation_links(response.content, response.url):
+                add(row["url"], source=row["source"])
+            for row in embedded_documents(response.content, response.url):
+                add(row["url"], context_title, description=context_title, source=row["source"])
         except Exception as exc:
             budget.errors.append({"url": root, "status": _error(exc), "stage": "seed"})
+    # Opt-in bounded link expansion for institutional indexes without a useful
+    # sitemap. Query-specific maps get separate cache keys. Every read shares
+    # the same eight-request/byte/time budget, scope checks and robots policy.
+    depth = min(2, max(0, hints.get("link_depth", 0)))
+    frontier = list(entries)
+    for level in range(depth):
+        next_frontier = []
+        ranked = rank_candidates(frontier, query) if query else frontier
+        for row in ranked:
+            target = row["url"]
+            if target in followed or budget.discovery_requests >= MAX_DISCOVERY_REQUESTS:
+                continue
+            if _document_link(target, row.get("title", "")):
+                continue
+            followed.add(target)
+            scope = next(item for item in scopes if url_in_scope(target, item))
+            try:
+                response = await budget.fetch(target, scope, discovery=True, limit=MAX_DISCOVERY_BYTES,
+                                              allowed_scopes=scopes)
+                mime = response.content_type.split(";", 1)[0].strip().lower()
+                if mime not in {"text/html", "application/xhtml+xml", ""}:
+                    continue
+                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+                tree = html.fromstring(_decode_html(response.content, response.url)[0])
+                titles = tree.xpath("//title/text()")
+                context_title = " | ".join(filter(None, [row.get("title", ""), titles[0].strip() if titles else ""]))
+                before = len(entries)
+                for node in tree.xpath("//a[@href]")[:5000]:
+                    target = urljoin(response.url, node.get("href"))
+                    add(target, " ".join(node.itertext()).strip(),
+                        description=context_title if document_suffix(target, "", b"") else "", source="index_link")
+                for item in navigation_links(response.content, response.url):
+                    add(item["url"], source=item["source"])
+                for item in embedded_documents(response.content, response.url):
+                    add(item["url"], context_title, description=context_title, source=item["source"])
+                next_frontier.extend(entries[before:])
+            except Exception as exc:
+                budget.errors.append({"url": target, "status": _error(exc), "stage": "index_link"})
+            # Reserve part of the discovery budget for the next depth.
+            if len(followed) >= 1 + 2 * (level + 1):
+                if any(item["url"] not in followed for item in ranked):
+                    budget.reasons.append("index_link_limit")
+                break
+        frontier = next_frontier
+    if depth and frontier and budget.discovery_requests >= MAX_DISCOVERY_REQUESTS:
+        budget.reasons.append("discovery_request_limit")
     return entries
 
 
-async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None) -> dict:
+async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="") -> dict:
     """Standalone bounded discovery for crawl_docs. Does not fetch document bodies."""
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
@@ -493,7 +591,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None) 
     budget = _Budget(fetcher)
     try:
         async with asyncio.timeout(90):
-            entries = await _discover(budget, root, scopes, discovery or {})
+            entries = await _discover(budget, root, scopes, discovery or {}, query)
     except TimeoutError:
         entries = []
         budget.reasons.append("total_timeout")
@@ -506,10 +604,12 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None) 
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
-                 registry=None):
+                 registry=None, save_original=None, document_semaphore=None):
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
         self.extract_html = extract_html
         self.max_download_bytes = max_download_bytes
+        self.save_original = save_original
+        self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
         self.registry = registry if registry is not None else json.loads(
             files("local_crawler").joinpath("devdocs_sites.json").read_text(encoding="utf-8"))["sites"]
         self._pages, self._maps, self._indexes = OrderedDict(), OrderedDict(), OrderedDict()
@@ -532,7 +632,11 @@ class DevDocs:
                         and entry.get("official_basis", {}).get("checked_at"))
         return entry, root, scopes, {"site": entry["id"] if entry else None,
             "root_url": root, "scopes": scopes,
-            "official_status": "registry_verified" if verified else "user_supplied_unverified"}
+            "official_status": "registry_verified" if verified else "user_supplied_unverified",
+            **({"registry_verification": copy.deepcopy(entry.get("verification", {}))} if entry else {}),
+            **({"site_kind": entry["kind"], "access_policy": entry.get("access_policy", "check_current_terms"),
+                "access_note": entry.get("access_note"), "policy_urls": entry.get("policy_urls", [])}
+               if entry and entry.get("kind") else {})}
 
     @staticmethod
     def _ttl(ttl_hours):
@@ -546,9 +650,17 @@ class DevDocs:
         while len(cache) > maximum or sum(len(repr(row)) for row in cache.values()) > bytes_limit:
             cache.popitem(last=False)
 
-    async def _mapping(self, entry, root, scopes, ttl_hours):
+    async def _mapping(self, entry, root, scopes, ttl_hours, query=""):
         discovery = (entry or {}).get("discovery") or {}
-        key = (root, tuple(scopes), json.dumps(discovery, sort_keys=True, separators=(",", ":")))
+        if (entry or {}).get("access_policy") == "metadata_only":
+            candidates = [root, *(entry or {}).get("policy_urls", [])]
+            rows = [{"url": url, "title": "", "description": "", "source": "registry_metadata", "lastmod": None}
+                    for url in dict.fromkeys(candidates) if _clean_link(url, root, scopes)]
+            return {"entries": rows, "truncated": False,
+                    "discovery": {"requests": 0, "errors": [], "limits_reached": [],
+                                  "metadata_only": True, "note": entry.get("access_note")}}
+        focus = query if discovery.get("link_depth") else ""
+        key = (root, tuple(scopes), json.dumps(discovery, sort_keys=True, separators=(",", ":")), focus)
         cached = self._maps.get(key)
         if ttl_hours and cached and time.time() - cached[0] < ttl_hours * 3600:
             self._maps.move_to_end(key)
@@ -556,7 +668,7 @@ class DevDocs:
             result["discovery"]["requests"] = 0
             result["discovery"]["cached"] = True
             return result
-        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery)
+        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery, query=focus)
         self._put(self._maps, key, (time.time(), copy.deepcopy(result)), 16)
         return result
 
@@ -567,14 +679,22 @@ class DevDocs:
         if type(offset) is not int or not 0 <= offset <= 10000:
             raise ValueError("offset must be 0..10000.")
         if not site and not root_url:
-            return {"sites": copy.deepcopy(self.registry), "count": len(self.registry), "status": "ok"}
+            needle = unicodedata.normalize("NFC", filter).casefold().strip()
+            matches = [row for row in self.registry if not needle or needle in unicodedata.normalize(
+                "NFC", " ".join(str(row.get(key, "")) for key in ("id", "name", "publisher", "kind", "aliases"))).casefold()]
+            end = offset + limit
+            return _bounded({"sites": copy.deepcopy(matches[offset:end]), "count": len(matches),
+                             "total": len(matches), "offset": offset,
+                             "next_offset": end if end < len(matches) else None,
+                             "truncated": end < len(matches), "status": "ok"})
         entry, root, scopes, scope = self._scope(site, root_url)
-        mapped = await self._mapping(entry, root, scopes, ttl_hours)
-        terms = set(tokenize(filter))
-        rows = [row for row in mapped["entries"] if not terms or terms <= set(tokenize(
-            row["url"] + " " + row["title"] + " " + row["description"]))]
+        mapped = await self._mapping(entry, root, scopes, ttl_hours, filter)
+        terms = set(_ranking_tokens(filter))
+        rows = [row for row in mapped["entries"] if not terms or terms <= set(_ranking_tokens(
+            unquote(row["url"]) + " " + row["title"] + " " + row["description"], preserve=terms))]
         end = offset + limit
-        return _bounded({"status": "partial" if mapped["truncated"] else "ok", "scope": scope,
+        return _bounded({"status": "metadata_only" if mapped["discovery"].get("metadata_only") else
+                         "partial" if mapped["truncated"] else "ok", "scope": scope,
                          "entries": rows[offset:end], "total": len(rows), "offset": offset,
                          "next_offset": end if end < len(rows) else None,
                          "truncated": mapped["truncated"] or end < len(rows), "discovery": mapped["discovery"]})
@@ -624,6 +744,26 @@ class DevDocs:
             try:
                 response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
                 mime = response.content_type.split(";", 1)[0].strip().lower()
+                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+                suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+                if is_docc_url(response.url):
+                    async with self.document_semaphore:
+                        page = await asyncio.to_thread(parse_docc, response.content, response.url)
+                    page["source_links"] = page.get("links", [])
+                    page["links"] = [row["url"] for row in page.get("links", [])]
+                    page["representation"] = "docc-json-extracted"
+                    break
+                if suffix:
+                    async with self.document_semaphore:
+                        page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
+                                                       max_input_bytes=self.max_download_bytes)
+                    page["representation"] = "document-extracted"
+                    filename = attachment_filename(response.headers)
+                    if filename and not page.get("title"):
+                        page.update(title=filename, title_provenance="content_disposition_filename_hint")
+                    if self.save_original:
+                        page["original"] = await asyncio.to_thread(self.save_original, response, suffix)
+                    break
                 if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
                                                or mime != "text/plain"):
                     page = parse_markdown_source(response.content, response.content_type, response.url)
@@ -633,7 +773,8 @@ class DevDocs:
                 # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
                 fallback = self.extract_html(response.content, response.url)
                 if not fallback.get("markdown", "").strip():
-                    raise ValueError("empty HTML body")
+                    from .browser import js_shell_candidate
+                    raise ValueError("js_shell: empty HTML body" if js_shell_candidate("", response.content) else "empty HTML body")
                 fallback["representation"] = "html-extracted"
                 links = markdown_alternates(response.url, scopes, headers=response.headers,
                                              html_content=response.content)
@@ -665,6 +806,10 @@ class DevDocs:
         if page is None or response is None:
             raise ValueError("unsupported representation")
         obtained = _now()
+        from .admissions import admissions_context
+        context = admissions_context(page, response.url)
+        if context is not None:
+            page["admissions_context"] = context
         headers = response.headers
         canonical, anchors = response.url, {}
         if page.get("representation") == "html-extracted":
@@ -709,7 +854,16 @@ class DevDocs:
                                  or not all(isinstance(url, str) for url in urls)):
             raise ValueError("urls must be a list of 1..10 URLs.")
         entry, root, scopes, scope = self._scope(site, root_url)
-        terms = set(_ranking_tokens(query))
+        if (entry or {}).get("access_policy") == "metadata_only":
+            mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
+            return {"status": "metadata_only", "scope": scope, "discovery": mapped["discovery"],
+                    "pages": [], "sections": [], "not_selected_candidates": mapped["entries"],
+                    "truncated": False, "warnings": [entry.get("access_note", "Review current access policy.")]}
+        original_terms = set(_ranking_tokens(query))
+        terms = set(original_terms)
+        admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in original_terms)
+        if admission_alias:
+            terms.update(("모집안내", "모집", "안내"))
         explicit_terms = _quoted_identifiers(query)
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
@@ -724,9 +878,9 @@ class DevDocs:
                         if clean not in [item["url"] for item in candidates]:
                             candidates.append({"url": clean, "title": "", "description": ""})
                 else:
-                    mapped = await self._mapping(entry, root, scopes, ttl_hours)
+                    mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
                     candidates = mapped["entries"]
-                    candidates = rank_candidates(candidates, query)
+                    candidates = rank_candidates(candidates, query + (" 모집안내 모집 안내" if admission_alias else ""))
                 for candidate in candidates[:max_pages]:
                     url = candidate["url"]
                     try:
@@ -736,10 +890,18 @@ class DevDocs:
                         meta.pop("attempted_urls", None)
                         age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
                         page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
-                                          "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []), **meta})
+                                          "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []),
+                                          **({"document_coverage": page["coverage"]} if "coverage" in page else {}),
+                                          **({"extraction_quality": page["quality"]} if "quality" in page else {}),
+                                          **({"full_text": page["full_text"]} if "full_text" in page else {}),
+                                          **({"admissions_context": page["admissions_context"]} if "admissions_context" in page else {}),
+                                          **meta})
                         loaded.append(page)
                     except Exception as exc:
-                        page_rows.append({"url": url, "status": _error(exc)})
+                        page_rows.append({"url": url, "status": _error(exc),
+                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
+                                          **({"error_code": str(exc).split(": ", 1)[0]}
+                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_")) else {})})
                 if not candidates:
                     warnings.append("no_document_candidates")
         except TimeoutError:
@@ -756,7 +918,7 @@ class DevDocs:
             rows, excluded = indexed
             for row in rows:
                 counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
-                for additional in set(_ranking_tokens(row.index_text)) - set(counts):
+                for additional in set(_ranking_tokens(row.index_text, preserve=terms)) - set(counts):
                     counts[additional] = 1
                 corpus.append((page, row, counts, excluded))
         df = Counter(term for _, _, counts, _ in corpus for term in terms if counts[term])
@@ -764,6 +926,9 @@ class DevDocs:
         scored = []
         for page, section, counts, excluded in corpus:
             score, matched = 0.0, sorted(terms & set(counts))
+            if (admission_alias and not original_terms.intersection(matched)
+                    and not re.search(r"모집\s*안내", section.index_text)):
+                continue
             length = sum(counts.values())
             headings = set(_ranking_tokens(" ".join(section.heading_path), preserve=terms))
             for term in matched:
@@ -785,6 +950,9 @@ class DevDocs:
                 continue
             start, end = span
             text = page["markdown"][start:end]
+            if (admission_alias and not original_terms.intersection(_ranking_tokens(text, preserve=original_terms))
+                    and not re.search(r"모집\s*안내", text)):
+                continue
             if not terms.intersection(_ranking_tokens(_indexed_text(page["markdown"], start, end,
                                                               _excluded_ranges(page["markdown"])), preserve=terms)):
                 continue
@@ -799,7 +967,15 @@ class DevDocs:
                 "table_count": len(re.findall(r"(?m)^\s*\|?\s*:?-{3,}.*\|", text)),
                 "truncated": start != section.start or end != section.end,
                 "continue": {"url": page["url"], "offset": end} if end < section.end else None,
+                "academic_years": sorted(set(re.findall(r"20\d{2}(?=\s*학년도)", text))),
+                "match_kinds": ["admissions_guide_alias"] if admission_alias and not original_terms.intersection(
+                    _ranking_tokens(text, preserve=original_terms)) else ["query_terms"],
+                "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
+        requested_years = set(re.findall(r"20\d{2}(?=\s*학년도)", query))
+        if requested_years and any(row["academic_years"] and not requested_years.intersection(row["academic_years"])
+                                   for row in sections):
+            warnings.append("academic_year_mismatch")
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
@@ -812,6 +988,8 @@ class DevDocs:
             "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
             "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
+                                    "admissions_guide_alias": {"모집요강": ["모집안내", "모집 안내"]} if admission_alias else {},
+                                    "hangul_infix": "NFC index-only; 2..32 Hangul syllables, at most 64 query terms; no stemming/translation",
                                     "ranking_only": "conversational grammar excluded; exact identifiers plus lexical components"},
             "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.page_requests,
                        "max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES},

@@ -12,7 +12,7 @@ import time
 
 from .fs_paths import path_for_io
 
-_EXTENSIONS = {"pdf", "docx", "epub"}
+_EXTENSIONS = {"pdf", "docx", "epub", "hwpx"}
 _HEADERS = {"content-type", "content-length", "etag", "last-modified", "content-disposition"}
 
 

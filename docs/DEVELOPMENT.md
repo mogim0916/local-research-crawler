@@ -11,6 +11,7 @@
 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | 범위 안의 개발 문서 탐색·구간 검색·출처·버전 |
 | `extraction.py`, `source_*.py`, `jats.py`, `documents.py` | 본문·구조 추출 |
 | `epub.py`, `zip_safety.py`, `originals.py` | EPUB 장·ZIP 보호·불변 원본 보존 |
+| `hwpx.py`, `docc.py`, `document_types.py`, `site_navigation.py`, `admissions.py` | 제한 HWPX·공개 Apple DocC·첨부 형식·명시 이동·입학 표지 관찰 |
 | `citations_export.py`, `citation_graph.py` | 서지 내보내기·OpenAlex 1단계 탐색 |
 | `archive.py`, `response_projection.py` | SQLite FTS5 보관, 응답 구간 제한 |
 | `desktop/` | Windows 바로가기, 앱 수명주기, 별도 UI·고정 프록시·세션·로그 |
@@ -40,6 +41,8 @@ CI는 비밀값과 대량 코퍼스 없는 새 checkout에서 Windows·Ubuntu / 
 wheel에는 `sources.json`, `reviewed_extractions.json`, `devdocs_sites.json`, `desktop/static/`의 HTML·JS·CSS, `desktop/assets/app.ico`와 GUI 진입점 `local-crawler-app`이 포함되어야 한다. Windows 바로가기는 프로젝트의 `.venv/Scripts/pythonw.exe -X utf8 -m local_crawler.desktop`을 사용한다.
 
 일부 실제 원문 회귀는 개발 PC의 `data/research-expansion/`에 의존한다. 해당 자료가 없는 clone에서는 이유를 표시하고 skip한다. 코드가 필요로 하는 합성 fixture와 `docs/research/expansion/optimization/concentration-family-taxonomy.json`은 Git에 포함한다. 실제 자료를 일부만 반입하면 연관된 증거 파일이 없어 실패할 수 있으므로 코퍼스 재현은 일관된 별도 snapshot에서 수행한다.
+
+기관 사이트의 명시적 실측은 `scripts/verify_institutional_coverage.py --spec docs/benchmarks/institutional-coverage-20261208/spec.json --output tmp/<새폴더>`로 실행한다. `.env`를 읽지 않고 격리 DB·요청/용량 상한을 사용하며 일반 설치 검사에는 포함하지 않는다. `scripts/replay_institutional_coverage.py --captured <보존실측폴더> --spec <spec> --output tmp/<새폴더>`는 기본 네트워크0회다. 보존 폴더를 여러 번 지정할 수 있으며, `--allow-new-native`는 없는 URL만 별도 예산으로 새 취득하므로 명시적으로 사용할 때만 켠다. 원문·구간 해시 일치와 의미·학년도·최신판 판정을 구별한다.
 
 ## 연결 검사
 

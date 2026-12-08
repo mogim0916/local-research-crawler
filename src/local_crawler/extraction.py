@@ -14,7 +14,7 @@ from hashlib import sha256
 from html import escape
 from pathlib import PurePosixPath
 from unicodedata import category
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from lxml import etree, html as lxml_html
 from markdownify import MarkdownConverter
@@ -322,6 +322,26 @@ def _check_interstitial(root, url: str) -> None:
         raise ExtractionError("Recognized browser/human verification page; no article was extracted.")
     if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive):
         raise ExtractionError("Recognized login page; authenticated content is not available.")
+    # A few institutional endpoints return HTTP 200 with only an alert and
+    # history.back/location assignment. Recognize this narrow executable shape;
+    # prose/code examples and script strings are not navigation instructions.
+    body = _first(root.xpath("//body"))
+    visible_body = " ".join(body.xpath(
+        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript)]')).strip() if body is not None else ""
+    alert_navigation = re.compile(
+        r'''^\s*(?:<!--\s*)?(?:window\.)?alert\s*\(\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'''
+        r'''\s*\)\s*;?\s*(?:(?:window\.)?history\.(?:back|go)\s*\('''
+        r'''|(?:(?:window|top|parent)\.)?location(?:\.href)?\s*=)''', re.S)
+    if len(visible_body) < 100:
+        for script in root.xpath('//script[not(@src)]'):
+            if script.get("type", "").strip().lower() not in {
+                "", "text/javascript", "application/javascript", "module",
+            }:
+                continue
+            source = script.text or ""
+            if len(source) <= 4000 and alert_navigation.search(source):
+                raise ExtractionError(
+                    "Recognized alert/navigation rejection page; no document body is available.")
     destination = urlsplit(url)
     saml_path = "/idp/profile/saml" in destination.path.lower() or "/sso" in destination.path.lower()
     identity_host = (destination.hostname or "").lower().startswith(("login.", "sso.", "idp."))
@@ -835,6 +855,82 @@ def _resource_type(url: str, label: str, base: str, adapter: str) -> str | None:
     return None
 
 
+def _attachment_hint(anchor, url: str, label: str) -> dict | None:
+    """Describe an explicit filename hint, without certifying downloaded bytes."""
+    formats = {"pdf", "docx", "epub", "hwp", "hwpx"}
+    suffix = PurePosixPath(urlsplit(url).path).suffix.lower().lstrip(".")
+    if suffix in formats:
+        candidates = [("url_path", "." + suffix)]
+    else:
+        candidates = [("download_attribute", anchor.get("download", "")), ("link_label", label)]
+        try:
+            parameters = parse_qsl(urlsplit(url).query, max_num_fields=100)
+        except ValueError:
+            parameters = []
+        for key, value in parameters:
+            if re.sub(r"[_-]", "", key).casefold() in {
+                "filename", "downloadfilename", "originalfilename", "orgfilename", "origfilename",
+                "attachmentfilename", "attachfilename", "fname", "furl",
+            }:
+                candidates.append(("url_query_filename", value))
+    for source, value in candidates:
+        match = re.search(r"\.(pdf|docx|epub|hwpx|hwp)(?=$|[\s)\]}>'\"])", value, re.I)
+        if match:
+            kind = match.group(1).lower()
+            hint = {"type": kind, "format_hint": kind, "format_hint_source": source,
+                    "format_verified": False, "downloaded": False}
+            if kind == "hwp":
+                hint.update(parser_support="unsupported", unsupported_reason="legacy_hwp_not_supported")
+            return hint
+    return None
+
+
+def _script_resource_diagnostics(root) -> tuple[list[dict], int, int]:
+    """Keep unresolved source observations; never assemble or execute a URL."""
+    unresolved = []
+    script_links = 0
+    for node in root.xpath('.//a[@href or @onclick]|.//button[@onclick]'):
+        href = node.get("href", "").strip()
+        handler = node.get("onclick", "").strip()
+        script_href = re.sub(r"[\x00-\x20\x7f]", "", href).lower().startswith("javascript:")
+        if not handler and not script_href:
+            continue
+        script_links += 1
+        label = _text(node) or node.get("title", "")
+        observed = handler or href
+        if len(unresolved) < 50 and re.search(
+                r"download|filedown|downfile|첨부|다운로드|모집요강|\.(?:pdf|docx|epub|hwpx?)\b",
+                label + " " + observed, re.I):
+            unresolved.append({"label": label[:200], "reason": "script_navigation_unresolved",
+                               "attribute": "onclick" if handler else "href",
+                               "raw_attribute": observed[:200]})
+    post_forms = len(root.xpath('.//form[translate(@method,"POST","post")="post"]'))
+    return unresolved, script_links, post_forms
+
+
+def _form_visible_text(node) -> str:
+    return _SPACE.sub(" ", " ".join(node.xpath(
+        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript or ancestor::nav'
+        ' or ancestor::footer or ancestor::select or ancestor::textarea or ancestor::button)]'))).strip()
+
+
+def _authored_form(node, total_text_length: int) -> bool:
+    """Distinguish content wrappers from search/login controls before removal."""
+    if node.xpath('.//input[translate(@type,"PASSWORD","password")="password"]'):
+        return False
+    markers = " ".join(node.get(key, "") for key in ("role", "id", "class", "name", "action"))
+    if (node.xpath('.//input[translate(@type,"SEARCH","search")="search"]')
+            or re.search(r"(?<![a-z])(?:search|log[-_]?in|sign[-_]?in)"
+                         r"(?:form|box|area|wrap|panel)?(?:$|[^a-z])|검색|로그인", markers, re.I)):
+        return False
+    if node.xpath(".//table|.//h1|.//h2|.//h3|.//h4"):
+        return True
+    if any(len(_form_visible_text(paragraph)) >= 100 for paragraph in node.xpath(".//p")):
+        return True
+    length = len(_form_visible_text(node))
+    return length >= 80 and length >= .6 * total_text_length
+
+
 def _links_and_resources(root, resource_root, url: str, adapter: str):
     links = []
     for anchor in root.xpath(".//a[@href]"):
@@ -854,6 +950,12 @@ def _links_and_resources(root, resource_root, url: str, adapter: str):
             continue
         label = _text(anchor) or anchor.get("title", "")
         kind = _resource_type(resolved, label, url, adapter)
+        hint = _attachment_hint(anchor, resolved, label)
+        # Keep established typed resources unchanged. Filename-only hints apply
+        # to download endpoints or previously unsupported document extensions.
+        inferred = hint if hint and kind in {None, "course_page", "book_section", "learning_resource"} else None
+        if inferred:
+            kind = inferred["type"]
         if not kind:
             continue
         if len(label) < 16 or label.casefold() in {"download", "pdf", "html", "zip", "watch video"}:
@@ -861,7 +963,7 @@ def _links_and_resources(root, resource_root, url: str, adapter: str):
             if row is not None:
                 label = _text(row)[:400] or label
         resources.append({"url": resolved, "label": (label or PurePosixPath(urlsplit(resolved).path).name)[:500],
-                          "type": kind})
+                          "type": kind, **(inferred or {})})
         seen.add(resolved)
     for media in resource_root.xpath(".//iframe[@src]|.//video[@src]|.//video/source[@src]|.//track[@src]"):
         src = media.get("src", "")
@@ -1390,10 +1492,28 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                        "source_page_id": content.get("id"), "chapter_assembly_performed": False,
                        "provenance": "OpenStax data-book-content element class/data-uuid-key"}
     answer_markers = _source_answer_markers(content)
+    unresolved_resources, script_navigation_links, post_forms = _script_resource_diagnostics(root)
+    content_forms_unwrapped = noncontent_forms_removed = 0
+    if adapter == "generic":
+        total_text_length = len(_form_visible_text(content))
+        for node in list(content.xpath(".//form")):
+            if _authored_form(node, total_text_length):
+                node.drop_tag()
+                content_forms_unwrapped += 1
+            else:
+                _drop(node)
+                noncontent_forms_removed += 1
     for node in list(content.xpath(".//nav|.//footer|.//style|.//noscript|.//input")):
         _drop(node)
     for node in list(content.xpath(".//form")):
-        node.drop_tree() if adapter == "generic" else node.drop_tag()
+        # Read-only bulletin pages often wrap their authored body in a form.
+        # Unwrap it instead of deleting its paragraphs, tables and attachments.
+        node.drop_tag()
+    if adapter == "generic":
+        for node in list(content.xpath(".//select|.//textarea")):
+            _drop(node)
+        for node in list(content.xpath(".//label")):
+            node.drop_tag()
     for node in list(content.xpath(".//button")):
         node.drop_tag() if "video-player-tag" in node.get("class", "").split() else node.drop_tree()
     uvu_figures = _uvu_handout_figures(content, url) if adapter == "generic" else {}
@@ -1411,6 +1531,15 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         sep_figures=sep_figures,
     )
     links, resources, resource_count = _links_and_resources(root, resource_root, url, adapter)
+    from .site_navigation import embedded_documents
+    for embedded in embedded_documents(raw, url):
+        if embedded["url"] not in links and len(links) < MAX_LINKS:
+            links.append(embedded["url"])
+        if not any(row["url"] == embedded["url"] for row in resources):
+            resource_count += 1
+            if len(resources) < MAX_RESOURCES:
+                resources.append({**embedded, "label": "Embedded PDF (literal source URL)", "type": "pdf",
+                                  "downloaded": False, "format_verified": False})
     if scholarly_landing:
         present = {resource["url"] for resource in resources}
         for target in scholarly_landing["full_text_links"]:
@@ -1584,6 +1713,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         "answer_marker_count": len(answer_markers), "answer_markers_truncated": len(answer_markers) > 200,
         "links": links, "resources": resources, "resource_count": resource_count,
         "resources_truncated": resource_count > MAX_RESOURCES,
+        **({"unresolved_resources": unresolved_resources} if unresolved_resources else {}),
         "images": images, "image_count": image_count, "images_truncated": image_count > MAX_IMAGES,
         "quality": {"method": "heuristic", "status": "needs_review" if scholarly_landing or short or math_count or image_count or preserved_tables
                     or source_dates["publication_date_ambiguous"] or source_dates["updated_date_ambiguous"]
@@ -1596,6 +1726,10 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                     "complex_tables": complex_tables, "preserved_tables": preserved_tables,
                     "preserved_math_pre_blocks": preserved_math_pre,
                     "inline_code_spans": inline_code_spans,
+                    **({"content_forms_unwrapped": content_forms_unwrapped,
+                        "noncontent_forms_removed": noncontent_forms_removed} if adapter == "generic" else {}),
+                    **({"script_navigation_links": script_navigation_links} if script_navigation_links else {}),
+                    **({"post_forms": post_forms} if post_forms else {}),
                     **({"authority_paragraphs": federal_register["authority_paragraph_count"]} if federal_register else {}),
                     **({"author_metadata_conflict": sapiens["author_metadata_conflict"]} if sapiens else {}),
                     **({"embedded_h5p_read": False} if excelsior_h5p_ids else {}),

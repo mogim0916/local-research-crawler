@@ -59,6 +59,32 @@ CATEGORY_SOURCES = {
         ("Yonhap News Agency", "yna.co.kr"),
         ("The Hankyoreh", "hani.co.kr"),
     ),
+    "technology": (
+        ("OpenAI", "openai.com"),
+        ("Anthropic", "anthropic.com"),
+        ("Google Developers", "developers.google.com"),
+        ("Microsoft Learn", "learn.microsoft.com"),
+        ("Amazon Web Services", "aws.amazon.com"),
+        ("NVIDIA Developer", "developer.nvidia.com"),
+        ("Apple Developer", "developer.apple.com"),
+        ("WebKit", "webkit.org"),
+    ),
+    "policy": (
+        ("OpenAI policies", "openai.com"),
+        ("Anthropic policies", "anthropic.com"),
+        ("Google policies", "policies.google.com"),
+        ("Microsoft legal", "microsoft.com"),
+        ("AWS legal", "aws.amazon.com"),
+        ("NVIDIA legal", "nvidia.com"),
+        ("Apple legal", "apple.com"),
+    ),
+    "admissions": (
+        ("서울대학교", "snu.ac.kr"),
+        ("연세대학교", "yonsei.ac.kr"),
+        ("고려대학교", "korea.ac.kr"),
+        ("한국과학기술원 KAIST", "kaist.ac.kr"),
+        ("대입정보포털 어디가", "adiga.kr"),
+    ),
 }
 
 
@@ -326,7 +352,7 @@ class WebDiscovery:
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer from 1 to 20.")
         if not isinstance(category, str) or category not in CATEGORY_SOURCES:
-            raise ValueError("category must be all, university, government, or news.")
+            raise ValueError("category must be one of: " + ", ".join(CATEGORY_SOURCES) + ".")
         requested = normalize_domains(domains)
         presets = [{"name": name, "domain": domain} for name, domain in CATEGORY_SOURCES[category]]
         hints = requested or [entry["domain"] for entry in presets]
@@ -343,6 +369,16 @@ class WebDiscovery:
             if presets
             else "General web discovery is not restricted to the personalized source catalogue."
         )
+        if category == "policy":
+            scope_note += (
+                " Official legal hosts are starting points only. Service/product terms and website access "
+                "or crawling terms can differ; search metadata does not establish permission to crawl."
+            )
+        elif category == "admissions":
+            scope_note += (
+                " Korean university and Adiga sites are starting points only. This does not verify "
+                "admissions requirements, application dates, document completeness or current-year validity."
+            )
         output = {
             "results": [],
             "warnings": [],

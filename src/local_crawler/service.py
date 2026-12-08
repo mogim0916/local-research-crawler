@@ -24,8 +24,9 @@ from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, Re
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
 from .documents import parse_document_bytes, parse_range, document_index
+from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
+from .docc import is_docc_url, parse_docc
 from .originals import OriginalStore
-from .epub import is_epub
 from .devdocs import DevDocs, discover_docs
 from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
@@ -56,15 +57,16 @@ from .ranking import compact_result
 
 
 def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
-    mime = content_type.split(";", 1)[0].lower()
-    if mime == "application/pdf" or content.startswith(b"%PDF-"):
-        return ".pdf"
-    if mime == "application/epub+zip" or (content.startswith(b"PK") and is_epub(content, mime)):
-        return ".epub"
-    if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-        return ".docx"
-    suffix = Path(urlsplit(url).path).suffix.lower()
-    return suffix if suffix in {".pdf", ".docx", ".epub"} else None
+    return document_suffix(url, content_type, content)
+
+
+def _fetch_result(value) -> FetchResult:
+    """Keep the historical injected-fetcher protocol's optional fields optional."""
+    if isinstance(value, FetchResult):
+        return value
+    return FetchResult(value.url, value.content, value.content_type, value.status_code,
+                       getattr(value, "headers", None) or {}, getattr(value, "downloaded_bytes", None),
+                       getattr(value, "download_charge_bytes", None))
 
 
 def _range_arguments(pages=None, chapters=None):
@@ -627,7 +629,12 @@ class CrawlerService:
             self.fetcher, get_cached=lambda url, hours: self.archive.get(url, hours * 3600),
             save_page=lambda page: self.archive.save_capture(
                 page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
-            max_download_bytes=settings.max_download_bytes)
+            max_download_bytes=settings.max_download_bytes,
+            document_semaphore=self._document_sem,
+            save_original=lambda response, suffix: self.originals.save(
+                response.content, suffix, url=response.url, final_url=response.url,
+                mime=response.content_type, fetched_at=datetime.now(timezone.utc).timestamp(),
+                headers=response.headers))
         self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
 
     async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
@@ -781,8 +788,8 @@ class CrawlerService:
         legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
         # A static capture does not answer an explicit request for the rendered page.
         if cached and (not dynamic or cached.get("rendering") == "browser"):
-            if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub"}:
-                raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
+            if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub", "hwpx"}:
+                raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
                 raise ValueError("Cached redirect is outside the requested crawl scope.")
             if not legacy_cache:
@@ -810,10 +817,46 @@ class CrawlerService:
             response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
         else:
             response = await self.fetcher.fetch(clean, scope_prefix=scope_prefix)
+        response = _fetch_result(response)
+        reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+        navigation = []
+        if not dynamic and fetch_override is None and not api_scope and not pmc_id:
+            from .site_navigation import immediate_refresh
+            seen = {clean, response.url}
+            navigation_bytes = response.download_charge_bytes or response.downloaded_bytes or len(response.content)
+            # HTML refresh is navigation, not executable JavaScript. Each hop is
+            # a fresh public request with robots/DNS/redirect/scope safeguards.
+            for _ in range(3):
+                if document_suffix(response.url, response.content_type, response.content, response.headers):
+                    break
+                if response.content_type.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
+                    break
+                target = immediate_refresh(response.content, response.url)
+                if target is None:
+                    break
+                if target in seen:
+                    raise ValueError("HTML refresh loop; no page was saved.")
+                if scope_prefix and not url_in_scope(target, scope_prefix):
+                    raise ValueError("HTML refresh left the requested crawl scope.")
+                navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
+                seen.add(target)
+                remaining = self.settings.max_download_bytes - navigation_bytes
+                if remaining <= 0:
+                    raise ValueError("HTML refresh aggregate download limit; no page was saved.")
+                response = await self.fetcher.fetch(target, scope_prefix=scope_prefix,
+                                                    max_bytes=remaining)
+                response = _fetch_result(response)
+                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+                navigation_bytes += response.download_charge_bytes or response.downloaded_bytes or len(response.content)
+                if navigation_bytes > self.settings.max_download_bytes:
+                    raise ValueError("HTML refresh aggregate download limit; no page was saved.")
+            else:
+                if immediate_refresh(response.content, response.url):
+                    raise ValueError("HTML refresh hop limit; no page was saved.")
         fetched_at = datetime.now(timezone.utc)
-        suffix = None if dynamic else _document_suffix(response.url, response.content_type, response.content)
+        suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
         if document_only and not suffix:
-            raise ValueError("URL is not a supported PDF, DOCX or EPUB document.")
+            raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
         if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
             raise ValueError("pages requires PDF; chapters requires EPUB.")
         html_page = False
@@ -827,7 +870,12 @@ class CrawlerService:
         else:
             async with self._text_sem:
                 mime = response.content_type.split(";", 1)[0].lower()
-                if mime in {"text/markdown", "text/x-markdown"}:
+                if is_docc_url(response.url):
+                    page = await asyncio.to_thread(parse_docc, response.content, response.url)
+                    page["source_links"] = page.get("links", [])
+                    page["links"] = [row["url"] for row in page.get("links", [])]
+                    page["representation"] = "docc-json-extracted"
+                elif mime in {"text/markdown", "text/x-markdown"}:
                     page = parse_markdown_source(response.content, response.content_type, response.url)
                 elif (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
                         or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
@@ -853,6 +901,12 @@ class CrawlerService:
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
+        from .admissions import admissions_context
+        context = admissions_context(page, response.url)
+        if context is not None:
+            page["admissions_context"] = context
+        if navigation:
+            page["navigation"] = navigation
         if suffix:
             page["original"] = await asyncio.to_thread(
                 self.originals.save, response.content, suffix, url=clean, final_url=response.url,
@@ -868,8 +922,9 @@ class CrawlerService:
                 # Only when the document has no title of its own; never overrides one.
                 _inject_bibliographic_field(page, "title", fallback_title, fallback_title_provenance)
             else:
-                page["title"] = Path(urlsplit(response.url).path).name or response.url
-                page["title_provenance"] = "url_filename_fallback"
+                attachment = attachment_filename(response.headers)
+                page["title"] = attachment or Path(urlsplit(response.url).path).name or response.url
+                page["title_provenance"] = "content_disposition_filename_hint" if attachment else "url_filename_fallback"
         page = annotate_reviewed_page(page)
         if "page_index" in page or "chapter_index" in page:
             return self.archive.merge_document_window(page, fetched_at=fetched_at.timestamp())
@@ -921,13 +976,14 @@ class CrawlerService:
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
                              chapters: str | None = None) -> dict:
-        """Read PDF/DOCX/EPUB from a public URL or inbox; preserve the original bytes.
+        """Read PDF/DOCX/EPUB/HWPX from a public URL or inbox; preserve the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         pages/chapters choose a window of at most 300 units. next_offset continues
         that selected text via read_archive with the same range; next_extraction_pages
         and next_extraction_chapters identify units not yet extracted.
         Scanned PDFs require OCR, which is not included in this Lite release.
+        HWPX extracts text/tables with limited coverage; legacy HWP is unsupported.
         """
         _range_arguments(pages, chapters)
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
@@ -943,8 +999,8 @@ class CrawlerService:
         path = candidate.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
-        if path.suffix.lower() not in {".pdf", ".docx", ".epub"}:
-            raise ValueError("Only PDF, DOCX and EPUB files are supported.")
+        if path.suffix.lower() not in {".pdf", ".docx", ".epub", ".hwpx"}:
+            raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)
         if len(data) > self.settings.max_download_bytes:
@@ -1018,9 +1074,9 @@ class CrawlerService:
 
     async def search_web(
         self, query: str, limit: int = 10, domains: list[str] | None = None,
-        category: Literal["all", "university", "government", "news"] = "all",
+        category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all",
     ) -> dict:
-        """Discover public sources beyond scholarly indexes: universities, government and news.
+        """Discover university, technology, policy, admissions, government and news metadata.
 
         Category presets are transparent starting points, not a complete index.
         domains optionally restricts result hosts (for example stanford.edu,
@@ -1592,10 +1648,12 @@ class CrawlerService:
     async def map_docs(self, site: str | None = None, root_url: str | None = None,
                        filter: str = "", limit: int = 100, offset: int = 0,
                        ttl_hours: int = 24) -> dict:
-        """List registered docs or discover bounded in-scope documentation URLs.
+        """List/filter institutional profiles or discover bounded in-scope source URLs.
 
         Registry verification is explicit; a custom root is not proof of officialness.
         Reads llms.txt/sitemaps and static links with robots and public-address guards.
+        Covers education, developer docs, policies and Korean admissions entry points.
+        Metadata-only profiles perform no body requests. Listing is not crawl permission.
         Use query_docs to read question-relevant sections. ttl_hours=0 refreshes.
         """
         return await self.devdocs.map_docs(site=site, root_url=root_url, filter=filter,
@@ -1605,11 +1663,13 @@ class CrawlerService:
                          root_url: str | None = None, urls: list[str] | None = None,
                          max_pages: int = 5, max_sections: int = 6,
                          max_chars_per_section: int = 4000, ttl_hours: int = 24) -> dict:
-        """Read query-relevant official/custom documentation sections, never execute them.
+        """Read relevant HTML/Markdown/PDF/DOCX/EPUB/HWPX source sections; never execute them.
 
         Prefer signalled source Markdown. Return exact source character offsets,
         headings, URL, retrieval time, hashes, HTTP validators and version labels.
         Evidence is source text, not verification of its claims. Response <=48 KiB.
+        Policy/service applicability, latest admission edition and admission predictions
+        need separate review. HWPX text/tables are limited; legacy HWP is unsupported.
         No credentials, login bypass or paywall/robots bypass; cache reads are offline.
         """
         return await self.devdocs.query_docs(query, site=site, root_url=root_url, urls=urls,
@@ -1673,6 +1733,8 @@ class CrawlerService:
         return {"url": page["url"], "title": page["title"], "resources": resources[offset:end],
                 "next_offset": end if end < len(resources) else None,
                 "resource_count": page.get("resource_count", len(resources)),
+                **({"unresolved_resources": page["unresolved_resources"]} if page.get("unresolved_resources") else {}),
+                **({"admissions_context": page["admissions_context"]} if page.get("admissions_context") else {}),
                 "resources_truncated": page.get("resources_truncated", False),
                 "images": page.get("images", []), "quality": page.get("quality"),
                 "warnings": page.get("warnings", []), "cached": page["cached"]}

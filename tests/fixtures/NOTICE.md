@@ -75,6 +75,11 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 ## 웹 앱·자료 확장 (2026-12-06)
 
 - `devdocs/model-config.md`는 자체 작성한 합성 문서다. 실제 공식 문서 원문은 Git에 넣지 않고 로컬 검증 근거에 보존한다.
+
+## 기관·한국 입학 자료 확장 (2026-12-08)
+
+- `test_institutional_html.py`, `test_institutional_coverage.py`, `test_document_types.py`, `test_attachment_headers.py`, `test_hwpx.py`, `test_docc.py`, `test_site_search_interfaces.py`는 코드로 만든 HTML·ZIP/XML·DocC JSON·문서·가짜 HTTP 응답을 사용한다. 실제 기관 문서 원문·계정·학생 개인정보는 포함하지 않는다.
+- 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.
 - `citations/records.json`, `expected.json`은 합성 메타데이터 10개와 세 형식의 기대 문자열 30개다. 실제 논문·개인정보·외부 본문은 포함하지 않는다. HAL·인용 그래프 API 검사 응답도 합성이다.
 - 장문 PDF·EPUB·ZIP·원본 저장 검사의 문서와 `generate_synthetic_epub.py` 출력은 코드로 생성한 합성 자료다. 수치·부정어·코드·표·각주·ruby·MathML 보존을 검사한다.
 - 데스크톱 검사는 임시 프로젝트·가짜 키·합성 보관함을 사용한다. `desktop/assets/app.ico`는 `scripts/make_app_icon.py`로 자체 생성한 문서·돋보기 그림이다.
@@ -82,3 +87,8 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 - R2 독립 검토의 `test_r2_document_regressions.py`, `test_r2_citation_conflicts.py`, `test_devdocs_cache_boundaries.py`도 생성 PDF/EPUB·합성 API/발견 응답만 쓴다. 실제 DOI-5 응답·이전 실패 로그는 로컬 `tmp/web-app-expansion-20261206/r2-capabilities/`에 보존하고 Git fixture에 복제하지 않았다. 빈 PDF 쪽은 원문 텍스트를 만들어 채우지 않으며 추출 완료와 텍스트 존재를 구분한다.
 - `test_crawl_discovery_diagnostics.py`의 sitemap index·하위 URL·robots/timeout·상한 입력은 모두 합성이다. 기존 index 성공 경로와 진단 누락을 구분해 재현했으며 외부 사이트나 운영 보관함을 사용하지 않았다.
 - `test_document_history_refresh.py`는 확장자 없는 합성 PDF→HTML 반복 갱신과 빈 쪽·메타데이터만 바뀐 재처리를 확인한다. 실제 서비스/격리 DB를 사용하며 원 함수의 변경 전 재생은 로컬에서 정확한 Git 소스와 함수 SHA를 보존했다. 창의 새 단위 추가와 실제 기존 본문 교체를 구별한다.
+
+## 기관·한국 입학 자료 확장 (2026-12-08)
+
+- `test_institutional_html.py`, `test_institutional_coverage.py`, `test_document_types.py`, `test_attachment_headers.py`, `test_hwpx.py`, `test_docc.py`, `test_site_search_interfaces.py`는 코드로 만든 HTML·ZIP/XML·DocC JSON·문서·가짜 HTTP 응답을 사용한다. 실제 기관 문서 원문·계정·학생 개인정보는 포함하지 않는다.
+- 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.

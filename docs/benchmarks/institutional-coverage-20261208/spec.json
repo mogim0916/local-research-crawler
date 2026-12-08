@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "frozen_date_kst": "2026-12-08",
+  "design": "Fixed representative validation sample selected after Firecrawl reconnaissance and native baseline inspection; not blind, preregistered, exhaustive, or scientific-validity validation.",
+  "provenance": [
+    "tmp/institutional-coverage-20261208/recon/report.md",
+    "tmp/institutional-coverage-20261208/recon/hwpx-candidates.json",
+    "tmp/institutional-coverage-20261208/baseline/"
+  ],
+  "limits": {
+    "logical_fetch_calls": 220,
+    "calls_per_host": 25,
+    "download_charge_bytes": 62914560,
+    "individual_bytes": 10485760
+  },
+  "query_options": {
+    "max_pages": 2,
+    "max_sections": 2,
+    "max_chars_per_section": 4000,
+    "ttl_hours": 24
+  },
+  "map_options": {
+    "filter": "same text as profile query, preserving mapping cache key",
+    "limit": 500,
+    "ttl_hours": 24
+  },
+  "network_rules": [
+    "Use native SafeFetcher; never load .env, keys, logins or operating archive.",
+    "No failed URL retries; cache only successful validated responses and recheck scope and byte cap on every reuse.",
+    "403,429,robots failures and recognized challenge stop the requested/final host; other hosts may continue.",
+    "Logical fetch count excludes internal robots and redirect HTTP hops; actual network HTTP-hop count is not instrumented.",
+    "Original raw response bytes and isolated library originals are separate copies of the same acquisition; cached reuse causes no repeated acquisition. Budget counts network download charges, not local copies.",
+    "No out-of-policy host bypass. NVIDIA and Adiga profiles must make zero fetch calls."
+  ],
+  "execution_order": "known_urls in listed order first, then 21 new profiles; old Python/Claude Code profiles excluded",
+  "profiles": [
+    {
+      "id": "mit-ocw",
+      "site": "mit-ocw",
+      "query": "linear algebra",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "stanford",
+      "site": "stanford",
+      "query": "machine learning",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "openai",
+      "site": "openai",
+      "query": "API",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "openai-policies",
+      "site": "openai-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "anthropic",
+      "site": "anthropic",
+      "query": "Claude API",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "anthropic-policies",
+      "site": "anthropic-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "google-developers",
+      "site": "google-developers",
+      "query": "Gemini API",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "google-policies",
+      "site": "google-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "microsoft-learn",
+      "site": "microsoft-learn",
+      "query": "Python",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "microsoft-policies",
+      "site": "microsoft-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "aws",
+      "site": "aws",
+      "query": "Amazon S3",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "aws-policies",
+      "site": "aws-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "nvidia",
+      "site": "nvidia",
+      "query": "CUDA",
+      "kind": "profile",
+      "metadata_only": true
+    },
+    {
+      "id": "apple",
+      "site": "apple",
+      "query": "Swift",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "apple-policies",
+      "site": "apple-policies",
+      "query": "terms",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "webkit",
+      "site": "webkit",
+      "query": "Web Inspector",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "snu-admissions",
+      "site": "snu-admissions",
+      "query": "모집요강",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "yonsei-admissions",
+      "site": "yonsei-admissions",
+      "query": "모집요강",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "korea-admissions",
+      "site": "korea-admissions",
+      "query": "모집요강",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "kaist-admissions",
+      "site": "kaist-admissions",
+      "query": "모집요강",
+      "kind": "profile",
+      "metadata_only": false
+    },
+    {
+      "id": "adiga",
+      "site": "adiga",
+      "query": "모집요강",
+      "kind": "profile",
+      "metadata_only": true
+    }
+  ],
+  "known_urls": [
+    {
+      "id": "ajou-2027-jeongsi-hwpx",
+      "kind": "known_url",
+      "url": "https://www.iajou.ac.kr/_common/new_download_file.php?menu=boardfile&file_no=4630",
+      "query": "2027학년도 정시",
+      "root_url": "https://www.iajou.ac.kr/"
+    },
+    {
+      "id": "ajou-2027-jeongsi-notice",
+      "kind": "known_url",
+      "url": "https://www.iajou.ac.kr/notice/view.php?bn=78759",
+      "query": "2027학년도 정시",
+      "root_url": "https://www.iajou.ac.kr/"
+    },
+    {
+      "id": "mmu-2027-plan-hwpx",
+      "kind": "known_url",
+      "url": "https://www.mmu.ac.kr/admission/board/245/3/download/88673/59221",
+      "query": "2027학년도",
+      "root_url": "https://www.mmu.ac.kr/admission/"
+    },
+    {
+      "id": "mmu-2027-plan-notice",
+      "kind": "known_url",
+      "url": "https://www.mmu.ac.kr/admission/board/245/3/read/88673?1",
+      "query": "2027학년도",
+      "root_url": "https://www.mmu.ac.kr/admission/"
+    },
+    {
+      "id": "snu-2027-susi-pdf",
+      "kind": "known_url",
+      "url": "https://admission.snu.ac.kr/webdata/admission/files/2027susi.pdf",
+      "query": "2027학년도 수시",
+      "site": "snu-admissions"
+    },
+    {
+      "id": "yonsei-current-main",
+      "kind": "known_url",
+      "url": "https://admission.yonsei.ac.kr/seoul/admission/html/main/main.asp",
+      "query": "모집요강",
+      "site": "yonsei-admissions"
+    },
+    {
+      "id": "learn-current-python-module",
+      "kind": "known_url",
+      "url": "https://learn.microsoft.com/en-us/training/modules/explore-analyze-data-with-python/",
+      "query": "Python",
+      "site": "microsoft-learn"
+    },
+    {
+      "id": "webkit-current-reference",
+      "kind": "known_url",
+      "url": "https://webkit.org/web-inspector/enabling-web-inspector/",
+      "query": "Web Inspector",
+      "site": "webkit"
+    }
+  ],
+  "interpretation": [
+    "content_extracted means native archive contains nonempty extracted source; relevant_sections is independently counted and offset/hash checked.",
+    "Successful HTTP or metadata mapping alone does not establish content extraction, source fidelity or scientific validity.",
+    "Source paragraphs3 and table cells5 are manual/raw-source follow-up checks performed separately by root.",
+    "Ajou and MMU known URLs are out-of-registry validation samples discovered after initial registry seeds; held out from current registry only, not blind-held-out evaluation."
+  ],
+  "operating_boundary": "Development source tools22 and unchanged installed server tools21 are distinct; no installation, server restart, original corpus import or profile mutation."
+}

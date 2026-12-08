@@ -104,14 +104,17 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
                       "HAL is available only when explicitly selected with sources=[\"hal\"]. "
-                      "Use map_docs/query_docs for scoped developer documentation and preserve each "
+                      "Use map_docs/query_docs for scoped education, technology, policy and admissions sources; preserve each "
                       "section's URL, capture time and source hash when citing it. "
                       "Use export_citations for BibTeX, RIS or CSL-JSON; inspect metadata_basis and "
                       "unresolved items. explore_citations is a one-hop, non-exhaustive provider index. "
                       "PDF pages and EPUB chapters can be read in windows; partial coverage never "
                       "means that the whole document has been read. Check coverage and next ranges. "
                       "Check per-source errors and access status rather than treating them as no results. "
-                      "Use search_web for university, government and media sources, search_news for news, "
+                      "Use search_web for university, government, media, official technology, policy and Korean "
+                      "admissions search metadata. Category sites are non-exhaustive starting points; "
+                      "policy hits do not establish crawling permission, and admissions hits do not verify "
+                      "current admissions requirements. Use search_news for news, "
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
                       "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
@@ -253,7 +256,7 @@ class WebInput(Input):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=10, ge=1, le=20)
     domains: list[str] | None = Field(default=None, max_length=10)
-    category: Literal["all", "university", "government", "news"] = "all"
+    category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
 
 
 class FilingsInput(Input):
@@ -543,11 +546,12 @@ def main() -> None:
     read_paper.add_argument("--ttl-hours", type=int, default=24)
     read_paper.add_argument("--refresh", action="store_true")
     read_paper.add_argument("--pages", help="PDF page window, such as 401-500")
-    web = commands.add_parser("web", help="Discover university, government and media sources")
+    web = commands.add_parser("web", help="Discover web metadata, including official technology, policy and admissions")
     web.add_argument("query")
     web.add_argument("--limit", type=int, default=10)
     web.add_argument("--domains", nargs="+")
-    web.add_argument("--category", choices=["all", "university", "government", "news"], default="all")
+    web.add_argument("--category", choices=["all", "university", "government", "news",
+                                          "technology", "policy", "admissions"], default="all")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")

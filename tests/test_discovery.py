@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from local_crawler.discovery import WebDiscovery, _Busy
+from local_crawler.discovery import CATEGORY_SOURCES, WebDiscovery, _Busy
 
 
 class NoBodyFetcher:
@@ -160,7 +160,7 @@ async def test_invalid_search_options_are_rejected_without_network(monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("category", ["university", "government", "news"])
+@pytest.mark.parametrize("category", ["university", "government", "news", "technology", "policy", "admissions"])
 async def test_category_is_an_explicit_non_exhaustive_search_hint_not_a_hidden_filter(
     monkeypatch, category
 ):
@@ -175,6 +175,73 @@ async def test_category_is_an_explicit_non_exhaustive_search_hint_not_a_hidden_f
     assert calls[0][0] == found["effective_query"]
     assert found["results"][0]["url"] == "https://outside-seed.example/resource"
     assert found["results"][0]["category"] == category
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["technology", "policy", "admissions"])
+async def test_new_categories_keep_korean_query_and_use_only_seed_sites_as_hints(monkeypatch, category):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [result()])
+    query = "2027학년도 모집요강·개인정보 정책과 인공지능 기술"
+    found = await discovery.search(query, category=category, limit=3)
+    domains = [domain for _, domain in CATEGORY_SOURCES[category]]
+    assert calls == [(query + " (" + " OR ".join(f"site:{domain}" for domain in domains) + ")", 3)]
+    assert found["query"] == query
+    assert found["category_seed_query_applied"] is True
+    assert found["metadata_only"] is True
+    assert found["results"][0]["content_read"] is False
+    assert "non-exhaustive" in found["scope_note"]
+    assert "no target page was read or verified" in found["scope_note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["technology", "policy", "admissions"])
+async def test_explicit_domain_overrides_new_category_query_and_filters_spoofed_hosts(monkeypatch, category):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [
+        result("https://openai.com/resource"),
+        result("https://admissions.snu.ac.kr/resource"),
+        result("https://snu.ac.kr.evil.example/resource"),
+    ])
+    found = await discovery.search("수시 일정", category=category, domains=["snu.ac.kr"])
+    assert calls == [("수시 일정 site:snu.ac.kr", 10)]
+    assert found["category_seed_query_applied"] is False
+    assert [row["url"] for row in found["results"]] == ["https://admissions.snu.ac.kr/resource"]
+    assert "Omitted 2 results" in found["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_admissions_metadata_does_not_certify_requirements_or_dates(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    mocked_engine(monkeypatch, discovery, [result("https://adiga.kr/guide", "2027 모집요강")])
+    found = await discovery.search("입학 일정", category="admissions")
+    assert {row["domain"] for row in found["category_sources"]} == {
+        "snu.ac.kr", "yonsei.ac.kr", "korea.ac.kr", "kaist.ac.kr", "adiga.kr"
+    }
+    assert "does not verify admissions requirements" in found["scope_note"]
+    assert "current-year validity" in found["scope_note"]
+    assert found["results"][0]["published_at"] is None
+    assert found["results"][0]["metadata_only"] is True
+
+
+@pytest.mark.asyncio
+async def test_policy_metadata_distinguishes_service_terms_and_website_crawling_permission(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    mocked_engine(monkeypatch, discovery, [result("https://policies.google.com/terms", "Terms")])
+    found = await discovery.search("이용약관", category="policy")
+    assert "Service/product terms and website access or crawling terms can differ" in found["scope_note"]
+    assert "does not establish permission to crawl" in found["scope_note"]
+
+
+@pytest.mark.asyncio
+async def test_category_hints_do_not_shorten_the_500_character_query_or_bypass_engine_setup(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher(), profile="full")
+    calls = mocked_engine(monkeypatch, discovery, [])
+    found = await discovery.search("한" * 500, category="technology")
+    assert found["effective_query"].startswith("한" * 500 + " (")
+    assert found["effective_query"].endswith("site:webkit.org)")
+    assert found["status"] == "unconfigured"
+    assert calls == []
 
 
 @pytest.mark.asyncio

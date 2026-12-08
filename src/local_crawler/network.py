@@ -93,7 +93,7 @@ class FetchResult:
     content: bytes
     content_type: str
     status_code: int
-    # Preserve only public representation validators/links, never response cookies
+    # Preserve only public representation validators/links/filename, never response cookies
     # or authentication headers. A default keeps existing fake fetchers compatible.
     headers: dict[str, str] = field(default_factory=dict)
     # Public fetch totals include redirect bodies, but exclude robots policy reads.
@@ -578,6 +578,11 @@ class SafeFetcher:
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
+                            disposition = response.headers.get("content-disposition")
+                            if disposition is not None:
+                                from .document_types import safe_attachment_header
+                                if safe_attachment_header(disposition):
+                                    kept_headers["content-disposition"] = disposition
                             result = FetchResult(url, bytes(content), response.headers.get("content-type", ""),
                                                  response.status_code, kept_headers)
                             return result, response.headers.get("location")

@@ -115,6 +115,20 @@ def test_lossless_roundtrip_and_no_archive_constructor(sample, tmp_path, monkeyp
     assert not list(scratch.iterdir())
 
 
+def test_hwpx_original_survives_encrypted_bundle_roundtrip(sample, tmp_path):
+    db, scratch = sample
+    raw = b"synthetic HWPX original bytes; package parsing is tested separately"
+    reference = OriginalStore(db).save(raw, "hwpx", url="https://example.org/guide.hwpx")
+    Archive(db).save_capture({"url": "https://example.org/guide.hwpx", "title": "입학 자료",
+                              "markdown": "2027학년도 수시", "engine": "hwpx", "original": reference}, fetched_at=1)
+    output, _ = _export(sample, tmp_path)
+    destination = tmp_path / "hwpx-restored"
+    bundle.stage_bundle(output, "a test password", destination, scratch_root=scratch, min_free_bytes=0)
+    restored = Archive(destination / "archive.db").get("https://example.org/guide.hwpx", 10**12)
+    assert restored["original"] == reference
+    assert OriginalStore(destination / "archive.db").read(restored["original"]) == raw
+
+
 @pytest.mark.parametrize("damage", ["password", "header", "payload", "tag", "truncated"])
 def test_authentication_failure_is_generic_and_leaves_no_plaintext(sample, tmp_path, damage):
     output, _ = _export(sample, tmp_path)
