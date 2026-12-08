@@ -1146,6 +1146,12 @@ class CrawlerService:
         Lexical diagnostics do not verify meaning or truth: read the returned
         sections and sources, check their fit to the user's intent before citing,
         and honor caller_handoff. No automatic retry drops contextual terms.
+        unverified_excerpts are lexical-gap fragments, separate from related
+        sections. Do not cite them before reading and checking their meaning.
+        Inspect caller_handoff suggested_next_tools, unread_candidates_count and
+        unverified_excerpts_count. Follow a known URL with scrape_url or urls,
+        explore a site with map_docs/query_docs, or continue saved text with
+        read_archive. Use the full tool catalogue when another path fits better.
         Discovery queries above 500 characters after folding whitespace return
         needs_query_refinement without a provider request. Known URL/scoped reads
         keep the 2000-character query limit; refine long discovery queries explicitly.
@@ -1765,6 +1771,10 @@ class CrawlerService:
         meanings, and must_include for concepts essential in the fetched body.
         Lexical diagnostics do not verify meaning or truth. Read the returned
         sections and sources, check their fit before citing, and honor caller_handoff.
+        If a research_web result includes unverified_excerpts, they are separate
+        lexical-gap fragments, not verified related sections. Read and check them
+        before citing; use scrape_url for a known URL, map_docs/query_docs within
+        a site, or read_archive for saved text as the next tool requires.
         Scoped queries keep the 2000-character limit; never silently drop context.
         site is only a registered map_docs() profile id; research_web sources selects
         discovery providers such as met. No external model API is called.

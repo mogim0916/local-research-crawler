@@ -17,7 +17,8 @@ from urllib.parse import urlsplit, urlunsplit
 from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, ADMISSION_QUERY_ALIASES
 from .document_types import document_suffix
 from .query_intent import (build_query_plan, rank_web_candidates,
-                           evaluate_document_alignment, intent_diagnostics)
+                           evaluate_document_alignment, intent_diagnostics,
+                           select_candidates_for_read, build_unverified_excerpt)
 from .discovery import CATEGORY_SOURCES, normalize_domains
 from .heritage_api import MetCollection
 from .extraction import ExtractionError, _check_interstitial, extract_html_page
@@ -193,11 +194,19 @@ def _provider_summary(name, result):
 def _bounded(result):
     """Retain a passage together with its exact page quality and provenance."""
     result["limits"]["pages_returned"] = len(result["pages"])
+    result["limits"]["unverified_excerpts_total"] = len(result.get("unverified_excerpts", []))
+    result["limits"]["unverified_excerpts_returned"] = len(result.get("unverified_excerpts", []))
+    result["intent_diagnostics"]["caller_handoff"]["unverified_excerpts_count"] = len(result.get("unverified_excerpts", []))
     while _size(result) > RESPONSE_BYTES:
         result["truncated"] = True
         result["status"] = "partial"
         if "response_byte_limit" not in result["warnings"]:
             result["warnings"].append("response_byte_limit")
+        if result.get("unverified_excerpts"):
+            result["unverified_excerpts"].pop()
+            result["limits"]["unverified_excerpts_returned"] = len(result["unverified_excerpts"])
+            result["intent_diagnostics"]["caller_handoff"]["unverified_excerpts_count"] = len(result["unverified_excerpts"])
+            continue
         if result["candidates"]:
             result["candidates"].pop()
             continue
@@ -272,6 +281,22 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         root_url = _url(root_url)
     original_query, query = query, query.strip()
     started = time.monotonic()
+    deadline = started + TOTAL_SECONDS
+    # Leave a small, disclosed part of the same budget for analyzing already
+    # completed captures after a later target stalls. No extra time is added.
+    analysis_reserve = min(2.0, TOTAL_SECONDS * .2)
+    discovery_timeout = TOTAL_SECONDS - analysis_reserve
+
+    async def cpu(function, *args, **kwargs):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        # These workers only analyze captured strings. They perform no network,
+        # archive writes or callbacks into service state. Cancellation does not
+        # forcibly stop Python threads; section loops also check the deadline.
+        async with asyncio.timeout(remaining):
+            return await asyncio.to_thread(function, *args, **kwargs)
+
     registry = service.devdocs.registry
     budget = ResearchBudget(service.fetcher, registry, service.settings.max_download_bytes)
     providers, candidates, records, failed, warnings = [], [], [], [], []
@@ -303,9 +328,11 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         raise ValueError("A requested URL is outside the site scope.")
     mode = "direct_urls" if direct is not None else "scoped_site" if scope_args else "web_discovery"
     needs_refinement = mode == "web_discovery" and plan.provider_query_too_long
+    attempts = 0
 
     async def read_candidate(row):
         url = row["url"]
+        row["read_attempted"] = True
         policy = _policy(url, registry)
         if policy:
             failed.append({"url": url, "status": "metadata_only", "stage": "policy", "profile": policy["id"]})
@@ -330,7 +357,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         records.append({"page": page, "requested_url": url, "cached": state == "cached"})
 
     try:
-        async with asyncio.timeout(TOTAL_SECONDS):
+        async with asyncio.timeout(discovery_timeout):
             if needs_refinement:
                 providers = [{"name": source, "status": "requires_query_refinement", "returned": 0,
                     "error_code": "provider_query_limit", "max_query_chars": 500,
@@ -377,13 +404,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             seen = set()
             candidates = [row for row in candidates if _host_allowed(row["url"], requested)
                           and not (row["url"] in seen or seen.add(row["url"]))]
-            if direct is None and not (entry or {}).get("access_policy") == "metadata_only":
+            ranked = direct is None and not (entry or {}).get("access_policy") == "metadata_only"
+            if ranked:
                 candidates, _ = rank_web_candidates(candidates, plan)
-                targets = [row for row in candidates if row["intent_alignment"]["eligible"]]
-            else:
-                targets = candidates
             preliminary = intent_diagnostics(plan, candidates, [])
             page_limit = min(max_pages, 2) if preliminary["clarification_needed"] else max_pages
+            targets = candidates
             # Avoid spending the small bare-query sample on one host alone.
             if preliminary["clarification_needed"] and direct is None:
                 unique, repeated, hosts = [], [], set()
@@ -392,20 +418,31 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                     (repeated if host in hosts else unique).append(row)
                     hosts.add(host)
                 targets = unique + repeated
-            attempts = 0
+            elif ranked and mode == "web_discovery":
+                targets = select_candidates_for_read(candidates, page_limit)
+            selected_ids = {id(row) for row in targets[:page_limit]}
+            for index, row in enumerate(candidates):
+                row.setdefault("provider_rank", index)
+                row.setdefault("selection_reason", "selected_hybrid" if id(row) in selected_ids else "not_read_page_limit")
             for row in targets[:page_limit]:
                 await read_candidate(row)
                 attempts += 1
-            if len(targets) > attempts and attempts >= page_limit:
+            if len(candidates) > attempts and attempts >= page_limit:
                 budget.limits.append("page_selection_limit")
     except TimeoutError:
         budget.limits.append("total_timeout")
 
-    pages, loaded, rejected, alignments = [], [], [], []
+    pages, loaded, rejected, alignments, unverified = [], [], [], [], []
+    precomputed = {}
     for record in records:
         page = record["page"]
-        alignment = evaluate_document_alignment(page, plan)
-        alignments.append({"url": page["url"], **alignment})
+        captured_hash = _sha(page["markdown"])
+        try:
+            alignment = await cpu(evaluate_document_alignment, page, plan)
+        except TimeoutError:
+            budget.limits.append("total_timeout")
+            failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
+            break
         should_save = save_to_archive and (alignment["eligible"]
             and alignment.get("support_level") in {"strong", "moderate"} or direct is not None)
         saved = bool(save_to_archive and record["cached"])
@@ -418,6 +455,24 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                     fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp(), headers=response.headers)
             page = service._save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
             saved = True
+        if _sha(page["markdown"]) != captured_hash:
+            try:
+                alignment = await cpu(evaluate_document_alignment, page, plan)
+            except TimeoutError:
+                budget.limits.append("total_timeout")
+                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "merged_alignment"})
+                break
+        alignments.append({"url": page["url"], **alignment})
+        precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
+        excerpt = None
+        if len(unverified) < 2:
+            try:
+                excerpt = await cpu(build_unverified_excerpt, page, alignment, plan, archive_saved=saved)
+            except TimeoutError:
+                budget.limits.append("total_timeout")
+                excerpt = None
+            if excerpt:
+                unverified.append(excerpt)
         if not alignment["eligible"]:
             rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
                 "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
@@ -443,10 +498,21 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 projected[key] = copy.deepcopy(page[key])
         if meta.get("legacy_cache"):
             projected["legacy_cache"] = True
+        if excerpt:
+            for key in ("evidence_kind", "full_text", "quality", "warnings", "coverage", "representation"):
+                if key in projected:
+                    excerpt[key] = copy.deepcopy(projected[key])
         pages.append(projected)
-    chosen = reader.select_sections(loaded, query, max_sections=max_sections,
-        max_chars_per_section=max_chars_per_section, plan=plan,
-        admission_alias=bool((entry or {}).get("kind") == "admissions" and "모집요강" in plan.core_terms))
+    try:
+        chosen = await cpu(reader.select_sections, loaded, query, max_sections=max_sections,
+            max_chars_per_section=max_chars_per_section, plan=plan,
+            admission_alias=bool((entry or {}).get("kind") == "admissions" and "모집요강" in plan.core_terms),
+            precomputed_alignments=precomputed, deadline=deadline)
+    except TimeoutError:
+        budget.limits.append("total_timeout")
+        chosen = {"sections": [], "continue": None, "warnings": ["total_timeout"]}
+    if "total_timeout" in chosen["warnings"]:
+        budget.limits.append("total_timeout")
     warnings.extend(chosen["warnings"])
     sections = chosen["sections"]
     by_url = {page["url"]: page for page in pages}
@@ -457,6 +523,13 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if page["archive_saved"]:
             section["read_archive_hint"] = {"url": page["url"], "offset": section["char_range"][1]}
     diagnostics = intent_diagnostics(plan, candidates, alignments)
+    unread = sum(not row.get("read_attempted", False) for row in candidates)
+    handoff = diagnostics["caller_handoff"]
+    handoff.update(unread_candidates_count=unread, unverified_excerpts_count=len(unverified),
+        suggested_next_tools=list(dict.fromkeys([
+            *(["scrape_url", "research_web"] if unread or unverified else []),
+            *(["map_docs", "query_docs"] if scope_args else []),
+            *(["read_archive"] if any(page["archive_saved"] for page in pages) else [])])))
     if needs_refinement:
         diagnostics["query_refinement_required"] = True
         diagnostics["caller_handoff"]["reasons"].append("provider_query_limit")
@@ -472,7 +545,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         row["url"] == item["url"] and row["status"] == item["status"] for item in recovered)]
     failed_urls = list({(row["url"], row["status"]): row for row in [*unresolved, *failed]}.values())
     limited = bool(failed_urls or budget.limits or rejected or diagnostics["clarification_needed"]
-                   or any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
+                   or direct is None and any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
                    or any(page.get("full_text") is False for page in pages))
     status = "ok" if sections else "no_relevant_sections" if pages else "fetch_failed"
     accepted_pages = [page for page in pages if page["intent_alignment"]["eligible"]]
@@ -491,6 +564,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             status = "no_aligned_candidates" if direct is None else "metadata_only"
     if not sections and rejected and direct is None:
         status = "no_aligned_candidates"
+    if "total_timeout" in budget.limits and records:
+        status = "partial"
     if needs_refinement:
         status = "needs_query_refinement"
     times = [page["retrieved_at"] for page in pages]
@@ -500,18 +575,22 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             "language_hint": language, "automatic_translation": False, "scope": scope,
             "ranking": "Bounded lexical/phrase/structural alignment and cross-document section ranking; not semantic truth verification."},
         "intent_diagnostics": diagnostics, "rejected_pages": rejected,
-        "pages": pages, "sections": sections, "failed_urls": failed_urls,
+        "pages": pages, "sections": sections, "unverified_excerpts": unverified, "failed_urls": failed_urls,
         "candidates": candidates[:10] if include_candidates else [],
         "discovery": {"providers": providers, "search_payload_bytes_metered": False,
                       "recovered_scope_checks": recovered,
                       "note": "DDGS/SearXNG internal search traffic and robots reads are outside the target/API byte count."},
         "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
         "limits": {"max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES,
+            "candidate_reads": attempts,
+            "pages_read": len(records), "pages_accepted": len(accepted_pages),
             "max_download_bytes": DOWNLOAD_BYTES, "downloaded_bytes": budget.received,
             "download_charge_bytes": budget.charged, "logical_fetch_calls": budget.calls,
             "failed_urls_total": len(failed_urls), "rejected_pages_total": len(rejected),
             "recovered_scope_checks_total": len(recovered),
             "max_logical_fetch_calls": MAX_REQUESTS, "timeout_seconds": TOTAL_SECONDS,
+            "discovery_timeout_seconds": discovery_timeout, "analysis_reserve_seconds": analysis_reserve,
+            "timeout_scope": "network and cooperative analysis deadline; an in-flight string operation may finish afterwards",
             "elapsed_seconds": round(time.monotonic() - started, 3), "limits_reached": list(dict.fromkeys(budget.limits))},
         "truncated": bool(budget.limits), "warnings": list(dict.fromkeys(warnings))}
     if chosen["continue"]:

@@ -17,6 +17,12 @@ _BREAK = re.compile(
     r"[!?\n。;,]|(?<!\d)\.|\.(?!\d)"
 )
 _INLINE_CODE = re.compile(r"`[^`\n]{0,398}`")
+# Necessary triggers for every detailed construction below; this is deliberately
+# broader than a denial match. Ordinary clauses skip masking and detailed scans.
+_DENIAL_TRIGGER = re.compile(
+    r"않|아니|아닌|아닙|없|달리|구별|구분|말고|"
+    r"\b(?:not|never|unlike|rather|instead|distinct|opposed|outside|no)\b|n['’]t\b"
+)
 _KO_NON_COVERAGE = re.compile(
     r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
     r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않"
@@ -137,6 +143,8 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
     """
     result: list[tuple[int, int, str]] = []
     for offset, original in _clauses(normalized_text):
+        if not _DENIAL_TRIGGER.search(original):
+            continue
         text = _INLINE_CODE.sub(lambda match: " " * len(match.group()), original)
         local: set[tuple[int, int, str]] = set()
         for pattern, kind in (

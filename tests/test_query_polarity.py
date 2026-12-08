@@ -5,6 +5,7 @@ import unicodedata
 
 import pytest
 
+import local_crawler.query_polarity as query_polarity
 from local_crawler.query_polarity import MAX_CLAUSE_CHARS, MAX_DENIED_SPANS, denied_spans
 
 
@@ -165,3 +166,66 @@ def test_long_delimiter_free_text_scans_in_bounded_time():
     start = time.monotonic()
     assert denied_spans(text) == []
     assert time.monotonic() - start < 20
+
+
+def test_triggerless_clauses_skip_masking_and_detailed_scans(monkeypatch):
+    class UnexpectedScan:
+        def sub(self, *args):
+            raise AssertionError("ordinary clause reached inline-code masking")
+
+        def finditer(self, *args):
+            raise AssertionError("ordinary clause reached a detailed denial scan")
+
+    for name in ("_INLINE_CODE", "_KO_NON_COVERAGE", "_KO_MEANING", "_KO_NOT_DOCUMENT",
+                 "_KO_ABSENCE", "_KO_PIVOT", "_EN_NON_COVERAGE", "_EN_CONTRAST"):
+        monkeypatch.setattr(query_polarity, name, UnexpectedScan())
+    text = "가상 기록에는 오후의 풍경을 차분하게 적었습니다. the archive presents several chapters."
+    assert denied_spans(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "이 문서는 개념 b를 다루지 않습니다.",
+    "개념 b 자료는 이 안내에 포함되어 있지 않습니다.",
+    "개념 a는 개념 b를 뜻하지 않습니다.",
+    "개념 b를 다루는 글이 아니에요.",
+    "개념 b를 다루는 글이 아닙니다.",
+    "개념 b 설명이 없습니다.",
+    "개념 a는 개념 b가 아니라 개념 c입니다.",
+    "개념 a는 개념 b가 아닌 개념 c입니다.",
+    "개념 a는 개념 b와 달리 작동합니다.",
+    "개념 a는 개념 b와 구별됩니다.",
+    "개념 a는 개념 b와 구분됩니다.",
+    "개념 b 말고 개념 c를 살핍니다.",
+    "this does not cover concept b.",
+    "this doesn't cover concept b.",
+    "this doesn’t cover concept b.",
+    "we do not discuss concept b.",
+    "we don't discuss concept b.",
+    "we don’t discuss concept b.",
+    "this will not explain concept b.",
+    "this won't explain concept b.",
+    "this won’t explain concept b.",
+    "we never teach concept b.",
+    "this is not about concept b.",
+    "this is outside the scope of concept b.",
+    "this is outside scope of concept b.",
+    "there is no coverage of concept b.",
+    "concept a is not a worker union.",
+    "concept a is not an institution.",
+    "concept a is not the institution.",
+    "unlike concept b, concept a remains useful.",
+    "we use concept a rather than concept b.",
+    "we use concept a instead of concept b.",
+    "concept a is distinct from concept b.",
+    "concept a as opposed to concept b remains useful.",
+])
+def test_trigger_guard_preserves_each_supported_construction(text, monkeypatch):
+    observed = denied_spans(text)
+    assert observed
+
+    class AlwaysScan:
+        def search(self, text):
+            return True
+
+    monkeypatch.setattr(query_polarity, "_DENIAL_TRIGGER", AlwaysScan())
+    assert denied_spans(text) == observed

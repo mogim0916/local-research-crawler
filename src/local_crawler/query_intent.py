@@ -5,7 +5,9 @@ mentions are local lexical heuristics, not a linguistic safety guarantee.
 """
 
 from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from functools import cached_property, lru_cache
 import copy
 from itertools import islice
 import math
@@ -198,6 +200,7 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
         tuple(term_aliases.items()), tuple(profile), whitespace_folded, len(provider) > 500)
 
 
+@lru_cache(maxsize=1024)
 def _pattern(term):
     term = _normalized(term)
     if term in {"1m", "1000000", "1,000,000", "1 million"}:
@@ -212,9 +215,9 @@ def _forms(term, plan):
     return dict(plan._term_aliases).get(_normalized(term), (_normalized(term),)) if plan else (_normalized(term),)
 
 
-def _match_spans(text, term, plan=None, *, limit=32):
+def _match_spans(text, term, plan=None, *, limit=32, normalized=False):
     """Shared bounded positions in NFC/casefold text; never source offsets."""
-    normalized, found = _normalized(text), set()
+    normalized, found = text if normalized else _normalized(text), set()
     parts = term.split()
     if len(parts) > 1:
         options = ["(?:" + "|".join(re.escape(form) for form in _forms(part, plan)) + ")" for part in parts]
@@ -236,7 +239,8 @@ def _contains(text, term, plan=None):
 
 
 def _matched(text, terms, plan=None):
-    return [term for term in terms if _contains(text, term, plan)]
+    text = _normalized(text)
+    return [term for term in terms if _match_spans(text, term, plan, limit=1, normalized=True)]
 
 
 def _comparison_query(plan):
@@ -244,36 +248,80 @@ def _comparison_query(plan):
                           _normalized(plan.raw_query)))
 
 
+class PreparedText:
+    """Request-local normalized index with sparse denial/heading coordinates.
+
+    No global text cache and no replacement of the preserved source. Positive
+    masking is lazy; support checks need neither a prose nor a denied copy.
+    """
+    def __init__(self, text):
+        self.normalized = _normalized(text)
+        observations = denied_spans(self.normalized)
+        self.ranges = []
+        for left, right, _ in observations:
+            if self.ranges and left <= self.ranges[-1][1]:
+                self.ranges[-1] = (self.ranges[-1][0], max(right, self.ranges[-1][1]))
+            else:
+                self.ranges.append((left, right))
+        self._ends = [right for _, right in self.ranges]
+        self.headings = [(match.start(), match.end()) for match in re.finditer(r"(?m)^ {0,3}\#{1,6}[^\n]*", self.normalized)]
+        self._heading_starts = [left for left, _ in self.headings]
+        self.complete = len(observations) < MAX_DENIED_SPANS
+
+    def denied(self, start, end):
+        index = bisect_right(self._ends, start)
+        return index < len(self.ranges) and self.ranges[index][0] < end
+
+    def heading(self, start, end):
+        index = bisect_left(self._heading_starts, end) - 1
+        return index >= 0 and self.headings[index][1] > start
+
+    @cached_property
+    def positive(self):
+        if not self.ranges:
+            return self.normalized
+        fragments, cursor = [], 0
+        for left, right in self.ranges:
+            fragments.extend((self.normalized[cursor:left], " " * (right - left)))
+            cursor = right
+        fragments.append(self.normalized[cursor:])
+        return "".join(fragments)
+
+    @cached_property
+    def prose_positive(self):
+        if not self.headings:
+            return self.positive
+        return re.sub(r"(?m)^ {0,3}\#{1,6}[^\n]*", lambda match: " " * len(match.group()), self.positive)
+
+    @cached_property
+    def denied_text(self):
+        return "\n\x00\n".join(self.normalized[left:right] for left, right in self.ranges)
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
 def _polarity_view(text):
-    """Index views only: exact caller text and returned ranges are untouched."""
-    normalized = _normalized(text)
-    observations = denied_spans(normalized)
-    ranges = []
-    for left, right, _ in observations:
-        if ranges and left <= ranges[-1][1]:
-            ranges[-1] = (ranges[-1][0], max(right, ranges[-1][1]))
-        else:
-            ranges.append((left, right))
-    positive, negative, cursor = [], [], 0
-    for left, right in ranges:
-        positive.extend((normalized[cursor:left], " " * (right - left)))
-        negative.append(normalized[left:right])
-        cursor = right
-    positive.append(normalized[cursor:])
-    view = "".join(positive)
-    # A title/heading mentioning a homonym must not erase a prose denial of
-    # the requested sense. Headings can still supply context absent a denial.
-    prose = re.sub(r"(?m)^ {0,3}\#{1,6}[^\n]*", lambda match: " " * len(match.group()), view)
-    return {"positive": view, "prose": prose, "denied": "\n\x00\n".join(negative),
-            "ranges": ranges, "complete": len(observations) < MAX_DENIED_SPANS}
+    return text if isinstance(text, PreparedText) else PreparedText(text)
 
 
 def _support(view, terms, plan):
-    affirmative = _matched(view["positive"], terms, plan)
-    prose = _matched(view["prose"], terms, plan)
-    denied = _matched(view["denied"], terms, plan) if view["ranges"] else []
-    denied_only = [term for term in denied if term not in prose]
-    positive = [term for term in affirmative if term not in denied_only]
+    positive, denied_only = [], []
+    for term in terms:
+        spans = _match_spans(view.normalized, term, plan, normalized=True)
+        affirmative = [span for span in spans if not view.denied(*span)]
+        # A homonym heading alone cannot cancel a prose topic denial.
+        if any(not view.heading(*span) for span in affirmative):
+            positive.append(term)
+        elif view.ranges and _match_spans(view.denied_text, term, plan, limit=1, normalized=True):
+            # A capped positional sample must not hide a later affirmative
+            # definition after many denials or repeated headings.
+            if _match_spans(view.prose_positive, term, plan, limit=1, normalized=True):
+                positive.append(term)
+            else:
+                denied_only.append(term)
+        elif affirmative:
+            positive.append(term)
     return positive, denied_only
 
 
@@ -309,12 +357,14 @@ def _enough(matched, plan):
 
 
 def _phrase(text, plan):
-    return any(_contains(text, phrase, plan) for phrase in plan.core_phrases)
+    text = _normalized(text)
+    return any(_match_spans(text, phrase, plan, limit=1, normalized=True) for phrase in plan.core_phrases)
 
 
 def _near(text, terms, plan=None):
+    text = _normalized(text)
     positions = sorted((start, index) for index, term in enumerate(terms)
-                       for start, _ in _match_spans(text, term, plan))
+                       for start, _ in _match_spans(text, term, plan, normalized=True))
     counts, left = {}, 0
     for position, index in positions:
         counts[index] = counts.get(index, 0) + 1
@@ -334,7 +384,7 @@ def _exclusions(text, plan, view=None):
     positive = _support(view, (*plan.core_terms, *plan.context_terms), plan)[0]
     protected, active = 0, 0
     for term in plan.exclude_terms:
-        for start, end in _match_spans(_normalized(text), term, plan):
+        for start, end in _match_spans(view.normalized, term, plan, normalized=True):
             # Only a syntactically denied/comparative object is protected.
             # Ordinary 'other exercises'/'do not arch your back' is unrelated.
             if positive and any(left <= start and end <= right for left, right in view["ranges"]):
@@ -395,22 +445,94 @@ def rank_web_candidates(entries, plan):
     total = sum(weights.values()) or 1
     for _, row, view, matched, denied, context, active, contrast, title_hits in rows:
         coverage = sum(weights[term] for term in matched) / total
-        score = 3 * _phrase(view["positive"], plan) + 2.5 * coverage
+        phrase = _phrase(view["positive"], plan)
+        score = 1.2 * phrase + 2.5 * coverage
         score += 1.2 * sum(weights[term] for term in title_hits) / total
         score += .8 * len(context) / max(1, len(plan.context_terms))
         score += 1.2 * sum(_contains(view["positive"], term, plan) for term in plan.must_include) / max(1, len(plan.must_include))
         score -= .6 * len(denied) + .8 * active
         missing = [term for term in plan.core_terms if term not in matched]
+        strong = not denied and not active and len(plan.core_terms) >= 2 and (
+            len(matched) == len(plan.core_terms) or len(plan.core_terms) >= 3 and coverage >= .6 or phrase)
+        row["meta_tier"] = "demoted_meta" if active or denied and len(denied) >= max(1, len(matched)) else (
+            "strong_meta" if strong else "neutral_meta")
         row["intent_alignment"] = {"score": round(score, 4), "eligible": True,
             "reason": "unread_metadata_soft_rank", "matched_terms": matched, "missing_terms": missing,
             "missing_must_include": [term for term in plan.must_include if not _contains(view["positive"], term, plan)],
             "denied_only_terms": denied, "contrastive_mention": contrast,
             "metadata_is_body_evidence": False, "deprioritized_partial": bool(missing)}
+    has_strong = any(row[1]["meta_tier"] == "strong_meta" for row in rows)
+    for index, row, _, matched, _, _, _, _, _ in rows:
+        if (has_strong and len(plan.core_terms) == 2 and len(matched) == 1
+                and len(str(row.get("snippet") or row.get("description") or "")) >= 60):
+            row["meta_tier"] = "demoted_meta"
+        row["provider_rank"] = index
+        row["intent_alignment"]["provider_prior"] = round(.8 / (1 + .5 * index), 4)
+        row["intent_alignment"]["score"] = round(row["intent_alignment"]["score"] + .8 / (1 + .5 * index), 4)
     ordered = sorted(rows, key=lambda item: (-item[1]["intent_alignment"]["score"], item[0]))
     summary = {"total": len(rows), "eligible": len(rows), "probes": 0, "deferred_probes": 0,
         "skipped_partial_term": 0, "skipped_missing_must": 0, "skipped_excluded_intent": 0,
         "deprioritized_partial_term": sum(bool(row[1]["intent_alignment"]["missing_terms"]) for row in rows)}
     return [item[1] for item in ordered], summary
+
+
+def select_candidates_for_read(candidates, max_pages):
+    """Share the existing read slots between provider order and intent leads.
+
+    Metadata never certifies a body. No extra read slots or hidden retries are
+    introduced; every unselected lead remains actionable to the caller.
+    """
+    if type(max_pages) is not int or max_pages < 1:
+        raise ValueError("max_pages must be a positive integer.")
+    rows = list(candidates)
+    provider = sorted(rows, key=lambda row: row["provider_rank"])
+    for row in rows:
+        row["selection_reason"] = "not_read_demoted_metadata" if row["meta_tier"] == "demoted_meta" else "not_read_page_limit"
+    if not provider:
+        return []
+    def score(row):
+        return row.get("intent_alignment", {}).get("score", 0)
+    strong = sorted((row for row in rows if row["meta_tier"] == "strong_meta"), key=score, reverse=True)
+    ordinary = [row for row in provider if row["meta_tier"] != "demoted_meta"]
+    head = provider[0]
+    better = strong[0] if strong else ordinary[0] if ordinary else head
+    intent_first = (head["meta_tier"] == "demoted_meta" and better is not head
+                    or strong and strong[0] is not head and score(strong[0]) - score(head) >= 1.8)
+    first = better if intent_first else head
+    selected = [first]
+    first["selection_reason"] = "selected_intent_top" if intent_first else "selected_provider_guard"
+    if max_pages >= 2:
+        remaining = [row for row in ordinary if row is not first]
+        alternatives = [row for row in strong if row is not first]
+        second = alternatives[0] if first is head and alternatives else remaining[0] if remaining else None
+        if second is not None:
+            selected.append(second)
+            second["selection_reason"] = "selected_intent_top" if first is head and alternatives else "selected_provider_guard"
+    rest = sorted((row for row in rows if not any(row is picked for picked in selected)),
+                  key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
+    for row in rest[:max(0, max_pages - len(selected))]:
+        row["selection_reason"] = "selected_hybrid"
+        selected.append(row)
+    return selected
+
+
+def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False):
+    """Expose a lexical gap for a separate source-reading decision, not citation."""
+    if alignment.get("reason") not in {"partial_term_only", "metadata_only_match"}:
+        return None
+    text = str(page.get("markdown") or "")
+    if not text:
+        return None
+    position = first_query_match_position(text, plan)
+    start = max(0, (position or 0) - 200)
+    end = min(len(text), start + 1200)
+    return {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
+        "char_range": [start, end], "content_sha256": page["devdocs"]["content_sha256"],
+        "raw_sha256": page["devdocs"].get("raw_sha256"), "reason": alignment["reason"],
+        "support_level": "unverified_lexical_gap", "semantic_truth_verified": False,
+        "matched_terms": alignment["matched_terms"], "missing_terms": alignment["missing_terms"],
+        "archive_saved": archive_saved, "verification_warning": "Not an aligned passage. Read the source and verify the intended meaning before citing.",
+        "escalation_hint": {"tool": "scrape_url", "url": page["url"]}}
 
 
 def evaluate_document_alignment(page, plan):

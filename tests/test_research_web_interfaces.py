@@ -265,6 +265,67 @@ async def test_real_cached_reader_returns_exact_sections_over_rest_and_mcp(setti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_actual_unverified_excerpt_rest_and_mcp_preserves_fidelity_and_archive_status(settings, monkeypatch, saved):
+    from local_crawler.network import FetchResult
+
+    markdown = "# Field notes\n\nElden is a label in these workshop notes. The notes describe pigments, tools and surface preparation.\n"
+    digest = hashlib.sha256(markdown.encode()).hexdigest()
+
+    class MarkdownFetcher(NoNetwork):
+        calls = 0
+
+        async def fetch(self, url, **kwargs):
+            self.calls += 1
+            assert not saved, "The saved source should be read from its authored cache"
+            return FetchResult(url, markdown.encode(), "text/markdown", 200, {})
+
+    fetcher = MarkdownFetcher()
+    service = CrawlerService(settings, fetcher=fetcher)
+    if saved:
+        service.archive.save({"url": URL, "final_url": URL, "title": "Field notes", "markdown": markdown,
+            "engine": "synthetic-interface-fixture", "warnings": [], "resources": [], "quality": {"body_usable": True},
+            "devdocs": {"representation": "markdown-original", "retrieved_at": datetime.now(UTC).isoformat(),
+                        "content_sha256": digest, "raw_sha256": digest, "anchors": {},
+                        "version_label": {"kind": "unknown", "value": None, "alias": False}}})
+    baseline = service.archive.get(URL, 3600)
+    writes = []
+
+    def forbidden_write(*args, **kwargs):
+        writes.append(True)
+        raise AssertionError("No new capture or original should be saved in this fixture")
+
+    monkeypatch.setattr(service.archive, "save", forbidden_write)
+    monkeypatch.setattr(service, "_save_capture", forbidden_write)
+    monkeypatch.setattr(service.originals, "save", forbidden_write)
+    args = {"query": "Elden Ring", "urls": [URL], "save_to_archive": saved}
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            response = client.post("/api/web/research", json=args, headers=AUTH)
+            assert response.status_code == 200, response.text
+            rest_data = response.json()
+        async with Client(server.build_mcp(service)) as client:
+            result = await client.call_tool("research_web", args)
+        for found in (rest_data, result.data):
+            assert found["sections"] == []
+            assert len(found["unverified_excerpts"]) == 1
+            excerpt = found["unverified_excerpts"][0]
+            assert excerpt["reason"] in {"partial_term_only", "metadata_only_match"}
+            assert excerpt["support_level"] == "unverified_lexical_gap"
+            assert excerpt["semantic_truth_verified"] is False
+            assert excerpt["url"] == URL and excerpt["content_sha256"] == digest
+            assert markdown[slice(*excerpt["char_range"])] == excerpt["text"]
+            assert len(excerpt["text"]) <= 1200
+            assert excerpt["archive_saved"] is found["pages"][0]["archive_saved"] is saved
+            handoff = found["intent_diagnostics"]["caller_handoff"]
+            assert handoff["verification_required"] is True and handoff["unverified_excerpts_count"] == 1
+        assert not writes and service.archive.get(URL, 3600) == baseline
+        assert fetcher.calls == (0 if saved else 2)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [{"max_pages": True}, {"max_pages": "3"}, {"max_pages": 6},
                                      {"ttl_hours": False}, {"save_to_archive": "false"}])
 async def test_mcp_research_rejects_coerced_bounds_before_dispatch(settings, monkeypatch, invalid):
@@ -399,7 +460,9 @@ async def test_instructions_start_with_general_research_and_preserve_reading_lim
                      "optional and off by default", "CRAWLER_BROWSER", "Never strip context down to a bare homonym",
                      "clarification_needed", "no_aligned_candidates", "never site='met'", "positive topic clues",
                      "unwanted meanings", "Read returned sections and sources", "before citing", "caller_handoff",
-                     "needs_query_refinement", "no provider request was attempted"):
+                     "needs_query_refinement", "no provider request was attempted", "unverified_excerpts",
+                     "suggested_next_tools", "unread_candidates_count", "unverified_excerpts_count",
+                     "map_docs/query_docs", "read_archive", "full tool catalogue"):
             assert text in instructions
         async with Client(server.build_mcp(service)) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
@@ -408,6 +471,7 @@ async def test_instructions_start_with_general_research_and_preserve_reading_lim
                 assert "positive topic clues" in description and "unwanted meanings" in description
                 assert "Lexical diagnostics do not verify meaning or truth" in description
                 assert "before citing" in description and "caller_handoff" in description
+                assert "unverified_excerpts" in description and "lexical-gap fragments" in description
                 props = tools[name].inputSchema["properties"]
                 assert "positive topic clues" in props["context"]["description"].lower()
                 assert "fetched source body" in props["must_include"]["description"]
@@ -492,6 +556,27 @@ assert.ok(!refinementNotices.includes("needs_query_refinement"));assert.ok(!refi
 assert.ok(refinement.map(e=>e.textContent||"").join("\n").includes(malicious));
 context.render({status:"ok",sections:[],intent_diagnostics:{caller_handoff:{verification_required:true}}},"query_docs",{});
 assert.ok(flatten(el("results")).some(e=>String(e.textContent||"").includes("자동 진단만으로 의미를 확인한 것은 아니에요")));
+const digest="a".repeat(64);
+context.render({status:"partial",query:"Elden Ring",sections:[{text:"CONFIRMED_SOURCE_SECTION",url:"https://culture.example/related"}],
+ unverified_excerpts:[
+  {url:"https://culture.example/unsaved",title:malicious,text:"UNVERIFIED_UNSAVED "+malicious,char_range:[0,33],content_sha256:digest,archive_saved:false,reason:"partial_term_only",support_level:"unverified_lexical_gap",semantic_truth_verified:false},
+  {url:"https://culture.example/saved",title:"Saved source fragment",text:"UNVERIFIED_SAVED",char_range:[20,40],content_sha256:digest,archive_saved:true,reason:"metadata_only_match",support_level:"unverified_lexical_gap",semantic_truth_verified:false},
+  {url:"https://culture.example/hard-conflict",text:"HARD_CONFLICT_SHOULD_NOT_RENDER",reason:"topical_denial_conflict",archive_saved:false}],
+ intent_diagnostics:{caller_handoff:{verification_required:true,unread_candidates_count:3,unverified_excerpts_count:2,suggested_next_tools:["scrape_url","query_docs","read_archive"]}}},"research_web",{query:"Elden Ring"});
+const tree=flatten(el("results"));const fragmentBox=tree.find(e=>e.className==="unverified-excerpts");
+assert.ok(fragmentBox);assert.equal(fragmentBox.open,undefined);const fragments=flatten(fragmentBox);const fragmentText=fragments.map(e=>e.textContent||"").join("\n");
+assert.ok(fragmentText.includes("어휘 근거 미확인"));assert.ok(fragmentText.includes("추가로 확인하기 전에는 인용하지 마세요"));
+assert.ok(fragmentText.includes("이번에 읽은 원문은 보관함에 저장하지 않았어요"));assert.ok(fragmentText.includes("보관함에 저장된 자료예요"));
+assert.ok(fragmentText.includes(malicious));assert.ok(fragmentText.includes(digest));assert.ok(fragmentText.includes('"char_range"'));assert.ok(fragmentText.includes('"archive_saved": true'));
+assert.ok(!fragmentText.includes("HARD_CONFLICT_SHOULD_NOT_RENDER"));assert.ok(!fragmentText.includes("CONFIRMED_SOURCE_SECTION"));
+assert.ok(!fragments.some(e=>String(e.className||"").includes("section-card")));assert.ok(!fragments.some(e=>String(e.textContent||"").includes("인용 내보내기")));
+const savedCard=fragmentBox.children.find(e=>e.tag==="article"&&flatten(e).some(c=>c.textContent==="Saved source fragment"));
+const follow=flatten(savedCard).find(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기");follow.handlers.click();
+assert.equal(calls.at(-1).op,"read_archive");assert.equal(calls.at(-1).args.url,"https://culture.example/saved");assert.equal(calls.at(-1).args.offset,40);
+const read=fragments.find(e=>e.tag==="button"&&e.textContent==="원문 더 읽고 확인");read.handlers.click();assert.equal(calls.at(-1).op,"scrape_url");
+const deepen=fragments.find(e=>e.tag==="button"&&e.textContent==="이 사이트에서 더 찾기");deepen.handlers.click();assert.equal(calls.at(-1).op,"query_docs");assert.equal(calls.at(-1).args.query,"Elden Ring");
+context.render({status:"partial",sections:[],unverified_excerpts:[{url:"javascript:alert(1)",title:malicious,text:malicious,reason:"metadata_only_match"}]},"research_web",{});
+const unknown=flatten(el("results"));assert.ok(unknown.some(e=>String(e.textContent||"").includes("보관 여부를 확인하지 못했어요")));assert.ok(!unknown.some(e=>e.tag==="a"||e.tag==="button"));
 assert.equal(vm.runInContext("activePane",context),"web");
 console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,intent_hints:true}));
 ''', encoding="utf-8")

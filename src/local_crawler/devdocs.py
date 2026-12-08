@@ -136,14 +136,16 @@ def _bounded(result: dict) -> dict:
 
 
 def tokenize(text: str) -> list[str]:
-    tokens = [token.casefold() for token in _TOKEN.findall(text)]
+    # Deduplicate while streaming rather than retaining every repeated word of
+    # a multi-megabyte page before creating the tiny unique-token dictionary.
+    tokens = dict.fromkeys(match.group().casefold() for match in _TOKEN.finditer(text))
     # Numeric equivalence affects only the index/query, never the stored source.
     normalized = re.sub(r"(?i)\b1\s+million\b", "1000000", text)
     normalized = re.sub(r"(?i)\b1m\b", "1000000", normalized)
     normalized = normalized.replace("1,000,000", "1000000")
     if normalized != text:
-        tokens.extend(token.casefold() for token in _TOKEN.findall(normalized))
-    return list(dict.fromkeys(tokens))
+        tokens.update(dict.fromkeys(match.group().casefold() for match in _TOKEN.finditer(normalized)))
+    return list(tokens)
 
 
 def _quoted_identifiers(text: str) -> set[str]:
@@ -1125,7 +1127,8 @@ class DevDocs:
         return page, "read"
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
-                        plan=None, admission_alias=False, enforce_alignment=True):
+                        plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
+                        deadline=None):
         """Rank one shared section corpus without modifying any source text."""
         plan = plan or build_query_plan(query, scoped=True,
             aliases=ADMISSION_QUERY_ALIASES if admission_alias else None)
@@ -1137,9 +1140,20 @@ class DevDocs:
         auxiliary = auxiliary_terms(query)
         explicit_terms = _quoted_identifiers(query)
         warnings, alignments, rejected = [], [], []
+
+        def expired():
+            if deadline is not None and time.monotonic() >= deadline:
+                if "total_timeout" not in warnings:
+                    warnings.append("total_timeout")
+                return True
+            return False
+
         accepted, document_context = [], {}
         for page in loaded:
-            alignment = evaluate_document_alignment(page, plan)
+            if expired():
+                break
+            cached = (precomputed_alignments or {}).get(page["url"], {})
+            alignment = copy.deepcopy(cached["alignment"]) if cached.get("content_sha256") == _sha(page["markdown"]) else evaluate_document_alignment(page, plan)
             alignments.append({"url": page["url"], **alignment})
             if enforce_alignment and not alignment["eligible"]:
                 rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
@@ -1152,6 +1166,8 @@ class DevDocs:
         verified_pool = any(document_context[page["url"]].get("support_level") in {"strong", "moderate"} for page in loaded)
         sections, corpus, continuation = [], [], None
         for page in loaded:
+            if expired():
+                break
             if enforce_alignment and verified_pool and document_context[page["url"]].get("support_level") == "weak_unverified":
                 continue
             key = (page["url"], _sha(page["markdown"]))
@@ -1163,7 +1179,9 @@ class DevDocs:
                 self._indexes.move_to_end(key)
             rows, excluded = indexed
             for row in rows:
-                counts = Counter(token.casefold() for token in _TOKEN.findall(positive_index_text(row.index_text, plan)))
+                if expired():
+                    break
+                counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan)))
                 tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan)
                 for unsupported in terms - tokens:
                     counts.pop(unsupported, None)
@@ -1174,6 +1192,8 @@ class DevDocs:
         average = sum(sum(counts.values()) for _, _, counts, _, _ in corpus) / max(1, len(corpus))
         scored = []
         for page, section, counts, excluded, weights in corpus:
+            if expired():
+                break
             score, matched = 0.0, sorted(terms & set(counts))
             if admission_alias and not relevant_terms.intersection(matched):
                 continue
@@ -1205,6 +1225,8 @@ class DevDocs:
             (first if counts[url] < 2 else overflow).append(item)
             counts[url] += 1
         for score, page, section, matched, excluded in first + overflow:
+            if expired():
+                break
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
@@ -1344,9 +1366,6 @@ class DevDocs:
                                    for row in sections):
             warnings.append("academic_year_mismatch")
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
-        if enforce and sections and any(row.get("support_level") == "weak_unverified"
-                and row.get("eligible") for row in selected["alignments"]):
-            warnings.append("intent_requires_verification")
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
             status = "partial" if loaded else "blocked" if any("robots" in row["status"] for row in page_rows) else "error"

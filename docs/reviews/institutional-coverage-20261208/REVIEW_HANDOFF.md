@@ -1,6 +1,10 @@
 # 범용 탐구·검색 의도 작업 인계 — 2026-12-08
 
-현재 새 R3 제품은 **ccec4a5e773055a44814498a6e93e86ee9319553**으로 동결·push됐다. source는 `C:/Users/machu/crawler-review-20261208/universal-intent-r3`, MANIFEST SHA는 `933609f9ffb3168826e0d8e7a211fc5a9737b62303961aae904ba22b4a32ef2f`다. 기록자가 source351개·runtime116개를 snapshot/작업트리에서 각각 재계산해 불일치0을 확인했다. 정확 QA·새3차평가가 진행 중이며 QA묶음 알림 뒤 Astra를 직접 후속 인계한다. 그 전 호출하지 않는다. 아래51b 패킷과 판정은 직전 고정본의 이력이다.
+현재 부모 보고로 R4 핵심 구현이 끝났고 source 동결을 준비한다. 표적520pass/경고4·19.48초, API/UI100pass/경고4·14.51초와 deadline 검사는 범위가 겹치므로 합산하지 않는다. 정확 전체는 진행 중이다. 합성KO8M의 peak187.45→95.64MiB·select16.543→7.376초 개선은 단일표본이며3초/80MiB 목표 인증이 아니다. 새 독립20사례/60문서(16complete4gap)와 fullcatalog6질문24routes가 준비됐지만 결과는 아직 없다. commit/packet 전 기록3파일을 HOLD하고 Astra는 새동결QA 알림 뒤에만 직접 인계한다.
+
+현재 R3b e494는 새 독립 의미 평가의 recall 수용 조건을 통과하지 못했다. 전체4959pass/8fail·CI148 Ubuntu8fail과 전송 중단도 발생했으며 query_docs의 기존 읽기 성공을 weak warning만으로 partial로 바꾼 계약 회귀다. 원 실패를 보존하고 status변경3줄만 복원한 관련158개는 통과했다는 부모 보고이나 아직 미커밋이다. 불확실성·caller_handoff/alignment는 유지한다. 지정 R4 계획은 실제 완료 metadata를 확인했으며 채택/제품·새 동결QA·실제호스트 의미판정을 기다린다. final 삼자검토/Astra 추가 호출은 하지 않았다.
+
+최근 평가한 고정 R3b 제품은 **e494e5db3500fbce02b2735f562085cdb600e272**이다. 그 뒤의 상태 복원·R4 개발 작업트리와 구별한다. source는 `C:/Users/machu/crawler-review-20261208/universal-intent-r3b`, MANIFEST SHA는 `39499de3ea4c8afed1528497678d4a67033f99605565231028754271307cb656`이다. 기록자가 source351개·runtime116개를 snapshot/작업트리에서 각각 재계산해 불일치0을 확인했다. 정확 QA·새3차평가가 진행 중이며 QA묶음 알림 뒤 Astra를 직접 후속 인계한다. 그 전 호출하지 않는다. 아래51b 패킷과 판정은 직전 고정본의 이력이다.
 
 정확 동결 **51b15a6183cd3200b605a22f0cc9df91f6948d83**의 로컬 전체·전송·패키지 검사는 통과했다. 그러나 세 지정 검토자는 모두 **request_changes**이며 새 독립 의미 평가에서도 개선을 확인하지 못했다. 사용자 목표는 부분 달성이다. 앞선 삼자 지적과 실패 평가를 통합해 지정 Gemini에게 R3 상세 재계획을 요청했으며, 지정 R3 상세 계획의 실제 완료는 확인했고, R3는 미커밋 개발 중이며 첫 표적337개는313pass/24fail로 조사 중이다. 새R3 동결·정확 QA·의미 평가·후속 폐쇄 검토가 남아 있다.
 
@@ -82,3 +86,15 @@ R3 호스트 안내/UI 담당은 관련98개·경고4·14.05초와 Ruff/Node구�
 E133에서 R2b 출력blind 집계 JSON과 SHA를 직접 확인했다.12질문36옵션58passage출현의 baseline0/24·새기본7/24·새host9/24이며 이 파일은 stratum분석을 하지 않았다. passage 출현은 URL중복 제거 문서수가 아니고10완전질의 문서recall과 단위도 다르다. 원 입력/gold/개별 판정/packet/mapping 파일은 읽지 않았다. 새R3 QA/3차평가를 이 수치로 대신하지 않는다.
 
 현재 ccec의 고정18재생은17pass/일본어1fail이다. 실제4개념이본문에있는데 한글/Latin 한정 비숫자 판정으로 거절돼 Unicode isalpha 두곳과4언어회귀를수정중이라는부모보고다. 전체pytest는확인한전용Python2개만중단했고미완료로그를보존한다. ccec CI146도새fix통과로쓰지않는다. 새runtime commit/packet전 기록3파일은HOLD하며Astra호출은아직하지않았다.
+
+HOLD는 E135에서 해제됐다. 일본어 비숫자어 판정을 Unicode isalpha로 수정한 R3b 관련140pass/경고1·4.62초는 부모 보고이며 정확full-pytest-02·새18/29/전송은 진행 중이다. 새3차12×3문서(완전질의10/맥락누락2)가 제품 미열람 저자에 의해 고정됐고 별도gold/질문전용host인자와 실제MCP 후속 선택을 준비한다. 개별 새자료는 기록자가 열지 않았다. 최종 QA묶음 알림 뒤 같은 fresh Astra에게 직접 인계한다.
+
+E138의 새3차gold 평가는 부모집계 기준 all12 관련8/15→5/15·무관11/22→7/13,완전질의10 관련7/13→5/13·무관9/18→4/10이다. host완전질의4/13·5/9는인자가달라코드효과의통제비교가아니다. gap2층은기본0/2·무관3/3과host2/2·0/2를따로보존한다. metrics SHA는d7320da284343e0112a92523aabca395ee34bd86d263b2dc11aa2b89e2f1ef9c이며원개별자료는열지않았다. gold36/36일치도합성판정간일치다. actual호스트2조건과별도의미judge가진행중이고R4기계진단/지정재계획을준비한다.
+
+R4 상세계획은 E140에서 실제 완료 metadata를 확인했다. 같은Neon/xhigh/read_file10턴·exit0/SUCCESS이며 경과239.426107초다. plan SHA는271b3569db28f513f149bac158b9040e8f6f419f491b88f4fffb87a43a19b8f2다. 기록자는 이번 본문을 읽지 않았고 계획완료를 채택·제품성공으로 세지 않는다. 앞선 통합대화와 같은 session이므로 독립 첫 검토라고 주장하지 않는다. 새동결/QA 묶음과 실제 평가 결과를 기다린다.
+
+R4 API/UI 담당은 unverified_excerpts를 관련 sections와 분리한 기본접힘 미확인 카드로 연결했다. 실제 저장 여부·원본문 URL/SHA/offset·semanticfalse를 표시하고 인용 전 검증/후속 읽기를 안내하며 미확인 카드의 인용 export를 제공하지 않는다. `qa/r4-unverified-ui/receipt.json`과5SHA를 직접 확인했고 실제REST/MCP2경로를 포함100pass/경고4·14.51초다. 이는 인터페이스 담당 범위이며 core순위·슬롯·응답budget/성능·최종동결QA가 통과했다는 뜻은 아니다.
+
+R4 평가에서는 관련 sections·실제원문 미확인발췌·미열람metadata·호스트최종선택을 분리한다. candidate15/15를 본문recall 개선으로 세지 않는다. R3 단일도구 실제MCP final24호출의 두조건은 각각22/24, 최종선택25passage 관련25/무관0/모호0·unsupported0이라는 부모보고다. e494와옛113runtime 사본·조건당freshSolhost1명·maxpages3·고정3문서pool·사례당1call이며 교정2call은별도다. before/after 개선이 아니고 전체카탈로그 자연선택 평가도 아니다. full23catalogue하니스는 따로 준비한다. R4 PreparedText/hybridprovider·미확인2×1200자/48KiB우선절제·CPU잔여deadline은 개발/추가예정 단계로 기록하며 새고정/QA통과를 가정하지 않는다.
+
+R4는 읽기58초+분석2초를 같은총60초안에예약하고 협력deadline·CPUthread의늦은결과저장0을구현했다는보고다. 취소가thread즉시종료를보장하지는않는다. PreparedText/hash재검증·긍정위치cap회귀·hybrid검색provider와sitemapprior구별·미확인2×1200자/48KiB먼저절제를포함한다. 원시관련구간/미확인원문/미열람metadata/호스트선택의단위를합치지않고새고정source/QA·독립평가를기다린다.

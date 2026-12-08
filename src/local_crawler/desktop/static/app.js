@@ -83,11 +83,18 @@ function intentNotice(data) {
   const d=data.intent_diagnostics;const ambiguous=d?.clarification_needed||(Array.isArray(data.warnings)&&data.warnings.includes("ambiguous_query_intent"));
   if(data.status==="needs_query_refinement")results.append(node("p","검색어가 길어 웹 검색을 시작하지 않았어요. 원하는 뜻과 핵심 개념을 유지해 더 짧게 적거나, 읽을 주소·사이트 범위를 지정해 주세요.","notice"));
   else if(ambiguous)results.append(node("p","질문이 여러 뜻으로 읽힐 수 있어요. 찾으려는 의미를 긍정 맥락이나 대상 유형에 덧붙여 주세요.","notice"));
-  else if(data.status==="no_aligned_candidates")results.append(node("p","찾은 후보 중 질문의 뜻에 맞는 자료가 없었어요. 핵심어는 유지하고 맥락이나 꼭 확인할 구절을 더 구체적으로 적어 주세요.","notice"));
+  else if(data.status==="no_aligned_candidates")results.append(node("p","관련 구간으로 확인한 자료가 없었어요. 미확인 조각이나 남은 후보를 원문에서 살펴보세요. 핵심어는 유지하고 필요하면 질문을 더 구체적으로 적어 주세요.","notice"));
   else if(d?.alignment_confidence==="low")results.append(node("p","자료가 찾으려는 뜻과 맞는지 한 번 더 확인해 주세요. 필요하면 맥락이나 꼭 확인할 구절을 덧붙일 수 있어요.","notice"));
-  const handoff=data.caller_handoff||d?.caller_handoff;if(handoff){results.append(node("p","인용 전에 반환된 본문과 출처가 찾으려는 뜻에 맞는지 확인해 주세요. 자동 진단만으로 의미를 확인한 것은 아니에요.","notice"));details(results,"인용 전 확인할 사항",handoff);}
+  const handoff=data.caller_handoff||d?.caller_handoff;if(handoff){results.append(node("p","인용 전에 반환된 본문과 출처가 찾으려는 뜻에 맞는지 확인해 주세요. 자동 진단만으로 의미를 확인한 것은 아니에요.","notice"));if(Number.isInteger(handoff.unread_candidates_count)&&handoff.unread_candidates_count>0)results.append(node("p","아직 읽지 않은 후보가 "+handoff.unread_candidates_count+"개 있어요. 원문을 더 읽거나 사이트 안에서 질문을 이어갈 수 있어요.","small"));if(Number.isInteger(handoff.unverified_excerpts_count)&&handoff.unverified_excerpts_count>0)results.append(node("p","어휘 근거를 확인하지 못한 원문 조각이 "+handoff.unverified_excerpts_count+"개 있어요. 아래 접힘 안내에서 살펴보세요.","small"));details(results,"인용 전 확인할 사항",handoff);}
   if(d?.observed_senses?.length){const c=node("details");c.append(node("summary","뜻을 구분할 때 참고할 자료"),node("p","자료의 제목·기록 유형을 참고한 관찰이며, 질문의 뜻을 확정한 것은 아니에요.","small"));const kinds={film_tv:"영화·TV",game:"게임",book_comics:"책·만화",music:"음악",art_heritage:"미술·문화유산",place:"장소",person_org:"인물·단체",concept_event:"개념·사건",any:"구분되지 않은 유형"};for(const sense of d.observed_senses.slice(0,4)){const label=typeof sense.label==="string"&&sense.label.trim()?sense.label:typeof sense.title==="string"&&sense.title.trim()?sense.title:typeof sense.entity_type==="string"?"기록에 표시된 유형: "+(Object.hasOwn(kinds,sense.entity_type)?kinds[sense.entity_type]:sense.entity_type):null;if(label)c.append(node("p",label));}results.append(c);}
   details(results,"질문과 자료를 비교한 정보",d);details(results,"질문에 맞지 않아 제외한 자료",data.rejected_pages);
+}
+function unverifiedExcerpts(data,args) {
+  if(!Array.isArray(data.unverified_excerpts))return;
+  const excerpts=data.unverified_excerpts.filter(e=>e&&["partial_term_only","metadata_only_match"].includes(e.reason)).slice(0,2);if(!excerpts.length)return;
+  const box=node("details",undefined,"unverified-excerpts");box.append(node("summary","어휘 근거 미확인 · "+excerpts.length+"개"),node("p","이 원문 조각은 관련 구간으로 확인되지 않았어요. 실제 뜻과 질문의 관계를 추가로 확인하기 전에는 인용하지 마세요.","warning"));
+  for(const e of excerpts){const c=node("article",undefined,"result-card");c.append(node("h3",e.title||e.url||"원문 조각"));external(c,e.url);c.append(node("pre",e.text||""));const saved=e.archive_saved===true;c.append(node("p",saved?"보관함에 저장된 자료예요.":e.archive_saved===false?"이번에 읽은 원문은 보관함에 저장하지 않았어요.":"이 응답에서는 보관 여부를 확인하지 못했어요.","small"));details(c,"원문 대조 정보",{url:e.url,char_range:e.char_range,content_sha256:e.content_sha256,archive_saved:e.archive_saved,support_level:e.support_level,semantic_truth_verified:e.semantic_truth_verified,reason:e.reason});let url=null;try{const u=new URL(e.url);if(["https:","http:"].includes(u.protocol))url=u.href;}catch(_){}const actions=node("div",undefined,"actions");if(url){actions.append(button("원문 더 읽고 확인",()=>run("scrape_url",{url})));if(saved){const offset=Array.isArray(e.char_range)&&Number.isInteger(e.char_range[1])&&e.char_range[1]>=0?e.char_range[1]:0;actions.append(button("보관 본문 이어 읽기",()=>run("read_archive",{url,offset})));}const query=args.query||data.query;if(typeof query==="string"&&query.trim())actions.append(button("이 사이트에서 더 찾기",()=>run("query_docs",{query,root_url:new URL(url).origin+"/"})));}c.append(actions);box.append(c);}
+  results.append(box);
 }
 function render(data, op, args={}) {
   clear(results); warning(results,Array.isArray(data.warnings)?data.warnings.filter(v=>!["ambiguous_query_intent","needs_query_refinement"].includes(v)):data.warnings);intentNotice(data);
@@ -101,6 +108,7 @@ function render(data, op, args={}) {
   if (data.sections) {
     for (const s of data.sections) { const c=node("article",undefined,"section-card");c.append(node("h2",Array.isArray(s.heading_path)?s.heading_path.join(" › "):s.title || "관련 구간")); external(c,s.url || s.source_url); c.append(node("pre",s.text || "")); if(s.truncated)c.append(node("p","이 구간은 표시 한도에서 잘렸습니다. 이어 읽기 정보를 확인하세요.","warning")); details(c,"구간 출처",s);results.append(c); }
     if (!data.sections.length&&data.status!=="needs_query_refinement") results.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
+    unverifiedExcerpts(data,args);
     if (op === "research_web") {
       if (data.failed_urls?.length) { results.append(node("h2","읽지 못한 자료")); for (const failed of data.failed_urls) { const c=node("article",undefined,"result-card");external(c,failed.url);warning(c,failed.error || failed.reason || failed.status || "읽기 실패");details(c,"실패 정보",failed);results.append(c); } }
       if (data.candidates?.length) { results.append(node("h2","검색 후보 · 본문 확보와 별도"));for (const candidate of data.candidates) results.append(card(candidate,"search_web")); }
