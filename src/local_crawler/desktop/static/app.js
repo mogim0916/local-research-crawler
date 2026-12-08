@@ -30,6 +30,7 @@ async function api(op, args={}) {
 }
 async function run(op, args) { try { const data = await api(op,args); if(!appStopped)render(data,op,args); } catch (e) { error(e.message); } }
 function optional(obj, key, value) { if (value !== "" && value !== null && value !== undefined) obj[key] = value; return obj; }
+function intentArgs(prefix) { const a={};optional(a,"context",$(prefix+"-context").value.trim());for(const key of ["must_include","exclude_terms"]){const values=$(prefix+"-"+key.replaceAll("_","-")).value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(values.length)a[key]=values;}const kind=$(prefix+"-entity-type").value;if(kind&&kind!=="any")a.entity_type=kind;return a; }
 function number(id) { return $(id).value === "" ? null : Number($(id).value); }
 function selectedId(item) { return (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || item.id || item.url || item.landing_url || item.fulltext_url; }
 function graphId(item) { return item.identifiers?.openalex || (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || (/^(?:openalex:|https:\/\/openalex.org\/W|doi:10\.)/.test(item.id || "") ? item.id : null); }
@@ -78,9 +79,17 @@ function documentView(parent, value, wrapper, op, args) {
   if(url)next.append(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
   parent.append(next); details(parent,"수집·구조·품질 정보",{original:value.original,coverage, page_window:value.page_window,chapter_window:value.chapter_window,fetched_at:value.fetched_at,bibliographic_link:value.bibliographic_link,quality:value.quality});
 }
+function intentNotice(data) {
+  const d=data.intent_diagnostics;const ambiguous=d?.clarification_needed||(Array.isArray(data.warnings)&&data.warnings.includes("ambiguous_query_intent"));
+  if(ambiguous)results.append(node("p","질문이 여러 뜻으로 읽힐 수 있어요. 찾으려는 의미를 대화 맥락이나 대상 유형에 덧붙여 주세요.","notice"));
+  else if(data.status==="no_aligned_candidates")results.append(node("p","찾은 후보 중 질문의 뜻에 맞는 자료가 없었어요. 핵심어는 유지하고 맥락이나 꼭 확인할 구절을 더 구체적으로 적어 주세요.","notice"));
+  else if(d?.alignment_confidence==="low")results.append(node("p","자료가 찾으려는 뜻과 맞는지 한 번 더 확인해 주세요. 필요하면 맥락이나 꼭 확인할 구절을 덧붙일 수 있어요.","notice"));
+  if(d?.observed_senses?.length){const c=node("details");c.append(node("summary","뜻을 구분할 때 참고할 자료"),node("p","자료의 제목·기록 유형을 참고한 관찰이며, 질문의 뜻을 확정한 것은 아니에요.","small"));const kinds={film_tv:"영화·TV",game:"게임",book_comics:"책·만화",music:"음악",art_heritage:"미술·문화유산",place:"장소",person_org:"인물·단체",concept_event:"개념·사건",any:"구분되지 않은 유형"};for(const sense of d.observed_senses.slice(0,4)){const label=typeof sense.label==="string"&&sense.label.trim()?sense.label:typeof sense.title==="string"&&sense.title.trim()?sense.title:typeof sense.entity_type==="string"?"기록에 표시된 유형: "+(Object.hasOwn(kinds,sense.entity_type)?kinds[sense.entity_type]:sense.entity_type):null;if(label)c.append(node("p",label));}results.append(c);}
+  details(results,"질문과 자료를 비교한 정보",d);details(results,"질문에 맞지 않아 제외한 자료",data.rejected_pages);
+}
 function render(data, op, args={}) {
-  clear(results); warning(results,data.warnings);
-  if (data.status && !["ok","read","cached"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
+  clear(results); warning(results,Array.isArray(data.warnings)?data.warnings.filter(v=>v!=="ambiguous_query_intent"):data.warnings);intentNotice(data);
+  if (data.status && !["ok","read","cached","no_aligned_candidates"].includes(data.status)) results.append(node("p","상태: "+data.status,"warning"));
   if (op === "export_citations" && data.content) {
     const ext = {bibtex:"bib",ris:"ris",csl_json:"json"}[data.format] || "txt";
     results.append(node("h2","인용 내보내기 · "+(data.exported ?? "")),node("pre",data.content));
@@ -135,10 +144,10 @@ $("research-form").addEventListener("submit",e=>{e.preventDefault();const args={
 $("identifier-form").addEventListener("submit",e=>{e.preventDefault();const a={identifier:$("paper-identifier").value};optional(a,"pages",$("paper-pages").value);run("read_paper",a);});
 function webMode(){const research=$("web-kind").value==="research_web";$("web-research-options").hidden=!research;$("web-research-options").querySelectorAll("input,textarea,select").forEach(e=>{e.disabled=!research||(status?.archive_sync&&status.status!=="ready");});$("web-limit-control").hidden=research;$("web-query").maxLength=research?2000:$("web-kind").value==="search_filings"?200:$("web-kind").value==="search_news"?300:500;}
 $("web-kind").addEventListener("change",webMode);webMode();
-$("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="research_web"){a.sources=[$("web-sources").value];a.max_pages=number("web-max-pages");a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value);optional(a,"site",$("web-site").value);optional(a,"language",$("web-language").value);}else a.limit=number("web-limit");if(["research_web","search_web"].includes(op)){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
+$("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="research_web"){Object.assign(a,intentArgs("web"));a.sources=[$("web-sources").value];a.max_pages=number("web-max-pages");a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value);optional(a,"site",$("web-site").value);optional(a,"language",$("web-language").value);}else a.limit=number("web-limit");if(["research_web","search_web"].includes(op)){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
 $("list-sources").addEventListener("click",()=>run("list_sources",{}));$("list-news").addEventListener("click",()=>run("list_news_outlets",{}));
 function docScope(){const a={};if($("docs-root").value)a.root_url=$("docs-root").value;else if($("docs-site").value)a.site=$("docs-site").value;return a;}
-$("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});
+$("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),...intentArgs("docs"),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});
 $("docs-map").addEventListener("click",()=>run("map_docs",{...docScope(),filter:$("docs-query").value,limit:100}));$("docs-registry").addEventListener("click",()=>run("map_docs",{}));
 function rangeArgs(){const a={};optional(a,"pages",$("document-pages").value);optional(a,"chapters",$("document-chapters").value);return a;}
 $("document-form").addEventListener("submit",e=>{e.preventDefault();if(!$("document-url").value){error("문서 URL을 입력하세요.");return;}run("parse_document",{url_or_path:$("document-url").value,...rangeArgs()});});

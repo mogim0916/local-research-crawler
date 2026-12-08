@@ -33,6 +33,7 @@ Met은 공식 API 문서·키 없는 실제 객체/현재 검색 응답을 확�
 
 - 표적 순수/서비스/전송/UI·보관 검사와 실제23도구 STDIO/REST/HTTP MCP·격리 Desktop·Node25개 검사를 확인했다. `qa/transport-r2/`는 설치검사 수정 후113개 런타임 파일과 연결되며 Node는 같은 JS bytes의 앞선 결과를 재사용한다.
 - 첫 전체 검사4,621pass/8skip/4fail은 설치검사의 고정22조건 때문이었다. 23조건과 실제 `research_web` 오프라인 캐시·최소 MCP 인자·본문/offset/해시 검사를 넣고 관련47개를 다시 통과했다. 이후 전체4,626pass/8skip/경고6·363.54초와113개 런타임 bytes가 같은 wheel을 확인했다(`qa/pytest-integrated-02.log`, `qa/wheel-integrated-02-receipt.json`). 이는 검색 의도 R15 수정 전 V1 근거이며 새 의미 개선의 검증으로 쓰지 않는다.
+- 같은 V1 체크포인트 `b7bf664`의 [CI138](https://github.com/mogim0916/local-research-crawler/actions/runs/47996896038)은 양 OS의17단계를 통과했다. Windows Python3.12는4,591pass/43skip/경고6·332.32초, Ubuntu는4,512pass/122skip/경고6·156.55초다. 원 로그는 `qa/ci138/`에 보존하며 이후 R15 변경의 검증과 구별한다.
 - 최종 source freeze·wheel 전 파일 바이트 확인·fresh Astra/Max 직접 중립 인계·Claude/Gemini 최종 검토는 아직 완료로 세지 않는다. [기록자 인계](../reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)에 실제 커밋/판정/남은 일을 연결한다.
 - NVIDIA·어디가 metadata-only, 일부403/429·robots·JS/로그인·암호화·HWP/OCR/영상전사 미지원, 학술 한국어 순위 미해결, 최신판/주장 진위/장르 전수 품질 미인증을 유지한다. 운영 설치판·터널·원격 Plugins Refresh는 변경하지 않았다. 공유 `.bin`/HWPX는 새 버전 참여 PC가 필요하다.
 
@@ -41,3 +42,11 @@ Met은 공식 API 문서·키 없는 실제 객체/현재 검색 응답을 확�
 사용자의 사회 ‘운동’→랫풀다운 경험은 당시 실제 호출/버전이 미확인인 보고다. 현재 V1의 독립 합성 진단에서는 전체 ‘사회 운동’ query를 보존해도 공급자 후보 순서·문서별 단어 하나의 OR 채택으로 랫풀다운이 먼저 반환됐고, max_pages1에서는 그것만 남았다. 영화 곡성/곡성군, 다크 드라마/다크모드, 음악 밴드/우주 문맥도 같은 경로를 재현했다. 정상 신체 운동·‘사회적’ 헬스·비교/부정 설명을 단순 금지어로 제거해서는 안 된다.
 
 `tmp/query-intent-diagnosis/{REPORT.md,results.json,summary.json,reproduce.py}`는 네트워크0·관련 소스6SHA 전후 동일인 합성 근거다. 사용자 지정 Gemini Neon/xhigh의 집중 계획은 `query-plan-r1/`에 별도 보존하며,335파일 작업트리 snapshot과 부모6b3e02c를 구별한다. 이 의미 개선·hard-negative/recall 평가와 최종 삼자 검토는 아직 완료되지 않았다.
+
+지정 모델의18분 timeout 원 시도 후 같은 대화·모델·읽기 전용 설정의 `query-plan-r1-resume1/`에서 상세 계획을 받았다. 그 뒤 후보/문서/공동 구간 정렬과 의도4인자·모호성/거부 진단을 구현했다. `intent-dev/pytest-full-01.log`는4,699pass/8skip/경고6·372.06초, 엔진46개·관련 통합294개·인터페이스138개는 각각 해당 로그/receipt를 따른다. 뒤에 발견한 UI `observed_senses` 필드 표시는 별도 표적 검사와 새 JS 검증 대상이며 Python 전체 검사와 시점을 구별한다.
+
+고정18과제의 R15 개발 첫 재생은7/18이었다. 모두 저장 전 `_page` 관측 사본에서 original 참조를 읽은 평가기11건 오류였다. 관측 사본은 보존하고, 저장 완료 후 실제 DB 본문 SHA=관측 SHA=반환 SHA와 실제 원본 bytes를 따로 확인하도록 수정한 두 번째 재생은18/18이다. 명세·원문 입력은 불변이며 의미 판정은 여전히 `not_assessed`다. 근거는 `evaluation/intent-deferred-save-harness-fix-receipt.json`과 `intent-development-01/02/`에 있다.
+
+별도 `intent-native-dev/`는 V1으로 검색4질의·후보21건·본문6 logical호출/676,128bytes를 확보했다(5추출·1 robots차단). 붙여 쓴 사회운동 질의의 공급자 오류도 보존했다. 이 표본의 실제 검색에서는 오의미 혼입을 관찰하지 못했고, 정상 신체 운동 표본을 사회 질의에 교차한 음성 대조와 구별한다. 구현 후 실시간 개선의 증거로 쓰지 않는다.
+
+12질문·36문서의 별도 **합성 held-out**은 입력/잠정 라벨을 다른 에이전트가 작성하고, 별도 판정자가 저자 라벨·코드를 보지 않고 판정했다. 저자의 test_kind 노출과 단일 AI 판정의 한계가 있다. 구현자/Gemini는 동결 전 입력/라벨을 열지 않으며, 다른 fresh 호스트는 질문/대화와 실제 MCP 카탈로그만 보고 호출 인자를 작성했다. 원 제출 질의의 V1/R15 기본 경로와 호스트가 맥락을 보존한 새 호출을 분리 평가한다. 실행/의미 판정 결과는 아직 대기다.

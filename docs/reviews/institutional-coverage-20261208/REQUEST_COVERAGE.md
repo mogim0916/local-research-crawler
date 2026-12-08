@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 요청 대조 — 2026-12-08
 
-상태: **E89까지 범용 V1 WIP 전체4626pass/8skip·실23도구/desktop·wheel113 체크포인트, R15 집중 계획 진행 중이다.** 현재합성진단/선택설명평가/실MCP여정과의미전략최종완료는구별한다. R01~15·실패·보호경계를보존하고fresh최종삼자판정을미리완료로세지않는다.
+상태: **E104까지 R15 전체4699pass/8skip 뒤 작은 UI 계약 불일치를 보완 중이다. holdout·최종 코드 동결·fresh 삼자 판정은 대기다.** 전체검사와wheel02는JS수정전근거이며새UI/전송/wheel/정확CI와연결해야한다. R01~15·실패·보호경계는유지한다.
 
 | ID | 요청·보존 조건 | 상태 | 확인할 근거 |
 | --- | --- | --- | --- |
@@ -10,15 +10,15 @@
 | R04 | OpenAI·Anthropic·Google·Microsoft·Microsoft Learn·Amazon·Nvidia·Apple·WebKit 등 공식 자료와 약관 찾기 | 제한검증/최종대기 | 각공식문서/정책profile·실제원문표본. NVIDIA metadata-only·약관수집허가아님·광고/계정/상업약관적용성구별·WebKit정책본문대조미확인. Google/Apple초기실패와후속보완보존. |
 | R05 | 한국 대학 공식·입시 관련 사이트에서도 유용하게 작동 | 일부해결·잔여제한/최종대기 | SNU PDF·연세유효본문·MMU HWPX 제한추출, KU서울/세종범위분리+암호화PDF거절·KAIST정적모집요강구간0/JS·POST미해결·Adiga metadata-only. 학년도/전형/최신판미인증. |
 | R06 | 입시정보·대학 예측의 자료 수집 목적과 예측 모델을 구별 | 요청 확인 | 합격 확률 모델·예측 정확도 인증을 요청하지 않았음을 유지하고 결과 주장을 제한. |
-| R07 | 지정 Claude Code Opus 5.5/xhigh/Autocompact 1M 읽기 전용 계획·통합 검토 | 계획·첫검토 확인·후속필요 | E15계획65턴success·E39동일sessionresume실제Opus5.5/1M/ReadGlobGrep62턴success·P2 3건request_changes. 계획/완료/코드승인을구별. |
-| R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 수행 확인·R2후속판정대기 | R1forknone/gpt-6-astra/max직접생성·타모델계획/결론미전달·4반례request_changes보존. E49~50 R2source326/QA100SHA직접일치·새중립기록작성·동일지정자식directfollowup전달완료. |
-| R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 지정실제첫검토 확인·후속필요 | E17preflight와E39코드리뷰분리. actualgemini-4-neon-xhigh/xhigh·read_fileonly·SUCCESS/exit0/856.380초·P1 1/P2 5건request_changes. 다른모델대체없음·정적미실행을구별. |
-| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 기관R3core QA/정확CI136 확인·새범위미검증 | E62 core전체4339/7skip·source328/QA126동일·전송/desktop22·Node25·wheel107동일. E66CI136양OS17단계성공·Ubuntu4224/122skip·실Windows3.12.10 4303/43skip·각경고6. CI134원실패보존·새범용기능검증으로대용안함. |
+| R07 | 지정 Claude Code Opus5.5/xhigh/Autocompact1M 읽기 전용 계획·통합 검토 | 이전 범위 수행 확인·새 통합 검토 대기 | 기관 계획과 R1/R2 읽기 전용 검토의 실제 모델·완료·판정을 확인했다. 새 범용/R15 통합 제품의 최종 검토는 아직 수행하지 않았다. |
+| R08 | 기록자 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 인계 | 기존 직접 인계 수행·새 범위 fresh 대기 | R1 fork-none/gpt-6-astra/max 직접 생성과 R2 직접 후속을 완료했다. 새 범용 목표에는 별도 fresh agent를 최종 freeze 뒤 생성하며 R01~15·실제 코드/QA만 주고 새 Gemini 계획·다른 첫 판정은 제외한다. |
+| R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 이전 두 검토 확인·새 통합 검토 대기 | 실제 gemini-4-neon-xhigh/xhigh/read_file 검토와 중단·재개·판정을 보존했다. 범용 주계획/R15 집중계획 역할과 최종 코드 검토를 구별하고 다른 모델로 대체하지 않는다. |
+| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 범용V1 전체·정확CI138 확인, R15는 미완 | V1 b7bf664: 로컬4626pass/8skip·wheel113동일·실23도구/desktop. CI138은 양OS17단계 성공, Windows4591/43skip·Ubuntu4512/122skip·각경고6다. 기관core의CI136/원CI134실패는 보존하며 R15의미개선 검증으로 대신하지 않는다. |
 | R11 | 원문·증거·운영 환경·비밀값 보존 | 기록자 준수 | 기록자 세 파일만 수정, 금지 경로 미열람. 부모 수행 범위는 영수증으로 별도 대조. |
 | R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | R1대조 확인·최종판정대기 | 24질의구간≠의미정확도,메뉴/null/암호화/metadata-only/KAIST미해결·학년도/캠퍼스/전형/개정판비인증·운영미반영을명시. 독립코드승인과전체지원완료분리. |
 | R13 | 게임·서브컬처·대중문화·예술·역사까지 전방향 탐구, AI가 우리 크롤러를 자연스럽게 먼저 사용 | 범용V1 WIP검증·R15/최종판정대기 | research_web23도구·wiki/구조화/Met/텍스트·full4626/8skip·실전송/desktop23·wheel113·선택A8/B18설명평가/실MCP3질문5call을구별. 첫J2오류/회복과fixturegap보존·전체사이트/자연호스트선택/의미품질인증아님. |
 | R14 | 새 범위의 상세 계획은 지정 Gemini Neon/Extra High가 맡고 이어 개발 | 지정상세계획완료·채택문서/개발시작확인 | E68actualgemini-4-neon-xhigh/xhigh/read_fileonly4턴SUCCESS·E70 `docs/plans/UNIVERSAL_CRAWLER_20261208.md` 상태채택/구현시작. 코드성공·최종삼자판정과별도. 새승인gate요청아님. |
-| R15 | 지정 Gemini Neon/Extra High가 검색 의도·다의어 해결에 집중; ‘사회 운동→lat pulldown’ 경험과 문화 영역 우려 | 집중 계획 진행·현재 합성 진단 확인·구현/평가 대기 | E86은 full query의 wrong-first 가능성을 현재 fixture로 확인했으며 역사 live 복원은 아니다. 사회 쿼리 삭제는 관찰하지 않았다. E88의 계획 snapshot335는 uncommitted copy이며6b는parent다. 바른 운동/사회적 건강/부정 비교 양성과 학술/웹 경로를 구별한다. |
+| R15 | 지정 Gemini Neon/Extra High가 검색 의도·다의어 해결에 집중; ‘사회 운동→lat pulldown’ 경험과 문화 영역 우려 | 지정 상세계획 완료·힌트 API 구현·core/의미평가 대기 | E96 재개 SUCCESS와 E98 채택 문서를 확인했다. E97 선택 힌트/enum/인터페이스138pass·6SHA를 확인했으나 핵심 정렬/heldout 성과는 아직 미확인이다. 현재 fixture 진단과 역사 live 경험·학술/웹 경로·바른 운동/부정 비교 양성을 구별한다. |
 
 기관core의반례/수정/QA와새범용목표구현은다르다. 기존기관전수·입시최신적용성·KAIST JS/POST·암호화·NVIDIA/어디가본문제한은유지하고새R13의게임/문화/예술/역사탐구와실제에이전트첫사용목표도평가해야한다. 이미만든PR11은draft유지이며사용자의새범위요청을새PR생성이나ready/merge완료로채우지않는다. 최종삼자검토/직접Astra전달은새범위통합뒤진행한다.
 

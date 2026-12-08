@@ -26,7 +26,8 @@ from .browser import browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
-from .service import CrawlerService
+from .service import (CrawlerService, QueryEntityType, ResearchWebSource,
+                      RESEARCH_SOURCE_DESCRIPTION, SITE_PROFILE_DESCRIPTION)
 from .research import ArxivSearchError
 from .desktop.identity import BackendIdentity, PROOF_PATH
 
@@ -82,7 +83,7 @@ async def network_report() -> dict:
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
-def _research_mcp_callable(method):
+def _intent_mcp_callable(method, model):
     """Preserve keyword defaults when FastMCP resolves postponed annotations.
 
     FastMCP 2.14.7's annotation-copy helper omits __kwdefaults__. Resolve the
@@ -94,9 +95,12 @@ def _research_mcp_callable(method):
         return await method(**arguments)
 
     call.__annotations__ = get_type_hints(method, include_extras=True)
-    for name, field in ResearchWebInput.model_fields.items():
+    for name, field in model.model_fields.items():
         if name in call.__annotations__:
-            call.__annotations__[name] = field.rebuild_annotation()
+            annotation = field.rebuild_annotation()
+            if field.description:
+                annotation = Annotated[annotation, Field(description=field.description)]
+            call.__annotations__[name] = annotation
     return call
 
 
@@ -114,6 +118,12 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "Use research_web for an open-ended question: find candidate sources, read selected pages "
                       "and return relevant sections with provenance, quality limits and failures. "
                       "No registered site or named index is required; choose suitable search terms and sources. "
+                      "Preserve disambiguating conversation context in query and/or context, must_include, "
+                      "exclude_terms or entity_type. Never strip context down to a bare homonym when retrying. "
+                      "Inspect ambiguous_query_intent, intent_diagnostics.clarification_needed and "
+                      "no_aligned_candidates; clarify the intended meaning or retry with sharper context "
+                      "rather than dropping terms. sources chooses discovery providers web, primary_sources "
+                      "or met; site accepts only registered profile ids listed by map_docs(), never site='met'. "
                       "Use scrape_url to read a known URL, map_docs/query_docs to explore or question a scoped site, "
                       "and search_web when only candidate search metadata is needed. "
                       "Use search_archive/read_archive to reuse saved evidence. "
@@ -157,7 +167,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
     )
     for name in TOOL_NAMES:
         method = getattr(service, name)
-        mcp.tool(name=name)(_research_mcp_callable(method) if name == "research_web" else method)
+        model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
+        mcp.tool(name=name)(_intent_mcp_callable(method, model) if model is not None else method)
     return mcp
 
 
@@ -285,14 +296,28 @@ class WebInput(Input):
     category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
 
 
-class ResearchWebInput(Input):
+IntentPhrase = Annotated[str, Field(min_length=1, max_length=80)]
+
+
+class QueryIntentInput(Input):
+    context: str | None = Field(default=None, min_length=1, max_length=200,
+                               description="Short conversational context that distinguishes the intended meaning.")
+    must_include: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=6,
+        description="Required concepts or phrases; supply one phrase per item.")
+    exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
+        description="Clues for unrelated meanings; comparisons and negations need contextual review.")
+    entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
+
+
+class ResearchWebInput(QueryIntentInput):
     query: str = Field(min_length=1, max_length=2000)
     urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5)
     root_url: BoundedIdentifier | None = None
-    site: str | None = Field(default=None, min_length=1, max_length=100)
+    site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
     category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
     domains: list[str] | None = Field(default=None, min_length=1, max_length=10)
-    sources: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    sources: list[ResearchWebSource] | None = Field(default=None, min_length=1, max_length=10,
+                                                  description=RESEARCH_SOURCE_DESCRIPTION)
     max_pages: int = Field(default=3, ge=1, le=5, strict=True)
     max_sections: int = Field(default=6, ge=1, le=10, strict=True)
     max_chars_per_section: int = Field(default=3500, ge=500, le=10000, strict=True)
@@ -378,9 +403,9 @@ class DocsMapInput(Input):
     ttl_hours: int = Field(default=24, ge=0, le=720)
 
 
-class DocsQueryInput(Input):
+class DocsQueryInput(QueryIntentInput):
     query: str = Field(min_length=1, max_length=2000)
-    site: str | None = Field(default=None, min_length=1, max_length=100)
+    site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
     root_url: str | None = Field(default=None, min_length=1, max_length=4096)
     urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10)
     max_pages: int = Field(default=5, ge=1, le=8)
@@ -615,7 +640,7 @@ def main() -> None:
     research_web.add_argument("--category", choices=["all", "university", "government", "news",
                                                    "technology", "policy", "admissions"], default="all")
     research_web.add_argument("--domains", nargs="+")
-    research_web.add_argument("--sources", nargs="+")
+    research_web.add_argument("--sources", nargs="+", choices=["web", "primary_sources", "met"])
     research_web.add_argument("--max-pages", type=int, default=3)
     research_web.add_argument("--max-sections", type=int, default=6)
     research_web.add_argument("--max-chars-per-section", type=int, default=3500)
@@ -623,6 +648,10 @@ def main() -> None:
     research_web.add_argument("--no-candidates", dest="include_candidates", action="store_false")
     research_web.add_argument("--ttl-hours", type=int, default=24)
     research_web.add_argument("--language")
+    research_web.add_argument("--context")
+    research_web.add_argument("--must-include", nargs="+")
+    research_web.add_argument("--exclude-terms", nargs="+")
+    research_web.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")
@@ -695,6 +724,10 @@ def main() -> None:
     docs_query.add_argument("--max-sections", type=int, default=6)
     docs_query.add_argument("--max-chars-per-section", type=int, default=4000)
     docs_query.add_argument("--ttl-hours", type=int, default=24)
+    docs_query.add_argument("--context")
+    docs_query.add_argument("--must-include", nargs="+")
+    docs_query.add_argument("--exclude-terms", nargs="+")
+    docs_query.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
     export = commands.add_parser("export-citations", help="Export bibliographic metadata with provenance")
     export.add_argument("items", nargs="+")
     export.add_argument("--format", choices=["bibtex", "ris", "csl_json"], default="bibtex")

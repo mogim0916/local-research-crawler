@@ -224,7 +224,16 @@ def assess(result, task, assets, captures, service):
         if page.get("archive_saved") and captured:
             check("archived_raw_original_stored", page.get("raw_original_stored"))
             try:
-                original = service.originals.read(captured.get("original"))
+                # _page is observed before deferred persistence. Re-read the
+                # completed archive without altering that original observation.
+                archived = service.archive.get(captured["url"], 24 * 3600)
+                archived_hash = digest(archived["markdown"].encode()) if archived else None
+                observed_hash = digest(captured["markdown"].encode())
+                same_capture = archived_hash == observed_hash == page.get("content_sha256")
+                check("archived_markdown_hash_matches_returned_and_observed", same_capture,
+                      archived_sha256=archived_hash, observed_sha256=observed_hash,
+                      returned_sha256=page.get("content_sha256"))
+                original = service.originals.read(archived.get("original")) if same_capture else None
                 check("archived_original_bytes_exact", original is not None and digest(original) == raw_hash)
             except (OSError, ValueError, TypeError) as exc:
                 check("archived_original_bytes_exact", False, error_type=type(exc).__name__)

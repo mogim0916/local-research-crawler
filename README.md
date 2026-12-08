@@ -86,6 +86,10 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 특정 공개 URL에는 `urls`, 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
 
+검색어의 뜻을 구별해야 하면 대화의 단서를 query에 남기고 `context`(짧은 맥락), `must_include`(필수 구절), `exclude_terms`(다른 뜻의 단서), `entity_type`(영화/음악/장소 등)을 선택적으로 넘깁니다. 예를 들어 `research_web(query="운동", context="사회학 시민운동", must_include=["사회 운동"])`처럼 호출합니다. `query_docs`도 같은 인자를 받습니다. 단어 충족률·구절·문서 맥락으로 후보와 구간을 정렬합니다. 맥락 없이 짧은 다의어가 넘어오면 `intent_diagnostics`의 모호성 안내를 확인하고 뜻을 구체화하세요. 이 과정은 결정론적 정렬이며 의미나 주장 진위를 인증하지 않습니다.
+
+`sources`는 `web`/`primary_sources`/`met` 검색 공급자입니다. `site`에는 `map_docs()`가 나열한 프로필 ID만 사용합니다. Met 소장품은 `sources=["met"]`이며 `site="met"`이 아닙니다. `no_aligned_candidates`는 후보는 있었지만 의도 관문을 통과하지 못했다는 뜻입니다. `rejected_pages`와 검색 오류를 살펴보고, 맥락을 지운 검색으로 자동 재시도하지 마세요. 발견 후 거부된 문서는 새로 보관하지 않으며 직접 지정한 URL과 기존 보관 자료는 별도 취급합니다.
+
 ```text
 python -m local_crawler research-web "게임 패치 조건" --domains leagueoflegends.com --max-pages 2
 python -m local_crawler research-web "Vincent van Gogh" --sources met --max-pages 1

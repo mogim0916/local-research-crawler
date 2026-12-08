@@ -107,7 +107,8 @@ async def test_search_then_read_preserves_query_and_adds_explicit_domain_hint(ma
     service.discovery.search = search
     result = await service.research_web("엘든링 피해량", domains=["culture.example.test"])
     assert result["query"] == "엘든링 피해량"
-    assert calls[0][0] == "엘든링 피해량 (site:culture.example.test)"
+    assert calls[0][0] == "엘든링 피해량"
+    assert calls[0][1]["domains"] == ["culture.example.test"]
     assert result["sections"] and "검색 스니펫만" not in result["sections"][0]["text"]
     check_sections(result, service)
 

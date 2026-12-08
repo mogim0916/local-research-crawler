@@ -33,6 +33,8 @@ from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import navigation_links, embedded_documents
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
+from .query_intent import (build_query_plan, rank_web_candidates,
+                           evaluate_document_alignment, section_alignment, intent_diagnostics)
 
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
@@ -105,7 +107,7 @@ def _metadata_projection(value, maximum=1200):
 def _bounded(result: dict) -> dict:
     """Bound whole records while retaining each section's exact page context."""
     while _size(result) > RESPONSE_BYTES:
-        target = next((key for key in ("sites", "entries", "not_selected_candidates")
+        target = next((key for key in ("sites", "entries", "not_selected_candidates", "rejected_pages")
                        if result.get(key)), None)
         page_index = None
         if target is None:
@@ -839,6 +841,9 @@ class DevDocs:
         if site:
             entry = next((row for row in self.registry if site == row["id"] or site in row.get("aliases", [])), None)
             if entry is None:
+                if site in {"web", "primary_sources", "met"}:
+                    raise ValueError(f"'{site}' is a research_web discovery source, not a site profile; "
+                                     f"use research_web(..., sources=['{site}']).")
                 raise ValueError("Unknown documentation site.")
         if not site and not root_url:
             raise ValueError("Specify site or root_url.")
@@ -1105,77 +1110,30 @@ class DevDocs:
         self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
         return page, "read"
 
-    async def query_docs(self, query, site=None, root_url=None, urls=None, max_pages=5,
-                         max_sections=6, max_chars_per_section=4000, ttl_hours=24):
-        self._ttl(ttl_hours)
-        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
-            raise ValueError("query must contain 1..2000 characters.")
-        for name, value, lower, upper in (("max_pages", max_pages, 1, 8), ("max_sections", max_sections, 1, 10),
-                                          ("max_chars_per_section", max_chars_per_section, 500, 12000)):
-            if type(value) is not int or not lower <= value <= upper:
-                raise ValueError(f"{name} must be {lower}..{upper}.")
-        if urls is not None and (not isinstance(urls, list) or not 1 <= len(urls) <= 10
-                                 or not all(isinstance(url, str) for url in urls)):
-            raise ValueError("urls must be a list of 1..10 URLs.")
-        entry, root, scopes, scope = self._scope(site, root_url)
-        if (entry or {}).get("access_policy") == "metadata_only":
-            mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
-            return {"status": "metadata_only", "scope": scope, "discovery": mapped["discovery"],
-                    "pages": [], "sections": [], "not_selected_candidates": mapped["entries"],
-                    "truncated": False, "warnings": [entry.get("access_note", "Review current access policy.")]}
-        original_terms = set(_ranking_tokens(query))
-        auxiliary = auxiliary_terms(query)
-        terms = set(original_terms)
-        admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in original_terms)
+    def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
+                        plan=None, admission_alias=False, enforce_alignment=True):
+        """Rank one shared section corpus without modifying any source text."""
+        plan = plan or build_query_plan(query, scoped=True, tokens=_ranking_tokens(query))
+        terms = set(_ranking_tokens(query))
         if admission_alias:
             terms.add("모집안내")
-        # Academic-year metadata alone cannot establish guide relevance, while
-        # actual track, campus and topic terms retain their normal matches.
         relevant_terms = {term for term in terms if not re.fullmatch(
             r"(?:20\d{2}(?:학년도|년도|년)?|학년도|년도)", term)} if admission_alias else terms
+        auxiliary = auxiliary_terms(query)
         explicit_terms = _quoted_identifiers(query)
-        budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
-        loaded, warnings = [], []
-        try:
-            async with asyncio.timeout(90):
-                if urls is not None:
-                    candidates = []
-                    for raw in urls:
-                        clean = _clean_link(raw, root, scopes)
-                        if clean is None:
-                            raise ValueError("Requested URL is outside the documentation scope.")
-                        if clean not in [item["url"] for item in candidates]:
-                            candidates.append({"url": clean, "title": "", "description": ""})
-                else:
-                    mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
-                    candidates = mapped["entries"]
-                    candidates = rank_candidates(candidates, query + (" 모집안내" if admission_alias else ""))
-                for candidate in candidates[:max_pages]:
-                    url = candidate["url"]
-                    try:
-                        page, status = await self._page(url, scopes, entry, ttl_hours, budget)
-                        meta = copy.deepcopy(page["devdocs"])
-                        meta.pop("anchors", None)
-                        meta.pop("attempted_urls", None)
-                        age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
-                        page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
-                                          **({"source_url": page["url"]} if page["url"] != url else {}),
-                                          "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []),
-                                          **({"document_coverage": _metadata_projection(page["coverage"])} if "coverage" in page else {}),
-                                          **({"extraction_quality": _metadata_projection(page["quality"])} if "quality" in page else {}),
-                                          **({"full_text": _metadata_projection(page["full_text"])} if "full_text" in page else {}),
-                                          **({"admissions_context": copy.deepcopy(page["admissions_context"])} if "admissions_context" in page else {}),
-                                          **meta})
-                        loaded.append(page)
-                    except Exception as exc:
-                        page_rows.append({"url": url, "status": _error(exc),
-                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
-                                          **({"error_code": str(exc).split(": ", 1)[0]}
-                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
-                if not candidates:
-                    warnings.append("no_document_candidates")
-        except TimeoutError:
-            warnings.append("total_timeout")
+        warnings, alignments, rejected = [], [], []
+        accepted, document_context = [], {}
+        for page in loaded:
+            alignment = evaluate_document_alignment(page, plan)
+            alignments.append({"url": page["url"], **alignment})
+            if enforce_alignment and not alignment["eligible"]:
+                rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
+                    "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
+                    "missing_terms": alignment["missing_terms"]})
+                continue
+            accepted.append(page)
+            document_context[page["url"]] = alignment
+        loaded = accepted
         sections, corpus, continuation = [], [], None
         for page in loaded:
             key = (page["url"], _sha(page["markdown"]))
@@ -1209,9 +1167,24 @@ class DevDocs:
                 if term.startswith("--") or "_" in term or "." in term or term in explicit_terms:
                     score += 2 * weights.get(term, 1)
             if matched:
+                alignment = section_alignment(section.index_text, section.heading_path, plan,
+                    document_context[page["url"]], token_count=length,
+                    protected=bool(section.code_count or section.table_count))
+                if enforce_alignment and not alignment["eligible"]:
+                    continue
+                score = (score * alignment["score_multiplier"] + alignment["score_bonus"]
+                         + min(3.0, document_context[page["url"]]["score"] * .25))
                 scored.append((score, page, section, matched, excluded))
         best = max((row[0] for row in scored), default=0)
-        for score, page, section, matched, excluded in sorted(scored, key=lambda row: -row[0]):
+        ordered = sorted(scored, key=lambda row: -row[0])
+        # First give up to two passages per source a chance; fill remaining
+        # slots afterwards. All scores use the same cross-document corpus.
+        counts, first, overflow = Counter(), [], []
+        for item in ordered:
+            url = item[1]["url"]
+            (first if counts[url] < 2 else overflow).append(item)
+            counts[url] += 1
+        for score, page, section, matched, excluded in first + overflow:
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
@@ -1232,6 +1205,11 @@ class DevDocs:
             start, end = span
             text = page["markdown"][start:end]
             _, codes, tables = _protected_blocks(text)
+            excerpt_alignment = section_alignment(text, section.heading_path, plan,
+                document_context[page["url"]], token_count=len(_TOKEN.findall(text)),
+                protected=bool(codes or tables))
+            if enforce_alignment and not excerpt_alignment["eligible"]:
+                continue
             if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary)[0]):
                 continue
             if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
@@ -1250,6 +1228,8 @@ class DevDocs:
             sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [section.start, section.end],
                 "score": round(score, 4), "matched_terms": matched, "excluded_regions": excluded,
+                "intent_alignment": {"level": excerpt_alignment["level"],
+                                     "document_level": document_context[page["url"]]["level"]},
                 "code_count": codes,
                 "table_count": tables,
                 "truncated": start != section.start or end != section.end,
@@ -1258,6 +1238,86 @@ class DevDocs:
                 "match_kinds": kinds,
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
+        return {"sections": sections, "continue": continuation, "warnings": warnings,
+                "alignments": alignments, "rejected_pages": rejected}
+
+    async def query_docs(self, query, site=None, root_url=None, urls=None, max_pages=5,
+                         max_sections=6, max_chars_per_section=4000, ttl_hours=24, *,
+                         context=None, must_include=None, exclude_terms=None, entity_type="any"):
+        self._ttl(ttl_hours)
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
+            raise ValueError("query must contain 1..2000 characters.")
+        for name, value, lower, upper in (("max_pages", max_pages, 1, 8), ("max_sections", max_sections, 1, 10),
+                                          ("max_chars_per_section", max_chars_per_section, 500, 12000)):
+            if type(value) is not int or not lower <= value <= upper:
+                raise ValueError(f"{name} must be {lower}..{upper}.")
+        if urls is not None and (not isinstance(urls, list) or not 1 <= len(urls) <= 10
+                                 or not all(isinstance(url, str) for url in urls)):
+            raise ValueError("urls must be a list of 1..10 URLs.")
+        entry, root, scopes, scope = self._scope(site, root_url)
+        plan = build_query_plan(query, context=context, must_include=must_include,
+            exclude_terms=exclude_terms, entity_type=entity_type, scoped=True,
+            tokens=_ranking_tokens(query))
+        enforce = bool(context or must_include or exclude_terms or entity_type != "any" or entry is None)
+        if (entry or {}).get("access_policy") == "metadata_only":
+            mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
+            return {"status": "metadata_only", "scope": scope, "discovery": mapped["discovery"],
+                    "pages": [], "sections": [], "not_selected_candidates": mapped["entries"],
+                    "truncated": False, "warnings": [entry.get("access_note", "Review current access policy.")]}
+        terms = set(_ranking_tokens(query))
+        admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in terms)
+        if admission_alias:
+            terms.add("모집안내")
+        budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
+        loaded, warnings = [], []
+        try:
+            async with asyncio.timeout(90):
+                if urls is not None:
+                    candidates = []
+                    for raw in urls:
+                        clean = _clean_link(raw, root, scopes)
+                        if clean is None:
+                            raise ValueError("Requested URL is outside the documentation scope.")
+                        if clean not in [item["url"] for item in candidates]:
+                            candidates.append({"url": clean, "title": "", "description": ""})
+                else:
+                    mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
+                    candidates = mapped["entries"]
+                    candidates = rank_candidates(candidates, query + (" 모집안내" if admission_alias else ""))
+                    if enforce:
+                        candidates, _ = rank_web_candidates(candidates, plan)
+                        candidates = [row for row in candidates if row["intent_alignment"]["eligible"]]
+                for candidate in candidates[:max_pages]:
+                    url = candidate["url"]
+                    try:
+                        page, status = await self._page(url, scopes, entry, ttl_hours, budget)
+                        meta = copy.deepcopy(page["devdocs"])
+                        meta.pop("anchors", None)
+                        meta.pop("attempted_urls", None)
+                        age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
+                        page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
+                                          **({"source_url": page["url"]} if page["url"] != url else {}),
+                                          "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []),
+                                          **({"document_coverage": _metadata_projection(page["coverage"])} if "coverage" in page else {}),
+                                          **({"extraction_quality": _metadata_projection(page["quality"])} if "quality" in page else {}),
+                                          **({"full_text": _metadata_projection(page["full_text"])} if "full_text" in page else {}),
+                                          **({"admissions_context": copy.deepcopy(page["admissions_context"])} if "admissions_context" in page else {}),
+                                          **meta})
+                        loaded.append(page)
+                    except Exception as exc:
+                        page_rows.append({"url": url, "status": _error(exc),
+                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
+                                          **({"error_code": str(exc).split(": ", 1)[0]}
+                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
+                if not candidates:
+                    warnings.append("no_document_candidates")
+        except TimeoutError:
+            warnings.append("total_timeout")
+        selected = self.select_sections(loaded, query, max_sections=max_sections,
+            max_chars_per_section=max_chars_per_section, plan=plan,
+            admission_alias=admission_alias, enforce_alignment=enforce)
+        sections, continuation = selected["sections"], selected["continue"]
+        warnings.extend(selected["warnings"])
         requested_years = set(re.findall(r"20\d{2}(?=\s*학년도)", query))
         if requested_years and any(row["academic_years"] and not requested_years.intersection(row["academic_years"])
                                    for row in sections):
@@ -1272,6 +1332,8 @@ class DevDocs:
         discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
             "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
+            "intent_diagnostics": intent_diagnostics(plan, candidates, selected["alignments"]),
+            "rejected_pages": selected["rejected_pages"],
             **({"continue": continuation} if continuation else {}),
             "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],

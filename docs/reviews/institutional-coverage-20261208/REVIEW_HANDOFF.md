@@ -2,11 +2,23 @@
 
 상태: **게임·서브컬처·대중문화·예술·역사까지 전방향 탐구와 자연스러운 첫 사용을 위한 지정 Gemini 상세 계획을 채택해 구현 중이다.** 기관 R3 core6b3e02c는확장목표의최종승인제품이아니다. wiki/구조화순수helper관련검증과제품통합/범용실측은구별한다. PR11draft유지·추가PR/ready/merge/운영갱신미수행은부모보고다.
 
+현재 R15 구현의 commit 동결을 준비한다. 개발 통합294검사와 개발 계약18/18은 독립 의미 평가가 아니다. 새 wheel은114runtime(query_intent·아이콘 포함) bytes일치/SHA `a76676020a8184caaef9a2eeec8f018291416b970795cd8d631766141546a400`를 확인했지만 전체 pytest는 아직 결과 대기다. sourcefreeze 뒤3조건holdout·가린의미판정·최종fresh삼자검토를 이어가며 지금은 기록HOLD/새Astra0을 유지한다.
+
+그뒤 R15 전체4699pass/8skip/경고6/372.06초를 확인했다. 이후 observed_senses의 title/entity_type와 UI의 label 읽기 불일치를 보완 중이라는 부모 보고를 받았다. 전체4699와 위 wheel02는 JS 수정 전 근거다. 새 UI/Node·전송/desktop·wheel03·최종commit 정확CI를 따로 연결하며, 아직 최종fresh검토는 시작하지 않았다.
+
 현재 범용 V1 WIP은 full4626pass/8skip/경고6/363.54초·실23도구전송/desktop·wheel113(app.ico포함) SHA `caa68290fdfa47a25d40308757257415e5a897a6d4ac757efb435d1a342932b5`로검증했다. R15전략구현전WIP commit이며최종승인제품이아니다. 원full01 4fail/4621pass와selftest수정을보존했다. 최종freshAstra는R15후실제freeze까지생성하지않는다.
+
+V1 WIP commit은 `b7bf6644906670e5609b35b339400c8d3f041548`(43변경파일)이며HEAD/clean을기록자가확인했다. push/CI138(run47996896038)착수는부모보고·최종CI상태는아직미확정이다. R15계획도착뒤개발하고새통합QA/동결후최종삼자검토로이어간다. 별도heldout저자합성은현재작성중이며12×3단위/실평가결과를아직단정하지않는다.
+
+이후 정확 [CI138](https://github.com/mogim0916/local-research-crawler/actions/runs/47996896038)의 두 OS17단계 성공을 jobs와 실제 로그로 확인했다. Windows4591pass/43skip/경고6/332.32초, Ubuntu4512pass/122skip/경고6/156.55초다. 이는 V1 근거이며 R15 개선 성공이 아니다. R15 첫 Gemini 호출은18분 print timeout/exit3로 미완료였고 같은 모델·대화·읽기 전용 설정으로 재개했다. 로컬 wrapper quoting 실패는 별도로 보존했다.
+
+별도 holdout은12사례·36문서이며 저자 잠정 라벨을 독립 정답으로 단정하지 않는다. 새 judge에게는 저자 라벨 없이 inputs만 전달됐고, 부모·구현자·Gemini·기록자는 freeze 전 내용을 열지 않는 조건을 유지한다. 개발용 native probe와 이 holdout을 혼합하지 않는다. 새 fresh Astra의 첫 패킷은 최종 source freeze 뒤 실제 허용된 요청·코드·QA로만 작성한다.
 
 R15 집중계획의 `tmp/universal-crawler-20261208/query-plan-r1/snapshot-binding.json`은335파일 uncommitted 범용통합코드를명시한다. native invocation의6b3e02c는parent/base일뿐범용코드를담은commit이아니다. 실제GeminiNeon/xhigh계획은진행중이며 `tmp/query-intent-diagnosis/REPORT.md`의현재합성wrong-first/작은예산독점반례와역사사용자사례를구별한다. 표면어블랙리스트는바른운동/건강/부정비교글을망가뜨릴수있어양성경계도평가한다.
 
 최신 R15는 지정 Gemini Neon/Extra High에게 질의 의도·다의어 문제 해결을 우선 집중시키라는 요청이다. ‘사회 운동’에서 lat pulldown 같은 운동기구 결과가 나온 경험은 사용자 보고이며 현재 재현/원인은 아직 확인하지 않았다. 단순 띄어쓰기 개선과 의미 구분을 혼동하지 않는다. 새 집중 계획·전략 구현·의미 양성/부정 평가 뒤 최종 삼자검토를 진행하며, **fresh 범용 Astra는 아직 생성하지 않았다. 첫 중립 목록은 R01~15**로 갱신한다. 옛 학술순위 미해결·기존 요청/보호경계는 유지한다.
+
+R15 지정 계획은 첫 timeout 뒤 같은 Gemini 대화로 재개해05:57:27Z에 SUCCESS로 완료했다(이번 재개 벽시계143.031472초, 도구 호출0). 채택 계획에 개발 판단의 보완점을 분리해 적었고, optional context/must_include/exclude_terms/entity_type와 provider/site 구분의 API·UI 전달은138관련검사/6SHA로 확인했다. 핵심 정렬 통합·의미 평가·최종 검토는 아직 남아 있다. 인자 호환성을 동일 순위 보장이나 의미 정확도 인증으로 표현하지 않는다.
 
 실제 J2 여정의 첫 `map_docs(site=met)` 오류→catalogue→Met `research_web` 회복은 부모 보고로 보존한다. 모든 질문이 첫 호출부터 성공한 것으로 바꾸지 않는다. 설명만 보는 한 judge의 8→18 선택평가와 실제 도구 호출/본문 근거는 따로 판단한다. 새 API provider와 등록 site profile을 구별하는 사용성도 최종 확인할 대상이다.
 

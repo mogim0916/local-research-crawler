@@ -1,5 +1,9 @@
 # 회귀 fixture 출처
 
+## 검색 의도·다의어 (2026-12-08)
+
+`test_query_intent.py`와 `test_research_intent.py`의 사회/신체 운동·작품/장소·일반명사·비교/부정문·메타데이터/본문 불일치 자료는 직접 합성했다. 실제 사용자 검색 실패의 원문이나 작품 사실을 복제한 자료가 아니다. 개발에 쓰지 않은 별도 합성12질문·36문서와 제한된 네이티브 개발 표본은 로컬 `tmp/universal-crawler-20261208/`에 구별 보존하며 전체 웹의 의미 품질을 인증하지 않는다.
+
 ## 원전 후보 검색 (2026-12-07)
 
 `test_primary_sources.py`와 `test_primary_archive.py`의 응답은 공식 API 문서의 필드 구조를 따라 직접 합성했다. 실제 책·필사본 원문을 복제한 fixture가 아니다. 접근·형식 근거는 [PRIMARY_SOURCE_APIS](../../docs/PRIMARY_SOURCE_APIS.md)에 있다. 실제 검색 응답·403·날짜 요청 실패와 수정 후 응답은 로컬 `tmp/search-improvement-20261207/live-primary/`, `live-archive/`에 구분 보존한다.

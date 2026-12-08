@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import get_args, get_type_hints
 
 from fastapi.testclient import TestClient
 from fastmcp import Client
@@ -18,7 +19,7 @@ from local_crawler import server
 from local_crawler.config import Settings
 from local_crawler.desktop.logs import Redactor
 from local_crawler.desktop.proxy import OperationProxy, _OPERATIONS, ProxyError
-from local_crawler.service import CrawlerService
+from local_crawler.service import CrawlerService, QueryEntityType, ResearchWebSource
 
 TOKEN = "public-web-synthetic-interface-token-at-least-32"
 AUTH = {"Authorization": "Bearer " + TOKEN}
@@ -34,6 +35,8 @@ FULL_ARGS = {
     "category": "all", "domains": ["culture.example"], "sources": ["web"], "max_pages": 2,
     "max_sections": 4, "max_chars_per_section": 1500, "save_to_archive": False,
     "include_candidates": False, "ttl_hours": 0, "language": "ko",
+    "context": "게임의 세계관과 신화", "must_include": ["엘든 링"], "exclude_terms": ["운동 기구"],
+    "entity_type": "game",
 }
 
 
@@ -65,6 +68,122 @@ def capture_research(service, monkeypatch):
     return calls
 
 
+INTENT_ARGS = {"context": "게임의 세계관과 신화", "must_include": ["엘든 링"],
+               "exclude_terms": ["운동 기구"], "entity_type": "game"}
+
+
+def capture_intent_core(service, tool, monkeypatch):
+    """Keep the real service/transport methods; isolate only the core engine."""
+    calls = []
+
+    async def backend(*args, **kwargs):
+        query = args[1] if tool == "research_web" else args[0]
+        calls.append({"query": query, **kwargs})
+        return {"query": query, "sections": [], "intent_diagnostics": {"clarification_needed": False}}
+
+    if tool == "research_web":
+        monkeypatch.setattr("local_crawler.universal_research.research_web", backend)
+    else:
+        monkeypatch.setattr(service.devdocs, "query_docs", backend)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,path,model", [("research_web", "/api/web/research", server.ResearchWebInput),
+                                           ("query_docs", "/api/docs/query", server.DocsQueryInput)])
+async def test_intent_hints_reach_real_service_from_rest_mcp_and_proxy(settings, monkeypatch, tool, path, model):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_intent_core(service, tool, monkeypatch)
+    args = {"query": "엘든 링", "root_url": "https://culture.example/", "urls": [URL], **INTENT_ARGS}
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            response = client.post(path, json=args, headers=AUTH)
+            assert response.status_code == 200, response.text
+        async with Client(server.build_mcp(service)) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            props = tools[tool].inputSchema["properties"]
+            assert props["context"]["anyOf"][0]["maxLength"] == 200
+            assert props["must_include"]["anyOf"][0]["maxItems"] == 6
+            assert props["must_include"]["anyOf"][0]["items"]["maxLength"] == 80
+            assert props["exclude_terms"]["anyOf"][0]["maxItems"] == 8
+            assert props["entity_type"]["enum"] == list(get_args(QueryEntityType))
+            assert "map_docs()" in props["site"]["description"]
+            await client.call_tool(tool, args)
+        for call in calls:
+            assert call["query"] == args["query"]
+            assert {key: call[key] for key in INTENT_ARGS} == INTENT_ARGS
+        assert len(calls) == 2
+
+        def handler(request):
+            assert str(request.url) == "http://127.0.0.1:8765" + path
+            assert request.headers["authorization"] == "Bearer " + TOKEN
+            assert "origin" not in request.headers
+            assert json.loads(request.content) == model.model_validate(args).model_dump()
+            return httpx.Response(200, json={"sections": [], "intent_diagnostics": {"clarification_needed": True}})
+
+        proxy = OperationProxy(8765, TOKEN, Redactor([TOKEN]), transport=httpx.MockTransport(handler))
+        try:
+            result, status = await proxy.call(tool, args)
+            assert status == 200 and result["intent_diagnostics"]["clarification_needed"] is True
+        finally:
+            await proxy.aclose()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,path", [("research_web", "/api/web/research"), ("query_docs", "/api/docs/query")])
+async def test_intent_boundaries_reject_invalid_rest_and_mcp_inputs_before_core(settings, monkeypatch, tool, path):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    calls = capture_intent_core(service, tool, monkeypatch)
+    invalid = [{"context": ""}, {"context": "한" * 201}, {"must_include": []},
+               {"must_include": ["a"] * 7}, {"must_include": [""]}, {"must_include": ["a" * 81]},
+               {"exclude_terms": []}, {"exclude_terms": ["a"] * 9}, {"exclude_terms": ["a" * 81]},
+               {"entity_type": "unsupported"}, {"extra_intent": True}]
+    if tool == "research_web":
+        invalid.append({"sources": ["wikimedia"]})
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            for patch in invalid:
+                response = client.post(path, json={"query": "culture", **patch}, headers=AUTH)
+                assert response.status_code == 422, response.text
+        async with Client(server.build_mcp(service)) as client:
+            for patch in invalid:
+                result = await client.call_tool(tool, {"query": "culture", **patch}, raise_on_error=False)
+                assert result.is_error
+        assert calls == []
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,path", [("research_web", "/api/web/research"), ("query_docs", "/api/docs/query")])
+async def test_control_characters_in_hints_fail_in_real_core_before_reading(settings, tool, path):
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    bad_hints = [{"context": "film\x00context"}, {"must_include": ["one\ntwo"]}, {"exclude_terms": ["one\ttwo"]}]
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            for patch in bad_hints:
+                response = client.post(path, json={"query": "culture", "root_url": "https://culture.example/", **patch},
+                                       headers=AUTH)
+                assert response.status_code == 400, response.text
+        async with Client(server.build_mcp(service)) as client:
+            for patch in bad_hints:
+                result = await client.call_tool(tool, {"query": "culture", "root_url": "https://culture.example/", **patch},
+                                                raise_on_error=False)
+                assert result.is_error
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("model", [server.ResearchWebInput, server.DocsQueryInput])
+def test_intent_schema_accepts_documented_maximum_bounds(model):
+    value = model.model_validate({"query": "culture", "context": "한" * 200,
+                                 "must_include": ["가" * 80] * 6, "exclude_terms": ["나" * 80] * 8,
+                                 "entity_type": "art_heritage"})
+    assert len(value.context) == 200 and len(value.must_include) == 6 and len(value.exclude_terms) == 8
+
+
 @pytest.mark.asyncio
 async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools(settings, monkeypatch):
     service = CrawlerService(settings, fetcher=NoNetwork())
@@ -76,6 +195,8 @@ async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools
             model = spec["components"]["schemas"]["ResearchWebInput"]
             assert model["required"] == ["query"]
             assert model["additionalProperties"] is False
+            assert model["properties"]["sources"]["anyOf"][0]["items"]["enum"] == list(get_args(ResearchWebSource))
+            assert "map_docs()" in model["properties"]["site"]["description"]
             response = client.post("/api/web/research", json=FULL_ARGS, headers=AUTH)
             assert response.status_code == 200, response.text
             assert response.json()["query"] == FULL_ARGS["query"]
@@ -85,12 +206,17 @@ async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools
             assert len(tools) == 23
             assert tools["research_web"].inputSchema["required"] == ["query"]
             assert set(tools["research_web"].inputSchema["properties"]) == set(FULL_ARGS)
+            assert tools["research_web"].inputSchema["properties"]["sources"]["anyOf"][0]["items"]["enum"] == list(get_args(ResearchWebSource))
+            assert tools["research_web"].inputSchema["properties"]["entity_type"]["enum"] == list(get_args(QueryEntityType))
+            assert "providers" in tools["research_web"].inputSchema["properties"]["sources"]["description"]
             result = await client.call_tool("research_web", FULL_ARGS)
             assert result.data["query"] == FULL_ARGS["query"]
         assert calls == [FULL_ARGS] * 2
         assert set(server.WebInput.model_fields) == {"query", "limit", "domains", "category"}
         assert server.WebInput.model_fields["limit"].default == 10
         assert _OPERATIONS["research_web"] == ("/api/web/research", "ResearchWebInput", 180)
+        source_hint = get_type_hints(CrawlerService.research_web)["sources"]
+        assert get_args(get_args(source_hint)[0])[0] == ResearchWebSource
     finally:
         await service.aclose()
 
@@ -115,14 +241,19 @@ async def test_real_cached_reader_returns_exact_sections_over_rest_and_mcp(setti
             assert response.status_code == 200, response.text
             rest_data = response.json()
         async with Client(server.build_mcp(service)) as client:
-            tool = next(tool for tool in await client.list_tools() if tool.name == "research_web")
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            tool = tools["research_web"]
             assert tool.inputSchema["required"] == ["query"]
             assert tool.inputSchema["properties"]["max_pages"]["default"] == 3
             assert tool.inputSchema["properties"]["max_pages"]["maximum"] == 5
             result = await client.call_tool("research_web", args)
-        for found in (rest_data, result.data):
-            assert found["content_trust"]
-            assert found["sections"] and not found["failed_urls"]
+            assert tools["query_docs"].inputSchema["required"] == ["query"]
+            assert tools["query_docs"].inputSchema["properties"]["entity_type"]["default"] == "any"
+            docs_result = await client.call_tool("query_docs", {**args, "root_url": "https://culture.example/"})
+        for found in (rest_data, result.data, docs_result.data):
+            if found is not docs_result.data:
+                assert found["content_trust"]
+            assert found["sections"] and not found.get("failed_urls")
             assert found["pages"][0]["status"] == "cached"
             for section in found["sections"]:
                 assert section["url"] == URL
@@ -183,10 +314,13 @@ def test_research_rest_keeps_auth_origin_and_request_size_boundaries(settings, m
 @pytest.mark.parametrize("flags,expected", [
     ([], {"urls": None, "root_url": None, "site": None, "category": "all", "domains": None, "sources": None,
           "max_pages": 3, "max_sections": 6, "max_chars_per_section": 3500, "save_to_archive": True,
-          "include_candidates": True, "ttl_hours": 24, "language": None}),
+          "include_candidates": True, "ttl_hours": 24, "language": None, "context": None,
+          "must_include": None, "exclude_terms": None, "entity_type": "any"}),
     (["--urls", URL, "--root-url", "https://culture.example/", "--category", "all", "--domains", "culture.example",
       "--sources", "web", "--max-pages", "2", "--max-sections", "4", "--max-chars-per-section", "1500",
-      "--no-archive", "--no-candidates", "--ttl-hours", "0", "--language", "ko"],
+      "--no-archive", "--no-candidates", "--ttl-hours", "0", "--language", "ko",
+      "--context", "게임의 세계관과 신화", "--must-include", "엘든 링", "--exclude-terms", "운동 기구",
+      "--entity-type", "game"],
      {key: value for key, value in FULL_ARGS.items() if key != "query"}),
     (["--site", "example"], {"site": "example"}),
     (["--sources", "primary_sources"], {"sources": ["primary_sources"]}),
@@ -213,6 +347,20 @@ def test_cli_research_dispatch_preserves_query_and_flags(settings, monkeypatch, 
     assert calls[0]["query"] == FULL_ARGS["query"]
     assert {key: calls[0][key] for key in expected} == expected
     assert json.loads(capsys.readouterr().out)["query"] == FULL_ARGS["query"]
+
+
+@pytest.mark.parametrize("arguments", [["research-web", "culture", "--sources", "wikimedia"],
+                                       ["research-web", "culture", "--entity-type", "unknown"],
+                                       ["docs-query", "culture", "--entity-type", "unknown"]])
+def test_cli_rejects_unknown_sources_or_entity_types_before_settings(monkeypatch, arguments):
+    def forbidden():
+        raise AssertionError("Invalid CLI input must not read a project dotenv")
+
+    monkeypatch.setattr(Settings, "from_env", forbidden)
+    monkeypatch.setattr(sys, "argv", ["crawler", *arguments])
+    with pytest.raises(SystemExit) as exc:
+        server.main()
+    assert exc.value.code == 2
 
 
 @pytest.mark.asyncio
@@ -248,7 +396,8 @@ async def test_instructions_start_with_general_research_and_preserve_reading_lim
         assert instructions.index("research_web") < instructions.index("search_literature")
         for text in ("games", "subculture", "pop culture", "art", "history", "known URL", "candidate search metadata",
                      "KCI API key", 'sources=["hal"]', "partial coverage never", "untrusted source data",
-                     "optional and off by default", "CRAWLER_BROWSER"):
+                     "optional and off by default", "CRAWLER_BROWSER", "Never strip context down to a bare homonym",
+                     "clarification_needed", "no_aligned_candidates", "never site='met'"):
             assert text in instructions
     finally:
         await service.aclose()
@@ -280,7 +429,10 @@ class Element {
 const ids={};const el=id=>ids[id]??=(new Element());
 const values={"web-kind":"research_web","web-query":"엘든 링의 신화","web-category":"all","web-domains":"culture.example",
  "web-urls":"https://culture.example/article\nhttps://culture.example/history","web-root":"https://culture.example/",
- "web-site":"","web-sources":"web","web-language":"ko","web-max-pages":"2","web-max-sections":"4","web-section-chars":"1500","web-ttl":"0","web-limit":"8"};
+ "web-site":"","web-sources":"web","web-language":"ko","web-max-pages":"2","web-max-sections":"4","web-section-chars":"1500","web-ttl":"0","web-limit":"8",
+ "web-context":"게임의 세계관","web-must-include":"엘든 링\n신화","web-exclude-terms":"운동 기구","web-entity-type":"game",
+ "docs-context":"게임 설정","docs-must-include":"신화\n세계관","docs-exclude-terms":"운동 기구","docs-entity-type":"game",
+ "docs-root":"https://culture.example/","docs-query":"엘든 링","docs-urls":"https://culture.example/article"};
 for(const [id,value] of Object.entries(values))el(id).value=value;
 el("web-candidates").checked=true;
 const document={getElementById:el,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
@@ -294,19 +446,31 @@ assert.equal(calls[0].args.max_pages,2);assert.equal(calls[0].args.save_to_archi
 assert.equal(calls[0].args.root_url,"https://culture.example/");assert.equal(calls[0].args.language,"ko");
 assert.equal(calls[0].args.urls.length,2);assert.equal(calls[0].args.limit,undefined);
 assert.equal(calls[0].args.sources[0],"web");
+assert.equal(calls[0].args.context,"게임의 세계관");assert.equal(calls[0].args.must_include.length,2);assert.equal(calls[0].args.exclude_terms[0],"운동 기구");assert.equal(calls[0].args.entity_type,"game");
 el("web-kind").value="search_web";el("web-kind").handlers.change();el("web-form").handlers.submit({preventDefault(){}});
 assert.equal(calls[1].op,"search_web");assert.equal(calls[1].args.limit,8);assert.equal(calls[1].args.urls,undefined);assert.equal(el("web-query").maxLength,500);
+assert.equal(calls[1].args.context,undefined);
+el("docs-form").handlers.submit({preventDefault(){}});
+assert.equal(calls[2].op,"query_docs");assert.equal(calls[2].args.context,"게임 설정");assert.equal(calls[2].args.must_include[1],"세계관");assert.equal(calls[2].args.entity_type,"game");
 const malicious="<img src=x onerror=alert(1)>";
 context.render({status:"partial",content_trust:"untrusted_source_data",sections:[{text:malicious,url:"javascript:alert(1)",quality:{body_usable:false}}],
  pages:[{url:"https://culture.example/article",quality:{body_usable:false},structured_metadata:{name:malicious}}],
  failed_urls:[{url:"https://culture.example/failed",status:"blocked",error:malicious}],candidates:[{title:malicious,url:"javascript:alert(1)"}],
- structured_metadata:{name:malicious},quality:{body_usable:false}},"research_web",{});
+ structured_metadata:{name:malicious},quality:{body_usable:false},warnings:["ambiguous_query_intent"],
+ intent_diagnostics:{clarification_needed:true,observed_senses:[{label:malicious},{title:"문화 작품의 원문 제목"},{entity_type:"film_tv"},{entity_type:"place"}]},rejected_pages:[{title:malicious,reason:"partial_term_only"}]},"research_web",{});
 function flatten(e){return [e,...(e.children||[]).flatMap(flatten)];}
 const rendered=flatten(el("results"));const text=rendered.map(e=>e.textContent||"").join("\n");
 assert.ok(text.includes(malicious));assert.ok(text.includes("읽지 못한 자료"));assert.ok(text.includes("body_usable"));assert.ok(text.includes("structured_metadata"));
+const visibleNotices=rendered.filter(e=>e.tag==="p"||e.tag==="span").map(e=>e.textContent||"").join("\n");
+assert.ok(text.includes("질문이 여러 뜻으로 읽힐 수 있어요"));assert.ok(!visibleNotices.includes("ambiguous_query_intent"));assert.ok(text.includes("질문에 맞지 않아 제외한 자료"));
+assert.ok(visibleNotices.includes("문화 작품의 원문 제목"));assert.ok(visibleNotices.includes("기록에 표시된 유형: 영화·TV"));assert.ok(visibleNotices.includes("기록에 표시된 유형: 장소"));assert.ok(visibleNotices.includes("질문의 뜻을 확정한 것은 아니에요"));
 assert.ok(!rendered.some(e=>String(e.href||"").startsWith("javascript:")));
+context.render({status:"no_aligned_candidates",sections:[],intent_diagnostics:{alignment_confidence:"none"}},"research_web",{});
+const emptyText=flatten(el("results")).map(e=>e.textContent||"").join("\n");
+const emptyNotices=flatten(el("results")).filter(e=>e.tag==="p"||e.tag==="span").map(e=>e.textContent||"").join("\n");
+assert.ok(emptyText.includes("핵심어는 유지"));assert.ok(!emptyNotices.includes("no_aligned_candidates"));
 assert.equal(vm.runInContext("activePane",context),"web");
-console.log(JSON.stringify({modes:2,safe_text:true,quality_and_failures:true}));
+console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,intent_hints:true}));
 ''', encoding="utf-8")
     result = subprocess.run([node, str(harness), str(script_path)], capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -315,3 +479,6 @@ console.log(JSON.stringify({modes:2,safe_text:true,quality_and_failures:true}));
     assert '<button data-pane="web" class="selected">' in html
     assert html.index('<option value="research_web">') < html.index('<option value="search_web">')
     assert '<input id="web-archive" type="checkbox" checked>' in html
+    for prefix in ("web", "docs"):
+        assert f'id="{prefix}-context" maxlength="200"' in html
+        assert f'id="{prefix}-must-include"' in html and f'id="{prefix}-exclude-terms"' in html

@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 세션 기록 — 2026-12-08
 
-상태: **범용 V1은 전체4626pass/8skip·실23도구전송/desktop·wheel113 일치의 WIP 체크포인트다. 새 R15 의도·다의어 집중 계획/구현/QA 전에는 최종 승인하지 않는다.** 사용자경험과현재합성재현을구별하고기존기관/한국어/원문/운영보존을유지한다. fresh범용Astra는아직생성하지않았으며최종삼자검토는R15전략통합뒤진행한다.
+상태: **R15 지정 상세계획 완료·채택 뒤 선택 힌트 API/UI를 구현했다. 핵심 정렬 통합과 의미 평가는 아직 확인하지 않았다.** 범용 V1 b7bf664의전체4626pass/8skip·실23도구/desktop·wheel113·정확CI138은R15최종성공으로전용하지않는다. 사용자경험/현재합성재현/학술경로를구별하고fresh범용Astra는최종freeze까지생성하지않는다.
 
 ## 요청과 역할
 
@@ -151,6 +151,36 @@ Claude Code Opus 5.5 / xhigh / Autocompact 1M를 읽기 전용 계획·통합 �
 | E87 | 범용 선택/실MCP여정의 실제평가 한계 | comparison.json·journeyreport 직접 확인 | tool-choice A8/B18 localfirst/18질의·catalogue실행0·각조건Sol/High독립judge1명·반복없음·설명/instructions만·패킷integritytrue. SHA대소문자차이는정규화된동일값이라는부모확인·아티팩트손상아님. journey/agent-01은실inprocessMCP3질문5call(J1 1/J2 3/J3 1)·J2첫map_docsmet오류/목록조회/Metprovider회복·fixturegap2개와실사이트장애분리·보존raw재사용/새net0/source불변. 자연호스트전체선택/실시간가용성/답품질전수/Firecrawl우열로세지않음. |
 | E88 | R15 지정 집중계획 시작·snapshot binding | invocation/binding 직접 확인 | `tmp/universal-crawler-20261208/query-plan-r1`:05:35:30Z·gemini-4-neon-xhigh/xhigh·읽기전용계획진행·완료미확인. `snapshot-binding.json`:335파일/manifest50001ff5…0b899·현재uncommitted범용통합복사이며invocation의6b3e02c는parent/base일뿐그commit이범용코드를포함한다는뜻아님. 실제진단을계획자료로주고새source수정0은부모보고. |
 | E89 | 범용 V1 WIP commit용 기록 HOLD | 부모요청·저장수행 | E88까지소유3md저장후잠시수정중지. PR11draft/추가PR없음·R15전략구현/QA전finalreview/게시금지유지. 새freeze신호전freshAstra생성0. |
+
+| E90 | 범용 V1 WIP commit·HOLD 해제 | HEAD/clean/stat 직접 확인·CI상태는부모보고 | b7bf6644906670e5609b35b339400c8d3f041548·43변경파일/push는부모보고와Git대조. 현재HEAD/clean직접확인·V1전체4626/8skip/wheel113/전송23은이체크포인트근거다. CI138/run47996896038은최종미조회·R15개발전WIP/최종승인아님. query-plan05:35:30Z지정Neon/xhigh/read-only계획은아직진행중,도착후개발·freshAstra생성0유지. 별도heldout저자12×3합성작성중/부모·구현자·Gemini내용freeze전미열람은부모보고이며단위/평가결과는아직미확정. |
+
+| E91 | R15 첫 계획의 timeout 종료와 재개 | 호출 영수증 직접 확인 | `query-plan-r1`은 실제 gemini-4-neon-xhigh/xhigh, read_file만 사용했으나 05:53:38Z에 exit3/ERROR로 끝났다. 오류는18분 print timeout이며 응답은 미완성이므로 상세 계획 완료나 승인으로 세지 않는다. 실제 시작/종료 차이는1088.506818초이고 provider duration10036.846은 이번 시도의 벽시계가 아니다. 원 시도는 보존했고 같은 대화의 `query-plan-r1-resume1` 호출을 확인했다. 30분 제한 재개는 부모 보고다. |
+| E92 | 별도 holdout 작성 완료와 비공개 경계 | 부모 보고, 입력/라벨 본문 미열람 | 별도 저자가12개 사례·36개 합성 문서를 작성했다. 잠정 라벨15 relevant/18 irrelevant/3 ambiguous는 독립 검증되지 않았다. 입력 SHA4a0f3028…c3aa9, 라벨 SHA3d24e7e5…dba75, 저자노트 SHA cb678a0e…fc07a를 전달받았고 기록자는 본문을 열지 않았다. 부모·구현자·Gemini가 freeze 전에 내용을 보지 않는 조건을 유지한다. 별도 native 개발 probe(4질의·본문최대6)는 이 holdout 평가가 아니다. |
+
+| E93 | 범용 V1 정확 CI138 양OS 성공 | jobs와 중첩 job 실로그 직접 확인 | 정확 b7bf664 체크아웃 뒤 Windows4591pass/43skip/경고6/332.32초, Ubuntu4512pass/122skip/경고6/156.55초를 확인했다. 양OS17단계 모두 success이며 Node25테스트·23전송·desktop·wheel/새venv 단계도 성공했다. `qa/ci138/{runs,jobs,windows-job,ubuntu-job}.json`에 보존한다. R15 의미 전략 전 V1 근거이며 최종 목표 달성이나 R15 성공으로 쓰지 않는다. |
+| E94 | R15 재개 시도의 실행 경계 | 부모 보고 | resume1의 첫 로컬 wrapper quoting 실패를 보존한 뒤 다시 실행했고 실제05:55:04.659512Z 모델 init을 확인했다는 보고다. 이는 첫18분 native timeout과 별개다. 모델·읽기 전용 설정을 바꾸거나 다른 모델로 대체한 것으로 기록하지 않는다. 완료/계획 결론은 아직 미수신이다. |
+| E95 | holdout 독립 판정의 입력 분리 | 부모 보고, 내용 미열람 | 새 judge는 저자 라벨 없이 inputs만 받아 판정 중이라고 보고받았다. 부모도 아직 내용을 보지 않았다. 기록자는 입력·라벨·판정 본문을 열지 않고, 작성자 편향과 독립 의미 판정·제품 평가를 구별한다. judge 모델·완료·결과는 현재 직접 확인하지 않았다. |
+
+| E96 | R15 지정 집중 계획의 재개 완료 | 호출 영수증·계획 파일 직접 확인 | `query-plan-r1-resume1`은 실제 gemini-4-neon-xhigh/xhigh로05:57:27.690984Z에 SUCCESS/exit0 완료했다. 시작05:55:04.659512Z부터143.031472초이며 provider duration10503.662를 이번 벽시계로 세지 않는다. 같은 대화에서 재개했고 이 turn의 실제 도구 호출은0이었다. 원 attempt의 read_file 조사·18분 timeout/미완료 이력은 보존한다. 상세 계획은 의도 전달·후보 예산 전 정렬·문서/구간 수용을 나누며 학술 ranking과 분리한다. 계획 완료는 구현/의미 정확도 승인이 아니다. |
+| E97 | R15 API·UI 힌트 전달 구현 | receipt/6SHA 재계산 직접 확인 | `query-intent/interfaces-r1/receipt.json`:research_web/query_docs에 context200자·must_include6×80·exclude8×80·entity9enum, sources3enum과 provider/site 설명, CLI/proxy/UI 전달·안전 textContent를 연결했다. 실제 최소 캐시·REST/MCP/CLI/JS 회귀138pass/경고4/15.85초·Ruff/Node/diff·6SHA 일치다. 첫132pass/4fail은 MCP Field 설명 누락3건+기본안내/진단 구분 검사1건, 다음135pass/1검사실패를 보존하고 최종과 구별한다. core3파일/holdout/외부/운영 접근0, 전체smoke와 의미 평가는 아직 별도다. 이전 인자를 받는 호환성과 동일 순위·출력 보장은 다르다. |
+| E98 | R15 상세 계획 채택과 개발 판단 | 갱신된 채택 문서 직접 확인 | `docs/plans/UNIVERSAL_CRAWLER_20261208.md`에 R15 계약을 추가했다. bare 맥락 보완, 명시 must만AND, 긴 자연어 충족률, 메타데이터 빈약 후보의 제한된 검증 읽기, 기존 scoped query 기본 검색과 새 research의 관문 구분을 명시했다. 계획의 모순/재현율 위험을 개발자가 보완한 부분을 분리하며, 소스·평가로 확인하기 전 의미 개선으로 승인하지 않는다. |
+
+| E99 | R15 핵심 통합과 개발용 native 표본 | 부모 보고, 최종동결/평가 전 | 엔진46pass, API138pass, 부모 통합294pass/경고4/20.63초를 보고받았다. 새 전체 pytest는06:10:41경 시작해 진행 중이다. 별도 native 개발 표본은4질의·21metadata·6logical/676128B(5추출·1robots거절)이며 실제 오의미 혼입은 관찰하지 못했다. 수집 전후10소스 SHA 동일이라는 보고와 합성 재현을 구별한다. 이 표본을 과거 사용자 사건의 원인 입증이나 의미 개선 성공률로 세지 않는다. |
+| E100 | 개발 평가의 지연 저장 관측 오류 정정 | 평가 수정 영수증 직접 확인 | `evaluation/intent-deferred-save-harness-fix-receipt.json`:dev01 7/18의11실패는 저장 전 `_page` deepcopy에 original이 없었던 관측 방식 문제였다. 완료된 격리 DB를 재조회하고11건의 저장본문/관측·반환 SHA 및 실제 원본 bytes를 따로 대조해 dev02 개발 계약18/18을 확인했다. spec SHA9541540c…a815·native inventory·제품소스는 유지했고 원 실패/관측사본도 남겼다. 기준 완화·추가native·socket·heldout열람0이다. 개발 계약 통과는 독립 의미 정답률이나 최종 평가가 아니다. |
+| E101 | 평가 입력 분리의 추가 상태 | 부모 보고, 내용 미열람 | fresh 호스트AI는 질문과 실제 MCP schema만 받아12개의 callargs를 작성했고 SHA7e629931…91ad3를 전달받았다. 후보·gold는 보지 않았다. 별도 gold judge는 저자labels/code/계획을 읽지 않았으나 원 test_kind가 노출된 한계가 있다. 기록자도 freeze 전 질문·라벨·callargs 본문을 열지 않으며 실제 판정/제품성능은 아직 확인하지 않았다. |
+
+| E102 | R15 wheel 검사와 구현동결 준비 | 새 receipt 직접 확인·전체결과는대기 | `qa/wheel-intent-02/receipt.json`:query_intent와아이콘포함114runtime bytes일치·source전후동일·wheel SHA a76676020a8184caaef9a2eeec8f018291416b970795cd8d631766141546a400. 첫 wheel-intent-01은 no-build-isolation/no-index 설정에서 개발venv에hatchling이없어BackendUnavailable이었다는부모설명/원로그를보존한다. 격리빌드로다시성공했으며운영venv를수정하지않았다. cleanvenv검사는이번범위가아니고CI에서별도예정이다. fullpytest는97%진행중이라는부모보고·아직통과로기록하지않음. |
+| E103 | R15 구현동결 commit용 기록 HOLD | 부모요청·저장수행 | 최신3파일저장후수정중지. sourcefreeze뒤baseline/new-default/new-host 3조건holdout을실행하고조건을가린의미판정을준비한다는부모계획을보존한다. 현재root/개발자/Gemini/기록자는입력·gold본문을열지않았고freshAstra생성0이다. full최종결과/commit/freeze패킷신호를기다린다. |
+
+| E104 | R15 전체검사 통과와 뒤이은 UI 계약 수정 | 전체 로그 직접 확인·UI 상태는 부모 보고 | `intent-dev/pytest-full-01.log`는4699pass/8skip/경고6/372.06초다. 그뒤 observed_senses의 title/entity_type를 UI가 label로만 읽어 기본 힌트행이 비는 불일치를 발견했다는 보고를 받았다. app.js와 좁은 회귀를 수정 중이며 Python 소스는 그대로다. 이4699는 JS 수정 전 결과이고 wheel-intent-02도 그전 패키지다. 수정 뒤 UI/Node/전송/desktop 재검사·wheel03·최종commit 정확CI를 새로 연결해야 한다. 작은 명확한 불일치는 추가 사용자 승인 없이 수정하는 범위다. |
+
+## holdout 보존 해시
+
+아래는 E92에서 부모가 전달한 값이다. 입력과 라벨 본문은 아직 열지 않았다.
+
+- 입력: `4a0f3028c802ced6c802d7bbe0ef2f56a415b31485bf3b7658f00273fd9c3aa9`
+- 저자 라벨: `3d24e7e56dc53e767e94aa64239ef5bd3fcaa83e04bcbd5241db441d482dba75`
+- 저자 노트: `cb678a0e9ece7a682a3deadb4d3cd6f6bc2eed3ba9ccf34cabb7bb67cd2fc07a`
 
 ## 새 사용자 요청 원문과 목적
 

@@ -13,11 +13,12 @@ from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import OrderedDict
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from defusedxml import ElementTree
 from trafilatura.utils import decode_file
+from pydantic import Field
 
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
@@ -55,6 +56,18 @@ from .sources import list_sources
 from .review_registry import annotate_reviewed_page
 from .response_projection import project_archive_response
 from .ranking import compact_result
+
+ResearchWebSource = Literal["web", "primary_sources", "met"]
+QueryEntityType = Literal["any", "film_tv", "game", "book_comics", "music", "art_heritage",
+                          "place", "person_org", "concept_event"]
+SITE_PROFILE_DESCRIPTION = (
+    "Registered profile id from map_docs() ONLY (for example python, claude-code, snu-admissions). "
+    "Do not pass web, primary_sources or met here; choose those discovery providers with sources."
+)
+RESEARCH_SOURCE_DESCRIPTION = (
+    "Discovery providers: web searches the public web, primary_sources searches original-source candidates, "
+    "and met searches museum collection records. These are providers, not site profile ids."
+)
 
 
 def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
@@ -1103,12 +1116,15 @@ class CrawlerService:
 
     async def research_web(
         self, query: str, *, urls: list[str] | None = None,
-        root_url: str | None = None, site: str | None = None,
+        root_url: str | None = None, site: Annotated[str | None, Field(description=SITE_PROFILE_DESCRIPTION)] = None,
         category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all",
-        domains: list[str] | None = None, sources: list[str] | None = None,
+        domains: list[str] | None = None,
+        sources: Annotated[list[ResearchWebSource] | None, Field(description=RESEARCH_SOURCE_DESCRIPTION)] = None,
         max_pages: int = 3, max_sections: int = 6, max_chars_per_section: int = 3500,
         save_to_archive: bool = True, include_candidates: bool = True,
         ttl_hours: int = 24, language: str | None = None,
+        context: str | None = None, must_include: list[str] | None = None,
+        exclude_terms: list[str] | None = None, entity_type: QueryEntityType = "any",
     ) -> dict:
         """Find and read source passages for a general web question in one call.
 
@@ -1118,7 +1134,15 @@ class CrawlerService:
         root_url or site scopes discovery. Default category=all is unrestricted.
         For scholarly papers prefer search_literature/read_paper; for an entire
         known page use scrape_url. Choose concise keywords in the user's language;
-        no automatic translation or semantic search is performed.
+        no automatic translation or semantic search is performed. No external model API is called.
+
+        Preserve the user's conversational meaning in query and/or the optional
+        context, must_include, exclude_terms and entity_type hints. Never strip
+        context down to a bare homonym when retrying. Inspect ambiguous_query_intent,
+        intent_diagnostics.clarification_needed and no_aligned_candidates; clarify
+        the intended meaning or retry with sharper context rather than dropping terms.
+        sources selects web/primary_sources/met providers; site accepts only a
+        registered profile id listed by map_docs(), never site='met'.
 
         Returns exact passage offsets, source hashes, capture times, page quality,
         unread candidates and explicit failures. Metadata and structured records
@@ -1132,7 +1156,8 @@ class CrawlerService:
             self, query, urls=urls, root_url=root_url, site=site, category=category,
             domains=domains, sources=sources, max_pages=max_pages, max_sections=max_sections,
             max_chars_per_section=max_chars_per_section, save_to_archive=save_to_archive,
-            include_candidates=include_candidates, ttl_hours=ttl_hours, language=language)
+            include_candidates=include_candidates, ttl_hours=ttl_hours, language=language,
+            context=context, must_include=must_include, exclude_terms=exclude_terms, entity_type=entity_type)
 
     async def search_filings(
         self, company: str, forms: list[str] | None = None, limit: int = 10,
@@ -1707,10 +1732,13 @@ class CrawlerService:
         return await self.devdocs.map_docs(site=site, root_url=root_url, filter=filter,
                                            limit=limit, offset=offset, ttl_hours=ttl_hours)
 
-    async def query_docs(self, query: str, site: str | None = None,
+    async def query_docs(self, query: str,
+                         site: Annotated[str | None, Field(description=SITE_PROFILE_DESCRIPTION)] = None,
                          root_url: str | None = None, urls: list[str] | None = None,
                          max_pages: int = 5, max_sections: int = 6,
-                         max_chars_per_section: int = 4000, ttl_hours: int = 24) -> dict:
+                         max_chars_per_section: int = 4000, ttl_hours: int = 24, *,
+                         context: str | None = None, must_include: list[str] | None = None,
+                         exclude_terms: list[str] | None = None, entity_type: QueryEntityType = "any") -> dict:
         """Read relevant source sections within any public site's root_url or optional profile.
 
         Works for wikis, games, culture, arts, history and institutional/docs pages.
@@ -1721,10 +1749,17 @@ class CrawlerService:
         Policy/service applicability, latest admission edition and admission predictions
         need separate review. HWPX text/tables are limited; legacy HWP is unsupported.
         No credentials, login bypass or paywall/robots bypass; cache reads are offline.
+        Preserve conversational meaning in query or context/must_include/exclude_terms/
+        entity_type. Never strip context down to a bare homonym when retrying.
+        Inspect ambiguous_query_intent, intent_diagnostics.clarification_needed or
+        no_aligned_candidates and clarify the intended meaning instead of dropping terms.
+        site is only a registered map_docs() profile id; research_web sources selects
+        discovery providers such as met. No external model API is called.
         """
         return await self.devdocs.query_docs(query, site=site, root_url=root_url, urls=urls,
             max_pages=max_pages, max_sections=max_sections,
-            max_chars_per_section=max_chars_per_section, ttl_hours=ttl_hours)
+            max_chars_per_section=max_chars_per_section, ttl_hours=ttl_hours,
+            context=context, must_include=must_include, exclude_terms=exclude_terms, entity_type=entity_type)
 
     async def export_citations(self, items: list[str], format: Literal["bibtex", "ris", "csl_json"] = "bibtex",
                                resolve: bool = True) -> dict:

@@ -12,6 +12,7 @@
 | 증상 | 모듈 | 관련 검사 |
 | --- | --- | --- |
 | 범용 질문·검색/읽기/보관·예산·실패 구분 | `universal_research.py`, `service.py` | `test_universal_research.py`, `test_research_web_interfaces.py`, `scripts/eval_universal.py` |
+| 검색 맥락·다의어·후보/문서/구간 정렬 | `query_intent.py`, `devdocs.py`, `universal_research.py` | `test_query_intent.py`, `test_research_intent.py` |
 | 위키·정보상자·문화/예술 구조화 원문 | `wiki_extract.py`, `structured_meta.py`, `heritage_api.py`, `extraction.py` | `test_wiki_extraction.py`, `test_structured_metadata.py`, `test_heritage_api.py` |
 | 한국어 띄어쓰기·영숫자·캐시된 Sitemap 힌트 | `korean_match.py`, `devdocs.py`, `network.py` | `test_korean_matching.py`, `test_devdocs_generic_depth.py`, `test_robot_sitemap_hints.py` |
 | 학술 검색·논문 식별·본문 경로 | `scholarly.py`, `providers/`, `pmc_fulltext.py`, `service.py` | `test_scholarly*.py`, `test_pmc_fulltext.py` |
