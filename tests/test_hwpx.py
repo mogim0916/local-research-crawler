@@ -254,3 +254,10 @@ def test_mixed_opf_namespaces_are_not_silently_merged():
             b"</opf:manifest>", b"</other:manifest>")
     with pytest.raises(DocumentParseError, match="invalid_package"):
         parse_hwpx(make_hwpx(replace={"Contents/content.hpf": package}))
+
+
+def test_quotes_negatives_and_angle_brackets_remain_source_text():
+    text = "'지원불가' 및 \"해당 없음\": −3.25 < 0 & 1 > 0"
+    page = parse_hwpx(make_hwpx([paragraph(text) + table([paragraph(text)])]))
+    assert page["markdown"].count("'지원불가' 및 \"해당 없음\": −3.25 &lt; 0 &amp; 1 &gt; 0") == 2
+    assert "&#x27;" not in page["markdown"] and "&quot;" not in page["markdown"]

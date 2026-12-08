@@ -8,6 +8,7 @@
 - [검증 기록](benchmarks/institutional-coverage-20261208.md)에서29표본·질의 구간·원문 대조·메타데이터/암호화/JS 제한을 구별한다. 네트워크0회의 보존 원문 재생과22도구 전송·격리 desktop·wheel 검사를 확인했으며 전체 회귀의 주입 fetcher 호환 실패3개는 수정 후 다시 검사 중이다.
 - NVIDIA·어디가 자동 본문 요청은0회다. 고려대 표본 PDF/아주대 HWPX 암호화와 KAIST JS 의존 모집요강은 미지원/제한으로 유지한다. 학년도·전형·최신판·예측 정확성은 인증하지 않는다. 한국어 학술 관련도 회복도 별도 미해결이다.
 - 최종 코드 동결·삼자 검토·최종 검사 연결은 아직 진행 중이다. [세션 인계](reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)와 로컬 `tmp/institutional-coverage-20261208/`의 실패·수정·재생·QA 근거를 보존한다.
+- R1 `98c6c6f`는 전체4,191pass/7skip, [CI132](https://github.com/mogim0916/local-research-crawler/actions/runs/47974316596)의 Windows4,155pass/43skip·Ubuntu4,076pass/122skip를 통과했으나 삼자 첫 검토는 모두 수정 요청이었다. R2에서 압축 출력 상한·문서 창/해시·긴 한글/HTML표·형식/HTML 호환·입학 질의 범위를 수정했고 전체·재생·재검토로 다시 확인 중이다. 이 이전 CI를 R2 통과로 사용하지 않는다.
 
 ## 프로그램과 운영
 

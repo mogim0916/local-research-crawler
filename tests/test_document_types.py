@@ -67,7 +67,7 @@ def test_package_marker_read_is_bounded_and_not_mime_override():
 def test_zip_directory_budget_is_checked_before_zipfile_allocation(monkeypatch):
     import local_crawler.document_types as formats
 
-    raw = package({str(index): b"x" for index in range(2001)})
+    raw = package({str(index): b"x" for index in range(10001)})
 
     def must_not_construct(*args, **kwargs):
         raise AssertionError("over-budget central directory must not be parsed")

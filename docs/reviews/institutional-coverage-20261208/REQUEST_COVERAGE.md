@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 요청 대조 — 2026-12-08
 
-상태: E26까지 중간 대조. 최종 동결·전체 검사·독립 검토는 대기다. 아래 구현 근거는 전체 사이트 품질 보장을 뜻하지 않는다. 요청 출처는 부모의 작업 지시다.
+상태: **E48까지 R1 삼자 첫판정 보존·R2 수정/부모통합, 새 전체검사/고정/후속검토 대기.** R1제품98c6c6f·고정320SHA/QA/CI132와수정후검증을구별한다. 기록자가 fresh Astra/Max를직접생성했고R2재호출은새동결신호대기다. 아래제한검증을전체사이트품질보장으로해석하지않는다. 요청출처는부모작업지시다.
 
 | ID | 요청·보존 조건 | 상태 | 확인할 근거 |
 | --- | --- | --- | --- |
@@ -10,11 +10,31 @@
 | R04 | OpenAI·Anthropic·Google·Microsoft·Microsoft Learn·Amazon·Nvidia·Apple·WebKit 등 공식 자료와 약관 찾기 | 제한검증/최종대기 | 각공식문서/정책profile·실제원문표본. NVIDIA metadata-only·약관수집허가아님·광고/계정/상업약관적용성구별·WebKit정책본문대조미확인. Google/Apple초기실패와후속보완보존. |
 | R05 | 한국 대학 공식·입시 관련 사이트에서도 유용하게 작동 | 일부해결·잔여제한/최종대기 | SNU PDF·연세유효본문·MMU HWPX 제한추출, KU서울/세종범위분리+암호화PDF거절·KAIST정적모집요강구간0/JS·POST미해결·Adiga metadata-only. 학년도/전형/최신판미인증. |
 | R06 | 입시정보·대학 예측의 자료 수집 목적과 예측 모델을 구별 | 요청 확인 | 합격 확률 모델·예측 정확도 인증을 요청하지 않았음을 유지하고 결과 주장을 제한. |
-| R07 | 지정 Claude Code Opus 5.5/xhigh/Autocompact 1M 읽기 전용 계획·통합 검토 | 계획 확인·검토 대기 | E15 actual모델·1M·Read/Glob/Grep·65턴success 직접 확인. 계획은 코드승인과 다름. |
-| R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 동결 대기 | 최종 구현 동결 뒤 fork none/model gpt-6-astra/reasoning max로 직접 생성. 첫 전달에는 Claude 결론·지적 제외. |
-| R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 지정 preflight 확인·코드검토 대기 | E17 actual `gemini-4-neon-xhigh` READY/SUCCESS 확인. 도구호출0·코드리뷰 아님. session 보호/실제 리뷰·완료·판정은 별도 확인. |
-| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 대기 | 고정 코드의 검사 로그·pass/skip·Ruff·필요한 전송 스모크, 합성 자료 사용. |
+| R07 | 지정 Claude Code Opus 5.5/xhigh/Autocompact 1M 읽기 전용 계획·통합 검토 | 계획·첫검토 확인·후속필요 | E15계획65턴success·E39동일sessionresume실제Opus5.5/1M/ReadGlobGrep62턴success·P2 3건request_changes. 계획/완료/코드승인을구별. |
+| R08 | 기록자 자체 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 독립 최종 검토 전달 | 수행 확인·수정/재검토 필요 | E28~38. exact98c6c6f·320SHA직접일치,패킷SHA681ea9ce…21d67. fork none/model gpt-6-astra/reasoning max로직접생성한 `/root/institutional_recorder/astra_independent_r1`. 첫전달에타모델계획/결론/지적제외·원기록미열람,독립반례4개로request_changes. |
+| R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 지정실제첫검토 확인·후속필요 | E17preflight와E39코드리뷰분리. actualgemini-4-neon-xhigh/xhigh·read_fileonly·SUCCESS/exit0/856.380초·P1 1/P2 5건request_changes. 다른모델대체없음·정적미실행을구별. |
+| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | 고정QA·정확CI132 확인 | 최종전체4191pass/7skip/경고6·342.62초·전송/desktop22·Node25·최종wheel106src동일,재생29/24/새net0/offsethash오류0. 첫전체3fail보존·수정후최종과분리. E34정확CI132양OS각17단계성공·Ubuntu4076/122skip·Windows4155/43skip·각경고6·Lint통과직접확인. |
 | R11 | 원문·증거·운영 환경·비밀값 보존 | 기록자 준수 | 기록자 세 파일만 수정, 금지 경로 미열람. 부모 수행 범위는 영수증으로 별도 대조. |
-| R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | 대기 | 최종 요청 대조와 알려진 한계. 성공 횟수·HTTP 성공만으로 일반 성능 인증 금지. |
+| R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | R1대조 확인·최종판정대기 | 24질의구간≠의미정확도,메뉴/null/암호화/metadata-only/KAIST미해결·학년도/캠퍼스/전형/개정판비인증·운영미반영을명시. 독립코드승인과전체지원완료분리. |
 
-최종 판정은 구현 목록·고정 소스·실제 실행 근거를 대조한 뒤 적는다. 현재 대기 항목을 완료나 실패로 집계하지 않는다.
+R1 자체 대조의 기록-제품 연결과 독립 코드 승인은 다르다. E38에서Astra가4개P2반례를확인했으므로구간해시/긴한글문단/EPUB/customHWPX수정과재검토가필요하다. 기관 전수 지원·입시 최신 적용성·KAIST JS/POST·암호화 문서·NVIDIA/어디가 본문은 제한/미해결로 유지한다. 정확CI132는E34에서확인했고,다른첫검토대조와수정후검증을완료로미리세지않는다.
+
+## 삼자 첫 검토의 중복 통합 대장
+
+세첫판정은모두완료뒤통합했다. Claude(C) P2 3건, Astra(A) P2 4건, Gemini(G) P1 1/P2 5건으로원판정13개다. 일부원판정은여러하위문제를묶었으므로아래11개그룹은단순고유버그수/확정취약점수가아니다. C/G는정적검토·직접명령0, A는독립합성반례4개를실행했다. 원문은각`claude-review-r1/review.md`, `astra-independent-r1/INDEPENDENT_REVIEW.txt`, `gemini-review-r1/review.md`에보존한다.
+
+| ID | 통합 대상·원 판정 | 현재 근거/상태 | 폐쇄 때 확인할 결과 |
+| --- | --- | --- | --- |
+| I01 | HWPX ZIP 읽기/중앙dir 예산; G P1-1 | E45안전64KiB재현으로선언100전65536inflate/CRC통과확인. 수정79pass/3SHA일치·101출력후거절/반환0·독립R2판정대기. GiBOOM실행아님. | memberdecoder clamp/실제누적40MiB·local/HTTP진입·EOCD/ZIP64/실제central할당선검사·stored/DEFLATE범위와회귀. |
+| I02 | 문서 unsupported/parser limit 상태 오분류; C P2-1·G P3-5 | 정적지적·부모수정/검사대기. HWP문구download→too_large·hwpxlimit→discoverybudget. | HWP/gzip/암호화HWPX/parserlimit의status/error_code일관성. |
+| I03 | 기존허용2001entry EPUB router 거절; C P2-2·A F3·G P2-3a | A독립반례확인→E42소유3SHA/receipt98pass·기존입력재사용성공,통합/재검토대기. | EPUB할당10000/centraldir2MiB·각형식parser한도구별·공개URL서비스회귀. |
+| I04 | admissions preset이예시대학만site제한; C P2-3 | E41diff/소유4SHA직접일치·85pass보고、E47실검색1회부산대metadata5건/별도PDF1취득92쪽103197자·정밀대조미실시,후속판정대기. | ac.kr/adiga/kcue범위·미등록부산대defaultREST/MCP·명시jinhakoverride/all상업검색보존·UI/scope_note일치후속판정. |
+| I05 | 문서창덮어쓰기·stale해시·프로세스cache·원요청URL; A F1·G P2-2·C P3 | A해시반례직접재현,다른하위항목은정적지적·수정/추가재현대기. | parse↔query양방향PDF/EPUB창병합·complete보존·현재본문SHA/offset·같은프로세스cache갱신·요청/최종URL별도. |
+| I06 | 긴한국어문단infix/NFC발췌누락; A F2·G P2-4하위 | A6264자합성반례/독립낱말대조군재현·수정대기. | 짧은/긴본문동일한정규화·부분일치·정확원문offset유지. |
+| I07 | customcontainer HWPX URLroute거절; A F4·G P2-3b | A독립재현→E42수정/공개scrape/query회귀·통합/재검토대기. | container→book.hpf가공개URL에서제한파서로연결·악성root거절유지. |
+| I08 | 빈/주석/UTF32 HTML ParserError·한글URL/anchordecode; G P2-1·C XHTML P3 | E43중간2SHA차이→E44 remove_comments추가수정설명·최신receipt3SHA일치/combined43pass·전체통합/R2판정대기. | binary선거절·빈본문정상실패·공통decode·ParserError포착·CP949/UTF32/한글링크원형·XHTML회귀·최종SHA연결. |
+| I09 | BOM/공백prefix PDF binary오분류; G P2-3c | E42선행ASCII공백/BOM1KiB수정·공개경로회귀·통합/재검토대기. | 파서허용PDF와router일치·HTML속PDF문자오판정거절. |
+| I10 | HTML표block절단/table_count0; G P2-4 | 보존QA에표있음/count0관찰·큰표분할은정적지적·수정대기. | nested/빈줄/긴표보호·codefence오탐방지·잘린표명시·실제반환count. |
+| I11 | multi-scope seed HTTP redirect allowed_scopes누락; G P2-5 | 정적지적·부모재현대기. | 등록scope사이redirect성공·밖scope차단·중복/예산보호유지. |
+
+P3는원문에보존하고채택/보류를구별한다. R1후속구현은새기준/검증/패킷으로분리하며,세R2첫호출은부모의새동결신호뒤진행한다. 기록자는제품을수정하지않는다.

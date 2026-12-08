@@ -12,6 +12,7 @@ import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import inspect
 from importlib.resources import files
 import json
 import math
@@ -21,9 +22,8 @@ import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from defusedxml import ElementTree as ET
-from lxml import html
-
-from .extraction import extract_html_page, _decode_html
+from .extraction import extract_html_page
+from .html_tree import parse_html_tree
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
 from .network import normalize_url, url_in_scope
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
@@ -59,10 +59,39 @@ def _size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
+def _metadata_projection(value, maximum=1200):
+    """Compact tool metadata only; the complete archive evidence is retained."""
+    if _size(value) <= maximum:
+        return copy.deepcopy(value)
+    if isinstance(value, dict):
+        result = {"metadata_truncated": True}
+        preferred = ("status", "full_text", "confidence", "engine", "warnings", "limitations",
+                     "pages_total", "pages_extracted", "page_ranges", "partial", "limited")
+        for key in dict.fromkeys((*preferred, *value)):
+            if key not in value:
+                continue
+            remaining = maximum - _size(result) - len(key.encode("utf-8")) - 10
+            if remaining < 80:
+                break
+            candidate = _metadata_projection(value[key], min(350, remaining))
+            if _size({**result, key: candidate}) <= maximum:
+                result[key] = candidate
+        return result
+    if isinstance(value, list):
+        result = {"metadata_truncated": True, "total": len(value), "items": []}
+        for item in value[:6]:
+            candidate = _metadata_projection(item, max(40, maximum // 8))
+            if _size({**result, "items": [*result["items"], candidate]}) > maximum:
+                break
+            result["items"].append(candidate)
+        return result
+    return str(value).encode("utf-8")[:max(0, maximum - 8)].decode("utf-8", errors="ignore") + "…"
+
+
 def _bounded(result: dict) -> dict:
     """Remove whole records, never cut returned source text or offset metadata."""
     while _size(result) > RESPONSE_BYTES:
-        target = next((key for key in ("sites", "entries", "not_selected_candidates", "sections", "pages")
+        target = next((key for key in ("sites", "entries", "not_selected_candidates", "pages", "sections")
                        if result.get(key)), None)
         if target is None:
             raise ValueError("Documentation response metadata exceeds the response limit.")
@@ -111,6 +140,8 @@ def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
     # section text and char offsets are untouched. No translation or stemming.
     for term in sorted(preserve)[:64]:
         if re.fullmatch(r"[가-힣]{2,32}", term) and term in text:
+            result.append(term)
+        elif term == "모집안내" and re.search(r"모집\s+안내", text):
             result.append(term)
     meaningful = [token for token in result if token not in _QUERY_GRAMMAR or token in explicit]
     # Standalone language keywords (is/and/or/...) are legitimate technical
@@ -194,27 +225,109 @@ class Section:
     table_count: int
 
 
+def _protected_blocks(text: str):
+    """Line-aligned fence/HTML-table spans and structural counts, source unchanged."""
+    spans, fence, depth, start, cursor, code_count, table_count = [], None, 0, 0, 0, 0, 0
+    for line in text.splitlines(keepends=True):
+        marker = _FENCE.match(line)
+        if fence:
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = None
+                spans.append((start, cursor + len(line), "code"))
+        elif not depth and marker:
+            fence, start = marker.group(1), cursor
+            code_count += 1
+        else:
+            for tag in re.finditer(r"<\s*(/?)table\b[^>]*>", line, re.I):
+                if tag.group(1) and depth:
+                    depth = max(0, depth - 1)
+                    if not depth:
+                        spans.append((start, cursor + len(line), "table"))
+                elif not tag.group(1):
+                    if not depth:
+                        start = cursor
+                    depth += 1
+                    table_count += 1
+            if not depth and re.match(r"^\s*\|?\s*:?-{3,}.*\|", line):
+                table_count += 1
+        cursor += len(line)
+    if fence or depth:
+        spans.append((start, len(text), "code" if fence else "table"))
+    return spans, code_count, table_count
+
+
+def _term_position(text: str, terms: set[str]):
+    """Find an index match with its original character position, including NFD."""
+    normalized = unicodedata.normalize("NFC", text).casefold()
+    exact = next((match.start() for match in _TOKEN.finditer(normalized) if match.group() in terms), None)
+    matches = [exact] if exact is not None else []
+    for term in sorted(terms)[:64]:
+        if re.fullmatch(r"[가-힣]{2,32}", term):
+            found = normalized.find(term)
+            if found >= 0:
+                matches.append(found)
+        if term == "모집안내":
+            match = re.search(r"모집\s+안내", normalized)
+            if match:
+                matches.append(match.start())
+    if "1000000" in terms:
+        match = re.search(r"\b(?:1\s+million|1m|1,000,000)\b", normalized)
+        if match:
+            matches.append(match.start())
+    if not matches:
+        return None
+    target = min(matches)
+    if normalized == text:
+        return target
+    # Map only the prefix preceding the match, one normalization cluster at a
+    # time. No normalized copy of every growing prefix or per-character map.
+    start, consumed, hangul_state = 0, 0, 0
+    for index, char in enumerate(text):
+        point = ord(char)
+        combines = ((hangul_state == 1 and 0x1161 <= point <= 0x1175)
+                    or (hangul_state == 2 and 0x11A8 <= point <= 0x11C2))
+        if index > start and (unicodedata.combining(char) or combines):
+            hangul_state = hangul_state + 1 if combines else 0
+            continue
+        if index > start:
+            consumed += len(unicodedata.normalize("NFC", text[start:index]).casefold())
+            if consumed > target:
+                return start
+        start = index
+        hangul_state = (1 if 0x1100 <= point <= 0x1112 else
+                        2 if 0xAC00 <= point <= 0xD7A3 and (point - 0xAC00) % 28 == 0 else 0)
+    return start
+
+
 def index_sections(text: str) -> tuple[list[Section], int]:
     """ATX/setext headings outside fences. Offsets always address original text."""
     lines = text.splitlines(keepends=True)
     headings, offset, fence = [], 0, None
     previous = None
+    protected, _, _ = _protected_blocks(text)
+    protected_cursor = 0
     for line in lines:
+        while protected_cursor < len(protected) and protected[protected_cursor][1] <= offset:
+            protected_cursor += 1
+        in_table = (protected_cursor < len(protected) and protected[protected_cursor][0] <= offset
+                    and protected[protected_cursor][2] == "table")
         stripped = line.rstrip("\r\n")
         marker = _FENCE.match(stripped)
-        if fence:
+        if in_table:
+            pass
+        elif fence:
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
                 fence = None
         elif marker:
             fence = marker.group(1)
-        else:
+        elif not in_table:
             atx = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$", stripped)
             underline = re.match(r"^ {0,3}(={3,}|-{3,})[ \t]*$", stripped)
             if atx:
                 headings.append((offset, len(atx.group(1)), atx.group(2)))
             elif underline and previous and previous[1].strip() and not previous[1].startswith(("#", "|", "-", "*", ">")):
                 headings.append((previous[0], 1 if underline.group(1)[0] == "=" else 2, previous[1].strip()))
-        previous = (offset, stripped)
+        previous = None if in_table else (offset, stripped)
         offset += len(line)
     excluded = _excluded_ranges(text)
     sections, path = [], []
@@ -227,27 +340,32 @@ def index_sections(text: str) -> tuple[list[Section], int]:
             path.append(title)
         body = text[start:end]
         indexed = _indexed_text(text, start, end, excluded)
+        _, codes, tables = _protected_blocks(body)
         sections.append(Section(start, end, tuple(path), indexed,
-                                len(re.findall(r"(?m)^ {0,3}(?:`{3,}|~{3,})", body)) // 2,
-                                len(re.findall(r"(?m)^\s*\|?\s*:?-{3,}.*\|", body))))
+                                codes, tables))
     return sections, len(excluded)
 
 
 def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
     """Paragraph blocks, keeping complete code fences and consecutive table rows."""
-    blocks, cursor, block_start, fence, table = [], start, start, None, False
+    protected, _, _ = _protected_blocks(text[start:end])
+    protected = [(start + left, start + right) for left, right, _ in protected]
+    protected_cursor = 0
+    blocks, cursor, block_start, table = [], start, start, False
     for line in text[start:end].splitlines(keepends=True):
-        marker = _FENCE.match(line)
+        while protected_cursor < len(protected) and protected[protected_cursor][1] <= cursor:
+            protected_cursor += 1
+        if protected_cursor < len(protected) and protected[protected_cursor][0] <= cursor:
+            left, right = protected[protected_cursor]
+            if cursor == left:
+                if cursor > block_start:
+                    blocks.append((block_start, cursor))
+                blocks.append((left, right))
+            cursor += len(line)
+            block_start, table = cursor, False
+            continue
         is_table = "|" in line and bool(line.strip())
-        if fence:
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
-                fence = None
-        elif marker:
-            if cursor > block_start:
-                blocks.append((block_start, cursor))
-                block_start = cursor
-            fence = marker.group(1)
-        elif table and not is_table:
+        if table and not is_table:
             blocks.append((block_start, cursor))
             block_start = cursor
         elif is_table and not table:
@@ -255,11 +373,11 @@ def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
                 blocks.append((block_start, cursor))
                 block_start = cursor
         cursor += len(line)
-        if not fence and not is_table and not line.strip():
+        if not is_table and not line.strip():
             if cursor > block_start:
                 blocks.append((block_start, cursor))
             block_start = cursor
-        table = is_table and not fence
+        table = is_table
     if cursor > block_start:
         blocks.append((block_start, cursor))
     return blocks
@@ -269,6 +387,12 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
     if exclusions:
+        protected, _, _ = _protected_blocks(text[section.start:section.end])
+        for left, right, _ in protected:
+            left, right = section.start + left, section.start + right
+            exclusions = [(min(a, left), max(b, right)) if a < right and b > left else (a, b)
+                          for a, b in exclusions]
+        exclusions.sort()
         clean, cursor = [], section.start
         for left, right in exclusions:
             if left > cursor:
@@ -291,11 +415,11 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int):
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
             body = text[left:right]
-            if _FENCE.search(body) or any("|" in line for line in body.splitlines()):
+            if _protected_blocks(body)[0] or any("|" in line for line in body.splitlines()):
                 continue
-            found = next((match for match in _TOKEN.finditer(body) if match.group().casefold() in terms), None)
-            if found:
-                left += max(0, found.start() - maximum // 4)
+            found = _term_position(body, terms)
+            if found is not None:
+                left += max(0, found - maximum // 4)
                 return left, min(right, left + maximum)
         return None
     start, end = max(eligible, key=lambda span: (len(terms.intersection(_ranking_tokens(text[span[0]:span[1]], preserve=terms))),
@@ -391,6 +515,13 @@ class _Budget:
 
 def _error(exc) -> str:
     message = str(exc).lower()
+    # Parser diagnostics describe the representation, never request budgets.
+    if "encrypted" in message:
+        return "encrypted_document"
+    if message.startswith("unsupported_document_format:"):
+        return "unsupported_format"
+    if message.startswith(("hwpx_", "docc_")):
+        return "parser_limit" if "limit" in message else "unsupported_format"
     if "robots" in message:
         return "robots_disallowed" if "disallow" in message else "robots_unavailable"
     if "scope" in message:
@@ -418,7 +549,7 @@ def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
 
 
 def _document_link(url: str, title="") -> bool:
-    if document_suffix(url, "", b"") or re.search(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4)$", urlsplit(url).path, re.I):
+    if document_suffix(url, "", b"") or re.search(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", urlsplit(url).path, re.I):
         return True
     if re.search(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", title, re.I):
         return True
@@ -429,8 +560,9 @@ def _document_link(url: str, title="") -> bool:
         return False
 
 
-async def _discover(budget, root, scopes, hints, query=""):
-    entries, seen = [], set()
+async def _discover(budget, root, scopes, hints, query="", *, entries=None):
+    entries = entries if entries is not None else []
+    seen = set()
     sitemap_count = 0
     def add(raw, title="", description="", source="link", lastmod=None):
         nonlocal sitemap_count
@@ -446,10 +578,10 @@ async def _discover(budget, root, scopes, hints, query=""):
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
                         "source": source, "lastmod": lastmod})
     if hints.get("include_root"):
-        add(root, hints.get("root_title", ""), source="registered_root")
+        add(root, hints.get("root_title", ""), hints.get("root_description", ""), source="registered_root")
     for seed in hints.get("seed_urls", [])[:100]:
         if isinstance(seed, dict):
-            add(seed.get("url", ""), seed.get("title", ""), source="registry_seed")
+            add(seed.get("url", ""), seed.get("title", ""), seed.get("description", ""), source="registry_seed")
         elif isinstance(seed, str):
             add(seed, source="registry_seed")
     origin = root.split("/", 3)[:3]
@@ -515,12 +647,15 @@ async def _discover(budget, root, scopes, hints, query=""):
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
     # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
     followed = {root}
-    if budget.discovery_requests < MAX_DISCOVERY_REQUESTS:
+    if budget.discovery_requests < MAX_DISCOVERY_REQUESTS and not _document_link(root):
         try:
             response = await budget.fetch(root, next(scope for scope in scopes if url_in_scope(root, scope)),
-                                          discovery=True, limit=MAX_DISCOVERY_BYTES)
+                                          discovery=True, limit=MAX_DISCOVERY_BYTES, allowed_scopes=scopes)
+            followed.add(response.url)
             reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-            tree = html.fromstring(_decode_html(response.content, response.url)[0])
+            tree = parse_html_tree(response.content, response.url)
+            if tree is None:
+                raise ValueError("unsupported HTML index")
             titles = tree.xpath("//title/text()")
             context_title = hints.get("root_title") or (titles[0].strip() if titles else "")
             for node in tree.xpath("//a[@href]")[:5000]:
@@ -556,14 +691,17 @@ async def _discover(budget, root, scopes, hints, query=""):
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
                     continue
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-                tree = html.fromstring(_decode_html(response.content, response.url)[0])
+                followed.add(response.url)
+                tree = parse_html_tree(response.content, response.url)
+                if tree is None:
+                    raise ValueError("unsupported HTML index")
                 titles = tree.xpath("//title/text()")
                 context_title = " | ".join(filter(None, [row.get("title", ""), titles[0].strip() if titles else ""]))
                 before = len(entries)
                 for node in tree.xpath("//a[@href]")[:5000]:
-                    target = urljoin(response.url, node.get("href"))
-                    add(target, " ".join(node.itertext()).strip(),
-                        description=context_title if document_suffix(target, "", b"") else "", source="index_link")
+                    link_target = urljoin(response.url, node.get("href"))
+                    add(link_target, " ".join(node.itertext()).strip(),
+                        description=context_title if document_suffix(link_target, "", b"") else "", source="index_link")
                 for item in navigation_links(response.content, response.url):
                     add(item["url"], source=item["source"])
                 for item in embedded_documents(response.content, response.url):
@@ -589,11 +727,11 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     if not any(url_in_scope(root, scope) for scope in scopes):
         raise ValueError("root_url is outside scopes")
     budget = _Budget(fetcher)
+    entries = []
     try:
         async with asyncio.timeout(90):
-            entries = await _discover(budget, root, scopes, discovery or {}, query)
+            await _discover(budget, root, scopes, discovery or {}, query, entries=entries)
     except TimeoutError:
-        entries = []
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),
             "discovery": {"requests": budget.discovery_requests, "bytes": budget.bytes,
@@ -702,15 +840,34 @@ class DevDocs:
     def _cache(self, url, ttl_hours):
         if not ttl_hours:
             return None
-        cached = self._pages.get(url)
-        if cached and time.time() - cached[0] < ttl_hours * 3600:
-            self._pages.move_to_end(url)
-            return copy.deepcopy(cached[1])
+        # Window reads can extend the archive after our in-process copy was
+        # made. Consult that authoritative snapshot before the memory cache.
         page = self.get_cached(url, ttl_hours) if self.get_cached else None
         if page and page.get("devdocs") and page.get("markdown"):
+            digest = _sha(page["markdown"])
+            raw_hash = page["devdocs"].get("raw_sha256")
+            original_hash = page.get("original", {}).get("sha256")
+            profiled_url = page["devdocs"].get("response_url")
+            if (page["devdocs"].get("content_sha256", digest) != digest
+                    or (raw_hash and original_hash and raw_hash != original_hash)
+                    or (profiled_url and profiled_url != page.get("final_url", page.get("url")))):
+                self._pages.pop(url, None)
+                return None
             fetched = datetime.fromisoformat(page["devdocs"]["retrieved_at"]).timestamp()
             self._put(self._pages, url, (fetched, copy.deepcopy(page)), 32)
             return page
+        if page is not None:
+            # A fresh non-devdocs acquisition supersedes this cached profile.
+            self._pages.pop(url, None)
+            return None
+        cached = self._pages.get(url)
+        if cached and time.time() - cached[0] < ttl_hours * 3600:
+            digest = _sha(cached[1]["markdown"])
+            if cached[1].get("devdocs", {}).get("content_sha256", digest) != digest:
+                self._pages.pop(url, None)
+                return None
+            self._pages.move_to_end(url)
+            return copy.deepcopy(cached[1])
         return None
 
     async def _page(self, url, scopes, entry, ttl_hours, budget):
@@ -762,7 +919,9 @@ class DevDocs:
                     if filename and not page.get("title"):
                         page.update(title=filename, title_provenance="content_disposition_filename_hint")
                     if self.save_original:
-                        page["original"] = await asyncio.to_thread(self.save_original, response, suffix)
+                        parameters = inspect.signature(self.save_original).parameters
+                        options = {"requested_url": url} if "requested_url" in parameters else {}
+                        page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
                     break
                 if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
                                                or mime != "text/plain"):
@@ -814,7 +973,9 @@ class DevDocs:
         canonical, anchors = response.url, {}
         if page.get("representation") == "html-extracted":
             try:
-                tree = html.fromstring(response.content)
+                tree = parse_html_tree(response.content, response.url)
+                if tree is None:
+                    raise ValueError("unsupported HTML anchors")
                 for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
                     anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
                 for node in tree.xpath("//link[@href]"):
@@ -832,12 +993,16 @@ class DevDocs:
                 version.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
         page.update(url=url, final_url=response.url, fetched_at=obtained, cached=False)
         page["devdocs"] = {"representation": page["representation"], "retrieved_at": obtained,
+            "response_url": response.url,
             "http_last_modified": headers.get("last-modified"), "http_etag": headers.get("etag"),
             "content_language": headers.get("content-language"), "content_sha256": _sha(page["markdown"]),
             "raw_sha256": hashlib.sha256(response.content).hexdigest(), "version_label": version,
             "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
         if self.save_page:
-            self.save_page(copy.deepcopy(page))
+            saved = self.save_page(copy.deepcopy(page))
+            if isinstance(saved, dict):
+                page = saved
+                page["devdocs"]["content_sha256"] = _sha(page["markdown"])
         self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
         return page, "read"
 
@@ -863,7 +1028,7 @@ class DevDocs:
         terms = set(original_terms)
         admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in original_terms)
         if admission_alias:
-            terms.update(("모집안내", "모집", "안내"))
+            terms.add("모집안내")
         explicit_terms = _quoted_identifiers(query)
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
@@ -891,22 +1056,22 @@ class DevDocs:
                         age = max(0, time.time() - datetime.fromisoformat(meta["retrieved_at"]).timestamp())
                         page_rows.append({"url": url, "final_url": page.get("final_url", url), "status": status,
                                           "cache_age_seconds": round(age, 3), "warnings": page.get("warnings", []),
-                                          **({"document_coverage": page["coverage"]} if "coverage" in page else {}),
-                                          **({"extraction_quality": page["quality"]} if "quality" in page else {}),
-                                          **({"full_text": page["full_text"]} if "full_text" in page else {}),
-                                          **({"admissions_context": page["admissions_context"]} if "admissions_context" in page else {}),
+                                          **({"document_coverage": _metadata_projection(page["coverage"])} if "coverage" in page else {}),
+                                          **({"extraction_quality": _metadata_projection(page["quality"])} if "quality" in page else {}),
+                                          **({"full_text": _metadata_projection(page["full_text"])} if "full_text" in page else {}),
+                                          **({"admissions_context": _metadata_projection(page["admissions_context"])} if "admissions_context" in page else {}),
                                           **meta})
                         loaded.append(page)
                     except Exception as exc:
                         page_rows.append({"url": url, "status": _error(exc),
                                           **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
                                           **({"error_code": str(exc).split(": ", 1)[0]}
-                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_")) else {})})
+                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_")) else {})})
                 if not candidates:
                     warnings.append("no_document_candidates")
         except TimeoutError:
             warnings.append("total_timeout")
-        sections, corpus = [], []
+        sections, corpus, continuation = [], [], None
         for page in loaded:
             key = (page["url"], _sha(page["markdown"]))
             indexed = self._indexes.get(key)
@@ -926,8 +1091,7 @@ class DevDocs:
         scored = []
         for page, section, counts, excluded in corpus:
             score, matched = 0.0, sorted(terms & set(counts))
-            if (admission_alias and not original_terms.intersection(matched)
-                    and not re.search(r"모집\s*안내", section.index_text)):
+            if admission_alias and not {"모집요강", "모집안내"}.intersection(matched):
                 continue
             length = sum(counts.values())
             headings = set(_ranking_tokens(" ".join(section.heading_path), preserve=terms))
@@ -944,14 +1108,26 @@ class DevDocs:
         for score, page, section, matched, excluded in sorted(scored, key=lambda row: -row[0]):
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
-            span = _excerpt(page["markdown"], section, terms, max_chars_per_section)
+            excerpt_terms = {"모집요강", "모집안내"} if admission_alias else terms
+            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section)
             if span is None:
                 warnings.append("oversized_protected_block")
+                if continuation is None:
+                    for left, right in _blocks(page["markdown"], section.start, section.end):
+                        body = page["markdown"][left:right]
+                        if (right - left > max_chars_per_section
+                                and (_protected_blocks(body)[0] or "|" in body)
+                                and excerpt_terms.intersection(_ranking_tokens(body, preserve=excerpt_terms))):
+                            continuation = {"url": page["url"], "offset": left,
+                                "reason": "oversized_protected_block", "limited": True,
+                                "reader": "read_archive" if self.save_page else "source_url"}
+                            break
                 continue
             start, end = span
             text = page["markdown"][start:end]
-            if (admission_alias and not original_terms.intersection(_ranking_tokens(text, preserve=original_terms))
-                    and not re.search(r"모집\s*안내", text)):
+            _, codes, tables = _protected_blocks(text)
+            if admission_alias and not {"모집요강", "모집안내"}.intersection(
+                    _ranking_tokens(text, preserve={"모집요강", "모집안내"})):
                 continue
             if not terms.intersection(_ranking_tokens(_indexed_text(page["markdown"], start, end,
                                                               _excluded_ranges(page["markdown"])), preserve=terms)):
@@ -963,13 +1139,13 @@ class DevDocs:
             sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [section.start, section.end],
                 "score": round(score, 4), "matched_terms": matched, "excluded_regions": excluded,
-                "code_count": len(re.findall(r"(?m)^ {0,3}(?:`{3,}|~{3,})", text)) // 2,
-                "table_count": len(re.findall(r"(?m)^\s*\|?\s*:?-{3,}.*\|", text)),
+                "code_count": codes,
+                "table_count": tables,
                 "truncated": start != section.start or end != section.end,
                 "continue": {"url": page["url"], "offset": end} if end < section.end else None,
                 "academic_years": sorted(set(re.findall(r"20\d{2}(?=\s*학년도)", text))),
-                "match_kinds": ["admissions_guide_alias"] if admission_alias and not original_terms.intersection(
-                    _ranking_tokens(text, preserve=original_terms)) else ["query_terms"],
+                "match_kinds": ["admissions_guide_alias"] if admission_alias and "모집요강" not in (
+                    _ranking_tokens(text, preserve={"모집요강"})) else ["query_terms"],
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
         requested_years = set(re.findall(r"20\d{2}(?=\s*학년도)", query))
@@ -986,6 +1162,7 @@ class DevDocs:
         discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
             "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
+            **({"continue": continuation} if continuation else {}),
             "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
                                     "admissions_guide_alias": {"모집요강": ["모집안내", "모집 안내"]} if admission_alias else {},

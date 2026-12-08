@@ -2,15 +2,13 @@
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from lxml import html
-
+from .html_tree import parse_html_tree
 from .network import normalize_url, url_in_scope
 
 
 def navigation_links(raw: bytes, base: str) -> list[dict]:
-    try:
-        tree = html.fromstring(raw)
-    except (ValueError, TypeError):
+    tree = parse_html_tree(raw, base)
+    if tree is None:
         return []
     links = []
     for node in tree.xpath('//meta[translate(@http-equiv,"REFSH","refsh")="refresh"]')[:5]:
@@ -40,9 +38,8 @@ def immediate_refresh(raw: bytes, base: str) -> str | None:
 
 def embedded_documents(raw: bytes, base: str) -> list[dict]:
     """Literal PDF embeds/PDF.js file values only; no script evaluation or fetch."""
-    try:
-        tree = html.fromstring(raw)
-    except (ValueError, TypeError):
+    tree = parse_html_tree(raw, base)
+    if tree is None:
         return []
     result = []
     for node in tree.xpath('//iframe[@src]|//embed[@src]|//object[@data]')[:100]:

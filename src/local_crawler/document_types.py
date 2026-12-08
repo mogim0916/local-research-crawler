@@ -38,6 +38,7 @@ _MIME_FORMATS = {
     "application/x-rar-compressed": "rar",
 }
 _PARAMETER = re.compile(r'(?:^|;)\s*(filename\*?)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)', re.I)
+_PDF_HEADER = re.compile(br"\A[ \t\r\n\f\v]*(?:\xef\xbb\xbf[ \t\r\n\f\v]*)?%PDF-")
 
 
 def safe_attachment_header(value: str) -> bool:
@@ -106,6 +107,8 @@ def _zip_format(content: bytes) -> str:
     if len(content) > 64 * 1024 * 1024:
         return "zip"
     # Bound the central directory before ZipFile allocates ZipInfo objects.
+    # EPUB's parser supports 10,000 entries. DOCX/HWPX enforce their smaller
+    # format-specific limits themselves; this is only a global allocation cap.
     # ZIP64/multipart packages cannot establish this small routing budget.
     trailer = content[-(65535 + 22):]
     end = trailer.rfind(b"PK\x05\x06")
@@ -116,12 +119,12 @@ def _zip_format(content: bytes) -> str:
             "<4s4H2LH", trailer, end)
     except struct.error:
         return "zip"
-    if (disk or directory_disk or disk_count != count or count > 2000
+    if (disk or directory_disk or disk_count != count or count > 10_000
             or size > 2 * 1024 * 1024 or end + 22 + comment_size != len(trailer)):
         return "zip"
     try:
         with ZipFile(BytesIO(content)) as package:
-            if len(package.infolist()) > 2000:
+            if len(package.infolist()) > 10_000:
                 return "zip"
             names = set(package.namelist())
             if "xl/workbook.xml" in names:
@@ -137,7 +140,8 @@ def _zip_format(content: bytes) -> str:
                         marker = stream.read(101).strip()
                     if marker == b"application/epub+zip":
                         return "epub"
-                    if marker == b"application/hwp+zip" and "Contents/content.hpf" in names:
+                    if marker == b"application/hwp+zip" and names & {
+                            "Contents/content.hpf", "META-INF/container.xml"}:
                         return "hwpx"
     except (BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, ZlibError):
         pass
@@ -145,7 +149,9 @@ def _zip_format(content: bytes) -> str:
 
 
 def _byte_format(content: bytes) -> str | None:
-    if content.startswith(b"%PDF-"):
+    # Match only an initial header, allowing a BOM/ASCII whitespace within the
+    # parser's 1 KiB sniff window. HTML discussing PDF headers is ordinary text.
+    if _PDF_HEADER.match(content[:1024]):
         return "pdf"
     if content.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
         return _zip_format(content)

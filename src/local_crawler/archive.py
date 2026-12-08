@@ -484,6 +484,9 @@ class Archive:
                 (digest + ":" + str(timestamp)).encode("ascii")).hexdigest()
             merged["raw_sha256"] = digest
             merged["extraction_revision_sha256"] = hashlib.sha256(merged["markdown"].encode("utf-8")).hexdigest()
+            if isinstance(merged.get("devdocs"), dict):
+                merged["devdocs"] = dict(merged["devdocs"])
+                merged["devdocs"]["content_sha256"] = merged["extraction_revision_sha256"]
             if same:
                 merged["reprocessed_at"] = time.time()
                 if fetched_at is None and "fetched_at" in previous:

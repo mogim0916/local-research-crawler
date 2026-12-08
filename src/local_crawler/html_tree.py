@@ -1,0 +1,42 @@
+"""Build HTML trees from the shared decoded source, without binary expansion."""
+
+from lxml import etree, html
+
+from .document_types import document_suffix, reject_unsupported_binary
+
+
+def parse_decoded_html(decoded: str) -> html.HtmlElement | None:
+    """Return a bounded HTML tree or None for empty/invalid decoded input.
+
+    The explicit UTF-8 parser consumes UTF-8 bytes rather than a Unicode string.
+    An XML encoding declaration therefore cannot trigger lxml's Unicode-input
+    rejection or reinterpret an already decoded Korean literal URL.
+    """
+    if not isinstance(decoded, str) or not decoded.strip() or "\x00" in decoded:
+        return None
+    try:
+        parser = html.HTMLParser(encoding="utf-8", no_network=True, recover=True,
+                                 remove_comments=True, huge_tree=False)
+        return html.document_fromstring(decoded.encode("utf-8"), parser=parser)
+    except (etree.LxmlError, ValueError, TypeError):
+        return None
+
+
+def parse_html_tree(raw: bytes, url: str) -> html.HtmlElement | None:
+    """Decode HTML consistently with extraction; never decompress binary input."""
+    if not isinstance(raw, bytes) or not raw:
+        return None
+    try:
+        # Inspect bytes only: a .pdf-shaped URL can still serve an HTML landing
+        # page. Reject compressed/opaque downloads before decode_file can try
+        # decompressing them, and leave recognized documents to their parsers.
+        reject_unsupported_binary(raw, "")
+        if document_suffix("", "", raw) is not None:
+            return None
+        # Lazy to keep extraction's shared parser helper free of import cycles.
+        from .extraction import _decode_html
+
+        decoded, _, _ = _decode_html(raw, url)
+    except (ValueError, TypeError, LookupError):
+        return None
+    return parse_decoded_html(decoded)

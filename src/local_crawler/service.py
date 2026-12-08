@@ -627,15 +627,25 @@ class CrawlerService:
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
         self.devdocs = DevDocs(
             self.fetcher, get_cached=lambda url, hours: self.archive.get(url, hours * 3600),
-            save_page=lambda page: self.archive.save_capture(
+            save_page=lambda page: self._save_capture(
                 page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
             max_download_bytes=settings.max_download_bytes,
             document_semaphore=self._document_sem,
-            save_original=lambda response, suffix: self.originals.save(
-                response.content, suffix, url=response.url, final_url=response.url,
-                mime=response.content_type, fetched_at=datetime.now(timezone.utc).timestamp(),
-                headers=response.headers))
+            save_original=self._save_devdocs_original)
         self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
+
+    def _save_devdocs_original(self, response, suffix, requested_url=None):
+        return self.originals.save(
+            response.content, suffix, url=requested_url or response.url, final_url=response.url,
+            mime=response.content_type, fetched_at=datetime.now(timezone.utc).timestamp(),
+            headers=response.headers)
+
+    def _save_capture(self, page, *, fetched_at):
+        # Every acquisition path, including DevDocs, shares the same atomic
+        # same-original window merge and keeps the complete archive/FTS view.
+        if "page_index" in page or "chapter_index" in page:
+            return self.archive.merge_document_window(page, fetched_at=fetched_at)
+        return self.archive.save_capture(page, fetched_at=fetched_at)
 
     async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
         """Return a stored window, extract from a verified original, or request refetch."""
@@ -847,11 +857,16 @@ class CrawlerService:
                                                     max_bytes=remaining)
                 response = _fetch_result(response)
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+                if response.url != target and response.url in seen:
+                    raise ValueError("HTML refresh loop; no page was saved.")
+                seen.add(response.url)
                 navigation_bytes += response.download_charge_bytes or response.downloaded_bytes or len(response.content)
                 if navigation_bytes > self.settings.max_download_bytes:
                     raise ValueError("HTML refresh aggregate download limit; no page was saved.")
             else:
-                if immediate_refresh(response.content, response.url):
+                if (response.content_type.split(";", 1)[0].strip().lower() in {"text/html", "application/xhtml+xml"}
+                        and not document_suffix(response.url, response.content_type, response.content, response.headers)
+                        and immediate_refresh(response.content, response.url)):
                     raise ValueError("HTML refresh hop limit; no page was saved.")
         fetched_at = datetime.now(timezone.utc)
         suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
@@ -926,9 +941,7 @@ class CrawlerService:
                 page["title"] = attachment or Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "content_disposition_filename_hint" if attachment else "url_filename_fallback"
         page = annotate_reviewed_page(page)
-        if "page_index" in page or "chapter_index" in page:
-            return self.archive.merge_document_window(page, fetched_at=fetched_at.timestamp())
-        return self.archive.save_capture(page, fetched_at=fetched_at.timestamp())
+        return self._save_capture(page, fetched_at=fetched_at.timestamp())
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
                              scope_prefix: str | None, rendered: RenderedPage | None):
@@ -1024,10 +1037,7 @@ class CrawlerService:
         page["original"] = await asyncio.to_thread(
             self.originals.save, data, path.suffix.lower(), url=path.as_uri(), fetched_at=fetched_at.timestamp())
         page = annotate_reviewed_page(page)
-        if "page_index" in page or "chapter_index" in page:
-            page = self.archive.merge_document_window(page, fetched_at=fetched_at.timestamp())
-        else:
-            page = self.archive.save_capture(page, fetched_at=fetched_at.timestamp())
+        page = self._save_capture(page, fetched_at=fetched_at.timestamp())
         return _document_response(page, pages=pages, chapters=chapters)
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",

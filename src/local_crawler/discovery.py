@@ -62,7 +62,9 @@ CATEGORY_SOURCES = {
     "technology": (
         ("OpenAI", "openai.com"),
         ("Anthropic", "anthropic.com"),
-        ("Google Developers", "developers.google.com"),
+        ("Claude documentation", "claude.com"),
+        ("Google", "google.com"),
+        ("Google AI for Developers", "ai.google.dev"),
         ("Microsoft Learn", "learn.microsoft.com"),
         ("Amazon Web Services", "aws.amazon.com"),
         ("NVIDIA Developer", "developer.nvidia.com"),
@@ -79,11 +81,9 @@ CATEGORY_SOURCES = {
         ("Apple legal", "apple.com"),
     ),
     "admissions": (
-        ("서울대학교", "snu.ac.kr"),
-        ("연세대학교", "yonsei.ac.kr"),
-        ("고려대학교", "korea.ac.kr"),
-        ("한국과학기술원 KAIST", "kaist.ac.kr"),
+        ("한국 대학·학술기관 도메인", "ac.kr"),
         ("대입정보포털 어디가", "adiga.kr"),
+        ("한국대학교육협의회", "kcue.or.kr"),
     ),
 }
 
@@ -363,9 +363,12 @@ class WebDiscovery:
             effective_query += " (" + " OR ".join(f"site:{domain}" for domain in hints) + ")"
         source = "searxng" if self.profile == "full" else "ddgs"
         scope_note = (
-            "Explicit domains restrict returned URLs to those hosts and their subdomains."
+            "Explicit domains replace category site: operators and restrict returned URLs to those hosts "
+            "and their subdomains using a local post-filter."
             if requested
-            else "Category sites are non-exhaustive search hints, not an access allowlist; the engine may return other sites."
+            else "Category presets add site: operators that narrow the engine query to non-exhaustive "
+            "starting points. They are not an access allowlist; category results have no local domain filter. "
+            "Use category='all' or explicit domains to search beyond these starting points."
             if presets
             else "General web discovery is not restricted to the personalized source catalogue."
         )
@@ -376,7 +379,8 @@ class WebDiscovery:
             )
         elif category == "admissions":
             scope_note += (
-                " Korean university and Adiga sites are starting points only. This does not verify "
+                " Korean academic-domain, Adiga and KCUE sites are starting points only. Domain hints do not "
+                "establish a result's official status. This does not verify "
                 "admissions requirements, application dates, document completeness or current-year validity."
             )
         output = {

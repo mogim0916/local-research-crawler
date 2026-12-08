@@ -76,10 +76,6 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 
 - `devdocs/model-config.md`는 자체 작성한 합성 문서다. 실제 공식 문서 원문은 Git에 넣지 않고 로컬 검증 근거에 보존한다.
 
-## 기관·한국 입학 자료 확장 (2026-12-08)
-
-- `test_institutional_html.py`, `test_institutional_coverage.py`, `test_document_types.py`, `test_attachment_headers.py`, `test_hwpx.py`, `test_docc.py`, `test_site_search_interfaces.py`는 코드로 만든 HTML·ZIP/XML·DocC JSON·문서·가짜 HTTP 응답을 사용한다. 실제 기관 문서 원문·계정·학생 개인정보는 포함하지 않는다.
-- 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.
 - `citations/records.json`, `expected.json`은 합성 메타데이터 10개와 세 형식의 기대 문자열 30개다. 실제 논문·개인정보·외부 본문은 포함하지 않는다. HAL·인용 그래프 API 검사 응답도 합성이다.
 - 장문 PDF·EPUB·ZIP·원본 저장 검사의 문서와 `generate_synthetic_epub.py` 출력은 코드로 생성한 합성 자료다. 수치·부정어·코드·표·각주·ruby·MathML 보존을 검사한다.
 - 데스크톱 검사는 임시 프로젝트·가짜 키·합성 보관함을 사용한다. `desktop/assets/app.ico`는 `scripts/make_app_icon.py`로 자체 생성한 문서·돋보기 그림이다.
@@ -92,3 +88,5 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 
 - `test_institutional_html.py`, `test_institutional_coverage.py`, `test_document_types.py`, `test_attachment_headers.py`, `test_hwpx.py`, `test_docc.py`, `test_site_search_interfaces.py`는 코드로 만든 HTML·ZIP/XML·DocC JSON·문서·가짜 HTTP 응답을 사용한다. 실제 기관 문서 원문·계정·학생 개인정보는 포함하지 않는다.
 - 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.
+
+- R2 회귀의 대형 EPUB·301쪽/장 문서·압축 크기 위조·Unicode HTML·긴 한글/HTML표 입력도 합성 자료다. 압축 안전 재현은 64KiB 입력으로 제한하며 GiB급/OOM 실행은 하지 않는다. 원문 캡처는 Git에 넣지 않는다.

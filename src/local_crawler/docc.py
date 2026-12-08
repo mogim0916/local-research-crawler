@@ -70,7 +70,7 @@ def _check_tree(root):
 
 def _fence(text: str, syntax: str = "", *, html_mode=False) -> str:
     if html_mode:
-        return "<pre><code>" + escape(text) + "</code></pre>"
+        return "<pre><code>" + escape(text, quote=False) + "</code></pre>"
     delimiter = "`" * max(3, 1 + max((len(x) for x in re.findall(r"`+", text)), default=0))
     # Syntax is presentation metadata, never code; do not put arbitrary text on
     # the fence opening line. The raw JSON remains the authoritative source.
@@ -132,7 +132,7 @@ class _Renderer:
         if isinstance(node.get("overridingTitleInlineContent"), list):
             label = self.inline(node["overridingTitleInlineContent"], html_mode)
         else:
-            label = escape(str(node.get("overridingTitle") or ref.get("title") or identifier or ""))
+            label = escape(str(node.get("overridingTitle") or ref.get("title") or identifier or ""), quote=False)
         raw_url = ref.get("url")
         href = self.explicit_url(raw_url, "references/" + str(identifier) + "/url", title=ref.get("title", "")) if raw_url else None
         if not href:
@@ -155,9 +155,9 @@ class _Renderer:
                 result.append(self.raw(node, html_mode))
                 continue
             if kind == "text" and isinstance(node.get("text"), str):
-                result.append(escape(node["text"]))
+                result.append(escape(node["text"], quote=False))
             elif kind == "codeVoice" and isinstance(node.get("code"), str):
-                result.append("<code>" + escape(node["code"]) + "</code>")
+                result.append("<code>" + escape(node["code"], quote=False) + "</code>")
             elif kind in {"emphasis", "strong", "strikethrough", "newTerm", "subscript", "superscript"}:
                 tag = {"emphasis": "em", "strong": "strong", "strikethrough": "del", "newTerm": "em", "subscript": "sub", "superscript": "sup"}[kind]
                 result.append("<" + tag + ">" + self.inline(node.get("inlineContent", []), html_mode) + "</" + tag + ">")
@@ -167,7 +167,7 @@ class _Renderer:
                 self.warn("docc_media_not_extracted")
                 identifier = node.get("identifier")
                 ref = self.refs.get(identifier, {}) if isinstance(identifier, str) else {}
-                result.append(escape(str(ref.get("alt", ""))) if isinstance(ref, dict) else "")
+                result.append(escape(str(ref.get("alt", "")), quote=False) if isinstance(ref, dict) else "")
             else:
                 result.append(self.raw(node, html_mode))
         return self.cap("".join(result))
@@ -224,7 +224,7 @@ class _Renderer:
             level = node.get("level", 2)
             if type(level) is not int or not 1 <= level <= 6:
                 return self.raw(node, html_mode)
-            text = escape(node["text"])
+            text = escape(node["text"], quote=False)
             return f"<h{level}>{text}</h{level}>" if html_mode else "#" * level + " " + text + "\n\n"
         if kind == "codeListing":
             code = node.get("code")
@@ -251,7 +251,7 @@ class _Renderer:
                 output.append(marker + text.replace("\n", "\n" + " " * len(marker)) + "\n")
             return "".join(output) + "\n"
         if kind == "aside":
-            name = escape(str(node.get("name", node.get("style", ""))))
+            name = escape(str(node.get("name", node.get("style", ""))), quote=False)
             content = self.blocks(node.get("content", []), html_mode)
             return "<blockquote><p>" + name + "</p>" + content + "</blockquote>" if html_mode else "> " + name + "\n> " + content.rstrip("\n").replace("\n", "\n> ") + "\n\n"
         if kind == "table":
@@ -290,10 +290,10 @@ class _Renderer:
             parameters = node.get("parameters")
             if not isinstance(parameters, list) or not all(isinstance(p, dict) and isinstance(p.get("name"), str) for p in parameters):
                 return self.raw(node)
-            return "## Parameters\n\n" + "".join("### " + escape(p["name"]) + "\n\n" + self.blocks(p.get("content", [])) for p in parameters)
+            return "## Parameters\n\n" + "".join("### " + escape(p["name"], quote=False) + "\n\n" + self.blocks(p.get("content", [])) for p in parameters)
         # Task-group sections have no kind, only explicit identifiers and title.
         if isinstance(node.get("identifiers"), list):
-            title = escape(str(node.get("title", "")))
+            title = escape(str(node.get("title", "")), quote=False)
             return ("## " + title + "\n\n" if title else "") + "".join("- " + self.reference({"identifier": identifier}) + "\n" for identifier in node["identifiers"]) + "\n"
         return self.raw(node)
 
@@ -334,7 +334,7 @@ def parse_docc(content: bytes, url: str) -> dict:
     if root.get("variantOverrides"):
         renderer.warn("docc_default_language_only_variant_overrides_not_applied")
     title = root["metadata"]["title"]
-    chunks = ["# " + escape(title) + "\n\n"]
+    chunks = ["# " + escape(title, quote=False) + "\n\n"]
     if "abstract" in root:
         chunks.append(renderer.inline(root["abstract"]) + "\n\n")
     for key in ("deprecationSummary", "downloadNotAvailableSummary"):

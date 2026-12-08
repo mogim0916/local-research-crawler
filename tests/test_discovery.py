@@ -161,7 +161,7 @@ async def test_invalid_search_options_are_rejected_without_network(monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("category", ["university", "government", "news", "technology", "policy", "admissions"])
-async def test_category_is_an_explicit_non_exhaustive_search_hint_not_a_hidden_filter(
+async def test_category_narrows_engine_query_without_imposing_a_local_domain_filter(
     monkeypatch, category
 ):
     discovery = WebDiscovery(NoBodyFetcher())
@@ -173,29 +173,34 @@ async def test_category_is_an_explicit_non_exhaustive_search_hint_not_a_hidden_f
     assert isinstance(found["scope_note"], str) and found["scope_note"].strip()
     assert found["effective_query"] != found["query"]
     assert calls[0][0] == found["effective_query"]
+    assert "site: operators that narrow the engine query" in found["scope_note"]
+    assert "not an access allowlist" in found["scope_note"]
+    assert "no local domain filter" in found["scope_note"]
     assert found["results"][0]["url"] == "https://outside-seed.example/resource"
     assert found["results"][0]["category"] == category
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("category", ["technology", "policy", "admissions"])
-async def test_new_categories_keep_korean_query_and_use_only_seed_sites_as_hints(monkeypatch, category):
+@pytest.mark.parametrize("category", list(CATEGORY_SOURCES))
+async def test_all_categories_keep_korean_query_and_send_the_declared_query_scope(monkeypatch, category):
     discovery = WebDiscovery(NoBodyFetcher())
     calls = mocked_engine(monkeypatch, discovery, [result()])
     query = "2027학년도 모집요강·개인정보 정책과 인공지능 기술"
     found = await discovery.search(query, category=category, limit=3)
     domains = [domain for _, domain in CATEGORY_SOURCES[category]]
-    assert calls == [(query + " (" + " OR ".join(f"site:{domain}" for domain in domains) + ")", 3)]
+    suffix = " (" + " OR ".join(f"site:{domain}" for domain in domains) + ")" if domains else ""
+    assert calls == [(query + suffix, 3)]
     assert found["query"] == query
-    assert found["category_seed_query_applied"] is True
+    assert found["category_seed_query_applied"] is bool(domains)
     assert found["metadata_only"] is True
     assert found["results"][0]["content_read"] is False
-    assert "non-exhaustive" in found["scope_note"]
+    if domains:
+        assert "non-exhaustive" in found["scope_note"]
     assert "no target page was read or verified" in found["scope_note"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("category", ["technology", "policy", "admissions"])
+@pytest.mark.parametrize("category", list(CATEGORY_SOURCES))
 async def test_explicit_domain_overrides_new_category_query_and_filters_spoofed_hosts(monkeypatch, category):
     discovery = WebDiscovery(NoBodyFetcher())
     calls = mocked_engine(monkeypatch, discovery, [
@@ -206,6 +211,7 @@ async def test_explicit_domain_overrides_new_category_query_and_filters_spoofed_
     found = await discovery.search("수시 일정", category=category, domains=["snu.ac.kr"])
     assert calls == [("수시 일정 site:snu.ac.kr", 10)]
     assert found["category_seed_query_applied"] is False
+    assert "local post-filter" in found["scope_note"]
     assert [row["url"] for row in found["results"]] == ["https://admissions.snu.ac.kr/resource"]
     assert "Omitted 2 results" in found["warnings"][0]
 
@@ -216,12 +222,64 @@ async def test_admissions_metadata_does_not_certify_requirements_or_dates(monkey
     mocked_engine(monkeypatch, discovery, [result("https://adiga.kr/guide", "2027 모집요강")])
     found = await discovery.search("입학 일정", category="admissions")
     assert {row["domain"] for row in found["category_sources"]} == {
-        "snu.ac.kr", "yonsei.ac.kr", "korea.ac.kr", "kaist.ac.kr", "adiga.kr"
+        "ac.kr", "adiga.kr", "kcue.or.kr"
     }
     assert "does not verify admissions requirements" in found["scope_note"]
     assert "current-year validity" in found["scope_note"]
     assert found["results"][0]["published_at"] is None
     assert found["results"][0]["metadata_only"] is True
+
+
+@pytest.mark.asyncio
+async def test_admissions_search_includes_unregistered_korean_university_domains(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    query = "부산대학교 모집요강"
+
+    async def search(effective_query, limit):
+        assert effective_query == query + " (site:ac.kr OR site:adiga.kr OR site:kcue.or.kr)"
+        return [result("https://go.pusan.ac.kr/guide", "부산대학교 입학 안내")]
+
+    monkeypatch.setattr(discovery, "_search_ddgs", search)
+    found = await discovery.search(query, category="admissions")
+    assert found["results"][0]["url"] == "https://go.pusan.ac.kr/guide"
+    assert found["results"][0]["content_read"] is False
+
+
+@pytest.mark.asyncio
+async def test_admissions_explicit_commercial_domain_replaces_the_official_starting_points(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [
+        result("https://www.jinhak.com/guide"), result("https://go.pusan.ac.kr/guide")
+    ])
+    found = await discovery.search("원서접수", category="admissions", domains=["jinhak.com"])
+    assert calls == [("원서접수 site:jinhak.com", 10)]
+    assert found["category_seed_query_applied"] is False
+    assert [row["url"] for row in found["results"]] == ["https://www.jinhak.com/guide"]
+
+
+@pytest.mark.asyncio
+async def test_all_category_can_search_commercial_admissions_without_a_site_operator(monkeypatch):
+    discovery = WebDiscovery(NoBodyFetcher())
+    calls = mocked_engine(monkeypatch, discovery, [result("https://www.jinhak.com/guide")])
+    found = await discovery.search("원서접수 진학사", category="all")
+    assert calls == [("원서접수 진학사", 10)]
+    assert found["results"][0]["url"] == "https://www.jinhak.com/guide"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["platform.claude.com", "ai.google.dev", "aistudio.google.com"])
+async def test_technology_query_covers_current_official_documentation_hosts(monkeypatch, host):
+    discovery = WebDiscovery(NoBodyFetcher())
+
+    async def search(query, limit):
+        site_scopes = [term.strip("()").removeprefix("site:") for term in query.split() if "site:" in term]
+        assert any(host == domain or host.endswith("." + domain) for domain in site_scopes)
+        return [result(f"https://{host}/guide")]
+
+    monkeypatch.setattr(discovery, "_search_ddgs", search)
+    found = await discovery.search("API", category="technology")
+    assert found["results"][0]["url"] == f"https://{host}/guide"
+    assert len(found["category_sources"]) <= 10
 
 
 @pytest.mark.asyncio

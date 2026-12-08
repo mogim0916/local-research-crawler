@@ -45,3 +45,21 @@ logical 호출에는 SafeFetcher 내부의 robots·HTTP redirect 요청 수가 �
 Claude Code Opus5.5/xhigh/Autocompact1M을 읽기 전용 계획자로 실행했다. 제안 중 범위 있는 탐색·첨부·한글 일치·문서 질의·원문 대조를 구현했다. 선택형 검색 분류 추가와 공개 DocC는 이번 사용자 흐름에 맞춘 개발 판단이며, RSS·POST 탐색·일반 JS 탐색은 후속 범위다. 일회성 모델 성능 비교는 하지 않았다.
 
 코드 동결 뒤 Claude 통합 검토, 기록자가 전달하는 GPT-6 Astra/Max 독립 검토, Antigravity Gemini4Neon/XHigh 독립 검토를 진행한다. 첫 검토의 서로 다른 결론은 공유하지 않는다. 실제 판정·정확한 동결 커밋·수정·검증·미완료는 [검토 인계](../reviews/institutional-coverage-20261208/REVIEW_HANDOFF.md)에 남긴다. 코드 승인과 전체 사이트 지원의 완료를 혼동하지 않는다.
+
+## 삼자 첫 검토와 R2 수정
+
+R1 제품 `98c6c6f`의 세 첫 검토는 모두 `request_changes`였다. 서로의 결론을 제공하지 않은 첫 검토가 끝난 뒤 중복 지적을 통합해 수정했다. 원 판정은 각 검토자가 남긴 수치대로 보존하며, 복합 지적을 고유 결함 개수로 합산하지 않는다.
+
+| 수정 묶음 | 재현·수정 범위 |
+| --- | --- |
+| HWPX 압축 상한 | 실제 CPython과64KiB 안전 반례에서 선언100byte 뒤로65,536byte가 먼저 풀리는 것을 확인. member별 실제 inflater 출력·누적 예산·ZIP directory 선검사로 제한하고, 같은 반례는101byte에서 거절. GiB/OOM 실행은 하지 않음 |
+| 오류 분류 | HWP/gzip 미지원과 parser 상한을 다운로드 용량·탐색 예산 오류에서 분리 |
+| 형식 호환 | 기존 parser가 읽는2,001~10,000항목 EPUB, custom package root HWPX, 선행 공백/BOM PDF 라우팅 회귀 수정 |
+| 문서 창·해시 | 실제301쪽 PDF·301장 EPUB 양방향 창 추가·재조회에서 원본·이력·FTS·취득 시각 보존. `archive.py`의 writer lock 안에서 현재 Markdown 파생 해시를 원자적으로 갱신 |
+| 한글·표 | 긴 한글/NFD 문단 위치를 원문 offset에 대응. HTML 중첩 표·빈 줄·코드 안 표를 구별하고 표를 중간 절단하지 않음. 큰 표는 제한과 정확한 이어읽기 위치 표시 |
+| HTML·탐색 | 빈/주석 HTML, UTF-16/32·CP949·XML 선언을 공용 안전 parser로 처리. 명시한 다중 scope 리디렉션, 시간 상한의 등록 seed 보존, 정확한 실패 URL 보완 |
+| 검색 범위 | 입학 출발점을 모든 `ac.kr` 대학과 대교협·어디가로 넓히고 explicit domain 우선 유지. 실제 부산대 질의1회에서 공식 PDF·입학처를 찾음 |
+
+R2의 보존 원문 재생은 `replay-r2-final-01/receipt.json`에 있으며 네트워크0회·110회 보존 응답 재사용·실행 전후 소스 해시 일치를 확인했다. 첫 표본29개와 질의 구간24개는 유지하며 내용 전체나 모든 기관의 품질 인증으로 세지 않는다. 추가 부산대 공식 PDF는 별도1회 요청으로92쪽·103,197자를 추출하고 원본 bytes 보존을 확인했으나 전체 본문 정밀 대조는 하지 않았다(`r2-live-discovery/`). 정찰 뒤 선택한 추가 표본을 원 고정29과제에 소급해 넣지 않았다.
+
+R2 개별 재현·검사·수정은 `r2-docs/`, `r2-windows/`, `r2-document-routing-validation/`, `navigation-validation/receipt-r2.json`, `docc/r23-quote-fidelity/`와 별도 `tmp/r1-fix-prep/hwpx-safety/`에 보존한다. 최종 전체 검사·정확한 커밋의 CI·세 재검토 판정은 인계 파일에서 연결한다. 혼합 버전 공유 보관함과 운영 갱신은 별도 미검증 범위다.

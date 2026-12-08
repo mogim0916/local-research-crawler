@@ -12,8 +12,10 @@ from html import escape
 from io import BytesIO
 import posixpath
 import re
+import struct
 from urllib.parse import unquote, urlsplit
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
+from zlib import error as ZlibError
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
@@ -23,6 +25,7 @@ from .zip_safety import UnsafeZipError, validate_zip
 
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 2000
+MAX_CENTRAL_DIRECTORY_BYTES = 2 * 1024 * 1024
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
 MAX_EXPANDED_BYTES = 40 * 1024 * 1024
 MAX_XML_NODES = 150_000
@@ -47,25 +50,119 @@ _LAYOUT = {"secPr", "ctrlData", "linesegarray", "lineseg", "cellAddr", "cellSpan
 _WRAPPERS = {"sec", "p", "run", "t", "subList", "ctrl"}
 
 
+def _zip_metadata(content: bytes) -> None:
+    """Bound metadata before ZipFile allocates its central directory/ZipInfos.
+
+    Single-disk classic ZIP and ZIP64 records within the same input/entry caps
+    are supported, including small members written with force_zip64. No member
+    data is decompressed here. Count actual directory records, not just EOCD's
+    untrusted entry count. ZIP64 extensible data is bounded by the input cap.
+    """
+    end = content.rfind(b"PK\x05\x06", max(0, len(content) - 65557))
+    if end < 0 or end + 22 > len(content):
+        raise DocumentParseError("hwpx_invalid_package: missing or truncated ZIP end record.")
+    _, disk, start_disk, disk_count, count, size, offset, comment = struct.unpack_from("<4s4H2IH", content, end)
+    if end + 22 + comment != len(content) or disk or start_disk or disk_count != count:
+        raise DocumentParseError("hwpx_zip_metadata: invalid or multi-disk ZIP end record.")
+    central_end = end
+    locator = end - 20
+    if locator >= 0 and content[locator:locator + 4] == b"PK\x06\x07":
+        _, zip64_disk, location, disks = struct.unpack_from("<4sIQI", content, locator)
+        if zip64_disk or disks != 1:
+            raise DocumentParseError("hwpx_zip_metadata: multi-disk ZIP64 is unsupported.")
+        # Match CPython's prepended-data fallback without allocating a record.
+        if location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
+            location = locator - 56
+        if location < 0 or location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
+            raise DocumentParseError("hwpx_zip_metadata: invalid ZIP64 end record.")
+        (_, record_size, _, _, disk, start_disk, disk_count, count, size, offset) = struct.unpack_from(
+            "<4sQ2H2I4Q", content, location)
+        if (record_size < 44 or location + 12 + record_size != locator or disk or start_disk
+                or disk_count != count):
+            raise DocumentParseError("hwpx_zip_metadata: invalid ZIP64 bounds.")
+        central_end = location
+    elif count == 65535 or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:
+        raise DocumentParseError("hwpx_zip_metadata: ZIP64 end record is required.")
+    if count > MAX_ENTRIES or size > MAX_CENTRAL_DIRECTORY_BYTES:
+        raise DocumentParseError("hwpx_zip_metadata_limit: too many entries or oversized central directory.")
+    start = central_end - size
+    if start < 0 or offset > start:
+        raise DocumentParseError("hwpx_zip_metadata: invalid central directory bounds.")
+    position, actual_count = start, 0
+    while position < central_end:
+        if position + 46 > central_end or content[position:position + 4] != b"PK\x01\x02":
+            raise DocumentParseError("hwpx_zip_metadata: malformed central directory record.")
+        name, extra, annotation = struct.unpack_from("<3H", content, position + 28)
+        position += 46 + name + extra + annotation
+        actual_count += 1
+        if actual_count > MAX_ENTRIES:
+            raise DocumentParseError("hwpx_zip_metadata_limit: too many actual central directory entries.")
+        if position > central_end:
+            raise DocumentParseError("hwpx_zip_metadata: central directory record exceeds its bounds.")
+    if actual_count != count:
+        raise DocumentParseError("hwpx_zip_metadata: central directory entry count disagrees with EOCD.")
+
+
+class _BoundedInflater:
+    """Count output *before* ZipExtFile clips it to the declared file_size.
+
+    CPython's read(n) is bounded but _read1 may inflate at least 4096 bytes,
+    then clip to _left. A forged prefix CRC can conceal that overflow. Wrap
+    this member's decoder, never the process-wide zipfile factory, and lower
+    its max_length to the declared/aggregate budgets plus one detection byte.
+    """
+    def __init__(self, decoder, reader, expected: int):
+        self.decoder, self.reader, self.expected, self.produced = decoder, reader, expected, 0
+
+    def __getattr__(self, name):
+        return getattr(self.decoder, name)
+
+    def decompress(self, data, max_length=0):
+        if max_length <= 0:
+            raise DocumentParseError("hwpx_zip_limit: an unbounded inflate was refused.")
+        limit = min(max_length, self.expected - self.produced + 1,
+                    MAX_EXPANDED_BYTES - self.reader.charged_bytes + 1)
+        result = self.decoder.decompress(data, max(1, limit))
+        self.produced += len(result)
+        self.reader.charge(len(result))
+        if self.produced > self.expected:
+            raise DocumentParseError("hwpx_zip_size_mismatch: inflated member exceeds declared size.")
+        return result
+
+    def flush(self):
+        # ZipExtFile calls unbounded flush() even after a truncated stream.
+        # At a real DEFLATE end-of-stream, all output has already been returned
+        # by bounded decompress(); otherwise reject without calling flush().
+        if not self.decoder.eof:
+            raise DocumentParseError("hwpx_zip_size_mismatch: truncated DEFLATE stream.")
+        return b""
+
+
 def _tag(node) -> str:
     return node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
 
 
 def is_hwpx(content: bytes, mime: str = "") -> bool:
     """Sniff a bounded marker; MIME is a routing hint, never validation."""
-    if (mime or "").split(";", 1)[0].strip().lower() in {
-            "application/hwp+zip", "application/vnd.hancom.hwpx"}:
-        return True
     if not isinstance(content, bytes) or len(content) > MAX_INPUT_BYTES:
         return False
+    if (mime or "").split(";", 1)[0].strip().lower() in {
+            "application/hwp+zip", "application/vnd.hancom.hwpx"}:
+        if content.startswith(b"PK"):
+            try:
+                _zip_metadata(content)
+            except DocumentParseError:
+                return False
+        return True
     try:
+        _zip_metadata(content)
         with ZipFile(BytesIO(content)) as archive:
             if len(archive.infolist()) > MAX_ENTRIES:
                 return False
             marker = archive.getinfo("mimetype")
             return (marker.file_size == len(_MIME) and not marker.flag_bits & 1
-                    and archive.read(marker) == _MIME)
-    except (BadZipFile, KeyError, OSError, RuntimeError, ValueError):
+                    and _Reader(archive).read("mimetype", cap=len(_MIME)) == _MIME)
+    except (BadZipFile, KeyError, OSError, EOFError, RuntimeError, ValueError, ZlibError):
         return False
 
 
@@ -94,10 +191,57 @@ class _Reader:
         self.nodes = self.chars = self.output = self.text_chars = 0
         self.tables = self.paragraphs = 0
         self.unsupported: Counter = Counter()
+        self.charged_bytes = self.returned_bytes = 0
+
+    def charge(self, count: int) -> None:
+        self.charged_bytes += count
+        if self.charged_bytes > MAX_EXPANDED_BYTES:
+            raise DocumentParseError("hwpx_zip_limit: cumulative expanded/read budget exceeded.")
+
+    def read(self, name: str, *, prefix: int | None = None, cap: int = MAX_ENTRY_BYTES) -> bytes:
+        """Read a bounded member, with actual inflation and repeated reads charged."""
+        info = self.archive.getinfo(name)
+        if (info.file_size > MAX_ENTRY_BYTES or info.file_size < 0 or info.compress_size < 0
+                or (prefix is None and info.file_size > cap)):
+            raise DocumentParseError("hwpx_zip_limit: ZIP member exceeds the read limit.")
+        if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
+            raise DocumentParseError("hwpx_zip_compression_unsupported: only stored/DEFLATE HWPX is supported.")
+        if info.flag_bits & 1:
+            raise DocumentParseError("hwpx_encrypted_unsupported: encrypted ZIP member.")
+        if info.file_size / max(info.compress_size, 1) > 200:
+            raise DocumentParseError("hwpx_zip_limit: ZIP member compression ratio exceeds the limit.")
+        remaining = MAX_EXPANDED_BYTES - self.charged_bytes
+        requested = min(info.file_size + 1, MAX_ENTRY_BYTES + 1, remaining + 1,
+                        prefix if prefix is not None else cap + 1)
+        if requested <= 0:
+            raise DocumentParseError("hwpx_zip_limit: ZIP read budget exhausted.")
+        with self.archive.open(info) as member:
+            if info.compress_type == ZIP_DEFLATED:
+                # CPython ZipExtFile exposes the decoder before the first read.
+                # Reject unknown runtimes instead of silently losing the bound.
+                decoder = getattr(member, "_decompressor", None)
+                if decoder is None:
+                    raise DocumentParseError("hwpx_zip_runtime_unsupported: bounded decoder unavailable.")
+                member._decompressor = _BoundedInflater(decoder, self, info.file_size)
+            else:
+                if info.compress_size != info.file_size:
+                    raise DocumentParseError("hwpx_zip_size_mismatch: stored ZIP sizes disagree.")
+                # Stored reads can prefetch ZipExtFile.MIN_READ_SIZE bytes.
+                self.charge(min(info.file_size, max(requested, member.MIN_READ_SIZE)))
+            data = member.read(requested)
+            self.returned_bytes += len(data)
+            if len(data) > MAX_ENTRY_BYTES or (prefix is None and (len(data) > cap or len(data) != info.file_size)):
+                raise DocumentParseError("hwpx_zip_size_mismatch: ZIP member length disagrees with metadata.")
+            if prefix is None and info.compress_type == ZIP_DEFLATED:
+                decoder = member._decompressor
+                if (not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
+                        or getattr(member, "_compress_left", -1) != 0):
+                    raise DocumentParseError("hwpx_zip_size_mismatch: DEFLATE stream/size is inconsistent.")
+            return data
 
     def xml(self, name: str):
         try:
-            raw = self.archive.read(name)
+            raw = self.read(name)
             depth = 0
             parser = ET.iterparse(BytesIO(raw), events=("start", "end"), forbid_dtd=True,
                                   forbid_entities=True, forbid_external=True)
@@ -173,12 +317,12 @@ class _Reader:
         parts = []
         if tag == "t":
             self.text_chars += len(node.text or "")
-            parts.append(self.emit(escape(node.text or "")))
+            parts.append(self.emit(escape(node.text or "", quote=False)))
         for child in node:
             parts.append(self.render(child, html=html))
             if tag == "t" and child.tail:
                 self.text_chars += len(child.tail)
-                parts.append(self.emit(escape(child.tail)))
+                parts.append(self.emit(escape(child.tail, quote=False)))
         text = "".join(parts)
         if tag == "p":
             self.paragraphs += 1
@@ -195,17 +339,17 @@ def parse_hwpx(content: bytes) -> dict:
     if len(content) > MAX_INPUT_BYTES:
         raise DocumentParseError("hwpx_input_limit: HWPX exceeds the input limit.")
     try:
+        _zip_metadata(content)
         with ZipFile(BytesIO(content)) as archive:
             names = validate_zip(archive, max_entries=MAX_ENTRIES, max_entry_bytes=MAX_ENTRY_BYTES,
                                  max_expanded_bytes=MAX_EXPANDED_BYTES, max_ratio=200)
-            if "mimetype" not in names or archive.read("mimetype") != _MIME:
-                raise DocumentParseError("hwpx_invalid_package: HWPX mimetype is missing or invalid.")
             reader = _Reader(archive)
+            if "mimetype" not in names or reader.read("mimetype", cap=len(_MIME)) != _MIME:
+                raise DocumentParseError("hwpx_invalid_package: HWPX mimetype is missing or invalid.")
             for name in names:
                 # Reject disguised nested packages too. No member is unpacked.
-                with archive.open(name) as member:
-                    if member.read(4) in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}:
-                        raise DocumentParseError("hwpx_nested_package: nested ZIP content is unsupported.")
+                if reader.read(name, prefix=4) in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}:
+                    raise DocumentParseError("hwpx_nested_package: nested ZIP content is unsupported.")
                 if "encrypt" in name.lower():
                     raise DocumentParseError("hwpx_encrypted_unsupported: encrypted HWPX is unsupported.")
             if "META-INF/manifest.xml" in names:
@@ -287,5 +431,5 @@ def parse_hwpx(content: bytes) -> dict:
         raise
     except UnsafeZipError as exc:
         raise DocumentParseError(f"hwpx_unsafe_package: {exc}") from exc
-    except (BadZipFile, OSError, RuntimeError, NotImplementedError, ValueError) as exc:
+    except (BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError, ValueError, ZlibError) as exc:
         raise DocumentParseError("hwpx_invalid_package: malformed, encrypted or unsupported package.") from exc

@@ -1364,11 +1364,10 @@ def _document_doi_metadata(root) -> dict:
 def extract_html_page(raw: bytes, url: str) -> dict:
     """Extract readable content while preserving educational links, math and provenance."""
     decoded, encoding_info, decoding_warnings = _decode_html(raw, url)
-    parser = lxml_html.HTMLParser(no_network=True, recover=True, remove_comments=True, huge_tree=False)
-    try:
-        root = lxml_html.document_fromstring(decoded, parser=parser)
-    except (etree.ParserError, ValueError) as exc:
-        raise ExtractionError("HTML could not be parsed.") from exc
+    from .html_tree import parse_decoded_html
+    root = parse_decoded_html(decoded)
+    if root is None:
+        raise ExtractionError("HTML could not be parsed.")
     _check_interstitial(root, url)
     doi_metadata = _document_doi_metadata(root)
     if (urlsplit(url).hostname or "").lower() == "journals.plos.org":

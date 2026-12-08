@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from lxml import html
 
 from local_crawler import docc
 
@@ -92,6 +93,51 @@ def test_block_content_and_merged_table_html_preserve_cells():
     assert "<pre><code>x &lt; 2\na &amp; b</code></pre>" in text
     assert text.count("<td>") == 2
     assert result["full_text"] is True
+
+
+def test_authored_quotes_remain_literal_in_text_and_titles():
+    prose = '''Don't replace "doesn't" or 'isn't'; <script> & stay text.'''
+    safe = '''Don't replace "doesn't" or 'isn't'; &lt;script&gt; &amp; stay text.'''
+    result = docc.parse_docc(document(
+        paragraph(prose),
+        {"type": "heading", "level": 2, "text": prose},
+        {"type": "aside", "name": prose, "content": [paragraph(prose)]},
+        {"type": "paragraph", "inlineContent": [{"type": "codeVoice", "code": prose},
+            {"type": "reference", "identifier": "quoted"}]},
+        metadata={"title": prose},
+        references={"quoted": {"type": "topic", "title": prose,
+            "url": '/documentation/swift/thing?value="quoted"&other=\'apostrophe\''}},
+        topicSections=[{"title": prose, "identifiers": ["quoted"]}]), URL)
+    text = result["markdown"]
+    assert text.startswith("# " + safe + "\n")
+    assert "## " + safe in text
+    assert "> " + safe in text
+    assert "<code>" + safe + "</code>" in text
+    # Quotes remain literal in element text while href attribute quotes keep
+    # their escaping. This must not create executable elements or attributes.
+    tree = html.fragment_fromstring(text, create_parent="div")
+    assert not tree.xpath(".//script")
+    assert all(node.text == prose for node in tree.xpath(".//a"))
+    assert 'value=&quot;quoted&quot;&amp;other=&#x27;apostrophe&#x27;' in text
+    assert result["quality"]["model_reviewed"] is False
+
+
+def test_table_quotes_and_html_text_are_preserved_and_code_bytes_match():
+    prose = '''don't & doesn't "run" '<script>alert("no")</script>' '' '가'.'''
+    code = ['print("don\'t & <script>")', "// doesn't change 'quotes' or 1.00e-3", '']
+    table = {"type": "table", "header": "none", "rows": [[
+        [paragraph(prose)], [{"type": "codeListing", "code": code, "syntax": "swift"}]]]}
+    result = docc.parse_docc(document(table,
+        {"type": "codeListing", "code": code, "syntax": "swift"}), URL)
+    text = result["markdown"]
+    tree = html.fragment_fromstring(text.split("</table>", 1)[0] + "</table>", create_parent="div")
+    assert tree.xpath(".//td/p")[0].text == prose
+    assert "don't" in text and "doesn't" in text and '"run"' in text
+    assert "'&lt;script&gt;alert(\"no\")&lt;/script&gt;'" in text
+    assert not tree.xpath(".//script")
+    original = "\n".join(code).encode("utf-8")
+    assert tree.xpath(".//pre/code")[0].text.encode("utf-8") == original
+    assert original in text.encode("utf-8")
 
 
 def test_unknown_nodes_and_sections_retain_all_values_and_lower_quality():

@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 세션 기록 — 2026-12-08
 
-상태: 초기 기록. 제품 구현·검사·최종 검토는 아직 확인하지 않았다. 이 파일은 요청·계획·실제 수행·관찰·미확인을 구별해 누적한다.
+상태: **R1 삼자 첫검토 request_changes 뒤 R2 수정·부모통합 완료, 새 전체검사·고정 패킷 대기.** R1제품 `98c6c6fc6982e1b46016ee9fa8f88ddaf3f7a858`의 320파일 snapshot/작업트리 SHA·전체4191pass/7skip·정확CI132·오프라인29과제24질의구간은 R1증거로 보존한다. R2재생29/24·새네트워크0과추가부산대metadata/원본PDF취득을구별했다. 전체사이트·현재입시적용성은인증하지않았다.
 
 ## 요청과 역할
 
@@ -50,9 +50,42 @@ Claude Code Opus 5.5 / xhigh / Autocompact 1M를 읽기 전용 계획·통합 �
 | E25 | 후속 취득·현재제품 오프라인 재생 | 최종04receipt 직접 집계·취득합계는부모/문서 보고 | `replay-run-04/receipt.json`:11:39:52KST·source전후동일·보존응답122재사용·new_native0·운영접근false,29과제중일치구간24·offset/hash불일치0·metadata_only2 직접집계. 2암호화거절(AjouHWPX/KU PDF)·KAIST질의구간0과구별. 문서/부모는native01+추가02/03=116 logical·40,691,999B(기준선14+Google1+Apple2별도)를보고. 재생은최신웹검증·의미정답24/29가아님. |
 | E26 | 통합 범위·잔여제한 문서화 | benchmark문서 직접 확인·최종동결전 | `docs/benchmarks/institutional-coverage-20261208.md`:23프로필(기관/색인수와다름),bounded탐색/seed예약·즉시HTML이동·PDFjs literal·Google공식Markdown·Apple DocC·문서질의/원본보존·NFC한글infix/명시별칭. 학년도/전형/개정은관찰값·최신적용판미인증,광고약관등선택주의·NVIDIA/Adiga metadata-only·KU암호화·KAIST JS/POST미해결·구형HWP/OCR등명시. 제품수정정지는부모보고이며exact freeze신호/전체QA결과는대기. |
 | E27 | 첫 전체검사 실패·호환 수정·재검사 착수 | 부모 보고·최종판정 대기 | 첫전체4186 pass/7skip/3fail은주입fetcher optional headers 호환문제. `_fetch_result` optionalfield정규화후관련132 pass·filename/finalURL히트보강31 pass 보고. `qa/pytest-full-02.log`와`replay-final-01` 진행중,옛전체를통과로바꾸지않음. PR초안/CI후보체크포인트를위해기록자3파일저장후hold요청수신. Astra생성금지는유지하며전체QApass뒤최종동결신호대기. |
+| E28 | 최종 구현 R1 동결·hold 해제 | 부모 신호·HEAD/clean/manifest 직접 확인 | 정확98c6c6fc…7a858·basee4d437e·PR11draft는부모보고. `review-packet-r1/manifest.json` SHA681ea9ce…21d67을직접확인. 별도snapshot `C:/Users/machu/crawler-review-20261208/r1`은src/tests/diff/QA용. 제품은세첫판정까지수정금지,기록자3md만갱신허용. |
+| E29 | 고정 제품 source/QA 직접 대조 | 직접 SHA 재계산·로그/receipt 확인 | manifest320파일의snapshot와실제작업트리SHA모두일치·불일치0. LF정규화차이표시는직접집계18파일(부모초기10설명정정전달),내용불일치아님. 최종전체4191pass/7skip/경고6/342.62초. final재생29/24·offset/hash불일치0·122재사용·새native0·source전후동일. 최종wheelSHA8cecacce…936ca·106src동일receipt확인,옛67e3wheel은호환fix전별도. 전송22/desktop22receipt·Node25로그확인;Ruff통과는부모보고. CI132진행중으로완료라세지않음. |
+| E30 | 기록자가 fresh Astra/Max 직접 생성·독립 패킷 전달 | 실제 spawn 도구 수행 | `collaboration.spawn_agent(task_name=astra_independent_r1,fork_turns=none,model=gpt-6-astra,reasoning_effort=max)` 성공·작업자 `/root/institutional_recorder/astra_independent_r1`. 요청목록·구현목록·고정src/변경tests/diff/MANIFEST/QA·보호/미완을전달. Claude계획/결론·Gemini결론·원기록열람금지,현재snapshot만보도록명시. 독립합성재현은tmp별도허용·제품/운영/비밀값쓰기금지. 생성과전달완료이며코드리뷰완료/승인아님. |
+| E31 | 기록자 R1 자체 요청 audit·리뷰 인계 발행 | 수행 | 요청12항목에서실제구현/고정QA/원문제한·차단/운영미반영·세검토진행을대조. 원문경로/구절대조와전체품질을구별하며KAIST·암호화·metadata-only제한유지. 새확정기록-제품불일치0,독립코드판정은별도대기. `REQUEST_COVERAGE.md`·`REVIEW_HANDOFF.md`에fixed패킷/시작문구/남은판정기록. |
+| E32 | 정규화 계수의 범위 명확화 | 부모 설명+manifest집계 | 18은snapshot전체정규화차이이고부모10은src/runtime만대조한수였다. 두계수를같은범위수정/내용차이로해석하지않음. 전체320bytes일치는유지. |
+| E33 | 지정 Claude·Gemini 첫 코드리뷰 시작 | invocation/settings/초기모델·canary 직접 확인 | `claude-review-r1/planning-invocation.json`:같은b42d계획sessionresume·Opus5.5/xhigh/1M·ReadGlobGrep·strictMCP·snapshotadd-dir·45turn상한,완료미확인. `gemini-review-r1/{invocation.json,settings.json,stdout.jsonl}`:actual init gemini-4-neon-xhigh·xhigh·고정snapshot·other결론false·global변경false,완료미확인. 이전canary로그의read_file/write_file/run_command는각명시deny실패를직접확인해E17설정효력우려를좁혀해소. provider내부session/log까지무디스크격리라주장하지않음. 세첫판정공유0은부모보고이며Astra에도추가결론미전달. |
+
+| E34 | 정확 R1 CI132 양OS 전단계 성공 | jobs/실행로그 직접 확인 | `qa/ci132-jobs.json` run47974316596:Ubuntu/Windows각17단계completed/success·실패0. 각실로그의checkout98c6c6f·Lint통과·Ubuntu4076pass/122skip/경고6/105.71초,Windows4155pass/43skip/경고6/382.95초·Node25를직접확인. 전송22/desktop/wheel+cleanvenv전단계성공도jobs와부모확인. 최초패킷CI진행중문구는당시상태로보존하며snapshot수정없음·Astra추가결론전달없음. skip은원문부재/플랫폼제한이며전코퍼스품질통과아님. |
+
+| E35 | 중립 실제 작업기록 추가 발행·Astra 직접 전달 | 부모 추가파일허용·작성/메시지 실제 수행 | 초기inline에요청/구현/실패수정/QA를담았으나초기재현→정찰경과보강을위해 `astra-independent-r1/NEUTRAL_HANDOFF.md` 작성·SHA a2d7d917…948ae6·자식에직접경로전달. 요청12목록·합성재현/native정찰/실패수정/고정QA·실제CI·미완범위만포함,타모델계획내용/첫판정/지적0. 원SESSION열람금지는유지·snapshot/제품변경0. |
+
+| E36 | 중간 QA 실패·재실행 의미 보완 | 추가notes 직접 확인·제품불변은부모보고 | `qa/interim-check-notes.md`:수동archivebundle초기2fail은긴Windows임시경로rglob비교3sidecar누락(정확원인미확정)와새fixture fetched_at누락. fixture수정/짧은새임시경로54pass/1skip을분리,원본수리/보호우회없음. 최초wheel no-build-isolation hatchling없음→표준격리빌드성공·기존venv변경없음,최초transports잘못된arg는argparse거절→정확output인자로22도구성공. 최종제품QA와초기실패를소급혼합하지않음. |
+
+| E37 | 첫 검토 산출물 한 곳 도착 | 부모보고·판정내용 타검토자미전달 | `claude-review-r1/review.md` 경로보존. 기록자는현재본문을읽지않고Astra/Gemini에전달하지않음. 세첫판정완료전제품98동결·Astra원SESSION열람금지유지. 실제모델완료메타/구체판정대조는독립성보존뒤추가확인. |
+
+| E38 | Astra 독립 첫 코드검토 완료 | 자식최종응답·report/receipt 직접 확인·evidence4SHA재계산일치 | `astra-independent-r1/{INDEPENDENT_REVIEW.txt,review.json,probe_results.json,review_receipt.json}`:request_changes/P2 4개(구간추가후content_sha256stale·긴한글문단infix누락·기존2001entryEPUB회귀·custom-rootHWPX URLroute거절). 직접합성반례4·초기관련294pass/1skip/2fail·Windows임시이름경로를분리한동일2사례2pass(1.21초),유일사례296pass/1skip로구별. 초기실패/여러path재시도보존. source315SHA불일치0·외부시도0·제품수정0·전체/native/전송독립재실행아님. 실제spawn설정gpt-6-astra/max/forknone·자식런타임별도조회불가명시. 다른검토자출력미열람. 부모에보고했으며Gemini/Claude에직접내용전달0. |
+
+| E39 | 삼자 독립 첫판정 완료·통합 허용 | 부모신호·두추가report/invocation 직접 확인 | ClaudeR1actualOpus5.5/xhigh/1M·ReadGlobGrep·62턴·exit0/success·P2 3건request_changes(직접검사0). GeminiR1actualgemini-4-neon-xhigh/xhigh·read_fileonly·SUCCESS/exit0·856.3803702초·P1 1/P2 5건request_changes(정적검토·직접검사0). AstraP2 4건과모두완료뒤원문공유/통합허용,그전서로첫판정전달0. 부모R1동결해제·수정착수,원R1snapshot/판정보존·R2신호전Astra재호출금지. |
+| E40 | 중복 통합 이슈 대장 | 세report 대조 수행 | `REQUEST_COVERAGE.md`에13개원판정의복합/중복을11개추적그룹으로정리. 원검토등급과독립합성재현/정적가설/부모검증을구별. GeminiP1의CPython무제한전개주장은정적추정이며작은안전실재현전확정취약점으로세지않음. 코드승인/전체목표는별도유지·수정완료아직미확인. |
+
+| E41 | R2 검색범위 수정 | diff/소유4SHA 직접 확인·검사는작업자보고 | admissions특정4교→ac.kr/adiga/kcue,미등록부산대·상업검색명시override회귀·UI공식/입학정보,techclaude.com/ai.google.dev추가·google.com통합·총10힌트. scope_note에engine site:힌트와명시domains의로컬필터구별. 작업자85pass/경고4/5.48초·Ruff/diffcheck·외부/운영0보고,4SHA직접일치. I04수정후통합검사/재검토대기·전체R2동결아님. |
+
+| E42 | R2 문서router 3개 수정·기존반례재사용 | receipt/소유3SHA 재계산 직접 확인 | `r2-document-routing-validation/receipt.json`:EPUB할당10000/centraldir2MiB·marker후순위/압축호환·HWPXcustomcontainer·PDF선행공백/BOM1KiB. 기존158cafe5…4f1bfEPUB원입력재사용성공·공개scrape/query형식6회귀·관련98pass/경고1/5.76초·Ruff/diffcheck. 소유3SHA일치;의존SHA/명령도보존. 작업자초기신규20개14fail/6pass보존보고,최종과구별. I03/I07/I09수정후통합/재검토대기·외부/운영0. |
+
+| E43 | R2 공통 안전 HTML 트리/이동 수정 | receipt/로그·소유3SHA 직접 재계산(2불일치) | `navigation-validation/receipt.json`/pytest-final/ruff-final:43pass/경고1·공통decoder재사용→명시UTF8 HTMLParser(no_network/recover/huge_treefalse)·binary선거절·empty/comment/ParserError→None/[]·UTF32/16/CP949/UTF8/한글URL/XHTML회귀. 재계산site_navigation일치,html_tree receipt e6db9d85→현재b9a6a2e1/test receipt282665c7→현재c3534fb9는불일치라부모/작업자에확인요청·동시후속수정가능성미확정. 초기도중37pass4fail은devdocs동시전환중import/호출불일치로보존했다는작업자설명,최종과분리. network/operating0·URL조립/JS실행/경계완화없음. 43pass를현재최종제품검증으로전용하지않고전체통합/재검토대기. |
+
+| E44 | E43 SHA 차이 원인·최신재검증 연결 | 최신receipt/3SHA 재계산 직접 확인 | 작업자는부모추가요청remove_comments=True일치작업중이어서차이가생겼다고설명. `navigation-validation/receipt-r2.json`에현재b9a6a2e1/c3534fb9·site_navigation포함3SHA일치·safe24pass(1.20초)/combined43pass(2.10초)·Ruff새-r2로그연결을직접확인. 이전receipt/실패/불일치관찰은보존하고새코드검사로분리. I08소유최신검증연결은해소,전체통합/독립R2판정대기. |
+
+| E45 | R2 HWPX 압축 방어 안전재현·강화 | receipt/README/primaryspy·소유3SHA 재계산 직접 확인 | 실제경로 `tmp/r1-fix-prep/hwpx-safety/`(기관폴더밖동명tmp). 64KiB합성만사용:CPython3.12.16 oldread65536inflate→선언100clip/CRC통과,단순bounded도4096inflateclip. 따라서초기G추정중실제전개/선언차이는작은반례로확인했고GiBOOM실행은하지않음. 수정은EOCD/ZIP64/실제central레코드2000/2MiB선검사·memberdecoder clamp/counter·40MiB누적·양수bounded읽기·CRC/size/eof/ratio거절·stored/DEFLATE한정·globalfactory미변경. `r2-final-receipt.json` 전용79pass0.40초/Ruff·고정반례출력101후거절/호출자반환0·3SHA일치. native재생MMU제한추출/3문단5셀·Ajou암호화거절/rawSHA유지. literal따옴표보존+<>&escape변경·이전76검사receipt도보존·외부/운영0. I01수정후독립R2판정대기. |
+
+| E46 | R2 부모통합·새 전체검사/후보 준비 | 부모보고·재생receipt 직접집계 | 전worker동결/부모통합완료·공통html_tree추출141관련pass·README/benchmark수정·혼합구버전bundle제한/NOTICE중복수정은부모보고. `replay-r2-final-01/receipt.json`:12:35:29KST·source전후동일·보존110재사용·새native0·29과제24질의구간/offsethash오류0직접집계. `qa/r2/pytest-full.log`진행중·현재전체통과아님. |
+| E47 | 비등록 한국대학 실제 검색·PDF취득 | 두receipt 직접 확인 | `r2-live-discovery/pusan-metadata.json`:검색1회·본문요청0·부산대공식PDF/입학처포함metadata5건(5건은부모보고·대표행직접확인),source6d7aee2f. 별도`pusan-source/receipt.json`:PDF1logical취득·92쪽103197자·원본bytes확인·정밀원문대조not_yet_assessed. 원래29과제재생/정찰계수와합산하지않음. |
+| E48 | R2 후보체크포인트용 기록 HOLD | 부모요청·수행 | 소유3md를E47까지저장후잠시수정중지. R2전체pass/manifest/새동결신호전Astra재호출금지. R1snapshot/원판정/실패근거유지. |
 
 ## 운영 경계와 남은 확인
 
 기록자는 운영 설정·서버·설치판·보관함을 읽거나 변경하지 않았다. 제품 코드 작성, 합성 검사, 공개 웹 원문 확보, 운영 반영, 실제 원격 호출을 각각 구별한다. 사이트 이름을 등록하거나 HTTP 응답을 받았다는 이유만으로 검색 품질·원문 품질·입시 판단의 정확성을 인증하지 않는다.
 
-구현 목록·자료원별 실제 검색/원문 결과·검사·고정 source hash·모델 실제 호출·잔여 제한은 부모의 사건과 보존 근거를 받은 뒤 직접 재조회해 추가한다. 최종 자체 audit과 독립 리뷰 패킷은 아직 미발행이다.
+R1 자체 audit와 독립 패킷 발행·Astra 직접 전달은 E28~31, 정확CI132완료는E34에서확인했다. E38독립반례4개의제품수정/재검토와다른첫검토의완료대조·최종전달은남아있다. 운영 미반영은 부모보고이며 기록자가 운영 프로필/DB/서버를 열어 재검증한 것은 아니다.
