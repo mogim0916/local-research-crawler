@@ -305,7 +305,7 @@ def _quorum(size):
 def _enough(matched, plan):
     # Minimum positive lexical evidence, never an arbitrary first-word gate.
     return len(matched) >= _quorum(len(plan.core_terms)) and (
-        len(plan.core_terms) < 3 or any(re.search(r"[가-힣a-z]", term) for term in matched))
+        len(plan.core_terms) < 3 or any(char.isalpha() for term in matched for char in term))
 
 
 def _phrase(text, plan):
@@ -437,7 +437,7 @@ def evaluate_document_alignment(page, plan):
     phrase = _phrase(body_view["positive"], plan)
     coverage = len(matched) / max(1, len(plan.core_terms))
     phrase_count = sum(len(_match_spans(body_view["positive"], value, plan)) for value in plan.core_phrases)
-    discriminating = [term for term in plan.context_terms if re.search(r"[가-힣a-z]", term)
+    discriminating = [term for term in plan.context_terms if any(char.isalpha() for char in term)
                       and not any(_contains(term, core, plan) and _contains(core, term, plan) for core in plan.core_terms)]
     context_ok = bool(set(context) & set(discriminating))
     must_extra = any(_contains(observed_positive, term, plan) and any(

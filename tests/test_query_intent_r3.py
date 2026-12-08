@@ -180,3 +180,14 @@ def test_nfd_indexing_leaves_the_actual_source_and_query_unchanged():
     result = evaluate_document_alignment(page, plan)
     assert result["eligible"] and page == before and plan.raw_query == query
     assert first_query_match_position(text, plan) == text.index(unicodedata.normalize("NFD", "도시"))
+@pytest.mark.parametrize("query,text", [
+    ("千と千尋の神隠し 原作 監督 宮﨑", "千と千尋の神隠し 原作・脚本・監督 宮﨑 駿"),
+    ("الثقافة تاريخ الفن", "الثقافة تاريخ الفن"),
+    ("Искусство история культура", "Искусство история культура"),
+    ("藝術 歷史 文化", "藝術 歷史 文化"),
+])
+def test_non_latin_non_hangul_concepts_are_not_mistaken_for_numbers(query, text):
+    result = evaluate_document_alignment({"title": query, "markdown": text}, build_query_plan(query))
+    assert result["eligible"] and not result["missing_terms"]
+
+

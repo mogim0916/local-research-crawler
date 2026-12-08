@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 세션 기록 — 2026-12-08
 
-상태: **51b 최종 로컬 전체4755pass/8skip와 wheel114 bytes를 확인했지만, 세 지정 검토자는 모두 수정 요청이며 새 의미 평가도 개선을 확인하지 못했다.** Astra 기존 한P2와 다른 모델의 정적 지적을 통합하고 지정 Gemini의 R3 상세 재계획 완료를 확인했으며 채택·구현·검증은 별도로 확인한다. 새12개 중 부모가 동결 후 처음 연3개는 개발자료로 전환했으며 같은 자료 재생을 새 blind로 부르지 않는다. 코드 승인·전체 목표 완료는 아니다.
+상태: **새 R3 제품 ccec4a5가 동결·push됐고 source351/runtime116의 snapshot/작업트리 SHA 불일치0을 직접 확인했다.** 정확 전체·전송·재생/패키지와 새3차평가는 진행 중이며, 부모의 QA묶음 신호 뒤 기록자가 Astra 최종 재검토를 직접 인계한다. 그 전 호출하지 않는다. 앞선51b 삼자 수정 요청·두 의미평가와 DEV전환은 보존하며 아직 코드 승인·목표 완료가 아니다.
 
 ## 요청과 역할
 
@@ -215,6 +215,11 @@ Claude Code Opus 5.5 / xhigh / Autocompact 1M를 읽기 전용 계획·통합 �
 | E130 | R3 호스트 안내/UI 담당 완료·제품 core 검증과 분리 | receipt/소유5SHA 직접 재계산 | `qa/r3-caller-guidance/receipt.json` SHA41d528d841001f9855bb57bb176e62831fe561361ab749711d301a9b4f73f277, server/service 설명·Field와 index/app/test interface5SHA가 현재 파일과 일치했다. 관련98pass/경고4/14.05초·Ruff/Node구문/diff를 확인했다. context는 원하는 뜻, exclude는 원치 않는 뜻, must는 실제본문 필수개념으로 설명하고 호스트가 원문/출처를 읽고 뜻을 확인한 뒤 인용하도록 한다. needs_query_refinement는 검색 미시작과 의미 유지한 짧은 query/known scope를 안내하며 caller_handoff 두위치를 안전 textContent로 표시한다. 도구23/인자·schema범위 변화0·core/외부/운영/개별평가 접근0은 receipt 경계다. 계획의 잘라 보내기 제안보다 root의500자 초과 무요청 계약을 우선했다는 작업자 설명을 보존하되 사용자 직접 원문 지시로 추정하지 않는다. 무외부HTTP core동작은 합성 UI검사가 인증하지 않으며 core검사·최종 새동결QA는 별도 대기다. |
 
 | E131 | R2b blind 출력 점수와 R3 개발3개 재생·기록 HOLD | 부모 보고·개별 판정 미열람 | 독립 출력 judge의 판정을 고정한 뒤 mapping을 조인한 `intent-fresh-r2-evaluation/blind-score-metrics.json` SHA211a5e67ee6452268f04186500bf3ff06ba7f3719cd09bfb1dd493539b9fe5d7:baseline12개0/24,new-default7/24,new-host9/24라는 별도 집계를 받았다. 문서recall 악화와 단위·평가기준이 다른 소표본 출력 평가이며 완료/일반 의미개선 인증으로 세지 않는다. R3의 이미 공개한 개발3사례를 같은 하니스로 재생해 유효 구간만 반환·주제부정 wrong body거절을 관찰했다는 부모 보고이며 `query-replan-r3/development-replay/default-01`에 보존한다.116소스SHA/원문정합·network0이고 새blind는 아니다. 최신표적362pass/경고1/8.63초를 보고받았으나 exact전체 `full-pytest-01.log`는 진행 중이다. sourcefreeze/commit 준비로 현재3기록을 저장한 뒤 HOLD하고 release 전 추가파일 수정/Astra호출을 하지 않는다. |
+
+| E132 | 새R3 동결·직접 source 감사·QA대기 | 부모 보고·manifest/351/116SHA 직접 재계산 | ccec4a5e773055a44814498a6e93e86ee9319553을 push/freeze했다는 부모 보고다. `C:/Users/machu/crawler-review-20261208/universal-intent-r3/MANIFEST.json` SHA933609f9ffb3168826e0d8e7a211fc5a9737b62303961aae904ba22b4a32ef2f와 snapshot/작업트리 source351개·runtime116개를 각각 직접 재계산해 불일치0을 확인했다. 정확 전체·전송·18/29재생·CI는 진행 중이며 아직 성공으로 세지 않는다. 새3차 저자자료는 작성 중·우리 미열람이라는 부모 보고다. HOLD는 해제됐지만 Astra 호출은 QA묶음 알림 뒤만 하며, 새PR/ready/merge 없이 원draft를 유지한다. |
+| E133 | R2b blind 출력 집계 직접 확인 | 집계 JSON/hash만 열람·원 개별 판정 미열람 | E131의 `intent-fresh-r2-evaluation/blind-score-metrics.json` SHA211a5e67ee6452268f04186500bf3ff06ba7f3719cd09bfb1dd493539b9fe5d7를 직접 재계산했다.12질문36옵션58passage출현, baseline0/24·기본7/24·host9/24를 확인했다. passage 관련/무관/모호 출현은 baseline11/12/1,기본8/9/1,host8/7/1이며 URL중복 제거 문서수가 아니다. 이 집계에는 stratum이 없어 완전질의10/맥락누락2를 나눈 분석을 수행하지 않았다. 따라서 앞선10완전질의 문서recall과 같은 단위로 비교하지 않는다. 조건은36판정 고정 뒤 공개됐고 원판정변경0·gold/engine/pastmetrics 미열람·서비스/네트워크0이라는 집계기 경계를 확인했다. 기록자는 이 집계 JSON만 읽었고 원 inputs/gold/개별 judgment/packet/mapping은 열지 않았다. 합성 기술통계로 일반 의미 성능이나 과학성·검색회수율을 인증하지 않는다. |
+
+| E134 | ccec18再生의 일본어 회귀·전체 중단·새fix HOLD | 부모 보고 | 고정18계약은17pass/1fail이며 Ghibli 일본어4core가 실제본문에 모두 있어도 `_enough`의 비숫자어 판정이 [가-힣a-z]에 한정돼 거절됐다는 보고다. root가 개념/context 두곳을 Unicode isalpha로 수정하고 JA/Arabic/Cyrillic/CJK4회귀를 확인 중이다. ccec의 `full-pytest-01.log`는 확인한 qintent08r3full 전용 Python2프로세스만 중단했고 불완료로 보존하며 pass로 세지 않는다. ccec CI146/run48014216638도 진행 중이고 새fix 검증으로 쓰지 않는다. 제품runtime가 달라 새commit/패킷이 필요하므로 기록3개를 저장한 뒤 짧게 HOLD한다. 이전ccec snapshot 감사는 그동결바이트에만 적용하고 Astra는 계속 미호출이다. |
 
 ## holdout 보존 해시
 

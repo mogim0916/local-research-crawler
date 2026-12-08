@@ -1,5 +1,7 @@
 # 범용 탐구·검색 의도 작업 인계 — 2026-12-08
 
+현재 새 R3 제품은 **ccec4a5e773055a44814498a6e93e86ee9319553**으로 동결·push됐다. source는 `C:/Users/machu/crawler-review-20261208/universal-intent-r3`, MANIFEST SHA는 `933609f9ffb3168826e0d8e7a211fc5a9737b62303961aae904ba22b4a32ef2f`다. 기록자가 source351개·runtime116개를 snapshot/작업트리에서 각각 재계산해 불일치0을 확인했다. 정확 QA·새3차평가가 진행 중이며 QA묶음 알림 뒤 Astra를 직접 후속 인계한다. 그 전 호출하지 않는다. 아래51b 패킷과 판정은 직전 고정본의 이력이다.
+
 정확 동결 **51b15a6183cd3200b605a22f0cc9df91f6948d83**의 로컬 전체·전송·패키지 검사는 통과했다. 그러나 세 지정 검토자는 모두 **request_changes**이며 새 독립 의미 평가에서도 개선을 확인하지 못했다. 사용자 목표는 부분 달성이다. 앞선 삼자 지적과 실패 평가를 통합해 지정 Gemini에게 R3 상세 재계획을 요청했으며, 지정 R3 상세 계획의 실제 완료는 확인했고, R3는 미커밋 개발 중이며 첫 표적337개는313pass/24fail로 조사 중이다. 새R3 동결·정확 QA·의미 평가·후속 폐쇄 검토가 남아 있다.
 
 ## 사용자 목적과 보존 조건
@@ -10,7 +12,7 @@
 
 요청 R01~15는 [REQUEST_COVERAGE.md](REQUEST_COVERAGE.md), 실제 실패·수정·호출·직접 감사는 [SESSION_RECORD.md](SESSION_RECORD.md)의 E01~127에 연결했다. 첫 범용 상세 계획과 R15 집중 계획을 지정 모델로 실제 완료한 뒤 개발했다. 계획 본문과 다른 현재 검토자의 결론은 fresh Astra 첫 입력에서 제외했다.
 
-## 현재 고정 패킷과 직접 Astra 인계
+## 앞선51b 고정 패킷과 직접 Astra 인계
 
 | 항목 | 기준 |
 | --- | --- |
@@ -76,3 +78,7 @@ R3 구현은 metadata soft rank, 본문 긍정/주제부정 분리, bare 모호�
 R3 호스트 안내/UI 담당은 관련98개·경고4·14.05초와 Ruff/Node구문을 통과했다. 기록자는 receipt `qa/r3-caller-guidance/receipt.json`과 현재5개 SHA 일치를 확인했다. context/exclude/must 역할, 호스트 원문 인용 전 의도 확인, caller_handoff, 검색 미시작 refinement 안내를 연결했다. 계획의 자동 절단보다 root의500자 초과 무요청 계약을 따른 설명 작업이며, core HTTP0나 새 전체동결 통과를 이 합성 UI검사로 인증하지 않는다.
 
 현재 R3 표적은362pass/경고1·8.63초라는 부모 보고이며 전체 `full-pytest-01.log`는 진행 중이다. 공개 개발3개 재생은 원문/116소스SHA·network0로 유효 구간과 wrong body 거절을 관찰했으나 새 blind는 아니다. R2b의 별도 출력 blind점수 baseline0/24·새기본7/24·새host9/24는 문서recall 악화와 단위가 달라 두 결과를 함께 보존한다. 정확 새 source commit/패킷 전 기록3파일은 HOLD하고 새 동결 신호 전 Astra를 호출하지 않는다.
+
+E133에서 R2b 출력blind 집계 JSON과 SHA를 직접 확인했다.12질문36옵션58passage출현의 baseline0/24·새기본7/24·새host9/24이며 이 파일은 stratum분석을 하지 않았다. passage 출현은 URL중복 제거 문서수가 아니고10완전질의 문서recall과 단위도 다르다. 원 입력/gold/개별 판정/packet/mapping 파일은 읽지 않았다. 새R3 QA/3차평가를 이 수치로 대신하지 않는다.
+
+현재 ccec의 고정18재생은17pass/일본어1fail이다. 실제4개념이본문에있는데 한글/Latin 한정 비숫자 판정으로 거절돼 Unicode isalpha 두곳과4언어회귀를수정중이라는부모보고다. 전체pytest는확인한전용Python2개만중단했고미완료로그를보존한다. ccec CI146도새fix통과로쓰지않는다. 새runtime commit/packet전 기록3파일은HOLD하며Astra호출은아직하지않았다.
