@@ -34,7 +34,10 @@ from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import navigation_links, embedded_documents
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from .query_intent import (build_query_plan, rank_web_candidates,
-                           evaluate_document_alignment, section_alignment, intent_diagnostics)
+                           evaluate_document_alignment, section_alignment, intent_diagnostics,
+                           matched_query_terms, first_query_match_position)
+
+ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
@@ -173,7 +176,7 @@ def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
     return list(dict.fromkeys(meaningful or result))
 
 
-def _matching_tokens(text, terms, auxiliary=()):
+def _matching_tokens(text, terms, auxiliary=(), *, plan=None):
     tokens = set(_ranking_tokens(text, preserve=terms))
     exact = set(tokenize(unicodedata.normalize("NFC", text)))
     weights = {}
@@ -183,6 +186,11 @@ def _matching_tokens(text, terms, auxiliary=()):
                 tokens.add(part)
                 if part not in exact:
                     weights[part] = AUXILIARY_WEIGHT
+    if plan is not None:
+        for term in matched_query_terms(text, plan, terms):
+            tokens.add(term)
+            if term not in exact:
+                weights[term] = min(weights.get(term, 1), AUXILIARY_WEIGHT)
     return tokens, weights
 
 
@@ -356,12 +364,16 @@ def _lexical_term_position(text: str, terms: set[str]):
     return start
 
 
-def _term_position(text: str, terms: set[str], auxiliary=()):
+def _term_position(text: str, terms: set[str], auxiliary=(), *, plan=None):
     lexical = _lexical_term_position(text, terms)
     positions = [match.start for match in auxiliary_matches(text, auxiliary)
                  if terms.intersection(match.term.parts)]
     if lexical is not None:
         positions.append(lexical)
+    if plan is not None:
+        aligned = first_query_match_position(text, plan, terms)
+        if aligned is not None:
+            positions.append(aligned)
     return min(positions, default=None)
 
 
@@ -449,7 +461,7 @@ def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return blocks
 
 
-def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=()):
+def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None):
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
     if exclusions:
@@ -469,28 +481,28 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
         spans = []
         for left, right in clean:
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
-            span = _excerpt(text, subset, terms, maximum, auxiliary)
-            if span and terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary)[0]):
+            span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan)
+            if span and terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0]):
                 spans.append(span)
-        return max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary)[0])), default=None)
+        return max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary, plan=plan)[0])), default=None)
     if section.end - section.start <= maximum:
         return section.start, section.end
     blocks = _blocks(text, section.start, section.end)
     eligible = [(a, b) for a, b in blocks if b - a <= maximum]
-    if not eligible or not any(terms.intersection(_matching_tokens(text[a:b], terms, auxiliary)[0]) for a, b in eligible):
+    if not eligible or not any(terms.intersection(_matching_tokens(text[a:b], terms, auxiliary, plan=plan)[0]) for a, b in eligible):
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
             body = text[left:right]
             if _protected_blocks(body)[0] or any("|" in line for line in body.splitlines()):
                 continue
-            found = _term_position(body, terms, auxiliary)
+            found = _term_position(body, terms, auxiliary, plan=plan)
             if found is not None:
                 left += max(0, found - maximum // 4)
                 return left, min(right, left + maximum)
         return None
-    start, end = max(eligible, key=lambda span: (len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary)[0])),
+    start, end = max(eligible, key=lambda span: (len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0])),
                                                -(span[0] - section.start)))
-    if not terms.intersection(_matching_tokens(text[start:end], terms, auxiliary)[0]):
+    if not terms.intersection(_matching_tokens(text[start:end], terms, auxiliary, plan=plan)[0]):
         return None
     for left, right in reversed(blocks):
         if right == start and end - left <= maximum:
@@ -1113,8 +1125,9 @@ class DevDocs:
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True):
         """Rank one shared section corpus without modifying any source text."""
-        plan = plan or build_query_plan(query, scoped=True, tokens=_ranking_tokens(query))
-        terms = set(_ranking_tokens(query))
+        plan = plan or build_query_plan(query, scoped=True,
+            aliases=ADMISSION_QUERY_ALIASES if admission_alias else None)
+        terms = set(_ranking_tokens(query)) | set(plan.core_terms)
         if admission_alias:
             terms.add("모집안내")
         relevant_terms = {term for term in terms if not re.fullmatch(
@@ -1146,7 +1159,7 @@ class DevDocs:
             rows, excluded = indexed
             for row in rows:
                 counts = Counter(token.casefold() for token in _TOKEN.findall(row.index_text))
-                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary)
+                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan)
                 for additional in tokens - set(counts):
                     counts[additional] = 1
                 corpus.append((page, row, counts, excluded, weights))
@@ -1158,7 +1171,7 @@ class DevDocs:
             if admission_alias and not relevant_terms.intersection(matched):
                 continue
             length = sum(counts.values())
-            headings = _matching_tokens(" ".join(section.heading_path), terms, auxiliary)[0]
+            headings = _matching_tokens(" ".join(section.heading_path), terms, auxiliary, plan=plan)[0]
             for term in matched:
                 frequency = counts[term]
                 idf = math.log(1 + (len(corpus) - df[term] + .5) / (df[term] + .5))
@@ -1188,7 +1201,7 @@ class DevDocs:
             if score < max(.1, best * .25) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
-            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary)
+            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary, plan=plan)
             if span is None:
                 warnings.append("oversized_protected_block")
                 if continuation is None:
@@ -1196,7 +1209,7 @@ class DevDocs:
                         body = page["markdown"][left:right]
                         if (right - left > max_chars_per_section
                                 and (_protected_blocks(body)[0] or "|" in body)
-                                and excerpt_terms.intersection(_matching_tokens(body, excerpt_terms, auxiliary)[0])):
+                                and excerpt_terms.intersection(_matching_tokens(body, excerpt_terms, auxiliary, plan=plan)[0])):
                             continuation = {"url": page["url"], "offset": left,
                                 "reason": "oversized_protected_block", "limited": True,
                                 "reader": "read_archive" if self.save_page else "source_url"}
@@ -1210,10 +1223,10 @@ class DevDocs:
                 protected=bool(codes or tables))
             if enforce_alignment and not excerpt_alignment["eligible"]:
                 continue
-            if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary)[0]):
+            if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary, plan=plan)[0]):
                 continue
             if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
-                                                              _excluded_ranges(page["markdown"])), terms, auxiliary)[0]):
+                                                              _excluded_ranges(page["markdown"])), terms, auxiliary, plan=plan)[0]):
                 continue
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
@@ -1257,7 +1270,7 @@ class DevDocs:
         entry, root, scopes, scope = self._scope(site, root_url)
         plan = build_query_plan(query, context=context, must_include=must_include,
             exclude_terms=exclude_terms, entity_type=entity_type, scoped=True,
-            tokens=_ranking_tokens(query))
+            aliases=ADMISSION_QUERY_ALIASES if (entry or {}).get("kind") == "admissions" else None)
         enforce = bool(context or must_include or exclude_terms or entity_type != "any" or entry is None)
         if (entry or {}).get("access_policy") == "metadata_only":
             mapped = await self._mapping(entry, root, scopes, ttl_hours, query)
@@ -1286,8 +1299,13 @@ class DevDocs:
                     candidates = rank_candidates(candidates, query + (" 모집안내" if admission_alias else ""))
                     if enforce:
                         candidates, _ = rank_web_candidates(candidates, plan)
-                        candidates = [row for row in candidates if row["intent_alignment"]["eligible"]]
-                for candidate in candidates[:max_pages]:
+                targets = [row for row in candidates if not enforce or urls is not None
+                           or row.get("intent_alignment", {}).get("eligible", True)]
+                deferred = [row for row in candidates if row not in targets
+                            and row.get("intent_alignment", {}).get("probe_eligible")]
+                for candidate in (targets + deferred)[:max_pages]:
+                    if candidate in deferred and any(evaluate_document_alignment(page, plan)["eligible"] for page in loaded):
+                        break
                     url = candidate["url"]
                     try:
                         page, status = await self._page(url, scopes, entry, ttl_hours, budget)
@@ -1326,12 +1344,15 @@ class DevDocs:
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
             status = "partial" if loaded else "blocked" if any("robots" in row["status"] for row in page_rows) else "error"
+        if enforce and candidates and not sections and not failures and not budget.reasons:
+            status = "no_aligned_candidates"
         if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
             status = "blocked"
         times = [page["devdocs"]["retrieved_at"] for page in loaded]
         discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
-            "sections": sections, "not_selected_candidates": candidates[max_pages:max_pages + 5],
+            "sections": sections, "not_selected_candidates": [row for row in candidates
+                if row["url"] not in {page["url"] for page in page_rows}][:5],
             "intent_diagnostics": intent_diagnostics(plan, candidates, selected["alignments"]),
             "rejected_pages": selected["rejected_pages"],
             **({"continue": continuation} if continuation else {}),

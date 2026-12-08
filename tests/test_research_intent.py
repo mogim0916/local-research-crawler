@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+import unicodedata
 
 import pytest
 
@@ -232,3 +233,141 @@ async def test_docs_source_provider_mistake_is_actionable(make):
     service = make([])
     with pytest.raises(ValueError, match=r"sources=\['met'\]"):
         await service.query_docs("Van Gogh", site="met")
+
+
+@pytest.mark.parametrize("query,body", [
+    ("사회 운동의 정의", SOCIAL),
+    ("social movements", "# Social movement\n\nA social movement is collective action seeking institutional change."),
+    ("엘든 링의 세계관은 어떤 신화에서 영향을 받았을까?",
+     "# 엘든 링 세계관과 신화\n\n엘든 링은 북유럽 신화와 켈트 신화의 영향을 받아 제작된 게임입니다."),
+])
+async def test_r2_natural_inflection_preserves_relevant_body(make, query, body):
+    service = make([("relevant", body.splitlines()[0].lstrip("# "), body)])
+    result = await service.research_web(query)
+    assert result["sections"]
+    exact_sections(result, service)
+
+
+@pytest.mark.parametrize("query,body", [
+    ("사회 운동 역사", "# 근력 운동 역사\n\n근력 운동의 역사와 헬스장 운동 자세를 설명합니다."),
+    ("사이버펑크 2.1", "# Python 2.1 Release Notes\n\nVersion 2.1 adds language syntax and new library modules."),
+])
+async def test_r2_missing_subject_cannot_pass_with_generic_or_version_matches(make, query, body):
+    service = make([("unrelated", body.splitlines()[0].lstrip("# "), body)])
+    result = await service.research_web(query, urls=[url("unrelated")])
+    assert not result["sections"] and result["rejected_pages"]
+
+
+async def test_r2_rejected_full_metadata_can_use_remaining_budget_for_sparse_body(make):
+    service = make([("wrong", "사회 운동", GYM), ("sparse", "1987년의 기록", SOCIAL)])
+
+    async def search(*args, **kwargs):
+        return {"status": "ok", "results": [
+            {"url": url("wrong"), "title": "사회 운동", "snippet": SOCIAL},
+            {"url": url("sparse"), "title": "1987년의 기록", "snippet": ""}]}
+
+    service.discovery.search = search
+    result = await service.research_web("사회 운동", max_pages=2)
+    assert [target for target, _ in service.fetcher.calls] == [url("wrong"), url("sparse")]
+    assert result["sections"] and {section["url"] for section in result["sections"]} == {url("sparse")}
+    assert archive_count(service) == 1 and service.archive.get(url("wrong"), 3600) is None
+
+
+async def test_r2_sparse_sitemap_probe_prefers_query_path(make):
+    service = make([("privacy", "", "# Privacy\n\nThis is a privacy statement."),
+                    ("boss-guide", "", "# Boss weakness\n\nThe boss weakness is a fictional game mechanic.")])
+
+    async def mapping(*args, **kwargs):
+        return {"entries": [{"url": url("privacy"), "title": "", "description": ""},
+                            {"url": url("boss-guide"), "title": "", "description": ""}],
+                "truncated": False, "discovery": {"requests": 0, "errors": [], "limits_reached": []}}
+
+    # research_web creates a request-scoped reader; replace its mapping only.
+    from local_crawler.devdocs import DevDocs
+    original = DevDocs._mapping
+    DevDocs._mapping = mapping
+    try:
+        result = await service.research_web("boss weakness", root_url="https://intent.example.test/", max_pages=1)
+    finally:
+        DevDocs._mapping = original
+    assert service.fetcher.calls[0][0] == url("boss-guide")
+    assert result["sections"]
+
+
+async def test_r2_registered_redirect_has_separate_target_and_request_budgets(make):
+    first, second = "https://first.example.test/docs/entry", "https://second.example.test/docs/entry"
+    service = make([])
+    service.devdocs.registry = [{"id": "two-scope", "aliases": [],
+        "scopes": ["https://first.example.test/docs/", "https://second.example.test/docs/"], "kind": "docs"}]
+    service.fetcher.routes[first] = CrawlerNetworkError("Redirect out of scope", url=second)
+    raw = b"# Stable guide\n\nThe stable guide preserves numerical limits and source details."
+    service.fetcher.routes[second] = FetchResult(second, raw, "text/markdown", 200, {})
+    result = await service.research_web("stable guide", site="two-scope", urls=[first], max_pages=1)
+    assert result["status"] == "ok" and result["sections"]
+    assert len(service.fetcher.calls) == 2 and result["limits"]["logical_fetch_calls"] == 2
+    assert not result["failed_urls"]
+    assert result["discovery"]["recovered_scope_checks"][0]["recovered_via_registered_scope"]
+    assert result["pages"][0]["final_url"] == second
+    exact_sections(result, service)
+
+
+async def test_r2_admission_alias_survives_strict_research_and_context_docs(make):
+    root = "https://admission.snu.ac.kr/undergraduate/"
+    target = root + "synthetic-guide.md"
+    raw = "# 2027학년도 수시모집 안내\n\n수시모집 안내는 전형별 지원자격과 제출 서류를 안내합니다. 수시 전형별 기준을 확인하세요.".encode()
+    service = make([])
+    service.fetcher.routes[target] = FetchResult(target, raw, "text/markdown", 200, {})
+    for method in (service.research_web, service.query_docs):
+        result = await method("모집요강", site="snu-admissions", urls=[target], context="수시")
+        assert result["sections"]
+        assert "모집요강" in result["sections"][0]["matched_terms"]
+        exact_sections(result, service)
+
+
+async def test_r2_rejected_body_does_not_promote_metadata_to_body_status(make):
+    service = make([("meta", "CultureFilm", "unused"), ("wrong", "CultureFilm", GYM)])
+    raw = b'<html><head><script type="application/ld+json">{"@type":"Movie","name":"CultureFilm"}</script></head><body></body></html>'
+    service.fetcher.routes[url("meta")] = response("meta", raw, "text/html")
+
+    async def search(*args, **kwargs):
+        return {"status": "ok", "results": [
+            {"url": url(name), "title": "CultureFilm", "snippet": "CultureFilm collection"} for name in ("meta", "wrong")]}
+
+    service.discovery.search = search
+    result = await service.research_web("CultureFilm", max_pages=2)
+    assert result["status"] == "metadata_only"
+    assert result["sections"] and all(section["evidence_kind"] == "metadata_observation" for section in result["sections"])
+    assert result["rejected_pages"]
+
+
+async def test_r2_docs_preserve_rejected_candidate_counts_without_reporting_provider_error(make):
+    service = make([])
+
+    async def mapping(*args, **kwargs):
+        return {"entries": [{"url": url("gym"), "title": "랫풀다운 운동", "description": GYM * 3}],
+            "truncated": False, "discovery": {"requests": 0, "errors": [], "limits_reached": []}}
+
+    service.devdocs._mapping = mapping
+    result = await service.query_docs("사회 운동", root_url="https://intent.example.test/")
+    assert result["status"] == "no_aligned_candidates"
+    assert result["intent_diagnostics"]["candidate_filter"]["total"] == 1
+    assert result["intent_diagnostics"]["candidate_filter"]["skipped_partial_term"] == 1
+    assert not service.fetcher.calls
+
+
+async def test_r2_specific_document_failure_is_preserved(make):
+    service = make([])
+    service.fetcher.routes[url("encrypted")] = ValueError("Encrypted document unsupported")
+    result = await service.research_web("사회 운동", urls=[url("encrypted")])
+    assert any(row.get("error_code") == "encrypted_document_unsupported" for row in result["failed_urls"])
+
+
+async def test_r2_long_nfd_aliased_excerpt_keeps_original_offsets(make):
+    body = "# Historical notes\n\n" + "보존된 부록의 설명입니다. " * 280
+    body += unicodedata.normalize("NFD", "사회 운동은 시민의 집합행동입니다. 이 개념은 신체 운동을 뜻하지 않습니다. 수치는 17.5입니다.")
+    body += " 추가 설명입니다." * 80
+    service = make([("nfd", "사회 운동", body)])
+    result = await service.research_web("사회 운동의", urls=[url("nfd")], max_chars_per_section=500)
+    assert result["sections"]
+    assert "사회 운동은" in unicodedata.normalize("NFC", result["sections"][0]["text"])
+    exact_sections(result, service)

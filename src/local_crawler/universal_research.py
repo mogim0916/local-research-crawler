@@ -14,7 +14,7 @@ import re
 import time
 from urllib.parse import urlsplit, urlunsplit
 
-from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, _ranking_tokens
+from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, ADMISSION_QUERY_ALIASES
 from .document_types import document_suffix
 from .query_intent import (build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, intent_diagnostics)
@@ -207,6 +207,9 @@ def _bounded(result):
         if result["rejected_pages"]:
             result["rejected_pages"].pop()
             continue
+        if result["discovery"].get("recovered_scope_checks"):
+            result["discovery"]["recovered_scope_checks"].pop()
+            continue
         if result["failed_urls"]:
             result["failed_urls"].pop()
             continue
@@ -268,9 +271,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if root_url is not None:
         root_url = _url(root_url)
     query = query.strip()
-    plan = build_query_plan(query, context=context, must_include=must_include,
-        exclude_terms=exclude_terms, entity_type=entity_type,
-        scoped=bool(direct or root_url or site or requested), tokens=_ranking_tokens(query))
     started = time.monotonic()
     registry = service.devdocs.registry
     budget = ResearchBudget(service.fetcher, registry, service.settings.max_download_bytes)
@@ -295,6 +295,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         document_semaphore=service._document_sem, generic_link_depth=1)
     scope_args = {"site": site} if site else {"root_url": root_url} if root_url else {}
     entry, root, scopes, scope = reader._scope(site, root_url) if scope_args else (None, None, None, None)
+    plan = build_query_plan(query, context=context, must_include=must_include,
+        exclude_terms=exclude_terms, entity_type=entity_type,
+        scoped=bool(direct or root_url or site or requested),
+        aliases=ADMISSION_QUERY_ALIASES if (entry or {}).get("kind") == "admissions" else None)
     if direct and scopes and any(not any(url_in_scope(url, allowed) for allowed in scopes) for url in direct):
         raise ValueError("A requested URL is outside the site scope.")
     mode = "direct_urls" if direct is not None else "scoped_site" if scope_args else "web_discovery"
@@ -307,12 +311,16 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             return
         allowed = scopes or [_origin(url)]
         try:
-            page, state = await reader._page(url, allowed, entry, ttl_hours, DocsBudget(budget, max_pages=1))
+            page, state = await reader._page(url, allowed, entry, ttl_hours,
+                DocsBudget(budget, max_pages=min(6, max(1, MAX_REQUESTS - budget.calls))))
         except Exception as exc:
             code = _error(exc)
             if code in {"challenge", "login_required", "access_denied", "robots_disallowed", "robots_unavailable"}:
                 budget.stopped[urlsplit(url).hostname] = code
-            failed.append({"url": url, "status": code, "stage": "read"})
+            failed.append({"url": url, "status": code, "stage": "read",
+                **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
+                **({"error_code": str(exc).split(": ", 1)[0]}
+                   if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
             return
         if _sha(page["markdown"]) != page["devdocs"]["content_sha256"]:
             failed.append({"url": url, "status": "capture_hash_mismatch", "stage": "provenance"})
@@ -370,8 +378,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 targets = candidates
             preliminary = intent_diagnostics(plan, candidates, [])
             page_limit = min(max_pages, 2) if preliminary["clarification_needed"] else max_pages
-            if len(targets) > page_limit:
-                budget.limits.append("page_selection_limit")
             # Avoid spending the small bare-query sample on one host alone.
             if preliminary["clarification_needed"] and direct is None:
                 unique, repeated, hosts = [], [], set()
@@ -380,8 +386,26 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                     (repeated if host in hosts else unique).append(row)
                     hosts.add(host)
                 targets = unique + repeated
+            attempts, aligned = 0, False
             for row in targets[:page_limit]:
                 await read_candidate(row)
+                attempts += 1
+                aligned = any(evaluate_document_alignment(record["page"], plan)["eligible"] for record in records)
+            # A plausible snippet can point to the wrong body. Use only the
+            # existing small budget to verify deferred sparse metadata next.
+            deferred = [row for row in candidates if row not in targets
+                        and row.get("intent_alignment", {}).get("probe_eligible")]
+            probe_limit = page_limit if scope_args else min(2, page_limit)
+            probes = 0
+            for row in deferred:
+                if aligned or attempts >= page_limit or probes >= probe_limit:
+                    break
+                await read_candidate(row)
+                attempts += 1
+                probes += 1
+                aligned = any(evaluate_document_alignment(record["page"], plan)["eligible"] for record in records)
+            if len(targets) + len(deferred) > attempts and attempts >= page_limit:
+                budget.limits.append("page_selection_limit")
     except TimeoutError:
         budget.limits.append("total_timeout")
 
@@ -428,7 +452,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             projected["legacy_cache"] = True
         pages.append(projected)
     chosen = reader.select_sections(loaded, query, max_sections=max_sections,
-        max_chars_per_section=max_chars_per_section, plan=plan)
+        max_chars_per_section=max_chars_per_section, plan=plan,
+        admission_alias=bool((entry or {}).get("kind") == "admissions" and "모집요강" in plan.core_terms))
     warnings.extend(chosen["warnings"])
     sections = chosen["sections"]
     by_url = {page["url"]: page for page in pages}
@@ -441,13 +466,19 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     diagnostics = intent_diagnostics(plan, candidates, alignments)
     if diagnostics["clarification_needed"]:
         warnings.append("ambiguous_query_intent")
-    failed_urls = list({(row["url"], row["status"]): row for row in [*budget.failures, *failed]}.values())
+    successful_requests = {record["requested_url"] for record in records}
+    recovered = [{**row, "recovered_via_registered_scope": True} for row in budget.failures
+                 if row["url"] in successful_requests and row["status"] == "redirect_out_of_scope"]
+    unresolved = [row for row in budget.failures if not any(
+        row["url"] == item["url"] and row["status"] == item["status"] for item in recovered)]
+    failed_urls = list({(row["url"], row["status"]): row for row in [*unresolved, *failed]}.values())
     limited = bool(failed_urls or budget.limits or rejected or diagnostics["clarification_needed"]
                    or any(page.get("full_text") is False for page in pages))
     status = "ok" if sections else "no_relevant_sections" if pages else "fetch_failed"
-    if pages and all(page["evidence_kind"] == "structured_record" for page in pages):
+    accepted_pages = [page for page in pages if page["intent_alignment"]["eligible"]]
+    if accepted_pages and all(page["evidence_kind"] == "structured_record" for page in accepted_pages):
         status = "partial" if failed_urls or budget.limits or rejected or diagnostics["clarification_needed"] else "records_read"
-    elif pages and all(page["evidence_kind"] == "metadata_observation" for page in pages):
+    elif accepted_pages and all(page["evidence_kind"] == "metadata_observation" for page in accepted_pages):
         status = "metadata_only"
     elif sections and limited:
         status = "partial"
@@ -470,12 +501,14 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         "pages": pages, "sections": sections, "failed_urls": failed_urls,
         "candidates": candidates[:10] if include_candidates else [],
         "discovery": {"providers": providers, "search_payload_bytes_metered": False,
+                      "recovered_scope_checks": recovered,
                       "note": "DDGS/SearXNG internal search traffic and robots reads are outside the target/API byte count."},
         "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
         "limits": {"max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES,
             "max_download_bytes": DOWNLOAD_BYTES, "downloaded_bytes": budget.received,
             "download_charge_bytes": budget.charged, "logical_fetch_calls": budget.calls,
             "failed_urls_total": len(failed_urls), "rejected_pages_total": len(rejected),
+            "recovered_scope_checks_total": len(recovered),
             "max_logical_fetch_calls": MAX_REQUESTS, "timeout_seconds": TOTAL_SECONDS,
             "elapsed_seconds": round(time.monotonic() - started, 3), "limits_reached": list(dict.fromkeys(budget.limits))},
         "truncated": bool(budget.limits), "warnings": list(dict.fromkeys(warnings))}

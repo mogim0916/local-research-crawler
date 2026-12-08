@@ -1,13 +1,14 @@
 """Development-only lexical contracts; no held-out inputs or semantic labels."""
 
 import copy
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import json
 
 import pytest
 
 from local_crawler.query_intent import (build_query_plan, evaluate_document_alignment,
-    intent_diagnostics, rank_web_candidates, section_alignment)
+    intent_diagnostics, rank_web_candidates, section_alignment, matched_query_terms, first_query_match_position)
+import unicodedata
 
 
 def candidate(title, snippet="", **extra):
@@ -51,7 +52,7 @@ def test_query_plan_validates_bounded_hints_and_unicode(kwargs):
 
 
 def test_query_plan_bounds_and_supplied_tokens_do_not_import_a_ranker():
-    plan = build_query_plan("단어 " * 100, context=" ".join(f"context{n}" for n in range(20)),
+    plan = build_query_plan(" ".join(f"단어{n}" for n in range(100)), context=" ".join(f"context{n}" for n in range(20)),
                             tokens=[f"token{n}" for n in range(100)])
     assert len(plan.core_terms) == 32 and len(plan.core_phrases) <= 8 and len(plan.context_terms) == 8
     numeric = build_query_plan("1M", tokens=["1m", "1000000"])
@@ -212,7 +213,7 @@ def test_short_section_noise_is_dampened_and_protected_tables_are_exempt():
 
 
 def test_no_core_terms_is_indeterminate_and_does_not_crash():
-    plan = build_query_plan("설명", tokens=[])
+    plan = replace(build_query_plan("설명"), core_terms=(), core_phrases=())
     document = evaluate_document_alignment(page("제목", "내용"), plan)
     assert document["eligible"] and document["level"] == "weak"
     assert section_alignment("내용", [], plan, document)["eligible"]
@@ -243,7 +244,7 @@ def test_section_context_and_soft_entity_bonus_outweigh_repeated_bare_name():
     film_score = 1.0 * aligned["score_multiplier"] + aligned["score_bonus"]
     place_score = 2.0 * other["score_multiplier"] + other["score_bonus"]
     assert film_score > place_score
-    assert other["eligible"]  # Entity type remains a soft signal.
+    assert not other["eligible"]  # Both explicit context and conflicting type are missing.
 
 
 def test_bare_context_is_unspecified_and_dispersion_is_observed_not_invented():
@@ -265,3 +266,147 @@ def test_title_dispersion_requires_four_observations_and_is_bounded():
     result = intent_diagnostics(plan, [candidate(title) for title in titles], [])
     assert result["clarification_needed"] and len(result["observed_senses"]) <= 4
     assert not intent_diagnostics(plan, [candidate(title) for title in titles[:3]], [])["clarification_needed"]
+
+
+def test_r2_raw_numeric_concepts_cannot_be_inflated_by_ranker_fragments():
+    plan = build_query_plan("사이버펑크 2.1", tokens=["사이버펑크", "2.1", "2", "1"])
+    assert plan.core_terms == ("사이버펑크", "2.1")
+    assert not evaluate_document_alignment(page("Python 2.1", "Python 2.1 version 2.1 release notes"), plan)["eligible"]
+
+
+def test_r2_three_core_query_requires_the_actual_target():
+    plan = build_query_plan("사회 운동 역사")
+    assert not evaluate_document_alignment(page("근력 운동 역사", "근력 운동의 역사와 신체 활동을 설명한다."), plan)["eligible"]
+
+
+@pytest.mark.parametrize("query,text", [
+    ("사회 운동의 정의", "사회 운동은 시민의 집합행동이다."),
+    ("엘든 링의 세계관은 어떤 신화에서 영향을 받았을까?", "엘든 링은 여러 신화의 영향을 받아 제작된 게임이다."),
+    ("social movements", "A social movement is a form of collective action."),
+    ("social movement", "Social movements are forms of collective action."),
+    ("city histories", "A city history describes the local past."),
+])
+def test_r2_limited_particle_and_plural_aliases_preserve_normal_recall(query, text):
+    plan = build_query_plan(query)
+    assert evaluate_document_alignment(page("기록", text), plan)["eligible"]
+
+
+@pytest.mark.parametrize("query,text", [
+    ("Dark Souls", "Dark Soul is a different title."), ("News", "New edition"),
+    ("physics", "A physic guide"), ("analysis", "analysi text"),
+    ("FF14", "FF1 information"), ("v1.16", "v1.160 release"),
+    ("package.options", "package.option reference"), ("--features", "--feature flag"),
+    ("`classes`", "class is the exact programming identifier."),
+])
+def test_r2_plural_aliases_do_not_edit_names_or_technical_identifiers(query, text):
+    assert not evaluate_document_alignment(page("Record", text), build_query_plan(query))["eligible"]
+
+
+def test_r2_single_incidental_exclusion_does_not_ban_a_strong_document():
+    plan = build_query_plan("사회 운동", exclude_terms=["신체 운동"])
+    text = "다른 뜻에 대해서는 신체 운동 문서를 참고하십시오.\n" + "사회 운동은 시민의 집합행동이다.\n" * 40
+    result = evaluate_document_alignment(page("사회 운동", text), plan)
+    assert result["eligible"]
+    assert not section_alignment("신체 운동의 실천과 훈련 방법을 설명합니다.", ["신체 활동"], plan, result)["eligible"]
+
+
+def test_r2_long_comparison_survives_beyond_the_original_forty_character_window():
+    text = "사회 운동은 제도 변화를 요구하는 시민의 집합행동이다. 흔히 혼동하는 신체 건강 관리(예: 랫풀다운 등 근력 운동)와는 전혀 다른 개념이다."
+    result = evaluate_document_alignment(page("사회 운동 비교", text), build_query_plan("사회 운동", exclude_terms=["랫풀다운"]))
+    assert result["eligible"] and result["contrastive_mention"]
+
+
+def test_r2_spaced_exclusions_and_core_proximity_use_the_same_lexical_spans():
+    wrong = page("랫 풀 다운 운동", "사회적 교류와 함께 랫 풀 다운 운동을 합니다.")
+    assert not evaluate_document_alignment(wrong, build_query_plan("사회 운동", exclude_terms=["랫풀다운"]))["eligible"]
+    normal = evaluate_document_alignment(page("기록", "사회 운동은 시민의 참여를 다룹니다."), build_query_plan("사회운동 시민"))
+    assert normal["eligible"] and normal["level"] != "weak"
+
+
+def test_r2_sparse_probes_are_assigned_after_relevance_ordering():
+    rows = [candidate("", url="https://source.example.test/privacy"),
+            candidate("", url="https://source.example.test/boss-guide")]
+    ordered, _ = rank_web_candidates(rows, build_query_plan("boss weakness"))
+    assert ordered[0]["url"].endswith("boss-guide") and ordered[0]["intent_alignment"]["eligible"]
+    assert ordered[1]["intent_alignment"]["probe_eligible"]
+
+
+def test_r2_actual_open_graph_and_additional_collected_schema_types_are_observed():
+    plan = build_query_plan("곡성", entity_type="film_tv")
+    movie = page("곡성", "곡성의 제작 기록입니다.")
+    movie["structured_metadata"] = {"open_graph": {"og:type": ["video.movie"]}}
+    assert evaluate_document_alignment(movie, plan)["entity_signal"]["match"] == "match"
+    for schema, kind in (("Museum", "art_heritage"), ("ExhibitionEvent", "art_heritage"), ("Game", "game")):
+        result = evaluate_document_alignment(page("기록", "기록의 설명", schema), build_query_plan("기록", entity_type=kind))
+        assert result["entity_signal"]["match"] == "match"
+
+
+def test_r2_explicit_context_and_conflicting_type_cannot_certify_the_wrong_bare_sense():
+    plan = build_query_plan("곡성", context="2016 영화", entity_type="film_tv")
+    wrong = evaluate_document_alignment(page("곡성군", "2016년 곡성군 관광 여행 안내", "Place"), plan)
+    assert not wrong["eligible"] and wrong["reason"] == "missing_context_alignment"
+    normal = evaluate_document_alignment(page("시민 사회 운동", "사회학의 시민 운동과 사회 운동을 설명한다."),
+        build_query_plan("운동", context="사회학 시민운동", must_include=["사회운동"]))
+    assert normal["eligible"]
+
+
+@pytest.mark.parametrize("query", ["1M", "1000000", "1,000,000", "1 million"])
+def test_r2_numeric_equivalences_remain_one_concept(query):
+    plan = build_query_plan(query)
+    assert len(plan.core_terms) == 1
+    assert evaluate_document_alignment(page("Window", "The window supports 1 million tokens."), plan)["eligible"]
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_r2_match_helpers_return_original_concepts_and_original_source_position(form):
+    text = unicodedata.normalize(form, "앞부분입니다. 엘든 링은 여러 신화의 영향을 받았습니다.")
+    plan = build_query_plan("엘든 링의 신화에서 영향을")
+    assert matched_query_terms(text, plan) == list(plan.core_terms)
+    assert first_query_match_position(text, plan) == text.index(unicodedata.normalize(form, "엘든"))
+    assert first_query_match_position(text, plan, terms=["링의"]) == text.index(unicodedata.normalize(form, "링은"))
+
+
+def test_r2_profile_aliases_are_literal_one_concept_and_do_not_change_the_query():
+    plan = build_query_plan("모집요강", must_include=["모집요강"], aliases={"모집요강": ("모집안내", "모집 안내")})
+    assert plan.core_terms == ("모집요강",)
+    assert plan.raw_query == plan.provider_query == "모집요강"
+    assert plan.as_dict()["profile_aliases"] == {"모집요강": ["모집안내", "모집 안내"]}
+    assert matched_query_terms("# 모집 안내\n지원 자격", plan) == ["모집요강"]
+    assert evaluate_document_alignment(page("모집안내", "모집 안내와 지원 자격입니다."), plan)["eligible"]
+    assert not evaluate_document_alignment(page("학사 안내", "일반 학사 안내입니다."), plan)["eligible"]
+
+
+def test_r2_sparse_probe_pool_is_bounded_and_keeps_rejection_details():
+    rows = [candidate("", url=f"https://source.example.test/boss-{n}") for n in range(10)]
+    ordered, summary = rank_web_candidates(rows, build_query_plan("boss weakness"))
+    assert summary["probes"] == 1 and summary["deferred_probes"] == 4
+    assert sum(bool(row["intent_alignment"].get("probe_eligible")) for row in ordered) == 5
+    assert ordered[1]["intent_alignment"]["probe_block_reason"] == "partial_term_only_in_metadata"
+
+
+def test_r2_film_location_incidental_exclusion_preserves_title_context():
+    plan = build_query_plan("곡성 영화", exclude_terms=["관광"])
+    text = "곡성 영화의 촬영과 제작 기록입니다.\n" + "촬영 구도를 설명합니다. " * 30 + "곡성군 관광 안내소의 위치도 덧붙입니다."
+    result = evaluate_document_alignment(page("영화 곡성 촬영지", text, "Movie"), plan)
+    assert result["eligible"]
+    assert result["incidental_exclusion_mentions"] == 1
+
+
+def test_r2_dominant_excluded_sense_is_not_excused_by_a_single_cover_phrase():
+    plan = build_query_plan("사회 운동", exclude_terms=["헬스"])
+    text = "사회 운동이라는 표제를 달았습니다. " + "헬스 운동 훈련으로 몸을 움직입니다. " * 10
+    result = evaluate_document_alignment(page("사회 운동과 헬스 훈련", text), plan)
+    assert not result["eligible"] and result["reason"] == "excluded_by_intent"
+
+
+def test_r2_context_and_conflicting_type_remain_uncertain_even_with_an_incidental_context_word():
+    plan = build_query_plan("곡성", context="2016 영화", entity_type="film_tv")
+    result = evaluate_document_alignment(page("곡성군", "곡성군 관광 정보와 영화 촬영지를 함께 소개합니다.", "Place"), plan)
+    assert result["eligible"] and result["level"] == "medium"
+    assert result["reason"] == "context_type_conflict"
+
+
+@pytest.mark.parametrize("aliases", [[], {"개념": ()}, {"개념": ("x",) * 5}, {"개념": ("bad\nline",)}])
+def test_r2_internal_profile_aliases_are_bounded_literals(aliases):
+    with pytest.raises(ValueError):
+        build_query_plan("개념", aliases=aliases)

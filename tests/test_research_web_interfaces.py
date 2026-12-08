@@ -445,11 +445,12 @@ assert.equal(calls[0].op,"research_web");assert.equal(calls[0].args.query,"엘�
 assert.equal(calls[0].args.max_pages,2);assert.equal(calls[0].args.save_to_archive,false);assert.equal(calls[0].args.include_candidates,true);
 assert.equal(calls[0].args.root_url,"https://culture.example/");assert.equal(calls[0].args.language,"ko");
 assert.equal(calls[0].args.urls.length,2);assert.equal(calls[0].args.limit,undefined);
-assert.equal(calls[0].args.sources[0],"web");
+assert.equal(calls[0].args.sources,undefined);assert.equal(el("web-sources").disabled,true);
 assert.equal(calls[0].args.context,"게임의 세계관");assert.equal(calls[0].args.must_include.length,2);assert.equal(calls[0].args.exclude_terms[0],"운동 기구");assert.equal(calls[0].args.entity_type,"game");
 el("web-kind").value="search_web";el("web-kind").handlers.change();el("web-form").handlers.submit({preventDefault(){}});
 assert.equal(calls[1].op,"search_web");assert.equal(calls[1].args.limit,8);assert.equal(calls[1].args.urls,undefined);assert.equal(el("web-query").maxLength,500);
 assert.equal(calls[1].args.context,undefined);
+el("web-kind").value="research_web";el("web-kind").handlers.change();el("web-urls").value="";el("web-root").value="";el("web-site").value="";el("web-site").handlers.input();assert.equal(el("web-sources").disabled,false);
 el("docs-form").handlers.submit({preventDefault(){}});
 assert.equal(calls[2].op,"query_docs");assert.equal(calls[2].args.context,"게임 설정");assert.equal(calls[2].args.must_include[1],"세계관");assert.equal(calls[2].args.entity_type,"game");
 const malicious="<img src=x onerror=alert(1)>";
@@ -482,3 +483,133 @@ console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,int
     for prefix in ("web", "docs"):
         assert f'id="{prefix}-context" maxlength="200"' in html
         assert f'id="{prefix}-must-include"' in html and f'id="{prefix}-exclude-terms"' in html
+
+
+def real_web_form_payload(tmp_path, overrides):
+    """Submit the actual shipped JS handler, without replacing its payload logic."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the frontend/backend payload contract")
+    script = tmp_path / "web-form-payload.cjs"
+    script.write_text(r'''
+const fs=require("node:fs"),vm=require("node:vm");
+class Element {
+ constructor(){this.children=[];this.value="";this.checked=false;this.handlers={};this.classList={toggle(){}};}
+ append(...e){this.children.push(...e);}replaceChildren(){this.children=[];}
+ addEventListener(name,fn){this.handlers[name]=fn;}querySelectorAll(){return [];}setAttribute(){}focus(){}scrollIntoView(){}
+}
+const ids={};const el=id=>ids[id]??=new Element();
+const values={"web-kind":"research_web","web-query":"Elden Ring","web-category":"all","web-sources":"web",
+ "web-max-pages":"1","web-max-sections":"2","web-section-chars":"3500","web-ttl":"24","web-limit":"8",
+ "web-context":"game mythology","web-must-include":"Elden Ring","web-exclude-terms":"exercise equipment","web-entity-type":"game"};
+Object.assign(values,JSON.parse(process.argv[3]));for(const [id,value] of Object.entries(values))el(id).value=value;
+el("web-archive").checked=true;el("web-candidates").checked=true;
+const context={document:{getElementById:el,createElement:()=>new Element(),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]},
+ URL,Blob,console,setTimeout,clearTimeout,location:{href:"http://127.0.0.1:8766/"},history:{replaceState(){}},
+ sessionStorage:{getItem:()=>"synthetic-session",setItem(){},removeItem(){}},fetch:async()=>({ok:true,json:async()=>({status:"ready"})})};
+vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[2],"utf8"),context);
+const calls=[];context.run=(operation,args)=>calls.push({operation,args});
+el("web-form").handlers.submit({preventDefault(){}});console.log(JSON.stringify(calls));
+''', encoding="utf-8")
+    app = Path(server.__file__).parent / "desktop/static/app.js"
+    result = subprocess.run([node, str(script), str(app), json.dumps(overrides)], capture_output=True,
+                            text=True, encoding="utf-8", check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = json.loads(result.stdout)
+    assert len(calls) == 1 and calls[0]["operation"] == "research_web"
+    return calls[0]["args"]
+
+
+@pytest.mark.parametrize("mode,overrides,providers", [
+    ("direct_urls", {"web-urls": URL, "web-sources": "met"}, []),
+    ("scoped_root", {"web-root": "https://culture.example/", "web-sources": "primary_sources"}, []),
+    ("scoped_profile", {"web-site": "ui-profile", "web-sources": "web"}, []),
+    ("web", {"web-sources": "web"}, ["web"]),
+    ("primary_sources", {"web-sources": "primary_sources"}, ["loc", "internetarchive"]),
+    ("met", {"web-sources": "met"}, ["met"]),
+])
+def test_real_ui_payload_reaches_backend_scope_or_discovery_without_writes(
+    tmp_path, settings, monkeypatch, mode, overrides, providers
+):
+    from local_crawler.devdocs import DevDocs
+    from local_crawler.heritage_api import MetCollection
+    from local_crawler.primary_archive import InternetArchive
+    from local_crawler.primary_sources import LibraryOfCongress
+
+    payload = real_web_form_payload(tmp_path, overrides)
+    service = CrawlerService(settings, fetcher=NoNetwork())
+    service.devdocs.registry = [{"id": "ui-profile", "scopes": ["https://culture.example/"]}]
+    markdown = "# Elden Ring mythology\n\nElden Ring draws from myth. Its fictional history is not a historical source.\n"
+    digest = hashlib.sha256(markdown.encode()).hexdigest()
+    service.archive.save({"url": URL, "final_url": URL, "title": "Elden Ring mythology", "markdown": markdown,
+        "engine": "synthetic-interface-fixture", "warnings": [], "resources": [], "quality": {"body_usable": True},
+        "devdocs": {"representation": "markdown-original", "retrieved_at": datetime.now(UTC).isoformat(),
+                    "content_sha256": digest, "raw_sha256": digest, "anchors": {},
+                    "version_label": {"kind": "unknown", "value": None, "alias": False}}})
+    captured = service.archive.get(URL, 3600)
+    writes, provider_calls, mapping_calls = [], [], []
+
+    def forbidden_write(*args, **kwargs):
+        writes.append(True)
+        raise AssertionError("Reading the cached UI fixture must not write any page or original")
+
+    monkeypatch.setattr(service.archive, "save", forbidden_write)
+    monkeypatch.setattr(service, "_save_capture", forbidden_write)
+    monkeypatch.setattr(service.originals, "save", forbidden_write)
+
+    async def mapping(_reader, entry, root, scopes, ttl_hours, query=""):
+        mapping_calls.append({"site": (entry or {}).get("id"), "root": root, "query": query})
+        return {"entries": [{"url": URL, "title": "Elden Ring mythology", "description": "game mythology"}],
+                "truncated": False, "discovery": {"requests": 0, "errors": [], "limits_reached": []}}
+
+    monkeypatch.setattr(DevDocs, "_mapping", mapping)
+
+    async def web_search(query, **kwargs):
+        provider_calls.append("web")
+        return {"status": "ok", "results": [], "effective_query": query, "warnings": []}
+
+    monkeypatch.setattr(service.discovery, "search", web_search)
+
+    def metadata_search(name):
+        async def search(_provider, query, **kwargs):
+            provider_calls.append(name)
+            return {"status": "ok", "results": [], "warnings": []}
+        return search
+
+    monkeypatch.setattr(LibraryOfCongress, "search", metadata_search("loc"))
+    monkeypatch.setattr(InternetArchive, "search", metadata_search("internetarchive"))
+    monkeypatch.setattr(MetCollection, "search", metadata_search("met"))
+    with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+        assert client.post("/api/web/research", json=payload).status_code == 401
+        assert client.post("/api/web/research", json=payload, headers=AUTH | {"Origin": "https://untrusted.example"}).status_code == 403
+        assert not provider_calls and not mapping_calls
+        if mode in {"direct_urls", "scoped_root", "scoped_profile"}:
+            invalid = client.post("/api/web/research", json={**payload, "sources": ["web"]}, headers=AUTH)
+            assert invalid.status_code == 400 and "omit it with urls, root_url or site" in invalid.json()["error"]
+            assert not provider_calls and not mapping_calls
+        response = client.post("/api/web/research", json=payload, headers=AUTH)
+        assert response.status_code == 200, response.text
+        found = response.json()
+    plan = found["intent_diagnostics"]["query_plan"]
+    assert plan["context_terms"] == ["game", "mythology"]
+    assert plan["must_include"] == ["Elden Ring"] and plan["exclude_terms"] == ["exercise equipment"]
+    assert plan["entity_type"] == "game"
+    if mode in {"direct_urls", "scoped_root", "scoped_profile"}:
+        assert "sources" not in payload
+        assert found["routing"]["mode"] == ("direct_urls" if mode == "direct_urls" else "scoped_site")
+        assert found["sections"] and found["pages"][0]["cached"] is True
+        for section in found["sections"]:
+            assert section["content_sha256"] == digest
+            assert markdown[slice(*section["char_range"])] == section["text"]
+        if mode == "direct_urls":
+            assert mapping_calls == []
+        else:
+            assert len(mapping_calls) == 1
+    else:
+        assert payload["sources"] == [mode]
+        assert found["routing"]["sources_requested"] == [mode]
+        assert not found["sections"] and not found["pages"]
+        assert [row["name"] for row in found["discovery"]["providers"]] == providers
+    assert provider_calls == providers
+    assert not writes and found["limits"]["logical_fetch_calls"] == 0
+    assert service.archive.get(URL, 3600) == captured
