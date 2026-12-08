@@ -1,5 +1,13 @@
 # 범용 탐구·검색 의도 작업 인계 — 2026-12-08
 
+현재 부모 보고로 R6 backend/UI 구현을 끝내고 source 변경을 멈췄다. 실제red6→green51/관련285와UI106pass/경고4·16.45초는 중복 범위로 합산하지 않는다. UI실제REST/MCP producer4·6reason×3saved상태18조합·hard4/noexport/후속4힌트를 포함한다. receipt 전달 SHA는f6c0a5713152e461215e87eaafc556fd72c3090f0f3ef34b07920287687a7c66이며 아직새source/receipt직접감사는아니다. 전체session59108/unverified-weak-r6/full-pytest-01.log는진행중이다. commit/새snapshot을위해기록3파일을HOLD하고최종QA뒤Astra를직접인계한다.
+
+지정R6 집중계획은 actualNeon/xhigh/read_file12턴·SUCCESS/exit0로 완료됐고 경과496.3979초, plan SHA825403018cc603e94960ab3816e24100e7c0cea65bb99d739d43e175405ff127를 직접 확인했다. 본문은 읽지 않았다. root는eligibleweak 누락을bounded별도미확인원문으로보존하는축A만채택하고,4+개념의moderated승격축B는불필요한의미/노이즈위험으로채택하지않았다. 새7재현의옛6fail·Counter누락20fail·잘못된검사경로0tests를보존해수정중이며확장QA/새동결/지정삼자검토는아직대기다.
+
+R5 전체는5060pass/8skip/경고6·391.15초,18계약/merge9도 통과했다는 부모보고다. 그러나 같은고정20에서 기본관련R12→10,complete층R10→8의 추가손실이 나왔다. 실제읽은eligible두자료가sections와미확인에모두없다는기계관찰이며새개별입력/gold는열지않았다. 완료가아니고R5삼자검토도시작하지않았다. aggregate+source에근거한같은지정Gemini의집중R6계획후수정을준비하며Astra는다음최종동결까지호출하지않는다.
+
+현재 고정 R5는 **96227c73256304d9aa9a510d8971783c0d7dcafe**다. source는 `C:/Users/machu/crawler-review-20261208/universal-intent-r5`, MANIFEST SHA는 `4c0e3d9a62bc7c83819a7d66df9d907ef70a686f54a933f01459fa2f074fa60a`다. 기록자가 source356개·runtime116개를 snapshot/작업트리 각각 재계산해 불일치0을 확인했다. 새전체/QA는 준비 중이며 현재 기록3파일만 재개했다. Astra R5는 최종QA 알림 뒤 직접 인계하고 그 전 호출하지 않는다. 짧은한글 내부일치의 weak발견가능성은 남기며 높은확신·자동보관 억제를 완전한 의미배제로 주장하지 않는다. 아래R4와앞선단계는 옛판정/QA 이력이다.
+
 현재 부모 보고로 R5 구현을 끝내고 source 동결을 준비한다. R4 원P2 네묶음을 실제 red로 재현한 뒤 짧은한글 내부일치의 강한승격, UI후속4힌트 손실, 첫fetch timeout 진실상태/시도계수, 사이트맵provider_prior를 수정했다. UI실JS→REST→service red3fail→104pass와 관련300/후속언어166은 부모보고이며 범위를 합산하지 않는다. 새전체는 진행 중이고 최종QA/삼자판정은 없다. commit/새snapshot까지 기록3파일을 HOLD하며 d68 통과를 R5 통과로 세지 않는다.
 
 정확 **R4 d68ece77b30267ce17a444688a4a835dd4d51d33**의 최종 소스·QA 감사를 마치고 기록자가 같은 fresh Astra에게 직접 후속 검토를 보냈다. 로컬 전체5020pass/8skip·전송·재생·패키지는 통과했지만 Astra 최종은 새UI 후속힌트 손실P2로 request_changes이며, 다른 지정모델도 각각P2한건/두건의request_changes를냈다. 전체카탈로그 실제호스트 선택은대기이며원네묶음의재현/수정/폐쇄를연결해야한다. CI150은 계정측 runner 제한으로 시작0이며 코드검사 실패나 원격green으로 세지 않는다. 새20사례의 관련구간 recall은 개선이 아니고, 별도 미확인 발췌와 합산하지 않는다. 코드 승인·전체목표 완료를 아직 주장하지 않는다.
@@ -76,3 +84,9 @@ R4 Astra가 새UI P2를 실제 재현했다(E154). app.js:96의 미확인 발췌
 Astra R4 최종은request_changes·새UI P2 한건이며 F1~4는 해당코드결함 범위에서closed다. REPORT SHA b2669cd40264c6f551ae2c815bf148f49a64beed83d7f924f8628f528c752598, receipt SHA5cf90bb8d04f08c55166599974a9d8fc79b9f5bd0eb8278dc4c7fa0a5b3fbf35를직접확인했다. candidate_reads의inflight timeout 계수0은추가읽기/저장이없어비차단N1으로별도다. 성능은process working-set이며Pythonheap이아니고,streaming비교시간7.326→7.376과기존R3전체16.543→R4보고를분리한다. 원중립인계는보존하고정정JSON을추가했다. 새blindsections-only점수8/40→13/40·host22/40은문서gold recall과다르며,미확인/metadata/최종host인용을합산하지않는다.
 
 R4 삼자 첫판정의완료를metadata와원문으로확인한뒤E158에서통합했다. Claude정적P2는짧은한글 내부복합어일치의strong승격, Gemini정적P2두건은첫fetch timeout상태와사이트맵provider_prior다. AstraUI손실만현재직접실행P2이며정적주장과재현을합쳐확정버그수로세지않는다. 현재대장은U17~20이고새fix/QA/재검토신호를기다린다.
+
+R5 UI receipt SHA11e3cc86b3a049c09915482ae41c661552a85a0e3ce63e3eb1b345a144bcde96와소유2파일/모든artifactSHA를직접확인했다(E161). 실제JS→REST→service의미확인저장false/true·map후속3실패를보존하고whitelist수정뒤104pass를확인했다. 기존profile경로와raw/archive읽기·auth/Origin·원본문SHA/range·추가저장0은유지했다. 당시core동시개발이므로이담당receipt를최종frozen전체QA/모델폐쇄로확대하지않는다.
+
+R5 full로그 SHA95db552fcd1fc65dcc2358f3945c7710670ae65c0a3f7a198020e0c4368b59d5와5060pass/8skip/경고6·391.15초를직접확인했다(E163). R6 invocation은UTC09:54:27시작/xhigh를기록했으나조회시완료필드는아직null이어서계획완료를추정하지않았다. 개별gold/새case와계획본문은열지않고최종신호전Astra도호출하지않는다.
+
+R5 고정6/full23catalogue 실제여정은 부모보고로6sessions/11calls(실제사용5종), 본문근거참조18/조건부metadata참조1·references19검증을완료했다. 별도freshSolHigh/forknone의packet전용judge는11/12·R19/I0/A0였지만unsupported1option2claims/overreach1option이있었다. actualMCPerror1/fixturegap3/protocol0·제품nativeprobe11차단/socketDNS/env0을보존한다. v2packet SHA561b741eed68c6fb3c3dd953baf57a5e92d1ecedc0f48589202f06569a27939e,judgments b6c7bb4d66f474c9809179442f0695401d3bd9137d49447caf8eb21b6eab1c95,REPORT f03342a6a5259e5e85fd355c78f6d9a097effe2e9c5e0bb1fe54c1beb1b5e83f는전달값으로남겼고개별질문/판정본문은읽지않았다. fixed6재생을새dataset/R6검증/모든23도구의미/Firecrawl선호로부르지않는다. R6계획은streaming중이며완료·구현은아직대기다.

@@ -1,6 +1,6 @@
 # 기관·공식 사이트 확장 요청 대조 — 2026-12-08
 
-상태: **E159에서 부모의 R5 실제 red→수정 보고를 받았다.** 원R4 P2 네묶음의 수정과 관련300/언어166은 아직 부모보고·범위중복이며 새전체는 진행 중이다. source동결·정확QA·지정삼자판정 전 승인/목표완료로세지않고 기록3파일은HOLD한다. d68의증거는옛단계로보존한다.
+상태: **E167 R6 backend/UI 구현이 끝나고 source 변경을 멈췄다는 보고다.** red6→green51/관련285와UI106개는부모보고·중복범위이며새전체는진행중이다. source동결/정확QA/지정삼자판정전승인이나전체목표완료를세지않고commit준비로기록3파일을HOLD한다.
 
 | ID | 요청·보존 조건 | 상태 | 확인할 근거 |
 | --- | --- | --- | --- |
@@ -13,12 +13,12 @@
 | R07 | 지정 Claude Code Opus5.5/xhigh/Autocompact1M 읽기 전용 계획·통합 검토 | 현재R4 실제완료/정적P2한건 수정요청 | 실제16턴/ReadGlobGrep/exit0·237.434초의현재원문을확인했다. 옛quota실패/재개도보존하며새fix폐쇄전승인으로세지않는다. |
 | R08 | 기록자 audit·고정 패킷·직접 fresh GPT-6 Astra/Max 인계 | R4 직접 감사·followup 수행/새P2 수정요청 | fresh gpt-6-astra/max/fork-none를 직접 생성했고 같은 자식에게51b와R4를 직접 후속 인계했다. 현재source354/runtime116·QA15/wheel116을 직접 검산0 확인했고 QA LF/CRLF선언 오류도 원인을 확인해 정정했다. 타현재R4결론/계획·개별사례/gold는 제외했다(E148~150). |
 | R09 | Antigravity Gemini Neon/Extra High 세 번째 독립 검토 | 현재R4 실제완료/정적P2두건 수정요청 | 같은Neon/xhigh/read_file11턴/SUCCESS·318.053초를확인했다. 이전코드폐쇄/병합SHA오탐철회와새첫fetch상태/사이트맵prior지적을구별하며실제재현은별도다. |
-| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | R4 정확 로컬/패키지 통과·외부CI 시작0 | 전체5020/8skip·전송23/desktop23/Node25/UI10·wheel116/newvenvDesktopCLI23·고정18/29/merge9 근거를 확인했다. CI150은 계정제한으로 검사시작0이며 코드fail/원격green으로 세지 않는다. 현재Linux검증은 옛CI144로 대신하지 않는다. |
+| R10 | 재현·관련 검사·도구/전송 변경 시 smoke | R5 전체5060 직접확인·나머지정확QA/최종판정 대기 | R5 full로그/hash를직접확인했고고정20추가손실과구별한다. R4의전송23/패키지116/cleanWindows와CI150시작0은옛source근거로유지하며새R5통과로소급하지않는다. |
 | R11 | 원문·증거·운영 환경·비밀값 보존 | 기록자 준수 | 기록자 소유 세 파일과 명시 허용된 tmp 중립 인계만 수정, 금지 경로 미열람. 부모 수행 범위는 영수증으로 별도 대조. |
 | R12 | 전체 목표·부분 구현·차단·미검증을 구별한 정직한 전달 | 실제 실패·수정·지정 판정 경계 확인 | 세 코호트의 문서recall 악화, 별도 출력점수·호스트 인자 차이, DEV전환과 미완료 QA를 숨기지 않는다. 원문/hash 성공·코드 승인·의미 품질·학년도 적용성·운영 반영을 분리한다. 전체 목표는 아직 부분 달성이다. |
-| R13 | 게임·서브컬처·대중문화·예술·역사까지 전방향 탐구, AI가 우리 크롤러를 자연스럽게 먼저 사용 | 범용 구현·제한 실제 호출 확인/최종 품질 대기 | research_web23도구·wiki/구조화/Met/텍스트를 구현했다. 설명평가A8/B18과 실제보존MCP3질문5call의 오선택/회복은 제한 관찰이다. 새 actual호스트2조건과 별도 의미judge는 진행 중이며 자연 호스트 전체의 첫 선택·Firecrawl 우열을 인증하지 않는다. |
+| R13 | 게임·서브컬처·대중문화·예술·역사까지 전방향 탐구, AI가 우리 크롤러를 자연스럽게 먼저 사용 | 고정6 전체카탈로그 실제여정/제한판정 완료·R6대기 | 부모보고로23도구중5종을11회호출한6session·references19를검증했고별도freshjudge11/12/R19I0A0이었다. MCPerror1/fixturegap3·unsupported1option2claims/overreach1option을보존한다. 고정fixture여정이지전23도구의미인증/새dataset/Firecrawl우선선택은아니다. |
 | R14 | 새 범위의 상세 계획은 지정 Gemini Neon/Extra High가 맡고 이어 개발 | 지정 상세계획 실제 완료/후속개발 확인 | 새 범용 주계획과 R15집중계획, R3/R4 재계획의 실제 호출/완료를 확인했다. 통합재계획은 앞선결론을 쓰는 역할이며 독립첫리뷰로 부르지 않는다. 현재코드 승인·의미 성공과는 별도이고 새 사용자승인관문을 만들지 않았다. |
-| R15 | 지정 Gemini Neon/Extra High가 검색 의도·다의어 해결에 집중; 사회 운동→lat pulldown 경험과 문화 영역 우려 | R4 구현/제한평가·최종판정/호스트선택 대기 | hard gate의 반복회수율 손실을 보존하고 soft metadata·긍정/주제부정·미확인원문·호스트검증 인계를 구현했다. 새20집계complete관련11/19→10/19는 개선이 아니며 미확인원문과 합산하지 않는다. 단일도구호스트의 제한선택관찰과 fullcatalogue최종평가는 구별하고, 학술B1/역사live복원/의미진위인증을 주장하지 않는다. |
+| R15 | 지정 Gemini Neon/Extra High가 검색 의도·다의어 해결에 집중; 사회 운동→lat pulldown 경험과 문화 영역 우려 | R5 고정셋 추가손실·R6 집중계획 진행 | R4 complete관련11/19→10/19에이어같은20의R5기본관련R12→10·completeR10→8을보존했다. 읽힌eligible두자료가관련/미확인모두0이라source/aggregate기반집중계획을준비한다. 단어blacklist/개별gold추정이나새blind주장은없고R5모델승인도없다. |
 
 기관core의반례/수정/QA와새범용목표구현은다르다. 기존기관전수·입시최신적용성·KAIST JS/POST·암호화·NVIDIA/어디가본문제한은유지하고새R13의게임/문화/예술/역사탐구와실제에이전트첫사용목표도평가해야한다. 이미만든PR11은draft유지이며사용자의새범위요청을새PR생성이나ready/merge완료로채우지않는다. 새 범위 첫 Astra 직접 전달과 Astra/Gemini 판정은 완료했고, Claude 제한 후 재개와 후속 수정 동결의 삼자 폐쇄 검토가 남았다.
 
@@ -71,10 +71,10 @@
 | U14 / Gemini R2b P1-2 | 긴 질의의 임의 첫 개념을 anchor로 강제하고 연도/년·학년도 분리가 오주제 분모·필수어를 만듦 | 정적 지적. good body의 부수 수식어 누락과 wrong body의 부정 주제언급을 분리하는 새 gate 설계/반례가 필요하다. |
 | U15 / Gemini R2b P1-3 | 문서는 수용하면서 incidental 제외어 때문에 구간은 거절하는 모순 | 정적 지적. 한 단어/어순 변형·촬영지/비교 양성을 실제 반환 구간까지 대조해야 한다. |
 | U16 / Gemini R2b P2-1 | query API가 허용한 newline/tab·501~2000자를 기본 discovery500제한이 거절 | R1 경계 우려가 R2b 정적 P2로 재제기됐다. 공급자 질의와 원질의를 구별해 통일된 계약·명확한 실패를 검사해야 한다. |
-| U17 / Astra R4 새P2 | 미확인 발췌의 이사이트에서더찾기가 context/must/exclude/entity를 버려 후속query_docs가 다른뜻 본문을 강하게 반환 | E154 실제Node클릭→실제backend와힌트보존대조를직접확인했다. 초기미확인1/관련0→버튼후근력본문ok/1section,보존대조0section이다. 최종request_changes/newP2한건을확인했고새fix폐쇄는대기다. 원F1~4코드결함폐쇄와새UI회귀/의미한계를구별한다(E155). |
-| U18 / Claude R4 P2 | 짧은 한글 개념의 복합어 내부일치가 사회인/사회적/사회생활 운동을 strong/high로 승격 | 정적 지적·실행0. query_intent204~211/308~325/593~595 등이며 긴복합어/실제조사양성은유지해야한다. root의 실제반례/채택/폐쇄는아직기록자미확인이다. |
-| U19 / Gemini R4 P2-1 | 첫fetch timeout으로records가없을때no_aligned_candidates/metadata_only로오보고 | 정적 지적·실행0. universal_research432~433/560~568의조건과관련된다. Astra비차단N1의attempts계수는비슷한취소경로의다른증상으로별도유지하고실제재현/최소수정확인이필요하다. |
-| U20 / Gemini R4 P2-2 | scoped_site 사이트맵나열에웹provider_prior를넣어무일치앞URL이일치URL을역전 | 정적지적·실행0. query_intent469~472/ universal407~412/ devdocs1328~1330의사이트범위와웹공급자prior구별을반례로확인해야한다. root의실제채택/폐쇄를선행세지않는다. |
+| U17 / Astra R4 새P2 | 미확인 발췌의 사이트후속 검색이 네의도힌트를 버려 다른뜻 본문을 강하게 반환 | R4 실제Node→backend/힌트보존대조로확인했다. R5미확인·map후속의red3fail/1pass와whitelist수정뒤104passreceipt/소유2SHA/모든artifact를직접확인했다(E161). source356감사와코드수정보고를새QA/모델폐쇄와구별한다. |
+| U18 / Claude R4 P2 | 짧은 한글의 내부복합어 일치가 사회인/사회적/사회생활 운동을 strong/high로 승격 | R4정적지적뒤R5실제red·weak short_compound_only수정/정상합성어·조사·긴infix양성보존은부모보고다. 발견가능성을남기며완전의미배제가아니다. 새QA/지정폐쇄는대기다. |
+| U19 / Gemini R4 P2-1 | 첫fetch timeout이의도불일치/metadata_only로오보고 | R4정적지적뒤R5실제red로재현해failedURLs/fetch_failed/시도계수를보존했다는부모보고다. Astra비차단N1의inflight계수도관련된별도증상으로추적하며최종QA/폐쇄를기다린다. |
+| U20 / Gemini R4 P2-2 | 사이트맵나열에웹provider_prior를넣어무일치URL이일치URL을역전 | R4정적지적뒤R5의11entry red와provider_prior false수정은부모보고다. 웹검색provider보호와사이트URL정렬의계약을구별하고새QA/모델폐쇄를아직세지않는다. |
 
 fresh Astra는433개표적검사와15개합성호출을 직접 수행했지만 native검색·전송·문서창전체·wheel설치를 독립 재실행하지 않았다. 다른현재모델결론/계획·heldout을 읽지 않았으며 source무결성/추출정확성과 의미정확도를 분리했다. 현재 코드 승인이나 R15 완료로 판정하지 않는다.
 
@@ -111,3 +111,11 @@ R4 직접Astra인계는E150에서완료했다. QA MANIFEST는선언LF해시46679
 E155~157: Astra 현재UI후속힌트P2는미해결이고원F1~4폐쇄를의미정확도해결로확대하지않는다. 기록자중립인계의Pythonpeak표현은working-set으로정정하되원인계SHA를보존했다. 새20sections-only8/40→13/40·host22/40도문서gold recall/미확인/실제host최종선택과다른척도다.
 
 E159 R5는 short한글 내부일치/후속UI4힌트/첫fetch timeout진실상태/사이트맵prior를실제red후수정했다는부모보고다. 새전체/정확source/삼자판정은대기이고기록3파일은commit전HOLD한다. R4자료를R5통과로쓰지않으며새QA신호뒤기록자가직접Astra를인계한다.
+
+R5 source356/runtime116감사는E160에서직접확인했고HOLD는기록3파일만해제됐다. U17~20은부모가실제red후수정했다고보고했으나새QA/지정모델폐쇄를아직세지않는다. high확신/자동보관수정과완전한의미배제는구별한다.
+
+E162: R5고정20회귀의새손실은관련2개가실제읽힌eligible자료인데sections/unverified가모두0이라는부모진단이다. I/A와host조건은그대로였고samefixed회귀를새blind라하지않는다. source/전체통과와품질수용을구별하며같은지정Gemini의R6집중계획후수정을준비한다. R5모델승인은없고Astra다음호출도보류한다.
+
+R6계획대비축A의별도bounded미확인원문/원문hash·count·deadline만채택했고축B의moderated의미승격은미채택이다(E166). 관련sections/미확인원문/metadata/host선택의단위를합치지않으며아직새전체/동결/모델폐쇄를세지않는다.
+
+R6구현종료/새전체진행은E167의부모보고다. UI실제producer4·6reason×3savedstates18조합과hard4/후속4힌트/noexport를포함한106pass를아직새source/receipt로직접검산하지않았다. commit준비로기록3파일은HOLD하며최종QA뒤Astra를직접인계한다.

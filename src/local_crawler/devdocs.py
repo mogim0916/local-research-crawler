@@ -1165,10 +1165,12 @@ class DevDocs:
         loaded = accepted
         verified_pool = any(document_context[page["url"]].get("support_level") in {"strong", "moderate"} for page in loaded)
         sections, corpus, continuation = [], [], None
+        suppressed = set()
         for page in loaded:
             if expired():
                 break
             if enforce_alignment and verified_pool and document_context[page["url"]].get("support_level") == "weak_unverified":
+                suppressed.add(page["url"])
                 continue
             key = (page["url"], _sha(page["markdown"]))
             indexed = self._indexes.get(key)
@@ -1280,8 +1282,15 @@ class DevDocs:
                 "match_kinds": kinds,
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
+        selected_urls = {section["url"] for section in sections}
+        omitted = [{"url": page["url"], "reason": (
+            "suppressed_by_verified_pool" if page["url"] in suppressed else
+            "selection_timeout" if "total_timeout" in warnings else "no_selected_section"),
+            "alignment_reason": document_context[page["url"]]["reason"],
+            "support_level": document_context[page["url"]]["support_level"]}
+            for page in loaded if page["url"] not in selected_urls]
         return {"sections": sections, "continue": continuation, "warnings": warnings,
-                "alignments": alignments, "rejected_pages": rejected}
+                "alignments": alignments, "rejected_pages": rejected, "omitted_pages": omitted}
 
     async def query_docs(self, query, site=None, root_url=None, urls=None, max_pages=5,
                          max_sections=6, max_chars_per_section=4000, ttl_hours=24, *,

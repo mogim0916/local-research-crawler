@@ -70,3 +70,15 @@ Gemini 첫 정적 검토는 P1 3/P2 4, fresh Astra/Max의 첫 독립 검토는 P
 R2는 원 독립 개념 분모와 한정 조사·복수형/숫자 표기 일치, 문장 주변 대조·부수 언급 보호, 점수순 sparse 후보·남은 예산 회복, 등록 scope 이동의 별도 요청 예산, 입학 프로필 별칭, 실제 UI payload, 수용 페이지 기준 metadata-only 판정 및 오류/후보 진단을 수정한다. 원문·query는 바꾸지 않고 한정 색인 별칭만 사용한다. `intent-dev/r2-f16-counterexamples.log`는 f16 원 실패를, 올바른 입학 scope로 정정한 별도 로그는 실제 별칭 실패를 보존한다. 새 엔진83·통합348·추가28·UI59 검사는 통과했으며 전체·최종동결 재생·새 source 검토는 별도 확인한다.
 
 R2 `31a419a` 첫 전체는4,753pass/8skip/경고6·2fail·373.61초였다. 기존 `test_devdocs_relevance.py`의 질문 문법이 정확한 flag보다 앞서는 후보 선택과 백틱 `is` 식별자 우선 구간 두 회귀를 고쳐 관련235개를 다시 통과했다. `intent-dev/r2-pytest-full.log`와 `r2-grammar-recovery.log`를 구별한다. 이때 새 평가 자료는 별도 fresh 저자가 source·기존 자료·판정·인터넷을 읽지 않고10개 완전 질의/2개 caller 맥락 누락의12사례·36문서로 작성했다. 동결 전 개발자에게 개별 입력/정답을 공개하지 않으며, 후자의 숨은 뜻 복원을 기본 엔진의 능력으로 인증하지 않는다.
+
+### R3~R5 검증과 남은 의미 손실
+
+R2b `51b15a6` 전체4,755pass/8skip, CI144 양OS 통과 뒤에도 새12질의에서 관련 재현율이 악화했다. R3b `e494e5d`는 별도 새12질의의 완전10개에서7/13→5/13으로 감소했고, 잃은5문서 중4개는 미취득·1개는 어휘 관문 거부였다. 코드 검사는4,959pass/8fail/8skip, CI148 양OS 같은8fail였다. 원 실패는 보존했다. 관련도/상태 보완과 지정 Gemini의 집계 기반 재계획 뒤 R4 `d68ece7`은 전체5,020pass/8skip/경고6·380.57초와 원문·전송·설치 계약을 통과했으나, 삼자 검토 모두 수정 요청이었다.
+
+R4 새20질의·60문서는 독립 저자2명과 별도 gold 판정자가 source freeze 전에 고정했다. root·Gemini는 개별 입력/정답을 열지 않고 집계만 받았다. 관련 문서/무관 문서는 기준14/23·14개→기본12/23·10개였으며, 완전16질의는11/19·12개→10/19·8개였다. 빠진 관련2문서는 별도 미확인 발췌로 반환됐다. 인수가 다른 호스트 조건은 전체12/23·6개, 맥락 누락4질의는4/4·무관0으로 분리한다. 미확인 발췌나 미열람 metadata를 관련 재현율로 더하지 않는다. 조건을 가린 sections-only 판정은8/40→13/40→22/40점이며 문서 재현율과 단위가 다르다. 실제23도구/별도6합성질의의 fresh AI 여정은11회 MCP·선택본문21/명시적 비본문1·독립11/12점, 근거 범위 초과1건이었다. Firecrawl 선택지가 없는 좁은 시험으로 전역 우선 사용/실웹 품질을 인증하지 않는다.
+
+R5 `96227c7`은 삼자 P2의 실제 반례 네 경로를 수정했다. 짧은 한글의 접두 일치가 높은 어휘 확신/자동 보관으로 승격되지 않게 하고 정상 합성 표기를 보존했으며, 실제 UI 후속 검색의 의도4인자·첫 취득 timeout 상태/시도 수·사이트맵 정렬을 보완했다. 전체 **5,060pass/8skip/경고6·391.15초**, 세 전송23도구·Desktop23·Node25·관련102개·wheel116파일·새 venv 실제 설치/CLI 시작·종료가 통과했다. 고정18계약/기관29재생/병합PDF·EPUB9경로도 통과했다. 근거는 `intent-short-concepts-r5/`, `qa/intent-transport-r5/`, `qa/wheel-intent-r5/`, `qa/wheel-clean-r5/`, `evaluation/final-intent-r5/`, `merge-review-verification-r5out/`와 기관 `replay-universal-r5-01/`이다. metadata·원기록·미확인 조각과 의미 `not_assessed`를 구별한다.
+
+같은20질의의 R5 **회귀 재생**은 기본 관련12→10/23, 무관10/모호5 유지였다. 추가 손실2개는 실제 취득·eligible이지만 `strong/phrase_match`→`weak/short_compound_only`로 바뀌어 sections와 unverified 모두0이었다. 개별 사례/정답을 열지 않은 채 `intent-regression-r5-evaluation/AGGREGATE.json`·`LOSS-OUTPUT-TRACE.json`의 기계 관측으로 후속 보완을 계획한다. 호스트 조건은 변화0이다. 이 결과를 새 블라인드 평가나 관련 재현율 개선으로 부르지 않는다.
+
+CI150은 계정 수준 제한으로 양OS 작업 시작0이었다. R5 [CI152](https://github.com/mogim0916/local-research-crawler/actions/runs/48033148350)도 양OS steps/logs가 없으며 새 Linux 통과가 아니다. 운영 설치판21도구·서버·DB·`.env`는 유지한다. 한국어 학술 B1·OCR·자동 번역·전 장르/언어/사이트 의미 품질과 운영 규모는 미해결이다. 보존 실패/개별 판정/동결본·호출·해시 근거는 로컬 `tmp/universal-crawler-20261208/`에 남긴다.

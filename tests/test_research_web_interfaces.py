@@ -582,6 +582,34 @@ assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args)),{query:"Elden Rin
 assert.notEqual(calls.at(-1).args.must_include,followupHints.must_include);assert.notEqual(calls.at(-1).args.exclude_terms,followupHints.exclude_terms);
 context.render({status:"partial",sections:[],unverified_excerpts:[{url:"javascript:alert(1)",title:malicious,text:malicious,reason:"metadata_only_match"}]},"research_web",{});
 const unknown=flatten(el("results"));assert.ok(unknown.some(e=>String(e.textContent||"").includes("보관 여부를 확인하지 못했어요")));assert.ok(!unknown.some(e=>e.tag==="a"||e.tag==="button"));
+const weakReasons=["short_compound_only","bare_meaning_unverified","partial_meaning_support","weak_nonadjacent_context"];
+const hardReasons=["missing_must_include","excluded_by_intent","topical_denial_conflict","unverified_bare_context"];
+for(const reason of ["partial_term_only","metadata_only_match",...weakReasons])for(const saved of [true,false,undefined]){
+ const e={url:"https://culture.example/weak",title:malicious,text:"WEAK_SOURCE_ONLY",char_range:[4,20],content_sha256:digest,
+  raw_sha256:"b".repeat(64),archive_saved:saved,reason,support_level:weakReasons.includes(reason)?"weak_unverified":"unverified_lexical_gap",
+  semantic_truth_verified:false,omission_reason:"suppressed_by_verified_pool",weak_short_terms:["사회"]};
+ context.render({status:"partial",sections:[{text:"CONFIRMED_SECTION_ONLY"}],unverified_excerpts:[
+  ...hardReasons.map(reason=>({...e,reason,text:"HARD_REJECT_MUST_STAY_HIDDEN_"+reason})),e],
+  caller_handoff:{verification_required:true,unverified_excerpts_count:1,unverified_excerpts_total:4,
+   unverified_excerpts_returned:1,unverified_excerpts_omitted_count:3,weak_eligible_omitted_from_sections_count:4,
+   weak_eligible_without_excerpt_count:3}},"research_web",{query:"사회 운동",...followupHints,sources:["web"]});
+ const rendered=flatten(el("results")),box=rendered.find(e=>e.className==="unverified-excerpts");
+ assert.ok(box,"Allowed unverified reason must render separately: "+reason);assert.equal(box.open,undefined);
+ const rows=flatten(box),text=rows.map(e=>e.textContent||"").join("\n"),whole=rendered.map(e=>e.textContent||"").join("\n");
+ assert.ok(text.includes("WEAK_SOURCE_ONLY"));assert.ok(!whole.includes("HARD_REJECT_MUST_STAY_HIDDEN"));
+ assert.ok(!text.includes("CONFIRMED_SECTION_ONLY"));assert.equal(rendered.filter(e=>e.className==="section-card").length,1);
+ assert.ok(text.includes('"raw_sha256"'));assert.ok(text.includes('"omission_reason"'));assert.ok(text.includes('"weak_short_terms"'));
+ assert.ok(text.includes("suppressed_by_verified_pool"));assert.ok(whole.includes("보여 드리지 못한 미확인 원문 조각이 3개"));
+ assert.ok(rows.find(e=>e.tag==="summary").textContent.endsWith("· 1개"));
+ if(weakReasons.includes(reason))assert.ok(text.includes("미확인 어휘 단서"));
+ assert.ok(!rows.some(e=>e.tag==="button"&&e.textContent==="인용 내보내기"));
+ assert.equal(rows.some(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기"),saved===true);
+ assert.ok(text.includes(saved===true?"보관함에 저장된 자료예요":saved===false?"이번에 읽은 원문은 보관함에 저장하지 않았어요":"보관 여부를 확인하지 못했어요"));
+ rows.find(e=>e.tag==="button"&&e.textContent==="이 사이트에서 더 찾기").handlers.click();
+ assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).args)),{query:"사회 운동",root_url:"https://culture.example/",...followupHints});
+}
+context.render({status:"partial",sections:[],unverified_excerpts:hardReasons.map(reason=>({reason,text:"HARD_ONLY_HIDDEN",url:"https://culture.example/hard"}))},"research_web",{});
+assert.ok(!flatten(el("results")).some(e=>e.className==="unverified-excerpts"||String(e.textContent||"").includes("HARD_ONLY_HIDDEN")));
 assert.equal(vm.runInContext("activePane",context),"web");
 console.log(JSON.stringify({modes:3,safe_text:true,quality_and_failures:true,intent_hints:true}));
 ''', encoding="utf-8")
@@ -634,7 +662,7 @@ el("web-form").handlers.submit({preventDefault(){}});console.log(JSON.stringify(
     return calls[0]["args"]
 
 
-def real_docs_followup_payload(tmp_path, action, source_args, saved):
+def real_docs_followup_payload(tmp_path, action, source_args, saved, response=None):
     """Click shipped follow-up actions; retain their exact payload for the real backend."""
     node = shutil.which("node")
     if node is None:
@@ -651,8 +679,8 @@ class Element {
 const ids={},el=id=>ids[id]??=new Element(),input=JSON.parse(process.argv[3]);
 const args=input.args,before=JSON.stringify(args);
 for(const [key,value] of Object.entries({"docs-query":args.query,"docs-root":"https://culture.example/",
- "docs-context":args.context,"docs-must-include":args.must_include.join("\n"),
- "docs-exclude-terms":args.exclude_terms.join("\n"),"docs-entity-type":args.entity_type}))el(key).value=value;
+ "docs-context":args.context||"","docs-must-include":(args.must_include||[]).join("\n"),
+ "docs-exclude-terms":(args.exclude_terms||[]).join("\n"),"docs-entity-type":args.entity_type||"any"}))el(key).value=value;
 const context={document:{getElementById:el,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]},
  URL,Blob,console,setTimeout,clearTimeout,location:{href:"http://127.0.0.1:8766/"},history:{replaceState(){}},
  sessionStorage:{getItem:()=>"synthetic-session",setItem(){},removeItem(){}},fetch:async()=>({ok:true,json:async()=>({status:"ready"})})};
@@ -661,7 +689,7 @@ const calls=[];context.run=(operation,args)=>calls.push({operation,args});
 const flatten=e=>[e,...(e.children||[]).flatMap(flatten)];
 let label;
 if(input.action==="unverified"){
- context.render({status:"partial",sections:[],unverified_excerpts:[{url:"https://culture.example/article",title:"<img src=x onerror=alert(1)>",
+ context.render(input.response||{status:"partial",sections:[],unverified_excerpts:[{url:"https://culture.example/article",title:"<img src=x onerror=alert(1)>",
   text:"Unverified source fragment",reason:"partial_term_only",archive_saved:input.saved,char_range:[0,12]}]},"research_web",args);
  label="이 사이트에서 더 찾기";
 }else if(input.action==="mapped_page"){
@@ -671,16 +699,108 @@ if(input.action==="unverified"){
  context.render({sites:[{id:"ui-profile",scopes:["https://culture.example/"],title:"Registered source"}]},"map_docs",{});
  label="이 문서 범위 선택";
 }
-const buttons=flatten(el("results"));buttons.find(e=>e.tag==="button"&&e.textContent===label).handlers.click();
+const buttons=flatten(el("results"));
+if(input.response){
+ const box=buttons.find(e=>e.className==="unverified-excerpts");assert.ok(box);assert.equal(box.open,undefined);
+ const rows=flatten(box),text=rows.map(e=>e.textContent||"").join("\n"),excerpt=input.response.unverified_excerpts[0];
+ assert.ok(text.includes(excerpt.text));assert.ok(text.includes(excerpt.raw_sha256));assert.ok(text.includes(excerpt.omission_reason));
+ assert.ok(text.includes("미확인 어휘 단서"));assert.ok(!rows.some(e=>e.tag==="button"&&e.textContent==="인용 내보내기"));
+ assert.equal(rows.some(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기"),input.saved);
+ assert.equal(buttons.filter(e=>e.className==="section-card").length,input.response.sections.length);
+}
+buttons.find(e=>e.tag==="button"&&e.textContent===label).handlers.click();
 if(input.action==="selected_profile")el("docs-form").handlers.submit({preventDefault(){}});
 assert.equal(JSON.stringify(args),before,"A follow-up must not mutate original hint arrays");
 assert.equal(calls.length,1);assert.equal(calls[0].operation,"query_docs");console.log(JSON.stringify(calls[0]));
 ''', encoding="utf-8")
     app = Path(server.__file__).parent / "desktop/static/app.js"
     result = subprocess.run([node, str(harness), str(app), json.dumps({"action": action,
-        "args": source_args, "saved": saved})], capture_output=True, text=True, encoding="utf-8", check=False)
+        "args": source_args, "saved": saved, "response": response})], capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)["args"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_actual_weak_excerpt_rest_mcp_and_ui_preserve_source_and_honest_counts(
+    tmp_path, settings, monkeypatch, saved
+):
+    from local_crawler.network import FetchResult
+
+    strong_url, weak_url = "https://culture.example/strong.md", "https://culture.example/weak.md"
+    sources = {
+        strong_url: "# 사회 운동\n\n사회 운동은 시민이 함께 참여하는 집합행동이다.\n",
+        weak_url: "# 사회인 운동장\n\n사회인은 운동장에서 함께 걷고 몸을 단련한다.\n",
+    }
+    digests = {url: hashlib.sha256(text.encode()).hexdigest() for url, text in sources.items()}
+
+    class MarkdownFetcher(NoNetwork):
+        calls = 0
+
+        async def fetch(self, url, **_kwargs):
+            self.calls += 1
+            assert not saved and url in sources
+            return FetchResult(url, sources[url].encode(), "text/markdown", 200, {})
+
+    fetcher = MarkdownFetcher()
+    service = CrawlerService(settings, fetcher=fetcher)
+    if saved:
+        for url, markdown in sources.items():
+            service.archive.save({"url": url, "final_url": url, "title": markdown.splitlines()[0][2:],
+                "markdown": markdown, "engine": "synthetic-interface-fixture", "warnings": [], "resources": [],
+                "quality": {"body_usable": True}, "devdocs": {"representation": "markdown-original",
+                "retrieved_at": datetime.now(UTC).isoformat(), "content_sha256": digests[url],
+                "raw_sha256": digests[url], "anchors": {},
+                "version_label": {"kind": "unknown", "value": None, "alias": False}}})
+    baseline = {url: service.archive.get(url, 3600) for url in sources}
+    writes = []
+
+    def forbidden_write(*_args, **_kwargs):
+        writes.append(True)
+        raise AssertionError("The weak excerpt projection must not write source text or original bytes")
+
+    monkeypatch.setattr(service.archive, "save", forbidden_write)
+    monkeypatch.setattr(service, "_save_capture", forbidden_write)
+    monkeypatch.setattr(service.originals, "save", forbidden_write)
+    args = {"query": "사회 운동", "urls": list(sources), "save_to_archive": saved}
+    try:
+        with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
+            assert client.post("/api/web/research", json=args).status_code == 401
+            assert client.post("/api/web/research", json=args,
+                               headers=AUTH | {"Origin": "https://untrusted.example"}).status_code == 403
+            response = client.post("/api/web/research", json=args, headers=AUTH)
+            assert response.status_code == 200, response.text
+            rest_data = response.json()
+        async with Client(server.build_mcp(service)) as client:
+            result = await client.call_tool("research_web", args)
+        for found in (rest_data, result.data):
+            assert found["sections"] and all(row["url"] == strong_url for row in found["sections"])
+            assert len(found["unverified_excerpts"]) == 1
+            excerpt = found["unverified_excerpts"][0]
+            assert excerpt["url"] == weak_url and excerpt["reason"] == "short_compound_only"
+            assert excerpt["support_level"] == "weak_unverified" and excerpt["semantic_truth_verified"] is False
+            assert excerpt["omission_reason"] == "suppressed_by_verified_pool"
+            assert set(excerpt["weak_short_terms"]) == {"사회", "운동"}
+            assert excerpt["content_sha256"] == excerpt["raw_sha256"] == digests[weak_url]
+            assert sources[weak_url][slice(*excerpt["char_range"])] == excerpt["text"]
+            page = next(row for row in found["pages"] if row["url"] == weak_url)
+            assert excerpt["archive_saved"] is page["archive_saved"] is saved
+            assert page["sections_returned"] == 0 and page["unverified_excerpt_included"] is True
+            assert page["section_omission_reason"] == "suppressed_by_verified_pool"
+            for counts in (found["limits"], found["intent_diagnostics"]["caller_handoff"]):
+                assert counts["unverified_excerpts_total"] == counts["unverified_excerpts_returned"] == 1
+                assert counts["unverified_excerpts_omitted_count"] == 0
+                assert counts["weak_eligible_omitted_from_sections_count"] == 1
+                assert counts["weak_eligible_without_excerpt_count"] == 0
+            for section in found["sections"]:
+                assert section["content_sha256"] == digests[strong_url]
+                assert sources[strong_url][slice(*section["char_range"])] == section["text"]
+            followup = real_docs_followup_payload(tmp_path, "unverified", args, saved, response=found)
+            assert followup == {"query": args["query"], "root_url": "https://culture.example/"}
+        assert fetcher.calls == (0 if saved else 4)
+        assert not writes and {url: service.archive.get(url, 3600) for url in sources} == baseline
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.parametrize("action,saved", [("unverified", False), ("unverified", True),

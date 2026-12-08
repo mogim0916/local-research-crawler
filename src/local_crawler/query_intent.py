@@ -584,9 +584,21 @@ def select_candidates_for_read(candidates, max_pages):
     return selected
 
 
-def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False):
-    """Expose a lexical gap for a separate source-reading decision, not citation."""
-    if alignment.get("reason") not in {"partial_term_only", "metadata_only_match"}:
+_WEAK_EXCERPT_REASONS = frozenset({"short_compound_only", "bare_meaning_unverified",
+    "partial_meaning_support", "weak_nonadjacent_context"})
+_GAP_EXCERPT_REASONS = frozenset({"partial_term_only", "metadata_only_match"})
+
+
+def can_excerpt_unverified(alignment):
+    """Allow only lexical gaps or explicitly weak eligible sources, never hard conflicts."""
+    return bool(alignment.get("eligible") and alignment.get("support_level") == "weak_unverified"
+        and alignment.get("reason") in _WEAK_EXCERPT_REASONS or not alignment.get("eligible")
+        and alignment.get("reason") in _GAP_EXCERPT_REASONS)
+
+
+def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omission_reason=None):
+    """Expose an omitted source for a separate reading decision, not citation."""
+    if not can_excerpt_unverified(alignment):
         return None
     text = str(page.get("markdown") or "")
     if not text:
@@ -594,12 +606,17 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False):
     position = first_query_match_position(text, plan)
     start = max(0, (position or 0) - 200)
     end = min(len(text), start + 1200)
+    weak = bool(alignment.get("eligible"))
     return {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
         "char_range": [start, end], "content_sha256": page["devdocs"]["content_sha256"],
         "raw_sha256": page["devdocs"].get("raw_sha256"), "reason": alignment["reason"],
-        "support_level": "unverified_lexical_gap", "semantic_truth_verified": False,
+        "support_level": "weak_unverified" if weak else "unverified_lexical_gap", "semantic_truth_verified": False,
+        **({"omission_reason": omission_reason, "weak_short_terms": alignment.get("weak_short_terms", [])} if weak else {}),
         "matched_terms": alignment["matched_terms"], "missing_terms": alignment["missing_terms"],
-        "archive_saved": archive_saved, "verification_warning": "Not an aligned passage. Read the source and verify the intended meaning before citing.",
+        "archive_saved": archive_saved, "verification_warning": (
+            "Weak lexical/structural support; omitted from selected sections. Read the source and verify the intended meaning before citing."
+            if weak else "Not an aligned passage. Read the source and verify the intended meaning before citing."),
+        **({"read_archive_hint": {"url": page["url"], "offset": end}} if archive_saved else {}),
         "escalation_hint": {"tool": "scrape_url", "url": page["url"]}}
 
 

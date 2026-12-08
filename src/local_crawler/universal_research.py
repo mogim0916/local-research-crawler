@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections import Counter
 from datetime import datetime
 import hashlib
 import json
@@ -18,7 +19,7 @@ from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projectio
 from .document_types import document_suffix
 from .query_intent import (build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, intent_diagnostics,
-                           select_candidates_for_read, build_unverified_excerpt)
+                           select_candidates_for_read, build_unverified_excerpt, can_excerpt_unverified)
 from .discovery import CATEGORY_SOURCES, normalize_domains
 from .heritage_api import MetCollection
 from .extraction import ExtractionError, _check_interstitial, extract_html_page
@@ -193,19 +194,39 @@ def _provider_summary(name, result):
 
 def _bounded(result):
     """Retain a passage together with its exact page quality and provenance."""
-    result["limits"]["pages_returned"] = len(result["pages"])
-    result["limits"]["unverified_excerpts_total"] = len(result.get("unverified_excerpts", []))
-    result["limits"]["unverified_excerpts_returned"] = len(result.get("unverified_excerpts", []))
-    result["intent_diagnostics"]["caller_handoff"]["unverified_excerpts_count"] = len(result.get("unverified_excerpts", []))
-    while _size(result) > RESPONSE_BYTES:
+    weak_urls = {page["url"] for page in result["pages"]
+        if page.get("intent_alignment", {}).get("eligible")
+        and page["intent_alignment"].get("support_level") == "weak_unverified"}
+    result["limits"].setdefault("unverified_excerpts_total", len(result.get("unverified_excerpts", [])))
+
+    def sync_counts():
+        selected = Counter(row["url"] for row in result["sections"])
+        excerpt_urls = {row["url"] for row in result.get("unverified_excerpts", [])}
+        excerpt_count = len(result.get("unverified_excerpts", []))
+        weak_omitted = weak_urls - set(selected)
+        counts = {"unverified_excerpts_total": result["limits"]["unverified_excerpts_total"],
+            "unverified_excerpts_returned": excerpt_count,
+            "unverified_excerpts_omitted_count": result["limits"]["unverified_excerpts_total"] - excerpt_count,
+            "weak_eligible_omitted_from_sections_count": len(weak_omitted),
+            "weak_eligible_without_excerpt_count": len(weak_omitted - excerpt_urls)}
+        result["limits"].update(counts, pages_returned=len(result["pages"]))
+        handoff = result["intent_diagnostics"]["caller_handoff"]
+        handoff.update(counts, unverified_excerpts_count=excerpt_count)
+        for page in result["pages"]:
+            page.update(sections_returned=selected[page["url"]], unverified_excerpt_included=page["url"] in excerpt_urls)
+            if not selected[page["url"]] and page.get("intent_alignment", {}).get("eligible"):
+                page.setdefault("section_omission_reason", "response_byte_limit")
+
+    while True:
+        sync_counts()
+        if _size(result) <= RESPONSE_BYTES:
+            break
         result["truncated"] = True
         result["status"] = "partial"
         if "response_byte_limit" not in result["warnings"]:
             result["warnings"].append("response_byte_limit")
         if result.get("unverified_excerpts"):
             result["unverified_excerpts"].pop()
-            result["limits"]["unverified_excerpts_returned"] = len(result["unverified_excerpts"])
-            result["intent_diagnostics"]["caller_handoff"]["unverified_excerpts_count"] = len(result["unverified_excerpts"])
             continue
         if result["candidates"]:
             result["candidates"].pop()
@@ -449,6 +470,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             break
         should_save = save_to_archive and (alignment["eligible"]
             and alignment.get("support_level") in {"strong", "moderate"} or direct is not None)
+        if should_save and time.monotonic() >= deadline:
+            budget.limits.append("total_timeout")
+            failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_save"})
+            break
         saved = bool(save_to_archive and record["cached"])
         if should_save and not record["cached"]:
             response = budget.responses.get(page["devdocs"]["response_url"])
@@ -457,6 +482,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 page["original"] = service.originals.save(response.content, suffix, url=record["requested_url"],
                     final_url=response.url, mime=response.content_type,
                     fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp(), headers=response.headers)
+            if time.monotonic() >= deadline:
+                budget.limits.append("total_timeout")
+                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_capture_save"})
+                break
             page = service._save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
             saved = True
         if _sha(page["markdown"]) != captured_hash:
@@ -468,15 +497,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 break
         alignments.append({"url": page["url"], **alignment})
         precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
-        excerpt = None
-        if len(unverified) < 2:
-            try:
-                excerpt = await cpu(build_unverified_excerpt, page, alignment, plan, archive_saved=saved)
-            except TimeoutError:
-                budget.limits.append("total_timeout")
-                excerpt = None
-            if excerpt:
-                unverified.append(excerpt)
         if not alignment["eligible"]:
             rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
                 "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
@@ -502,10 +522,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 projected[key] = copy.deepcopy(page[key])
         if meta.get("legacy_cache"):
             projected["legacy_cache"] = True
-        if excerpt:
-            for key in ("evidence_kind", "full_text", "quality", "warnings", "coverage", "representation"):
-                if key in projected:
-                    excerpt[key] = copy.deepcopy(projected[key])
         pages.append(projected)
     try:
         chosen = await cpu(reader.select_sections, loaded, query, max_sections=max_sections,
@@ -526,12 +542,43 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                        evidence_kind=page["evidence_kind"])
         if page["archive_saved"]:
             section["read_archive_hint"] = {"url": page["url"], "offset": section["char_range"][1]}
+    section_urls = {section["url"] for section in sections}
+    omitted = {row["url"]: row["reason"] for row in chosen.get("omitted_pages", [])}
+    excerpt_candidates = []
+    for index, page in enumerate(loaded):
+        projected = by_url[page["url"]]
+        alignment = projected["intent_alignment"]
+        if page["url"] not in section_urls and alignment["eligible"]:
+            projected["section_omission_reason"] = omitted.get(page["url"], "selection_timeout" if "total_timeout" in chosen["warnings"] else "no_selected_section")
+        if page["url"] not in section_urls and page.get("markdown") and can_excerpt_unverified(alignment):
+            excerpt_candidates.append((index, page, projected))
+    excerpt_candidates.sort(key=lambda item: (
+        not item[2]["intent_alignment"]["eligible"],
+        item[2].get("section_omission_reason") != "suppressed_by_verified_pool",
+        -item[2]["intent_alignment"]["score"], item[0]))
+    if len(excerpt_candidates) > 2:
+        budget.limits.append("unverified_excerpt_limit")
+    for _, page, projected in excerpt_candidates[:2]:
+        try:
+            excerpt = await cpu(build_unverified_excerpt, page, projected["intent_alignment"], plan,
+                archive_saved=projected["archive_saved"], omission_reason=projected.get("section_omission_reason"))
+        except TimeoutError:
+            budget.limits.append("total_timeout")
+            break
+        if excerpt:
+            for key in ("evidence_kind", "full_text", "quality", "warnings", "coverage", "representation"):
+                if key in projected:
+                    excerpt[key] = copy.deepcopy(projected[key])
+            unverified.append(excerpt)
     diagnostics = intent_diagnostics(plan, candidates, alignments)
     unread = sum(not row.get("read_attempted", False) for row in candidates)
     handoff = diagnostics["caller_handoff"]
+    weak_observed = any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
+    if weak_observed:
+        handoff["reasons"].append("weak_eligible_source")
     handoff.update(unread_candidates_count=unread, unverified_excerpts_count=len(unverified),
         suggested_next_tools=list(dict.fromkeys([
-            *(["scrape_url", "research_web"] if unread or unverified else []),
+            *(["scrape_url", "research_web"] if unread or excerpt_candidates or weak_observed else []),
             *(["map_docs", "query_docs"] if scope_args else []),
             *(["read_archive"] if any(page["archive_saved"] for page in pages) else [])])))
     if needs_refinement:
@@ -586,6 +633,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                       "note": "DDGS/SearXNG internal search traffic and robots reads are outside the target/API byte count."},
         "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
         "limits": {"max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES,
+            "unverified_excerpts_total": len(excerpt_candidates),
             "candidate_reads": attempts,
             "pages_read": len(records), "pages_accepted": len(accepted_pages),
             "max_download_bytes": DOWNLOAD_BYTES, "downloaded_bytes": budget.received,
