@@ -54,10 +54,13 @@ def _workspace_id(workspace: Path) -> str:
 
 
 def frozen_shortcut_specs(executable: Path, workspace: Path, release_id: str, *,
-                          desktop_dir: Path, programs_dir: Path) -> list[dict]:
+                          desktop_dir: Path, programs_dir: Path,
+                          archive_seed: bool = False) -> list[dict]:
     """Describe frozen links; this function neither installs nor runs the EXE."""
     if not re.fullmatch(r"[0-9a-f]{64}", release_id):
         raise ValueError("배포 식별자를 확인하세요.")
+    if type(archive_seed) is not bool:
+        raise ValueError("시작본 PC 지정값을 확인하세요.")
     workspace = _plain(workspace)
     executable = Path(executable).absolute()
     desktop, programs = Path(desktop_dir).resolve(), Path(programs_dir).resolve()
@@ -72,7 +75,8 @@ def frozen_shortcut_specs(executable: Path, workspace: Path, release_id: str, *,
         _safe_link(path, root)
         result.append({"path": path, "root": root, "target": str(executable),
                        "arguments": subprocess.list2cmdline([
-                           action, "--project-dir", str(workspace)]),
+                           action, "--project-dir", str(workspace),
+                           *(["--archive-seed"] if archive_seed and action == "launch" else [])]),
                        "working_directory": str(workspace), "icon": str(executable),
                        "description": _MARKER + _workspace_id(workspace) + " " + release_id})
     return result
@@ -140,7 +144,17 @@ def _preflight(specs: list[dict], install_root: Path) -> list[bytes | None]:
         directory = install_root / ("app-" + release_id[:24])
         expected = dict(spec, target=str(directory / EXECUTABLE),
                         icon=str(directory / EXECUTABLE), description=prefix + release_id)
-        if not _matches(actual, expected) or actual.get("icon_index", 0) != 0:
+        # Both exact launch forms belong to this installer. An owner installation
+        # may add/remove the seed designation while upgrading a verified release.
+        # Arbitrary additional arguments still cannot authorize replacement.
+        allowed_arguments = {expected["arguments"]}
+        launch_arguments = subprocess.list2cmdline([
+            "launch", "--project-dir", spec["working_directory"]])
+        if expected["arguments"] in {launch_arguments, launch_arguments + " --archive-seed"}:
+            allowed_arguments = {launch_arguments, launch_arguments + " --archive-seed"}
+        expected["arguments"] = actual.get("arguments")
+        if (actual.get("arguments") not in allowed_arguments or not _matches(actual, expected)
+                or actual.get("icon_index", 0) != 0):
             raise ValueError("기존 바로가기의 실행 파일·아이콘·인자가 일치하지 않습니다.")
         if release_id not in checked:
             _previous_release(directory, release_id)
@@ -209,7 +223,7 @@ def _write_shortcuts(specs: list[dict], install_root: Path):
 
 def prepare_install(bundle: Path, *, workspace: Path, install_root: Path | None = None,
                     desktop_dir: Path | None = None, programs_dir: Path | None = None,
-                    dry_run: bool = False) -> dict:
+                    dry_run: bool = False, archive_seed: bool = False) -> dict:
     """Install a verified bundle and launch/stop links, preserving all user data.
 
     The EXE target is pinned directly to this verified release; there is no
@@ -230,7 +244,8 @@ def prepare_install(bundle: Path, *, workspace: Path, install_root: Path | None 
     specs = frozen_shortcut_specs(
         executable, workspace, data["release_id"],
         desktop_dir=desktop_dir if desktop_dir is not None else winapi.known_folder("desktop"),
-        programs_dir=programs_dir if programs_dir is not None else winapi.known_folder("programs"))
+        programs_dir=programs_dir if programs_dir is not None else winapi.known_folder("programs"),
+        archive_seed=archive_seed)
     _preflight(specs, install_root)
     if dry_run:
         installed = {"status": "would_install", "directory": str(executable.parent),

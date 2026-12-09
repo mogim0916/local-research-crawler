@@ -39,6 +39,40 @@ def _credential(value):
     return isinstance(value, str) and 32 <= len(value) <= 4096 and all(33 <= ord(c) <= 126 for c in value)
 
 
+def _archive_head(value):
+    """Accept only bounded public library metadata, never response prose."""
+    if value is None:
+        return None
+    if (type(value) is not dict or set(value) != {
+            "key_id", "head_revision", "head_object", "head_kind", "head_owner_id",
+            "head_generation", "updated_at"}):
+        raise _unclear()
+    for key, length in (("key_id", 64), ("head_object", 32), ("head_owner_id", 32)):
+        if type(value[key]) is not str or not re.fullmatch(r"[0-9a-f]{%d}" % length, value[key]):
+            raise _unclear()
+    if (value["head_kind"] not in ("seed", "final")
+            or type(value["head_revision"]) is not int or not 0 < value["head_revision"] <= 2**53 - 1
+            or type(value["head_generation"]) is not int or not 0 < value["head_generation"] <= 2**53 - 1
+            or type(value["updated_at"]) is not str or not 0 < len(value["updated_at"]) <= 128):
+        raise _unclear()
+    return dict(value)
+
+
+def _archive_json(data):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise _unclear()
+            value[key] = item
+        return value
+
+    def invalid(_):
+        raise _unclear()
+
+    return json.loads(data, object_pairs_hook=unique, parse_constant=invalid)
+
+
 class SharedOwnership:
     """Non-expiring ownership. Call only under the app's local instance lock.
 
@@ -46,7 +80,9 @@ class SharedOwnership:
     response is never interpreted as permission, and no request is retried.
     """
     def __init__(self, origin: str, service_token: str, api_key: str, owner_id: str, proof: str,
-                 device_label: str, *, client: httpx.AsyncClient | None = None):
+                 device_label: str, *, client: httpx.AsyncClient | None = None, archive_mode=False):
+        if type(archive_mode) is not bool:
+            raise ValueError("공유 보관함 연결 모드를 확인하세요.")
         try:
             parts = urlsplit(origin)
             valid_origin = (parts.scheme == "https" and parts.hostname and parts.port in {None, 443}
@@ -68,6 +104,9 @@ class SharedOwnership:
         self._owner, self._proof, self._label = owner_id, proof, device_label
         self._generation = None
         self._valid = False
+        self._archive_mode = archive_mode
+        self._library = None
+        self._archive_release = None
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(5, connect=3), trust_env=False, follow_redirects=False)
@@ -77,6 +116,34 @@ class SharedOwnership:
     def owned(self):
         return self._valid and self._generation is not None
 
+    @property
+    def library(self):
+        return dict(self._library) if self._library is not None else None
+
+    @property
+    def archive_release_ready(self):
+        return self._archive_release is not None
+
+    def claim_context(self):
+        """Return the current fence to the ciphertext transport; never persist it there."""
+        if not self.owned:
+            raise OwnershipLost("이 컴퓨터의 실행 권한을 확인할 수 없습니다.")
+        return self._body()
+
+    def set_archive_release(self, key_id, known_revision):
+        """Called only after the caller confirmed archive sync/unchanged head."""
+        if not self._archive_mode or not self.owned:
+            raise OwnershipLost("보관함을 반납할 실행 권한을 확인할 수 없습니다.")
+        if (type(known_revision) is not int or not 0 <= known_revision <= 2**53 - 1
+                or (key_id is None and known_revision != 0)
+                or (key_id is not None and (type(key_id) is not str
+                    or not re.fullmatch(r"[0-9a-f]{64}", key_id) or known_revision == 0))):
+            raise ValueError("보관함 저장 확인 상태를 확인하세요.")
+        self._archive_release = (key_id, known_revision)
+
+    def clear_archive_release(self):
+        self._archive_release = None
+
     async def aclose(self):
         if self._owns_client:
             await self._client.aclose()
@@ -84,7 +151,8 @@ class SharedOwnership:
     async def _request(self, action, body):
         try:
             async with asyncio.timeout(7):
-                async with self._client.stream("POST", self._origin + "/api/lock/" + action,
+                prefix = "/api/v2/lock/" if self._archive_mode and action in {"claim", "release"} else "/api/lock/"
+                async with self._client.stream("POST", self._origin + prefix + action,
                                                headers=self._headers, json=body,
                                                follow_redirects=False) as response:
                     if response.status_code in {401, 403}:
@@ -99,7 +167,7 @@ class SharedOwnership:
                         if len(data) > 16384:
                             raise _unclear()
                     try:
-                        value = json.loads(data)
+                        value = _archive_json(data) if self._archive_mode else json.loads(data)
                     except (ValueError, UnicodeError, RecursionError):
                         raise _unclear() from None
                     if not isinstance(value, dict):
@@ -116,6 +184,8 @@ class SharedOwnership:
     async def claim(self):
         async with self._mutation:
             self._valid = False
+            self._library = None
+            self.clear_archive_release()
             status, result = await self._request("claim", {
                 "owner_id": self._owner, "proof": self._proof, "device_label": self._label})
             if status == 409:
@@ -128,8 +198,15 @@ class SharedOwnership:
             if (result.get("status") != "owned" or type(generation) is not int
                     or not 0 < generation <= 2**53 - 1 or result.get("automatic_takeover") is not False):
                 raise _unclear()
+            if self._archive_mode:
+                if set(result) != {"status", "generation", "automatic_takeover", "library"}:
+                    raise _unclear()
+                self._library = _archive_head(result["library"])
             self._generation, self._valid = generation, True
-            return {"generation": generation, "owned": True}
+            result = {"generation": generation, "owned": True}
+            if self._archive_mode:
+                result["library"] = self.library
+            return result
 
     async def verify(self):
         if not self.owned:
@@ -156,13 +233,19 @@ class SharedOwnership:
         if quiesced is not True:
             raise ValueError("소유한 서버와 연결이 종료된 뒤에만 실행 권한을 반납합니다.")
         async with self._mutation:
+            if self._archive_mode and not self.archive_release_ready:
+                raise OwnershipUnavailable("보관함 저장 확인 뒤에 실행 권한을 반납합니다.")
             self._valid = False
             if self._generation is None:
                 raise OwnershipLost("반납할 실행 권한을 확인할 수 없습니다.")
-            status, result = await self._request("release", self._body())
+            body = self._body()
+            if self._archive_mode:
+                body.update(key_id=self._archive_release[0], known_revision=self._archive_release[1])
+            status, result = await self._request("release", body)
             if (status != 200 or result.get("status") != "released"
                     or type(result.get("generation")) is not int
                     or result.get("generation") != self._generation):
                 raise OwnershipLost("실행 권한 반납을 확인하지 못했습니다. 이 PC에서 다시 확인하세요.")
             self._generation = None
+            self.clear_archive_release()
             return True

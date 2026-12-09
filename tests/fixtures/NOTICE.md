@@ -1,5 +1,9 @@
 # 회귀 fixture 출처
 
+## 원전 후보 검색 (2026-12-07)
+
+`test_primary_sources.py`와 `test_primary_archive.py`의 응답은 공식 API 문서의 필드 구조를 따라 직접 합성했다. 실제 책·필사본 원문을 복제한 fixture가 아니다. 접근·형식 근거는 [PRIMARY_SOURCE_APIS](../../docs/PRIMARY_SOURCE_APIS.md)에 있다. 실제 검색 응답·403·날짜 요청 실패와 수정 후 응답은 로컬 `tmp/search-improvement-20261207/live-primary/`, `live-archive/`에 구분 보존한다.
+
 두 HTML 파일은 Federal Register 공개 문서에서 추출기 회귀 검증에 필요한
 본문 구조를 보존한 자료다. 전체 웹페이지·자산·스크립트를 배포하지 않는다.
 원문 SHA256은 각 파일 첫 주석에 있으며 fixture 파일 자체의 해시와 다르다.

@@ -32,6 +32,8 @@ def parser():
                        default=default_workspace() if is_frozen() else Path.cwd())
     value.add_argument("--managed", action="store_true", default=is_frozen(),
                        help="비공개 공유 실행 권한과 앱이 소유한 터널 사용")
+    value.add_argument("--archive-seed", action="store_true",
+                       help="소유자가 지정한 첫 PC에서 기존 보관함을 공유 시작본으로 준비")
     value.add_argument("--state-dir", type=Path, help="검사 또는 별도 설치의 상태 폴더")
     value.add_argument("--ui-port", type=int)
     value.add_argument("--backend-port", type=int, default=8765)
@@ -88,8 +90,9 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                 logger, redactor = configure_logging(folder / "logs", settings, redactor=redactor)
                 key = write_control_key(folder)
                 while True:
-                    manager = tunnel = connection_action = None
+                    manager = tunnel = connection_action = archive_sync = None
                     if args.managed:
+                        from .archive_sync import ArchiveSync
                         from .connection import ConnectionActions, managed_paths
                         from .managed import ManagedExecution
                         from .profile import PrivateProfileStore
@@ -115,14 +118,18 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                                        connection.tunnel_api_key):
                             redactor.add(secret)
                         # A neutral label avoids uploading the user's Windows name.
-                        manager = ManagedExecution(store, connection, "크롤러 PC")
+                        manager = ManagedExecution(store, connection, "크롤러 PC", archive_mode=True)
                         tunnel = ManagedTunnel(connection, folder)
-                        connection_action = ConnectionActions(connection)
+                        connection_action = ConnectionActions(
+                            connection, archive_credentials_provider=store.load_archive_credentials)
+                        archive_sync = ArchiveSync(settings, folder / "archive", store, manager,
+                                                   connection, seed=args.archive_seed)
                     host = DesktopHost(
                         settings, folder, key, logger, redactor, ui_port=args.ui_port,
                         backend_port=args.backend_port, open_mode=args.open_mode,
                         bootstrap_out=args.bootstrap_out,
                         managed=manager, tunnel=tunnel, connection_action=connection_action,
+                        archive_sync=archive_sync,
                         notify=lambda title, text: _notify(title, text, gui=gui))
                     from .ownership import OwnershipAuthenticationRejected
                     try:
@@ -133,7 +140,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         # backend/tunnel was started. Keep the fixed OS mutex and
                         # durable proof through user confirmation, import and retry.
                         if (not args.managed or not gui or manager.confirmed
-                                or host.owned_service is not None or host.sockets):
+                                or host.owned_service is not None):
                             raise
                         from .winapi import message
                         if not message("크롤러 연결 확인", "공유 연결을 확인하지 못했습니다. "
@@ -183,6 +190,8 @@ def main(argv=None) -> int:
         args = parser().parse_args(argv)
         if args.action == "repair-connection":
             args.managed = True
+        if args.archive_seed and (not args.managed or args.action != "launch"):
+            raise ValueError("시작본 지정은 공유 앱의 정상 실행에서만 사용할 수 있습니다.")
         gui = gui and not args.no_dialogs and args.open_mode != "none"
         from ..config import Settings
         from .identity import project_fingerprint

@@ -3,7 +3,7 @@
 No operational settings are discovered here. The caller explicitly supplies a
 private root outside the installed bundle. Hold the application's local OS mutex
 through every store operation and the corresponding claim/stop/release sequence.
-Activation export is an explicit, password-encrypted transfer of settings only.
+Activation export explicitly transfers settings and an optional independent key.
 """
 from __future__ import annotations
 
@@ -19,9 +19,11 @@ import secrets
 import stat
 from urllib.parse import urlsplit
 
+from ..archive_key import archive_key_id, validate_archive_key
 
 MAX_BYTES = 65536
 _AAD = b"local-research-crawler/activation/v1"
+_AAD_V2 = b"local-research-crawler/activation/v2"
 _ITERATIONS = 600000  # Fixed PBKDF2-SHA256 cost; never read from an input file.
 _INVALID = "연결 설정 또는 보호된 상태를 확인할 수 없습니다."
 _ACTIVATION_INVALID = "활성화 파일 또는 암호를 확인할 수 없습니다."
@@ -129,6 +131,68 @@ class ConnectionSettings:
         return {field.name: getattr(self, field.name) for field in fields(self)}
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ArchiveCredentials:
+    """Independent archive key and local role; never implicitly display the key."""
+
+    secret: str
+    role: str
+
+    def __post_init__(self):
+        try:
+            validate_archive_key(self.secret)
+        except ValueError:
+            raise ProfileError(_INVALID) from None
+        if type(self.role) is not str or self.role not in {"seed_candidate", "replica"}:
+            raise ProfileError(_INVALID)
+
+    @property
+    def key_id(self) -> str:
+        return archive_key_id(self.secret)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ActivationProfile:
+    """Transferable settings and optional key, without a local identity or role."""
+
+    settings: ConnectionSettings
+    archive_secret: str | None = None
+
+    def __post_init__(self):
+        if type(self.settings) is not ConnectionSettings:
+            raise ProfileError(_INVALID)
+        if self.archive_secret is not None:
+            ArchiveCredentials(self.archive_secret, "replica")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Profile:
+    """One atomic private record, including the archive key's local role."""
+
+    settings: ConnectionSettings
+    archive_credentials: ArchiveCredentials | None = None
+
+    def __post_init__(self):
+        if (type(self.settings) is not ConnectionSettings
+                or (self.archive_credentials is not None
+                    and type(self.archive_credentials) is not ArchiveCredentials)):
+            raise ProfileError(_INVALID)
+
+    @classmethod
+    def from_mapping(cls, value):
+        _exact(value, {"connection", "archive"})
+        credentials = None
+        if value["archive"] is not None:
+            _exact(value["archive"], {"secret", "role"})
+            credentials = ArchiveCredentials(**value["archive"])
+        return cls(ConnectionSettings.from_mapping(value["connection"]), credentials)
+
+    def _mapping(self):
+        credentials = self.archive_credentials
+        return {"connection": self.settings._mapping(), "archive": None if credentials is None else {
+            "secret": credentials.secret, "role": credentials.role}}
+
+
 def _password(value):
     if type(value) is not str or not 12 <= len(value) <= 1024:
         raise ProfileError(_ACTIVATION_INVALID)
@@ -147,8 +211,8 @@ def _activation_key(password: bytes, salt: bytes) -> bytes:
                       iterations=_ITERATIONS).derive(password)
 
 
-def export_activation(settings: ConnectionSettings, password: str) -> bytes:
-    """Explicitly export settings only as a v1 AES-256-GCM activation file.
+def export_activation(settings: ConnectionSettings, password: str, *, archive_secret=None) -> bytes:
+    """Export connection settings and an optional archive key with AES-256-GCM.
 
     Never include device identity, claim state, control keys, paths or archive data.
     Password handling and writing the returned bytes are the caller's explicit UI.
@@ -156,11 +220,18 @@ def export_activation(settings: ConnectionSettings, password: str) -> bytes:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     encoded = _password(password)
-    if type(settings) is not ConnectionSettings:
-        raise ProfileError(_ACTIVATION_INVALID)
+    try:
+        transfer = ActivationProfile(settings, archive_secret)
+    except ProfileError:
+        raise ProfileError(_ACTIVATION_INVALID) from None
+    plaintext = transfer.settings._mapping()
+    version, aad = 1, _AAD
+    if archive_secret is not None:
+        plaintext["archive_key"] = archive_secret
+        version, aad = 2, _AAD_V2
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
-    ciphertext = AESGCM(_activation_key(encoded, salt)).encrypt(nonce, _encode(settings._mapping()), _AAD)
-    return _encode({"version": 1, "salt": base64.b64encode(salt).decode(),
+    ciphertext = AESGCM(_activation_key(encoded, salt)).encrypt(nonce, _encode(plaintext), aad)
+    return _encode({"version": version, "salt": base64.b64encode(salt).decode(),
                     "nonce": base64.b64encode(nonce).decode(),
                     "ciphertext": base64.b64encode(ciphertext).decode()})
 
@@ -179,7 +250,17 @@ def _base64(value, minimum, maximum):
 
 
 def import_activation(raw: bytes, password: str) -> ConnectionSettings:
-    """Decrypt v1 settings; wrong passwords, tampering and malformed input look alike.
+    """Decrypt legacy v1 settings without silently discarding an archive key."""
+    return _import_activation_profile(raw, password, versions={1}).settings
+
+
+def import_activation_profile(raw: bytes, password: str) -> ActivationProfile:
+    """Decrypt v1/v2 without creating a key or importing any local identity."""
+    return _import_activation_profile(raw, password, versions={1, 2})
+
+
+def _import_activation_profile(raw, password, *, versions):
+    """Wrong passwords, tampering and malformed input look alike.
 
     Parsing and all size checks precede the fixed-cost KDF. No device identity is
     imported: each PC creates its own DPAPI-protected identity separately.
@@ -191,13 +272,21 @@ def import_activation(raw: bytes, password: str) -> ConnectionSettings:
         encoded = _password(password)
         data = _json(raw)
         _exact(data, {"version", "salt", "nonce", "ciphertext"})
-        if type(data["version"]) is not int or data["version"] != 1:
+        if type(data["version"]) is not int or data["version"] not in versions:
             raise ProfileError(_INVALID)
         salt = _base64(data["salt"], 16, 16)
         nonce = _base64(data["nonce"], 12, 12)
         ciphertext = _base64(data["ciphertext"], 17, 24000)
-        plaintext = AESGCM(_activation_key(encoded, salt)).decrypt(nonce, ciphertext, _AAD)
-        return ConnectionSettings.from_mapping(_json(plaintext))
+        aad = _AAD if data["version"] == 1 else _AAD_V2
+        plaintext = AESGCM(_activation_key(encoded, salt)).decrypt(nonce, ciphertext, aad)
+        mapping = _json(plaintext)
+        if data["version"] == 1:
+            return ActivationProfile(ConnectionSettings.from_mapping(mapping))
+        _exact(mapping, {*ConnectionSettings.__dataclass_fields__, "archive_key"})
+        secret = mapping.pop("archive_key")
+        # A v2 transfer must actually carry a canonical key.
+        ArchiveCredentials(secret, "replica")
+        return ActivationProfile(ConnectionSettings.from_mapping(mapping), secret)
     except (ValueError, TypeError, KeyError, InvalidTag, OverflowError, RecursionError):
         raise ProfileError(_ACTIVATION_INVALID) from None
 
@@ -400,20 +489,30 @@ class PrivateProfileStore:
                 return None
             value = _json(_dpapi(raw, kind, decrypt=True))
             _exact(value, {"version", "kind", "data"})
-            if (type(value["version"]) is not int or value["version"] != 1
+            if (type(value["version"]) is not int or value["version"] not in (
+                    {1, 2} if kind == "profile" else {1})
                     or value["kind"] != kind or type(value["data"]) is not dict):
                 raise ProfileError(_INVALID)
+            if kind == "profile":
+                if value["version"] == 1:
+                    return Profile(ConnectionSettings.from_mapping(value["data"]))
+                result = Profile.from_mapping(value["data"])
+                if result.archive_credentials is None:
+                    raise ProfileError(_INVALID)
+                return result
             return value["data"]
         except (OSError, ValueError):
             raise ProfileError(_INVALID) from None
 
-    def _write(self, kind, data, *, overwrite=False, backup=False):
+    def _write(self, kind, data, *, overwrite=False, backup=False, version=1):
         temporary = None
         try:
+            if type(version) is not int or version not in ({1, 2} if kind == "profile" else {1}):
+                raise ProfileError(_INVALID)
             target = self._path(kind)
             if target.exists() and not overwrite:
                 raise ProfileError("기존 보호된 설정을 덮어쓰지 않습니다.")
-            raw = _dpapi(_encode({"version": 1, "kind": kind, "data": data}), kind)
+            raw = _dpapi(_encode({"version": version, "kind": kind, "data": data}), kind)
             if target.exists():
                 # Validate before replacing even when overwrite was explicit.
                 self._read(kind)
@@ -453,13 +552,76 @@ class PrivateProfileStore:
     def load_settings(self) -> ConnectionSettings | None:
         """Load configured settings; missing is None, unreadable is an error."""
         value = self._read("profile")
-        return None if value is None else ConnectionSettings.from_mapping(value)
+        return None if value is None else value.settings
+
+    def load_archive_credentials(self) -> ArchiveCredentials | None:
+        """Load an existing archive key; a missing key is never generated here."""
+        value = self._read("profile")
+        return None if value is None else value.archive_credentials
+
+    def _save_profile(self, value: Profile, *, overwrite=False):
+        credentials = value.archive_credentials
+        self._write("profile", value.settings._mapping() if credentials is None else value._mapping(),
+                    overwrite=overwrite, backup=overwrite, version=1 if credentials is None else 2)
+
+    @staticmethod
+    def _same_binding(current, incoming):
+        return (current.coordinator_origin == incoming.coordinator_origin
+                and current.tunnel_id == incoming.tunnel_id)
+
+    def save_archive_credentials(self, credentials: ArchiveCredentials) -> None:
+        """Explicitly add a key to configured settings, never replace a prior key/role."""
+        if type(credentials) is not ArchiveCredentials:
+            raise ProfileError(_INVALID)
+        current = self._read("profile")
+        if current is None:
+            raise ProfileError(_INVALID)
+        prior = current.archive_credentials
+        if prior is not None:
+            if prior.secret != credentials.secret or prior.role != credentials.role:
+                raise ProfileError(_INVALID)
+            return
+        self._save_profile(Profile(current.settings, credentials), overwrite=True)
 
     def save_settings(self, settings: ConnectionSettings, *, overwrite: bool = False) -> None:
         """Save settings; explicit overwrite preserves the exact old encrypted bytes."""
         if type(settings) is not ConnectionSettings or type(overwrite) is not bool:
             raise ProfileError(_INVALID)
-        self._write("profile", settings._mapping(), overwrite=overwrite, backup=overwrite)
+        current = self._read("profile")
+        credentials = None if current is None else current.archive_credentials
+        if credentials is not None and not self._same_binding(current.settings, settings):
+            raise ProfileError(_INVALID)
+        self._save_profile(Profile(settings, credentials), overwrite=overwrite)
+
+    def import_profile(self, profile: ActivationProfile, *, repair=False, overwrite=False) -> None:
+        """Import with one atomic profile write, preserving local key and identity.
+
+        New imported keys always belong to a replica. A legacy transfer cannot
+        remove a key, and authentication repair cannot change its binding.
+        """
+        if (type(profile) is not ActivationProfile or type(repair) is not bool
+                or type(overwrite) is not bool):
+            raise ProfileError(_INVALID)
+        current = self._read("profile")
+        prior = None if current is None else current.archive_credentials
+        if repair:
+            if current is None or not self._same_binding(current.settings, profile.settings):
+                raise ProfileError(_INVALID)
+            self.load_claim()
+        if (current is not None and (prior is not None or profile.archive_secret is not None)
+                and not self._same_binding(current.settings, profile.settings)):
+            raise ProfileError(_INVALID)
+        if prior is not None:
+            if profile.archive_secret is not None and profile.archive_secret != prior.secret:
+                raise ProfileError(_INVALID)
+        credentials = prior
+        if credentials is None and profile.archive_secret is not None:
+            credentials = ArchiveCredentials(profile.archive_secret, "replica")
+        self._save_profile(Profile(profile.settings, credentials), overwrite=repair or overwrite)
+
+    def repair_profile(self, profile: ActivationProfile) -> None:
+        """Repair this binding using a v1/v2 transfer, retaining recovery bytes."""
+        self.import_profile(profile, repair=True)
 
     def repair_credentials(self, settings: ConnectionSettings) -> None:
         """Correct credentials for this binding while preserving device/claim bytes.
@@ -467,14 +629,7 @@ class PrivateProfileStore:
         The caller holds the fixed local OS mutex. This is not service migration
         or permission to abandon an uncertain claim on a different coordinator.
         """
-        if type(settings) is not ConnectionSettings:
-            raise ProfileError(_INVALID)
-        current = self.load_settings()
-        if (current is None or current.coordinator_origin != settings.coordinator_origin
-                or current.tunnel_id != settings.tunnel_id):
-            raise ProfileError(_INVALID)
-        self.load_claim()  # Validate recovery state before touching credentials.
-        self.save_settings(settings, overwrite=True)
+        self.repair_profile(ActivationProfile(settings))
 
     def load_or_create_device(self) -> DeviceIdentity:
         """Under the OS mutex, load identity or persist a new one before any claim."""

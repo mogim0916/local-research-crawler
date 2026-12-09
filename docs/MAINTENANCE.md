@@ -14,11 +14,13 @@
 | 학술 검색·논문 식별·본문 경로 | `scholarly.py`, `providers/`, `pmc_fulltext.py`, `service.py` | `test_scholarly*.py`, `test_pmc_fulltext.py` |
 | 캐시·새로고침 | `metadata_cache.py`, `service.py` | `test_scholarly_cache.py` |
 | SEC·공공문서·뉴스 검색 | `filings.py`, `public_documents.py`, `news.py`, `discovery.py` | `test_filings.py`, `test_public_documents.py`, `test_news.py` |
+| 인문 원전 후보·소장 언어/자료 유형 | `primary_sources.py`, `primary_archive.py`, `service.py` | `test_primary_sources.py`, `test_primary_archive.py`, `test_primary_source_interfaces.py` |
 | 타임아웃·취소·접근 제한 | `network.py` | `test_network.py`, `test_owned_network_transport.py` |
 | HTML 본문·제목·날짜·자료원 | `extraction.py`, `source_*.py`, `sources.py` | `test_extraction.py`, `test_source_*.py`, `test_sources.py` |
 | JATS 목록·표·인용·그림 참조 | `jats.py` | `test_jats*.py` |
 | PDF·DOCX 누락·글리프 | `documents.py` | `test_documents.py`, `test_pdf_*.py`, `test_docx_source_quality.py` |
 | 저장·FTS·import | `archive.py` | `test_archive.py`, `test_persistent_*import*.py` |
+| 한국어 분야명·보관함 합성어 | `scholarly.py`, `archive.py` | `test_korean_routing.py`, `test_archive_korean.py` |
 | 응답 구간·필드·경고 | `response_projection.py`, `service.py` | `test_response_projection.py`, `test_archive_response_transports.py` |
 | 품질 보류 적용 | `review_registry.py`, `reviewed_extractions.json`, `corpus_review_overlay.py` | `test_corpus_review_overlay.py` |
 | MCP·HTTP·터널 | `server.py`, `config.py`, `windows/run-*.ps1` | `test_transports.py`, `scripts/smoke_transports.py` |

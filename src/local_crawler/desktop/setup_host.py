@@ -17,7 +17,7 @@ import uvicorn
 from .host import _OwnedServer, bounded_browser_open, notify_background
 from .identity import APP, build_id, project_fingerprint
 from .instance import atomic_json, process_created
-from .profile import import_activation
+from .profile import ActivationProfile, _json, import_activation, import_activation_profile
 from .proxy import ProxyError
 from .session import Sessions
 from .sockets import reserve_socket
@@ -62,11 +62,19 @@ class SetupProxy:
             await _settle_worker(worker)
 
     def _import(self, raw, password):
-        settings = import_activation(raw, password)
-        if self.repair:
-            self.store.repair_credentials(settings)
+        if _json(raw).get("version") == 2:
+            # v2 must never degrade to separate settings/key writes or lose its key.
+            transfer = import_activation_profile(raw, password)
+            self.store.import_profile(transfer, repair=self.repair)
         else:
-            self.store.save_settings(settings, overwrite=False)
+            settings = import_activation(raw, password)
+            atomic_import = getattr(self.store, "import_profile", None)
+            if atomic_import is not None:
+                atomic_import(ActivationProfile(settings), repair=self.repair)
+            elif self.repair:
+                self.store.repair_credentials(settings)
+            else:
+                self.store.save_settings(settings, overwrite=False)
         self.configured = True
 
     async def call(self, operation, body):

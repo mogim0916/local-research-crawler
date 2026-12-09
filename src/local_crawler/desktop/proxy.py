@@ -21,6 +21,7 @@ _OPERATIONS = {
     "search_web": ("/api/web/search", "WebInput", 90),
     "search_filings": ("/api/filings/search", "FilingsInput", 90),
     "search_public_documents": ("/api/public-documents/search", "PublicDocumentsInput", 90),
+    "search_primary_sources": ("/api/primary-sources/search", "PrimarySourcesInput", 90),
     "parse_document": ("/api/document", "DocumentInput", 180),
     "search_archive": ("/api/archive/search", "ArchiveInput", 15),
     "read_archive": ("/api/archive/read", "ReadInput", 15),

@@ -32,7 +32,7 @@ from local_crawler.server import TOOL_NAMES
 
 FIXTURE_URL = "https://research.example/transport-fixture"
 FIXTURE_TEXT = (
-    "# Transport fixture\n\ntransportfixture validates archived text over real processes."
+    "# Transport fixture\n\ntransportfixture validates archived text over real processes. 복내측전전두피질이"
 )
 FIXTURE_RESOURCE = "https://research.example/lecture-notes.pdf"
 DOCS_QUERY = {"query": "transportfixture", "root_url": "https://research.example/",
@@ -146,13 +146,19 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 21, "Expected twenty-one MCP tools")
+        require(len(names) == 22, "Expected twenty-two MCP tools")
         for tool in listed["tools"]:
+            if tool["name"] == "search_primary_sources":
+                require({"query", "language", "material_type", "sources"}
+                        <= set(tool["inputSchema"]["properties"]), "Primary-source filters missing")
             if tool["name"] in {"search_literature", "resolve_paper", "read_paper"}:
                 require("refresh" in tool["inputSchema"]["properties"],
                         "STDIO research metadata refresh parameter missing")
         hits = await rpc.tool("search_archive", {"query": "transportfixture"})
         require(hits[0]["url"] == FIXTURE_URL, "STDIO archive search failed")
+        compounds = await rpc.tool("search_archive", {"query": "전전두피질"})
+        require(compounds[0]["url"] == FIXTURE_URL and compounds[0]["match"] == "infix",
+                "STDIO Korean compound search failed")
         page = await rpc.tool("read_archive", {"url": FIXTURE_URL})
         require(page["markdown"] == FIXTURE_TEXT, "STDIO archive read failed")
         cached = await rpc.tool("scrape_url", {"url": FIXTURE_URL})
@@ -241,7 +247,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 21, "HTTP health tool count mismatch")
+            require(len(ready.json()["tools"]) == 22, "HTTP health tool count mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,
@@ -314,6 +320,10 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                 hits.structured_content["result"][0]["url"] == FIXTURE_URL,
                 "HTTP MCP archive search failed",
             )
+            compounds = await mcp.call_tool("search_archive", {"query": "전전두피질"})
+            compound_rows = compounds.structured_content["result"]
+            require(compound_rows[0]["url"] == FIXTURE_URL and compound_rows[0]["match"] == "infix",
+                    "HTTP MCP Korean compound search failed")
             page = await mcp.call_tool("read_archive", {"url": FIXTURE_URL})
             require(page.data["markdown"] == FIXTURE_TEXT, "HTTP MCP archive read failed")
             resources = await mcp.call_tool("discover_resources", {"url": FIXTURE_URL})

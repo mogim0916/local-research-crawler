@@ -74,6 +74,40 @@ def test_dry_run_creates_nothing(roots):
     assert all(not path.exists() for path in options.values())
 
 
+def test_owner_seed_install_changes_only_launch_arguments(roots):
+    bundle, options = roots
+    result = frozen.prepare_install(bundle, **options, archive_seed=True)
+    for index, row in enumerate(result["shortcuts"]):
+        assert ("--archive-seed" in row["arguments"]) is (index < 2)
+    assert list(options["workspace"].iterdir()) == []
+
+
+@pytest.mark.parametrize("first_seed,next_seed", [(False, True), (True, False), (True, True)])
+def test_verified_seed_designation_can_change_without_touching_workspace(roots, first_seed, next_seed):
+    bundle, options = roots
+    frozen.prepare_install(bundle, **options, archive_seed=first_seed)
+    sentinel = options["workspace"] / "preserved.txt"
+    sentinel.write_bytes(b"synthetic preserved workspace")
+    result = frozen.prepare_install(bundle, **options, archive_seed=next_seed)
+    for index, row in enumerate(result["shortcuts"]):
+        assert ("--archive-seed" in row["arguments"]) is (next_seed and index < 2)
+    assert sentinel.read_bytes() == b"synthetic preserved workspace"
+
+
+def test_seed_option_does_not_authorize_other_extra_arguments(roots):
+    bundle, options = roots
+    first = frozen.prepare_install(bundle, **options, archive_seed=True)
+    path = links(first)[0]
+    actual = frozen.winapi.load_shortcut(path)
+    actual.pop("icon_index")
+    actual["arguments"] += " --backend-port 12345"
+    frozen.winapi.save_shortcut(path, **actual)
+    before = {p: p.read_bytes() for p in links(first)}
+    with pytest.raises(ValueError, match="인자"):
+        frozen.prepare_install(bundle, **options, archive_seed=True)
+    assert all(p.read_bytes() == value for p, value in before.items())
+
+
 def test_repeat_and_installed_bundle_are_supported_without_data_changes(roots):
     bundle, options = roots
     first = frozen.prepare_install(bundle, **options)

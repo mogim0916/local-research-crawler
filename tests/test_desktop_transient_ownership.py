@@ -176,6 +176,7 @@ async def test_host_local_parse_unavailable_is_503_and_does_not_call_parser(tmp_
     gate.open()
     host = module.DesktopHost.__new__(module.DesktopHost)
     host.settings, host.folder = None, tmp_path
+    host.active_settings, host.archive_sync = None, None
     host.managed, host.connection_action = SimpleNamespace(gate=gate), None
     # Construction is harmless; admission must prevent actual invocation.
     invoked = []
@@ -237,6 +238,7 @@ async def test_host_periodic_verify_retains_transient_but_propagates_confirmed_l
 
 @pytest.mark.parametrize("failure", ["network", "5xx", "redirect", "html"])
 async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(tmp_path, monkeypatch, failure):
+    import sys
     from local_crawler.config import Settings
     from local_crawler.desktop import __main__ as launcher, connection, host, profile, tunnel, winapi
     from local_crawler.desktop.instance import InstanceLock
@@ -246,7 +248,12 @@ async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(t
     credentials = ConnectionSettings("https://synthetic.invalid", "s" * 40, "a" * 40,
                                      "tunnel_" + "b" * 32, "t" * 40)
     claim = ClaimState("a" * 32, "A" * 43)
-    store = SimpleNamespace(load_settings=lambda: credentials, prepare_claim=lambda: claim)
+    store = SimpleNamespace(load_settings=lambda: credentials, prepare_claim=lambda: claim,
+                            load_archive_credentials=lambda: None)
+    # Claim fails before the archive lifecycle can run; keep this test focused on
+    # transient authentication classification and the absence of a repair offer.
+    monkeypatch.setitem(sys.modules, "local_crawler.desktop.archive_sync",
+                        SimpleNamespace(ArchiveSync=lambda *a, **kw: object()))
     monkeypatch.setattr(connection, "managed_paths", lambda: (tmp_path / "private", tmp_path))
     monkeypatch.setattr(profile, "PrivateProfileStore", lambda path: store)
     monkeypatch.setattr(tunnel, "ManagedTunnel", lambda *args: None)
@@ -265,7 +272,7 @@ async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(t
         class ClaimOnlyHost:
             def __init__(self, *args, **kwargs):
                 self.managed = kwargs["managed"]
-                self.managed.factory = lambda *a: SharedOwnership(*a, client=client)
+                self.managed.factory = lambda *a, **kw: SharedOwnership(*a, client=client, **kw)
                 self.owned_service, self.sockets = None, []
 
             async def run(self):
@@ -282,6 +289,7 @@ async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(t
 
 @pytest.mark.parametrize("configured", [True, False])
 async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_path, monkeypatch, configured):
+    import sys
     from local_crawler.config import Settings
     from local_crawler.desktop import __main__ as launcher, connection, host, profile, setup_host, tunnel
     from local_crawler.desktop.instance import InstanceLock
@@ -290,7 +298,11 @@ async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_p
     credentials = SimpleNamespace(coordinator_service_token="s" * 40, coordinator_api_key="a" * 40,
                                   tunnel_api_key="t" * 40)
     saved = [credentials if configured else None]
-    store = SimpleNamespace(load_settings=lambda: saved[0])
+    store = SimpleNamespace(load_settings=lambda: saved[0], load_archive_credentials=lambda: None)
+    # This test never executes a backend or sync: it checks repair under the one
+    # fixed mutex, followed by normal host handoff with the saved credentials.
+    monkeypatch.setitem(sys.modules, "local_crawler.desktop.archive_sync",
+                        SimpleNamespace(ArchiveSync=lambda *a, **kw: object()))
     events = []
     monkeypatch.setattr(connection, "managed_paths", lambda: (tmp_path / "private", tmp_path))
     monkeypatch.setattr(profile, "PrivateProfileStore", lambda path: store)

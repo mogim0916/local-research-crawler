@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,6 +15,42 @@ from local_crawler.desktop.instance import InstanceLock, native_request
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.ownership import SharedOwnership
 from local_crawler.desktop.profile import ConnectionSettings, PrivateProfileStore, export_activation
+
+
+@pytest.fixture(autouse=True)
+def archive_lifecycle_double(monkeypatch):
+    """Keep these tests about setup/native/repair, not archive transfer semantics.
+
+    The real v2 ownership client, DPAPI, UI and backend remain in use. Separate
+    archive tests exercise actual publication and restoration. This double only
+    models an uninitialized library, with an explicit no-library release fence.
+    """
+    class ArchiveLifecycle:
+        def __init__(self, settings, folder, store, manager, connection, *, seed=False):
+            assert not seed
+            self.settings, self.manager = settings, manager
+            self.can_release = False
+
+        def status(self):
+            return {"state": "synthetic_uninitialized"}
+
+        async def prepare(self):
+            assert self.manager.confirmed and self.manager.library is None
+            return self.settings.db_path
+
+        async def mark_running(self):
+            assert self.manager.confirmed
+
+        def cancel(self):
+            pass
+
+        async def finish(self):
+            if self.manager.confirmed:
+                self.manager.set_archive_release(None, 0)
+                self.can_release = True
+
+    monkeypatch.setitem(sys.modules, "local_crawler.desktop.archive_sync",
+                        SimpleNamespace(ArchiveSync=ArchiveLifecycle))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="First-run integration uses real current-user Windows DPAPI")
@@ -28,6 +66,8 @@ async def test_import_start_duplicate_icon_stop_and_release_without_operational_
 
     def coordinator(request):
         action = request.url.path.rsplit("/", 1)[1]
+        assert request.url.path == ("/api/lock/verify" if action == "verify"
+                                    else "/api/v2/lock/" + action)
         assert request.headers["OAI-Sites-Authorization"] == "Bearer " + credentials.coordinator_service_token
         assert request.headers["Authorization"] == "Bearer " + credentials.coordinator_api_key
         data = json.loads(request.content)
@@ -39,16 +79,22 @@ async def test_import_start_duplicate_icon_stop_and_release_without_operational_
             assert data["generation"] == 7
         if action == "release":
             slot["owned"] = False
-        return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
-                                         "generation": 7, "automatic_takeover": False})
+        if action == "release":
+            assert data["key_id"] is None and data["known_revision"] == 0
+        response = {"status": "released" if action == "release" else "owned",
+                    "generation": 7, "automatic_takeover": False}
+        if action == "claim":
+            response["library"] = None
+        return httpx.Response(200, json=response)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(coordinator), trust_env=False)
     original_manager = managed.ManagedExecution
 
-    def make_manager(store, settings, label):
+    def make_manager(store, settings, label, *, archive_mode=False):
         assert store.load_claim() is None
-        return original_manager(store, settings, label,
-                                ownership_factory=lambda *a: SharedOwnership(*a, client=client))
+        assert archive_mode
+        return original_manager(store, settings, label, archive_mode=archive_mode,
+                                ownership_factory=lambda *a, **kw: SharedOwnership(*a, client=client, **kw))
 
     monkeypatch.setattr(managed, "ManagedExecution", make_manager)
 
@@ -165,13 +211,17 @@ async def test_failed_start_offers_gui_repair_then_reconfirms_same_device(tmp_pa
         if request.headers["OAI-Sites-Authorization"] != "Bearer " + corrected.coordinator_service_token:
             return httpx.Response(401, json={"error": "unauthorized"})
         proofs.append(body["proof"])
-        return httpx.Response(200, json={"status": "released" if action == "release" else "owned",
-                                         "generation": 8, "automatic_takeover": False})
+        response = {"status": "released" if action == "release" else "owned",
+                    "generation": 8, "automatic_takeover": False}
+        if action == "claim":
+            response["library"] = None
+        return httpx.Response(200, json=response)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(coordinator)) as client:
         original_manager = managed.ManagedExecution
-        monkeypatch.setattr(managed, "ManagedExecution", lambda store, settings, label:
-            original_manager(store, settings, label, ownership_factory=lambda *a: SharedOwnership(*a, client=client)))
+        monkeypatch.setattr(managed, "ManagedExecution", lambda store, settings, label, **kwargs:
+            original_manager(store, settings, label, **kwargs,
+                             ownership_factory=lambda *a, **kw: SharedOwnership(*a, client=client, **kw)))
 
         class NoServersHost:
             def __init__(self, *_args, **kwargs):
@@ -181,6 +231,7 @@ async def test_failed_start_offers_gui_repair_then_reconfirms_same_device(tmp_pa
             async def run(self):
                 try:
                     await self.managed.acquire()
+                    self.managed.set_archive_release(None, 0)
                 finally:
                     await self.managed.finish(quiesced=True)
 

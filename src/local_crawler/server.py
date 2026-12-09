@@ -31,7 +31,7 @@ from .desktop.identity import BackendIdentity, PROOF_PATH
 
 TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
-              "search_public_documents", "parse_document",
+              "search_public_documents", "search_primary_sources", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
               "export_citations", "explore_citations")
@@ -115,6 +115,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
                       "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
+                      "search_primary_sources for Library of Congress and Internet Archive books, manuscripts, maps and other "
+                      "candidate primary-source metadata (uneven language coverage, no automatic translation), "
                       "and search_filings for SEC company filings. Read chosen public documents with scrape_url. "
                       "Store obtained document text locally and use search_archive/read_archive for reuse. "
                       "Use list_sources for personalized study source candidates and discover_resources "
@@ -266,6 +268,16 @@ class PublicDocumentsInput(Input):
     query: str = Field(min_length=1, max_length=500)
     sources: list[Literal["worldbank", "federalregister"]] | None = Field(default=None, max_length=2)
     limit: int = Field(default=10, ge=1, le=20)
+    year_from: int | None = Field(default=None, ge=1000, le=2100)
+    year_to: int | None = Field(default=None, ge=1000, le=2100)
+
+
+class PrimarySourcesInput(Input):
+    query: str = Field(min_length=1, max_length=500)
+    sources: list[Literal["loc", "internetarchive"]] | None = Field(default=None, min_length=1, max_length=2)
+    limit: int = Field(default=10, ge=1, le=20)
+    language: str | None = Field(default=None, min_length=1, max_length=40)
+    material_type: str | None = Field(default=None, min_length=1, max_length=40)
     year_from: int | None = Field(default=None, ge=1000, le=2100)
     year_to: int | None = Field(default=None, ge=1000, le=2100)
 
@@ -442,6 +454,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     async def document(body: DocumentInput):
         return await service.parse_document(**body.model_dump())
 
+    @app.post("/api/primary-sources/search", operation_id="search_primary_sources")
+    async def primary_sources(body: PrimarySourcesInput):
+        return await service.search_primary_sources(**body.model_dump())
+
     @app.post("/api/archive/search", operation_id="search_archive")
     async def archive(body: ArchiveInput):
         return service.search_archive(**body.model_dump())
@@ -544,6 +560,14 @@ def main() -> None:
     public_documents.add_argument("--limit", type=int, default=10)
     public_documents.add_argument("--year-from", type=int)
     public_documents.add_argument("--year-to", type=int)
+    primary_sources = commands.add_parser("primary-sources", help="Find candidate primary-source metadata")
+    primary_sources.add_argument("query")
+    primary_sources.add_argument("--sources", nargs="+", choices=["loc", "internetarchive"])
+    primary_sources.add_argument("--limit", type=int, default=10)
+    primary_sources.add_argument("--language")
+    primary_sources.add_argument("--material-type")
+    primary_sources.add_argument("--year-from", type=int)
+    primary_sources.add_argument("--year-to", type=int)
     news = commands.add_parser("news")
     news.add_argument("query")
     news.add_argument("--limit", type=int, default=8)
@@ -640,6 +664,7 @@ def main() -> None:
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
                          "web": "search_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
+                         "primary-sources": "search_primary_sources",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",
                          "crawl": "crawl_docs", "sources": "list_sources", "resources": "discover_resources",
                          "monitor-news": "monitor_news", "news-outlets": "list_news_outlets",

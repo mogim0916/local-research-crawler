@@ -72,6 +72,51 @@ def _server_configurations(require, folder):
     return backend
 
 
+def _archive_configuration(require, folder):
+    """Exercise shipped archive modules with tiny authored bytes and no service."""
+    from ..archive import Archive
+    from ..archive_bundle import _normal
+    from ..archive_sync_bundle import build_library, restore_library
+    from ..fs_paths import path_for_io
+    from ..originals import OriginalStore
+    from .archive_sync import ArchiveSync
+    from .identity import project_fingerprint
+    from .library import LibraryStore
+    from .profile import export_activation, import_activation_profile, ConnectionSettings
+
+    # The synthetic capture name can exceed MAX_PATH under a version directory.
+    # Keep extended-path I/O for TemporaryDirectory's cleanup too.
+    with TemporaryDirectory(prefix="archive-", dir=path_for_io(folder)) as temporary:
+        root = _normal(temporary)
+        db = root / "archive.db"
+        archive = Archive(db)
+        raw = b"Synthetic original 1.25 NOT 12.5"
+        original = OriginalStore(db).save(raw, "pdf", url="https://example.invalid/selftest", fetched_at=1)
+        page = {"url": "https://example.invalid/selftest", "title": "Synthetic",
+                "markdown": "1.25 NOT 12.5", "engine": "synthetic", "original": original}
+        archive.save(page, fetched_at=1)
+        store = LibraryStore(root / "state", db, project_fingerprint(db))
+        _, output = store.new_job()
+        secret = "A" * 43  # Public synthetic key, never persisted in a user profile.
+        publication = build_library(db, output, secret, scratch_root=store.root / "scratch")
+        require(publication["changed"] and len(publication["packs"]) == 1, "archive_encrypted_snapshot")
+        _, target = store.new_version()
+        restore_library(publication["snapshot"]["path"], secret, target,
+                        {obj["object_id"]: obj["path"] for obj in publication["packs"]},
+                        scratch_root=store.root / "scratch")
+        restored = Archive(target / "archive.db").get(page["url"], 10**12)
+        require(restored is not None and restored["markdown"] == page["markdown"], "archive_database_restore")
+        require(OriginalStore(target / "archive.db").read(original) == raw, "archive_original_restore")
+        unchanged = build_library(db, output, secret, previous=publication["manifest"],
+                                  scratch_root=store.root / "scratch")
+        require(not unchanged["changed"] and not unchanged["packs"], "archive_unchanged_reuses_objects")
+        settings = ConnectionSettings("https://synthetic.example.invalid", "s" * 40, "a" * 40,
+                                      "tunnel_" + "b" * 32, "t" * 40)
+        imported = import_activation_profile(export_activation(settings, "synthetic-test-password",
+                                                               archive_secret=secret), "synthetic-test-password")
+        require(imported.archive_secret == secret and callable(ArchiveSync.prepare), "archive_v2_activation")
+
+
 def _run_self_test():
     checks, network = {}, []
     def require(condition, name):
@@ -110,7 +155,7 @@ def _run_self_test():
             require(bool(root.joinpath(name).read_bytes()), name)
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
-        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 21, "tool_catalogue")
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 22, "tool_catalogue")
         context = ssl.create_default_context(cafile=certifi.where())
         require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
                 "verified_tls_context")
@@ -141,6 +186,7 @@ def _run_self_test():
                                         "tunnel_" + "b" * 32, "t" * 40)
         require(import_activation(export_activation(connection, "synthetic-test-password"),
                                   "synthetic-test-password") == connection, "activation_crypto")
+        _archive_configuration(require, Path.cwd())
         if is_frozen():
             from .tunnel import bundled_runtime, verify_runtime
             require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")

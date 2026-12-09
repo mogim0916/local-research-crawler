@@ -103,13 +103,38 @@ class OwnershipMiddleware:
 
 
 class ManagedExecution:
-    def __init__(self, store, settings, label, *, ownership_factory=SharedOwnership):
+    def __init__(self, store, settings, label, *, ownership_factory=SharedOwnership, archive_mode=False):
+        if type(archive_mode) is not bool:
+            raise ValueError("공유 보관함 연결 모드를 확인하세요.")
         self.store, self.settings, self.label = store, settings, label
         self.factory = ownership_factory
+        self.archive_mode = archive_mode
         self.ownership = None
         self.gate = None
         self.state = None
         self.confirmed = False
+
+    @property
+    def library(self):
+        return self.ownership.library if self.ownership is not None else None
+
+    @property
+    def archive_release_ready(self):
+        return self.ownership is not None and self.ownership.archive_release_ready
+
+    def claim_context(self):
+        if not self.confirmed or self.ownership is None:
+            raise OwnershipLost("이 컴퓨터의 실행 권한을 확인할 수 없습니다.")
+        return self.ownership.claim_context()
+
+    def set_archive_release(self, key_id, known_revision):
+        if not self.confirmed or self.ownership is None:
+            raise OwnershipLost("이 컴퓨터의 실행 권한을 확인할 수 없습니다.")
+        self.ownership.set_archive_release(key_id, known_revision)
+
+    def clear_archive_release(self):
+        if self.ownership is not None:
+            self.ownership.clear_archive_release()
 
     async def acquire(self):
         if self.ownership is not None:
@@ -120,7 +145,8 @@ class ManagedExecution:
             self.label += "-" + self.state.owner_id[:4]
         self.ownership = self.factory(
             self.settings.coordinator_origin, self.settings.coordinator_service_token,
-            self.settings.coordinator_api_key, self.state.owner_id, self.state.proof, self.label)
+            self.settings.coordinator_api_key, self.state.owner_id, self.state.proof, self.label,
+            **({"archive_mode": True} if self.archive_mode else {}))
         self.gate = AdmissionGate(self.ownership)
         result = await self.ownership.claim()
         self.confirmed = True
@@ -142,6 +168,8 @@ class ManagedExecution:
         self.block()
         try:
             if not self.confirmed or quiesced is not True:
+                return False
+            if self.archive_mode and not self.archive_release_ready:
                 return False
             if self.gate and not await self.gate.drained():
                 return False
