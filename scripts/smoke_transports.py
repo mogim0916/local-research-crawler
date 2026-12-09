@@ -412,8 +412,8 @@ async def run() -> dict:
         for key, value in os.environ.items()
         if not key.startswith("CRAWLER_") and key not in {
             "MCP_BEARER_TOKEN", "SEARXNG_URL", "OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY",
-            "KCI_API_KEY", "SPRINGER_NATURE_API_KEY", "CORE_API_KEY", "SCHOLARLY_CONTACT_EMAIL",
-            "SEC_CONTACT_EMAIL",
+            "KCI_API_KEY", "SPRINGER_NATURE_API_KEY", "CORE_API_KEY", "OPENAI_API_KEY",
+            "SCHOLARLY_CONTACT_EMAIL", "SEC_CONTACT_EMAIL",
         }
     }
     token = secrets.token_urlsafe(48)

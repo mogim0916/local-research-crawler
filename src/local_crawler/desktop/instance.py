@@ -21,7 +21,7 @@ def process_created(pid: int) -> str | None:
         from .winapi import process_created as windows_created
         return windows_created(pid)
     try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
         return None if fields[0] in {"Z", "X"} else fields[19]
     except (OSError, IndexError):
         return None

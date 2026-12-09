@@ -574,6 +574,22 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     return [item[1] for item in ordered], summary
 
 
+def has_active_candidate_exclusion(row, plan) -> bool:
+    """Return True when unread candidate metadata contains an active excluded term."""
+    if not getattr(plan, "exclude_terms", None):
+        return False
+    title = str(row.get("title", ""))[:1000]
+    snippet = str(row.get("snippet") or row.get("description") or "")[:2000]
+    try:
+        path = unquote(urlsplit(str(row.get("url", ""))).path)[:1000]
+    except ValueError:
+        path = ""
+    text = title + "\n" + snippet + "\n" + path
+    view = _polarity_view(text)
+    active, _ = _exclusions(text, plan, view)
+    return bool(active)
+
+
 def select_candidates_for_read(candidates, max_pages):
     """Share the existing read slots between provider order and intent leads.
 

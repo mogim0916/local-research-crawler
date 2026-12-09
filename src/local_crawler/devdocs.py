@@ -465,7 +465,24 @@ def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return blocks
 
 
-def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None):
+def _leading_paragraph_span(text: str, section: Section, maximum: int) -> tuple[int, int]:
+    if section.end - section.start <= maximum:
+        return section.start, section.end
+    blocks = _blocks(text, section.start, section.end)
+    if blocks and blocks[0][1] - section.start <= maximum:
+        start = section.start
+        end = blocks[0][1]
+        for _, right in blocks[1:]:
+            if right - start <= maximum:
+                end = right
+            else:
+                break
+        return start, end
+    return section.start, min(section.end, section.start + maximum)
+
+
+def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
+             allow_unmatched: bool = False):
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
     if exclusions:
@@ -485,10 +502,16 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
         spans = []
         for left, right in clean:
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
-            span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan)
+            span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan, allow_unmatched=allow_unmatched)
             if span and terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0]):
                 spans.append(span)
-        return max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary, plan=plan)[0])), default=None)
+        best_span = max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary, plan=plan)[0])), default=None)
+        if best_span is not None or not allow_unmatched or not clean:
+            return best_span
+        first_left, first_right = clean[0]
+        return _leading_paragraph_span(
+            text, Section(first_left, first_right, section.heading_path, text[first_left:first_right], 0, 0), maximum
+        )
     if section.end - section.start <= maximum:
         return section.start, section.end
     blocks = _blocks(text, section.start, section.end)
@@ -503,10 +526,14 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
             if found is not None:
                 left += max(0, found - maximum // 4)
                 return left, min(right, left + maximum)
+        if allow_unmatched:
+            return _leading_paragraph_span(text, section, maximum)
         return None
     start, end = max(eligible, key=lambda span: (len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0])),
                                                -(span[0] - section.start)))
     if not terms.intersection(_matching_tokens(text[start:end], terms, auxiliary, plan=plan)[0]):
+        if allow_unmatched:
+            return _leading_paragraph_span(text, section, maximum)
         return None
     for left, right in reversed(blocks):
         if right == start and end - left <= maximum:
@@ -1197,7 +1224,8 @@ class DevDocs:
             if expired():
                 break
             score, matched = 0.0, sorted(terms & set(counts))
-            if admission_alias and not relevant_terms.intersection(matched):
+            is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
+            if admission_alias and not relevant_terms.intersection(matched) and not is_decision_rescued:
                 continue
             length = sum(counts.values())
             headings = _matching_tokens(" ".join(section.heading_path), terms, auxiliary, plan=plan)[0]
@@ -1217,6 +1245,9 @@ class DevDocs:
                 score = (score * alignment["score_multiplier"] + alignment["score_bonus"]
                          + min(3.0, document_context[page["url"]]["score"] * .25))
                 scored.append((score, page, section, matched, excluded, alignment["level"]))
+            elif is_decision_rescued and len(section.index_text.strip()) >= 40:
+                base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
+                scored.append((base_score, page, section, matched, excluded, "medium"))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
         # First give up to two passages per source a chance; fill remaining
@@ -1230,15 +1261,18 @@ class DevDocs:
         for score, page, section, matched, excluded, section_level in first + overflow:
             if expired():
                 break
+            is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
             verified_first = (
                 page["url"] not in seen_section_urls
                 and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
                 and section_level in {"strong", "medium"}
             )
-            if score < max(.1, best * (.15 if verified_first else .25)) or len(sections) >= max_sections:
+            allow_rescued_floor = is_decision_rescued and page["url"] not in seen_section_urls and score >= .1
+            if (score < max(.1, best * (.15 if verified_first else .25)) and not allow_rescued_floor) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
-            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary, plan=plan)
+            span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary,
+                            plan=plan, allow_unmatched=is_decision_rescued)
             if span is None:
                 warnings.append("oversized_protected_block")
                 if continuation is None:
@@ -1258,13 +1292,19 @@ class DevDocs:
             excerpt_alignment = section_alignment(text, section.heading_path, plan,
                 document_context[page["url"]], token_count=len(_TOKEN.findall(text)),
                 protected=bool(codes or tables))
-            if enforce_alignment and not excerpt_alignment["eligible"]:
-                continue
-            if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary, plan=plan)[0]):
-                continue
-            if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
-                                                              _excluded_ranges(page["markdown"])), terms, auxiliary, plan=plan)[0]):
-                continue
+            if is_decision_rescued:
+                if enforce_alignment and not excerpt_alignment["eligible"] and (
+                    excerpt_alignment["matched_terms"] or excerpt_alignment["denied_only_terms"]
+                ):
+                    continue
+            else:
+                if enforce_alignment and not excerpt_alignment["eligible"]:
+                    continue
+                if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary, plan=plan)[0]):
+                    continue
+                if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
+                                                                  _excluded_ranges(page["markdown"])), terms, auxiliary, plan=plan)[0]):
+                    continue
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
             meta.pop("attempted_urls", None)
@@ -1278,7 +1318,8 @@ class DevDocs:
             sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [section.start, section.end],
                 "score": round(score, 4), "matched_terms": matched, "excluded_regions": excluded,
-                "intent_alignment": {"level": excerpt_alignment["level"],
+                "intent_alignment": {"level": ("medium" if is_decision_rescued and not excerpt_alignment["matched_terms"]
+                                               else excerpt_alignment["level"]),
                                      "document_level": document_context[page["url"]]["level"]},
                 "code_count": codes,
                 "table_count": tables,

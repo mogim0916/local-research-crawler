@@ -185,3 +185,131 @@ def test_scale_eval_cli_filters_and_utf8_output(tmp_path):
     assert all(value == 0 for value in payload["invariants"].values())
     assert payload["overall"]["section_recall"] == 1.0
     assert payload["overall"]["off_sense_intrusion_rate"] == 0.0
+
+
+V2_SPEC_PATH = ROOT / "docs/benchmarks/universal-intent-scale-v2/spec.json"
+EXPECTED_V2_STRATA = {
+    **EXPECTED_STRATA,
+    "complete_multi_concept": 20,
+    "ambiguous_bare": 12,
+    "korean_boundaries_and_particles": 14,
+    "spaced_short_hangul_and_denials": 12,
+    "corroborated_and_paragraph_recall": 12,
+    "sparse_and_candidate_selection": 7,
+    "multi_provider_fusion": 7,
+    "paraphrase_and_synonym_recall": 30,
+    "cross_lingual_retrieval": 25,
+    "four_concept_and_homonym_traps": 30,
+    "subtle_negation_and_contrast": 25,
+}
+
+
+def test_scale_v2_spec_schema_integrity():
+    spec = json.loads(V2_SPEC_PATH.read_text(encoding="utf-8"))
+    assert spec["name"] == "universal-intent-scale-v2"
+    assert spec["benchmark_kind"] == "synthetic_offline_development_scale_v2"
+    assert spec["blind"] is False
+    assert spec["semantic_truth_certification"] is False
+    assert spec["query_count"] == 200
+    assert spec["document_count"] == 800
+    assert spec["host_hint_query_count"] >= 40
+
+    queries = spec["queries"]
+    assert len(queries) == 200
+    assert len({q["id"] for q in queries}) == 200
+    assert sum(1 for q in queries if "host_hint_args" in q) == spec["host_hint_query_count"]
+
+    genre_counts = Counter(q["genre"] for q in queries)
+    stratum_counts = Counter(q["stratum"] for q in queries)
+    assert len(genre_counts) == 8 and all(count == 25 for count in genre_counts.values())
+    assert dict(stratum_counts) == EXPECTED_V2_STRATA
+    assert spec["genres"] == dict(genre_counts)
+    assert spec["strata"] == EXPECTED_V2_STRATA
+
+    all_urls = []
+    all_bodies = []
+    for q in queries:
+        assert isinstance(q["query"], str) and q["query"].strip()
+        assert isinstance(q["default_args"], dict)
+        candidates = q["candidates"]
+        assert len(candidates) == 4
+        assert len({c["url"] for c in candidates}) == 4
+        for cand in candidates:
+            assert cand["label"] in VALID_LABELS
+            assert isinstance(cand["title"], str) and cand["title"].strip()
+            all_urls.append(cand["url"])
+            all_bodies.append(cand.get("markdown") or json.dumps(cand.get("json_record"), sort_keys=True))
+    assert len(all_urls) == 800
+    assert len(set(all_urls)) == 800
+    assert len(set(all_bodies)) == 800
+
+
+def test_scale_v2_cli_stratum_offline(tmp_path):
+    out_file = tmp_path / "v2-cross-lingual.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(SCRIPT_PATH),
+            "--spec",
+            str(V2_SPEC_PATH),
+            "--stratum",
+            "cross_lingual_retrieval",
+            "--out",
+            str(out_file),
+            "--quiet",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "[universal-intent-scale-v2]" in proc.stdout
+    payload = json.loads(out_file.read_text(encoding="utf-8"))
+    assert payload["overall"]["queries_evaluated"] >= 25
+    assert all(value == 0 for value in payload["invariants"].values())
+    assert "decision_api" not in payload
+
+
+async def test_scale_v2_harness_decisions_api_telemetry_and_network_guard(tmp_path):
+    import httpx
+
+    harness = _load_eval_module()
+
+    def mock_decisions(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        answers = []
+        for q in body["questions"]:
+            if q["type"] == "score":
+                answers.append({"type": "score", "name": q["name"], "score": 2.6, "confidence": 0.9})
+            elif q["type"] == "choice":
+                answers.append({"type": "choice", "name": q["name"], "choice": "same_sense_relevant", "confidence": 0.9})
+            elif q["type"] == "predicate":
+                answers.append({"type": "predicate", "name": q["name"], "probability": 0.9})
+        return httpx.Response(
+            200,
+            json={
+                "answers": answers,
+                "usage": {"input_tokens": 500, "input_tokens_details": {"cached_tokens": 200}},
+            },
+        )
+
+    report = await harness.run_evaluation(
+        spec_path=V2_SPEC_PATH,
+        stratum="multi_provider_fusion",
+        decisions_api=True,
+        concurrency=2,
+        max_cost_usd=1.0,
+        decision_transport=mock_decisions,
+    )
+    assert all(value == 0 for value in report["invariants"].values())
+    dapi = report["decision_api"]
+    assert dapi["enabled"] is True
+    assert dapi["total_calls"] > 0
+    assert dapi["total_input_tokens"] > 0
+    assert dapi["total_cached_tokens"] > 0
+    assert dapi["estimated_cost_usd"] > 0
+    assert dapi["cost_circuit_breaker_tripped"] is False
+

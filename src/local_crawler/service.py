@@ -56,6 +56,7 @@ from .sources import list_sources
 from .review_registry import annotate_reviewed_page
 from .response_projection import project_archive_response
 from .ranking import compact_result
+from .decision_rerank import DecisionReranker
 
 ResearchWebSource = Literal["web", "primary_sources", "met"]
 QueryEntityType = Literal["any", "film_tv", "game", "book_comics", "music", "art_heritage",
@@ -610,7 +611,7 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
 
 class CrawlerService:
     def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
-                 browser_driver_factory=None):
+                 browser_driver_factory=None, decision_transport=None):
         self.settings = settings
         self.allow_local_files = allow_local_files
         self.archive = Archive(settings.db_path)
@@ -647,6 +648,7 @@ class CrawlerService:
             document_semaphore=self._document_sem,
             save_original=self._save_devdocs_original)
         self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
+        self.decision_reranker = DecisionReranker(settings, transport=decision_transport)
 
     def _save_devdocs_original(self, response, suffix, requested_url=None):
         return self.originals.save(
@@ -779,7 +781,10 @@ class CrawlerService:
             try:
                 await self.browser.aclose()
             finally:
-                await self.fetcher.aclose()
+                try:
+                    await self.decision_reranker.aclose()
+                finally:
+                    await self.fetcher.aclose()
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,

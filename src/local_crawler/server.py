@@ -767,6 +767,8 @@ def main() -> None:
                       "browser": browser_status(settings),
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),
                       "sec_contact_configured": bool(settings.sec_contact_email),
+                      "decisions_api_enabled": settings.decisions_api,
+                      "openai_key_configured": bool(settings.openai_api_key),
                       "ui_port": settings.ui_port, "app_mcp": settings.app_mcp,
                       "keep_originals": settings.keep_originals,
                       "originals": OriginalStore(settings.db_path,

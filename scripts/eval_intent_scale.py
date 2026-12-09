@@ -1,21 +1,23 @@
-"""Offline multi-genre intent scale evaluation harness (60 queries / 240 docs).
+"""Offline / opt-in-Decisions multi-genre intent scale evaluation harness.
 
-Runs strictly offline using NetworkGuard against local synthetic fixtures and
-isolated temporary SQLite archives. Designed to run identically across commits
-via ``--src-dir`` (e.g. R6 3749614 vs R7 9a863ee) without conflating verified
-``sections`` with ``unverified_excerpts``.
+Runs strictly offline by default using NetworkGuard against local synthetic
+fixtures and isolated temporary SQLite archives. When ``--decisions-api`` is
+passed, allows ONLY ``api.openai.com`` (plus configured proxy host if set)
+through NetworkGuard while blocking all web hosts.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 import contextvars
 import copy
 from datetime import datetime, timezone
 import hashlib
 from html import escape as html_escape
 import json
+import math
+import os
 from pathlib import Path
 import platform
 import socket
@@ -30,7 +32,12 @@ CAPTURES: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
     "scale_eval_captures",
     default=None,
 )
+MOCK_PROVIDERS: contextvars.ContextVar[dict[str, list[dict]] | None] = contextvars.ContextVar(
+    "scale_eval_mock_providers",
+    default=None,
+)
 SECONDARY_ENGINES = frozenset(("met", "loc", "internetarchive"))
+PROXY_ENV_KEYS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
 
 
 def sha256_bytes(raw: bytes) -> str:
@@ -74,29 +81,86 @@ def source_identity(pkg_dir: Path) -> dict:
     }
 
 
+def _configured_proxy_hosts() -> set[str]:
+    hosts: set[str] = set()
+    for key in PROXY_ENV_KEYS:
+        raw = os.environ.get(key, "").strip()
+        if not raw:
+            continue
+        parsed = urlsplit(raw if "://" in raw else f"http://{raw}")
+        if parsed.hostname:
+            hosts.add(parsed.hostname.lower())
+    return hosts
+
+
 class NetworkGuard:
-    def __init__(self) -> None:
+    def __init__(self, *, allowed_hosts: set[str] | None = None) -> None:
         self.attempts: list[dict] = []
         self._originals: list[tuple[object, str, object]] = []
+        self._allowed_hosts = {h.lower() for h in (allowed_hosts or set()) if h}
+        self._allowed_ips: set[str] = set()
+        if self._allowed_hosts & {"127.0.0.1", "localhost"}:
+            self._allowed_ips.update({"127.0.0.1", "::1"})
+
+    def _is_allowed_host(self, host: object) -> bool:
+        if isinstance(host, bytes):
+            host = host.decode("ascii", errors="ignore")
+        if not isinstance(host, str) or not host:
+            return False
+        norm = host.lower().strip("[]")
+        return norm in self._allowed_hosts or norm in self._allowed_ips
 
     def __enter__(self) -> NetworkGuard:
-        def denied(*args, **kwargs):
+        orig_getaddrinfo = socket.getaddrinfo
+        orig_create_connection = socket.create_connection
+        orig_connect = socket.socket.connect
+        orig_connect_ex = socket.socket.connect_ex
+
+        def record_denied(op: str, arg: object) -> None:
             self.attempts.append(
                 {
-                    "operation": "socket_or_DNS",
-                    "argument_type": type(args[0]).__name__ if args else None,
+                    "operation": op,
+                    "argument_type": type(arg).__name__ if arg is not None else None,
                 }
             )
-            raise RuntimeError("Offline evaluation prohibits network access")
+            raise RuntimeError("Offline evaluation prohibits arbitrary network access")
 
-        for owner, name in (
-            (socket, "create_connection"),
-            (socket, "getaddrinfo"),
-            (socket.socket, "connect"),
-            (socket.socket, "connect_ex"),
+        def guarded_getaddrinfo(host, port, *args, **kwargs):
+            if self._is_allowed_host(host):
+                res = orig_getaddrinfo(host, port, *args, **kwargs)
+                for row in res:
+                    sockaddr = row[4]
+                    if isinstance(sockaddr, tuple) and sockaddr:
+                        self._allowed_ips.add(str(sockaddr[0]).lower())
+                return res
+            record_denied("getaddrinfo", host)
+
+        def guarded_create_connection(address, *args, **kwargs):
+            host = address[0] if isinstance(address, tuple) and address else None
+            if self._is_allowed_host(host):
+                return orig_create_connection(address, *args, **kwargs)
+            record_denied("create_connection", address)
+
+        def guarded_connect(sock, address):
+            host = address[0] if isinstance(address, tuple) and address else None
+            if self._is_allowed_host(host):
+                return orig_connect(sock, address)
+            record_denied("socket.connect", address)
+
+        def guarded_connect_ex(sock, address):
+            host = address[0] if isinstance(address, tuple) and address else None
+            if self._is_allowed_host(host):
+                return orig_connect_ex(sock, address)
+            record_denied("socket.connect_ex", address)
+
+        for owner, name, replacement in (
+            (socket, "create_connection", guarded_create_connection),
+            (socket, "getaddrinfo", guarded_getaddrinfo),
+            (socket.socket, "connect", guarded_connect),
+            (socket.socket, "connect_ex", guarded_connect_ex),
         ):
             self._originals.append((owner, name, getattr(owner, name)))
-            setattr(owner, name, denied)
+            setattr(owner, name, replacement)
         return self
 
     def __exit__(self, *_args) -> None:
@@ -225,11 +289,18 @@ def accumulate(bucket: dict, case_metrics: dict) -> None:
         bucket[key] += case_metrics[key]
 
 
-async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> dict:
+async def evaluate_case(
+    query_spec: dict,
+    condition: str,
+    call_args: dict,
+    *,
+    decisions_api: bool = False,
+    decisions_model: str = "gpt-6-luna",
+    openai_api_key: str = "",
+    decisions_base_url: str = "https://api.openai.com/v1",
+    decision_transport=None,
+) -> dict:
     from local_crawler.config import Settings
-    from local_crawler.heritage_api import MetCollection
-    from local_crawler.primary_archive import InternetArchive
-    from local_crawler.primary_sources import LibraryOfCongress
     from local_crawler.service import CrawlerService
 
     candidates = query_spec["candidates"]
@@ -239,10 +310,24 @@ async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> di
 
     with tempfile.TemporaryDirectory(prefix="lrc-scale-") as tmp_dir:
         folder = Path(tmp_dir)
+        settings_kwargs: dict = {
+            "db_path": folder / "isolated.db",
+            "document_root": folder / "inbox",
+            "app_mcp": "off",
+            "browser": False,
+        }
+        if decisions_api:
+            settings_kwargs.update(
+                decisions_api=True,
+                decisions_model=decisions_model,
+                openai_api_key=openai_api_key,
+                decisions_base_url=decisions_base_url,
+            )
         service = CrawlerService(
-            Settings(db_path=folder / "isolated.db", document_root=folder / "inbox", app_mcp="off", browser=False),
+            Settings(**settings_kwargs),
             fetcher=fetcher,
             allow_local_files=False,
+            decision_transport=decision_transport,
         )
 
         web_rows = [
@@ -286,22 +371,8 @@ async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> di
         async def web_search(query: str, **_kwargs) -> dict:
             return {"status": "ok", "effective_query": query, "results": copy.deepcopy(web_rows)}
 
-        async def met_search(_self, _query: str, **_kwargs) -> dict:
-            return {"status": "ok", "results": copy.deepcopy(met_rows)}
-
-        async def loc_search(_self, _query: str, **_kwargs) -> dict:
-            return {"status": "ok", "results": copy.deepcopy(loc_rows)}
-
-        async def ia_search(_self, _query: str, **_kwargs) -> dict:
-            return {"status": "ok", "results": copy.deepcopy(ia_rows)}
-
         service.discovery.search = web_search
-        orig_met = MetCollection.search
-        orig_loc = LibraryOfCongress.search
-        orig_ia = InternetArchive.search
-        MetCollection.search = met_search
-        LibraryOfCongress.search = loc_search
-        InternetArchive.search = ia_search
+        prov_token = MOCK_PROVIDERS.set({"met": met_rows, "loc": loc_rows, "internetarchive": ia_rows})
 
         try:
             kwargs = {
@@ -316,9 +387,7 @@ async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> di
             with sqlite3.connect(service.settings.db_path) as conn:
                 archived_urls = {row[0] for row in conn.execute("SELECT url FROM archive_pages").fetchall()}
         finally:
-            MetCollection.search = orig_met
-            LibraryOfCongress.search = orig_loc
-            InternetArchive.search = orig_ia
+            MOCK_PROVIDERS.reset(prov_token)
             CAPTURES.reset(token)
             await service.aclose()
 
@@ -408,7 +477,7 @@ async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> di
         "archive_truthfulness_errors": archive_truthfulness_errors,
         "hard_constraint_leak_errors": hard_constraint_leak_errors,
     }
-    return {
+    out_case = {
         "id": query_spec["id"],
         "genre": query_spec["genre"],
         "stratum": query_spec["stratum"],
@@ -421,6 +490,23 @@ async def evaluate_case(query_spec: dict, condition: str, call_args: dict) -> di
         "read_urls": sorted(read_urls),
         "archived_urls": sorted(archived_urls),
     }
+    if "decision_api" in result:
+        out_case["decision_api"] = result["decision_api"]
+    return out_case
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 2)
+    idx = (len(sorted_vals) - 1) * pct
+    lo = math.floor(idx)
+    hi = math.ceil(idx)
+    if lo == hi:
+        return round(sorted_vals[lo], 2)
+    frac = idx - lo
+    return round(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac, 2)
 
 
 async def run_evaluation(
@@ -429,7 +515,17 @@ async def run_evaluation(
     src_dir: Path | None = None,
     genre: str | None = None,
     stratum: str | None = None,
+    decisions_api: bool = False,
+    decisions_model: str = "gpt-6-luna",
+    concurrency: int = 4,
+    max_cost_usd: float = 2.0,
+    decision_transport=None,
 ) -> dict:
+    if not 1 <= concurrency <= 8:
+        raise ValueError("concurrency must be between 1 and 8.")
+    if max_cost_usd <= 0:
+        raise ValueError("max_cost_usd must be positive.")
+
     if src_dir is not None:
         resolved_src = str(src_dir.resolve())
         if resolved_src not in sys.path:
@@ -442,6 +538,20 @@ async def run_evaluation(
     import local_crawler
     from local_crawler.devdocs import DevDocs
 
+    openai_api_key = ""
+    decisions_base_url = "https://api.openai.com/v1"
+    if decisions_api:
+        from local_crawler.config import Settings
+
+        env_settings = Settings.from_env()
+        openai_api_key = env_settings.openai_api_key or os.getenv("OPENAI_API_KEY", "").strip()
+        decisions_base_url = env_settings.decisions_base_url
+        if not openai_api_key:
+            if decision_transport is not None:
+                openai_api_key = "sk-mock-eval"
+            else:
+                raise ValueError("--decisions-api requires OPENAI_API_KEY to be configured.")
+
     pkg_dir = Path(local_crawler.__file__).resolve().parent
     src_id = source_identity(pkg_dir)
     spec = read_json(spec_path)
@@ -453,7 +563,14 @@ async def run_evaluation(
     if stratum:
         queries = [q for q in queries if q["stratum"] == stratum]
 
+    from local_crawler.heritage_api import MetCollection
+    from local_crawler.primary_archive import InternetArchive
+    from local_crawler.primary_sources import LibraryOfCongress
+
     original_page = DevDocs._page
+    original_met = MetCollection.search
+    original_loc = LibraryOfCongress.search
+    original_ia = InternetArchive.search
 
     async def observed_page(instance, *values, **options):
         result = await original_page(instance, *values, **options)
@@ -461,6 +578,18 @@ async def run_evaluation(
         if current is not None:
             current.append(copy.deepcopy(result[0]))
         return result
+
+    async def mocked_met(_self, _query: str, **_kwargs) -> dict:
+        rows = (MOCK_PROVIDERS.get() or {}).get("met", [])
+        return {"status": "ok", "results": copy.deepcopy(rows)}
+
+    async def mocked_loc(_self, _query: str, **_kwargs) -> dict:
+        rows = (MOCK_PROVIDERS.get() or {}).get("loc", [])
+        return {"status": "ok", "results": copy.deepcopy(rows)}
+
+    async def mocked_ia(_self, _query: str, **_kwargs) -> dict:
+        rows = (MOCK_PROVIDERS.get() or {}).get("internetarchive", [])
+        return {"status": "ok", "results": copy.deepcopy(rows)}
 
     overall = empty_bucket()
     by_condition: dict[str, dict] = defaultdict(empty_bucket)
@@ -470,25 +599,78 @@ async def run_evaluation(
     by_condition_stratum: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(empty_bucket))
     case_records: list[dict] = []
 
+    allowed_hosts: set[str] | None = None
+    if decisions_api:
+        base_host = (urlsplit(decisions_base_url).hostname or "").lower()
+        allowed_hosts = {"api.openai.com", *_configured_proxy_hosts()}
+        if base_host in {"127.0.0.1", "localhost"}:
+            allowed_hosts.add(base_host)
+
+    eval_tasks_spec = []
+    for q in queries:
+        conditions = [("default", q["default_args"])]
+        if "host_hint_args" in q:
+            conditions.append(("host_hint", q["host_hint_args"]))
+        for cond, call_args in conditions:
+            eval_tasks_spec.append((q, cond, call_args))
+
+    total_cost_usd = 0.0
+    cost_breaker_tripped = False
+
     DevDocs._page = observed_page
+    MetCollection.search = mocked_met
+    LibraryOfCongress.search = mocked_loc
+    InternetArchive.search = mocked_ia
     try:
-        with NetworkGuard() as guard:
-            for q in queries:
-                conditions = [("default", q["default_args"])]
-                if "host_hint_args" in q:
-                    conditions.append(("host_hint", q["host_hint_args"]))
-                for cond, call_args in conditions:
+        with NetworkGuard(allowed_hosts=allowed_hosts) as guard:
+            if not decisions_api:
+                for q, cond, call_args in eval_tasks_spec:
                     case = await evaluate_case(q, cond, call_args)
                     case_records.append(case)
-                    m = case["metrics"]
-                    accumulate(overall, m)
-                    accumulate(by_condition[cond], m)
-                    accumulate(by_genre[q["genre"]], m)
-                    accumulate(by_stratum[q["stratum"]], m)
-                    accumulate(by_condition_genre[cond][q["genre"]], m)
-                    accumulate(by_condition_stratum[cond][q["stratum"]], m)
+            else:
+                sem = asyncio.Semaphore(concurrency)
+                ordered_results: list[dict | None] = [None] * len(eval_tasks_spec)
+
+                async def run_one(idx: int, q: dict, cond: str, call_args: dict) -> None:
+                    nonlocal total_cost_usd, cost_breaker_tripped
+                    async with sem:
+                        if cost_breaker_tripped:
+                            return
+                        case = await evaluate_case(
+                            q,
+                            cond,
+                            call_args,
+                            decisions_api=True,
+                            decisions_model=decisions_model,
+                            openai_api_key=openai_api_key,
+                            decisions_base_url=decisions_base_url,
+                            decision_transport=decision_transport,
+                        )
+                        ordered_results[idx] = case
+                        dtrace = case.get("decision_api") or {}
+                        total_cost_usd += float(dtrace.get("estimated_cost_usd") or 0.0)
+                        if total_cost_usd >= max_cost_usd:
+                            cost_breaker_tripped = True
+
+                await asyncio.gather(*(
+                    run_one(idx, q, cond, call_args)
+                    for idx, (q, cond, call_args) in enumerate(eval_tasks_spec)
+                ))
+                case_records = [row for row in ordered_results if row is not None]
     finally:
         DevDocs._page = original_page
+        MetCollection.search = original_met
+        LibraryOfCongress.search = original_loc
+        InternetArchive.search = original_ia
+
+    for case in case_records:
+        m = case["metrics"]
+        accumulate(overall, m)
+        accumulate(by_condition[case["condition"]], m)
+        accumulate(by_genre[case["genre"]], m)
+        accumulate(by_stratum[case["stratum"]], m)
+        accumulate(by_condition_genre[case["condition"]][case["genre"]], m)
+        accumulate(by_condition_stratum[case["condition"]][case["stratum"]], m)
 
     network_attempts = len(guard.attempts)
     invariants = {
@@ -498,7 +680,7 @@ async def run_evaluation(
         "archive_truthfulness_errors": overall["archive_truthfulness_errors"],
         "hard_constraint_leak_errors": overall["hard_constraint_leak_errors"],
     }
-    return {
+    report = {
         "benchmark": spec.get("name", "universal-intent-scale-v1"),
         "benchmark_kind": spec.get("benchmark_kind", "synthetic_offline_development_scale"),
         "blind": bool(spec.get("blind", False)),
@@ -531,6 +713,38 @@ async def run_evaluation(
         },
         "cases": case_records,
     }
+    if decisions_api:
+        latencies = sorted(
+            float(c["decision_api"]["latency_ms"])
+            for c in case_records
+            if c.get("decision_api", {}).get("calls", 0) > 0
+        )
+        fallback_counts: Counter[str] = Counter()
+        fallback_cases = 0
+        for c in case_records:
+            reasons = c.get("decision_api", {}).get("fallback_reasons") or []
+            if reasons:
+                fallback_cases += 1
+                fallback_counts.update(reasons)
+        report["decision_api"] = {
+            "enabled": True,
+            "model": decisions_model,
+            "concurrency": concurrency,
+            "max_cost_usd": max_cost_usd,
+            "cost_circuit_breaker_tripped": cost_breaker_tripped,
+            "total_calls": sum(int(c.get("decision_api", {}).get("calls") or 0) for c in case_records),
+            "total_input_tokens": sum(int(c.get("decision_api", {}).get("input_tokens") or 0) for c in case_records),
+            "total_cached_tokens": sum(int(c.get("decision_api", {}).get("cached_tokens") or 0) for c in case_records),
+            "estimated_cost_usd": round(
+                sum(float(c.get("decision_api", {}).get("estimated_cost_usd") or 0.0) for c in case_records), 6
+            ),
+            "p50_latency_ms": _percentile(latencies, 0.50),
+            "p95_latency_ms": _percentile(latencies, 0.95),
+            "refusals": sum(int(c.get("decision_api", {}).get("refusals") or 0) for c in case_records),
+            "fallbacks": fallback_cases,
+            "fallback_reason_counts": dict(sorted(fallback_counts.items())),
+        }
+    return report
 
 
 def _print_summary(report: dict, *, quiet: bool = False) -> None:
@@ -546,6 +760,8 @@ def _print_summary(report: dict, *, quiet: bool = False) -> None:
         f"mp_secondary={ov['multi_provider_secondary_read']}/{ov['multi_provider_queries']}"
     )
     print(f"Invariants: {json.dumps(inv, ensure_ascii=False)}")
+    if "decision_api" in report:
+        print(f"Decision API: {json.dumps(report['decision_api'], ensure_ascii=False)}")
     if quiet:
         return
     print("\nBy Condition:")
@@ -584,6 +800,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--src-dir", type=Path, default=None)
     parser.add_argument("--genre", type=str, default=None)
     parser.add_argument("--stratum", type=str, default=None)
+    parser.add_argument("--decisions-api", action="store_true")
+    parser.add_argument("--decisions-model", type=str, default="gpt-6-luna")
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--max-cost-usd", type=float, default=2.0)
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
 
@@ -593,6 +813,10 @@ def main(argv: list[str] | None = None) -> int:
             src_dir=args.src_dir,
             genre=args.genre,
             stratum=args.stratum,
+            decisions_api=args.decisions_api,
+            decisions_model=args.decisions_model,
+            concurrency=args.concurrency,
+            max_cost_usd=args.max_cost_usd,
         )
     )
     _print_summary(report, quiet=args.quiet)
