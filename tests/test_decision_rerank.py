@@ -98,7 +98,7 @@ def _sha(text: str) -> str:
 
 
 def test_config_validation_redaction_and_doctor_booleans(monkeypatch, capsys, tmp_path):
-    # Defaults: strictly disabled
+    # Defaults: auto mode, inactive when OPENAI_API_KEY is unset
     for name in (
         "CRAWLER_DECISIONS_API",
         "OPENAI_API_KEY",
@@ -109,11 +109,58 @@ def test_config_validation_redaction_and_doctor_booleans(monkeypatch, capsys, tm
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
     default_settings = Settings.from_env()
-    assert default_settings.decisions_api is False
+    assert default_settings.decisions_api == "auto"
     assert default_settings.openai_api_key == ""
+    assert default_settings.decisions_api_active is False
+    assert DecisionReranker(default_settings).enabled is False
     assert default_settings.decisions_model == "gpt-6-luna"
     assert default_settings.decisions_base_url == "https://api.openai.com/v1"
     assert default_settings.decisions_timeout_seconds == 6.0
+
+    # Auto mode activates automatically when OPENAI_API_KEY is set and CRAWLER_DECISIONS_API is unset
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value-never-leak")
+    auto_settings = Settings.from_env()
+    assert auto_settings.decisions_api == "auto"
+    assert auto_settings.decisions_api_active is True
+    assert DecisionReranker(auto_settings).enabled is True
+
+    auto_logger, auto_redactor = configure_logging(tmp_path / "auto_logs", auto_settings)
+    for h in list(auto_logger.handlers):
+        h.close()
+        auto_logger.removeHandler(h)
+    auto_host = DesktopHost(auto_settings, tmp_path / "auto_state", b"k" * 32, auto_logger, auto_redactor, open_mode="none")
+    auto_status = auto_host.status()
+    assert auto_status["openai_decisions"] is True
+    assert auto_status["openai_decisions_mode"] == "auto"
+    assert "sk-secret-value-never-leak" not in json.dumps(auto_status)
+
+    monkeypatch.setattr("sys.argv", ["local-crawler", "--project-dir", str(tmp_path), "doctor"])
+    server.main()
+    auto_doctor_out = capsys.readouterr().out
+    assert "sk-secret-value-never-leak" not in auto_doctor_out
+    auto_doctor = json.loads(auto_doctor_out)
+    assert auto_doctor["decisions_api_mode"] == "auto"
+    assert auto_doctor["decisions_api_enabled"] is True
+    assert auto_doctor["openai_key_configured"] is True
+
+    # Explicit off disables Decisions API even when OPENAI_API_KEY is set
+    monkeypatch.setenv("CRAWLER_DECISIONS_API", "off")
+    off_settings = Settings.from_env()
+    assert off_settings.decisions_api == "off"
+    assert off_settings.decisions_api_active is False
+    assert DecisionReranker(off_settings).enabled is False
+    off_host = DesktopHost(off_settings, tmp_path / "off_state", b"k" * 32, auto_logger, auto_redactor, open_mode="none")
+    off_status = off_host.status()
+    assert off_status["openai_decisions"] is False
+    assert off_status["openai_decisions_mode"] == "off"
+
+    # Explicit on without OPENAI_API_KEY remains inactive
+    monkeypatch.setenv("CRAWLER_DECISIONS_API", "on")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    on_no_key = Settings.from_env()
+    assert on_no_key.decisions_api == "on"
+    assert on_no_key.decisions_api_active is False
+    assert DecisionReranker(on_no_key).enabled is False
 
     # Valid custom env + repr redaction + Redactor
     monkeypatch.setenv("CRAWLER_DECISIONS_API", "on")
@@ -122,7 +169,8 @@ def test_config_validation_redaction_and_doctor_booleans(monkeypatch, capsys, tm
     monkeypatch.setenv("CRAWLER_DECISIONS_BASE_URL", "http://127.0.0.1:8080/v1/")
     monkeypatch.setenv("CRAWLER_DECISIONS_TIMEOUT", "4.5")
     custom = Settings.from_env()
-    assert custom.decisions_api is True
+    assert custom.decisions_api == "on"
+    assert custom.decisions_api_active is True
     assert custom.decisions_base_url == "http://127.0.0.1:8080/v1"
     assert custom.decisions_timeout_seconds == 4.5
     assert "sk-secret-value-never-leak" not in repr(custom)
@@ -141,20 +189,30 @@ def test_config_validation_redaction_and_doctor_booleans(monkeypatch, capsys, tm
     status = host.status()
     assert status["keys_configured"]["openai"] is True
     assert status["openai_decisions"] is True
+    assert status["openai_decisions_mode"] == "on"
     assert "sk-secret-value-never-leak" not in json.dumps(status)
 
-    # Doctor reports booleans only
+    # Doctor reports booleans and mode only
     monkeypatch.setattr("sys.argv", ["local-crawler", "--project-dir", str(tmp_path), "doctor"])
     server.main()
     doctor_out = capsys.readouterr().out
     assert "sk-secret-value-never-leak" not in doctor_out
     doctor_data = json.loads(doctor_out)
+    assert doctor_data["decisions_api_mode"] == "on"
     assert doctor_data["decisions_api_enabled"] is True
     assert doctor_data["openai_key_configured"] is True
 
+    # Backward-compatible bool normalization
+    assert Settings(decisions_api=True).decisions_api == "on"  # type: ignore[arg-type]
+    assert Settings(decisions_api=False).decisions_api == "off"  # type: ignore[arg-type]
+
     # Invalid values rejected
     with pytest.raises(ValueError):
-        Settings(decisions_api="yes")  # type: ignore[arg-type]
+        Settings(decisions_api="yes")
+    monkeypatch.setenv("CRAWLER_DECISIONS_API", "maybe")
+    with pytest.raises(ValueError):
+        Settings.from_env()
+    monkeypatch.delenv("CRAWLER_DECISIONS_API", raising=False)
     with pytest.raises(ValueError):
         Settings(decisions_model="gpt 6 luna")
     with pytest.raises(ValueError):
@@ -175,7 +233,19 @@ def test_config_validation_redaction_and_doctor_booleans(monkeypatch, capsys, tm
     assert Settings(decisions_base_url="http://localhost:9999/v1/").decisions_base_url == "http://localhost:9999/v1"
 
 
-async def test_disabled_by_default_makes_zero_calls_and_matches_r7_schema(tmp_path):
+def test_desktop_app_js_renders_decisions_api_status_row():
+    from pathlib import Path
+
+    app_js = (
+        Path(__file__).resolve().parents[1]
+        / "src/local_crawler/desktop/static/app.js"
+    ).read_text(encoding="utf-8")
+    assert "의미 재순위 (Decisions API)" in app_js
+    assert "openai_decisions" in app_js
+    assert "openai_decisions_mode" in app_js
+
+
+async def test_disabled_by_default_makes_zero_calls_and_matches_r7_schema(tmp_path, monkeypatch):
     called = False
 
     def fail_if_called(_request):
@@ -190,10 +260,35 @@ async def test_disabled_by_default_makes_zero_calls_and_matches_r7_schema(tmp_pa
             "markdown": "# 엘든 링 보스 패턴\n\n엘든 링 보스 패턴은 엇박자 연타가 특징입니다.",
         }
     }
+
+    # 1) Unset env (auto with empty OPENAI_API_KEY) makes zero calls
+    monkeypatch.chdir(tmp_path)
+    default_settings = Settings.from_env()
+    assert default_settings.decisions_api == "auto"
+    assert default_settings.decisions_api_active is False
+    svc_default = CrawlerService(
+        default_settings,
+        allow_local_files=False,
+        fetcher=_OfflineFetcher(pages),
+        decision_transport=fail_if_called,
+    )
+    async def fake_web_search(query: str, **_kwargs):
+        return {"status": "ok", "effective_query": query, "results": [{"url": "https://docs.example.test/p1", "title": "엘든 링 보스 패턴", "snippet": "엘든 링 보스 패턴 공략입니다."}]}
+    svc_default.discovery.search = fake_web_search
+    try:
+        res_def = await svc_default.research_web("엘든 링 보스 패턴", max_pages=1)
+        assert called is False
+        assert "decision_api" not in res_def
+        assert res_def["status"] == "ok"
+        assert len(res_def["sections"]) == 1
+    finally:
+        await svc_default.aclose()
+
+    # 2) CRAWLER_DECISIONS_API=off makes zero calls even when OPENAI_API_KEY is set
     svc = _make_service(
-        tmp_path,
+        tmp_path / "off_with_key",
         pages,
-        decisions_api=False,
+        decisions_api="off",
         openai_api_key="sk-should-not-be-used",
         decision_transport=fail_if_called,
     )

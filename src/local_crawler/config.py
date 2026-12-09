@@ -42,8 +42,8 @@ class Settings:
     ui_port: int = 8766
     app_mcp: str = "auto"
     keep_originals: str = "documents"
-    # Optional OpenAI Decisions API semantic reranking; strictly off unless CRAWLER_DECISIONS_API=on.
-    decisions_api: bool = False
+    # OpenAI Decisions API semantic reranking: auto (active when OPENAI_API_KEY is set), on, or off.
+    decisions_api: str = "auto"
     decisions_model: str = DEFAULT_DECISIONS_MODEL
     decisions_base_url: str = DEFAULT_DECISIONS_BASE_URL
     decisions_timeout_seconds: float = DEFAULT_DECISIONS_TIMEOUT
@@ -60,8 +60,10 @@ class Settings:
             raise ValueError("CRAWLER_APP_MCP must be auto or off.")
         if self.keep_originals not in {"documents", "off"}:
             raise ValueError("CRAWLER_KEEP_ORIGINALS must be documents or off.")
-        if type(self.decisions_api) is not bool:
-            raise ValueError("CRAWLER_DECISIONS_API must be off or on.")
+        if type(self.decisions_api) is bool:
+            object.__setattr__(self, "decisions_api", "on" if self.decisions_api else "off")
+        elif not isinstance(self.decisions_api, str) or self.decisions_api not in {"auto", "on", "off"}:
+            raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
         if (not isinstance(self.decisions_model, str)
                 or not 1 <= len(self.decisions_model) <= 64
                 or not all(33 <= ord(char) <= 126 for char in self.decisions_model)):
@@ -113,6 +115,21 @@ class Settings:
             return True
         raise ValueError(f"{env_name} must be off or on.")
 
+    @property
+    def decisions_api_active(self) -> bool:
+        return bool(self.decisions_api in {"auto", "on"} and self.openai_api_key)
+
+    @staticmethod
+    def _decisions_mode_from_env(raw: str) -> str:
+        value = raw.strip().lower()
+        if value in {"", "auto"}:
+            return "auto"
+        if value in {"on", "1", "true", "yes"}:
+            return "on"
+        if value in {"off", "0", "false", "no"}:
+            return "off"
+        raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
+
     @classmethod
     def _browser_from_env(cls, raw: str) -> bool:
         return cls._bool_from_env(raw, "CRAWLER_BROWSER")
@@ -155,7 +172,7 @@ class Settings:
             ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
             app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
             keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",
-            decisions_api=cls._bool_from_env(os.getenv("CRAWLER_DECISIONS_API", ""), "CRAWLER_DECISIONS_API"),
+            decisions_api=cls._decisions_mode_from_env(os.getenv("CRAWLER_DECISIONS_API", "")),
             decisions_model=os.getenv("CRAWLER_DECISIONS_MODEL", "").strip() or DEFAULT_DECISIONS_MODEL,
             decisions_base_url=(
                 os.getenv("CRAWLER_DECISIONS_BASE_URL", "").strip().rstrip("/") or DEFAULT_DECISIONS_BASE_URL

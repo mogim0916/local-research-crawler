@@ -163,7 +163,8 @@ class DesktopHost:
                                     "springer_nature": bool(self.settings.springer_nature_api_key),
                                     "core": bool(self.settings.core_api_key),
                                     "openai": bool(self.settings.openai_api_key)},
-                "openai_decisions": bool(self.settings.decisions_api and self.settings.openai_api_key),
+                "openai_decisions": self.settings.decisions_api_active,
+                "openai_decisions_mode": self.settings.decisions_api,
                 "browser_rendering": self.settings.browser}
 
     def shutdown(self, *, system_shutdown=False):

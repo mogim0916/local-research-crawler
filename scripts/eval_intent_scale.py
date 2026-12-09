@@ -316,19 +316,25 @@ async def evaluate_case(
             "app_mcp": "off",
             "browser": False,
         }
+        settings_fields = getattr(Settings, "__dataclass_fields__", {})
+        if "decisions_api" in settings_fields:
+            settings_kwargs["decisions_api"] = "off"
+        if "openai_api_key" in settings_fields:
+            settings_kwargs["openai_api_key"] = ""
         if decisions_api:
             settings_kwargs.update(
-                decisions_api=True,
+                decisions_api="on",
                 decisions_model=decisions_model,
                 openai_api_key=openai_api_key,
                 decisions_base_url=decisions_base_url,
             )
-        service = CrawlerService(
-            Settings(**settings_kwargs),
-            fetcher=fetcher,
-            allow_local_files=False,
-            decision_transport=decision_transport,
-        )
+        service_kwargs: dict = {
+            "fetcher": fetcher,
+            "allow_local_files": False,
+        }
+        if decision_transport is not None:
+            service_kwargs["decision_transport"] = decision_transport
+        service = CrawlerService(Settings(**settings_kwargs), **service_kwargs)
 
         web_rows = [
             {"url": item["url"], "title": item["title"], "snippet": item.get("snippet", "")}

@@ -1,6 +1,7 @@
-"""Opt-in, bounded OpenAI Decisions API client for research_web reranking.
+"""Bounded OpenAI Decisions API client for research_web reranking.
 
-Strictly disabled unless ``CRAWLER_DECISIONS_API=on`` and ``OPENAI_API_KEY`` is set.
+Defaults to ``auto``: active whenever ``OPENAI_API_KEY`` is set unless
+``CRAWLER_DECISIONS_API=off``; zero calls when disabled or unconfigured.
 Never alters captured source text, numbers, formulas, or negation words, and never
 bypasses deterministic hard constraints or local safety limits.
 """
@@ -188,7 +189,7 @@ class DecisionReranker:
         *,
         transport: httpx.AsyncBaseTransport | Callable[..., httpx.Response] | None = None,
     ) -> None:
-        self.enabled = bool(settings.decisions_api and settings.openai_api_key)
+        self.enabled = settings.decisions_api_active
         self._api_key = settings.openai_api_key
         self.model = settings.decisions_model
         self.base_url = settings.decisions_base_url.rstrip("/")
