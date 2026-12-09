@@ -2,6 +2,20 @@
 
 갱신: **2026-12-09 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
+## 2026-12-09 R8 옵트인 Decisions API 재순위·200질의 scale v2 실측 (PR #11)
+
+- **변경(검증 코드 `abb25ff`, `source_bundle_sha256: a14dadf61ad0…`, PR #11 base=`main`, draft 유지):**
+  - OpenAI Decisions API(`POST /v1/decisions`, 기본 모델 `gpt-6-luna`) 3단계 재순위·의미 구분 클라이언트(`decision_rerank.py`, `universal_research.py`, `devdocs.py`, `query_intent.py`, `config.py`, `service.py`, `server.py`, `desktop/host.py`, `.env.example`)를 추가했다. **기본값은 `CRAWLER_DECISIONS_API=off`**(비활성 시 R7과 100% 동일, 호출 0회)이며, 명시적 옵트인 및 `OPENAI_API_KEY` 설정 시에만 작동한다.
+  - 보안·무결성 보호: `openai_api_key`는 `repr=False`·`Redactor` 자동 등록·`doctor`/Desktop 상태에는 불리언만 노출한다. `httpx.AsyncClient(follow_redirects=False)`, 64 KiB `input_json` 상한, 30초 429/5xx 쿨다운 폴백, 프롬프트 인젝션 격리(`developer` 지침 + 알파벳 `ref_id` `cand_A`/`doc_A`/`sec_A`만 질문 문구에 참조하고 신뢰할 수 없는 제목·URL·본문은 `input_json.data`에만 배치), 하드 제약(`missing_must_include`·`excluded_by_intent`·`topical_denial_conflict`·`unverified_bare_context`)·`ambiguous_bare` 비자동보관·원문/offset/SHA-256 불변을 유지한다. Windows 원클릭 데스크톱 실행기(`desktop/__main__.py`, `managed.py`, `packaging/windows/`)는 그대로 보존했으며, `desktop/instance.py`의 `EncodingWarning` 누락(`encoding="utf-8", errors="replace"`)을 함께 수정했다.
+  - 200질의·800고유 문서 규모 벤치마크 `universal-intent-scale-v2`(`docs/benchmarks/universal-intent-scale-v2/spec.json`, SHA `a77fdfba…`, 8개 장르×25질의, 12개 계층: 신규 4계층 110질의 포함)와 `--decisions-api`·`--concurrency`·`--max-cost-usd` 지원 하니스(`scripts/eval_intent_scale.py`, `tests/test_decision_rerank.py`, `tests/test_eval_intent_scale.py`)를 추가했다.
+- **검증(Ubuntu Linux / Python 3.12.16 / Node v22.23.5, 코드 `abb25ff`):**
+  - **정적·단위·통합·배포 검증:** Ruff(`src`, `tests`, 변경 스크립트), JS 구문(`node --check`), Node **25 pass/0 fail**, 엄격 `EncodingWarning` 4파일 **51 pass/1 skip**, 전체 pytest **5,044 pass / 122 skip / 6 warnings (474.48초)**, 23도구 `smoke_transports.py`(STDIO·HTTP), `smoke_desktop.py` 통과. `local_crawler-0.4.0-py3-none-any.whl`(121파일, SHA `67d119f056fb967df71b87096aaf84acc0d864dd893385a7a86f641fbfc16b51`)의 `decision_rerank.py`·`local-crawler-app` 진입점 확인 및 **완전 새 clean venv** 설치·`pip check`·`local-crawler --help`·`smoke_desktop.py`·`smoke_transports.py`(23도구) 통과.
+  - **200질의 scale v2 동일 소스(`a14dadf61ad0…`) 비교(`default` 200 + `host_hint` 61 = 261회 평가 / 1,044문서 평가, 상세 [README](benchmarks/universal-intent-scale-v2/README.md)):**
+    - `off`(어휘·구조 정렬) → `on`(실호출 `gpt-6-luna`): 검증 구간 재현율 **346/508(68.11%) → 467/508(91.93%)**(+23.82%p; 교차언어 15.15%→84.85%, 패러프레이즈 14.47%→80.26%, 미묘한 부정·대조 59.38%→90.62%, 4개념 동음어 함정 94.74%→100.00%), 오의미 구간 혼입 **64/292(21.92%) → 1/292(0.34%)**(`host_hint` 14/73→0/73, 12계층 중 11계층·8장르 중 7장르 0건), 무관 자동보관 **79→7**(`host_hint` 18→0), 다중 공급자 보조 열람 **8/8→8/8**, 5종 불변량 오류 **전 항목 0**.
+    - 실호출 텔레메트리: 767회 호출, 1,140,743 입력 토큰(캐시 222), 추정 비용 `$0.114059`(평가당 `$0.000437`), 지연 p50 `1517.56 ms` / p95 `2019.75 ms`, refusal `0`, 일시적 `http_503` 1건을 30초 `cooling_down`으로 무중단 R7 폴백 처리. `unverified_excerpts`는 구간 재현율에 합산하지 않으며, 개발자 작성 합성 평가(`blind: false`, `semantic_truth_certification: false`)로서 실웹·블라인드 인증과 구별한다.
+- **운영·자료:** [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)은 `draft`로 유지한다. 임시 격리 DB·`/tmp/` venv만 사용했으며 운영 설치판·서버(21도구)·DB·`.env`·터널·기존 증거는 건드리지 않았다.
+- **남은 일:** 사용자 로컬 Windows PC 환경에서의 `pytest`/EXE 빌드/원클릭 데스크톱 실동작 확인, 로컬 `tmp/` 비공개 20질의 재측정, 실웹 블라인드 평가, 운영 배포/Plugins Refresh, 원격 GitHub Actions CI 확인은 미검증이다.
+
 ## 2026-12-09 R7 의도·재현율 보완과 Linux·clean venv 검증 (PR #11)
 
 - **변경(검증 코드 `9a863ee`, PR #11 base=`main`):** R6 비차단 개선 과제와 다개념 재현율 저하 경로를 보완했다(`query_language.py`, `query_intent.py`, `devdocs.py`, `universal_research.py`, `desktop/static/app.js`, `tests/test_research_intent_r7.py`).
@@ -32,7 +46,7 @@
 
 ## 프로그램과 운영
 
-- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 2026-12-09에 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10)(PR #9 포함)을 `main`에 병합(`f914a59`)했고, 현재 개발 브랜치 `feature/institutional-site-coverage-20261208`의 [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)(base=`main`, draft, R7 검증 코드 `9a863ee`)을 진행 중이다.
+- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 2026-12-09에 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10)(PR #9 포함)을 `main`에 병합(`f914a59`)했고, 현재 개발 브랜치 `feature/institutional-site-coverage-20261208`의 [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)(base=`main`, draft, R8 검증 코드 `abb25ff`)을 진행 중이다.
 - 검색 개발 코드는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **23개**이며, 기존 첫 PC 설치판·관리 서버의 **21개**와 구별한다. 이번 패치는 운영 설치판·서버를 갱신하지 않았다. ChatGPT 도구 목록 캐시는 서버 갱신·Plugins Refresh·실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
