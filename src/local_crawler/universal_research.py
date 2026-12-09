@@ -170,18 +170,30 @@ class ResearchBudget:
         return normalized
 
 
-def _candidate(row, provider):
+def _candidate(row, provider, local_rank=None):
     if not isinstance(row, dict):
         return None
     try:
         url = _url(row.get("url") or row.get("landing_url"))
     except ValueError:
         return None
-    return {"url": url, "title": str(row.get("title") or "")[:600],
-            "snippet": str(row.get("snippet") or row.get("description") or "")[:1200],
-            "source_engine": row.get("source_engine") or provider,
-            "metadata_only": True, "fetched": False,
-            **({"object_id": row["object_id"], "title_generated": True} if "object_id" in row else {})}
+    candidate = {"url": url, "title": str(row.get("title") or "")[:600],
+                 "snippet": str(row.get("snippet") or row.get("description") or "")[:1200],
+                 "source_engine": row.get("source_engine") or provider,
+                 "metadata_only": True, "fetched": False,
+                 **({"object_id": row["object_id"], "title_generated": True} if "object_id" in row else {})}
+    if local_rank is not None:
+        candidate["provider_local_rank"] = local_rank
+    return candidate
+
+
+def _provider_candidates(rows, provider):
+    items = []
+    for row in rows:
+        item = _candidate(row, provider, local_rank=len(items))
+        if item is not None:
+            items.append(item)
+    return items
 
 
 def _provider_summary(name, result):
@@ -391,7 +403,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 mapped = await reader._mapping(entry, root, scopes, ttl_hours, plan.provider_query)
                 providers.append({"name": "site_map", "status": "metadata_only" if mapped["discovery"].get("metadata_only")
                                   else "partial" if mapped["truncated"] else "ok", "discovery": mapped["discovery"]})
-                candidates = list(filter(None, (_candidate(row, "site_map") for row in mapped["entries"])))
+                candidates = _provider_candidates(mapped["entries"], "site_map")
                 if mapped["truncated"]:
                     budget.limits.append("site_discovery_limit")
             else:
@@ -408,7 +420,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                             continue
                         providers.append({**_provider_summary("web", result),
                             "effective_query": result.get("effective_query", plan.provider_query)})
-                        candidates.extend(filter(None, (_candidate(row, "web") for row in result.get("results", []))))
+                        candidates.extend(_provider_candidates(result.get("results", []), "web"))
                     else:
                         clients = [("met", MetCollection(budget))] if source == "met" else [
                             ("loc", LibraryOfCongress(budget)), ("internetarchive", InternetArchive(budget))]
@@ -421,7 +433,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                                                   "error_codes": [type(exc).__name__]})
                                 continue
                             providers.append(_provider_summary(name, result))
-                            candidates.extend(filter(None, (_candidate(row, name) for row in result.get("results", []))))
+                            candidates.extend(_provider_candidates(result.get("results", []), name))
             seen = set()
             candidates = [row for row in candidates if _host_allowed(row["url"], requested)
                           and not (row["url"] in seen or seen.add(row["url"]))]
@@ -479,29 +491,51 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             response = budget.responses.get(page["devdocs"]["response_url"])
             if response and not page.get("original") and hashlib.sha256(response.content).hexdigest() == page["devdocs"]["raw_sha256"]:
                 suffix = document_suffix(response.url, response.content_type, response.content, response.headers) or ".bin"
+                if time.monotonic() >= deadline:
+                    budget.limits.append("total_timeout")
+                    failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_save"})
+                    break
                 page["original"] = service.originals.save(response.content, suffix, url=record["requested_url"],
                     final_url=response.url, mime=response.content_type,
                     fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp(), headers=response.headers)
             if time.monotonic() >= deadline:
                 budget.limits.append("total_timeout")
-                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_capture_save"})
+                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_capture_save",
+                               "raw_original_stored": bool(page.get("original", {}).get("stored"))})
                 break
             page = service._save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
             saved = True
+        merged_timed_out = False
         if _sha(page["markdown"]) != captured_hash:
             try:
                 alignment = await cpu(evaluate_document_alignment, page, plan)
             except TimeoutError:
                 budget.limits.append("total_timeout")
-                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "merged_alignment"})
-                break
+                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "merged_alignment",
+                               "archive_saved": saved, "raw_original_stored": bool(page.get("original", {}).get("stored"))})
+                if not saved:
+                    break
+                merged_timed_out = True
+                alignment = {
+                    "eligible": False, "level": "mismatch", "support_level": "mismatch", "score": 0.0,
+                    "matched_terms": [], "missing_terms": list(plan.core_terms),
+                    "positive_body_terms": [], "positive_context_terms": [],
+                    "weak_short_terms": [], "weak_context_terms": [],
+                    "denied_only_terms": [], "denied_only_context_terms": [],
+                    "topic_analysis_complete": False, "missing_must_include": list(plan.must_include),
+                    "reason": "merged_alignment_timeout", "contrastive_mention": False,
+                    "entity_signal": alignment.get("entity_signal", {"requested": plan.entity_type, "observed_types": [], "observed_entity_types": [], "match": "unknown"}),
+                    "incidental_exclusion_mentions": 0, "semantic_truth_verified": False,
+                }
         alignments.append({"url": page["url"], **alignment})
-        precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
+        if not merged_timed_out:
+            precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
         if not alignment["eligible"]:
             rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
                 "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
                 "missing_terms": alignment["missing_terms"], "archive_saved": saved})
-        loaded.append(page)
+        if not merged_timed_out:
+            loaded.append(page)
         meta = page["devdocs"]
         structured = page.get("content_kind") == "collection_record"
         projected = {"url": page["url"], "requested_url": record["requested_url"],
@@ -517,12 +551,16 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             "warnings": copy.deepcopy(page.get("warnings", [])), "intent_alignment": alignment}
         if saved:
             projected["read_archive_hint"] = {"url": page["url"], "offset": 0}
+        if merged_timed_out:
+            projected["merged_alignment_timed_out"] = True
         for key in ("full_text", "coverage", "admissions_context", "structured_metadata", "structured_record", "source_kind_hint"):
             if key in page:
                 projected[key] = copy.deepcopy(page[key])
         if meta.get("legacy_cache"):
             projected["legacy_cache"] = True
         pages.append(projected)
+        if merged_timed_out:
+            break
     try:
         chosen = await cpu(reader.select_sections, loaded, query, max_sections=max_sections,
             max_chars_per_section=max_chars_per_section, plan=plan,

@@ -1216,7 +1216,7 @@ class DevDocs:
                     continue
                 score = (score * alignment["score_multiplier"] + alignment["score_bonus"]
                          + min(3.0, document_context[page["url"]]["score"] * .25))
-                scored.append((score, page, section, matched, excluded))
+                scored.append((score, page, section, matched, excluded, alignment["level"]))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
         # First give up to two passages per source a chance; fill remaining
@@ -1226,10 +1226,16 @@ class DevDocs:
             url = item[1]["url"]
             (first if counts[url] < 2 else overflow).append(item)
             counts[url] += 1
-        for score, page, section, matched, excluded in first + overflow:
+        seen_section_urls = set()
+        for score, page, section, matched, excluded, section_level in first + overflow:
             if expired():
                 break
-            if score < max(.1, best * .25) or len(sections) >= max_sections:
+            verified_first = (
+                page["url"] not in seen_section_urls
+                and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
+                and section_level in {"strong", "medium"}
+            )
+            if score < max(.1, best * (.15 if verified_first else .25)) or len(sections) >= max_sections:
                 continue
             excerpt_terms = relevant_terms
             span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary, plan=plan)
@@ -1282,6 +1288,7 @@ class DevDocs:
                 "match_kinds": kinds,
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
+            seen_section_urls.add(page["url"])
         selected_urls = {section["url"] for section in sections}
         omitted = [{"url": page["url"], "reason": (
             "suppressed_by_verified_pool" if page["url"] in suppressed else

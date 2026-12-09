@@ -12,8 +12,11 @@ _QUOTES = re.compile(r'''(?P<ticks>`{1,3})(?P<code>[^\r\n]{1,80}?)(?P=ticks)|"(?
 _LEX = re.compile(r"(?<![\w-])(?i:1[ \t]*million|1m|1000000|1,000,000)(?!\w)|"
                   r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*(?:['’][A-Za-z]+)*|"
                   r"-?\d[\d,]*(?:\.\d+)?(?:[A-Za-z가-힣]+)?(?:['’]s)?|[^\W_]+")
-_PARTICLES = ("으로부터", "에게서는", "에서는", "에게서", "으로는", "이라는", "이란", "라는",
-              "에서", "에게", "으로", "부터", "까지", "처럼", "보다", "은", "는", "을", "를", "의", "에", "도", "만")
+_PARTICLES = ("으로부터", "에게서는", "에서는", "에게서", "으로는", "이라는",
+              "에서도", "으로도", "에게도", "부터도", "까지도",
+              "에서만", "으로만", "에게만", "부터만", "까지만",
+              "이란", "라는", "에서", "에게", "으로", "부터", "까지", "처럼", "보다",
+              "들도", "들만", "은", "는", "을", "를", "의", "에")
 _REQUEST = re.compile(r"(?:(?:알려|찾아|보여)(?:줘|주세요|줄래요?|주실래요?)|"
     r"(?:설명|정리|비교|요약)(?:해)?(?:줘|주세요|줄래요?|주실래요?)|"
     r"무엇(?:인가요?|인지|이야|일까요?|입니까)?|뭐(?:야|지|죠|예요|인가요)?|"
@@ -81,11 +84,17 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
         return tuple(forms)
     if re.fullmatch(r"[a-z0-9_][a-z0-9_.:-]*'s", term.replace("’", "'")):
         forms.append(term[:-2])
+    stripped = False
     for suffix in _PARTICLES:
         stem = term[:-len(suffix)] if term.endswith(suffix) else ""
         if re.fullmatch(r"[가-힣]{2,}", stem) or re.fullmatch(r"[a-z_][a-z0-9_.:-]{1,}", stem):
             forms.append(stem)
+            stripped = True
             break
+    if not stripped and term.endswith(("도", "만")):
+        stem = term[:-1]
+        if re.fullmatch(r"[a-z_][a-z0-9_.:-]{1,}", stem):
+            forms.append(stem)
     for form in tuple(forms):
         year = re.fullmatch(r"(\d{3,4})(?:학년도|년도|년)", form)
         if year:

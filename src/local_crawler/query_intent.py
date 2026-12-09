@@ -21,12 +21,13 @@ from .query_polarity import denied_spans, MAX_DENIED_SPANS
 
 ENTITY_TYPES = frozenset(("any", "film_tv", "game", "book_comics", "music", "art_heritage",
                           "place", "person_org", "concept_event"))
-_GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻", "정의",
+_GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻",
     "어떻게", "어떤", "있는", "하는", "해주세요", "대해", "및", "그리고", "the", "a", "an", "and", "or", "of",
     "to", "for", "in", "on", "what", "how", "is", "are", "please", "about", "explain")) | frozenset(
     "from with by at as was were be been being do does did which who when where can could would should "
     "i we you your my our me it its this that these those have has had will may into through than then "
     "there specific particular use choose".split())
+_DEFINITION_MARKERS = frozenset(("뜻", "의미", "무엇", "설명", "알려줘", "뭐"))
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+")
 _SHORT_HANGUL = re.compile(r"[가-힣]{1,2}\Z")
 # Conservative evidence strength only, not morphological rewriting. In
@@ -34,9 +35,9 @@ _SHORT_HANGUL = re.compile(r"[가-힣]{1,2}\Z")
 # must remain discoverable without certifying 사회/운동 as whole concepts.
 _SOURCE_PARTICLES = (r"(?:들)?(?:으로부터|로부터|에게서|한테서|으로서|으로써|로서|로써|"
     r"께서|께|에게|한테|에서|에선|까지|부터|보다|처럼|으로|로|에|을|를|이|가|와|과|랑|의)?"
-    r"(?:은|는|도|만|부터|까지|조차|마저|라도){0,2}")
+    r"(?:은|는|도|만|부터|까지|조차|마저|라도){0,2}(?:의)?")
 _SOURCE_PREDICATES = (r"이라는|이란|라는|란|이다|입니다|이었다|였다|이고|이며|이지만|이라고|이라면|"
-    r"하다|한다|하는|하며|하고|하지만|해서|했다|해요|하세요")
+    r"이나|이든|인지|인가|하다|한다|하는|하며|하고|하지만|해서|했다|해요|하세요")
 _RIGHT_END = rf"(?=$|[^\w]|(?:{_SOURCE_PARTICLES}|{_SOURCE_PREDICATES})(?!\w))"
 _SCHEMA_TYPES = {
     "movie": "film_tv", "tvseries": "film_tv", "tvepisode": "film_tv", "video.movie": "film_tv",
@@ -77,16 +78,33 @@ def _tokens(value):
     return query_tokens(value)
 
 
+def _is_definition_token(value, *, preserve=()):
+    return value not in preserve and (value == "정의" or "정의" in literal_variants(value)[1:])
+
+
 def _core(tokens, maximum, *, preserve=()):
-    result, seen = [], set()
+    normalized_tokens = []
     for value in tokens:
         if not isinstance(value, str):
             raise ValueError("tokens must contain strings.")
-        value = _normalized(value).strip()
+        normalized_tokens.append(_normalized(value).strip())
+    candidates = []
+    for value in normalized_tokens:
         functional = (value in _GRAMMAR or is_request_word(value)
                       or any(form in _GRAMMAR or is_request_word(form) for form in literal_variants(value)[1:]))
         if not value or functional and value not in preserve or len(value) > 80:
             continue
+        candidates.append(value)
+    other_content = any(not _is_definition_token(value, preserve=preserve) for value in candidates)
+    has_marker = any(
+        is_request_word(tok) or any(form in _DEFINITION_MARKERS for form in literal_variants(tok))
+        for tok in normalized_tokens if tok
+    )
+    result, seen = [], set()
+    for index, value in enumerate(candidates):
+        if _is_definition_token(value, preserve=preserve) and other_content:
+            if has_marker or (index == len(candidates) - 1 and index >= 2 and candidates[index - 1].endswith("의")):
+                continue
         key = "1000000" if value in {"1m", "1,000,000", "1000000"} else value
         if key not in seen:
             result.append(value)
@@ -178,8 +196,11 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
     core = _core(base, 32, preserve=explicit_tokens)
     if not core and base:
         # Standalone grammar words can also be exact programming identifiers.
-        core = tuple(dict.fromkeys(_normalized(term).strip() for term in base
-                                   if isinstance(term, str) and 0 < len(term.strip()) <= 80))[:32]
+        non_request = tuple(dict.fromkeys(_normalized(term).strip() for term in base
+                                          if isinstance(term, str) and 0 < len(term.strip()) <= 80
+                                          and not is_request_word(term)))[:32]
+        core = non_request or tuple(dict.fromkeys(_normalized(term).strip() for term in base
+                                                if isinstance(term, str) and 0 < len(term.strip()) <= 80))[:32]
     context_core = _core(_tokens(context or ""), 8)
     must, exclude = _hints(must_include, "must_include", 6), _hints(exclude_terms, "exclude_terms", 8)
     raw_core = [token for token in _tokens(query) if token in core]
@@ -419,7 +440,12 @@ def _phrase(text, plan, *, weak_terms=None):
                and _match_spans(text, phrase, plan, limit=1, normalized=True) for phrase in plan.core_phrases)
 
 
-def _near(text, terms, plan=None, *, weak_terms=None):
+def _all_short_hangul(terms, plan=None):
+    return len(terms) >= 2 and all(
+        any(_SHORT_HANGUL.fullmatch(form) for form in _forms(term, plan)) for term in terms)
+
+
+def _near(text, terms, plan=None, *, weak_terms=None, window=80):
     text = _normalized(text)
     weak_terms = _weak_short_terms(text, terms, plan) if weak_terms is None and plan else weak_terms or []
     terms = [term for term in terms if term not in weak_terms]
@@ -428,7 +454,7 @@ def _near(text, terms, plan=None, *, weak_terms=None):
     counts, left = {}, 0
     for position, index in positions:
         counts[index] = counts.get(index, 0) + 1
-        while positions[left][0] < position - 80:
+        while positions[left][0] <= position - window:
             previous = positions[left][1]
             counts[previous] -= 1
             if not counts[previous]:
@@ -528,13 +554,17 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             "weak_context_terms": weak_context,
             "metadata_is_body_evidence": False, "deprioritized_partial": bool(missing)}
     has_strong = any(row[1]["meta_tier"] == "strong_meta" for row in rows)
-    for index, row, _, matched, _, _, _, _, _ in rows:
+    for index, row, view, matched, _, context, _, _, _ in rows:
         if (has_strong and (row["intent_alignment"]["weak_short_terms"]
-                or len(plan.core_terms) == 2 and len(matched) == 1
+                or len(plan.core_terms) >= 2 and len(matched) <= 1
+                and not context and not any(_contains(view["positive"], m, plan) for m in plan.must_include)
                 and len(str(row.get("snippet") or row.get("description") or "")) >= 60)):
             row["meta_tier"] = "demoted_meta"
         row["provider_rank"] = index
-        prior = .8 / (1 + .5 * index) if use_provider_prior else 0
+        raw_local = row.get("provider_local_rank")
+        local_rank = raw_local if type(raw_local) is int and raw_local >= 0 else index
+        row["provider_local_rank"] = local_rank
+        prior = .8 / (1 + .5 * local_rank) if use_provider_prior else 0
         row["intent_alignment"]["provider_prior"] = round(prior, 4)
         row["intent_alignment"]["score"] = round(row["intent_alignment"]["score"] + prior, 4)
     ordered = sorted(rows, key=lambda item: (-item[1]["intent_alignment"]["score"], item[0]))
@@ -569,18 +599,65 @@ def select_candidates_for_read(candidates, max_pages):
     first = better if intent_first else head
     selected = [first]
     first["selection_reason"] = "selected_intent_top" if intent_first else "selected_provider_guard"
-    if max_pages >= 2:
-        remaining = [row for row in ordinary if row is not first]
-        alternatives = [row for row in strong if row is not first]
-        second = alternatives[0] if first is head and alternatives else remaining[0] if remaining else None
-        if second is not None:
-            selected.append(second)
-            second["selection_reason"] = "selected_intent_top" if first is head and alternatives else "selected_provider_guard"
-    rest = sorted((row for row in rows if not any(row is picked for picked in selected)),
-                  key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
-    for row in rest[:max(0, max_pages - len(selected))]:
-        row["selection_reason"] = "selected_hybrid"
-        selected.append(row)
+    multi_provider = len({row.get("source_engine") for row in rows if row.get("source_engine")}) > 1
+    if not multi_provider:
+        if max_pages >= 2:
+            remaining = [row for row in ordinary if row is not first]
+            alternatives = [row for row in strong if row is not first]
+            second = alternatives[0] if first is head and alternatives else remaining[0] if remaining else None
+            if second is not None:
+                selected.append(second)
+                second["selection_reason"] = "selected_intent_top" if first is head and alternatives else "selected_provider_guard"
+        rest = sorted((row for row in rows if not any(row is picked for picked in selected)),
+                      key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
+        for row in rest[:max(0, max_pages - len(selected))]:
+            row["selection_reason"] = "selected_hybrid"
+            selected.append(row)
+        return selected
+    represented = {first.get("source_engine")} if first.get("source_engine") else set()
+    while len(selected) < max_pages:
+        if len(selected) == 1:
+            remaining = [row for row in ordinary if not any(row is picked for picked in selected)]
+            alternatives = [row for row in strong if not any(row is picked for picked in selected)]
+            default_next = alternatives[0] if first is head and alternatives else remaining[0] if remaining else None
+            if default_next is None:
+                pool = sorted((row for row in rows if not any(row is picked for picked in selected)),
+                              key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
+                default_next = pool[0] if pool else None
+        else:
+            pool = sorted((row for row in rows if not any(row is picked for picked in selected)),
+                          key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
+            default_next = pool[0] if pool else None
+        if default_next is None:
+            break
+        picked = default_next
+        if default_next.get("source_engine") in represented:
+            unrepresented = [
+                row for row in rows
+                if not any(row is picked_row for picked_row in selected)
+                and row["meta_tier"] != "demoted_meta"
+                and row.get("source_engine")
+                and row.get("source_engine") not in represented
+                and (score(row) >= score(default_next) - 1.5
+                     or row["meta_tier"] == "strong_meta"
+                     or (type(row.get("provider_local_rank")) is int and row["provider_local_rank"] == 0))
+            ]
+            if unrepresented:
+                unrepresented.sort(key=lambda row: (
+                    -score(row),
+                    row["provider_local_rank"] if type(row.get("provider_local_rank")) is int and row["provider_local_rank"] >= 0 else row["provider_rank"],
+                    row["provider_rank"],
+                ))
+                picked = unrepresented[0]
+        if len(selected) == 1:
+            picked["selection_reason"] = (
+                "selected_intent_top" if picked["meta_tier"] == "strong_meta" and first is head else "selected_provider_guard"
+            )
+        else:
+            picked["selection_reason"] = "selected_hybrid"
+        selected.append(picked)
+        if picked.get("source_engine"):
+            represented.add(picked["source_engine"])
     return selected
 
 
@@ -664,6 +741,24 @@ def evaluate_document_alignment(page, plan):
     denial_conflict = bool(not comparison and body_view["complete"] and denied_count >= 2
         and (len(denied) >= len(matched) or denial_ratio >= .35 and not context))
     eligible, level, reason = True, "medium", "positive_lexical_support"
+    corroborated_three = (
+        len(plan.core_terms) == 3 and len(matched) >= 2 and phrase
+        and not denied and not weak_short and signal["match"] != "conflict"
+        and (context_ok or must_extra or signal["match"] == "match")
+    )
+    short_pair_guard = _all_short_hangul(plan.core_terms, plan) and not (context_ok or must_extra or signal["match"] == "match")
+    title_context_ok = (
+        len(title_positive) == len(plan.core_terms)
+        and bool(body_positive or body_context or must_extra)
+        and (not short_pair_guard
+             or _phrase(title_view["positive"], plan, weak_terms=weak_short)
+             or _near(title_view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=16))
+    )
+    near_window = 32 if len(plan.core_terms) == 2 and short_pair_guard else 160
+    paragraph_multi_ok = (
+        len(matched) >= 3 and len(body_positive) >= 3
+        and not weak_short and not denied and signal["match"] != "conflict"
+    )
     if must_missing:
         eligible, level, reason = False, "mismatch", "missing_must_include"
     elif hard_exclusion:
@@ -680,12 +775,13 @@ def evaluate_document_alignment(page, plan):
         level, reason = "weak", "short_compound_only"
     elif len(plan.core_terms) == 1 and not context_ok and not must_extra and signal["match"] not in {"match", "mixed"}:
         level, reason = "weak", "bare_meaning_unverified"
-    elif denied or signal["match"] == "conflict" or len(plan.core_terms) <= 3 and coverage < 1:
+    elif denied or signal["match"] == "conflict" or (len(plan.core_terms) <= 3 and coverage < 1 and not corroborated_three):
         level, reason = "weak", "partial_meaning_support"
-    elif coverage >= .65 and (phrase
-            or len(title_positive) == len(plan.core_terms) and bool(body_positive or body_context or must_extra)):
+    elif (coverage == 1 if len(plan.core_terms) <= 3 else coverage >= .65) and (phrase or title_context_ok):
         level, reason = "strong", "phrase_match" if phrase else "title_context"
-    elif not phrase and not _near(body_view["positive"], plan.core_terms, plan, weak_terms=weak_short) and not context_ok and not must_extra:
+    elif (not phrase and not paragraph_multi_ok
+          and not _near(body_view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=near_window)
+          and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
     score = 3 * coverage + 2.5 * phrase + .8 * len(title_positive) / max(1, len(plan.core_terms))
     score += 1.4 * len(context) / max(1, len(plan.context_terms))
@@ -732,7 +828,12 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         multiplier *= .35
     if not protected and (token_count or len(_tokens(text))) < 15 and coverage < 1:
         multiplier *= .45
-    bonus = 2.5 * phrase + 1.0 * _near(view["positive"], plan.core_terms, plan, weak_terms=weak_short)
+    section_window = (
+        32 if len(plan.core_terms) == 2 and _all_short_hangul(plan.core_terms, plan)
+        and not document_alignment.get("positive_context_terms") and not plan.must_include
+        and document_alignment.get("entity_signal", {}).get("match") != "match" else 80
+    )
+    bonus = 2.5 * phrase + 1.0 * _near(view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=section_window)
     section_context = _support(view, plan.context_terms, plan)[0]
     weak_context = _weak_short_terms(view["positive"], section_context, plan)
     bonus += .6 * len([term for term in section_context if term not in weak_context]) / max(1, len(plan.context_terms))
