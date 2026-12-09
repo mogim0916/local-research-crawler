@@ -6,7 +6,7 @@
 > - 개발자가 작성한 **합성 오프라인 벤치마크**이며, 블라인드 또는 사전 등록 평가가 아니다(`blind: false`).
 > - 실시간 웹 의미 진실성 인증(`semantic_truth_certification: false`)이나 Firecrawl 대비 선호/우위 증명이 아니다.
 > - `unverified_excerpts`는 `relevant_in_sections`에 합산하지 않고 엄격히 분리 추적한다.
-> - 제품의 기본값은 `CRAWLER_DECISIONS_API=off`(100% 결정론적 로컬 어휘·구조 정렬)이며, Decisions API 재순위화는 명시적 옵트인 및 `OPENAI_API_KEY` 설정 시에만 활성화된다.
+> - 제품의 기본값은 `CRAWLER_DECISIONS_API=auto`(`OPENAI_API_KEY` 설정 시 자동 활성화, 키 미설정 또는 `CRAWLER_DECISIONS_API=off` 시 호출 0회의 결정론적 어휘·구조 정렬)이다.
 
 ## 데이터셋 구조
 
@@ -25,7 +25,7 @@
 ### Linux (bash)
 
 ```bash
-# 1) 오프라인 기본 실행 (CRAWLER_DECISIONS_API=off)
+# 1) 오프라인 결정론적 실행 (CRAWLER_DECISIONS_API=off; 평가 스크립트 기본값)
 CRAWLER_DECISIONS_API=off python scripts/eval_intent_scale.py \
   --spec docs/benchmarks/universal-intent-scale-v2/spec.json \
   --out /tmp/r8-scale-v2-off.json
@@ -47,7 +47,7 @@ python scripts/eval_intent_scale.py \
 ### Windows (PowerShell 7)
 
 ```powershell
-# 1) 오프라인 기본 실행 (CRAWLER_DECISIONS_API=off)
+# 1) 오프라인 결정론적 실행 (CRAWLER_DECISIONS_API=off; 평가 스크립트 기본값)
 $env:CRAWLER_DECISIONS_API = 'off'
 .\.venv\Scripts\python.exe scripts\eval_intent_scale.py `
   --spec docs\benchmarks\universal-intent-scale-v2\spec.json `
