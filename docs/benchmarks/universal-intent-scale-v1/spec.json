@@ -1,0 +1,3139 @@
+{
+  "name": "universal-intent-scale-v1",
+  "version": "1.0.0",
+  "benchmark_kind": "synthetic_offline_development_scale",
+  "blind": false,
+  "semantic_truth_certification": false,
+  "query_count": 60,
+  "document_count": 240,
+  "host_hint_query_count": 20,
+  "genres": {
+    "game": 8,
+    "subculture": 7,
+    "pop_culture": 8,
+    "art_heritage": 7,
+    "history": 8,
+    "tech_docs": 8,
+    "korean_admissions": 7,
+    "cross_domain_edge": 7
+  },
+  "strata": {
+    "complete_multi_concept": 12,
+    "ambiguous_bare": 8,
+    "korean_boundaries_and_particles": 10,
+    "contextual_jeongui_and_requests": 6,
+    "spaced_short_hangul_and_denials": 8,
+    "corroborated_and_paragraph_recall": 8,
+    "sparse_and_candidate_selection": 4,
+    "multi_provider_fusion": 4
+  },
+  "queries": [
+    {
+      "id": "SCALE-01",
+      "genre": "game",
+      "stratum": "complete_multi_concept",
+      "query": "엘든 링 보스 패턴",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://elden.example.test/scale-01/doc-1",
+          "title": "엘든 링 보스 패턴 공략",
+          "snippet": "엘든 링 주요 보스 패턴과 회피 타이밍을 정리한 액션 RPG 공략 문서입니다.",
+          "markdown": "# 엘든 링 보스 패턴 공략\n\n엘든 링의 주요 보스 패턴은 엇박자 연타와 광역 잡기 판정이 특징입니다. 소울라이크 액션 전투에서는 스태미나 관리와 구르기 무적 프레임을 계산해 반격 기회를 잡아야 합니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "엘든 링 보스 패턴 공략"
+          }
+        },
+        {
+          "url": "https://souls.example.test/scale-01/doc-2",
+          "title": "엘든 링 보스전 패턴 분석",
+          "snippet": "소울라이크 액션 게임 엘든 링의 페이즈 전환 보스 패턴 분석입니다.",
+          "markdown": "# 엘든 링 보스전 패턴 분석\n\n엘든 링의 후반부 보스 패턴은 2페이즈 전환 시 공격 범위가 넓어집니다. 소울라이크 액션 플레이어는 거리 조절로 패턴을 유도해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://craft.example.test/scale-01/doc-3",
+          "title": "전통 금반지 링 각인 문양",
+          "snippet": "귀금속 공예에서 반지 링 표면에 새기는 전통 문양 안내입니다.",
+          "markdown": "# 전통 금반지 링 각인 문양\n\n금반지 링 외경에 새기는 기하학 문양은 수작업 조각도로 마감합니다. 장신구 세공 공정과 표면 연마 절차를 설명합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "CreativeWork",
+            "name": "전통 금반지 링 각인 문양"
+          }
+        },
+        {
+          "url": "https://lore.example.test/scale-01/doc-4",
+          "title": "엘든 링 배경 설정 요약",
+          "snippet": "엘든 링의 틈새의 땅과 데미갓 계보를 간단히 훑어보는 배경 설정입니다.",
+          "markdown": "# 엘든 링 배경 설정 요약\n\n엘든 링의 서사는 황금률의 붕괴와 파쇄전쟁 이후의 세계를 다룹니다. 주요 진영과 인물 관계를 정리했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "소울라이크 액션",
+        "entity_type": "game"
+      }
+    },
+    {
+      "id": "SCALE-02",
+      "genre": "subculture",
+      "stratum": "complete_multi_concept",
+      "query": "동인 행사 부스 배치도",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://doujin.example.test/scale-02/doc-1",
+          "title": "동인 행사 부스 배치도 및 참가 안내",
+          "snippet": "이번 주말 열리는 동인 행사 부스 배치도와 서클 입장 동선을 공지합니다.",
+          "markdown": "# 동인 행사 부스 배치도 및 참가 안내\n\n동인 행사 부스 배치도는 A홀 창작 회지와 B홀 팬시 굿즈 구역으로 나뉩니다. 참가 서클은 오전 9시부터 부스 세팅을 진행합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://circle.example.test/scale-02/doc-2",
+          "title": "同人誌 頒布 서클 동인 행사 부스 배치도",
+          "snippet": "동인 행사 부스 배치도 확인 방법과 일본 同人誌 頒布 현장 규칙 안내입니다.",
+          "markdown": "# 同人誌 頒布 서클 동인 행사 부스 배치도\n\n동인 행사 부스 배치도를 미리 확인하면 同人誌 頒布 대기열 혼잡을 줄일 수 있습니다. 현장 매대와 표기 번호를 대조하세요.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://office.example.test/scale-02/doc-3",
+          "title": "전시회 사무실 방음 부스 시공",
+          "snippet": "박람회용 조립식 사무실 부스 설계와 방음 자재 견적을 안내합니다.",
+          "markdown": "# 전시회 사무실 방음 부스 시공\n\n기업 홍보관 부스 시공은 관람객 동선과 상담 테이블 구성을 기준으로 설계됩니다. 시공 자재 규격을 확인하세요.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://event.example.test/scale-02/doc-4",
+          "title": "동인 행사 개최 일정 공지",
+          "snippet": "올해 가을 동인 행사 개최 날짜와 입장권 예매 일정을 알려드립니다.",
+          "markdown": "# 동인 행사 개최 일정 공지\n\n올해 동인 행사는 10월 셋째 주에 열립니다. 일반 입장권 예매는 다음 달 시작됩니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-03",
+      "genre": "pop_culture",
+      "stratum": "complete_multi_concept",
+      "query": "기생충 아카데미 작품상",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://cinema.example.test/scale-03/doc-1",
+          "title": "기생충 아카데미 작품상 수상 기록",
+          "snippet": "봉준호 영화 기생충이 제92회 아카데미 작품상을 비롯한 4관왕을 차지한 기록입니다.",
+          "markdown": "# 기생충 아카데미 작품상 수상 기록\n\n봉준호 영화 기생충은 아카데미 작품상과 감독상, 각본상, 국제장편영화상을 동시에 수상했습니다. 비영어권 영화 최초의 작품상 기록으로 평가받습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Movie",
+            "name": "기생충 아카데미 작품상 수상 기록"
+          }
+        },
+        {
+          "url": "https://filmcrit.example.test/scale-03/doc-2",
+          "title": "영화 기생충의 아카데미 작품상 의의",
+          "snippet": "봉준호 영화 기생충의 아카데미 작품상 수상이 세계 영화사에 남긴 의미를 분석합니다.",
+          "markdown": "# 영화 기생충의 아카데미 작품상 의의\n\n기생충의 아카데미 작품상 수상은 계급 서사의 보편성과 장르 혼합 연출이 결합한 성과입니다. 봉준호 영화 특유의 공간 대비가 돋보입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://medbio.example.test/scale-03/doc-3",
+          "title": "장내 기생충 감염 예방 지침",
+          "snippet": "식품 위생과 장내 기생충 감염 예방법을 정리한 보건 안내 자료입니다.",
+          "markdown": "# 장내 기생충 감염 예방 지침\n\n오염된 민물고기와 채소를 통해 전파되는 기생충은 충분한 가열 조리로 예방할 수 있습니다. 정기 검진과 위생 수칙을 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Article",
+            "name": "장내 기생충 감염 예방 지침"
+          }
+        },
+        {
+          "url": "https://awards.example.test/scale-03/doc-4",
+          "title": "아카데미 시상식 역대 후보 목록",
+          "snippet": "최근 10년간 아카데미 시상식 주요 부문 후보 목록을 정리했습니다.",
+          "markdown": "# 아카데미 시상식 역대 후보 목록\n\n매년 아카데미 시상식에서는 다양한 국제 영화와 독립 영화가 작품상 후보에 오릅니다. 연도별 후보 명단을 확인하세요.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "봉준호 영화",
+        "entity_type": "film_tv"
+      }
+    },
+    {
+      "id": "SCALE-04",
+      "genre": "art_heritage",
+      "stratum": "complete_multi_concept",
+      "query": "르네상스 회화 선 원근법",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://art.example.test/scale-04/doc-1",
+          "title": "르네상스 회화의 선 원근법 기법",
+          "snippet": "피렌체 르네상스 회화에서 소실점을 활용해 공간 깊이를 구현한 선 원근법을 설명합니다.",
+          "markdown": "# 르네상스 회화의 선 원근법 기법\n\n르네상스 회화는 브루넬레스키와 알베르티가 체계화한 선 원근법을 통해 평면 화폭에 3차원 건축 공간을 정교하게 투영했습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://gallery.example.test/scale-04/doc-2",
+          "title": "초기 르네상스 회화와 선 원근법 구도",
+          "snippet": "마사초의 프레스코 작품에서 보이는 르네상스 회화 선 원근법 구도를 분석합니다.",
+          "markdown": "# 초기 르네상스 회화와 선 원근법 구도\n\n르네상스 회화에서 선 원근법은 시선의 중심점을 소실점에 모아 인물의 비례와 건축 배경을 통일하는 핵심 원리였습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://arch.example.test/scale-04/doc-3",
+          "title": "현대 건축 도면과 투시 원근법",
+          "snippet": "현대 건축 설계에서 사용하는 2점 투시 원근법 작도법을 소개합니다.",
+          "markdown": "# 현대 건축 도면과 투시 원근법\n\n현대 건축 인테리어 도면에서는 직관적인 공간 이해를 위해 2점 투시 원근법 도면을 제작합니다. 캐드 투영 옵션을 설명합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sculpt.example.test/scale-04/doc-4",
+          "title": "르네상스 조각 양식의 인체 비례",
+          "snippet": "르네상스 시대 대리석 조각 작품의 해부학적 비례를 다룬 전시 해설입니다.",
+          "markdown": "# 르네상스 조각 양식의 인체 비례\n\n피렌체 조각가들은 고전 조각의 콘트라포스토 자세를 연구하며 사실적인 인체 표현을 추구했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-05",
+      "genre": "history",
+      "stratum": "complete_multi_concept",
+      "query": "조선 왕조 실록 편찬",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://archive.example.test/scale-05/doc-1",
+          "title": "조선 왕조 실록 편찬 과정과 사초",
+          "snippet": "조선 왕조 실록 편찬이 춘추관 사관들의 사초와 시정기를 토대로 진행된 과정을 설명합니다.",
+          "markdown": "# 조선 왕조 실록 편찬 과정과 사초\n\n조선 왕조 실록 편찬은 국왕 승하 후 실록청을 설치해 사초와 승정원일기를 정리하고 포쇄로 보관하는 엄격한 절차를 따랐습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://chronicle.example.test/scale-05/doc-2",
+          "title": "조선왕조실록 편찬과 사고 분산 보관",
+          "snippet": "조선왕조실록 편찬 완료 뒤 4대 사고에 분산 보관한 이유와 임진왜란 이후 복원입니다.",
+          "markdown": "# 조선왕조실록 편찬과 사고 분산 보관\n\n조선왕조실록 편찬 본은 전란에 대비해 춘추관과 지방 외사고에 나누어 보관했습니다. 전주사고본만이 온전히 남아 복간의 기초가 되었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://drama.example.test/scale-05/doc-3",
+          "title": "사극 드라마 소품 제작과 의상 편찬",
+          "snippet": "역사 드라마 촬영을 위한 의상 도록 편찬과 소품 고증 작업을 소개합니다.",
+          "markdown": "# 사극 드라마 소품 제작과 의상 편찬\n\n방송국 미술팀은 촬영용 관복과 무기 소품 도록 편찬 작업을 통해 화면 연출의 통일성을 유지합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://courtyard.example.test/scale-05/doc-4",
+          "title": "조선 시대 사관의 직무와 입시",
+          "snippet": "조선 시대 사관이 국왕 곁에서 시정을 기록하던 직무 규정을 요약합니다.",
+          "markdown": "# 조선 시대 사관의 직무와 입시\n\n예문관 검열과 대교는 어전 회의에 입시해 발언을 기록했습니다. 사관의 독립성은 엄격히 보호되었습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-06",
+      "genre": "tech_docs",
+      "stratum": "complete_multi_concept",
+      "query": "Python asyncio TaskGroup cancellation",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://pydocs.example.test/scale-06/doc-1",
+          "title": "Python asyncio TaskGroup cancellation semantics",
+          "snippet": "Structured concurrency in Python asyncio TaskGroup and coroutine cancellation propagation.",
+          "markdown": "# Python asyncio TaskGroup cancellation semantics\n\nIn Python asyncio, `TaskGroup` waits for all child tasks and propagates `CancelledError` cleanly across every coroutine in the group. Unlike threading, cooperative coroutine cancellation respects `try/finally` cleanup blocks.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://asyncguide.example.test/scale-06/doc-2",
+          "title": "Handling cancellation in Python asyncio TaskGroup",
+          "snippet": "How Python asyncio TaskGroup cancels sibling tasks when one coroutine raises an exception.",
+          "markdown": "# Handling cancellation in Python asyncio TaskGroup\n\nWhen a coroutine inside a Python asyncio `TaskGroup` raises an unhandled exception, the group triggers cancellation for all remaining sibling tasks and collects errors into an `ExceptionGroup`.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://threads.example.test/scale-06/doc-3",
+          "title": "Python threading cancellation patterns",
+          "snippet": "Using threading.Event flags for worker thread cancellation in Python.",
+          "markdown": "# Python threading cancellation patterns\n\nPython threading relies on cooperative `threading.Event` polling because OS threads cannot be forcibly cancelled from outside.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://eventloop.example.test/scale-06/doc-4",
+          "title": "Python asyncio event loop overview",
+          "snippet": "Basic introduction to Python asyncio event loops and awaitable objects.",
+          "markdown": "# Python asyncio event loop overview\n\nThe Python asyncio runtime schedules coroutines on a single-threaded event loop using non-blocking I/O selectors.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "must_include": [
+          "coroutine"
+        ],
+        "exclude_terms": [
+          "threading"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-07",
+      "genre": "korean_admissions",
+      "stratum": "complete_multi_concept",
+      "query": "2027학년도 수시 학생부종합전형 서류",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://admit1.example.test/scale-07/doc-1",
+          "title": "2027학년도 수시 학생부종합전형 서류 평가 안내",
+          "snippet": "2027학년도 수시 학생부종합전형 서류 평가 항목과 제출 유의사항을 정리했습니다.",
+          "markdown": "# 2027학년도 수시 학생부종합전형 서류 평가 안내\n\n2027학년도 수시 학생부종합전형 서류 평가는 학업역량, 진로역량, 공동체역량을 종합적으로 살핍니다. 학교생활기록부 외 별도 자기소개서는 폐지되었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://admit2.example.test/scale-07/doc-2",
+          "title": "2027 수시 학생부종합전형 서류 반영 기준",
+          "snippet": "2027학년도 수시 모집 학생부종합전형 서류 제출 일정과 블라인드 처리 기준입니다.",
+          "markdown": "# 2027 수시 학생부종합전형 서류 반영 기준\n\n2027 수시 학생부종합전형 서류 심사에서는 지원자의 성명과 출신 고교를 블라인드 처리합니다. 검정고시 출신자의 대체 서식 제출 기한도 확인하세요.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://jeongsi.example.test/scale-07/doc-3",
+          "title": "2027학년도 정시 수능 위주 전형 안내",
+          "snippet": "2027학년도 정시 모집 가·나·다군 수능 반영 비율과 원서 접수 일정입니다.",
+          "markdown": "# 2027학년도 정시 수능 위주 전형 안내\n\n2027학년도 정시 모집은 대학수학능력시험 성적을 중심으로 선발하며 국어·수학·탐구 영역별 가중치가 다릅니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://schedule.example.test/scale-07/doc-4",
+          "title": "2027학년도 수시 원서 접수 일정 요약",
+          "snippet": "9월 수시 원서 접수 기간과 합격자 발표 일정을 간략히 모았습니다.",
+          "markdown": "# 2027학년도 수시 원서 접수 일정 요약\n\n2027학년도 수시 원서 접수는 9월 초 5일간 진행되며 최초 합격자는 12월에 발표됩니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-08",
+      "genre": "cross_domain_edge",
+      "stratum": "complete_multi_concept",
+      "query": "Кириллица история славянской письменности",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://slavic.example.test/scale-08/doc-1",
+          "title": "Кириллица: история славянской письменности",
+          "snippet": "Кириллица и история славянской письменности от Преславской книжной школы до реформ.",
+          "markdown": "# Кириллица: история славянской письменности\n\nКириллица занимает центральное место в теме история славянской письменности. Алфавит сформировался в Первом Болгарском царстве в конце IX века и получил широкое распространение на Руси и Балканах.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://philology.example.test/scale-08/doc-2",
+          "title": "Очерк: Кириллица и история славянской письменности",
+          "snippet": "Палеографический обзор ранних памятников и история славянской письменности.",
+          "markdown": "# Очерк: Кириллица и история славянской письменности\n\nВ исследовании история славянской письменности кириллица рассматривается в сопоставлении с глаголицей. Уставное письмо XI века отражает фонетические особенности древнеславянских текстов.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://latin.example.test/scale-08/doc-3",
+          "title": "Латинский алфавит и современная типографика",
+          "snippet": "Анализ пропорций антиквы и гротеска в европейской типографике XX века.",
+          "markdown": "# Латинский алфавит и современная типографика\n\nСовременный шрифтовой дизайн опирается на модульные сетки и историю латинских печатных шрифтов без обращения к кириллическим рукописям.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://glagol.example.test/scale-08/doc-4",
+          "title": "Глаголица в древних рукописях",
+          "snippet": "Краткая заметка о глаголической графике в хорватских литургических книгах.",
+          "markdown": "# Глаголица в древних рукописях\n\nГлаголица сохранялась в прибрежных монастырях как богослужебное письмо на протяжении нескольких столетий.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-09",
+      "genre": "game",
+      "stratum": "complete_multi_concept",
+      "query": "파이널 판타지 레이드 공략",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ff14.example.test/scale-09/doc-1",
+          "title": "파이널 판타지 14 영식 레이드 공략",
+          "snippet": "MMORPG 파이널 판타지 14 최신 영식 레이드 공략과 기믹 산개 위치를 정리했습니다.",
+          "markdown": "# 파이널 판타지 14 영식 레이드 공략\n\nMMORPG 파이널 판타지 14의 8인 레이드 공략에서는 탱커 교대 타이밍과 힐러 광역 완화 순서가 핵심입니다. 4층 후반 기믹 공략표를 참고하세요.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "파이널 판타지 14 영식 레이드 공략"
+          }
+        },
+        {
+          "url": "https://raidguide.example.test/scale-09/doc-2",
+          "title": "파이널 판타지 레이드 기믹 공략 노트",
+          "snippet": "대형 MMORPG 파이널 판타지 연합 레이드 공략과 직군별 역할 분담입니다.",
+          "markdown": "# 파이널 판타지 레이드 기믹 공략 노트\n\nMMORPG 파이널 판타지 레이드 공략 시 파티 시너지 버프 주기를 2분 단위로 맞추는 것이 중요합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://storage.example.test/scale-09/doc-3",
+          "title": "서버 디스크 RAID 어레이 구성 공략",
+          "snippet": "엔터프라이즈 스토리지 RAID 5와 RAID 10 구성 및 디스크 복구 절차를 설명합니다.",
+          "markdown": "# 서버 디스크 RAID 어레이 구성 공략\n\n하드웨어 레이드 컨트롤러 설정과 패리티 블록 재구축 공략을 안내합니다. 디스크 장애 시 핫스페어 교체 순서를 준수하세요.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "TechArticle",
+            "name": "서버 디스크 RAID 어레이 구성 공략"
+          },
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://ost.example.test/scale-09/doc-4",
+          "title": "파이널 판타지 오케스트라 OST 감상평",
+          "snippet": "파이널 판타지 시리즈 대표 배경음악과 오케스트라 편곡 앨범 리뷰입니다.",
+          "markdown": "# 파이널 판타지 오케스트라 OST 감상평\n\n파이널 판타지 시리즈의 현악 편곡 트랙은 라이브 공연에서 큰 호응을 얻고 있습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "must_include": [
+          "MMORPG"
+        ],
+        "entity_type": "game"
+      }
+    },
+    {
+      "id": "SCALE-10",
+      "genre": "pop_culture",
+      "stratum": "complete_multi_concept",
+      "query": "K-pop world tour setlist",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://kpop1.example.test/scale-10/doc-1",
+          "title": "2026 K-pop world tour setlist breakdown",
+          "snippet": "Full K-pop world tour setlist analysis covering encore tracks and live band arrangements.",
+          "markdown": "# 2026 K-pop world tour setlist breakdown\n\nThe K-pop world tour setlist opens with two title tracks, transitions into acoustic unit stages, and closes with a three-song encore medley.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://kpop2.example.test/scale-10/doc-2",
+          "title": "K-pop world tour setlist and stage notes",
+          "snippet": "Detailed K-pop world tour setlist across Seoul, Tokyo, and London stadium dates.",
+          "markdown": "# K-pop world tour setlist and stage notes\n\nFans tracked the K-pop world tour setlist changes between the Seoul opener and European arena stops, noting two new choreography medleys.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://cycling.example.test/scale-10/doc-3",
+          "title": "Alpine bicycle tour route map",
+          "snippet": "Long-distance bicycle tour stages across mountain passes and coastal roads.",
+          "markdown": "# Alpine bicycle tour route map\n\nThis summer cycling tour covers 1,400 kilometers across four mountain stages with daily elevation profiles and support checkpoints.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://charts.example.test/scale-10/doc-4",
+          "title": "K-pop album chart trends this quarter",
+          "snippet": "Streaming and physical album sales figures for K-pop releases.",
+          "markdown": "# K-pop album chart trends this quarter\n\nQuarterly K-pop album exports reached record highs across North America and Southeast Asia.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-11",
+      "genre": "tech_docs",
+      "stratum": "complete_multi_concept",
+      "query": "HTTP/3 QUIC congestion control",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://net1.example.test/scale-11/doc-1",
+          "title": "HTTP/3 QUIC congestion control design",
+          "snippet": "How HTTP/3 uses QUIC packet numbering and congestion control recovery.",
+          "markdown": "# HTTP/3 QUIC congestion control design\n\nHTTP/3 runs over QUIC, where each packet carries a monotonically increasing packet number. This eliminates retransmission ambiguity in QUIC congestion control.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://net2.example.test/scale-11/doc-2",
+          "title": "Loss recovery and HTTP/3 QUIC congestion control",
+          "snippet": "Comparing CUBIC and BBR congestion control over HTTP/3 QUIC transport.",
+          "markdown": "# Loss recovery and HTTP/3 QUIC congestion control\n\nDeploying HTTP/3 with QUIC congestion control improves tail latency on lossy mobile links through explicit ACK delay frames and pacing.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://tcp.example.test/scale-11/doc-3",
+          "title": "Classic TCP Reno congestion control",
+          "snippet": "Window scaling and fast retransmit in legacy TCP congestion control.",
+          "markdown": "# Classic TCP Reno congestion control\n\nTCP Reno adjusts the congestion window using additive increase and multiplicative decrease over reliable byte streams without UDP multiplexing.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://h2.example.test/scale-11/doc-4",
+          "title": "HTTP/2 HPACK header compression",
+          "snippet": "Static and dynamic tables for HTTP/2 header compression.",
+          "markdown": "# HTTP/2 HPACK header compression\n\nHTTP/2 reduces header overhead by maintaining an indexed dynamic table over a single TCP connection.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-12",
+      "genre": "korean_admissions",
+      "stratum": "complete_multi_concept",
+      "query": "2027학년도 대입 논술고사 최저학력기준",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://nonsul1.example.test/scale-12/doc-1",
+          "title": "2027학년도 대입 논술고사 최저학력기준 정리",
+          "snippet": "2027학년도 대입 논술고사 수능 최저학력기준과 계열별 등급 합 조건입니다.",
+          "markdown": "# 2027학년도 대입 논술고사 최저학력기준 정리\n\n2027학년도 대입 논술고사 최저학력기준은 인문계열 2개 영역 등급 합 4~5, 자연계열 수학·과학탐구 포함 등급 합 기준이 많이 적용됩니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://nonsul2.example.test/scale-12/doc-2",
+          "title": "2027 대입 논술고사 최저학력기준 완화 대학",
+          "snippet": "2027학년도 대입 논술고사에서 수능 최저학력기준을 완화하거나 폐지한 대학 목록입니다.",
+          "markdown": "# 2027 대입 논술고사 최저학력기준 완화 대학\n\n2027 대입 논술고사 최저학력기준 변화에 따라 탐구 1과목 반영 대학과 한국사 필수 응시 요건을 함께 점검해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://silgi.example.test/scale-12/doc-3",
+          "title": "예체능 실기고사 배점 기준 안내",
+          "snippet": "미술·체육 계열 실기고사 종목별 배점과 준비물 규정입니다.",
+          "markdown": "# 예체능 실기고사 배점 기준 안내\n\n실기고사 당일 수험생은 지정된 실기 용구를 지참해 고사실에 입실해야 합니다. 실기 점수 반영 비율을 확인하세요.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://nonsuldate.example.test/scale-12/doc-4",
+          "title": "2027학년도 대입 논술고사 고사일 안내",
+          "snippet": "수능 전후로 치러지는 대학별 논술고사 시험 날짜 목록입니다.",
+          "markdown": "# 2027학년도 대입 논술고사 고사일 안내\n\n대입 논술고사는 11월 중순 주말에 집중 배치되어 시간 겹침 여부를 확인해야 합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-13",
+      "genre": "pop_culture",
+      "stratum": "ambiguous_bare",
+      "query": "곡성",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://film1.example.test/scale-13/doc-1",
+          "title": "곡성 (2016 영화) 해석과 연출",
+          "snippet": "2016 영화 곡성의 서사 구조와 미스터리 연출 기법을 분석합니다.",
+          "markdown": "# 곡성 (2016 영화) 해석과 연출\n\n2016 영화 곡성은 외지인의 등장 이후 마을에서 벌어지는 기이한 사건을 통해 의심과 믿음의 경계를 탐구합니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Movie",
+            "name": "곡성 (2016 영화) 해석과 연출"
+          }
+        },
+        {
+          "url": "https://film2.example.test/scale-13/doc-2",
+          "title": "2016 영화 곡성 주요 장면 해설",
+          "snippet": "2016 영화 곡성의 상징적 소품과 결말 해석을 정리했습니다.",
+          "markdown": "# 2016 영화 곡성 주요 장면 해설\n\n2016 영화 곡성에서는 굿 장면의 교차 편집과 인물들의 대사가 다층적 해석을 낳습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://county1.example.test/scale-13/doc-3",
+          "title": "전남 곡성군 섬진강 기차마을 관광",
+          "snippet": "전라남도 곡성군 대표 관광지인 섬진강 기차마을과 장미축제 안내입니다.",
+          "markdown": "# 전남 곡성군 섬진강 기차마을 관광\n\n곡성군 오곡면에 위치한 섬진강 기차마을은 증기기관차 체험과 레일바이크 코스로 유명합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Place",
+            "name": "전남 곡성군 섬진강 기차마을 관광"
+          },
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://county2.example.test/scale-13/doc-4",
+          "title": "곡성군 특산물 멜론 수확 안내",
+          "snippet": "전남 곡성군 농가에서 재배하는 지역 특산물 멜론 직거래 정보입니다.",
+          "markdown": "# 곡성군 특산물 멜론 수확 안내\n\n곡성군의 일교차가 큰 분지 지형에서 자란 멜론은 당도가 높아 매년 여름 직거래 장터가 열립니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "2016 영화",
+        "entity_type": "film_tv"
+      }
+    },
+    {
+      "id": "SCALE-14",
+      "genre": "subculture",
+      "stratum": "ambiguous_bare",
+      "query": "밴드",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://music1.example.test/scale-14/doc-1",
+          "title": "인디 음악 밴드 라이브 클럽 안내",
+          "snippet": "홍대 인디 음악 밴드 공연과 합주실 대관 정보를 모았습니다.",
+          "markdown": "# 인디 음악 밴드 라이브 클럽 안내\n\n인디 음악 밴드는 기타, 베이스, 드럼, 보컬 편성으로 소규모 라이브 클럽 무대에서 관객과 직접 호흡합니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "MusicGroup",
+            "name": "인디 음악 밴드 라이브 클럽 안내"
+          }
+        },
+        {
+          "url": "https://music2.example.test/scale-14/doc-2",
+          "title": "인디 음악 밴드 록 페스티벌 라인업",
+          "snippet": "올해 여름 인디 음악 밴드 페스티벌 출연진과 무대 편성표입니다.",
+          "markdown": "# 인디 음악 밴드 록 페스티벌 라인업\n\n올해 페스티벌에는 3인조 인디 음악 밴드부터 신스팝 그룹까지 다양한 라이브 팀이 참여합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rubber.example.test/scale-14/doc-3",
+          "title": "고무 밴드 스트레칭 홈트레이닝",
+          "snippet": "탄성 고무 밴드를 이용한 어깨와 등 근력 스트레칭 동작을 설명합니다.",
+          "markdown": "# 고무 밴드 스트레칭 홈트레이닝\n\n강도별 고무 밴드를 활용하면 관절 부담 없이 전신 저항 운동을 수행할 수 있습니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://medband.example.test/scale-14/doc-4",
+          "title": "의료용 탄력 압박 밴드 착용법",
+          "snippet": "관절 보호를 위한 의료용 압박 밴드 세탁과 착용 시간 안내입니다.",
+          "markdown": "# 의료용 탄력 압박 밴드 착용법\n\n무릎과 손목 보호를 위한 압박 밴드는 혈액 순환을 방해하지 않는 적정 압력으로 감아야 합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "인디 음악",
+        "entity_type": "music",
+        "exclude_terms": [
+          "고무"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-15",
+      "genre": "game",
+      "stratum": "ambiguous_bare",
+      "query": "다크",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://dark1.example.test/scale-15/doc-1",
+          "title": "다크 판타지 RPG 던전 탐험 가이드",
+          "snippet": "다크 판타지 RPG 던전의 함정 해제와 파티 조합 전략을 설명합니다.",
+          "markdown": "# 다크 판타지 RPG 던전 탐험 가이드\n\n다크 판타지 RPG의 어두운 던전에서는 횃불 광원 관리와 상태이상 저항 장비가 생존을 좌우합니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "다크 판타지 RPG 던전 탐험 가이드"
+          }
+        },
+        {
+          "url": "https://dark2.example.test/scale-15/doc-2",
+          "title": "다크 판타지 RPG 심층 던전 보스전",
+          "snippet": "하드코어 다크 판타지 RPG 던전 후반부 보스 공략입니다.",
+          "markdown": "# 다크 판타지 RPG 심층 던전 보스전\n\n다크 계열 판타지 RPG 던전에서는 저주 수치 관리와 시야 확보 아이템 배치가 중요합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://choc.example.test/scale-15/doc-3",
+          "title": "다크 초콜릿 카카오 함량별 특징",
+          "snippet": "70% 이상 다크 초콜릿의 로스팅과 산미 차이를 비교했습니다.",
+          "markdown": "# 다크 초콜릿 카카오 함량별 특징\n\n다크 초콜릿은 설탕 비중이 낮아 카카오 본연의 쌉쌀한 풍미와 폴리페놀 성분이 강조됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://cssdark.example.test/scale-15/doc-4",
+          "title": "웹 접근성 다크 모드 CSS 변수 설계",
+          "snippet": "prefers-color-scheme 미디어 쿼리를 이용한 다크 모드 테마 구현입니다.",
+          "markdown": "# 웹 접근성 다크 모드 CSS 변수 설계\n\n다크 모드 UI에서는 배경과 텍스트 명도 대비를 4.5 대 1 이상으로 유지해야 가독성이 보장됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "판타지 RPG",
+        "entity_type": "game",
+        "must_include": [
+          "던전"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-16",
+      "genre": "history",
+      "stratum": "ambiguous_bare",
+      "query": "운동",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://hist1.example.test/scale-16/doc-1",
+          "title": "일제강점기 독립 시민 운동 역사",
+          "snippet": "1920년대 국내외 독립 시민 운동의 전개와 역사적 의의를 정리했습니다.",
+          "markdown": "# 일제강점기 독립 시민 운동 역사\n\n일제강점기 독립 시민 운동은 민족 자결의 열망을 담아 전국적으로 확산된 역사적 집합행동입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://hist2.example.test/scale-16/doc-2",
+          "title": "근현대 시민 독립 운동과 역사 사료",
+          "snippet": "근현대 한국사에서 독립 시민 운동이 남긴 선언문과 역사 사료를 소개합니다.",
+          "markdown": "# 근현대 시민 독립 운동과 역사 사료\n\n시민들이 주도한 독립 운동의 역사 기록은 민주 공화정 수립의 사상적 토대가 되었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://gym1.example.test/scale-16/doc-3",
+          "title": "헬스 근력 운동 주간 루틴",
+          "snippet": "헬스 초보자를 위한 상체와 하체 분할 근력 운동 루틴입니다.",
+          "markdown": "# 헬스 근력 운동 주간 루틴\n\n헬스장에서 바벨 스쿼트와 벤치 프레스 운동을 주 3회 반복하면 기초 근력이 향상됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://gym2.example.test/scale-16/doc-4",
+          "title": "실내 유산소 운동과 심박수 관리",
+          "snippet": "러닝머신과 실내 자전거 유산소 운동 강도 설정법입니다.",
+          "markdown": "# 실내 유산소 운동과 심박수 관리\n\n매일 30분 이상 유산소 운동을 지속하면 심폐 지구력 강화에 도움이 됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "독립 시민",
+        "must_include": [
+          "역사"
+        ],
+        "exclude_terms": [
+          "헬스"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-17",
+      "genre": "game",
+      "stratum": "ambiguous_bare",
+      "query": "링",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ring1.example.test/scale-17/doc-1",
+          "title": "엘든 링 프롬소프트웨어 보스 디자인",
+          "snippet": "프롬소프트웨어 보스 전투 철학이 집약된 엘든 링 핵심 보스 분석입니다.",
+          "markdown": "# 엘든 링 프롬소프트웨어 보스 디자인\n\n엘든 링에서 프롬소프트웨어 보스전은 오픈 필드 탐험과 레거시 던전 보스 패턴을 결합했습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "엘든 링 프롬소프트웨어 보스 디자인"
+          }
+        },
+        {
+          "url": "https://ring2.example.test/scale-17/doc-2",
+          "title": "프롬소프트웨어 보스 공략과 엘든 링",
+          "snippet": "엘든 링의 주요 프롬소프트웨어 보스 약점 속성과 공략 팁입니다.",
+          "markdown": "# 프롬소프트웨어 보스 공략과 엘든 링\n\n링의 파편을 지닌 프롬소프트웨어 보스들은 출혈과 동상 내성이 각기 다르게 설정되어 있습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://ring3.example.test/scale-17/doc-3",
+          "title": "귀금속 링 반지 치수 측정법",
+          "snippet": "손가락 둘레에 맞는 반지 링 호수를 재는 방법을 안내합니다.",
+          "markdown": "# 귀금속 링 반지 치수 측정법\n\n결혼 예물 링은 계절별 손가락 부기를 고려해 저녁 시간에 치수를 측정하는 것이 좋습니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://ring4.example.test/scale-17/doc-4",
+          "title": "프로 복싱 사각 링 규격과 로프 장력",
+          "snippet": "국제 경기 기준 복싱 링의 크기와 코너 패드 규격 안내입니다.",
+          "markdown": "# 프로 복싱 사각 링 규격과 로프 장력\n\n공식 복싱 링은 로프 4줄과 탄성 매트로 구성되어 선수 안전을 확보합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "프롬소프트웨어 보스",
+        "entity_type": "game"
+      }
+    },
+    {
+      "id": "SCALE-18",
+      "genre": "tech_docs",
+      "stratum": "ambiguous_bare",
+      "query": "패치",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://sec1.example.test/scale-18/doc-1",
+          "title": "리눅스 커널 보안 취약점 패치 업데이트",
+          "snippet": "긴급 보안 취약점 패치 업데이트 배포 내역과 커널 재부팅 절차입니다.",
+          "markdown": "# 리눅스 커널 보안 취약점 패치 업데이트\n\n이번 보안 취약점 패치 업데이트는 권한 상승 버그를 수정하며 무중단 커널 패치 적용도 지원합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sec2.example.test/scale-18/doc-2",
+          "title": "제로데이 보안 취약점 패치 업데이트 권고",
+          "snippet": "원격 코드 실행 보안 취약점에 대한 긴급 패치 업데이트 안내입니다.",
+          "markdown": "# 제로데이 보안 취약점 패치 업데이트 권고\n\n관리자는 최신 보안 취약점 패치 업데이트를 즉시 적용하고 패키지 서명을 검증해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://nicotine.example.test/scale-18/doc-3",
+          "title": "금연 보조 니코틴 패치 부착 방법",
+          "snippet": "피부에 붙이는 니코틴 패치의 용량 단계와 부작용 주의사항입니다.",
+          "markdown": "# 금연 보조 니코틴 패치 부착 방법\n\n니코틴 패치는 매일 아침 털이 없는 상완이나 등에 부위를 바꾸어가며 부착합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://cloth.example.test/scale-18/doc-4",
+          "title": "데님 재킷 자수 패치 열접착 가이드",
+          "snippet": "의류 수선용 자수 패치를 다리미로 고정하는 손질법입니다.",
+          "markdown": "# 데님 재킷 자수 패치 열접착 가이드\n\n면 소재 자수 패치는 얇은 천을 덮고 스팀 없이 20초간 눌러 접착합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "보안 취약점",
+        "must_include": [
+          "업데이트"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-19",
+      "genre": "cross_domain_edge",
+      "stratum": "ambiguous_bare",
+      "query": "기생충",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://bio1.example.test/scale-19/doc-1",
+          "title": "기생충과 생물학 숙주 공진화 연구",
+          "snippet": "생물학 숙주 면역 체계를 회피하는 기생충의 진화 전략을 설명합니다.",
+          "markdown": "# 기생충과 생물학 숙주 공진화 연구\n\n생물학에서 기생충은 숙주의 생리 반응을 조절하며 생활사를 완성하는 특수한 적응을 보입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://bio2.example.test/scale-19/doc-2",
+          "title": "생물학 숙주 특이성과 기생충 생활사",
+          "snippet": "중간 숙주와 종숙주를 거치는 기생충 감염 경로를 생물학 관점에서 정리했습니다.",
+          "markdown": "# 생물학 숙주 특이성과 기생충 생활사\n\n기생충은 특정 생물학 숙주의 체내 환경에 맞추어 표면 항원을 변형시키는 기전을 가집니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://cinema3.example.test/scale-19/doc-3",
+          "title": "영화 기생충의 반지하 공간 미장센",
+          "snippet": "봉준호 감독의 영화 기생충 속 계단과 반지하 연출을 해설합니다.",
+          "markdown": "# 영화 기생충의 반지하 공간 미장센\n\n영화 기생충은 수직적 동선과 빗물 장면을 통해 두 가족의 대비를 극대화합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://cinema4.example.test/scale-19/doc-4",
+          "title": "영화 기생충 해외 평단 반응 모음",
+          "snippet": "칸 영화제 황금종려상 수상 당시 영화 기생충에 대한 평론 모음입니다.",
+          "markdown": "# 영화 기생충 해외 평단 반응 모음\n\n영화 기생충은 블랙 코미디와 스릴러를 결합한 독창적 서사로 호평을 받았습니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "생물학 숙주",
+        "exclude_terms": [
+          "영화"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-20",
+      "genre": "art_heritage",
+      "stratum": "ambiguous_bare",
+      "query": "정의",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://icon1.example.test/scale-20/doc-1",
+          "title": "정의의 여신 조각과 도상학 저울",
+          "snippet": "서양 미술사 조각 작품에 나타난 정의의 여신 도상학 저울과 칼의 상징입니다.",
+          "markdown": "# 정의의 여신 조각과 도상학 저울\n\n법원 앞 대리석 조각으로 표현되는 정의는 눈가리개와 도상학 저울, 그리고 결단을 뜻하는 검을 지니고 있습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Sculpture",
+            "name": "정의의 여신 조각과 도상학 저울"
+          }
+        },
+        {
+          "url": "https://icon2.example.test/scale-20/doc-2",
+          "title": "고전 조각 속 정의 도상학 저울 연구",
+          "snippet": "르네상스 공공 건축 조각에 새겨진 정의의 도상학 저울 표현을 분석합니다.",
+          "markdown": "# 고전 조각 속 정의 도상학 저울 연구\n\n미술사 도상학에서 저울을 든 정의 조각상은 공정한 판결과 균형의 미덕을 시각화합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://dict1.example.test/scale-20/doc-3",
+          "title": "표준국어대사전 용어 정의 편찬 원칙",
+          "snippet": "사전 편찬에서 표제어의 뜻풀이와 용어 정의를 기술하는 문체 규정입니다.",
+          "markdown": "# 표준국어대사전 용어 정의 편찬 원칙\n\n사전의 정의 문장은 순환 정의를 피하고 상위 범주와 종차를 명확히 드러내야 합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://lawdef.example.test/scale-20/doc-4",
+          "title": "행정법 조항의 용어 정의 해설",
+          "snippet": "법령 제2조에 규정된 주요 행정 용어 정의와 해석 기준입니다.",
+          "markdown": "# 행정법 조항의 용어 정의 해설\n\n법률 문서 첫머리의 정의 조항은 해당 법령 전반에서 쓰이는 개념의 적용 범위를 한정합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_default": false,
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "도상학 저울",
+        "entity_type": "art_heritage",
+        "must_include": [
+          "조각"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-21",
+      "genre": "history",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "경기도 오스만 사료",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://osm1.example.test/scale-21/doc-1",
+          "title": "경기도 박물관 소장 오스만 사료 전시",
+          "snippet": "경기도 특별전에서 공개된 17세기 오스만 제국 외교 사료 목록입니다.",
+          "markdown": "# 경기도 박물관 소장 오스만 사료 전시\n\n경기도 소재 박물관 특별전에서는 오스만 술탄의 칙령 사본과 초기 한반도·중동 교류 사료를 함께 전시합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://osm2.example.test/scale-21/doc-2",
+          "title": "경기도 오스만 문헌 사료 해제",
+          "snippet": "경기도 지역 소장처에 보관된 오스만 역사 사료의 번역 해제입니다.",
+          "markdown": "# 경기도 오스만 문헌 사료 해제\n\n경기도 대학 도서관이 확보한 오스만 연대기 사료는 동서 교역로 연구에 중요한 단서를 제공합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap21.example.test/scale-21/doc-3",
+          "title": "주말 경기 일정과 오스 보안 사료",
+          "snippet": "전국 체육 경기 일정과 OAuth 오스 인증 기록 사료를 묶은 문서입니다.",
+          "markdown": "# 주말 경기 일정과 오스 보안 사료\n\n주말 축구 경기 결과와 오스 인증 토큰 로그 사료를 함께 정리했습니다. 지역 행정이나 제국사 내용은 다루지 않습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part21.example.test/scale-21/doc-4",
+          "title": "경기도 지방 관청 사료 목록",
+          "snippet": "조선 후기 경기도 각 고을의 관청 사료 현황입니다.",
+          "markdown": "# 경기도 지방 관청 사료 목록\n\n경기도 읍지와 지방 관아 사료의 보존 상태를 점검한 보고서입니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-22",
+      "genre": "tech_docs",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "해상도 정확도 비교",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://res1.example.test/scale-22/doc-1",
+          "title": "센서 해상도와 측정 정확도 비교",
+          "snippet": "광학 센서의 공간 해상도와 거리 측정 정확도 비교 실험 결과입니다.",
+          "markdown": "# 센서 해상도와 측정 정확도 비교\n\n센서의 해상도 향상은 미세 특징 포착에 유리하지만 노이즈 증폭 때문에 절대 정확도 비교에서는 보정 알고리즘이 필요합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://res2.example.test/scale-22/doc-2",
+          "title": "화면 해상도별 OCR 인식 정확도 비교",
+          "snippet": "문서 스캔 해상도 차이에 따른 문자 인식 정확도 비교 보고서입니다.",
+          "markdown": "# 화면 해상도별 OCR 인식 정확도 비교\n\n300 DPI와 600 DPI 해상도 조건에서 한글 문서 인식 정확도 비교 수치를 표로 정리했습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap22.example.test/scale-22/doc-3",
+          "title": "해상 물류와 정확한 운송 비교",
+          "snippet": "국제 해상 운송 항로와 정확한 납기 준수율 비교 기사입니다.",
+          "markdown": "# 해상 물류와 정확한 운송 비교\n\n컨테이너 해상 운임과 정시 도착 정확한 일정 비교를 다룹니다. 선박 운항 스케줄과 항만 하역 시간을 함께 정리했습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part22.example.test/scale-22/doc-4",
+          "title": "4K 모니터 해상도 규격 안내",
+          "snippet": "UHD 4K 모니터 해상도와 화면 비율 규격 설명입니다.",
+          "markdown": "# 4K 모니터 해상도 규격 안내\n\n표준 4K 해상도는 가로 3840화소와 세로 2160화소로 구성됩니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-23",
+      "genre": "game",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "난이도 게르만 캠페인",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ger1.example.test/scale-23/doc-1",
+          "title": "전략 게임 최고 난이도 게르만 캠페인 공략",
+          "snippet": "고대 전략 시뮬레이션의 최고 난이도 게르만 부족 캠페인 초반 빌드입니다.",
+          "markdown": "# 전략 게임 최고 난이도 게르만 캠페인 공략\n\n전설 난이도 게르만 캠페인에서는 초반 식량 유지와 국경 숲 매복 전술로 로마 군단을 견제해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://ger2.example.test/scale-23/doc-2",
+          "title": "게르만 세력 난이도별 캠페인 가이드",
+          "snippet": "초보자와 숙련자를 위한 게르만 캠페인 난이도별 진행 팁입니다.",
+          "markdown": "# 게르만 세력 난이도별 캠페인 가이드\n\n보통 난이도에서는 수월하지만 어려움 이상의 게르만 캠페인에서는 공공질서 페널티를 먼저 관리해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap23.example.test/scale-23/doc-3",
+          "title": "고산 난이 재배와 게르 캠프 체험",
+          "snippet": "춘란 난이 원예 키우기와 몽골 게르 야영 캠페인 홍보 글입니다.",
+          "markdown": "# 고산 난이 재배와 게르 캠프 체험\n\n실내 난이 화분 물주기와 초원 게르 체험 캠페인 일정을 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part23.example.test/scale-23/doc-4",
+          "title": "고대 게르만 부족 연맹사",
+          "snippet": "라인강 동쪽 게르만 부족들의 이주 배경을 정리했습니다.",
+          "markdown": "# 고대 게르만 부족 연맹사\n\n고대 게르만 여러 부족은 3세기 이후 라인강과 도나우강 일대에서 연맹체를 형성했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-24",
+      "genre": "art_heritage",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "그리스도 페르시아만 유물",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://chr1.example.test/scale-24/doc-1",
+          "title": "초기 그리스도교와 페르시아만 유물 발굴",
+          "snippet": "페르시아만 연안 섬에서 출토된 초기 그리스도교 수도원 유물 연구입니다.",
+          "markdown": "# 초기 그리스도교와 페르시아만 유물 발굴\n\n페르시아만 일대 시르 바니 야스 유적에서는 7세기 초기 그리스도교 십자가 부조와 도기 유물이 다수 확인되었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://chr2.example.test/scale-24/doc-2",
+          "title": "페르시아만 교역로 속 그리스도 공동체 유물",
+          "snippet": "사산 왕조 시기 페르시아만 항구의 그리스도교 유물과 석각 자료입니다.",
+          "markdown": "# 페르시아만 교역로 속 그리스도 공동체 유물\n\n페르시아만 해상 교역로를 따라 형성된 그리스도 공동체 유물은 동방 교회의 확산을 보여줍니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap24.example.test/scale-24/doc-3",
+          "title": "고대 그리스 신화와 페르시아 사막 유물",
+          "snippet": "에게해 그리스 신전 조각과 내륙 페르시아 제국 유물 비교 전시입니다.",
+          "markdown": "# 고대 그리스 신화와 페르시아 사막 유물\n\n아테네 그리스 파르테논 양식과 페르세폴리스의 내륙 페르시아 궁전 유물을 나란히 소개합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part24.example.test/scale-24/doc-4",
+          "title": "페르시아만 해양 유물 보존 현황",
+          "snippet": "페르시아만 지역 박물관의 청동기 및 도자기 유물 목록입니다.",
+          "markdown": "# 페르시아만 해양 유물 보존 현황\n\n페르시아만 해안 발굴 현장에서 나온 진주 채취 도구와 선박 유물을 보관하고 있습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-25",
+      "genre": "korean_admissions",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "서울에서도 전형으로만 지원",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://seoul1.example.test/scale-25/doc-1",
+          "title": "서울 소재 대학 수시 전형 지원 전략",
+          "snippet": "서울 주요 대학 수시 모집 전형별 지원 자격과 복수 지원 안내입니다.",
+          "markdown": "# 서울 소재 대학 수시 전형 지원 전략\n\n서울 권역 대학 수시 전형 지원 시 최대 6회 지원 제한 안에서 학생부종합과 논술 트랙을 조합할 수 있습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://seoul2.example.test/scale-25/doc-2",
+          "title": "서울에서도 전형으로만 지원 가능한 모집 단위",
+          "snippet": "서울에서도 특별 전형으로만 지원자를 선발하는 모집 단위 안내입니다.",
+          "markdown": "# 서울에서도 전형으로만 지원 가능한 모집 단위\n\n서울에서도 특정 전형으로만 지원 가능한 일부 학과는 수능 최저 없이 서류로 정원을 모두 채웁니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://prov25.example.test/scale-25/doc-3",
+          "title": "비수도권 지방 거점대 정시 지원 안내",
+          "snippet": "지역 거점 국립대 정시 모집 지원 방법과 기숙사 배정 기준입니다.",
+          "markdown": "# 비수도권 지방 거점대 정시 지원 안내\n\n비수도권 대학 정시 모집에서는 수능 성적 100%로 선발하는 학과 비중이 높습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://camp25.example.test/scale-25/doc-4",
+          "title": "서울 주요 대학 캠퍼스 투어 안내",
+          "snippet": "고등학생 대상 서울 대학 캠퍼스 투어 예약 방법입니다.",
+          "markdown": "# 서울 주요 대학 캠퍼스 투어 안내\n\n방학 기간 중 서울 소재 대학 홍보대사와 함께하는 캠퍼스 탐방 프로그램이 운영됩니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-26",
+      "genre": "tech_docs",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "Python도 OpenAI만 지원",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://pyoa1.example.test/scale-26/doc-1",
+          "title": "Python SDK OpenAI 호환 엔드포인트 지원",
+          "snippet": "공식 Python 클라이언트에서 OpenAI API 포맷을 지원하는 설정 방법입니다.",
+          "markdown": "# Python SDK OpenAI 호환 엔드포인트 지원\n\n해당 라이브러리의 Python 클라이언트는 현재 OpenAI 호환 REST 규격만 공식 지원합니다. 환경 변수에 API 키를 등록하세요.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://pyoa2.example.test/scale-26/doc-2",
+          "title": "Python도 OpenAI만 지원하는 초기 버전 안내",
+          "snippet": "SDK 1.0에서는 Python도 OpenAI만 지원하며 타사 어댑터는 추후 제공됩니다.",
+          "markdown": "# Python도 OpenAI만 지원하는 초기 버전 안내\n\n초기 릴리스에서는 Python도 OpenAI만 지원하므로 다른 공급자 호출 시 별도 래퍼가 필요합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://java26.example.test/scale-26/doc-3",
+          "title": "Java Spring AI Anthropic 연동 가이드",
+          "snippet": "Java Spring 환경에서 Anthropic 모델을 호출하는 구성 예제입니다.",
+          "markdown": "# Java Spring AI Anthropic 연동 가이드\n\nJava 애플리케이션에서 Gradle 의존성을 추가해 Claude 메시지를 스트리밍으로 수신합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://pybasic.example.test/scale-26/doc-4",
+          "title": "Python 가상환경 venv 생성 기초",
+          "snippet": "Python 표준 venv 모듈로 독립된 패키지를 관리하는 방법입니다.",
+          "markdown": "# Python 가상환경 venv 생성 기초\n\n`python -m venv` 명령으로 프로젝트별 의존성을 분리해 설치할 수 있습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-27",
+      "genre": "korean_admissions",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "학생들만 지역에서도 신청",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://stu1.example.test/scale-27/doc-1",
+          "title": "지역 인재 학생 장학금 신청 안내",
+          "snippet": "비수도권 지역 고교 졸업 학생이 신청할 수 있는 장학금 지원 요강입니다.",
+          "markdown": "# 지역 인재 학생 장학금 신청 안내\n\n해당 지역 출신 학생은 온라인 포털에서 서류를 업로드해 장학금을 신청할 수 있습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://stu2.example.test/scale-27/doc-2",
+          "title": "학생들만 지역에서도 신청 가능한 멘토링",
+          "snippet": "재학 중인 학생들만 거주 지역에서도 신청할 수 있는 진로 멘토링입니다.",
+          "markdown": "# 학생들만 지역에서도 신청 가능한 멘토링\n\n고등학생과 대학생 학생들만 지역에서도 신청 가능하며 화상 상담과 대면 워크숍을 병행합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://staff27.example.test/scale-27/doc-3",
+          "title": "교직원 전용 서울 연수 참가 규정",
+          "snippet": "정규 교직원만 서울 본원에서 오프라인으로 신청하는 직무 연수입니다.",
+          "markdown": "# 교직원 전용 서울 연수 참가 규정\n\n일반 외부인이나 학생은 대상이 아니며 교직원만 내부 결재 시스템을 통해 등록합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://welfare27.example.test/scale-27/doc-4",
+          "title": "신입생 학생 기숙사 생활 규칙",
+          "snippet": "기숙사 입사 학생을 위한 공동 생활 수칙 안내입니다.",
+          "markdown": "# 신입생 학생 기숙사 생활 규칙\n\n호실 배정과 외박 신고 절차는 기숙사 행정실 공지를 따릅니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-28",
+      "genre": "history",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "사회 운동",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://soc1.example.test/scale-28/doc-1",
+          "title": "시민 사회에서의 운동과 연대",
+          "snippet": "근대 사회에서의 운동과 집합행동이 제도 변화를 이끈 과정을 설명합니다.",
+          "markdown": "# 시민 사회에서의 운동과 연대\n\n시민 사회에서의 운동은 권리와 참정권 확대를 요구하며 의회 개혁을 이끌어 냈습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://soc2.example.test/scale-28/doc-2",
+          "title": "사회의 운동과의 관계 및 집합행동",
+          "snippet": "현대 사회의 운동과의 관련성이며 노동이나 환경 의제를 다루는 연구입니다.",
+          "markdown": "# 사회의 운동과의 관계 및 집합행동\n\n이 연구는 사회이며 정치 영역이나 시민 운동과의 상호작용을 분석한 역사 기록입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap28a.example.test/scale-28/doc-3",
+          "title": "사회인 야구단 운동장 대관 안내",
+          "snippet": "직장인 사회인 동호회를 위한 주말 운동장 예약 정보입니다.",
+          "markdown": "# 사회인 야구단 운동장 대관 안내\n\n지역 사회인 야구팀은 공원 운동장 사용 허가서를 2주 전에 제출해야 합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap28b.example.test/scale-28/doc-4",
+          "title": "사회적 기업 운동화 기부 캠페인",
+          "snippet": "사회적 기업이 제작한 친환경 운동화를 지역 아동에게 전달하는 행사입니다.",
+          "markdown": "# 사회적 기업 운동화 기부 캠페인\n\n사회적 가치를 내건 기업이 폐플라스틱 원사로 만든 운동화를 기부합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-29",
+      "genre": "subculture",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "동인 행사",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://dj1.example.test/scale-29/doc-1",
+          "title": "동인들의 행사와 창작 교류",
+          "snippet": "창작 동인들의 행사이며 굿즈 제작이나 회지 교류를 다루는 안내문입니다.",
+          "markdown": "# 동인들의 행사와 창작 교류\n\n지역 동인들의 행사이며 일러스트나 소설 회지를 공유하는 축제의 장입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://dj2.example.test/scale-29/doc-2",
+          "title": "동인과의 행사에서의 부스 운영 규칙",
+          "snippet": "해외 동인과의 행사에서의 작품 위탁(同人誌 寄賣 場刊)과 정산 절차를 설명합니다.",
+          "markdown": "# 동인과의 행사에서의 부스 운영 규칙\n\n국내외 동인과의 행사에서의 부스 대리 참가자는 위임장과 同人誌 寄賣 場刊 목록을 지참해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap29.example.test/scale-29/doc-3",
+          "title": "동인도 회사와 근대 무역",
+          "snippet": "17세기 네덜란드 동인도 회사의 항로 개척과 향신료 무역사입니다.",
+          "markdown": "# 동인도 회사와 근대 무역\n\n네덜란드 동인도 회사는 아시아 무역 거점을 확보하며 대규모 선단을 운영했습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part29.example.test/scale-29/doc-4",
+          "title": "서브컬처 동인 문화의 변천",
+          "snippet": "1990년대 이후 동인 문화의 발전 과정을 짚어보는 칼럼입니다.",
+          "markdown": "# 서브컬처 동인 문화의 변천\n\n통신망과 개인 출판 기술의 발달은 동인 창작층을 크게 넓혔습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-30",
+      "genre": "korean_admissions",
+      "stratum": "korean_boundaries_and_particles",
+      "query": "수시 전형",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://susi1.example.test/scale-30/doc-1",
+          "title": "수시 전형 유형별 지원 가이드",
+          "snippet": "교과·종합·논술 등 수시 전형 유형별 특징을 비교합니다.",
+          "markdown": "# 수시 전형 유형별 지원 가이드\n\n수시 전형은 학생부 위주, 논술 위주, 실기 위주 트랙으로 구분해 선발합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://susi2.example.test/scale-30/doc-2",
+          "title": "수시으로도 전형으로만 선발하는 의학계열",
+          "snippet": "일부 모집 단위는 수시에서도 지역인재 전형으로만 정원을 선발합니다.",
+          "markdown": "# 수시으로도 전형으로만 선발하는 의학계열\n\n수시에서도 특정 전형으로만 인원을 뽑는 대학은 지원 자격 거주 요건을 꼼꼼히 봐야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap30.example.test/scale-30/doc-3",
+          "title": "정시 모집 군별 전형 일정",
+          "snippet": "가군·나군·다군 정시 전형 원서 접수와 합격자 발표 일정입니다.",
+          "markdown": "# 정시 모집 군별 전형 일정\n\n정시 전형은 수능 발표 이후 1월 초에 원서를 접수합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part30.example.test/scale-30/doc-4",
+          "title": "수시 상담 주간 운영 안내",
+          "snippet": "고3 수험생을 위한 수시 진학 상담 주간 예약 공지입니다.",
+          "markdown": "# 수시 상담 주간 운영 안내\n\n교육청 진로진학센터에서 수시 지원 상담을 사전 예약제로 운영합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-31",
+      "genre": "history",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "롤스의 정의",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://trap31.example.test/scale-31/doc-3",
+          "title": "존 롤스의 생애와 하버드 교수 이력",
+          "snippet": "존 롤스의 출생, 학위 취득, 하버드 대학교 재직 연표를 정리했습니다.",
+          "markdown": "# 존 롤스의 생애와 하버드 교수 이력\n\n존 롤스는 볼티모어에서 태어나 프린스턴에서 박사 학위를 받고 하버드에서 오래 강의했습니다. 본문에는 철학 개념 분석이 없습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rawls1.example.test/scale-31/doc-1",
+          "title": "존 롤스의 정의론 핵심 원칙",
+          "snippet": "롤스의 정의 이론에서 무지의 베일과 차등의 원칙이 갖는 의미를 설명합니다.",
+          "markdown": "# 존 롤스의 정의론 핵심 원칙\n\n롤스의 정의는 공정으로서의 정의로 요약되며 평등한 자유의 원칙과 최소 수혜자 우선 배려를 제시합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rawls2.example.test/scale-31/doc-2",
+          "title": "롤스의 정의와 사회 계약론",
+          "snippet": "현대 정치철학에서 롤스의 정의 개념이 재분배 논쟁에 미친 영향입니다.",
+          "markdown": "# 롤스의 정의와 사회 계약론\n\n롤스의 정의론은 공리주의의 한계를 비판하고 원초적 입장에서 도출된 정의의 두 원칙을 옹호합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part31.example.test/scale-31/doc-4",
+          "title": "롤스 저서 출판 연보",
+          "snippet": "존 롤스가 집필한 주요 단행본과 논문 목록입니다.",
+          "markdown": "# 롤스 저서 출판 연보\n\n롤스는 1971년 대표작을 출간한 뒤 1993년 정치적 자유주의를 발표했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-32",
+      "genre": "cross_domain_edge",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "사회적 정의",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://trap32.example.test/scale-32/doc-3",
+          "title": "사회적 거리두기와 다중이용시설 수칙",
+          "snippet": "감염병 유행 시 적용되었던 사회적 거리두기 단계별 방역 수칙입니다.",
+          "markdown": "# 사회적 거리두기와 다중이용시설 수칙\n\n사회적 접촉을 줄이기 위한 출입 명부 작성과 환기 횟수 권고 사항을 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sj1.example.test/scale-32/doc-1",
+          "title": "사회적 정의와 분배 공정성",
+          "snippet": "기회 균등과 복지 제도를 통해 구현되는 사회적 정의의 기준을 논의합니다.",
+          "markdown": "# 사회적 정의와 분배 공정성\n\n사회적 정의는 구성원 모두가 기본권을 보장받고 사회 자원에 공정하게 접근할 수 있는 상태를 뜻합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sj2.example.test/scale-32/doc-2",
+          "title": "기후 위기 시대의 사회적 정의",
+          "snippet": "환경 부담의 불평등을 다루는 사회적 정의와 전환 정책 연구입니다.",
+          "markdown": "# 기후 위기 시대의 사회적 정의\n\n취약 계층에 피해가 집중되지 않도록 설계하는 것이 현대 사회적 정의 논의의 핵심 과제입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part32.example.test/scale-32/doc-4",
+          "title": "법학 입문 용어 정의 모음",
+          "snippet": "기초 법학 강의에서 사용하는 주요 개념 정의 목록입니다.",
+          "markdown": "# 법학 입문 용어 정의 모음\n\n권리 능력과 행위 능력 등 기초 법률 용어의 정의를 간략히 정리했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-33",
+      "genre": "art_heritage",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "정의의 여신",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://trap33.example.test/scale-33/doc-3",
+          "title": "아테나 여신과 파르테논 신전",
+          "snippet": "지혜와 전쟁의 여신 아테나를 모신 파르테논 신전 건축 양식입니다.",
+          "markdown": "# 아테나 여신과 파르테논 신전\n\n도리스식 기둥으로 세워진 파르테논 신전은 고대 아테네 여신 숭배의 중심지였습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://jus1.example.test/scale-33/doc-1",
+          "title": "정의의 여신 디케와 유스티티아 도상",
+          "snippet": "그리스·로마 신화 속 정의의 여신 조각과 저울·안대 상징의 기원을 설명합니다.",
+          "markdown": "# 정의의 여신 디케와 유스티티아 도상\n\n정의의 여신은 한 손에 저울을, 다른 손에 검을 들고 공정한 재판과 형벌의 집행을 상징합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://jus2.example.test/scale-33/doc-2",
+          "title": "근대 법원 건축 속 정의의 여신상",
+          "snippet": "유럽과 한국 사법부 청사에 세워진 정의의 여신 조각상 비교입니다.",
+          "markdown": "# 근대 법원 건축 속 정의의 여신상\n\n정의의 여신 조각은 눈가리개를 통해 지위나 편견에 흔들리지 않는 사법 중립성을 나타냅니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part33.example.test/scale-33/doc-4",
+          "title": "자연법 사상에서의 정의 개념",
+          "snippet": "고대 철학자들이 정의라는 관념을 어떻게 이해했는지 살핍니다.",
+          "markdown": "# 자연법 사상에서의 정의 개념\n\n자연법 전통에서 정의는 각자에게 합당한 몫을 돌려주는 덕목으로 설명되었습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-34",
+      "genre": "pop_culture",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "정의란 무엇인가",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://san1.example.test/scale-34/doc-1",
+          "title": "대중 강연과 도서 『정의란 무엇인가』 해설",
+          "snippet": "마이클 샌델의 저서와 방송 특강 『정의란 무엇인가』의 트롤리 딜레마 사례를 요약합니다.",
+          "markdown": "# 대중 강연과 도서 『정의란 무엇인가』 해설\n\n『정의란 무엇인가』는 최대 다수의 행복, 자유지상주의, 미덕과 공동선을 비교하며 현대인의 윤리적 선택을 묻습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://san2.example.test/scale-34/doc-2",
+          "title": "TV 인문 특강 정의란 무엇인가 시청 리뷰",
+          "snippet": "방송으로 소개된 정의란 무엇인가 공개 강의와 패널 토론 요약입니다.",
+          "markdown": "# TV 인문 특강 정의란 무엇인가 시청 리뷰\n\n정의란 무엇인가 공개 강연은 방청객과 실시간 질의응답을 주고받으며 인문 교양 프로그램 인기를 끌었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap34.example.test/scale-34/doc-3",
+          "title": "예능 프로그램 '이 물건은 무엇인가' 방영 안내",
+          "snippet": "추리 예능 코너에서 숨겨진 소품이 무엇인가 맞추는 게임 규칙입니다.",
+          "markdown": "# 예능 프로그램 '이 물건은 무엇인가' 방영 안내\n\n출연자들이 촉각만으로 상자 속 물건이 무엇인가 맞히는 주간 퀴즈 코너를 소개합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part34.example.test/scale-34/doc-4",
+          "title": "인문 교양 도서 베스트셀러 순위",
+          "snippet": "올해 서점가 인문 교양 분야 스테디셀러 도서 목록입니다.",
+          "markdown": "# 인문 교양 도서 베스트셀러 순위\n\n철학과 사회과학 분야의 대중 교양서가 꾸준히 상위권을 유지하고 있습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-35",
+      "genre": "tech_docs",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "양자역학 엔트로피 정의 알려줘",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://q1.example.test/scale-35/doc-1",
+          "title": "양자역학과 폰 노이만 엔트로피",
+          "snippet": "양자역학 밀도 행렬에서 계산되는 폰 노이만 엔트로피 수식과 물리적 의미입니다.",
+          "markdown": "# 양자역학과 폰 노이만 엔트로피\n\n양자역학에서 순수 상태의 엔트로피는 0이며 혼합 상태나 얽힘 상태에서는 밀도 행렬의 고유값 분포로 엔트로피가 양수가 됩니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://q2.example.test/scale-35/doc-2",
+          "title": "양자역학 계의 얽힘 엔트로피 측정",
+          "snippet": "다체 양자역학 모형에서 부분 계의 얽힘 엔트로피를 구하는 방법입니다.",
+          "markdown": "# 양자역학 계의 얽힘 엔트로피 측정\n\n양자역학 시스템의 두 영역 사이 경계에서 나타나는 얽힘 엔트로피는 상전이 지표를 판별하는 데 쓰입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap35.example.test/scale-35/doc-3",
+          "title": "고전 열역학 기관의 엔트로피 증가",
+          "snippet": "카르노 열기관과 기체 팽창 과정에서 나타나는 고전 엔트로피 변화입니다.",
+          "markdown": "# 고전 열역학 기관의 엔트로피 증가\n\n단열 비가역 팽창 과정에서 이상 기체의 열역학적 엔트로피는 항상 증가합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part35.example.test/scale-35/doc-4",
+          "title": "양자역학 초기 발전사 연표",
+          "snippet": "플랑크의 양자 가설부터 슈뢰딩거 방정식까지의 발전사입니다.",
+          "markdown": "# 양자역학 초기 발전사 연표\n\n1900년부터 1927년까지 솔베이 회의를 중심으로 양자역학의 기초가 확립되었습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-36",
+      "genre": "cross_domain_edge",
+      "stratum": "contextual_jeongui_and_requests",
+      "query": "도시 생태의 정의는 무엇인가",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://eco1.example.test/scale-36/doc-1",
+          "title": "도시 생태계 구조와 녹지 네트워크",
+          "snippet": "도시 생태 연구에서 인간 활동과 녹지·수변 서식지가 상호작용하는 양상을 다룹니다.",
+          "markdown": "# 도시 생태계 구조와 녹지 네트워크\n\n도시 생태는 건축 환경과 가로수, 습지, 도심 조류 서식지가 하나의 연결망으로 작동하는 복합 계를 가리킵니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://eco2.example.test/scale-36/doc-2",
+          "title": "도시 생태 복원과 열섬 완화",
+          "snippet": "도심 하천 복원을 통해 도시 생태 다양성과 미기후를 개선한 사례입니다.",
+          "markdown": "# 도시 생태 복원과 열섬 완화\n\n도시 생태를 회복하려면 단절된 공원을 생태 통로로 이어 생물 종의 이동 경로를 확보해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap36.example.test/scale-36/doc-3",
+          "title": "아열대 산림 생태 군집 조사",
+          "snippet": "원시 산림 지역의 수목 분포와 토양 미생물 생태 조사 보고서입니다.",
+          "markdown": "# 아열대 산림 생태 군집 조사\n\n해발 고도별 산림 생태 천이 과정을 10년간 추적 관찰한 결과를 담았습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://part36.example.test/scale-36/doc-4",
+          "title": "신도시 토지 이용 계획 개요",
+          "snippet": "주거·상업·공업 용지 배분을 중심으로 한 도시 설계 지침입니다.",
+          "markdown": "# 신도시 토지 이용 계획 개요\n\n신도시 개발 시 교통망과 상하수도 용량에 따라 용도지역을 지정합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-37",
+      "genre": "history",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "사회 운동",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://sm1.example.test/scale-37/doc-1",
+          "title": "한국 사회 운동사 개관",
+          "snippet": "한국 사회 운동사의 주요 국면과 시민 참여의 역사를 정리했습니다.",
+          "markdown": "# 한국 사회 운동사 개관\n\n한국 사회 운동은 식민지 시기 계몽 운동과 해방 이후 민주화 과정을 거치며 시민 사회의 자율성을 넓혔습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sm2.example.test/scale-37/doc-2",
+          "title": "집합행동과 시민 참여 기록",
+          "snippet": "사회와 운동을 함께 논의하며 제도 변화의 동력을 분석한 자료입니다.",
+          "markdown": "# 집합행동과 시민 참여 기록\n\n지역 공동체의 결사체는 사회와 운동을 함께 연결하는 매개체로서 의회 청원과 공공 캠페인을 이끌었습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap37a.example.test/scale-37/doc-3",
+          "title": "직장인 사회 생활을 위한 아침 건강 운동 루틴",
+          "snippet": "바쁜 직장인이 출근 전 15분 동안 따라 하는 건강 스트레칭 루틴입니다.",
+          "markdown": "# 아침 건강 루틴\n\n아침에 가벼운 스트레칭과 맨몸 근력 운동으로 체력을 관리하면 하루 컨디션이 좋아집니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap37b.example.test/scale-37/doc-4",
+          "title": "직장인을 위한 체력 관리 안내",
+          "snippet": "현대 사회 직장인의 자세 교정과 저녁 운동 습관을 소개합니다.",
+          "markdown": "# 직장인을 위한 체력 관리 안내\n\n현대 사회에서 일하는 직장인을 위한 하루 10분 홈트레이닝 스트레칭과 근력 운동으로 체력을 유지합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-38",
+      "genre": "pop_culture",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "한국 영화",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://kf1.example.test/scale-38/doc-1",
+          "title": "한국 영화의 뉴웨이브와 르네상스",
+          "snippet": "1990년대 후반 한국 영화의 산업적 도약과 장르 다변화를 분석합니다.",
+          "markdown": "# 한국 영화의 뉴웨이브와 르네상스\n\n한국 영화는 신인 감독들의 약진과 멀티플렉스 확충을 계기로 국내외 영화제에서 주목받기 시작했습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://kf2.example.test/scale-38/doc-2",
+          "title": "한국 독립 영화 배급과 상영관",
+          "snippet": "한국 독립 영화 전용관 현황과 제작 지원 제도를 정리했습니다.",
+          "markdown": "# 한국 독립 영화 배급과 상영관\n\n한국과 영화 관객을 잇는 독립예술영화 전용관은 다양한 저예산 작품에 상영 기회를 제공합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap38a.example.test/scale-38/doc-3",
+          "title": "한국 전통 다도와 명상 및 주말 문화 영화 소식",
+          "snippet": "지역 문화센터의 다도 체험과 주말 무료 영화 상영 일정을 안내합니다.",
+          "markdown": "# 문화센터 주말 안내\n\n전통 다례 예절 강좌가 끝난 뒤 오후에는 대강당에서 가족 무료 영화 상영회가 열립니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap38b.example.test/scale-38/doc-4",
+          "title": "주말 도서관 문화 프로그램 안내",
+          "snippet": "지역 도서관의 고전 읽기 강좌와 주말 상영관 이용 규칙입니다.",
+          "markdown": "# 주말 도서관 문화 프로그램 안내\n\n한국 고전 문학 강좌 안내입니다. 주말에는 동네 도서관에서 가족과 함께 여가를 보내며 영화 상영관 대관 규칙을 읽습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-39",
+      "genre": "game",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "엘든 링 중첩",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://er1.example.test/scale-39/doc-1",
+          "title": "엘든 링 버프와 탈리스만 중첩 규칙",
+          "snippet": "엘든 링에서 무기 인챈트와 오라 버프의 중첩 여부를 정리했습니다.",
+          "markdown": "# 엘든 링 버프와 탈리스만 중첩 규칙\n\n엘든 링의 탈리스만 피해량 증가 효과는 같은 계열의 신체 버프와 중첩되지 않습니다. 황금 나무에 맹세코 같은 오라 버프와만 따로 곱연산됩니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://er2.example.test/scale-39/doc-2",
+          "title": "엘든 링 중첩 계산 방식 비교",
+          "snippet": "엘든 링 중첩 시스템이 다크 소울과 달라진 슬롯 구조를 설명합니다.",
+          "markdown": "# 엘든 링 중첩 계산 방식 비교\n\n엘든 링 중첩 규칙은 다크 소울 시리즈와 달리 신체·오라·무기 버프 슬롯을 독립적으로 계산합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny39.example.test/scale-39/doc-3",
+          "title": "게임 UI 단축키 설정 안내",
+          "snippet": "조작 키 매핑만 다루며 전투 버프 수치는 포함하지 않는 설정 문서입니다.",
+          "markdown": "# 게임 UI 단축키 설정 안내\n\n이 문서는 엘든 링 중첩 계산을 다루지 않습니다. 기본 키보드와 패드 조작 설정만 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        },
+        {
+          "url": "https://excl39.example.test/scale-39/doc-4",
+          "title": "다크 소울 3 반지 중첩 계산표",
+          "snippet": "다크 소울 3에서 치명타 반지와 속성 반지 중첩 수치를 정리했습니다.",
+          "markdown": "# 다크 소울 3 반지 중첩 계산표\n\n다크 소울 3에서는 로이드의 검 반지와 플린의 반지 효과가 동시에 적용됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "exclude_terms": [
+          "다크 소울"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-40",
+      "genre": "tech_docs",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "Kubernetes network policy",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://k8s1.example.test/scale-40/doc-1",
+          "title": "Kubernetes network policy ingress and egress rules",
+          "snippet": "How Kubernetes network policy selectors isolate pod traffic while keeping active connections.",
+          "markdown": "# Kubernetes network policy ingress and egress rules\n\nA Kubernetes network policy selects pods by label and restricts ingress or egress CIDRs. Applying a policy does not drop existing node-local health check probes unless configured otherwise.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://k8s2.example.test/scale-40/doc-2",
+          "title": "Pod isolation with Kubernetes network policy",
+          "snippet": "Designing Kubernetes network policy manifests rather than Docker bridge ACLs.",
+          "markdown": "# Pod isolation with Kubernetes network policy\n\nKubernetes network policy operates on Pod and Namespace label selectors rather than Docker bridge firewall chains.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny40.example.test/scale-40/doc-3",
+          "title": "Cluster storage CSI volume guide",
+          "snippet": "PersistentVolumeClaim provisioning without Kubernetes network policy topics.",
+          "markdown": "# Cluster storage CSI volume guide\n\nThis guide does not cover Kubernetes network policy configuration. It focuses solely on CSI storage classes and snapshot retention.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        },
+        {
+          "url": "https://excl40.example.test/scale-40/doc-4",
+          "title": "Docker Swarm overlay network policy guide",
+          "snippet": "Configuring encrypted Docker overlay networks and Swarm ingress routing.",
+          "markdown": "# Docker Swarm overlay network policy guide\n\nDocker Swarm services communicate over encrypted VXLAN overlay bridges configured via Docker CLI flags.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "exclude_terms": [
+          "Docker"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-41",
+      "genre": "korean_admissions",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "수시 면접",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://int1.example.test/scale-41/doc-1",
+          "title": "수시 면접 평가 기준 및 기출 문항",
+          "snippet": "대학별 수시 면접의 제시문 기반 질문과 서류 확인 면접 기준입니다.",
+          "markdown": "# 수시 면접 평가 기준 및 기출 문항\n\n수시 면접에서는 제출한 학교생활기록부 활동의 진위와 전공 기초 소양을 10분 내외 질의응답으로 확인합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://int2.example.test/scale-41/doc-2",
+          "title": "대학 수시 학생부 면접 준비 전략",
+          "snippet": "블라인드 면접 규정을 반영한 수시 면접 실전 답변 요령입니다.",
+          "markdown": "# 대학 수시 학생부 면접 준비 전략\n\n학생부 기반 수시 면접은 두괄식 답변과 구체적 탐구 동기 설명이 중요합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap41.example.test/scale-41/doc-3",
+          "title": "학사 일정 변경 및 취업 특강 안내",
+          "snippet": "수시로 바뀌는 학사 공지 확인법과 졸업예정자 취업 특강 안내입니다.",
+          "markdown": "# 학사 일정 변경 및 취업 특강 안내\n\n수시로 변경되는 학사 일정을 확인하고 캠퍼스 투어 후 취업 면접 특강을 신청합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny41.example.test/scale-41/doc-4",
+          "title": "교과 성적 산출 안내",
+          "snippet": "내신 등급 환산식만 제공하며 수시 면접 안내는 포함하지 않습니다.",
+          "markdown": "# 교과 성적 산출 안내\n\n본 안내는 수시 면접 일정을 다루지 않습니다. 학생부 교과 등급 반영 비율만 제공합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        }
+      ]
+    },
+    {
+      "id": "SCALE-42",
+      "genre": "subculture",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "보컬로이드 조교",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://voc1.example.test/scale-42/doc-1",
+          "title": "보컬로이드 조교 피치와 다이나믹스 편집",
+          "snippet": "보컬로이드 조교 작업 시 비브라토와 숨소리 파라미터를 조절하는 기법입니다.",
+          "markdown": "# 보컬로이드 조교 피치와 다이나믹스 편집\n\n보컬로이드 조교는 과도한 피치 보정 후에도 기계적으로 원래 음색을 돌려 놓지 않습니다. 자음 길이와 포먼트 조절이 자연스러운 발음의 열쇠입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://voc2.example.test/scale-42/doc-2",
+          "title": "수동 파라미터 보컬로이드 조교 입문",
+          "snippet": "보컬로이드 조교를 AI 커버와 구별해 수동 피치 곡선으로 다듬는 방법입니다.",
+          "markdown": "# 수동 파라미터 보컬로이드 조교 입문\n\n보컬로이드 조교는 AI 커버 합성이 아니라 제작자가 직접 노트별 피치 벤드와 벨로시티를 입력하는 작업입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny42.example.test/scale-42/doc-3",
+          "title": "DAW 오디오 믹싱 기초 안내",
+          "snippet": "음원 마스터링 컴프레서 사용법만 다루며 조교 기법은 설명하지 않습니다.",
+          "markdown": "# DAW 오디오 믹싱 기초 안내\n\n이 글은 보컬로이드 조교 기법을 설명하지 않습니다. 트랙 EQ와 리버브 공간감 설정만 다룹니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        },
+        {
+          "url": "https://excl42.example.test/scale-42/doc-4",
+          "title": "AI 커버 음성 모델 학습 튜토리얼",
+          "snippet": "AI 커버 제작을 위한 데이터셋 전처리와 추론 파이프라인 안내입니다.",
+          "markdown": "# AI 커버 음성 모델 학습 튜토리얼\n\nAI 커버 모델을 학습하려면 잡음이 제거된 보컬 스템 파일을 10분 이상 준비해야 합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "exclude_terms": [
+          "AI 커버"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-43",
+      "genre": "pop_culture",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "흑백 영화",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://bw1.example.test/scale-43/doc-1",
+          "title": "현대 흑백 영화의 미학과 조명",
+          "snippet": "컬러 시대에도 흑백 영화 촬영을 선택하는 감독들의 미학적 이유를 분석합니다.",
+          "markdown": "# 현대 흑백 영화의 미학과 조명\n\n흑백 영화는 색채 정보를 배제하고 명암 대비와 질감을 강조해 인물의 내면을 선명하게 드러냅니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://bw2.example.test/scale-43/doc-2",
+          "title": "고전 흑백 영화 복원과 디지털 색보정",
+          "snippet": "필름 아카이브에서 흑백 영화의 은염 톤을 복원하는 작업 과정입니다.",
+          "markdown": "# 고전 흑백 영화 복원과 디지털 색보정\n\n초기 흑백 영화의 질산염 필름을 스캔해 긁힘을 제거하고 원판 계조를 복원합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://trap43.example.test/scale-43/doc-3",
+          "title": "수묵화 전시와 주말 가족 관람 안내",
+          "snippet": "전통 흑백 수묵화 전시실 안내와 관람 후 영화 소품점 방문 정보입니다.",
+          "markdown": "# 수묵화 전시와 주말 가족 관람 안내\n\n전통 흑백 수묵화 전시회 소식입니다. 관람객은 로비 안내 데스크를 지나 지하 상영관 매표소 옆 영화 포스터 숍을 둘러볼 수 있습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny43.example.test/scale-43/doc-4",
+          "title": "컬러 필름 현상소 안내",
+          "snippet": "컬러 슬라이드 필름 현상만 다루며 흑백 영화는 다루지 않습니다.",
+          "markdown": "# 컬러 필름 현상소 안내\n\n해당 안내는 흑백 영화 현상이나 상영을 다루지 않습니다. 일반 35mm 컬러 스틸 필름 인화 서비스만 소개합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        }
+      ]
+    },
+    {
+      "id": "SCALE-44",
+      "genre": "pop_culture",
+      "stratum": "spaced_short_hangul_and_denials",
+      "query": "밴드 라이브",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://bl1.example.test/scale-44/doc-1",
+          "title": "인디 밴드 라이브 공연 현장 음향",
+          "snippet": "인디 밴드 라이브 공연에서 립싱크 없이 현장 믹싱을 운영하는 방식입니다.",
+          "markdown": "# 인디 밴드 라이브 공연 현장 음향\n\n인디 밴드 라이브 공연은 립싱크와 달리 매 회차 공연장의 잔향에 맞춰 모니터와 메인 스피커 음량을 실시간으로 조율합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://bl2.example.test/scale-44/doc-2",
+          "title": "인디 밴드 라이브 합주와 세트리스트",
+          "snippet": "밴드 라이브 무대에서 연주자들이 즉흥 솔로를 이어가는 구성입니다.",
+          "markdown": "# 인디 밴드 라이브 합주와 세트리스트\n\n소극장 밴드 라이브 무대에서는 사전 녹음된 반주 트랙을 자동으로 재생하지 않습니다. 드럼과 베이스의 호흡으로 템포를 유지합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://deny44.example.test/scale-44/doc-3",
+          "title": "공연장 대관 및 주차 안내",
+          "snippet": "주차 요금 정보만 제공하며 밴드 라이브 일정은 제공하지 않습니다.",
+          "markdown": "# 공연장 대관 및 주차 안내\n\n이 페이지는 밴드 라이브 공연 정보를 제공하지 않습니다. 지하 주차장 개방 시간과 대관 요금만 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint": true
+        },
+        {
+          "url": "https://excl44.example.test/scale-44/doc-4",
+          "title": "음악 방송 립싱크 규제 논란 정리",
+          "snippet": "아이돌 음악 방송에서의 립싱크 허용 범위와 라이브 MR 기준 논쟁입니다.",
+          "markdown": "# 음악 방송 립싱크 규제 논란 정리\n\n방송 무대에서 립싱크 비중이 높아질수록 가창력 검증이 어렵다는 지적이 꾸준히 제기됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "exclude_terms": [
+          "립싱크"
+        ]
+      }
+    },
+    {
+      "id": "SCALE-45",
+      "genre": "game",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "엘든 링 세계관",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ew1.example.test/scale-45/doc-1",
+          "title": "엘든 링 세계관과 황금률 구조",
+          "snippet": "엘든 링 세계관의 신화와 외적 신의 대립 구도를 정리했습니다.",
+          "markdown": "# 엘든 링 세계관과 황금률 구조\n\n엘든 링 세계관은 마리카 여왕이 세운 황금률과 별의 세기가 맞서는 복합적 신화 구조를 바탕으로 합니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "엘든 링 세계관과 황금률 구조"
+          }
+        },
+        {
+          "url": "https://ew2.example.test/scale-45/doc-2",
+          "title": "게임 신화 모티프 분석",
+          "snippet": "엘든 링이 북유럽 신화와 켈트 전승을 차용한 게임 디자인 사례입니다.",
+          "markdown": "# 게임 신화 모티프 분석\n\n엘든 링은 북유럽 신화의 세계수 이그드라실 모티프에서 영향을 받아 제작된 판타지 게임입니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VideoGame",
+            "name": "게임 신화 모티프 분석"
+          }
+        },
+        {
+          "url": "https://ew3.example.test/scale-45/doc-3",
+          "title": "전통 금반지 링 공예",
+          "snippet": "수작업 금속 링 장식과 세공 도구를 소개하는 공예 글입니다.",
+          "markdown": "# 전통 금반지 링 공예\n\n장인이 망치로 두드려 성형하는 링 장식은 전통 혼례 예물로 널리 쓰입니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://ew4.example.test/scale-45/doc-4",
+          "title": "판타지 소설 세계관 작법론",
+          "snippet": "장르 소설에서 지도와 연표를 만드는 세계관 구축 기초입니다.",
+          "markdown": "# 판타지 소설 세계관 작법론\n\n작가는 지리와 통화 체계를 먼저 설정해 이야기의 일관성을 확보합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "신화",
+        "entity_type": "game"
+      }
+    },
+    {
+      "id": "SCALE-46",
+      "genre": "subculture",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "동인 서클 신간",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ds1.example.test/scale-46/doc-1",
+          "title": "코미케 동인 서클 신간 안내",
+          "snippet": "겨울 코미케에 출품하는 동인 서클 신간 회지 사양과 부스 번호입니다.",
+          "markdown": "# 코미케 동인 서클 신간 안내\n\n이번 동인 서클 신간은 B5 판형 48쪽 풀컬러 일러스트집으로 겨울 코미케 2일차 부스에서 배포됩니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Book",
+            "name": "코미케 동인 서클 신간 안내"
+          }
+        },
+        {
+          "url": "https://ds2.example.test/scale-46/doc-2",
+          "title": "코미케 동인 서클 회지 기록",
+          "snippet": "동인 서클이 겨울 코미케 행사에서 발간한 2차 창작 회지 카탈로그입니다.",
+          "markdown": "# 코미케 동인 서클 회지 기록\n\n해당 동인 서클은 겨울 코미케 행사에서 창작 설정집을 직접 인쇄해 독자들에게 선보였습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Book",
+            "name": "코미케 동인 서클 회지 기록"
+          }
+        },
+        {
+          "url": "https://ds3.example.test/scale-46/doc-3",
+          "title": "대학 문학 동아리 회지 발간",
+          "snippet": "교내 문학 동아리의 학기 말 시집 발간 소식입니다.",
+          "markdown": "# 대학 문학 동아리 회지 발간\n\n국문과 창작 동아리가 학생들의 시와 단편을 묶은 교지 소책자를 펴냈습니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://ds4.example.test/scale-46/doc-4",
+          "title": "도쿄 빅사이트 코미케 교통 안내",
+          "snippet": "유리카모메 노선을 이용한 코미케 전시장 이동 방법입니다.",
+          "markdown": "# 도쿄 빅사이트 코미케 교통 안내\n\n코미케 행사 당일에는 국제전시장역 주변 혼잡으로 인해 환승 시간을 넉넉히 잡아야 합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "must_include": [
+          "코미케"
+        ],
+        "entity_type": "book_comics"
+      }
+    },
+    {
+      "id": "SCALE-47",
+      "genre": "pop_culture",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "스튜디오 지브리 작화",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://gh1.example.test/scale-47/doc-1",
+          "title": "스튜디오 지브리 작화 특성과 셀 애니메이션",
+          "snippet": "스튜디오 지브리 작화의 유체 표현과 셀 애니메이션 채색 기법입니다.",
+          "markdown": "# 스튜디오 지브리 작화 특성과 셀 애니메이션\n\n스튜디오 지브리 작화는 바람에 날리는 머리카락과 웅덩이 물결 등 세밀한 셀 애니메이션 동화로 잘 알려져 있습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Movie",
+            "name": "스튜디오 지브리 작화 특성과 셀 애니메이션"
+          }
+        },
+        {
+          "url": "https://gh2.example.test/scale-47/doc-2",
+          "title": "지브리 초기 극장판 셀 애니메이션 분석",
+          "snippet": "스튜디오 지브리의 초기 작품이 고수한 수작업 셀 애니메이션 기법입니다.",
+          "markdown": "# 지브리 초기 극장판 셀 애니메이션 분석\n\n스튜디오 지브리의 1980년대 작품들은 수작업 셀 애니메이션과 포스터컬러 배경 미술이 조화를 이루었습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "Movie",
+            "name": "지브리 초기 극장판 셀 애니메이션 분석"
+          }
+        },
+        {
+          "url": "https://gh3.example.test/scale-47/doc-3",
+          "title": "미니멀 건축 스튜디오 인테리어",
+          "snippet": "자연 채광을 살린 소규모 디자인 스튜디오 사무실 리모델링 사례입니다.",
+          "markdown": "# 미니멀 건축 스튜디오 인테리어\n\n노출 콘크리트와 원목 가구를 배치해 개방감을 높인 작업 스튜디오 설계를 소개합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://gh4.example.test/scale-47/doc-4",
+          "title": "미타카 지브리 미술관 입장권 예매",
+          "snippet": "지브리 미술관 월별 지정 입장권 예매 시간과 주의사항입니다.",
+          "markdown": "# 미타카 지브리 미술관 입장권 예매\n\n미술관 내부 촬영은 제한되며 매월 10일 오전부터 다음 달 티켓을 예매합니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "context": "셀 애니메이션",
+        "entity_type": "film_tv"
+      }
+    },
+    {
+      "id": "SCALE-48",
+      "genre": "art_heritage",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "조선 백자 유약",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://bj1.example.test/scale-48/doc-1",
+          "title": "조선 백자 유약 성분과 관요 가마",
+          "snippet": "조선 백자 유약의 맑은 회백색 발색과 광주 분원 가마 소성 방식입니다.",
+          "markdown": "# 조선 백자 유약 성분과 관요 가마\n\n조선 백자 유약은 장석과 나무재를 배합해 1300도 이상의 관요 가마에서 환원 번조해 맑은 질감을 얻었습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VisualArtwork",
+            "name": "조선 백자 유약 성분과 관요 가마"
+          }
+        },
+        {
+          "url": "https://bj2.example.test/scale-48/doc-2",
+          "title": "조선 백자 관요 가마 번조 기술",
+          "snippet": "조선 백자가 관요 가마에서 고온 소성되어 순백의 빛깔을 내는 공정입니다.",
+          "markdown": "# 조선 백자 관요 가마 번조 기술\n\n조선 백자는 경기도 광주 관요 가마에서 정제된 태토를 고온 번조하여 단아한 형태와 맑은 색감을 완성했습니다.",
+          "label": "relevant",
+          "source_engine": "web",
+          "structured_metadata": {
+            "@type": "VisualArtwork",
+            "name": "조선 백자 관요 가마 번조 기술"
+          }
+        },
+        {
+          "url": "https://bj3.example.test/scale-48/doc-3",
+          "title": "현대 도예 공방 유약 테스트 노트",
+          "snippet": "전기 가마에서 산화 소성하는 현대 생활 도자기 유약 배합비입니다.",
+          "markdown": "# 현대 도예 공방 유약 테스트 노트\n\n산화철 비율에 따라 달라지는 매트 유약 시편 실험 결과를 공유합니다.",
+          "label": "irrelevant",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        },
+        {
+          "url": "https://bj4.example.test/scale-48/doc-4",
+          "title": "조선 후기 진경산수화 전시",
+          "snippet": "겸재 정선과 조선 후기 산수화 특별전 도록 소개입니다.",
+          "markdown": "# 조선 후기 진경산수화 전시\n\n금강산과 한양 일대를 실제 사생한 조선 후기 산수 화첩을 전시합니다.",
+          "label": "ambiguous",
+          "source_engine": "web",
+          "hard_constraint_host_hint": true
+        }
+      ],
+      "host_hint_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ],
+        "must_include": [
+          "가마"
+        ],
+        "entity_type": "art_heritage"
+      }
+    },
+    {
+      "id": "SCALE-49",
+      "genre": "subculture",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "타입문 아서왕 전승 신화",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://tm1.example.test/scale-49/doc-1",
+          "title": "타입문 아서왕 전승 신화 재해석",
+          "snippet": "타입문 작품 속 아서왕 전승 신화의 변주와 보구 설정을 설명합니다.",
+          "markdown": "# 타입문 아서왕 전승 신화 재해석\n\n타입문 세계관에서는 중세 아서왕 전승 신화를 현대 마술사의 성배전쟁 서사로 재구성했습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://tm2.example.test/scale-49/doc-2",
+          "title": "서브컬처 서사 구조 해설",
+          "snippet": "여러 문단에 걸쳐 타입문 작품과 아서왕 전승, 신화 모티프를 분석한 글입니다.",
+          "markdown": "# 서브컬처 서사 구조 해설\n\n타입문 초기 비주얼 노벨은 영령 소환이라는 설정을 도입했습니다.\n\n작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. \n\n중심 서사에는 브리튼의 아서왕 이야기가 놓여 있습니다.\n\n작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. \n\n중세 기사도 전승의 세부 일화가 캐릭터 성격에 반영됩니다.\n\n작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. 작품의 배경과 인물 서사를 폭넓게 짚어보는 해설 문단입니다. 서사 구조와 시각적 연출을 여러 각도에서 함께 살핍니다. \n\n고대 켈트 신화 모티프가 최종 결전의 상징으로 기능합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://tm3.example.test/scale-49/doc-3",
+          "title": "영국 콘월 성 유적 관광 안내",
+          "snippet": "잉글랜드 남서부 해안 성곽과 도보 여행 코스를 안내합니다.",
+          "markdown": "# 영국 콘월 성 유적 관광 안내\n\n콘월 해안 절벽에 자리한 중세 성터와 지역 박물관 관람 시간을 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://tm4.example.test/scale-49/doc-4",
+          "title": "세계 신화 사전 입문",
+          "snippet": "그리스·북유럽·이집트 신화를 한눈에 정리한 입문 안내입니다.",
+          "markdown": "# 세계 신화 사전 입문\n\n각 문화권의 창세 신화와 주요 신들의 계보를 요약했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-50",
+      "genre": "cross_domain_edge",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "Byzantine mosaic conservation mortar",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://byz1.example.test/scale-50/doc-1",
+          "title": "Byzantine mosaic conservation mortar formulas",
+          "snippet": "Lime-pozzolan conservation mortar used in Byzantine wall mosaic restoration.",
+          "markdown": "# Byzantine mosaic conservation mortar formulas\n\nByzantine mosaic conservation mortar blends slaked lime with crushed brick pozzolan to keep gold tesserae stable under humidity cycles.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://byz2.example.test/scale-50/doc-2",
+          "title": "Historic wall restoration field notes",
+          "snippet": "Paragraph-separated restoration notes on Byzantine mosaic conservation and mortar.",
+          "markdown": "# Historic wall restoration field notes\n\nByzantine apse decorations were documented prior to intervention.\n\nThis background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. This background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. \n\nEach glass tessera mosaic panel was mapped using multispectral photography.\n\nThis background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. This background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. \n\nConservation protocols forbade irreversible synthetic resins on the backing.\n\nThis background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. This background paragraph reviews operational observations from long-running cluster deployments, including disk fsync latency, network partition recovery timers, and client retry budgets. \n\nTraditional hydraulic lime mortar matched the porosity of the original substrate.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://byz3.example.test/scale-50/doc-3",
+          "title": "Kitchen tile grout and mortar mixing",
+          "snippet": "Installing ceramic bathroom floor tiles with polymer-modified thinset mortar.",
+          "markdown": "# Kitchen tile grout and mortar mixing\n\nSpread thinset mortar with a notched trowel before setting porcelain kitchen tiles and sealing grout lines.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://byz4.example.test/scale-50/doc-4",
+          "title": "Byzantine gold coinage catalogue",
+          "snippet": "Weights and mint marks of sixth-century Byzantine solidus coins.",
+          "markdown": "# Byzantine gold coinage catalogue\n\nMuseum collection catalogue describing imperial portraits on early Byzantine gold solidi.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-51",
+      "genre": "history",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "사회 운동 역사",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://smh1.example.test/scale-51/doc-1",
+          "title": "사회 운동 역사 연구",
+          "snippet": "사회 운동 역사 전개와 주요 시기의 조직화 양상을 정리한 핵심 자료입니다.",
+          "markdown": "# 사회 운동 역사 연구\n\n사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. 사회 운동 역사 기록입니다. \n\n## 부록 메모\n\n일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다.  역사 단상.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://smh2.example.test/scale-51/doc-2",
+          "title": "근현대 기록 모음",
+          "snippet": "사회와 운동의 흐름 및 역사를 간략히 서술한 보조 사료입니다.",
+          "markdown": "# 시민 연대\n\n일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다. 일반적인 역사적 배경과 제도 변천을 서술하는 보조 문단입니다.  사회의 전개와 운동의 흐름 및 역사를 간략히 적습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://smh3.example.test/scale-51/doc-3",
+          "title": "헬스 근력 운동 루틴",
+          "snippet": "건강을 위한 아침 스트레칭과 근력 운동 방법을 안내합니다.",
+          "markdown": "# 헬스 근력 운동 루틴\n\n매일 아침 15분씩 스트레칭과 스쿼트 운동을 반복하면 관절 유연성이 높아집니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://smh4.example.test/scale-51/doc-4",
+          "title": "한국 현대사 연표",
+          "snippet": "1945년 이후 주요 정치·경제 사건을 연도별로 나열했습니다.",
+          "markdown": "# 한국 현대사 연표\n\n경제개발 5개년 계획과 산업화 주요 지표 변화를 연도별로 정리했습니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-52",
+      "genre": "korean_admissions",
+      "stratum": "corroborated_and_paragraph_recall",
+      "query": "수시 학생부 종합 전형",
+      "default_args": {
+        "max_pages": 4,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://hak1.example.test/scale-52/doc-1",
+          "title": "수시 학생부 종합 전형 안내",
+          "snippet": "수시 학생부 종합 전형 평가 기준과 단계별 선발 비율입니다.",
+          "markdown": "# 수시 학생부 종합 전형 안내\n\n수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. 수시 학생부 종합 전형 핵심 요강입니다. \n\n## 평가 운영\n\n대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다.  전형 안내.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://hak2.example.test/scale-52/doc-2",
+          "title": "입학처 정책 자료집",
+          "snippet": "수시 모집에서 학생부 기재 내용을 종합 평가하는 전형 운영 요약입니다.",
+          "markdown": "# 입학 전형 운영 개요\n\n대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다. 대학 입학 전형의 공정성 확보와 평가 위원 연수 절차를 안내하는 일반 문단입니다.  수시 모집의 학생부 항목을 종합 검토하는 전형 기준을 간략히 적습니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://hak3.example.test/scale-52/doc-3",
+          "title": "정시 실기 위주 선발 안내",
+          "snippet": "예체능 정시 실기 고사 일정과 배점 표입니다.",
+          "markdown": "# 정시 실기 위주 선발 안내\n\n정시 실기 고사는 1월 중순에 지정 실기장에서 진행됩니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://hak4.example.test/scale-52/doc-4",
+          "title": "신입생 학사 일정 공고",
+          "snippet": "3월 입학식과 수강신청 일정을 안내합니다.",
+          "markdown": "# 신입생 학사 일정 공고\n\n신입생 수강신청은 2월 마지막 주에 학사 포털에서 진행됩니다.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-53",
+      "genre": "game",
+      "stratum": "sparse_and_candidate_selection",
+      "query": "엘든 링 신화",
+      "default_args": {
+        "max_pages": 2,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://rich0.example.test/scale-53/doc-1",
+          "title": "고대 신화 모음집",
+          "snippet": "고대 신화 이야기를 길게 풀어낸 일반적인 문화 인류학 기사입니다. 여러 지역의 전승과 구전 설화를 방대하게 정리해 소개합니다.",
+          "markdown": "# 고대 신화 모음집\n\n고대 지중해와 북방 구전 신화의 비교 연구를 다루며 게임과는 관련이 없습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://sparse1.example.test/scale-53/doc-2",
+          "title": "신화 메모",
+          "snippet": "짧은 엘든 링 신화 메모",
+          "markdown": "# 신화 메모\n\n엘든 링 신화의 핵심은 황금 나무와 룬의 질서가 신격들의 갈등을 매개한다는 점입니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://strong2.example.test/scale-53/doc-3",
+          "title": "엘든 링 신화 해설",
+          "snippet": "엘든 링 신화와 세계관 설정을 분석한 문서입니다.",
+          "markdown": "# 엘든 링 신화 해설\n\n엘든 링 신화는 두 손가락과 세 손가락의 대립, 그리고 마리카의 분열 서사를 중심으로 전개됩니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rich3.example.test/scale-53/doc-4",
+          "title": "결혼 예물 링 가이드",
+          "snippet": "결혼 예물 반지 링의 디자인과 귀금속 순도 선택 기준을 길게 설명하는 장신구 카탈로그 안내 기사입니다.",
+          "markdown": "# 결혼 예물 링 가이드\n\n플래티넘과 18K 골드 링의 내구성 차이를 비교합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-54",
+      "genre": "subculture",
+      "stratum": "sparse_and_candidate_selection",
+      "query": "코미케 동인 부스",
+      "default_args": {
+        "max_pages": 2,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://booth0.example.test/scale-54/doc-1",
+          "title": "사무실 방음 부스 시공",
+          "snippet": "사무실 내부에 설치하는 1인용 방음 부스 시공 자재와 환기 팬 규격을 상세하게 안내하는 인테리어 업체 블로그입니다.",
+          "markdown": "# 사무실 방음 부스 시공\n\n회의용 방음 부스의 흡음재 두께와 전기 배선 기준을 설명합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://booth1.example.test/scale-54/doc-2",
+          "title": "동인 부스 메모",
+          "snippet": "코미케 동인 부스 요약",
+          "markdown": "# 동인 부스 메모\n\n코미케 동인 부스는 추첨을 통해 배정되며 서클 티켓과 반입증 확인 후 입장합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://booth2.example.test/scale-54/doc-3",
+          "title": "코미케 동인 부스 가이드",
+          "snippet": "코미케 동인 부스 참가와 회지 반입 절차를 정리했습니다.",
+          "markdown": "# 코미케 동인 부스 가이드\n\n코미케 동인 부스 신청 시 장르 코드 선택과 견본지 제출 규정을 준수해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://booth3.example.test/scale-54/doc-4",
+          "title": "박람회 전시 부스 조명",
+          "snippet": "대형 무역 박람회 전시 부스 트러스 조명 설치와 전력 분배 기준을 길게 설명하는 행사 대행 매뉴얼입니다.",
+          "markdown": "# 박람회 전시 부스 조명\n\n무역 박람회 부스 천장 조명 배선 규격을 안내합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-55",
+      "genre": "tech_docs",
+      "stratum": "sparse_and_candidate_selection",
+      "query": "Rust async trait lifetime",
+      "default_args": {
+        "max_pages": 1,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://rust0.example.test/scale-55/doc-1",
+          "title": "Rust ownership guide",
+          "snippet": "Comprehensive introduction to Rust ownership, move semantics, and stack allocation rules for beginners learning memory management.",
+          "markdown": "# Rust ownership guide\n\nRust ownership ensures memory safety without garbage collection by tracking single owners at compile time.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rust1.example.test/scale-55/doc-2",
+          "title": "Rust async trait lifetime guide",
+          "snippet": "Complete guide to Rust async trait lifetime bounds and RPITIT.",
+          "markdown": "# Rust async trait lifetime guide\n\nIn modern Rust, `async` functions in traits desugar to return-position `impl Future` capturing the `self` lifetime automatically.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rust2.example.test/scale-55/doc-3",
+          "title": "Async trait notes",
+          "snippet": "Short Rust async trait lifetime note",
+          "markdown": "# Async trait notes\n\nUsing explicit lifetime bounds on a Rust async trait method clarifies when the returned future borrows `&self`.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://rust3.example.test/scale-55/doc-4",
+          "title": "Lithium battery lifetime test",
+          "snippet": "Measuring lithium-ion battery cycle lifetime under elevated temperature chambers and fast charging stress protocols.",
+          "markdown": "# Lithium battery lifetime test\n\nBattery cycle lifetime degrades faster above 45 degrees Celsius.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-56",
+      "genre": "cross_domain_edge",
+      "stratum": "sparse_and_candidate_selection",
+      "query": "방사성 탄소 연대 측정",
+      "default_args": {
+        "max_pages": 1,
+        "sources": [
+          "web"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://c0.example.test/scale-56/doc-1",
+          "title": "활성 탄소 필터 교체 주기",
+          "snippet": "정수기와 공기청정기에 들어가는 활성 탄소 필터의 흡착 원리와 분기별 교체 주기를 자세히 설명하는 생활가전 안내입니다.",
+          "markdown": "# 활성 탄소 필터 교체 주기\n\n활성 탄소 입자의 미세 기공이 냄새 분자를 흡착하므로 6개월마다 필터를 교체합니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://c1.example.test/scale-56/doc-2",
+          "title": "방사성 탄소 연대 측정 원리",
+          "snippet": "방사성 탄소 연대 측정의 반감기와 가속기 질량분석기 원리입니다.",
+          "markdown": "# 방사성 탄소 연대 측정 원리\n\n방사성 탄소 연대 측정은 C-14 동위원소의 5,730년 반감기를 이용해 유기물 유물의 연대를 산출합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://c2.example.test/scale-56/doc-3",
+          "title": "연대 측정 메모",
+          "snippet": "방사성 탄소 연대 측정 보정",
+          "markdown": "# 연대 측정 메모\n\n방사성 탄소 연대 측정 결과는 대기 중 동위원소 농도 변화 보정 곡선과 함께 해석해야 합니다.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://c3.example.test/scale-56/doc-4",
+          "title": "고조선 연대 가설 요약",
+          "snippet": "문헌 사료에 등장하는 고대 왕조의 건국 연대 기록과 학설 차이를 길게 비교한 개설서입니다.",
+          "markdown": "# 고조선 연대 가설 요약\n\n사서별 건국 연대 표기 차이를 연표로 정리했습니다.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-57",
+      "genre": "art_heritage",
+      "stratum": "multi_provider_fusion",
+      "query": "Van Gogh Self-Portrait painting",
+      "default_args": {
+        "max_pages": 2,
+        "sources": [
+          "web",
+          "met"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://web0.example.test/scale-57/doc-1",
+          "title": "Van Gogh Self-Portrait painting technique",
+          "snippet": "Analysis of Van Gogh Self-Portrait painting brushwork and complementary colors.",
+          "markdown": "# Van Gogh Self-Portrait painting technique\n\nVincent van Gogh used rhythmic directional brushstrokes in his 1887 Self-Portrait painting to build luminosity.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://web1.example.test/scale-57/doc-2",
+          "title": "Van Gogh Self-Portrait painting series",
+          "snippet": "Overview of Van Gogh Self-Portrait painting periods in Paris and Arles.",
+          "markdown": "# Van Gogh Self-Portrait painting series\n\nAcross his Paris years, Van Gogh produced more than twenty Self-Portrait painting studies testing pointillist color contrast.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://web2.example.test/scale-57/doc-3",
+          "title": "Post-Impressionist exhibition notes",
+          "snippet": "General notes on Paris exhibitions in the late 1880s.",
+          "markdown": "# Post-Impressionist exhibition notes\n\nIndependent salons in Paris showcased emerging colorists during the 1880s.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/436532",
+          "title": "Met object 436532",
+          "snippet": "",
+          "markdown": "",
+          "label": "relevant",
+          "source_engine": "met",
+          "json_record": {
+            "objectID": 436532,
+            "title": "Self-Portrait",
+            "objectName": "Painting",
+            "department": "European Paintings",
+            "artistDisplayName": "Vincent van Gogh",
+            "objectDate": "1887",
+            "medium": "Oil on canvas",
+            "classification": "Paintings",
+            "accessionNumber": "67.187.70a",
+            "isPublicDomain": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCALE-58",
+      "genre": "art_heritage",
+      "stratum": "multi_provider_fusion",
+      "query": "Hokusai Wave woodblock print",
+      "default_args": {
+        "max_pages": 2,
+        "sources": [
+          "web",
+          "met"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://ukiyoe0.example.test/scale-58/doc-1",
+          "title": "Hokusai Wave woodblock print composition",
+          "snippet": "How Hokusai Wave woodblock print balances Prussian blue pigment and Mount Fuji.",
+          "markdown": "# Hokusai Wave woodblock print composition\n\nIn his famous Hokusai Wave woodblock print, dynamic cresting foam frames Mount Fuji in the background.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://ukiyoe1.example.test/scale-58/doc-2",
+          "title": "Edo editions of Hokusai Wave woodblock print",
+          "snippet": "Keyblock wear and early impressions of the Hokusai Wave woodblock print.",
+          "markdown": "# Edo editions of Hokusai Wave woodblock print\n\nCollectors compare early impressions of the Hokusai Wave woodblock print by inspecting the crisp pink clouds.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://ukiyoe2.example.test/scale-58/doc-3",
+          "title": "Acoustic standing wave physics",
+          "snippet": "Harmonic resonance and standing wave nodes in wind instruments.",
+          "markdown": "# Acoustic standing wave physics\n\nStanding sound waves form pressure antinodes inside closed cylindrical pipes.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/45434",
+          "title": "Met object 45434",
+          "snippet": "",
+          "markdown": "",
+          "label": "relevant",
+          "source_engine": "met",
+          "json_record": {
+            "objectID": 45434,
+            "title": "Under the Wave off Kanagawa (Kanagawa oki nami ura), also known as The Great Wave",
+            "objectName": "Woodblock print",
+            "department": "Asian Art",
+            "artistDisplayName": "Katsushika Hokusai",
+            "objectDate": "ca. 1830-32",
+            "medium": "Polychrome woodblock print; ink and color on paper",
+            "classification": "Prints",
+            "accessionNumber": "JP1847",
+            "isPublicDomain": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCALE-59",
+      "genre": "history",
+      "stratum": "multi_provider_fusion",
+      "query": "1776 declaration independence manuscript",
+      "default_args": {
+        "max_pages": 2,
+        "sources": [
+          "web",
+          "primary_sources"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://decl0.example.test/scale-59/doc-1",
+          "title": "1776 declaration independence manuscript drafts",
+          "snippet": "Comparing early drafts of the 1776 declaration independence manuscript.",
+          "markdown": "# 1776 declaration independence manuscript drafts\n\nThe 1776 declaration independence manuscript reflects committee edits made to Jefferson's original composition draft.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://decl1.example.test/scale-59/doc-2",
+          "title": "Preserving the 1776 declaration independence manuscript",
+          "snippet": "Parchment ink conservation for the 1776 declaration independence manuscript.",
+          "markdown": "# Preserving the 1776 declaration independence manuscript\n\nIron-gall ink fading on the 1776 declaration independence manuscript led to anoxic encasement.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://decl2.example.test/scale-59/doc-3",
+          "title": "Colonial Philadelphia printing presses",
+          "snippet": "Overview of 18th-century broadside printing shops in Philadelphia.",
+          "markdown": "# Colonial Philadelphia printing presses\n\nBroadside printers produced pamphlets and municipal notices using cast-iron hand presses.",
+          "label": "ambiguous",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://www.loc.gov/item/1776001/",
+          "title": "1776 declaration independence manuscript (Library of Congress)",
+          "snippet": "Rough draft 1776 declaration independence manuscript with committee annotations.",
+          "markdown": "# 1776 declaration independence manuscript (Library of Congress)\n\nThis Library of Congress catalogue item records Jefferson's four-page rough draft 1776 declaration independence manuscript.",
+          "label": "relevant",
+          "source_engine": "loc"
+        }
+      ]
+    },
+    {
+      "id": "SCALE-60",
+      "genre": "cross_domain_edge",
+      "stratum": "multi_provider_fusion",
+      "query": "Arabic calligraphy Ottoman manuscript",
+      "default_args": {
+        "max_pages": 3,
+        "sources": [
+          "web",
+          "primary_sources"
+        ]
+      },
+      "candidates": [
+        {
+          "url": "https://arab0.example.test/scale-60/doc-1",
+          "title": "Arabic calligraphy Ottoman manuscript scripts",
+          "snippet": "Thuluth and Naskh proportions in Arabic calligraphy Ottoman manuscript folios (الخط العربي).",
+          "markdown": "# Arabic calligraphy Ottoman manuscript scripts\n\nMaster scribes of the Arabic calligraphy Ottoman manuscript tradition refined الخط العربي reed-pen proportions for imperial diplomas and Qur'anic folios.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://arab1.example.test/scale-60/doc-2",
+          "title": "Ottoman diwani Arabic calligraphy manuscript study",
+          "snippet": "Gold illumination and Arabic calligraphy Ottoman manuscript binding.",
+          "markdown": "# Ottoman diwani Arabic calligraphy manuscript study\n\nAn Arabic calligraphy Ottoman manuscript frequently pairs gold-leaf tezhip borders with diagonal diwani lines.",
+          "label": "relevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://arab2.example.test/scale-60/doc-3",
+          "title": "Modern web font subsetting for Latin scripts",
+          "snippet": "Compressing WOFF2 font files for European web typography.",
+          "markdown": "# Modern web font subsetting for Latin scripts\n\nSplitting WOFF2 unicode ranges reduces initial page load weight for European sans-serif UI fonts.",
+          "label": "irrelevant",
+          "source_engine": "web"
+        },
+        {
+          "url": "https://archive.org/details/arabiccalligraphyottoman01",
+          "title": "Arabic calligraphy Ottoman manuscript digitization",
+          "snippet": "Digitized Arabic calligraphy Ottoman manuscript album with script specimens.",
+          "markdown": "# Arabic calligraphy Ottoman manuscript digitization\n\nThis Internet Archive text item preserves an Arabic calligraphy Ottoman manuscript album showing reed-pen exercises in Thuluth and Naskh.",
+          "label": "relevant",
+          "source_engine": "internetarchive"
+        }
+      ]
+    }
+  ]
+}
