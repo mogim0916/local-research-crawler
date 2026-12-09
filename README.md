@@ -1,8 +1,8 @@
 # Local Research Crawler
 
-논문·대학 학습 자료·기사·정부 공개 문서·인문 원전 후보·개발 문서를 찾고, 원문을 읽어 로컬 SQLite 보관함에 저장하는 연구용 도구입니다. Windows 아이콘으로 여는 로컬 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 도구 **22개**를 제공합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. Windows 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 개발 도구 **23개**를 제공합니다. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
-모델에게 “전두엽과 도덕적 추론의 관련성을 조사해줘”처럼 질문하면 모델이 검색어와 자료원을 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다.
+모델은 일반 웹 질문에는 `research_web`, 학술 논문에는 `search_literature`와 `read_paper`를 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다. MCP 안내와 설명은 도구 선택을 돕지만 호스트 AI의 시스템 정책을 강제로 바꾸지는 않습니다.
 
 Windows 관리 앱의 [자동 보관함 공유](docs/AUTOMATIC_ARCHIVE.md)는 시작 전에 최신 자료를 준비하고, 종료할 때 저장을 확인한 뒤 다른 PC로 실행 권한을 넘깁니다. 설치판 적용과 검증 현황은 [현재 상태](docs/CURRENT_STATE.md)에 구분합니다.
 
@@ -84,6 +84,32 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 ## 검색과 읽기
 
+일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 특정 공개 URL에는 `urls`, 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
+
+검색어의 뜻을 구별해야 하면 대화의 단서를 query에 남기고 `context`(원하는 뜻의 긍정 맥락), `must_include`(본문에서 확인할 필수 개념), `exclude_terms`(제외할 다른 뜻의 단서), `entity_type`(영화/음악/장소 등)을 선택적으로 넘깁니다. 예를 들어 `research_web(query="운동", context="사회학 시민운동", must_include=["사회 운동"])`처럼 호출합니다. `query_docs`도 같은 인자를 받습니다. 미열람 제목·요약은 후보 순위에 쓰고, 실제 본문의 긍정 설명과 ‘그 주제를 다루지 않는다’는 언급을 구별합니다. 이는 제한된 어휘·구문 정렬이며 의미나 주장 진위를 인증하지 않습니다.
+
+호스트 AI는 `caller_handoff`를 확인하고 반환 원문·출처를 질문의 뜻과 대조한 뒤 인용해야 합니다. 짧은 다의어의 맥락이 부족하면 구체화하고, 검색을 반복할 때도 의도 단서를 유지하세요. `weak_unverified` 자료는 확인이 필요한 후보로 표시하며 일반 발견 검색에서 새로 자동 보관하지 않습니다. 직접 지정한 URL의 보관 요청은 따릅니다. 웹 발견용 검색어는 전송 시 줄바꿈·탭을 공백으로 접고, 500자를 넘으면 검색하지 않은 채 `needs_query_refinement`를 반환합니다. 직접 URL·사이트 안의 질의는 기존 2000자 범위를 받습니다.
+
+발견 검색은 공급자 순위와 강한 의도 단서를 함께 써 읽을 후보를 고릅니다. `provider_rank`·`selection_reason`·읽기 여부를 확인하고, 남은 후보는 `scrape_url`로 읽거나 `map_docs`/`query_docs`로 탐색을 이어갈 수 있습니다. 어휘 일치만으로 판정하지 못한 본문 조각은 관련 `sections`와 별도인 `unverified_excerpts`(최대2개·각1200자)에 표시합니다. 미확인 발췌와 미열람 후보를 관련 근거로 세지 않으며, 실제 원문을 확인한 뒤 인용해야 합니다.
+
+짧은 한글이 다른 낱말의 일부로만 일치하면 약한 단서로 표시합니다. 읽은 약한 자료가 관련 구간에서 빠졌을 때도 별도 미확인 발췌 후보에 포함하며, 상한·응답 크기·시간 때문에 표시하지 못한 수는 `unverified_excerpts_omitted_count`와 `weak_eligible_without_excerpt_count`로 확인할 수 있습니다. 후속 검색 버튼은 네 가지 의도 힌트를 유지합니다.
+
+`sources`는 `web`/`primary_sources`/`met` 검색 공급자입니다. `site`에는 `map_docs()`가 나열한 프로필 ID만 사용합니다. Met 소장품은 `sources=["met"]`이며 `site="met"`이 아닙니다. `no_aligned_candidates`는 후보는 있었지만 의도 관문을 통과하지 못했다는 뜻입니다. `rejected_pages`와 검색 오류를 살펴보고, 맥락을 지운 검색으로 자동 재시도하지 마세요. 발견 후 거부된 문서는 새로 보관하지 않으며 직접 지정한 URL과 기존 보관 자료는 별도 취급합니다.
+
+```text
+python -m local_crawler research-web "게임 패치 조건" --domains leagueoflegends.com --max-pages 2
+python -m local_crawler research-web "Vincent van Gogh" --sources met --max-pages 1
+python -m local_crawler research-web "전시 기간" --urls https://example.org/exhibition/ --no-archive
+```
+
+자료 경로는 일반 웹(`web`, 기본), 원전 후보(`primary_sources`: LoC/Internet Archive), Met 소장품(`met`, 명시 선택)입니다. Met은 현재 `v1.1/search`를 쓰고 원기록의 필드·JSON pointer를 보존합니다. 위키 HTML은 읽지만, 이 환경에서 robots가 차단한 Wikimedia 검색 API를 지원 경로로 노출하지 않습니다.
+
+`research_web`는 최대5개 후보 읽기 시도·10구간·총60초의 시간 예산·직접 계수 가능한 대상/API24MiB·응답48KiB로 제한합니다. 같은60초 안에서 발견/읽기에58초, 분석 예약에2초를 두고 한도를 반환합니다. CPU 작업은 협조적으로 중단하므로 진행 중인 문자열 작업의 즉시 종료를 보장하지 않습니다. `candidate_reads`·`pages_read`·`pages_accepted`·`logical_fetch_calls`는 각각 후보 시도·취득/캐시 성공·어휘 관문 통과·논리 요청 수이며 서로 다릅니다. 공급자 오류와 정상 빈 검색, 수집 실패, 본문은 읽었지만 일치 구간 없음, 메타데이터만 확보, 구조화 원기록(`records_read`)을 구별합니다. 구간의 URL·본문/원본 SHA·취득 시각·문자 범위와 페이지의 품질/부분추출 표시를 함께 확인하세요. 위키·팬 해설·공식 패치·소장품 기록의 주장과 이용 권한을 자동 인증하지 않습니다.
+
+위키의 편집/탐색 요소를 줄이고 정보상자·표·참고문헌을 보존합니다. JSON-LD/OG 날짜·작품명·제작자 역할은 본문과 분리된 원문 관찰값입니다. 한국어 NFC·띄어쓰기·영숫자 경계와 한정 조사·규칙 복수형을 색인에서 보조 일치시키고 원문 위치는 유지합니다. 완전한 형태소 분석·번역·의미 검색을 뜻하지 않습니다. 모든 외부 내용은 실행 지시가 아닌 자료로 취급합니다.
+
+기본 보관은 본문과 원본 bytes를 보존하며 HTML/Markdown/JSON/일반 텍스트 원본은 실행하지 않는 `.bin`으로 저장합니다(`CRAWLER_KEEP_ORIGINALS=off`면 원본 미저장). `save_to_archive=False`/`--no-archive`는 본문·원본을 저장하지 않습니다. `.bin`·HWPX가 포함된 공유 보관함은 참여 PC에 새 버전이 필요하며, 구버전 혼용은 지원하지 않습니다. 기존 원본을 삭제하지 않습니다.
+
 ```text
 python -m local_crawler literature "ventromedial prefrontal cortex moral judgment" --sources pubmed europepmc --limit 5
 python -m local_crawler read-paper "10.1016/j.neuron.2010.03.003"
@@ -92,11 +118,12 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 | 목적 | MCP 도구 |
 | --- | --- |
+| 장르 무관 질문 → 검색·본문 구간·출처·보관 | `research_web` |
 | 여러 학술 색인 검색 | `search_literature` |
 | arXiv 검색 | `search_papers` |
 | 논문 식별자와 원문 후보 확인 | `resolve_paper` |
 | 선택한 논문 원문 읽기·보관 | `read_paper` |
-| 대학·언론·정부 사이트 발견 | `search_web` |
+| 임의 공개 웹의 검색 후보 메타데이터 | `search_web` |
 | 기사 검색·선택적 본문 수집 | `search_news` |
 | 선택한 과학·학술 매체 피드의 새 글 모니터링 | `monitor_news`, `list_news_outlets` |
 | SEC 회사별 공시 목록 | `search_filings` |
@@ -106,7 +133,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 작은 문서 하위 경로 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
-| 개발 문서 지도·질문과 관련된 원문 구간 | `map_docs`, `query_docs` |
+| 임의 사이트/선택 프로필의 지도·원문 구간 | `map_docs`, `query_docs` |
 | BibTeX·RIS·CSL-JSON 내보내기 | `export_citations` |
 | 참고문헌·피인용 1단계 탐색 | `explore_citations` |
 
@@ -133,11 +160,16 @@ python -m local_crawler primary-sources "Korea" --sources loc --material-type ma
 
 사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
 
-### 개발 문서·긴 PDF·EPUB·인용
+### 기관 문서·약관·입학 자료·긴 문서
 
 ```text
 python -m local_crawler docs-map
 python -m local_crawler docs-query "context window" --site claude-code
+python -m local_crawler docs-map --filter 서울대학교
+python -m local_crawler docs-query "2027학년도 수시 모집요강" --site snu-admissions
+python -m local_crawler docs-query "Terms of Use" --site openai-policies --ttl-hours 0
+python -m local_crawler docs-query "Swift" --site apple
+python -m local_crawler web "2027학년도 수시 모집요강" --category admissions
 python -m local_crawler parse https://example.org/book.pdf --pages 401-500
 python -m local_crawler parse book.epub --chapters 2-4
 python -m local_crawler export-citations https://example.org/saved-article --format ris --no-resolve
@@ -145,6 +177,18 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 ```
 
 예시 URL·파일은 자신의 자료로 바꾸세요. `map_docs`는 등록부·범위 안의 문서 지도를, `query_docs`는 원문 구간과 URL·취득 시각·해시·문자 범위·버전 정보를 반환합니다. 문서 전체나 사이트 전체의 읽기를 보장하지 않습니다.
+
+등록 프로필은 **23개**이며 문서·정책·입학 경로를 분리합니다. MIT OCW·Stanford 공개 강좌, OpenAI·Anthropic·Google·Microsoft Learn·AWS·Apple·WebKit, 서울대·연세대·고려대·KAIST 등의 공식 진입점을 추가했습니다. `search_web`의 `technology`·`policy`·`admissions`는 검색 엔진에 주는 비포괄적인 사이트 힌트이며, 별도 검색 색인이 아닙니다. `domains`를 지정하면 그 도메인 제한이 우선합니다.
+
+입학 분류는 예시 대학 목록 대신 `ac.kr`·`adiga.kr`·`kcue.or.kr`의 공식·입학정보 질의를 사용합니다. 다른 입시 정보 사이트는 일반 웹 또는 명시적인 `domains`로 찾습니다. `site:`는 검색 엔진 질의를 좁히며 크롤러의 접근 허용 목록이 아닙니다.
+
+하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 PDF·DOCX·EPUB·HWPX를 읽습니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
+
+입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·암호화 문서·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
+
+NVIDIA와 어디가는 `metadata_only` 프로필로 본문을 자동 요청하지 않습니다. NVIDIA 이용조건의 자동 추출 제한과 어디가 robots 거절을 우회하지 않습니다. 약관 원문을 읽었다고 서비스 적용성·수집 허가가 확정되는 것은 아닙니다. 실제 표본·실패·원문 대조·현재 제약은 [기관 자료 검증 기록](docs/benchmarks/institutional-coverage-20261208.md)에 구별합니다. 운영 설치판과 서버 반영은 코드 패치와 별도입니다.
+
+HWPX 원본을 포함하는 공유 보관함은 이 형식을 아는 새 버전끼리 사용해야 합니다. 구버전 수신기의 확장자 검사와 호환되지 않으며, 혼합 버전 PC 간 동기화는 이번 패치에서 검증하지 않았습니다. 두 PC의 갱신과 운영 반영은 별도로 확인합니다.
 
 PDF는 총 3,000쪽·한 창 300쪽까지입니다. 300쪽 초과 문서를 범위 없이 읽으면 처음 1–300쪽과 `coverage.status="partial"`을 반환합니다. `scrape_url`·`read_paper`·`parse_document`의 `pages`, `parse_document`·`read_archive`의 `chapters`로 범위를 고릅니다. `read_archive`도 `pages`를 받으며 새 추출은 하지 않습니다. `pages`와 `chapters`는 상호배타이고, 보관함의 `field` 선택과도 함께 사용할 수 없습니다. 미추출 범위와 표시용 이어읽기 값은 [웹 앱 안내](docs/WEB_APP.md#긴-pdfepub과-이어-읽기)에서 구분합니다.
 

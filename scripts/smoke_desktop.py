@@ -37,7 +37,7 @@ def isolated_environment():
     for key in list(env):
         if (key.startswith("CRAWLER_") or key in {"MCP_BEARER_TOKEN", "OPENALEX_API_KEY",
                 "SEMANTIC_SCHOLAR_API_KEY", "KCI_API_KEY", "SPRINGER_NATURE_API_KEY", "CORE_API_KEY",
-                "SCHOLARLY_CONTACT_EMAIL", "SEC_CONTACT_EMAIL"}):
+                "OPENAI_API_KEY", "SCHOLARLY_CONTACT_EMAIL", "SEC_CONTACT_EMAIL"}):
             env.pop(key, None)
     env["PYTHONUTF8"] = "1"
     return env

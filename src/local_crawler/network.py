@@ -93,7 +93,7 @@ class FetchResult:
     content: bytes
     content_type: str
     status_code: int
-    # Preserve only public representation validators/links, never response cookies
+    # Preserve only public representation validators/links/filename, never response cookies
     # or authentication headers. A default keeps existing fake fetchers compatible.
     headers: dict[str, str] = field(default_factory=dict)
     # Public fetch totals include redirect bodies, but exclude robots policy reads.
@@ -578,6 +578,11 @@ class SafeFetcher:
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
+                            disposition = response.headers.get("content-disposition")
+                            if disposition is not None:
+                                from .document_types import safe_attachment_header
+                                if safe_attachment_header(disposition):
+                                    kept_headers["content-disposition"] = disposition
                             result = FetchResult(url, bytes(content), response.headers.get("content-type", ""),
                                                  response.status_code, kept_headers)
                             return result, response.headers.get("location")
@@ -680,6 +685,27 @@ class SafeFetcher:
                     raise CrawlerNetworkError("robots.txt disallows this URL.", url=url)
         finally:
             state.users -= 1
+
+    def cached_sitemaps(self, url: str) -> list[str]:
+        """Return same-origin hints from an unexpired robots cache, without I/O.
+
+        A hint grants no access: the caller still checks scope, robots and size.
+        """
+        clean = normalize_url(url)
+        policy = self._robots.get(_origin(clean))
+        if policy is None or policy.expires <= time.monotonic():
+            return []
+        result = []
+        for raw in policy.parser.sitemaps:
+            if len(result) >= 5:
+                break
+            try:
+                target = normalize_url(raw)
+            except ValueError:
+                continue
+            if len(target) <= 4096 and _origin(target) == _origin(clean) and target not in result:
+                result.append(target)
+        return result
 
     async def fetch(
         self, url: str, *, respect_robots: bool = True,

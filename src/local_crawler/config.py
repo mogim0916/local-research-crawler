@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -12,6 +14,9 @@ from dotenv import load_dotenv
 MIB = 1024 * 1024
 DEFAULT_DOWNLOAD_MB = 10
 MAX_DOWNLOAD_MB = 64
+DEFAULT_DECISIONS_MODEL = "gpt-6-luna"
+DEFAULT_DECISIONS_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_DECISIONS_TIMEOUT = 6.0
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,7 @@ class Settings:
     kci_api_key: str = field(default="", repr=False)
     springer_nature_api_key: str = field(default="", repr=False)
     core_api_key: str = field(default="", repr=False)
+    openai_api_key: str = field(default="", repr=False)
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
@@ -36,6 +42,11 @@ class Settings:
     ui_port: int = 8766
     app_mcp: str = "auto"
     keep_originals: str = "documents"
+    # OpenAI Decisions API semantic reranking: auto (active when OPENAI_API_KEY is set), on, or off.
+    decisions_api: str = "auto"
+    decisions_model: str = DEFAULT_DECISIONS_MODEL
+    decisions_base_url: str = DEFAULT_DECISIONS_BASE_URL
+    decisions_timeout_seconds: float = DEFAULT_DECISIONS_TIMEOUT
 
     def __post_init__(self):
         if self.profile not in {"lite", "full"}:
@@ -49,6 +60,41 @@ class Settings:
             raise ValueError("CRAWLER_APP_MCP must be auto or off.")
         if self.keep_originals not in {"documents", "off"}:
             raise ValueError("CRAWLER_KEEP_ORIGINALS must be documents or off.")
+        if type(self.decisions_api) is bool:
+            object.__setattr__(self, "decisions_api", "on" if self.decisions_api else "off")
+        elif not isinstance(self.decisions_api, str) or self.decisions_api not in {"auto", "on", "off"}:
+            raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
+        if (not isinstance(self.decisions_model, str)
+                or not 1 <= len(self.decisions_model) <= 64
+                or not all(33 <= ord(char) <= 126 for char in self.decisions_model)):
+            raise ValueError("CRAWLER_DECISIONS_MODEL must contain 1..64 printable ASCII characters without spaces.")
+        if not isinstance(self.decisions_base_url, str):
+            raise ValueError("CRAWLER_DECISIONS_BASE_URL must be a URL string.")
+        normalized_base = self.decisions_base_url.strip().rstrip("/")
+        if normalized_base != self.decisions_base_url:
+            object.__setattr__(self, "decisions_base_url", normalized_base)
+        self._validate_decisions_base_url(normalized_base)
+        if (type(self.decisions_timeout_seconds) is bool
+                or not isinstance(self.decisions_timeout_seconds, (int, float))
+                or not math.isfinite(self.decisions_timeout_seconds)
+                or not 0.5 <= float(self.decisions_timeout_seconds) <= 30.0):
+            raise ValueError("CRAWLER_DECISIONS_TIMEOUT must be a finite number from 0.5 to 30.0.")
+
+    @staticmethod
+    def _validate_decisions_base_url(value: str) -> None:
+        if not value or any(ord(char) <= 32 or ord(char) >= 127 for char in value):
+            raise ValueError("CRAWLER_DECISIONS_BASE_URL must be a valid https:// or loopback http:// URL.")
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+            raise ValueError("CRAWLER_DECISIONS_BASE_URL must not contain credentials, query strings, or fragments.")
+        if parts.scheme == "https" and host:
+            return
+        if parts.scheme == "http" and host in {"127.0.0.1", "localhost"}:
+            return
+        raise ValueError(
+            "CRAWLER_DECISIONS_BASE_URL must use https:// (or http://127.0.0.1 / http://localhost for local tests)."
+        )
 
     @staticmethod
     def _download_bytes_from_env(raw: str) -> int:
@@ -61,13 +107,45 @@ class Settings:
         return int(raw) * MIB
 
     @staticmethod
-    def _browser_from_env(raw: str) -> bool:
+    def _bool_from_env(raw: str, env_name: str) -> bool:
         value = raw.strip().lower()
         if value in {"", "off", "0", "false", "no"}:
             return False
         if value in {"on", "1", "true", "yes"}:
             return True
-        raise ValueError("CRAWLER_BROWSER must be off or on.")
+        raise ValueError(f"{env_name} must be off or on.")
+
+    @property
+    def decisions_api_active(self) -> bool:
+        return bool(self.decisions_api in {"auto", "on"} and self.openai_api_key)
+
+    @staticmethod
+    def _decisions_mode_from_env(raw: str) -> str:
+        value = raw.strip().lower()
+        if value in {"", "auto"}:
+            return "auto"
+        if value in {"on", "1", "true", "yes"}:
+            return "on"
+        if value in {"off", "0", "false", "no"}:
+            return "off"
+        raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
+
+    @classmethod
+    def _browser_from_env(cls, raw: str) -> bool:
+        return cls._bool_from_env(raw, "CRAWLER_BROWSER")
+
+    @staticmethod
+    def _decisions_timeout_from_env(raw: str) -> float:
+        raw = raw.strip()
+        if not raw:
+            return DEFAULT_DECISIONS_TIMEOUT
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError("CRAWLER_DECISIONS_TIMEOUT must be a finite number from 0.5 to 30.0.") from exc
+        if not math.isfinite(value) or not 0.5 <= value <= 30.0:
+            raise ValueError("CRAWLER_DECISIONS_TIMEOUT must be a finite number from 0.5 to 30.0.")
+        return value
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -85,6 +163,7 @@ class Settings:
             kci_api_key=os.getenv("KCI_API_KEY", "").strip(),
             springer_nature_api_key=os.getenv("SPRINGER_NATURE_API_KEY", "").strip(),
             core_api_key=os.getenv("CORE_API_KEY", "").strip(),
+            openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
@@ -93,6 +172,12 @@ class Settings:
             ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
             app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
             keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",
+            decisions_api=cls._decisions_mode_from_env(os.getenv("CRAWLER_DECISIONS_API", "")),
+            decisions_model=os.getenv("CRAWLER_DECISIONS_MODEL", "").strip() or DEFAULT_DECISIONS_MODEL,
+            decisions_base_url=(
+                os.getenv("CRAWLER_DECISIONS_BASE_URL", "").strip().rstrip("/") or DEFAULT_DECISIONS_BASE_URL
+            ),
+            decisions_timeout_seconds=cls._decisions_timeout_from_env(os.getenv("CRAWLER_DECISIONS_TIMEOUT", "")),
         )
 
     @staticmethod

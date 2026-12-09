@@ -94,8 +94,8 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
-    if suffix not in {".pdf", ".docx", ".epub"}:
-        raise DocumentParseError("Only .pdf, .docx and .epub documents are supported in Lite mode.")
+    if suffix not in {".pdf", ".docx", ".epub", ".hwpx"}:
+        raise DocumentParseError("Only .pdf, .docx, .epub and .hwpx documents are supported in Lite mode; legacy .hwp is unsupported.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
     if len(content) > max_input_bytes:
@@ -105,7 +105,10 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
             raise DocumentParseError("pages is supported only for PDF documents.")
         if chapters is not None and suffix != ".epub":
             raise DocumentParseError("chapters is supported only for EPUB documents.")
-        if suffix == ".epub":
+        if suffix == ".hwpx":
+            from .hwpx import parse_hwpx
+            result = parse_hwpx(content)
+        elif suffix == ".epub":
             from .epub import parse_epub
             result = parse_epub(content, chapters=chapters)
         else:

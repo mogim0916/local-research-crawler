@@ -1,0 +1,183 @@
+"""Bounded lexical observations of topical denial, never semantic truth.
+
+Input is already NFC/casefold text. Returned offsets refer to that exact input;
+normalizing source text or mapping these offsets back to source is the caller's
+responsibility. A result of MAX_DENIED_SPANS entries may be incomplete: callers
+must expose this conservative saturation signal instead of certifying coverage.
+"""
+
+from collections.abc import Iterator
+import re
+
+MAX_CLAUSE_CHARS = 400
+MAX_DENIED_SPANS = 4096
+_MAX_ENGLISH_OBJECT = 160
+_BREAK = re.compile(
+    r"(?P<fence>`{3}|~{3})[`~]*|(?P<join>않(?:으며|고)|아니(?:며|고))\s+|"
+    r"[!?\n。;,]|(?<!\d)\.|\.(?!\d)"
+)
+_INLINE_CODE = re.compile(r"`[^`\n]{0,398}`")
+# Necessary triggers for every detailed construction below; this is deliberately
+# broader than a denial match. Ordinary clauses skip masking and detailed scans.
+_DENIAL_TRIGGER = re.compile(
+    r"않|아니|아닌|아닙|없|달리|구별|구분|말고|"
+    r"\b(?:not|never|unlike|rather|instead|distinct|opposed|outside|no)\b|n['’]t\b"
+)
+_KO_NON_COVERAGE = re.compile(
+    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
+    r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않"
+)
+_KO_MEANING = re.compile(r"(?:뜻하지|의미하지|가리키지)\s*않")
+_KO_NOT_DOCUMENT = re.compile(r"다루는\s*(?:글|자료|문서|안내)(?:이|가)\s*(?:아니|아닙)")
+_KO_ABSENCE = re.compile(
+    r"(?P<noun>과제|내용|설명|안내|논의|자료)(?:은|는|이|가|도)\s*"
+    r"없(?:으며|습니다|다|고|어|는|음)"
+)
+_KO_PIVOT = re.compile(r"(?:이|가)\s*(?:아니라|아닌)|(?:과|와)\s*(?:달리|구별|구분)|말고")
+_KO_TOPIC = re.compile(r"(?<!\w)[가-힣a-z0-9_][가-힣a-z0-9_ ]{0,79}?(?:은|는)\s+")
+_DOC_NOUN = r"(?:안내|글|문서|자료|설명|장|절|수업|페이지|보고서)"
+_KO_DOC_SUBJECT = re.compile(rf"^(?:이|본|해당|이번)?\s*{_DOC_NOUN}(?:은|는)\s*$")
+_KO_LOCATION = re.compile(
+    rf"(?:이|본|해당|이번)?\s*{_DOC_NOUN}(?:안|내)?(?:에서는|에서|에는|에)\s*$"
+)
+_EN_NON_COVERAGE = re.compile(
+    r"\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|will\s+not|won['’]t|never)\s+"
+    r"(?:cover|discuss|explain|address|include|describe|teach|mean|refer\s+to)|"
+    r"not\s+about|outside\s+(?:the\s+)?scope\s+of|"
+    r"no\s+(?:discussion|coverage|explanation)\s+of)\b"
+)
+_EN_CONTRAST = re.compile(
+    r"\b(?:not\s+(?:a|an|the)|unlike|rather\s+than|instead\s+of|"
+    r"distinct\s+from|as\s+opposed\s+to)\s+"
+)
+_EN_STOP = re.compile(
+    r"\b(?:but|however|whereas|although|yet|instead|rather|"
+    r"is|are|was|were)\b|\b(?:which|that)\s+(?:is|are|was|were)\b|"
+    r"\band\s+(?:does|will|is|are|covers|explains|discusses)\b"
+)
+
+
+def _bounded(text: str, start: int, end: int) -> Iterator[tuple[int, str]]:
+    """Materialize only small chunks, including for delimiter-free documents."""
+    while start < end:
+        stop = min(start + MAX_CLAUSE_CHARS, end)
+        if stop < end:
+            space = text.rfind(" ", start + MAX_CLAUSE_CHARS // 2, stop)
+            if space != -1:
+                stop = space + 1
+        yield start, text[start:stop]
+        start = stop
+
+
+def _clauses(text: str) -> Iterator[tuple[int, str]]:
+    start = 0
+    fence = ""
+    for match in _BREAK.finditer(text):
+        marker = match.group("fence")
+        if marker:
+            if not fence:
+                yield from _bounded(text, start, match.start())
+                fence = marker[0]
+            elif marker[0] == fence:
+                fence = ""
+            start = match.end()
+        elif not fence:
+            stop = match.end() if match.group("join") else match.start()
+            yield from _bounded(text, start, stop)
+            start = match.end()
+    if not fence:
+        yield from _bounded(text, start, len(text))
+
+
+def _trim(text: str, start: int, end: int) -> tuple[int, int]:
+    while start < end and (text[start].isspace() or text[start] in "\"'([{“‘"):
+        start += 1
+    while end > start and (text[end - 1].isspace() or text[end - 1] in "\"')]}”’"):
+        end -= 1
+    return start, end
+
+
+def _ko_object(text: str, end: int, *, sense: bool) -> tuple[int, int]:
+    start = 0
+    # A second comparison must not swallow the affirmative side of the first.
+    for previous in _KO_PIVOT.finditer(text, 0, end):
+        start = previous.end()
+    prefix = text[start:end]
+    topic = _KO_TOPIC.search(prefix)
+    if topic:
+        tail = prefix[topic.end():].strip()
+        if tail and (sense or _KO_DOC_SUBJECT.search(topic.group())
+                     or re.search(r"[을를은는이가도]$", tail)):
+            start += topic.end()
+    location = _KO_LOCATION.search(text, start, end)
+    if location:
+        end = location.start()
+    return _trim(text, start, end)
+
+
+def _english_object(text: str, start: int, maximum: int) -> tuple[int, int]:
+    end = min(len(text), start + maximum)
+    stop = _EN_STOP.search(text, start, end)
+    if stop:
+        if stop.group() in {"is", "are", "was", "were"}:
+            # Without punctuation, the intervening subject is ambiguous:
+            # 'unlike x concept y is ...'. Omit rather than deny that subject.
+            return start, start
+        end = stop.start()
+    # A cap must not turn the first half of a word into denied evidence.
+    if end < len(text) and end > start and text[end - 1].isalnum() and text[end].isalnum():
+        space = text.rfind(" ", start, end)
+        end = space if space != -1 else start
+    return _trim(text, start, end)
+
+
+def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
+    """Return up to 4096 (start, end, kind) observations in input coordinates.
+
+    Kinds are ``non_coverage`` and ``sense_negation``. Ordinary fact negation
+    (``does not stack``, ``하지 않습니다``) has no broad negation window.
+    Only explicit lexical constructions are observed; omitted constructions,
+    long split clauses, quotations, and negation of a negation remain uncertain.
+    Fenced and single-backtick code is ignored. A saturated result is incomplete
+    or potentially incomplete; callers can detect it with ``len(result)``.
+    """
+    result: list[tuple[int, int, str]] = []
+    for offset, original in _clauses(normalized_text):
+        if not _DENIAL_TRIGGER.search(original):
+            continue
+        text = _INLINE_CODE.sub(lambda match: " " * len(match.group()), original)
+        local: set[tuple[int, int, str]] = set()
+        for pattern, kind in (
+            (_KO_NON_COVERAGE, "non_coverage"),
+            (_KO_MEANING, "sense_negation"),
+            (_KO_NOT_DOCUMENT, "non_coverage"),
+        ):
+            for match in pattern.finditer(text):
+                if len(text) - match.end() <= 50:
+                    left, right = _ko_object(text, match.start(), sense=kind == "sense_negation")
+                    if left < right:
+                        local.add((left, right, kind))
+        for match in _KO_ABSENCE.finditer(text):
+            if len(text) - match.end() <= 50:
+                left, right = _ko_object(text, match.end("noun"), sense=False)
+                if left < right:
+                    local.add((left, right, "non_coverage"))
+        for match in _KO_PIVOT.finditer(text):
+            if match.group() == "말고" and text[:match.start()].rstrip().endswith("지"):
+                continue
+            left, right = _ko_object(text, match.start(), sense=True)
+            if left < right:
+                local.add((left, right, "sense_negation"))
+        for pattern, kind, maximum in (
+            (_EN_NON_COVERAGE, "non_coverage", _MAX_ENGLISH_OBJECT),
+            (_EN_CONTRAST, "sense_negation", 100),
+        ):
+            for match in pattern.finditer(text):
+                left, right = _english_object(text, match.end(), maximum)
+                if left < right:
+                    local.add((left, right, kind))
+        for left, right, kind in sorted(local):
+            result.append((offset + left, offset + right, kind))
+            if len(result) == MAX_DENIED_SPANS:
+                return result
+    return result

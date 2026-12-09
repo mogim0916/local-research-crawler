@@ -59,6 +59,32 @@ CATEGORY_SOURCES = {
         ("Yonhap News Agency", "yna.co.kr"),
         ("The Hankyoreh", "hani.co.kr"),
     ),
+    "technology": (
+        ("OpenAI", "openai.com"),
+        ("Anthropic", "anthropic.com"),
+        ("Claude documentation", "claude.com"),
+        ("Google", "google.com"),
+        ("Google AI for Developers", "ai.google.dev"),
+        ("Microsoft Learn", "learn.microsoft.com"),
+        ("Amazon Web Services", "aws.amazon.com"),
+        ("NVIDIA Developer", "developer.nvidia.com"),
+        ("Apple Developer", "developer.apple.com"),
+        ("WebKit", "webkit.org"),
+    ),
+    "policy": (
+        ("OpenAI policies", "openai.com"),
+        ("Anthropic policies", "anthropic.com"),
+        ("Google policies", "policies.google.com"),
+        ("Microsoft legal", "microsoft.com"),
+        ("AWS legal", "aws.amazon.com"),
+        ("NVIDIA legal", "nvidia.com"),
+        ("Apple legal", "apple.com"),
+    ),
+    "admissions": (
+        ("한국 대학·학술기관 도메인", "ac.kr"),
+        ("대입정보포털 어디가", "adiga.kr"),
+        ("한국대학교육협의회", "kcue.or.kr"),
+    ),
 }
 
 
@@ -326,7 +352,7 @@ class WebDiscovery:
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer from 1 to 20.")
         if not isinstance(category, str) or category not in CATEGORY_SOURCES:
-            raise ValueError("category must be all, university, government, or news.")
+            raise ValueError("category must be one of: " + ", ".join(CATEGORY_SOURCES) + ".")
         requested = normalize_domains(domains)
         presets = [{"name": name, "domain": domain} for name, domain in CATEGORY_SOURCES[category]]
         hints = requested or [entry["domain"] for entry in presets]
@@ -337,12 +363,26 @@ class WebDiscovery:
             effective_query += " (" + " OR ".join(f"site:{domain}" for domain in hints) + ")"
         source = "searxng" if self.profile == "full" else "ddgs"
         scope_note = (
-            "Explicit domains restrict returned URLs to those hosts and their subdomains."
+            "Explicit domains replace category site: operators and restrict returned URLs to those hosts "
+            "and their subdomains using a local post-filter."
             if requested
-            else "Category sites are non-exhaustive search hints, not an access allowlist; the engine may return other sites."
+            else "Category presets add site: operators that narrow the engine query to non-exhaustive "
+            "starting points. They are not an access allowlist; category results have no local domain filter. "
+            "Use category='all' or explicit domains to search beyond these starting points."
             if presets
             else "General web discovery is not restricted to the personalized source catalogue."
         )
+        if category == "policy":
+            scope_note += (
+                " Official legal hosts are starting points only. Service/product terms and website access "
+                "or crawling terms can differ; search metadata does not establish permission to crawl."
+            )
+        elif category == "admissions":
+            scope_note += (
+                " Korean academic-domain, Adiga and KCUE sites are starting points only. Domain hints do not "
+                "establish a result's official status. This does not verify "
+                "admissions requirements, application dates, document completeness or current-year validity."
+            )
         output = {
             "results": [],
             "warnings": [],

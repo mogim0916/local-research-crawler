@@ -87,6 +87,983 @@
         "scope_note": "Publisher, robots, bounded discovery and sampled source sections checked; not a site-wide quality or scientific-validity certification.",
         "discovery_note": "Root sitemap lists version entry points; seed links form a bounded top-level map. The asyncio filter at the root returned no match; known versioned URLs were checked."
       }
+    },
+    {
+      "id": "mit-ocw",
+      "name": "MIT OpenCourseWare",
+      "publisher": "MIT",
+      "aliases": [
+        "mit",
+        "mit.edu"
+      ],
+      "scopes": [
+        "https://ocw.mit.edu/courses/",
+        "https://ocw.mit.edu/pages/"
+      ],
+      "kind": "education",
+      "policy_urls": [
+        "https://ocw.mit.edu/pages/privacy-and-terms-of-use/"
+      ],
+      "official_basis": {
+        "url": "https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "MIT OpenCourseWare",
+        "seed_urls": [
+          {
+            "url": "https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/",
+            "title": "Linear Algebra lecture notes"
+          },
+          {
+            "url": "https://ocw.mit.edu/courses/18-03sc-differential-equations-fall-2011/",
+            "title": "Differential Equations"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "stanford",
+      "name": "Stanford public courses",
+      "publisher": "Stanford University",
+      "aliases": [
+        "stanford.edu",
+        "stanford-online"
+      ],
+      "scopes": [
+        "https://online.stanford.edu/free-courses",
+        "https://online.stanford.edu/",
+        "https://cs229.stanford.edu/",
+        "https://see.stanford.edu/"
+      ],
+      "kind": "education",
+      "policy_urls": [
+        "https://www.stanford.edu/terms/"
+      ],
+      "official_basis": {
+        "url": "https://cs229.stanford.edu/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Stanford public courses",
+        "seed_urls": [
+          {
+            "url": "https://cs229.stanford.edu/",
+            "title": "CS229 Machine Learning course notes"
+          },
+          {
+            "url": "https://see.stanford.edu/Course",
+            "title": "Stanford Engineering Everywhere"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI developer documentation",
+      "publisher": "OpenAI",
+      "aliases": [
+        "openai-docs"
+      ],
+      "scopes": [
+        "https://developers.openai.com/api/",
+        "https://developers.openai.com/codex/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://openai.com/policies/"
+      ],
+      "official_basis": {
+        "url": "https://developers.openai.com/api/docs",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "OpenAI developer documentation",
+        "seed_urls": [
+          {
+            "url": "https://developers.openai.com/api/docs",
+            "title": "API documentation"
+          },
+          {
+            "url": "https://developers.openai.com/codex/",
+            "title": "Codex documentation"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "openai-policies",
+      "name": "OpenAI policies",
+      "publisher": "OpenAI",
+      "aliases": [
+        "openai-terms"
+      ],
+      "scopes": [
+        "https://openai.com/policies/"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://openai.com/policies/"
+      ],
+      "official_basis": {
+        "url": "https://openai.com/policies/terms-of-use/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "OpenAI policies",
+        "seed_urls": [
+          {
+            "url": "https://openai.com/policies/terms-of-use/",
+            "title": "Terms of Use"
+          },
+          {
+            "url": "https://openai.com/policies/service-terms/",
+            "title": "Service terms"
+          },
+          {
+            "url": "https://openai.com/policies/usage-policies/",
+            "title": "Usage policies"
+          },
+          {
+            "url": "https://openai.com/policies/privacy-policy/",
+            "title": "Privacy policy"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "anthropic",
+      "name": "Claude platform documentation",
+      "publisher": "Anthropic",
+      "aliases": [
+        "anthropic-docs",
+        "claude-platform"
+      ],
+      "scopes": [
+        "https://platform.claude.com/docs/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://www.anthropic.com/legal"
+      ],
+      "official_basis": {
+        "url": "https://platform.claude.com/docs/en/home",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Claude platform documentation",
+        "seed_urls": [
+          {
+            "url": "https://platform.claude.com/docs/en/home",
+            "title": "Claude API documentation"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "anthropic-policies",
+      "name": "Anthropic legal documents",
+      "publisher": "Anthropic",
+      "aliases": [
+        "anthropic-terms"
+      ],
+      "scopes": [
+        "https://www.anthropic.com/legal"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://www.anthropic.com/legal"
+      ],
+      "official_basis": {
+        "url": "https://www.anthropic.com/legal/consumer-terms",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Anthropic legal documents",
+        "seed_urls": [
+          {
+            "url": "https://www.anthropic.com/legal/consumer-terms",
+            "title": "Consumer Terms of Service"
+          },
+          {
+            "url": "https://www.anthropic.com/legal/commercial-terms",
+            "title": "Commercial Terms of Service"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "google-developers",
+      "name": "Google developer documentation",
+      "publisher": "Google",
+      "aliases": [
+        "google",
+        "google-docs"
+      ],
+      "scopes": [
+        "https://aistudio.google.com/docs",
+        "https://developers.google.com/",
+        "https://ai.google.dev/",
+        "https://aistudio.google.com/docs.md"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://developers.google.com/terms/site-policies",
+        "https://policies.google.com/terms"
+      ],
+      "official_basis": {
+        "url": "https://aistudio.google.com/llms.txt",
+        "method": "Native official redirect and llms.txt observed 2026-12-08; Markdown links are declared by the publisher.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [
+          "https://aistudio.google.com/llms.txt"
+        ],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Google developer documentation",
+        "seed_urls": [
+          {
+            "url": "https://aistudio.google.com/docs.md",
+            "title": "Gemini API documentation Overview official Markdown"
+          },
+          {
+            "url": "https://aistudio.google.com/docs/get-started.md",
+            "title": "Get started with Gemini API"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "google-policies",
+      "name": "Google and Google APIs terms",
+      "publisher": "Google",
+      "aliases": [
+        "google-terms"
+      ],
+      "scopes": [
+        "https://policies.google.com/",
+        "https://developers.google.com/terms",
+        "https://ai.google.dev/gemini-api/terms"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://policies.google.com/terms"
+      ],
+      "official_basis": {
+        "url": "https://policies.google.com/terms",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Google and Google APIs terms",
+        "seed_urls": [
+          {
+            "url": "https://policies.google.com/terms",
+            "title": "Google Terms of Service"
+          },
+          {
+            "url": "https://developers.google.com/terms",
+            "title": "Google APIs Terms"
+          },
+          {
+            "url": "https://developers.google.com/terms/site-policies",
+            "title": "Google Developers Site Policies"
+          },
+          {
+            "url": "https://ai.google.dev/gemini-api/terms",
+            "title": "Gemini API additional terms"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "microsoft-learn",
+      "name": "Microsoft Learn",
+      "publisher": "Microsoft",
+      "aliases": [
+        "learn",
+        "microsoft-docs"
+      ],
+      "scopes": [
+        "https://learn.microsoft.com/en-us/",
+        "https://learn.microsoft.com/ko-kr/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://learn.microsoft.com/en-us/legal/termsofuse"
+      ],
+      "official_basis": {
+        "url": "https://learn.microsoft.com/en-us/training/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Microsoft Learn",
+        "seed_urls": [
+          {
+            "url": "https://learn.microsoft.com/en-us/training/",
+            "title": "Training courses and learning paths"
+          },
+          {
+            "url": "https://learn.microsoft.com/en-us/training/modules/explore-analyze-data-with-python/",
+            "title": "Explore and analyze data with Python"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "microsoft-policies",
+      "name": "Microsoft and Learn terms",
+      "publisher": "Microsoft",
+      "aliases": [
+        "microsoft",
+        "microsoft-terms"
+      ],
+      "scopes": [
+        "https://www.microsoft.com/en-us/legal/",
+        "https://learn.microsoft.com/en-us/legal/",
+        "https://www.microsoft.com/ko-kr/servicesagreement"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://www.microsoft.com/en-us/legal/terms-of-use"
+      ],
+      "official_basis": {
+        "url": "https://www.microsoft.com/en-us/legal/terms-of-use",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Microsoft and Learn terms",
+        "seed_urls": [
+          {
+            "url": "https://www.microsoft.com/en-us/legal/terms-of-use",
+            "title": "Microsoft Terms of Use"
+          },
+          {
+            "url": "https://learn.microsoft.com/en-us/legal/termsofuse",
+            "title": "Microsoft Learn Terms of Use"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "aws",
+      "name": "Amazon Web Services documentation",
+      "publisher": "Amazon Web Services",
+      "aliases": [
+        "amazon",
+        "amazon-docs"
+      ],
+      "scopes": [
+        "https://docs.aws.amazon.com/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://aws.amazon.com/service-terms/"
+      ],
+      "official_basis": {
+        "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Amazon Web Services documentation",
+        "seed_urls": [
+          {
+            "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html",
+            "title": "Amazon S3 user guide"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "aws-policies",
+      "name": "AWS service terms and agreements",
+      "publisher": "Amazon Web Services",
+      "aliases": [
+        "amazon-terms",
+        "aws-terms"
+      ],
+      "scopes": [
+        "https://aws.amazon.com/service-terms/",
+        "https://aws.amazon.com/agreement/",
+        "https://aws.amazon.com/aup/"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://aws.amazon.com/service-terms/"
+      ],
+      "official_basis": {
+        "url": "https://aws.amazon.com/service-terms/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "AWS service terms and agreements",
+        "seed_urls": [
+          {
+            "url": "https://aws.amazon.com/service-terms/",
+            "title": "AWS Service Terms"
+          },
+          {
+            "url": "https://aws.amazon.com/agreement/",
+            "title": "AWS Customer Agreement"
+          },
+          {
+            "url": "https://aws.amazon.com/aup/",
+            "title": "AWS Acceptable Use Policy"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "nvidia",
+      "name": "NVIDIA documentation and terms",
+      "publisher": "NVIDIA",
+      "aliases": [
+        "nvidia-docs"
+      ],
+      "scopes": [
+        "https://docs.nvidia.com/",
+        "https://developer.nvidia.com/legal/",
+        "https://www.nvidia.com/en-us/about-nvidia/terms-of-service/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://developer.nvidia.com/legal/terms",
+        "https://www.nvidia.com/en-us/about-nvidia/terms-of-service/"
+      ],
+      "official_basis": {
+        "url": "https://docs.nvidia.com/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "NVIDIA documentation and terms",
+        "seed_urls": [],
+        "link_depth": 0
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_policy": "metadata_only",
+      "access_note": "Terms contain restrictions on automated extraction. Review permission before collecting bodies; no automatic profile crawling."
+    },
+    {
+      "id": "apple",
+      "name": "Apple developer documentation",
+      "publisher": "Apple",
+      "aliases": [
+        "apple-docs"
+      ],
+      "scopes": [
+        "https://developer.apple.com/documentation/",
+        "https://developer.apple.com/support/terms/",
+        "https://developer.apple.com/tutorials/data/documentation/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://developer.apple.com/support/terms/",
+        "https://www.apple.com/legal/internet-services/terms/site.html"
+      ],
+      "official_basis": {
+        "url": "https://developer.apple.com/documentation/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Apple developer documentation",
+        "seed_urls": [
+          {
+            "url": "https://developer.apple.com/tutorials/data/documentation/swift.json",
+            "title": "Swift documentation public DocC render data"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission. Static DocC JSON is read only at the declared official documentation-data scope; source layout and unsupported nodes require review."
+    },
+    {
+      "id": "apple-policies",
+      "name": "Apple developer agreements and website terms",
+      "publisher": "Apple",
+      "aliases": [
+        "apple-terms"
+      ],
+      "scopes": [
+        "https://developer.apple.com/support/terms/",
+        "https://www.apple.com/legal/internet-services/terms/"
+      ],
+      "kind": "policy",
+      "policy_urls": [
+        "https://developer.apple.com/support/terms/"
+      ],
+      "official_basis": {
+        "url": "https://www.apple.com/legal/internet-services/terms/site.html",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "Apple developer agreements and website terms",
+        "seed_urls": [
+          {
+            "url": "https://www.apple.com/legal/internet-services/terms/site.html",
+            "title": "Apple Website Terms of Use"
+          }
+        ],
+        "link_depth": 1
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "webkit",
+      "name": "WebKit public documentation",
+      "publisher": "WebKit",
+      "aliases": [
+        "apple-webkit"
+      ],
+      "scopes": [
+        "https://webkit.org/web-inspector/",
+        "https://webkit.org/blog/",
+        "https://webkit.org/terms-of-use/",
+        "https://webkit.org/licensing-webkit/"
+      ],
+      "kind": "technology",
+      "policy_urls": [
+        "https://webkit.org/terms-of-use/"
+      ],
+      "official_basis": {
+        "url": "https://webkit.org/web-inspector/enabling-web-inspector/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "WebKit public documentation",
+        "seed_urls": [
+          {
+            "url": "https://webkit.org/web-inspector/enabling-web-inspector/",
+            "title": "Enabling Web Inspector"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "snu-admissions",
+      "name": "서울대학교 입학본부",
+      "publisher": "서울대학교",
+      "aliases": [
+        "서울대",
+        "서울대학교",
+        "snu"
+      ],
+      "scopes": [
+        "https://admission.snu.ac.kr/undergraduate/early/guide",
+        "https://admission.snu.ac.kr/undergraduate/",
+        "https://admission.snu.ac.kr/webdata/admission/files/"
+      ],
+      "kind": "admissions",
+      "policy_urls": [],
+      "official_basis": {
+        "url": "https://admission.snu.ac.kr/undergraduate/notice",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "서울대학교 수시 모집요강·모집안내",
+        "seed_urls": [
+          {
+            "url": "https://admission.snu.ac.kr/undergraduate/early/guide",
+            "title": "수시 모집안내·모집요강 PDF/HWP 진입점"
+          },
+          {
+            "url": "https://admission.snu.ac.kr/undergraduate/notice",
+            "title": "대학 입학 공지사항"
+          },
+          {
+            "url": "https://admission.snu.ac.kr/undergraduate/notice?md=v&bbsidx=170690",
+            "title": "2027학년도 수시 모집안내"
+          },
+          {
+            "url": "https://admission.snu.ac.kr/undergraduate/notice?md=v&bbsidx=167069",
+            "title": "2027학년도 입학전형 안내 변경표 포함"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission."
+    },
+    {
+      "id": "yonsei-admissions",
+      "name": "연세대학교 서울 입학처",
+      "publisher": "연세대학교",
+      "aliases": [
+        "연세대",
+        "연세대학교",
+        "yonsei"
+      ],
+      "scopes": [
+        "https://admission.yonsei.ac.kr/seoul/admission/html/rolling/guide.asp",
+        "https://admission.yonsei.ac.kr/seoul/"
+      ],
+      "kind": "admissions",
+      "policy_urls": [],
+      "official_basis": {
+        "url": "https://admission.yonsei.ac.kr/seoul/admission/html/main/main.asp",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "연세대학교 서울 수시 모집요강",
+        "seed_urls": [
+          {
+            "url": "https://admission.yonsei.ac.kr/seoul/admission/html/main/main.asp",
+            "title": "입학처 서울"
+          },
+          {
+            "url": "https://admission.yonsei.ac.kr/seoul/admission/html/rolling/guide.asp",
+            "title": "수시 모집요강"
+          },
+          {
+            "url": "https://admission.yonsei.ac.kr/seoul/admission/html/regular/guide.asp",
+            "title": "정시 모집요강"
+          },
+          {
+            "url": "https://admission.yonsei.ac.kr/seoul/admission/html/rolling/notice.asp",
+            "title": "수시 공지사항"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission. 서울 수시·정시·약학·과거 자료의 학년도와 전형을 구별하세요."
+    },
+    {
+      "id": "korea-admissions",
+      "name": "고려대학교 서울 입학처",
+      "publisher": "고려대학교",
+      "aliases": [
+        "고려대",
+        "고려대학교",
+        "korea-admissions-seoul"
+      ],
+      "scopes": [
+        "https://oku.korea.ac.kr/oku/index.do",
+        "https://oku.korea.ac.kr/oku/",
+        "https://oku.korea.ac.kr/attach/"
+      ],
+      "kind": "admissions",
+      "policy_urls": [],
+      "official_basis": {
+        "url": "https://oku.korea.ac.kr/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "고려대학교 서울 입학처",
+        "seed_urls": [
+          {
+            "url": "https://oku.korea.ac.kr/oku/index.do",
+            "title": "고려대학교 서울캠퍼스 입학처 모집요강·공지사항"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission. 서울캠퍼스 공식 링크 /oku/를 사용하며 /sejong/은 별도 캠퍼스입니다."
+    },
+    {
+      "id": "kaist-admissions",
+      "name": "KAIST 입학처",
+      "publisher": "KAIST",
+      "aliases": [
+        "kaist",
+        "카이스트"
+      ],
+      "scopes": [
+        "https://admission.kaist.ac.kr/undergraduate/guide",
+        "https://admission.kaist.ac.kr/undergraduate/"
+      ],
+      "kind": "admissions",
+      "policy_urls": [],
+      "official_basis": {
+        "url": "https://admission.kaist.ac.kr/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "KAIST 학부 입학전형·모집요강",
+        "seed_urls": [
+          {
+            "url": "https://admission.kaist.ac.kr/undergraduate/notice",
+            "title": "KAIST 학부 입학 공지사항"
+          }
+        ],
+        "link_depth": 2
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_note": "Check current robots and applicable page/service terms. Public discovery is not redistribution permission. 학부 범위이며 대학원 입학전형과 구별합니다."
+    },
+    {
+      "id": "adiga",
+      "name": "대입정보포털 어디가",
+      "publisher": "한국대학교육협의회",
+      "aliases": [
+        "어디가",
+        "대입정보포털"
+      ],
+      "scopes": [
+        "https://www.adiga.kr/"
+      ],
+      "kind": "admissions",
+      "policy_urls": [],
+      "official_basis": {
+        "url": "https://www.adiga.kr/",
+        "method": "Official publisher source reconnaissance; see bounded coverage evidence. Listing does not grant crawling permission.",
+        "checked_at": "2026-12-08"
+      },
+      "discovery": {
+        "llms_txt": [],
+        "sitemap": [],
+        "include_root": true,
+        "root_title": "대입정보포털 어디가",
+        "seed_urls": [],
+        "link_depth": 0
+      },
+      "versioning": {
+        "kind": "unknown"
+      },
+      "verification": {
+        "status": "pending",
+        "scope_note": "Representative entry points only; not site-wide coverage, legal authorization, translation, or admissions prediction validation."
+      },
+      "access_policy": "metadata_only",
+      "access_note": "Native robots.txt denied the root on 2026-12-08. No automatic profile crawling or alternate-route bypass."
     }
   ]
 }

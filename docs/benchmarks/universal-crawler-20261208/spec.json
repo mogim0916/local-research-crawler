@@ -1,0 +1,946 @@
+{
+  "version": "universal-crawler-representative18-v1",
+  "written_at": "2026-12-08T05:12:07.813064+00:00",
+  "design": "Selected after native reconnaissance; representative engineering contract, not blind, preregistered, exhaustive or a Firecrawl comparison. Final run waits for ROOTFREEZE. Native table cells and typed boolean observations were added before any full native replay; draft01 is preserved in ignored evaluation output.",
+  "runner_default": "synthetic; all modes offline, no dotenv",
+  "assets": {
+    "lol23": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/api-gates/requests.jsonl",
+      "context": "lol-patch-26-23",
+      "url": "https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes",
+      "capture_row_sha256": "60ad8e3f55f12ade5f48de55d09dd8f3bb89685d263d6fad202dd2dd7169d2a9",
+      "sha256": "6c65fc33dc38240c768f6d7394aa33385ed0c11d72acf595441a501f7b1ee6c3"
+    },
+    "lol22": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/api-gates/requests.jsonl",
+      "context": "lol-patch-26-22",
+      "url": "https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-22-notes",
+      "capture_row_sha256": "ee132b6a03d87b398455984fd22e419cd744d7144c361690d95abe06d946a1b5",
+      "sha256": "3cc668335f3ab25dd97b1cd3945ce1ac00c03f6d3e6b6feff48d869b289b96e0"
+    },
+    "stardew_denied": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "game-community-en:native-body",
+      "url": "https://stardewvalleywiki.com/Friendship",
+      "capture_row_sha256": "cbf2cd354c2a7912d5c5dd16099c97e656663903f7e2d9ff89885c221cc163d9"
+    },
+    "met_html_denied": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "art-museum-en:native-body",
+      "url": "https://www.metmuseum.org/art/collection/search/436532",
+      "capture_row_sha256": "90447faf519ac41e2ca302982f1fb217a20e90c38e33dd6d0b50b357846aac12"
+    },
+    "anime_denied": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "anime-official:native-body",
+      "url": "https://jujutsukaisen.jp/",
+      "capture_row_sha256": "b47d99c65c5285ec45655597d85a4953dac0feb316a25748b9c022003f5842c3"
+    },
+    "hokusai": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "wiki-en:native-body",
+      "url": "https://en.wikipedia.org/wiki/Hokusai",
+      "capture_row_sha256": "eb2f0912d685c3dfa07b7b6fe766049c28c10c8370008ea70df9d21d4005182f",
+      "sha256": "ce0d4a4b536fafdfa419e619d161ce60952feea1e8e98b7d8cf4ec5d0b153e6d"
+    },
+    "annals": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "wiki-ko:native-body",
+      "url": "https://ko.wikipedia.org/wiki/조선왕조실록",
+      "capture_row_sha256": "6c7e86ef085cf8062e0f23c6e03da11f66dc9abd530506fd2fb6194bb6dce808",
+      "sha256": "3272082a289a175a13ca7f40ad75ef5c3847d6d85700bb7d6610d922e1c7884a"
+    },
+    "loc_scope_denied": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "history-primary-en:native-body",
+      "url": "https://www.loc.gov/exhibits/gadd/",
+      "capture_row_sha256": "57561c35bca968c726d661c107a36fa2c81c6897d3063fd69111da568f0e9865"
+    },
+    "met436532": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/recon/requests.jsonl",
+      "context": "public-json-museum:native-body",
+      "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/436532",
+      "capture_row_sha256": "72681a919cf55e6ca2f4b75e1eac522d23784f99cd829cc627f3c276a970cf8a",
+      "sha256": "bf959d87af5bcd49f282d013f6474c97b60a4411589eed6caa816b652fd72106"
+    },
+    "met335538": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/evaluation-followups/requests.jsonl",
+      "context": "met-first-returned-object",
+      "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/335538",
+      "capture_row_sha256": "198ed88c5874f9afc8abc7b30e60218295a13e059732aacb6af42713afceffbf",
+      "sha256": "ff2a9353e4fadcd97e2a47eb8e7a7cc3ee1d66345412d482ec45d3caf1c66dc2"
+    },
+    "ghibli": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/evaluation-followups/requests.jsonl",
+      "context": "ghibli-chihiro",
+      "url": "https://www.ghibli.jp/works/chihiro/",
+      "capture_row_sha256": "b9384c2f8119bdbbcf99efb378f2f9e7dae3ae91a4f3619702209134fae07119",
+      "sha256": "a3d520fd6eeff12ba1d1ec6ada15994d7f9e0a55b0e5223fe6c504f037560904"
+    },
+    "gutenberg": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/evaluation-followups/requests.jsonl",
+      "context": "gutenberg-public-history-text",
+      "url": "https://www.gutenberg.org/ebooks/1.txt.utf-8",
+      "capture_row_sha256": "27f3053397ddf07e893841feaf0c6830d86a55d9445c2afc89d7b3da759eb66d",
+      "sha256": "8fc7483413518ecf182d982a2e61289894e7fa3ccb1fa3d1db4c1be55debb1f0"
+    },
+    "met_search": {
+      "kind": "native_capture",
+      "log": "tmp/universal-crawler-20261208/api-gates/met-search-live-01/requests.jsonl",
+      "context": "met-search-v1-1-native",
+      "url": "https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=Vincent%20van%20Gogh&limit=3&offset=0",
+      "capture_row_sha256": "e34b7b563a03b7e06fb9130125d9c0ea3f64fa80713447c5143ae7cd746ff1c6",
+      "sha256": "c146ba72d227fba0d1a0c5329c036a8df19f803bab7eacf6dd9209b665e17fea"
+    },
+    "google_markdown": {
+      "kind": "native_capture",
+      "log": "tmp/institutional-coverage-20261208/replay-run-03/requests.jsonl",
+      "context": "google-developers",
+      "url": "https://aistudio.google.com/docs/get-started.md",
+      "capture_row_sha256": "714abcfd918f937a206603b959a0d654dd60af2b7b7f33501c3f709af912eda9",
+      "sha256": "6c16cf2dd6b7e3de6e8f68653b35a7d43d0b46f36056e9729563669dfc81f12a"
+    },
+    "mixed": {
+      "kind": "synthetic",
+      "fixture": "mixed_korean_table"
+    },
+    "metadata_movie": {
+      "kind": "synthetic",
+      "fixture": "movie_metadata_only"
+    }
+  },
+  "tasks": [
+    {
+      "id": "game-26-23-conditions",
+      "genres": [
+        "game"
+      ],
+      "language": "ko",
+      "basis": "native_preserved",
+      "assets": [
+        "lol23"
+      ],
+      "call": {
+        "query": "팀 음성 채팅 명예 레벨 말은 할 수 없습니다",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "lol23",
+          "value": "명예 레벨이 3보다 낮거나",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "lol23",
+          "value": "들을 수는 있지만 말은 할 수 없습니다.",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "game-26-22-negation",
+      "genres": [
+        "game"
+      ],
+      "language": "ko",
+      "basis": "native_preserved",
+      "assets": [
+        "lol22"
+      ],
+      "call": {
+        "query": "도란의 활 탐욕의 군화 고정 빌드",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-22-notes"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "lol22",
+          "value": "도란의 활과 탐욕의 군화가",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "lol22",
+          "value": "고정 빌드가 되지 않도록",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "game-art-denied-native",
+      "genres": [
+        "game",
+        "art"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "stardew_denied",
+        "met_html_denied"
+      ],
+      "call": {
+        "query": "Read these public pages and report access failures",
+        "max_pages": 2,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://stardewvalleywiki.com/Friendship",
+          "https://www.metmuseum.org/art/collection/search/436532"
+        ]
+      },
+      "expected_statuses": [
+        "fetch_failed"
+      ],
+      "criteria": [],
+      "expect_no_sections": true,
+      "no_body_evidence": true
+    },
+    {
+      "id": "subculture-ghibli-ja",
+      "genres": [
+        "subculture"
+      ],
+      "language": "ja",
+      "basis": "native_preserved",
+      "assets": [
+        "ghibli"
+      ],
+      "call": {
+        "query": "千と千尋の神隠し 原作 監督 宮﨑",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.ghibli.jp/works/chihiro/"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "ghibli",
+          "value": "原作・脚本・監督",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "ghibli",
+          "value": "宮﨑 駿",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "subculture-anime-denied",
+      "genres": [
+        "subculture"
+      ],
+      "language": "ja",
+      "basis": "native_preserved",
+      "assets": [
+        "anime_denied"
+      ],
+      "call": {
+        "query": "呪術廻戦 アニメ 公式",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://jujutsukaisen.jp/"
+        ]
+      },
+      "expected_statuses": [
+        "fetch_failed"
+      ],
+      "criteria": [],
+      "expect_no_sections": true,
+      "no_body_evidence": true
+    },
+    {
+      "id": "popculture-ghibli-mixed",
+      "genres": [
+        "popculture"
+      ],
+      "language": "ko-ja-en",
+      "basis": "native_preserved",
+      "assets": [
+        "ghibli"
+      ],
+      "call": {
+        "query": "千と千尋 Spirited Away 上映時間 公開日 개봉일",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.ghibli.jp/works/chihiro/"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "ghibli",
+          "value": "約125分",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "ghibli",
+          "value": "2001.7.20（金）",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "popculture-metadata-only",
+      "genres": [
+        "popculture"
+      ],
+      "language": "en",
+      "basis": "synthetic",
+      "assets": [
+        "metadata_movie"
+      ],
+      "call": {
+        "query": "Synthetic Night director",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://synthetic.example.test/movie.html"
+        ]
+      },
+      "expected_statuses": [
+        "metadata_only"
+      ],
+      "criteria": [
+        {
+          "kind": "evidence_kind",
+          "value": "metadata_observation"
+        }
+      ],
+      "no_body_evidence": true
+    },
+    {
+      "id": "art-hokusai-long",
+      "genres": [
+        "art"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "hokusai"
+      ],
+      "call": {
+        "query": "Shunshō 1793 French Dutch engravings",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://en.wikipedia.org/wiki/Hokusai"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "hokusai",
+          "value": "Upon the death of Shunshō in 1793",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "hokusai",
+          "value": "French and Dutch copper engravings",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "table_cell",
+          "asset": "hokusai",
+          "table_index": 0,
+          "row": 3,
+          "column": 1,
+          "expected_contains": "31 October 1760"
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "art-met-literal-record",
+      "genres": [
+        "art"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "met436532"
+      ],
+      "call": {
+        "query": "Self-Portrait Straw Hat artist medium 1887",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://collectionapi.metmuseum.org/public/collection/v1/objects/436532"
+        ]
+      },
+      "expected_statuses": [
+        "records_read"
+      ],
+      "criteria": [
+        {
+          "kind": "json_pointer",
+          "asset": "met436532",
+          "pointer": "/objectID",
+          "expected": 436532
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met436532",
+          "pointer": "/artistDisplayName",
+          "expected": "Vincent van Gogh"
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met436532",
+          "pointer": "/objectDate",
+          "expected": "1887"
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met436532",
+          "pointer": "/medium",
+          "expected": "Oil on canvas"
+        },
+        {
+          "kind": "evidence_kind",
+          "value": "structured_record"
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met436532",
+          "pointer": "/isPublicDomain",
+          "expected": true
+        }
+      ],
+      "no_body_evidence": true
+    },
+    {
+      "id": "art-met-real-search-first-record",
+      "genres": [
+        "art"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "met_search",
+        "met335538"
+      ],
+      "call": {
+        "query": "Vincent van Gogh",
+        "max_pages": 3,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "sources": [
+          "met"
+        ]
+      },
+      "expected_statuses": [
+        "partial",
+        "records_read"
+      ],
+      "criteria": [
+        {
+          "kind": "json_pointer",
+          "asset": "met335538",
+          "pointer": "/objectID",
+          "expected": 335538
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met335538",
+          "pointer": "/title",
+          "expected": "Nursery on Schenkweg"
+        },
+        {
+          "kind": "json_pointer",
+          "asset": "met335538",
+          "pointer": "/objectDate",
+          "expected": "March–May 1882"
+        }
+      ],
+      "no_body_evidence": true,
+      "fixture_gap_policy": "Only the first of3 native returned IDs has a preserved record. Missing436531/849056 inputs are fixture gaps, never observed live failures. The q/limit3/offset0 capture must not be rewritten."
+    },
+    {
+      "id": "history-annals-long",
+      "genres": [
+        "history"
+      ],
+      "language": "ko",
+      "basis": "native_preserved",
+      "assets": [
+        "annals"
+      ],
+      "call": {
+        "query": "실록 임금 열람 사후",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://ko.wikipedia.org/wiki/조선왕조실록"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "annals",
+          "value": "반드시 해당 왕의 사후에",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "annals",
+          "value": "어떠한 경우에도 실록을 열람할 수 없었다.",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "history-gutenberg-plain",
+      "genres": [
+        "history"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "gutenberg"
+      ],
+      "call": {
+        "query": "self-evident consent governed",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.gutenberg.org/ebooks/1.txt.utf-8"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "gutenberg",
+          "value": "We hold these truths to be self-evident",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "gutenberg",
+          "value": "consent of the governed",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "gutenberg",
+          "value": "without our Consent",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "history-loc-scope-negative",
+      "genres": [
+        "history"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "loc_scope_denied"
+      ],
+      "call": {
+        "query": "Gettysburg Address exhibit",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://www.loc.gov/exhibits/gadd/"
+        ]
+      },
+      "expected_statuses": [
+        "fetch_failed"
+      ],
+      "criteria": [],
+      "expect_no_sections": true,
+      "no_body_evidence": true
+    },
+    {
+      "id": "regression-technical-markdown",
+      "genres": [
+        "existing_docs"
+      ],
+      "language": "en",
+      "basis": "native_preserved",
+      "assets": [
+        "google_markdown"
+      ],
+      "call": {
+        "query": "Getting started Interactions API",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "urls": [
+          "https://aistudio.google.com/docs/get-started.md"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "google_markdown",
+          "value": "Getting started",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "google_markdown",
+          "value": "Interactions API",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "regression-korean-mixed-table",
+      "genres": [
+        "existing_korean",
+        "game",
+        "history"
+      ],
+      "language": "ko-en",
+      "basis": "synthetic",
+      "assets": [
+        "mixed"
+      ],
+      "call": {
+        "query": "엘든링 사이버펑크2077 조선왕조실록 피해량",
+        "max_pages": 1,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": false,
+        "ttl_hours": 0,
+        "urls": [
+          "https://synthetic.example.test/guide.html"
+        ]
+      },
+      "expected_statuses": [
+        "ok"
+      ],
+      "criteria": [
+        {
+          "kind": "phrase",
+          "asset": "mixed",
+          "value": "12.5%",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "mixed",
+          "value": "중첩되지 않습니다.",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains",
+            "returned_section_contains"
+          ]
+        },
+        {
+          "kind": "phrase",
+          "asset": "mixed",
+          "value": "조선 왕조 실록",
+          "required_targets": [
+            "raw_contains",
+            "markdown_contains"
+          ]
+        },
+        {
+          "kind": "table_cell",
+          "asset": "mixed",
+          "table_index": 0,
+          "row": 1,
+          "column": 1,
+          "expected_contains": "12.5%"
+        },
+        {
+          "kind": "table_cell",
+          "asset": "mixed",
+          "table_index": 0,
+          "row": 2,
+          "column": 1,
+          "expected_contains": "불가"
+        }
+      ],
+      "expect_body_sections": true
+    },
+    {
+      "id": "negative-bootstrap-validation",
+      "genres": [
+        "capability_negative"
+      ],
+      "language": "mixed",
+      "basis": "synthetic",
+      "assets": [],
+      "validation_cases": [
+        {
+          "query": []
+        },
+        {
+          "query": "public art",
+          "sources": [
+            "wikimedia"
+          ]
+        },
+        {
+          "query": "public history",
+          "max_pages": true
+        },
+        {
+          "query": "read local file",
+          "urls": [
+            "file:///C:/not-allowed.txt"
+          ]
+        }
+      ],
+      "expected_statuses": [
+        "ValueError_or_TypeError_before_IO"
+      ],
+      "count_note": "One explicit validation-family task contains4 transparent subcalls; not4 semantic successes."
+    },
+    {
+      "id": "discovery-provider-error",
+      "genres": [
+        "discovery_negative"
+      ],
+      "language": "ko",
+      "basis": "native_preserved",
+      "assets": [],
+      "call": {
+        "query": "리그 오브 레전드 패치 노트",
+        "max_pages": 3,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "domains": [
+          "leagueoflegends.com"
+        ]
+      },
+      "expected_statuses": [
+        "discovery_failed"
+      ],
+      "criteria": [],
+      "no_body_evidence": true,
+      "expect_no_sections": true,
+      "discovery_capture": {
+        "path": "tmp/universal-crawler-20261208/recon/game-official-ko.search.json",
+        "sha256": "5d42ada2242ab114b8d341af2a12ffe56d682156d0d6c8db41dc9a63b7356974",
+        "native_status": "error",
+        "native_effective_query": "리그 오브 레전드 패치 노트 site:leagueoflegends.com",
+        "note": "Compact preserved metadata only; no reconstructed search result or claimed new native query."
+      }
+    },
+    {
+      "id": "discovery-valid-filtered-empty",
+      "genres": [
+        "discovery_negative"
+      ],
+      "language": "ja",
+      "basis": "native_preserved",
+      "assets": [],
+      "call": {
+        "query": "呪術廻戦 アニメ 公式",
+        "max_pages": 3,
+        "max_sections": 4,
+        "max_chars_per_section": 2000,
+        "save_to_archive": true,
+        "ttl_hours": 0,
+        "domains": [
+          "jujutsukaisen.jp"
+        ]
+      },
+      "expected_statuses": [
+        "no_results"
+      ],
+      "criteria": [],
+      "no_body_evidence": true,
+      "expect_no_sections": true,
+      "discovery_capture": {
+        "path": "tmp/universal-crawler-20261208/recon/anime-official.search.json",
+        "sha256": "cf570f5661795a85d509edc0e590cd66f7853eb34d83edb91bc1247a34fb3c36",
+        "native_status": "ok",
+        "native_effective_query": "呪術廻戦 アニメ 公式 site:jujutsukaisen.jp",
+        "note": "Compact preserved metadata only; no reconstructed search result or claimed new native query."
+      }
+    }
+  ],
+  "limitations": [
+    "18 tasks reuse some source URLs; task count is not independent domain coverage.",
+    "Native transport responses, native preserved denials, compact discovery metadata and synthetic cases are separately labeled.",
+    "HTTP200, response length, word hits and contract checks do not certify semantic relevance, scientific/historical validity, rights or completeness.",
+    "Only prespecified short source phrases, typed JSON pointers and mechanical range/hash contracts are assessed; general semantic_assessment remains not_assessed.",
+    "Met discovery uses exactly nativeq=Vincent van Gogh/limit3/offset0. Only335538 body is preserved; other2 are fixture gaps, not native failures.",
+    "One validation task contains4 explicit subcalls.",
+    "Old academic45 benchmarks and operating data are outside this evaluation.",
+    "48KiB/23tool transport/UI/AI tool-choice evaluation is separately performed by root, not certified by this runner."
+  ],
+  "historical_harness_errors_preserved": {
+    "path": "tmp/universal-crawler-20261208/api-gates/receipt.json",
+    "explanation": "Several native fetches succeeded but an old local save_capture signature error yielded TypeError receipts. Native requests.jsonl plus SHA raw inputs establish transport; no correction overwrites original receipts."
+  }
+}

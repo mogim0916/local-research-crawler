@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from functools import wraps
 import hmac
 import inspect
 import json
 import os
 from pathlib import Path
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_type_hints
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -25,7 +26,8 @@ from .browser import browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
-from .service import CrawlerService
+from .service import (CrawlerService, QueryEntityType, ResearchWebSource,
+                      RESEARCH_SOURCE_DESCRIPTION, SITE_PROFILE_DESCRIPTION)
 from .research import ArxivSearchError
 from .desktop.identity import BackendIdentity, PROOF_PATH
 
@@ -34,7 +36,7 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_public_documents", "search_primary_sources", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
-              "export_citations", "explore_citations")
+              "export_citations", "explore_citations", "research_web")
 
 LiteratureSource = Annotated[
     Literal["arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"],
@@ -81,6 +83,27 @@ async def network_report() -> dict:
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
+def _intent_mcp_callable(method, model):
+    """Preserve keyword defaults when FastMCP resolves postponed annotations.
+
+    FastMCP 2.14.7's annotation-copy helper omits __kwdefaults__. Resolve the
+    annotations on this local wrapper first, without modifying the service or
+    the dependency. Use the REST field constraints for the same strict bounds.
+    """
+    @wraps(method)
+    async def call(**arguments):
+        return await method(**arguments)
+
+    call.__annotations__ = get_type_hints(method, include_extras=True)
+    for name, field in model.model_fields.items():
+        if name in call.__annotations__:
+            annotation = field.rebuild_annotation()
+            if field.description:
+                annotation = Annotated[annotation, Field(description=field.description)]
+            call.__annotations__[name] = annotation
+    return call
+
+
 def build_mcp(service: CrawlerService) -> FastMCP:
     @asynccontextmanager
     async def lifespan(_):
@@ -91,11 +114,33 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
-        instructions=("Research tools for articles and papers. Use search_literature to investigate "
-                      "the user's question across scholarly indexes; choose suitable search terms "
-                      "and sources yourself. The user need not name an index. "
+        instructions=("Research the public web across games, subculture, pop culture, art, history and other topics. "
+                      "Use research_web for an open-ended question: find candidate sources, read selected pages "
+                      "and return relevant sections with provenance, quality limits and failures. "
+                      "No registered site or named index is required; choose suitable search terms and sources. "
+                      "Preserve disambiguating conversation context in query and/or context, must_include, "
+                      "exclude_terms or entity_type. Never strip context down to a bare homonym when retrying. "
+                      "Use context only for positive topic clues identifying the wanted meaning; put unwanted "
+                      "meanings in exclude_terms. Use must_include only for concepts essential in the fetched body. "
+                      "Lexical diagnostics do not verify meaning or truth. Read returned sections and sources, "
+                      "check their fit to the user's intent before citing, and honor caller_handoff. "
+                      "unverified_excerpts are lexical-gap source fragments, separate from related sections: "
+                      "do not cite them before reading and checking their meaning. Inspect suggested_next_tools, "
+                      "unread_candidates_count and unverified_excerpts_count. Use scrape_url for a known URL, "
+                      "research_web with urls for selected candidates, map_docs/query_docs within a site, "
+                      "or read_archive to continue saved text. Choose among the full tool catalogue as needed. "
+                      "If discovery returns needs_query_refinement, no provider request was attempted: "
+                      "shorten the query while preserving its meaning, or supply a known URL/site scope. "
+                      "Inspect ambiguous_query_intent, intent_diagnostics.clarification_needed and "
+                      "no_aligned_candidates; clarify the intended meaning or retry with sharper context "
+                      "rather than dropping terms. sources chooses discovery providers web, primary_sources "
+                      "or met; site accepts only registered profile ids listed by map_docs(), never site='met'. "
+                      "Use scrape_url to read a known URL, map_docs/query_docs to explore or question a scoped site, "
+                      "and search_web when only candidate search metadata is needed. "
+                      "Use search_archive/read_archive to reuse saved evidence. "
+                      "For questions requiring scholarly evidence, use search_literature across scholarly indexes. "
                       "Literature results are compact by default (detail=\"full\" returns everything). "
-                      "For Korean topics, run two separate search_literature calls, one with Korean "
+                      "For Korean scholarly topics, run two separate search_literature calls, one with Korean "
                       "search terms and one with their English translation. Synthesize both result sets. "
                       "Without a KCI API key, coverage of Korean journals is limited. "
                       "Check KCI's status in the top-level sources field. The education discipline adds ERIC. "
@@ -104,14 +149,18 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "read_paper reports \"read\" only with body evidence, otherwise needs_review or unavailable. "
                       "Search results are metadata, not evidence that the full paper was read. "
                       "HAL is available only when explicitly selected with sources=[\"hal\"]. "
-                      "Use map_docs/query_docs for scoped developer documentation and preserve each "
+                      "Use map_docs/query_docs for a registered profile or an arbitrary scoped public site; preserve each "
                       "section's URL, capture time and source hash when citing it. "
                       "Use export_citations for BibTeX, RIS or CSL-JSON; inspect metadata_basis and "
                       "unresolved items. explore_citations is a one-hop, non-exhaustive provider index. "
                       "PDF pages and EPUB chapters can be read in windows; partial coverage never "
                       "means that the whole document has been read. Check coverage and next ranges. "
                       "Check per-source errors and access status rather than treating them as no results. "
-                      "Use search_web for university, government and media sources, search_news for news, "
+                      "search_web defaults to general public-web search metadata; its university, government, media, "
+                      "technology, policy and Korean admissions categories are optional starting points. "
+                      "Category site: operators narrow engine queries and are not access allowlists; "
+                      "policy hits do not establish crawling permission, and admissions hits do not verify "
+                      "current admissions requirements. Use search_news for news, "
                       "monitor_news to check chosen science/academic outlets' feeds for new items "
                       "(a failed feed is not 'no news'; only outlets whose terms allow it have bodies archived), "
                       "search_public_documents for official institutional reports and Federal Register records, "
@@ -128,7 +177,9 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "without it, JS-only pages return a shell. Scanned PDFs are not supported."),
     )
     for name in TOOL_NAMES:
-        mcp.tool(name=name)(getattr(service, name))
+        method = getattr(service, name)
+        model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
+        mcp.tool(name=name)(_intent_mcp_callable(method, model) if model is not None else method)
     return mcp
 
 
@@ -253,7 +304,46 @@ class WebInput(Input):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=10, ge=1, le=20)
     domains: list[str] | None = Field(default=None, max_length=10)
-    category: Literal["all", "university", "government", "news"] = "all"
+    category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
+
+
+IntentPhrase = Annotated[str, Field(min_length=1, max_length=80)]
+
+
+class QueryIntentInput(Input):
+    context: str | None = Field(default=None, min_length=1, max_length=200,
+        description="Positive topic clues for the wanted meaning only; put unwanted meanings in exclude_terms.")
+    must_include: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=6,
+        description="Concepts required in the fetched source body; use only when their presence is essential.")
+    exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
+        description="Unwanted meanings to distinguish; keep these separate from positive context.")
+    entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
+
+
+class ResearchWebInput(QueryIntentInput):
+    query: str = Field(min_length=1, max_length=2000)
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5)
+    root_url: BoundedIdentifier | None = None
+    site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
+    category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
+    domains: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    sources: list[ResearchWebSource] | None = Field(default=None, min_length=1, max_length=10,
+                                                  description=RESEARCH_SOURCE_DESCRIPTION)
+    max_pages: int = Field(default=3, ge=1, le=5, strict=True)
+    max_sections: int = Field(default=6, ge=1, le=10, strict=True)
+    max_chars_per_section: int = Field(default=3500, ge=500, le=10000, strict=True)
+    save_to_archive: bool = Field(default=True, strict=True)
+    include_candidates: bool = Field(default=True, strict=True)
+    ttl_hours: int = Field(default=24, ge=0, le=720, strict=True)
+    language: str | None = Field(default=None, min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if not self.query.strip():
+            raise ValueError("query must not be blank")
+        if self.site is not None and self.root_url is not None:
+            raise ValueError("site and root_url are mutually exclusive")
+        return self
 
 
 class FilingsInput(Input):
@@ -324,9 +414,9 @@ class DocsMapInput(Input):
     ttl_hours: int = Field(default=24, ge=0, le=720)
 
 
-class DocsQueryInput(Input):
+class DocsQueryInput(QueryIntentInput):
     query: str = Field(min_length=1, max_length=2000)
-    site: str | None = Field(default=None, min_length=1, max_length=100)
+    site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
     root_url: str | None = Field(default=None, min_length=1, max_length=4096)
     urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10)
     max_pages: int = Field(default=5, ge=1, le=8)
@@ -442,6 +532,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     async def web(body: WebInput):
         return await service.search_web(**body.model_dump())
 
+    @app.post("/api/web/research", operation_id="research_web")
+    async def research_web(body: ResearchWebInput):
+        return await service.research_web(**body.model_dump())
+
     @app.post("/api/filings/search", operation_id="search_filings")
     async def filings(body: FilingsInput):
         return await service.search_filings(**body.model_dump())
@@ -543,11 +637,32 @@ def main() -> None:
     read_paper.add_argument("--ttl-hours", type=int, default=24)
     read_paper.add_argument("--refresh", action="store_true")
     read_paper.add_argument("--pages", help="PDF page window, such as 401-500")
-    web = commands.add_parser("web", help="Discover university, government and media sources")
+    web = commands.add_parser("web", help="Discover web metadata, including official technology, policy and admissions")
     web.add_argument("query")
     web.add_argument("--limit", type=int, default=10)
     web.add_argument("--domains", nargs="+")
-    web.add_argument("--category", choices=["all", "university", "government", "news"], default="all")
+    web.add_argument("--category", choices=["all", "university", "government", "news",
+                                          "technology", "policy", "admissions"], default="all")
+    research_web = commands.add_parser("research-web", help="Find and read public-web evidence for a question")
+    research_web.add_argument("query")
+    research_web.add_argument("--urls", nargs="+")
+    research_web.add_argument("--root-url")
+    research_web.add_argument("--site")
+    research_web.add_argument("--category", choices=["all", "university", "government", "news",
+                                                   "technology", "policy", "admissions"], default="all")
+    research_web.add_argument("--domains", nargs="+")
+    research_web.add_argument("--sources", nargs="+", choices=["web", "primary_sources", "met"])
+    research_web.add_argument("--max-pages", type=int, default=3)
+    research_web.add_argument("--max-sections", type=int, default=6)
+    research_web.add_argument("--max-chars-per-section", type=int, default=3500)
+    research_web.add_argument("--no-archive", dest="save_to_archive", action="store_false")
+    research_web.add_argument("--no-candidates", dest="include_candidates", action="store_false")
+    research_web.add_argument("--ttl-hours", type=int, default=24)
+    research_web.add_argument("--language")
+    research_web.add_argument("--context")
+    research_web.add_argument("--must-include", nargs="+")
+    research_web.add_argument("--exclude-terms", nargs="+")
+    research_web.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")
@@ -620,6 +735,10 @@ def main() -> None:
     docs_query.add_argument("--max-sections", type=int, default=6)
     docs_query.add_argument("--max-chars-per-section", type=int, default=4000)
     docs_query.add_argument("--ttl-hours", type=int, default=24)
+    docs_query.add_argument("--context")
+    docs_query.add_argument("--must-include", nargs="+")
+    docs_query.add_argument("--exclude-terms", nargs="+")
+    docs_query.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
     export = commands.add_parser("export-citations", help="Export bibliographic metadata with provenance")
     export.add_argument("items", nargs="+")
     export.add_argument("--format", choices=["bibtex", "ris", "csl_json"], default="bibtex")
@@ -648,6 +767,9 @@ def main() -> None:
                       "browser": browser_status(settings),
                       "scholarly_contact_configured": bool(settings.scholarly_contact_email),
                       "sec_contact_configured": bool(settings.sec_contact_email),
+                      "decisions_api_mode": settings.decisions_api,
+                      "decisions_api_enabled": settings.decisions_api_active,
+                      "openai_key_configured": bool(settings.openai_api_key),
                       "ui_port": settings.ui_port, "app_mcp": settings.app_mcp,
                       "keep_originals": settings.keep_originals,
                       "originals": OriginalStore(settings.db_path,
@@ -662,7 +784,7 @@ def main() -> None:
                 service = CrawlerService(settings)
                 names = {"scrape": "scrape_url", "papers": "search_papers", "news": "search_news",
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
-                         "web": "search_web", "filings": "search_filings",
+                         "web": "search_web", "research-web": "research_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
                          "primary-sources": "search_primary_sources",
                          "parse": "parse_document", "search": "search_archive", "read": "read_archive",

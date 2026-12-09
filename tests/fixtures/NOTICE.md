@@ -1,5 +1,9 @@
 # 회귀 fixture 출처
 
+## 검색 의도·다의어 (2026-12-08)
+
+`test_query_intent.py`와 `test_research_intent.py`의 사회/신체 운동·작품/장소·일반명사·비교/부정문·메타데이터/본문 불일치 자료는 직접 합성했다. 실제 사용자 검색 실패의 원문이나 작품 사실을 복제한 자료가 아니다. 개발에 쓰지 않은 별도 합성12질문·36문서와 제한된 네이티브 개발 표본은 로컬 `tmp/universal-crawler-20261208/`에 구별 보존하며 전체 웹의 의미 품질을 인증하지 않는다.
+
 ## 원전 후보 검색 (2026-12-07)
 
 `test_primary_sources.py`와 `test_primary_archive.py`의 응답은 공식 API 문서의 필드 구조를 따라 직접 합성했다. 실제 책·필사본 원문을 복제한 fixture가 아니다. 접근·형식 근거는 [PRIMARY_SOURCE_APIS](../../docs/PRIMARY_SOURCE_APIS.md)에 있다. 실제 검색 응답·403·날짜 요청 실패와 수정 후 응답은 로컬 `tmp/search-improvement-20261207/live-primary/`, `live-archive/`에 구분 보존한다.
@@ -75,6 +79,7 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 ## 웹 앱·자료 확장 (2026-12-06)
 
 - `devdocs/model-config.md`는 자체 작성한 합성 문서다. 실제 공식 문서 원문은 Git에 넣지 않고 로컬 검증 근거에 보존한다.
+
 - `citations/records.json`, `expected.json`은 합성 메타데이터 10개와 세 형식의 기대 문자열 30개다. 실제 논문·개인정보·외부 본문은 포함하지 않는다. HAL·인용 그래프 API 검사 응답도 합성이다.
 - 장문 PDF·EPUB·ZIP·원본 저장 검사의 문서와 `generate_synthetic_epub.py` 출력은 코드로 생성한 합성 자료다. 수치·부정어·코드·표·각주·ruby·MathML 보존을 검사한다.
 - 데스크톱 검사는 임시 프로젝트·가짜 키·합성 보관함을 사용한다. `desktop/assets/app.ico`는 `scripts/make_app_icon.py`로 자체 생성한 문서·돋보기 그림이다.
@@ -82,3 +87,15 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 - R2 독립 검토의 `test_r2_document_regressions.py`, `test_r2_citation_conflicts.py`, `test_devdocs_cache_boundaries.py`도 생성 PDF/EPUB·합성 API/발견 응답만 쓴다. 실제 DOI-5 응답·이전 실패 로그는 로컬 `tmp/web-app-expansion-20261206/r2-capabilities/`에 보존하고 Git fixture에 복제하지 않았다. 빈 PDF 쪽은 원문 텍스트를 만들어 채우지 않으며 추출 완료와 텍스트 존재를 구분한다.
 - `test_crawl_discovery_diagnostics.py`의 sitemap index·하위 URL·robots/timeout·상한 입력은 모두 합성이다. 기존 index 성공 경로와 진단 누락을 구분해 재현했으며 외부 사이트나 운영 보관함을 사용하지 않았다.
 - `test_document_history_refresh.py`는 확장자 없는 합성 PDF→HTML 반복 갱신과 빈 쪽·메타데이터만 바뀐 재처리를 확인한다. 실제 서비스/격리 DB를 사용하며 원 함수의 변경 전 재생은 로컬에서 정확한 Git 소스와 함수 SHA를 보존했다. 창의 새 단위 추가와 실제 기존 본문 교체를 구별한다.
+
+## 기관·한국 입학 자료 확장 (2026-12-08)
+
+- `test_institutional_html.py`, `test_institutional_coverage.py`, `test_document_types.py`, `test_attachment_headers.py`, `test_hwpx.py`, `test_docc.py`, `test_site_search_interfaces.py`는 코드로 만든 HTML·ZIP/XML·DocC JSON·문서·가짜 HTTP 응답을 사용한다. 실제 기관 문서 원문·계정·학생 개인정보는 포함하지 않는다.
+- 실제 교육·정책·입학 문서, HWPX·PDF, Apple DocC·Google Markdown 원본과 실패·대조 기록은 로컬 `tmp/institutional-coverage-20261208/`에 보존한다. 새 clone의 합성 검사 통과를 실제 자료 품질 통과로 간주하지 않는다.
+
+- R2 회귀의 대형 EPUB·301쪽/장 문서·압축 크기 위조·Unicode HTML·긴 한글/HTML표 입력도 합성 자료다. 압축 안전 재현은 64KiB 입력으로 제한하며 GiB급/OOM 실행은 하지 않는다. 원문 캡처는 Git에 넣지 않는다.
+
+## 범용 웹 탐구 확장 (2026-12-08)
+
+- `test_wiki_extraction.py`, `test_structured_metadata.py`, `test_heritage_api.py`, `test_korean_matching.py`, `test_devdocs_generic_depth.py`, `test_robot_sitemap_hints.py`, `test_universal_research.py`, `test_research_web_interfaces.py`, `test_web_originals.py`는 직접 작성한 HTML·JSON·텍스트·가짜 HTTP/DOM·임시 보관함을 사용한다. 실제 계정·운영 보관함·게임/영화 전체 원문은 fixture에 포함하지 않는다.
+- 실제 위키·게임 패치·작품 설명·공개 원기록·역사 텍스트와403/429/robots 실패는 `tmp/universal-crawler-20261208/`에 보존한다. 고정 평가 명세의 짧은 원문 구절·필드/셀 관찰과 전체 원본은 구별한다. 새 clone의 합성 통과를 외부 자료원 전체의 의미 품질 통과로 확대하지 않는다.

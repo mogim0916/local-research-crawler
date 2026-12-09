@@ -27,7 +27,7 @@ class LocalActions:
         result = []
         for path in root.iterdir():
             if (not path.is_symlink() and path.is_file()
-                    and path.suffix.lower() in {".pdf", ".docx", ".epub"}
+                    and path.suffix.lower() in {".pdf", ".docx", ".epub", ".hwpx"}
                     and path.resolve().parent == root):
                 result.append(path)
             if len(result) >= 1000:

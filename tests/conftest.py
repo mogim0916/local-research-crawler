@@ -16,3 +16,10 @@ def _reset_provider_cooldowns():
     yield
     for gate in _COOLDOWN_GATES:
         gate.reset_cooldown()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_openai_decisions_env(monkeypatch):
+    """Never let a host-shell OPENAI_API_KEY or CRAWLER_DECISIONS_API leak into tests."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CRAWLER_DECISIONS_API", raising=False)
