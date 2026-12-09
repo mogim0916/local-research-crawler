@@ -1,6 +1,16 @@
 # 현재 상태
 
-갱신: **2026-12-08 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-09 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-09 R7 의도·재현율 보완과 Linux·clean venv 검증 (PR #11)
+
+- **변경(검증 코드 `9a863ee`, PR #11 base=`main`):** R6 비차단 개선 과제와 다개념 재현율 저하 경로를 보완했다(`query_language.py`, `query_intent.py`, `devdocs.py`, `universal_research.py`, `desktop/static/app.js`, `tests/test_research_intent_r7.py`).
+  - `도`/`만` 단일 한글 어미 절단을 제거(`경기도`·`해상도`·`그리스도`·`오스만` 등 보존)하고 복합 조사(`에서도`·`으로도`·`에서만`·`으로만`·`들도`·`들만`)와 영문+`도`/`만`만 허용했다. 원문 조사/서술어 연쇄(`에서의`·`과의`·`들의`·`이며`·`이나` 등)를 확장하되 파생 접미사(`인`·`적`·`장`·`화`) 경계는 유지했다. `"정의"`는 문맥 기반으로만 필터링해 `롤스의 정의`·`사회적 정의`·`정의란 무엇인가`는 보존하고 `도시 생태의 정의는 무엇인가`·`사회 운동의 정의`는 기존 계약을 유지했다.
+  - 미보강 짧은 한글 쌍의 `title_context` 과신(제목 구절 또는 16자 이내 근접 요구)과 본문·구간 근접 과신(32자 창)을 차단했다. 3개념 이상·일반 다개념 질의는 문단 단위 근접(160자)과 본문 3개념 일치, 맥락/필수/유형 보강 3개념 부분 일치, 3+개념 풍부 스니펫 1어절 강등, 검증 문서 첫 구간 `0.15` 바닥, 다중 공급자(`web`+`met`/`primary_sources`) 지역 순위 기반 융합(비정상 `provider_local_rank` 방어 포함)을 추가했다.
+  - 극단 마감 시 `originals.save` 전 마감 검사·`before_capture_save`의 원본 저장 여부 기록·병합 재평가 timeout(`merged_alignment_timeout`)에도 이미 DB에 저장된 페이지를 `archive_saved: true`로 `pages`/`failed_urls`에 누락 없이 투영한다. 웹 UI에 48 KiB 절단(`response_byte_limit`)·`metadata_only`·미확인 발췌 보류 사유 한국어 안내를 추가했다.
+- **검증(Ubuntu Linux / Python 3.12.16 / Node v22.23.5, 코드 `9a863ee`):** Ruff(`src`, `tests`), JS 구문(`node --check`), Node **25 pass/0 fail**(CI 11건 포함), 관련 13파일 **428 pass**, 전체 pytest **5,025 pass / 122 skip / 6 warnings (458.67초)**(R7 신규 70건 및 7개 장르 합성 재현율 7/7·오의미 차단/약화 7/7 포함), 23도구 `smoke_transports.py`(STDIO·HTTP), `smoke_desktop.py` 통과. `local_crawler-0.4.0-py3-none-any.whl`(120파일, SHA `a1a25b444a1ea8f0cff6bf5f7cfc07637a1e062e0117247b4ddfd630d4bfc88e`) 자원·`local-crawler-app` 진입점 검증 및 **완전 새 clean venv** 설치·`pip check`·`smoke_desktop.py`·`smoke_transports.py`(23도구) 통과.
+- **운영·자료:** [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10)(PR #9 포함)을 `main`에 일반 병합(`f914a59`)했고, [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)의 base를 `main`으로 전환했다(draft 유지). 합성/격리 DB와 임시 `/tmp/` venv만 사용했으며 운영 설치판·서버(21도구)·DB·`.env`·터널·기존 증거는 건드리지 않았다.
+- **남은 일:** 이 원격 Linux 클론에는 사용자 PC 로컬 `tmp/`의 비공개 20질의·정답·보존 원문이 없어 R7 기준 비공개 20질의 재측정, Windows 로컬 pytest/EXE 빌드, 최신 R7 전체 카탈로그 AI 여정, 운영 배포/Plugins Refresh는 미검증이다. 원격 GitHub Actions CI는 계정 수준 제한의 영향을 받을 수 있어 별도 확인이 필요하다.
 
 ## 2026-12-08 범용 탐구 확장
 
@@ -21,7 +31,7 @@
 
 ## 프로그램과 운영
 
-- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 검색 후속은 `feature/korean-search-expansion-20261207`의 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10), 검증 제품 `000594f`(런타임 소스는 `7110551`과 같음)이다. 원격 재조회에서 PR #8·#9는 병합됐지만 #9는 이전 확장 브랜치 대상이어서 main은 #8 병합 `ad8f583`까지다. #10은 #9 최종 head 브랜치를 대상으로 검색 변경만 비교한다.
+- [비공개 저장소](https://github.com/mogim0916/local-research-crawler), 기본 브랜치 `main`. 2026-12-09에 [PR #10](https://github.com/mogim0916/local-research-crawler/pull/10)(PR #9 포함)을 `main`에 병합(`f914a59`)했고, 현재 개발 브랜치 `feature/institutional-site-coverage-20261208`의 [PR #11](https://github.com/mogim0916/local-research-crawler/pull/11)(base=`main`, draft, R7 검증 코드 `9a863ee`)을 진행 중이다.
 - 검색 개발 코드는 CLI·MCP STDIO·인증 HTTP MCP/REST 도구 **23개**이며, 기존 첫 PC 설치판·관리 서버의 **21개**와 구별한다. 이번 패치는 운영 설치판·서버를 갱신하지 않았다. ChatGPT 도구 목록 캐시는 서버 갱신·Plugins Refresh·실제 새 도구 호출로 별도 확인한다. 상세 기능은 [README](../README.md)에 있다.
 - 2026-12-02 운영 보관함의 본문·FTS는 각각 7,555행이었다. 최초 확장을 전달했으며 유지보수는 계속한다.
 - 12-01~03 연결 확인 이후, 12-07 새 관리 설치판의 실제 ChatGPT 플러그인 `list_news_outlets` 호출(30곳)을 다시 확인했다. 새 도구는 ChatGPT Plugins의 Refresh가 필요하다([연결 안내](CLOUD_CONNECTION.md)). PC·HTTP 서버·비공개 터널이 실행 중이어야 한다. **Windows 앱 아이콘의 서버·터널 자동 실행은 구현됐으며 로그인·재부팅 자동 시작은 미설정**이다.
