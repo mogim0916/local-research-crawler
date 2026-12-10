@@ -45,6 +45,11 @@ _PROXY_UNSUPPORTED = (
     " A proxy is configured in the environment, but this crawler connects directly "
     "with DNS pinning and does not use HTTP(S) proxies; proxy-only networks are unsupported."
 )
+_SEC_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}"
+)
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
 
 def _caused_by_certificate_failure(exc: BaseException) -> bool:
@@ -68,9 +73,7 @@ def sec_user_agent(contact_email: str) -> str:
     if not isinstance(contact_email, str):
         raise CrawlerNetworkError("SEC requests require a valid SEC_CONTACT_EMAIL.")
     email = contact_email.strip()
-    if (not 3 <= len(email) <= 254 or not re.fullmatch(
-        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}", email,
-    )):
+    if not 3 <= len(email) <= 254 or not _SEC_EMAIL_RE.fullmatch(email):
         raise CrawlerNetworkError("SEC requests require a valid SEC_CONTACT_EMAIL.")
     return f"{USER_AGENT} {email}"
 
@@ -210,7 +213,7 @@ def _is_public(address: str) -> bool:
         # Reject transition addresses rather than trusting embedded IPv4 targets.
         if ip.ipv4_mapped or ip.sixtofour or ip.teredo:
             return False
-        if ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
             return False
     return True
 

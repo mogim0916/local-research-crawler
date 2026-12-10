@@ -11,6 +11,7 @@ from collections import Counter, OrderedDict
 import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import inspect
 from importlib.resources import files
@@ -33,7 +34,7 @@ from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import navigation_links, embedded_documents
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
-from .query_intent import (build_query_plan, rank_web_candidates,
+from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text)
 
@@ -48,6 +49,32 @@ MAX_SITEMAP_URLS = 5000
 MAX_SITEMAP_CHILDREN = 5
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+", re.UNICODE)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_NUMERIC_MILLION_RE = re.compile(r"(?i)\b1\s+million\b")
+_NUMERIC_1M_RE = re.compile(r"(?i)\b1m\b")
+_QUOTED_ID_RE = re.compile(r'''([`'"])(--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*)\1''')
+_SPLIT_DELIM_RE = re.compile(r"[-_.:/]+")
+_HANGUL_TERM_RE = re.compile(r"[가-힣]{2,32}")
+_MOJIP_SPACE_RE = re.compile(r"모집\s+안내")
+_MILLION_RAW_RE = re.compile(r"\b(?:1\s+million|1m|1,000,000)\b")
+_EXT_RE = re.compile(r"\.(?:md|mdx|html?)$", re.I)
+_EXCLUDED_PATTERNS = (
+    re.compile(r"(?m)^[^\r\n]*(?:__NEXT_DATA__|self\.__next_f|__next_f\.push)[^\r\n]{2048,}"),
+    re.compile(r"(?ms)^\s*[\[{][^\n]{2048,}\s*$"),
+    re.compile(r"[A-Za-z0-9+/=]{2048,}"),
+    re.compile(r"(?m)(?:^\s*(?:[-*+]\s+)?\[[^\]\n]+\]\([^\n]+\)\s*\n){5,}"),
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)")
+_HTML_TABLE_START_RE = re.compile(r"^ {0,3}<table(?=[\s/>])", re.I)
+_HTML_TABLE_TAG_RE = re.compile(r"<(/?)table(?=[\s/>])[^>]*>", re.I)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}.*\|")
+_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(={3,}|-{3,})[ \t]*$")
+_DOC_LINK_EXT_RE = re.compile(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", re.I)
+_DOC_TITLE_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", re.I)
+_DOC_QUERY_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)$", re.I)
+_LLMS_LINK_RE = re.compile(r"(?m)^\s*[-*]?\s*\[([^\]]+)\]\(([^\s)]+)\)(?:\s*:\s*(.*))?")
+_ADMISSION_YEAR_RE = re.compile(r"(?:20\d{2}(?:학년도|년도|년)?|학년도|년도)")
+_ACADEMIC_YEAR_RE = re.compile(r"20\d{2}(?=\s*학년도)")
 # Conversational grammar is not a documentation topic. Negations and technical
 # identifiers remain searchable; this affects ranking only, never source text.
 _QUERY_GRAMMAR = frozenset("a an the and or of to for from with by on in at as is are was were be been being "
@@ -140,8 +167,8 @@ def tokenize(text: str) -> list[str]:
     # a multi-megabyte page before creating the tiny unique-token dictionary.
     tokens = dict.fromkeys(match.group().casefold() for match in _TOKEN.finditer(text))
     # Numeric equivalence affects only the index/query, never the stored source.
-    normalized = re.sub(r"(?i)\b1\s+million\b", "1000000", text)
-    normalized = re.sub(r"(?i)\b1m\b", "1000000", normalized)
+    normalized = _NUMERIC_MILLION_RE.sub("1000000", text)
+    normalized = _NUMERIC_1M_RE.sub("1000000", normalized)
     normalized = normalized.replace("1,000,000", "1000000")
     if normalized != text:
         tokens.update(dict.fromkeys(match.group().casefold() for match in _TOKEN.finditer(normalized)))
@@ -149,28 +176,29 @@ def tokenize(text: str) -> list[str]:
 
 
 def _quoted_identifiers(text: str) -> set[str]:
-    return {match.group(2).casefold() for match in re.finditer(
-        r'''([`'"])(--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*)\1''', text)}
+    return {match.group(2).casefold() for match in _QUOTED_ID_RE.finditer(text)}
 
 
-def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
+def _ranking_tokens(text: str, *, preserve=(), normalized: str | None = None,
+                    pretokenized: list[str] | None = None) -> list[str]:
     """Retain exact flags/identifiers and add their lexical components.
 
     For example auto-compact also matches 'auto compact', while --auto-compact
     remains an exact identifier. No stemming or source rewriting is performed.
     """
-    text = unicodedata.normalize("NFC", text)
+    text = normalized if normalized is not None else unicodedata.normalize("NFC", text)
+    base_tokens = pretokenized if pretokenized is not None else tokenize(text)
     result = []
-    for token in tokenize(text):
+    for token in base_tokens:
         result.append(token)
-        result.extend(part for part in re.split(r"[-_.:/]+", token) if part)
+        result.extend(part for part in _SPLIT_DELIM_RE.split(token) if part)
     explicit = set(preserve) | _quoted_identifiers(text)
     # Limited Korean substring matching is an index operation; source bytes,
     # section text and char offsets are untouched. No translation or stemming.
     for term in sorted(preserve)[:64]:
-        if re.fullmatch(r"[가-힣]{2,32}", term) and term in text:
+        if _HANGUL_TERM_RE.fullmatch(term) and term in text:
             result.append(term)
-        elif term == "모집안내" and re.search(r"모집\s+안내", text):
+        elif term == "모집안내" and _MOJIP_SPACE_RE.search(text):
             result.append(term)
     meaningful = [token for token in result if token not in _QUERY_GRAMMAR or token in explicit]
     # Standalone language keywords (is/and/or/...) are legitimate technical
@@ -178,9 +206,11 @@ def _ranking_tokens(text: str, *, preserve=()) -> list[str]:
     return list(dict.fromkeys(meaningful or result))
 
 
-def _matching_tokens(text, terms, auxiliary=(), *, plan=None):
-    tokens = set(_ranking_tokens(text, preserve=terms))
-    exact = set(tokenize(unicodedata.normalize("NFC", text)))
+def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None):
+    nfc_text = unicodedata.normalize("NFC", text)
+    exact_list = tokenize(nfc_text)
+    tokens = set(_ranking_tokens(nfc_text, preserve=terms, normalized=nfc_text, pretokenized=exact_list))
+    exact = set(exact_list)
     weights = {}
     for match in auxiliary_matches(text, auxiliary):
         for part in match.term.parts:
@@ -189,7 +219,7 @@ def _matching_tokens(text, terms, auxiliary=(), *, plan=None):
                 if part not in exact:
                     weights[part] = AUXILIARY_WEIGHT
     if plan is not None:
-        supported = set(matched_query_terms(text, plan, terms))
+        supported = set(matched_query_terms(text, plan, terms, view=view))
         tokens.difference_update(terms - supported)
         for term in supported:
             tokens.add(term)
@@ -209,7 +239,7 @@ def rank_candidates(entries: list[dict], query: str) -> list[dict]:
         description, description_weights = _matching_tokens(row.get("description", ""), terms, auxiliary)
         parts = urlsplit(row["url"])
         path = unquote(parts.path + " " + parts.query)
-        path = re.sub(r"\.(?:md|mdx|html?)$", "", path, flags=re.I)
+        path = _EXT_RE.sub("", path)
         location, location_weights = _matching_tokens(path, terms, auxiliary)
         counts = Counter({token: 3 * (token in title) * title_weights.get(token, 1)
                           + (token in description) * description_weights.get(token, 1)
@@ -236,7 +266,7 @@ def rank_candidates(entries: list[dict], query: str) -> list[dict]:
     first, repeated, stems = [], [], set()
     for row, _ in ordered:
         parts = urlsplit(row["url"])
-        stem = (parts.scheme, parts.netloc, re.sub(r"\.(?:md|mdx|html?)$", "", parts.path, flags=re.I), parts.query)
+        stem = (parts.scheme, parts.netloc, _EXT_RE.sub("", parts.path), parts.query)
         if stem in stems:
             repeated.append(row)
         else:
@@ -248,11 +278,8 @@ def rank_candidates(entries: list[dict], query: str) -> list[dict]:
 def _excluded_ranges(text: str) -> list[tuple[int, int]]:
     """Index-only noise exclusions. The stored Markdown is never rewritten."""
     excluded = []
-    patterns = [r"(?m)^[^\r\n]*(?:__NEXT_DATA__|self\.__next_f|__next_f\.push)[^\r\n]{2048,}",
-                r"(?ms)^\s*[\[{][^\n]{2048,}\s*$", r"[A-Za-z0-9+/=]{2048,}",
-                r"(?m)(?:^\s*(?:[-*+]\s+)?\[[^\]\n]+\]\([^\n]+\)\s*\n){5,}"]
-    for pattern in patterns:
-        excluded.extend((m.start(), m.end()) for m in re.finditer(pattern, text))
+    for pattern in _EXCLUDED_PATTERNS:
+        excluded.extend((m.start(), m.end()) for m in pattern.finditer(text))
     return sorted(excluded)
 
 
@@ -300,13 +327,14 @@ def _protected_blocks(text: str):
                     cursor += len(line)
                     continue
                 scan_line, comment = " " * (stop + 3) + line[stop + 3:], False
-            comments = list(re.finditer(r"<!--.*?(?:-->|$)", scan_line))
-            for match in reversed(comments):
-                if not match.group().endswith("-->"):
-                    comment = True
-                scan_line = scan_line[:match.start()] + " " * len(match.group()) + scan_line[match.end():]
-            table_line = depth or re.match(r"^ {0,3}<table(?=[\s/>])", scan_line, re.I)
-            tags = re.finditer(r"<(/?)table(?=[\s/>])[^>]*>", scan_line, re.I) if table_line else ()
+            if "<!--" in scan_line:
+                comments = list(_HTML_COMMENT_RE.finditer(scan_line))
+                for match in reversed(comments):
+                    if not match.group().endswith("-->"):
+                        comment = True
+                    scan_line = scan_line[:match.start()] + " " * len(match.group()) + scan_line[match.end():]
+            table_line = depth or ("<" in scan_line and _HTML_TABLE_START_RE.match(scan_line))
+            tags = _HTML_TABLE_TAG_RE.finditer(scan_line) if table_line else ()
             for tag in tags:
                 if tag.group(1) and depth:
                     depth = max(0, depth - 1)
@@ -317,7 +345,7 @@ def _protected_blocks(text: str):
                         start = cursor
                     depth += 1
                     table_count += 1
-            if not depth and re.match(r"^\s*\|?\s*:?-{3,}.*\|", line):
+            if not depth and "|" in line and _MD_TABLE_SEP_RE.match(line):
                 table_count += 1
         cursor += len(line)
     if fence or depth:
@@ -331,16 +359,16 @@ def _lexical_term_position(text: str, terms: set[str]):
     exact = next((match.start() for match in _TOKEN.finditer(normalized) if match.group() in terms), None)
     matches = [exact] if exact is not None else []
     for term in sorted(terms)[:64]:
-        if re.fullmatch(r"[가-힣]{2,32}", term):
+        if _HANGUL_TERM_RE.fullmatch(term):
             found = normalized.find(term)
             if found >= 0:
                 matches.append(found)
         if term == "모집안내":
-            match = re.search(r"모집\s+안내", normalized)
+            match = _MOJIP_SPACE_RE.search(normalized)
             if match:
                 matches.append(match.start())
     if "1000000" in terms:
-        match = re.search(r"\b(?:1\s+million|1m|1,000,000)\b", normalized)
+        match = _MILLION_RAW_RE.search(normalized)
         if match:
             matches.append(match.start())
     if not matches:
@@ -381,7 +409,7 @@ def _term_position(text: str, terms: set[str], auxiliary=(), *, plan=None):
     return min(positions, default=None)
 
 
-def index_sections(text: str) -> tuple[list[Section], int]:
+def _index_sections_full(text: str) -> tuple[list[Section], list[tuple[int, int]]]:
     """ATX/setext headings outside fences. Offsets always address original text."""
     lines = text.splitlines(keepends=True)
     headings, offset, fence = [], 0, None
@@ -403,8 +431,8 @@ def index_sections(text: str) -> tuple[list[Section], int]:
         elif marker:
             fence = marker.group(1)
         elif not in_table:
-            atx = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$", stripped)
-            underline = re.match(r"^ {0,3}(={3,}|-{3,})[ \t]*$", stripped)
+            atx = _ATX_HEADING_RE.match(stripped)
+            underline = _SETEXT_UNDERLINE_RE.match(stripped)
             if atx:
                 headings.append((offset, len(atx.group(1)), atx.group(2)))
             elif underline and previous and previous[1].strip() and not previous[1].startswith(("#", "|", "-", "*", ">")):
@@ -425,6 +453,12 @@ def index_sections(text: str) -> tuple[list[Section], int]:
         _, codes, tables = _protected_blocks(body)
         sections.append(Section(start, end, tuple(path), indexed,
                                 codes, tables))
+    return sections, excluded
+
+
+def index_sections(text: str) -> tuple[list[Section], int]:
+    """ATX/setext headings outside fences. Offsets always address original text."""
+    sections, excluded = _index_sections_full(text)
     return sections, len(excluded)
 
 
@@ -482,9 +516,10 @@ def _leading_paragraph_span(text: str, section: Section, maximum: int) -> tuple[
 
 
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
-             allow_unmatched: bool = False):
+             allow_unmatched: bool = False, excluded_ranges=None):
+    all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
     exclusions = [(max(section.start, a), min(section.end, b))
-                  for a, b in _excluded_ranges(text) if a < section.end and b > section.start]
+                  for a, b in all_excluded if a < section.end and b > section.start]
     if exclusions:
         protected, _, _ = _protected_blocks(text[section.start:section.end])
         for left, right, _ in protected:
@@ -499,13 +534,16 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
             cursor = max(cursor, right)
         if cursor < section.end:
             clean.append((cursor, section.end))
-        spans = []
+        scored_spans = []
         for left, right in clean:
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
-            span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan, allow_unmatched=allow_unmatched)
-            if span and terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0]):
-                spans.append(span)
-        best_span = max(spans, key=lambda s: len(terms.intersection(_matching_tokens(text[s[0]:s[1]], terms, auxiliary, plan=plan)[0])), default=None)
+            span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan,
+                            allow_unmatched=allow_unmatched, excluded_ranges=())
+            if span:
+                match_count = len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0]))
+                if match_count:
+                    scored_spans.append((match_count, span))
+        best_span = max(scored_spans, key=lambda item: item[0])[1] if scored_spans else None
         if best_span is not None or not allow_unmatched or not clean:
             return best_span
         first_left, first_right = clean[0]
@@ -516,7 +554,11 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
         return section.start, section.end
     blocks = _blocks(text, section.start, section.end)
     eligible = [(a, b) for a, b in blocks if b - a <= maximum]
-    if not eligible or not any(terms.intersection(_matching_tokens(text[a:b], terms, auxiliary, plan=plan)[0]) for a, b in eligible):
+    eligible_scores = [
+        (len(terms.intersection(_matching_tokens(text[a:b], terms, auxiliary, plan=plan)[0])), a, b)
+        for a, b in eligible
+    ]
+    if not eligible_scores or not any(score > 0 for score, _, _ in eligible_scores):
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
             body = text[left:right]
@@ -529,12 +571,7 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
         if allow_unmatched:
             return _leading_paragraph_span(text, section, maximum)
         return None
-    start, end = max(eligible, key=lambda span: (len(terms.intersection(_matching_tokens(text[span[0]:span[1]], terms, auxiliary, plan=plan)[0])),
-                                               -(span[0] - section.start)))
-    if not terms.intersection(_matching_tokens(text[start:end], terms, auxiliary, plan=plan)[0]):
-        if allow_unmatched:
-            return _leading_paragraph_span(text, section, maximum)
-        return None
+    _, start, end = max(eligible_scores, key=lambda item: (item[0], -(item[1] - section.start)))
     for left, right in reversed(blocks):
         if right == start and end - left <= maximum:
             start = left
@@ -666,12 +703,12 @@ def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
 
 
 def _document_link(url: str, title="") -> bool:
-    if document_suffix(url, "", b"") or re.search(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", urlsplit(url).path, re.I):
+    if document_suffix(url, "", b"") or _DOC_LINK_EXT_RE.search(urlsplit(url).path):
         return True
-    if re.search(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", title, re.I):
+    if _DOC_TITLE_EXT_RE.search(title):
         return True
     try:
-        return any(re.search(r"\.(?:pdf|docx|epub|hwpx|hwp)$", value, re.I)
+        return any(_DOC_QUERY_EXT_RE.search(value)
                    for _, value in parse_qsl(urlsplit(url).query, max_num_fields=100))
     except ValueError:
         return False
@@ -715,7 +752,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None):
             response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_LLMS_BYTES)
             text = response.content.decode("utf-8-sig", errors="strict")
             count = 0
-            for match in re.finditer(r"(?m)^\s*[-*]?\s*\[([^\]]+)\]\(([^\s)]+)\)(?:\s*:\s*(.*))?", text):
+            for match in _LLMS_LINK_RE.finditer(text):
                 count += 1
                 if count > MAX_LLMS_LINKS:
                     budget.reasons.append("llms_link_limit")
@@ -863,6 +900,90 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
                           "errors": budget.errors, "limits_reached": list(dict.fromkeys(budget.reasons))}}
 
 
+@lru_cache(maxsize=1)
+def _packaged_registry_text() -> str:
+    return files("local_crawler").joinpath("devdocs_sites.json").read_text(encoding="utf-8")
+
+
+def _approx_bytes(value) -> int:
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            total += len(item) + 2
+        elif isinstance(item, bytes):
+            total += len(item) + 3
+        elif isinstance(item, dict):
+            total += 4
+            for k, v in item.items():
+                total += (len(k) + 4) if isinstance(k, str) else 16
+                if isinstance(v, (str, bytes, dict, list, tuple, Section)):
+                    stack.append(v)
+                else:
+                    total += 16
+        elif isinstance(item, (list, tuple)):
+            total += 4
+            for v in item:
+                if isinstance(v, (str, bytes, dict, list, tuple, Section)):
+                    stack.append(v)
+                else:
+                    total += 16
+        elif isinstance(item, Section):
+            total += 64 + len(item.index_text)
+            for h in item.heading_path:
+                total += len(h) + 4
+        else:
+            total += 16
+    return total
+
+
+class _SizedCache(OrderedDict):
+    def __init__(self):
+        super().__init__()
+        self._sizes: dict = {}
+        self.total_bytes = 0
+
+    def __setitem__(self, key, value):
+        if key in self._sizes:
+            self.total_bytes -= self._sizes[key]
+        size = _approx_bytes(value)
+        self._sizes[key] = size
+        self.total_bytes += size
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.total_bytes -= self._sizes.pop(key, 0)
+
+    def pop(self, key, *args):
+        had = key in self
+        value = super().pop(key, *args)
+        if had:
+            self.total_bytes -= self._sizes.pop(key, 0)
+        return value
+
+    def popitem(self, last=True):
+        key, value = super().popitem(last=last)
+        self.total_bytes -= self._sizes.pop(key, 0)
+        return key, value
+
+    def setdefault(self, key, default=None):
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def update(self, *args, **kwargs):
+        for k, v in dict(*args, **kwargs).items():
+            self[k] = v
+
+    def clear(self):
+        super().clear()
+        self._sizes.clear()
+        self.total_bytes = 0
+
+
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
@@ -875,9 +996,8 @@ class DevDocs:
         self.save_original = save_original
         self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
         self.generic_link_depth = generic_link_depth
-        self.registry = registry if registry is not None else json.loads(
-            files("local_crawler").joinpath("devdocs_sites.json").read_text(encoding="utf-8"))["sites"]
-        self._pages, self._maps, self._indexes = OrderedDict(), OrderedDict(), OrderedDict()
+        self.registry = registry if registry is not None else json.loads(_packaged_registry_text())["sites"]
+        self._pages, self._maps, self._indexes = _SizedCache(), _SizedCache(), _SizedCache()
 
     def _scope(self, site, root_url):
         entry = None
@@ -915,8 +1035,12 @@ class DevDocs:
     def _put(cache, key, value, maximum, *, bytes_limit=16 * 1024 * 1024):
         cache[key] = value
         cache.move_to_end(key)
-        while len(cache) > maximum or sum(len(repr(row)) for row in cache.values()) > bytes_limit:
-            cache.popitem(last=False)
+        if isinstance(cache, _SizedCache):
+            while len(cache) > maximum or cache.total_bytes > bytes_limit:
+                cache.popitem(last=False)
+        else:
+            while len(cache) > maximum or sum(len(repr(row)) for row in cache.values()) > bytes_limit:
+                cache.popitem(last=False)
 
     async def _mapping(self, entry, root, scopes, ttl_hours, query=""):
         discovery = copy.deepcopy((entry or {}).get("discovery") or {})
@@ -1162,8 +1286,7 @@ class DevDocs:
         terms = set(plan.core_terms)
         if admission_alias:
             terms.add("모집안내")
-        relevant_terms = {term for term in terms if not re.fullmatch(
-            r"(?:20\d{2}(?:학년도|년도|년)?|학년도|년도)", term)} if admission_alias else terms
+        relevant_terms = {term for term in terms if not _ADMISSION_YEAR_RE.fullmatch(term)} if admission_alias else terms
         auxiliary = auxiliary_terms(query)
         explicit_terms = _quoted_identifiers(query)
         warnings, alignments, rejected = [], [], []
@@ -1202,25 +1325,32 @@ class DevDocs:
             key = (page["url"], _sha(page["markdown"]))
             indexed = self._indexes.get(key)
             if indexed is None:
-                indexed = index_sections(page["markdown"])
+                rows, excluded_ranges = _index_sections_full(page["markdown"])
+                excluded_count = len(excluded_ranges)
+                indexed = (rows, excluded_count, excluded_ranges)
                 self._put(self._indexes, key, indexed, 64)
             else:
                 self._indexes.move_to_end(key)
-            rows, excluded = indexed
+                if len(indexed) == 2:
+                    rows, excluded_count = indexed
+                    excluded_ranges = None
+                else:
+                    rows, excluded_count, excluded_ranges = indexed
             for row in rows:
                 if expired():
                     break
-                counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan)))
-                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan)
+                view = PreparedText(row.index_text)
+                counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan, view=view)))
+                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view)
                 for unsupported in terms - tokens:
                     counts.pop(unsupported, None)
                 for additional in tokens - set(counts):
                     counts[additional] = 1
-                corpus.append((page, row, counts, excluded, weights))
-        df = Counter(term for _, _, counts, _, _ in corpus for term in terms if counts[term])
-        average = sum(sum(counts.values()) for _, _, counts, _, _ in corpus) / max(1, len(corpus))
+                corpus.append((page, row, counts, excluded_count, excluded_ranges, weights, view))
+        df = Counter(term for _, _, counts, _, _, _, _ in corpus for term in terms if counts[term])
+        average = sum(sum(counts.values()) for _, _, counts, _, _, _, _ in corpus) / max(1, len(corpus))
         scored = []
-        for page, section, counts, excluded, weights in corpus:
+        for page, section, counts, excluded, excluded_ranges, weights, view in corpus:
             if expired():
                 break
             score, matched = 0.0, sorted(terms & set(counts))
@@ -1239,15 +1369,15 @@ class DevDocs:
             if matched:
                 alignment = section_alignment(section.index_text, section.heading_path, plan,
                     document_context[page["url"]], token_count=length,
-                    protected=bool(section.code_count or section.table_count))
+                    protected=bool(section.code_count or section.table_count), view=view)
                 if enforce_alignment and not alignment["eligible"]:
                     continue
                 score = (score * alignment["score_multiplier"] + alignment["score_bonus"]
                          + min(3.0, document_context[page["url"]]["score"] * .25))
-                scored.append((score, page, section, matched, excluded, alignment["level"]))
+                scored.append((score, page, section, matched, excluded, excluded_ranges, alignment["level"]))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
-                scored.append((base_score, page, section, matched, excluded, "medium"))
+                scored.append((base_score, page, section, matched, excluded, excluded_ranges, "medium"))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
         # First give up to two passages per source a chance; fill remaining
@@ -1258,7 +1388,7 @@ class DevDocs:
             (first if counts[url] < 2 else overflow).append(item)
             counts[url] += 1
         seen_section_urls = set()
-        for score, page, section, matched, excluded, section_level in first + overflow:
+        for score, page, section, matched, excluded, excluded_ranges, section_level in first + overflow:
             if expired():
                 break
             is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
@@ -1272,7 +1402,7 @@ class DevDocs:
                 continue
             excerpt_terms = relevant_terms
             span = _excerpt(page["markdown"], section, excerpt_terms, max_chars_per_section, auxiliary,
-                            plan=plan, allow_unmatched=is_decision_rescued)
+                            plan=plan, allow_unmatched=is_decision_rescued, excluded_ranges=excluded_ranges)
             if span is None:
                 warnings.append("oversized_protected_block")
                 if continuation is None:
@@ -1302,17 +1432,21 @@ class DevDocs:
                     continue
                 if admission_alias and not relevant_terms.intersection(_matching_tokens(text, relevant_terms, auxiliary, plan=plan)[0]):
                     continue
+                resolved_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(page["markdown"])
                 if not terms.intersection(_matching_tokens(_indexed_text(page["markdown"], start, end,
-                                                                  _excluded_ranges(page["markdown"])), terms, auxiliary, plan=plan)[0]):
+                                                                  resolved_excluded), terms, auxiliary, plan=plan)[0]):
                     continue
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
             meta.pop("attempted_urls", None)
             anchor = anchors.get(section.heading_path[-1]) if section.heading_path else None
-            kinds = ["admissions_guide_alias"] if admission_alias and "모집안내" in (
-                _ranking_tokens(text, preserve={"모집안내"})) and "모집요강" not in (
-                _ranking_tokens(text, preserve={"모집요강"})) else (
-                    ["query_terms"] if terms.intersection(_ranking_tokens(text, preserve=terms)) else [])
+            if admission_alias:
+                kinds = ["admissions_guide_alias"] if "모집안내" in (
+                    _ranking_tokens(text, preserve={"모집안내"})) and "모집요강" not in (
+                    _ranking_tokens(text, preserve={"모집요강"})) else (
+                        ["query_terms"] if terms.intersection(_ranking_tokens(text, preserve=terms)) else [])
+            else:
+                kinds = ["query_terms"] if terms.intersection(_ranking_tokens(text, preserve=terms)) else []
             kinds.extend(sorted({match.term.kind for match in auxiliary_matches(text, auxiliary)
                                  if terms.intersection(match.term.parts)}))
             sections.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
@@ -1325,7 +1459,7 @@ class DevDocs:
                 "table_count": tables,
                 "truncated": start != section.start or end != section.end,
                 "continue": {"url": page["url"], "offset": end} if end < section.end else None,
-                "academic_years": sorted(set(re.findall(r"20\d{2}(?=\s*학년도)", text))),
+                "academic_years": sorted(set(_ACADEMIC_YEAR_RE.findall(text))),
                 "match_kinds": kinds,
                 "table_structure": "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction",
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta})
@@ -1418,7 +1552,7 @@ class DevDocs:
             admission_alias=admission_alias, enforce_alignment=enforce)
         sections, continuation = selected["sections"], selected["continue"]
         warnings.extend(selected["warnings"])
-        requested_years = set(re.findall(r"20\d{2}(?=\s*학년도)", query))
+        requested_years = set(_ACADEMIC_YEAR_RE.findall(query))
         if requested_years and any(row["academic_years"] and not requested_years.intersection(row["academic_years"])
                                    for row in sections):
             warnings.append("academic_year_mismatch")

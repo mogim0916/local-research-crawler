@@ -117,10 +117,12 @@ GENERIC_TITLES = frozenset({
 
 def fold(text: str) -> str:
     """Lower-case and strip Latin accents without decomposing Hangul or other scripts."""
+    if text.isascii():
+        return text.lower()
     out = []
     for char in unicodedata.normalize("NFKC", text).casefold():
         code = ord(char)
-        if code < 0x250 or 0x1E00 <= code <= 0x1EFF:
+        if 0x80 <= code < 0x250 or 0x1E00 <= code <= 0x1EFF:
             decomposed = unicodedata.normalize("NFD", char)
             char = "".join(c for c in decomposed if not unicodedata.combining(c))
         out.append(char)

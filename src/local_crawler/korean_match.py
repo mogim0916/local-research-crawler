@@ -10,6 +10,13 @@ MAX_TERMS = 64
 MAX_TERM_LENGTH = 32
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+(?:\.\d+)*")
 _SPACE = r"[ \t]{0,4}"
+_PIECE_RE = re.compile(r"[가-힣]|[a-z]+|\d+(?:\.\d+)*")
+_ASCII_LOWER_RE = re.compile(r"[a-z]")
+_SPACE_GAP_RE = re.compile(r"[ \t]{1,4}")
+_HANGUL_CHAR_RE = re.compile(r"[가-힣]")
+_LETTER_RE = re.compile(r"[가-힣a-z]")
+_DIGIT_RE = re.compile(r"\d")
+_ASCII_END_RE = re.compile(r"[a-z]$")
 
 
 @dataclass(frozen=True)
@@ -28,15 +35,20 @@ class AuxiliaryMatch:
 
 
 def _pattern(compact):
-    pieces = re.findall(r"[가-힣]|[a-z]+|\d+(?:\.\d+)*", compact)
+    pieces = _PIECE_RE.findall(compact)
     if "".join(pieces) != compact:
         return None
     pattern = _SPACE.join(re.escape(piece) for piece in pieces)
-    if re.search(r"[a-z]", compact):
+    if _ASCII_LOWER_RE.search(compact):
         pattern = r"(?<![a-z0-9_.-])" + pattern + r"(?![a-z0-9_]|[.,]\d)"
     elif compact[-1].isdigit():
         pattern += r"(?!\d|[.,]\d)"
     return pattern
+
+
+@lru_cache(maxsize=512)
+def compiled_aux_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern)
 
 
 @lru_cache(maxsize=128)
@@ -54,7 +66,7 @@ def auxiliary_terms(query: str) -> tuple[AuxiliaryTerm, ...]:
             continue
         for width in range(1, min(4, len(words) - index) + 1):
             group = words[index:index + width]
-            if any(not re.fullmatch(r"[ \t]{1,4}", query[a.end():b.start()]) for a, b in zip(group, group[1:])):
+            if any(not _SPACE_GAP_RE.fullmatch(query[a.end():b.start()]) for a, b in zip(group, group[1:])):
                 break
             last = group[-1]
             if last.end() < len(query) and query[last.end()] in "-_.:/":
@@ -63,12 +75,12 @@ def auxiliary_terms(query: str) -> tuple[AuxiliaryTerm, ...]:
             compact = "".join(parts)
             if not 2 <= len(compact) <= MAX_TERM_LENGTH:
                 continue
-            hangul = bool(re.search(r"[가-힣]", compact))
-            mixed = bool(re.search(r"[가-힣a-z]", compact) and re.search(r"\d", compact))
+            hangul = bool(_HANGUL_CHAR_RE.search(compact))
+            mixed = bool(_LETTER_RE.search(compact) and _DIGIT_RE.search(compact))
             if not hangul and not mixed:
                 continue
             # Separate ASCII words are not a spacing equivalence.
-            if any(re.search(r"[a-z]$", a) and re.match(r"[a-z]", b) for a, b in zip(parts, parts[1:])):
+            if any(_ASCII_END_RE.search(a) and _ASCII_LOWER_RE.match(b) for a, b in zip(parts, parts[1:])):
                 continue
             literal = query[first.start():last.end()]
             if literal in seen:
@@ -117,7 +129,7 @@ def auxiliary_matches(text: str, terms: tuple[AuxiliaryTerm, ...]) -> tuple[Auxi
     normalized = unicodedata.normalize("NFC", text).casefold()
     found = []
     for term in terms[:MAX_TERMS]:
-        for match in re.finditer(term.pattern, normalized):
+        for match in compiled_aux_pattern(term.pattern).finditer(normalized):
             if match.group() != term.literal:
                 found.append((term, match.start(), match.end()))
                 break

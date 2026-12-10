@@ -187,6 +187,7 @@ class TokenMiddleware:
     """Protect MCP, REST and docs with one configured bearer; no browser cross-origin use."""
     def __init__(self, app, token: str, identity: BackendIdentity | None = None):
         self.app, self.token = app, token
+        self._token_bytes = token.encode()
         self.identity = identity
 
     async def __call__(self, scope, receive, send):
@@ -202,7 +203,7 @@ class TokenMiddleware:
         headers = dict(scope.get("headers", []))
         authorization = headers.get(b"authorization", b"").decode("latin-1")
         scheme, _, supplied = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(supplied.encode(), self.token.encode()):
+        if scheme.lower() != "bearer" or not hmac.compare_digest(supplied.encode(), self._token_bytes):
             await JSONResponse({"error": "Bearer token required"}, status_code=401,
                                headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
             return
@@ -510,7 +511,7 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
 
     @app.post("/api/news/outlets", operation_id="list_news_outlets")
     async def news_outlets(body: NewsOutletsInput):
-        return service.list_news_outlets(**body.model_dump())
+        return await asyncio.to_thread(service.list_news_outlets, **body.model_dump())
 
     @app.post("/api/papers", operation_id="search_papers")
     async def papers(body: PaperInput):
@@ -554,15 +555,15 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
 
     @app.post("/api/archive/search", operation_id="search_archive")
     async def archive(body: ArchiveInput):
-        return service.search_archive(**body.model_dump())
+        return await asyncio.to_thread(service.search_archive, **body.model_dump())
 
     @app.post("/api/archive/read", operation_id="read_archive")
     async def read(body: ReadInput):
-        return service.read_archive(**body.model_dump())
+        return await asyncio.to_thread(service.read_archive, **body.model_dump())
 
     @app.post("/api/sources", operation_id="list_sources")
     async def sources(body: SourcesInput):
-        return service.list_sources(**body.model_dump())
+        return await asyncio.to_thread(service.list_sources, **body.model_dump())
 
     @app.post("/api/resources", operation_id="discover_resources")
     async def resources(body: ResourcesInput):

@@ -1,6 +1,18 @@
 # 현재 상태
 
-갱신: **2026-12-09 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-10 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-10 사이트·웹 UI·핵심 검색/보관함 경로 최적화 (브랜치 `perf/site-and-core-optimization-20261210`, 기준 `36d86a3`)
+
+- **변경(기준 `36d86a3` 위 16개 제품 파일 + `tests/test_optimization_invariants.py`):**
+  - **웹 UI·정적 자산(`desktop/static/app.js`, `app.css`, `desktop/ui_app.py`, `desktop/proxy.py`):** DOM 일괄 `append(...nodes)`, `renderSeq` stale 응답·탭 전환 가드, `refreshStatus()` 중복 폴링 방지(`statusInFlight`)·배너/상태카드/폼 상태 키 차분 갱신, `.result-card`/`.section-card` `content-visibility: auto`, 정적 자산 `(st_mtime_ns, st_size)` 메모리 캐시 및 보안 헤더 사전 인코딩, `OperationProxy.call`의 정상 응답 중복 `json.dumps` 제거(문자열 순회로 `\uXXXX` 이스케이프 비밀값 탐지 유지).
+  - **HTTP 서버·패키지 캐시·검토 판정 인덱스(`server.py`, `sources.py`, `review_registry.py`, `corpus_review_overlay.py`, `devdocs.py`):** `/api/news/outlets`·`/api/archive/search`·`/api/archive/read`·`/api/sources` 4개 동기 라우트 `asyncio.to_thread` 오프로드 및 Bearer 토큰 사전 인코딩, `sources.json`·`devdocs_sites.json` `@lru_cache`, `reviewed_extractions.json` URL O(1) 인덱스(`_evidence` 몽키패치 자동 호환), `DevDocs._SizedCache(OrderedDict)` O(1) 바이트 추적(`repr()` 반복 전수 스캔 제거).
+  - **질의 의도·문서 인덱싱·순위·투영·보관함·네트워크(`query_intent.py`, `query_language.py`, `korean_match.py`, `devdocs.py`, `ranking.py`, `response_projection.py`, `archive.py`, `network.py`):** 정규식/별칭 맵/언어 규칙 캐시, `exclude_terms` 미지정 시 `_exclusions` 조기 반환, `PreparedText`·`normalized=True`·`excluded_ranges` 재사용, `ranking.fold` ASCII 패스트패스, `response_projection` 증분 JSON 바이트 계산, `archive.py` 정규식 사전 컴파일·무변경 재직렬화 생략, `network.py` NAT64/이메일 상수화. 보안 경계(`Cache-Control: no-store`·CSP·Host/Origin/Bearer·robots/DNS 고정)·SQLite 스키마·원문/오프셋/SHA-256·23도구 계약은 변경하지 않았다.
+- **검증(Ubuntu Linux / Python 3.12.16 / Node v22.23.5, 임시 `/tmp/lrc-opt-venv`):**
+  - `ruff check src tests` 통과, `node --check` 통과, Node 테스트 **25 pass / 0 fail**, 전체 pytest **5,054 pass / 122 skip** (신규 불변량 테스트 9건 포함), 23도구 `smoke_transports.py`(STDIO·HTTP) 및 `smoke_desktop.py` 통과.
+  - 동일 합성 워크로드 전·후 실측: `list_sources` 843.6→115.5 ms(7.3x), `annotate_reviewed_page` 167.5→18.2 ms(9.2x), `DevDocs._put` 656.8→26.5 ms(24.8x), `query_intent+select_sections` 107.7→61.6 s(1.75x), `ranking.fold+rank` 1,896→972 ms(1.95x), `response_projection` 226.5→46.8 ms(4.84x), `OperationProxy` 1,840→1,480 ms(1.24x). 오프라인 200질의 scale v2(`eval_intent_scale.py`, `decisions-api=off`, 261회/1,044문서) **44.29 s → 36.85 s**(-16.8%), 정확도·불변량 수치 100% 동일(`346/508`, `64/292`, 무관 보관 79, 불변량 오류 0).
+- **운영·자료:** `perf/site-and-core-optimization-20261210` 브랜치 PR로 전달한다. `/tmp/lrc-opt-venv`와 `/tmp/` 임시 출력만 사용했으며 운영 설치판·서버·DB·`.env`·터널·`services/pc-lock-coordinator/`·기존 증거는 건드리지 않았다.
+- **남은 일:** 실제 브라우저(Chromium/Edge) DOM 페인트·스크롤 체감 및 Windows 로컬 데스크톱/EXE 검증, 원격 Decisions API·운영 배포/재시작은 미검증이다.
 
 ## 2026-12-09 R8 Decisions API 재순위(기본 `auto`)·200질의 scale v2 실측 (PR #11)
 

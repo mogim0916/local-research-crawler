@@ -57,7 +57,26 @@ def _resolved_annotations(page, matches, resolutions, raw_sha256):
     return resolved
 
 
-def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page_sha256=None):
+def _is_runtime_extraction_decision(decision: dict) -> bool:
+    return (
+        (decision.get("decision") == "annotate_extraction"
+         or (decision.get("decision") == "hold_extraction" and decision.get("applies_to") == "literal_markdown"))
+        and decision.get("applies_to") in {"extraction_revision", "literal_markdown"}
+    )
+
+
+def index_reviewed_decisions(evidence: dict) -> dict[str, tuple[dict, ...]]:
+    grouped: dict[str, list[dict]] = {}
+    for decision in evidence.get("decisions", []):
+        if not _is_runtime_extraction_decision(decision):
+            continue
+        url = decision["evidence"].get("source_url")
+        if isinstance(url, str) and url:
+            grouped.setdefault(url, []).append(decision)
+    return {url: tuple(items) for url, items in grouped.items()}
+
+
+def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page_sha256=None, decisions_by_url=None):
     """Expose warnings only for the reviewed URL and extracted Markdown bytes.
 
     The archive may only have the parsed page. A replay can also supply the
@@ -66,13 +85,21 @@ def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page
     holds and quality safeguards remain in force.
     """
     urls = {url for url in (page.get("url"), page.get("final_url")) if isinstance(url, str) and url}
-    candidates = [d for d in evidence.get("decisions", [])
-                  if (d.get("decision") == "annotate_extraction"
-                      or (d.get("decision") == "hold_extraction" and d.get("applies_to") == "literal_markdown"))
-                  and d.get("applies_to") in {"extraction_revision", "literal_markdown"}
-                  and (not d.get("require_page_sha256") or d.get("page_sha256") == page_sha256)
-                  and d["evidence"].get("source_url") in urls
-                  and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)]
+    if not urls:
+        return page
+    if decisions_by_url is not None:
+        pool = [d for url in urls for d in decisions_by_url.get(url, ())]
+        if not pool:
+            return page
+        candidates = [d for d in pool
+                      if (not d.get("require_page_sha256") or d.get("page_sha256") == page_sha256)
+                      and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)]
+    else:
+        candidates = [d for d in evidence.get("decisions", [])
+                      if _is_runtime_extraction_decision(d)
+                      and (not d.get("require_page_sha256") or d.get("page_sha256") == page_sha256)
+                      and d["evidence"].get("source_url") in urls
+                      and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)]
     text = page.get("markdown")
     if not candidates or not isinstance(text, str):
         return page
