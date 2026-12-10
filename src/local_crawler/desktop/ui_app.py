@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from .identity import sign, ui_authority, valid_nonce
 from .instance import control_proof_payload
 from .proxy import ProxyError
-from .session import ControlRequests, SessionCapacityError, Sessions
+from .session import ControlRequests, SessionCapacityError, Sessions, _digest
 
 _HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -23,6 +23,8 @@ _HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
+_ENCODED_HEADERS = tuple((k.lower().encode(), v.encode()) for k, v in _HEADERS.items())
+_HEADER_NAMES = frozenset(k for k, _ in _ENCODED_HEADERS)
 
 
 class _UIBoundary:
@@ -44,9 +46,10 @@ class _UIBoundary:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
-                extra = [(k.lower().encode(), v.encode()) for k, v in _HEADERS.items()]
-                message = dict(message, headers=[(k, v) for k, v in message.get("headers", [])
-                                                 if k.lower() not in {x[0] for x in extra}] + extra)
+                headers_list = [(k, v) for k, v in message.get("headers", [])
+                                if k.lower() not in _HEADER_NAMES]
+                headers_list.extend(_ENCODED_HEADERS)
+                message = dict(message, headers=headers_list)
             await send(message)
 
         async def reject(status, text):
@@ -121,6 +124,17 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
     total = asyncio.Semaphore(6)
     per_session: dict[str, asyncio.Semaphore] = {}
     assets = Path(assets_root) if assets_root is not None else Path(__file__).parent / "static"
+    asset_cache: dict[Path, tuple[int, int, bytes]] = {}
+    favicon_path = Path(__file__).parent / "assets/app.ico"
+
+    def _cached_asset(path: Path) -> bytes:
+        stat = path.stat()
+        cached = asset_cache.get(path)
+        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            return cached[2]
+        data = path.read_bytes()
+        asset_cache[path] = (stat.st_mtime_ns, stat.st_size, data)
+        return data
 
     async def object_body(request):
         try:
@@ -141,19 +155,19 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
 
     @app.get("/")
     async def index():
-        return Response((assets / "index.html").read_bytes(), media_type="text/html")
+        return Response(_cached_asset(assets / "index.html"), media_type="text/html")
 
     @app.get("/app.js")
     async def script():
-        return Response((assets / "app.js").read_bytes(), media_type="text/javascript")
+        return Response(_cached_asset(assets / "app.js"), media_type="text/javascript")
 
     @app.get("/app.css")
     async def style():
-        return Response((assets / "app.css").read_bytes(), media_type="text/css")
+        return Response(_cached_asset(assets / "app.css"), media_type="text/css")
 
     @app.get("/favicon.ico")
     async def icon():
-        return Response((Path(__file__).parent / "assets/app.ico").read_bytes(), media_type="image/x-icon")
+        return Response(_cached_asset(favicon_path), media_type="image/x-icon")
 
     @app.get("/ui/healthz")
     async def health():
@@ -204,7 +218,6 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
     @app.post("/ui/api/{operation}")
     async def operation(operation: str, request: Request):
         token = request.headers.get("x-lrc-session")
-        from .session import _digest
         with sessions.pin(token) as authorized:
             if not authorized:
                 raise ProxyError("앱 세션이 만료됐습니다. 앱 아이콘을 다시 누르세요.", 401)

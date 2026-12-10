@@ -40,6 +40,13 @@ def _legacy_nature_cache(page: dict) -> bool:
 
 
 _HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
+_HANGUL_ONLY = re.compile(r"[가-힣]+")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_UNIT_KEY_RE = re.compile(r"[1-9][0-9]{0,3}")
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_DIAERESIS_TERM_RE = re.compile(r"[A-Za-z]*[äëïöüÿÄËÏÖÜŸ][A-Za-z]*")
+_WS_RE = re.compile(r"\s+")
+_HAL_ID_RE = re.compile(r"\bhal\s+id\s*:")
 _KOREAN_INFIX_TERM = re.compile("[가-힣]{3,32}")
 _KOREAN_INFIX_VOCABULARY_LIMIT = 50_000
 _KOREAN_INFIX_CHARACTER_LIMIT = 1_000_000
@@ -66,7 +73,7 @@ def _split_diaeresis_fallback(terms: list[str]) -> tuple[str, re.Pattern] | None
     eligible = []
     for index, term in enumerate(terms):
         if (8 <= len(term) <= 64
-                and re.fullmatch(r"[A-Za-z]*[äëïöüÿÄËÏÖÜŸ][A-Za-z]*", term)):
+                and _DIAERESIS_TERM_RE.fullmatch(term)):
             accent = next(i for i, char in enumerate(term) if not char.isascii())
             left = term[:accent]
             right = unicodedata.normalize("NFD", term[accent])[0] + term[accent + 1:]
@@ -122,7 +129,7 @@ def _archive_save_values(page, fetched_at, preserve_newer, expected_previous_pay
         raise ValueError("preserve_newer must be a boolean.")
     if expected_previous_payload_sha256 is not None and (
         not isinstance(expected_previous_payload_sha256, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", expected_previous_payload_sha256)
+        or not _SHA256_RE.fullmatch(expected_previous_payload_sha256)
     ):
         raise ValueError("expected_previous_payload_sha256 must be a SHA256 digest.")
     # Serialize before starting the transaction: unserializable metadata must
@@ -331,7 +338,7 @@ class Archive:
 
         original = page.get("original") or {}
         digest = original.get("sha256")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
             raise ValueError("Document window requires a valid original SHA256.")
         index_key = "page_index" if "page_index" in page else "chapter_index"
         count_key = "page_count" if index_key == "page_index" else "chapter_count"
@@ -347,7 +354,7 @@ class Archive:
                 raise ValueError("Document window requires indexed Markdown.")
             blocks = {}
             for key, span in index.items():
-                if (not isinstance(key, str) or not re.fullmatch(r"[1-9][0-9]{0,3}", key)
+                if (not isinstance(key, str) or not _UNIT_KEY_RE.fullmatch(key)
                         or not 1 <= int(key) <= total or not isinstance(span, list) or len(span) != 2
                         or any(type(value) is not int for value in span)
                         or not 0 <= span[0] <= span[1] <= len(text)):
@@ -432,9 +439,9 @@ class Archive:
                 for item in metrics.values():
                     reasons.extend(reason for reason in item.get("signal_codes", []) if reason not in reasons)
                 empty = [number for number, item in metrics.items() if not item.get("text_characters")]
-                cover = re.sub(r"\s+", " ", blocks.get("1", "")).casefold()
+                cover = _WS_RE.sub(" ", blocks.get("1", "")).casefold()
                 cover_only = (len(metrics) > 1 and len(metrics) - len(empty) == 1
-                              and "to cite this version" in cover and re.search(r"\bhal\s+id\s*:", cover))
+                              and "to cite this version" in cover and _HAL_ID_RE.search(cover))
                 if cover_only:
                     reasons.insert(0, "cover_metadata_only")
                 for key, diagnostic in (("math_glyph_name_diagnostic", _pdf_math_glyph_diagnostic),
@@ -539,15 +546,18 @@ class Archive:
         ).fetchone()
         if prior is not None:
             previous = json.loads(prior["payload"])
-            current = _retain_document_history(previous, json.loads(values[5]), prior["fetched_at"])
+            decoded_current = json.loads(values[5])
+            current = _retain_document_history(previous, decoded_current, prior["fetched_at"])
             history = previous.get("cache_revalidation")
             if not history and revalidate_legacy and _legacy_nature_cache(previous):
                 history = {"reason": "legacy_nature_preview_ui", "status": "refetched_and_classified",
                            "previous_capture": previous, "previous_fetched_at": prior["fetched_at"],
                            "bibliographic_metadata_verified": False}
             if history:
+                current = dict(current) if current is decoded_current else current
                 current["cache_revalidation"] = history
-            values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
+            if current is not decoded_current or history:
+                values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
         rowids = None
         if preserve_newer:
             # Keep the equality decision and any repair under the same
@@ -656,7 +666,7 @@ class Archive:
             raise ValueError("limit must be an integer from 1 to 50.")
         if not isinstance(query, str) or len(query) > 512:
             raise ValueError("query must be a string with at most 512 characters.")
-        terms = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query), re.UNICODE)
+        terms = _WORD_RE.findall(unicodedata.normalize("NFC", query))
         if not terms:
             return []
         if len(terms) > 32:
@@ -775,7 +785,7 @@ class Archive:
                     details["vocabulary_terms_examined"] += 1
                     details["examined_through"] = token
                     characters += len(token)
-                    if not 3 <= len(token) <= 64 or not re.fullmatch("[가-힣]+", token):
+                    if not 3 <= len(token) <= 64 or not _HANGUL_ONLY.fullmatch(token):
                         continue
                     for term, alternatives in expanded.items():
                         if token.find(term) <= 0:

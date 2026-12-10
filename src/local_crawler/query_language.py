@@ -4,6 +4,7 @@ Returned values never replace query/provider/source text. Ambiguous bare Korean
 endings 이/로/란 are intentionally not stripped without contextual evidence.
 """
 
+from functools import lru_cache
 import re
 import unicodedata
 from itertools import islice
@@ -22,6 +23,14 @@ _REQUEST = re.compile(r"(?:(?:알려|찾아|보여)(?:줘|주세요|줄래요?|�
     r"무엇(?:인가요?|인지|이야|일까요?|입니까)?|뭐(?:야|지|죠|예요|인가요)?|"
     r"어떤|어떻게|왜|언제|어디(?:서|에)?|누구(?:인가요|인지)?)")
 _NONREGULAR = frozenset(("series", "species", "news", "means", "corps"))
+_NEG_CONTRACTION = re.compile(r"([a-z]+)n't")
+_POSSESSIVE_S = re.compile(r"[a-z0-9_][a-z0-9_.:-]*'s")
+_CONTRACTION = re.compile(r"[a-z]+(?:'s|'t|'re|'ve|'ll|'d|'m)")
+_MILLION_TOKEN = re.compile(r"1[ \t]*million|1m|1000000|1,000,000")
+_HANGUL_STEM = re.compile(r"[가-힣]{2,}")
+_LATIN_STEM = re.compile(r"[a-z_][a-z0-9_.:-]{1,}")
+_YEAR_SUFFIX = re.compile(r"(\d{3,4})(?:학년도|년도|년)")
+_PLAIN_ALPHA = re.compile(r"[a-z]{4,40}")
 
 
 def _nfc(text):
@@ -46,15 +55,15 @@ def query_tokens(text) -> list[str]:
         protected = any(left <= match.start() and match.end() <= right for left, right in quotes)
         if not protected:
             token = token.replace("’", "'")
-        negative = re.fullmatch(r"([a-z]+)n't", token) if not protected else None
+        negative = _NEG_CONTRACTION.fullmatch(token) if not protected else None
         if negative:
             stem = {"wo": "will", "ca": "can", "sha": "shall", "ai": "be"}.get(negative[1], negative[1])
             values = [stem, "not"]
-        elif not protected and re.fullmatch(r"[a-z0-9_][a-z0-9_.:-]*'s", token):
+        elif not protected and _POSSESSIVE_S.fullmatch(token):
             values = [token[:-2]]
-        elif not protected and re.fullmatch(r"[a-z]+(?:'s|'t|'re|'ve|'ll|'d|'m)", token):
+        elif not protected and _CONTRACTION.fullmatch(token):
             values = [token.rsplit("'", 1)[0]]
-        elif not protected and re.fullmatch(r"1[ \t]*million|1m|1000000|1,000,000", token):
+        elif not protected and _MILLION_TOKEN.fullmatch(token):
             values = ["1000000"]
         else:
             values = [token]
@@ -64,11 +73,13 @@ def query_tokens(text) -> list[str]:
     return result
 
 
+@lru_cache(maxsize=1024)
 def is_request_word(word) -> bool:
     """Recognize whole request/question forms; never delete content substrings."""
     return bool(_REQUEST.fullmatch(_nfc(word).casefold().strip().rstrip("?!.")))
 
 
+@lru_cache(maxsize=1024)
 def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
     """Original index form plus a few conservative literal/inflection variants.
 
@@ -82,24 +93,24 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
     forms.append(term)
     if protected:
         return tuple(forms)
-    if re.fullmatch(r"[a-z0-9_][a-z0-9_.:-]*'s", term.replace("’", "'")):
+    if _POSSESSIVE_S.fullmatch(term.replace("’", "'")):
         forms.append(term[:-2])
     stripped = False
     for suffix in _PARTICLES:
         stem = term[:-len(suffix)] if term.endswith(suffix) else ""
-        if re.fullmatch(r"[가-힣]{2,}", stem) or re.fullmatch(r"[a-z_][a-z0-9_.:-]{1,}", stem):
+        if _HANGUL_STEM.fullmatch(stem) or _LATIN_STEM.fullmatch(stem):
             forms.append(stem)
             stripped = True
             break
     if not stripped and term.endswith(("도", "만")):
         stem = term[:-1]
-        if re.fullmatch(r"[a-z_][a-z0-9_.:-]{1,}", stem):
+        if _LATIN_STEM.fullmatch(stem):
             forms.append(stem)
     for form in tuple(forms):
-        year = re.fullmatch(r"(\d{3,4})(?:학년도|년도|년)", form)
+        year = _YEAR_SUFFIX.fullmatch(form)
         if year:
             forms.append(year[1])
-    if re.fullmatch(r"[a-z]{4,40}", raw) and term not in _NONREGULAR:
+    if _PLAIN_ALPHA.fullmatch(raw) and term not in _NONREGULAR:
         if term.endswith("ies") and len(term) >= 6:
             forms.append(term[:-3] + "y")
         elif term.endswith(("sses", "shes", "ches", "xes", "zes")):

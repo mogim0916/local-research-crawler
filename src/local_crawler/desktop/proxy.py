@@ -7,6 +7,38 @@ import json
 import httpx
 from pydantic import ValidationError
 
+from .logs import Redactor
+
+_SERVER = None
+
+
+def _server_module():
+    global _SERVER
+    if _SERVER is None:
+        from .. import server
+        _SERVER = server
+    return _SERVER
+
+
+def _contains_secret_in_value(value: object, redactor: Redactor) -> bool:
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            if redactor.contains_secret(current):
+                return True
+        elif isinstance(current, dict):
+            for key, child in current.items():
+                if isinstance(key, str) and redactor.contains_secret(key):
+                    return True
+                if isinstance(child, (str, dict, list, tuple)):
+                    stack.append(child)
+        elif isinstance(current, (list, tuple)):
+            for child in current:
+                if isinstance(child, (str, dict, list, tuple)):
+                    stack.append(child)
+    return False
+
 
 _OPERATIONS = {
     "scrape_url": ("/api/scrape", "ScrapeInput", 180),
@@ -60,7 +92,7 @@ class OperationProxy:
                      "Accept": "application/json"})
 
     async def call(self, operation: str, params: dict) -> tuple[object, int]:
-        from .. import server
+        server = _server_module()
         spec = _OPERATIONS.get(operation)
         if spec is None or operation not in server.TOOL_NAMES:
             raise ProxyError("지원하지 않는 작업입니다.", 404)
@@ -86,8 +118,15 @@ class OperationProxy:
                         content.extend(chunk)
                         if len(content) > 4 * 1024 * 1024:
                             raise ProxyError("도구 응답이 표시 한도를 넘었습니다.")
-                    result = json.loads(content)
-                    if self.redactor.contains_secret(json.dumps(result, ensure_ascii=False)):
+                    raw_text = content.decode("utf-8")
+                    result = json.loads(raw_text)
+                    if isinstance(self.redactor, Redactor):
+                        if self.redactor.values and (
+                            self.redactor.contains_secret(raw_text)
+                            or ("\\" in raw_text and _contains_secret_in_value(result, self.redactor))
+                        ):
+                            raise ProxyError("응답에 보호 대상 설정값이 포함돼 표시하지 않았습니다.")
+                    elif self.redactor.contains_secret(json.dumps(result, ensure_ascii=False)):
                         raise ProxyError("응답에 보호 대상 설정값이 포함돼 표시하지 않았습니다.")
                     return result, response.status_code
         except (TimeoutError, httpx.TimeoutException):

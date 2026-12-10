@@ -73,6 +73,23 @@ def _put_if_fits(target: dict, key: str, value: object, budget: int) -> bool:
     return True
 
 
+def _put_if_fits_sized(target: dict, key: str, value: object, budget: int, cur_size: int) -> int | None:
+    if isinstance(value, (str, list, dict)) and len(value) > budget:
+        return None
+    if key in target:
+        new_size = _size(target | {key: value})
+    else:
+        val_bytes = _size(value)
+        if val_bytes > budget:
+            return None
+        key_bytes = _size(key)
+        new_size = cur_size + (0 if not target else 1) + key_bytes + 1 + val_bytes
+    if new_size > budget:
+        return None
+    target[key] = copy.deepcopy(value)
+    return new_size
+
+
 def _pointer_token(key: str) -> str:
     return key.replace("~", "~0").replace("/", "~1")
 
@@ -121,19 +138,23 @@ def _publication_signals(page: dict) -> dict:
 
 def _quality_summary(quality: dict) -> dict:
     summary: dict = {}
+    cur_size = 2
     findings = quality.get("reviewed_extraction_findings") or []
     if ("reviewed_extraction_hold" in (quality.get("body_usable_reasons") or [])
             or any(isinstance(finding, dict) and finding.get("decision") == "hold_extraction"
                    for finding in findings)):
         summary["reviewed_extraction_hold_present"] = True
+        cur_size = _size(summary)
     for key in dict.fromkeys((*_QUALITY_PRIORITY, *quality)):
         if key not in quality:
             continue
         value = quality[key]
         if isinstance(value, (dict, list)) and key != "body_usable_reasons":
-            _put_if_fits(summary, f"{key}_count", len(value), 1536)
+            new_size = _put_if_fits_sized(summary, f"{key}_count", len(value), 1536, cur_size)
         else:
-            _put_if_fits(summary, key, value, 1536)
+            new_size = _put_if_fits_sized(summary, key, value, 1536, cur_size)
+        if new_size is not None:
+            cur_size = new_size
     return summary
 
 
@@ -145,13 +166,17 @@ def _warning_excerpt(warnings: list, quality: object) -> list:
         isinstance(warnings[index], str) and warnings[index] in review_reasons))
     indices = []
     excerpt: list = []
+    cur_size = 2
     for index in order:
         warning = warnings[index]
         if isinstance(warning, str) and len(warning) > 1024:
             continue
-        if _size(excerpt + [warning]) <= 1024:
+        item_bytes = _size(warning)
+        new_size = cur_size + (item_bytes if not excerpt else 1 + item_bytes)
+        if new_size <= 1024:
             excerpt.append(warning)
             indices.append(index)
+            cur_size = new_size
     return [warnings[index] for index in sorted(indices)]
 
 
@@ -160,46 +185,68 @@ def _body_header(page: dict) -> dict:
     partial_paths: list[str] = []
     if signals := _publication_signals(page):
         header["publication_signals"] = signals
+    cur_size = _size(header)
     for key in _SIGNAL_FIELDS:
         if key in page:
-            _put_if_fits(header, key, page[key], 1536)
+            new_size = _put_if_fits_sized(header, key, page[key], 1536, cur_size)
+            if new_size is not None:
+                cur_size = new_size
     if isinstance(page.get("quality"), dict):
         quality = _quality_summary(page["quality"])
-        _put_if_fits(header, "quality", quality, _HEAD_CONTENT_BYTES)
+        new_size = _put_if_fits_sized(header, "quality", quality, _HEAD_CONTENT_BYTES, cur_size)
+        if new_size is not None:
+            cur_size = new_size
         if quality != page["quality"]:
             partial_paths.extend(f"/quality/{_pointer_token(key)}" for key, value in page["quality"].items()
                                  if key not in quality or quality[key] != value)
     warnings = page.get("warnings")
     if isinstance(warnings, list):
         excerpt = _warning_excerpt(warnings, page.get("quality"))
-        _put_if_fits(header, "warnings", excerpt, _HEAD_CONTENT_BYTES)
+        new_size = _put_if_fits_sized(header, "warnings", excerpt, _HEAD_CONTENT_BYTES, cur_size)
+        if new_size is not None:
+            cur_size = new_size
         if excerpt != warnings:
             partial_paths.append("/warnings")
         if len(excerpt) < len(warnings):
             header["warnings_truncated"] = True
+            cur_size = _size(header)
     for key in _CITATION_FIELDS:
         if key in page:
-            _put_if_fits(header, key, page[key], _HEAD_CONTENT_BYTES)
+            new_size = _put_if_fits_sized(header, key, page[key], _HEAD_CONTENT_BYTES, cur_size)
+            if new_size is not None:
+                cur_size = new_size
     for field, count_key in _COLLECTION_COUNTS.items():
         value = page.get(field)
         count = page.get(count_key, len(value) if isinstance(value, list) else None)
         if type(count) is int:
-            _put_if_fits(header, count_key, count, _HEAD_CONTENT_BYTES)
+            new_size = _put_if_fits_sized(header, count_key, count, _HEAD_CONTENT_BYTES, cur_size)
+            if new_size is not None:
+                cur_size = new_size
         truncated_key = f"{field}_truncated"
         if type(page.get(truncated_key)) is bool and truncated_key not in header:
-            _put_if_fits(header, truncated_key, page[truncated_key], _HEAD_CONTENT_BYTES)
+            new_size = _put_if_fits_sized(header, truncated_key, page[truncated_key], _HEAD_CONTENT_BYTES, cur_size)
+            if new_size is not None:
+                cur_size = new_size
     for key in _BODY_FIELDS:
         if key in page:
-            _put_if_fits(header, key, page[key], _HEAD_CONTENT_BYTES)
+            new_size = _put_if_fits_sized(header, key, page[key], _HEAD_CONTENT_BYTES, cur_size)
+            if new_size is not None:
+                cur_size = new_size
 
     paths = list(dict.fromkeys((*partial_paths, *(f"/{_pointer_token(key)}" for key in page
                                                  if key not in header and key != "markdown"))))
     header.update(metadata_omitted=bool(paths), metadata_field_count=len(paths),
                   metadata_fields=[], metadata_fields_truncated=bool(paths))
+    header_bytes = _size(header)
+    fields = header["metadata_fields"]
     for path in paths:
-        if not _put_if_fits(header, "metadata_fields", header["metadata_fields"] + [path], _HEAD_BYTES):
+        item_bytes = _size(path)
+        delta = item_bytes if not fields else 1 + item_bytes
+        if header_bytes + delta > _HEAD_BYTES:
             break
-    header["metadata_fields_truncated"] = len(header["metadata_fields"]) < len(paths)
+        fields.append(path)
+        header_bytes += delta
+    header["metadata_fields_truncated"] = len(fields) < len(paths)
     return header
 
 

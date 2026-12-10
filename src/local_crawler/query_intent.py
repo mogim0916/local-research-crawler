@@ -15,7 +15,7 @@ import re
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
-from .korean_match import auxiliary_terms, _source_ranges
+from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import query_tokens, quoted_literals, is_request_word, literal_variants
 from .query_polarity import denied_spans, MAX_DENIED_SPANS
 
@@ -30,6 +30,13 @@ _GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알
 _DEFINITION_MARKERS = frozenset(("뜻", "의미", "무엇", "설명", "알려줘", "뭐"))
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+")
 _SHORT_HANGUL = re.compile(r"[가-힣]{1,2}\Z")
+_SHORT_HANGUL_2 = re.compile(r"[가-힣]{2}")
+_HANGUL_2_80_RE = re.compile(r"[가-힣]{2,80}")
+_CONTRACTION_RE = re.compile(r"\b[A-Za-z]+n['’]t\b")
+_HAS_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
+_HAS_HANGUL_RE = re.compile(r"[가-힣]")
+_COMPARISON_RE = re.compile(r"비교|차이|구별|대조|다른\s*점|\b(?:compare|comparison|differences?|versus|vs)\b")
+_HEADING_LINE_RE = re.compile(r"(?m)^ {0,3}\#{1,6}[^\n]*")
 # Conservative evidence strength only, not morphological rewriting. In
 # particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
 # must remain discoverable without certifying 사회/운동 as whole concepts.
@@ -119,7 +126,7 @@ def _alias_forms(raw, *, short=False, protected=False):
     # A one-syllable stem is allowed only in an adjacent multiword Hangul
     # phrase, e.g. 엘든 링의. Bare names keep the conservative language rules.
     term = _normalized(raw)
-    if not protected and short and re.fullmatch(r"[가-힣]{2}", term) and term[-1] in "의은는":
+    if not protected and short and _SHORT_HANGUL_2.fullmatch(term) and term[-1] in "의은는":
         forms.append(term[:-1])
     return tuple(dict.fromkeys(forms))
 
@@ -134,10 +141,10 @@ def _alias_table(sources):
         words = query_tokens(source)
         for index, term in enumerate(words):
             raw = raw_by_token.get(term, term)
-            short = index > 0 and bool(re.fullmatch(r"[가-힣]{2,80}", words[index - 1]))
+            short = index > 0 and bool(_HANGUL_2_80_RE.fullmatch(words[index - 1]))
             rows.setdefault(term, _alias_forms(raw, short=short, protected=term in explicit))
         if "not" in words:
-            for match in islice(re.finditer(r"\b[A-Za-z]+n['’]t\b", source), 8):
+            for match in islice(_CONTRACTION_RE.finditer(source), 8):
                 original = match.group().casefold()
                 rows["not"] = tuple(dict.fromkeys((*rows.get("not", ("not",)),
                     original.replace("’", "'"), original.replace("'", "’"))))
@@ -236,46 +243,73 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
         tuple(term_aliases.items()), tuple(profile), whitespace_folded, len(provider) > 500)
 
 
+@lru_cache(maxsize=256)
+def _alias_map(term_aliases: tuple) -> dict[str, tuple[str, ...]]:
+    return dict(term_aliases)
+
+
 @lru_cache(maxsize=1024)
 def _pattern(term):
     term = _normalized(term)
     if term in {"1m", "1000000", "1,000,000", "1 million"}:
         return r"(?<!\w)(?:1m|1000000|1,000,000|1\s+million)(?!\w)"
     pattern = r"[ \t]{0,4}".join(re.escape(part) for part in term.split())
-    if re.search(r"[a-z0-9]", term) and not re.search(r"[가-힣]", term):
+    if _HAS_ASCII_ALNUM_RE.search(term) and not _HAS_HANGUL_RE.search(term):
         pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
     return pattern
 
 
+@lru_cache(maxsize=1024)
+def _compiled_pattern(term):
+    return re.compile(_pattern(term))
+
+
+@lru_cache(maxsize=1024)
+def _compiled_right_pattern(pattern):
+    return re.compile("(?:" + pattern + ")" + _RIGHT_END)
+
+
+@lru_cache(maxsize=512)
+def _compiled_phrase_pattern(forms_tuple, has_hangul):
+    options = ["(?:" + "|".join(re.escape(form) for form in forms) + ")" for forms in forms_tuple]
+    pattern = r"[ \t]{0,4}".join(options)
+    if not has_hangul:
+        pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
+    return re.compile(pattern)
+
+
 def _forms(term, plan):
-    return dict(plan._term_aliases).get(_normalized(term), (_normalized(term),)) if plan else (_normalized(term),)
+    norm = _normalized(term)
+    return _alias_map(plan._term_aliases).get(norm, (norm,)) if plan else (norm,)
 
 
 def _match_spans(text, term, plan=None, *, limit=32, normalized=False):
     """Shared bounded positions in NFC/casefold text; never source offsets."""
-    normalized, found = text if normalized else _normalized(text), set()
+    normalized_text, found = text if normalized else _normalized(text), set()
     parts = term.split()
     if len(parts) > 1:
-        options = ["(?:" + "|".join(re.escape(form) for form in _forms(part, plan)) + ")" for part in parts]
-        pattern = r"[ \t]{0,4}".join(options)
-        if not re.search(r"[가-힣]", term):
-            pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
-        found.update((match.start(), match.end()) for match in islice(re.finditer(pattern, normalized), limit))
+        compiled = _compiled_phrase_pattern(
+            tuple(_forms(part, plan) for part in parts),
+            bool(_HAS_HANGUL_RE.search(term)),
+        )
+        found.update((match.start(), match.end()) for match in islice(compiled.finditer(normalized_text), limit))
     for form in _forms(term, plan):
-        found.update((match.start(), match.end()) for match in islice(re.finditer(_pattern(form), normalized), limit))
+        found.update((match.start(), match.end()) for match in islice(_compiled_pattern(form).finditer(normalized_text), limit))
         for auxiliary in auxiliary_terms(form):
             if "".join(auxiliary.literal.split()) != "".join(form.split()):
                 continue
-            found.update((match.start(), match.end()) for match in islice(re.finditer(auxiliary.pattern, normalized), limit))
+            found.update((match.start(), match.end()) for match in islice(
+                compiled_aux_pattern(auxiliary.pattern).finditer(normalized_text), limit))
     return sorted(found)[:limit]
 
 
-def _contains(text, term, plan=None):
-    return bool(_match_spans(text, term, plan, limit=1))
+def _contains(text, term, plan=None, *, normalized=False):
+    return bool(_match_spans(text, term, plan, limit=1, normalized=normalized))
 
 
-def _matched(text, terms, plan=None):
-    text = _normalized(text)
+def _matched(text, terms, plan=None, *, normalized=False):
+    if not normalized:
+        text = _normalized(text)
     return [term for term in terms if _match_spans(text, term, plan, limit=1, normalized=True)]
 
 
@@ -287,15 +321,16 @@ def _right_bounded_match(text, term, plan):
     for form in _forms(term, plan):
         patterns.extend(aux.pattern for aux in auxiliary_terms(form)
             if "".join(aux.literal.split()) == "".join(form.split()))
-    return any(re.search("(?:" + pattern + ")" + _RIGHT_END, text) for pattern in dict.fromkeys(patterns))
+    return any(_compiled_right_pattern(pattern).search(text) for pattern in dict.fromkeys(patterns))
 
 
-def _weak_short_terms(text, terms, plan):
+def _weak_short_terms(text, terms, plan, *, normalized=False):
     """Short prefix-only matches keep recall but cannot certify topic support."""
     short = [term for term in terms if any(_SHORT_HANGUL.fullmatch(form) for form in _forms(term, plan))]
     if not short:
         return []
-    text = _normalized(text)
+    if not normalized:
+        text = _normalized(text)
     weak = [term for term in short if _match_spans(text, term, plan, limit=1, normalized=True)
             and not _right_bounded_match(text, term, plan)]
     if not weak:
@@ -320,9 +355,9 @@ def _weak_short_terms(text, terms, plan):
     return weak
 
 
+@lru_cache(maxsize=256)
 def _comparison_query(plan):
-    return bool(re.search(r"비교|차이|구별|대조|다른\s*점|\b(?:compare|comparison|differences?|versus|vs)\b",
-                          _normalized(plan.raw_query)))
+    return bool(_COMPARISON_RE.search(_normalized(plan.raw_query)))
 
 
 class PreparedText:
@@ -341,7 +376,7 @@ class PreparedText:
             else:
                 self.ranges.append((left, right))
         self._ends = [right for _, right in self.ranges]
-        self.headings = [(match.start(), match.end()) for match in re.finditer(r"(?m)^ {0,3}\#{1,6}[^\n]*", self.normalized)]
+        self.headings = [(match.start(), match.end()) for match in _HEADING_LINE_RE.finditer(self.normalized)]
         self._heading_starts = [left for left, _ in self.headings]
         self.complete = len(observations) < MAX_DENIED_SPANS
 
@@ -368,7 +403,7 @@ class PreparedText:
     def prose_positive(self):
         if not self.headings:
             return self.positive
-        return re.sub(r"(?m)^ {0,3}\#{1,6}[^\n]*", lambda match: " " * len(match.group()), self.positive)
+        return _HEADING_LINE_RE.sub(lambda match: " " * len(match.group()), self.positive)
 
     @cached_property
     def denied_text(self):
@@ -402,24 +437,32 @@ def _support(view, terms, plan):
     return positive, denied_only
 
 
-def positive_index_text(text, plan):
+def positive_index_text(text, plan, *, view=None):
     """Same-length NFC view for scoring; not a source replacement."""
-    return _normalized(text) if _comparison_query(plan) else _polarity_view(text)["positive"]
+    if _comparison_query(plan):
+        if view is not None:
+            return view.normalized
+        return text.normalized if isinstance(text, PreparedText) else _normalized(text)
+    return (view if view is not None else _polarity_view(text))["positive"]
 
 
-def matched_query_terms(text, plan, terms=None):
+def matched_query_terms(text, plan, terms=None, *, view=None):
     """Original concept labels supported outside topical-denial-only text."""
     terms = plan.core_terms if terms is None else terms
     if _comparison_query(plan):
+        if view is not None:
+            return _matched(view.normalized, terms, plan, normalized=True)
+        if isinstance(text, PreparedText):
+            return _matched(text.normalized, terms, plan, normalized=True)
         return _matched(text, terms, plan)
-    return _support(_polarity_view(text), terms, plan)[0]
+    return _support(view if view is not None else _polarity_view(text), terms, plan)[0]
 
 
 def first_query_match_position(text, plan, terms=None):
     """Original source offset of positive evidence, including NFC/NFD maps."""
     indexed = positive_index_text(text, plan)
     spans = [span for term in (plan.core_terms if terms is None else terms)
-             for span in _match_spans(indexed, term, plan, limit=1)]
+             for span in _match_spans(indexed, term, plan, limit=1, normalized=True)]
     return _source_ranges(text, [min(spans)])[0][0] if spans else None
 
 
@@ -433,9 +476,10 @@ def _enough(matched, plan):
         len(plan.core_terms) < 3 or any(char.isalpha() for term in matched for char in term))
 
 
-def _phrase(text, plan, *, weak_terms=None):
-    text = _normalized(text)
-    weak_terms = _weak_short_terms(text, plan.core_terms, plan) if weak_terms is None else weak_terms
+def _phrase(text, plan, *, weak_terms=None, normalized=False):
+    if not normalized:
+        text = _normalized(text)
+    weak_terms = _weak_short_terms(text, plan.core_terms, plan, normalized=True) if weak_terms is None else weak_terms
     return any(not any(_contains(phrase, term, plan) for term in weak_terms)
                and _match_spans(text, phrase, plan, limit=1, normalized=True) for phrase in plan.core_phrases)
 
@@ -445,9 +489,10 @@ def _all_short_hangul(terms, plan=None):
         any(_SHORT_HANGUL.fullmatch(form) for form in _forms(term, plan)) for term in terms)
 
 
-def _near(text, terms, plan=None, *, weak_terms=None, window=80):
-    text = _normalized(text)
-    weak_terms = _weak_short_terms(text, terms, plan) if weak_terms is None and plan else weak_terms or []
+def _near(text, terms, plan=None, *, weak_terms=None, window=80, normalized=False):
+    if not normalized:
+        text = _normalized(text)
+    weak_terms = _weak_short_terms(text, terms, plan, normalized=True) if weak_terms is None and plan else weak_terms or []
     terms = [term for term in terms if term not in weak_terms]
     positions = sorted((start, index) for index, term in enumerate(terms)
                        for start, _ in _match_spans(text, term, plan, normalized=True))
@@ -465,15 +510,21 @@ def _near(text, terms, plan=None, *, weak_terms=None, window=80):
     return False
 
 
-def _exclusions(text, plan, view=None):
+def _exclusions(text, plan, view=None, *, positive=None):
+    if not plan.exclude_terms:
+        return 0, False
     view = view or _polarity_view(text)
-    positive = _support(view, (*plan.core_terms, *plan.context_terms), plan)[0]
+    has_positive = (
+        bool(_support(view, (*plan.core_terms, *plan.context_terms), plan)[0])
+        if positive is None
+        else bool(positive)
+    )
     protected, active = 0, 0
     for term in plan.exclude_terms:
         for start, end in _match_spans(view.normalized, term, plan, normalized=True):
             # Only a syntactically denied/comparative object is protected.
             # Ordinary 'other exercises'/'do not arch your back' is unrelated.
-            if positive and any(left <= start and end <= right for left, right in view["ranges"]):
+            if has_positive and any(left <= start and end <= right for left, right in view["ranges"]):
                 protected += 1
             else:
                 active += 1
@@ -525,21 +576,22 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         view = _polarity_view(text)
         matched, denied = _support(view, plan.core_terms, plan)
         context = _support(view, plan.context_terms, plan)[0]
-        active, contrast = _exclusions(text, plan, view)
+        active, contrast = _exclusions(text, plan, view, positive=bool(matched or context))
         title_hits = matched_query_terms(title, plan)
         rows.append((index, row, view, matched, denied, context, active, contrast, title_hits))
     df = Counter(term for _, _, _, matched, _, _, _, _, _ in rows for term in matched)
     weights = {term: math.log(1 + (len(rows) + .5) / (df[term] + .5)) for term in plan.core_terms}
     total = sum(weights.values()) or 1
     for _, row, view, matched, denied, context, active, contrast, title_hits in rows:
+        positive_text = view["positive"]
         coverage = sum(weights[term] for term in matched) / total
-        weak_short = _weak_short_terms(view["positive"], matched, plan)
-        phrase = _phrase(view["positive"], plan, weak_terms=weak_short)
+        weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
+        phrase = _phrase(positive_text, plan, weak_terms=weak_short, normalized=True)
         score = 1.2 * phrase + 2.5 * coverage
         score += 1.2 * sum(weights[term] for term in title_hits) / total
-        weak_context = _weak_short_terms(view["positive"], context, plan)
+        weak_context = _weak_short_terms(positive_text, context, plan, normalized=True)
         score += .8 * len([term for term in context if term not in weak_context]) / max(1, len(plan.context_terms))
-        score += 1.2 * sum(_contains(view["positive"], term, plan) for term in plan.must_include) / max(1, len(plan.must_include))
+        score += 1.2 * sum(_contains(positive_text, term, plan, normalized=True) for term in plan.must_include) / max(1, len(plan.must_include))
         score -= .6 * len(denied) + .8 * active + .6 * len(weak_short)
         missing = [term for term in plan.core_terms if term not in matched]
         strong = not denied and not active and not weak_short and len(plan.core_terms) >= 2 and (
@@ -548,7 +600,7 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             "strong_meta" if strong else "neutral_meta")
         row["intent_alignment"] = {"score": round(score, 4), "eligible": True,
             "reason": "unread_metadata_soft_rank", "matched_terms": matched, "missing_terms": missing,
-            "missing_must_include": [term for term in plan.must_include if not _contains(view["positive"], term, plan)],
+            "missing_must_include": [term for term in plan.must_include if not _contains(positive_text, term, plan, normalized=True)],
             "denied_only_terms": denied, "contrastive_mention": contrast,
             "weak_short_terms": weak_short,
             "weak_context_terms": weak_context,
@@ -557,7 +609,7 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     for index, row, view, matched, _, context, _, _, _ in rows:
         if (has_strong and (row["intent_alignment"]["weak_short_terms"]
                 or len(plan.core_terms) >= 2 and len(matched) <= 1
-                and not context and not any(_contains(view["positive"], m, plan) for m in plan.must_include)
+                and not context and not any(_contains(view["positive"], m, plan, normalized=True) for m in plan.must_include)
                 and len(str(row.get("snippet") or row.get("description") or "")) >= 60)):
             row["meta_tier"] = "demoted_meta"
         row["provider_rank"] = index
@@ -730,22 +782,23 @@ def evaluate_document_alignment(page, plan):
     needs_joined = bool(plan.must_include or any(_SHORT_HANGUL.fullmatch(form)
         for term in (*matched, *context) for form in _forms(term, plan)))
     observed_positive = title_view["positive"] + "\n" + body_view["positive"] if needs_joined else ""
-    weak_context = _weak_short_terms(observed_positive, context, plan)
+    weak_context = _weak_short_terms(observed_positive, context, plan, normalized=True) if observed_positive else []
     context = [term for term in context if term not in weak_context]
-    must_missing = [term for term in plan.must_include if not _contains(observed_positive, term, plan)
+    must_missing = [term for term in plan.must_include if not _contains(observed_positive, term, plan, normalized=True)
                     or term in denied or term in denied_context]
-    active, contrast = _exclusions(body, plan, body_view)
-    title_active = _exclusions(title, plan, title_view)[0]
+    active, contrast = _exclusions(body, plan, body_view, positive=bool(body_positive or body_context))
+    title_active = _exclusions(title, plan, title_view, positive=bool(title_positive or title_context))[0]
     active += title_active
     signal = _entity_signal(page, plan.entity_type)
-    weak_short = _weak_short_terms(observed_positive, matched, plan)
-    phrase = _phrase(body_view["positive"], plan, weak_terms=weak_short)
+    weak_short = _weak_short_terms(observed_positive, matched, plan, normalized=True) if observed_positive else []
+    body_positive_text = body_view["positive"]
+    phrase = _phrase(body_positive_text, plan, weak_terms=weak_short, normalized=True)
     coverage = len(matched) / max(1, len(plan.core_terms))
-    phrase_count = sum(len(_match_spans(body_view["positive"], value, plan)) for value in plan.core_phrases)
+    phrase_count = sum(len(_match_spans(body_positive_text, value, plan, normalized=True)) for value in plan.core_phrases)
     discriminating = [term for term in plan.context_terms if any(char.isalpha() for char in term)
                       and not any(_contains(term, core, plan) and _contains(core, term, plan) for core in plan.core_terms)]
     context_ok = bool(set(context) & set(discriminating))
-    must_extra = any(_contains(observed_positive, term, plan) and not _weak_short_terms(observed_positive, _tokens(term), plan) and any(
+    must_extra = any(_contains(observed_positive, term, plan, normalized=True) and not _weak_short_terms(observed_positive, _tokens(term), plan, normalized=True) and any(
         word not in plan.core_terms and word not in _GRAMMAR for word in _tokens(term)) for term in plan.must_include)
     strong_exclusion_context = (len(plan.core_terms) >= 2 and _enough(matched, plan)
                                 or context_ok or must_extra or signal["match"] in {"match", "mixed"})
@@ -767,8 +820,8 @@ def evaluate_document_alignment(page, plan):
         len(title_positive) == len(plan.core_terms)
         and bool(body_positive or body_context or must_extra)
         and (not short_pair_guard
-             or _phrase(title_view["positive"], plan, weak_terms=weak_short)
-             or _near(title_view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=16))
+             or _phrase(title_view["positive"], plan, weak_terms=weak_short, normalized=True)
+             or _near(title_view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=16, normalized=True))
     )
     near_window = 32 if len(plan.core_terms) == 2 and short_pair_guard else 160
     paragraph_multi_ok = (
@@ -796,7 +849,7 @@ def evaluate_document_alignment(page, plan):
     elif (coverage == 1 if len(plan.core_terms) <= 3 else coverage >= .65) and (phrase or title_context_ok):
         level, reason = "strong", "phrase_match" if phrase else "title_context"
     elif (not phrase and not paragraph_multi_ok
-          and not _near(body_view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=near_window)
+          and not _near(body_positive_text, plan.core_terms, plan, weak_terms=weak_short, window=near_window, normalized=True)
           and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
     score = 3 * coverage + 2.5 * phrase + .8 * len(title_positive) / max(1, len(plan.core_terms))
@@ -817,17 +870,19 @@ def evaluate_document_alignment(page, plan):
         "semantic_truth_verified": False}
 
 
-def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False):
-    view = _polarity_view(text)
-    matched, denied = _support(view, plan.core_terms, plan)
+def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None):
+    view = view if view is not None else _polarity_view(text)
+    body_matched, denied = _support(view, plan.core_terms, plan)
     headings = _matched(" ".join(heading_path), plan.core_terms, plan)
     comparison = _comparison_query(plan)
-    matched = list(dict.fromkeys([*matched, *(term for term in headings if comparison or term not in denied)]))
+    matched = list(dict.fromkeys([*body_matched, *(term for term in headings if comparison or term not in denied)]))
     if comparison:
         matched = list(dict.fromkeys([*matched, *denied]))
-    active, _ = _exclusions(text, plan, view)
-    weak_short = _weak_short_terms(view["positive"], matched, plan)
-    phrase = _phrase(view["positive"], plan, weak_terms=weak_short)
+    section_context = _support(view, plan.context_terms, plan)[0]
+    active, _ = _exclusions(text, plan, view, positive=bool(body_matched or section_context))
+    positive_text = view["positive"]
+    weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
+    phrase = _phrase(positive_text, plan, weak_terms=weak_short, normalized=True)
     strong_document = document_alignment.get("level") == "strong"
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
     if not comparison and denied and not matched:
@@ -849,9 +904,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         and not document_alignment.get("positive_context_terms") and not plan.must_include
         and document_alignment.get("entity_signal", {}).get("match") != "match" else 80
     )
-    bonus = 2.5 * phrase + 1.0 * _near(view["positive"], plan.core_terms, plan, weak_terms=weak_short, window=section_window)
-    section_context = _support(view, plan.context_terms, plan)[0]
-    weak_context = _weak_short_terms(view["positive"], section_context, plan)
+    bonus = 2.5 * phrase + 1.0 * _near(positive_text, plan.core_terms, plan, weak_terms=weak_short, window=section_window, normalized=True)
+    weak_context = _weak_short_terms(positive_text, section_context, plan, normalized=True)
     bonus += .6 * len([term for term in section_context if term not in weak_context]) / max(1, len(plan.context_terms))
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
