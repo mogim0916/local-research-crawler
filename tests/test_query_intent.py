@@ -418,3 +418,19 @@ def test_r2_context_and_conflicting_type_remain_uncertain_even_with_an_incidenta
 def test_r2_internal_profile_aliases_are_bounded_literals(aliases):
     with pytest.raises(ValueError):
         build_query_plan("개념", aliases=aliases)
+
+
+def test_admissions_head_compounds_keep_a_short_term_strong_but_other_endings_do_not():
+    # 정시모집/수시모집/논술전형 are about 정시/수시/논술; the board title of a real 정시 result
+    # notice must not rank below an on-time ("정시 출발") bus notice.
+    plan = build_query_plan("2026학년도 정시 입시결과")
+    notice = evaluate_document_alignment(page("2026학년도 정시모집 입시결과 안내",
+                                              "2026학년도 정시모집 입시결과를 첨부와 같이 안내합니다."), plan)
+    bus = evaluate_document_alignment(page("2026학년도 정시 출발 통학버스 운행 안내",
+                                           "통학버스가 정시에 출발하도록 승차 시간을 지켜 주세요."), plan)
+    assert notice["weak_short_terms"] == [] and notice["level"] == "strong"
+    assert notice["score"] > bus["score"]
+    # Endings that change the concept stay weak (사회인/운동장 rule unchanged).
+    weak = evaluate_document_alignment(page("상호작용 안내", "사회인 교류를 설명한다. " + "기록 " * 80 + "운동장으로 간다."),
+                                       build_query_plan("사회 운동"))
+    assert weak["weak_short_terms"] and weak["level"] == "weak"

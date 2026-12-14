@@ -1140,7 +1140,9 @@ class CrawlerService:
         root_url or site scopes discovery. Default category=all is unrestricted.
         For scholarly papers prefer search_literature/read_paper; for an entire
         known page use scrape_url. Choose concise keywords in the user's language;
-        no automatic translation or semantic search is performed. No external model API is called.
+        no automatic translation or semantic search is performed. No external model API
+        is called unless the operator enabled the optional Decisions API reranker
+        (OPENAI_API_KEY with CRAWLER_DECISIONS_API auto/on); decision_api reports whether it ran.
 
         Preserve the user's conversational meaning in query and/or the optional
         context, must_include, exclude_terms and entity_type hints. Never strip
@@ -1170,7 +1172,9 @@ class CrawlerService:
         DOCX/EPUB attachments are read within the same budget; others are listed.
         detail='compact' (the MCP/REST/CLI default) returns findings, checks before
         citing, unread attachments and next_calls with arguments; detail='full'
-        adds every diagnostic field.
+        adds every diagnostic field. Compact PDF findings carry tables: ruled tables
+        on their pages with caption candidates, columns and the rows naming query
+        terms (a derived, unverified layout view; the text itself is unchanged).
 
         Returns exact passage offsets, source hashes, capture times, page quality,
         unread candidates and explicit failures. Metadata and structured records
@@ -1192,7 +1196,34 @@ class CrawlerService:
         if detail == "full":
             return result
         from .research_compact import compact_research_response
-        return compact_research_response(result, {"query": query, **arguments})
+        layouts = await self._finding_table_layouts(result)
+        return compact_research_response(result, {"query": query, **arguments}, table_layouts=layouts)
+
+    async def _finding_table_layouts(self, result: dict, *, max_documents: int = 3,
+                                     timeout: float = 10.0) -> dict[str, dict]:
+        """Table views of archived PDF findings for the compact preview; best effort only."""
+        from .pdf_tables import MAX_LAYOUT_PAGES
+        from .research_compact import _pdf_pages
+
+        wanted: dict[str, list[int]] = {}
+        for section in result.get("sections", []):
+            if section.get("representation") == "document-extracted" and section.get("archive_saved"):
+                numbers = _pdf_pages(section)
+                if numbers:
+                    wanted.setdefault(section["url"], []).extend(numbers)
+        layouts = {}
+        for url, numbers in list(wanted.items())[:max_documents]:
+            numbers = sorted(set(numbers))
+            numbers = [number for number in numbers if number < numbers[0] + MAX_LAYOUT_PAGES]
+            page = self.archive.get(url, 10**12)
+            if not page:
+                continue
+            try:
+                layouts[url] = await asyncio.wait_for(asyncio.to_thread(
+                    self._read_pdf_tables, page, f"{numbers[0]}-{numbers[-1]}"), timeout)
+            except (ValueError, OSError, TimeoutError):
+                continue  # original unavailable, not a pypdf archive, or too slow: keep the next_call only
+        return layouts
 
     async def search_filings(
         self, company: str, forms: list[str] | None = None, limit: int = 10,

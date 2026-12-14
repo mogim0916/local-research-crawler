@@ -14,7 +14,14 @@ RESPONSE_BYTES = 48 * 1024
 MAX_NOTES = 8
 MAX_NEXT_CALLS = 6
 MAX_FAILURES = 5
+MAX_PREVIEW_TABLES = 4
+MAX_PREVIEW_ROWS = 6
 _INTENT_KEYS = ("context", "must_include", "exclude_terms", "entity_type")
+# A parent page rejected for these reasons is off-topic, so its unread attachments are not
+# suggested; a notice missing only a must_include term is exactly where attachments matter.
+_OFF_TOPIC_REASONS = {"decision_off_sense", "decision_unrelated", "decision_topical_denial",
+                      "excluded_by_intent", "topical_denial_conflict"}
+_SHORT_BODY_WARNING = "본문이 짧습니다."
 
 
 def _size(value) -> int:
@@ -44,10 +51,76 @@ def _short(text, limit=240) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def compact_research_response(full: dict, arguments: dict) -> dict:
+def _page_ranges(numbers: list[int], window: int = 10) -> list[str]:
+    """Group page numbers into ranges spanning at most window pages (one tables view each)."""
+    groups: list[list[int]] = []
+    for number in sorted(set(numbers)):
+        if groups and number - groups[-1][0] < window:
+            groups[-1].append(number)
+        else:
+            groups.append([number])
+    return [_page_range([group[0], group[-1]] if len(group) > 1 else group) for group in groups]
+
+
+def _query_terms(full: dict) -> list[str]:
+    plan = full.get("intent_diagnostics", {}).get("query_plan") or {}
+    terms = [*plan.get("must_include", []), *plan.get("core_terms", [])]
+    return [term for term in dict.fromkeys(str(term).strip() for term in terms) if len(term) >= 2]
+
+
+def _support(section: dict) -> dict:
+    alignment = section.get("intent_alignment") or {}
+    lexical = alignment.get("level")
+    probability = alignment.get("decision_probability")
+    if type(probability) not in (int, float):
+        return {"support": lexical, "support_basis": "lexical"}
+    level = "strong" if probability >= 0.8 else "medium" if probability >= 0.5 else "weak"
+    result = {"support": level, "support_basis": "decisions_api", "semantic_probability": probability}
+    if lexical != level:
+        result["lexical_support"] = lexical
+    return result
+
+
+def table_preview(layout: dict, numbers: list[int], terms: list[str]) -> list[dict]:
+    """Tables on a finding's PDF pages, with rows that name a query term.
+
+    The layout is read_archive(view='tables') output. Tables are listed with their
+    caption candidates and column labels so each row keeps its table; rows are shown
+    where a term singles the table out in its nearest caption (first rows) or appears
+    in the row itself. A term in every table's nearest caption (a page title, the year)
+    does not single out a table.
+    """
+    tables = [table for page in layout.get("layout_pages", []) if page.get("page") in numbers
+              for table in page.get("tables", [])]
+    nearest = [(table.get("caption_candidates") or [{}])[0].get("text", "") for table in tables]
+    distinctive = [term for term in terms if len(tables) == 1 or not all(term in caption for caption in nearest)]
+    previews = []
+    for table, near in zip(tables, nearest):
+        captions = [row.get("text", "") for row in table.get("caption_candidates", [])][:2]
+        rows = table.get("rows", [])
+        caption_hit = any(term in near for term in distinctive)
+        hits = [row for row in rows if any(term in str(cell) for cell in row for term in terms)]
+        shown, basis = (rows, "first_rows_caption_match") if caption_hit else (hits, "query_term_rows")
+        previews.append({"table_id": table.get("table_id"), "page": table.get("page"),
+                         "caption_candidates": [_short(text, 80) for text in captions],
+                         "columns": [_short(column, 60) for column in table.get("columns", [])],
+                         "row_count": len(rows),
+                         "rows": [[_short(cell, 60) for cell in row] for row in shown[:MAX_PREVIEW_ROWS]],
+                         "rows_shown": basis if shown else "none_matched"})
+    # Tables that name the query come first; the rest stay listed so row membership is visible.
+    previews.sort(key=lambda row: row["rows_shown"] == "none_matched")
+    return previews[:MAX_PREVIEW_TABLES]
+
+
+def compact_research_response(full: dict, arguments: dict, *, table_layouts: dict | None = None) -> dict:
+    """table_layouts maps a PDF URL to read_archive(view='tables') output for its finding pages."""
     pages = {page["url"]: page for page in full.get("pages", [])}
     handoff = full.get("intent_diagnostics", {}).get("caller_handoff", {})
     findings, notes, next_calls, used = [], [], [], set()
+    table_layouts = table_layouts or {}
+    terms = _query_terms(full)
+    table_pages: dict[str, list[int]] = {}
+    continuations, seen_text, shown_tables = [], {}, {}
 
     def note(text):
         text = _short(text, 260)
@@ -59,17 +132,23 @@ def compact_research_response(full: dict, arguments: dict) -> dict:
         if entry not in next_calls:
             next_calls.append(entry)
 
-    for index, section in enumerate(full.get("sections", []), 1):
+    for section in full.get("sections", []):
         page = pages.get(section["url"], {})
         used.add(section["url"])
-        finding = {"ref": f"F{index}", "text": section.get("text", ""),
+        # The same passage repeated on a page (print and screen copies) is shown once.
+        key = (section["url"], re.sub(r"\s+", " ", section.get("text", "")).strip())
+        if key in seen_text:
+            seen_text[key].setdefault("same_text_also_at", []).append(section.get("char_range"))
+            continue
+        finding = {"ref": f"F{len(findings) + 1}", "text": section.get("text", ""),
                    "location": " > ".join(section.get("heading_path") or []) or None,
                    "source": {"title": section.get("title") or page.get("title"), "url": section["url"],
                               "retrieved_at": section.get("retrieved_at") or page.get("retrieved_at"),
                               "char_range": section.get("char_range"),
                               "content_sha256": section.get("content_sha256"),
                               "archive_saved": section.get("archive_saved", False)},
-                   "support": (section.get("intent_alignment") or {}).get("level")}
+                   **_support(section)}
+        seen_text[key] = finding
         if section.get("final_url") and section.get("final_url") != section["url"]:
             finding["source"]["final_url"] = section["final_url"]
         if page.get("attachment_of"):
@@ -77,33 +156,56 @@ def compact_research_response(full: dict, arguments: dict) -> dict:
         numbers = _pdf_pages(section) if section.get("representation") == "document-extracted" else []
         if numbers:
             finding["pdf_pages"] = numbers
+            preview = table_preview(table_layouts[section["url"]], numbers, terms) \
+                if section["url"] in table_layouts else []
+            # Each table is shown once per PDF; later findings point to the first one.
+            fresh = [row for row in preview if (section["url"], row["table_id"]) not in shown_tables]
+            if fresh:
+                finding["tables"] = fresh
+            if len(fresh) < len(preview):
+                finding["tables_shown_in"] = sorted({shown_tables[(section["url"], row["table_id"])]
+                                                     for row in preview if row not in fresh})
+            shown_tables.update({(section["url"], row["table_id"]): finding["ref"] for row in fresh})
         findings.append(finding)
         if section.get("truncated") and section.get("archive_saved"):
-            call("read_archive", {"url": section["url"], "offset": section["char_range"][1]},
-                 f"{finding['ref']} was cut at max_chars_per_section; continue the saved text.")
+            continuations.append((section["url"], section["char_range"][1], finding["ref"]))
         if numbers and section.get("archive_saved"):
-            call("read_archive", {"url": section["url"], "pages": _page_range(numbers), "view": "tables"},
-                 f"Check table titles, columns and row membership on PDF page(s) {_page_range(numbers)} "
-                 "against the page geometry before relying on table values.")
+            table_pages.setdefault(section["url"], []).extend(numbers)
+    # One table view per PDF, covering every finding page (at most 10 pages per call).
+    for url, numbers in table_pages.items():
+        for pages_arg in _page_ranges(numbers):
+            call("read_archive", {"url": url, "pages": pages_arg, "view": "tables"},
+                 f"Full table view with original page links for PDF page(s) {pages_arg}: check table titles, "
+                 "columns and row membership before relying on table values.")
+    for url, offset, ref in continuations:
+        call("read_archive", {"url": url, "offset": offset}, f"{ref} was cut at max_chars_per_section; continue the saved text.")
 
     # What the caller must still check.
-    if any(finding.get("pdf_pages") for finding in findings):
+    if any(finding.get("tables") for finding in findings):
+        note("findings[].tables is a derived layout view from ruling lines (captions, columns, rows inferred, "
+             "not verified); the finding text keeps PDF reading order. Compare with the original page before citing.")
+    elif any(finding.get("pdf_pages") for finding in findings):
         note("PDF text keeps reading order only: table titles, columns and merged cells are not verified. "
              "Use read_archive view='tables' and the original page before citing table values.")
     if full.get("intent_diagnostics", {}).get("clarification_needed"):
         note("The query meaning is ambiguous; clarify it or add context/must_include/exclude_terms.")
     if handoff.get("verification_required"):
         reasons = ", ".join(handoff.get("reasons", [])[:4])
-        note("Lexical matching only (" + reasons + "): read each finding and check it fits the question before citing."
-             if reasons else "Lexical matching only: check each finding fits the question before citing.")
+        basis = ("Ranked with the Decisions API (model judgment, not verification)"
+                 if (full.get("decision_api") or {}).get("used") else "Lexical matching only")
+        note(basis + (" (" + reasons + ")" if reasons else "")
+             + ": read each finding and check it fits the question before citing.")
     if handoff.get("action_hint") and full.get("status") in {"needs_query_refinement", "no_aligned_candidates"}:
         note(handoff["action_hint"])
     for url in list(used) + [url for url in pages if url not in used]:
         page = pages[url]
         if page.get("full_text") is False:
             note(f"Limited text only for {page.get('title') or url} ({page.get('evidence_kind')}).")
+        attachments_read = any(row.get("status") in {"read", "cached"} for row in page.get("attachments", []))
         for warning in page.get("warnings", [])[:2] if url in used else []:
-            note(warning)
+            # A short notice body is expected when its attachments were read.
+            if not (attachments_read and warning.startswith(_SHORT_BODY_WARNING)):
+                note(warning)
     if full.get("truncated") or full.get("limits", {}).get("limits_reached"):
         reached = full.get("limits", {}).get("limits_reached", [])
         if reached:
@@ -115,14 +217,19 @@ def compact_research_response(full: dict, arguments: dict) -> dict:
 
     # Attachments that were listed but not read.
     unread_attachments = []
-    for page in full.get("pages", []):
+    for page in sorted(full.get("pages", []),
+                       key=lambda page: page.get("intent_alignment", {}).get("reason") in _OFF_TOPIC_REASONS):
+        parent_reason = page.get("intent_alignment", {}).get("reason")
         for row in page.get("attachments", []):
             if row.get("status") in {"read", "cached"}:
                 continue
             item = {"label": row.get("label"), "url": row.get("url"), "type": row.get("type"),
                     "status": row.get("status"), "attachment_of": page["url"]}
+            if parent_reason in _OFF_TOPIC_REASONS:
+                item["parent_rejected"] = parent_reason
             unread_attachments.append(item)
-            if row.get("url") and row.get("type") != "hwp" and row.get("status") != "unsupported_format":
+            if (row.get("url") and row.get("type") != "hwp" and row.get("status") != "unsupported_format"
+                    and parent_reason not in _OFF_TOPIC_REASONS):
                 call("research_web", {**_intent_arguments(arguments), "urls": [row["url"]]},
                      f"Read the unread attachment '{_short(row.get('label'), 80)}' of {page.get('title') or page['url']}.")
     unread = [row for row in full.get("candidates", []) if not row.get("read_attempted")]
@@ -178,13 +285,16 @@ def compact_research_response(full: dict, arguments: dict) -> dict:
     }
     if len(next_calls) > MAX_NEXT_CALLS:
         compact["next_calls_omitted"] = len(next_calls) - MAX_NEXT_CALLS
-    if full.get("truncated"):
-        compact["truncated"] = True
+    if full.get("continue"):
+        compact["truncated"] = True  # a section was dropped by the full response budget
     # Stay within the same response ceiling; drop the least essential parts first.
     while _size(compact) > RESPONSE_BYTES:
         compact["truncated"] = True
+        with_tables = [finding for finding in compact["findings"] if finding.get("tables")]
         if compact.get("unverified_excerpts"):
             compact["unverified_excerpts"].pop()
+        elif with_tables:
+            with_tables[-1].pop("tables")
         elif any(not row["in_findings"] for row in compact["sources"]):
             compact["sources"].remove(next(row for row in reversed(compact["sources"]) if not row["in_findings"]))
         elif len(compact["findings"]) > 1:

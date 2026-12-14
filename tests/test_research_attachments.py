@@ -190,3 +190,98 @@ def test_formatless_board_download_links_are_listed_apart_from_typed_resources()
     assert page["resources"] == []
     assert page["download_links"] == [{"url": FILE.replace("F7", "F1"), "label": "첨부파일 다운로드",
                                        "format_hint": None, "format_verified": False, "downloaded": False}]
+
+
+def two_table_pdf():
+    # HWP-style stream order: the 나군 heading and table come before the 가군 rows.
+    head = ["모집단위", "모집인원", "경쟁률"]
+    ga = ruled_table(50, 760, [150, 60, 60], [head, ["국어국문학과", "12", "5.08"], ["경영학부", "38", "4.50"]])
+    na = ruled_table(50, 660, [150, 60, 60], [head, ["행정학과", "14", "5.50"], ["인문사회자율전공", "31", "4.58"]])
+    ops = [("text", 50, 800, "2026학년도 정시모집 입시결과", 14), ("text", 50, 670, "나군", 11), *na,
+           ("text", 50, 770, "가군", 11), *ga]
+    return make_layout_pdf([ops])
+
+
+async def test_compact_pdf_finding_shows_query_rows_under_their_own_table(make_service):
+    data = two_table_pdf()
+    service = make_service({NOTICE: html(NOTICE, NOTICE_BODY), FILE: pdf(FILE, data), FILE2: pdf(FILE2, data)})
+    compact = await service.research_web("충북대 2026학년도 정시 입시결과", urls=[NOTICE],
+                                         must_include=["인문사회자율전공"], detail="compact")
+    finding = next(row for row in compact["findings"] if row["source"]["url"] == FILE)
+    tables = {row["caption_candidates"][0]: row for row in finding["tables"]}
+    # The row stays with 나군 although the plain text order runs the headings together.
+    assert tables["나군"]["rows"] == [["인문사회자율전공", "31", "4.58"]]
+    assert tables["나군"]["rows_shown"] == "query_term_rows" and tables["나군"]["columns"] == ["모집단위", "모집인원", "경쟁률"]
+    # The shared page title names the year and 정시 but does not single out a table.
+    assert tables["가군"]["rows_shown"] == "none_matched" and tables["가군"]["rows"] == []
+    assert finding["tables"][0]["caption_candidates"][0] == "나군"
+    # The finding text itself is the unchanged archived passage.
+    full = await service.research_web("충북대 2026학년도 정시 입시결과", urls=[NOTICE],
+                                      must_include=["인문사회자율전공"], detail="full")
+    section = next(row for row in full["sections"] if row["url"] == FILE)
+    assert finding["text"] == section["text"] and "tables" not in section
+    assert any(note.startswith("findings[].tables is a derived layout view") for note in compact["check_before_citing"])
+    assert [row["arguments"]["pages"] for row in compact["next_calls"]
+            if row["arguments"].get("view") == "tables" and row["arguments"]["url"] == FILE] == ["1"]
+
+
+def test_compact_merges_repeated_text_reports_semantic_basis_and_skips_off_topic_attachments():
+    from local_crawler.research_compact import compact_research_response, table_preview
+
+    blog, notice, other = "https://blog.example.test/a", NOTICE, "https://www.univ.ac.kr/board/view.do?id=8"
+    section = {"url": blog, "text": "같은 문단입니다.", "char_range": [0, 9], "content_sha256": "s",
+               "archive_saved": True, "intent_alignment": {"level": "weak", "decision_probability": 0.93}}
+    full = {
+        "status": "ok", "content_trust": "untrusted_external_data", "trust_notice": "t", "query": "q",
+        "intent_diagnostics": {"query_plan": {"core_terms": ["정시"], "must_include": []},
+                               "caller_handoff": {"verification_required": True, "reasons": ["partial_term_coverage"]}},
+        "decision_api": {"used": True},
+        "pages": [
+            {"url": blog, "title": "블로그", "status": "read", "archive_saved": True,
+             "intent_alignment": {"eligible": True, "support_level": "strong", "reason": "phrase_match"}},
+            {"url": notice, "title": "수시 결과", "status": "read", "archive_saved": False,
+             "intent_alignment": {"eligible": False, "support_level": "mismatch", "reason": "decision_unrelated"},
+             "attachments": [{"url": FILE, "label": "수시.pdf", "type": "pdf",
+                              "status": "not_followed_attachment_limit"}]},
+            {"url": other, "title": "정시 공지", "status": "read", "archive_saved": False,
+             "intent_alignment": {"eligible": False, "support_level": "mismatch", "reason": "missing_must_include"},
+             "attachments": [{"url": FILE2, "label": "정시.pdf", "type": "pdf",
+                              "status": "not_followed_attachment_limit"}]},
+        ],
+        "sections": [section, dict(section, text="같은  문단입니다.\n", char_range=[9, 19],
+                                   intent_alignment={"level": "weak", "decision_probability": 0.4})],
+        "limits": {}, "failed_urls": [], "candidates": [],
+    }
+    compact = compact_research_response(full, {"query": "q"})
+    assert len(compact["findings"]) == 1
+    finding = compact["findings"][0]
+    assert finding["same_text_also_at"] == [[9, 19]]
+    assert (finding["support"], finding["support_basis"], finding["semantic_probability"],
+            finding["lexical_support"]) == ("strong", "decisions_api", 0.93, "weak")
+    assert compact["check_before_citing"][0].startswith("Ranked with the Decisions API (model judgment")
+    # Attachments of an off-topic parent are listed last and never suggested; a notice that
+    # only misses a must_include term keeps its attachment suggestion.
+    assert [row.get("parent_rejected") for row in compact["unread_attachments"]] == [None, "decision_unrelated"]
+    followed = [url for row in compact["next_calls"] for url in row["arguments"].get("urls", [])]
+    assert followed == [FILE2]
+    assert "truncated" not in compact
+    # Without a decision probability the lexical level is reported as such.
+    full["decision_api"] = {"used": False}
+    full["sections"] = [dict(section, intent_alignment={"level": "medium"})]
+    lexical = compact_research_response(full, {"query": "q"})
+    assert (lexical["findings"][0]["support"], lexical["findings"][0]["support_basis"]) == ("medium", "lexical")
+    assert lexical["check_before_citing"][0].startswith("Lexical matching only (partial_term_coverage)")
+    # table_preview: a single table may match on its own caption.
+    layout = {"layout_pages": [{"page": 3, "tables": [{"table_id": "p3-t1", "page": 3, "columns": ["a"],
+                                                      "caption_candidates": [{"text": "정시 다군"}],
+                                                      "rows": [["x"], ["y"]]}]}]}
+    assert table_preview(layout, [3], ["정시"])[0]["rows"] == [["x"], ["y"]]
+    assert table_preview(layout, [4], ["정시"]) == []
+
+
+async def test_site_given_a_web_address_names_the_arguments_that_take_it(make_service):
+    service = make_service({})
+    with pytest.raises(ValueError, match=r"domains=\['ipsi\.univ\.ac\.kr'\].*root_url='https://ipsi\.univ\.ac\.kr/'"):
+        await service.research_web("2026학년도 정시 입시결과", site="ipsi.univ.ac.kr")
+    with pytest.raises(ValueError, match=r"^Unknown documentation site\.$"):
+        await service.research_web("2026학년도 정시 입시결과", site="no-such-profile")

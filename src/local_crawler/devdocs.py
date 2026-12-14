@@ -1007,6 +1007,15 @@ class DevDocs:
                 if site in {"web", "primary_sources", "met"}:
                     raise ValueError(f"'{site}' is a research_web discovery source, not a site profile; "
                                      f"use research_web(..., sources=['{site}']).")
+                try:
+                    host = urlsplit(site if "://" in site else f"https://{site}").hostname or ""
+                except ValueError:
+                    host = ""
+                if "." in host and " " not in site:
+                    # A web address passed as a profile id: say which argument takes it.
+                    raise ValueError(f"Unknown documentation site: site takes a registered profile id from "
+                                     f"map_docs(), not a web address. For {host} use domains=['{host}'] to "
+                                     f"narrow discovery, or root_url='https://{host}/' to read inside that site.")
                 raise ValueError("Unknown documentation site.")
         if not site and not root_url:
             raise ValueError("Specify site or root_url.")

@@ -1194,3 +1194,69 @@ async def test_stage3_section_preview_window_and_sole_section_preservation(tmp_p
     finally:
         await svc_drop.aclose()
 
+
+
+async def test_stage3_semantic_band_outranks_keyword_dense_passage(tmp_path):
+    # A short keyword-dense page scores high lexically; the reranker judges the table page
+    # far more relevant. The higher probability band decides the order, lexical score only
+    # breaks ties inside a band.
+    dense = "# 2026 정시 입결 총정리\n\n" + ("2026학년도 정시 입시결과 인문사회자율전공 70%컷 추정. " * 8)
+    table = ("# 모집단위별 결과\n\n| 모집단위 | 경쟁률 |\n|---|---|\n| 행정학과 | 5.50 |\n"
+             "| 사회학과 | 4.44 |\n| 인문사회자율전공 | 4.58 |\n")
+    pages = {
+        "https://blog.example.test/2026": {"title": "2026 정시 입결 총정리", "markdown": dense},
+        "https://ipsi.example.ac.kr/result": {"title": "2026학년도 정시모집 입시결과", "markdown": table},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        name = body["questions"][0]["name"]
+        answers = []
+        if name.startswith("cand_"):
+            answers = [{"type": "score", "name": q["name"], "score": 2.5, "confidence": 0.9} for q in body["questions"]]
+        elif name.startswith("doc_"):
+            for q in body["questions"]:
+                if q["name"].startswith("doc_choice_"):
+                    answers.append({"type": "choice", "name": q["name"], "choice": "same_sense_relevant", "confidence": 0.9})
+                else:
+                    answers.append({"type": "score", "name": q["name"], "score": 2.5, "confidence": 0.9})
+        else:
+            for p in body["input"][1]["content"][1]["data"]["passages"]:
+                prob = 0.95 if "행정학과" in p.get("text", p.get("preview", "")) else 0.53
+                answers.append({"type": "predicate", "name": f"sec_{p['index']}", "probability": prob})
+        return httpx.Response(200, json={"answers": answers})
+
+    svc = _make_service(tmp_path, pages, decision_transport=handler)
+    try:
+        res = await svc.research_web("2026학년도 정시 입시결과 인문사회자율전공", max_pages=2)
+        urls = [section["url"] for section in res["sections"]]
+        assert urls[0] == "https://ipsi.example.ac.kr/result"
+        first = res["sections"][0]
+        assert first["intent_alignment"]["decision_probability"] == pytest.approx(0.95)
+        # Lexical order alone would put the dense page first.
+        assert first["score"] < next(s["score"] for s in res["sections"] if s["url"].startswith("https://blog"))
+    finally:
+        await svc.aclose()
+
+
+def test_confident_near_zero_score_with_split_negative_choice_rejects_document():
+    from local_crawler.universal_research import _apply_document_decision
+
+    plan = build_query_plan("충북대 2026학년도 정시 입시결과")
+    page = {"content_kind": "article"}
+
+    def alignment():
+        return {"eligible": True, "level": "medium", "support_level": "moderate",
+                "reason": "positive_lexical_support", "score": 3.0}
+
+    # Observed shape: a 수시 result PDF for a 정시 query; split choice, near-zero confident score.
+    split = {"choice": "off_sense_homonym", "choice_confidence": 0.08, "score": 0.1,
+             "score_confidence": 0.9, "p_negative": 0.58}
+    rejected = _apply_document_decision(alignment(), split, page, plan)
+    assert rejected["eligible"] is False and rejected["reason"] == "decision_off_sense"
+    # A low score the model is unsure about stays a lexical decision.
+    unsure = dict(split, score_confidence=0.5)
+    assert _apply_document_decision(alignment(), unsure, page, plan)["eligible"] is True
+    # A relevant choice is never rejected by this rule.
+    relevant = dict(split, choice="same_sense_relevant", p_negative=0.5)
+    assert _apply_document_decision(alignment(), relevant, page, plan)["eligible"] is True

@@ -294,6 +294,10 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
     negative_block = (
         (is_negative_choice and (conf >= 0.65 or p_negative >= 0.72) and dscore <= 1.25)
         or (p_negative >= 0.80 and dscore <= 1.0)
+        # A confident near-zero relevance score with a negative-leaning choice (e.g. a 수시
+        # result notice for a 정시 query) is a rejection even when the choice is split.
+        or (is_negative_choice and p_negative >= 0.5 and dscore <= 0.5
+            and dec.get("score_confidence", 0.0) >= 0.8)
     )
     if negative_block and not (
         choice == "off_sense_homonym" and (_comparison_query(plan) or plan.clarity == "ambiguous_bare")
@@ -756,9 +760,13 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 key = (sec["url"], sec["char_range"][0], sec["char_range"][1])
                 if key in sec_probs:
                     sec["intent_alignment"]["decision_probability"] = round(sec_probs[key], 4)
+            # The semantic probability decides the order in 0.2-wide bands; lexical score only
+            # breaks ties inside a band, so a long keyword-dense passage cannot outrank the
+            # passage the reranker judged far more relevant.
             sections.sort(
                 key=lambda sec: (
                     -(1 if sec["intent_alignment"].get("decision_probability", 0.5) >= 0.35 else 0),
+                    -min(4, int(sec["intent_alignment"].get("decision_probability", 0.35) * 5)),
                     -(sec["intent_alignment"].get("decision_probability", 0.35) * 4.0 + sec["score"] * 0.5),
                 )
             )

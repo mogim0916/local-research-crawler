@@ -65,6 +65,8 @@
 - import 전후 본문·payload·취득 시각·FTS, 더 최신인 자료와 대상 밖 행의 보존을 확인한다.
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
 - 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.
+- 압축 응답의 PDF `findings[].tables`는 `service._finding_table_layouts`가 보관 원본으로 만든 `read_archive(view="tables")` 결과에서 고른다(문서3개·10쪽·10초, 실패 시 생략). 전체 응답·보관 본문에는 넣지 않는다. Decisions API가 켜지면 구간 순서는 확률 0.2 구간이 먼저 정하고 어휘 점수는 같은 구간 안에서만 쓴다.
+- 짧은 한글 질의어 뒤의 `모집`·`전형`(정시모집·논술전형)은 뜻을 유지하는 합성어로 보아 약한 접두 일치로 내리지 않는다(`query_intent._TRANSPARENT_HEADS`). 사회인·운동장처럼 뜻이 바뀌는 어미는 그대로 약한 일치다.
 - `research_web`의 `detail` 기본값은 도구 표면(MCP·REST·CLI)이 `compact`, Python API가 `full`이다. 서버 `_intent_mcp_callable`이 입력 모델 기본값을 MCP 서명에 반영한다. 전체 필드를 검사하는 테스트·스크립트는 `detail="full"`을 명시한다.
 - `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.

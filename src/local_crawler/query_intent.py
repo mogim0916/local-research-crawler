@@ -324,6 +324,20 @@ def _right_bounded_match(text, term, plan):
     return any(_compiled_right_pattern(pattern).search(text) for pattern in dict.fromkeys(patterns))
 
 
+# Head nouns that keep a short modifier's meaning: 정시모집/수시모집/논술전형 are about
+# 정시/수시/논술, unlike 사회인/운동장 where the ending changes the concept.
+_TRANSPARENT_HEADS = r"(?:모집|전형)"
+
+
+@lru_cache(maxsize=512)
+def _compiled_head_pattern(pattern):
+    return re.compile("(?:" + pattern + ")" + _TRANSPARENT_HEADS + _RIGHT_END)
+
+
+def _head_compound_match(text, term, plan):
+    return any(_compiled_head_pattern(_pattern(form)).search(text) for form in _forms(term, plan))
+
+
 def _weak_short_terms(text, terms, plan, *, normalized=False):
     """Short prefix-only matches keep recall but cannot certify topic support."""
     short = [term for term in terms if any(_SHORT_HANGUL.fullmatch(form) for form in _forms(term, plan))]
@@ -332,7 +346,7 @@ def _weak_short_terms(text, terms, plan, *, normalized=False):
     if not normalized:
         text = _normalized(text)
     weak = [term for term in short if _match_spans(text, term, plan, limit=1, normalized=True)
-            and not _right_bounded_match(text, term, plan)]
+            and not _right_bounded_match(text, term, plan) and not _head_compound_match(text, term, plan)]
     if not weak:
         return []
     # Exact compact multi-concept phrases (사회운동, 엘든링, 등운동) retain
