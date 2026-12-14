@@ -2,6 +2,23 @@
 
 갱신: **2026-12-14 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
+## 2026-12-14 도구 선택: 다른 웹 도구와 함께 연결돼도 이 크롤러가 골라지도록 (같은 브랜치, 기준 `73176ce`)
+
+- **요청:** Firecrawl 대신 이 크롤러가 선택되게 하고 main에 PR을 올린다.
+- **원인:** 23개 도구에 MCP 주석·제목·`_meta`가 없었다. 그래서 명세 기본값(`readOnlyHint` false, `destructiveHint` true)으로 모두 "파괴적일 수 있는 쓰기"로 보였다. 설명은 "무엇을 하는지"로 시작했고 인수 설명은 거의 없었다. Firecrawl MCP 3.43.1(npm 공개 패키지를 실행하지 않고 읽음)은 "Use this when…" 설명, 주석, 핵심 도구 `anthropic/alwaysLoad`를 쓴다.
+- **변경:** `server.TOOL_SURFACE`(도구별 제목·주석·`_meta`, 목록 순서 `_LISTED_FIRST`). 읽기 전용 14개(그중 보관함·설정만 읽는 4개는 `openWorldHint: false`), 보관함에 쓰는 9개는 추가형 쓰기. 핵심 8개 도구 설명 첫 문장과 `scrape_url`·`search_web`·`map_docs`·`crawl_docs`·`research_web`·`query_docs` 주요 인수 설명, 서버 instructions 첫 문단을 바꿨다. 동작·인수 이름·`TOOL_NAMES`(신원 digest)는 그대로다.
+- **검증:**
+  - 도구 선택 시험(임시 스크립트, 결과 미저장): Firecrawl 핵심 8개 도구와 함께 44개 요청(URL·질문·사이트·뉴스·학술·보관함·공공기록 38, Firecrawl 전용 기능 6)을 두 목록 순서로 `tool_choice=required` 실호출했다.
+    - 경합 76회 중 이 크롤러 선택: `gpt-6-luna` **56→71**(중간 74), `gpt-6.2-sol` **31→61**.
+    - Firecrawl 전용(화면 캡처·클릭·원본 HTML·다중 사이트 JSON)은 대부분 Firecrawl로 갔다. 이 크롤러로 온 것은 로컬 DOCX와 회사 연락처 읽기뿐이다.
+    - 한 번씩 실행한 수치라 2~3건 차이는 변동 범위다.
+  - 신규 회귀 1건(변경 전 실패 확인), 전체 pytest **5,100 pass / 122 skip**, Ruff, `smoke_transports.py`, `smoke_desktop.py` 통과.
+  - 이번 시험 API 사용은 보수 단가 가정으로 최대 약 $3.7(누적 최대 약 $4.6), 실제 청구액은 OpenAI 대시보드에서 확인.
+- **미검증·남은 일:**
+  - ChatGPT·Claude 실제 앱에서의 선택률과 확인 창 동작은 확인하지 못했다(OpenAI 문서 호스트가 이 세션에서 차단).
+  - 보관함 저장 도구는 정직하게 쓰기로 표시했으므로 ChatGPT가 확인을 물을 수 있다.
+  - JavaScript가 필요한 쪽은 렌더링이 기본으로 꺼져 있어 Firecrawl이 유리하다.
+
 ## 2026-12-14 범용화: 여러 분야에서 같은 성과 (같은 브랜치, 기준 `56a375f`)
 
 - **요청:** "범용 크롤러이니 여러 분야에서 같은 성과를" — 입시 사례로 만든 개선을 분야 공통 규칙으로 바꾸고 다른 분야에서도 확인했다.

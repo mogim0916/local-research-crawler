@@ -997,11 +997,22 @@ class CrawlerService:
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
         return page, response
 
-    async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
-                         ttl_hours: int = 24, pages: str | None = None) -> dict:
-        """Read a public article, web page or PDF; save full text locally with its source.
+    async def scrape_url(
+        self, url: Annotated[str, Field(description="Page or document URL to read (http or https).")],
+        mode: Annotated[Literal["auto", "static", "dynamic"], Field(description=(
+            "auto reads the HTML and retries a near-empty JavaScript shell once; static never renders; "
+            "dynamic renders JavaScript only when the operator enabled CRAWLER_BROWSER."))] = "auto",
+        ttl_hours: Annotated[int, Field(description="Reuse a saved copy younger than this many hours; 0 refetches.")] = 24,
+        pages: Annotated[str | None, Field(description="PDF page window such as '3' or '3-5'.")] = None,
+    ) -> dict:
+        """Use this when the user gives a URL and wants it read, summarized, quoted or mined.
 
-        Returns up to 60,000 characters. Use read_archive for further sections.
+        Works for web pages, articles and documents behind a URL (PDF, DOCX, EPUB, HWPX).
+        Returns Markdown up to 60,000 characters with the source URL, capture time and
+        SHA-256, and keeps a local copy so follow-ups reuse it through read_archive without
+        refetching; read_archive(view="tables") rebuilds ruled PDF tables. pages="3-5"
+        reads a PDF page window. Runs on the user's computer, honors robots.txt and needs
+        no API key or credits. Use read_archive for further sections.
         mode=dynamic renders JavaScript pages in headless Chromium and works only when the
         operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
         ttl_hours=0 refreshes the source.
@@ -1010,7 +1021,9 @@ class CrawlerService:
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
                              chapters: str | None = None) -> dict:
-        """Read PDF/DOCX/EPUB/HWPX from a public URL or inbox; preserve the original bytes.
+        """Use this to read a PDF, DOCX, EPUB or HWPX file by public URL, inbox name or local path.
+
+        Reads chosen pages or chapters and preserves the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         pages/chapters choose a window of at most 300 units. next_offset continues
@@ -1063,7 +1076,9 @@ class CrawlerService:
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",
                           limit: int = 8, fetch_body: bool = True) -> dict:
-        """Find current news articles using search and configured RSS; optionally archive bodies.
+        """Use this when the user wants recent news on a topic (today, this week or this month).
+
+        Searches news and configured RSS feeds; optionally archives article bodies.
 
         status and sources tell a failed engine apart from an empty result.
         """
@@ -1104,10 +1119,18 @@ class CrawlerService:
         return self.news_monitor.list_outlets(language, category)
 
     async def search_web(
-        self, query: str, limit: int = 10, domains: list[str] | None = None,
-        category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all",
+        self, query: Annotated[str, Field(description="Search terms in the user's language.")],
+        limit: Annotated[int, Field(description="Number of results, 1-20.")] = 10,
+        domains: Annotated[list[str] | None, Field(description=(
+            "Restrict results to these hosts, e.g. ['museum.go.kr']; sent to the engine as site: operators."))] = None,
+        category: Annotated[Literal["all", "university", "government", "news", "technology", "policy", "admissions"],
+                            Field(description="Optional preset of site: operators; all is unrestricted.")] = "all",
     ) -> dict:
-        """Find public-web candidates on any topic: games, culture, arts, history, technology or study.
+        """Use this to search the web and choose sources yourself: ranked title, URL and snippet.
+
+        Any topic: games, culture, arts, history, technology, study or current events.
+        domains restricts hosts (sent as site: operators). Read chosen results with
+        scrape_url, or use research_web to search and read the best pages in one call.
 
         Category presets are transparent starting points, not a complete index.
         domains optionally restricts result hosts (for example stanford.edu,
@@ -1132,7 +1155,13 @@ class CrawlerService:
         exclude_terms: list[str] | None = None, entity_type: QueryEntityType = "any",
         max_attachments: int = 2, detail: Literal["compact", "full"] = "full",
     ) -> dict:
-        """Find and read source passages for a general web question in one call.
+        """Use this when a question needs current or specific facts from the web, with sources.
+
+        One call searches, reads the best pages and returns the relevant passages, each
+        with URL, character range and SHA-256 for citation: facts, figures, dates, rules,
+        schedules, official notices, game or culture details. It follows a matching
+        notice's PDF/HWPX/DOCX attachments and shows PDF table rows under their own table
+        titles. Runs on the user's computer, honors robots.txt, needs no API key or credits.
 
         Use for games, fan wikis, subculture, film/music, arts, history, official
         guides, policies, admissions and other public-web topics. No catalogue
@@ -1783,10 +1812,21 @@ class CrawlerService:
         """Find source presets matching study interests, with evidence and tested access limitations."""
         return list_sources(topic, limit, offset)
 
-    async def map_docs(self, site: str | None = None, root_url: str | None = None,
-                       filter: str = "", limit: int = 100, offset: int = 0,
-                       ttl_hours: int = 24) -> dict:
-        """Map a public site's source URLs, or list optional institutional profiles.
+    async def map_docs(
+        self, site: Annotated[str | None, Field(description=SITE_PROFILE_DESCRIPTION)] = None,
+        root_url: Annotated[str | None, Field(description=(
+            "Website or path whose pages to list, e.g. https://docs.python.org/3/library/ (any public site)."))] = None,
+        filter: Annotated[str, Field(description=(
+            "Keep only pages whose URL, title or description contains these words, e.g. asyncio."))] = "",
+        limit: Annotated[int, Field(description="URLs per response, 1-500.")] = 100,
+        offset: Annotated[int, Field(description="Start index for the next page of URLs.")] = 0,
+        ttl_hours: Annotated[int, Field(description="Reuse a map younger than this many hours; 0 rebuilds it.")] = 24,
+    ) -> dict:
+        """Use this when the user wants a website's page list or a page located within one site.
+
+        Lists URLs under root_url from llms.txt, sitemaps and static links without
+        reading each page; works for any public site, not only documentation. site=
+        takes an optional registered profile id; with neither, lists those profiles.
 
         Registry verification is explicit; a custom root is not proof of officialness.
         Reads llms.txt/sitemaps and static links with robots and public-address guards.
@@ -1805,7 +1845,10 @@ class CrawlerService:
                          max_chars_per_section: int = 4000, ttl_hours: int = 24, *,
                          context: str | None = None, must_include: list[str] | None = None,
                          exclude_terms: list[str] | None = None, entity_type: QueryEntityType = "any") -> dict:
-        """Read relevant source sections within any public site's root_url or optional profile.
+        """Use this when a question is about one website: give root_url (or urls) and the question.
+
+        Finds and reads the relevant pages inside that site and returns the matching
+        sections (any public site or an optional registered profile).
 
         Works for wikis, games, culture, arts, history and institutional/docs pages.
         Supports HTML/Markdown/PDF/DOCX/EPUB/HWPX. Prefer signalled source Markdown.
@@ -1984,9 +2027,17 @@ class CrawlerService:
             result["truncated"] = True
         return result
 
-    async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
-                         max_depth: int = 2) -> dict:
-        """Collect a bounded subtree, honoring robots and a one-level sitemap index.
+    async def crawl_docs(
+        self, start_url: Annotated[str, Field(description="First page to read; links are followed from here.")],
+        url_prefix: Annotated[str, Field(description=(
+            "Follow only links under this URL prefix (same origin and path boundary); defaults to start_url."))] = "",
+        max_pages: Annotated[int, Field(description="Pages to read, 1-50.")] = 15,
+        max_depth: Annotated[int, Field(description="Link depth from start_url, 0-5.")] = 2,
+    ) -> dict:
+        """Use this to collect many pages under one site path at once (docs section, wiki, board).
+
+        Reads up to max_pages pages within url_prefix to max_depth, honoring robots and
+        a one-level sitemap index, and saves each page for read_archive.
 
         Returns source titles and excerpts; full text stays in the local archive.
         sitemap_discovery reports discovery errors/limits separately from saved pages.

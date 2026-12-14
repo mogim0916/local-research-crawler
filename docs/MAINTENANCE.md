@@ -70,6 +70,7 @@
 - 문서가 다루지 않는다는 진술(`query_polarity._KO_NON_COVERAGE`)에는 다루지·설명하지·언급하지·소개하지·수록되어 있지 않 같은 범위 동사만 넣는다. 분석하지·검토하지 않았다 같은 일반 사실 부정은 넣지 않는다.
 - Decisions API가 켜지면 `select_sections(semantic_rerank=True)`가 문서 지지 strong/moderate인 쪽의 첫 구간에 상대 하한 0.15를 준다. 어휘 점수가 높은 1위 쪽이 관련 2위 쪽을 재순위 전에 밀어내지 않게 하려는 것이며 끔 모드는 기존 하한 그대로다.
 - 압축 응답 표 미리보기(`research_compact.table_preview`)는 모든 표의 제목·행에 공통인 질의어로 표를 고르지 않고, 제목이 구별 질의어를 가장 많이 담은 표만 첫 행을 보인다. 구별할 수 없으면 모든 표의 질의어 행을 보인다. 첨부 단서(`attachments._ATTACHMENT_CUE`)는 한·영·중·일·독·불·서 표현을 쓴다.
+- MCP 도구 표시(`server.TOOL_SURFACE`)는 제목·주석·`_meta`를 함께 정한다. 도구를 더하거나 저장 동작을 바꾸면 여기와 `test_transports.py`의 기대값을 같이 고친다. 보관함에 쓰는 도구를 `readOnlyHint: true`로 표시하지 않는다(같은 URL 보관본 갱신 외에는 지우지 않으므로 `destructiveHint: false`). `TOOL_NAMES` 순서는 데스크톱 신원 digest에 들어가므로 바꾸지 않는다. 목록 순서는 `_LISTED_FIRST`로 정한다. 핵심 도구 설명의 첫 문장은 "Use this when…"으로 언제 쓰는지 말하고, 코드로 확인한 능력만 적는다.
 - `research_web`의 `detail` 기본값은 도구 표면(MCP·REST·CLI)이 `compact`, Python API가 `full`이다. 서버 `_intent_mcp_callable`이 입력 모델 기본값을 MCP 서명에 반영한다. 전체 필드를 검사하는 테스트·스크립트는 `detail="full"`을 명시한다.
 - `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.

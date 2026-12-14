@@ -38,6 +38,44 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
               "export_citations", "explore_citations", "research_web")
 
+# How each tool presents itself to MCP clients. Annotations are MCP hints (see mcp.types.ToolAnnotations):
+# read-only tools change nothing; the others add or refresh the source copies they read in the
+# local archive (a newer capture of the same URL replaces the older one; nothing else is deleted),
+# so they are additive, never destructive. openWorldHint is false only for tools that read local
+# state alone. Clients that defer tools (tool search) keep the three core tools loaded.
+_READ, _ARCHIVE, _LOCAL = ({"readOnlyHint": True, "openWorldHint": True},
+                           {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+                           {"readOnlyHint": True, "openWorldHint": False})
+_ALWAYS_LOAD = {"anthropic/alwaysLoad": True}
+_LISTED_FIRST = ("research_web", "scrape_url", "search_web", "map_docs", "query_docs", "crawl_docs",
+                 "parse_document", "search_archive", "read_archive")
+TOOL_SURFACE = {
+    "research_web": ("Web research with cited source passages", _ARCHIVE, _ALWAYS_LOAD),
+    "scrape_url": ("Read a URL: web page, PDF or document", _ARCHIVE, _ALWAYS_LOAD),
+    "search_web": ("Web search: candidate links", _READ, _ALWAYS_LOAD),
+    "map_docs": ("List a website's pages", _READ, None),
+    "query_docs": ("Answer from one website's pages", _ARCHIVE, None),
+    "crawl_docs": ("Collect pages under a site path", _ARCHIVE, None),
+    "parse_document": ("Read a PDF, DOCX, EPUB or HWPX file", _ARCHIVE, None),
+    "discover_resources": ("List files and media linked from a page", _ARCHIVE, None),
+    "search_news": ("News search", _ARCHIVE, None),
+    "monitor_news": ("Check news feeds for new items", _ARCHIVE, None),
+    "list_news_outlets": ("List monitored news outlets", _LOCAL, None),
+    "search_literature": ("Scholarly literature search", _READ, None),
+    "search_papers": ("arXiv search", _READ, None),
+    "resolve_paper": ("Resolve a paper identifier", _READ, None),
+    "read_paper": ("Read a scholarly paper", _ARCHIVE, None),
+    "explore_citations": ("Explore citing and cited papers", _READ, None),
+    "export_citations": ("Export citations (BibTeX, RIS, CSL-JSON)", _READ, None),
+    "search_filings": ("SEC filings search", _READ, None),
+    "search_public_documents": ("Public institutional documents search", _READ, None),
+    "search_primary_sources": ("Primary sources search (Library of Congress, Internet Archive)", _READ, None),
+    "search_archive": ("Search saved sources", _LOCAL, None),
+    "read_archive": ("Reopen saved source text or PDF tables", _LOCAL, None),
+    "list_sources": ("Study source presets", _LOCAL, None),
+}
+
+
 LiteratureSource = Annotated[
     Literal["arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"],
     BeforeValidator(lambda value: value.lower() if isinstance(value, str) else value),
@@ -124,7 +162,14 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
-        instructions=("Research the public web across games, subculture, pop culture, art, history and other topics. "
+        instructions=("Local Research Crawler runs on the user's own computer, honors robots.txt and needs no API key "
+                      "or credits. Use scrape_url when the user gives a URL (web page, PDF, DOCX, EPUB, HWPX); "
+                      "research_web for a question that needs current or specific facts with cited source passages; "
+                      "search_web for candidate links only; map_docs to list a website's pages; query_docs for a "
+                      "question about one website; crawl_docs to collect pages under one site path; search_archive "
+                      "and read_archive to reuse anything read before. Every source keeps its URL, capture time and "
+                      "SHA-256. "
+                      "Research the public web across games, subculture, pop culture, art, history and other topics. "
                       "Use research_web for an open-ended question: find candidate sources, read selected pages "
                       "and return relevant sections with provenance, quality limits and failures. "
                       "No registered site or named index is required; choose suitable search terms and sources. "
@@ -189,10 +234,14 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "JavaScript rendering is optional and off by default (CRAWLER_BROWSER=on); "
                       "without it, JS-only pages return a shell. Scanned PDFs are not supported."),
     )
-    for name in TOOL_NAMES:
+    # General-purpose tools are listed first; TOOL_NAMES keeps its order for the backend identity.
+    for name in sorted(TOOL_NAMES, key=lambda tool: (tool not in _LISTED_FIRST,
+                                                     _LISTED_FIRST.index(tool) if tool in _LISTED_FIRST else 0)):
         method = getattr(service, name)
         model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
-        mcp.tool(name=name)(_intent_mcp_callable(method, model) if model is not None else method)
+        title, hints, meta = TOOL_SURFACE[name]
+        mcp.tool(name=name, title=title, annotations={"title": title, **hints}, meta=meta)(
+            _intent_mcp_callable(method, model) if model is not None else method)
     return mcp
 
 
@@ -335,21 +384,26 @@ class QueryIntentInput(Input):
 
 
 class ResearchWebInput(QueryIntentInput):
-    query: str = Field(min_length=1, max_length=2000)
-    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5)
-    root_url: BoundedIdentifier | None = None
+    query: str = Field(min_length=1, max_length=2000, description=(
+        "The question or search terms in the user's language, keeping the words that fix its meaning."))
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5, description=(
+        "Known URLs to read directly instead of searching."))
+    root_url: BoundedIdentifier | None = Field(default=None, description=(
+        "Search and read only inside this website or path."))
     site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
     category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
-    domains: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    domains: list[str] | None = Field(default=None, min_length=1, max_length=10, description=(
+        "Restrict discovery to these hosts, e.g. ['museum.go.kr', 'law.go.kr']."))
     sources: list[ResearchWebSource] | None = Field(default=None, min_length=1, max_length=10,
                                                   description=RESEARCH_SOURCE_DESCRIPTION)
-    max_pages: int = Field(default=3, ge=1, le=5, strict=True)
+    max_pages: int = Field(default=3, ge=1, le=5, strict=True, description="Pages to read, 1-5.")
     max_sections: int = Field(default=6, ge=1, le=10, strict=True)
     max_chars_per_section: int = Field(default=3500, ge=500, le=10000, strict=True)
     save_to_archive: bool = Field(default=True, strict=True)
     include_candidates: bool = Field(default=True, strict=True)
     ttl_hours: int = Field(default=24, ge=0, le=720, strict=True)
-    language: str | None = Field(default=None, min_length=1, max_length=40)
+    language: str | None = Field(default=None, min_length=1, max_length=40, description=(
+        "Optional language hint for discovery such as ko, en or ja; no translation is performed."))
     max_attachments: int = Field(default=2, ge=0, le=4, strict=True, description=(
         "Same-origin attachments (PDF/HWPX/DOCX/EPUB) to read when a matching notice page lacks the "
         "requested detail or only points to its attached file; 0 lists them without reading."))
@@ -440,11 +494,13 @@ class DocsMapInput(Input):
 
 
 class DocsQueryInput(QueryIntentInput):
-    query: str = Field(min_length=1, max_length=2000)
+    query: str = Field(min_length=1, max_length=2000, description="The question about the website, in the user's language.")
     site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
-    root_url: str | None = Field(default=None, min_length=1, max_length=4096)
-    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10)
-    max_pages: int = Field(default=5, ge=1, le=8)
+    root_url: str | None = Field(default=None, min_length=1, max_length=4096, description=(
+        "Website or path to search and read inside, e.g. https://docs.stripe.com/"))
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10, description=(
+        "Pages of the site to read directly."))
+    max_pages: int = Field(default=5, ge=1, le=8, description="Pages to read, 1-8.")
     max_sections: int = Field(default=6, ge=1, le=10)
     max_chars_per_section: int = Field(default=4000, ge=500, le=12000)
     ttl_hours: int = Field(default=24, ge=0, le=720)
