@@ -32,6 +32,9 @@
 | 아이콘·앱 시작/종료·포트·세션·로그 | `desktop/`, `config.py`, `windows/setup.ps1` | `test_desktop_*.py`, `scripts/smoke_desktop.py`, `scripts/windows_icon_test.py` |
 | 개발 문서 탐색·구간·버전·원문 출처 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | `test_devdocs*.py`, `test_devdocs_integration.py`, `scripts/benchmark_devdocs.py` |
 | 기관 정책·한국 대학 입학·첨부 이동 | `devdocs.py`, `site_navigation.py`, `admissions.py`, `document_types.py` | `test_institutional_coverage.py`, `test_institutional_html.py`, `test_document_types.py` |
+| `research_web` 공지→첨부 따라가기·맥락 상속 | `attachments.py`, `universal_research.py`, `extraction.py`(`download_links`) | `test_research_attachments.py` |
+| `research_web` 기본 압축 응답(`detail`) | `research_compact.py`, `service.py`, `server.py`(도구 표면 기본값) | `test_research_attachments.py`, `test_research_web_interfaces.py`, `scripts/smoke_transports.py` |
+| PDF 표 구조 보기·암호화 PDF | `pdf_tables.py`, `documents.py`(`_open_encrypted_pdf`), `service.py`(`read_archive view`) | `test_pdf_tables.py`, `test_documents.py`, `tests/pdf_layout_factory.py` |
 | HWPX·Apple DocC·첨부 원본 | `hwpx.py`, `docc.py`, `documents.py`, `originals.py` | `test_hwpx.py`, `test_docc.py`, `test_attachment_headers.py`, `test_archive_bundle.py` |
 | PDF 쪽 창·EPUB 장·원본 재사용 | `documents.py`, `epub.py`, `zip_safety.py`, `originals.py`, `archive.py` | `test_longdoc_*.py`, `test_epub*.py`, `test_longdoc_service.py` |
 | HAL·인용 내보내기·참고문헌/피인용 | `hal.py`, `scholarly.py`, `citations_export.py`, `citation_graph.py`, `providers/openalex.py` | `test_hal*.py`, `test_citations_export.py`, `test_citation_graph.py`, `test_expansion_interfaces.py` |
@@ -62,6 +65,7 @@
 - import 전후 본문·payload·취득 시각·FTS, 더 최신인 자료와 대상 밖 행의 보존을 확인한다.
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
 - 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.
+- `research_web`의 `detail` 기본값은 도구 표면(MCP·REST·CLI)이 `compact`, Python API가 `full`이다. 서버 `_intent_mcp_callable`이 입력 모델 기본값을 MCP 서명에 반영한다. 전체 필드를 검사하는 테스트·스크립트는 `detail="full"`을 명시한다.
 - `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.
 - 비밀값을 로그·문서에 넣지 않고 인증·Origin·공개 주소·다운로드 보호를 검사 편의를 위해 해제하지 않는다.

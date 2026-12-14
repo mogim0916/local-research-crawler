@@ -1,6 +1,17 @@
 # 현재 상태
 
-갱신: **2026-12-10 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-14 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-14 AI 사용 평가 후속: 첨부 따라가기·PDF 표 구조·기본 응답 압축 (브랜치 `claude/upbeat-brahmagupta-9i20vg`, 기준 `51b3189`)
+
+- **요청:** 사용자가 전달한 AI 사용 평가(충북대 2026 정시 입시결과 공지에서 학과명이 첨부 PDF에만 있어 `no_aligned_candidates`, 모집요강 PDF의 표 소속 혼동·단국대 암호화 PDF 거절, 기본 응답의 진단 과다)를 개선 순서 '첨부 → 표 → 응답'대로 반영했다.
+- **변경:**
+  - **공지 → 첨부(`attachments.py`, `universal_research.py`, `extraction.py`):** 읽은 HTML 공지가 일부 질문어만 맞거나 `must_include`가 없거나 짧은 공지가 첨부만 가리키면 같은 origin/범위/`domains`의 PDF·HWPX·DOCX·EPUB 첨부(형식 미표기 게시판 다운로드 `download_links` 포함)를 `max_attachments`(기본2, 0–4)까지 같은 24요청·24MiB·60초 예산 안에서 읽는다. 링크 문구의 질문어 겹침 순으로 고르고 공지에 `attachments` 상태, 첨부에 `attachment_of`, 보관본에 `attachment_context`를 남긴다. 첨부 정렬은 공지 **제목** 낱말만 `context_inherited_from`으로 공개 상속하며 `must_include`·제외·부정 판정은 첨부 본문 자체로 한다. 다른 호스트·JS 첨부는 읽지 않고 안내한다. 기존 `resources` 계약은 바꾸지 않았다.
+  - **PDF(`pdf_tables.py`, `documents.py`, `service.py`):** 소유자 암호만 걸린(빈 사용자 암호) PDF를 열고 권한 표시를 `pdf_encryption`에 관찰값으로 기록한다. 열람 암호가 필요하면 `encrypted_password_required`. `read_archive(url, pages, view="tables")`(최대10쪽)는 보존 원본의 괘선·글자 원점으로 표별 제목 후보·머리행 추정·행·병합 셀(`↑` 표시, 값 채움 없음)과 `[table pN-tK]` 표시가 든 시각 순서 본문, `원본URL#page=N` 링크를 돌려준다. 보관 Markdown·offset·SHA는 그대로이며 `verified: false` 파생 보기다.
+  - **기본 응답(`research_compact.py`, `server.py`):** `detail`(`compact`|`full`) 추가. MCP·REST·CLI 기본은 `compact`(findings·check_before_citing·unread_attachments·next_calls·sources·counts), Python API·데스크톱 화면·패키지 자가검사는 `full`. 압축 보기는 전체 응답의 필드만 골라 쓰며 원문·범위·해시를 바꾸지 않는다.
+- **검증(Ubuntu Linux / Python 3.13.18, 임시 venv·합성 자료만):** 전체 pytest **5,069 pass / 122 skip (140.34초)**(기준 5,054 + 신규 15). 이 실행 뒤 바뀐 것은 `research_web` 설명문과 문서뿐이며 관련 인터페이스·전송·신규 검사 119건과 Ruff를 다시 통과했다. 신규 `test_research_attachments.py` 6건·`test_pdf_tables.py` 7건·암호화 2건 포함. Ruff(`src`, `tests`, `scripts/smoke_transports.py`), `node --check`, `smoke_transports.py`(STDIO·HTTP, 23도구, compact·full 모두) 및 `smoke_desktop.py` 통과. 오프라인 200질의 scale v2(`decisions-api=off`, 261회/1,044문서)는 기준과 동일(`346/508`, `64/292`, 무관 보관 79, 다중 공급자 8/8, 불변량 오류 0, 네트워크 0회)이다. 순서가 뒤섞인 합성 PDF에서 일반 텍스트가 `인문사회자율전공` 행을 `가군` 앞에 놓는 위험을 재현하고 표 보기가 `다군` 표에 귀속함을 확인했다.
+- **미검증·운영:** 실제 대학 사이트·실제 HWP 변환 PDF·Windows·원격 CI는 확인하지 않았다(합성 PDF는 CID 글꼴+ToUnicode·획선/채움 괘선만 사용). 운영 설치판·서버·DB·`.env`·터널은 변경하지 않았으며 새 인자는 서버 재시작과 ChatGPT Plugins Refresh 뒤에 원격에서 보인다.
+- **남은 일:** 실제 모집요강·입시결과 PDF로 표 복원 대조(괘선 없는 표, 표가 여러 쪽에 걸친 경우, 회전 쪽), 쪽 이미지 렌더링은 새 의존성(래스터라이저)이 필요해 보류, 첨부의 다른 하위 도메인(예: `ipsi.` ↔ `www.`) 허용 여부는 사용자 결정 대기, 상세 진단을 재검색 없이 조회하는 방법(새 도구는 도구 수 변경)도 보류.
 
 ## 2026-12-10 사이트·웹 UI·핵심 검색/보관함 경로 최적화 (브랜치 `perf/site-and-core-optimization-20261210`, 기준 `36d86a3`)
 

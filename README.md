@@ -96,10 +96,16 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 `sources`는 `web`/`primary_sources`/`met` 검색 공급자입니다. `site`에는 `map_docs()`가 나열한 프로필 ID만 사용합니다. Met 소장품은 `sources=["met"]`이며 `site="met"`이 아닙니다. `no_aligned_candidates`는 후보는 있었지만 의도 관문을 통과하지 못했다는 뜻입니다. `rejected_pages`와 검색 오류를 살펴보고, 맥락을 지운 검색으로 자동 재시도하지 마세요. 발견 후 거부된 문서는 새로 보관하지 않으며 직접 지정한 URL과 기존 보관 자료는 별도 취급합니다.
 
+**기본 응답(`detail="compact"`)** 은 먼저 `findings`(관련 구간 원문과 출처·문자 범위·SHA), `check_before_citing`(인용 전 확인할 한계), `unread_attachments`(아직 읽지 않은 첨부), `next_calls`(다음에 호출할 도구와 그대로 쓸 인수)를 보여 줍니다. 쪽별 품질·의도 진단·후보·발견 기록 같은 상세 진단은 같은 호출에 `detail="full"`을 주면 모두 받을 수 있습니다(보관 자료는 `ttl_hours` 안에서 재사용하지만 발견 검색은 다시 실행합니다). MCP·REST·CLI의 기본값은 `compact`이고, 저장소 안의 Python API(`CrawlerService.research_web`)와 데스크톱 화면은 기존 호환을 위해 `full`을 씁니다.
+
+**공지 → 첨부 따라가기.** 읽은 HTML 공지가 질문의 일부(대학·학년도·전형 등)만 맞고 학과명 같은 세부 항목이나 `must_include`가 본문에 없으면, 또는 짧은 공지가 첨부만 가리키면, 같은 출처(origin·`root_url`/`site` 범위·`domains` 안)의 문서 첨부(PDF/HWPX/DOCX/EPUB, 형식 미표기 게시판 다운로드 링크 포함)를 `max_attachments`(기본2, 0–4)까지 같은 요청·바이트·시간 예산 안에서 읽습니다. 첨부는 링크 문구가 질문어와 겹치는 순서로 고르고, 공지 페이지의 `attachments`에 읽음/범위 밖/한도/스크립트 링크/미지원 형식 상태를, 첨부 페이지에 `attachment_of`를 남깁니다. 첨부가 주제 맥락(대학·학년도 등)을 본문에 반복하지 않으면 공지 제목의 낱말만 `context_inherited_from`으로 공개해 물려받으며, `must_include`와 제외 판정은 항상 첨부 자체의 본문으로 합니다. 다른 호스트의 첨부·JS 버튼 첨부는 자동으로 읽지 않고 `next_calls`에 안내합니다. 저장된 첨부에는 `attachment_context`(연결 공지)가 함께 보관됩니다. 첨부가 최신·정확한 판본인지는 인증하지 않습니다.
+
 ```text
 python -m local_crawler research-web "게임 패치 조건" --domains leagueoflegends.com --max-pages 2
 python -m local_crawler research-web "Vincent van Gogh" --sources met --max-pages 1
 python -m local_crawler research-web "전시 기간" --urls https://example.org/exhibition/ --no-archive
+python -m local_crawler research-web "충북대 2026학년도 정시 입시결과" --urls https://www.example.ac.kr/board/view.do?id=1 --must-include 인문사회자율전공 --max-attachments 2
+python -m local_crawler read https://www.example.ac.kr/files/guide.pdf --pages 40-41 --view tables
 ```
 
 자료 경로는 일반 웹(`web`, 기본), 원전 후보(`primary_sources`: LoC/Internet Archive), Met 소장품(`met`, 명시 선택)입니다. Met은 현재 `v1.1/search`를 쓰고 원기록의 필드·JSON pointer를 보존합니다. 위키 HTML은 읽지만, 이 환경에서 robots가 차단한 Wikimedia 검색 API를 지원 경로로 노출하지 않습니다.
@@ -184,13 +190,17 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 
 하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 PDF·DOCX·EPUB·HWPX를 읽습니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
 
-입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·암호화 문서·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
+입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·열람 암호가 필요한 암호화 문서·암호화 HWPX·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
 
 NVIDIA와 어디가는 `metadata_only` 프로필로 본문을 자동 요청하지 않습니다. NVIDIA 이용조건의 자동 추출 제한과 어디가 robots 거절을 우회하지 않습니다. 약관 원문을 읽었다고 서비스 적용성·수집 허가가 확정되는 것은 아닙니다. 실제 표본·실패·원문 대조·현재 제약은 [기관 자료 검증 기록](docs/benchmarks/institutional-coverage-20261208.md)에 구별합니다. 운영 설치판과 서버 반영은 코드 패치와 별도입니다.
 
 HWPX 원본을 포함하는 공유 보관함은 이 형식을 아는 새 버전끼리 사용해야 합니다. 구버전 수신기의 확장자 검사와 호환되지 않으며, 혼합 버전 PC 간 동기화는 이번 패치에서 검증하지 않았습니다. 두 PC의 갱신과 운영 반영은 별도로 확인합니다.
 
 PDF는 총 3,000쪽·한 창 300쪽까지입니다. 300쪽 초과 문서를 범위 없이 읽으면 처음 1–300쪽과 `coverage.status="partial"`을 반환합니다. `scrape_url`·`read_paper`·`parse_document`의 `pages`, `parse_document`·`read_archive`의 `chapters`로 범위를 고릅니다. `read_archive`도 `pages`를 받으며 새 추출은 하지 않습니다. `pages`와 `chapters`는 상호배타이고, 보관함의 `field` 선택과도 함께 사용할 수 없습니다. 미추출 범위와 표시용 이어읽기 값은 [웹 앱 안내](docs/WEB_APP.md#긴-pdfepub과-이어-읽기)에서 구분합니다.
+
+**PDF 표 구조 보기.** `read_archive(url, pages="40-41", view="tables")`는 보존된 원본 PDF에서 선택한 쪽(최대10쪽)의 괘선(획선·얇은 채움 사각형)과 글자 위치를 다시 읽어 표마다 `caption_candidates`(표 바로 위 제목 후보), `columns`(머리행 추정, 다단 머리는 `상위 / 하위`), `rows`, `merged_cells`를 돌려줍니다. 병합 셀에 덮인 칸은 값을 채워 넣지 않고 `↑ 다군`처럼 위쪽 병합 셀을 표시합니다. 쪽마다 표 위치를 `[table p41-t1]`로 표시한 시각 순서 본문(`reading_order`)과 원문 쪽 링크(`page_views`, `원본URL#page=N`)를 함께 줍니다. 괘선 없는 표·회전 글자·스캔 쪽은 복원하지 않으며 결과는 `verified: false`인 파생 보기입니다. 보관된 Markdown·문자 위치·SHA는 바뀌지 않으니 표 값을 인용하기 전 원본 쪽과 대조하세요. 원본이 보관되지 않은 자료는 `original_unavailable`로 안내합니다.
+
+**암호화 PDF.** 소유자 암호만 걸려 어느 뷰어에서나 암호 없이 열리는 PDF는 빈 사용자 암호로 열어 추출하고, 선언된 권한 표시는 `pdf_encryption`에 관찰값으로 기록합니다(원본 바이트는 그대로 보존). 열람 암호가 필요한 PDF는 추측하지 않고 `encrypted_password_required`로 거절합니다.
 
 인용은 BibTeX·RIS·CSL-JSON으로 내보내며 항목별 `metadata_basis`와 미해결·모호성 판정을 확인합니다. 연도만 아는데 월·일을 만들지 않습니다. 인용 탐색은 OpenAlex 색인 한 단계이며 `reported_count`가 실제 반환 수와 다를 수 있습니다. 두 기능 모두 원문 서지의 독립 검증이나 망라적 인용 목록을 뜻하지 않습니다.
 

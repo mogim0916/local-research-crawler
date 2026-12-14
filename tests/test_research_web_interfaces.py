@@ -36,7 +36,7 @@ FULL_ARGS = {
     "max_sections": 4, "max_chars_per_section": 1500, "save_to_archive": False,
     "include_candidates": False, "ttl_hours": 0, "language": "ko",
     "context": "게임의 세계관과 신화", "must_include": ["엘든 링"], "exclude_terms": ["운동 기구"],
-    "entity_type": "game",
+    "entity_type": "game", "max_attachments": 1, "detail": "full",
 }
 
 
@@ -234,7 +234,7 @@ async def test_real_cached_reader_returns_exact_sections_over_rest_and_mcp(setti
                     "content_sha256": digest, "raw_sha256": digest, "anchors": {},
                     "version_label": {"kind": "unknown", "value": None, "alias": False}},
     })
-    args = {"query": "Elden Ring", "urls": [URL]}
+    args = {"query": "Elden Ring", "urls": [URL], "detail": "full"}
     try:
         with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
             response = client.post("/api/web/research", json=args, headers=AUTH)
@@ -249,7 +249,8 @@ async def test_real_cached_reader_returns_exact_sections_over_rest_and_mcp(setti
             result = await client.call_tool("research_web", args)
             assert tools["query_docs"].inputSchema["required"] == ["query"]
             assert tools["query_docs"].inputSchema["properties"]["entity_type"]["default"] == "any"
-            docs_result = await client.call_tool("query_docs", {**args, "root_url": "https://culture.example/"})
+            docs_args = {key: value for key, value in args.items() if key != "detail"}
+            docs_result = await client.call_tool("query_docs", {**docs_args, "root_url": "https://culture.example/"})
         for found in (rest_data, result.data, docs_result.data):
             if found is not docs_result.data:
                 assert found["content_trust"]
@@ -298,7 +299,7 @@ async def test_actual_unverified_excerpt_rest_and_mcp_preserves_fidelity_and_arc
     monkeypatch.setattr(service.archive, "save", forbidden_write)
     monkeypatch.setattr(service, "_save_capture", forbidden_write)
     monkeypatch.setattr(service.originals, "save", forbidden_write)
-    args = {"query": "Elden Ring", "urls": [URL], "save_to_archive": saved}
+    args = {"query": "Elden Ring", "urls": [URL], "save_to_archive": saved, "detail": "full"}
     try:
         with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
             response = client.post("/api/web/research", json=args, headers=AUTH)
@@ -376,12 +377,13 @@ def test_research_rest_keeps_auth_origin_and_request_size_boundaries(settings, m
     ([], {"urls": None, "root_url": None, "site": None, "category": "all", "domains": None, "sources": None,
           "max_pages": 3, "max_sections": 6, "max_chars_per_section": 3500, "save_to_archive": True,
           "include_candidates": True, "ttl_hours": 24, "language": None, "context": None,
-          "must_include": None, "exclude_terms": None, "entity_type": "any"}),
+          "must_include": None, "exclude_terms": None, "entity_type": "any", "max_attachments": 2,
+          "detail": "compact"}),
     (["--urls", URL, "--root-url", "https://culture.example/", "--category", "all", "--domains", "culture.example",
       "--sources", "web", "--max-pages", "2", "--max-sections", "4", "--max-chars-per-section", "1500",
       "--no-archive", "--no-candidates", "--ttl-hours", "0", "--language", "ko",
       "--context", "게임의 세계관과 신화", "--must-include", "엘든 링", "--exclude-terms", "운동 기구",
-      "--entity-type", "game"],
+      "--entity-type", "game", "--max-attachments", "1", "--detail", "full"],
      {key: value for key, value in FULL_ARGS.items() if key != "query"}),
     (["--site", "example"], {"site": "example"}),
     (["--sources", "primary_sources"], {"sources": ["primary_sources"]}),
@@ -762,7 +764,7 @@ async def test_actual_weak_excerpt_rest_mcp_and_ui_preserve_source_and_honest_co
     monkeypatch.setattr(service.archive, "save", forbidden_write)
     monkeypatch.setattr(service, "_save_capture", forbidden_write)
     monkeypatch.setattr(service.originals, "save", forbidden_write)
-    args = {"query": "사회 운동", "urls": list(sources), "save_to_archive": saved}
+    args = {"query": "사회 운동", "urls": list(sources), "save_to_archive": saved, "detail": "full"}
     try:
         with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
             assert client.post("/api/web/research", json=args).status_code == 401

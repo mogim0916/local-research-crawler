@@ -16,6 +16,8 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, ADMISSION_QUERY_ALIASES
+from .attachments import (attachment_candidates, follow_reason, rank_attachments, record_alignment,
+                          READABLE_TYPES)
 from .decision_rerank import HARD_REJECT_REASONS
 from .document_types import document_suffix
 from .query_intent import (build_query_plan, rank_web_candidates,
@@ -327,7 +329,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                        domains=None, sources=None, max_pages=3, max_sections=6,
                        max_chars_per_section=3500, save_to_archive=True,
                        include_candidates=True, ttl_hours=24, language=None,
-                       context=None, must_include=None, exclude_terms=None, entity_type="any"):
+                       context=None, must_include=None, exclude_terms=None, entity_type="any",
+                       max_attachments=2):
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
         raise ValueError("query must contain 1..2000 characters.")
     try:
@@ -336,7 +339,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         raise ValueError("query must be valid Unicode.") from exc
     for name, value, low, high in (("max_pages", max_pages, 1, 5), ("max_sections", max_sections, 1, 10),
                                   ("max_chars_per_section", max_chars_per_section, 500, 10000),
-                                  ("ttl_hours", ttl_hours, 0, 720)):
+                                  ("ttl_hours", ttl_hours, 0, 720), ("max_attachments", max_attachments, 0, 4)):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f"{name} must be an integer from {low} to {high}.")
     if type(save_to_archive) is not bool or type(include_candidates) is not bool:
@@ -419,14 +422,15 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     decisions_active = bool(reranker and getattr(reranker, "enabled", False))
     trace = reranker.new_trace() if decisions_active else None
 
-    async def read_candidate(row):
+    async def read_candidate(row, *, allowed=None, extra=None):
         url = row["url"]
         row["read_attempted"] = True
+        stage = "attachment" if extra else "read"
         policy = _policy(url, registry)
         if policy:
             failed.append({"url": url, "status": "metadata_only", "stage": "policy", "profile": policy["id"]})
-            return
-        allowed = scopes or [_origin(url)]
+            return "metadata_only"
+        allowed = allowed or scopes or [_origin(url)]
         try:
             page, state = await reader._page(url, allowed, entry, ttl_hours,
                 DocsBudget(budget, max_pages=min(6, max(1, MAX_REQUESTS - budget.calls))))
@@ -434,16 +438,65 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             code = _error(exc)
             if code in {"challenge", "login_required", "access_denied", "robots_disallowed", "robots_unavailable"}:
                 budget.stopped[urlsplit(url).hostname] = code
-            failed.append({"url": url, "status": code, "stage": "read",
-                **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
-                **({"error_code": str(exc).split(": ", 1)[0]}
-                   if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
-            return
+            message = str(exc)
+            detail = ({"error_code": "encrypted_password_required" if "password" in message.lower()
+                       else "encrypted_document_unsupported"} if "encrypted" in message.lower() else
+                      {"error_code": message.split(": ", 1)[0]}
+                      if message.startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})
+            failed.append({"url": url, "status": code, "stage": stage, **detail,
+                           **({"attachment_of": extra["attachment_of"]["url"]} if extra else {})})
+            return detail.get("error_code", code)
         if _sha(page["markdown"]) != page["devdocs"]["content_sha256"]:
             failed.append({"url": url, "status": "capture_hash_mismatch", "stage": "provenance"})
-            return
+            return "capture_hash_mismatch"
         row["fetched"] = True
-        records.append({"page": page, "requested_url": url, "cached": state == "cached"})
+        records.append({"page": page, "requested_url": url, "cached": state == "cached", **(extra or {})})
+        return "cached" if state == "cached" else "read"
+
+    attachment_rows = {}
+
+    async def follow_attachments():
+        """Read up to max_attachments literal attachments of partially matching notices."""
+        followed = 0
+        for record in list(records):
+            if record.get("attachment_of"):
+                continue
+            page = record["page"]
+            rows = attachment_candidates(page)
+            if not rows:
+                continue
+            attachment_rows[page["url"]] = rows
+            quick = await cpu(evaluate_document_alignment, page, plan)
+            reason = follow_reason(page, quick, rows, plan)
+            if reason is None:
+                for row in rows:
+                    row.setdefault("status", "not_followed")
+                continue
+            parent_base = page.get("final_url") or page["url"]
+            allowed = scopes or [_origin(parent_base)]
+            for row in rank_attachments(rows, plan):
+                if row.get("status"):
+                    continue
+                if row["type"] not in READABLE_TYPES:
+                    row["status"] = "unsupported_format"
+                    continue
+                if not (any(url_in_scope(row["url"], item) for item in allowed) and _host_allowed(row["url"], requested)):
+                    row["status"] = "not_followed_outside_scope"
+                    continue
+                known = next((item for item in records if row["url"] in {item["requested_url"], item["page"]["url"]}), None)
+                if known is not None:
+                    row["status"] = "read"
+                    continue
+                if followed >= max_attachments or budget.calls >= MAX_REQUESTS:
+                    row["status"] = "not_followed_attachment_limit"
+                    if "attachment_follow_limit" not in budget.limits:
+                        budget.limits.append("attachment_follow_limit")
+                    continue
+                followed += 1
+                row["follow_reason"] = reason
+                row["status"] = await read_candidate(row, allowed=allowed, extra={"attachment_of": {
+                    "url": page["url"], "title": str(page.get("title") or "")[:300], "label": row["label"],
+                    "follow_reason": reason}})
 
     try:
         async with asyncio.timeout(discovery_timeout):
@@ -543,6 +596,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 await read_candidate(row)
             if len(candidates) > attempts and attempts >= page_limit:
                 budget.limits.append("page_selection_limit")
+            await follow_attachments()
     except TimeoutError:
         budget.limits.append("total_timeout")
         for row in candidates:
@@ -559,7 +613,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             page = record["page"]
             captured_hash = _sha(page["markdown"])
             try:
-                alignment = await cpu(evaluate_document_alignment, page, plan)
+                alignment = await cpu(record_alignment, record, plan, evaluate_document_alignment)
             except TimeoutError:
                 budget.limits.append("total_timeout")
                 failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
@@ -578,9 +632,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
 
     for record, captured_hash, alignment in record_items:
         page = record["page"]
+        if record.get("attachment_of") and not page.get("attachment_context"):
+            page["attachment_context"] = {**record["attachment_of"], "observed_at": page.get("fetched_at"),
+                "note": "Linked from this notice page; edition, applicability and completeness are unverified."}
         if alignment is None:
             try:
-                alignment = await cpu(evaluate_document_alignment, page, plan)
+                alignment = await cpu(record_alignment, record, plan, evaluate_document_alignment)
             except TimeoutError:
                 budget.limits.append("total_timeout")
                 failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
@@ -588,7 +645,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if decisions_active:
             alignment = _apply_document_decision(alignment, doc_decisions.get(page["url"]), page, plan)
         should_save = save_to_archive and (alignment["eligible"]
-            and alignment.get("support_level") in {"strong", "moderate"} or direct is not None)
+            and alignment.get("support_level") in {"strong", "moderate"}
+            or direct is not None and not record.get("attachment_of"))
         if should_save and time.monotonic() >= deadline:
             budget.limits.append("total_timeout")
             failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_save"})
@@ -615,7 +673,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         merged_timed_out = False
         if _sha(page["markdown"]) != captured_hash:
             try:
-                alignment = await cpu(evaluate_document_alignment, page, plan)
+                alignment = await cpu(record_alignment, {**record, "page": page}, plan, evaluate_document_alignment)
                 if decisions_active:
                     alignment = _apply_document_decision(alignment, doc_decisions.get(page["url"]), page, plan)
             except TimeoutError:
@@ -640,9 +698,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if not merged_timed_out:
             precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
         if not alignment["eligible"]:
+            followed_urls = [row["url"] for row in attachment_rows.get(page["url"], [])
+                             if row.get("status") in {"read", "cached"}]
             rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
                 "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
-                "missing_terms": alignment["missing_terms"], "archive_saved": saved})
+                "missing_terms": alignment["missing_terms"], "archive_saved": saved,
+                **({"attachments_read": followed_urls} if followed_urls else {})})
         if not merged_timed_out:
             loaded.append(page)
         meta = page["devdocs"]
@@ -660,6 +721,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             "warnings": copy.deepcopy(page.get("warnings", [])), "intent_alignment": alignment}
         if saved:
             projected["read_archive_hint"] = {"url": page["url"], "offset": 0}
+        if record.get("attachment_of"):
+            projected["attachment_of"] = copy.deepcopy(record["attachment_of"])
+        if page["url"] in attachment_rows:
+            projected["attachments"] = copy.deepcopy(attachment_rows[page["url"]])
         if merged_timed_out:
             projected["merged_alignment_timed_out"] = True
         for key in ("full_text", "coverage", "admissions_context", "structured_metadata", "structured_record", "source_kind_hint"):
@@ -765,13 +830,19 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             unverified.append(excerpt)
     diagnostics = intent_diagnostics(plan, candidates, alignments)
     unread = sum(not row.get("read_attempted", False) for row in candidates)
+    unread_attachments = [{"url": row["url"], "label": row["label"], "type": row["type"],
+                           "status": row.get("status", "not_followed"), "attachment_of": parent}
+                          for parent, rows in attachment_rows.items() for row in rows
+                          if row.get("url") and row.get("status") not in {"read", "cached"}]
     handoff = diagnostics["caller_handoff"]
     weak_observed = any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
     if weak_observed:
         handoff["reasons"].append("weak_eligible_source")
     handoff.update(unread_candidates_count=unread, unverified_excerpts_count=len(unverified),
+        unread_attachments_count=len(unread_attachments),
         suggested_next_tools=list(dict.fromkeys([
             *(["scrape_url", "research_web"] if unread or excerpt_candidates or weak_observed else []),
+            *(["research_web"] if unread_attachments else []),
             *(["map_docs", "query_docs"] if scope_args else []),
             *(["read_archive"] if any(page["archive_saved"] for page in pages) else [])])))
     if needs_refinement:
@@ -828,7 +899,9 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
         "limits": {"max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES,
             "unverified_excerpts_total": len(excerpt_candidates),
-            "candidate_reads": attempts,
+            "candidate_reads": attempts, "max_attachments": max_attachments,
+            "attachments_read": sum(bool(record.get("attachment_of")) for record in records),
+            "unread_attachments_total": len(unread_attachments),
             "pages_read": len(records), "pages_accepted": len(accepted_pages),
             "max_download_bytes": DOWNLOAD_BYTES, "downloaded_bytes": budget.received,
             "download_charge_bytes": budget.charged, "logical_fetch_calls": budget.calls,

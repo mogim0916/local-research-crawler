@@ -1540,7 +1540,8 @@ class DevDocs:
                         loaded.append(page)
                     except Exception as exc:
                         page_rows.append({"url": url, "status": _error(exc),
-                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
+                                          **({"error_code": "encrypted_password_required" if "password" in str(exc).lower()
+                                              else "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
                                           **({"error_code": str(exc).split(": ", 1)[0]}
                                              if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
                 if not candidates:

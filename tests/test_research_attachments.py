@@ -1,0 +1,192 @@
+"""research_web follows literal notice attachments within the same bounded budget."""
+import hashlib
+import json
+
+import pytest
+
+from local_crawler.config import Settings
+from local_crawler.network import FetchResult
+from local_crawler.service import CrawlerService
+
+from pdf_layout_factory import make_layout_pdf, ruled_table
+
+NOTICE = "https://www.univ.ac.kr/board/view.do?id=7"
+FILE = "https://www.univ.ac.kr/cmm/fms/FileDown.do?atchFileId=F7&fileSn=0"
+FILE2 = "https://www.univ.ac.kr/files/2026-jungsi-guide.pdf"
+OTHER_HOST = "https://files.example.org/2026.pdf"
+
+
+class Fetcher:
+    def __init__(self, routes):
+        self.routes, self.calls = routes, []
+
+    async def fetch(self, url, **options):
+        self.calls.append(url)
+        value = self.routes[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    async def aclose(self):
+        pass
+
+
+def html(url, body):
+    raw = f"<html><head><title>입시결과 공지</title></head><body><main>{body}</main></body></html>".encode()
+    return FetchResult(url, raw, "text/html; charset=utf-8", 200, {}, len(raw), len(raw))
+
+
+def pdf(url, data, filename="result.pdf"):
+    headers = {"content-disposition": f'attachment; filename="{filename}"'}
+    return FetchResult(url, data, "application/octet-stream", 200, headers, len(data), len(data))
+
+
+NOTICE_BODY = ("<h1>2026학년도 정시모집 입시결과 안내</h1>"
+               "<p>충북대학교 2026학년도 정시모집 입시결과를 첨부파일과 같이 안내합니다.</p>"
+               "<ul><li><a href='/cmm/fms/FileDown.do?atchFileId=F7&amp;fileSn=0'>2026학년도 정시 입시결과.pdf</a></li>"
+               "<li><a href='/files/2026-jungsi-guide.pdf'>정시 안내 책자</a></li>"
+               "<li><a href='https://files.example.org/2026.pdf'>외부 사본.pdf</a></li>"
+               "<li><a href='#' onclick=\"fnDown('9')\">개인정보 동의서.hwpx</a></li></ul>")
+
+
+def result_pdf():
+    ops = [("text", 50, 800, "2026학년도 정시모집 입시결과", 14), ("text", 50, 775, "다군", 11)]
+    ops += ruled_table(50, 765, [150, 60, 60], [["모집단위", "모집인원", "경쟁률"],
+                                               ["인문사회자율전공", "30", "4.21"], ["경영학부", "40", "5.01"]])
+    return make_layout_pdf([ops])
+
+
+@pytest.fixture
+def make_service(tmp_path):
+    def make(routes):
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        return CrawlerService(Settings(db_path=folder / "isolated.db", document_root=folder / "inbox", app_mcp="off",
+                                       bearer_token="attachment-test-token-" + "x" * 20),
+                              fetcher=Fetcher(routes), allow_local_files=False)
+    return make
+
+
+async def test_notice_missing_department_follows_same_origin_attachment(make_service):
+    data = result_pdf()
+    service = make_service({NOTICE: html(NOTICE, NOTICE_BODY), FILE: pdf(FILE, data), FILE2: pdf(FILE2, data)})
+    result = await service.research_web("충북대 2026학년도 정시 입시결과", urls=[NOTICE],
+                                        must_include=["인문사회자율전공"], detail="full")
+    notice = next(page for page in result["pages"] if page["url"] == NOTICE)
+    attachment = next(page for page in result["pages"] if page["url"] == FILE)
+    assert notice["intent_alignment"]["reason"] == "missing_must_include"
+    assert attachment["attachment_of"]["url"] == NOTICE
+    assert attachment["attachment_of"]["follow_reason"] == "notice_missing_must_include"
+    assert attachment["intent_alignment"]["eligible"]
+    assert result["status"] in {"ok", "partial"}
+    assert any("인문사회자율전공" in section["text"] and section["url"] == FILE for section in result["sections"])
+    rows = {row["label"]: row for row in notice["attachments"]}
+    # The label naming the query terms is read first; one more same-origin PDF fits the default limit.
+    assert rows["2026학년도 정시 입시결과.pdf"]["status"] == "read"
+    assert rows["외부 사본.pdf"]["status"] == "not_followed_outside_scope"
+    assert rows["개인정보 동의서.hwpx"]["status"] == "script_link_unresolved"
+    assert OTHER_HOST not in service.fetcher.calls
+    rejected = next(row for row in result["rejected_pages"] if row["url"] == NOTICE)
+    assert FILE in rejected["attachments_read"]
+    # The attachment is archived with its provenance; the notice context is stored, not merged into text.
+    saved = service.archive.get(FILE, 3600)
+    assert saved["attachment_context"]["url"] == NOTICE
+    assert saved["original"]["sha256"] == hashlib.sha256(data).hexdigest()
+    assert "인문사회자율전공" in saved["markdown"]
+    assert result["limits"]["attachments_read"] >= 1
+    handoff = result["intent_diagnostics"]["caller_handoff"]
+    assert handoff["unread_attachments_count"] == 1
+
+
+async def test_attachment_limit_zero_disables_follow_and_reports_unread(make_service):
+    service = make_service({NOTICE: html(NOTICE, NOTICE_BODY)})
+    result = await service.research_web("충북대 2026학년도 정시 입시결과", urls=[NOTICE],
+                                        must_include=["인문사회자율전공"], max_attachments=0, detail="full")
+    assert service.fetcher.calls == [NOTICE]
+    notice = result["pages"][0]
+    assert {row["status"] for row in notice["attachments"] if row["url"]} >= {"not_followed_attachment_limit"}
+    assert "attachment_follow_limit" in result["limits"]["limits_reached"]
+
+
+async def test_fully_matching_long_notice_does_not_read_attachments(make_service):
+    body = ("<h1>2026학년도 정시 입시결과</h1>" + "<p>충북대 2026학년도 정시 입시결과 인문사회자율전공 경쟁률은 4.21입니다.</p>" * 40
+            + "<a href='/files/2026-jungsi-guide.pdf'>안내.pdf</a>")
+    service = make_service({NOTICE: html(NOTICE, body)})
+    result = await service.research_web("충북대 2026학년도 정시 입시결과 인문사회자율전공", urls=[NOTICE], detail="full")
+    assert service.fetcher.calls == [NOTICE]
+    assert result["pages"][0]["attachments"][0]["status"] == "not_followed"
+
+
+async def test_attachment_inherits_notice_title_context_but_not_essential_terms(make_service):
+    ops = [("text", 50, 800, "모집단위별 결과", 12)]
+    ops += ruled_table(50, 780, [150, 60], [["모집단위", "경쟁률"], ["인문사회자율전공", "4.21"]])
+    data = make_layout_pdf([ops])
+    service = make_service({NOTICE: html(NOTICE, NOTICE_BODY), FILE: pdf(FILE, data), FILE2: pdf(FILE2, data)})
+    result = await service.research_web("충북대 2026학년도 정시 입시결과 인문사회자율전공 경쟁률", urls=[NOTICE],
+                                        detail="full")
+    attachment = next(page for page in result["pages"] if page["url"] == FILE)
+    inherited = attachment["intent_alignment"].get("context_inherited_from")
+    assert inherited and inherited["url"] == NOTICE and "2026학년도" in inherited["inherited_terms"]
+    assert "충북대" not in inherited["inherited_terms"]  # title context only, never the notice body
+    # must_include remains an attachment-body requirement.
+    service = make_service({NOTICE: html(NOTICE, NOTICE_BODY), FILE: pdf(FILE, data), FILE2: pdf(FILE2, data)})
+    result = await service.research_web("충북대 2026학년도 정시 입시결과", urls=[NOTICE],
+                                        must_include=["2026학년도"], detail="full")
+    attachment = next(page for page in result["pages"] if page["url"] == FILE)
+    assert not attachment["intent_alignment"]["eligible"]
+    assert attachment["intent_alignment"]["reason"] == "missing_must_include"
+
+
+async def test_compact_default_puts_findings_unread_attachments_and_next_calls_first(make_service, tmp_path):
+    from fastmcp import Client
+    from fastapi.testclient import TestClient
+
+    from local_crawler import server
+
+    data = result_pdf()
+    routes = {NOTICE: html(NOTICE, NOTICE_BODY), FILE: pdf(FILE, data), FILE2: pdf(FILE2, data)}
+    service = make_service(routes)
+    args = {"query": "충북대 2026학년도 정시 입시결과", "urls": [NOTICE], "must_include": ["인문사회자율전공"],
+            "max_attachments": 1}
+    async with Client(server.build_mcp(service)) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+        schema = tools["research_web"].inputSchema["properties"]
+        assert schema["detail"]["default"] == "compact" and schema["max_attachments"]["default"] == 2
+        compact = (await client.call_tool("research_web", args)).data
+    full = await service.research_web(**args, detail="full")
+    assert compact["detail"] == "compact"
+    assert not {"intent_diagnostics", "pages", "discovery", "candidates"} & set(compact)
+    finding = next(row for row in compact["findings"] if "인문사회자율전공" in row["text"])
+    assert finding["source"]["url"] == FILE and finding["source"]["attachment_of"] == NOTICE
+    assert finding["pdf_pages"] == [1]
+    section = next(row for row in full["sections"] if row["url"] == FILE)
+    assert finding["text"] == section["text"] and finding["source"]["char_range"] == section["char_range"]
+    assert any("table" in note.lower() for note in compact["check_before_citing"])
+    tables = [row for row in compact["next_calls"] if row["arguments"].get("view") == "tables"]
+    assert tables == [{"tool": "read_archive", "arguments": {"url": FILE, "pages": "1", "view": "tables"},
+                       "why": tables[0]["why"]}]
+    # The suggested call runs as given and separates the table under its caption.
+    view = service.read_archive(**tables[0]["arguments"])
+    table = view["layout_pages"][0]["tables"][0]
+    assert table["caption_candidates"][0]["text"] == "다군" and table["rows"][0][0] == "인문사회자율전공"
+    unread = {row["url"] for row in compact["unread_attachments"] if row["url"]}
+    assert FILE2 in unread and OTHER_HOST in unread
+    follow = [row for row in compact["next_calls"] if row["tool"] == "research_web"]
+    assert {"query": args["query"], "must_include": ["인문사회자율전공"], "urls": [FILE2]} in [row["arguments"] for row in follow]
+    assert len(json.dumps(compact, ensure_ascii=False).encode()) < len(json.dumps(full, ensure_ascii=False).encode()) / 2
+    with TestClient(server.create_http_app(service.settings, service), base_url="http://localhost") as http:
+        token = service.settings.bearer_token
+        response = http.post("/api/web/research", json=args, headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200 and response.json()["detail"] == "compact"
+
+
+def test_formatless_board_download_links_are_listed_apart_from_typed_resources():
+    from local_crawler.extraction import extract_html_page
+
+    body = ("<p>" + "입시결과를 첨부와 같이 안내합니다. " * 20 + "</p>"
+            "<a href='/cmm/fms/FileDown.do?atchFileId=F1&amp;fileSn=0'>첨부파일 다운로드</a>"
+            "<a href='https://other.example.org/download?id=1'>외부 다운로드</a>"
+            "<a href='/board/list.do'>목록</a>")
+    page = extract_html_page(html(NOTICE, body).content, NOTICE)
+    assert page["resources"] == []
+    assert page["download_links"] == [{"url": FILE.replace("F7", "F1"), "label": "첨부파일 다운로드",
+                                       "format_hint": None, "format_verified": False, "downloaded": False}]

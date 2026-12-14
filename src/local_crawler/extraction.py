@@ -40,6 +40,8 @@ from .wiki_extract import select_wiki_content
 MAX_RESOURCES = 200
 MAX_IMAGES = 100
 MAX_LINKS = 1000
+# Board attachment endpoints that name no file format (format is unverified).
+_DOWNLOAD_ENDPOINT = re.compile(r"file_?down|down_?file|download|atch_?file|attach_?file|filedownload", re.I)
 _SEP_FIGURE_ALT_LIMIT = 4096
 _SPACE = re.compile(r"\s+")
 _TEX = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|(?<![\\\w])\$[^\n$]{1,2000}\$(?!\w)", re.S)
@@ -933,6 +935,32 @@ def _authored_form(node, total_text_length: int) -> bool:
     return length >= 80 and length >= .6 * total_text_length
 
 
+def _download_endpoint(target: str, base: str) -> bool:
+    """A same-host literal download endpoint such as FileDown.do?atchFileId=..."""
+    parts, source = urlsplit(target), urlsplit(base)
+    host, origin = (parts.hostname or "").casefold(), (source.hostname or "").casefold()
+    if not host or not (host == origin or host.endswith("." + origin) or origin.endswith("." + host)):
+        return False
+    return bool(_DOWNLOAD_ENDPOINT.search(parts.path + "?" + parts.query))
+
+
+def _download_links(resource_root, url: str, resources: list[dict]) -> list[dict]:
+    """Format-less same-host download endpoints, kept apart from typed resources."""
+    typed = {row["url"] for row in resources}
+    found = []
+    for anchor in resource_root.xpath(".//a[@href]"):
+        resolved = _absolute_url(anchor.get("href", ""), url)
+        if (not resolved or resolved in typed or any(row["url"] == resolved for row in found)
+                or not _download_endpoint(resolved, url)):
+            continue
+        label = _text(anchor) or anchor.get("title", "")
+        found.append({"url": resolved, "label": label[:500], "format_hint": None, "format_verified": False,
+                      "downloaded": False})
+        if len(found) >= 50:
+            break
+    return found
+
+
 def _links_and_resources(root, resource_root, url: str, adapter: str):
     links = []
     for anchor in root.xpath(".//a[@href]"):
@@ -1537,6 +1565,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         sep_figures=sep_figures,
     )
     links, resources, resource_count = _links_and_resources(root, resource_root, url, adapter)
+    download_links = _download_links(resource_root, url, resources)
     from .site_navigation import embedded_documents
     for embedded in embedded_documents(raw, url):
         if embedded["url"] not in links and len(links) < MAX_LINKS:
@@ -1728,6 +1757,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         "links": links, "resources": resources, "resource_count": resource_count,
         "resources_truncated": resource_count > MAX_RESOURCES,
         **({"unresolved_resources": unresolved_resources} if unresolved_resources else {}),
+        **({"download_links": download_links} if download_links else {}),
         "images": images, "image_count": image_count, "images_truncated": image_count > MAX_IMAGES,
         "quality": {"method": "heuristic", "status": "needs_review" if scholarly_landing or short or math_count or image_count or preserved_tables
                     or source_dates["publication_date_ambiguous"] or source_dates["updated_date_ambiguous"]

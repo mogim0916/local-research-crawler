@@ -90,9 +90,14 @@ def _intent_mcp_callable(method, model):
     annotations on this local wrapper first, without modifying the service or
     the dependency. Use the REST field constraints for the same strict bounds.
     """
+    # A tool-surface default may differ from the in-process default (research_web
+    # detail is compact for MCP/REST/CLI and full for embedded evaluation code).
+    surface_defaults = {name: field.get_default() for name, field in model.model_fields.items()
+                        if name == "detail"}
+
     @wraps(method)
     async def call(**arguments):
-        return await method(**arguments)
+        return await method(**{**surface_defaults, **arguments})
 
     call.__annotations__ = get_type_hints(method, include_extras=True)
     for name, field in model.model_fields.items():
@@ -101,6 +106,11 @@ def _intent_mcp_callable(method, model):
             if field.description:
                 annotation = Annotated[annotation, Field(description=field.description)]
             call.__annotations__[name] = annotation
+    if surface_defaults:
+        signature = inspect.signature(method)
+        call.__signature__ = signature.replace(parameters=[
+            parameter.replace(default=surface_defaults.get(name, parameter.default))
+            for name, parameter in signature.parameters.items()])
     return call
 
 
@@ -139,7 +149,10 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "and search_web when only candidate search metadata is needed. "
                       "Use search_archive/read_archive to reuse saved evidence. "
                       "For questions requiring scholarly evidence, use search_literature across scholarly indexes. "
-                      "Literature results are compact by default (detail=\"full\" returns everything). "
+                      "Literature and research_web results are compact by default (detail=\"full\" returns "
+                      "every diagnostic field). research_web reads same-origin attachments of a matching notice "
+                      "that lacks the requested detail; follow next_calls for unread attachments. "
+                      "read_archive view=\"tables\" with pages reconstructs ruled PDF tables from the saved original. "
                       "For Korean scholarly topics, run two separate search_literature calls, one with Korean "
                       "search terms and one with their English translation. Synthesize both result sets. "
                       "Without a KCI API key, coverage of Korean journals is limited. "
@@ -337,6 +350,12 @@ class ResearchWebInput(QueryIntentInput):
     include_candidates: bool = Field(default=True, strict=True)
     ttl_hours: int = Field(default=24, ge=0, le=720, strict=True)
     language: str | None = Field(default=None, min_length=1, max_length=40)
+    max_attachments: int = Field(default=2, ge=0, le=4, strict=True, description=(
+        "Same-origin attachments (PDF/HWPX/DOCX/EPUB) to read when a matching notice page lacks the "
+        "requested detail or only points to its attached file; 0 lists them without reading."))
+    detail: Literal["compact", "full"] = Field(default="compact", description=(
+        "compact (default): findings with sources, checks before citing, unread attachments and next calls "
+        "with arguments. full: every diagnostic field (per-page quality, intent diagnostics, candidates)."))
 
     @model_validator(mode="after")
     def validate_scope(self):
@@ -398,11 +417,16 @@ class ReadInput(WindowInput):
     offset: int = Field(default=0, ge=0)
     max_chars: int = Field(default=12000, ge=100, le=40000)
     field: str | None = Field(default=None, max_length=4096)
+    view: Literal["text", "tables"] = Field(default="text", description=(
+        "text: saved Markdown. tables: with pages (at most 10), rebuild ruled PDF tables (caption "
+        "candidates, columns, rows, merged cells) and reading-order text from the preserved original."))
 
     @model_validator(mode="after")
     def validate_field_window(self):
         if self.field is not None and (self.pages is not None or self.chapters is not None):
             raise ValueError("field cannot be combined with pages or chapters")
+        if self.view == "tables" and (self.pages is None or self.field is not None or self.chapters is not None):
+            raise ValueError("view='tables' requires pages and excludes field and chapters")
         return self
 
 
@@ -664,6 +688,8 @@ def main() -> None:
     research_web.add_argument("--must-include", nargs="+")
     research_web.add_argument("--exclude-terms", nargs="+")
     research_web.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
+    research_web.add_argument("--max-attachments", type=int, default=2)
+    research_web.add_argument("--detail", choices=("compact", "full"), default="compact")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")
@@ -715,6 +741,8 @@ def main() -> None:
     read_window.add_argument("--field", help="Stored field or JSON Pointer; empty string selects the whole object")
     read_window.add_argument("--pages", help="Archived PDF page window")
     read_window.add_argument("--chapters", help="Archived EPUB chapter window")
+    read.add_argument("--view", choices=("text", "tables"), default="text",
+                      help="tables: rebuild ruled PDF tables for --pages from the saved original")
     crawl = commands.add_parser("crawl")
     crawl.add_argument("start_url")
     crawl.add_argument("--url-prefix", default="")
