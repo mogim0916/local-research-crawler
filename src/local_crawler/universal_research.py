@@ -744,7 +744,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         chosen = await cpu(reader.select_sections, loaded, query, max_sections=section_fetch_limit,
             max_chars_per_section=max_chars_per_section, plan=plan,
             admission_alias=bool((entry or {}).get("kind") == "admissions" and "모집요강" in plan.core_terms),
-            precomputed_alignments=precomputed, deadline=deadline)
+            precomputed_alignments=precomputed, deadline=deadline, semantic_rerank=decisions_active)
     except TimeoutError:
         budget.limits.append("total_timeout")
         chosen = {"sections": [], "continue": None, "warnings": ["total_timeout"]}

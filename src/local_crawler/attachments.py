@@ -21,7 +21,11 @@ SHORT_NOTICE_CHARS = 1500
 _HARD_REASONS = {"excluded_by_intent", "topical_denial_conflict", "missing_must_include"}
 _SOFT_REASONS = {"partial_term_only", "metadata_only_match", "unverified_bare_context"}
 _LEVEL_RANK = {"mismatch": 0, "weak": 1, "medium": 2, "strong": 3}
-_ATTACHMENT_CUE = re.compile(r"첨부|붙임|별첨|attach", re.I)
+# "The details are in the attached/downloadable file" in the languages a notice is often in.
+_ATTACHMENT_CUE = re.compile(
+    r"첨부|붙임|별첨|내려받|다운로드|attach|download|appendix|annex|enclos|supplementa|"
+    r"添付|附件|附檔|下载|下載|ダウンロード|anhang|herunterlad|pièce jointe|télécharg|adjunt|descarg",
+    re.I)
 
 
 def _fold(value: str) -> str:

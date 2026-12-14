@@ -63,9 +63,25 @@ def _page_ranges(numbers: list[int], window: int = 10) -> list[str]:
 
 
 def _query_terms(full: dict) -> list[str]:
+    """Query terms and adjacent-term phrases; a phrase keeps a one-letter label ("group b")."""
     plan = full.get("intent_diagnostics", {}).get("query_plan") or {}
-    terms = [*plan.get("must_include", []), *plan.get("core_terms", [])]
+    terms = [*plan.get("must_include", []), *plan.get("core_terms", []), *plan.get("core_phrases", [])]
     return [term for term in dict.fromkeys(str(term).strip() for term in terms) if len(term) >= 2]
+
+
+def _term_pattern(term: str) -> re.Pattern:
+    # Case-insensitive; Latin letters and digits need a word edge (rank is not in Frankfurt,
+    # 2026 is not in 20261) and may take a plural s; Hangul matches inside compounds
+    # (청년 in 청년가구); spaces in a phrase may be absent or doubled.
+    parts = [re.escape(part) for part in term.casefold().split()]
+    body = r"[\s\-_·]*".join(parts)
+    head = r"(?<![0-9a-z])" if re.match(r"[0-9a-z]", parts[0]) else ""
+    tail = r"(?:e?s)?(?![0-9a-z])" if re.search(r"[0-9a-z]\Z", parts[-1]) else ""
+    return re.compile(head + body + tail)
+
+
+def _has(text: str, pattern: re.Pattern) -> bool:
+    return bool(pattern.search(str(text).casefold()))
 
 
 def _support(section: dict) -> dict:
@@ -85,22 +101,40 @@ def table_preview(layout: dict, numbers: list[int], terms: list[str]) -> list[di
     """Tables on a finding's PDF pages, with rows that name a query term.
 
     The layout is read_archive(view='tables') output. Tables are listed with their
-    caption candidates and column labels so each row keeps its table; rows are shown
-    where a term singles the table out in its nearest caption (first rows) or appears
-    in the row itself. A term in every table's nearest caption (a page title, the year)
-    does not single out a table.
+    caption candidates and column labels so each row keeps its table. Only terms that
+    single a table out count: a term in every table's nearest caption (a page title, the
+    year) or in rows of every table (청년 in 청년가구, the quarter label) does not. The
+    tables whose nearest caption names the most distinctive terms show their first rows;
+    others show rows with a distinctive term. When no caption singles a table out and no row term does
+    either, rows naming any term are shown, so tables the query cannot tell apart all show.
     """
     tables = [table for page in layout.get("layout_pages", []) if page.get("page") in numbers
               for table in page.get("tables", [])]
+    patterns = {term: _term_pattern(term) for term in terms}
     nearest = [(table.get("caption_candidates") or [{}])[0].get("text", "") for table in tables]
-    distinctive = [term for term in terms if len(tables) == 1 or not all(term in caption for caption in nearest)]
+    row_text = ["\n".join(str(cell) for row in table.get("rows", []) for cell in row) for table in tables]
+
+    def distinctive(texts):
+        return [term for term in terms
+                if len(texts) == 1 or not all(_has(text, patterns[term]) for text in texts)]
+
+    caption_terms, row_terms = distinctive(nearest), distinctive(row_text)
+    # The tables whose caption names the most distinctive terms win ("group b" over "group").
+    caption_scores = [sum(_has(near, patterns[term]) for term in caption_terms) for near in nearest]
+    best = max(caption_scores, default=0)
+    caption_hits = [best > 0 and score == best for score in caption_scores]
+
+    def matching(rows, chosen):
+        return [row for row in rows if any(_has(cell, patterns[term]) for cell in row for term in chosen)]
+
+    row_hits = [matching(table.get("rows", []), row_terms) for table in tables]
+    if not any(caption_hits) and not any(row_hits):
+        row_hits = [matching(table.get("rows", []), terms) for table in tables]
     previews = []
-    for table, near in zip(tables, nearest):
+    for table, captioned, hits in zip(tables, caption_hits, row_hits):
         captions = [row.get("text", "") for row in table.get("caption_candidates", [])][:2]
         rows = table.get("rows", [])
-        caption_hit = any(term in near for term in distinctive)
-        hits = [row for row in rows if any(term in str(cell) for cell in row for term in terms)]
-        shown, basis = (rows, "first_rows_caption_match") if caption_hit else (hits, "query_term_rows")
+        shown, basis = (rows, "first_rows_caption_match") if captioned else (hits, "query_term_rows")
         previews.append({"table_id": table.get("table_id"), "page": table.get("page"),
                          "caption_candidates": [_short(text, 80) for text in captions],
                          "columns": [_short(column, 60) for column in table.get("columns", [])],

@@ -66,7 +66,10 @@
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
 - 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.
 - 압축 응답의 PDF `findings[].tables`는 `service._finding_table_layouts`가 보관 원본으로 만든 `read_archive(view="tables")` 결과에서 고른다(문서3개·10쪽·10초, 실패 시 생략). 전체 응답·보관 본문에는 넣지 않는다. Decisions API가 켜지면 구간 순서는 확률 0.2 구간이 먼저 정하고 어휘 점수는 같은 구간 안에서만 쓴다.
-- 짧은 한글 질의어 뒤의 `모집`·`전형`(정시모집·논술전형)은 뜻을 유지하는 합성어로 보아 약한 접두 일치로 내리지 않는다(`query_intent._TRANSPARENT_HEADS`). 사회인·운동장처럼 뜻이 바뀌는 어미는 그대로 약한 일치다.
+- 의도 판정 규칙에 특정 분야 낱말 목록을 넣지 않는다. 1–2음절 한글 질의어가 더 긴 낱말의 앞부분으로만 맞으면 약한 일치지만, 서술성 명사의 활용(촬영했습니다·포함되지·축조된)·서술격 조사(단신이었나)·조사 `나`(객체나)는 같은 낱말이고(`query_intent._inflected_stem_match`), 다른 질의어가 둘 이상 모두 독립 낱말로 나오면 접두 일치도 같은 개념이다(정시모집 입시결과·결승전 진출 국가). 한 음절 파생 접미(사회인·운동장·곡성군)와 다른 질의어가 하나뿐인 합성어(산출세액 … 근거)는 약한 일치로 남는다.
+- 문서가 다루지 않는다는 진술(`query_polarity._KO_NON_COVERAGE`)에는 다루지·설명하지·언급하지·소개하지·수록되어 있지 않 같은 범위 동사만 넣는다. 분석하지·검토하지 않았다 같은 일반 사실 부정은 넣지 않는다.
+- Decisions API가 켜지면 `select_sections(semantic_rerank=True)`가 문서 지지 strong/moderate인 쪽의 첫 구간에 상대 하한 0.15를 준다. 어휘 점수가 높은 1위 쪽이 관련 2위 쪽을 재순위 전에 밀어내지 않게 하려는 것이며 끔 모드는 기존 하한 그대로다.
+- 압축 응답 표 미리보기(`research_compact.table_preview`)는 모든 표의 제목·행에 공통인 질의어로 표를 고르지 않고, 제목이 구별 질의어를 가장 많이 담은 표만 첫 행을 보인다. 구별할 수 없으면 모든 표의 질의어 행을 보인다. 첨부 단서(`attachments._ATTACHMENT_CUE`)는 한·영·중·일·독·불·서 표현을 쓴다.
 - `research_web`의 `detail` 기본값은 도구 표면(MCP·REST·CLI)이 `compact`, Python API가 `full`이다. 서버 `_intent_mcp_callable`이 입력 모델 기본값을 MCP 서명에 반영한다. 전체 필드를 검사하는 테스트·스크립트는 `detail="full"`을 명시한다.
 - `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.

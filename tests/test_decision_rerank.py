@@ -1239,6 +1239,51 @@ async def test_stage3_semantic_band_outranks_keyword_dense_passage(tmp_path):
         await svc.aclose()
 
 
+async def test_related_second_page_reaches_the_reranker_when_the_top_page_matches_better(tmp_path):
+    # The top page matches the query in inflected forms (객체나, 만들지) and scores far higher;
+    # the related second page matches fewer terms. With a semantic rerank to follow, its first
+    # passage is not cut by the relative lexical floor, and the reranker keeps it.
+    top = ("# JavaScript const는 값의 불변이 아니라 변수 재할당만 금지한다\n\nJavaScript에서 `const` 키워드는 "
+           "식별자 바인딩의 재할당(reassignment)을 막을 뿐, 참조하는 객체나 배열 자체를 불변(immutable)으로 "
+           "만들지 않습니다. 따라서 `const user = {name: 'Kim'}; user.name = 'Lee';`는 오류 없이 실행되며, "
+           "얕은 불변성을 원한다면 `Object.freeze()`를 별도로 호출해야 합니다.")
+    related = ("# const 바인딩 고정 대 Object.freeze 깊은 동결 차이\n\n`Object.freeze` 역시 1단계 속성만 "
+               "동결하므로 중첩 객체까지 불변으로 유지하려면 재귀적 동결이나 불변 라이브러리가 필요합니다.")
+    pages = {
+        "https://docs.example.test/const": {"title": "JavaScript const는 값의 불변이 아니라 변수 재할당만 금지한다",
+                                            "markdown": top},
+        "https://docs.example.test/freeze": {"title": "const 바인딩 고정 대 Object.freeze 깊은 동결 차이",
+                                             "markdown": related},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        name = body["questions"][0]["name"]
+        answers = []
+        if name.startswith("cand_"):
+            answers = [{"type": "score", "name": q["name"], "score": 2.5, "confidence": 0.9} for q in body["questions"]]
+        elif name.startswith("doc_"):
+            for q in body["questions"]:
+                if q["name"].startswith("doc_choice_"):
+                    answers.append({"type": "choice", "name": q["name"], "choice": "same_sense_relevant", "confidence": 0.9})
+                else:
+                    answers.append({"type": "score", "name": q["name"], "score": 2.0, "confidence": 0.9})
+        else:
+            for p in body["input"][1]["content"][1]["data"]["passages"]:
+                answers.append({"type": "predicate", "name": f"sec_{p['index']}", "probability": 0.8})
+        return httpx.Response(200, json={"answers": answers})
+
+    svc = _make_service(tmp_path, pages, decision_transport=handler)
+    try:
+        res = await svc.research_web("JavaScript const 객체 불변성 보장 여부", max_pages=2)
+        scores = {section["url"]: section["score"] for section in res["sections"]}
+        assert set(scores) == set(pages)
+        # The related passage is under a quarter of the top score: the old floor cut it.
+        assert scores["https://docs.example.test/freeze"] < scores["https://docs.example.test/const"] * 0.25
+    finally:
+        await svc.aclose()
+
+
 def test_confident_near_zero_score_with_split_negative_choice_rejects_document():
     from local_crawler.universal_research import _apply_document_decision
 

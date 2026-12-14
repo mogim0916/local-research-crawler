@@ -1288,8 +1288,14 @@ class DevDocs:
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
-                        deadline=None):
-        """Rank one shared section corpus without modifying any source text."""
+                        deadline=None, semantic_rerank=False):
+        """Rank one shared section corpus without modifying any source text.
+
+        semantic_rerank: a semantic reranker judges the chosen passages next, so the first
+        passage of every page with strong or moderate document support gets the lower
+        relative floor, whatever its own lexical level. Otherwise a better-matching top page
+        would push a related second page out before the reranker sees it.
+        """
         plan = plan or build_query_plan(query, scoped=True,
             aliases=ADMISSION_QUERY_ALIASES if admission_alias else None)
         terms = set(plan.core_terms)
@@ -1404,7 +1410,7 @@ class DevDocs:
             verified_first = (
                 page["url"] not in seen_section_urls
                 and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
-                and section_level in {"strong", "medium"}
+                and (semantic_rerank or section_level in {"strong", "medium"})
             )
             allow_rescued_floor = is_decision_rescued and page["url"] not in seen_section_urls and score >= .1
             if (score < max(.1, best * (.15 if verified_first else .25)) and not allow_rescued_floor) or len(sections) >= max_sections:

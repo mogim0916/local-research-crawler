@@ -279,6 +279,62 @@ def test_compact_merges_repeated_text_reports_semantic_basis_and_skips_off_topic
     assert table_preview(layout, [4], ["정시"]) == []
 
 
+@pytest.mark.parametrize("body", [
+    "The full results are available for download below.",
+    "Die vollständigen Ergebnisse finden Sie im Anhang.",
+    "詳細は添付ファイルをご確認ください。",
+    "详细结果请见附件。",
+    "자세한 결과는 붙임 파일을 확인하세요.",
+])
+def test_short_notice_points_to_its_attachment_in_several_languages(body):
+    from local_crawler.attachments import follow_reason
+    from local_crawler.query_intent import build_query_plan
+
+    rows = [{"url": "https://www.example.test/files/a.pdf", "type": "pdf", "label": "document"}]
+    alignment = {"matched_terms": ["results"], "missing_terms": [], "reason": "phrase_match"}
+    assert follow_reason({"markdown": body}, alignment, rows, build_query_plan("final results")) \
+        == "short_notice_with_attachment"
+    assert follow_reason({"markdown": "Final results were announced today."}, alignment, rows,
+                         build_query_plan("final results")) is None
+
+
+def _same_column_tables(*tables):
+    return {"layout_pages": [{"page": 1, "tables": [
+        {"table_id": f"p1-t{index}", "page": 1, "columns": ["구분", "값"],
+         "caption_candidates": [{"text": caption}], "rows": rows}
+        for index, (caption, rows) in enumerate(tables, 1)]}]}
+
+
+def test_table_preview_counts_only_terms_that_single_a_table_out():
+    from local_crawler.research_compact import table_preview
+
+    def shown(preview):
+        return {row["caption_candidates"][0]: (row["rows_shown"], row["rows"]) for row in preview}
+
+    # Policy: 청년 is in rows of both tables (청년가구), so only the 재산 table shows rows.
+    policy = _same_column_tables(("가. 소득 기준", [["청년가구", "중위소득 60% 이하"]]),
+                                 ("나. 재산 기준", [["청년가구", "1억 2,200만 원 이하"], ["원가구", "4억 7,000만 원 이하"]]))
+    assert shown(table_preview(policy, [1], ["2026년", "청년", "재산", "기준"])) == {
+        "나. 재산 기준": ("first_rows_caption_match", [["청년가구", "1억 2,200만 원 이하"], ["원가구", "4억 7,000만 원 이하"]]),
+        "가. 소득 기준": ("none_matched", [])}
+    # Corporate: without 연결 in the query nothing tells the two tables apart, so both show
+    # the quarter row; with 연결 only the consolidated table does.
+    corporate = _same_column_tables(("1. 별도 기준 (단위: 억 원)", [["3분기", "3,150"], ["전년 동기", "2,900"]]),
+                                    ("2. 연결 기준 (단위: 억 원)", [["3분기", "4,020"], ["전년 동기", "3,560"]]))
+    assert shown(table_preview(corporate, [1], ["3분기", "영업이익"])) == {
+        "1. 별도 기준 (단위: 억 원)": ("query_term_rows", [["3분기", "3,150"]]),
+        "2. 연결 기준 (단위: 억 원)": ("query_term_rows", [["3분기", "4,020"]])}
+    assert [row["rows_shown"] for row in table_preview(corporate, [1], ["3분기", "연결", "영업이익"])] == [
+        "first_rows_caption_match", "none_matched"]
+    # Sports: captions match case-insensitively and a phrase keeps a one-letter group label;
+    # a word inside a longer word does not count (rank is not in Frankfurt).
+    sports = _same_column_tables(("Group A", [["Northfield", "7"]]), ("Group B", [["Southvale", "9"]]),
+                                 ("Frankfurt", [["Eastport", "4"]]))
+    assert shown(table_preview(sports, [1], ["group", "standings", "group b", "rank"])) == {
+        "Group B": ("first_rows_caption_match", [["Southvale", "9"]]),
+        "Group A": ("none_matched", []), "Frankfurt": ("none_matched", [])}
+
+
 async def test_site_given_a_web_address_names_the_arguments_that_take_it(make_service):
     service = make_service({})
     with pytest.raises(ValueError, match=r"domains=\['ipsi\.univ\.ac\.kr'\].*root_url='https://ipsi\.univ\.ac\.kr/'"):

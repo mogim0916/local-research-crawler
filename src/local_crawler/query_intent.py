@@ -324,18 +324,27 @@ def _right_bounded_match(text, term, plan):
     return any(_compiled_right_pattern(pattern).search(text) for pattern in dict.fromkeys(patterns))
 
 
-# Head nouns that keep a short modifier's meaning: 정시모집/수시모집/논술전형 are about
-# 정시/수시/논술, unlike 사회인/운동장 where the ending changes the concept.
-_TRANSPARENT_HEADS = r"(?:모집|전형)"
+# Continuations that keep a short Korean term as the same word in any field: light-verb
+# conjugations of a verbal noun (촬영했습니다, 포함되지, 정리해, 축조된, 허용됩니다), the
+# copula (단신이었나, 키였다는) and the particle 나 (객체나, 통계나). One-syllable derivational
+# endings (사회적, 사회인, 운동장, 곡성군, 논술형) and noun compounds (산출세액) still change or
+# narrow the concept, so those matches stay weak.
+_LIGHT_VERB_START = r"(?:하|해|했|한|할|함|합|되|돼|됐|된|될|됨|됩|시키|시켜|시켰|시킨|시킬|당하|당해|당했|당한)"
+_COPULA_START = r"(?:이었|였|이에요|예요|입니|이라|이란|이며|이고|이지|이던|인지|인가)"
 
 
 @lru_cache(maxsize=512)
-def _compiled_head_pattern(pattern):
-    return re.compile("(?:" + pattern + ")" + _TRANSPARENT_HEADS + _RIGHT_END)
+def _compiled_stem_pattern(pattern, two_syllables):
+    tails = [_COPULA_START] + ([_LIGHT_VERB_START, r"나(?![가-힣])"] if two_syllables else [])
+    return re.compile("(?<![가-힣])(?:" + pattern + ")(?:" + "|".join(tails) + ")")
 
 
-def _head_compound_match(text, term, plan):
-    return any(_compiled_head_pattern(_pattern(form)).search(text) for form in _forms(term, plan))
+def _inflected_stem_match(text, term, plan):
+    """The term is the stem of an inflected word, not the first part of another word."""
+    for form in _forms(term, plan):
+        if _SHORT_HANGUL.fullmatch(form) and _compiled_stem_pattern(_pattern(form), len(form) == 2).search(text):
+            return True
+    return False
 
 
 def _weak_short_terms(text, terms, plan, *, normalized=False):
@@ -346,8 +355,15 @@ def _weak_short_terms(text, terms, plan, *, normalized=False):
     if not normalized:
         text = _normalized(text)
     weak = [term for term in short if _match_spans(text, term, plan, limit=1, normalized=True)
-            and not _right_bounded_match(text, term, plan) and not _head_compound_match(text, term, plan)]
+            and not _right_bounded_match(text, term, plan) and not _inflected_stem_match(text, term, plan)]
     if not weak:
+        return []
+    # A prefix match reads as the same concept when every other query term (two or more)
+    # stands as its own word in the same text: 정시모집 입시결과 for 정시 입시결과, 결승전 진출
+    # 국가 for 결승 진출 국가. With one other term (산출세액 … 근거) it stays weak.
+    others = [core for core in plan.core_terms if core not in weak]
+    if len(others) >= 2 and all(_right_bounded_match(text, core, plan) or _inflected_stem_match(text, core, plan)
+                                for core in others):
         return []
     # Exact compact multi-concept phrases (사회운동, 엘든링, 등운동) retain
     # strength. A different matched pair cannot excuse an unrelated prefix.
