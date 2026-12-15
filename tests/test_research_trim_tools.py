@@ -86,7 +86,9 @@ async def test_visible_pdf_and_only_visible_followup_suggestions(make, visible):
     info = handoff(result)
     assert info["evidence_counts"]["held_pages"] == 1 and info["unread_candidates_count"] == 1
     assert result["pages"][0]["read_document_hint"] == {"url_or_path": addresses[0]}
-    assert info["next_if_needed"] == ("scrape_url" if visible else "disclose_limits")
+    # The captured but withheld PDF comes before a lower-ranked unread lead.
+    assert info["next_if_needed"] == "parse_document"
+    assert "pages[0].read_document_hint" in info["action_hint"]
     assert info["suggested_next_tools"] == (["scrape_url", "research_web"] if visible else []) + ["parse_document"]
     assert [call[0] for call in service.fetcher.calls] == addresses[:1]
     assert not archive_count(service)

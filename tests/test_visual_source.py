@@ -367,3 +367,28 @@ async def test_derived_cached_manifest_cannot_offer_hint_for_a_stale_archive(tmp
     assert output["pages"][0]["visual_reason"] == "current_archive_manifest_unavailable"
     assert "read_source_image_hint" not in str(output)
     await service.aclose()
+
+
+async def test_research_after_scrape_recaptures_an_image_without_original(tmp_path):
+    # scrape_url keeps no HTML original, so its archived copy cannot verify image bytes.
+    service = make_service(tmp_path, source())
+    calls = []
+    fetch = service.fetcher.fetch
+
+    async def counted(url, **kwargs):
+        calls.append(url)
+        return await fetch(url, **kwargs)
+
+    service.fetcher.fetch = counted
+    scraped = await service.scrape_url(URL)
+    assert scraped["embedded_images"] and not service.archive.get_stored(URL, 10**12).get("original")
+    output = await service.research_web("Image research", urls=[URL])
+    args = output["pages"][0]["embedded_images"][0]["read_source_image_hint"]["arguments"]
+    result = await service.read_source_image(**args, pixels=True)
+    assert result.metadata["visual_status"] == "delivered_for_review"
+    assert calls == [URL, URL]
+    # A complete capture is reused from the archive without another request.
+    again = await service.research_web("Image research", urls=[URL])
+    assert again["pages"][0]["embedded_images"][0]["read_source_image_hint"]["arguments"] == args
+    assert calls == [URL, URL]
+    await service.aclose()

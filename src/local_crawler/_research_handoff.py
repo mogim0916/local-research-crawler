@@ -82,7 +82,9 @@ def _project_tools(result, handoff, weak_lead):
         hidden.add("read_archive")
     # The weak-source fallback is only offered for a fully attempted pool.
     if _followup_index(result, handoff) is None and (handoff.get("unread_candidates_count") or not weak_lead):
-        hidden.update(("scrape_url", "research_web"))
+        hidden.add("scrape_url")
+        if not handoff.get("scope_retry"):
+            hidden.add("research_web")
     handoff["suggested_next_tools"] = [tool for tool in tools if tool not in hidden]
 
 
@@ -99,8 +101,16 @@ def _next_step(result, diagnostics, handoff):
             if (row.get("continue") or {}).get("reader") == "read_archive":
                 return "read_archive", ("use read_archive once with url, offset and expected_content_sha256 "
                                         f"from {field}[{index}].continue.")
+    for index, page in enumerate(result.get("pages", ())):
+        if (page.get("read_document_hint") or {}).get("url_or_path"):
+            # Held PDF text was captured but withheld from automatic quotes.
+            return "parse_document", (f"use parse_document once with pages[{index}].read_document_hint, "
+                                      "then compare its text with the rendered PDF before citing.")
     if (index := _followup_index(result, handoff)) is not None:
         return "scrape_url", f"use scrape_url once on candidates[{index}].url."
+    if handoff.get("scope_retry") and not result.get("sections") and not result.get("candidates"):
+        return "research_web", ("retry research_web once with category='all' and without domains, "
+                                "unless the user asked for that scope.")
     return "disclose_limits", "state the gaps and stop without repeating the request."
 
 

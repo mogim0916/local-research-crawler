@@ -2,6 +2,12 @@
 
 **2026-12-15 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
+## 2026-12-15 PR #14 후속 보완 (브랜치 `claude/upbeat-brahmagupta-9i20vg`, 기준 `32561d9`)
+
+- **변경:** ① 주제가 문서 제목(H1)에만 있고 표 셀에는 없을 때 표 전체가 구간에서 빠지던 회귀를 막았다. 범위 지정(학년도 등)이 없고 숫자만이 아닌 값을 가진 표는 섹션에 그대로 남긴다(`devdocs._table_windows`, `_table_focus.has_text_values`). ② libxml 버전에 따라 잘못된 숫자 문자 참조가 사라지거나 U+FFFD로 바뀌는 차이를 같은 `invalid_character_reference` 경고로 묶었다(`html_encoding.py`). ③ `caller_handoff.next_if_needed`가 보류 PDF는 `parse_document`(`pages[i].read_document_hint`)로, 범위를 좁힌 웹 발견의 `no_results`는 범위를 푼 `research_web` 1회로 안내한다(`_research_handoff.py`, `universal_research.py`). ④ 403 등으로 거절된 같은 URL이 `failed_urls`에 두 번 나오지 않는다. ⑤ 한국어 질문의 `되는`·`않아도`를 기능어로 두고 `제출해야`→`제출` 같은 하다/되다 서술어의 명사를 보조 일치 형태로 더한다(`query_intent.py`, `query_language.py`). ⑥ `scrape_url`이 원본 없이 저장한 그림 페이지는 `research_web`가 한 번 다시 취득해 `read_source_image_hint`를 만든다.
+- **검증(Linux, 임시 venv):** Python 3.13에서 `ruff check src tests`, `smoke_transports.py`(STDIO·HTTP 24도구), 전체 pytest **6,817 pass / 122 skip / 0 fail**를 통과했고, Python 3.12에서 관련 8파일 170건을 통과했다. 기준 `32561d9`의 전체 pytest는 Linux에서 `test_html_mixed_encoding` 4건이 실패했었다. 신규 회귀 검사는 `tests/test_table_section_fallback.py`, `tests/test_research_next_steps.py`, `tests/test_korean_predicates.py`, `tests/test_visual_source.py`의 재취득 사례다. 합성 웹과 실제 모델 API로 도구 선택 여정을 따로 확인했으나 일회성 비교라 결과는 저장하지 않았다. 실제 OpenAI 웹 검색과 Decisions 재순위는 프록시 전송을 주입한 테스트 하니스에서만 호출했으며 제품의 `trust_env=False`는 그대로다.
+- **남은 일:** `read_source_image`는 인식된 작성 본문 안의 `data:` PNG만 다루고, `scrape_url`은 HTML 원본을 저장하지 않는다. `openai_search._MODEL_RATES`의 비용 추정 키 이름 확인, OpenAI 웹 검색의 인용되지 않은 출처 잡음, Windows·원격 CI 검증은 미확인이다.
+
 ## 2026-12-15 공개 웹 탐구와 인용 구간 재확인
 
 - `345745c`의 검색·보관함·UI 최적화에 [공급자 설정, 선택형 읽기 복구, 보관본 해시 대조](WEB_SEARCH.md)를 통합했다. 합성 질문부터 표의 예외 문구와 보관본 재열람까지는 [한빛대 회귀 사례](../tests/test_research_hanbit_workflow.py)에서 확인한다.

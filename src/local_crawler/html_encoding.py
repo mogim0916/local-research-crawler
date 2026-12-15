@@ -323,12 +323,14 @@ def mark_encoding_limits(page: dict, *, raw: bytes | None = None, lost_reference
     if not encoding["uncertain"]:
         visible = (page.get("title") or "", page.get("markdown") or "")
         issue = None
-        if any("\ufffd" in text for text in visible):
+        # libxml versions differ: some drop an invalid numeric reference and
+        # others render U+FFFD. Name the source cause in both cases.
+        if lost_reference:
+            issue = "invalid_character_reference"
+            warning = "잘못된 HTML 문자 참조 때문에 추출한 문구에서 글자가 빠졌거나 대체 문자(�)로 바뀌었을 수 있습니다."
+        elif any("\ufffd" in text for text in visible):
             issue = "rendered_replacement_character"
             warning = "HTML에서 추출한 문구에 대체 문자(�)가 있습니다."
-        elif lost_reference:
-            issue = "invalid_character_reference"
-            warning = "잘못된 HTML 문자 참조 때문에 추출한 문구에서 글자가 빠졌을 수 있습니다."
         elif raw is not None and _possible_mixed_encoding(raw, visible, encoding):
             issue = "possible_mixed_encoding"
             warning = "선언한 문자셋으로 읽은 문구에 UTF-8 바이트가 섞였을 수 있습니다."

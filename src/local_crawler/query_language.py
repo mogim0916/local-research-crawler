@@ -28,6 +28,10 @@ _POSSESSIVE_S = re.compile(r"[a-z0-9_][a-z0-9_.:-]*'s")
 _CONTRACTION = re.compile(r"[a-z]+(?:'s|'t|'re|'ve|'ll|'d|'m)")
 _MILLION_TOKEN = re.compile(r"1[ \t]*million|1m|1000000|1,000,000")
 _HANGUL_STEM = re.compile(r"[가-힣]{2,}")
+# Light-verb (하다/되다) endings on a noun of two or more syllables. The noun is
+# an added matching form only; the question's own form always stays first.
+_LIGHT_VERB_ENDINGS = ("합니다", "됩니다", "하지", "하는", "하면", "하여", "해야", "해서", "했던", "했다",
+                       "되는", "되지", "되어", "한", "할", "된", "될")
 _LATIN_STEM = re.compile(r"[a-z_][a-z0-9_.:-]{1,}")
 _YEAR_SUFFIX = re.compile(r"(\d{3,4})(?:학년도|년도|년)")
 _PLAIN_ALPHA = re.compile(r"[a-z]{4,40}")
@@ -107,6 +111,11 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
         stem = term[:-1]
         if _LATIN_STEM.fullmatch(stem):
             forms.append(stem)
+    if _HANGUL_STEM.fullmatch(term):
+        for suffix in _LIGHT_VERB_ENDINGS:
+            if term.endswith(suffix) and _HANGUL_STEM.fullmatch(stem := term[:-len(suffix)]):
+                forms.append(stem)
+                break
     for form in tuple(forms):
         year = _YEAR_SUFFIX.fullmatch(form)
         if year:
