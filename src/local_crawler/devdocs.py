@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, OrderedDict
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
@@ -454,6 +454,24 @@ def _index_sections_full(text: str) -> tuple[list[Section], list[tuple[int, int]
         sections.append(Section(start, end, tuple(path), indexed,
                                 codes, tables))
     return sections, excluded
+
+
+def _heading_only(text: str, section: Section) -> bool:
+    """A heading whose own section has no text before the next heading (its sub-sections carry it)."""
+    if not section.heading_path:
+        return False
+    lines = text[section.start:section.end].splitlines()
+    skip = 2 if len(lines) > 1 and not _ATX_HEADING_RE.match(lines[0]) and _SETEXT_UNDERLINE_RE.match(lines[1]) else 1
+    return not any(re.search(r"\w", line) for line in lines[skip:])
+
+
+def _subtree_ends(rows: list[Section], length: int) -> dict[int, int]:
+    """Where each heading's sub-sections end: at the next heading of the same or a higher level."""
+    ends = {}
+    for index, row in enumerate(rows):
+        depth = len(row.heading_path)
+        ends[row.start] = next((later.start for later in rows[index + 1:] if len(later.heading_path) <= depth), length)
+    return ends
 
 
 def index_sections(text: str) -> tuple[list[Section], int]:
@@ -1330,7 +1348,7 @@ class DevDocs:
         loaded = accepted
         verified_pool = any(document_context[page["url"]].get("support_level") in {"strong", "moderate"} for page in loaded)
         sections, corpus, continuation = [], [], None
-        suppressed = set()
+        suppressed, subtree_ends = set(), {}
         for page in loaded:
             if expired():
                 break
@@ -1351,6 +1369,7 @@ class DevDocs:
                     excluded_ranges = None
                 else:
                     rows, excluded_count, excluded_ranges = indexed
+            subtree_ends[page["url"]] = _subtree_ends(rows, len(page["markdown"]))
             for row in rows:
                 if expired():
                     break
@@ -1407,6 +1426,9 @@ class DevDocs:
             if expired():
                 break
             is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
+            if _heading_only(page["markdown"], section):
+                # A bare heading (a page title over its sub-sections) is read together with them.
+                section = replace(section, end=subtree_ends[page["url"]].get(section.start, section.end))
             verified_first = (
                 page["url"] not in seen_section_urls
                 and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
@@ -1432,6 +1454,9 @@ class DevDocs:
                             break
                 continue
             start, end = span
+            if any(row["url"] == page["url"] and start < row["char_range"][1] and row["char_range"][0] < end
+                   for row in sections):
+                continue  # already shown inside a heading read with its sub-sections
             text = page["markdown"][start:end]
             _, codes, tables = _protected_blocks(text)
             excerpt_alignment = section_alignment(text, section.heading_path, plan,

@@ -278,6 +278,33 @@ def compact_research_response(full: dict, arguments: dict, *, table_layouts: dic
     for page in full.get("pages", []):
         if page.get("archive_saved") and page["url"] not in used and page.get("intent_alignment", {}).get("eligible"):
             call("read_archive", {"url": page["url"], "offset": 0}, "Saved related source without a returned section.")
+    # A dead end caused by the caller's own scope gets one way out: the same question without it.
+    given = arguments.get("urls") or []
+    scope = [f"domains {', '.join(arguments['domains'])}"] if arguments.get("domains") else []
+    if arguments.get("category") not in (None, "all"):
+        scope.append(f"category {arguments['category']}")
+    if not findings and given and not full.get("pages"):
+        statuses = sorted({row["status"] for row in full.get("failed_urls", [])
+                           if row.get("url") in given and row.get("status")})
+        call("research_web", _intent_arguments(arguments),
+             "None of the given URLs could be read" + (f" ({', '.join(statuses[:3])})" if statuses else "")
+             + "; search for the question instead of guessing addresses.")
+    elif not findings and (strict := [page for page in full.get("pages", [])
+                                      if page.get("intent_alignment", {}).get("missing_must_include")]):
+        missing = list(dict.fromkeys(term for page in strict
+                                     for term in page["intent_alignment"]["missing_must_include"]))
+        kept = [term for term in arguments.get("must_include") or [] if term not in missing]
+        retry = {key: value for key, value in _intent_arguments(arguments).items() if key != "must_include"}
+        call("research_web", {**retry, **({"must_include": kept} if kept else {}),
+                              "urls": [page["url"] for page in strict[:3]]},
+             f"Pages were read but lack the must_include wording {', '.join(missing[:4])} (matched as written); "
+             "re-read them without it if that exact wording is not essential.")
+    elif not findings and scope and not given:
+        restriction = " and ".join(scope)
+        notes.insert(0, f"Nothing usable was found inside {restriction}.")
+        call("research_web", _intent_arguments(arguments),
+             f"Nothing usable was found inside {restriction}; repeat across the whole web "
+             "and check each source's publisher.")
 
     sources = []
     for page in full.get("pages", []):

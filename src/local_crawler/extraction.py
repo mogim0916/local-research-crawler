@@ -40,6 +40,7 @@ from .wiki_extract import select_wiki_content
 MAX_RESOURCES = 200
 MAX_IMAGES = 100
 MAX_LINKS = 1000
+MAX_PAGE_CONTROLS = 12
 # Board attachment endpoints that name no file format (format is unverified).
 _DOWNLOAD_ENDPOINT = re.compile(r"file_?down|down_?file|download|atch_?file|attach_?file|filedownload", re.I)
 _SEP_FIGURE_ALT_LIMIT = 4096
@@ -889,6 +890,44 @@ def _attachment_hint(anchor, url: str, label: str) -> dict | None:
     return None
 
 
+_CONTROLS = ('.//*[@role="tab" or self::button or @role="button" or @aria-expanded]'
+             '[not(ancestor-or-self::*[@hidden or @aria-hidden="true" or @disabled] or ancestor::nav'
+             ' or ancestor::header or ancestor::footer or ancestor::form or ancestor::template)]')
+
+
+def _page_controls(root) -> list[dict]:
+    """Tabs, collapsed sections and buttons whose content may appear only after a click.
+
+    Observed labels only: nothing is clicked or run here. Selected tabs, expanded
+    sections, submit buttons and controls in navigation, headers, footers and forms
+    are left out.
+    """
+    found, seen = [], set()
+    for node in root.xpath(_CONTROLS):
+        if node.get("type", "").lower() in {"submit", "reset"}:
+            continue
+        if node.get("role") == "tab":
+            kind = "tab"
+            if node.get("aria-selected", "").lower() == "true":
+                continue
+        elif node.get("aria-expanded") is not None:
+            kind = "expander"
+            if node.get("aria-expanded", "").lower() != "false":
+                continue
+        else:
+            kind = "button"
+        text = _text(node)
+        if len(re.findall(r"\w", text)) < 2:
+            text = _SPACE.sub(" ", node.get("aria-label") or node.get("title") or "").strip()
+        if not re.search(r"\w", text) or text in seen:
+            continue
+        seen.add(text)
+        found.append({"text": text[:80], "kind": kind})
+        if len(found) == MAX_PAGE_CONTROLS:
+            break
+    return found
+
+
 def _script_resource_diagnostics(root) -> tuple[list[dict], int, int]:
     """Keep unresolved source observations; never assemble or execute a URL."""
     unresolved = []
@@ -1527,6 +1566,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                        "provenance": "OpenStax data-book-content element class/data-uuid-key"}
     answer_markers = _source_answer_markers(content)
     unresolved_resources, script_navigation_links, post_forms = _script_resource_diagnostics(root)
+    page_controls = _page_controls(root)
     content_forms_unwrapped = noncontent_forms_removed = 0
     if adapter == "generic":
         total_text_length = len(_form_visible_text(content))
@@ -1696,7 +1736,13 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         warnings.append("일부 수식·코드·표의 본문 위치를 유지하지 못해 원문을 끝에 덧붙였습니다.")
     markdown = markdown.strip()
     short = len(markdown) < 300
-    if short:
+    documents = [row for row in resources if row.get("type") in {"pdf", "hwpx", "hwp", "docx", "epub"}]
+    if short and documents:
+        first = documents[0]
+        warnings.append(f"본문이 짧습니다. 내용은 첨부 문서에 있을 수 있습니다: {first.get('label') or first['type']} "
+                        f"{first['url']}" + (f" 외 {len(documents) - 1}개" if len(documents) > 1 else "")
+                        + " (resources). scrape_url로 그 주소를 읽으세요.")
+    elif short:
         warnings.append("본문이 짧습니다. 원문이 짧은지, 선택자나 JS 렌더링 때문에 누락됐는지 확인하세요.")
     if math_count:
         warnings.append("수식 원문을 보존했지만 수식의 의미·정확성과 렌더링은 자동 검증하지 않았습니다.")
@@ -1706,6 +1752,9 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         warnings.append("설명 없는 이미지 주소가 있습니다. 해당 이미지의 의미는 확인하지 못했습니다.")
     if answer_markers:
         warnings.append("정답·오답 표시는 원문이 제공한 답안 정보이며 사용자의 풀이 결과가 아닙니다.")
+    if any(row["kind"] != "button" for row in page_controls) or (short and page_controls):
+        warnings.append("닫힌 탭·펼치기·버튼(page_controls) 뒤의 내용은 본문에 없을 수 있습니다. "
+                        "scrape_url actions의 click으로 열어 읽을 수 있습니다.")
     if resource_count > MAX_RESOURCES:
         warnings.append(f"자료 링크는 전체 {resource_count}개 중 {MAX_RESOURCES}개까지 반환합니다.")
     if image_count > MAX_IMAGES:
@@ -1757,6 +1806,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         "links": links, "resources": resources, "resource_count": resource_count,
         "resources_truncated": resource_count > MAX_RESOURCES,
         **({"unresolved_resources": unresolved_resources} if unresolved_resources else {}),
+        **({"page_controls": page_controls} if page_controls else {}),
         **({"download_links": download_links} if download_links else {}),
         "images": images, "image_count": image_count, "images_truncated": image_count > MAX_IMAGES,
         "quality": {"method": "heuristic", "status": "needs_review" if scholarly_landing or short or math_count or image_count or preserved_tables

@@ -420,7 +420,8 @@ class QueryIntentInput(Input):
     context: str | None = Field(default=None, min_length=1, max_length=200,
         description="Positive topic clues for the wanted meaning only; put unwanted meanings in exclude_terms.")
     must_include: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=6,
-        description="Concepts required in the fetched source body; use only when their presence is essential.")
+        description=("Words or phrases that must appear in the fetched source body as written (a lexical match, "
+                     "not meaning); a page without one is rejected even if it answers. Use only when essential."))
     exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
         description="Unwanted meanings to distinguish; keep these separate from positive context.")
     entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
@@ -430,7 +431,8 @@ class ResearchWebInput(QueryIntentInput):
     query: str = Field(min_length=1, max_length=2000, description=(
         "The question or search terms in the user's language, keeping the words that fix its meaning."))
     urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5, description=(
-        "Known URLs to read directly instead of searching."))
+        "URLs to read directly instead of searching: ones the user gave or a search returned; "
+        "guessed addresses often fail."))
     root_url: BoundedIdentifier | None = Field(default=None, description=(
         "Search and read only inside this website or path."))
     site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)

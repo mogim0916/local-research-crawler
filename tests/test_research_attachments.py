@@ -341,3 +341,89 @@ async def test_site_given_a_web_address_names_the_arguments_that_take_it(make_se
         await service.research_web("2026학년도 정시 입시결과", site="ipsi.univ.ac.kr")
     with pytest.raises(ValueError, match=r"^Unknown documentation site\.$"):
         await service.research_web("2026학년도 정시 입시결과", site="no-such-profile")
+
+
+def _empty_full(status, failed=()):
+    return {"status": status, "content_trust": "untrusted_external_data", "trust_notice": "t", "query": "q",
+            "intent_diagnostics": {}, "pages": [], "sections": [], "limits": {},
+            "failed_urls": list(failed), "candidates": []}
+
+
+def test_compact_dead_end_suggests_dropping_the_scope_that_emptied_it():
+    from local_crawler.research_compact import compact_research_response
+
+    # Guessed hosts returned nothing: offer the same question across the whole web.
+    narrowed = compact_research_response(_empty_full("no_results"), {
+        "query": "청년월세 재산 기준", "domains": ["bokjiro.go.kr", "molit.go.kr"], "category": "all",
+        "context": "청년 주거 지원", "urls": None})
+    assert narrowed["next_calls"] == [{"tool": "research_web",
+                                       "arguments": {"query": "청년월세 재산 기준", "context": "청년 주거 지원"},
+                                       "why": narrowed["next_calls"][0]["why"]}]
+    assert "bokjiro.go.kr, molit.go.kr" in narrowed["next_calls"][0]["why"]
+    assert any("bokjiro.go.kr" in text for text in narrowed["check_before_citing"])
+    category = compact_research_response(_empty_full("no_aligned_candidates"),
+                                         {"query": "q", "category": "news", "domains": None})
+    assert category["next_calls"][0]["arguments"] == {"query": "q"}
+
+    # Guessed URLs could not be read: search for the question instead of guessing addresses.
+    failed = [{"url": "https://www.example.com/guess", "status": "http_404", "stage": "fetch"},
+              {"url": "https://www.example.com/guess", "status": "http_error", "stage": "read"}]
+    guessed = compact_research_response(_empty_full("fetch_failed", failed),
+                                        {"query": "Napoleon height", "urls": ["https://www.example.com/guess"]})
+    assert guessed["next_calls"][0]["arguments"] == {"query": "Napoleon height"}
+    assert "http_404" in guessed["next_calls"][0]["why"]
+
+    # Pages were read but lacked must_include wording: re-read them without the missing terms.
+    page = {"url": "https://history.example.org/height", "title": "Was he short?", "status": "read",
+            "archive_saved": False, "intent_alignment": {"eligible": False, "support_level": "mismatch",
+                                                         "reason": "missing_must_include",
+                                                         "missing_must_include": ["French inches"]}}
+    strict = compact_research_response(dict(_empty_full("no_aligned_candidates"), pages=[page]), {
+        "query": "Napoleon height", "must_include": ["Napoleon", "French inches"], "category": "all"})
+    assert strict["next_calls"][0]["arguments"] == {"query": "Napoleon height", "must_include": ["Napoleon"],
+                                                    "urls": ["https://history.example.org/height"]}
+    assert "French inches" in strict["next_calls"][0]["why"]
+
+    # Findings, or an unrestricted search, need no such suggestion.
+    assert compact_research_response(_empty_full("no_results"), {"query": "q", "category": "all"})["next_calls"] == []
+
+
+@pytest.mark.parametrize(("query", "domains", "category", "bare", "scope"), [
+    ("가나전자 3분기 영업이익", ["dart.fss.or.kr", "kind.krx.co.kr"], "all", "가나전자 3분기 영업이익", "domains"),
+    ("청년월세 site:molit.go.kr 재산", None, "all", "청년월세 재산", "site:"),
+    ("청년월세 (site:molit.go.kr OR site:bokjiro.go.kr) 재산 OR 소득", None, "all", "청년월세 재산 OR 소득", "site:"),
+    ("Napoleon height", None, "government", "Napoleon height", "category government"),
+])
+async def test_empty_scoped_search_suggests_the_same_search_without_its_scope(make_service, query, domains,
+                                                                              category, bare, scope):
+    service = make_service({})
+
+    async def nothing(_query, _limit):
+        return []
+    service.discovery._search_ddgs = nothing
+    result = await service.search_web(query, limit=5, domains=domains, category=category)
+    assert result["results"] == []
+    assert result["next_calls"] == [{"tool": "search_web", "arguments": {"query": bare, "limit": 5},
+                                     "why": result["next_calls"][0]["why"]}]
+    assert scope in result["next_calls"][0]["why"]
+    # An exclusion operator is kept; an unrestricted empty search gets no suggestion.
+    kept = await service.search_web("napoleon -site:fun-facts.example.com", limit=5)
+    assert "next_calls" not in kept
+
+
+@pytest.mark.parametrize(("query", "body"), [
+    ("별빛 연대기 1.12 패치 대검 공격력",
+     "<h1>별빛 연대기 1.12 업데이트 패치 노트</h1><h2>무기 밸런스 조정</h2><table><tr><th>무기 종류</th><th>변경 전</th>"
+     "<th>변경 후</th></tr><tr><td>대검</td><td>공격력 138</td><td>공격력 146</td></tr></table>"
+     "<p>대검 계열의 강공격 경직이 증가했습니다.</p>"),
+    ("Starlight Chronicle 1.12 patch greatsword attack",
+     "<h1>Starlight Chronicle 1.12 update patch notes</h1><h2>Weapon balance</h2><table><tr><th>Weapon</th>"
+     "<th>Before</th><th>After</th></tr><tr><td>Greatsword</td><td>Attack 138</td><td>Attack 146</td></tr></table>"
+     "<p>Greatsword heavy attacks now stagger longer.</p>"),
+])
+async def test_a_heading_without_its_own_text_is_never_the_only_finding(make_service, query, body):
+    url = "https://game.example.test/news/patch-1-12"
+    service = make_service({url: html(url, body)})
+    result = await service.research_web(query, urls=[url], max_sections=1, max_chars_per_section=500,
+                                        detail="compact")
+    assert "146" in result["findings"][0]["text"], result["findings"]

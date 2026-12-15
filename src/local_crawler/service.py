@@ -93,6 +93,32 @@ def _range_arguments(pages=None, chapters=None):
             parse_range(value, 3000)
 
 
+def _without_site_operators(query: str) -> str:
+    """The query without positive site: operators (and the OR/parentheses that joined them)."""
+    tokens = query.split()
+    dropped = {index for index, token in enumerate(tokens)
+               if re.fullmatch(r"site:[^\s()]+", token.strip("()"), re.I)}
+    kept = [token for index, token in enumerate(tokens) if index not in dropped and not (
+        token == "OR" and (index - 1 in dropped or index + 1 in dropped)) and token.strip("()")]
+    return " ".join(kept)
+
+
+def _search_retry(result: dict, query: str, limit: int) -> dict:
+    """An empty search narrowed by the caller gets one way out: the same search unrestricted."""
+    if result.get("results") or result.get("status") != "ok":
+        return result
+    scope = (["domains " + ", ".join(result["requested_domains"])] if result.get("requested_domains")
+             else ["category " + result["category"]] if result.get("category_sources") else [])
+    bare = _without_site_operators(query)
+    if bare != " ".join(query.split()):
+        scope.append("the site: operators in the query")
+    if not scope or not bare:
+        return result
+    return {**result, "next_calls": [{"tool": "search_web", "arguments": {"query": bare, "limit": limit},
+                                      "why": f"No results inside {' and '.join(scope)}; repeat across the whole "
+                                             "web and check each result's publisher."}]}
+
+
 def _document_response(page, *, pages=None, chapters=None):
     """A window response excludes archive gap markers; archive text stays intact."""
     if pages is None and chapters is None:
@@ -1084,18 +1110,17 @@ class CrawlerService:
             "Load more), scroll (direction, times) or wait (milliseconds or a selector). Up to 10. "
             "Steps never type or submit: after the first step the page may only send GET requests."))] = None,
     ) -> dict:
-        """Use this when the user gives a URL and wants it read, summarized, quoted or mined.
+        """Use this when the user gives a URL and wants it read, summarized, quoted or mined: it fetches the
+        page or document from the user's computer, with no API key or credits, and returns its main text
+        as Markdown with the source URL, capture time and SHA-256 for citing.
 
-        Returns Markdown, or the page's links, raw HTML or a screenshot, and can click,
-        scroll and wait first. Also use it when the user names a page or document and
-        wants prices, specs, contact details or a table from it. Works for web pages,
-        articles and documents behind a URL (PDF, DOCX, EPUB, HWPX).
+        Also use it when the user names a page or document and wants prices, specs, contact details or a
+        table from it. Works for web pages, articles and documents behind a URL (PDF, DOCX, EPUB, HWPX).
+        It can also return the page's links, raw HTML or a screenshot, and click, scroll and wait first.
 
-        Markdown comes up to 60,000 characters with the source URL, capture time and
-        SHA-256, and a local copy is kept so follow-ups reuse it through read_archive
-        without refetching; read_archive(view="tables") rebuilds ruled PDF tables.
-        pages="3-5" reads a PDF page window. Runs on the user's computer, honors
-        robots.txt and needs no API key or credits. Use read_archive for further sections.
+        Markdown comes up to 60,000 characters, and a local copy is kept so follow-ups reuse it through
+        read_archive without refetching; read_archive(view="tables") rebuilds ruled PDF tables.
+        pages="3-5" reads a PDF page window. Honors robots.txt. Use read_archive for further sections.
         formats chooses the outputs; actions click buttons or links (Load more, tabs),
         scroll and wait before the page is read. Screenshots, actions and mode=dynamic
         run in a local headless Chromium that the operator turns on with CRAWLER_BROWSER;
@@ -1264,7 +1289,8 @@ class CrawlerService:
         or scrape_url for a selected URL's full text. Paywalls, robots
         restrictions and unavailable full text must be kept explicit.
         """
-        return await self.discovery.search(query, limit=limit, domains=domains, category=category)
+        result = await self.discovery.search(query, limit=limit, domains=domains, category=category)
+        return _search_retry(result, query, limit)
 
     async def research_web(
         self, query: str, *, urls: list[str] | None = None,

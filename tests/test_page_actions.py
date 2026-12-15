@@ -282,3 +282,44 @@ async def test_real_chromium_clicks_scrolls_refuses_writes_and_takes_a_screensho
         assert "Second batch of findings" in (service.archive.get(url, 3600) or {}).get("markdown", "")
     finally:
         await service.aclose()
+
+
+def test_static_page_lists_tabs_and_buttons_whose_content_may_load_on_click():
+    from local_crawler.extraction import extract_html_page
+
+    raw = (b"<html><head><title>Trail Watch 2</title></head><body><nav><button>Menu</button></nav><main>"
+           b"<h1>Trail Watch 2</h1><p>A light GPS watch for trail runners.</p>"
+           b"<div role='tablist'><button role='tab' aria-selected='true'>Overview</button>"
+           b"<button role='tab'>Specifications</button><button role='tab' aria-selected='false'>Reviews</button></div>"
+           b"<button aria-expanded='false' aria-controls='faq'>Shipping questions</button>"
+           b"<button aria-expanded='true'>Open already</button><button>  Load   more </button><button aria-label='Close'>x</button>"
+           b"<button><svg></svg></button><form method='get'><input name='q'><button>Search</button></form>"
+           b"<button hidden>Hidden</button></main><footer><button>Top</button></footer></body></html>")
+    page = extract_html_page(raw, "https://shop.example.test/watch")
+    assert page["page_controls"] == [
+        {"text": "Specifications", "kind": "tab"}, {"text": "Reviews", "kind": "tab"},
+        {"text": "Shipping questions", "kind": "expander"}, {"text": "Load more", "kind": "button"},
+        {"text": "Close", "kind": "button"}]
+    assert any("page_controls" in warning for warning in page["warnings"])
+    # The visible text itself is unchanged: button labels stay out of the Markdown.
+    assert "Specifications" not in page["markdown"]
+    # A page without such controls carries no field and no warning.
+    plain = extract_html_page(b"<html><body><main><h1>A</h1><p>" + b"Body text. " * 40 + b"</p></main></body></html>",
+                              "https://shop.example.test/a")
+    assert "page_controls" not in plain and not any("page_controls" in w for w in plain["warnings"])
+
+
+def test_a_short_page_with_an_attached_document_points_to_the_document():
+    from local_crawler.extraction import extract_html_page
+
+    raw = (b"<html><head><title>Group stage concludes</title></head><body><main><h1>Group stage concludes</h1>"
+           b"<p>Download the full standings (PDF) below.</p>"
+           b"<a href='/media/download/standings-2026.pdf'>Final standings</a></main></body></html>")
+    page = extract_html_page(raw, "https://www.fed.example.org/news/standings")
+    short = [warning for warning in page["warnings"] if warning.startswith("본문이 짧습니다.")]
+    assert len(short) == 1
+    assert "https://www.fed.example.org/media/download/standings-2026.pdf" in short[0] and "JS" not in short[0]
+    # Without a document the warning still names JavaScript rendering.
+    plain = extract_html_page(b"<html><body><main><h1>Hi</h1><p>Short.</p></main></body></html>",
+                              "https://www.fed.example.org/a")
+    assert any(w.startswith("본문이 짧습니다.") and "JS" in w for w in plain["warnings"])
