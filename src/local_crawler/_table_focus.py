@@ -1,0 +1,319 @@
+"""Bind a short value to authored field names, keeping other cells out of its score."""
+
+import re
+from unicodedata import normalize
+
+from .query_intent import _comparison_query, _forms, _must_match_term, matched_query_terms
+from ._query_scope import academic_year_key, observed_scope, scope_labels
+
+
+_QUESTION = re.compile(
+    r"얼마(?:인지|인가요|입니까|예요|야)?|비교(?:해|하면|해주세요)?|차이(?:는|점)?|"
+    r"대조|구별|compare|comparison|differences?|versus|vs"
+)
+# Only the first column of a table explicitly labeling that column as a key
+# can act as a row label in the absence of a TH. Never infer this from position alone.
+_ACADEMIC_HEADER = re.compile(r"학년도|[学學]年度?|academic[ \t]+year", re.I)
+_KEY = re.compile(
+    r"구분|(?:[가-힣]+\s*)?대상|지원자|신청자|분류|항목|유형|종류|대학(?:명)?|기관(?:명)?|category|group|item|type",
+    re.I,
+)
+_NUMBER = re.compile(r"[\s+−–\-.,%₩$€0-9※†‡]+(?:원|명|개|건)?")
+_SEPARATOR = "\n\x00\n"
+
+
+def _label_terms(terms, plan):
+    hints = {_must_match_term(term) for term in plan.must_include}
+    return set(terms) | ((hints | set(plan.context_terms)) - set(plan.exclude_terms))
+
+
+def _field_matches(text, plan, terms):
+    """Do not treat a suffix of a different Korean recipient as a named field."""
+    text = normalize("NFC", text)
+    return frozenset(
+        term
+        for term in matched_query_terms(text, plan, terms)
+        if not re.fullmatch("[가-힣]+", term)
+        or any(re.search(r"(?<![가-힣])" + re.escape(form), text) for form in _forms(term, plan))
+    )
+
+
+def mentions_label(text, label):
+    name = normalize("NFC", label.strip())
+    return len(name) >= 2 and name in text and bool(re.search(r"(?<!\w)" + re.escape(name), text))
+
+
+def needs_binding(table, terms, plan):
+    """A named field must not fall back to the whole undifferentiated HTML block."""
+    if not table.rows:
+        return False
+    terms = _label_terms(terms, plan)
+    if table.caption and matched_query_terms(table.caption.text, plan, terms):
+        return True
+    data = False
+    for row in table.rows:
+        for cell in row.cells:
+            if cell.header:
+                if matched_query_terms(cell.text, plan, terms):
+                    return True
+            elif cell.text.strip() and not _NUMBER.fullmatch(cell.text):
+                data = True
+    return not data
+
+
+def named_pipe_fields(lines, terms, plan):
+    """Preserve a contiguous key + value + note when there are no competing values."""
+    fields = lines[0].strip().strip("|").split("|")
+    if len(lines) == 3 and len(fields) == 2 and _KEY.fullmatch(fields[0].strip()):
+        return False
+    return bool(matched_query_terms(lines[0], plan, _label_terms(terms, plan)))
+
+
+def bare_number_row(actual, headers, hits):
+    """An unlabeled number and an institution or date do not identify the field."""
+    return (
+        not headers
+        and any(_NUMBER.fullmatch(s.cell.text) for s in actual)
+        and not any(not _NUMBER.fullmatch(term) for term in hits)
+    )
+
+
+def _choices(groups, compare):
+    """The terms in a single label belong together, even in comparisons."""
+    groups = {group for group in groups if group}
+    if not groups:
+        return ()
+    if compare and len(groups) <= 128:
+        return tuple(group for group in groups if not any(group < other for other in groups))
+    return (frozenset().union(*groups),)
+
+
+class TableFocus:
+    """Topic terms live on a caption, a column, a row or the actual value.
+
+    Section headings can provide wider context but cannot by themselves name
+    a table field. Scope constraints and mandatory literals are checked by the
+    caller on each selected cell and its own source labels.
+    """
+
+    def __init__(self, layout, table, heading, lead, terms, plan, note_text):
+        compare = _comparison_query(plan)
+        self.plan = plan
+        self.topics = {
+            term[:-1] if compare and re.fullmatch(r"[가-힣]{2,}(?:과|와)", term) else term
+            for term in terms
+            if not _QUESTION.fullmatch(term)
+        }
+        caption = table.caption.text if table.caption and table.caption.plain_span else ""
+        self.context = _SEPARATOR.join(label for label in (heading, caption) if label)
+        self.caption_terms = set(matched_query_terms(caption, plan, self.topics))
+        self.shared = set(matched_query_terms(self.context, plan, self.topics))
+        self.keys = {}
+        self.labels = {}
+        self.mentioned = set()
+        self.columns = set(layout.columns)
+        wanted = _label_terms(self.topics, plan)
+        note_text = normalize("NFC", note_text)
+        year_columns = [
+            h for h in layout.columns
+            if h.left == 0 and h.right == 1 and h.cell.available and h.cell.plain_span
+            and _ACADEMIC_HEADER.fullmatch(normalize("NFC", h.cell.text.strip()))
+        ]
+        self.year_header = year_columns[0] if len(year_columns) == 1 else None
+        row_key = any(
+            h.left == 0
+            and h.right == 1
+            and h.cell.available
+            and _KEY.fullmatch(h.cell.text.strip())
+            for h in layout.columns
+        )
+        for row, actual, owners in layout.rows:
+            if not row.available:
+                continue
+            if (row_key or self.year_header) and not row.header and not owners and len(actual) > 1:
+                first = actual[0]
+                if (
+                    not first.cell.header
+                    and first.cell.plain_span
+                    and first.right == 1
+                    and (self.year_header or not _NUMBER.fullmatch(first.cell.text))
+                ):
+                    self.keys[row.span] = first
+            for slot in actual:
+                cell = slot.cell
+                if not cell.header and self.keys.get(row.span) is not slot:
+                    continue
+                if not cell.plain_span or not cell.available:
+                    continue
+                self.labels[slot] = _field_matches(cell.text, plan, wanted)
+                name = normalize("NFC", cell.text.strip())
+                if mentions_label(note_text, name):
+                    self.mentioned.add(name)
+        self.axes = (
+            _choices((hits for h, hits in self.labels.items() if h in self.columns), compare),
+            _choices((hits for h, hits in self.labels.items() if h not in self.columns), compare),
+        )
+        self.named = set().union(*self.labels.values())
+        if lead and not self.named:
+            # A remote heading can identify the broader subject but cannot
+            # supply a missing field for every column in an unrelated table.
+            self.shared = self.caption_terms | self.shared.intersection(
+                matched_query_terms(lead, plan, self.topics)
+            )
+        named = self.named.intersection(self.topics) or self.named and self.shared
+        self.active = bool(self.labels and (self.caption_terms or named))
+
+    def isolate(self, row_hits, multiple):
+        return self.active and bool(
+            self.caption_terms
+            or self.year_header and "academic_year" in self.plan.scope_request.wanted
+            or not self.topics.issubset(row_hits)
+            or multiple and self.axes[1]
+        )
+
+    def row_key(self, slot, attached):
+        if self.year_header:
+            # Real TH row labels are already bound by the source's header map.
+            labels = [h for h in attached if not h.row.header and h.left == 0 and h.right == 1]
+            if labels:
+                return labels if len(labels) == 1 else []
+        key = self.keys.get(slot.row.span)
+        return [key] if key and key is not slot and slot.cell.headers is None else []
+
+    def resolve_note(self, layout, note):
+        """An unmarked or unmatched note needs one unambiguous named destination."""
+        if not note or not self.mentioned:
+            return note
+        owner = None
+        for row, actual, _ in layout.rows:
+            if row.header or not row.available:
+                continue
+            for slot in actual:
+                if slot.cell.header or self.keys.get(row.span) is slot:
+                    continue
+                if not (note[1][0] <= slot.cell.span[0] < slot.cell.span[1] <= note[1][1]):
+                    continue
+                attached = layout.applicable(slot)
+                if attached is None:
+                    return None
+                names = {
+                    normalize("NFC", h.cell.text.strip()) for h in (*attached, *self.row_key(slot, attached))
+                }
+                if self.mentioned <= names:
+                    if owner is not None:
+                        return None
+                    owner = slot.cell.span
+        return (note[0], owner) if owner else None
+
+    def matches_field(self, slot, attached, keys):
+        """A competing field cannot supply missing terms."""
+        if self.keys.get(slot.row.span) is slot:
+            return False
+        labels = (*attached, *keys)
+        if keys and self.year_header:
+            labels = (*labels, self.year_header)
+        if not any(h.cell.header and h.cell.text for h in attached):
+            return False
+        # Several sibling column names on one spanning value cannot establish
+        # which of the named fields a short answer refers to.
+        columns = [h for h in attached if h in self.columns and h.cell.text]
+        if len({h.top for h in columns}) < len(columns):
+            return False
+        for is_column, choices in zip((True, False), self.axes, strict=True):
+            if choices:
+                hits = set().union(
+                    *(self.labels.get(h, ()) for h in labels if (h in self.columns) == is_column)
+                )
+                if not any(group <= hits for group in choices):
+                    return False
+        return True
+
+    def match(self, slot, attached, keys):
+        if not self.matches_field(slot, attached, keys):
+            return False
+        missing = self.topics - self.named - self.shared
+        return not missing or missing.issubset(
+            matched_query_terms(slot.cell.text, self.plan, missing)
+        )
+
+
+def table_scope_labels(tables, plan):
+    """Collect potentially applicable scopes before deciding to keep a document.
+
+    A table caption may disambiguate its own data, never an unrelated paragraph.
+    Reuse the selector's header associations and field constraints. This inventory
+    cannot establish a quote or satisfy a mandatory literal.
+    """
+    kinds = plan.scope_request.kinds
+    wanted = plan.scope_request.wanted
+    topics = {t for t in plan.core_terms if not any(scope_labels(t, kinds))}
+    groups = {}
+    for table in tables:
+        if table.quoted or not table.rows or table.withheld == (table.span,):
+            continue
+        layout = table.layout()
+        if layout is None:
+            continue
+        focus = TableFocus(layout, table, "", "", topics, plan, "")
+        caption = (
+            observed_scope(table.caption.text, kinds, requested=wanted)
+            if table.caption and table.caption.plain_span
+            else {}
+        )
+        cache = {}
+
+        def inventory(cell):
+            if cell.span not in cache:
+                cache[cell.span] = observed_scope(cell.text, kinds, requested=wanted)
+            return cache[cell.span]
+
+        for row, actual, owners in layout.rows:
+            if row.header or not row.available or len(actual) + len(owners) > 128:
+                continue
+            row_keys = tuple(owner for owner in owners if focus.keys.get(owner.row.span) is owner)
+            for slot in actual:
+                if slot.cell.header or not slot.cell.text.strip("\x00 \t\r\n"):
+                    continue
+                attached = layout.applicable(slot)
+                if attached is None or not all(h.cell.available for h in attached):
+                    continue
+                keys = focus.row_key(slot, attached)
+                if any(focus.axes) and not focus.matches_field(slot, attached, keys):
+                    continue
+                fields = (*attached, *keys, *row_keys)
+                hits = focus.caption_terms.union(*(focus.labels.get(h, ()) for h in fields))
+                hits.intersection_update(focus.topics)
+                # A repeated topic inside one data value cannot make its own
+                # labeled field more specific than another edition's same field.
+                if focus.topics and not hits:
+                    hits.update(matched_query_terms(slot.cell.text, plan, focus.topics))
+                if focus.topics and not hits:
+                    continue
+                local = {}
+                if focus.year_header and keys and "academic_year" in kinds:
+                    if year := academic_year_key(keys[0].cell.text):
+                        local["academic_year"] = {year}
+                for unit in (slot, *fields):
+                    for kind, values in inventory(unit.cell).items():
+                        local.setdefault(kind, set()).update(values)
+                labels = groups.setdefault(frozenset(hits), {})
+                if len(groups) > 64:
+                    # An incomplete inventory cannot establish a definite contradiction.
+                    return {}, set()
+                for kind, values in {**caption, **local}.items():
+                    # A specifically named field and its caption have to agree.
+                    # An empty set here also blocks inheriting the opposite heading.
+                    combined = labels.setdefault(kind, set())
+                    if kind not in caption or values <= caption[kind]:
+                        combined.update(values)
+    # A reference table sharing just a recipient cannot cancel a mismatch in
+    # the named recipient + subject. Keep distinct explicit comparison targets.
+    result, subjects = {}, set()
+    compare = _comparison_query(plan)
+    for hits, labels in groups.items():
+        if not compare and any(hits < other for other in groups):
+            continue
+        subjects.update(hits)
+        for kind, values in labels.items():
+            result.setdefault(kind, set()).update(values)
+    return result, subjects

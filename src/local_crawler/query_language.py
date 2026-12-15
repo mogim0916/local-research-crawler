@@ -55,18 +55,17 @@ def query_tokens(text) -> list[str]:
         protected = any(left <= match.start() and match.end() <= right for left, right in quotes)
         if not protected:
             token = token.replace("’", "'")
-        negative = _NEG_CONTRACTION.fullmatch(token) if not protected else None
-        if negative:
-            stem = {"wo": "will", "ca": "can", "sha": "shall", "ai": "be"}.get(negative[1], negative[1])
-            values = [stem, "not"]
-        elif not protected and _POSSESSIVE_S.fullmatch(token):
-            values = [token[:-2]]
-        elif not protected and _CONTRACTION.fullmatch(token):
-            values = [token.rsplit("'", 1)[0]]
-        elif not protected and _MILLION_TOKEN.fullmatch(token):
+        values = [token]
+        if not protected and "'" in token:
+            if negative := _NEG_CONTRACTION.fullmatch(token):
+                stem = {"wo": "will", "ca": "can", "sha": "shall", "ai": "be"}.get(negative[1], negative[1])
+                values = [stem, "not"]
+            elif _POSSESSIVE_S.fullmatch(token):
+                values = [token[:-2]]
+            elif _CONTRACTION.fullmatch(token):
+                values = [token.rsplit("'", 1)[0]]
+        elif not protected and token.startswith("1") and _MILLION_TOKEN.fullmatch(token):
             values = ["1000000"]
-        else:
-            values = [token]
         result.extend(values[:128 - len(result)])
         if len(result) >= 128:
             break
@@ -93,11 +92,13 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
     forms.append(term)
     if protected:
         return tuple(forms)
-    if _POSSESSIVE_S.fullmatch(term.replace("’", "'")):
+    if term.endswith(("'s", "’s")) and _POSSESSIVE_S.fullmatch(term.replace("’", "'")):
         forms.append(term[:-2])
     stripped = False
     for suffix in _PARTICLES:
-        stem = term[:-len(suffix)] if term.endswith(suffix) else ""
+        if not term.endswith(suffix):
+            continue
+        stem = term[:-len(suffix)]
         if _HANGUL_STEM.fullmatch(stem) or _LATIN_STEM.fullmatch(stem):
             forms.append(stem)
             stripped = True

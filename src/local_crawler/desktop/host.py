@@ -165,6 +165,11 @@ class DesktopHost:
                                     "openai": bool(self.settings.openai_api_key)},
                 "openai_decisions": self.settings.decisions_api_active,
                 "openai_decisions_mode": self.settings.decisions_api,
+                "openai_web_search": self.settings.openai_web_search_active,
+                "openai_web_search_mode": self.settings.openai_web_search,
+                "web_search_policy": self.settings.web_search_policy,
+                "ddgs_search": self.settings.ddgs_search == "on",
+                "ddgs_search_mode": self.settings.ddgs_search,
                 "browser_rendering": self.settings.browser}
 
     def shutdown(self, *, system_shutdown=False):

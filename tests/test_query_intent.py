@@ -166,11 +166,18 @@ def test_negative_definition_preserves_the_original_diagnostic_comparison(query)
     assert text.endswith("시민 사회 운동의 참여와 연대를 설명합니다.")
 
 
-def test_must_phrases_are_and_conditions_on_actual_title_and_body():
+def test_must_phrases_are_and_conditions_on_actual_body():
     plan = build_query_plan("곡성", must_include=["곡성", "영화"])
-    assert evaluate_document_alignment(page("곡성", "이 영화의 연출을 설명한다."), plan)["eligible"]
+    title_only = evaluate_document_alignment(page("곡성", "이 영화의 연출을 설명한다."), plan)
+    assert not title_only["eligible"] and title_only["missing_must_include"] == ["곡성"]
     result = evaluate_document_alignment(page("곡성", "지역 여행 정보입니다."), plan)
-    assert not result["eligible"] and result["missing_must_include"] == ["영화"]
+    assert not result["eligible"] and result["missing_must_include"] == ["곡성", "영화"]
+
+
+def test_must_phrases_are_satisfied_when_both_appear_in_body():
+    plan = build_query_plan("곡성", must_include=["곡성", "영화"])
+    result = evaluate_document_alignment(page("연출 안내", "곡성 영화의 연출을 설명한다."), plan)
+    assert result["eligible"] and result["missing_must_include"] == []
 
 
 @pytest.mark.parametrize("query,text", [

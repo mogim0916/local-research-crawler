@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 
+from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD, is_pdf_extraction
+
 
 ARCHIVE_RESPONSE_MAX_BYTES = 48 * 1024
+ARCHIVE_SHA256_PATTERN = r"^[0-9a-f]{64}$"
 _HEAD_BYTES = 6 * 1024
 _HEAD_CONTENT_BYTES = 5 * 1024
 _CITATION_FIELDS = (
@@ -17,7 +21,7 @@ _CITATION_FIELDS = (
 _BODY_FIELDS = (
     "final_url", "canonical_url", "doi", "pmid", "pmcid", "publisher", "journal", "volume", "issue",
     "page_count", "chapter_count", "coverage", "page_window", "chapter_window", "next_pages", "next_chapters",
-    "original", "fetched_at", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
+    "original", "fetched_at", "encoding", "reprocessed_at", "raw_sha256", "extraction_revision_sha256",
     "acquisition_source", "api_source_url", "identity_provenance", "source_provenance",
     "title_provenance", "author_provenance", "date_provenance", "date_precision", "access_provenance",
     "year_provenance", "bibliographic_source", "bibliographic_link", "bibliographic_conflicts",
@@ -30,7 +34,7 @@ _SIGNAL_FIELDS = (
     "full_text", "body_present", "body_usable", "metadata_only", "is_retracted", "retracted",
     "content_scope", "body_presence", "extraction_status", "extraction_scope", "retraction_status",
     "publication_status", "publication_role", "publication_type", "work_type", "article_type",
-    "body_usable_reasons",
+    "body_usable_reasons", "quote_eligible", "quote_omission_reason",
 )
 _QUALITY_PRIORITY = (
     "body_usable", "status", "source_reviewed", "model_reviewed",
@@ -180,7 +184,17 @@ def _warning_excerpt(warnings: list, quality: object) -> list:
     return [warnings[index] for index in sorted(indices)]
 
 
-def _body_header(page: dict) -> dict:
+def _body_header(page: dict, expected_content_sha256: str | None = None) -> dict:
+    # Verify the same snapshot we slice, before inspecting any requested field
+    # or unit. Stored digests may refer to a raw capture or an older extraction.
+    if expected_content_sha256 is not None and (
+        not isinstance(expected_content_sha256, str)
+        or not re.fullmatch(ARCHIVE_SHA256_PATTERN, expected_content_sha256)
+    ):
+        raise ValueError("expected_content_sha256 must be 64 lowercase hexadecimal characters.")
+    digest = hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest()
+    if expected_content_sha256 is not None and digest != expected_content_sha256:
+        raise ValueError("보관한 추출문의 content_sha256이 요청한 값과 달라 해당 구간을 열지 않았습니다.")
     header: dict = {"view": "body"}
     partial_paths: list[str] = []
     if signals := _publication_signals(page):
@@ -191,6 +205,10 @@ def _body_header(page: dict) -> dict:
             new_size = _put_if_fits_sized(header, key, page[key], 1536, cur_size)
             if new_size is not None:
                 cur_size = new_size
+    if is_pdf_extraction(page):
+        header.update(extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False,
+                      quote_omission_reason=PDF_QUOTE_HOLD)
+        cur_size = _size(header)
     if isinstance(page.get("quality"), dict):
         quality = _quality_summary(page["quality"])
         new_size = _put_if_fits_sized(header, "quality", quality, _HEAD_CONTENT_BYTES, cur_size)
@@ -237,12 +255,14 @@ def _body_header(page: dict) -> dict:
                                                  if key not in header and key != "markdown"))))
     header.update(metadata_omitted=bool(paths), metadata_field_count=len(paths),
                   metadata_fields=[], metadata_fields_truncated=bool(paths))
+    header["content_sha256"] = digest
     header_bytes = _size(header)
     fields = header["metadata_fields"]
     for path in paths:
         item_bytes = _size(path)
         delta = item_bytes if not fields else 1 + item_bytes
-        if header_bytes + delta > _HEAD_BYTES:
+        # The JSON literal false costs one more byte than true on the last path.
+        if header_bytes + delta + int(len(fields) + 1 == len(paths)) > _HEAD_BYTES:
             break
         fields.append(path)
         header_bytes += delta
@@ -273,12 +293,13 @@ def _slice_response(header: dict, key: str, text: str, offset: int, max_chars: i
 
 def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_000,
                              *, field: str | None = None, pages: str | None = None,
-                             chapters: str | None = None) -> dict:
+                             chapters: str | None = None, expected_content_sha256: str | None = None) -> dict:
     """Return an excerpt with a 48 KiB ceiling on compact UTF-8 structured JSON.
 
     Offsets count characters in the chosen representation. Default excerpts
     slice Markdown. Field excerpts are compact JSON text and can be joined then
     parsed to recover the exact stored value, including arrays and large strings.
+    The digest always covers the full UTF-8 Markdown, including for fields and windows.
     Transport wrappers may encode the structured result more than once.
     """
     if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
@@ -286,8 +307,9 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
     if pages is not None or chapters is not None:
         if field is not None or (pages is not None and chapters is not None):
             raise ValueError("Choose one of field, pages, or chapters.")
-        return project_document_window(page, pages=pages, chapters=chapters, offset=offset, max_chars=max_chars)
-    header = _body_header(page)
+        return project_document_window(page, pages=pages, chapters=chapters, offset=offset, max_chars=max_chars,
+                                       expected_content_sha256=expected_content_sha256)
+    header = _body_header(page, expected_content_sha256)
     if field is None:
         return _slice_response(header, "markdown", page["markdown"], offset, max_chars)
     if not isinstance(field, str) or len(field) > 4096:
@@ -298,7 +320,8 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
 
 
 def project_document_window(page: dict, *, pages: str | None = None, chapters: str | None = None,
-                            offset: int = 0, max_chars: int = 12_000) -> dict:
+                            offset: int = 0, max_chars: int = 12_000,
+                            expected_content_sha256: str | None = None) -> dict:
     """Read stored units only; extraction and network access are caller operations."""
     from .documents import document_index, parse_range
 
@@ -306,6 +329,7 @@ def project_document_window(page: dict, *, pages: str | None = None, chapters: s
         raise ValueError("Choose exactly one of pages or chapters.")
     if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
         raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
+    header = _body_header(page, expected_content_sha256)
     kind = "pages" if pages is not None else "chapters"
     count_key = "page_count" if kind == "pages" else "chapter_count"
     total = page.get(count_key)
@@ -325,7 +349,6 @@ def project_document_window(page: dict, *, pages: str | None = None, chapters: s
         pieces.append(block)
         position += len(block) + 2
     selected = "\n\n".join(pieces)
-    header = _body_header(page)
     header.update({kind[:-1] + "_window": normalized, kind + "_returned": returned, "missing_" + kind: missing,
                    "next_" + kind: "3000-3000", "range_clipped": clipped})
     if missing:

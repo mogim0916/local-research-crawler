@@ -1,8 +1,11 @@
 """Offline unit, integration, and security tests for opt-in OpenAI Decisions API reranking."""
 from __future__ import annotations
 
+import asyncio
+import gzip
 import hashlib
 import json
+import time
 
 import httpx
 import pytest
@@ -21,6 +24,7 @@ from local_crawler.desktop.logs import configure_logging
 from local_crawler.network import FetchResult
 from local_crawler.query_intent import build_query_plan
 from local_crawler.service import CrawlerService
+from local_crawler.universal_research import _apply_document_decision
 
 
 class _OfflineFetcher:
@@ -670,7 +674,6 @@ async def test_stage2_topical_denial_block_and_comparison_query_protection(tmp_p
     }
     svc = _make_service(tmp_path / "tdenial", pages_denial, decision_transport=denial_and_offsense_handler)
     try:
-        assert svc.decision_reranker._get_client()._trust_env is True
         res = await svc.research_web("파이썬 비동기 코루틴", max_pages=1)
         assert res["sections"] == []
         assert res["pages"][0]["archive_saved"] is False
@@ -693,6 +696,172 @@ async def test_stage2_topical_denial_block_and_comparison_query_protection(tmp_p
         assert res_cmp["pages"][0]["intent_alignment"]["reason"] != "decision_off_sense"
     finally:
         await svc_cmp.aclose()
+
+
+class _DecisionStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.read = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.read += 1
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+def _test_reranker(transport=None, **settings):
+    return DecisionReranker(
+        Settings(decisions_api="on", openai_api_key="fixture-key", **settings),
+        transport=transport,
+    )
+
+
+async def _test_call(reranker, trace):
+    return await reranker._call_decisions(
+        stage="test", data={}, questions=[{"name": "fixture"}], trace=trace, deadline=None,
+    )
+
+
+@pytest.mark.parametrize("base_url", ["https://models.example.test/custom/v1", "http://127.0.0.1:9912/v1"])
+async def test_decisions_transport_preserves_custom_endpoint_and_normal_usage(monkeypatch, base_url):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8123")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:8123")
+    client = _test_reranker(decisions_base_url=base_url)
+    try:
+        assert client._get_client().trust_env is False
+    finally:
+        await client.aclose()
+
+    def handler(request):
+        assert str(request.url) == f"{base_url}/decisions"
+        assert request.headers["accept-encoding"] == "identity"
+        assert request.headers["authorization"] == "Bearer fixture-key"
+        return httpx.Response(200, json={"answers": [{"name": "fixture"}],
+            "usage": {"input_tokens": 32, "input_tokens_details": {"cached_tokens": 4}}})
+
+    reranker = _test_reranker(handler, decisions_base_url=base_url)
+    trace = reranker.new_trace()
+    try:
+        assert await _test_call(reranker, trace) == [{"name": "fixture"}]
+        assert trace.input_tokens == 32
+        assert trace.cached_tokens == 4
+        assert trace.used
+    finally:
+        await reranker.aclose()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_reason", "chunks_read"),
+    [("declared_large", "response_too_large", 0), ("stream_large", "response_too_large", 3),
+     ("compressed", "unexpected_encoding", 0), ("redirect", "http_307", 0),
+     ("unauthorized", "http_401", 0), ("forbidden", "http_403", 0),
+     ("deep_json", "invalid_response", 1), ("bad_json", "invalid_response", 1)],
+)
+async def test_decisions_bounds_or_refuses_wire_body(kind, expected_reason, chunks_read):
+    status, headers, chunks = 200, {}, [b'{"answers":[]}']
+    if kind == "declared_large":
+        headers["content-length"] = "65537"
+    elif kind == "stream_large":
+        chunks = [b" " * 32768, b" " * 32768, b"x", b"unread"]
+    elif kind == "compressed":
+        headers["content-encoding"] = "gzip"
+        chunks = [gzip.compress(chunks[0])]
+    elif kind == "redirect":
+        status, headers["location"] = 307, "https://redirect.invalid/v1/decisions"
+    elif kind == "unauthorized":
+        status = 401
+    elif kind == "forbidden":
+        status = 403
+    elif kind == "deep_json":
+        chunks = [b"[" * 1200 + b"]" * 1200]
+    elif kind == "bad_json":
+        chunks = [b"{broken"]
+    stream = _DecisionStream(chunks)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(status, headers=headers, stream=stream)
+
+    reranker = _test_reranker(handler)
+    trace = reranker.new_trace()
+    try:
+        assert await _test_call(reranker, trace) is None
+        assert trace.fallback_reasons == [expected_reason]
+        assert not trace.used
+        assert stream.read == chunks_read
+        assert stream.closed
+        if kind in {"unauthorized", "forbidden"}:
+            assert await _test_call(reranker, trace) is None
+            assert trace.fallback_reasons[-1] == "cooling_down"
+        assert calls == ["https://api.openai.com/v1/decisions"]
+    finally:
+        await reranker.aclose()
+
+
+async def test_decisions_ignores_invalid_usage_counts_without_losing_valid_answers():
+    def handler(_request):
+        return httpx.Response(200, content=b'{"answers":[{"name":"fixture"}],'
+            b'"usage":{"input_tokens":1e400,"input_tokens_details":{"cached_tokens":1e400}}}')
+
+    reranker = _test_reranker(handler)
+    trace = reranker.new_trace()
+    try:
+        assert await _test_call(reranker, trace) == [{"name": "fixture"}]
+        assert trace.input_tokens == trace.cached_tokens == 0
+    finally:
+        await reranker.aclose()
+
+
+async def test_decisions_deadline_cancels_stalled_response_stream():
+    class StalledDecisionStream(_DecisionStream):
+        async def __aiter__(self):
+            yield b'{"answers":'
+            await asyncio.Event().wait()
+
+    stream = StalledDecisionStream([])
+    reranker = _test_reranker(lambda _request: httpx.Response(200, stream=stream))
+    trace = reranker.new_trace()
+    try:
+        assert await reranker._call_decisions(
+            stage="test", data={}, questions=[{"name": "fixture"}], trace=trace,
+            deadline=time.monotonic() + 0.25,
+        ) is None
+        assert trace.fallback_reasons == ["timeout"]
+        assert stream.closed
+    finally:
+        await reranker.aclose()
+
+
+@pytest.mark.parametrize("reason", ["topical_denial_conflict", "entity_type_conflict"])
+async def test_stage2_cannot_send_or_promote_deterministic_hard_rejection(reason):
+    url = "https://example.test/wrong-meaning"
+    page = {"url": url, "title": "Moon Harbor", "markdown": "# Moon Harbor\n\nA captured page."}
+    plan = build_query_plan("Moon Harbor", entity_type="film_tv")
+    alignment = {"reason": reason, "eligible": False, "support_level": "mismatch"}
+
+    def rejected_transport(_request):
+        pytest.fail("A deterministically rejected document must not be sent for reranking")
+
+    reranker = _test_reranker(rejected_transport)
+    trace = reranker.new_trace()
+    try:
+        assert await reranker.evaluate_documents([page], {url: alignment}, plan, trace=trace) == {}
+        assert trace.calls == 0
+        assert not trace.used
+    finally:
+        await reranker.aclose()
+
+    forced_positive = {
+        "choice": "same_sense_relevant", "choice_confidence": 0.99,
+        "score": 3, "score_confidence": 0.99,
+    }
+    projected = _apply_document_decision(dict(alignment), forced_positive, page, plan)
+    assert projected == alignment
 
 
 async def test_stage3_passage_reranking_promotes_paraphrased_passage_and_drops_low_prob(tmp_path):

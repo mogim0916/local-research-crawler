@@ -41,10 +41,9 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from lxml import html as lxml_html
-from trafilatura.utils import decode_file
-
 from .config import MIB, Settings
+from .html_encoding import browser_charset
+from .html_tree import parse_decoded_html, parse_html_tree
 from .network import USER_AGENT, normalize_url
 
 __all__ = [
@@ -294,15 +293,11 @@ _JS_REQUIRED = re.compile(
 _APP_ROOT_IDS = {"root", "app", "__next", "__nuxt", "react-root", "q-app", "svelte"}
 
 
-def js_shell_signals(html: bytes | str) -> list[str]:
+def js_shell_signals(html: bytes | str, *, url: str = "", content_type: str = "") -> list[str]:
     """Observable markup that suggests the text is drawn by JavaScript (not proof)."""
-    try:
-        if isinstance(html, bytes):
-            html = decode_file(html)  # the same charset detection the extractor uses
-        parser = lxml_html.HTMLParser(no_network=True, recover=True, remove_comments=True,
-                                      huge_tree=False)
-        root = lxml_html.document_fromstring(html, parser=parser)
-    except Exception:
+    root = (parse_html_tree(html, url, content_type=content_type)
+            if isinstance(html, bytes) else parse_decoded_html(html))
+    if root is None:
         return []
     signals: list[str] = []
     visible = " ".join(" ".join(root.xpath(
@@ -322,11 +317,11 @@ def js_shell_signals(html: bytes | str) -> list[str]:
     return signals
 
 
-def js_shell_candidate(markdown: str, static_html: bytes) -> list[str]:
+def js_shell_candidate(markdown: str, static_html: bytes, *, url: str = "", content_type: str = "") -> list[str]:
     """Signals only when the static extraction is also very short; otherwise nothing."""
     if len(markdown.strip()) >= AUTO_SHELL_MAX_CHARS:
         return []
-    return js_shell_signals(static_html)
+    return js_shell_signals(static_html, url=url, content_type=content_type)
 
 
 def _encode_for_extraction(html: str) -> bytes:
@@ -336,13 +331,7 @@ def _encode_for_extraction(html: str) -> bytes:
     bytes, so encode with that charset; characters it cannot hold become numeric references,
     which parse back to the same text.
     """
-    declared = re.search(r"<meta\b[^>]*charset\s*=\s*[\"']?\s*([\w.:-]+)", html[:20_000], re.I)
-    if declared:
-        import codecs
-        with suppress(LookupError):
-            codecs.lookup(declared.group(1))
-            return html.encode(declared.group(1), errors="xmlcharrefreplace")
-    return html.encode("utf-8")
+    return html.encode(browser_charset(html), errors="xmlcharrefreplace")
 
 
 def annotate_rendered_page(page: dict, rendered: RenderedPage, *, static_chars: int | None = None) -> dict:

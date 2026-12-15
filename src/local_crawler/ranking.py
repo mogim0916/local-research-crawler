@@ -16,6 +16,7 @@ Final order is a blend of relevance and influence, restricted to on-topic record
           + 1.5 * text_coverage         share found in title or abstract
           + 0.75 * title_phrase         adjacent query-term pairs that are adjacent in the title
           + 0.5 * abstract_phrase       the same measure over the abstract
+          + 0.5 * korean_literals       gated Hangul queries with all words accounted for (see below)
           + 1.5 * citation_prior        log(1 + cited_by) / log(1 + pool maximum); missing = pool median
           + 1.0 * rank_fusion           reciprocal-rank fusion of provider ranks / best value in the pool
           + 0.5 * recency               only when year_from is set or the query asks for recent work
@@ -38,6 +39,11 @@ Ties keep the original round-robin order of the providers, so the result is stab
 terms are lower-cased, accent-folded and reduced by a small plural/-ing/-ed stemmer; Hangul,
 Han and kana terms match through overlapping character pairs, which tolerates Korean particles
 attached to a stem. No translation or synonym expansion is done.
+
+For plain Hangul queries, explicit topic denials are omitted from the index.
+Ambiguous contrasts with a predicate can supply term hits but no phrase bonus.
+Only after the gate, whole keywords and words from a supplied English title can
+complete literal matches in title/abstract. Publication dates are not topic dates.
 """
 
 from __future__ import annotations
@@ -49,6 +55,9 @@ import statistics
 import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+from .query_language import literal_variants, query_tokens, quoted_literals
+from .query_polarity import denied_spans
 
 WEIGHTS = {"title_coverage": 2.0, "text_coverage": 1.5, "title_phrase": 0.75,
            "abstract_phrase": 0.5, "citation": 1.5, "rank_fusion": 1.0, "recency": 0.5}
@@ -164,20 +173,119 @@ def _pairs(run: str) -> frozenset[str]:
     return frozenset(run[i:i + 2] for i in range(len(run) - 1)) or frozenset({run})
 
 
+_HANGUL = re.compile(r"[가-힣]{2,}")
+_EXCLUSION = re.compile(r"[ \t]*(?:[이가][ \t]*(?P<contrast>아닌|아니라)|말고)(?!\w)")
+_CLAUSE_BREAK = re.compile(r"[.。!?,;:：\r\n]")
+_CONTRAST_LIMIT = 120
+_PREDICATE = re.compile(
+    r"(?<!\w)(?:[가-힣]+[이가만][ \t]+(?:[가-힣]+[ \t]+){0,2}[가-힣]+다$"
+    r"|[가-힣]+[을를][ \t]+[가-힣]+(?:한|된|하는|되는)[ \t]+[가-힣])")
+_SUBTITLE = re.compile(r"(?:[ \t]*[:：][ \t]*|[ \t]+[-–—][ \t]+)\S")
+_YEAR_UNIT = re.compile(r"(?<!\d)(\d{3,4})[ \t]*(학년도|년)")
+_YEAR_HEADING = re.compile(r"^(\d{3,4})[ \t]+([^\W\d_]{2,})(?!\w)")
+_OPERATOR = re.compile(r"(?<!\w)[!-]|\b(?:no|not|or|without)\b", re.I)
+
+
+def _plain_hangul(text: str) -> bool:
+    return bool(_HANGUL.search(text) and not (_OPERATOR.search(text) or _FIELD_PREFIX.search(text)
+                                             or _QUOTED.search(text) or quoted_literals(text)))
+
+
+def _positive_index(text: str, *, query: bool = False) -> tuple[str, bool, str]:
+    """Return the positive index, whether exclusions were seen and lexical-only mentions."""
+    text = unicodedata.normalize("NFC", text).casefold()
+    parts, start = [], 0
+    mentions = []
+    for left, right, kind in denied_spans(text):
+        exclusion = _EXCLUSION.match(text, right)
+        if not exclusion and (query or kind != "non_coverage"):
+            continue
+        if not query and exclusion and exclusion["contrast"] and kind == "sense_negation":
+            # A predicate after the pivot can contrast findings within the same study.
+            # Keep lexical mentions, but do not supply missing words from other metadata.
+            tail = text[exclusion.end():exclusion.end() + _CONTRAST_LIMIT + 1]
+            clause = _CLAUSE_BREAK.split(tail, 1)[0]
+            if (len(clause) <= _CONTRAST_LIMIT and _PREDICATE.search(clause.strip())
+                    and not denied_spans(clause)):
+                mentions.append(text[left:right])
+        parts.append(text[start:left])
+        start = max(start, exclusion.end() if exclusion else right)
+    return " ".join([*parts, text[start:]]).strip(), bool(parts), " ".join(mentions)
+
+
+def _work_title(title: str, literal: str) -> bool:
+    """Require an entire title or an explicit boundary before a subtitle."""
+    title = " ".join(unicodedata.normalize("NFC", title).casefold().split())
+    return title == literal or (title.startswith(literal) and bool(_SUBTITLE.match(title, len(literal))))
+
+
+def _literal_support(terms: frozenset[str], title: str, abstract: str, record: Mapping,
+                     denied: bool) -> bool:
+    """A small completion bonus only. Never join fragments across fields or keywords."""
+    if len(terms) < 2:
+        return False
+    matched = set()
+    prefixes = tuple(terms)
+    for field in (title, abstract):
+        if not any(term in field for term in terms - matched):
+            continue
+        for word in set(query_tokens(field)):
+            if not word.startswith(prefixes):
+                continue
+            matched.add(word)
+            if _HANGUL.fullmatch(word):
+                matched.update(literal_variants(word))
+    missing = terms - matched
+    if not missing:
+        return True
+    if denied or missing == terms or any(re.search(r"\d", term) for term in missing):
+        return False
+    english = record.get("title_english")
+    if isinstance(english, str):
+        english = unicodedata.normalize("NFC", english[:30000]).casefold()
+        if not (_OPERATOR.search(english) or denied_spans(english)):
+            matched.update(t for t in query_tokens(english) if t.isascii())
+    keywords = record.get("keywords")
+    if isinstance(keywords, list):
+        for keyword in keywords[:15]:
+            if isinstance(keyword, str) and len(keyword) <= 200:
+                words = set(unicodedata.normalize("NFC", keyword).casefold().split())
+                if words <= terms:
+                    matched.update(words)
+    return terms <= matched
+
+
 class _Text:
     """Pre-tokenized text: ordered stems (stopwords removed) plus CJK character pairs."""
 
     __slots__ = ("stems", "stemset", "pairs", "adjacent", "flat", "empty")
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, *, years: frozenset[tuple[str, str]] = frozenset(),
+                 topics: frozenset[str] = frozenset()):
         self.stems: list[str] = []
         pair_set: set[str] = set()
         runs: list[str] = []
-        for cjk, word in _TOKEN.findall(fold(text or "")):
+        text = fold(text or "")
+        # A year with a different unit in this field cannot supply the requested number.
+        missing = set()
+        if years:
+            mentioned = _YEAR_UNIT.findall(text)
+            present = years.intersection(mentioned)
+            missing = {n for n, _ in years} - {n for n, _ in present}
+            # Calendar headings may omit 년 before a query word. Never infer 학년도,
+            # override an explicit unit, or use an isolated measurement as a year.
+            heading = _YEAR_HEADING.match(text)
+            if heading and topics:
+                number, topic = heading.groups()
+                variants = literal_variants(topic) if _HANGUL.fullmatch(topic) else (topic,)
+                if ((number, "년") in years and not topics.isdisjoint(variants)
+                        and not any(n == number for n, _ in mentioned)):
+                    missing.discard(number)
+        for cjk, word in _TOKEN.findall(text):
             if cjk:
                 pair_set.update(_pairs(cjk))
                 runs.append(cjk)
-            elif word not in _STOPWORDS:
+            elif word not in _STOPWORDS and word not in missing:
                 self.stems.append(stem(word))
         self.stemset = frozenset(self.stems)
         self.pairs = frozenset(pair_set)
@@ -232,15 +340,20 @@ class Query:
                 total += best if best >= 0.6 else 0.0
         return total / len(self.terms)
 
-    def phrase(self, text: _Text) -> float:
+    def phrase(self, text: _Text, *, original: Query | None = None) -> float:
         if self.phrases:
             hits = sum(1 for phrase in self.phrases if _contains(text.stems, phrase))
             return hits / len(self.phrases)
-        if not self.pair_terms:
+        original = original or self
+        if not self.pair_terms or not original.pair_terms:
             return 0.0
-        hits = sum(1 for kind, a, b in self.pair_terms
+        # Removing an exclusion cannot turn a partial title into the whole requested phrase.
+        pairs = self.pair_terms
+        if original is not self:
+            pairs = set(pairs).intersection(original.pair_terms)
+        hits = sum(1 for kind, a, b in pairs
                    if ((a, b) in text.adjacent if kind == "w" else (a + b) in text.flat))
-        return hits / len(self.pair_terms)
+        return hits / len(original.pair_terms)
 
     def wants_type(self, kind: str) -> bool:
         return bool(self.raw_words & _TYPE_CUES.get(kind, set()))
@@ -294,7 +407,19 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     internal ``_ranks`` (``{"source[:group]": 1-based provider rank}``) and ``_order`` (original
     interleaved position, used only to break ties). Inputs are not modified.
     """
-    q = Query(query)
+    terms, years = frozenset(), frozenset()
+    literal, title_query = "", None
+    indexed_query = query
+    if _plain_hangul(query):
+        positive, excluded, _ = _positive_index(query, query=True)
+        if positive:
+            indexed_query = positive
+            terms = frozenset(query_tokens(positive)) - _STOPWORDS
+            years = frozenset(_YEAR_UNIT.findall(positive))
+            if excluded:
+                literal = " ".join(unicodedata.normalize("NFC", query).casefold().split())
+                title_query = Query(query)
+    q = Query(indexed_query)
     known = [math.log1p(c) for c in (_number(r.get("cited_by")) for r in records) if c is not None]
     top = max(known, default=0.0)
     normalized = sorted(v / top for v in known) if top > 0 else []
@@ -304,9 +429,26 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
     use_recency = bool(year_from is not None or q.wants_recent) and now_year is not None
     entries = []
     for index, record in enumerate(records):
-        title, abstract = _Text(record.get("title") or ""), _Text(record.get("abstract") or "")
-        title_cov = q.coverage(title)
-        text_cov = q.coverage(title, abstract)
+        name, summary = record.get("title") or "", record.get("abstract") or ""
+        title_mentions = abstract_mentions = ""
+        phrase_query = q
+        if terms:
+            # A literal work title never changes the query applied to its neighbours.
+            if title_query is not None and _work_title(name, literal):
+                phrase_query = title_query
+                title_denied = False
+            elif name == indexed_query:
+                title_denied = False
+            else:
+                name, title_denied, title_mentions = _positive_index(name)
+            summary, abstract_denied, abstract_mentions = _positive_index(summary)
+        title = _Text(name, years=years, topics=terms)
+        abstract = _Text(summary, years=years, topics=terms)
+        mentions = [_Text(title_mentions, years=years)] if title_mentions else []
+        title_cov = q.coverage(title, *mentions)
+        if abstract_mentions:
+            mentions.append(_Text(abstract_mentions, years=years))
+        text_cov = q.coverage(title, abstract, *mentions)
         value = _number(record.get("cited_by"))
         citation = math.log1p(value) / top if value is not None and top > 0 else median
         year = record.get("year")
@@ -314,12 +456,18 @@ def score_records(records: list[dict], query: str, *, year_from: int | None = No
         recency = max(0.0, 1.0 - max(0, now_year - year) / 10.0) if use_recency and year is not None else 0.0
         penalty = type_penalty(record, q)
         signals = {"title_coverage": title_cov, "text_coverage": text_cov,
-                   "title_phrase": q.phrase(title), "abstract_phrase": q.phrase(abstract),
+                   "title_phrase": phrase_query.phrase(title, original=title_query),
+                   "abstract_phrase": q.phrase(abstract, original=title_query),
                    "citation": citation, "rank_fusion": fusions[index] / best_fusion,
                    "recency": recency}
         score = sum(WEIGHTS[name] * signals[name] for name in WEIGHTS) - penalty
         covered = text_cov > 0 or not q.terms
         on_topic = text_cov >= ON_TOPIC_MIN_COVERAGE or not q.terms
+        if terms and on_topic:
+            signals["korean_literals"] = float(_literal_support(
+                terms, name, summary, record, title_denied or abstract_denied))
+            # At most one abstract phrase's worth. No additional provider or citation weight.
+            score += WEIGHTS["abstract_phrase"] * signals["korean_literals"]
         influence = None
         if value is not None and penalty == 0:
             if use_recency:
@@ -414,6 +562,9 @@ def match_diagnostics(records: list[dict], query: str, limit: int) -> dict:
         "below_gate_count": sum(r["lexical_match"]["status"] in {"low", "none"} for r in records),
         "note": ("Title/abstract lexical overlap only, not semantic relevance. "
                  "Low/no-match candidates need checking; do not treat them as direct evidence.")}
+    if _plain_hangul(query):
+        result["note"] += (" Ranking may use supplied English titles and keywords above the gate. "
+                           "It checks explicit year units and discounts detected topic exclusions.")
     if any(char.isalpha() and not char.isascii() for char in query):
         result["language_guidance"] = (
             "Search the original language and English separately and compare results; no automatic translation.")

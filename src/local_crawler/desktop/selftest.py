@@ -156,7 +156,7 @@ async def _research_configuration(require, folder):
         try:
             async with Client(build_mcp(service)) as client:
                 tools = {tool.name: tool for tool in await client.list_tools()}
-                require(set(tools) == set(TOOL_NAMES) and len(tools) == 23, "research_mcp_catalogue")
+                require(set(tools) == set(TOOL_NAMES) and len(tools) == 24, "research_mcp_catalogue")
                 require(tools["research_web"].inputSchema["required"] == ["query"], "research_web_optional_defaults")
                 # Omit every optional reading limit: packaged defaults must work.
                 result = (await client.call_tool("research_web", {"query": "Synthetic mythology", "urls": [url]})).data
@@ -166,6 +166,11 @@ async def _research_configuration(require, folder):
                             for row in result["sections"]), "research_web_source_offsets")
                 require("1.25 NOT 12.5" in " ".join(row["text"] for row in result["sections"]),
                         "research_web_literal_fidelity")
+                image = await client.call_tool("read_source_image", {
+                    "url": url, "capture_sha256": digest, "asset_id": "0" * 64,
+                })
+                require(image.structured_content["visual_status"] == "visual_unavailable"
+                        and all(item.type == "text" for item in image.content), "source_image_unavailable")
                 require(fetcher.calls == result["limits"]["logical_fetch_calls"] == 0
                         and result["limits"]["downloaded_bytes"] == 0, "research_web_no_network")
         finally:
@@ -210,7 +215,7 @@ def _run_self_test():
             require(bool(root.joinpath(name).read_bytes()), name)
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
-        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 23 and "research_web" in TOOL_NAMES, "tool_catalogue")
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 24 and {"research_web", "read_source_image"} <= set(TOOL_NAMES), "tool_catalogue")
         context = ssl.create_default_context(cafile=certifi.where())
         require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
                 "verified_tls_context")

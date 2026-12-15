@@ -16,19 +16,27 @@ import ipaddress
 import json
 import re
 import threading
+import time
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from hashlib import sha256
+from math import isfinite
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from itertools import islice
-from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
 
-from .network import USER_AGENT, normalize_url
+from .network import USER_AGENT, _is_public, normalize_url
+from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 
-_SEARCH_TIMEOUT = 30.0
+_SEARCH_TIMEOUT = 12.0
+_DISCOVERY_TIMEOUT = 25.0
+_HEDGE_DELAY = 6.0
+_DISPATCHED = ContextVar("search_request_dispatched", default=False)
 _DDGS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="web-discovery")
 _DDGS_SLOTS = threading.BoundedSemaphore(2)
 _MAX_RESPONSE = 2 * 1024 * 1024
@@ -88,6 +96,10 @@ CATEGORY_SOURCES = {
 }
 
 
+class _UnconfirmedEmpty(ValueError):
+    pass
+
+
 class _Busy(RuntimeError):
     pass
 
@@ -96,38 +108,6 @@ _FALLBACK_HINT = (
     "Configure SEARXNG_URL to enable a fallback search engine, or use search_literature / "
     "search_public_documents for scholarly and official sources."
 )
-
-
-class _Failure(NamedTuple):
-    code: str
-    warning: str
-    reason: str
-
-
-def _describe_failure(exc: Exception) -> _Failure:
-    """Describe a provider failure without exposing exception text.
-
-    Exception URLs/bodies may carry operator configuration. Give the failure type,
-    not a misleading successful empty search or raw data.
-    """
-    if isinstance(exc, _Busy):
-        return _Failure(
-            "busy",
-            "Web search is busy: earlier provider requests have not finished. Try again after they complete.",
-            "busy",
-        )
-    if isinstance(exc, TimeoutError):
-        return _Failure(
-            "timeout",
-            "Web search exceeded its time limit. Any unfinished provider worker still occupies its slot.",
-            "timeout",
-        )
-    name = type(exc).__name__
-    return _Failure(
-        "provider_error",
-        f"Web search failed ({name}); this provider did not complete a successful search.",
-        name,
-    )
 
 
 class _Text(HTMLParser):
@@ -196,52 +176,62 @@ def _matches_domain(host: str, domains: list[str]) -> bool:
 
 def _publication(item: dict) -> tuple[str | None, str | None, str | None]:
     """Use only explicit provider fields; never infer dates from snippets/footers."""
-    for field in ("published_at", "publishedDate", "published_date", "date"):
-        value = item.get(field)
+    for field_name in ("published_at", "publishedDate", "published_date", "date"):
+        value = item.get(field_name)
         if value is None or value == "":
             continue
         if isinstance(value, (datetime, date)):
-            return value.isoformat(), field, value.isoformat()
+            return value.isoformat(), field_name, value.isoformat()
         if not isinstance(value, str):
             continue
         raw = value.strip()[:128]
         try:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
-                return date.fromisoformat(raw).isoformat(), field, raw
+                return date.fromisoformat(raw).isoformat(), field_name, raw
             if re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", raw):
-                return datetime.fromisoformat(raw).isoformat(), field, raw
+                return datetime.fromisoformat(raw).isoformat(), field_name, raw
             parsed = parsedate_to_datetime(raw)
-            return parsed.isoformat(), field, raw
+            return parsed.isoformat(), field_name, raw
         except (TypeError, ValueError, OverflowError):
-            return None, field, raw
+            return None, field_name, raw
     return None, None, None
 
 
 def _candidate(item: dict, source: str, category: str) -> dict | None:
-    raw_url = item.get("href") or item.get("url") or item.get("link")
+    official = source == "openai_web_search"
+    if official and item.get("structured_source") is not True:
+        return None
+    raw_url = (
+        item.get("url") if official else item.get("href") or item.get("url") or item.get("link")
+    )
     if not isinstance(raw_url, str):
         return None
     try:
         url = normalize_url(raw_url)
-        host = urlsplit(url).hostname or ""
-        if not host or host == "localhost" or host.endswith(".localhost"):
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        if not host or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
             return None
         try:
             address = ipaddress.ip_address(host)
-            if not address.is_global or address.is_multicast:
+            if not _is_public(str(address)):
                 return None
         except ValueError:
-            pass
+            if "." not in host.rstrip("."):
+                return None
     except (ValueError, TypeError):
         return None
     title = _plain(item.get("title"), 1000)
-    if not title:
+    if official and (item.get("title_generated") is True or item.get("title_available") is False):
+        title = ""
+    if not title and not official:
         return None
-    published, date_source, raw_date = _publication(item)
-    return {
+    published, date_source, raw_date = (None, None, None) if official else _publication(item)
+    candidate = {
         "url": url,
         "title": title,
-        "snippet": _plain(item.get("body") or item.get("snippet") or item.get("content")),
+        "snippet": ""
+        if official
+        else _plain(item.get("body") or item.get("snippet") or item.get("content")),
         "published_at": published,
         "publication_date_source": date_source,
         "publication_date_raw": raw_date,
@@ -250,10 +240,246 @@ def _candidate(item: dict, source: str, category: str) -> dict | None:
         "metadata_only": True,
         "content_read": False,
     }
+    if official:
+        candidate.update(structured_source=True, title_available=bool(title), title_generated=False)
+        for key in ("provider_return_order", "provider_citation_order"):
+            order = item.get(key)
+            if type(order) is int and 1 <= order <= _MAX_RESPONSE:
+                candidate[key] = order
+        for key, allowed in (
+            ("provider_source_origin", ("search", "citation", "search_and_citation")),
+            ("provider_selection_reason", ("search_source_order", "typed_url_citation")),
+        ):
+            value = item.get(key)
+            if value in allowed:
+                candidate[key] = value
+        for key in ("provider_source_url", "provider_citation_url"):
+            raw = item.get(key)
+            if isinstance(raw, str):
+                try:
+                    if normalize_url(raw) == url:
+                        candidate[key] = raw
+                except ValueError:
+                    continue
+    return candidate
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after", "")
+    if re.fullmatch(r"[0-9]{1,20}", value):
+        return bounded_retry_after(int(value))
+    if 1 <= len(value) <= 64:
+        try:
+            return bounded_retry_after(
+                max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+            )
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return None
+
+
+def _legacy_failure(exc: Exception, provider: str) -> ProviderResult:
+    name = type(exc).__name__
+    text = str(exc)
+    retry_after = None
+    if isinstance(exc, _Busy):
+        outcome = "busy_local"
+    elif isinstance(exc, _UnconfirmedEmpty):
+        outcome = "ambiguous_empty_or_error"
+    elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        outcome = "timeout"
+    elif isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        outcome = {429: "ratelimited", 401: "auth_error", 403: "auth_error"}.get(code, "http_error")
+        retry_after = _retry_after(exc.response)
+    elif isinstance(exc, httpx.TransportError):
+        outcome = "network_error"
+    elif type(exc).__module__ == "ddgs.exceptions":
+        outcome = {
+            "TimeoutException": "timeout",
+            "RatelimitException": "ratelimited",
+        }.get(name, "ambiguous_empty_or_error")
+        if name == "DDGSException" and text == "query is mandatory.":
+            outcome = "invalid_response"
+    else:
+        outcome = "invalid_response"
+    return ProviderResult(
+        outcome=outcome,
+        backend="auto" if provider == "ddgs" else None,
+        error_type=name,
+        error_class=outcome,
+        error_message_sha256=sha256(text.encode("utf-8", "replace")).hexdigest(),
+        retry_after_s=retry_after,
+    )
+
+
+_SUCCESS = frozenset({"ok", "empty"})
+_PROVIDER_OUTCOMES = _SUCCESS | {
+    "ratelimited",
+    "timeout",
+    "busy_local",
+    "network_error",
+    "http_error",
+    "auth_error",
+    "quota_exhausted",
+    "invalid_response",
+    "ambiguous_empty_or_error",
+    "skipped_open_circuit",
+    "skipped_deadline",
+    "skipped_unconfigured",
+    "skipped_daily_cap",
+    "cancelled",
+}
+_SAFE_ERROR = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+_SAFE_HASH = re.compile(r"[a-f0-9]{64}")
+_OFFICIAL_RESPONSE_STATUSES = frozenset(
+    {
+        "completed",
+        "failed",
+        "in_progress",
+        "incomplete",
+        "cancelled",
+        "queued",
+        "unknown",
+    }
+)
+_OFFICIAL_SEARCH_STATUSES = (
+    "in_progress",
+    "searching",
+    "completed",
+    "failed",
+    "incomplete",
+    "unknown",
+)
+_OFFICIAL_COST_BASES = frozenset({"reported_search_requests", "observed_search_records", "unknown"})
+
+
+def _finite_amount(value) -> float | None:
+    if type(value) in {float, int} and 0 <= value < float("inf"):
+        return float(value)
+    return None
+
+
+def _error_label(value, pattern=_SAFE_ERROR) -> str | None:
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _count_fields(value, keys: tuple[str, ...]) -> dict:
+    return {
+        key: value[key]
+        for key in keys
+        if isinstance(value, dict) and type(value.get(key)) is int and 0 <= value[key] <= 2**31 - 1
+    }
+
+
+def _safe_provider_metadata(metadata: dict) -> dict:
+    """Keep typed OpenAI usage and status fields separate from source metadata."""
+    safe = _count_fields(metadata, ("web_search_count", "completed_search_count", "http_status"))
+    response_status = metadata.get("response_status")
+    if isinstance(response_status, str) and response_status in _OFFICIAL_RESPONSE_STATUSES:
+        safe["response_status"] = response_status
+    cost_basis = metadata.get("cost_basis")
+    if isinstance(cost_basis, str) and cost_basis in _OFFICIAL_COST_BASES:
+        safe["cost_basis"] = cost_basis
+    if type(metadata.get("cost_uncertain")) is bool:
+        safe["cost_uncertain"] = metadata["cost_uncertain"]
+    debit = _finite_amount(metadata.get("budget_debit_usd"))
+    if debit is not None:
+        safe["budget_debit_usd"] = debit
+
+    raw_usage = metadata.get("usage")
+    if isinstance(raw_usage, dict):
+        usage = _count_fields(raw_usage, ("input_tokens", "output_tokens", "total_tokens"))
+        for key, names in (
+            ("input_tokens_details", ("cached_tokens", "cache_write_tokens")),
+            ("output_tokens_details", ("reasoning_tokens",)),
+        ):
+            details = _count_fields(raw_usage.get(key), names)
+            if details:
+                usage[key] = details
+        safe["usage"] = usage
+
+    tool_usage = metadata.get("tool_usage")
+    if isinstance(tool_usage, dict):
+        search = _count_fields(tool_usage.get("web_search"), ("num_requests",))
+        safe["tool_usage"] = {"web_search": search} if search else {}
+    statuses = metadata.get("web_search_status_counts")
+    if isinstance(statuses, dict):
+        safe["web_search_status_counts"] = {
+            kind: counts
+            for kind in ("search", "open_page", "find_in_page", "unknown")
+            if (counts := _count_fields(statuses.get(kind), _OFFICIAL_SEARCH_STATUSES))
+        }
+    return safe
+
+
+def _query_text(value, max_length: int) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value.strip()) <= max_length
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ValueError(
+            f"query must contain 1 to {max_length} characters without control characters."
+        )
+    return value.strip()
+
+
+def _site_suffix(hints: list[str]) -> str:
+    if len(hints) == 1:
+        return f" site:{hints[0]}"
+    if hints:
+        return " (" + " OR ".join(f"site:{domain}" for domain in hints) + ")"
+    return ""
+
+
+@dataclass
+class _SearchRun:
+    started: float
+    deadline: float
+    limit: int
+    domains: list[str]
+    category: str
+    language: str | None
+    context: str | None
+    attempts: list[dict] = field(default_factory=list)
+    batches: dict[str, list[dict]] = field(default_factory=dict)
+    invalid: int = 0
+    filtered: int = 0
+
+    def merged(self, providers: list[str], limit: int) -> list[dict]:
+        batches = [self.batches.get(provider, []) for provider in providers]
+        seen = set()
+        results = []
+        for rank in range(max(map(len, batches), default=0)):
+            for batch in batches:
+                if rank >= len(batch):
+                    continue
+                candidate = batch[rank]
+                if candidate["url"] in seen:
+                    continue
+                seen.add(candidate["url"])
+                results.append(candidate)
+                if len(results) == limit:
+                    return results
+        return results
 
 
 class WebDiscovery:
-    def __init__(self, fetcher, *, profile="lite", searxng_url=""):
+    def __init__(
+        self,
+        fetcher,
+        *,
+        profile="lite",
+        searxng_url="",
+        openai_provider: SearchProvider | None = None,
+        ddgs_search="on",
+        discovery_policy="fallback",
+    ):
+        if ddgs_search not in {"on", "off"}:
+            raise ValueError("ddgs_search must be on or off.")
+        if discovery_policy not in {"fallback", "parallel"}:
+            raise ValueError("discovery_policy must be fallback or parallel.")
         if profile not in {"lite", "full"}:
             raise ValueError("profile must be lite or full.")
         if searxng_url:
@@ -274,6 +500,30 @@ class WebDiscovery:
         self.profile = profile
         self.searxng_url = searxng_url
         self._http_slots = asyncio.Semaphore(2)
+        self._openai_provider = openai_provider
+        self._ddgs_search = ddgs_search
+        self._policy = discovery_policy
+
+    async def aclose(self) -> None:
+        if self._openai_provider is not None:
+            await self._openai_provider.aclose()
+
+    def _providers(self) -> list[str]:
+        providers = []
+        if self.profile == "full" and self.searxng_url:
+            providers.append("searxng")
+        elif self.profile == "lite" and self._ddgs_search == "on":
+            providers.append("ddgs")
+        if self._openai_provider is not None:
+            providers.append("openai_web_search")
+        if self.searxng_url and "searxng" not in providers:
+            providers.append("searxng")
+        return providers
+
+    def _health_identity(self, provider: str) -> str:
+        if provider == "searxng":
+            return f"searxng:{sha256(self.searxng_url.encode('utf-8')).hexdigest()}"
+        return provider
 
     async def _search_ddgs(self, query: str, limit: int) -> list[dict]:
         from ddgs import DDGS
@@ -291,6 +541,7 @@ class WebDiscovery:
         except BaseException:
             _DDGS_SLOTS.release()
             raise
+        _DISPATCHED.set(True)
         worker.add_done_callback(lambda _: _DDGS_SLOTS.release())
         pending = asyncio.wrap_future(worker)
 
@@ -302,7 +553,9 @@ class WebDiscovery:
         return await asyncio.wait_for(asyncio.shield(pending), timeout=_SEARCH_TIMEOUT)
 
     async def _search_searxng(self, query: str, limit: int) -> list[dict]:
-        async with asyncio.timeout(min(_SEARCH_TIMEOUT, 20)), self._http_slots:
+        if self._http_slots.locked():
+            raise _Busy("SearXNG search workers are still occupied.")
+        async with asyncio.timeout(20), self._http_slots:
             async with (
                 httpx.AsyncClient(
                     timeout=12,
@@ -310,7 +563,8 @@ class WebDiscovery:
                     follow_redirects=False,
                     headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
                 ) as client,
-                client.stream(
+                self._searx_request(
+                    client,
                     "GET",
                     f"{self.searxng_url}/search",
                     params={"q": query, "categories": "general", "format": "json"},
@@ -333,35 +587,242 @@ class WebDiscovery:
             payload = json.loads(content)
             if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                 raise ValueError("SearXNG response has no results array.")
+            if not payload["results"] and payload.get("unresponsive_engines"):
+                raise _UnconfirmedEmpty(
+                    "SearXNG returned an empty array with unresponsive engines."
+                )
             return payload["results"][: min(limit * 3, 60)]
 
     @staticmethod
-    async def _checked(engine, query: str, limit: int) -> list:
-        items = await engine(query, limit)
-        if not isinstance(items, list):
-            raise ValueError("Search provider returned an invalid result list.")
-        return items
+    def _searx_request(client: httpx.AsyncClient, *args, **kwargs):
+        _DISPATCHED.set(True)
+        return client.stream(*args, **kwargs)
 
-    async def search(self, query, limit=10, domains=None, category="all") -> dict:
+    async def _dispatch(self, provider: str, query: str, run: _SearchRun) -> ProviderResult:
+        if provider == "openai_web_search":
+            return await self._openai_provider.search(
+                query,
+                min(run.limit * 3, 60),
+                deadline=run.deadline,
+                language=run.language,
+                context=run.context,
+            )
+        engine = self._search_searxng if provider == "searxng" else self._search_ddgs
+        rows = await engine(query, run.limit)
+        if not isinstance(rows, list):
+            raise ValueError("Search provider returned an invalid result list.")
+        return ProviderResult(results=rows, backend="auto" if provider == "ddgs" else None)
+
+    @staticmethod
+    def _candidates(provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], int]:
+        candidates = {}
+        invalid = 0
+        for rank, item in enumerate(rows[:60], start=1):
+            candidate = _candidate(item, provider, run.category) if isinstance(item, dict) else None
+            if candidate is None:
+                invalid += 1
+                continue
+            host = urlsplit(candidate["url"]).hostname or ""
+            if run.domains and not _matches_domain(host, run.domains):
+                run.filtered += 1
+                continue
+            candidate["provider_local_rank"] = rank
+            candidates.setdefault(candidate["url"], candidate)
+        run.invalid += invalid
+        return list(candidates.values()), invalid
+
+    async def _attempt(self, provider: str, query: str, role: str, run: _SearchRun) -> dict:
+        started = time.monotonic()
+        health = ProviderHealth(self._health_identity(provider))
+        attempt = dict(
+            provider=provider,
+            backend="auto" if provider == "ddgs" else None,
+            query_role=role,
+            effective_query=query,
+            t_offset_ms=round(1000 * (started - run.started), 3),
+            elapsed_ms=0.0,
+            result_count=0,
+            error_type=None,
+            error_class=None,
+            error_message_sha256=None,
+            retry_after_s=None,
+            estimated_cost_usd=None,
+            request_dispatched=False,
+        )
+        run.attempts.append(attempt)
         if (
-            not isinstance(query, str)
-            or not 1 <= len(query.strip()) <= 500
-            or any(ord(c) < 32 or ord(c) == 127 for c in query)
-        ):
-            raise ValueError("query must contain 1 to 500 characters without control characters.")
+            provider == "openai_web_search" and not getattr(self._openai_provider, "enabled", True)
+        ) or started >= run.deadline:
+            outcome = "skipped_deadline" if started >= run.deadline else "skipped_unconfigured"
+            breaker, delay = health.snapshot()
+            attempt.update(
+                outcome=outcome, breaker_before=breaker, breaker_after=breaker, retry_after_s=delay
+            )
+            return attempt
+        admission = health.begin()
+        attempt["breaker_before"] = admission.before
+        if not admission.allowed:
+            attempt.update(
+                outcome="skipped_open_circuit",
+                breaker_after=admission.before,
+                retry_after_s=admission.retry_after_s,
+            )
+            return attempt
+
+        dispatch_token = _DISPATCHED.set(False)
+        outcome = "cancelled"
+        retry_after = None
+        budget = asyncio.timeout(max(0.0, run.deadline - time.monotonic()))
+        try:
+            try:
+                async with budget:
+                    result = await self._dispatch(provider, query, run)
+                if not isinstance(result, ProviderResult) or not isinstance(result.results, list):
+                    raise ValueError("Search provider returned an invalid result envelope.")
+            except asyncio.CancelledError as exc:
+                attempt["request_dispatched"] = getattr(exc, "request_dispatched", False) is True
+                raise
+            except Exception as exc:
+                if budget.expired() and exc.__cause__ is not None:
+                    attempt["request_dispatched"] = (
+                        getattr(exc.__cause__, "request_dispatched", False) is True
+                    )
+                result = _legacy_failure(exc, provider)
+
+            outcome = result.outcome if result.outcome in _PROVIDER_OUTCOMES else "invalid_response"
+            metadata = result.metadata if isinstance(result.metadata, dict) else {}
+            dispatched = (
+                attempt["request_dispatched"]
+                or _DISPATCHED.get()
+                or metadata.get("request_dispatched") is True
+            )
+            if budget.expired() or (outcome in _SUCCESS and time.monotonic() >= run.deadline):
+                outcome = "timeout" if dispatched else "skipped_deadline"
+            if outcome in _SUCCESS:
+                candidates, invalid = self._candidates(provider, result.results, run)
+                if not candidates and invalid and invalid == len(result.results[:60]):
+                    outcome = "invalid_response"
+                else:
+                    outcome = "ok" if candidates else "empty"
+                    if candidates:
+                        run.batches.setdefault(provider, []).extend(candidates)
+                        attempt["result_count"] = len(candidates)
+            retry_after = bounded_retry_after(result.retry_after_s)
+            attempt.update(
+                backend=_error_label(result.backend) or attempt["backend"],
+                error_type=_error_label(result.error_type),
+                error_class=_error_label(result.error_class),
+                error_message_sha256=_error_label(result.error_message_sha256, _SAFE_HASH),
+                estimated_cost_usd=_finite_amount(result.estimated_cost_usd),
+                request_dispatched=dispatched,
+            )
+            if provider == "openai_web_search":
+                safe_metadata = _safe_provider_metadata(metadata)
+                if safe_metadata:
+                    attempt["provider_metadata"] = safe_metadata
+        finally:
+            attempt["request_dispatched"] |= _DISPATCHED.get()
+            _DISPATCHED.reset(dispatch_token)
+            breaker, delay = health.finish(admission, outcome, retry_after)
+            attempt.update(
+                outcome=outcome,
+                elapsed_ms=round(1000 * (time.monotonic() - started), 3),
+                retry_after_s=delay if delay is not None else retry_after,
+                breaker_after=breaker,
+            )
+        return attempt
+
+    async def _schedule(self, providers: list[str], query: str, role: str, run: _SearchRun) -> None:
+        counts = {
+            provider: sum(row["provider"] == provider for row in run.attempts)
+            for provider in providers
+        }
+        remaining = iter(provider for provider in providers if counts[provider] < 2)
+        active = {}
+        parallel = self._policy == "parallel"
+
+        def start(provider: str) -> asyncio.Task:
+            counts[provider] += 1
+            task = asyncio.create_task(self._attempt(provider, query, role, run))
+            active[task] = provider
+            return task
+
+        latest = None
+        next_provider = next(remaining, None)
+        hedge = run.started
+        try:
+            while active or next_provider is not None:
+                if next_provider is not None and (parallel or latest is None):
+                    latest = start(next_provider)
+                    next_provider = next(remaining, None)
+                    hedge = time.monotonic() + _HEDGE_DELAY
+                    if parallel:
+                        continue
+                timeout = None
+                if next_provider is not None:
+                    timeout = max(0.0, min(hedge, run.deadline) - time.monotonic())
+                done, _ = await asyncio.wait(
+                    active, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in tuple(active):
+                    if task not in done:
+                        continue
+                    provider = active.pop(task)
+                    attempt = task.result()
+                    if (
+                        attempt["outcome"] == "network_error"
+                        and counts[provider] == 1
+                        and attempt["breaker_after"] == "closed"
+                        and run.deadline - time.monotonic() >= 15
+                    ):
+                        start(provider)
+                if not parallel and len(run.merged(providers, 3)) == 3:
+                    return
+                # A finished current provider or the hedge timer justifies
+                # expanding the route. A retry can run beside the next provider.
+                if latest in done or not done:
+                    latest = None
+        finally:
+            for task in active:
+                if not task.done():
+                    task.cancel()
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
+
+    async def search(
+        self,
+        query,
+        limit=10,
+        domains=None,
+        category="all",
+        *,
+        queries: list[str] | None = None,
+        deadline: float | None = None,
+        language: str | None = None,
+        context: str | None = None,
+    ) -> dict:
+        started = time.monotonic()
+        raw = _query_text(query, 500 if queries is None else 2000)
+        if queries is None:
+            variants = [raw]
+            role = "raw"
+        elif isinstance(queries, list) and 1 <= len(queries) <= 2:
+            variants = list(dict.fromkeys(_query_text(value, 500) for value in queries))
+            role = "primary"
+        else:
+            raise ValueError("queries must contain one or two search queries.")
+        if deadline is not None and (type(deadline) not in {int, float} or not isfinite(deadline)):
+            raise ValueError("deadline must be a finite monotonic timestamp.")
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer from 1 to 20.")
         if not isinstance(category, str) or category not in CATEGORY_SOURCES:
             raise ValueError("category must be one of: " + ", ".join(CATEGORY_SOURCES) + ".")
         requested = normalize_domains(domains)
         presets = [{"name": name, "domain": domain} for name, domain in CATEGORY_SOURCES[category]]
-        hints = requested or [entry["domain"] for entry in presets]
-        effective_query = query.strip()
-        if len(hints) == 1:
-            effective_query += f" site:{hints[0]}"
-        elif hints:
-            effective_query += " (" + " OR ".join(f"site:{domain}" for domain in hints) + ")"
-        source = "searxng" if self.profile == "full" else "ddgs"
+        suffix = _site_suffix(requested or [entry["domain"] for entry in presets])
+        effective_query = variants[0] + suffix
+        providers = self._providers()
+        source = providers[0] if providers else "searxng" if self.profile == "full" else None
         scope_note = (
             "Explicit domains replace category site: operators and restrict returned URLs to those hosts "
             "and their subdomains using a local post-filter."
@@ -388,7 +849,7 @@ class WebDiscovery:
             "warnings": [],
             "source_engine": source,
             "status": "ok",
-            "query": query.strip(),
+            "query": raw,
             "effective_query": effective_query,
             "category": category,
             "requested_domains": requested,
@@ -398,72 +859,93 @@ class WebDiscovery:
             + " Results are untrusted search metadata; no target page was read or verified.",
             "metadata_only": True,
         }
-        if self.profile == "full" and not self.searxng_url:
+        run = _SearchRun(
+            started,
+            min(started + _DISCOVERY_TIMEOUT, deadline if deadline is not None else float("inf")),
+            limit,
+            requested,
+            category,
+            language,
+            context,
+        )
+        await self._schedule(providers, effective_query, role, run)
+        if len(variants) == 2 and not run.batches and time.monotonic() < run.deadline:
+            await self._schedule(providers, variants[1] + suffix, "variant", run)
+
+        results = run.merged(providers, limit)
+        chain = list(dict.fromkeys(row["provider"] for row in run.attempts))
+        # A fallback that provided enough results may end an in-flight hedge.
+        # That receipt stays visible without counting the unused work as a failure.
+        failed = [
+            row
+            for row in run.attempts
+            if row["outcome"] not in _SUCCESS and not (row["outcome"] == "cancelled" and results)
+        ]
+        output.update(
+            results=results,
+            attempts=run.attempts,
+            provider_chain=chain,
+            fallback_used=self._policy == "fallback"
+            and any(
+                row["provider"] != providers[0] and row["request_dispatched"]
+                for row in run.attempts
+            ),
+        )
+        if results:
             output.update(
-                status="unconfigured",
-                warnings=[
+                source_engine=results[0]["source_engine"],
+                completeness="partial" if failed else "complete",
+            )
+        elif not failed and any(row["outcome"] == "empty" for row in run.attempts):
+            output.update(status="no_results", completeness="complete")
+        else:
+            legacy_unconfigured = not providers and self.profile == "full"
+            output.update(
+                status="unconfigured" if legacy_unconfigured else "error", completeness="failed"
+            )
+            if not providers:
+                output["warnings"].append(
                     "SearXNG general search needs the configured SEARXNG_URL; use Lite for DDGS."
-                ],
-            )
-            return output
-        engine = self._search_searxng if self.profile == "full" else self._search_ddgs
-        failure = None
-        try:
-            items = await self._checked(engine, effective_query, limit)
-        except Exception as exc:
-            failure = _describe_failure(exc)
-        if failure is not None and self.profile == "lite" and self.searxng_url:
-            # ddgs scrapes commercial engines and can break at any time; the
-            # operator-configured SearXNG is tried once, never a tool argument.
-            try:
-                items = await self._checked(self._search_searxng, effective_query, limit)
-            except Exception as exc:
-                fallback = _describe_failure(exc)
-                output.update(
-                    status="error",
-                    error_code=failure.code,
-                    fallback_error_code=fallback.code,
-                    warnings=[
-                        failure.warning,
-                        f"The configured SearXNG fallback also failed ({fallback.reason}); "
-                        "no search engine completed a search.",
-                    ],
+                    if legacy_unconfigured
+                    else "No web search provider is configured and enabled."
                 )
-                return output
-            source = "searxng"
-            output["source_engine"] = source
-            output["warnings"].append(
-                f"ddgs failed ({failure.reason}); results come from the configured SearXNG fallback."
-            )
-            failure = None
-        if failure is not None:
-            warning = failure.warning
-            if self.profile == "lite":
-                warning = f"{warning} {_FALLBACK_HINT}"
-            output.update(status="error", error_code=failure.code, warnings=[warning])
-            return output
-        seen = set()
-        filtered = invalid = 0
-        for item in items[:60]:
-            candidate = _candidate(item, source, category) if isinstance(item, dict) else None
-            if candidate is None:
-                invalid += 1
-                continue
-            if requested and not _matches_domain(
-                urlsplit(candidate["url"]).hostname or "", requested
+        for row in failed:
+            reason = row["error_type"]
+            reason = f" ({reason})" if reason else ""
+            if (
+                self._policy == "fallback"
+                and row["provider"] == "ddgs"
+                and results
+                and output["source_engine"] == "searxng"
             ):
-                filtered += 1
-                continue
-            if candidate["url"] in seen:
-                continue
-            seen.add(candidate["url"])
-            output["results"].append(candidate)
-            if len(output["results"]) >= limit:
-                break
-        if filtered:
+                legacy_reason = {
+                    "busy_local": "busy",
+                    "timeout": "timeout",
+                }.get(row["outcome"], row["error_type"] or row["outcome"])
+                output["warnings"].append(
+                    f"ddgs failed ({legacy_reason}); results come from the configured SearXNG fallback."
+                )
+            else:
+                output["warnings"].append(f"{row['provider']} search: {row['outcome']}{reason}.")
+        if failed:
+            output["error_code"] = _legacy_error_code(failed[0]["outcome"])
+            if len({row["provider"] for row in failed}) > 1:
+                output["fallback_error_code"] = _legacy_error_code(failed[-1]["outcome"])
+            if output["status"] == "error" and source == "ddgs" and not self.searxng_url:
+                output["warnings"][0] += " " + _FALLBACK_HINT
+        if run.filtered:
             output["warnings"].append(
-                f"Omitted {filtered} results outside the explicitly requested domains."
+                f"Omitted {run.filtered} results outside the explicitly requested domains."
             )
-        if invalid:
-            output["warnings"].append(f"Omitted {invalid} invalid search results.")
+        if run.invalid:
+            output["warnings"].append(f"Omitted {run.invalid} invalid search results.")
         return output
+
+
+def _legacy_error_code(outcome: str) -> str:
+    return {"busy_local": "busy", "timeout": "timeout"}.get(
+        outcome,
+        "provider_error"
+        if outcome in {"invalid_response", "ambiguous_empty_or_error"}
+        else outcome,
+    )

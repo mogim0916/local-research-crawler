@@ -6,7 +6,7 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.document_types import document_suffix, reject_unsupported_binary
-from local_crawler.documents import DocumentParseError, parse_document_bytes
+from local_crawler.documents import PDF_QUOTE_HOLD, DocumentParseError, parse_document_bytes
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
 from pdf_factory import make_text_pdf
@@ -181,7 +181,16 @@ async def test_public_read_routes_use_supported_document_bytes_and_retain_origin
             page = await crawler._scrape(url, "static", 0)
         else:
             result = await crawler.query_docs(query, root_url=ROOT, urls=[url])
-            assert result["sections"], result
+            if kind == "pdf":
+                assert result["status"] == "partial" and result["sections"] == []
+                metadata, = result["pages"]
+                assert metadata["status"] == "read"
+                assert metadata["section_omission_reason"] == PDF_QUOTE_HOLD
+                assert metadata["source_limits"]["quote_eligible"] is False
+                assert metadata["read_document_hint"] == {"url_or_path": url}
+                assert "Original NOT 12.5" in crawler.read_archive(url)["markdown"]
+            else:
+                assert result["sections"], result
             page = crawler.archive.get(url, 3600)
         assert page["engine"] == {"pdf": "pypdf", "epub": "epub", "hwpx": "hwpx"}[kind]
         assert crawler.originals.read(page["original"]) == content

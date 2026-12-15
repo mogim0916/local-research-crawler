@@ -19,9 +19,13 @@ _BREAK = re.compile(
 _INLINE_CODE = re.compile(r"`[^`\n]{0,398}`")
 # Necessary triggers for every detailed construction below; this is deliberately
 # broader than a denial match. Ordinary clauses skip masking and detailed scans.
+_KOREAN_TRIGGERS = ("않", "아니", "아닌", "아닙", "없", "달리", "구별", "구분", "말고")
+_ENGLISH_TRIGGERS = ("not", "never", "unlike", "rather", "instead", "distinct", "opposed", "outside", "no")
+# Every detailed construction requires at least one of these literals.
+_TRIGGER_LITERALS = ("않", "없", "아니라", "아닌", "다루는", "달리", "구별", "구분", "말고",
+                     *_ENGLISH_TRIGGERS, "n't", "n’t")
 _DENIAL_TRIGGER = re.compile(
-    r"않|아니|아닌|아닙|없|달리|구별|구분|말고|"
-    r"\b(?:not|never|unlike|rather|instead|distinct|opposed|outside|no)\b|n['’]t\b"
+    "|".join(_KOREAN_TRIGGERS) + r"|\b(?:" + "|".join(_ENGLISH_TRIGGERS) + r")\b|n['’]t\b"
 )
 _KO_NON_COVERAGE = re.compile(
     r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
@@ -141,6 +145,12 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
     Fenced and single-backtick code is ignored. A saturated result is incomplete
     or potentially incomplete; callers can detect it with ``len(result)``.
     """
+    # Long ordinary text can skip clause splitting. Use literal containment
+    # because a clause or chunk boundary can create a regex word boundary.
+    if len(normalized_text) >= MAX_CLAUSE_CHARS and not any(
+        literal in normalized_text for literal in _TRIGGER_LITERALS
+    ):
+        return []
     result: list[tuple[int, int, str]] = []
     for offset, original in _clauses(normalized_text):
         if not _DENIAL_TRIGGER.search(original):

@@ -16,7 +16,8 @@ def test_shipped_selftest_uses_authored_bytes_and_no_network():
     assert {"archive_encrypted_snapshot", "archive_database_restore", "archive_original_restore",
             "archive_unchanged_reuses_objects", "archive_v2_activation"} <= result["checks"].keys()
     assert {"research_mcp_catalogue", "research_web_optional_defaults", "research_web_body",
-            "research_web_source_offsets", "research_web_literal_fidelity", "research_web_no_network"} <= result["checks"].keys()
+            "research_web_source_offsets", "research_web_literal_fidelity", "research_web_no_network",
+            "source_image_unavailable"} <= result["checks"].keys()
 
 
 def test_shipped_selftest_rejects_an_entry_that_returns_no_source_passages(monkeypatch):

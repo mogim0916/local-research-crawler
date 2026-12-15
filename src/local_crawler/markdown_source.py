@@ -5,8 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urljoin
 
-from lxml import html
-
+from .site_navigation import navigation_tree
 from .network import normalize_url, url_in_scope
 
 MARKDOWN_MIMES = frozenset({"text/markdown", "text/x-markdown", "text/plain"})
@@ -30,8 +29,9 @@ def parse_markdown_source(content: bytes, content_type: str, url: str) -> dict:
         raise ValueError("markdown_is_html")
     # A heading quoted only inside a code block is not a document heading.
     heading_text, fence = [], None
+    match_fence = re.compile(r"^ {0,3}(`{3,}|~{3,})").match
     for line in text.splitlines(keepends=True):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        marker = match_fence(line)
         if fence:
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
                 fence = None
@@ -55,7 +55,7 @@ def parse_markdown_source(content: bytes, content_type: str, url: str) -> dict:
             "links": [], "warnings": warnings, "representation": "markdown-source"}
 
 
-def markdown_alternates(url: str, scopes: list[str], *, headers=None,
+def markdown_alternates(url: str, scopes: list[str], *, headers=None, content_type: str = "",
                         html_content: bytes | None = None, rule: str | None = None) -> list[str]:
     """Return signalled same-scope alternates, never guess an unverified suffix."""
     candidates = []
@@ -65,9 +65,8 @@ def markdown_alternates(url: str, scopes: list[str], *, headers=None,
         if (re.search(r'\brel\s*=\s*[\"\']?alternate\b', attrs, re.I)
                 and re.search(r'\btype\s*=\s*[\"\']?text/(?:x-)?markdown\b', attrs, re.I)):
             candidates.append(urljoin(url, match.group(1)))
-    if html_content:
+    if html_content and (root := navigation_tree(html_content, url, content_type=content_type)) is not None:
         try:
-            root = html.fromstring(html_content)
             candidates.extend(urljoin(url, node.get("href")) for node in root.xpath("//link[@href]")
                               if "alternate" in node.get("rel", "").lower().split()
                               and node.get("type", "").lower() in MARKDOWN_MIMES - {"text/plain"})

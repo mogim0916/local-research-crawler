@@ -18,20 +18,24 @@ from typing import Any, Callable
 import httpx
 
 from .config import Settings
-from .query_intent import first_query_match_position
+from .query_intent import automatic_table_preview, first_query_match_position
 
 INPUT_USD_PER_M = 0.10
 CACHED_INPUT_USD_PER_M = 0.01
 COOLDOWN_SECONDS = 30.0
 MAX_INPUT_JSON_BYTES = 64 * 1024
+MAX_RESPONSE_JSON_BYTES = 64 * 1024
 MAX_CANDIDATES = 15
 MAX_DOCUMENTS = 5
 MAX_SECTIONS = 12
 
 HARD_REJECT_REASONS = frozenset({
+    "scope_mismatch",
+    "conflicting_scope",
     "missing_must_include",
     "excluded_by_intent",
     "topical_denial_conflict",
+    "entity_type_conflict",
     "unverified_bare_context",
 })
 
@@ -87,7 +91,10 @@ class DecisionTrace:
 def _safe_float(value: Any, *, default: float, low: float, high: float) -> float:
     if type(value) is bool or not isinstance(value, (int, float)):
         return default
-    val = float(value)
+    try:
+        val = float(value)
+    except OverflowError:
+        return default
     if not math.isfinite(val):
         return default
     return max(low, min(high, val))
@@ -96,6 +103,37 @@ def _safe_float(value: Any, *, default: float, low: float, high: float) -> float
 def _estimate_cost_usd(input_tokens: int, cached_tokens: int) -> float:
     non_cached = max(0, input_tokens - cached_tokens)
     return (non_cached * INPUT_USD_PER_M + cached_tokens * CACHED_INPUT_USD_PER_M) / 1_000_000.0
+
+
+def _usage_tokens(value: Any) -> int:
+    # Token telemetry is an integer count, bounded well beyond model input limits.
+    return value if type(value) is int and 0 <= value <= 1_000_000_000 else 0
+
+
+class _InvalidResponse(ValueError):
+    pass
+
+
+async def _read_decision_body(response: httpx.Response) -> dict[str, Any]:
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise _InvalidResponse("unexpected_encoding")
+    size = response.headers.get("content-length", "").strip()
+    if size.isascii() and size.isdecimal():
+        digits = size.lstrip("0")
+        if digits and (len(digits) > len(str(MAX_RESPONSE_JSON_BYTES)) or int(digits) > MAX_RESPONSE_JSON_BYTES):
+            raise _InvalidResponse("response_too_large")
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > MAX_RESPONSE_JSON_BYTES:
+            raise _InvalidResponse("response_too_large")
+        body.extend(chunk)
+    try:
+        parsed = json.loads(body)
+    except (ValueError, RecursionError):
+        raise _InvalidResponse("invalid_response") from None
+    if not isinstance(parsed, dict):
+        raise _InvalidResponse("invalid_response")
+    return parsed
 
 
 def _query_intent_payload(plan: Any) -> dict[str, Any]:
@@ -113,6 +151,8 @@ def _query_intent_payload(plan: Any) -> dict[str, Any]:
 def _build_page_preview(page: dict, plan: Any, *, max_chars: int = 2000) -> dict[str, Any]:
     title = str(page.get("title") or "")[:250]
     markdown = str(page.get("markdown") or "")
+    if page.get("content_kind") != "plain_text":
+        markdown = automatic_table_preview(markdown)
     headings = [m.group(1).strip() for m in _HEADING_RE.finditer(markdown[:12000])]
     headings_text = " | ".join(headings)[:400]
 
@@ -181,7 +221,13 @@ def _cap_input_json_data(
 
 
 class DecisionReranker:
-    """Strictly opt-in client for OpenAI ``POST /v1/decisions``."""
+    """Client for relevance and word-sense reranking in research_web.
+
+    Sends requests to the configured OpenAI Decisions endpoint when
+    ``CRAWLER_DECISIONS_API`` is ``auto`` (default) or ``on`` and
+    ``OPENAI_API_KEY`` is configured. With ``off`` or no key, no model
+    request is made.
+    """
 
     def __init__(
         self,
@@ -218,6 +264,8 @@ class DecisionReranker:
             kwargs: dict[str, Any] = {
                 "timeout": httpx.Timeout(self.timeout),
                 "follow_redirects": False,
+                "trust_env": False,
+                "verify": True,
             }
             if self._transport is not None:
                 kwargs["transport"] = self._transport
@@ -243,8 +291,7 @@ class DecisionReranker:
         if self.cooling_down():
             trace.fallback_reasons.append("cooling_down")
             return None
-        remaining = self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
-        if remaining <= 0.05:
+        if deadline is not None and deadline - time.monotonic() <= 0.05:
             trace.fallback_reasons.append("deadline_exceeded")
             return None
 
@@ -272,20 +319,35 @@ class DecisionReranker:
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
+            "Accept-Encoding": "identity",
         }
 
         started = time.monotonic()
         try:
             client = self._get_client()
-            async with asyncio.timeout(remaining + 0.1):
-                response = await client.post(
-                    endpoint,
-                    headers=headers,
-                    json=payload,
-                    timeout=remaining,
-                )
+            expires = started + self.timeout
+            if deadline is not None:
+                expires = min(expires, deadline)
+            remaining = expires - time.monotonic()
+            if remaining <= 0.05:
+                trace.fallback_reasons.append("deadline_exceeded")
+                return None
+            async with asyncio.timeout(remaining):
+                async with client.stream("POST", endpoint, headers=headers, json=payload, timeout=remaining) as response:
+                    status = response.status_code
+                    if not response.is_success:
+                        if status in {401, 403, 429} or status >= 500:
+                            self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
+                        trace.fallback_reasons.append(f"http_{status}")
+                        return None
+                    body = await _read_decision_body(response)
+            if time.monotonic() >= expires:
+                raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
             trace.fallback_reasons.append("timeout")
+            return None
+        except _InvalidResponse as error:
+            trace.fallback_reasons.append(str(error))
             return None
         except (httpx.HTTPError, OSError):
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
@@ -293,28 +355,6 @@ class DecisionReranker:
             return None
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
-        status = response.status_code
-        if status == 429:
-            self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
-            trace.fallback_reasons.append("http_429")
-            return None
-        if status >= 500:
-            self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
-            trace.fallback_reasons.append(f"http_{status}")
-            return None
-        if status >= 400:
-            trace.fallback_reasons.append(f"http_{status}")
-            return None
-
-        try:
-            body = response.json()
-        except ValueError:
-            trace.fallback_reasons.append("invalid_response")
-            return None
-        if not isinstance(body, dict):
-            trace.fallback_reasons.append("invalid_response")
-            return None
-
         raw_answers = body.get("answers")
         if not isinstance(raw_answers, list):
             for alt in ("output", "decisions"):
@@ -333,14 +373,9 @@ class DecisionReranker:
 
         usage = body.get("usage")
         if isinstance(usage, dict):
-            in_tok = usage.get("input_tokens")
-            in_tok = int(in_tok) if isinstance(in_tok, (int, float)) and type(in_tok) is not bool and in_tok > 0 else 0
+            in_tok = _usage_tokens(usage.get("input_tokens"))
             details = usage.get("input_tokens_details")
-            cached_tok = 0
-            if isinstance(details, dict):
-                raw_cached = details.get("cached_tokens")
-                if isinstance(raw_cached, (int, float)) and type(raw_cached) is not bool and raw_cached > 0:
-                    cached_tok = min(in_tok, int(raw_cached))
+            cached_tok = min(in_tok, _usage_tokens(details.get("cached_tokens"))) if isinstance(details, dict) else 0
             trace.input_tokens += in_tok
             trace.cached_tokens += cached_tok
             trace.estimated_cost_usd += _estimate_cost_usd(in_tok, cached_tok)
@@ -587,6 +622,8 @@ class DecisionReranker:
                 "char_range": list(sec.get("char_range") or [0, 0]),
                 "heading_path": " > ".join(str(h) for h in (sec.get("heading_path") or []))[:200],
                 "text": _section_preview(str(sec.get("text") or ""), plan, max_chars=900),
+                **({"scope_evidence": sec["scope_evidence"], "unconfirmed_scope": sec["unconfirmed_scope"]}
+                   if sec.get("scope_evidence") else {}),
             }
             for idx, sec in enumerate(items)
         ]
@@ -628,9 +665,9 @@ class DecisionReranker:
             if ans.get("type") == "refusal":
                 trace.refusals += 1
                 continue
-            prob = _safe_float(ans.get("probability"), default=-1.0, low=0.0, high=1.0)
-            if prob < 0.0:
+            prob = ans.get("probability")
+            if ans.get("type") != "predicate" or type(prob) not in {int, float} or not 0 <= prob <= 1:
                 continue
             char_range = sec.get("char_range") or [0, 0]
-            probs[(sec["url"], int(char_range[0]), int(char_range[1]))] = prob
+            probs[(sec["url"], int(char_range[0]), int(char_range[1]))] = float(prob)
         return probs

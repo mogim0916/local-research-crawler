@@ -6,24 +6,29 @@ that a model has checked the meaning, equations, or pedagogical correctness.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import json
 import re
+from collections import Counter
 from datetime import date, datetime
-from hashlib import sha256
-from html import escape
+from hashlib import sha1, sha256
+from html import escape, unescape
 from pathlib import PurePosixPath
 from unicodedata import category
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from lxml import etree, html as lxml_html
-from markdownify import MarkdownConverter
 import trafilatura
-from trafilatura.utils import decode_file
 
+from .html_encoding import decode_html as _decode_html, invalid_reference_probe, mark_encoding_limits
 from .network import normalize_url
+from ._navigation_evidence import html_navigation_only
 from .scholarly import canonical_doi
+from .site_navigation import NavigationScope, embedded_from_tree, prune_navigation
 from .source_public_domain_review import prepare_essay_body, select_essay_view
+from .source_public_web_html import select_public_web_html
 from .scholarly_landing import classify_scholarly_landing
 from .source_dates import extract_source_dates
 from .source_federal_register import select_federal_register
@@ -40,125 +45,78 @@ from .wiki_extract import select_wiki_content
 MAX_RESOURCES = 200
 MAX_IMAGES = 100
 MAX_LINKS = 1000
+_EMBEDDED_IMAGE_MAX_BYTES = 1024 * 1024
+_EMBEDDED_IMAGE_TOTAL_BYTES = 4 * _EMBEDDED_IMAGE_MAX_BYTES
+_EMBEDDED_RASTER = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+}
+_IMAGE_SOURCE_ATTRS = ("src", "data-src", "data-original", "data-original-src")
 _SEP_FIGURE_ALT_LIMIT = 4096
 _SPACE = re.compile(r"\s+")
 _TEX = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|(?<![\\\w])\$[^\n$]{1,2000}\$(?!\w)", re.S)
-_LITERAL_LINK_LABEL = re.compile(r"(?<!\\)(\\*)\[([^\[\]\r\n]*)\](?=\()")
+_HEADING_TAG = re.compile(r"h[1-6]")
+_ATX_MARKER = re.compile(r"^#{1,6}(?=[ \t]+[^ \t])")
+_HEADING_OTHER_BLOCK = re.compile(
+    r"^(?:[>|]|(?:[-+*]|\d{1,9}[.)])[ \t]|\[[^]]+\]:|(?:[-*_][ \t]*){3,}$)",
+)
+_HEADING_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b", re.I,
+)
+_HEADING_EXCLUDED = {
+    "aside", "blockquote", "button", "code", "footer", "form", "nav", "noscript",
+    "pre", "script", "style", "table", "template",
+}
+_HEADING_CHROME_ROLES = {
+    "banner", "complementary", "contentinfo", "dialog", "menu", "navigation", "search", "toolbar",
+}
+_HEADING_FLOW_BOUNDARIES = {
+    "blockquote", "details", "figure", "hr", "img", "ol", "pre", "table", "ul",
+}
+_HEADING_INLINE = {"a", "b", "em", "i", "small", "span", "strong"}
+_BODY_HEADING = "self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6"
+_BODY_FILTER_STYLE = re.compile(r"(?:^|(?<=;))\s*filter\s*:([^;]*)", re.I)
+_BODY_FILTER_IMPORTANT = re.compile(r"!\s*important\s*$", re.I)
+_BODY_FILTER_SIMPLE_STYLE = re.compile(r"""(?:[^(){}\[\]'"\\]|[(][^;(){}\[\]'"\\]*[)])*""")
+_BODY_BLUR = re.compile(r"\bblur\s*\(([^)]*)\)", re.I)
+_BODY_ZERO_BLUR = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]+)?", re.I)
+_BODY_EXTRA_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:content-visibility\s*:\s*hidden\b|opacity\s*:\s*0(?:\.0+)?\s*(?:[;!]|$))",
+    re.I,
+)
+_ACCESS_RESTRICTED_CLASSES = {
+    "private", "auth-only", "login-required", "requires-auth", "restricted", "locked",
+    "paywall", "subscriber-only", "subscription-only",
+}
+_BODY_RESTRICTED_CLASSES = _ACCESS_RESTRICTED_CLASSES | {
+    "blurred", "blurred-page", "blurred_page", "paywall-content", "bot-only",
+}
+_BODY_PROMOTIONS = {
+    "ad", "ads", "ad-slot", "advertisement", "promo", "subscribe", "subscription-prompt",
+    "related", "related-articles", "related-posts", "related-stories",
+}
+_TABLE_PARTS = {"td", "th", "tr", "thead", "tbody", "tfoot"}
+_TABLE_ELEMENTS = _TABLE_PARTS | {"table", "caption"}
+_PROMOTION_ELEMENTS = _TABLE_ELEMENTS | {
+    "div", "section", "aside", "header", "article", "form", "p", "figure", "ul", "ol", "li", "span",
+}
+_ARTICLE_BODY_CLASSES = {"article-body", "bodycopy", "entry-content"}
+_DISCLOSURE_ATTRIBUTE = "data-local-crawler-disclosure"
+_DISCLOSURE_START = "<!-- local-crawler: public HTML details; collapsed_by_default -->"
+_DISCLOSURE_END = "<!-- local-crawler: end public HTML details -->"
+_BODY_CHROME_CLASSES = {
+    "breadcrumb", "breadcrumbs", "skip-link", "toc", "table-of-contents", "toc-link-back",
+    "pilcrow", "popup", "modal",
+}
+_BODY_CHROME_TAGS = {
+    "base", "dialog", "embed", "footer", "link", "meta", "nav", "noscript", "object", "script",
+    "style", "template", "title",
+}
 
 
 class ExtractionError(ValueError):
     """A recognized interstitial or unsupported HTML document."""
-
-
-class _SourceMarkdownConverter(MarkdownConverter):
-    """Keep explicit verse breaks when an inline formatting tag ends in <br>.
-
-    Markdownify's normal inline converter strips trailing whitespace, including
-    the newline generated by <br>. Format each explicit line independently so
-    emphasis closes before the break, and blockquote conversion can then prefix
-    every real source line. No breaks are inferred from prose or visual width.
-    """
-
-    class Options:
-        semantic_inline_html = False
-        transcript_inline_boundaries = False
-        escape_literal_link_labels = False
-        federal_register_prose = False
-
-    def escape(self, text, parent_tags):
-        if self.options["escape_literal_link_labels"]:
-            # At this point these brackets come from a source text node.
-            # The converter emits actual <a> syntax separately.
-            text = _LITERAL_LINK_LABEL.sub(
-                lambda match: match[1] * 2 + r"\[" + match[2].replace("\\", "\\\\") + r"\]", text,
-            )
-        if self.options["federal_register_prose"] and "`" in text:
-            # Escape source prose before the converter emits Markdown links.
-            # Restored placeholders for actual code, math and tables do not
-            # pass through this escape. Keep any original backslashes literal.
-            text = re.sub(r"(\\*)`", lambda match: match[1] * 2 + r"\`", text)
-        return super().escape(text, parent_tags)
-
-    def convert_p(self, el, text, parent_tags):
-        if (self.options["federal_register_prose"] and el.parent
-                and "footnote" in el.parent.get("class", [])):
-            # The publisher emits a lone footnote number before a newline.
-            # Render it with the note text so it cannot become an empty list.
-            text = re.sub(r"^\s*([0-9]+)\.\s+", lambda match: match[1] + r"\. ", text, count=1)
-        return super().convert_p(el, text, parent_tags)
-
-    @staticmethod
-    def _ambiguous_transcript_emphasis(el, text):
-        """Check punctuation-flanking rules at adjacent source text nodes."""
-        before, after = el.previous_sibling, el.next_sibling
-        source_text = el.get_text().strip()
-        if not source_text:
-            return False
-
-        def punctuation(char):
-            return category(char).startswith(("P", "S"))
-
-        def word(char):
-            return not char.isspace() and not punctuation(char)
-
-        return (
-            not text[0].isspace() and isinstance(before, str) and bool(before)
-            and punctuation(source_text[0]) and word(before[-1])
-        ) or (
-            not text[-1].isspace() and isinstance(after, str) and bool(after)
-            and punctuation(source_text[-1]) and word(after[0])
-        )
-
-    def _inline_with_breaks(self, converter, tag, el, text, parent_tags):
-        def convert_piece(piece):
-            if not piece.strip():
-                # A formatting-only space still separates source words, e.g.
-                # "a<strong> </strong>word". Do not manufacture empty emphasis.
-                return piece
-            leading = re.match(r"^\s*", piece)[0]
-            trailing = re.search(r"\s*$", piece)[0]
-            use_html = self.options["semantic_inline_html"] or (
-                self.options["transcript_inline_boundaries"] and tag in {"em", "strong"}
-                and el.find("br") is None and self._ambiguous_transcript_emphasis(el, piece)
-            )
-            if use_html and "_noformat" not in parent_tags:
-                formatted = f"<{tag}>{piece.strip()}</{tag}>"
-            else:
-                formatted = converter(el, piece.strip(), parent_tags)
-            return leading + formatted + trailing
-
-        if "\n" not in text or el.find("br") is None:
-            return convert_piece(text)
-        return "  \n".join(convert_piece(line.rstrip(" \t")) for line in text.split("\n"))
-
-    def convert_em(self, el, text, parent_tags):
-        return self._inline_with_breaks(super().convert_em, "em", el, text, parent_tags)
-
-    def convert_i(self, el, text, parent_tags):
-        return self._inline_with_breaks(super().convert_i, "em", el, text, parent_tags)
-
-    def convert_b(self, el, text, parent_tags):
-        return self._inline_with_breaks(super().convert_b, "strong", el, text, parent_tags)
-
-    def convert_strong(self, el, text, parent_tags):
-        return self._inline_with_breaks(super().convert_strong, "strong", el, text, parent_tags)
-
-    def convert_del(self, el, text, parent_tags):
-        return self._inline_with_breaks(super().convert_del, "del", el, text, parent_tags)
-
-    def convert_a(self, el, text, parent_tags):
-        if (el.get("data-local-footnote-target") or el.get("data-local-learning-target")) and el.get("id"):
-            return '<a id="' + escape(el["id"], quote=True) + '"></a>'
-        return super().convert_a(el, text, parent_tags)
-
-
-class _SpringerMarkdownConverter(_SourceMarkdownConverter):
-    """Keep emphasis when Springer alternates inline tags without spaces."""
-
-    def _convert_emphasis(self, el, text, parent_tags):
-        return f"<{el.name}>{text}</{el.name}>" if text.strip() else text
-
-    convert_b = convert_em = convert_i = convert_strong = _convert_emphasis
 
 
 def _text(node) -> str:
@@ -181,21 +139,6 @@ def _meta_values(root, keys: set[str]) -> list[tuple[str, str]]:
         if key in keys and content:
             values.append((key, content[:2000]))
     return values
-
-
-def _decode_html(raw: bytes, url: str) -> tuple[str, dict, list[str]]:
-    source = urlsplit(url)
-    declared = re.search(br"<meta\b[^>]*charset\s*=", raw[:20_000], re.I)
-    if source.hostname == "see.stanford.edu" and "/transcripts/" in source.path.lower() and not declared:
-        try:
-            return raw.decode("utf-8"), {"name": "utf-8", "source": "valid byte sequence"}, []
-        except UnicodeDecodeError:
-            # Archived SEE transcript pages omit charset and use Windows-1252
-            # smart punctuation/NBSP; generic statistical guessing chose Mac Latin2.
-            return raw.decode("cp1252", errors="replace"), {
-                "name": "windows-1252", "source": "Stanford SEE legacy transcript fallback",
-            }, ["문자셋이 없는 Stanford SEE 구형 대본은 UTF-8 검증 실패 후 Windows-1252로 해석했습니다."]
-    return decode_file(raw), {"name": None, "source": "declared charset or encoding detector"}, []
 
 
 def _explicit_date(root) -> tuple[str | None, dict | None]:
@@ -805,6 +748,1140 @@ def _select_content(root, url: str):
     return copy.deepcopy(main if main is not None else root), "generic", main if main is not None else root
 
 
+def _body_identity_tokens(node) -> set[str]:
+    return set(node.get("class", "").lower().split()) | {node.get("id", "").lower()}
+
+
+def _restricted_attributes(node):
+    attrs = node.attrib
+    return any(attrs[attr].strip().lower() not in {"false", "0", "off"}
+               for attr in ("data-private", "data-requires-auth", "data-auth-required", "data-paywall")
+               if attr in attrs)
+
+
+def _body_access_limited(node) -> bool:
+    style = node.get("style")
+    return (
+        _restricted_attributes(node)
+        or bool(_BODY_RESTRICTED_CLASSES & _body_identity_tokens(node))
+        or bool(style and _body_blurred(style))
+    )
+
+
+def _body_blurred(style: str) -> bool:
+    # Only admit a reset in simple declaration lists. Quoted text, comments or
+    # nested CSS can contain lookalike declarations which do not apply.
+    allow_reset = "/*" not in style and _BODY_FILTER_SIMPLE_STYLE.fullmatch(style) is not None
+    blurred, prioritized = False, False
+    for declaration in _BODY_FILTER_STYLE.findall(style):
+        important = _BODY_FILTER_IMPORTANT.search(declaration)
+        if prioritized and not important:
+            continue
+        value = _BODY_FILTER_IMPORTANT.sub("", declaration).strip().lower()
+        if value == "none" and allow_reset:
+            blurred, prioritized = False, bool(important)
+        elif any(amount.strip() and not _BODY_ZERO_BLUR.fullmatch(amount.strip())
+                 for amount in _BODY_BLUR.findall(value)):
+            blurred, prioritized = True, bool(important)
+    return blurred
+
+
+def _body_restricted(node, *, authored: bool) -> bool:
+    if node.tag in {"noscript", "template"}:
+        return True
+    if node.tag == "article" and any(
+            "articleBody" in parent.get("itemprop", "").split()
+            or _ARTICLE_BODY_CLASSES.intersection(parent.get("class", "").split())
+            for parent in node.iterancestors()):
+        return True  # A nested story is not part of its enclosing article body.
+    attrs = node.attrib
+    if not attrs:
+        return False
+    style = attrs.get("style")
+    return (
+        "hidden" in attrs or "inert" in attrs
+        or ((authored or node.tag in _TABLE_ELEMENTS or node.tag in {"div", "section", "li", "span", "p"})
+            and ({"hidden", "is-hidden", "d-none", "visually-hidden"} & _body_identity_tokens(node)
+                 or (node.tag != "details" and attrs.get("data-state", "").strip().lower()
+                     in {"hidden", "closed", "collapsed"})))
+        # Use exact class tokens. Substrings and IDs can name ordinary prose.
+        or (node.tag in _PROMOTION_ELEMENTS
+            and bool(_BODY_PROMOTIONS.intersection(attrs.get("class", "").lower().split())))
+        or bool(style and (_HEADING_HIDDEN_STYLE.search(style) or _BODY_EXTRA_HIDDEN_STYLE.search(style)))
+        or _body_access_limited(node)
+    )
+
+
+def _body_chrome(node) -> bool:
+    identities = _body_identity_tokens(node)
+    return (
+        node.tag in _BODY_CHROME_TAGS
+        or node.get("role", "").lower() in _HEADING_CHROME_ROLES | {"tablist"}
+        or (_BODY_CHROME_CLASSES & identities)
+        or any(token.endswith(("-breadcrumb", "-breadcrumbs", "-popup", "-modal"))
+               for token in identities)
+        or (node.tag == "aside" and node.get("role") != "note"
+            and not (node.getparent() is not None and node.getparent().tag in {"article", "section"}
+                     and (node.xpath("./dl[dt and dd]") and node.xpath("./figure[figcaption]")
+                          or node.xpath("./h2|./h3|./h4|./h5|./h6")
+                          and node.xpath("./p[.//text()[not(ancestor::a) and normalize-space()]]"))))
+        or (node.tag in {"ol", "ul"} and "tab" in identities
+            and bool(node.xpath('./li/a[@href="#" and @onclick]')))
+    )
+
+
+def _body_visible(node, *, include_public_details: bool = False) -> bool:
+    current = node
+    while current is not None:
+        if _body_restricted(current, authored=True) or (
+                current.tag not in {"html", "body"} and _body_chrome(current)):
+            return False
+        parent = current.getparent()
+        if (not include_public_details and parent is not None
+                and parent.tag == "details" and "open" not in parent.attrib
+                and current is not parent.find("summary")):
+            return False
+        current = parent
+    return True
+
+
+def _visible_body_nodes(scope, xpath):
+    # Nested articles can independently declare a title and articleBody.
+    return [node for node in scope.xpath(xpath)
+            if (scope.tag != "article" or next(node.iterancestors("article"), None) is scope)
+            and _body_visible(node)]
+
+
+def _heading_matches_title(heading, title):
+    value = _text(heading)
+    return bool(value and (title == value or any(title.startswith(value + delimiter)
+                                                 for delimiter in (" - ", " | ", " – ", " — ", " · "))))
+
+
+def _matches_document_heading(heading):
+    # The metadata extractor can derive its title from the very H1 being
+    # checked. New recovery paths require independent document evidence.
+    root = heading.getroottree().getroot()
+    titles = root.xpath("./head/title")
+    return (len(titles) == 1 and _heading_matches_title(heading, _text(titles[0]))
+            and _text(heading).casefold() not in {
+                value.casefold() for _, value in _meta_values(root, {"og:site_name", "application-name"})
+            })
+
+
+def _separate_article_heading(article):
+    """Accept a preceding header only in a single, independently titled main/article."""
+    main = article.getparent()
+    if main is None or (main.tag != "main" and main.get("role") != "main"):
+        return None
+    root = main.getroottree().getroot()
+    if (root.xpath("//main|//*[@role='main']") != [main] or main.xpath(".//article") != [article]
+            or not _recovery_visible(article)):
+        return None
+    header = article.getprevious()
+    while header is not None and header.tag == "nav" and not (header.tail or "").strip():
+        header = header.getprevious()
+    if header is None or header.tag != "header" or (header.tail or "").strip():
+        return None
+    heading = header.find("h1")
+    if (heading is None or main.xpath(".//h1") != [heading] or not _recovery_visible(heading)
+            or not _matches_document_heading(heading)):
+        return None
+    return heading
+
+
+def _body_heading(region, scope, title):
+    if region is scope or region.tag not in {"article", "main"} or region not in scope.iterancestors():
+        return None
+    headings = _visible_body_nodes(region, ".//h1")
+    if not headings and region.tag == "article" and region.find(".//h1") is None:
+        heading = _separate_article_heading(region)
+    else:
+        heading = headings[0] if len(headings) == 1 else None
+    if (heading is None or heading not in scope.xpath("preceding::h1") or not _text(heading)
+            or not _recovery_visible(heading)
+            or any(node.tag not in _HEADING_INLINE or not _recovery_visible(node)
+                   for node in heading.iterdescendants() if isinstance(node.tag, str))
+            or (not _heading_matches_title(heading, title)
+                and not (region.tag == "article" and heading.get("itemprop") == "headline"))):
+        return None
+    return heading
+
+
+_HEADER_INLINE = {"abbr", "b", "br", "cite", "em", "i", "q", "small", "span", "strong", "time"}
+
+
+def _header_prose(node):
+    # A date in a qualification is not a standalone credit. Keep the entire
+    # paragraph or quote only if every part is visible and free of controls.
+    inline = _HEADER_INLINE | {"p"} if node.tag == "blockquote" else _HEADER_INLINE
+    return (
+        _recovery_visible(node)
+        and node.xpath(".//text()[normalize-space() and not(ancestor::time)]")
+        and all(child.tag in inline and _recovery_visible(child)
+                and "byline" not in child.get("class", "").split()
+                and "author" not in child.get("itemprop", "").split()
+                for child in node.iterdescendants())
+    )
+
+
+def _unwrapped_header_lead(heading, embedded):
+    # A short lead can be an unwrapped run of text and inline elements
+    # immediately following the title. Do not isolate a time from that run.
+    run = []
+    for node in heading.itersiblings():
+        if (node.tag not in _HEADER_INLINE or "byline" in node.get("class", "").split()
+                or "author" in node.get("itemprop", "").split()):
+            break
+        run.append(node)
+    if not run or not any((node.tail or "").strip() for node in (heading, *run)):
+        return None
+    paragraph = lxml_html.Element("p")
+    paragraph.text = heading.tail
+    for node in run:
+        embedded.update(node.iter("time"))
+        paragraph.append(copy.deepcopy(node))
+    return paragraph if _header_prose(paragraph) else None
+
+
+def _article_header_parts(heading):
+    """Keep public qualifications and uniquely identified credits in DOM order."""
+    header = heading.getparent()
+    if header.tag != "header":
+        return [heading]
+    fields = []
+    embedded = set()
+    for node in header.xpath(
+        "./h1|./p|./blockquote|./div/p|./div/blockquote|./div[.//time]"
+        "|.//time|.//a[@rel or contains(@href,'?author=')]"
+        "|.//*[self::a or self::span or self::p or self::div][@itemprop or " + _classes("byline") + "]"
+    ):
+        if node is heading:
+            fields.append(("heading", node))
+            lead = _unwrapped_header_lead(heading, embedded)
+            if lead is not None:
+                fields.append(("prose", lead))
+            continue
+        if node in embedded:
+            continue
+        if ("author" in node.get("itemprop", "").split()
+                or "byline" in node.get("class", "").split()
+                or (node.tag == "a" and ("author" in node.get("rel", "").split()
+                                         or "?author=" in node.get("href", "")))):
+            kind = "author"
+        elif node.tag == "time":
+            kind = "time"
+        else:
+            if node.tag in {"p", "div", "blockquote"} and _header_prose(node):
+                fields.append(("prose", node))
+                embedded.update(node.iterdescendants("time"))
+            continue
+        # A wrapper may contain a byline plus share controls or another story.
+        # Copy only a visible inline credit, never the surrounding controls.
+        parent = node.getparent()
+        while parent is not header and parent.tag in {"p", "div", "span", "small"}:
+            if kind == "time" and ((parent.text or "").strip()
+                                   or any((child.tail or "").strip() for child in parent)
+                                   or (parent.tag == "p" and parent.xpath(
+                                       ".//text()[normalize-space() and not(ancestor::time)]"))):
+                break  # Never detach a date from a sentence, including one rejected above.
+            parent = parent.getparent()
+        if (parent is header and _recovery_visible(node) and _text(node)
+                and all(child.tag in {"b", "em", "i", "small", "span", "strong", "img"}
+                        and _recovery_visible(child) for child in node.iterdescendants())):
+            fields.append((kind, node))
+    counts = Counter(kind for kind, _ in fields)
+    return [node for kind, node in fields if kind == "prose" or counts[kind] == 1]
+
+
+def _structured_article_body(region, body, title):
+    # A plain article-body does not need a subheading to contain authored
+    # structure. Require a real title, prose outside links and a specific
+    # structure that article-density selection can discard or flatten.
+    paragraphs = body.xpath("./p[.//text()[not(ancestor::a) and normalize-space()]]")
+    if len(paragraphs) < 2:
+        return False
+    prose = (node for node in paragraphs if _body_visible(node))
+    if next(prose, None) is None or next(prose, None) is None:
+        return False
+    heading = _body_heading(region, body, title)
+    if heading is None or not _matches_document_heading(heading):
+        return False
+    parent = heading.getparent()
+    if parent is not region and parent.tag != "header":
+        return False
+    # The class is weaker evidence than articleBody. Do not narrow the
+    # selection past a separate source paragraph, note or other visible block.
+    if (region.text or "").strip() or any(
+        (node.tail or "").strip() or (
+            node not in (body, parent, heading) and node.tag != "article"
+            and _body_visible(node) and _text(node)
+        ) for node in region
+    ):
+        return False
+    if parent.tag == "header" and len(_article_header_parts(heading)) > 1:
+        return True
+    return any(_body_visible(node) for node in body.xpath(
+        "./p[count(.//br) >= 2]|./blockquote[normalize-space()]|./figure/figcaption[normalize-space()]"
+        "|./ol/li[.//text()[not(ancestor::a) and normalize-space()]]"
+    )) or any(_notice_table(table) for table in body.iterchildren("table"))
+
+
+def _authored_document_scope(region, title):
+    """Require structural evidence before replacing article-density extraction."""
+    if not _body_visible(region):
+        return None
+    if region.tag == "body":
+        # A legacy standalone document can use a plain wrapper instead of
+        # main/article. Its heading and prose must belong to the same wrapper
+        # as the headed sections and data table.
+        containers = _visible_body_nodes(
+            region, "./div[h1 and p and count(section[h2 and p]) >= 2 and .//table[.//th]]",
+        )
+        matches = [node for node in containers
+                   if len(node.findall("h1")) == 1
+                   and _heading_matches_title(node.find("h1"), title)]
+        return matches[0] if len(matches) == 1 else None
+    if region.tag == "article":
+        # Qualified source structures that a density filter would flatten.
+        heading = region.find("h1")
+        if (heading is not None and region.xpath("./table[caption and .//th]")
+                and all(node.tag in {"h1", "p", "ol", "ul", "table"} for node in region)
+                and region.xpath(".//h1") == [heading] and _recovery_visible(heading)
+                and _matches_document_heading(heading)
+                and len(_visible_body_nodes(region, "./p[.//text()[not(ancestor::a) and normalize-space()]]")) >= 2
+                and any(_notice_table(table) for table in region.iterchildren("table"))):
+            # A directly authored table can lack an article-body wrapper.
+            # Preserve its caption and cell coordinates along with the prose.
+            return region
+        prose_sections = "./section[h2 and count(p[normalize-space()]) >= 2]"
+        if (region.xpath(".//table[caption and .//tr[th and td]]") and region.xpath(prose_sections)
+                or region.xpath(".//aside[dl[dt and dd] and figure[figcaption]]")
+                and region.xpath("./header/h1") and region.xpath(".//section[h2 and .//p]")
+                or len(_visible_body_nodes(region, "./div[@id][h1 and p and .//pre]")) >= 2):
+            return region
+        declared = _visible_body_nodes(
+            region, "./div[" + _classes("article-body") + " or " + _classes("bodycopy") + "][.//p and .//h2]",
+        )
+        if len(declared) == 1:
+            # The article wrapper can carry a separately declared byline.
+            if region.xpath("./h1") and _visible_body_nodes(
+                    region, "./div[" + _classes("byline") + "][p]"):
+                return region
+            return declared[0]
+        if not declared:
+            candidates = [node for node in region.iterchildren("div", "section")
+                          if _ARTICLE_BODY_CLASSES.intersection(node.get("class", "").split())
+                          and _body_visible(node)]
+            if len(candidates) == 1 and _structured_article_body(region, candidates[0], title):
+                return candidates[0]
+    if region.tag == "main":
+        # A document shell can put its title and text in separate sibling
+        # containers, with controls and notices between them.
+        bodies = _visible_body_nodes(
+            region, ".//div[" + _classes("content") + "][blockquote and p and h2 and table[.//th]]",
+        )
+        matches = []
+        for body in bodies:
+            titles = _visible_body_nodes(
+                body.getparent(), "./div[" + _classes("content") + "][h1]/h1",
+            )
+            if len(titles) == 1 and _heading_matches_title(titles[0], title):
+                matches.append(body)
+        if len(matches) == 1:
+            return matches[0]
+        # Modular authored pages may give the main landmark its title in a
+        # hero and use headed sections for the prose and its cited resources.
+        titled = _visible_body_nodes(region, "./section//h1")
+        sections = _visible_body_nodes(region, "./section[.//h2]")
+        if (len(titled) == 1 and _heading_matches_title(titled[0], title) and len(sections) >= 3
+                and any(len(_visible_body_nodes(section, ".//p[normalize-space()]")) >= 2
+                        for section in _visible_body_nodes(region, "./section"))):
+            return region
+    return None
+
+
+_NOTICE_EXCLUDED = {
+    "layout", "layout-table", "login", "sign-in", "pricing", "pricing-table", "price-table",
+    "price-card", "offer", "teaser", "preview", "summary", "article-summary", "story-summary",
+}
+_NOTE_PREFIX = re.compile(r"(?:[※†‡]|\*{1,2}(?=\s)|(?:단|다만)[ ,，]|(?:except|unless|note)\b)", re.I)
+
+
+def _notice_excluded(node):
+    return (
+        _NOTICE_EXCLUDED.intersection(_body_identity_tokens(node))
+        or node.get("role", "").strip().lower() in {"none", "presentation"}
+        or {"abstract", "offers", "price"}.intersection(node.get("itemprop", "").split())
+        or any(value.rstrip("/").rsplit("/", 1)[-1] in {"Product", "Offer", "AggregateOffer"}
+               for value in node.get("itemtype", "").split())
+    )
+
+
+def _notice_table(table):
+    """Require a public caption, explicit row or column headings and actual data."""
+    if (table.find("caption") is None or not _recovery_visible(table) or _notice_excluded(table)
+            or any(_notice_excluded(node) for node in table.iterancestors())
+            or table.xpath(".//table|.//form|.//input|.//button|.//select|.//textarea"
+                           "|.//td//a[@href and not(starts-with(@href, '#'))]")):
+        return False
+    captions = table.findall("caption")
+    rows = table.xpath(_RECOVERY_TABLE_ROWS)
+    if len(captions) != 1 or len(rows) < 2:
+        return False
+
+    def public_text(node):
+        return any(isinstance(part.tag, str) and (part.text or "").strip() and _recovery_visible(part)
+                   for part in node.iter())
+
+    def labeled_row(row):
+        label = row.find("th")
+        return (label is not None and label.get("scope") == "row" and public_text(label)
+                and any(public_text(cell) for cell in row.iterchildren("td")))
+
+    if not public_text(captions[0]):
+        return False
+    headers = rows[0].findall("th")
+    if len(headers) < 2:
+        return labeled_row(rows[0]) and labeled_row(rows[1])
+    if not _text(headers[0]) and _recovery_visible(headers[0]) and labeled_row(rows[1]):
+        headers = headers[1:]  # Empty corner above a row label, not a missing column title.
+    # A hidden column title retains a blank cell. Its presence must not
+    # flatten verified public columns or shift their values to the left.
+    return (all(h.get("scope", "col") in {"col", "colgroup"} for h in headers)
+            and sum(public_text(h) for h in headers) >= min(2, len(headers))
+            and any(public_text(cell) for row in rows[1:] if len(row) >= 2 for cell in row.iterchildren("td")))
+
+
+def _table_notice_scope(root, region, title):
+    # Short notices may have neither two prose paragraphs nor a head/title.
+    # Only admit a single, self-contained notice with its own visible title.
+    tables = region.xpath("./table|./div/table|./section/table")
+    if len(tables) != 1:
+        return None
+    table = tables[0]
+    body = table.getparent()
+    declared = "articleBody" in body.get("itemprop", "").split()
+    if body is not region and not (declared or _ARTICLE_BODY_CLASSES.intersection(body.get("class", "").split())):
+        return None
+    if not _notice_table(table) or len(root.xpath("//article")) > 1:
+        return None
+    headings = region.xpath(".//h1")
+    if not headings:
+        # Do not manufacture a heading from metadata.
+        if not declared or not root.xpath("./head/title[normalize-space()]"):
+            return None
+    elif (len(headings) != 1 or not _recovery_visible(headings[0])
+          or any(node.tag not in _HEADING_INLINE or not _recovery_visible(node)
+                 for node in headings[0].iterdescendants() if isinstance(node.tag, str))
+          or headings[0] not in table.xpath("preceding::h1") or not _heading_matches_title(headings[0], title)
+          or (root.xpath("./head/title") and not _matches_document_heading(headings[0]))):
+        return None
+    # Keep the adjacent qualification even when it is just outside the
+    # articleBody wrapper. Do not enlarge the selection into other panels.
+    for container in {region, body}:
+        if (container.text or "").strip():
+            return None
+        for block in container:
+            tail = (block.tail or "").strip()
+            if tail and (block not in (table, body) or not _NOTE_PREFIX.match(tail)):
+                return None
+            if block in (table, body) or not isinstance(block.tag, str) or not _body_visible(block):
+                continue
+            if (block.tag == "header" and headings and list(block) == headings
+                    and _text(block) == _text(headings[0])):
+                continue
+            if block.tag == "h1":
+                continue
+            note = block.get("role") == "note" or _NOTE_PREFIX.match(_text(block))
+            if container is not body and not (block.getprevious() is body and table.getnext() is None and note):
+                return None
+            if ((block.tag not in {"p", "small"} and not (block.tag == "div" and note))
+                    or _notice_excluded(block)
+                    or block.xpath(".//a|.//form|.//button|.//input|.//table")):
+                return None
+    return region
+
+
+def _generic_body_scope(root, selected, title):
+    """Find a bounded authored region from the supplied static HTML."""
+    mains = _visible_body_nodes(root, "//main|//*[@role='main']")
+    main = mains[0] if len(mains) == 1 else None
+    if selected.tag == "article" and not _body_visible(selected):
+        return None
+    region = selected if selected.tag == "article" else main
+    if region is not None or selected.tag == "body":
+        notice = _table_notice_scope(root, region if region is not None else selected, title)
+        if notice is not None:
+            return notice
+    if region is not None:
+        declared = _visible_body_nodes(region, './/*[contains(concat(" ", normalize-space(@itemprop), " "),'
+                                              ' " articleBody ")]')
+        if len(declared) == 1:
+            node = declared[0]
+            # A marked body can use explicit line breaks instead of paragraphs.
+            if node.xpath(".//p|.//br|.//blockquote") and _text(node):
+                return node
+        if main is not None and (region is main or main in selected.iterancestors()):
+            if region is main:
+                # Semantic sections carrying prose are stronger scope evidence than
+                # an unlabelled div, including when sibling sections are card grids.
+                sections = _visible_body_nodes(main, ".//section[@id][not(ancestor::article)]")
+                if len(sections) >= 2 and main.xpath(".//h1"):
+                    prose_sections = _visible_body_nodes(main, ".//section[not(ancestor::article)]")
+                    if any(len(_visible_body_nodes(
+                            section, ".//p[.//text()[not(ancestor::a) and normalize-space()]]",
+                    )) >= 2 for section in prose_sections):
+                        return main
+            else:
+                # A descriptive article may sit alongside structured record data.
+                heading = _visible_body_nodes(main, f".//*[{_BODY_HEADING}]")
+                tables = _visible_body_nodes(main, ".//table[not(ancestor::article)][.//th]")
+                if heading and tables and len(main.xpath(".//article")) == 1:
+                    return main
+        entries = _visible_body_nodes(region, ".//*[" + _classes("entry-content") + "]")
+        if len(entries) == 1 and _visible_body_nodes(entries[0], ".//blockquote[p]"):
+            return entries[0]
+        if region.tag == "article" and _visible_body_nodes(region, ".//dl[dt and dd]"):
+            if _visible_body_nodes(region, ".//table[.//*[@rowspan or @colspan]]"):
+                return region
+        if region.tag == "article" and _visible_body_nodes(region, ".//blockquote[@cite][p]"):
+            return region
+        scope = _authored_document_scope(region, title)
+        if scope is not None:
+            return scope
+    if region is None and selected.tag == "body":
+        # The SPDX RDFa declaration distinguishes the public license text
+        # from the hidden matching template even on a pre-landmark document.
+        if (selected.get("typeof") == "spdx:License"
+                and root.get("xmlns:spdx") in {"http://spdx.org/rdf/terms#", "https://spdx.org/rdf/terms#"}):
+            texts = _visible_body_nodes(selected, './/*[@property="spdx:licenseText"][.//p or .//li]')
+            if len(texts) == 1:
+                container = texts[0].getparent()
+                if container is not selected and container.xpath(".//h1|.//h2"):
+                    return container
+        # A legacy tabs view can explicitly display one record panel while its
+        # sibling panels have display:none. Its own heading, prose, and table
+        # identify a record; the tab controls themselves are navigation.
+        panels = _visible_body_nodes(selected, './/div[@id and @style][.//p and .//table[.//th]]')
+        for panel in panels:
+            if (re.search(r"(?:^|;)\s*display\s*:\s*block\b", panel.get("style", ""), re.I)
+                    and panel.xpath(f"./*[{_BODY_HEADING}]")
+                    and panel.xpath("./ul/li/a[@href='#' and @onclick]")
+                    and any(sibling.get("id") and _HEADING_HIDDEN_STYLE.search(sibling.get("style", ""))
+                            for sibling in panel.itersiblings(tag=panel.tag))):
+                return panel.getparent()
+        return _authored_document_scope(selected, title)
+    return None
+
+
+_RECOVERY_HIDDEN_CLASSES = {
+    "d-none", "is-collapsed", "is-spoiler", "sr-only", "visually-hidden",
+    "spoiler", "spoiler-content", "collapsed",
+}
+_RECOVERY_ANCHOR = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,179}")
+_RECOVERY_TABLE_ROWS = "./tr|./thead/tr|./tbody/tr|./tfoot/tr"
+
+
+def _recovery_restricted(node):
+    return (
+        node.get("aria-hidden", "").strip().lower() == "true"
+        or node.get("data-state", "").strip().lower() in {"closed", "collapsed", "hidden"}
+        or node.get("data-toggle-state", "").strip().lower() == "off"
+        or bool(_body_identity_tokens(node) & _RECOVERY_HIDDEN_CLASSES)
+    )
+
+
+def _disclosure_access_limited(node):
+    return bool(_ACCESS_RESTRICTED_CLASSES & _body_identity_tokens(node)) or _restricted_attributes(node)
+
+
+def _disclosure_restricted(node):
+    return (
+        _disclosure_access_limited(node)
+        or bool({"popover", "fancy_toc", "nav-disclosure"} & _body_identity_tokens(node))
+        or "data-spoiler" in node.attrib
+        or node.get("aria-expanded", "").strip().lower() == "false"
+        or (node.tag != "details" and _recovery_restricted(node))
+        or node.get("aria-hidden", "").strip().lower() == "true"
+    )
+
+
+def _collapsed_disclosure(node):
+    for parent in node.iterancestors():
+        if parent.tag == "details" and "open" not in parent.attrib and node is not parent.find("summary"):
+            return parent
+        node = parent
+    return None
+
+
+def _public_disclosures(content, source_scope, *, authored):
+    details = content.xpath(".//details|self::details")
+    if not details:
+        return None
+
+    # Only our extraction may set the state marker used by the converters.
+    for node in content.xpath(f".//*[@{_DISCLOSURE_ATTRIBUTE}]|self::*[@{_DISCLOSURE_ATTRIBUTE}]"):
+        del node.attrib[_DISCLOSURE_ATTRIBUTE]
+    outer = tuple(source_scope.iterancestors())
+    public = set()
+    for node in details:
+        summary = node.find("summary")
+        if not ((node.text or "").strip() or any(
+            (child.tail or "").strip()
+            or (child is not summary and isinstance(child.tag, str) and not _body_chrome(child))
+            for child in node
+        )):
+            continue
+        lineage = (node, *node.iterancestors(), *outer)
+        if (not authored and not any(parent.tag in {"article", "main"} or parent.get("role") == "main"
+                                     for parent in lineage)):
+            continue
+        if any((_body_restricted(parent, authored=True) or _disclosure_restricted(parent)
+                or (parent.tag not in {"html", "body"} and _body_chrome(parent))) for parent in lineage):
+            continue
+        public.add(node)
+    return public
+
+
+def _recovery_visible(node):
+    return _body_visible(node) and not any(
+        _recovery_restricted(ancestor) for ancestor in (node, *node.iterancestors())
+    )
+
+
+def _ordered_document_scope(main):
+    # A document can place authored, linked clauses in a wrapper separate from
+    # the navigational article cards and notices. Look for repeated headings
+    # followed by their own ordered lists of addressable clauses.
+    matches = []
+    for region in main.xpath(".//div[@id][h2 and p and count(h3) >= 2 and ol/li[@id]]"
+                             "|.//section[@id][h2 and p and count(h3) >= 2 and ol/li[@id]]"):
+        if not _recovery_visible(region) or not _recovery_visible(region.find("h2")):
+            continue
+        headings_with_clauses = set()
+        heading = None
+        for child in region:
+            if not isinstance(child.tag, str) or not _recovery_visible(child):
+                continue
+            if _HEADING_TAG.fullmatch(child.tag):
+                heading = child if child.tag == "h3" and _text(child) else None
+            if heading is not None and child.tag == "ol" and any(
+                    _recovery_visible(item) and _text(item) for item in child.xpath("./li[@id]")):
+                headings_with_clauses.add(heading)
+        if len(headings_with_clauses) >= 2:
+            matches.append(region)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _headed_tables_scope(body):
+    # Legacy document exports often style the header cells as bold TDs. Keep
+    # their original tags and preserve sibling heading/table order.
+    matches = []
+    for region in [body, *body.xpath("./div[count(table) >= 2]")]:
+        tables = region.findall("table")
+        if len(tables) < 2 or not _recovery_visible(region):
+            continue
+        heading = None
+        headings_with_tables = set()
+        for child in region:
+            if not isinstance(child.tag, str) or not _recovery_visible(child):
+                continue
+            if _HEADING_TAG.fullmatch(child.tag) and _text(child):
+                heading = child
+            if child.tag != "table" or heading is None:
+                continue
+            rows = child.xpath(_RECOVERY_TABLE_ROWS)
+            if len(rows) < 2 or not _recovery_visible(rows[0]):
+                continue
+            cells = rows[0].xpath("./th|./td")
+            if len(cells) >= 2 and all(
+                    _recovery_visible(cell) and _text(cell)
+                    and (cell.tag == "th" or cell.xpath(".//b|.//strong")) for cell in cells):
+                headings_with_tables.add(heading)
+        if len(headings_with_tables) >= 2:
+            matches.append(region)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _intro_scope(root, selected, title):
+    document_title = _SPACE.sub(" ", "".join(root.xpath("/html/head/title/text()"))).strip()
+    if selected.tag != "article" or selected.xpath(".//p[normalize-space()]|.//section"):
+        return None, None
+    matches = []
+    for region in root.xpath("//section[@id][not(ancestor::article or ancestor::section)]"):
+        if selected in region.iterdescendants("article") or not _recovery_visible(region):
+            continue
+        headings = [node for node in region.xpath("./h1|./h2|./div/h1|./div/h2")
+                    if _recovery_visible(node)]
+        if len(headings) != 1:
+            continue
+        heading = headings[0]
+        label = _text(heading)
+        if not label or not any(re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", value, re.I)
+                                for value in (title, document_title)):
+            continue
+        lead = heading.getnext()
+        while lead is not None and not isinstance(lead.tag, str):
+            lead = lead.getnext()
+        if (lead is not None and lead.tag in {"p", "div"} and _recovery_visible(lead)
+                and not lead.xpath(".//a|.//form|.//article|.//section|.//script")
+                and len(_text(lead).split()) >= 8):
+            matches.append((region, heading))
+    return matches[0] if len(matches) == 1 else (None, None)
+
+
+def _source_structure_scope(root, selected, title):
+    if selected.tag == "body":
+        return _headed_tables_scope(selected), "tables", None
+    if selected.tag != "article":
+        return None, None, None
+    mains = [node for node in root.xpath("//main|//*[@role='main']") if _recovery_visible(node)]
+    if len(mains) == 1 and mains[0] not in selected.iterancestors():
+        return _ordered_document_scope(mains[0]), "clauses", None
+    if not mains:
+        region, heading = _intro_scope(root, selected, title)
+        return region, "intro", heading
+    return None, None, None
+
+
+_TEXT_UNITS = {
+    "p", "li", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6", "figcaption", "caption",
+    "td", "th", "pre", "summary",
+}
+_FLOW_BLOCKS = _TEXT_UNITS | _TABLE_PARTS | {
+    "address", "article", "aside", "blockquote", "body", "details", "div", "dl", "figure", "footer",
+    "form", "header", "hr", "main", "nav", "ol", "section", "table", "ul",
+}
+
+
+def _empty_table_part(node):
+    # Preserve even a blank intervening row. A preceding rowspan must end
+    # at the same source position, not at the next public row.
+    node.text = ""
+    for attr in set(node.attrib) - {"colspan", "rowspan"}:
+        del node.attrib[attr]
+    for child in list(node):
+        if child.tag in _TABLE_PARTS and node.tag not in {"th", "td"}:
+            child.tail = None
+            _empty_table_part(child)
+        else:
+            node.remove(child)
+
+
+def _suppress_ordinals(ordered):
+    ordered.tag = "ul"
+    for attr in ("type", "start", "reversed"):
+        ordered.attrib.pop(attr, None)
+    for item in ordered.iterchildren("li"):
+        item.attrib.pop("value", None)
+
+
+def _omit_body_part(node, omissions):
+    parent = node.getparent()
+    if parent is None:
+        return
+    if node.tag in _TABLE_PARTS:
+        # A trailing row outside any group has no subsequent cells to shift.
+        if not (node.tag == "tr" and "hidden" in node.attrib
+                and parent.tag == "table" and node.getnext() is None):
+            _empty_table_part(node)
+            return
+    if node.tag == "li" and parent.tag == "ol":
+        # The omitted item may have changed the counter. Reversed lists can
+        # even depend on the total length. Do not infer survivors' numbers.
+        _suppress_ordinals(parent)
+        omissions.add("ordinals")
+    if node.tag not in _FLOW_BLOCKS and next(node.iterancestors("a"), None) is not None:
+        # Body pruning can run before NavigationScope.prune_label. Preserve
+        # the same word boundary when an excluded label fragment is removed.
+        node.tail = " " + (node.tail or "")
+    _drop(node)
+    if parent.tag == "li" and not len(parent) and not (parent.text or "").strip():
+        _omit_body_part(parent, omissions)
+
+
+def _withhold_inline_unit(node, root, omissions):
+    # Removing only an inline token can turn an exclusion into permission,
+    # or concatenate digits into an amount absent from the source.
+    unit = node
+    while unit is not root and unit.tag not in _FLOW_BLOCKS:
+        unit = unit.getparent()
+        if unit is None:
+            return  # Already withheld with another fragment of the same unit.
+    if unit is not root and unit.tag in _TEXT_UNITS:
+        _omit_body_part(unit, omissions)
+        return
+    # Mixed-content wrappers can contain independent public paragraphs. Only
+    # omit the run of inline siblings interrupted by this fragment.
+    first = node
+    while first.getparent() is not unit:
+        first = first.getparent()
+    previous = first.getprevious()
+    if (first is node and node.tag != "svg" and previous is not None and previous.tag in _FLOW_BLOCKS
+            and not (previous.tail or "").strip() and (node.tail or "")[:1].isspace()):
+        # A separate element between a block boundary and a whitespace-led
+        # public tail cannot join two fragments of a sentence.
+        _drop(node)
+        return
+    while previous is not None and previous.tag not in _FLOW_BLOCKS:
+        first = previous
+        previous = first.getprevious()
+    if previous is None:
+        unit.text = None
+    else:
+        previous.tail = None
+    while first is not None and first.tag not in _FLOW_BLOCKS:
+        following = first.getnext()
+        unit.remove(first)
+        first = following
+
+
+def _prune_recovered_structure(content, heading_path, omissions):
+    if heading_path:
+        heading = content
+        for index in heading_path:
+            heading = heading[index]
+        # Omit the ribbon of links before the authored title. The title can
+        # have its own wrapper, with a separate credit block after it.
+        chain = [heading]
+        if heading.getparent() is not content:
+            chain.append(heading.getparent())
+        for first in chain:
+            first.getparent().text = None
+            for previous in list(first.itersiblings(preceding=True)):
+                first.getparent().remove(previous)
+        for node in content.xpath(".//a[@data-toggle or @aria-expanded]|.//span[normalize-space()='|']"
+                                  "|.//article"):
+            _drop(node)
+    for node in list(content.iterdescendants()):
+        if isinstance(node.tag, str) and _recovery_restricted(node) and not _body_access_limited(node):
+            _omit_body_part(node, omissions)
+
+
+def _authored_body_copy(region, scope, title):
+    content = copy.deepcopy(scope)
+    heading = _body_heading(region, scope, title)
+    if heading is None:
+        return content, content
+    # Keep the original heading separate from intervening navigation and ads.
+    wrapper = lxml_html.Element("div")
+    content.tail = None
+    parts = _article_header_parts(heading) if region.tag == "article" else [heading]
+    for source in parts:
+        part = copy.deepcopy(source)
+        part.tail = None
+        if source is not heading and part.tag != "blockquote":
+            for image in part.xpath(".//img"):
+                _drop(image)
+            if part.tag in {"div", "p"}:
+                part.tag = "span"
+            paragraph = lxml_html.Element("p")
+            paragraph.append(part)
+            part = paragraph
+        wrapper.append(part)
+    wrapper.append(content)
+    return wrapper, content
+
+
+def _prune_generic_body(content, *, authored: bool, disclosures=None, in_disclosure=False, omissions=None) -> bool:
+    if omissions is None:
+        omissions = set()
+    interrupted = []
+    access_limited = _prune_body_subtree(
+        content, authored, disclosures, in_disclosure, omissions, interrupted,
+    )
+    for node in interrupted:
+        _withhold_inline_unit(node, content, omissions)
+    return access_limited
+
+
+def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions, interrupted):
+    # Walk only retained subtrees. A hidden or restricted ancestor cannot
+    # contribute prose, tables, code, or fallback protection placeholders.
+    access_limited = False
+    admitted = disclosures is not None and content in disclosures
+    in_disclosure = in_disclosure or admitted
+    closed = content.tag == "details" and "open" not in content.attrib and not admitted
+    summary = content.find("summary") if closed else None
+    if closed:
+        content.text = None
+        if summary is not None:
+            summary.tail = None
+    for node in list(content):
+        if closed and node is not summary:
+            content.remove(node)  # drop_tree would reattach the hidden tail.
+            continue
+        if not isinstance(node.tag, str):
+            continue
+        limited = in_disclosure and _disclosure_restricted(node)
+        access_restricted = ((in_disclosure or disclosures is not None)
+                             and _disclosure_access_limited(node)
+                             and (in_disclosure or node.tag == "details" or node.find(".//details") is not None))
+        inert_math = (node.tag == "script"
+                      and node.get("type", "").lower().split(";", 1)[0].strip() == "math/tex")
+        if (limited or access_restricted or _body_restricted(node, authored=authored or in_disclosure)
+                or ((authored or in_disclosure) and _body_chrome(node) and not inert_math)):
+            restricted = access_restricted or _body_access_limited(node)
+            if restricted and interrupted is not None and node.tag not in _FLOW_BLOCKS:
+                interrupted.append(node)
+                access_limited = True
+            else:
+                access_limited |= restricted and bool(_text(node))
+                _omit_body_part(node, omissions)
+        elif (node.tag == "svg" and interrupted is not None
+              and ((node.tail or "").strip() or (content.text or "").strip()
+                   or any(parent.tag in _TEXT_UNITS for parent in node.iterancestors()))):
+            # SVG text, paths and styles are not a reliable sequence of
+            # characters. Never render a signless value in their place.
+            interrupted.append(node)
+            omissions.add("svg")
+        else:
+            access_limited |= _prune_body_subtree(
+                node, authored, disclosures, in_disclosure, omissions, interrupted,
+            )
+    if admitted:
+        content.set(_DISCLOSURE_ATTRIBUTE, "open" if "open" in content.attrib else "collapsed_by_default")
+    return access_limited
+
+
+_GITHUB_BLOB_LANGUAGES = {
+    ".md": ("Markdown", ""), ".markdown": ("Markdown", ""), ".txt": ("Text", "text"),
+    ".py": ("Python", "python"), ".js": ("JavaScript", "javascript"), ".ts": ("TypeScript", "typescript"),
+    ".json": ("JSON", "json"), ".html": ("HTML", "html"), ".css": ("CSS", "css"),
+    ".sh": ("Shell", "sh"), ".go": ("Go", "go"), ".rs": ("Rust", "rust"),
+}
+_GITHUB_PAYLOAD_LIMIT = 4 * 1024 * 1024
+_GITHUB_SOURCE_LIMIT = 1024 * 1024
+_GITHUB_MAX_LINES = 20_000
+_GITHUB_FILE_PATH = re.compile(r"/([\w.-]+)/([\w.-]+)/blob/(.+)", re.ASCII)
+_GITHUB_BLOB_CONTRACT = "github_blob_v1"
+_SCRIBD_DOCUMENT_PATH = re.compile(r"^/document/\d+(?:/|$)")
+_SCRIBD_DOCUMENT_CONTRACT = "scribd_document_v1"
+_GITHUB_MARKDOWN_COMMENT = re.compile(r"<!--(?!>|->)(?:(?!<!--|--!?>).)*-->", re.S)
+_GITHUB_MARKDOWN_HTML = re.compile(r"(?i)<(?:[/!?]|[a-z][\w-]*(?=[\s/>]))")
+_GITHUB_MARKDOWN_ACTIVE_LINK = re.compile(
+    r"(?:\](?:\(|:)<?|<)(?:javascript|vbscript|data):", re.I,
+)
+
+
+def _github_safe_markdown(source):
+    # The typed blob is still untrusted. Keep normal Markdown and source
+    # comments, but leave any raw HTML or unsafe destination unverified.
+    without_comments = _GITHUB_MARKDOWN_COMMENT.sub(lambda match: match[0][4:-3], source)
+    destinations = re.sub(r"[\x00-\x20\x7f]+|\\(?=:)", "", unescape(without_comments))
+    return (not _GITHUB_MARKDOWN_HTML.search(without_comments)
+            and not _GITHUB_MARKDOWN_ACTIVE_LINK.search(destinations))
+
+
+def _github_line_payload(app, target):
+    declared = app.xpath('./script[@type="application/json" and @data-target="react-app.embeddedData"]')
+    if len(declared) != 1 or not declared[0].text or len(declared[0].text) > _GITHUB_PAYLOAD_LIMIT:
+        raise ValueError("payload_missing_or_oversized")
+
+    def unique_fields(items):
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError("duplicate_payload_field")
+        return fields
+
+    payload = json.loads(declared[0].text, object_pairs_hook=unique_fields)["payload"]
+    layout = payload["codeViewLayoutRoute"]
+    view = payload["codeViewBlobLayoutRoute"]
+    blob = view["blob"]
+    repo, ref, path = layout["repo"], layout["refInfo"], layout["path"]
+    owner, name, target_relative = _GITHUB_FILE_PATH.fullmatch(unquote(target.path)).groups()
+    if (not isinstance(path, str) or not isinstance(ref["name"], str)
+            or any(part in {"", ".", ".."} for value in (path, ref["name"]) for part in value.split("/"))
+            or re.search(r"[\\\x00-\x20\x7f?#]", path + ref["name"])
+            or target_relative != ref["name"] + "/" + path
+            or view["path"] != path or view["refInfo"]["name"] != ref["name"]
+            or not re.fullmatch(r"[0-9a-f]{40}", ref["currentOid"])
+            or view["refInfo"]["currentOid"] != ref["currentOid"]
+            or repo["name"].casefold() != name.casefold() or repo["ownerLogin"].casefold() != owner.casefold()
+            or repo["public"] is not True or repo["private"] is not False or layout["currentUser"] is not None
+            or PurePosixPath(path).name != blob["displayName"]):
+        raise ValueError("payload_identity_mismatch")
+    initial = urlsplit(app.get("initial-path", ""))
+    display = urlsplit(blob["displayUrl"])
+    if (initial.scheme or initial.netloc or initial.fragment or unquote(initial.path) != unquote(target.path)
+            or display.scheme != "https" or display.netloc.lower() != "github.com"
+            or unquote(display.path) != unquote(target.path)):
+        raise ValueError("payload_url_mismatch")
+    header = blob["headerInfo"]
+    if (blob["viewable"] is not True or blob["isPlain"] is not True or blob["truncated"] is not False
+            or blob["large"] is not False or blob["renderImageOrRaw"] is not False or blob["image"] is not False
+            or header["isGitLfs"] is not False or header["mode"] != "file"):
+        raise ValueError("payload_not_complete_public_text")
+    language, fence_lang = _GITHUB_BLOB_LANGUAGES[PurePosixPath(path).suffix.lower()]
+    if blob["language"] != language:
+        raise ValueError("payload_language_mismatch")
+    lines = payload["codeViewBlobLayoutRoute.StyledBlob"]["rawLines"]
+    counts = header["lineInfo"]
+    if (not isinstance(lines, list) or not 0 < len(lines) <= _GITHUB_MAX_LINES
+            or counts["truncatedLoc"] != str(len(lines))
+            or any(not isinstance(line, str) or re.search(r"[\x00-\x08\x0a-\x1f\x7f]", line) for line in lines)
+            or counts["truncatedSloc"] != str(sum(bool(line.strip()) for line in lines))
+            or sum(map(len, lines)) + len(lines) > _GITHUB_SOURCE_LIMIT):
+        raise ValueError("payload_line_count_or_size")
+    source = "\n".join(lines)
+    raw = source.encode("utf-8")
+    prefix = header["shortPath"]
+    if not raw.strip() or len(raw) + 1 > _GITHUB_SOURCE_LIMIT or not re.fullmatch(r"[0-9a-f]{7,40}", prefix):
+        raise ValueError("payload_size_or_blob_id")
+    # rawLines does not record a terminal newline. Accept only the exact join
+    # whose Git blob hash agrees with the displayed blob ID, with or without LF.
+    matches = [value for value in (raw, raw + b"\n") if sha1(
+        f"blob {len(value)}\0".encode("ascii") + value, usedforsecurity=False,
+    ).hexdigest().startswith(prefix)]
+    if len(matches) != 1:
+        raise ValueError("payload_blob_id_mismatch")
+    if not fence_lang and not _github_safe_markdown(source):
+        raise ValueError("payload_active_markdown")
+    source = matches[0].decode("utf-8")
+    if fence_lang:
+        fence = "`" * max(3, max((len(run) + 1 for run in re.findall(r"`+", source)), default=3))
+        source = fence + fence_lang + "\n" + source + ("" if source.endswith("\n") else "\n") + fence + "\n"
+    return source, {"adapter": "github-public-file", "source_scope": "public_blob_raw_lines",
+                    "repository": f"{owner}/{name}", "path": path, "ref": ref["name"],
+                    "commit_oid": ref["currentOid"], "blob_id_prefix": prefix, "language": language,
+                    "source_line_count": len(lines), "source_sha256": sha256(matches[0]).hexdigest()}
+
+
+def html_source_contract(url: str) -> str | None:
+    """Revision of a source-specific HTML extraction contract, when applicable."""
+    target = urlsplit(url)
+    if (target.scheme == "https" and target.netloc.lower() == "github.com"
+            and _GITHUB_FILE_PATH.fullmatch(unquote(target.path))):
+        return _GITHUB_BLOB_CONTRACT
+    if (target.netloc.lower() in {"scribd.com", "www.scribd.com"}
+            and _SCRIBD_DOCUMENT_PATH.match(unquote(target.path))):
+        return _SCRIBD_DOCUMENT_CONTRACT
+    return None
+
+
+HTML_VISIBILITY_REVISION = "static-html-v6"
+
+
+def _prune_static_html(root, *, preserve_gaps=False):
+    # Avoid loading the style helpers, or traversing the full DOM in Python,
+    # for ordinary pages with no embedded stylesheet.
+    if next(root.iter("style"), None) is None:
+        return None
+    from .visual_source import VisualUnavailable, _static_hidden_html_nodes
+
+    try:
+        hidden = _static_hidden_html_nodes(root)
+    except VisualUnavailable:
+        raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.") from None
+    if not hidden:
+        return None
+    # Match every selector before editing the tree. Keep original image
+    # positions even when an earlier image is removed from the projection.
+    image_ordinals = list(enumerate(root.iter("img"), 1))
+    scripts = (node for node in root.iter("script")
+               if node.get("type", "").split(";", 1)[0].strip().lower() == "application/ld+json")
+    script_indices = {node: index for index, node in enumerate(scripts)}
+    topmost = [node for node in root.iter() if node in hidden
+               and not any(parent in hidden for parent in node.iterancestors())]
+    for node in topmost:
+        if node.tag in {"html", "body"}:
+            body = node if node.tag == "body" else node.find("body")
+            if body is not None:
+                body.clear()
+        elif node.tag in _TABLE_PARTS:
+            _empty_table_part(node)
+        elif preserve_gaps and node.tag not in _FLOW_BLOCKS and _body_access_limited(node):
+            # Keep only a blank restriction marker until source selection.
+            # Removing it now could splice two public fragments together.
+            node.clear(keep_tail=True)
+            node.tag = "span"
+            node.set("hidden", "")
+            node.set("data-private", "")
+        elif preserve_gaps and node.tag == "li" and node.getparent().tag == "ol":
+            # Delay the numbering decision until the article is selected.
+            node.clear(keep_tail=True)
+            node.set("hidden", "")
+        else:
+            _drop(node)
+    return image_ordinals, script_indices
+
+
+def _select_github_blob(root, url):
+    target = urlsplit(url)
+    apps = root.xpath('//main//react-app[@app-name="code-view"]')
+    if len(apps) == 1 and _body_visible(apps[0]) and not any(
+        _body_access_limited(node) for node in apps[0].iterdescendants()
+    ):
+        try:
+            return _github_line_payload(apps[0], target)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            pass
+    # Avoid falling back to flattened code-view chrome and line gutters.
+    return "", {"adapter": "github-public-file", "source_scope": "unverified_file_wrapper"}
+
+
+def _public_metadata_text(node, *, include_disclosures=False):
+    visible = copy.deepcopy(node)
+    disclosures = _public_disclosures(visible, node, authored=True) if include_disclosures else None
+    # This wrapper label is explicitly non-authored metadata. Keep its visible
+    # tails independently from the interrupted-clause policy for source text.
+    _prune_body_subtree(visible, True, disclosures, False, omissions=set(), interrupted=None)
+    collapsed = (disclosures and bool(visible.xpath(f'.//details[@{_DISCLOSURE_ATTRIBUTE}="collapsed_by_default"]')))
+    return _text(visible), bool(collapsed)
+
+
+def _select_generated_description(root):
+    wrappers = root.xpath('//*[@data-e2e="center-col-desktop-metadata"]')
+    descriptions, labeled_wrapper = [], False
+    for wrapper in wrappers:
+        markers = wrapper.xpath('.//*[@data-e2e="ai-enhanced-tag"]')
+        # A hidden marker still identifies a generated-content wrapper. Only
+        # the visible label can be emitted as attribution.
+        labeled_wrapper |= bool(markers)
+        labels = [node for node in markers if _body_visible(node)]
+        prose = _visible_body_nodes(wrapper, './/*[@data-e2e="description"]')
+        titles = _visible_body_nodes(wrapper, './/h1[@data-e2e="doc_page_title"]/following-sibling::p[1]')
+        if len(labels) == len(prose) == len(titles) == 1:
+            label, _ = _public_metadata_text(labels[0])
+            title, _ = _public_metadata_text(titles[0])
+            description, collapsed = _public_metadata_text(prose[0], include_disclosures=True)
+            if label and description and title:
+                descriptions.append((label, description, title, collapsed))
+    if not labeled_wrapper:
+        return None
+    if len(set(descriptions)) != 1:
+        return None, {}
+    label, description, title, collapsed = descriptions[0]
+    return title, {"generated_description": {
+        "label": label, "text": description[:4000], "truncated": len(description) > 4000,
+        "source": "Scribd document wrapper", "source_scope": "generated_description",
+        "authored_document_text": False,
+        **({"contains_collapsed_by_default": True} if collapsed else {}),
+    }}
+
+
+def _file_wrapper_page(title, adapter, encoding_info, warnings, *, scope, markdown="", metadata=None, quality=None):
+    limited = not markdown
+    if limited:
+        from ._html_markdown import _AuthoredBodyMarkdownConverter
+
+        converter = _AuthoredBodyMarkdownConverter()
+        identity = converter.escape(_SPACE.sub(" ", title).strip(), set())
+        markdown = "## Document identity metadata (authored body unavailable)\n\n" + identity
+    return {
+        "title": title, "authors": [], "published_at": None, "encoding": encoding_info,
+        "markdown": markdown,
+        "engine": adapter, "representation": adapter, "content_scope": scope, "full_text": not limited,
+        "content_kind": "metadata_observation" if limited else "public_file_source",
+        "structured_metadata": metadata or {},
+        "quality": {"method": "structural", "adapter": adapter, "source_scope": scope,
+                    "status": "metadata_only" if limited else "extracted", "source_reviewed": False,
+                    **({"body_usable": False} if limited else {}), **(quality or {})},
+        "links": [], "resources": [], "warnings": warnings,
+    }
+
+
 def _absolute_url(raw: str, base: str, *, fragment: bool = False) -> str | None:
     try:
         joined = urljoin(base, raw.strip())
@@ -887,7 +1964,31 @@ def _attachment_hint(anchor, url: str, label: str) -> dict | None:
     return None
 
 
-def _script_resource_diagnostics(root) -> tuple[list[dict], int, int]:
+def _restrict_metadata_downloads(root, url, metadata, navigation, *, preprint=False):
+    """Keep the original metadata-only classification, even when its link is withheld."""
+    fields = ("same_version_pdf_candidates",) if preprint else ("full_text_links", "candidate_full_text_links")
+    if not any(metadata.get(key) for key in fields):
+        return
+    targets = root.xpath(".//a[@href]|.//link[@href]|.//meta[@content]|.//object[@data]|.//iframe[@src]")
+    if all(navigation.allows(node) for node in targets):
+        return
+    # A publisher's citation URL can differ from its link. Recheck its own
+    # matching rules, never admit a new target or grant a broader text scope.
+    view = prune_navigation(copy.deepcopy(root))
+    public = {}
+    if view is not None:
+        if preprint:
+            selected = select_research_square(view, url)
+            if selected:
+                public = selected[1]
+        else:
+            public = classify_scholarly_landing(view, url) or {}
+    for key in fields:
+        if key in metadata:
+            metadata[key] = [item for item in metadata[key] if item in public.get(key, ())]
+
+
+def _script_resource_diagnostics(root, navigation) -> tuple[list[dict], int, int]:
     """Keep unresolved source observations; never assemble or execute a URL."""
     unresolved = []
     script_links = 0
@@ -895,10 +1996,10 @@ def _script_resource_diagnostics(root) -> tuple[list[dict], int, int]:
         href = node.get("href", "").strip()
         handler = node.get("onclick", "").strip()
         script_href = re.sub(r"[\x00-\x20\x7f]", "", href).lower().startswith("javascript:")
-        if not handler and not script_href:
+        if (not handler and not script_href) or not navigation.allows(node):
             continue
         script_links += 1
-        label = _text(node) or node.get("title", "")
+        label = navigation.label(node) or node.get("title", "")
         observed = handler or href
         if len(unresolved) < 50 and re.search(
                 r"download|filedown|downfile|첨부|다운로드|모집요강|\.(?:pdf|docx|epub|hwpx?)\b",
@@ -906,7 +2007,7 @@ def _script_resource_diagnostics(root) -> tuple[list[dict], int, int]:
             unresolved.append({"label": label[:200], "reason": "script_navigation_unresolved",
                                "attribute": "onclick" if handler else "href",
                                "raw_attribute": observed[:200]})
-    post_forms = len(root.xpath('.//form[translate(@method,"POST","post")="post"]'))
+    post_forms = sum(navigation.allows(form) for form in root.xpath('.//form[translate(@method,"POST","post")="post"]'))
     return unresolved, script_links, post_forms
 
 
@@ -933,9 +2034,11 @@ def _authored_form(node, total_text_length: int) -> bool:
     return length >= 80 and length >= .6 * total_text_length
 
 
-def _links_and_resources(root, resource_root, url: str, adapter: str):
+def _links_and_resources(root, resource_root, url: str, adapter: str, navigation):
     links = []
     for anchor in root.xpath(".//a[@href]"):
+        if not navigation.allows(anchor):
+            continue
         resolved = _absolute_url(anchor.get("href", ""), url)
         if resolved and resolved not in links:
             links.append(resolved)
@@ -943,14 +2046,15 @@ def _links_and_resources(root, resource_root, url: str, adapter: str):
             break
     resources = []
     seen = set()
+    row_labels = {}
     for anchor in resource_root.xpath(".//a[@href]"):
         href = anchor.get("href", "")
-        if not href or href.startswith("#"):
+        if not href or href.startswith("#") or not navigation.allows(anchor):
             continue
         resolved = _absolute_url(href, url, fragment=True)
         if not resolved or resolved in seen:
             continue
-        label = _text(anchor) or anchor.get("title", "")
+        label = navigation.label(anchor) or anchor.get("title", "")
         kind = _resource_type(resolved, label, url, adapter)
         hint = _attachment_hint(anchor, resolved, label)
         # Keep established typed resources unchanged. Filename-only hints apply
@@ -962,12 +2066,19 @@ def _links_and_resources(root, resource_root, url: str, adapter: str):
             continue
         if len(label) < 16 or label.casefold() in {"download", "pdf", "html", "zip", "watch video"}:
             row = _first(anchor.xpath("ancestor::tr[1]"))
-            if row is not None:
-                label = _text(row)[:400] or label
+            # Other column headings do not describe this attachment. Only
+            # borrow context from a data row and keep its cell boundaries.
+            if row is not None and row.find("td") is not None:
+                if row not in row_labels:
+                    parts = (navigation.label(cell) for cell in row.iterchildren("th", "td"))
+                    row_labels[row] = " ".join(filter(None, parts))[:400]
+                label = row_labels[row] or label
         resources.append({"url": resolved, "label": (label or PurePosixPath(urlsplit(resolved).path).name)[:500],
                           "type": kind, **(inferred or {})})
         seen.add(resolved)
     for media in resource_root.xpath(".//iframe[@src]|.//video[@src]|.//video/source[@src]|.//track[@src]"):
+        if not navigation.allows(media):
+            continue
         src = media.get("src", "")
         resolved = _absolute_url(src, url)
         if resolved and resolved not in seen:
@@ -1104,9 +2215,144 @@ def _images(content, url: str, *, keep_unknown: bool = False,
                 original = _absolute_url(node.get("data-original-src"), url)
                 if original:
                     image["original_src"] = original
+            if figure is not None:
+                source_link = next(node.iterancestors("a"), None)
+                if (source_link is not None and figure in source_link.iterancestors()
+                        and re.fullmatch(r"\d{1,5}x\d{1,5}", source_link.get("data-size", ""))
+                        and _body_visible(node)):
+                    original = _absolute_url(source_link.get("href", ""), url)
+                    if original:
+                        image["linked_src"] = original
+                        image["linked_size_raw"] = source_link.get("data-size")
             images.append(image)
             seen.add(resolved)
     return images[:MAX_IMAGES], len(images)
+
+
+def _embedded_image_inventory(root, scope, raw: bytes, url: str, *, retained=None, disclosures=None,
+                              image_ordinals=None) -> dict:
+    """Locate public embedded raster bytes without exposing a data URL."""
+    if not scope.xpath(".//img"):
+        return {}
+    sources = {}
+    headings = {}
+    disclosure_headings = {}
+    for node in scope.iter():
+        if not isinstance(node.tag, str) or (retained is not None and node not in retained):
+            continue
+        if not (_HEADING_TAG.fullmatch(node.tag) or node.tag == "img"):
+            continue
+        disclosure = _collapsed_disclosure(node) if disclosures is not None else None
+        path = headings
+        if disclosure is not None:
+            from .visual_source import _disclosure_image_eligible
+
+            if (retained is None or retained.get(disclosure) not in disclosures
+                    or not _disclosure_image_eligible((node, *node.iterancestors()))):
+                continue
+            enclosing = _collapsed_disclosure(disclosure)
+            path = disclosure_headings.setdefault(disclosure, disclosure_headings.get(enclosing, headings).copy())
+        collapsed = disclosure is not None
+        if _HEADING_TAG.fullmatch(node.tag) and _body_visible(node, include_public_details=collapsed):
+            level = int(node.tag[1])
+            for key in list(path):
+                if key >= level:
+                    del path[key]
+            path[level] = _text(node)[:180]
+        elif node.tag == "img":
+            source_attr = next((name for name in _IMAGE_SOURCE_ATTRS if node.get(name)), None)
+            if (source_attr and node.get(source_attr).lstrip()[:5].lower() == "data:"
+                    and "data-placeholder-resp" not in node.attrib
+                    and _body_visible(node, include_public_details=collapsed)
+                    and node.get("aria-hidden", "").lower() != "true"
+                    and not any(ancestor.tag in {"code", "pre", "svg", "math"}
+                                or ancestor.get("aria-hidden", "").lower() == "true"
+                                for ancestor in node.iterancestors())):
+                sources[node] = (source_attr, list(path.values()), collapsed)
+    if not sources:
+        return {}
+    parent_sha, bytes_retained = sha256(raw).hexdigest(), 0
+    rows = []
+    for ordinal, node in (image_ordinals if image_ordinals is not None else enumerate(root.iter("img"), 1)):
+        if node not in sources or len(rows) >= MAX_IMAGES:
+            continue
+        attr, heading, collapsed = sources[node]
+        header, sep, encoded = node.get(attr).strip().partition(",")
+        media_type, _, encoding = header[5:].lower().partition(";")
+        remaining = min(_EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_IMAGE_TOTAL_BYTES - bytes_retained)
+        if (not sep or encoding != "base64" or media_type not in _EMBEDDED_RASTER
+                or len(encoded) > 4 * ((remaining + 2) // 3)):
+            continue
+        try:
+            image = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            continue
+        if len(image) > remaining or not image.startswith(_EMBEDDED_RASTER[media_type]):
+            continue
+        bytes_retained += len(image)
+        caption = ""
+        figure = next(node.iterancestors("figure"), None)
+        if figure is not None and (figure is scope or scope in figure.iterancestors()):
+            caption_source = _first([caption for caption in figure.findall("figcaption")
+                                     if _body_visible(caption, include_public_details=collapsed)])
+            if collapsed and caption_source is not None and not _disclosure_image_eligible(
+                    (caption_source, *caption_source.iterancestors())):
+                caption_source = None
+            if retained is not None:
+                caption_source = retained.get(caption_source)
+            if caption_source is not None:
+                caption_node = copy.deepcopy(caption_source)
+                _prune_generic_body(caption_node, authored=True, in_disclosure=collapsed)
+                caption = _text(caption_node)[:600]
+        declared_alt = node.get("alt")
+        rows.append({
+            "media_type": media_type, "sha256": sha256(image).hexdigest(), "size_bytes": len(image),
+            "declared_alt": declared_alt[:400] if declared_alt is not None else None,
+            "caption": caption, "heading_path": heading, "visual_unread": True,
+            "source": {
+                "url": url, "raw_sha256": parent_sha, "img_ordinal": ordinal,
+                "line": node.sourceline, "attribute": attr,
+                **({"disclosure_state": "collapsed_by_default"} if collapsed else {}),
+            },
+        })
+    return {
+        "embedded_images": rows, "embedded_image_count": len(sources),
+        "embedded_images_omitted": len(sources) - len(rows),
+    }
+
+
+def _preserve_inline_symbols(content) -> list[dict]:
+    """Use declared game-symbol tokens in their original prose position."""
+    observations = []
+    for node in content.xpath(".//mana-icon[@mana][ancestor::p or ancestor::li]"):
+        if not _body_visible(node) or len(node) or _text(node):
+            continue
+        if any(parent.tag in {"code", "pre", "svg", "math"} for parent in node.iterancestors()):
+            continue
+        literal = node.get("mana")
+        if re.fullmatch(r"[A-Za-z0-9]{1,4}(?:/[A-Za-z0-9]{1,4}){0,2}", literal):
+            tag = node.tag
+            node.tag, node.text = "span", literal
+            node.attrib.clear()
+            if len(observations) < MAX_IMAGES:
+                observations.append({"tag": tag, "attribute": "mana", "literal": literal, "source_line": node.sourceline})
+    return observations
+
+
+def _preserve_block_heading_links(content) -> None:
+    # A linked resource card can wrap a real heading plus descriptive blocks.
+    # Markdown links cannot wrap headings, so link the original heading label.
+    for card in content.xpath(f".//a[@href][.//*[{_BODY_HEADING}]]"
+                              "[not(.//a or ancestor::pre or ancestor::code)]"):
+        headings = card.xpath(f".//*[{_BODY_HEADING}]")
+        if len(headings) != 1:
+            continue
+        heading = headings[0]
+        link = lxml_html.Element("a", href=card.get("href"))
+        link.text, heading.text = heading.text, None
+        link.extend(list(heading))
+        heading.append(link)
+        card.drop_tag()
 
 
 def _drop(node) -> None:
@@ -1114,8 +2360,49 @@ def _drop(node) -> None:
         node.drop_tree()
 
 
+_RECOVERED_HTML_ATTRS = {
+    "a": {"href", "title", "name"}, "ol": {"type", "start", "reversed"}, "li": {"value"},
+    "details": {"open"},
+    "img": {"src", "alt", "title"}, "th": {"colspan", "rowspan", "scope", "headers"},
+    "td": {"colspan", "rowspan", "headers"},
+}
+_RECOVERED_HTML_TAGS = {
+    "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "dd", "details", "div", "dl", "dt",
+    "em", "h1", "h2", "h3", "h4", "h5", "h6", "i", "img", "li", "ol", "p", "pre", "q",
+    "s", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "ul", "figure", "figcaption", "hr", "kbd", "del", "ins", "mark", "samp", "var",
+}
+
+
+def _recovered_html(node):
+    # Retain the semantic structure while excluding source layout and active
+    # markup. HTML is needed for alphabetic list markers and merged cells.
+    for child in list(node.iter()):
+        if not isinstance(child.tag, str) or child.tag in {"svg", "iframe", "audio", "video", "picture"}:
+            _drop(child)
+            continue
+        if child.tag not in _RECOVERED_HTML_TAGS:
+            child.drop_tag()
+            continue
+        allowed = _RECOVERED_HTML_ATTRS.get(child.tag, set())
+        for attribute in list(child.attrib):
+            if attribute in {"href", "src"} and not child.get(attribute).startswith(("http://", "https://")):
+                del child.attrib[attribute]
+            elif attribute in {"id", "name"} and not _RECOVERY_ANCHOR.fullmatch(child.get(attribute)):
+                del child.attrib[attribute]
+            elif attribute != "id" and attribute not in allowed:
+                del child.attrib[attribute]
+    value = lxml_html.tostring(node, encoding="unicode", with_tail=False)
+    # A blank physical line ends an HTML block in CommonMark. The equivalent
+    # character references preserve newlines in preformatted source examples.
+    value = re.sub(r"\r?\n[ \t]*\r?\n", "&#10;&#10;", value)
+    return re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", value)
+
+
 def _protect_special_content(content, *, preserve_tables: bool = False, render_tables: bool = False,
-                             inline_prose_marks=()):
+                             inline_prose_marks=(), authored_tables: bool = False,
+                             render_clause_lists: bool = False, recovered_tables: bool = False,
+                             public_disclosures: bool = False, density_lists: bool = False):
     replacements: dict[str, tuple[str, str]] = {}
     warnings = []
     math_count = 0
@@ -1127,10 +2414,38 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         return key
 
     def replace_node(node, value: str, kind: str):
-        replacement = lxml_html.Element("span")
+        replacement = lxml_html.Element("p" if kind == "density_list" else "span")
         replacement.text = token(value, kind)
         replacement.tail = node.tail
         node.getparent().replace(node, replacement)
+
+    # CommonMark counts consecutive list items. It cannot encode li[value],
+    # reverse order or nondecimal markers. Keep the outer list as sanitized
+    # source HTML instead of computing or guessing the displayed ordinals.
+    literal_lists = {}
+    if render_clause_lists:
+        literal_lists = dict.fromkeys(content.xpath(".//ol[not(ancestor::ol or ancestor::ul)]"))
+    elif (authored_tables or density_lists) and content.find(".//ol") is not None:
+        for ordered in content.xpath(".//ol[@start or @reversed or @type or li[@value]]"):
+            outer = ordered
+            for parent in ordered.iterancestors("ol", "ul"):
+                outer = parent
+            if density_lists and (
+                not _body_visible(outer, include_public_details=True)
+                or not outer.xpath("./li[.//text()[normalize-space() and not(ancestor::a)]]")
+                or any((child.tag != "script" and _body_chrome(child)) or _body_restricted(child, authored=True)
+                       for child in outer.iterdescendants() if isinstance(child.tag, str))
+            ):
+                # A density renderer can restart the list at one even when
+                # its unverified layout cannot safely be copied as HTML.
+                _suppress_ordinals(ordered)
+                warnings.append("번호 목록의 공개된 구조를 확인할 수 없어 번호 표시는 생략했습니다.")
+                continue
+            if not outer.xpath("ancestor::pre|ancestor::code|ancestor::table"):
+                literal_lists[outer] = None
+
+    def in_literal_list(node):
+        return bool(literal_lists) and any(parent in literal_lists for parent in node.iterancestors())
 
     for node in inline_prose_marks:
         tag = "strong" if node.tag in {"strong", "b"} else "em"
@@ -1144,6 +2459,8 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
     for node in list(content.xpath('.//pre[.//sup or .//sub or .//*[local-name()="math"]]')):
         if node.getparent() is None or not any(parent is content for parent in node.iterancestors()):
             continue
+        if in_literal_list(node):
+            continue  # Keep safe semantic tags inside the literal clause block.
         math_count += len(node.xpath('.//sup|.//sub|.//*[local-name()="math"]'))
         semantic = copy.deepcopy(node)
         for script in list(semantic.xpath(".//script")):
@@ -1185,7 +2502,10 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         if node.getparent() is None or node.get("data-tex") or node.xpath(
                 './/sup|.//sub|.//*[local-name()="math"]|ancestor::*[local-name()="math"]'):
             continue
+        if in_literal_list(node):
+            continue  # Addressable clauses keep the source inline code tag.
         if any(preserve_tables or render_tables or table.xpath('.//*[@rowspan or @colspan]')
+               or (public_disclosures and table.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]'))
                for table in node.xpath('ancestor::table')):
             continue  # These tables retain their original <code> HTML below.
         text = node.text_content().replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
@@ -1202,6 +2522,7 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         if node.getparent() is None:
             continue
         math_count += 1
+        mathml = None
         if node.get("data-tex"):
             value = "\\(" + node.get("data-tex") + "\\)"
         elif node.tag == "script":
@@ -1213,12 +2534,17 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
             if annotations:
                 value = "\\(" + "".join(annotations[0].itertext()) + "\\)"
             else:
-                value = "\n\n[MathML 원문 — 수식 의미와 렌더링 확인 필요]\n```xml\n" + etree.tostring(
-                    node, encoding="unicode", with_tail=False) + "\n```\n\n"
+                mathml = etree.tostring(node, encoding="unicode", with_tail=False)
+                value = "\n\n[MathML 원문 — 수식 의미와 렌더링 확인 필요]\n```xml\n" + mathml + "\n```\n\n"
                 warnings.append("MathML은 원문 XML로 보존했습니다. 수식 렌더링과 의미는 직접 확인해야 합니다.")
             katex = _first(node.xpath('ancestor::*[' + _classes("katex") + '][1]'))
             if katex is not None:
                 node = katex
+        if in_literal_list(node):
+            # Restored inside raw list HTML, source math must remain inert.
+            value = escape(mathml if mathml is not None else value, quote=False).replace("\n", "&#10;")
+            if mathml is not None:
+                value = "<code>" + value + "</code>"
         replace_node(node, value, "math")
     # Math source scripts have already become inert placeholders. Remove all
     # remaining active elements before any raw table/superscript is retained.
@@ -1227,6 +2553,9 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
     for node in list(content.xpath(".//pre")):
         if node.getparent() is None:
             continue
+        if in_literal_list(node):
+            code_count += 1
+            continue  # Keep the literal preformatted block within the clause.
         code = node.text_content()
         fence = "`" * max(3, max((len(run) + 1 for run in re.findall(r"`+", code)), default=3))
         replace_node(node, "\n\n" + fence + "\n" + code.rstrip("\n") + "\n" + fence + "\n\n", "code")
@@ -1246,17 +2575,26 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         replace_node(node, value, "math")
         math_count += 1
     table_selector = './/table' if preserve_tables or render_tables else './/table[.//*[@rowspan or @colspan]]'
+    if public_disclosures and not (preserve_tables or render_tables):
+        table_selector += f"|.//details[@{_DISCLOSURE_ATTRIBUTE}]//table"
     for node in list(content.xpath(table_selector)):
         if node.getparent() is None or not any(parent is content for parent in node.iterancestors()):
             continue
+        if in_literal_list(node):
+            continue
         for element in node.iter():
+            # An authored empty corner is still a cell. XML's <th/> would
+            # leave its HTML scope open and make later labels ambiguous.
+            if authored_tables and element.tag in _TABLE_ELEMENTS and element.text is None and not len(element):
+                element.text = ""
             for attribute in list(element.attrib):
                 if attribute.lower().startswith("on") or attribute.lower() == "srcdoc":
                     del element.attrib[attribute]
         table_html = etree.tostring(node, encoding="unicode", with_tail=False)
         table_html = re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", table_html)
         table_markers = re.findall(r"LOCALCRAWLERPROTECTED\d{6}TOKEN", table_html)
-        can_render = render_tables and all(
+        disclosure_table = public_disclosures and node.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]')
+        can_render = (render_tables or disclosure_table) and all(
             replacements.get(marker, ("", ""))[0].startswith(("<sup", "<sub")) for marker in table_markers
         )
         if can_render:
@@ -1267,20 +2605,55 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
                 _drop(active)
             for element in node.iter():
                 for attribute in list(element.attrib):
-                    if attribute not in {"id", "name", "href", "src", "alt", "title", "class", "colspan",
-                                         "rowspan", "scope", "headers", "width", "height", "lang", "dir"}:
+                    if (attribute not in {"id", "name", "href", "src", "alt", "title", "class", "colspan",
+                                         "rowspan", "scope", "headers", "width", "height", "lang", "dir"}
+                            and not (authored_tables and element.tag in {"li", "ol"}
+                                     and attribute in _RECOVERED_HTML_ATTRS[element.tag])
+                            and not (element.tag == "details" and element.get(_DISCLOSURE_ATTRIBUTE)
+                                     and attribute in {_DISCLOSURE_ATTRIBUTE, "open"})):
                         del element.attrib[attribute]
-            table_html = etree.tostring(node, encoding="unicode", with_tail=False)
-            table_html = re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", table_html)
+            if recovered_tables:
+                # Strip layout-only wrappers from exported tables, then keep
+                # each row on one line so the saved source stays navigable.
+                for inline in node.xpath(".//span[not(@id)]"):
+                    inline.drop_tag()
+                for row in node.xpath(".//tr"):
+                    for inline in row.iter():
+                        if inline.tag in {"pre", "code"} or any(
+                                parent.tag in {"pre", "code"} for parent in inline.iterancestors()):
+                            continue
+                        if inline.text:
+                            inline.text = re.sub(r"[ \t\r\n]+", " ", inline.text)
+                        if inline.tail:
+                            inline.tail = re.sub(r"[ \t\r\n]+", " ", inline.tail)
+                    row.tail = "\n"
+                table_html = _recovered_html(node)
+            else:
+                table_html = etree.tostring(node, encoding="unicode", with_tail=False)
+                table_html = re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", table_html)
+            if authored_tables:
+                # XML serialization escapes CR from original CRLF lines.
+                table_html = table_html.replace("&#13;\n", "\n")
             table_html = re.sub(r"\n[ \t\r]*\n", "\n", table_html)
             value = "\n\n" + table_html + "\n\n"
         else:
-            value = ("\n\n[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n```html\n"
-                     + table_html + "\n```\n\n")
+            fence = "```"
+            if authored_tables:
+                protected = [replacements[marker][0] for marker in table_markers if marker in replacements]
+                longest = max((len(run) for text in (table_html, *protected)
+                               for run in re.findall(r"`+", text)), default=0)
+                fence = "`" * max(3, longest + 1)
+            value = ("\n\n[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n"
+                     + fence + "html\n" + table_html + "\n" + fence + "\n\n")
         replace_node(node, value, "table")
         warnings.append("표의 줄·열 및 병합 구조를 유지하기 위해 원문 HTML로 보존했습니다. 시각적 배열은 검토하지 않았습니다."
-                        if preserve_tables or render_tables else
+                        if preserve_tables or render_tables or disclosure_table else
                         "rowspan/colspan 병합 표는 잘못된 Markdown 열로 변환하지 않고 원문 HTML로 보존했습니다.")
+    for node in literal_lists:
+        if not any(parent is content for parent in node.iterancestors()):
+            continue
+        value = _recovered_html(node)
+        replace_node(node, "\n\n" + value + "\n\n", "density_list" if density_lists else "clause_list")
     for node in content.iter():
         if not isinstance(node.tag, str) or node.tag in {"script", "style", "code"}:
             continue
@@ -1294,6 +2667,34 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
                 return token(match[0], "math")
             setattr(node, attribute, _TEX.sub(preserve, value))
     return replacements, math_count, code_count, warnings
+
+
+def _protect_density_disclosures(content, replacements, url):
+    from ._html_markdown import _AuthoredBodyMarkdownConverter
+
+    # Preserve whole source disclosures when the surrounding article still
+    # needs density selection. A dropped anchor cannot be restored out of place.
+    for node in content.xpath(f".//details[@{_DISCLOSURE_ATTRIBUTE}]"
+                              f"[not(ancestor::details[@{_DISCLOSURE_ATTRIBUTE}])]"):
+        value = _AuthoredBodyMarkdownConverter(
+            heading_style="ATX", bullets="-", wrap=False, autolinks=False,
+            document_url=normalize_url(url), keep_inline_images_in=["td", "p"], table_infer_header=False,
+            clause_anchors=False,
+        ).convert(lxml_html.tostring(node, encoding="unicode", with_tail=False)).strip()
+        if not value:
+            _drop(node)
+            continue
+        marker = f"LOCALCRAWLERPROTECTED{len(replacements):06d}TOKEN"
+        replacements[marker] = ("\n\n" + value + "\n\n", "public_disclosure")
+        placeholder = lxml_html.Element("p")
+        placeholder.text, placeholder.tail = marker, node.tail
+        wrapper = node.getparent()
+        wrapper.replace(node, placeholder)
+        if (wrapper.tag == "div" and len(wrapper) == 1 and not (wrapper.text or "").strip()
+                and not (placeholder.tail or "").strip()):
+            # A wrapper carrying only the anchored disclosure can have a
+            # layout class (such as api_metadata) that density removes.
+            wrapper.drop_tag()
 
 
 def _source_answer_markers(content) -> list[dict]:
@@ -1363,16 +2764,276 @@ def _document_doi_metadata(root) -> dict:
     return metadata
 
 
-def extract_html_page(raw: bytes, url: str) -> dict:
+_HEADING_LEVELS = {f"h{level}": level for level in range(1, 7)}
+
+
+def _heading_level(node, tag) -> int:
+    if level := _HEADING_LEVELS.get(tag):
+        return level
+    if node.get("role") == "heading":
+        level = node.get("aria-level", "")
+        if level in {"1", "2", "3", "4", "5", "6"}:
+            return int(level)
+    return 0
+
+
+def _heading_node_visible(node) -> bool:
+    if node.tag in _HEADING_EXCLUDED:
+        return False
+    attrs = node.attrib
+    if not attrs:
+        return True
+    style = attrs.get("style")
+    role = attrs.get("role")
+    return not ("hidden" in attrs or "inert" in attrs
+                or attrs.get("aria-hidden", "").strip().lower() == "true"
+                or (style and _HEADING_HIDDEN_STYLE.search(style))
+                or (role and _HEADING_CHROME_ROLES.intersection(role.lower().split())))
+
+
+def _heading_scope_visible(node) -> bool:
+    inside_article = False
+    for ancestor in [*reversed(list(node.iterancestors())), node]:
+        if not _heading_node_visible(ancestor) or (ancestor.tag == "header" and not inside_article):
+            return False
+        inside_article |= ancestor.tag == "article"
+    return True
+
+
+def _heading_source_blocks(node, inside_article):
+    """Yield authored paragraphs and headings in DOM order, with barriers between runs."""
+    for child in node.iterchildren(tag=etree.Element):
+        tag = child.tag
+        if tag in _HEADING_FLOW_BOUNDARIES:
+            yield None, 0
+        elif (tag != "header" or inside_article) and _heading_node_visible(child):
+            level = _heading_level(child, tag)
+            if level or tag == "p":
+                yield child, level
+            elif tag not in _HEADING_INLINE:
+                if child.text and child.text.strip():
+                    yield None, 0
+                yield from _heading_source_blocks(child, inside_article or tag == "article")
+        if child.tail and child.tail.strip():
+            yield None, 0
+
+
+_HEADING_MARKDOWN_EVENTS = re.compile(
+    r"^#{1,6}(?=[ \t])|^[^\S\n]*(?:<|\||>|\x60{3}|~{3})", re.M,
+)
+_HEADING_BLANK_LINE = re.compile(r"\n[ \t]*\n")
+_HEADING_CLOSING_MARKER = re.compile(r"[ \t]#+[ \t]*$")
+
+
+def _heading_markdown_matches(markdown: str, headings: list) -> bool:
+    """Prove the renderer kept every plain heading as a standalone ATX block."""
+    if "$$" in markdown or r"\[" in markdown:
+        return False
+    remaining = iter(headings)
+    for event in _HEADING_MARKDOWN_EVENTS.finditer(markdown):
+        start, label_start = event.span()
+        if markdown[start] != "#":
+            # Fences, HTML, tables and quotes can contain apparent headings.
+            return False
+        node, level = next(remaining, (None, 0))
+        if node is None or level != label_start - start or len(node):
+            return False
+        if start:
+            previous = markdown.rfind("\n", 0, start - 1)
+            if previous == -1 or markdown[previous + 1:start - 1].strip(" \t"):
+                return False
+        end = markdown.find("\n", label_start)
+        if end != -1 and not _HEADING_BLANK_LINE.match(markdown, end):
+            return False
+        label = markdown[label_start:end] if end != -1 else markdown[label_start:]
+        key = " ".join(label.split())
+        if (not key or "LOCALCRAWLERPROTECTED" in key or _HEADING_CLOSING_MARKER.search(label)
+                or key != " ".join((node.text or "").split())):
+            return False
+
+    # Each source occurrence must consume a separate Markdown block, in order.
+    # A same-level hit makes the edit a no-op even if the full index would
+    # find additional matches: multiple hits are already treated as ambiguous.
+    return next(remaining, None) is None
+
+
+def _heading_markdown_blocks(markdown: str) -> tuple[dict, dict]:
+    """Index standalone lines from the generic renderer's blank-separated blocks."""
+    blocks, unmarked, offset, fence = {}, {}, 0, None
+    for index, block in enumerate(re.split(r"\n[ \t]*\n(?:[ \t]*\n)*", markdown)):
+        start = markdown.find(block, offset)
+        offset = start + len(block)
+        outside_fence = fence is None
+        for line in block.split("\n"):
+            marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
+            if marker:
+                delimiter, suffix = marker.groups()
+                if fence is None:
+                    fence = delimiter
+                elif delimiter.startswith(fence) and not suffix.strip():
+                    fence = None
+            if fence is None and line.lstrip().startswith("<"):
+                # A raw HTML block can span blank lines and carry Markdown-like text.
+                return blocks, unmarked
+        if (not outside_fence or fence or "\n" in block or not block
+                or block[0].isspace() or _HEADING_OTHER_BLOCK.match(block)
+                or _HEADING_CLOSING_MARKER.search(block)):
+            continue
+        marker = _ATX_MARKER.match(block)
+        marker_width = marker.end() if marker else 0
+        key = _SPACE.sub(" ", block[marker_width:]).strip()
+        hit = index, start, marker_width
+        blocks.setdefault(key, []).append(hit)
+        if not marker_width:
+            unmarked.setdefault(key, []).append(hit)
+    return blocks, unmarked
+
+
+def _heading_single_hit(parts):
+    primary, alternate = parts
+    if len(primary) + len(alternate) == 1:
+        return (primary or alternate)[0]
+    return None
+
+
+def _heading_missing_title_start(before, after, following):
+    following_numbers = {number for part in following for number, _, _ in part}
+    pairs = [(number, start) for part in after for number, start, _ in part
+             if number + 1 in following_numbers]
+    if len(pairs) == 1:
+        number, start = pairs[0]
+        # Each part retains Markdown order. Even an ambiguous preceding
+        # source block must have all its matches before this insertion.
+        if all(not part or part[-1][0] < number for part in before):
+            return start
+    return None
+
+
+def _dom_heading_edits(root, content, markdown: str) -> list[tuple[int, int, str]]:
+    """Find reversible ATX edits supported by a visible DOM heading and its neighbors."""
+    if content.tag not in {"main", "article"} or not markdown or not _heading_scope_visible(content):
+        return []
+    inside_article = content.tag == "article" or next(content.iterancestors("article"), None) is not None
+    candidates = list(_heading_source_blocks(content, inside_article))
+    headings = [(node, level) for node, level in candidates if level]
+    if not headings or _heading_markdown_matches(markdown, headings):
+        return []
+    blocks, unmarked = _heading_markdown_blocks(markdown)
+    if not blocks:
+        return []
+    site_names = {_SPACE.sub(" ", value).strip().casefold() for value in root.xpath(
+        './head/meta[@property="og:site_name" or @name="application-name"]/@content'
+    )}
+    empty = (), ()
+    converter = None
+
+    def matches(node, level, value, inline_only):
+        nonlocal converter
+        if not value or "LOCALCRAWLERPROTECTED" in value:
+            return empty
+        index = unmarked if node.tag == "p" and not level else blocks
+        primary, alternate = index.get(value, ()), ()
+        if len(node) and inline_only:
+            if converter is None:
+                from ._html_markdown import _SourceMarkdownConverter
+
+                converter = _SourceMarkdownConverter(heading_style="ATX", wrap=False, bullets="-")
+            rendered = converter.convert(lxml_html.tostring(node, encoding="unicode", with_tail=False))
+            inline_value = _SPACE.sub(" ", _ATX_MARKER.sub("", rendered.strip(), count=1)).strip()
+            if inline_value != value:
+                alternate = index.get(inline_value, ())
+        # Each Markdown block has exactly one key. The two distinct keys
+        # therefore represent disjoint matches and can share the index lists.
+        return primary, alternate
+
+    values = []
+    locations = []
+    for node, level in candidates:
+        value, inline_only = "", False
+        if node is not None:
+            if not len(node):
+                value, inline_only = " ".join((node.text or "").split()), True
+            else:
+                value = _text(node)
+                # The traversal already checked candidate ancestry.
+                inline_only = all(child.tag in _HEADING_INLINE and _heading_node_visible(child)
+                                  for child in node.iterdescendants())
+        values.append((value, inline_only))
+        locations.append(matches(node, level, value, inline_only))
+
+    first_h1 = True
+    source_text = None
+    edits = []
+    for index, (node, level) in enumerate(candidates):
+        if not level:
+            continue
+        missing_h1 = first_h1 and level == 1
+        first_h1 = first_h1 and level != 1
+        value, inline_only = values[index]
+        folded = value.casefold()
+        if not value or not inline_only or folded in site_names:
+            continue
+        hits = locations[index]
+        before = locations[index - 1] if index else empty
+        after = locations[index + 1] if index + 1 < len(locations) else empty
+        hit = _heading_single_hit(hits)
+        edit = None
+        if hit is not None:
+            number, start, width = hit
+            prior_hit, next_hit = _heading_single_hit(before), _heading_single_hit(after)
+            adjacent = (prior_hit is not None and prior_hit[0] == number - 1
+                        or next_hit is not None and next_hit[0] == number + 1)
+            ordered = (prior_hit is None or prior_hit[0] < number) and (
+                next_hit is None or next_hit[0] > number)
+            if level != width and adjacent and ordered:
+                marker = "#" * level + ("" if width else " ")
+                edit = start, start + width, marker
+        elif (not any(hits) and missing_h1 and node.text_content().strip() == value and not len(node)
+              and folded not in _SPACE.sub(" ", markdown).casefold() and not _HEADING_OTHER_BLOCK.match(value)
+              and not re.search(r"[\\\x60*_\[\]<>~$]|^#{1,6}[ \t]|(?:^|[ \t])#+$|&(?:#\w+|\w+);", value)):
+            # Two successive source blocks also disambiguate a short opening
+            # label repeated in unrelated front matter, e.g. "Note".
+            following = locations[index + 2] if index + 2 < len(locations) else empty
+            start = _heading_missing_title_start(before, after, following)
+            if start is not None:
+                edit = start, start, "# " + value + "\n\n"
+        if edit is not None:
+            if source_text is None:
+                body = _first(root.xpath("//body"))
+                source_text = _text(body if body is not None else root).casefold()
+            # Match str.count's non-overlapping semantics, stopping at two hits.
+            at = source_text.find(folded)
+            if at != -1 and source_text.find(folded, at + len(folded)) == -1:
+                edits.append(edit)
+    return sorted(edits)
+
+
+def extract_html_page(raw: bytes, url: str, *, content_type: str = "") -> dict:
     """Extract readable content while preserving educational links, math and provenance."""
-    decoded, encoding_info, decoding_warnings = _decode_html(raw, url)
+    decoded, encoding_info, decoding_warnings = _decode_html(raw, url, content_type)
+    page = _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings)
+    lost_reference = False
+    if not encoding_info["uncertain"] and (probe := invalid_reference_probe(decoded)):
+        # Apply exactly the same public-text selection to the diagnostic copy.
+        # Never return the copy or substitute its text in the original page.
+        try:
+            checked = _extract_decoded_page(raw, url, probe, encoding_info.copy(), [])
+            lost_reference = "\ufffd" in checked["markdown"] or "\ufffd" in (checked.get("title") or "")
+        except ExtractionError:
+            lost_reference = True
+    return mark_encoding_limits(page, raw=raw, lost_reference=lost_reference)
+
+
+def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     from .html_tree import parse_decoded_html
     root = parse_decoded_html(decoded)
     if root is None:
         raise ExtractionError("HTML could not be parsed.")
     _check_interstitial(root, url)
+    pruned = _prune_static_html(root, preserve_gaps=True)
+    image_ordinals, script_indices = pruned if pruned is not None else (None, None)
     doi_metadata = _document_doi_metadata(root)
-    structured_metadata = extract_structured_metadata(root)
+    structured_metadata = extract_structured_metadata(root, script_indices=script_indices)
     wiki_selection = select_wiki_content(root, url)
     if (urlsplit(url).hostname or "").lower() == "journals.plos.org":
         # The thumbnail carousel renders as an empty "Figures" heading; drop only that heading and
@@ -1380,9 +3041,40 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         for heading in root.xpath('//*[@id="figure-carousel-section"]/h2'):
             heading.drop_tree()
     scholarly_landing = classify_scholarly_landing(root, url)
-    meta = trafilatura.extract_metadata(decoded, default_url=url)
+    navigation = NavigationScope()
+    if scholarly_landing:
+        _restrict_metadata_downloads(root, url, scholarly_landing, navigation)
+    # Trafilatura supplies fallback titles and authors. Publication dates use
+    # the source observations below, so the extensive date search is redundant.
+    metadata_html = decoded if image_ordinals is None else lxml_html.tostring(root, encoding="unicode")
+    meta = trafilatura.extract_metadata(metadata_html, default_url=url, extensive=False)
     titles = _meta_values(root, {"citation_title"})
     title = titles[0][1] if titles else (meta.title if meta and meta.title else url)
+    source_contract = html_source_contract(url)
+    if source_contract == _GITHUB_BLOB_CONTRACT:
+        markdown, quality = _select_github_blob(root, url)
+        return _file_wrapper_page(
+            title, quality["adapter"], encoding_info,
+            decoding_warnings + ([] if markdown else [
+                "저장된 GitHub 파일 화면에서 완전한 공개 원문을 확인하지 못했습니다."
+            ]),
+            scope=quality["source_scope"], markdown=markdown,
+            quality={**quality, "html_source_contract": source_contract,
+                     "html_visibility_revision": HTML_VISIBILITY_REVISION},
+        )
+    generated = _select_generated_description(root) if source_contract == _SCRIBD_DOCUMENT_CONTRACT else None
+    if generated is not None:
+        observed_title, metadata = generated
+        warning = ("발행 화면의 AI 설명은 문서 원문이 아니며 메타데이터로 표시됩니다." if metadata else
+                   "발행 화면에 AI 설명 표시가 있으나 공개 설명과 문서의 대응을 확인하지 못했습니다.")
+        return _file_wrapper_page(
+            observed_title or _SPACE.sub(" ", "".join(root.xpath("/html/head/title/text()"))).strip() or url,
+            "document-wrapper-metadata", encoding_info,
+            [*decoding_warnings, warning],
+            scope="generated_description_metadata_only",
+            metadata=metadata, quality={"html_source_contract": source_contract,
+                                        "html_visibility_revision": HTML_VISIBILITY_REVISION},
+        )
     if (urlsplit(url).hostname or "").lower() == "oyc.yale.edu":
         heading = _first(root.xpath('//*[' + _classes("session-full__title") + ']'))
         if heading is not None:
@@ -1426,8 +3118,10 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     elif is_research_square_export(url):
         research_square_adapter = "research-square-standalone-export"
         research_square_selection = select_research_square_export(root, url)
+    public_web = None
     if research_square_selection is not None:
         content, research_square_metadata = research_square_selection
+        _restrict_metadata_downloads(root, url, research_square_metadata, navigation, preprint=True)
         if content is None:
             content = _research_square_metadata_content(research_square_metadata)
             scholarly_landing = {
@@ -1446,8 +3140,70 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     elif wiki_selection is not None:
         content = resource_root = wiki_selection["content"]
         adapter = "html-mediawiki"
+        headings = _visible_body_nodes(root, "//main//h1[@id='firstHeading']")
+        if (len(headings) == 1 and not content.xpath(".//h1")
+                and all(_body_visible(node) and node.tag in _HEADING_INLINE
+                        for node in headings[0].iterdescendants() if isinstance(node.tag, str))):
+            wrapper = lxml_html.Element("div")
+            heading = copy.deepcopy(headings[0])
+            heading.tail = None
+            wrapper.extend((heading, content))
+            content = wrapper
+    elif (public_web := select_public_web_html(root, url)) is not None:
+        content = resource_root = public_web.content
+        adapter = public_web.adapter
+        if public_web.title is not None:
+            title = public_web.title
     else:
         content, adapter, resource_root = _select_content(root, url)
+    omissions = set()
+    authored_body = access_limited = False
+    disclosures = None
+    scope = recovery_mode = retained_image_source = None
+    if adapter == "generic" and not (scholarly_landing or research_square_adapter):
+        scope = _generic_body_scope(root, resource_root, title)
+        if scope is not None:
+            content, copied_scope = _authored_body_copy(resource_root, scope, title)
+            if scope.find(".//details") is not None and scope.find(".//img") is not None:
+                retained_image_source = dict(zip(copied_scope.iter(), scope.iter(), strict=True))
+            authored_body = True
+        else:
+            scope, recovery_mode, intro_heading = _source_structure_scope(root, resource_root, title)
+            if scope is not None:
+                heading_path = []
+                while intro_heading is not None and intro_heading is not scope:
+                    parent = intro_heading.getparent()
+                    heading_path.insert(0, parent.index(intro_heading))
+                    intro_heading = parent
+                content = copy.deepcopy(scope)
+                if scope.xpath(".//img"):
+                    retained_image_source = dict(zip(content.iter(), scope.iter(), strict=True))
+                _prune_recovered_structure(content, heading_path, omissions)
+                if recovery_mode == "tables":
+                    for heading in content.xpath(f".//*[{_BODY_HEADING}][hr]"):
+                        if not _text(heading):
+                            heading.drop_tag()  # A divider is not a section title.
+                resource_root = content
+                authored_body = True
+            else:
+                recovery_mode = None
+    if adapter == "generic":
+        source_scope = scope if scope is not None else resource_root
+        body_ancestry = (content, *source_scope.iterancestors())
+        disclosures = _public_disclosures(content, source_scope, authored=authored_body)
+        if disclosures is not None and content is not source_scope:
+            body_ancestry += (source_scope,)
+        if any(_body_restricted(node, authored=authored_body)
+               or (disclosures is not None and _disclosure_access_limited(node)) for node in body_ancestry):
+            access_limited = any(_body_access_limited(node)
+                                 or (disclosures is not None and _disclosure_access_limited(node))
+                                 for node in body_ancestry)
+            content = lxml_html.Element("div")
+            scope = None
+        else:
+            access_limited = _prune_generic_body(
+                content, authored=authored_body, disclosures=disclosures, omissions=omissions,
+            )
     excelsior_h5p_ids = []
     excelsior_entry = _excelsior_lesson_entry(root, content, resource_root, url) if adapter == "generic" else None
     if excelsior_entry is not None:
@@ -1498,7 +3254,7 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                        "source_page_id": content.get("id"), "chapter_assembly_performed": False,
                        "provenance": "OpenStax data-book-content element class/data-uuid-key"}
     answer_markers = _source_answer_markers(content)
-    unresolved_resources, script_navigation_links, post_forms = _script_resource_diagnostics(root)
+    unresolved_resources, script_navigation_links, post_forms = _script_resource_diagnostics(root, navigation)
     content_forms_unwrapped = noncontent_forms_removed = 0
     if adapter == "generic":
         total_text_length = len(_form_visible_text(content))
@@ -1522,6 +3278,14 @@ def extract_html_page(raw: bytes, url: str) -> dict:
             node.drop_tag()
     for node in list(content.xpath(".//button")):
         node.drop_tag() if "video-player-tag" in node.get("class", "").split() else node.drop_tree()
+    if retained_image_source is not None:
+        retained_image_source = {retained_image_source[node]: node for node in content.iter()
+                                 if node in retained_image_source}
+    embedded_images = (_embedded_image_inventory(root, scope, raw, url, retained=retained_image_source,
+                                                 disclosures=disclosures,
+                                                 image_ordinals=image_ordinals)
+                       if scope is not None else {})
+    inline_symbols = _preserve_inline_symbols(content) if authored_body else []
     uvu_figures = _uvu_handout_figures(content, url) if adapter == "generic" else {}
     sep = _sep_article_regions(content, url) if adapter == "generic" else None
     sep_prose_marks, sep_figures = (), None
@@ -1536,9 +3300,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         authored_captions=uvu_figures,
         sep_figures=sep_figures,
     )
-    links, resources, resource_count = _links_and_resources(root, resource_root, url, adapter)
-    from .site_navigation import embedded_documents
-    for embedded in embedded_documents(raw, url):
+    links, resources, resource_count = _links_and_resources(root, resource_root, url, adapter, navigation)
+    for embedded in embedded_from_tree(root, url):
         if embedded["url"] not in links and len(links) < MAX_LINKS:
             links.append(embedded["url"])
         if not any(row["url"] == embedded["url"] for row in resources):
@@ -1556,6 +3319,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
     # Resolve real content URLs before preserving merged tables/superscripts as
     # raw HTML. Literal source examples inside pre/code must stay unchanged.
     for anchor in content.xpath(".//a[@href][not(ancestor::pre or ancestor::code)]"):
+        if not navigation.prune_label(anchor):
+            continue
         if (adapter == "nikl-legacy-article" and anchor.get("data-local-footnote-call") == "true"
                 and re.fullmatch(r"#sup_d\d+", anchor.get("href", ""))):
             # This target was emitted into the saved Markdown, so the citation
@@ -1567,35 +3332,63 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         if (adapter == "springer-nature-full-article" and anchor.get("data-local-footnote-call") == "true"
                 and re.fullmatch(r"#Fn\d+", anchor.get("href", ""))):
             continue
-        resolved = _absolute_url(anchor.get("href", ""), url, fragment=True)
+        href = anchor.get("href", "")
+        resolved = _absolute_url(href, url, fragment=True) if href.strip() or not authored_body else None
         if resolved:
             anchor.set("href", resolved)
         else:
             anchor.attrib.pop("href", None)
+    if authored_body:
+        _preserve_block_heading_links(content)
     for image in content.xpath(".//img[not(ancestor::pre or ancestor::code)]"):
         if learning and clld_table_marker(image, adapter):
             continue
-        resolved = _absolute_url(image.get("src") or image.get("data-src") or image.get("data-original")
-                                 or image.get("data-original-src") or "", url)
+        src = (image.get("src") or image.get("data-src") or image.get("data-original")
+               or image.get("data-original-src") or "")
+        resolved = _absolute_url(src, url) if src.strip() or not authored_body else None
         if resolved:
             image.set("src", resolved)
         else:
             _drop(image)
     for node in list(content.xpath(".//iframe[@src]")):
+        if not navigation.allows(node):
+            node.attrib.pop("src", None)
+            continue
         resolved = _absolute_url(node.get("src", ""), url)
         if resolved and _resource_type(resolved, node.get("title", ""), url, adapter) == "video":
             link = lxml_html.Element("a", href=resolved)
             link.text = "동영상 원문 링크 (영상 미다운로드)"
             link.tail = node.tail
             node.getparent().replace(node, link)
+    # Preserve the role of visible links even if density extraction later
+    # flattens the whole index into a single paragraph.
+    navigation_only = adapter == "generic" and not scholarly_landing and html_navigation_only(
+        content, pruned_menu=resource_root.find(".//nav") is not None)
     replacements, math_count, code_count, warnings = _protect_special_content(
         content, preserve_tables=adapter in {"nikl-legacy-article", "federal-register-document"}
         or research_square_metadata is not None,
-        render_tables=learning is not None or adapter == "html-mediawiki", inline_prose_marks=sep_prose_marks)
+        render_tables=authored_body or learning is not None or adapter == "html-mediawiki" or public_web is not None,
+        inline_prose_marks=sep_prose_marks, authored_tables=authored_body,
+        render_clause_lists=recovery_mode == "clauses", recovered_tables=recovery_mode == "tables",
+        public_disclosures=bool(disclosures), density_lists=adapter == "generic" and not authored_body)
+    if disclosures and adapter == "generic" and not authored_body:
+        _protect_density_disclosures(content, replacements, url)
     warnings.extend(decoding_warnings)
     warnings.extend(date_warnings)
+    if access_limited:
+        warnings.append("저장된 HTML에 흐림 처리 또는 접근 제한 표시가 있어 해당 영역을 본문에서 제외했습니다.")
+    if "ordinals" in omissions:
+        warnings.append("일부 목록 항목이 제외되어 나머지 항목의 번호는 표시하지 않았습니다.")
+    if "svg" in omissions:
+        warnings.append("인라인 SVG의 기호를 확인할 수 없어 해당 문장·목록 항목·셀을 제외했습니다.")
+    incomplete_body = access_limited or "svg" in omissions
     if adapter == "html-mediawiki":
         warnings.extend(wiki_selection["warnings"])
+    public_web_scope = public_web.limited_scope if public_web is not None else None
+    if public_web_scope == "article_summary":
+        warnings.append("저장된 HTML에서 기사 본문을 확인하지 못해 발행처가 표시한 요약만 보존했습니다.")
+    elif public_web_scope == "suspect_text_extraction":
+        warnings.append("저장된 HTML에서 요청한 본문 단위를 확인하지 못했습니다.")
     if structured_metadata:
         warnings.extend(structured_metadata["warnings"])
     if excelsior_h5p_sources:
@@ -1623,8 +3416,17 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                 image.attrib.pop("title", None)  # Trafilatura would append the title to the source alt text.
             else:
                 _drop(image)
-    serialized = lxml_html.tostring(content, encoding="unicode")
-    if adapter == "generic":
+    serialized = lxml_html.tostring(content, encoding="unicode", with_tail=not authored_body)
+    if authored_body:
+        from ._html_markdown import _AuthoredBodyMarkdownConverter
+
+        markdown = _AuthoredBodyMarkdownConverter(
+            heading_style="ATX", bullets="-", wrap=False, autolinks=False,
+            document_url=normalize_url(url), keep_inline_images_in=["td", "p"], table_infer_header=False,
+            clause_anchors=recovery_mode == "clauses",
+        ).convert(serialized)
+        engine = "markdownify:generic-authored-body"
+    elif adapter == "generic":
         # Trafilatura's document pipeline needs body/html wrappers; passing a
         # bare <main> can silently discard its entire contents.
         article_html = "<html><body>" + serialized + "</body></html>"
@@ -1634,6 +3436,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                                        include_comments=False) or ""
         engine = "trafilatura"
     else:
+        from ._html_markdown import _SourceMarkdownConverter, _SpringerMarkdownConverter
+
         springer_body = adapter == "springer-nature-full-article"
         converter = _SpringerMarkdownConverter if springer_body else _SourceMarkdownConverter
         markdown = converter(
@@ -1660,19 +3464,34 @@ def extract_html_page(raw: bytes, url: str) -> dict:
             markdown = markdown.replace(marker, value)
         elif kind == "inline_prose_emphasis":
             warnings.append("원문의 인라인 강조를 추출된 위치에 유지하지 못했습니다.")
+        elif kind == "public_disclosure":
+            warnings.append("공개 HTML 접힘 영역의 원문 위치를 확인하지 못해 본문에서 제외했습니다.")
+        elif kind == "density_list":
+            if marker not in contained_markers:
+                warnings.append("번호 목록의 원문 위치를 확인하지 못해 본문에서 제외했습니다.")
+                incomplete_body = True
         elif marker not in contained_markers:
             missing.append(value)
-    if missing:
+    if missing and authored_body:
+        warnings.append("일부 수식·코드·표의 원문 위치를 확인하지 못해 이 본문에서 제외했습니다.")
+    elif missing:
         markdown += "\n\n## 본문 추출에서 위치가 유지되지 않은 수식·코드·표 원문\n\n" + "\n\n".join(missing)
         warnings.append("일부 수식·코드·표의 본문 위치를 유지하지 못해 원문을 끝에 덧붙였습니다.")
     markdown = markdown.strip()
     short = len(markdown) < 300
+    if adapter == "generic" and not authored_body and _heading_scope_visible(resource_root):
+        for start, end, replacement in reversed(_dom_heading_edits(root, content, markdown)):
+            markdown = markdown[:start] + replacement + markdown[end:]
+    if navigation_only:
+        warnings.append("목차·링크·탐색 안내 외에 독립된 본문을 확인하지 못했습니다.")
     if short:
         warnings.append("본문이 짧습니다. 원문이 짧은지, 선택자나 JS 렌더링 때문에 누락됐는지 확인하세요.")
     if math_count:
         warnings.append("수식 원문을 보존했지만 수식의 의미·정확성과 렌더링은 자동 검증하지 않았습니다.")
     if image_count:
         warnings.append("그림의 주소·대체 텍스트·캡션만 수집했습니다. 이미지를 내려받거나 시각적으로 검토하지 않았습니다.")
+    if embedded_images:
+        warnings.append("visual_unread: 원문에 내장된 그림의 시각 내용은 읽지 않았습니다. 그림에만 표시된 수치나 조건은 원본을 확인하세요.")
     if any(not image["alt"] and not image["caption"] for image in images):
         warnings.append("설명 없는 이미지 주소가 있습니다. 해당 이미지의 의미는 확인하지 못했습니다.")
     if answer_markers:
@@ -1698,6 +3517,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
             "title_is_fallback": federal_register["observed_title"] is None,
             "title_provenance": federal_register["title_provenance"]}
            if federal_register else {}),
+        **({"title_provenance": public_web.title_provenance}
+           if public_web is not None and public_web.title_provenance is not None else {}),
         **({"title_provenance": nikl["title_source"],
             "author_provenance": {"source": nikl["author_source"], "raw": nikl["byline"]}
             if nikl["author"] else None} if nikl else {}),
@@ -1714,7 +3535,8 @@ def extract_html_page(raw: bytes, url: str) -> dict:
             "full_text": research_square_metadata["body_status"] == "rendered_article_sections"}
            if research_square_metadata is not None else {}),
         **({"full_text": False, "content_scope": "suspect_text_extraction"}
-           if (learning_adapter and learning is None) or unresolved_research_square else {}),
+           if (learning_adapter and learning is None) or unresolved_research_square or incomplete_body else {}),
+        **({"full_text": False, "content_scope": public_web_scope} if public_web_scope else {}),
         **({"full_text": False, "content_scope": "partial_static_lesson"} if excelsior_h5p_ids else {}),
         **({"embedded_h5p_sources": excelsior_h5p_sources} if excelsior_h5p_sources else {}),
         **({"full_text": False, "content_scope": "abstract_metadata_or_references",
@@ -1728,14 +3550,19 @@ def extract_html_page(raw: bytes, url: str) -> dict:
         "links": links, "resources": resources, "resource_count": resource_count,
         "resources_truncated": resource_count > MAX_RESOURCES,
         **({"unresolved_resources": unresolved_resources} if unresolved_resources else {}),
+        **embedded_images,
+        **({"inline_symbols": inline_symbols} if inline_symbols else {}),
         "images": images, "image_count": image_count, "images_truncated": image_count > MAX_IMAGES,
         "quality": {"method": "heuristic", "status": "needs_review" if scholarly_landing or short or math_count or image_count or preserved_tables
+                    or navigation_only
+                    or embedded_images
                     or source_dates["publication_date_ambiguous"] or source_dates["updated_date_ambiguous"]
                     or (federal_register and federal_register["warnings"])
                     or (sapiens and sapiens["author_metadata_conflict"])
                     or (learning_adapter and learning is None) or unresolved_research_square
-                    or excelsior_h5p_ids else "extracted",
+                    or public_web_scope or excelsior_h5p_ids or incomplete_body or omissions else "extracted",
                     "adapter": adapter, "short_content": short, "math_count": math_count,
+                    **({"navigation_only": True} if navigation_only else {}),
                     "figure_count": image_count, "code_blocks": code_count,
                     "complex_tables": complex_tables, "preserved_tables": preserved_tables,
                     "preserved_math_pre_blocks": preserved_math_pre,
@@ -1747,6 +3574,9 @@ def extract_html_page(raw: bytes, url: str) -> dict:
                     **({"authority_paragraphs": federal_register["authority_paragraph_count"]} if federal_register else {}),
                     **({"author_metadata_conflict": sapiens["author_metadata_conflict"]} if sapiens else {}),
                     **({"embedded_h5p_read": False} if excelsior_h5p_ids else {}),
-                    "source_reviewed": False},
+                    "source_reviewed": False, "html_visibility_revision": HTML_VISIBILITY_REVISION,
+                    **({"visual_unread": True, "embedded_image_count": embedded_images["embedded_image_count"],
+                        "embedded_images_omitted": embedded_images["embedded_images_omitted"]} if embedded_images else {}),
+                    **({"html_source_contract": source_contract} if source_contract else {})},
         "warnings": list(dict.fromkeys(warnings)),
     }

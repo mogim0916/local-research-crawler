@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import struct
+import zlib
 from datetime import UTC, datetime
 
 import httpx
@@ -29,8 +32,14 @@ from local_crawler.archive import Archive
 from local_crawler.config import Settings
 from local_crawler.desktop.identity import BackendIdentity, PROOF_PATH, nonce
 from local_crawler.server import TOOL_NAMES
+from local_crawler.visual_source import MAX_IMAGE_WIRE_BYTES, image_inventory
 
 FIXTURE_URL = "https://research.example/transport-fixture"
+VISUAL_URL = "https://research.example/visual-fixture"
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55"
+    "0000000a49444154789c636000000002000148afa4710000000049454e44ae426082"
+)
 FIXTURE_TEXT = (
     "# Transport fixture\n\ntransportfixture validates archived text over real processes. 복내측전전두피질이"
 )
@@ -131,7 +140,67 @@ class StdioRPC:
         return unwrap(await self.request("tools/call", {"name": name, "arguments": arguments}))
 
 
-async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) -> dict:
+def check_image(response: dict) -> dict:
+    result = unwrap(response)
+    text, image = response["content"]
+    require(text["type"] == "text" and json.loads(text["text"]) == result, "Image provenance mismatch")
+    require(image.get("type") == "image" and image.get("mimeType") == "image/png", "Typed PNG missing")
+    require(base64.b64decode(image["data"], validate=True) == PNG, "Image bytes changed")
+    wire_bytes = len(json.dumps(response, ensure_ascii=True).encode("ascii"))
+    require(wire_bytes <= MAX_IMAGE_WIRE_BYTES, "Image result exceeded wire cap")
+    require(result["pixels_delivered"] and result["visual_status"] == "delivered_for_review"
+            and result["source_text_verified"] is False, "Image delivery status differs")
+    require(result["image_sha256"] == hashlib.sha256(PNG).hexdigest(), "Image digest differs")
+    return {"image_sha256": result["image_sha256"], "image_wire_bytes": wire_bytes}
+
+
+def check_missing_image(response: dict, reason: str):
+    result = unwrap(response)
+    require(all(item["type"] == "text" for item in response["content"]), "Unavailable image leaked pixels")
+    require(result["visual_status"] == "visual_unavailable" and result["reason"] == reason,
+            "Image unavailability reason differs")
+
+
+def seed_visual_fixture(db_path: Path) -> tuple[dict, dict]:
+    from local_crawler.extraction import extract_html_page
+    from local_crawler.originals import OriginalStore
+    from local_crawler.visual_source import _asset_id
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    width, height = 256, 764
+    near_limit_png = (PNG[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(b"\0" * ((width + 1) * height), level=0))
+                      + chunk(b"IEND", b""))
+    limited_data = base64.b64encode(near_limit_png).decode("ascii")
+    data = base64.b64encode(PNG).decode("ascii")
+    raw = (f'<html><head><title>Visual fixture</title></head><body><main><div itemprop="articleBody"><h1>Visual fixture</h1>'
+           f'<p>Transport smoke checks a source image in an authored public article with source text.</p>'
+           f'<h2>Chart</h2><figure><img alt="One pixel" src="data:image/png;base64,{data}">'
+           f'<figcaption>Declared caption</figcaption></figure>'
+           f'<img alt="Wire limit fixture" src="data:image/png;base64,{limited_data}">'
+           '</div></main></body></html>').encode("ascii")
+    obtained = datetime.now(UTC)
+    originals = OriginalStore(db_path)
+    page = extract_html_page(raw, VISUAL_URL)
+    original = originals.save(raw, ".bin", url=VISUAL_URL, mime="text/html", fetched_at=obtained.timestamp())
+    page.update(url=VISUAL_URL, final_url=VISUAL_URL, fetched_at=obtained.isoformat(),
+                original=original, representation="html-extracted",
+                devdocs={"representation": "html-extracted", "response_url": VISUAL_URL,
+                         "retrieved_at": obtained.isoformat(), "raw_sha256": original["sha256"],
+                         "content_sha256": hashlib.sha256(page["markdown"].encode()).hexdigest(),
+                         "anchors": {}, "version_label": {"kind": "unknown", "value": None, "alias": False}})
+    page = Archive(db_path).save_capture(page, fetched_at=obtained.timestamp())
+    inventory = image_inventory(page, originals, archive_saved=True)
+    args = inventory["embedded_images"][0]["read_source_image_hint"]["arguments"]
+    require(inventory["embedded_images"][1]["reason"] == "image_wire_limit", "Wire limit fixture was admitted")
+    parent = {"requested_url": VISUAL_URL, "final_url": VISUAL_URL, "captured_at": obtained.isoformat(),
+              "raw_sha256": original["sha256"]}
+    return args, args | {"asset_id": _asset_id(parent, page["embedded_images"][1])}
+
+
+async def stdio_check(command: list[str], outside: Path, env: dict[str, str], image_args: dict, limited_args: dict) -> dict:
     process = await spawn(command + ["--transport", "stdio"], outside, env, stdio=True)
     try:
         rpc = StdioRPC(process)
@@ -147,7 +216,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 23, "Expected twenty-three MCP tools")
+        require(len(names) == 24, "Expected twenty-four MCP tools")
         for tool in listed["tools"]:
             if tool["name"] == "research_web":
                 require({"query", "urls", "root_url", "site", "domains", "sources", "max_pages",
@@ -159,6 +228,11 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
             if tool["name"] in {"search_literature", "resolve_paper", "read_paper"}:
                 require("refresh" in tool["inputSchema"]["properties"],
                         "STDIO research metadata refresh parameter missing")
+        visual = check_image(await rpc.request("tools/call", {"name": "read_source_image", "arguments": image_args}))
+        check_missing_image(await rpc.request("tools/call", {"name": "read_source_image",
+            "arguments": image_args | {"asset_id": "../outside.png"}}), "invalid_asset_id")
+        check_missing_image(await rpc.request("tools/call", {"name": "read_source_image",
+            "arguments": limited_args}), "image_wire_limit")
         hits = await rpc.tool("search_archive", {"query": "transportfixture"})
         require(hits[0]["url"] == FIXTURE_URL, "STDIO archive search failed")
         compounds = await rpc.tool("search_archive", {"query": "전전두피질"})
@@ -197,6 +271,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
             "cached_web_research": True,
             "cached_citation_export": True,
             "stdout_jsonrpc_only": True,
+            **visual,
             "messages_received": rpc.messages_received,
         }
     finally:
@@ -244,7 +319,7 @@ def check_export(result: dict, transport: str) -> None:
     require("Transport fixture" in result["content"], f"{transport} citation title missing")
 
 
-async def http_check(command: list[str], outside: Path, env: dict[str, str], token: str) -> dict:
+async def http_check(command: list[str], outside: Path, env: dict[str, str], token: str, image_args: dict, limited_args: dict) -> dict:
     port = available_port()
     origin = f"http://127.0.0.1:{port}"
     headers = {"Authorization": f"Bearer {token}"}
@@ -265,7 +340,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 23, "HTTP health tool count mismatch")
+            require(len(ready.json()["tools"]) == 24, "HTTP health tool count mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,
@@ -312,6 +387,19 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             check_research(researched.json(), "REST")
             exported = await rest.post("/api/citations/export", headers=headers, json=EXPORT_QUERY)
             check_export(exported.json(), "REST")
+            image_route = "/api/archive/source-image"
+            require((await rest.post(image_route, json=image_args)).status_code == 401, "Image REST is public")
+            require((await rest.post(image_route, headers=headers | {"Origin": "https://untrusted.example"},
+                                     json=image_args)).status_code == 403, "Image REST accepted browser origin")
+            rpc_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "read_source_image", "arguments": image_args}}
+            require((await rest.post("/mcp/", json=rpc_call)).status_code == 401, "Image MCP is public")
+            require((await rest.post("/mcp/", headers=headers | {"Origin": "https://untrusted.example"},
+                                     json=rpc_call)).status_code == 403, "Image MCP accepted browser origin")
+            metadata = (await rest.post(image_route, headers=headers, json=image_args)).json()
+            require(metadata["pixel_delivery"] == "mcp_only" and metadata["pixels_delivered"] is False
+                    and metadata["visual_status"] == "metadata_only" and "data" not in metadata,
+                    "Image REST misrepresented image delivery")
             denied = await rest.post(
                 "/api/document", headers=headers, json={"url_or_path": "private.pdf"}
             )
@@ -341,6 +429,15 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                 if tool.name in {"search_literature", "resolve_paper", "read_paper"}:
                     require("refresh" in tool.inputSchema["properties"],
                             "HTTP research metadata refresh parameter missing")
+            image = await mcp.call_tool("read_source_image", image_args)
+            visual = check_image({"content": [item.model_dump() for item in image.content],
+                                  "structuredContent": image.structured_content, "isError": image.is_error})
+            missing = await mcp.call_tool("read_source_image", image_args | {"url": "file:///private.png"})
+            check_missing_image({"content": [item.model_dump() for item in missing.content],
+                                 "structuredContent": missing.structured_content}, "invalid_archive_url")
+            limited = await mcp.call_tool("read_source_image", limited_args)
+            check_missing_image({"content": [item.model_dump() for item in limited.content],
+                                 "structuredContent": limited.structured_content}, "image_wire_limit")
             hits = await mcp.call_tool("search_archive", {"query": "transportfixture"})
             require(
                 hits.structured_content["result"][0]["url"] == FIXTURE_URL,
@@ -374,6 +471,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             "binding": "127.0.0.1",
             "ephemeral_port": True,
             "real_tcp_socket": True,
+                **visual,
             "tool_count": len(listed),
             "bearer_required": True,
             "incorrect_bearer_rejected": True,
@@ -418,7 +516,9 @@ async def run() -> dict:
     }
     token = secrets.token_urlsafe(48)
     env.update(PYTHONUTF8="1", MCP_BEARER_TOKEN=token)
-    with tempfile.TemporaryDirectory(prefix="local-crawler-transport-smoke-") as directory:
+    # Leave room for nested capture paths during Windows temporary directory cleanup.
+    prefix = "lc-" if os.name == "nt" else "local-crawler-transport-smoke-"
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
         temp_root = Path(directory).resolve()
         require(
             temp_root.is_relative_to(Path(tempfile.gettempdir()).resolve()),
@@ -457,6 +557,7 @@ async def run() -> dict:
                 },
             }
         )
+        image_args, limited_args = seed_visual_fixture(project / "state/archive.db")
         command = [str(entrypoint), "--project-dir", str(project)]
         doctor = await spawn(command + ["doctor"], outside, env, stdio=True)
         try:
@@ -470,8 +571,8 @@ async def run() -> dict:
             require(result["http_token_configured"], "Child environment token not detected")
         finally:
             await reap(doctor)
-        stdio_report = await stdio_check(command, outside, env)
-        http_report = await http_check(command, outside, env, token)
+        stdio_report = await stdio_check(command, outside, env, image_args, limited_args)
+        http_report = await http_check(command, outside, env, token, image_args, limited_args)
         return {
             "status": "passed",
             "completed_at_utc": datetime.now(UTC).isoformat(),

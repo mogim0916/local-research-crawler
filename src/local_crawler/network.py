@@ -19,7 +19,7 @@ import ssl
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
@@ -134,6 +134,25 @@ _fetch_clock: contextvars.ContextVar[_FetchClock | None] = contextvars.ContextVa
 )
 
 
+_redirect_guard: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "local_crawler_redirect_guard", default=None,
+)
+
+
+@contextmanager
+def guard_redirects(check: Callable[[str], None]):
+    """Apply additional, request-local refusals without mutating shared fetchers.
+
+    The check may raise CrawlerNetworkError. Keeping it in the current task also
+    covers callers that wrap fetch() to meter or record the original arguments.
+    """
+    token = _redirect_guard.set(check)
+    try:
+        yield
+    finally:
+        _redirect_guard.reset(token)
+
+
 @dataclass(frozen=True)
 class _RobotsPolicy:
     parser: Protego
@@ -155,8 +174,9 @@ def normalize_url(raw_url: str) -> str:
         host = parsed.hostname
         if not host or "\\" in parsed.netloc or "%" in host:
             raise CrawlerNetworkError("URL must contain a valid hostname.")
-        # HTTPX performs IDNA validation as well as path/hostname canonicalization.
-        checked = httpx.URL(raw_url)
+        # HTTPX looks up the default port before it lowercases the scheme.
+        # urlsplit already lowercased it, so pass that spelling with the original URL suffix.
+        checked = httpx.URL(parsed.scheme + raw_url[len(parsed.scheme):])
         port = checked.port
         if port is not None and not 1 <= port <= 65535:
             raise CrawlerNetworkError("URL port is out of range.")
@@ -626,6 +646,8 @@ class SafeFetcher:
                 raise CrawlerNetworkError("URL or redirect left the requested crawl scope.", url=current)
             if current in seen:
                 raise CrawlerNetworkError("Redirect loop detected.", url=current)
+            if hop and (check := _redirect_guard.get()) is not None:
+                check(current)
             seen.add(current)
             if respect_robots:
                 await self._check_robots(current)

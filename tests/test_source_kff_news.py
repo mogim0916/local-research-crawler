@@ -8,7 +8,7 @@ from lxml import html
 from markdown_it import MarkdownIt
 import pytest
 
-from local_crawler.extraction import _SourceMarkdownConverter
+from local_crawler._html_markdown import _SourceMarkdownConverter
 from local_crawler.source_kff_news import select_kff_news
 
 

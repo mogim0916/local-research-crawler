@@ -40,7 +40,6 @@ def _legacy_nature_cache(page: dict) -> bool:
 
 
 _HANGUL = re.compile("[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff]")
-_HANGUL_ONLY = re.compile(r"[가-힣]+")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _UNIT_KEY_RE = re.compile(r"[1-9][0-9]{0,3}")
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -48,6 +47,7 @@ _DIAERESIS_TERM_RE = re.compile(r"[A-Za-z]*[äëïöüÿÄËÏÖÜŸ][A-Za-z]*")
 _WS_RE = re.compile(r"\s+")
 _HAL_ID_RE = re.compile(r"\bhal\s+id\s*:")
 _KOREAN_INFIX_TERM = re.compile("[가-힣]{3,32}")
+_KOREAN_INFIX_TOKEN = re.compile("[가-힣]+")
 _KOREAN_INFIX_VOCABULARY_LIMIT = 50_000
 _KOREAN_INFIX_CHARACTER_LIMIT = 1_000_000
 _KOREAN_INFIX_PER_TERM_LIMIT = 64
@@ -770,6 +770,8 @@ class Archive:
                 ("가", "힤", _KOREAN_INFIX_VOCABULARY_LIMIT + 1),
             )
             characters = 0
+            match_token = _KOREAN_INFIX_TOKEN.fullmatch
+            expansions_by_term = expanded.items()
             try:
                 for row in cursor:
                     if time.monotonic() >= deadline:
@@ -779,15 +781,16 @@ class Archive:
                         stopped("vocabulary_terms")
                         break
                     token = row[0]
-                    if characters + len(token) > _KOREAN_INFIX_CHARACTER_LIMIT:
+                    token_length = len(token)
+                    if characters + token_length > _KOREAN_INFIX_CHARACTER_LIMIT:
                         stopped("vocabulary_characters")
                         break
                     details["vocabulary_terms_examined"] += 1
                     details["examined_through"] = token
-                    characters += len(token)
-                    if not 3 <= len(token) <= 64 or not _HANGUL_ONLY.fullmatch(token):
+                    characters += token_length
+                    if not 3 <= token_length <= 64 or not match_token(token):
                         continue
-                    for term, alternatives in expanded.items():
+                    for term, alternatives in expansions_by_term:
                         if token.find(term) <= 0:
                             continue
                         if len(alternatives) >= _KOREAN_INFIX_PER_TERM_LIMIT:
