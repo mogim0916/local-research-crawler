@@ -46,7 +46,7 @@ from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requ
                              source_labels)
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
-from ._table_focus import TableFocus, bare_number_row, needs_binding
+from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding
 from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
@@ -1068,6 +1068,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             managed.add(note[0])
         else:
             note = None
+        note_span = note[0] if note else None
+        first_candidate = len(candidates)
         base = {**inherited, **caption}
         label = markdown[slice(*heading)] if heading else ""
         if re.search(r"[\[\]<>|\x60]|https?://", label):
@@ -1225,6 +1227,15 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if found or focused:
                     continue
             unavailable = unavailable or hint
+        if (not requested and len(candidates) == first_candidate and not table.withheld
+                and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
+            # No cell could be bound on its own, e.g. the subject is named only
+            # by the document heading. Without a requested scope to enforce,
+            # keep a labeled table whole in its section instead of masking it
+            # out. Bare numbers and header-only tables still need binding.
+            managed.discard(table.span)
+            if note_span is not None:
+                managed.discard(note_span)
     return candidates, managed, unavailable
 
 

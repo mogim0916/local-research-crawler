@@ -157,7 +157,7 @@ async def test_held_pdf_and_failure_do_not_count_as_delivered_text(make):
     info = handoff(result)
     assert info["evidence_counts"]["held_pages"] == info["evidence_counts"]["failed_urls"] == 1
     assert not result["sections"] and not result["unverified_excerpts"]
-    assert "rendered original" in info["action_hint"] and info["next_if_needed"] == "disclose_limits"
+    assert "rendered original" in info["action_hint"] and info["next_if_needed"] == "parse_document"
     assert "read_archive" not in info["action_hint"]
 
 

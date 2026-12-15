@@ -27,7 +27,7 @@ from ._research_handoff import add_read_hints
 ENTITY_TYPES = frozenset(("any", "film_tv", "game", "book_comics", "music", "art_heritage",
                           "place", "person_org", "concept_event"))
 _GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알려줘", "설명", "뜻",
-    "어떻게", "어떤", "있는", "하는", "해주세요", "대해", "및", "그리고", "the", "a", "an", "and", "or", "of",
+    "어떻게", "어떤", "있는", "하는", "되는", "않아도", "해주세요", "대해", "및", "그리고", "the", "a", "an", "and", "or", "of",
     "to", "for", "in", "on", "what", "how", "is", "are", "please", "about", "explain")) | frozenset(
     "from with by at as was were be been being do does did which who when where can could would should "
     "i we you your my our me it its this that these those have has had will may into through than then "

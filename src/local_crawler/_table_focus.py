@@ -50,15 +50,20 @@ def needs_binding(table, terms, plan):
     terms = _label_terms(terms, plan)
     if table.caption and matched_query_terms(table.caption.text, plan, terms):
         return True
-    data = False
     for row in table.rows:
         for cell in row.cells:
-            if cell.header:
-                if matched_query_terms(cell.text, plan, terms):
-                    return True
-            elif cell.text.strip() and not _NUMBER.fullmatch(cell.text):
-                data = True
-    return not data
+            if cell.header and matched_query_terms(cell.text, plan, terms):
+                return True
+    return not has_text_values(table)
+
+
+def has_text_values(table):
+    """Whether some data cell holds more than a bare number or a header label."""
+    return any(
+        not cell.header and cell.text.strip() and not _NUMBER.fullmatch(cell.text)
+        for row in table.rows
+        for cell in row.cells
+    )
 
 
 def named_pipe_fields(lines, terms, plan):

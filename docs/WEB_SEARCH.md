@@ -9,7 +9,7 @@
 
 ## 발견과 원문 읽기
 
-`search_web`는 후보 메타데이터를 반환합니다. `research_web`의 `discovery.attempts`, `discovery.provider_chain`, `discovery.fallback_used`, `discovery.completeness`로 실제 시도와 범위를 확인합니다. 실제 전송한 검색어는 `routing.provider_queries`에 표시됩니다. 검색이 정상 완료되어 후보가 없을 때와, 공급자 오류·요청 제한·시간 한도 때문에 후보를 확보하지 못했을 때를 구별합니다. `partial`이면 반환된 자료와 함께 실패한 경로를 확인하세요. `needs_query_refinement`이면 뜻을 유지하며 질의를 다듬거나 알고 있는 URL·사이트 범위를 넘깁니다. `intent_diagnostics.caller_handoff.recovery`가 있으면 표시된 복구 경로와 재시도 간격을 참고하세요.
+`search_web`는 후보 메타데이터를 반환합니다. `research_web`의 `discovery.attempts`, `discovery.provider_chain`, `discovery.fallback_used`, `discovery.completeness`로 실제 시도와 범위를 확인합니다. 실제 전송한 검색어는 `routing.provider_queries`에 표시됩니다. 검색이 정상 완료되어 후보가 없을 때와, 공급자 오류·요청 제한·시간 한도 때문에 후보를 확보하지 못했을 때를 구별합니다. `partial`이면 반환된 자료와 함께 실패한 경로를 확인하세요. `needs_query_refinement`이면 뜻을 유지하며 질의를 다듬거나 알고 있는 URL·사이트 범위를 넘깁니다. `intent_diagnostics.caller_handoff.recovery`가 있으면 표시된 복구 경로와 재시도 간격을 참고하세요. `category`나 `domains`로 범위를 좁힌 웹 발견이 `no_results`로 끝나면 `caller_handoff.next_if_needed`가 범위를 푼 `research_web` 한 번을 제안합니다. 사용자가 그 범위를 직접 요청했다면 범위를 유지하고 한계를 밝히세요.
 
 ### 받은 근거로 답할 수 있는지 판단하기
 
@@ -44,9 +44,9 @@
 
 후보가 있어도 원문을 못 읽었거나 읽은 원문에서 질문에 맞는 구간을 찾지 못할 수 있습니다. 후보의 제목·URL, 미열람 자료, `unverified_excerpts`는 확인할 단서입니다. 인용할 때는 읽은 `sections`가 질문에 답하는지 확인하고, URL·취득 시각·구간 위치·출처 해시·부분 추출 표시를 살핍니다. 자료에 나온 주장 자체의 진위는 그 주장에 맞는 추가 근거로 확인합니다.
 
-텍스트를 추출할 수 있는 PDF도 `research_web`와 `query_docs`에서는 자동 구간과 발췌를 보류합니다. `research_web`가 PDF로 확인한 후보는 검색 스니펫도 보류합니다. `search_archive`는 일치한 PDF의 주소를 보여 주고 본문 발췌는 보류합니다. `read_document_hint`의 주소를 `parse_document`에 넘기거나 `scrape_url`로 공개 URL을 읽고, 보관한 자료는 `read_archive`로 이어 읽을 수 있습니다. 추출 텍스트의 문장 순서·부정어·표·수식은 인용 전에 렌더링된 원본 페이지와 대조하세요.
+텍스트를 추출할 수 있는 PDF도 `research_web`와 `query_docs`에서는 자동 구간과 발췌를 보류합니다. `research_web`가 PDF로 확인한 후보는 검색 스니펫도 보류합니다. `search_archive`는 일치한 PDF의 주소를 보여 주고 본문 발췌는 보류합니다. `read_document_hint`의 주소를 `parse_document`에 넘기거나 `scrape_url`로 공개 URL을 읽고, 보관한 자료는 `read_archive`로 이어 읽을 수 있습니다. 추출 텍스트의 문장 순서·부정어·표·수식은 인용 전에 렌더링된 원본 페이지와 대조하세요. 받은 `sections`나 다른 이어 읽기 단서가 없고 보류된 PDF가 있으면 `caller_handoff.next_if_needed`가 `parse_document`와 해당 `pages[i].read_document_hint`를 가리킵니다.
 
-그림이 답에 필요하고 `visual_unread`가 표시되면 `read_source_image_hint`의 URL·원본 해시·자산 ID를 MCP `read_source_image`에 넘기세요. 현재 보관된 공개 정적 HTML에서 검증할 수 있는 내장 PNG 한 장을 전달합니다. 새로 다운로드하지 않으며 인증 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 픽셀 전달 여부와 그림의 내용을 실제로 읽었는지는 따로 확인하세요.
+그림이 답에 필요하고 `visual_unread`가 표시되면 `read_source_image_hint`의 URL·원본 해시·자산 ID를 MCP `read_source_image`에 넘기세요. 현재 보관된 공개 정적 HTML에서 검증할 수 있는 내장 PNG 한 장을 전달합니다. 새로 다운로드하지 않으며 인증 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 픽셀 전달 여부와 그림의 내용을 실제로 읽었는지는 따로 확인하세요. `scrape_url`로 먼저 저장한 페이지에는 원본 HTML이 없어 그림을 검증할 수 없으므로, 원본 보관이 켜져 있으면 `research_web`가 그 페이지를 한 번 다시 취득합니다.
 
 ## 공급자와 데이터 전송
 
