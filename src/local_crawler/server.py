@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from functools import wraps
 import hmac
@@ -19,10 +20,12 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi import Depends
 from fastmcp import FastMCP
+from fastmcp.tools.tool import ToolResult, default_serializer
+from mcp.types import ImageContent, TextContent
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from . import __version__
-from .browser import browser_status
+from .browser import PageAction, browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
@@ -121,6 +124,35 @@ async def network_report() -> dict:
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
+BROWSER_ON_NOTE = "Browser rendering is on here: screenshots, actions and mode=dynamic are available."
+BROWSER_OFF_NOTE = ("Browser rendering is off here: screenshots, actions and mode=dynamic return how the "
+                    "operator turns it on (CRAWLER_BROWSER=on).")
+
+
+def _screenshot_mcp_callable(service, method):
+    """scrape_url for MCP: a requested screenshot also travels as an image block.
+
+    The JSON text and structured result are what every other transport returns.
+    """
+    @wraps(method)
+    async def call(*args, **arguments):
+        result = await method(*args, **arguments)
+        shot = result.get("screenshot") if isinstance(result, dict) else None
+        if not isinstance(shot, dict):
+            return result
+        data = await asyncio.to_thread(service.read_screenshot, shot)
+        if data is None:
+            return result
+        return ToolResult(
+            content=[TextContent(type="text", text=default_serializer(result)),
+                     ImageContent(type="image", data=base64.b64encode(data).decode("ascii"),
+                                  mimeType=shot["media_type"])],
+            structured_content=result)
+
+    call.__annotations__ = get_type_hints(method, include_extras=True)
+    return call
+
+
 def _intent_mcp_callable(method, model):
     """Preserve keyword defaults when FastMCP resolves postponed annotations.
 
@@ -163,7 +195,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
         instructions=("Local Research Crawler runs on the user's own computer, honors robots.txt and needs no API key "
-                      "or credits. Use scrape_url when the user gives a URL (web page, PDF, DOCX, EPUB, HWPX); "
+                      "or credits. Use scrape_url when the user gives a URL (web page, PDF, DOCX, EPUB, HWPX), "
+                      "also for its links, raw HTML or a screenshot, or to click, scroll or wait first; "
                       "research_web for a question that needs current or specific facts with cited source passages; "
                       "search_web for candidate links only; map_docs to list a website's pages; query_docs for a "
                       "question about one website; crawl_docs to collect pages under one site path; search_archive "
@@ -240,7 +273,14 @@ def build_mcp(service: CrawlerService) -> FastMCP:
         method = getattr(service, name)
         model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
         title, hints, meta = TOOL_SURFACE[name]
-        mcp.tool(name=name, title=title, annotations={"title": title, **hints}, meta=meta)(
+        description = None
+        if name == "scrape_url":
+            # Say whether this computer can take screenshots, so a client does not guess.
+            note = BROWSER_ON_NOTE if getattr(getattr(service, "browser", None), "enabled", False) else BROWSER_OFF_NOTE
+            description = "\n\n".join(part for part in (inspect.getdoc(method), note) if part)
+            method = _screenshot_mcp_callable(service, method)
+        mcp.tool(name=name, title=title, description=description,
+                 annotations={"title": title, **hints}, meta=meta)(
             _intent_mcp_callable(method, model) if model is not None else method)
     return mcp
 
@@ -305,6 +345,9 @@ class ScrapeInput(Input):
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
     pages: str | None = Field(default=None, max_length=32)
+    formats: list[Literal["markdown", "links", "html", "screenshot", "full_page_screenshot"]] | None = Field(
+        default=None, min_length=1, max_length=5)
+    actions: list[PageAction] | None = Field(default=None, max_length=10)
 
 
 class CrawlInput(Input):
@@ -694,6 +737,9 @@ def main() -> None:
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
     scrape.add_argument("--pages", help="PDF page window, such as 401-500")
+    scrape.add_argument("--formats", nargs="+",
+                        choices=["markdown", "links", "html", "screenshot", "full_page_screenshot"])
+    scrape.add_argument("--actions", help='JSON list of browser steps, e.g. [{"type":"click","text":"Load more"}]')
     papers = commands.add_parser("papers")
     papers.add_argument("query")
     papers.add_argument("--limit", type=int, default=5)
@@ -881,6 +927,8 @@ def main() -> None:
                           if k not in {"command", "project_dir", "transport", "host", "port"}}
                 if args.command == "news":
                     params["fetch_body"] = not params.pop("no_body")
+                if args.command == "scrape" and params.get("actions") is not None:
+                    params["actions"] = json.loads(params["actions"])
                 if args.command == "monitor-news":
                     params["fetch_bodies"] = not params.pop("no_bodies")
                     params.pop("output")

@@ -90,7 +90,7 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 - **무엇을 바꾸는지(MCP 주석):** 검색·조회 도구는 `readOnlyHint: true`입니다. 읽은 원문을 로컬 보관함에 저장하는 도구는 `readOnlyHint: false`, `destructiveHint: false`입니다. 같은 URL을 다시 읽으면 그 URL의 보관본이 새 캡처로 바뀌고 다른 자료는 지우지 않습니다. 보관함만 읽는 도구는 `openWorldHint: false`입니다.
 - **늘 보이게:** 도구를 미뤄 불러오는 클라이언트를 위해 `research_web`·`scrape_url`·`search_web`에는 `_meta["anthropic/alwaysLoad"]`가 붙고, 이 세 도구가 목록 맨 앞에 옵니다.
 
-화면 캡처, 클릭·스크롤 같은 페이지 조작, 원본 HTML 반환, 여러 사이트를 돌며 JSON 목록을 만드는 작업은 이 크롤러가 하지 않습니다. 그런 요청은 해당 기능이 있는 도구가 맡는 것이 맞습니다. JavaScript 렌더링은 기본으로 꺼져 있습니다(아래 안내).
+`scrape_url`은 `formats`로 링크 목록(`links`)·받은 그대로의 HTML(`html`)·화면 캡처(`screenshot`, `full_page_screenshot`)도 돌려주고, `actions`로 "더 보기" 클릭·스크롤·대기 뒤의 페이지를 읽습니다. 캡처와 페이지 조작은 이 PC의 헤드리스 Chromium을 쓰므로 운영자가 켜야 하며(아래 안내), 도구 설명 끝에 이 PC에서 켜져 있는지가 적힙니다. 여러 사이트를 스스로 돌며 JSON 목록을 만들어 주는 원격 LLM 에이전트, 파일 업로드 파싱은 이 크롤러가 하지 않습니다. 이 크롤러는 모델 API를 자동 호출하지 않으므로 JSON 정리는 `research_web`·`scrape_url` 결과를 받은 대화 모델이 합니다.
 
 ## 검색과 읽기
 
@@ -253,12 +253,15 @@ windows\setup.ps1 -Browser            # playwright 설치 + python -m playwright
 CRAWLER_BROWSER=on                    # .env: 켜기 (기본 off)
 CRAWLER_BROWSER_EXECUTABLE=           # 선택: 직접 설치한 Chrome/Chromium 실행 파일 경로
 python -m local_crawler scrape https://example.org/app --mode dynamic
+python -m local_crawler scrape https://example.org/list --formats markdown full_page_screenshot --actions "[{\"type\":\"click\",\"text\":\"Load more\"}]"
 ```
 
 - `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 정적 추출이 500자 미만이고 JS 앱 표지(noscript의 “JavaScript를 켜라”, 빈 앱 루트, 스크립트만 있는 본문)가 있을 때만 **한 번** 다시 시도합니다. 꺼져 있으면 `auto`는 경고만 붙입니다. 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달 여부(`render`)와 “JS 렌더링 결과” 경고가 붙습니다. 렌더링해도 본문이 늘지 않으면 정적 결과를 유지하고 `rendering: "static"`으로 표시합니다.
-- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
+- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초(페이지 조작이 있으면 +15초, 캡처는 +10초)를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
 - 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. HTTP 403·429나 robots 거부 뒤에 브라우저로 다시 시도하지 않습니다. 대량 수집(`crawl_docs`)에서는 브라우저를 쓰지 않습니다. 한 번에 한 페이지만 렌더링하며 브라우저는 처음 쓸 때 시작해 서버 종료 때 닫습니다.
-- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있고 접근성·스크롤·클릭 같은 상호작용 뒤의 내용은 읽지 않습니다.
+- **화면 캡처(`formats`):** `screenshot`은 1280×800 창, `full_page_screenshot`은 전체 페이지(높이 4,000px까지, 넘으면 `clipped: true`)를 PNG로 찍습니다. 5 MiB를 넘으면 JPEG로 다시 찍습니다. 캡처할 때만 이미지·글꼴을 불러오고(미디어는 계속 차단) 요청·바이트 한도는 같습니다. 파일은 보관함 옆 `screenshots/<앞 2자>/<SHA-256>.png`에 내용 digest 이름으로 저장되고, 응답의 `screenshot`에 상대 경로·SHA-256·크기·최종 URL이 붙습니다. MCP로 부르면 같은 그림이 이미지 블록으로도 전달됩니다. `links`는 쪽의 절대 링크(응답에는 300개까지), `html`은 서버가 보낸 HTML(렌더링했다면 DOM, `html_source`로 구별, 100,000자까지와 원본 SHA-256)입니다. 원본 HTML은 보관하지 않으므로 `html`을 요청하면 매번 새로 가져옵니다.
+- **페이지 조작(`actions`):** 최대 10단계로 `click`(CSS `selector` 또는 보이는 `text`, 예: Load more), `scroll`(`direction`, `times` 1–10화면), `wait`(`milliseconds` 5,000까지 또는 `selector`)만 합니다. 글자 입력과 호출자 스크립트 실행은 없습니다. 첫 단계부터 페이지는 GET·HEAD·OPTIONS 요청만 보낼 수 있어서 폼 제출·투표·API 쓰기는 거부됩니다(`write_refused`). 쓰기 폼 제출은 페이지 안에서도 막아 본문이 오류 페이지로 바뀌지 않게 합니다. 각 단계의 결과(`done`, `not_found`, `write_refused` 등)는 응답·보관본의 `actions`에 남고, 조작 뒤 읽은 보관본은 조작 없는 다음 요청에 재사용하지 않습니다. 조작 전체는 15초, 클릭·스크롤 뒤에는 그 단계가 시작한 요청이 잠잠해질 때까지 최대 2초를 기다립니다. 링크 클릭으로 다른 쪽에 가도 robots·공개 주소 규칙이 그대로 적용됩니다.
+- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있습니다. 로그인·입력이 필요한 상호작용은 하지 않습니다.
 
 ## 검증과 유지보수
 

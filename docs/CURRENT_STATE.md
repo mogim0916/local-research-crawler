@@ -1,6 +1,27 @@
 # 현재 상태
 
-갱신: **2026-12-14 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+갱신: **2026-12-15 KST**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-15 Firecrawl에만 있던 페이지 기능: 링크·원본 HTML·화면 캡처·클릭/스크롤 (같은 브랜치, 기준 `2d3d663`)
+
+- **요청:** Firecrawl만 하던 일을 이 크롤러도 하게 하고, 사용자가 자주 쓰는 `gpt-6.3-astra`로도 도구 선택을 시험한다.
+- **변경(도구 수 23 그대로, 기본 응답 불변):** `scrape_url`에 `formats`(`markdown`·`links`·`html`·`screenshot`·`full_page_screenshot`)와 `actions`(`click` 선택자/보이는 글자, `scroll`, `wait`; 최대 10단계)를 더했다. 캡처·조작은 기존 선택형 Chromium(`CRAWLER_BROWSER=on`)에서만 돈다.
+  - 조작이 시작되면 GET·HEAD·OPTIONS만 허용한다(`write_after_action`). 쓰기 폼은 페이지 안 고정 스크립트로도 막는다. 거부된 이동이 오류 페이지가 되면 직전 DOM을 읽는다.
+  - 단계별 결과는 `actions`에 남고, 조작 뒤 보관본은 조작 없는 요청에 재사용하지 않는다.
+  - 캡처는 보관함(`archive.db`) 옆 `screenshots/`에 SHA-256 이름으로 저장된다. MCP는 이미지 블록도 보낸다. `scrape_url` 설명 끝에 이 PC의 브라우저 켬/끔이 적힌다.
+  - `research_web`·`scrape_url` 설명 첫 문단을 쓰임새 중심으로 바꿨다.
+- **검증(Ubuntu Linux / Python 3.13.18, 임시 venv·합성 자료):**
+  - 신규 `tests/test_page_actions.py` 19건. 실제 Chromium 158로 로컬 서버의 Load more 클릭·무한 스크롤·POST 폼 거부(서버 POST 0건)·전체 페이지 PNG를 확인했다. Playwright·Chromium이 없으면 건너뛴다.
+  - 전체 pytest **5,119 pass / 122 skip**, Ruff(`src`, `tests`), `smoke_transports.py`(23도구), `smoke_desktop.py` 통과.
+  - 도구 선택 실호출(임시 스크립트, 결과 미저장): Firecrawl과 함께 연결된 상황에서 경합 76회 중 이 크롤러가 고른 횟수.
+    - `gpt-6.3-astra` **40→49**
+    - `gpt-6.2-sol` 61→66
+    - `gpt-6-luna` 71→75
+  - 이번 API 사용은 공개 정가(LiteLLM 가격표) 기준 약 $5.0(누적 약 $6.8)이다. 실제 청구액은 OpenAI 대시보드에서 확인한다.
+- **남은 한계:**
+  - 화면 캡처·원본 HTML 요청은 Astra가 여전히 Firecrawl을 골랐다(Load more 클릭은 이 크롤러로 옴).
+  - 여러 사이트를 도는 JSON 에이전트, 파일 업로드 파싱, 글자 입력·로그인 조작은 하지 않는다.
+  - 실제 공개 사이트에서의 조작·캡처와 Windows Chromium은 미검증이다. 브라우저 끔 문구로는 Astra를 이전 설명 단계에서만 쟀다(41).
 
 ## 2026-12-14 도구 선택: 다른 웹 도구와 함께 연결돼도 이 크롤러가 골라지도록 (같은 브랜치, 기준 `73176ce`)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import heapq
 import importlib
 import json
@@ -21,8 +22,8 @@ from trafilatura.utils import decode_file
 from pydantic import Field
 
 from .archive import Archive, _archive_values, _legacy_nature_cache
-from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
-                      annotate_rendered_page, js_shell_candidate)
+from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, PageAction, RenderedPage,
+                      annotate_rendered_page, js_shell_candidate, normalize_actions)
 from .config import MIB, Settings
 from .documents import parse_document_bytes, parse_range, document_index
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
@@ -136,6 +137,60 @@ def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
         result["cache_revalidation"]["previous_capture_field"] = "/cache_revalidation/previous_capture"
     text = result.get("markdown", "")
     result.update(markdown=text[:max_chars], content_chars=len(text), truncated=len(text) > max_chars)
+    return result
+
+
+SCRAPE_FORMATS = ("markdown", "links", "html", "screenshot", "full_page_screenshot")
+MAX_RESPONSE_LINKS = 300
+MAX_RESPONSE_HTML_CHARS = 100_000
+_SCREENSHOT_FILE = re.compile(r"screenshots/([0-9a-f]{2})/([0-9a-f]{64})\.(png|jpg)")
+
+
+def _scrape_formats(formats) -> tuple[str, ...]:
+    """Validated, de-duplicated output formats; None means Markdown only."""
+    if formats is None:
+        return ("markdown",)
+    if isinstance(formats, str) or not isinstance(formats, (list, tuple)) or not formats:
+        raise ValueError('formats must be a non-empty list such as ["markdown", "links"].')
+    unknown = [str(item) for item in formats if item not in SCRAPE_FORMATS]
+    if unknown:
+        raise ValueError(f"Unknown format {', '.join(unknown)}; use {', '.join(SCRAPE_FORMATS)}.")
+    wanted = tuple(dict.fromkeys(formats))
+    if {"screenshot", "full_page_screenshot"} <= set(wanted):
+        raise ValueError("Choose screenshot or full_page_screenshot, not both.")
+    return wanted
+
+
+def _with_formats(result: dict, page: dict, wanted: tuple[str, ...], sink: dict,
+                  screenshot: dict | None) -> dict:
+    """Add the requested outputs. The default (Markdown only) leaves the response unchanged."""
+    if wanted == ("markdown",):
+        return result
+    warnings = list(result.get("warnings") or [])
+    result["formats"] = list(wanted)
+    if "markdown" not in wanted:
+        result.pop("markdown", None)
+    if "links" in wanted:
+        links = [link for link in page.get("links") or [] if isinstance(link, str)]
+        result.update(links=links[:MAX_RESPONSE_LINKS], links_count=len(links),
+                      links_truncated=len(links) > MAX_RESPONSE_LINKS)
+    if "html" in wanted:
+        raw = sink.get("html")
+        if raw is None:
+            warnings.append("html은 HTML 페이지에만 있습니다. 이 출처는 문서나 다른 형식으로 읽었습니다.")
+        else:
+            text = decode_file(raw)
+            result.update(html=text[:MAX_RESPONSE_HTML_CHARS], html_chars=len(text),
+                          html_truncated=len(text) > MAX_RESPONSE_HTML_CHARS,
+                          html_sha256=hashlib.sha256(raw).hexdigest(), html_source=sink.get("html_source"))
+    if {"screenshot", "full_page_screenshot"} & set(wanted):
+        result["screenshot"] = screenshot
+        if screenshot is None:
+            rendered = sink.get("rendered")
+            reason = ((rendered.screenshot_info or {}).get("omitted") if rendered is not None else None)
+            warnings.append(f"스크린샷을 만들지 못했습니다({reason or 'not_rendered'}). 본문 추출은 그대로입니다.")
+    if warnings:
+        result["warnings"] = list(dict.fromkeys(warnings))
     return result
 
 
@@ -790,11 +845,19 @@ class CrawlerService:
                       document_only: bool = False, *, fallback_title: str | None = None,
                       fallback_title_provenance: str | None = None, fetch_override=None,
                       bibliographic_record: dict | None = None,
-                      pages: str | None = None, chapters: str | None = None) -> dict:
+                      pages: str | None = None, chapters: str | None = None,
+                      actions: tuple[PageAction, ...] = (), screenshot: str | None = None,
+                      fresh: bool = False, sink: dict | None = None) -> dict:
+        """Read one URL. `sink`, when given, receives the response HTML and the render.
+
+        actions and screenshot require mode=dynamic; fresh skips the saved copy.
+        """
         _range_arguments(pages, chapters)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
         dynamic = mode == "dynamic"
+        if (actions or screenshot) and not dynamic:
+            raise ValueError("Page actions and screenshots need mode=dynamic.")
         if dynamic:
             self.browser.require_enabled()
             if scope_prefix or document_only or pages is not None or chapters is not None:
@@ -804,7 +867,9 @@ class CrawlerService:
         clean = normalize_url(url)
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
-        cached = self.archive.get(clean, ttl_hours * 3600)
+        cached = None if fresh or actions or screenshot else self.archive.get(clean, ttl_hours * 3600)
+        if cached and cached.get("actions"):
+            cached = None  # a page read after clicks is not the plain page; read it again
         if pages is None and chapters is None and cached:
             if (cached.get("engine") == "pypdf" and cached.get("page_count")
                     and (cached.get("page_count", 0) > 300 or "page_index" in cached or cached.get("page_window"))):
@@ -832,7 +897,9 @@ class CrawlerService:
         rendered = None
         if dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
-            rendered = await self.browser.render(clean)
+            rendered = await self.browser.render(clean, actions=actions, screenshot=screenshot)
+            if sink is not None:
+                sink["rendered"] = rendered
             response = FetchResult(rendered.final_url, rendered.html, "text/html; charset=utf-8", 200)
         elif fetch_override is not None:
             # Official-source candidates (Springer OA, OSF, CORE) are fetched by their own module,
@@ -932,6 +999,9 @@ class CrawlerService:
                     html_page = True
         if html_page:
             page, response = await self._browser_stage(page, response, clean, mode, scope_prefix, rendered)
+            if sink is not None:
+                sink["html"] = response.content
+                sink["html_source"] = "rendered_dom" if page.get("rendering") == "browser" else "server_response"
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
@@ -1004,20 +1074,74 @@ class CrawlerService:
             "dynamic renders JavaScript only when the operator enabled CRAWLER_BROWSER."))] = "auto",
         ttl_hours: Annotated[int, Field(description="Reuse a saved copy younger than this many hours; 0 refetches.")] = 24,
         pages: Annotated[str | None, Field(description="PDF page window such as '3' or '3-5'.")] = None,
+        formats: Annotated[list[Literal["markdown", "links", "html", "screenshot", "full_page_screenshot"]] | None,
+                           Field(max_length=5, description=(
+            "What to return (default markdown): links lists the page's links; html is the HTML as "
+            "received, or the rendered DOM; screenshot is a PNG of the browser window and "
+            "full_page_screenshot of the whole page up to 4,000 px."))] = None,
+        actions: Annotated[list[PageAction] | None, Field(max_length=10, description=(
+            "Browser steps before reading, in order: click (CSS selector or visible text such as "
+            "Load more), scroll (direction, times) or wait (milliseconds or a selector). Up to 10. "
+            "Steps never type or submit: after the first step the page may only send GET requests."))] = None,
     ) -> dict:
         """Use this when the user gives a URL and wants it read, summarized, quoted or mined.
 
-        Works for web pages, articles and documents behind a URL (PDF, DOCX, EPUB, HWPX).
-        Returns Markdown up to 60,000 characters with the source URL, capture time and
-        SHA-256, and keeps a local copy so follow-ups reuse it through read_archive without
-        refetching; read_archive(view="tables") rebuilds ruled PDF tables. pages="3-5"
-        reads a PDF page window. Runs on the user's computer, honors robots.txt and needs
-        no API key or credits. Use read_archive for further sections.
-        mode=dynamic renders JavaScript pages in headless Chromium and works only when the
-        operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
-        ttl_hours=0 refreshes the source.
+        Returns Markdown, or the page's links, raw HTML or a screenshot, and can click,
+        scroll and wait first. Also use it when the user names a page or document and
+        wants prices, specs, contact details or a table from it. Works for web pages,
+        articles and documents behind a URL (PDF, DOCX, EPUB, HWPX).
+
+        Markdown comes up to 60,000 characters with the source URL, capture time and
+        SHA-256, and a local copy is kept so follow-ups reuse it through read_archive
+        without refetching; read_archive(view="tables") rebuilds ruled PDF tables.
+        pages="3-5" reads a PDF page window. Runs on the user's computer, honors
+        robots.txt and needs no API key or credits. Use read_archive for further sections.
+        formats chooses the outputs; actions click buttons or links (Load more, tabs),
+        scroll and wait before the page is read. Screenshots, actions and mode=dynamic
+        run in a local headless Chromium that the operator turns on with CRAWLER_BROWSER;
+        auto retries a near-empty JavaScript shell once. ttl_hours=0 refreshes the source.
         """
-        return _document_response(await self._scrape(url, mode, ttl_hours, pages=pages), pages=pages)
+        wanted = _scrape_formats(formats)
+        steps = normalize_actions(actions)
+        shot = ("full_page" if "full_page_screenshot" in wanted
+                else "viewport" if "screenshot" in wanted else None)
+        if steps or shot:
+            if mode == "static":
+                raise ValueError("Screenshots and actions run in the browser; use mode=auto or dynamic.")
+            mode = "dynamic"
+        sink: dict = {}
+        page = await self._scrape(url, mode, ttl_hours, pages=pages, actions=steps, screenshot=shot,
+                                  fresh="html" in wanted, sink=sink)
+        saved = None
+        if shot and sink.get("rendered") is not None:
+            saved = await asyncio.to_thread(self._save_screenshot, sink["rendered"])
+        return _with_formats(_document_response(page, pages=pages), page, wanted, sink, saved)
+
+    def _screenshot_root(self) -> Path:
+        return Path(self.settings.db_path).expanduser().resolve().parent / "screenshots"
+
+    def _save_screenshot(self, rendered: RenderedPage) -> dict | None:
+        """Store a screenshot by content digest next to the archive; None if there is none."""
+        data = rendered.screenshot
+        info = dict(rendered.screenshot_info or {})
+        if not data or "media_type" not in info:
+            return None
+        ext = "png" if info["media_type"] == "image/png" else "jpg"
+        sha = hashlib.sha256(data).hexdigest()
+        OriginalStore._publish(self._screenshot_root() / sha[:2] / f"{sha}.{ext}", data)
+        return {"file": f"screenshots/{sha[:2]}/{sha}.{ext}", "sha256": sha, "bytes": len(data),
+                "final_url": rendered.final_url, **info}
+
+    def read_screenshot(self, reference: dict) -> bytes | None:
+        """Bytes of a screenshot this service saved, verified against its digest."""
+        match = _SCREENSHOT_FILE.fullmatch(str((reference or {}).get("file", "")))
+        if not match or match.group(1) != match.group(2)[:2] or reference.get("sha256") != match.group(2):
+            return None
+        try:
+            data = (self._screenshot_root() / match.group(1) / f"{match.group(2)}.{match.group(3)}").read_bytes()
+        except OSError:
+            return None
+        return data if hashlib.sha256(data).hexdigest() == match.group(2) else None
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
                              chapters: str | None = None) -> dict:
@@ -1155,11 +1279,13 @@ class CrawlerService:
         exclude_terms: list[str] | None = None, entity_type: QueryEntityType = "any",
         max_attachments: int = 2, detail: Literal["compact", "full"] = "full",
     ) -> dict:
-        """Use this when a question needs current or specific facts from the web, with sources.
+        """Use this when you need current or specific facts from the web, with sources.
 
-        One call searches, reads the best pages and returns the relevant passages, each
-        with URL, character range and SHA-256 for citation: facts, figures, dates, rules,
-        schedules, official notices, game or culture details. It follows a matching
+        For recent events, latest releases and versions, prices, schedules, statistics,
+        official rules and notices, game or culture details, or any fact that may have
+        changed since your training data or that you are not sure of. One call searches,
+        reads the best pages and returns the passages that answer, each with URL,
+        character range and SHA-256, so the answer can be quoted and checked. It follows a matching
         notice's PDF/HWPX/DOCX attachments and shows PDF table rows under their own table
         titles. Runs on the user's computer, honors robots.txt, needs no API key or credits.
 
