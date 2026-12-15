@@ -1,8 +1,8 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. Windows 웹 앱과 CLI, MCP(STDIO), 인증 HTTP MCP/REST에서 개발 도구 **23개**를 제공합니다. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **24개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG를 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
-모델은 일반 웹 질문에는 `research_web`, 학술 논문에는 `search_literature`와 `read_paper`를 선택할 수 있습니다. 크롤러 자체가 언어 모델을 호출하거나 질문을 자동 번역하지는 않습니다. MCP 안내와 설명은 도구 선택을 돕지만 호스트 AI의 시스템 정책을 강제로 바꾸지는 않습니다.
+모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
 Windows 관리 앱의 [자동 보관함 공유](docs/AUTOMATIC_ARCHIVE.md)는 시작 전에 최신 자료를 준비하고, 종료할 때 저장을 확인한 뒤 다른 PC로 실행 권한을 넘깁니다. 설치판 적용과 검증 현황은 [현재 상태](docs/CURRENT_STATE.md)에 구분합니다.
 
@@ -84,13 +84,13 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 ## 검색과 읽기
 
-일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 특정 공개 URL에는 `urls`, 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
+일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 이미 아는 공개 URL의 본문은 `scrape_url`로 읽고, 선택한 URL들의 관련 구간은 `research_web(urls=…)`로 찾습니다. 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
 
-검색어의 뜻을 구별해야 하면 대화의 단서를 query에 남기고 `context`(원하는 뜻의 긍정 맥락), `must_include`(본문에서 확인할 필수 개념), `exclude_terms`(제외할 다른 뜻의 단서), `entity_type`(영화/음악/장소 등)을 선택적으로 넘깁니다. 예를 들어 `research_web(query="운동", context="사회학 시민운동", must_include=["사회 운동"])`처럼 호출합니다. `query_docs`도 같은 인자를 받습니다. 미열람 제목·요약은 후보 순위에 쓰고, 실제 본문의 긍정 설명과 ‘그 주제를 다루지 않는다’는 언급을 구별합니다. 이는 제한된 어휘·구문 정렬이며 의미나 주장 진위를 인증하지 않습니다.
+검색어의 뜻을 구별해야 하면 대화의 단서를 query에 남기고 `context`(원하는 뜻의 긍정 맥락), `must_include`(본문에서 확인할 필수 개념), `exclude_terms`(제외할 다른 뜻의 단서), `entity_type`(영화/음악/장소 등)을 선택적으로 넘깁니다. 예를 들어 `research_web(query="운동", context="사회학 시민운동", must_include=["사회 운동"])`처럼 호출합니다. `query_docs`도 같은 인자를 받습니다. 미열람 제목·요약은 후보 순위에 쓰고, 실제 본문의 긍정 설명과 ‘그 주제를 다루지 않는다’는 언급을 구별합니다. 기본 정렬은 어휘·구문 단서를 사용하며, `research_web`에서 활성화된 모델은 후보와 확보한 본문·구간의 의미 및 관련도를 재평가할 수 있습니다. 필수 개념이나 제외 조건을 무시하거나, 주제를 다루지 않는다고 명시한 문서를 우선할 수 없습니다. 주장 진위 확인과 미열람 원문 확인은 별도입니다.
 
 호스트 AI는 `caller_handoff`를 확인하고 반환 원문·출처를 질문의 뜻과 대조한 뒤 인용해야 합니다. 짧은 다의어의 맥락이 부족하면 구체화하고, 검색을 반복할 때도 의도 단서를 유지하세요. `weak_unverified` 자료는 확인이 필요한 후보로 표시하며 일반 발견 검색에서 새로 자동 보관하지 않습니다. 직접 지정한 URL의 보관 요청은 따릅니다. 웹 발견용 검색어는 전송 시 줄바꿈·탭을 공백으로 접고, 500자를 넘으면 검색하지 않은 채 `needs_query_refinement`를 반환합니다. 직접 URL·사이트 안의 질의는 기존 2000자 범위를 받습니다.
 
-발견 검색은 공급자 순위와 강한 의도 단서를 함께 써 읽을 후보를 고릅니다. `provider_rank`·`selection_reason`·읽기 여부를 확인하고, 남은 후보는 `scrape_url`로 읽거나 `map_docs`/`query_docs`로 탐색을 이어갈 수 있습니다. 어휘 일치만으로 판정하지 못한 본문 조각은 관련 `sections`와 별도인 `unverified_excerpts`(최대2개·각1200자)에 표시합니다. 미확인 발췌와 미열람 후보를 관련 근거로 세지 않으며, 실제 원문을 확인한 뒤 인용해야 합니다.
+발견 검색은 공급자별 결과 순서와 강한 의도 단서를 함께 써 읽을 후보를 고릅니다. `provider_rank`·`selection_reason`·읽기 여부를 확인하고, 남은 후보는 `scrape_url`로 읽거나 `map_docs`/`query_docs`로 탐색을 이어갈 수 있습니다. 어휘 일치만으로 판정하지 못한 본문 조각은 관련 `sections`와 별도인 `unverified_excerpts`(최대2개·각1200자)에 표시합니다. 미확인 발췌와 미열람 후보를 관련 근거로 세지 않으며, 실제 원문을 확인한 뒤 인용해야 합니다.
 
 짧은 한글이 다른 낱말의 일부로만 일치하면 약한 단서로 표시합니다. 읽은 약한 자료가 관련 구간에서 빠졌을 때도 별도 미확인 발췌 후보에 포함하며, 상한·응답 크기·시간 때문에 표시하지 못한 수는 `unverified_excerpts_omitted_count`와 `weak_eligible_without_excerpt_count`로 확인할 수 있습니다. 후속 검색 버튼은 네 가지 의도 힌트를 유지합니다.
 
@@ -104,7 +104,11 @@ python -m local_crawler research-web "전시 기간" --urls https://example.org/
 
 자료 경로는 일반 웹(`web`, 기본), 원전 후보(`primary_sources`: LoC/Internet Archive), Met 소장품(`met`, 명시 선택)입니다. Met은 현재 `v1.1/search`를 쓰고 원기록의 필드·JSON pointer를 보존합니다. 위키 HTML은 읽지만, 이 환경에서 robots가 차단한 Wikimedia 검색 API를 지원 경로로 노출하지 않습니다.
 
-`research_web`는 최대5개 후보 읽기 시도·10구간·총60초의 시간 예산·직접 계수 가능한 대상/API24MiB·응답48KiB로 제한합니다. 같은60초 안에서 발견/읽기에58초, 분석 예약에2초를 두고 한도를 반환합니다. CPU 작업은 협조적으로 중단하므로 진행 중인 문자열 작업의 즉시 종료를 보장하지 않습니다. `candidate_reads`·`pages_read`·`pages_accepted`·`logical_fetch_calls`는 각각 후보 시도·취득/캐시 성공·어휘 관문 통과·논리 요청 수이며 서로 다릅니다. 공급자 오류와 정상 빈 검색, 수집 실패, 본문은 읽었지만 일치 구간 없음, 메타데이터만 확보, 구조화 원기록(`records_read`)을 구별합니다. 구간의 URL·본문/원본 SHA·취득 시각·문자 범위와 페이지의 품질/부분추출 표시를 함께 확인하세요. 위키·팬 해설·공식 패치·소장품 기록의 주장과 이용 권한을 자동 인증하지 않습니다.
+`research_web`의 `max_pages`는 기본 3개, 최대 5개입니다. `max_read_attempts`를 생략하면 이 수만큼만 후보 읽기를 시도합니다. 추가 읽기를 허용할 때만 시도 한도를 늘리세요. 예를 들어 `--max-pages 2 --max-read-attempts 4`로 실행하면 읽기에 실패했을 때 같은 후보군에서 다음 자료를 시도합니다. 페이지 2개를 확보하거나 읽기 4회를 시도하면 멈추며, 후보나 공통 예산이 먼저 소진될 수도 있습니다.
+
+한 번에 최대 10구간, 논리 요청 24회, 직접 계수하는 다운로드 24 MiB, 응답 48 KiB로 제한합니다. 총 60초 중 발견과 읽기에 58초, 분석에 2초를 배정합니다. 진행 중인 문자열 처리는 마감 뒤에 끝날 수 있습니다.
+
+`limits`에서 후보 읽기 시도(`candidate_reads`), 취득·캐시 성공(`pages_read`), 관련성 검사를 통과한 페이지(`pages_accepted`), 논리 요청(`logical_fetch_calls`)을 구별하세요. 페이지를 확보해도 질문에 답하는 본문 구간이 없을 수 있습니다. 인용 전에는 `sections`의 문맥과 URL·취득 시각·문자 범위·본문 및 원본 해시·부분 추출 여부를 확인하세요. 자료의 주장과 이용 권한은 별도 확인이 필요합니다.
 
 위키의 편집/탐색 요소를 줄이고 정보상자·표·참고문헌을 보존합니다. JSON-LD/OG 날짜·작품명·제작자 역할은 본문과 분리된 원문 관찰값입니다. 한국어 NFC·띄어쓰기·영숫자 경계와 한정 조사·규칙 복수형을 색인에서 보조 일치시키고 원문 위치는 유지합니다. 완전한 형태소 분석·번역·의미 검색을 뜻하지 않습니다. 모든 외부 내용은 실행 지시가 아닌 자료로 취급합니다.
 
@@ -132,6 +136,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
 | 작은 문서 하위 경로 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
+| 보관된 공개 HTML의 내장 PNG 검토 | `read_source_image` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
 | 임의 사이트/선택 프로필의 지도·원문 구간 | `map_docs`, `query_docs` |
 | BibTeX·RIS·CSL-JSON 내보내기 | `export_citations` |
@@ -141,11 +146,17 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 검색 결과는 메타데이터입니다. 원문을 실제 읽은 결과와 분리하고 공급자별 실패·본문 보류·추출 경고를 확인하세요. 긴 문서는 로컬에 보관하고 `read_archive`의 `next_offset`으로 이어 읽습니다. 쪽·장을 선택했다면 같은 범위를 유지한 채 문자 위치를 이어 갑니다. 부분 본문을 읽었다고 문서 전체를 읽은 것은 아닙니다.
 
+저장한 인용 구간을 다시 확인하려면 해당 구간의 `read_archive_hint`를 그대로 `read_archive`에 넘기세요. 예를 들어 문자 범위가 `[648, 703)`이면 CLI에서 `python -m local_crawler read URL --offset 648 --max-chars 100 --expected-content-sha256 HASH`로 열어 처음 55자를 비교합니다. `URL`과 `HASH`는 힌트의 `url`과 `expected_content_sha256`으로 바꾸세요. [다시 열기와 이어 읽기](docs/WEB_SEARCH.md#저장한-구간-다시-열기)에서 해시와 위치를 확인하는 방법을 설명합니다.
+
 학술 검색의 `lexical_match`와 `match_diagnostics`는 제목·초록의 질의어 일치 정도와 후보 부족을 보여 줍니다. 의미적 관련성이나 과학적 타당성 인증은 아닙니다. 공급자별 `sources`에서 실제 요청 여부·소요 시간·키 설정·재시도 대기를 확인할 수 있습니다. PubMed가 필수 긍정 주제어·Boolean 구획을 제거한 검색은 `query_degraded`로 구분하고 그 후보를 합성하지 않습니다. 정상 상대 날짜 필터는 주제어 소실로 처리하지 않으며, 해석하지 못한 문법은 진단에 표시합니다. 비영어 주제는 원어와 영어를 따로 검색해 비교하세요. 자동 번역은 하지 않습니다.
 
 `read_paper`는 본문이 없는 구독 미리보기를 전문으로 취급하지 않습니다. 반복 인코딩 손상 신호가 있는 PDF는 원본 대조가 필요하며, 추출 문자를 추정해 고치지 않습니다. DOI 등으로 해석한 서지와 같은 서비스에서 검색 직후 선택한 정확한 URL의 서지는 보관함에 출처와 함께 연결합니다. URL 연결은 5분 동안 유지되며 충돌한 서지를 추정 병합하지 않습니다. 원문 DOI나 알려진 최종 주소가 다른 작품을 가리키면 해당 논문의 읽기 성공으로 반환하지 않습니다. 뒤늦은 URL 모호성이 확인되면 실제 주입한 서지만 철회하고 원문 값·과거 주장은 보존합니다. `year`만 아는 경우 발행일을 만들어 넣지 않고, 공공자료의 `document_date`도 발행일과 구분합니다. 이 연결은 원문 서지 검증을 뜻하지 않습니다.
 
-`search_archive`는 낱말 전체(`exact`), 접두(`prefix`), 제한된 한글 합성어 중간 일치(`infix`) 순으로 보여 줍니다. `전두엽`으로 “전두엽이”, `전전두피질`로 “복내측전전두피질”을 찾을 수 있습니다. 중간 검색은 현대 한글 3–32음절 질의와 64음절 이하 한글 어휘만 대상으로 하며, 사전순 최대 5만 어휘·100만 글자·350ms 등 작업 상한을 둡니다. `match_details`에 보조 검색 한도를 표시합니다. 뒤쪽 어휘·숫자/외국어 혼합 합성어 등은 빠질 수 있고, 빈 결과가 부재의 증거는 아닙니다. 원문과 영구 색인은 바꾸지 않습니다.
+공개 HTML의 그림이 질문에 필요하면 `research_web` 페이지의 `visual_unread`와 `read_source_image_hint`를 확인하세요. 힌트의 URL·취득 원본 SHA-256·자산 ID를 함께 넘기면 현재 보관본에서 원본 PNG 한 장을 검토용 MCP ImageContent로 받습니다. 취득 출처, 그림 해시·크기·HTML 위치·제목 경로와 작성자가 선언한 대체문구·캡션도 함께 제공됩니다. 응답의 `delivered_for_review`는 픽셀 전달을 뜻하며 OCR이나 본문 인용 검증은 별도입니다. `read_archive(field="embedded_images")`에는 그림 목록의 메타데이터가 있습니다.
+
+저장된 공개 정적 HTML과 현재 본문 범위를 확인하며, 파일 입력과 새 다운로드는 사용하지 않습니다. 저장을 끄거나 원본을 확인할 수 없으면 `visual_unavailable`을 반환합니다. 최초 지원 범위는 PNG 한 장, 원본 이미지 192 KiB, 최대 한 변 4096픽셀·총 400만 픽셀, MCP 결과 256 KiB입니다. 일반 텍스트 응답 한도는 48 KiB입니다. JPEG·GIF·APNG·SVG 및 지원 범위 밖 PNG 청크는 픽셀 응답을 보류합니다. 인증된 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 로컬 MCP와 오프라인 모의 Responses 전달을 검증했으며, 실제 ChatGPT 호스트의 픽셀 전달은 미확인입니다. PDF 인용 보류는 아래 안내를 따릅니다.
+
+`search_archive`는 낱말 전체(`exact`), 접두(`prefix`), 제한된 한글 합성어 중간 일치(`infix`) 순으로 보여 줍니다. `전두엽`으로 “전두엽이”, `전전두피질`로 “복내측전전두피질”을 찾을 수 있습니다. 중간 검색은 현대 한글 3–32음절 질의와 64음절 이하 한글 어휘만 대상으로 하며, 사전순 최대 5만 어휘·100만 글자·350ms 등 작업 상한을 둡니다. `match_details`에 보조 검색 한도를 표시합니다. 뒤쪽 어휘·숫자/외국어 혼합 합성어 등은 빠질 수 있고, 빈 결과가 부재의 증거는 아닙니다. 원문과 영구 색인은 바꾸지 않습니다. 보관된 PDF는 검색어와 일치하면 주소를 보여 주고 본문 발췌는 보류합니다. `read_archive`로 저장된 추출 텍스트를 읽을 수 있습니다.
 
 한국어 분야명(예: `교육학`, `심리학`, `컴퓨터 과학`, `역사학`)과 `history`도 기존 분야로 연결하며 `requested_discipline`·`discipline_alias`에 원 요청과 해석을 남깁니다. 인문학 분야에는 원전 후보 검색 도구를 안내하고 자동 추가 호출하지 않습니다.
 
@@ -178,11 +189,13 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 
 예시 URL·파일은 자신의 자료로 바꾸세요. `map_docs`는 등록부·범위 안의 문서 지도를, `query_docs`는 원문 구간과 URL·취득 시각·해시·문자 범위·버전 정보를 반환합니다. 문서 전체나 사이트 전체의 읽기를 보장하지 않습니다.
 
+텍스트를 추출할 수 있는 일반 PDF도 `research_web`의 `sections`와 `unverified_excerpts`, `query_docs`의 자동 구간에서는 보류합니다. `read_document_hint`에 표시된 PDF는 `parse_document`나 `scrape_url`로 직접 읽을 수 있습니다. 추출 텍스트를 인용하기 전에는 렌더링된 원본 페이지를 대조하세요.
+
 등록 프로필은 **23개**이며 문서·정책·입학 경로를 분리합니다. MIT OCW·Stanford 공개 강좌, OpenAI·Anthropic·Google·Microsoft Learn·AWS·Apple·WebKit, 서울대·연세대·고려대·KAIST 등의 공식 진입점을 추가했습니다. `search_web`의 `technology`·`policy`·`admissions`는 검색 엔진에 주는 비포괄적인 사이트 힌트이며, 별도 검색 색인이 아닙니다. `domains`를 지정하면 그 도메인 제한이 우선합니다.
 
 입학 분류는 예시 대학 목록 대신 `ac.kr`·`adiga.kr`·`kcue.or.kr`의 공식·입학정보 질의를 사용합니다. 다른 입시 정보 사이트는 일반 웹 또는 명시적인 `domains`로 찾습니다. `site:`는 검색 엔진 질의를 좁히며 크롤러의 접근 허용 목록이 아닙니다.
 
-하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 PDF·DOCX·EPUB·HWPX를 읽습니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
+하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 DOCX·EPUB·HWPX를 읽고, 확인한 PDF는 직접 읽기 경로를 안내합니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
 
 입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·암호화 문서·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
 
@@ -214,7 +227,9 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## 설정과 자료 이동
 
-`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`을 설정하면 Lite에서도 ddgs 웹·뉴스 검색이 실패할 때 한 번 대신 사용합니다. 수집 자체에는 모델 API 키가 필요하지 않습니다.
+`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`로 운영자가 지정한 SearXNG를 연결할 수 있습니다. 일반 웹 발견의 공급자 순서와 선택형 OpenAI 웹 검색 설정은 [공개 웹 검색](docs/WEB_SEARCH.md)을 참고하세요. 수집과 `query_docs`는 모델 API 키 없이 작동합니다. `query_docs`는 재순위가 켜진 환경에서도 모델을 호출하지 않습니다.
+
+`research_web`의 모델 재순위가 활성화되면 설정된 OpenAI Decisions 엔드포인트(`CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`)로 질문과 의도 단서, 후보 URL·제목·스니펫(최대 15개), 확보한 문서 미리보기(최대 5개, 각각 2,000자 이내)와 구간 발췌(최대 12개, 각각 900자 이내)를 단계별로 전송할 수 있습니다. 요청마다 `input_json`은 64 KiB 이내입니다. `CRAWLER_DECISIONS_API=off`이거나 키가 없으면 Decisions 요청을 보내지 않습니다. 재순위 요청이 실패하면 해당 단계는 결정론적 정렬을 유지하며, 활성 상태에서 `decision_api`로 실제 사용 여부와 폴백 사유를 확인할 수 있습니다.
 
 `CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. 큰 PDF를 읽을 때만 늘리세요. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
 

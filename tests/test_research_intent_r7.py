@@ -358,14 +358,13 @@ async def test_extreme_deadline_merged_alignment_timeout_projects_truthful_saved
     original_save = service._save_capture
     original_eval = research.evaluate_document_alignment
     merged_markdown = SOCIAL + "\n\n병합된 후속 창 본문입니다."
+    merged_digest = hashlib.sha256(merged_markdown.encode()).hexdigest()
     eval_calls = 0
 
     def merging_save(page, *, fetched_at):
-        saved = original_save(page, fetched_at=fetched_at)
-        saved = dict(saved)
-        saved["markdown"] = merged_markdown
-        saved["devdocs"] = dict(saved["devdocs"], content_sha256=hashlib.sha256(merged_markdown.encode()).hexdigest())
-        return saved
+        # The merged window returned by the real save is also persisted.
+        merged = dict(page, markdown=merged_markdown, devdocs=dict(page["devdocs"], content_sha256=merged_digest))
+        return original_save(merged, fetched_at=fetched_at)
 
     def timed_out_on_second_eval(page, plan):
         nonlocal eval_calls
@@ -385,7 +384,9 @@ async def test_extreme_deadline_merged_alignment_timeout_projects_truthful_saved
     page = result["pages"][0]
     assert page["archive_saved"] is True
     assert page["merged_alignment_timed_out"] is True
-    assert page["read_archive_hint"] == {"url": url("social"), "offset": 0}
+    assert page["content_sha256"] == merged_digest
+    assert page["read_archive_hint"] == {"url": url("social"), "offset": 0, "expected_content_sha256": merged_digest}
+    assert service.read_archive(**page["read_archive_hint"])["markdown"] == merged_markdown
     assert page["intent_alignment"]["reason"] == "merged_alignment_timeout"
     assert not page["intent_alignment"]["eligible"]
     failure = next(row for row in result["failed_urls"] if row.get("stage") == "merged_alignment")

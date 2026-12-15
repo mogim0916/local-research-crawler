@@ -132,7 +132,7 @@ def canonical_doi(value: str) -> str:
     return value.translate(_ASCII_LOWER)
 
 
-def normalize_identifier(identifier: str) -> str:
+def normalize_identifier(identifier: str, *, allow_kci: bool = False) -> str:
     """Return a typed identifier, accepting only known canonical identifier URLs.
 
     Bare positive integers mean PMID. Unknown publisher URLs are deliberately
@@ -177,6 +177,11 @@ def normalize_identifier(identifier: str) -> str:
         raise ValueError("Use a DOI, PMID, PMCID, arXiv/OpenAlex ID, or its canonical identifier URL.")
 
     kind, separator, candidate = value.partition(":")
+    if allow_kci and (not separator or kind.lower() == "kci"):
+        from .providers.kci import is_article_id
+        article_id = candidate.strip() if separator else value
+        if is_article_id(article_id):
+            return "kci:" + article_id.upper()
     if separator and kind.lower() in _RESOLVE_SOURCES:
         kind, value = kind.lower(), candidate.strip()
     else:
@@ -224,6 +229,9 @@ def _keys(record: dict) -> set[tuple[str, str]]:
 
 def _matches_identifier(record: dict, identifier: str) -> bool:
     kind, value = identifier.split(":", 1)
+    if kind == "kci":
+        # Local provider IDs stay outside the global search/merge namespaces.
+        return record["source_engine"] == "kci" and record.get("id") == identifier
     candidates = record["identifier_aliases"].get(kind, [])
     if kind in {"arxiv", "hal"}:
         if not re.search(r"v[1-9]\d*$", value):
@@ -295,6 +303,7 @@ def _normalize_record(raw: dict, source: str) -> dict:
                 ids[kind] = actual_value
         except ValueError:
             continue
+    primary_doi = ids.get("doi")
     aliases = {kind: [value] for kind, value in ids.items()}
     for kind, values in (record.get("identifier_aliases") or {}).items():
         if kind not in _RESOLVE_SOURCES or not isinstance(values, list):
@@ -326,6 +335,20 @@ def _normalize_record(raw: dict, source: str) -> dict:
                 pass
         record["related_dois"] = _unique(related)
         record["doi_relation"] = "Canonical arXiv DOI resolves latest; reported_doi describes another version."
+    elif ids.get("doi"):
+        # Preserve identifier/alias resolution, but don't share fields on the strength of an
+        # alias alone, or where primary DOI claims (including a typed record ID) disagree.
+        claims = [record.get("doi") or primary_doi]
+        identifier = record.get("id")
+        if isinstance(identifier, str) and identifier[:4].lower() == "doi:":
+            claims.append(identifier)
+        try:
+            if not primary_doi or any(not isinstance(value, str)
+                                      or (value != primary_doi and canonical_doi(value) != primary_doi)
+                                      for value in claims):
+                record["_uncertain_doi"] = True
+        except ValueError:
+            record["_uncertain_doi"] = True
     authors = record.get("authors") or []
     if not isinstance(authors, list):
         authors = []
@@ -576,6 +599,59 @@ def _merge_versions(clusters: list[dict]) -> list[dict]:
     return [replaced.get(i, record) for i, record in enumerate(clusters) if i not in dropped]
 
 
+def _attributed_hint(merged: dict, donor: dict, field: str) -> bool:
+    """One provider record must explain the field and be identifiable in the public result."""
+    source = donor["source_engine"]
+    evidence = [p for p in merged["provenance"] if p.get("source_engine") == source]
+    if (source == merged["source_engine"] or donor.get(field + "_source", source) != source
+            or len(evidence) != 1 or evidence != donor["provenance"]
+            or evidence[0].get("identifiers") != donor["identifiers"]
+            or any(evidence[0].get(key, source) != source for key in ("source", "provider"))):
+        return False
+    # Match the bounds of the supplied fields and the ranking reader, without truncating.
+    value = donor[field]
+    if field == "title_english":
+        return isinstance(value, str) and len(value) <= 30000 and bool(value.strip())
+    return (isinstance(value, list) and len(value) <= 15
+            and all(isinstance(k, str) and len(k) <= 200 and k.strip() for k in value))
+
+
+def _supplement_search_metadata(clusters: list[dict], records: list[dict],
+                                ambiguous: set[tuple[str, str]]) -> None:
+    """Fill missing lexical hints only on an unambiguous, directly matched article.
+
+    Wait for all conflicts and versions before looking at the original provider rows. A
+    composite record's first source need not have supplied its DOI or its other fields.
+    """
+    if not any(row.get("title_english") or row.get("keywords") for row in records):
+        return
+    by_doi: dict[str, list[dict]] = {}
+    for row in records:
+        if row.get("doi") and not row.get("_uncertain_doi"):
+            by_doi.setdefault(row["doi"], []).append(row)
+    for merged in clusters:
+        rows = by_doi.get(merged.get("doi"), [])
+        # Every member must have reported this same primary DOI, even across ID bridges.
+        if (len(merged["sources"]) < 2 or len(rows) != merged["merged_record_count"]
+                or merged.get("versions") or _is_preprint(merged) or _is_mirror(merged)
+                or _keys(merged) & ambiguous
+                or any(len(values) > 1 for values in merged["identifier_aliases"].values())
+                or set(merged["work_types"]) - {
+                    "article", "journal-article", "journal article", "research-article"}):
+            continue
+        if any(row["title"] != merged["title"]
+               or (row["year"] and row["year"] != merged["year"])
+               or (row["authors"] and row["authors"] != merged["authors"]) for row in rows):
+            continue
+        for field in ("title_english", "keywords"):
+            if merged.get(field) or merged.get(field + "_source"):
+                continue
+            donors = [row for row in rows if row.get(field)]
+            if len(donors) == 1 and _attributed_hint(merged, donors[0], field):
+                merged[field] = copy.deepcopy(donors[0][field])
+                merged[field + "_source"] = donors[0]["source_engine"]
+
+
 def deduplicate_records(records: list[dict], *, merge_versions: bool = True) -> tuple[list[dict], list[str]]:
     """Merge compatible identifier bridges; ambiguous identifiers cannot join clusters.
 
@@ -606,6 +682,7 @@ def deduplicate_records(records: list[dict], *, merge_versions: bool = True) -> 
             del clusters[index]
     if merge_versions:
         clusters = _merge_versions(clusters)
+        _supplement_search_metadata(clusters, records, ambiguous)
     warnings = ([f"Kept {conflicts} conflicting identifier record(s) separate; "
                  "only exact-title version matches with a preprint/aggregator DOI are merged."]
                 if conflicts else [])
@@ -1096,7 +1173,7 @@ class ScholarlySearch:
         has_partial = any(s["status"] in {"partial", "query_degraded"} for s in statuses)
         returned = accepted[:limit]
         for record in returned:
-            for internal in ("_order", "_ranks", "_rank_group"):
+            for internal in ("_order", "_ranks", "_rank_group", "_uncertain_doi"):
                 record.pop(internal, None)
         related_pairs = annotate_related_work(returned)
         result = {"results": returned, "warnings": _unique(warnings), "sources": statuses,
@@ -1157,7 +1234,7 @@ class ScholarlySearch:
             raise ValueError("refresh must be a boolean.")
         explicit = self._source_names(sources)
         try:
-            normalized = normalize_identifier(identifier)
+            normalized = normalize_identifier(identifier, allow_kci=bool(explicit and "kci" in explicit))
         except ValueError as exc:
             if isinstance(identifier, str) and identifier.startswith(("http://", "https://")):
                 return {"results": [], "warnings": [str(exc)], "sources": [],
@@ -1171,9 +1248,12 @@ class ScholarlySearch:
             candidate = value.removeprefix("10.48550/arxiv.")
             if _ARXIV.fullmatch(candidate) and not re.search(r"v[1-9]\d*$", candidate):
                 arxiv_doi_id = candidate
-        supported = (("arxiv",) + _RESOLVE_SOURCES[kind]
-                     if arxiv_doi_id else _RESOLVE_SOURCES[kind])
-        selected = explicit or list(supported)
+        defaults = _RESOLVE_SOURCES.get(kind, ())
+        if arxiv_doi_id:
+            defaults = ("arxiv",) + defaults
+        selected = explicit or list(defaults)
+        # KCI supports both endpoints on request, never as a default DOI lookup.
+        supported = defaults + (("kci",) if kind in {"doi", "kci"} else ())
         routing = {"mode": "identifier", "selected_sources": selected, "keyword_inference": False,
                    "reason": f"Exact {kind} lookup using documented provider metadata endpoints.",
                    "ranking": "source-order round robin"}

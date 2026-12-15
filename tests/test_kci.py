@@ -9,7 +9,7 @@ import pytest
 
 from local_crawler.network import CrawlerNetworkError
 from local_crawler.providers.kci import KciProvider
-from local_crawler.scholarly import _normalize_record
+from local_crawler.scholarly import ScholarlySearch, _normalize_record
 
 FIXTURES = Path(__file__).parent / "fixtures" / "scholarly_apis"
 SECRET = "KCI-SECRET-key-98765"
@@ -285,3 +285,90 @@ async def test_envelope_feeds_scholarly_normalization():
     assert korean["is_component"] is False and korean["work_type"] == "journal-article"
     assert english["identifiers"] == {} and english["year"] == 2019
     assert english["provenance"][0]["source_engine"] == "kci"
+
+
+def kci_engine(fetcher, key=SECRET):
+    return ScholarlySearch(fetcher, SimpleNamespace(kci_api_key=key),
+                           providers={"kci": provider(fetcher, key=key)})
+
+
+@pytest.mark.parametrize("identifier,fixture,canonical,code", [
+    ("https://doi.org/10.12345/KJRE.2021.12.1.101", "kci_search.xml",
+     "doi:10.12345/kjre.2021.12.1.101", "articleSearch"),
+    ("kci:art009000001", "kci_detail.xml", "kci:ART009000001", "articleDetail"),
+    ("ART009000001", "kci_detail.xml", "kci:ART009000001", "articleDetail"),
+])
+async def test_explicit_kci_metadata_resolution(identifier, fixture, canonical, code):
+    fetcher = FakeFetcher(load(fixture))
+    engine = kci_engine(fetcher)
+    result = await engine.resolve(identifier, sources=["KCI"])
+    partial = fixture == "kci_search.xml"  # includes a malformed row in addition to the DOI hit
+    assert result["sources"][0]["status"] == ("partial" if partial else "ok")
+    if partial:
+        assert "malformed" in result["warnings"][0]
+    assert params(fetcher)["apiCode"] == code
+    row, = result["results"]
+    assert row["matched_identifier"] == result["normalized_identifier"] == canonical
+    assert row["provenance"][0]["resolved_identifier"] == canonical
+    assert row["id"] == "kci:ART009000001"
+    assert row["open_access"] is None and row["fulltext_urls"] == []
+    assert SECRET not in json.dumps(result)
+    again = await engine.resolve(canonical, sources=["kci"])
+    assert again["sources"][0]["cache_state"] == ("miss" if partial else "hit")
+    assert len(fetcher.calls) == (2 if partial else 1)
+
+
+async def test_kci_resolution_requires_opt_in_and_exact_identifiers():
+    fetcher = FakeFetcher(load("kci_detail.xml"))
+    engine = kci_engine(fetcher)
+    defaults = ["crossref", "openalex", "europepmc", "pubmed"]
+    for doi, expected in [("10.12345/example", defaults),
+                          ("10.48550/arXiv.1412.6980", ["arxiv", *defaults])]:
+        result = await engine.resolve(doi)
+        assert [s["source"] for s in result["sources"]] == expected
+    for bad in ("kci:ART12", "ART1234567890123", "ART１２３４５６", "ART123456\n",
+                "kci:10.1234/test", "doi:ART123456", "ART123456?foo"):
+        with pytest.raises(ValueError):
+            await engine.resolve(bad, sources=["kci"])
+    with pytest.raises(ValueError):
+        await engine.resolve("kci:ART009000001")
+    other = await engine.resolve("pmid:12345", sources=["kci"])
+    assert other["sources"][0]["status"] == "unsupported"
+    assert fetcher.calls == []
+    wrong = await engine.resolve("kci:ART009000002", sources=["kci", "crossref"])
+    assert wrong["results"] == []
+    assert [s["status"] for s in wrong["sources"]] == ["empty", "unsupported"]
+    assert len(fetcher.calls) == 1
+
+
+async def test_kci_resolution_reports_no_key_and_failure_without_leaking_credentials():
+    fetcher = FakeFetcher(http_error(403))
+    missing = await kci_engine(fetcher, key="").resolve("ART009000001", sources=["kci"])
+    assert missing["sources"][0]["status"] == "unconfigured"
+    assert not missing["sources"][0]["attempted"] and not fetcher.calls
+    denied = await kci_engine(fetcher).resolve("10.12345/example", sources=["kci"])
+    assert denied["sources"][0]["status"] == "error" and not denied["results"]
+    assert len(fetcher.calls) == 1 and SECRET not in json.dumps(denied)
+
+
+async def test_explicit_kci_resolve_tool_returns_metadata_only(tmp_path):
+    from fastmcp import Client
+
+    from local_crawler.config import Settings
+    from local_crawler.server import build_mcp
+    from local_crawler.service import CrawlerService
+
+    fetcher = FakeFetcher(load("kci_detail.xml"))
+    service = CrawlerService(Settings(db_path=tmp_path / "archive.db", document_root=tmp_path / "inbox"))
+    service.scholarly.providers["kci"] = provider(fetcher)
+    try:
+        async with Client(build_mcp(service)) as client:
+            tool = next(t for t in await client.list_tools() if t.name == "resolve_paper")
+            assert "kci:ART" in tool.description and "metadata only" in tool.description
+            result = await client.call_tool("resolve_paper", {"identifier": "ART009000001", "sources": ["kci"]})
+            data = json.loads(result.content[0].text)
+            assert data["results"][0]["matched_identifier"] == "kci:ART009000001"
+            assert "document" not in data and not data["results"][0]["fulltext_urls"]
+            assert len(fetcher.calls) == 1
+    finally:
+        await service.aclose()

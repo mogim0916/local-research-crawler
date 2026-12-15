@@ -85,6 +85,19 @@ def test_index_has_exact_original_offsets_and_ignores_fenced_headings():
     assert sections[1].code_count == 1
 
 
+def test_sibling_headings_with_skipped_levels_do_not_inherit_previous_institution():
+    text = (
+        "## 한빛대\r\n학부\r\n\r\n#### 지원 자격\r\n공지\r\n\r\n#### 서류\r\n접수\r\n"
+        "\r\n### 추가\r\n일정\r\n\r\n새별대\r\n---\r\n다른 공지\r\n\r\n## 다솔대\r\n안내"
+    )
+    rows, _ = index_sections(text)
+    assert [row.heading_path for row in rows] == [
+        ("한빛대",), ("한빛대", "지원 자격"), ("한빛대", "서류"),
+        ("한빛대", "추가"), ("새별대",), ("다솔대",),
+    ]
+    assert "".join(text[row.start:row.end] for row in rows) == text
+
+
 def test_numeric_query_equivalence_and_identifier_tokens():
     for text in ["1M", "1000000", "1,000,000", "1 million"]:
         assert "1000000" in tokenize(text)

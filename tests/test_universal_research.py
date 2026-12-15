@@ -65,6 +65,21 @@ def check_sections(result, service):
                    for p in result["pages"])
 
 
+def test_web_candidate_does_not_infer_provider_rank_from_merged_position():
+    valid, missing, malformed = research._provider_candidates([
+        {"url": "https://lead.example.test/", "source_engine": "ddgs", "provider_local_rank": 1},
+        {"url": "https://unranked.example.test/", "source_engine": "openai_web_search",
+         "structured_source": True, "provider_return_order": 2},
+        {"url": "https://malformed.example.test/", "source_engine": "searxng", "provider_local_rank": True},
+    ], "web")
+    assert valid["provider_local_rank"] == 1
+    assert "provider_local_rank" not in missing
+    assert "provider_local_rank" not in malformed
+    assert missing["structured_source"] is True
+    assert missing["provider_return_order"] == 2
+    assert research._provider_candidates([{"url": URL}], "met")[0]["provider_local_rank"] == 0
+
+
 async def test_known_url_body_archive_original_and_offline_reuse(make_service):
     fetched = response()
     service = make_service({URL: fetched})
@@ -93,6 +108,7 @@ async def test_no_archive_has_no_record_original_or_shared_callback_mutation(mak
     assert not service.originals.root.exists()
     assert service.devdocs.save_page is callback and service.devdocs.fetcher is fetcher
     assert not result["pages"][0]["archive_saved"]
+    assert "read_archive_hint" not in result["pages"][0]
     assert all("read_archive_hint" not in row for row in result["sections"])
 
 
@@ -113,7 +129,7 @@ async def test_search_then_read_preserves_query_and_adds_explicit_domain_hint(ma
     check_sections(result, service)
 
 
-@pytest.mark.parametrize("status,expected", [("ok", "no_results"), ("error", "discovery_failed")])
+@pytest.mark.parametrize("status,expected", [("no_results", "no_results"), ("error", "discovery_failed")])
 async def test_engine_failure_is_not_a_successful_empty_search(make_service, status, expected):
     service = make_service({})
 
@@ -178,7 +194,10 @@ async def test_no_literal_match_retains_page_and_archive_continuation(make_servi
     service = make_service({URL: response()})
     result = await service.research_web("unmentioned_topic", urls=[URL])
     assert result["status"] == "no_relevant_sections" and not result["sections"]
-    assert result["pages"][0]["read_archive_hint"] == {"url": URL, "offset": 0}
+    stored = service.archive.get_stored(URL, 3600)["markdown"]
+    assert result["pages"][0]["read_archive_hint"] == {
+        "url": URL, "offset": 0, "expected_content_sha256": hashlib.sha256(stored.encode()).hexdigest(),
+    }
 
 
 async def test_budget_retains_linked_quality_offsets_and_is_exactly_bounded(make_service):

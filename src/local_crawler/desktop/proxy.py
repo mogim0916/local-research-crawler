@@ -105,6 +105,10 @@ class OperationProxy:
             fields = sorted({str(e["loc"][0]) if str(e["loc"][0]) in model.model_fields
                              else "추가 입력" for e in exc.errors() if e.get("loc")})
             raise ProxyError("입력 항목을 확인하세요: " + ", ".join(fields), 422) from None
+        expected = arguments.get("expected_content_sha256") if operation == "read_archive" else None
+        if operation == "read_archive" and expected is None:
+            # A previous backend may reject unknown parameters, even when null.
+            arguments.pop("expected_content_sha256", None)
         try:
             async with asyncio.timeout(seconds):
                 async with self.client.stream("POST", path, json=arguments,
@@ -120,6 +124,10 @@ class OperationProxy:
                             raise ProxyError("도구 응답이 표시 한도를 넘었습니다.")
                     raw_text = content.decode("utf-8")
                     result = json.loads(raw_text)
+                    if expected is not None and response.is_success and (
+                        not isinstance(result, dict) or result.get("content_sha256") != expected
+                    ):
+                        raise ProxyError("요청한 보관본과 같은 추출문인지 확인할 수 없어 표시하지 않았습니다.")
                     if isinstance(self.redactor, Redactor):
                         if self.redactor.values and (
                             self.redactor.contains_secret(raw_text)

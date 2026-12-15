@@ -78,6 +78,10 @@ def _node_text(node: Any, limit: int = 2000) -> str | None:
     return _clean("".join(node.itertext()), limit) if node is not None else None
 
 
+def is_article_id(value: str) -> bool:
+    return _ARTICLE_ID.fullmatch(value.upper()) is not None
+
+
 def _doi(value: Any) -> str | None:
     if not isinstance(value, str) or len(value) > 1024:
         return None
@@ -376,8 +380,8 @@ class KciProvider:
         if colon and kind.lower() in {"kci", "doi"}:
             kind, value = kind.lower(), rest.strip()
         else:
-            kind = "kci" if _ARTICLE_ID.fullmatch(value.upper()) else "doi"
-        if kind == "kci" and _ARTICLE_ID.fullmatch(value.upper()):
+            kind = "kci" if is_article_id(value) else "doi"
+        if kind == "kci" and is_article_id(value):
             target = value.upper()
             params = {"apiCode": "articleDetail", "id": target}
         elif (doi := _doi(value)) is not None:

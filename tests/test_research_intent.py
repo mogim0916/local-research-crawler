@@ -113,7 +113,33 @@ async def test_pdf_original_is_not_written_before_document_alignment(make):
 
     service.discovery.search = plausible
     result = await service.research_web("social movement")
-    assert not result["sections"] and result["rejected_pages"]
+    assert result["status"] == "no_relevant_sections"
+    assert not result["sections"] and not result["unverified_excerpts"]
+    assert not result["rejected_pages"]
+    assert "lat pulldown" not in json.dumps(result)
+
+    hold = "pdf_visual_fidelity_unverified"
+    page, = result["pages"]
+    assert page["url"] == url("deceptive")
+    assert page["evidence_kind"] == "pdf_extracted_unverified"
+    assert page["section_omission_reason"] == hold
+    assert page["intent_alignment"] == {
+        "eligible": False,
+        "level": "unassessed",
+        "support_level": "unassessed",
+        "reason": hold,
+        "semantic_truth_verified": False,
+    }
+    assert page["source_limits"]["extraction_status"] == "pdf_text_layer_unverified"
+    assert page["source_limits"]["quote_eligible"] is False
+    assert page["source_limits"]["quote_omission_reason"] == hold
+    assert page["read_document_hint"] == {"url_or_path": url("deceptive")}
+    assert not page["archive_saved"] and not page["raw_original_stored"]
+    assert "read_archive_hint" not in page
+
+    candidate, = result["candidates"]
+    assert candidate["url"] == url("deceptive") and candidate["fetched"] is True
+    assert candidate["snippet"] == "" and candidate["snippet_omission_reason"] == hold
     assert archive_count(service) == 0 and not service.originals.root.exists()
 
 

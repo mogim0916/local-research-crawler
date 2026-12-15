@@ -60,7 +60,7 @@ async def test_rest_and_mcp_accept_categories_and_return_only_discovery_metadata
         async with Client(server.build_mcp(service)) as client:
             available = await client.list_tools()
             assert {tool.name for tool in available} == set(server.TOOL_NAMES)
-            assert len(available) == 23
+            assert len(available) == 24
             tool = next(tool for tool in available if tool.name == "search_web")
             assert set(tool.inputSchema["properties"]["category"]["enum"]) == set(CATEGORY_SOURCES)
             result = await client.call_tool("search_web", args)

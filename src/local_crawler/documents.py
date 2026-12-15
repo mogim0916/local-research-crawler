@@ -7,6 +7,7 @@ PDF layout is intentionally kept as page-separated text rather than inferred tab
 from __future__ import annotations
 
 from io import BytesIO
+from math import isfinite
 import re
 import unicodedata
 from zipfile import BadZipFile, ZipFile
@@ -83,6 +84,19 @@ def _mib(size: int) -> str:
 
 class DocumentParseError(ValueError):
     """The input cannot be safely converted by the lightweight parser."""
+
+
+class EmptyPDFTextError(DocumentParseError):
+    """No non-whitespace text was extracted from the requested PDF pages."""
+
+
+PDF_QUOTE_HOLD = "pdf_visual_fidelity_unverified"
+PDF_EXTRACTED_UNVERIFIED = "pdf_text_layer_unverified"
+
+
+def is_pdf_extraction(page: dict) -> bool:
+    """Identify the parsed representation, independent of its URL suffix."""
+    return page.get("engine") == "pypdf" or page.get("content_scope") == "pdf_text_unverified"
 
 
 def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES,
@@ -210,7 +224,8 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
             total_stream_bytes += stream_size
             if stream_size > MAX_PDF_PAGE_STREAM_BYTES or total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
                 raise DocumentParseError("PDF content streams exceed the Lite parsing limit.")
-            page_text = _extract_pdf_page(page, number, form_budget)
+            baseline = _PDFBaselineDiagnostic()
+            page_text = _extract_pdf_page(page, number, form_budget, visitor_text=baseline.observe)
         except LimitReachedError as exc:
             raise DocumentParseError(
                 f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
@@ -222,7 +237,8 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
         if number == 1:
             first_page_text = page_text
         metrics = _pdf_text_metrics(page_text)
-        metrics.update(page_number=number, signal_codes=_pdf_quality_signals(metrics, per_page=True))
+        metrics.update(page_number=number, signal_codes=_pdf_quality_signals(metrics, per_page=True),
+                       baseline_visit_status=baseline.status)
         page_metrics.append(metrics)
         page_blocks[str(number)] = f"## Page {number}\n\n{page_text}"
         if not page_text:
@@ -231,7 +247,7 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
         parts.append(f"## Page {number}\n\n{page_text}")
 
     if not parts:
-        raise DocumentParseError("PDF has no extractable text; it may be scanned and require OCR.")
+        raise EmptyPDFTextError("PDF has no extractable text; it may be scanned and require OCR.")
     warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures, "
                 "and does not perform OCR. Verify equations and diagrams against the original PDF."]
     if empty_pages:
@@ -310,12 +326,13 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     if quality_metrics["unassigned_codepoints"]:
         warnings.append("The extracted text contains codepoints unassigned in this Python Unicode database; "
                         "the count is a diagnostic and is not a language-based corruption rule.")
-    warnings.append("Character fidelity has not been checked against rendered pages; transliteration or symbols "
-                    "may be wrong even when automatic text-quality signals are absent.")
+    warnings.append("PDF text layer extraction is visually unverified. Reading order, visibility, characters "
+                    "and table relationships require comparison with the rendered original before quoting.")
     blocked = bool(reasons)
     result = {
         "markdown": markdown,
         "engine": "pypdf",
+        "extraction_status": PDF_EXTRACTED_UNVERIFIED,
         "title": str(title).strip() if title else "",
         "title_provenance": "PDF metadata /Title" if title else None,
         "authors": [str(author).strip()] if author else [],
@@ -409,6 +426,134 @@ def document_index(page: dict, *, chapters: bool = False) -> dict:
         index[str(number)] = [position, end]
         position = end + 2
     return index if position == len(text) + 2 else {}
+
+
+def _pdf_page_spans(page: dict, markdown: str, total: int) -> dict[int, tuple[int, int, int]]:
+    """Validate the stored page metrics and their offsets in this exact body."""
+    metrics = page.get("page_text_metrics")
+    if not isinstance(metrics, list) or not 1 <= len(metrics) <= total:
+        return {}
+    lengths = {}
+    previous = 0
+    for item in metrics:
+        if not isinstance(item, dict):
+            return {}
+        number, length = item.get("page_number"), item.get("text_characters")
+        if type(number) is not int or not previous < number <= total or type(length) is not int or length < 0:
+            return {}
+        lengths[number] = length
+        previous = number
+    index = document_index(page)
+    if index.keys() != {str(number) for number in lengths}:
+        return {}
+    spans = {}
+    indexed = isinstance(page.get("page_index"), dict)
+    previous_number = 0
+    previous_end = 0
+    for number, length in lengths.items():
+        span = index[str(number)]
+        if not isinstance(span, list) or len(span) != 2 or any(type(value) is not int for value in span):
+            return {}
+        start, end = span
+        if not previous_end <= start <= end <= len(markdown):
+            return {}
+        if indexed:
+            gap = f"[Pages {previous_number + 1}-{number - 1} not extracted]\n\n" if number > previous_number + 1 else ""
+            position = previous_end + (2 if previous_number else 0)
+            if start != position + len(gap) or not markdown.startswith(gap, position):
+                return {}
+        if start == end:
+            if length or indexed:
+                return {}
+        else:
+            prefix = f"## Page {number}\n\n"
+            if end - start != len(prefix) + length or not markdown.startswith(prefix, start):
+                return {}
+        spans[number] = start, end, length
+        previous_number = number
+        previous_end = end
+    if indexed:
+        tail = f"\n\n[Pages {previous_number + 1}-{total} not extracted]" if previous_number < total else ""
+        if len(markdown) != previous_end + len(tail) or not markdown.endswith(tail):
+            return {}
+    return spans
+
+
+def _pdf_source_observations(page: dict) -> tuple[dict, dict[int, tuple[int, int, int]]]:
+    """Report extraction coverage independently of visual fidelity or claim relevance."""
+    markdown = page["markdown"]
+    count = page.get("page_count")
+    total = count if type(count) is int and 1 <= count <= MAX_DOCUMENT_PAGES else None
+    spans = _pdf_page_spans(page, markdown, total) if total is not None else {}
+    unobserved = total - len(spans) if spans else None
+    coverage = {"status": "unknown" if unobserved is None else "partial" if unobserved else "complete",
+                "basis": "parsed_pdf_pages", "extracted": len(spans) if spans else None,
+                "total": total, "unobserved_pages": unobserved}
+    empty = [number for number, (_, _, length) in spans.items() if length == 0]
+    title_provenance = page.get("title_provenance")
+    if not page.get("title") or not isinstance(title_provenance, str) or len(title_provenance) > 128:
+        title_provenance = None
+    return {
+        "representation": "document-extracted",
+        "full_text": False if page.get("full_text") is False or unobserved else None,
+        "coverage": coverage,
+        "pages_without_text_layer": empty[:16] if spans else None,
+        "pages_without_text_layer_omitted_count": max(0, len(empty) - 16) if spans else None,
+        "pages_without_text_layer_basis": "empty_extracted_text",
+        "layout_limits": ["page_text_layer_only", "tables_not_reconstructed", "figures_raster_not_extracted", "no_ocr",
+                          "reading_order_unverified", "visibility_unverified", "forms_unverified"],
+        "raster_presence": "unverified",
+        "title_provenance": title_provenance,
+        "title_visually_verified": False,
+        "visual_content_verified": False,
+    }, spans
+
+
+def pdf_quotation_limits(page: dict) -> dict:
+    """Project physical extraction facts and a quote hold without returning body text."""
+    limits, spans = _pdf_source_observations(page)
+    # These are observed physical pages, not projected offsets or inferred locations of claims.
+    metrics = page.get("page_text_metrics") if spans else []
+    risks = [item["page_number"] for item in metrics if item.get("baseline_visit_status") == "return_observed"]
+    observed = sum(item.get("baseline_visit_status") in {"return_observed", "no_return_observed"} for item in metrics)
+    return {
+        **limits,
+        "extraction_status": PDF_EXTRACTED_UNVERIFIED,
+        "quote_eligible": False,
+        "quote_omission_reason": PDF_QUOTE_HOLD,
+        "parsed_page_bounds": [min(spans), max(spans)] if spans else None,
+        "parsed_page_bounds_basis": "validated_text_layer_offsets" if spans else "unknown",
+        "baseline_visit_diagnostic": {
+            "basis": "pypdf_visitor_text_horizontal_run_origins",
+            "pages_with_return_observed": risks[:16],
+            "pages_with_return_observed_omitted_count": max(0, len(risks) - 16),
+            "pages_with_completed_or_positive_observation": observed,
+            "pages_without_completed_or_positive_observation": len(spans) - observed if spans else None,
+        },
+    }
+
+
+def pdf_section_source_limits(page: dict, char_range: list[int], text: str) -> dict:
+    """Describe an excerpt of extracted PDF Markdown without inferring visual content."""
+    limits, spans = _pdf_source_observations(page)
+    markdown = page["markdown"]
+    overlap = []
+    range_valid = (isinstance(char_range, list) and len(char_range) == 2
+                   and all(type(value) is int for value in char_range)
+                   and 0 <= char_range[0] < char_range[1] <= len(markdown)
+                   and markdown[slice(*char_range)] == text)
+    if range_valid:
+        start, end = char_range
+        overlap = [number for number, (left, right, length) in spans.items()
+                   if length and max(left, start) < min(right, end)]
+    overlap_known = bool(spans) and range_valid
+    return {
+        **limits,
+        "pdf_pages": [overlap[0], overlap[-1]] if overlap else None,
+        "pdf_pages_status": "verified_offsets" if overlap else ("no_text_page_overlap" if overlap_known else "unknown"),
+        "pdf_pages_overlapping": overlap[:16] if overlap_known else None,
+        "pdf_pages_overlapping_omitted_count": max(0, len(overlap) - 16) if overlap_known else None,
+    }
 
 
 def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") -> tuple[str, dict]:
@@ -586,7 +731,52 @@ class _FormParseBudget:
         self.exceeded = False
 
 
-def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = None) -> str:
+class _PDFBaselineDiagnostic:
+    """Bounded signal of separated visits to one horizontal baseline.
+
+    pypdf reports text-run origins, not individual glyph bounds, reading order,
+    visibility or reconstructed cells. Absence of this signal qualifies no text.
+    """
+
+    def __init__(self):
+        self.status = "no_return_observed"
+        self.visits = 0
+        self.previous_y = None
+        self.first_origins = {}
+
+    def observe(self, text, cm, tm, font, size):
+        if self.status != "no_return_observed":
+            return
+        self.visits += 1
+        if self.visits > 2048:
+            self.status = "visit_limit"
+            return
+        if not text.strip():
+            return
+        # Translate the run origin to page units and inspect horizontal runs only.
+        try:
+            dx, dy = tm[0] * cm[0] + tm[1] * cm[2], tm[0] * cm[1] + tm[1] * cm[3]
+            x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+            y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+        except (ArithmeticError, IndexError, TypeError):
+            self.status = "coordinates_unavailable"
+            return
+        if not (0 < dx <= 1_000_000 and abs(dy) <= dx * .01 and max(abs(x), abs(y)) <= 1_000_000
+                and all(map(isfinite, (dx, dy, x, y)))):
+            self.previous_y = None
+            return
+        band = round(y * 2)
+        if self.previous_y is not None and abs(y - self.previous_y) > 2:
+            for nearby in range(band - 2, band + 3):
+                point = self.first_origins.get(nearby)
+                if point is not None and abs(point[1] - y) <= .75 and abs(point[0] - x) >= 4:
+                    self.status = "return_observed"
+                    return
+        self.first_origins.setdefault(band, (x, y))
+        self.previous_y = y
+
+
+def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = None, *, visitor_text=None) -> str:
     """Detect pypdf form skips even if the embedding app disables logging.
 
     The public wrapper logs and returns partial text for the form invocation
@@ -629,7 +819,7 @@ def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = 
     try:
         text = (page._extract_text(
             page, page.pdf, (0, 90, 180, 270), 200.0, "/Contents",
-            traversal_state=traversal,
+            traversal_state=traversal, visitor_text=visitor_text,
         ) or "").strip()
     finally:
         del page._extract_text__xform

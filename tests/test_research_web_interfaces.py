@@ -79,7 +79,11 @@ def capture_intent_core(service, tool, monkeypatch):
     async def backend(*args, **kwargs):
         query = args[1] if tool == "research_web" else args[0]
         calls.append({"query": query, **kwargs})
-        return {"query": query, "sections": [], "intent_diagnostics": {"clarification_needed": False}}
+        result = {"query": query, "pages": [], "sections": [],
+                  "intent_diagnostics": {"clarification_needed": False}}
+        if tool == "research_web":
+            result["unverified_excerpts"] = []
+        return result
 
     if tool == "research_web":
         monkeypatch.setattr("local_crawler.universal_research.research_web", backend)
@@ -188,6 +192,7 @@ def test_intent_schema_accepts_documented_maximum_bounds(model):
 async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools(settings, monkeypatch):
     service = CrawlerService(settings, fetcher=NoNetwork())
     calls = capture_research(service, monkeypatch)
+    args = {**FULL_ARGS, "max_read_attempts": 4}
     try:
         with TestClient(server.create_http_app(settings, service), base_url="http://localhost") as client:
             spec = client.get("/openapi.json", headers=AUTH).json()
@@ -197,21 +202,21 @@ async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools
             assert model["additionalProperties"] is False
             assert model["properties"]["sources"]["anyOf"][0]["items"]["enum"] == list(get_args(ResearchWebSource))
             assert "map_docs()" in model["properties"]["site"]["description"]
-            response = client.post("/api/web/research", json=FULL_ARGS, headers=AUTH)
+            response = client.post("/api/web/research", json=args, headers=AUTH)
             assert response.status_code == 200, response.text
             assert response.json()["query"] == FULL_ARGS["query"]
         async with Client(server.build_mcp(service)) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
-            assert set(tools) == LEGACY_TOOLS | {"research_web"} == set(server.TOOL_NAMES)
-            assert len(tools) == 23
+            assert set(tools) == LEGACY_TOOLS | {"research_web", "read_source_image"} == set(server.TOOL_NAMES)
+            assert len(tools) == 24
             assert tools["research_web"].inputSchema["required"] == ["query"]
-            assert set(tools["research_web"].inputSchema["properties"]) == set(FULL_ARGS)
+            assert set(tools["research_web"].inputSchema["properties"]) == set(args)
             assert tools["research_web"].inputSchema["properties"]["sources"]["anyOf"][0]["items"]["enum"] == list(get_args(ResearchWebSource))
             assert tools["research_web"].inputSchema["properties"]["entity_type"]["enum"] == list(get_args(QueryEntityType))
             assert "providers" in tools["research_web"].inputSchema["properties"]["sources"]["description"]
-            result = await client.call_tool("research_web", FULL_ARGS)
+            result = await client.call_tool("research_web", args)
             assert result.data["query"] == FULL_ARGS["query"]
-        assert calls == [FULL_ARGS] * 2
+        assert calls == [args] * 2
         assert set(server.WebInput.model_fields) == {"query", "limit", "domains", "category"}
         assert server.WebInput.model_fields["limit"].default == 10
         assert _OPERATIONS["research_web"] == ("/api/web/research", "ResearchWebInput", 180)
@@ -327,6 +332,7 @@ async def test_actual_unverified_excerpt_rest_and_mcp_preserves_fidelity_and_arc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [{"max_pages": True}, {"max_pages": "3"}, {"max_pages": 6},
+                                     {"max_read_attempts": True}, {"max_read_attempts": "6"},
                                      {"ttl_hours": False}, {"save_to_archive": "false"}])
 async def test_mcp_research_rejects_coerced_bounds_before_dispatch(settings, monkeypatch, invalid):
     service = CrawlerService(settings, fetcher=NoNetwork())
@@ -343,6 +349,7 @@ async def test_mcp_research_rejects_coerced_bounds_before_dispatch(settings, mon
 @pytest.mark.parametrize("patch", [
     {"query": ""}, {"query": "   "}, {"query": "한" * 2001}, {"unexpected": True},
     {"max_pages": 0}, {"max_pages": 6}, {"max_pages": True}, {"max_pages": "3"},
+    {"max_read_attempts": 2}, {"max_read_attempts": 7}, {"max_read_attempts": "6"},
     {"max_sections": 0}, {"max_sections": 11}, {"max_sections": False},
     {"max_chars_per_section": 499}, {"max_chars_per_section": 10001}, {"max_chars_per_section": 3500.0},
     {"ttl_hours": -1}, {"ttl_hours": 721}, {"ttl_hours": True},
@@ -433,7 +440,7 @@ async def test_proxy_uses_fixed_research_path_and_validates_before_http():
         assert str(request.url) == "http://127.0.0.1:8765/api/web/research"
         assert request.headers["authorization"] == "Bearer " + TOKEN
         assert "origin" not in request.headers and "referer" not in request.headers
-        assert json.loads(request.content) == FULL_ARGS
+        assert json.loads(request.content) == {**FULL_ARGS, "max_read_attempts": None}
         assert request.extensions["timeout"]["read"] == 180
         return httpx.Response(200, json={"sections": [], "failed_urls": [{"url": URL, "status": "blocked"}]})
 
@@ -705,7 +712,11 @@ if(input.response){
  const rows=flatten(box),text=rows.map(e=>e.textContent||"").join("\n"),excerpt=input.response.unverified_excerpts[0];
  assert.ok(text.includes(excerpt.text));assert.ok(text.includes(excerpt.raw_sha256));assert.ok(text.includes(excerpt.omission_reason));
  assert.ok(text.includes("미확인 어휘 단서"));assert.ok(!rows.some(e=>e.tag==="button"&&e.textContent==="인용 내보내기"));
- assert.equal(rows.some(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기"),input.saved);
+ const page=input.response.pages.find(p=>p.url===excerpt.url);
+ assert.equal(excerpt.char_range[1],page.total_chars,"This complete weak excerpt ends at EOF");
+ assert.ok(!rows.some(e=>e.tag==="button"&&e.textContent==="보관 본문 이어 읽기"));
+ assert.equal(rows.some(e=>e.tag==="button"&&e.textContent==="미확인 조각 다시 읽기"),
+  input.saved&&Boolean(excerpt.read_archive_hint?.expected_content_sha256));
  assert.equal(buttons.filter(e=>e.className==="section-card").length,input.response.sections.length);
 }
 buttons.find(e=>e.tag==="button"&&e.textContent===label).handlers.click();

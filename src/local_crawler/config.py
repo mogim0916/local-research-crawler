@@ -17,6 +17,10 @@ MAX_DOWNLOAD_MB = 64
 DEFAULT_DECISIONS_MODEL = "gpt-6-luna"
 DEFAULT_DECISIONS_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_DECISIONS_TIMEOUT = 6.0
+# Verified with the official Responses web_search tool in the 2026-12-11 diagnostic.
+DEFAULT_OPENAI_WEB_SEARCH_MODEL = "gpt-6-luna"
+DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP = 200
+DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT = 20.0
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,12 @@ class Settings:
     decisions_model: str = DEFAULT_DECISIONS_MODEL
     decisions_base_url: str = DEFAULT_DECISIONS_BASE_URL
     decisions_timeout_seconds: float = DEFAULT_DECISIONS_TIMEOUT
+    openai_web_search: str = "off"
+    openai_web_search_model: str = DEFAULT_OPENAI_WEB_SEARCH_MODEL
+    openai_web_search_daily_cap: int = DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP
+    openai_web_search_timeout_seconds: float = DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT
+    web_search_policy: str = "fallback"
+    ddgs_search: str = "on"
 
     def __post_init__(self):
         if self.profile not in {"lite", "full"}:
@@ -79,6 +89,29 @@ class Settings:
                 or not math.isfinite(self.decisions_timeout_seconds)
                 or not 0.5 <= float(self.decisions_timeout_seconds) <= 30.0):
             raise ValueError("CRAWLER_DECISIONS_TIMEOUT must be a finite number from 0.5 to 30.0.")
+        for field_name, env_name in (
+            ("openai_web_search", "CRAWLER_OPENAI_WEB_SEARCH"),
+            ("ddgs_search", "CRAWLER_DDGS_SEARCH"),
+        ):
+            mode = getattr(self, field_name)
+            if type(mode) is bool:
+                object.__setattr__(self, field_name, "on" if mode else "off")
+            elif not isinstance(mode, str) or mode not in {"on", "off"}:
+                raise ValueError(f"{env_name} must be on or off.")
+        if not isinstance(self.web_search_policy, str) or self.web_search_policy not in {"fallback", "parallel"}:
+            raise ValueError("CRAWLER_WEB_SEARCH_POLICY must be fallback or parallel.")
+        if (not isinstance(self.openai_web_search_model, str)
+                or not 1 <= len(self.openai_web_search_model) <= 64
+                or not all(33 <= ord(char) <= 126 for char in self.openai_web_search_model)):
+            raise ValueError(
+                "CRAWLER_OPENAI_WEB_SEARCH_MODEL must contain 1..64 printable ASCII characters without spaces."
+            )
+        if (type(self.openai_web_search_daily_cap) is not int
+                or not 1 <= self.openai_web_search_daily_cap <= 10000):
+            raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_DAILY_CAP must be an integer from 1 to 10000.")
+        timeout = self.openai_web_search_timeout_seconds
+        if (type(timeout) is bool or not isinstance(timeout, (int, float)) or not 0.5 <= timeout <= 25.0):
+            raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT must be a finite number from 0.5 to 25.0.")
 
     @staticmethod
     def _validate_decisions_base_url(value: str) -> None:
@@ -119,6 +152,10 @@ class Settings:
     def decisions_api_active(self) -> bool:
         return bool(self.decisions_api in {"auto", "on"} and self.openai_api_key)
 
+    @property
+    def openai_web_search_active(self) -> bool:
+        return bool(self.openai_web_search == "on" and self.openai_api_key)
+
     @staticmethod
     def _decisions_mode_from_env(raw: str) -> str:
         value = raw.strip().lower()
@@ -146,6 +183,28 @@ class Settings:
         if not math.isfinite(value) or not 0.5 <= value <= 30.0:
             raise ValueError("CRAWLER_DECISIONS_TIMEOUT must be a finite number from 0.5 to 30.0.")
         return value
+
+    @staticmethod
+    def _web_search_daily_cap_from_env(raw: str) -> int:
+        raw = raw.strip()
+        if not raw:
+            return DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP
+        if raw.isascii() and raw.isdecimal():
+            # Keep very long values within the interpreter's integer parsing limit.
+            digits = raw.lstrip("0")
+            if 1 <= len(digits) <= 5:
+                return int(digits)
+        raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_DAILY_CAP must be an integer from 1 to 10000.")
+
+    @staticmethod
+    def _web_search_timeout_from_env(raw: str) -> float:
+        raw = raw.strip()
+        if not raw:
+            return DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT
+        try:
+            return float(raw)
+        except ValueError:
+            raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT must be a finite number from 0.5 to 25.0.") from None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -178,6 +237,18 @@ class Settings:
                 os.getenv("CRAWLER_DECISIONS_BASE_URL", "").strip().rstrip("/") or DEFAULT_DECISIONS_BASE_URL
             ),
             decisions_timeout_seconds=cls._decisions_timeout_from_env(os.getenv("CRAWLER_DECISIONS_TIMEOUT", "")),
+            openai_web_search=os.getenv("CRAWLER_OPENAI_WEB_SEARCH", "").strip() or "off",
+            openai_web_search_model=(
+                os.getenv("CRAWLER_OPENAI_WEB_SEARCH_MODEL", "").strip() or DEFAULT_OPENAI_WEB_SEARCH_MODEL
+            ),
+            openai_web_search_daily_cap=cls._web_search_daily_cap_from_env(
+                os.getenv("CRAWLER_OPENAI_WEB_SEARCH_DAILY_CAP", "")
+            ),
+            openai_web_search_timeout_seconds=cls._web_search_timeout_from_env(
+                os.getenv("CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT", "")
+            ),
+            web_search_policy=os.getenv("CRAWLER_WEB_SEARCH_POLICY", "").strip() or "fallback",
+            ddgs_search=os.getenv("CRAWLER_DDGS_SEARCH", "").strip() or "on",
         )
 
     @staticmethod

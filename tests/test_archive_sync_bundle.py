@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from local_crawler import archive_bundle as core
 from local_crawler import archive_sync_bundle as sync
 from local_crawler.originals import OriginalStore
-from test_archive_bundle import _raw_rows, _zip_bytes, sample as _sample
+from test_archive_bundle import _original_files, _raw_rows, _zip_bytes, sample as _sample
 
 sample = _sample
 
@@ -61,10 +61,10 @@ def test_exact_roundtrip_database_fts_news_raw_payload_and_captures(sample, tmp_
     restored = tmp_path / "restored"
     _restore(result, sample, restored)
     assert _raw_rows(restored / "archive.db") == before == _raw_rows(sample[0])
-    original_files = {path.relative_to(sample[0].parent): path.read_bytes()
-                      for path in (sample[0].parent / "originals").rglob("*") if path.is_file()}
-    assert len([name for name in original_files if ".capture-" in str(name)]) == 3
-    assert all((restored / name).read_bytes() == value for name, value in original_files.items())
+    original_files = _original_files(sample[0].parent)
+    assert len(original_files) == 7
+    assert sum(".capture-" in name for name in original_files) == 3
+    assert _original_files(restored) == original_files
     assert result["manifest"]["database_file"] == core._hash_file(
         restored / "archive.db", core._Budget(None, None, 60, 0))
     assert not list(sample[1].iterdir())
@@ -203,8 +203,9 @@ def test_cache_copy_no_hardlinks_and_no_pack_download_required(sample, tmp_path)
     first = _build(sample, tmp_path)
     destination = tmp_path / "restored"
     _restore(first, sample, destination, packs={}, cached_roots=(sample[0].parent,))
+    assert _original_files(destination) == _original_files(sample[0].parent)
     for name in first["manifest"]["files"]:
-        original, restored = sample[0].parent / name, destination / name
+        original, restored = core._fs(sample[0].parent / name), core._fs(destination / name)
         assert restored.read_bytes() == original.read_bytes()
         assert restored.stat().st_ino != original.stat().st_ino
         assert restored.stat().st_nlink == original.stat().st_nlink == 1
@@ -273,6 +274,7 @@ def test_windows_long_database_capture_and_scratch_paths(sample, tmp_path):
     captures = [destination / name for name in first["manifest"]["files"] if ".capture-" in name]
     assert any(len(str(path)) > 260 for path in captures)
     assert all(core._fs(path).is_file() for path in captures)
+    assert _original_files(destination) == _original_files(sample[0].parent)
 
 
 def test_small_pack_cap_splits_objects_with_ciphertext_cap(sample, tmp_path, monkeypatch):

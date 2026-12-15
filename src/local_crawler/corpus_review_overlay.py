@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from copy import deepcopy
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -26,6 +27,57 @@ def _canonical_json_sha256(value):
         return None
 
 
+def _same_capture(page, decision, raw_sha256):
+    """A parsed page can lack raw metadata, but supplied identities must agree."""
+    original = page.get("original")
+    archived_hash = original.get("sha256") if isinstance(original, dict) else None
+    hashes = (raw_sha256, page.get("raw_sha256"), archived_hash)
+    return (
+        page.get("capture_id") is None or page["capture_id"] == decision.get("capture_id")
+    ) and all(h == decision.get("raw_sha256") for h in hashes if h is not None)
+
+
+def _merge_reviews(quality, field, matched, aliases, *, conflicts=(), retired=()):
+    """Merge exact saved records with the current decisions or resolution history.
+
+    Both complete JSON hashes are pinned by the packaged registry. Preserve
+    unrelated entries, their order and any additional reviewer metadata.
+    Copy public records so edits to the returned page cannot change the cache.
+    """
+    links = aliases.get(field) if isinstance(aliases, dict) else None
+    pairs = [(_canonical_json_sha256(item), item) for item in matched]
+    current = {key: item for key, item in pairs if key is not None}
+    legacy = {}
+    if isinstance(links, dict):
+        for key in current:
+            old = links.get(key)
+            if isinstance(old, str) and _SHA256.fullmatch(old) and old not in current:
+                legacy[old] = key if old not in legacy else None  # Ignore ambiguous links.
+
+    result, seen, obsolete = [], set(), set()
+    for item in quality.get(field, []):
+        digest = _canonical_json_sha256(item)
+        key = legacy.get(digest, digest)
+        if key not in current:
+            result.append(item)
+            continue
+        if key in conflicts:
+            # A conflicting capture cannot authorize replacement or retirement.
+            # Its existing warning still represents this literal-body finding.
+            result.append(item)
+        elif key in retired:
+            obsolete.add(current[key]["reason"])
+        elif key not in seen:
+            result.append(deepcopy(current[key]))
+        seen.add(key)
+    for key, item in pairs:
+        if key not in seen and key not in retired:
+            result.append(deepcopy(item))
+            if key is not None:
+                seen.add(key)
+    return result, obsolete
+
+
 def _resolved_annotations(page, matches, resolutions, raw_sha256):
     if not resolutions or not isinstance(page.get("tables"), list):
         return []
@@ -35,23 +87,23 @@ def _resolved_annotations(page, matches, resolutions, raw_sha256):
     tables_sha256 = _canonical_json_sha256(page["tables"])
     if tables_sha256 is None:
         return []
-    capture_id = page.get("capture_id")
-    raw_hashes = [digest for digest in (raw_sha256, page.get("raw_sha256")) if digest is not None]
     resolved = []
     for annotation in annotations:
+        if not _same_capture(page, annotation, raw_sha256):
+            continue
         annotation_sha256 = _canonical_json_sha256(annotation)
         if annotation_sha256 is None:
             continue
         for resolution in resolutions:
-            if (resolution.get("field") == "tables"
-                    and resolution.get("field_sha256") == tables_sha256
-                    and resolution.get("annotation_sha256") == annotation_sha256
-                    and resolution.get("capture_id") == annotation["capture_id"]
-                    and (capture_id is None or capture_id == annotation["capture_id"])
-                    and resolution.get("source_url") == annotation["evidence"]["source_url"]
-                    and resolution.get("markdown_sha256") == annotation["markdown_sha256"]
-                    and resolution.get("raw_sha256") == annotation["raw_sha256"]
-                    and all(digest == annotation["raw_sha256"] for digest in raw_hashes)):
+            if (
+                resolution.get("field") == "tables"
+                and resolution.get("field_sha256") == tables_sha256
+                and resolution.get("annotation_sha256") == annotation_sha256
+                and resolution.get("capture_id") == annotation["capture_id"]
+                and resolution.get("source_url") == annotation["evidence"]["source_url"]
+                and resolution.get("markdown_sha256") == annotation["markdown_sha256"]
+                and resolution.get("raw_sha256") == annotation["raw_sha256"]
+            ):
                 resolved.append({"annotation": annotation, "resolution": resolution})
                 break
     return resolved
@@ -84,22 +136,31 @@ def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page
     An exact repaired table snapshot can resolve a specific annotation; body
     holds and quality safeguards remain in force.
     """
-    urls = {url for url in (page.get("url"), page.get("final_url")) if isinstance(url, str) and url}
+    urls = dict.fromkeys(
+        url for url in (page.get("url"), page.get("final_url")) if isinstance(url, str) and url
+    )
     if not urls:
         return page
     if decisions_by_url is not None:
-        pool = [d for url in urls for d in decisions_by_url.get(url, ())]
-        if not pool:
+        groups = [decisions_by_url[url] for url in urls if url in decisions_by_url]
+        if not groups:
             return page
-        candidates = [d for d in pool
-                      if (not d.get("require_page_sha256") or d.get("page_sha256") == page_sha256)
-                      and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)]
+    # If both redirect endpoints have decisions, preserve their registry order.
+    if decisions_by_url is not None and len(groups) == 1:
+        pool = groups[0]
     else:
-        candidates = [d for d in evidence.get("decisions", [])
-                      if _is_runtime_extraction_decision(d)
-                      and (not d.get("require_page_sha256") or d.get("page_sha256") == page_sha256)
-                      and d["evidence"].get("source_url") in urls
-                      and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)]
+        pool = (
+            d for d in evidence.get("decisions", [])
+            if _is_runtime_extraction_decision(d) and d["evidence"].get("source_url") in urls
+        )
+    candidates = [
+        d for d in pool
+        if (
+            not d.get("require_page_sha256")
+            or (page_sha256 is not None and d.get("page_sha256") == page_sha256)
+        )
+        and (raw_sha256 is None or d["raw_sha256"] == raw_sha256)
+    ]
     text = page.get("markdown")
     if not candidates or not isinstance(text, str):
         return page
@@ -108,23 +169,32 @@ def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page
     if not matches:
         return page
     quality = dict(page.get("quality") or {})
-    findings = list(quality.get("reviewed_extraction_findings", []))
+    aliases = evidence.get("legacy_review_sha256")
     warnings = list(page.get("warnings") or [])
-    resolved = _resolved_annotations(page, matches, evidence.get("annotation_resolutions", []), raw_sha256)
+    resolved = _resolved_annotations(
+        page, matches, evidence.get("annotation_resolutions", []), raw_sha256
+    )
+    retired = {entry["resolution"]["annotation_sha256"] for entry in resolved}
+    conflicts = {
+        _canonical_json_sha256(d) for d in matches if not _same_capture(page, d, raw_sha256)
+    }
+    findings, obsolete_warnings = _merge_reviews(
+        quality,
+        "reviewed_extraction_findings",
+        matches,
+        aliases,
+        conflicts=conflicts,
+        retired=retired,
+    )
     if resolved:
-        history = list(quality.get("resolved_extraction_findings", []))
-        retired = [entry["annotation"] for entry in resolved]
-        obsolete_warnings = {d["reason"] for d in findings if d in retired}
-        findings = [d for d in findings if d not in retired]
-        matches = [d for d in matches if d not in retired]
-        active_reasons = {d["reason"] for d in [*findings, *matches]}
-        obsolete_warnings -= active_reasons
+        history, _ = _merge_reviews(quality, "resolved_extraction_findings", resolved, aliases)
+        matches = [d for d in matches if _canonical_json_sha256(d) not in retired]
+        for finding in findings:
+            if isinstance(finding, dict) and isinstance(finding.get("reason"), str):
+                obsolete_warnings.discard(finding["reason"])
         warnings = [warning for warning in warnings if warning not in obsolete_warnings]
-        history.extend(entry for entry in resolved if entry not in history)
         quality["resolved_extraction_findings"] = history
     for finding in matches:
-        if finding not in findings:
-            findings.append(finding)
         if finding["reason"] not in warnings:
             warnings.append(finding["reason"])
     quality["reviewed_extraction_findings"] = findings

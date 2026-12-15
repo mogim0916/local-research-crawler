@@ -46,8 +46,10 @@ jobs:
         run: python -m ruff check src tests
       - name: Run tests
         run: python -m pytest -q
-      - name: Check coordinator SQL and activation UI logic
-        run: node --test services/pc-lock-coordinator/core.test.mjs services/pc-lock-coordinator/archive.test.mjs tests/desktop-transfer.test.cjs
+      - name: Check coordinator SQL and desktop UI logic
+        run: >-
+          node --test services/pc-lock-coordinator/core.test.mjs services/pc-lock-coordinator/archive.test.mjs
+          tests/desktop-transfer.test.cjs tests/desktop-archive.test.cjs tests/desktop-read-attempts.test.cjs
       - name: Smoke STDIO and authenticated HTTP transports
         run: python scripts/smoke_transports.py
       - name: Smoke isolated desktop lifecycle

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter, defaultdict
+from contextlib import closing, nullcontext
 import contextvars
 import copy
 from datetime import datetime, timezone
@@ -38,6 +39,10 @@ MOCK_PROVIDERS: contextvars.ContextVar[dict[str, list[dict]] | None] = contextva
 )
 SECONDARY_ENGINES = frozenset(("met", "loc", "internetarchive"))
 PROXY_ENV_KEYS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+SECTION_PRESENCE = (
+    ("relevant_doc_condition_section_presence", "relevant_in_sections", "section_recall", "relevant_total"),
+    ("irrelevant_doc_condition_section_presence", "irrelevant_in_sections", "off_sense_intrusion_rate", "irrelevant_total"),
+)
 
 
 def sha256_bytes(raw: bytes) -> str:
@@ -60,6 +65,7 @@ def write_json_atomic(path: Path, payload: dict) -> None:
 
 
 def url_key(url: str) -> tuple:
+    """Fixture routing key. Score URL identity is defined separately by the product."""
     parts = urlsplit(url)
     return (
         parts.scheme.lower(),
@@ -67,6 +73,29 @@ def url_key(url: str) -> tuple:
         unquote(parts.path),
         tuple(sorted(parse_qsl(parts.query, keep_blank_values=True))),
     )
+
+
+def validate_fixture_urls(candidates: list[dict], *, case_id: str = "<fixtures>") -> None:
+    from local_crawler.network import CrawlerNetworkError, normalize_url
+
+    normalized: dict[str, int] = {}
+    historical: dict[tuple, int] = {}
+    for index, candidate in enumerate(candidates, start=1):
+        url = candidate.get("url")
+        if not isinstance(url, str):
+            raise ValueError(f"{case_id}: invalid fixture URL at candidate {index}")
+        try:
+            key = normalize_url(url)
+        except CrawlerNetworkError:
+            # Avoid reproducing a malformed URL that may contain credentials.
+            raise ValueError(f"{case_id}: invalid fixture URL at candidate {index}") from None
+        legacy_key = url_key(url)
+        for routes, route_key, name in (
+            (normalized, key, "normalized URL"), (historical, legacy_key, "legacy url_key routing"),
+        ):
+            previous = routes.setdefault(route_key, index)
+            if previous != index:
+                raise ValueError(f"{case_id}: {name} collision between candidates {previous} and {index}")
 
 
 def source_identity(pkg_dir: Path) -> dict:
@@ -206,12 +235,13 @@ def build_html_fixture(candidate: dict) -> str:
 
 
 class FixtureFetcher:
-    def __init__(self, candidates: list[dict]) -> None:
+    def __init__(self, candidates: list[dict], *, case_id: str = "<fixtures>") -> None:
         from local_crawler.network import FetchResult
 
         self._fetch_result_cls = FetchResult
         self.routes: dict[tuple, tuple[bytes, str, str]] = {}
         self.calls: list[str] = []
+        validate_fixture_urls(candidates, case_id=case_id)
         for item in candidates:
             url = item["url"]
             if "json_record" in item:
@@ -273,11 +303,11 @@ def empty_bucket() -> dict:
 
 def finalize_bucket(bucket: dict) -> dict:
     out = dict(bucket)
-    rel_total = out["relevant_total"]
-    irr_total = out["irrelevant_total"]
+    for name, count_key, rate_key, total_key in SECTION_PRESENCE:
+        out[name] = out[count_key]
+        total = out[total_key]
+        out[rate_key] = out[f"{name}_rate"] = round(out[count_key] / total, 4) if total else 0.0
     mp_total = out["multi_provider_queries"]
-    out["section_recall"] = round(out["relevant_in_sections"] / rel_total, 4) if rel_total else 0.0
-    out["off_sense_intrusion_rate"] = round(out["irrelevant_in_sections"] / irr_total, 4) if irr_total else 0.0
     out["multi_provider_secondary_read_rate"] = (
         round(out["multi_provider_secondary_read"] / mp_total, 4) if mp_total else None
     )
@@ -299,16 +329,21 @@ async def evaluate_case(
     openai_api_key: str = "",
     decisions_base_url: str = "https://api.openai.com/v1",
     decision_transport=None,
+    keep_case_dirs: Path | None = None,
+    emit_sections: bool = False,
 ) -> dict:
     from local_crawler.config import Settings
     from local_crawler.service import CrawlerService
 
     candidates = query_spec["candidates"]
-    fetcher = FixtureFetcher(candidates)
+    fetcher = FixtureFetcher(candidates, case_id=query_spec["id"])
     captures: list[dict] = []
-    token = CAPTURES.set(captures)
-
-    with tempfile.TemporaryDirectory(prefix="lrc-scale-") as tmp_dir:
+    if keep_case_dirs is None:
+        case_dir = tempfile.TemporaryDirectory(prefix="lrc-scale-")
+    else:
+        keep_case_dirs.mkdir(parents=True, exist_ok=True)
+        case_dir = nullcontext(tempfile.mkdtemp(prefix="lrc-scale-", dir=keep_case_dirs))
+    with case_dir as tmp_dir:
         folder = Path(tmp_dir)
         settings_kwargs: dict = {
             "db_path": folder / "isolated.db",
@@ -379,6 +414,7 @@ async def evaluate_case(
 
         service.discovery.search = web_search
         prov_token = MOCK_PROVIDERS.set({"met": met_rows, "loc": loc_rows, "internetarchive": ia_rows})
+        token = CAPTURES.set(captures)
 
         try:
             kwargs = {
@@ -390,29 +426,96 @@ async def evaluate_case(
                 if opt in call_args:
                     kwargs[opt] = call_args[opt]
             result = await service.research_web(query_spec["query"], **kwargs)
-            with sqlite3.connect(service.settings.db_path) as conn:
+            with closing(sqlite3.connect(service.settings.db_path)) as conn:
                 archived_urls = {row[0] for row in conn.execute("SELECT url FROM archive_pages").fetchall()}
         finally:
             MOCK_PROVIDERS.reset(prov_token)
             CAPTURES.reset(token)
             await service.aclose()
+            if keep_case_dirs is not None:
+                write_json_atomic(folder / "captures.json", {
+                    "id": query_spec["id"], "condition": condition, "pages": captures,
+                })
 
-    captured_by_url_sha = {
-        (page["url"], sha256_text(page["markdown"])): page for page in captures
-    }
-    captured_by_url = {page["url"]: page for page in captures}
+    from local_crawler.network import normalize_url
 
     sections = result.get("sections", [])
     excerpts = result.get("unverified_excerpts", [])
     pages = result.get("pages", [])
+    score_args = (candidates, condition, call_args, captures, sections, excerpts, pages, archived_urls)
+    legacy_exact = finalize_bucket(score_case(*score_args, url_identity=lambda url: url))
+    normalized = finalize_bucket(score_case(*score_args, url_identity=normalize_url))
 
-    section_urls = {row["url"] for row in sections}
-    excerpt_urls = {row["url"] for row in excerpts}
-    read_urls = {row["url"] for row in pages}
+    observed_urls = {
+        "section_urls": sorted({row["url"] for row in sections}),
+        "unverified_excerpt_urls": sorted({row["url"] for row in excerpts}),
+        "read_urls": sorted({row["url"] for row in pages}),
+        "archived_urls": sorted(archived_urls),
+    }
+    out_case = {
+        "id": query_spec["id"],
+        "genre": query_spec["genre"],
+        "stratum": query_spec["stratum"],
+        "condition": condition,
+        "query": query_spec["query"],
+        "status": result.get("status"),
+        "metrics": normalized,
+        "legacy_exact": legacy_exact,
+        "normalized": normalized,
+        **observed_urls,
+    }
+    differences = []
+    for field, urls in observed_urls.items():
+        norm_urls = {normalize_url(url): url for url in urls}
+        for candidate in candidates:
+            expected = candidate["url"]
+            key = normalize_url(expected)
+            if expected not in urls and key in norm_urls:
+                differences.append({
+                    "id": query_spec["id"],
+                    "condition": condition,
+                    "field": field,
+                    "expected_url": expected,
+                    "observed_url": norm_urls[key],
+                    "normalized_url": key,
+                })
+    if differences:
+        out_case["url_identity_differences"] = differences
+    if "decision_api" in result:
+        out_case["decision_api"] = result["decision_api"]
+    if keep_case_dirs is not None:
+        out_case["case_dir"] = str(folder.resolve())
+    if emit_sections:
+        out_case["section_observations"] = [
+            {
+                "url": item["url"],
+                "char_range": item["char_range"],
+                "content_sha256": item["content_sha256"],
+                "text_sha256": sha256_text(item["text"]),
+                "heading_path": item.get("heading_path", []),
+                "level": item.get("intent_alignment", {}).get("level"),
+                "decision_probability": item.get("intent_alignment", {}).get("decision_probability"),
+            }
+            for item in sections
+        ]
+    return out_case
+
+
+def score_case(candidates, condition, call_args, captures, sections, excerpts, pages, archived_urls, *, url_identity):
+    captured_by_url_sha = {
+        (url_identity(page["url"]), sha256_text(page["markdown"])): page for page in captures
+    }
+    captured_by_url = {url_identity(page["url"]): page for page in captures}
+
+    section_urls = {url_identity(row["url"]) for row in sections}
+    excerpt_urls = {url_identity(row["url"]) for row in excerpts}
+    read_urls = {url_identity(row["url"]) for row in pages}
+
+    archived_urls = set(map(url_identity, archived_urls))
 
     offset_sha_errors = 0
     for item in [*sections, *excerpts]:
-        url = item.get("url")
+        url = url_identity(item["url"])
         c_sha = item.get("content_sha256")
         page = captured_by_url_sha.get((url, c_sha)) or captured_by_url.get(url)
         start, end = item.get("char_range", [-1, -1])
@@ -429,21 +532,21 @@ async def evaluate_case(
 
     archive_truthfulness_errors = 0
     for page in pages:
-        if bool(page.get("archive_saved")) != (page.get("url") in archived_urls):
+        if bool(page.get("archive_saved")) != (url_identity(page["url"]) in archived_urls):
             archive_truthfulness_errors += 1
     for item in [*sections, *excerpts]:
-        if bool(item.get("archive_saved")) != (item.get("url") in archived_urls):
+        if bool(item.get("archive_saved")) != (url_identity(item["url"]) in archived_urls):
             archive_truthfulness_errors += 1
 
     hard_constraint_leak_errors = 0
     for cand in candidates:
-        if hard_constraint_for(cand, condition) and cand["url"] in (section_urls | excerpt_urls):
+        if hard_constraint_for(cand, condition) and url_identity(cand["url"]) in (section_urls | excerpt_urls):
             hard_constraint_leak_errors += 1
 
     sources_requested = call_args.get("sources", ["web"])
     is_multi_provider = len(set(sources_requested)) > 1
     secondary_urls = {
-        cand["url"] for cand in candidates if cand.get("source_engine", "web") in SECONDARY_ENGINES
+        url_identity(cand["url"]) for cand in candidates if cand.get("source_engine", "web") in SECONDARY_ENGINES
     }
     secondary_read = int(is_multi_provider and bool(read_urls & secondary_urls))
 
@@ -451,18 +554,18 @@ async def evaluate_case(
     irrelevant_docs = [c for c in candidates if c["label"] == "irrelevant"]
     ambiguous_docs = [c for c in candidates if c["label"] == "ambiguous"]
 
-    rel_in_sec = sum(c["url"] in section_urls for c in relevant_docs)
-    rel_in_unv_only = sum(c["url"] not in section_urls and c["url"] in excerpt_urls for c in relevant_docs)
-    rel_read = sum(c["url"] in read_urls for c in relevant_docs)
+    rel_in_sec = sum(url_identity(c["url"]) in section_urls for c in relevant_docs)
+    rel_in_unv_only = sum(url_identity(c["url"]) not in section_urls and url_identity(c["url"]) in excerpt_urls for c in relevant_docs)
+    rel_read = sum(url_identity(c["url"]) in read_urls for c in relevant_docs)
 
-    irr_in_sec = sum(c["url"] in section_urls for c in irrelevant_docs)
-    irr_in_unv = sum(c["url"] not in section_urls and c["url"] in excerpt_urls for c in irrelevant_docs)
-    irr_archived = sum(c["url"] in archived_urls for c in irrelevant_docs)
+    irr_in_sec = sum(url_identity(c["url"]) in section_urls for c in irrelevant_docs)
+    irr_in_unv = sum(url_identity(c["url"]) not in section_urls and url_identity(c["url"]) in excerpt_urls for c in irrelevant_docs)
+    irr_archived = sum(url_identity(c["url"]) in archived_urls for c in irrelevant_docs)
 
-    amb_in_sec = sum(c["url"] in section_urls for c in ambiguous_docs)
-    amb_archived = sum(c["url"] in archived_urls for c in ambiguous_docs)
+    amb_in_sec = sum(url_identity(c["url"]) in section_urls for c in ambiguous_docs)
+    amb_archived = sum(url_identity(c["url"]) in archived_urls for c in ambiguous_docs)
 
-    metrics = {
+    return {
         "queries_evaluated": 1,
         "docs_total": len(candidates),
         "relevant_total": len(relevant_docs),
@@ -483,23 +586,6 @@ async def evaluate_case(
         "archive_truthfulness_errors": archive_truthfulness_errors,
         "hard_constraint_leak_errors": hard_constraint_leak_errors,
     }
-    out_case = {
-        "id": query_spec["id"],
-        "genre": query_spec["genre"],
-        "stratum": query_spec["stratum"],
-        "condition": condition,
-        "query": query_spec["query"],
-        "status": result.get("status"),
-        "metrics": metrics,
-        "section_urls": sorted(section_urls),
-        "unverified_excerpt_urls": sorted(excerpt_urls),
-        "read_urls": sorted(read_urls),
-        "archived_urls": sorted(archived_urls),
-    }
-    if "decision_api" in result:
-        out_case["decision_api"] = result["decision_api"]
-    return out_case
-
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
     if not sorted_vals:
@@ -515,6 +601,30 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return round(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac, 2)
 
 
+def summarize_scores(cases: list[dict], mode: str) -> dict:
+    overall = empty_bucket()
+    groups = {field: defaultdict(empty_bucket) for field in ("condition", "genre", "stratum")}
+    by_condition_genre = defaultdict(lambda: defaultdict(empty_bucket))
+    by_condition_stratum = defaultdict(lambda: defaultdict(empty_bucket))
+    for case in cases:
+        score = case[mode]
+        accumulate(overall, score)
+        for field, buckets in groups.items():
+            accumulate(buckets[case[field]], score)
+        accumulate(by_condition_genre[case["condition"]][case["genre"]], score)
+        accumulate(by_condition_stratum[case["condition"]][case["stratum"]], score)
+
+    def finalize_groups(buckets):
+        return {key: finalize_bucket(bucket) for key, bucket in sorted(buckets.items())}
+
+    return {
+        "overall": finalize_bucket(overall),
+        **{f"by_{field}": finalize_groups(buckets) for field, buckets in groups.items()},
+        "by_condition_genre": {cond: finalize_groups(b) for cond, b in sorted(by_condition_genre.items())},
+        "by_condition_stratum": {cond: finalize_groups(b) for cond, b in sorted(by_condition_stratum.items())},
+    }
+
+
 async def run_evaluation(
     *,
     spec_path: Path = DEFAULT_SPEC,
@@ -526,6 +636,8 @@ async def run_evaluation(
     concurrency: int = 4,
     max_cost_usd: float = 2.0,
     decision_transport=None,
+    keep_case_dirs: Path | None = None,
+    emit_sections: bool = False,
 ) -> dict:
     if not 1 <= concurrency <= 8:
         raise ValueError("concurrency must be between 1 and 8.")
@@ -544,6 +656,13 @@ async def run_evaluation(
     import local_crawler
     from local_crawler.devdocs import DevDocs
 
+    spec_bytes = spec_path.read_bytes()
+    spec = json.loads(spec_bytes.decode("utf-8-sig"))
+    spec_sha = sha256_bytes(spec_bytes)
+    queries = spec["queries"]
+    for query in queries:
+        validate_fixture_urls(query["candidates"], case_id=query["id"])
+
     openai_api_key = ""
     decisions_base_url = "https://api.openai.com/v1"
     if decisions_api:
@@ -560,10 +679,6 @@ async def run_evaluation(
 
     pkg_dir = Path(local_crawler.__file__).resolve().parent
     src_id = source_identity(pkg_dir)
-    spec = read_json(spec_path)
-    spec_sha = sha256_bytes(spec_path.read_bytes())
-
-    queries = spec["queries"]
     if genre:
         queries = [q for q in queries if q["genre"] == genre]
     if stratum:
@@ -597,12 +712,6 @@ async def run_evaluation(
         rows = (MOCK_PROVIDERS.get() or {}).get("internetarchive", [])
         return {"status": "ok", "results": copy.deepcopy(rows)}
 
-    overall = empty_bucket()
-    by_condition: dict[str, dict] = defaultdict(empty_bucket)
-    by_genre: dict[str, dict] = defaultdict(empty_bucket)
-    by_stratum: dict[str, dict] = defaultdict(empty_bucket)
-    by_condition_genre: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(empty_bucket))
-    by_condition_stratum: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(empty_bucket))
     case_records: list[dict] = []
 
     allowed_hosts: set[str] | None = None
@@ -631,7 +740,8 @@ async def run_evaluation(
         with NetworkGuard(allowed_hosts=allowed_hosts) as guard:
             if not decisions_api:
                 for q, cond, call_args in eval_tasks_spec:
-                    case = await evaluate_case(q, cond, call_args)
+                    case = await evaluate_case(q, cond, call_args, keep_case_dirs=keep_case_dirs,
+                                               emit_sections=emit_sections)
                     case_records.append(case)
             else:
                 sem = asyncio.Semaphore(concurrency)
@@ -651,6 +761,8 @@ async def run_evaluation(
                             openai_api_key=openai_api_key,
                             decisions_base_url=decisions_base_url,
                             decision_transport=decision_transport,
+                            keep_case_dirs=keep_case_dirs,
+                            emit_sections=emit_sections,
                         )
                         ordered_results[idx] = case
                         dtrace = case.get("decision_api") or {}
@@ -658,10 +770,17 @@ async def run_evaluation(
                         if total_cost_usd >= max_cost_usd:
                             cost_breaker_tripped = True
 
-                await asyncio.gather(*(
-                    run_one(idx, q, cond, call_args)
+                tasks = [
+                    asyncio.create_task(run_one(idx, q, cond, call_args))
                     for idx, (q, cond, call_args) in enumerate(eval_tasks_spec)
-                ))
+                ]
+                try:
+                    await asyncio.gather(*tasks)
+                except BaseException:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
                 case_records = [row for row in ordered_results if row is not None]
     finally:
         DevDocs._page = original_page
@@ -669,15 +788,8 @@ async def run_evaluation(
         LibraryOfCongress.search = original_loc
         InternetArchive.search = original_ia
 
-    for case in case_records:
-        m = case["metrics"]
-        accumulate(overall, m)
-        accumulate(by_condition[case["condition"]], m)
-        accumulate(by_genre[case["genre"]], m)
-        accumulate(by_stratum[case["stratum"]], m)
-        accumulate(by_condition_genre[case["condition"]][case["genre"]], m)
-        accumulate(by_condition_stratum[case["condition"]][case["stratum"]], m)
-
+    normalized = summarize_scores(case_records, "normalized")
+    overall = normalized["overall"]
     network_attempts = len(guard.attempts)
     invariants = {
         "network_attempts": network_attempts,
@@ -705,17 +817,23 @@ async def run_evaluation(
         "source_bundle_sha256": src_id["bundle_sha256"],
         "filters": {"genre": genre, "stratum": stratum},
         "invariants": invariants,
-        "overall": finalize_bucket(overall),
-        "by_condition": {k: finalize_bucket(v) for k, v in sorted(by_condition.items())},
-        "by_genre": {k: finalize_bucket(v) for k, v in sorted(by_genre.items())},
-        "by_stratum": {k: finalize_bucket(v) for k, v in sorted(by_stratum.items())},
-        "by_condition_genre": {
-            cond: {g: finalize_bucket(b) for g, b in sorted(groups.items())}
-            for cond, groups in sorted(by_condition_genre.items())
-        },
-        "by_condition_stratum": {
-            cond: {s: finalize_bucket(b) for s, b in sorted(groups.items())}
-            for cond, groups in sorted(by_condition_stratum.items())
+        **normalized,
+        "legacy_exact": summarize_scores(case_records, "legacy_exact"),
+        "normalized": normalized,
+        "url_identity_differences": [row for case in case_records for row in case.get("url_identity_differences", [])],
+        "metric_definitions": {
+            "unit": "One labeled fixture document URL per evaluation condition.",
+            "relevant_doc_condition_section_presence": "Relevant document-condition URLs with at least one section.",
+            "relevant_doc_condition_section_presence_rate": "Relevant URLs with a section divided by relevant URLs.",
+            "irrelevant_doc_condition_section_presence": "Irrelevant document-condition URLs with at least one section.",
+            "irrelevant_doc_condition_section_presence_rate": "Irrelevant URLs with a section divided by irrelevant URLs.",
+            "scope": "Document presence only. Does not score passage relevance, citation correctness, or precision.",
+            "url_identity": "normalized uses product normalize_url; legacy_exact uses raw string equality.",
+            "compatibility_aliases": {
+                alias: canonical
+                for name, count, rate, _ in SECTION_PRESENCE
+                for alias, canonical in ((count, name), (rate, f"{name}_rate"))
+            },
         },
         "cases": case_records,
     }
@@ -759,9 +877,10 @@ def _print_summary(report: dict, *, quiet: bool = False) -> None:
     print(
         f"[{report['benchmark']}] source={report['source_bundle_sha256'][:12]} "
         f"cases={ov['queries_evaluated']} docs={ov['docs_total']} "
-        f"section_recall={ov['relevant_in_sections']}/{ov['relevant_total']} ({ov['section_recall']:.3f}) "
+        f"relevant_doc_with_section={ov['relevant_in_sections']}/{ov['relevant_total']} ({ov['section_recall']:.3f}) "
         f"unverified_only_rel={ov['relevant_in_unverified_only']} "
-        f"off_sense_intrusion={ov['irrelevant_in_sections']}/{ov['irrelevant_total']} ({ov['off_sense_intrusion_rate']:.3f}) "
+        f"irrelevant_doc_with_section={ov['irrelevant_in_sections']}/{ov['irrelevant_total']} "
+        f"({ov['off_sense_intrusion_rate']:.3f}) "
         f"irr_archived={ov['irrelevant_auto_archived']} "
         f"mp_secondary={ov['multi_provider_secondary_read']}/{ov['multi_provider_queries']}"
     )
@@ -774,27 +893,27 @@ def _print_summary(report: dict, *, quiet: bool = False) -> None:
     for cond, b in report["by_condition"].items():
         print(
             f"  {cond:10s} cases={b['queries_evaluated']:2d} "
-            f"recall={b['relevant_in_sections']:3d}/{b['relevant_total']:3d} ({b['section_recall']:.3f}) "
+            f"rel_doc_sec={b['relevant_in_sections']:3d}/{b['relevant_total']:3d} ({b['section_recall']:.3f}) "
             f"unv_rel={b['relevant_in_unverified_only']:2d} "
-            f"intrusion={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:3d} ({b['off_sense_intrusion_rate']:.3f}) "
+            f"irr_doc_sec={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:3d} ({b['off_sense_intrusion_rate']:.3f}) "
             f"irr_arch={b['irrelevant_auto_archived']:2d}"
         )
     print("\nBy Stratum (combined):")
     for stratum, b in report["by_stratum"].items():
         print(
             f"  {stratum:34s} cases={b['queries_evaluated']:2d} "
-            f"recall={b['relevant_in_sections']:2d}/{b['relevant_total']:2d} ({b['section_recall']:.3f}) "
+            f"rel_doc_sec={b['relevant_in_sections']:2d}/{b['relevant_total']:2d} ({b['section_recall']:.3f}) "
             f"unv_rel={b['relevant_in_unverified_only']:2d} "
-            f"intrusion={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:2d} ({b['off_sense_intrusion_rate']:.3f}) "
+            f"irr_doc_sec={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:2d} ({b['off_sense_intrusion_rate']:.3f}) "
             f"irr_arch={b['irrelevant_auto_archived']:2d}"
         )
     print("\nBy Genre (combined):")
     for genre, b in report["by_genre"].items():
         print(
             f"  {genre:20s} cases={b['queries_evaluated']:2d} "
-            f"recall={b['relevant_in_sections']:2d}/{b['relevant_total']:2d} ({b['section_recall']:.3f}) "
+            f"rel_doc_sec={b['relevant_in_sections']:2d}/{b['relevant_total']:2d} ({b['section_recall']:.3f}) "
             f"unv_rel={b['relevant_in_unverified_only']:2d} "
-            f"intrusion={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:2d} ({b['off_sense_intrusion_rate']:.3f}) "
+            f"irr_doc_sec={b['irrelevant_in_sections']:2d}/{b['irrelevant_total']:2d} ({b['off_sense_intrusion_rate']:.3f}) "
             f"irr_arch={b['irrelevant_auto_archived']:2d}"
         )
 
@@ -810,6 +929,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--decisions-model", type=str, default="gpt-6-luna")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-cost-usd", type=float, default=2.0)
+    parser.add_argument("--keep-case-dirs", type=Path, metavar="DIR",
+                        help="Retain isolated SQLite databases and captured Markdown under DIR.")
+    parser.add_argument("--emit-sections", action="store_true",
+                        help="Include section observation rows in the JSON report.")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
 
@@ -823,6 +946,8 @@ def main(argv: list[str] | None = None) -> int:
             decisions_model=args.decisions_model,
             concurrency=args.concurrency,
             max_cost_usd=args.max_cost_usd,
+            keep_case_dirs=args.keep_case_dirs,
+            emit_sections=args.emit_sections,
         )
     )
     _print_summary(report, quiet=args.quiet)

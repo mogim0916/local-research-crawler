@@ -193,7 +193,7 @@ def _reject_constant(value):
     raise ValueError("Non-JSON numeric constant")
 
 
-def extract_structured_metadata(root) -> dict | None:
+def extract_structured_metadata(root, *, script_indices=None) -> dict | None:
     """Observe supported literals without asserting authorship or full text.
 
     ``script_index`` counts JSON-LD scripts, starting at zero; ``json_pointer``
@@ -235,9 +235,9 @@ def extract_structured_metadata(root) -> dict | None:
         media_type = (element.get("type") or "").split(";", 1)[0].strip().lower()
         if media_type != "application/ld+json":
             continue
-        script_index = scripts
+        script_index = scripts if script_indices is None else script_indices[element]
         scripts += 1
-        if scripts > MAX_SCRIPTS:
+        if script_index >= MAX_SCRIPTS:
             budget.warn("json_ld_script_limit", truncated=True)
             continue
         if scan_bytes >= MAX_SCAN_BYTES:

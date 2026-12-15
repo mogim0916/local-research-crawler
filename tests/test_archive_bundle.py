@@ -88,11 +88,20 @@ def _encrypted_zip(tmp_path, content, name="malformed.lrc-archive"):
     return target
 
 
+def _original_files(root):
+    # Only fixture I/O uses the Windows extended spelling. Public arguments
+    # and relative names in the comparison stay ordinary paths.
+    root = bundle._fs(root)
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in (root / "originals").rglob("*") if path.is_file()}
+
+
 def test_lossless_roundtrip_and_no_archive_constructor(sample, tmp_path, monkeypatch):
     db, scratch = sample
     expected = _raw_rows(db)
-    files = {path.relative_to(db.parent).as_posix(): path.read_bytes()
-             for path in (db.parent / "originals").rglob("*") if path.is_file()}
+    files = _original_files(db.parent)
+    assert len(files) == 7
+    assert sum(".capture-" in name for name in files) == 3
     def forbidden(*args, **kwargs):
         raise AssertionError("Archive constructor must not be called")
     monkeypatch.setattr(Archive, "__init__", forbidden)
@@ -105,8 +114,7 @@ def test_lossless_roundtrip_and_no_archive_constructor(sample, tmp_path, monkeyp
     assert restored["manifest"] == exported["manifest"]
     assert _raw_rows(destination / "archive.db") == expected
     assert _raw_rows(db) == expected
-    assert {path.relative_to(destination).as_posix(): path.read_bytes()
-            for path in (destination / "originals").rglob("*") if path.is_file()} == files
+    assert _original_files(destination) == files
     report = exported["manifest"]["originals"]
     assert len(report["existing_referenced"]) == 1
     assert len(report["missing_referenced"]) == 1
@@ -460,6 +468,7 @@ def test_windows_long_scratch_capture_paths(sample, tmp_path):
             connection.execute("CREATE TABLE forbidden_write(value)")
     for name, details in exported["manifest"]["entries"].items():
         assert bundle._hash_file(destination / name, bundle._Budget(None, None, 10, 0)) == details
+    assert _original_files(destination) == _original_files(sample[0].parent)
     assert [path.name for path in Path("\\\\?\\" + str(scratch)).iterdir()] == ["restored"]
     # Re-export exercises long-path inventory/scandir/open, then import again.
     second = scratch / "second.lrc-archive"

@@ -34,10 +34,34 @@ def test_normalize_preserves_signed_query_and_meaningful_parameters():
     assert normalize_url("https://example.com") == "https://example.com/"
 
 
+@pytest.mark.parametrize(("url", "canonical"), [
+    ("HTTPS://Example.TEST:443/a", "https://example.test/a"),
+    ("https://Example.TEST:443/a", "https://example.test/a"),
+    ("hTtPs://Example.TEST:0443/a", "https://example.test/a"),
+    ("HTTP://Example.TEST:80/a", "http://example.test/a"),
+    ("http://Example.TEST:80/a", "http://example.test/a"),
+    ("hTtP://Example.TEST:080/a", "http://example.test/a"),
+    ("HTTPS://Example.TEST:8443/a/", "https://example.test:8443/a/"),
+    ("HTTPS://Example.TEST:80/a%2Fb", "https://example.test:80/a%2Fb"),
+    ("HTTP://Example.TEST:443/a/b", "http://example.test:443/a/b"),
+    ("HTTPS://[2001:0DB8::1]:443/A", "https://[2001:0DB8::1]/A"),
+    ("HTTPS://bücher.example.test:443/a", "https://xn--bcher-kva.example.test/a"),
+    (
+        "HTTPS://Example.TEST:443/a?b=2&sig=a%2Fb%20c&blank=&empty&utm_source=x&fbclid=y#part",
+        "https://example.test/a?b=2&sig=a%2Fb%20c&blank=&empty",
+    ),
+])
+def test_normalize_scheme_and_port_is_idempotent(url, canonical):
+    assert normalize_url(url) == canonical
+    assert normalize_url(canonical) == canonical
+
+
 @pytest.mark.parametrize("url", [
     "file:///etc/passwd", "ftp://example.com/", "http://user:pass@example.com/",
     "http://example.com:0/", "http://example.com:65536/", "http://example.com\\@evil.org/",
     "http://%31%32%37.0.0.1/", "https://example.com/a\x00b", "https:///empty",
+    "HTTPS://user:pass@example.test:443/a", "HTTP://example.test:80/a\tb",
+    "HTTPS://example.test:0/a", "HTTP://example.test:65536/a",
 ])
 def test_invalid_urls(url):
     with pytest.raises(CrawlerNetworkError):

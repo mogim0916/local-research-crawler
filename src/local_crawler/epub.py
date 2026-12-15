@@ -13,7 +13,7 @@ from defusedxml.common import DefusedXmlException
 from bs4 import BeautifulSoup
 
 from .documents import DocumentParseError, MAX_DOCUMENT_CHARS, indexed_blocks, parse_range
-from .extraction import _SourceMarkdownConverter
+from ._html_markdown import _SourceMarkdownConverter
 from .zip_safety import UnsafeZipError, validate_zip
 
 _EPUB = "http://www.idpf.org/2007/ops"

@@ -1,0 +1,273 @@
+"""Keep explicitly delimited table values and their qualifying notes at source offsets."""
+
+from dataclasses import replace
+import re
+from unicodedata import normalize
+
+from ._section_scope import source_labels
+from ._table_focus import mentions_label, named_pipe_fields
+
+_NOTE_TITLE = re.compile(
+    r" {0,3}#{1,6}[ \t]+(?:(?:제출|서류)[ \t]*)?"
+    r"(?:유의[ \t]*사항|주의[ \t]*사항|예외(?:[ \t]*조건)?|참고[ \t]*사항|각주|exceptions?|notes?)"
+    r"[ \t#]*\r?\n",
+    re.I,
+)
+_NOTE = re.compile(
+    r"(?P<mark>※|†|‡|\*{1,2}(?=\s))?[ \t]*(?:단[ ,，]|다만[ ,，]|예외|"
+    r"(?i:except\b|unless\b|however[, ]))"
+)
+_DIVIDER = re.compile(r"(?m)^ *\|? *:?-{3,}:? *(?:\| *:?-{3,}:? *)+\|? *\r?$")
+_NOTE_END = re.compile(r"\r?\n(?:[ \t]*\r?\n| {0,3}#)")
+_CONDITION = re.compile(
+    r"않|미동의|제외|필수|반드시|해야|하여야|제출|면제|예외|불가|"
+    r"\b(?:not|must|except|unless|required)\b",
+    re.I,
+)
+_AXES = {"institution", "academic_year", "admission_round", "program", "version", "edition_year"}
+
+
+def adjacent_note(text, position, limit):
+    """Read at most one plain paragraph, optionally after an explicit note heading."""
+    start = position
+    while start < limit and text[start].isspace() and start - position < 32:
+        start += 1
+    title = _NOTE_TITLE.match(text, start, limit)
+    if title:
+        start = title.end()
+        while start < limit and text[start].isspace() and start - title.end() < 32:
+            start += 1
+    stop = min(limit, start + 1000)
+    boundary = _NOTE_END.search(text, start, stop)
+    if not boundary and stop < limit:
+        return None
+    body = text[start : boundary.start() if boundary else stop].rstrip()
+    visible = normalize("NFC", body)
+    if not body or any(char in body for char in "<>[]|\x60") or not _CONDITION.search(visible):
+        return None
+    match = _NOTE.match(visible)
+    if match:
+        mark = match["mark"]
+    elif body.startswith(("※", "†", "‡")):
+        mark = body[0]
+    elif title and "제출" in visible and re.search(r"미동의|않은|않으면|아닌|제외", visible):
+        mark = None
+    else:
+        return None
+    return (start, start + len(body)), mark
+
+
+def compatible_note(text, span, scope, labels=()):
+    """A new school, round or edition makes attachment unsafe."""
+    required = list(source_labels(text[slice(*span)], _AXES))
+    if not required:
+        return True
+    observed = {}
+    for label in labels:
+        if label and label.plain_span:
+            for kind, value, _ in source_labels(label.text, _AXES):
+                observed.setdefault(kind, set()).add(value)
+    return all(
+        set(scope.get(kind, observed.get(kind, ()))) == {value} for kind, value, _ in required
+    )
+
+
+def table_note(text, table):
+    """Ambiguous marks cannot establish which value the condition qualifies."""
+    note = adjacent_note(text, table.span[1], len(text))
+    if not note:
+        return None
+    span, mark = note
+    cells = [
+        cell
+        for row in table.rows
+        if not row.header
+        for cell in row.cells
+        if not cell.header and (not mark or mark in cell.text)
+    ]
+    if not mark and len(cells) > 1:
+        rows = [row for row in table.rows if not row.header]
+        # An unmarked condition can apply to a single complete row. It does
+        # not establish applicability to an isolated cell from that row.
+        if len(rows) == 1 and rows[0].available:
+            return span, rows[0].span
+    if mark and len(cells) > 1:
+        return span, table.span
+    if not cells or not mark and len(cells) > 1:
+        body = normalize("NFC", text[slice(*span)])
+        # Reserve this paragraph while the layout checks for a unique
+        # applicable label. A table-wide span is never a cell quotation.
+        if any(
+            (cell.header or cell is row.cells[0])
+            and cell.plain_span
+            and cell.available
+            and mentions_label(body, cell.text)
+            for row in table.rows
+            for cell in row.cells
+        ):
+            return span, table.span
+    if len(cells) != 1 or not cells[0].available:
+        return None
+    return span, cells[0].span
+
+
+def _pipe_note(text, start, end, limit):
+    lines = text[start:end].rstrip().splitlines()
+    if len(lines) < 3 or not _DIVIDER.fullmatch(lines[1]):
+        return None
+    note = adjacent_note(text, end, limit)
+    if note is None:
+        return None
+    span, mark = note
+    if (mark and sum(mark in line for line in lines[2:]) != 1) or (not mark and len(lines) != 3):
+        return None
+    return span
+
+
+def _last_table_start(text, start, end):
+    """Walk backward from the boundary. Intervening prose breaks adjacency."""
+    cursor = end
+    trailing = True
+    while cursor > start:
+        left = text.rfind("\n", start, cursor - 1) + 1
+        left = max(left, start)
+        line = text[left:cursor].strip()
+        if line.startswith("|") and line.endswith("|"):
+            trailing = False
+        elif line or not trailing:
+            break
+        cursor = left
+    return cursor
+
+
+def bind_note_headings(text, rows, scopes):
+    """Extend a pipe table across a direct child heading, only for its exact note."""
+    result = []
+    for row, scope in zip(rows, scopes, strict=True):
+        if result and _NOTE_TITLE.match(text, row.start, row.end):
+            previous = result[-1]
+            if (
+                len(row.heading_path) == len(previous.heading_path) + 1
+                and previous.table_count
+                and previous.end == row.start
+            ):
+                begin = _last_table_start(text, previous.start, previous.end)
+                span = _pipe_note(text, begin, previous.end, row.end)
+                if (
+                    span
+                    and not text[span[1] : row.end].strip()
+                    and compatible_note(text, span, scope)
+                ):
+                    result[-1] = replace(
+                        previous, end=row.end, index_text=previous.index_text + row.index_text
+                    )
+                    continue
+        result.append(row)
+    return result
+
+
+def pipe_atoms(text, blocks, limit):
+    """A short pipe table and its note remain indivisible under a length cap."""
+    if not blocks or text.find("|", blocks[0][0], limit) < 0:
+        return blocks
+    result, covered = [], 0
+    for start, end in blocks:
+        if end <= covered:
+            continue
+        start = max(start, covered)
+        if text[start:end].lstrip(" ").startswith("|") and (
+            span := _pipe_note(text, start, end, limit)
+        ):
+            covered = span[1]
+            while covered < limit and text[covered].isspace():
+                covered += 1
+            end = covered
+        result.append((start, end))
+    return result
+
+
+def academic_pipe_tables(text, tokens, plan):
+    """Recognize top-level plain year tables before the document can be rejected."""
+    from ._table_focus import _ACADEMIC_HEADER
+
+    # CommonMark treats a pipe table as a paragraph. Its token map excludes
+    # fenced examples, quotes, indented code and nested list items.
+    offsets = [0]
+    offsets.extend(mark.end() for mark in re.finditer(r"\r\n?|\n", text))
+    offsets.append(len(text))
+    for token in tokens:
+        if token.type != "paragraph_open" or token.level or not token.map:
+            continue
+        first, last = token.map
+        if last - first < 3 or last >= len(offsets):
+            continue
+        start, end = offsets[first], offsets[last]
+        header = text[start:offsets[first + 1]].lstrip(" ")
+        if not header.startswith("|") or not _ACADEMIC_HEADER.fullmatch(
+            normalize("NFC", header[1:].partition("|")[0].strip())
+        ):
+            continue
+        table = scoped_pipe_table(text, start, end, plan.scope_request.wanted, set(plan.core_terms), plan)
+        if table and table.rows and not table.withheld:
+            yield table
+
+
+def scoped_pipe_table(text, start, end, requested, terms, plan):
+    """Adapt explicit, plain Markdown rows to the same source layout as HTML.
+
+    Bind only tables that carry scope labels or named fields. A simple table and
+    a note underneath a single scoped heading can remain one literal span.
+    """
+    from ._table_source import Cell, Row, Table
+
+    body = text[start:end]
+    if not body.lstrip(" ").startswith("|") or not _DIVIDER.search(body):
+        return None
+    span = start, end
+    if len(body) > 2 * 1024 * 1024 or body.count("|") > 8192:
+        return Table(span, withheld=(span,))
+    lines = body.splitlines(keepends=True)
+    if not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan):
+        return None
+    # The HTML adapter escapes range tildes. Only mask for this syntax check.
+    if re.search(r"[\x60\\<>\[\]$]|https?://", body.replace(r"\~", "  ")):
+        return Table(span, withheld=(span,))
+    if len(lines) < 3 or not _DIVIDER.fullmatch(lines[1].rstrip("\r\n")):
+        return Table(span, withheld=(span,))
+    width = lines[1].count("|")
+    rows, cursor = [], start
+    for number, line in enumerate(lines):
+        left = cursor
+        cursor += len(line)
+        if number == 1:
+            continue
+        raw = line.rstrip("\r\n")
+        if (
+            width > 129
+            or raw.count("|") != width
+            or not re.fullmatch(r" {0,3}\|.*\| *", raw)
+            or _DIVIDER.fullmatch(raw)
+        ):
+            return Table(span, withheld=(span,))
+        header = number == 0
+        cells = []
+        for match in re.finditer(r"(?<=\|)[^|]*(?=\|)", raw):
+            value = match[0].strip()
+            begin = left + match.start() + len(match[0]) - len(match[0].lstrip())
+            cell = begin, begin + len(value)
+            cells.append(
+                Cell(
+                    span=cell,
+                    plain_span=cell,
+                    text=value,
+                    id="",
+                    header=header,
+                    headers=None,
+                    scope="col" if header else "",
+                    rowspan=1,
+                    colspan=1,
+                    available=True,
+                )
+            )
+        rows.append(Row((left, left + len(raw)), ("table", start), tuple(cells), header, True))
+    return Table(span, tuple(rows))

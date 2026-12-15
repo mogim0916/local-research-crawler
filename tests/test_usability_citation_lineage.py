@@ -1,6 +1,7 @@
 """Citation handoff stays unverified, exact, bounded and independent of capture freshness."""
 
 import copy
+from hashlib import sha256
 import json
 import time
 from unittest.mock import AsyncMock
@@ -189,17 +190,17 @@ async def test_cache_enrichment_reloads_latest_row_after_interleaved_update(craw
     await crawler.scrape_url(URL)
     old, fetched = stored_row(crawler)
     crawler._remember_bibliography([paper()])
-    get = crawler.archive.get
+    get_stored = crawler.archive.get_stored
 
-    def interleaved_get(url, ttl):
-        stale = get(url, ttl)
+    def interleaved_get_stored(url, ttl):
+        stale = get_stored(url, ttl)
         latest = copy.deepcopy(old)
         latest.update(title="Concurrent title", markdown="Concurrent preserved content.",
                       authors=["Concurrent Author"], fetched_at="2026-12-05T00:00:00+00:00")
         crawler.archive.save(latest, fetched_at=fetched + 10)
         return stale
 
-    monkeypatch.setattr(crawler.archive, "get", interleaved_get)
+    monkeypatch.setattr(crawler.archive, "get_stored", interleaved_get_stored)
     result = await crawler.scrape_url(URL)
     saved, timestamp = stored_row(crawler)
     assert result["markdown"] == saved["markdown"] == "Concurrent preserved content."
@@ -303,3 +304,32 @@ async def test_legacy_trigger_is_narrow_and_does_not_reject_notice_words(crawler
     crawler.archive.save(previous, fetched_at=timestamp)
     result = await crawler.scrape_url(NATURE_URL)
     assert result["cached"] is True and not crawler.fetcher.urls
+    assert result["markdown"] == previous["markdown"]
+    assert result["fetched_at"] == previous["fetched_at"] and result["final_url"] == previous["final_url"]
+    assert result["extraction_status"] == "visibility_unknown" and result["quote_eligible"] is False
+    assert result["historical_source"] == "archived_html_extraction"
+    assert result["historical_markdown_sha256"] == sha256(previous["markdown"].encode()).hexdigest()
+    assert "공개 범위가 미확인" in result["warnings"][0]
+    assert stored_row(crawler, NATURE_URL) == (previous, timestamp)
+
+
+async def test_historical_html_body_and_field_stay_bounded_and_exact(crawler):
+    previous, timestamp = seed_legacy(crawler)
+    body = "공개 여부를 확인할 수 없는 과거 추출문. " * 2400
+    previous.update(markdown=body, content_scope="full_article")
+    crawler.archive.save(previous, fetched_at=timestamp)
+    result = await crawler.scrape_url(NATURE_URL)
+    offset = result["next_offset"]
+    assert offset == len(result["markdown"]) and 0 < offset < len(body)
+    later = crawler.read_archive(NATURE_URL, offset=offset, max_chars=40000)
+    field = crawler.read_archive(NATURE_URL, field="markdown", max_chars=40000)
+    sha = sha256(body.encode()).hexdigest()
+    for part in (result, later, field):
+        assert part["extraction_status"] == "visibility_unknown" and part["quote_eligible"] is False
+        assert part["historical_markdown_sha256"] == sha
+        assert len(json.dumps(part, ensure_ascii=False, separators=(",", ":")).encode()) <= 48 * 1024
+    assert result["markdown"] == body[:offset]
+    assert later["markdown"] == body[offset:offset + len(later["markdown"])]
+    serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    assert field["value_json"] == serialized[:field["next_offset"]]
+    assert stored_row(crawler, NATURE_URL) == (previous, timestamp) and not crawler.fetcher.urls

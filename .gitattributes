@@ -5,6 +5,11 @@
 *.yml text eol=lf
 *.toml text eol=lf
 *.ps1 text eol=lf
+# Packaged web assets are included in the product's byte inventory.
+src/local_crawler/desktop/**/*.html text eol=lf
+src/local_crawler/desktop/**/*.js text eol=lf
+src/local_crawler/desktop/**/*.css text eol=lf
+tests/desktop-*.test.cjs text eol=lf
 # Preserve source whitespace and bytes in extraction regression inputs.
 tests/fixtures/*.html -text -whitespace
 # Feed and API response fixtures are parsed as bytes; keep them LF on every checkout.

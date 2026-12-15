@@ -57,7 +57,7 @@ async def test_mcp_lists_tools_and_calls_service_and_archive(service):
     async with Client(build_mcp(service)) as client:
         available = await client.list_tools()
         assert {tool.name for tool in available} == set(TOOL_NAMES)
-        assert len(available) == 23
+        assert len(available) == 24
         empty = await client.call_tool("search_archive", {"query": "science"})
         assert empty.data == []
         scraped = await client.call_tool("scrape_url", {"url": ARTICLE_URL, "mode": "static"})

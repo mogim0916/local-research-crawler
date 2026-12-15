@@ -169,9 +169,9 @@ def test_pdf_repeated_heavy_form_is_bounded_per_document(monkeypatch):
     parsed = []
     original = documents._extract_pdf_page
 
-    def counting(page, number, budget):
+    def counting(page, number, budget, **kwargs):
         try:
-            return original(page, number, budget)
+            return original(page, number, budget, **kwargs)
         finally:
             parsed.append((number, budget.parsed_bytes))
 

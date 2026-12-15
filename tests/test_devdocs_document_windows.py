@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 
 from local_crawler.config import Settings
+from local_crawler.documents import PDF_QUOTE_HOLD
 from local_crawler.fs_paths import path_for_io
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
@@ -55,14 +56,23 @@ def stored(service, url):
     return page, fetched
 
 
-def check_sections(result, page, marker):
-    assert result["sections"]
-    assert any(marker in section["text"] for section in result["sections"])
-    for section in result["sections"]:
-        assert page["markdown"][slice(*section["char_range"])] == section["text"]
-        assert section["content_sha256"] == digest(page["markdown"])
+def check_representation(result, page, marker):
+    if page["engine"] == "pypdf":
+        assert result["sections"] == []
+        row, = result["pages"]
+        assert row["section_omission_reason"] == PDF_QUOTE_HOLD
+        assert row["source_limits"]["quote_eligible"] is False
+        assert row["content_sha256"] == digest(page["markdown"])
+        assert marker in page["markdown"]
+    else:
+        assert result["sections"]
+        assert any(marker in section["text"] for section in result["sections"])
+        for section in result["sections"]:
+            assert page["markdown"][slice(*section["char_range"])] == section["text"]
+            assert section["content_sha256"] == digest(page["markdown"])
     assert page["devdocs"]["content_sha256"] == digest(page["markdown"])
-    assert page["extraction_revision_sha256"] == digest(page["markdown"])
+    if "page_index" in page or "chapter_index" in page:
+        assert page["extraction_revision_sha256"] == digest(page["markdown"])
 
 
 @pytest.mark.parametrize("kind", ["pdf", "epub"])
@@ -79,7 +89,7 @@ async def test_301_units_survive_query_extend_refresh_and_restart(tmp_path, kind
     try:
         if query_first:
             result = await first.query_docs("initialmarker", root_url=ROOT, urls=[url])
-            check_sections(result, stored(first, url)[0], "initialmarker")
+            check_representation(result, stored(first, url)[0], "initialmarker")
         else:
             await first.parse_document(url, **{range_key: "1-300"})
         before, before_time = stored(first, url)
@@ -97,7 +107,7 @@ async def test_301_units_survive_query_extend_refresh_and_restart(tmp_path, kind
         result = await first.query_docs("sentinel301", root_url=ROOT, urls=[url],
                                         ttl_hours=24 if query_first else 0)
         current, _ = stored(first, url)
-        check_sections(result, current, "sentinel301")
+        check_representation(result, current, "sentinel301")
         assert len(current[index_key]) == 301 and current["markdown"] == complete["markdown"]
         assert not current.get("document_revisions") and not current.get("page_revisions")
         assert current["original"]["sha256"] == hashlib.sha256(raw).hexdigest()
@@ -117,7 +127,7 @@ async def test_301_units_survive_query_extend_refresh_and_restart(tmp_path, kind
     try:
         result = await restarted.query_docs("sentinel301", root_url=ROOT, urls=[url])
         after, after_time = stored(restarted, url)
-        check_sections(result, after, "sentinel301")
+        check_representation(result, after, "sentinel301")
         assert len(after[index_key]) == 301 and after["markdown"] == current["markdown"]
         assert after["fetched_at"] == current["fetched_at"]
         assert result["pages"][0]["status"] == "cached" and blocked.calls == []
@@ -163,16 +173,18 @@ async def test_new_capture_without_devdocs_invalidates_prior_memory_source(tmp_p
                                       keep_originals="documents"), fetcher=fetcher)
     try:
         before = await service.query_docs("oldmarker", root_url=ROOT, urls=[url])
-        assert before["sections"]
         old_page, _ = stored(service, url)
+        check_representation(before, old_page, "oldmarker")
         fetcher.responses[url] = FetchResult(url, new_raw, "application/pdf", 200)
         await service.scrape_url(url, mode="static", ttl_hours=0)
         fresh_page, _ = stored(service, url)
         assert "devdocs" not in fresh_page
         result = await service.query_docs("newmarker", root_url=ROOT, urls=[url])
         after, _ = stored(service, url)
-        assert result["sections"] and "newmarker" in result["sections"][0]["text"]
-        assert result["sections"][0]["content_sha256"] == digest(after["markdown"])
+        assert result["sections"] == []
+        assert result["pages"][0]["content_sha256"] == digest(after["markdown"])
+        assert result["pages"][0]["section_omission_reason"] == PDF_QUOTE_HOLD
+        assert "newmarker" in after["markdown"] and "oldmarker" not in after["markdown"]
         assert after["devdocs"]["raw_sha256"] == hashlib.sha256(new_raw).hexdigest()
         assert fetcher.calls == [url, url, url]
         assert service.originals.read(old_page["original"]) == old_raw
