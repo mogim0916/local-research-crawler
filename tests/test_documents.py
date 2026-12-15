@@ -477,22 +477,3 @@ def test_pdf_plain_transliteration_is_neither_repaired_nor_claimed_verified():
     assert result["quality"]["text_fidelity_verified"] is False
     assert result["content_scope"] == "pdf_text_unverified"
     assert result.get("full_text") is not True
-
-
-def test_owner_password_only_pdf_opens_and_reports_permissions():
-    from pdf_layout_factory import make_layout_pdf
-
-    data = make_layout_pdf([[("text", 50, 800, "2027학년도 정시모집 다군 모집인원 30명", 11)]], encrypt_owner="owner-only")
-    assert PdfReader(BytesIO(data)).is_encrypted
-    result = parse_document_bytes(data, ".pdf")
-    assert "다군 모집인원 30명" in result["markdown"]
-    encryption = result["pdf_encryption"]
-    assert encryption["opened_with"] == "empty_user_password"
-    assert encryption["permissions_enforced_by_reader"] is False
-    assert encryption["permissions"]["print"] is True and encryption["permissions"]["modify"] is False
-    assert any("owner password only" in warning for warning in result["warnings"])
-
-
-def test_user_password_pdf_still_requires_an_unlocked_copy():
-    with pytest.raises(DocumentParseError, match="requires a password"):
-        parse_document_bytes(make_pdf("Private", encrypted=True), ".pdf")

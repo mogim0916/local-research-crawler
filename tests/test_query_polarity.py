@@ -22,16 +22,6 @@ def test_korean_non_coverage_object_only(verb):
     assert {kind for _, _, kind in spans} == {"non_coverage"}
 
 
-@pytest.mark.parametrize(("text", "target"), [
-    ("이 글은 배우에 대한 오해나 드라마 서사는 언급하지 않습니다. 실제 키를 다룹니다.", "배우에 대한 오해나 드라마 서사는"),
-    ("기사는 구체적 수치를 언급하지 않았다.", "구체적 수치를"),
-    ("보고서에는 2025년 결과가 수록되어 있지 않습니다.", "2025년 결과가"),
-    ("이 해설서는 연장전 규정을 소개하지 않는다.", "연장전 규정을"),
-])
-def test_non_coverage_statements_from_other_fields(text, target):
-    assert _observed(text) == [(target, "non_coverage")]
-
-
 @pytest.mark.parametrize("predicate", ["포함되어 있지 않습니다", "포함돼 있지 않습니다"])
 def test_non_inclusion_preserves_target_before_document_location(predicate):
     text = f"가상 개념 a 자료는 이 안내에 {predicate}."
@@ -125,8 +115,6 @@ def test_english_nested_comparison_and_relative_clause_boundaries():
     "concept a is not related to concept b.",
     "이야기를 끝내지 말고 천천히 살핍니다.",
     "가상 개념 a 자료는 많습니다.",
-    "연구진은 표본을 분석하지 않았다.",
-    "위원회는 안건을 검토하지 않았다.",
     ""
 ])
 def test_ordinary_fact_negation_is_not_topical_denial(text):

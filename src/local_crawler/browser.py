@@ -17,10 +17,6 @@ Safety model (the same principles as the static fetcher, adapted to a real brows
   permissions denied, the viewport fixed, and the product's honest user agent is sent.
 * Bot challenges and access-denied pages are never solved or bypassed; the render stops.
   HTTP 403/429 and robots refusals are never retried through the browser.
-* Page actions (click, scroll, wait) never type text or run caller scripts. Once the first
-  action starts, the page may only send GET, HEAD and OPTIONS requests, so a click cannot
-  submit a form, vote or change anything on the site; navigations still pass robots and
-  public-address checks. Screenshots load images and fonts within the same request caps.
 
 KNOWN LIMITATION (why this is opt-in): Chromium resolves DNS itself. The address check made
 in the request handler resolves the host separately, so unlike the static fetcher the
@@ -40,13 +36,12 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from lxml import html as lxml_html
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 from trafilatura.utils import decode_file
 
 from .config import MIB, Settings
@@ -54,9 +49,9 @@ from .network import USER_AGENT, normalize_url
 
 __all__ = [
     "BrowserDriver", "BrowserRenderError", "BrowserRenderer", "BrowserUnavailable",
-    "JS_SHELL_WARNING", "PageAction", "PlaywrightDriver", "RawRender", "RenderGate", "RenderLimits",
-    "RenderOptions", "RenderedPage", "RequestInfo", "annotate_rendered_page", "browser_status",
-    "detect_challenge", "js_shell_signals", "normalize_actions",
+    "JS_SHELL_WARNING", "PlaywrightDriver", "RawRender", "RenderGate", "RenderLimits",
+    "RenderedPage", "RequestInfo", "annotate_rendered_page", "browser_status",
+    "detect_challenge", "js_shell_signals",
 ]
 
 INSTALL_HINT = (
@@ -65,7 +60,7 @@ INSTALL_HINT = (
 )
 DISABLED_MESSAGE = (
     "동적 브라우저 렌더링이 꺼져 있습니다. 운영자가 .env에 CRAWLER_BROWSER=on을 설정하고 "
-    "브라우저를 설치해야 mode=dynamic·화면 캡처·페이지 조작을 쓸 수 있습니다. " + INSTALL_HINT
+    "브라우저를 설치해야 mode=dynamic을 쓸 수 있습니다. " + INSTALL_HINT
 )
 JS_SHELL_WARNING = (
     "이 페이지는 JavaScript로 본문을 그리는 것으로 보이며 정적 추출은 짧습니다. 브라우저 렌더링은 "
@@ -80,39 +75,6 @@ RENDER_WARNING = (
 DEFAULT_BLOCKED_RESOURCE_TYPES = frozenset(
     {"image", "media", "font", "texttrack", "ping", "cspviolationreport"})
 _ALLOWED_METHODS = frozenset({"GET", "HEAD", "POST", "OPTIONS"})
-# After the first page action the page may only read: no form posts, votes or API writes.
-_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# A screenshot should look like the page, so it loads images and fonts (media stays blocked).
-SCREENSHOT_BLOCKED_RESOURCE_TYPES = DEFAULT_BLOCKED_RESOURCE_TYPES - {"image", "font"}
-MAX_ACTIONS = 10
-ACTION_SECONDS = 15.0  # all actions of one render together
-ACTION_SETTLE_SECONDS = 2.0  # network quiet wait after a click or scroll
-SCREENSHOT_SECONDS = 10.0
-SCREENSHOT_MAX_HEIGHT = 4000  # pixels; a taller full-page screenshot is clipped
-SCREENSHOT_MAX_BYTES = 5 * MIB
-# Installed only for renders with actions, in every document of that render. A form whose
-# method is not GET (or dialog) does not submit; the network gate would refuse it anyway,
-# but Chromium would then replace the page with an error page and the text would be lost.
-_FORM_GUARD = """(() => {
-  if (window.__lrcFormGuard) return;
-  window.__lrcFormGuard = true;
-  window.__lrcRefusedForms = 0;
-  const reads = (form, submitter) => {
-    const method = ((submitter && submitter.getAttribute('formmethod')) || form.getAttribute('method') || 'get');
-    return ['get', 'dialog'].includes(method.trim().toLowerCase());
-  };
-  document.addEventListener('submit', (event) => {
-    if (reads(event.target, event.submitter)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    window.__lrcRefusedForms += 1;
-  }, true);
-  const submit = HTMLFormElement.prototype.submit;
-  HTMLFormElement.prototype.submit = function () {
-    if (reads(this, null)) return submit.call(this);
-    window.__lrcRefusedForms += 1;
-  };
-})();"""
 # A static extraction shorter than this, with a JS-shell signal, is worth one browser retry.
 AUTO_SHELL_MAX_CHARS = 500
 # The rendered text must add at least this much before it replaces the static extraction.
@@ -139,65 +101,10 @@ class RenderLimits:
     max_html_bytes: int = 10 * MIB
     viewport: tuple[int, int] = (1280, 800)
     blocked_resource_types: frozenset[str] = DEFAULT_BLOCKED_RESOURCE_TYPES
-    action_seconds: float = 0.0  # page actions; zero when none were requested
 
     @property
     def deadline(self) -> float:
-        return self.navigation_seconds + self.settle_seconds + self.grace_seconds + self.action_seconds
-
-
-class PageAction(BaseModel):
-    """One browser step before the page is read. Steps never type text or run scripts."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    type: Literal["click", "scroll", "wait"]
-    selector: str | None = Field(default=None, min_length=1, max_length=300, description=(
-        "CSS selector of the element to click or to wait for."))
-    text: str | None = Field(default=None, min_length=1, max_length=200, description=(
-        "click: visible text of the button or link, e.g. Load more."))
-    direction: Literal["down", "up"] = Field(default="down", description="scroll direction.")
-    times: int = Field(default=1, ge=1, le=10, description="scroll: screens to scroll, 1-10.")
-    milliseconds: int | None = Field(default=None, ge=1, le=5000, description=(
-        "wait: pause in milliseconds, up to 5000."))
-
-    @model_validator(mode="after")
-    def _one_target(self):
-        given = {name for name in ("selector", "text", "milliseconds") if getattr(self, name) is not None}
-        allowed = {"click": ({"selector"}, {"text"}), "wait": ({"selector"}, {"milliseconds"}),
-                   "scroll": (set(),)}[self.type]
-        if given not in allowed:
-            needs = {"click": "exactly one of selector or text", "wait": "exactly one of selector or milliseconds",
-                     "scroll": "only direction and times"}[self.type]
-            raise ValueError(f"{self.type} takes {needs}.")
-        if self.type != "scroll" and {"direction", "times"} & self.model_fields_set:
-            raise ValueError("direction and times apply to scroll only.")
-        return self
-
-    def record(self) -> dict:
-        """The step as requested, without defaults that do not apply to its type."""
-        if self.type == "scroll":
-            return {"type": "scroll", "direction": self.direction, "times": self.times}
-        return {"type": self.type, **{name: getattr(self, name) for name in ("selector", "text", "milliseconds")
-                                      if getattr(self, name) is not None}}
-
-
-def normalize_actions(actions) -> tuple[PageAction, ...]:
-    """Validate caller steps (dicts or PageAction) into an immutable tuple."""
-    if not actions:
-        return ()
-    if not isinstance(actions, (list, tuple)):
-        raise ValueError("actions must be a list of steps.")
-    if len(actions) > MAX_ACTIONS:
-        raise ValueError(f"At most {MAX_ACTIONS} actions are allowed.")
-    return tuple(action if isinstance(action, PageAction) else PageAction.model_validate(action)
-                 for action in actions)
-
-
-@dataclass(frozen=True)
-class RenderOptions:
-    """What a render does beyond loading the page."""
-    actions: tuple[PageAction, ...] = ()
-    screenshot: Literal["viewport", "full_page"] | None = None
+        return self.navigation_seconds + self.settle_seconds + self.grace_seconds
 
 
 @dataclass(frozen=True)
@@ -217,9 +124,6 @@ class RawRender:
     status: int | None = None
     headers: Mapping[str, str] = field(default_factory=dict)
     settled: bool = True
-    screenshot: bytes | None = None
-    screenshot_info: Mapping | None = None  # media_type, width, height, full_page, clipped
-    action_results: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,9 +136,6 @@ class RenderedPage:
     bytes_received: int
     blocked: Mapping[str, int]
     limits_hit: tuple[str, ...]
-    screenshot: bytes | None = None
-    screenshot_info: Mapping | None = None
-    action_results: tuple[dict, ...] = ()
 
 
 class BrowserDriver(Protocol):
@@ -267,13 +168,6 @@ class RenderGate:
         self.stopped = asyncio.Event()
         # Message for a refused main-frame navigation (robots or non-public redirect).
         self.main_block: str | None = None
-        # Set when the first page action starts; from then on the page may only read.
-        self.interacting = False
-        # Main-frame navigations refused as writes; Chromium then shows an error page.
-        self.refused_write_navigations = 0
-
-    def begin_actions(self) -> None:
-        self.interacting = True
 
     def _stop(self, reason: str) -> None:
         self.limits_hit.add(reason)
@@ -316,10 +210,6 @@ class RenderGate:
             return "invalid_url"
         if info.method.upper() not in _ALLOWED_METHODS:
             return "method"
-        if self.interacting and info.method.upper() not in _READ_METHODS:
-            if info.is_main_navigation:
-                self.refused_write_navigations += 1
-            return "write_after_action"
         if info.resource_type in self.limits.blocked_resource_types and not info.is_main_navigation:
             return "resource_type"
         if info.resource_type == "document" and not info.is_main_navigation:
@@ -464,16 +354,8 @@ def annotate_rendered_page(page: dict, rendered: RenderedPage, *, static_chars: 
               "blocked": dict(rendered.blocked), "limits_hit": list(rendered.limits_hit)}
     if static_chars is not None:
         render["static_chars"] = static_chars
-    if rendered.action_results:
-        render["actions"] = len(rendered.action_results)
-        page["actions"] = [dict(step) for step in rendered.action_results]
     page["render"] = render
     warnings = [RENDER_WARNING]
-    for step in rendered.action_results:
-        if step.get("status") != "done":
-            target = step.get("text") or step.get("selector") or ""
-            warnings.append(f"동작 {step.get('step')}({step.get('type')}{' ' + repr(target) if target else ''})"
-                            f"을 마치지 못했습니다: {step.get('status')}.")
     if static_chars is not None:
         warnings.append(f"정적 수집의 본문은 {static_chars}자였고 브라우저 렌더링 후 "
                         f"{len(page.get('markdown', '').strip())}자가 되었습니다.")
@@ -579,8 +461,7 @@ class PlaywrightDriver:
     async def version(self) -> str:
         return (await self._ensure_browser()).version
 
-    async def render(self, url: str, gate: RenderGate, limits: RenderLimits,
-                     options: RenderOptions | None = None) -> RawRender:
+    async def render(self, url: str, gate: RenderGate, limits: RenderLimits) -> RawRender:
         browser = await self._ensure_browser()  # raises BrowserUnavailable first if not installed
         from playwright.async_api import Error as PlaywrightError
         from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -616,8 +497,6 @@ class PlaywrightDriver:
                         await route.abort("blockedbyclient")
 
             await context.route("**/*", on_route)
-            if options and options.actions:
-                await context.add_init_script(script=_FORM_GUARD)
             with suppress(Exception):  # Playwright >= 1.48
                 await context.route_web_socket(
                     "**/*", lambda ws: accounting.add(asyncio.ensure_future(_quietly(ws.close()))))
@@ -632,10 +511,6 @@ class PlaywrightDriver:
                 gate.add_response_bytes(int(sizes.get("responseBodySize", 0) or 0))
 
             context.on("response", on_response)
-            traffic = _Traffic()
-            context.on("request", traffic.start)
-            context.on("requestfinished", traffic.end)
-            context.on("requestfailed", traffic.end)
             context.on("requestfinished",
                        lambda request: accounting.add(asyncio.ensure_future(_quietly(account(request)))))
 
@@ -665,167 +540,14 @@ class PlaywrightDriver:
                         task.cancel()
             else:
                 settled = False
-            results: list[dict] = []
-            kept = None
-            if options and options.actions and not gate.stop_reason:
-                gate.begin_actions()
-                results, kept = await _run_actions(page, gate, limits, options.actions, traffic)
-            shot, shot_info = None, None
-            if options and options.screenshot and not gate.stop_reason:
-                if kept is None:
-                    shot, shot_info = await _take_screenshot(page, limits, options.screenshot)
-                else:
-                    shot_info = {"omitted": "page_lost_after_refused_step"}
-            html, final_url = kept if kept is not None else await _snapshot(page)
-            return RawRender(html=html, final_url=final_url, status=status, headers=headers,
-                             settled=settled, screenshot=shot, screenshot_info=shot_info,
-                             action_results=tuple(results))
+            html = await page.content()
+            return RawRender(html=html, final_url=page.url, status=status, headers=headers,
+                             settled=settled)
         finally:
             for task in accounting:
                 task.cancel()
             with suppress(Exception):
                 await asyncio.wait_for(context.close(), 5)
-
-
-class _Traffic:
-    """Requests in flight. Playwright's networkidle fires once per document, so a click's
-    later requests are waited for here."""
-
-    def __init__(self):
-        self.active = 0
-        self.changed = time.monotonic()
-
-    def start(self, _request) -> None:
-        self.active += 1
-        self.changed = time.monotonic()
-
-    def end(self, _request) -> None:
-        self.active = max(0, self.active - 1)
-        self.changed = time.monotonic()
-
-    async def quiet(self, gate: RenderGate, seconds: float, idle: float = 0.5) -> bool:
-        """True once nothing was in flight for `idle` seconds; False at the limit or a stop."""
-        deadline = time.monotonic() + max(0.0, seconds)
-        await asyncio.sleep(min(0.1, max(0.0, seconds)))  # let the step's first request start
-        while time.monotonic() < deadline and not gate.stop_reason:
-            if self.active == 0 and time.monotonic() - self.changed >= idle:
-                return True
-            await asyncio.sleep(0.05)
-        return False
-
-
-async def _snapshot(page) -> tuple[str, str]:
-    """The current DOM and URL; waits out a navigation that is replacing the document."""
-    for _ in range(3):
-        try:
-            return await page.content(), page.url
-        except Exception:
-            await _quietly(page.wait_for_load_state("domcontentloaded", timeout=1000))
-    return await page.content(), page.url
-
-
-async def _refused_forms(page) -> int:
-    try:
-        return int(await page.evaluate("window.__lrcRefusedForms || 0"))
-    except Exception:
-        return 0
-
-
-async def _run_actions(page, gate: RenderGate, limits: RenderLimits, actions, traffic: _Traffic):
-    """Run caller steps in order; a step that cannot run is recorded, not raised.
-
-    Returns the step records and, if a refused step left Chromium on an error page, the
-    (html, url) of the page just before that step, which is then what gets read.
-    """
-    from playwright.async_api import Error as PlaywrightError
-    from playwright.async_api import TimeoutError as PlaywrightTimeout
-
-    loop = asyncio.get_running_loop()
-    end = loop.time() + limits.action_seconds
-    height = limits.viewport[1]
-    results = []
-    kept = None
-    for number, action in enumerate(actions, 1):
-        remaining = end - loop.time()
-        status = "done"
-        if kept is not None:
-            status = "skipped_page_lost"
-        elif gate.stop_reason:
-            status = "skipped_render_stopped"
-        elif remaining <= 0.1:
-            status = "skipped_time_limit"
-        else:
-            before = await _snapshot(page)
-            refused = (gate.blocked.get("write_after_action", 0), await _refused_forms(page),
-                       gate.refused_write_navigations)
-            timeout = min(remaining, 5.0) * 1000
-            try:
-                if action.type == "click":
-                    if action.selector is not None:
-                        target = page.locator(action.selector)
-                    else:
-                        target = (page.get_by_role("button", name=action.text)
-                                  .or_(page.get_by_role("link", name=action.text))
-                                  .or_(page.get_by_text(action.text)))
-                    await target.first.click(timeout=timeout)
-                elif action.type == "scroll":
-                    for _ in range(action.times):
-                        await page.mouse.wheel(0, height if action.direction == "down" else -height)
-                        await page.wait_for_timeout(250)
-                elif action.selector is not None:
-                    await page.locator(action.selector).first.wait_for(state="visible", timeout=timeout)
-                else:
-                    await page.wait_for_timeout(min(action.milliseconds, remaining * 1000))
-            except PlaywrightTimeout:
-                status = "not_found" if action.type == "click" or action.selector else "timeout"
-            except PlaywrightError:
-                status = "failed"
-            if action.type != "wait" and status == "done":
-                await traffic.quiet(gate, min(ACTION_SETTLE_SECONDS, end - loop.time()))
-            if gate.refused_write_navigations > refused[2]:
-                # The refused navigation turns into an error page; read the page before the step.
-                await _quietly(page.wait_for_url(lambda address: address.startswith("chrome-error:"),
-                                                 timeout=2000))
-                kept, status = before, "write_refused"
-            elif page.url.startswith("chrome-error:"):
-                kept, status = before, "failed"
-            elif status == "done" and (gate.blocked.get("write_after_action", 0) > refused[0]
-                                       or await _refused_forms(page) > refused[1]):
-                status = "write_refused"
-        results.append({"step": number, **action.record(), "status": status})
-    return results, kept
-
-
-async def _take_screenshot(page, limits: RenderLimits, kind: str) -> tuple[bytes | None, dict | None]:
-    """PNG of the window or the whole page (clipped at SCREENSHOT_MAX_HEIGHT); JPEG if large."""
-    width, height = limits.viewport
-    full = kind == "full_page"
-    clipped = False
-    options: dict = {}
-    if full:
-        page_height = height
-        with suppress(Exception):
-            page_height = int(await page.evaluate(
-                "Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)"))
-        page_height = max(1, page_height)
-        if page_height > SCREENSHOT_MAX_HEIGHT:
-            page_height, clipped = SCREENSHOT_MAX_HEIGHT, True
-        options = {"full_page": True, "clip": {"x": 0, "y": 0, "width": width, "height": page_height}}
-        height = page_height
-    try:
-        data = await page.screenshot(type="png", animations="disabled", timeout=SCREENSHOT_SECONDS * 1000,
-                                     **options)
-        media_type = "image/png"
-        if len(data) > SCREENSHOT_MAX_BYTES:
-            data = await page.screenshot(type="jpeg", quality=70, animations="disabled",
-                                         timeout=SCREENSHOT_SECONDS * 1000, **options)
-            media_type = "image/jpeg"
-    except Exception:
-        return None, {"omitted": "screenshot_failed"}
-    if len(data) > SCREENSHOT_MAX_BYTES:
-        return None, {"omitted": "screenshot_too_large"}
-    return data, {"media_type": media_type, "width": width, "height": height,
-                  "full_page": full, "clipped": clipped}
 
 
 async def _quietly(awaitable) -> bool:
@@ -864,27 +586,13 @@ class BrowserRenderer:
             self._driver = self._driver_factory()
         return self._driver
 
-    async def render(self, url: str, *, actions=(), screenshot: str | None = None) -> RenderedPage:
-        """Render one public page. ValueError subclasses carry caller-safe messages.
-
-        actions run in order after the page settles; screenshot is "viewport" or "full_page".
-        """
+    async def render(self, url: str) -> RenderedPage:
+        """Render one public page. ValueError subclasses carry caller-safe messages."""
         self.require_enabled()
         if self._closed:
             raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
-        actions = normalize_actions(actions)
-        if screenshot not in {None, "viewport", "full_page"}:
-            raise ValueError("screenshot must be viewport or full_page.")
         clean = normalize_url(url)
         limits = self.limits
-        options = None
-        if actions or screenshot:
-            options = RenderOptions(actions=actions, screenshot=screenshot)
-            limits = replace(
-                limits, action_seconds=ACTION_SECONDS if actions else 0.0,
-                grace_seconds=limits.grace_seconds + (SCREENSHOT_SECONDS if screenshot else 0.0),
-                blocked_resource_types=(limits.blocked_resource_types & SCREENSHOT_BLOCKED_RESOURCE_TYPES
-                                        if screenshot else limits.blocked_resource_types))
         async with self._sem:
             # Public-address and robots checks come first; a refusal never starts a browser.
             await self.fetcher.check_robots(clean)
@@ -894,9 +602,7 @@ class BrowserRenderer:
             started = time.monotonic()
             try:
                 async with asyncio.timeout(limits.deadline):
-                    # Drivers are given options only when the caller asked for them.
-                    raw = await (driver.render(clean, gate, limits, options=options) if options
-                                 else driver.render(clean, gate, limits))
+                    raw = await driver.render(clean, gate, limits)
             except TimeoutError:
                 raise BrowserRenderError(
                     f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.") from None
@@ -906,9 +612,6 @@ class BrowserRenderer:
                         f"브라우저 이동이 거부되었습니다: {gate.main_block}") from exc
                 raise
             except Exception as exc:
-                if gate.main_block:  # a refused navigation can surface as a browser error
-                    raise BrowserRenderError(
-                        f"브라우저 이동이 거부되었습니다: {gate.main_block}") from None
                 raise BrowserRenderError(
                     f"브라우저 렌더링에 실패했습니다({type(exc).__name__}).") from None
             seconds = time.monotonic() - started
@@ -928,10 +631,7 @@ class BrowserRenderer:
         return RenderedPage(
             html=data, final_url=raw.final_url or clean, settled=raw.settled, seconds=seconds,
             requests=summary["requests"], bytes_received=summary["bytes"],
-            blocked=summary["blocked"], limits_hit=tuple(summary["limits_hit"]),
-            screenshot=raw.screenshot if screenshot else None,
-            screenshot_info=raw.screenshot_info if screenshot else None,
-            action_results=tuple(raw.action_results) if actions else ())
+            blocked=summary["blocked"], limits_hit=tuple(summary["limits_hit"]))
 
     async def probe(self) -> dict:
         """Start the browser once and report; for diagnostics, never called implicitly."""

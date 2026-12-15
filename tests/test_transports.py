@@ -280,36 +280,3 @@ def test_http_mcp_initializes_lists_calls_and_enforces_file_boundary(service):
         )
         assert denied["result"]["isError"] is True
     assert service.fetcher.closed
-
-
-@pytest.mark.asyncio
-async def test_mcp_tool_metadata_says_what_each_tool_changes_and_when_to_use_it(service):
-    archive_writers = {"research_web", "scrape_url", "query_docs", "crawl_docs", "parse_document",
-                       "discover_resources", "search_news", "monitor_news", "read_paper"}
-    local_only = {"search_archive", "read_archive", "list_sources", "list_news_outlets"}
-    async with Client(build_mcp(service)) as client:
-        tools = await client.list_tools()
-    by_name = {tool.name: tool for tool in tools}
-    assert [tool.name for tool in tools[:3]] == ["research_web", "scrape_url", "search_web"]
-    for tool in tools:
-        hints = tool.annotations
-        assert tool.title and hints.title == tool.title
-        if tool.name in archive_writers:
-            # Additive local archive writes: never declared read-only, never destructive.
-            assert (hints.readOnlyHint, hints.destructiveHint) == (False, False), tool.name
-        else:
-            assert hints.readOnlyHint is True, tool.name
-        assert hints.openWorldHint is (tool.name not in local_only), tool.name
-        always = (tool.meta or {}).get("anthropic/alwaysLoad")
-        assert always is (True if tool.name in {"research_web", "scrape_url", "search_web"} else None), tool.name
-    for name in ("research_web", "scrape_url", "search_web", "map_docs", "query_docs", "crawl_docs",
-                 "parse_document", "search_news"):
-        assert by_name[name].description.startswith("Use this"), name
-    for name, params in {"scrape_url": ["url", "mode", "ttl_hours", "pages"],
-                         "search_web": ["query", "limit", "domains", "category"],
-                         "map_docs": ["site", "root_url", "filter", "limit", "offset", "ttl_hours"],
-                         "crawl_docs": ["start_url", "url_prefix", "max_pages", "max_depth"],
-                         "research_web": ["query", "urls", "root_url", "domains", "max_pages", "language"],
-                         "query_docs": ["query", "root_url", "urls", "max_pages"]}.items():
-        properties = by_name[name].inputSchema["properties"]
-        assert all(properties[param].get("description") for param in params), name

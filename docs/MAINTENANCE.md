@@ -32,9 +32,6 @@
 | 아이콘·앱 시작/종료·포트·세션·로그 | `desktop/`, `config.py`, `windows/setup.ps1` | `test_desktop_*.py`, `scripts/smoke_desktop.py`, `scripts/windows_icon_test.py` |
 | 개발 문서 탐색·구간·버전·원문 출처 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | `test_devdocs*.py`, `test_devdocs_integration.py`, `scripts/benchmark_devdocs.py` |
 | 기관 정책·한국 대학 입학·첨부 이동 | `devdocs.py`, `site_navigation.py`, `admissions.py`, `document_types.py` | `test_institutional_coverage.py`, `test_institutional_html.py`, `test_document_types.py` |
-| `research_web` 공지→첨부 따라가기·맥락 상속 | `attachments.py`, `universal_research.py`, `extraction.py`(`download_links`) | `test_research_attachments.py` |
-| `research_web` 기본 압축 응답(`detail`) | `research_compact.py`, `service.py`, `server.py`(도구 표면 기본값) | `test_research_attachments.py`, `test_research_web_interfaces.py`, `scripts/smoke_transports.py` |
-| PDF 표 구조 보기·암호화 PDF | `pdf_tables.py`, `documents.py`(`_open_encrypted_pdf`), `service.py`(`read_archive view`) | `test_pdf_tables.py`, `test_documents.py`, `tests/pdf_layout_factory.py` |
 | HWPX·Apple DocC·첨부 원본 | `hwpx.py`, `docc.py`, `documents.py`, `originals.py` | `test_hwpx.py`, `test_docc.py`, `test_attachment_headers.py`, `test_archive_bundle.py` |
 | PDF 쪽 창·EPUB 장·원본 재사용 | `documents.py`, `epub.py`, `zip_safety.py`, `originals.py`, `archive.py` | `test_longdoc_*.py`, `test_epub*.py`, `test_longdoc_service.py` |
 | HAL·인용 내보내기·참고문헌/피인용 | `hal.py`, `scholarly.py`, `citations_export.py`, `citation_graph.py`, `providers/openalex.py` | `test_hal*.py`, `test_citations_export.py`, `test_citation_graph.py`, `test_expansion_interfaces.py` |
@@ -65,15 +62,6 @@
 - import 전후 본문·payload·취득 시각·FTS, 더 최신인 자료와 대상 밖 행의 보존을 확인한다.
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
 - 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.
-- 압축 응답의 PDF `findings[].tables`는 `service._finding_table_layouts`가 보관 원본으로 만든 `read_archive(view="tables")` 결과에서 고른다(문서3개·10쪽·10초, 실패 시 생략). 전체 응답·보관 본문에는 넣지 않는다. Decisions API가 켜지면 구간 순서는 확률 0.2 구간이 먼저 정하고 어휘 점수는 같은 구간 안에서만 쓴다.
-- 의도 판정 규칙에 특정 분야 낱말 목록을 넣지 않는다. 1–2음절 한글 질의어가 더 긴 낱말의 앞부분으로만 맞으면 약한 일치지만, 서술성 명사의 활용(촬영했습니다·포함되지·축조된)·서술격 조사(단신이었나)·조사 `나`(객체나)는 같은 낱말이고(`query_intent._inflected_stem_match`), 다른 질의어가 둘 이상 모두 독립 낱말로 나오면 접두 일치도 같은 개념이다(정시모집 입시결과·결승전 진출 국가). 한 음절 파생 접미(사회인·운동장·곡성군)와 다른 질의어가 하나뿐인 합성어(산출세액 … 근거)는 약한 일치로 남는다.
-- 문서가 다루지 않는다는 진술(`query_polarity._KO_NON_COVERAGE`)에는 다루지·설명하지·언급하지·소개하지·수록되어 있지 않 같은 범위 동사만 넣는다. 분석하지·검토하지 않았다 같은 일반 사실 부정은 넣지 않는다.
-- Decisions API가 켜지면 `select_sections(semantic_rerank=True)`가 문서 지지 strong/moderate인 쪽의 첫 구간에 상대 하한 0.15를 준다. 어휘 점수가 높은 1위 쪽이 관련 2위 쪽을 재순위 전에 밀어내지 않게 하려는 것이며 끔 모드는 기존 하한 그대로다.
-- 압축 응답 표 미리보기(`research_compact.table_preview`)는 모든 표의 제목·행에 공통인 질의어로 표를 고르지 않고, 제목이 구별 질의어를 가장 많이 담은 표만 첫 행을 보인다. 구별할 수 없으면 모든 표의 질의어 행을 보인다. 첨부 단서(`attachments._ATTACHMENT_CUE`)는 한·영·중·일·독·불·서 표현을 쓴다.
-- MCP 도구 표시(`server.TOOL_SURFACE`)는 제목·주석·`_meta`를 함께 정한다. 도구를 더하거나 저장 동작을 바꾸면 여기와 `test_transports.py`의 기대값을 같이 고친다. 보관함에 쓰는 도구를 `readOnlyHint: true`로 표시하지 않는다(같은 URL 보관본 갱신 외에는 지우지 않으므로 `destructiveHint: false`). `TOOL_NAMES` 순서는 데스크톱 신원 digest에 들어가므로 바꾸지 않는다. 목록 순서는 `_LISTED_FIRST`로 정한다. 핵심 도구 설명의 첫 문장은 "Use this when…"으로 언제 쓰는지 말하고, 코드로 확인한 능력만 적는다.
-- `scrape_url`의 `formats`·`actions`는 도구 수를 늘리지 않는 확장이다. 기본값(`formats` 없음)의 응답은 바뀌지 않아야 한다. 페이지 조작은 `browser.RenderGate.begin_actions()` 뒤 GET·HEAD·OPTIONS만 허용하고, 쓰기 폼은 `_FORM_GUARD`(조작이 있는 렌더링에만 넣는 고정 스크립트)로도 막는다. 거부된 주 문서 이동은 Chromium 오류 페이지가 되므로 직전 DOM을 읽는다(`refused_write_navigations`). 클릭 뒤 대기는 Playwright `networkidle`(문서당 한 번)이 아니라 `_Traffic`의 진행 중 요청 수로 한다. 글자 입력·스크립트 실행 단계를 더하지 않는다. 캡처는 `screenshots/`에 digest 이름으로 저장하고 MCP 래퍼(`_screenshot_mcp_callable`)만 이미지 블록을 덧붙인다. `scrape_url` 설명 끝의 브라우저 켬/끔 문장(`BROWSER_ON_NOTE`/`BROWSER_OFF_NOTE`)은 서버 시작 시 설정에서 정한다. 실제 Chromium 회귀(`tests/test_page_actions.py`)는 Playwright·Chromium이 없으면 건너뛰므로, 브라우저 코드를 바꾸면 `CRAWLER_BROWSER_EXECUTABLE`을 지정해 직접 돌린다.
-- 막다른 결과의 다음 행동: `research_compact`는 발견이 없을 때 호출자가 좁힌 범위(`domains`·`category`·읽지 못한 `urls`·읽은 쪽에 없던 `must_include` 문구)만 뺀 같은 호출을 `next_calls`로 제안하고, `service._search_retry`는 빈 `search_web`에 같은 일을 한다(`-site:` 제외 연산자는 유지). `category` 설명에 preset 호스트 목록(미국·영국 정부 등)을 넣으면 실측에서 한국어 연구 질문이 다른 도구로 크게 빠졌으므로 짧은 문구를 유지한다. `extraction._page_controls`는 클릭하지 않고 이름만 관찰하며(선택된 탭·펼쳐진 항목·내비·헤더·푸터·폼·숨김·제출 버튼 제외, 12개), `devdocs.select_sections`는 본문 없는 제목 절을 하위 절까지 넓혀 읽고 겹치는 절은 다시 내지 않는다.
-- `research_web`의 `detail` 기본값은 도구 표면(MCP·REST·CLI)이 `compact`, Python API가 `full`이다. 서버 `_intent_mcp_callable`이 입력 모델 기본값을 MCP 서명에 반영한다. 전체 필드를 검사하는 테스트·스크립트는 `detail="full"`을 명시한다.
 - `next_offset`은 현재 선택한 본문·쪽·장의 문자 위치다. 추출 응답의 `next_extraction_pages`/`next_extraction_chapters`는 미추출 창, `read_archive`의 `missing_pages`/`missing_chapters`는 보관함에 없는 단위다. `read_archive`의 `next_pages`/`next_chapters`는 선택 창의 남은 표시분이므로 새 추출 안내와 혼동하지 않는다.
 - HTTP·터널 ready와 실제 원격 호출은 별도로 확인한다. PC·서버·터널 실행 유지가 필요하며 자동 시작은 별도 설정이다.
 - 비밀값을 로그·문서에 넣지 않고 인증·Origin·공개 주소·다운로드 보호를 검사 편의를 위해 해제하지 않는다.

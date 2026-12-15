@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, OrderedDict
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
@@ -454,24 +454,6 @@ def _index_sections_full(text: str) -> tuple[list[Section], list[tuple[int, int]
         sections.append(Section(start, end, tuple(path), indexed,
                                 codes, tables))
     return sections, excluded
-
-
-def _heading_only(text: str, section: Section) -> bool:
-    """A heading whose own section has no text before the next heading (its sub-sections carry it)."""
-    if not section.heading_path:
-        return False
-    lines = text[section.start:section.end].splitlines()
-    skip = 2 if len(lines) > 1 and not _ATX_HEADING_RE.match(lines[0]) and _SETEXT_UNDERLINE_RE.match(lines[1]) else 1
-    return not any(re.search(r"\w", line) for line in lines[skip:])
-
-
-def _subtree_ends(rows: list[Section], length: int) -> dict[int, int]:
-    """Where each heading's sub-sections end: at the next heading of the same or a higher level."""
-    ends = {}
-    for index, row in enumerate(rows):
-        depth = len(row.heading_path)
-        ends[row.start] = next((later.start for later in rows[index + 1:] if len(later.heading_path) <= depth), length)
-    return ends
 
 
 def index_sections(text: str) -> tuple[list[Section], int]:
@@ -1025,15 +1007,6 @@ class DevDocs:
                 if site in {"web", "primary_sources", "met"}:
                     raise ValueError(f"'{site}' is a research_web discovery source, not a site profile; "
                                      f"use research_web(..., sources=['{site}']).")
-                try:
-                    host = urlsplit(site if "://" in site else f"https://{site}").hostname or ""
-                except ValueError:
-                    host = ""
-                if "." in host and " " not in site:
-                    # A web address passed as a profile id: say which argument takes it.
-                    raise ValueError(f"Unknown documentation site: site takes a registered profile id from "
-                                     f"map_docs(), not a web address. For {host} use domains=['{host}'] to "
-                                     f"narrow discovery, or root_url='https://{host}/' to read inside that site.")
                 raise ValueError("Unknown documentation site.")
         if not site and not root_url:
             raise ValueError("Specify site or root_url.")
@@ -1306,14 +1279,8 @@ class DevDocs:
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
-                        deadline=None, semantic_rerank=False):
-        """Rank one shared section corpus without modifying any source text.
-
-        semantic_rerank: a semantic reranker judges the chosen passages next, so the first
-        passage of every page with strong or moderate document support gets the lower
-        relative floor, whatever its own lexical level. Otherwise a better-matching top page
-        would push a related second page out before the reranker sees it.
-        """
+                        deadline=None):
+        """Rank one shared section corpus without modifying any source text."""
         plan = plan or build_query_plan(query, scoped=True,
             aliases=ADMISSION_QUERY_ALIASES if admission_alias else None)
         terms = set(plan.core_terms)
@@ -1348,7 +1315,7 @@ class DevDocs:
         loaded = accepted
         verified_pool = any(document_context[page["url"]].get("support_level") in {"strong", "moderate"} for page in loaded)
         sections, corpus, continuation = [], [], None
-        suppressed, subtree_ends = set(), {}
+        suppressed = set()
         for page in loaded:
             if expired():
                 break
@@ -1369,7 +1336,6 @@ class DevDocs:
                     excluded_ranges = None
                 else:
                     rows, excluded_count, excluded_ranges = indexed
-            subtree_ends[page["url"]] = _subtree_ends(rows, len(page["markdown"]))
             for row in rows:
                 if expired():
                     break
@@ -1426,13 +1392,10 @@ class DevDocs:
             if expired():
                 break
             is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
-            if _heading_only(page["markdown"], section):
-                # A bare heading (a page title over its sub-sections) is read together with them.
-                section = replace(section, end=subtree_ends[page["url"]].get(section.start, section.end))
             verified_first = (
                 page["url"] not in seen_section_urls
                 and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
-                and (semantic_rerank or section_level in {"strong", "medium"})
+                and section_level in {"strong", "medium"}
             )
             allow_rescued_floor = is_decision_rescued and page["url"] not in seen_section_urls and score >= .1
             if (score < max(.1, best * (.15 if verified_first else .25)) and not allow_rescued_floor) or len(sections) >= max_sections:
@@ -1454,9 +1417,6 @@ class DevDocs:
                             break
                 continue
             start, end = span
-            if any(row["url"] == page["url"] and start < row["char_range"][1] and row["char_range"][0] < end
-                   for row in sections):
-                continue  # already shown inside a heading read with its sub-sections
             text = page["markdown"][start:end]
             _, codes, tables = _protected_blocks(text)
             excerpt_alignment = section_alignment(text, section.heading_path, plan,
@@ -1580,8 +1540,7 @@ class DevDocs:
                         loaded.append(page)
                     except Exception as exc:
                         page_rows.append({"url": url, "status": _error(exc),
-                                          **({"error_code": "encrypted_password_required" if "password" in str(exc).lower()
-                                              else "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
+                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
                                           **({"error_code": str(exc).split(": ", 1)[0]}
                                              if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
                 if not candidates:

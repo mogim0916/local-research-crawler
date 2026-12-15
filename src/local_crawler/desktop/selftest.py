@@ -159,7 +159,7 @@ async def _research_configuration(require, folder):
                 require(set(tools) == set(TOOL_NAMES) and len(tools) == 23, "research_mcp_catalogue")
                 require(tools["research_web"].inputSchema["required"] == ["query"], "research_web_optional_defaults")
                 # Omit every optional reading limit: packaged defaults must work.
-                result = (await client.call_tool("research_web", {"query": "Synthetic mythology", "urls": [url], "detail": "full"})).data
+                result = (await client.call_tool("research_web", {"query": "Synthetic mythology", "urls": [url]})).data
                 require(bool(result["sections"]) and not result["failed_urls"], "research_web_body")
                 require(all(row["url"] == url and row["content_sha256"] == digest
                             and text[slice(*row["char_range"])] == row["text"]

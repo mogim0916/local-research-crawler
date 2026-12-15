@@ -148,13 +148,12 @@ def extract_pdf_window(content: bytes, first: int, last: int, *, max_input_bytes
     return parse_document_bytes(content, ".pdf", max_input_bytes=max_input_bytes, pages=f"{first}-{last}")
 
 
-def pdf_parse_limits(max_input_bytes: int = MAX_INPUT_BYTES):
-    """ContextVar-scoped pypdf limits shared by text extraction and layout views."""
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages: str | None = None) -> dict:
     from pypdf import apply_configuration
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
     # exit (including errors), so concurrent parses never alter global limits.
-    return apply_configuration(
+    with apply_configuration(
         maximum_declared_stream_length=max_input_bytes,
         array_based_stream_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
         zlib_maximum_output_length=MAX_PDF_PAGE_STREAM_BYTES,
@@ -169,44 +168,8 @@ def pdf_parse_limits(max_input_bytes: int = MAX_INPUT_BYTES):
         page_tree_maximum_page_entries=30_000,
         xform_maximum_invocations_per_extraction=MAX_PDF_FORM_INVOCATIONS_PER_PAGE,
         jbig2dec_binary=None,
-    )
-
-
-def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages: str | None = None) -> dict:
-    with pdf_parse_limits(max_input_bytes):
+    ):
         return _extract_pdf(content) if pages is None else _extract_pdf(content, pages=pages)
-
-
-_PDF_PERMISSIONS = {"print": "PRINT", "modify": "MODIFY", "extract_text_and_graphics": "EXTRACT",
-                    "annotate_and_fill": "ADD_OR_MODIFY", "fill_forms": "FILL_FORM_FIELDS",
-                    "extract_for_accessibility": "EXTRACT_TEXT_AND_GRAPHICS", "assemble": "ASSEMBLE_DOC",
-                    "print_high_quality": "PRINT_TO_REPRESENTATION"}
-
-
-def _open_encrypted_pdf(reader) -> dict:
-    """Open a PDF that any viewer opens without a password; never guess passwords.
-
-    Owner-password-only PDFs (common for public notices) carry an empty user
-    password. Their declared permission flags are reported, not enforced or
-    removed: the saved original keeps its encryption unchanged.
-    """
-    from pypdf.constants import UserAccessPermissions
-
-    try:
-        opened = reader.decrypt("")
-    except Exception as exc:  # unsupported handler or missing crypto provider
-        raise DocumentParseError("Encrypted PDF uses an unsupported encryption method "
-                                 f"({type(exc).__name__}); provide an unlocked copy.") from exc
-    if not opened:
-        raise DocumentParseError("Encrypted PDF requires a password (encrypted_password_required); "
-                                 "provide an unlocked copy.")
-    flags = reader.user_access_permissions
-    permissions = ({name: bool(flags & getattr(UserAccessPermissions, member))
-                    for name, member in _PDF_PERMISSIONS.items()} if flags is not None else None)
-    return {"encrypted": True, "opened_with": "empty_user_password", "permissions": permissions,
-            "permissions_enforced_by_reader": False,
-            "note": "The PDF opens without a password in any viewer. Declared permission flags are "
-                    "reported as observed; the original bytes are preserved unchanged."}
 
 
 def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
@@ -216,7 +179,8 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     if b"%PDF-" not in content[:1024]:
         raise DocumentParseError("Input is not a PDF document.")
     reader = PdfReader(BytesIO(content), strict=False)
-    encryption = _open_encrypted_pdf(reader) if reader.is_encrypted else None
+    if reader.is_encrypted:
+        raise DocumentParseError("Encrypted PDF is unsupported; provide an unlocked copy.")
     page_count = len(reader.pages)
     if not page_count:
         raise DocumentParseError("PDF contains no pages.")
@@ -278,9 +242,6 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     if title or author:
         warnings.append("PDF title/author come from embedded document properties, which can be stale or incorrect; "
                         "they have not been verified against the visible title page.")
-    if encryption:
-        warnings.append("The PDF is encrypted with an owner password only and opened without a password; "
-                        "its declared permission flags are recorded in pdf_encryption.")
     markdown = "\n\n".join(parts)
     replacement_count = markdown.count("\ufffd")
     control_count = sum(ord(char) < 32 and char not in "\t\r\n" for char in markdown)
@@ -362,7 +323,6 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
         "published_at": None,
         "date_provenance": None,
         "page_count": page_count,
-        **({"pdf_encryption": encryption} if encryption else {}),
         "page_text_metrics": page_metrics,
         "content_scope": "cover_metadata_only" if cover_only else (
             "suspect_text_extraction" if blocked else "pdf_text_unverified"),
