@@ -47,10 +47,17 @@
 - `scripts/smoke_desktop.py`는 격리 프로젝트의 수명주기·포트·세션·인증 보호를 검사한다. 실제 아이콘 설치와 실제 브라우저 조작은 별도 근거로 남긴다. `scripts/e2e_web_ui.py`는 합성 브라우저 시나리오 준비 도구이며 실행만으로 화면 검사가 완료된 것은 아니다.
 - 결과에는 대상 코드·검사 범위·pass/skip을 적는다. 과거 CI는 새 변경의 검증이 아니며 원문 없는 clone의 skip도 품질 통과가 아니다.
 
+### 범용 탐구의 읽기 복구
+
+MCP·REST의 `research_web`는 기본적으로 `max_pages`만큼만 시도한다. 이 기본값을 유지하려면 `max_read_attempts`(CLI에서는 `--max-read-attempts`)를 생략하고 데스크톱에서는 최대 읽기 시도 횟수를 비워 둔다. 읽기를 복구하려면 `max_pages` 이상, `min(24, 2 * max_pages)` 이하의 `max_read_attempts`를 지정한다. 예를 들어 `max_pages=3, max_read_attempts=6`은 페이지 3개를 확보할 때까지 이미 발견한 후보를 최대 6개 시도한다. 읽은 메타데이터·보류된 PDF·질문과 무관한 페이지·캐시도 확보 수에 포함한다.
+
+복구 응답의 `limits`에서 후보 시도·실패·미열람·확보 수를 확인할 수 있다. `recovered_page_count`는 최초 슬롯 뒤에서 확보한 페이지 수다. `read_recovery.version=1`은 종료 사유와 후보별 읽기 상태를 제공하며, 후보 표시를 끄거나 응답 한도에 도달하면 생략 수를 표시한다. `logical_fetch_calls`는 별도 네트워크 호출 예산을 보고한다. 복구를 위해 공급자 검색을 다시 호출하지 않는다.
+
 ## 원문과 품질 근거 보존
 
 - 수집 원문·추출 결과·manifest·품질 검토·수정 근거를 보존한다. GitHub에는 전체 자료가 없으므로 clone이나 push를 자료 백업으로 취급하지 않는다.
 - `data/research-expansion/raw/`와 manifest가 참조하는 이전 replay의 page/text를 함께 보존한다. 오래된 폴더라는 이유로 통째 삭제하지 않는다.
+- 정적 HTML의 현재 공개 범위 판정 기준은 `quality.html_visibility_revision=static-html-v6`이다. `read_archive`가 `legacy_html_visibility_unverified`를 반환하면 과거 추출본은 검토용으로만 열고 원본과 대조한다. `expected_content_sha256`은 필드·쪽·장 선택과 관계없이 저장된 전체 Markdown의 UTF-8 해시다.
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.
 - 정리는 참조·실제 경로·사용 여부를 확인한 재생성 가능 항목에 한정하고, 계획과 실제 삭제를 구별한다.

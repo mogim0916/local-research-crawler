@@ -1,0 +1,102 @@
+# 공개 웹 검색
+
+## 질문에 맞는 도구
+
+- 공개 웹의 개방형 질문은 `research_web` 한 번으로 시작합니다. 게임·서브컬처·대중문화·예술·역사·교육·기술·정책 등에서 후보를 찾고, 그중 선택한 공개 페이지를 읽어 관련 구간과 출처를 반환합니다. `category=all`과 기본 웹 발견에는 등록 사이트 목록이 필요 없습니다.
+- 이미 알고 있는 공개 URL의 본문은 `scrape_url`로 읽습니다. 여러 URL을 이미 골랐다면 `research_web(urls=[…])`에 넘겨 질문과 관련된 구간을 찾습니다. 사이트 안에서 탐색하려면 `root_url` 또는 `map_docs`와 `query_docs`를 사용합니다.
+- 학술 논문은 `search_literature`로 찾고 필요하면 `resolve_paper`와 `read_paper`를 사용합니다. 제목과 초록을 확보한 상태와 논문 본문을 읽은 상태를 구별합니다.
+- ‘운동’의 뜻이 앞 대화에서 정해졌다면 그 단서를 유지합니다. 예를 들어 사회운동을 찾을 때 `query="운동"`, `context="시민운동·집단행동"`, `must_include=["사회 운동"]`, `exclude_terms=["헬스장"]`처럼 줄 수 있습니다. `context`에는 원하는 뜻을, `must_include`에는 원문에서 꼭 확인할 개념을, `exclude_terms`에는 빼려는 뜻을 넣습니다. 영화·장소처럼 자료의 대상 유형이 알려졌다면 `entity_type`도 쓸 수 있습니다.
+
+## 발견과 원문 읽기
+
+`search_web`는 후보 메타데이터를 반환합니다. `research_web`의 `discovery.attempts`, `discovery.provider_chain`, `discovery.fallback_used`, `discovery.completeness`로 실제 시도와 범위를 확인합니다. 실제 전송한 검색어는 `routing.provider_queries`에 표시됩니다. 검색이 정상 완료되어 후보가 없을 때와, 공급자 오류·요청 제한·시간 한도 때문에 후보를 확보하지 못했을 때를 구별합니다. `partial`이면 반환된 자료와 함께 실패한 경로를 확인하세요. `needs_query_refinement`이면 뜻을 유지하며 질의를 다듬거나 알고 있는 URL·사이트 범위를 넘깁니다. `intent_diagnostics.caller_handoff.recovery`가 있으면 표시된 복구 경로와 재시도 간격을 참고하세요.
+
+### 받은 근거로 답할 수 있는지 판단하기
+
+먼저 `status`와 `intent_diagnostics.caller_handoff.action_hint`를 보고, 실제로 받은 `sections`를 해당 `pages`와 맞춰 보세요. 같은 기관·대상·학년도·판본인지, 표의 단위와 예외 조건이 빠지지 않았는지도 살핍니다. 예를 들어 안내문을 게시한 해와 모집 대상 학년도는 다를 수 있습니다.
+
+- 원문 구간이 질문에 충분히 답하면 그 자리에서 마칩니다. 주장마다 확인한 구간의 출처 URL과 관련 날짜를 붙이고, 적용일·발표일·취득 시각을 구분하세요. 추론은 추론이라고 밝힙니다.
+- `evidence_kind`에서 작성 본문, 제한된 본문, 구조화된 원기록과 메타데이터를 구분합니다. 공식 기록의 필드가 뒷받침하는 범위만 말하세요. 후보 제목이나 요약만 받은 경우에는 원문을 읽었다고 쓰지 않습니다. 저장했더라도 이번 답변에 전달되지 않은 내용, 인용 보류 자료와 미검증 발췌로 주장을 뒷받침할 수 없습니다.
+- 근거가 부족하면 판단을 바꿀 수 있는 다음 한 단계만 고릅니다. 대상이 모호하면 확인 질문을 하고, 알고 있는 공개 주소는 직접 읽습니다. 이미 보관한 구간은 아래 방법으로 다시 엽니다. 같은 인자를 반복하지 마세요. 더 읽을 수 없으면 차단·미열람·생략 등 답에 영향을 주는 한계를 밝힙니다.
+
+### 읽기 실패 시 다음 후보 시도
+
+`max_pages`는 1~5개로 기본 3개입니다. 데스크톱에서 읽기 시도 한도를 비워 두거나 `max_read_attempts`를 생략하면 실패한 시도도 이 한도에 포함됩니다. **사용자가 추가 읽기를 허용한 경우에만** 같은 후보군에서 `max_pages` 이상, 그 두 배 이하로 시도 한도를 지정하세요. 예를 들어 CLI의 `--max-pages 3 --max-read-attempts 6`은 최대 6번 시도해 3개까지 확보합니다. 질문의 뜻을 먼저 확인해야 할 때는 확보할 페이지를 최대 2개로 줄입니다. 이 읽기 설정은 검색 공급자를 바꾸는 `fallback`과는 별개이며 시간·요청·다운로드 한도는 늘어나지 않습니다.
+
+`limits.candidate_reads`는 시도 횟수이고 `limits.pages_read`는 캐시를 포함해 확보한 페이지 수입니다. 시도 한도를 지정했다면 `read_recovery.stop_reason`에서 중단 이유를 확인하세요. 구조화된 원기록(`records_read`)과 검색 제목·요약, 페이지 본문은 구분해서 사용합니다.
+
+### 저장한 구간 다시 열기
+
+저장한 구간의 `read_archive_hint`를 인자 그대로 `read_archive`에 넘기세요. `offset`은 `char_range`의 시작 문자 위치입니다. `max_chars`는 최소 100이므로 짧은 구간은 앞에서 해당 길이만큼 비교합니다. 예를 들어 `[648, 703)` 구간은 648에서 시작해 처음 55자를 확인합니다. 짧게 잘려 돌아오면 같은 해시를 유지한 채 `next_offset`부터 부족한 범위만 더 읽습니다.
+
+`expected_content_sha256`은 보관한 Markdown **전체**를 UTF-8로 인코딩한 SHA-256입니다. 원본 바이트 해시와 구간 해시는 따로 확인하세요. 보관본이 교체돼 요청이 거절되면 해시를 빼고 재시도해 예전 인용과 연결하지 마세요. 새 판본은 새 근거로 확인합니다. 구간을 다시 열어도 미검증 발췌의 의미나 원문 충실도가 자동으로 확인되지는 않습니다.
+
+문서 처음부터 확인할 때는 `pages[].read_archive_hint`를 그대로 `read_archive`에 넘기세요. 새 페이지 힌트는 `url`, `offset=0`, `expected_content_sha256`을 담습니다. 이전 응답의 URL과 위치만으로도 현재 저장본을 열 수 있지만 판본은 확인할 수 없습니다. 이전 판본을 대조하려면 해당 응답의 `pages[].content_sha256`을 `expected_content_sha256`으로 함께 보내세요. 이 값을 모르면 같은 판본이라고 판단하지 마세요.
+
+이어 읽을 때는 `continue.reader`가 `read_archive`인지 확인하세요. 이때 `read_archive`에는 `url`, `offset`, `expected_content_sha256`만 넘깁니다.
+
+- 구간 안의 `continue`는 구간 직후(예시에서는 703)부터 읽도록 세 값을 함께 줍니다. 본문 끝에는 이어 읽을 내용이 없습니다.
+- 최상위 `continue`는 선택이나 응답 크기 제한으로 빠진 부분을 가리킵니다. 이때는 `continue`의 URL과 위치에 `intent_diagnostics.caller_handoff.continue_content_sha256`을 `expected_content_sha256`으로 붙이세요.
+
+저장하지 않았거나 추출본이 달라졌다면 URL과 위치만으로 보관함을 열지 마세요. 이전 기준으로 추출한 HTML에 `extraction_status=visibility_unknown`과 `quote_eligible=false`가 표시되면 해시가 일치해도 인용을 보류하고 원본에서 공개 범위와 문자셋을 확인하세요.
+
+### 인용 전 확인
+
+후보가 있어도 원문을 못 읽었거나 읽은 원문에서 질문에 맞는 구간을 찾지 못할 수 있습니다. 후보의 제목·URL, 미열람 자료, `unverified_excerpts`는 확인할 단서입니다. 인용할 때는 읽은 `sections`가 질문에 답하는지 확인하고, URL·취득 시각·구간 위치·출처 해시·부분 추출 표시를 살핍니다. 자료에 나온 주장 자체의 진위는 그 주장에 맞는 추가 근거로 확인합니다.
+
+텍스트를 추출할 수 있는 PDF도 `research_web`와 `query_docs`에서는 자동 구간과 발췌를 보류합니다. `research_web`가 PDF로 확인한 후보는 검색 스니펫도 보류합니다. `search_archive`는 일치한 PDF의 주소를 보여 주고 본문 발췌는 보류합니다. `read_document_hint`의 주소를 `parse_document`에 넘기거나 `scrape_url`로 공개 URL을 읽고, 보관한 자료는 `read_archive`로 이어 읽을 수 있습니다. 추출 텍스트의 문장 순서·부정어·표·수식은 인용 전에 렌더링된 원본 페이지와 대조하세요.
+
+그림이 답에 필요하고 `visual_unread`가 표시되면 `read_source_image_hint`의 URL·원본 해시·자산 ID를 MCP `read_source_image`에 넘기세요. 현재 보관된 공개 정적 HTML에서 검증할 수 있는 내장 PNG 한 장을 전달합니다. 새로 다운로드하지 않으며 인증 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 픽셀 전달 여부와 그림의 내용을 실제로 읽었는지는 따로 확인하세요.
+
+## 공급자와 데이터 전송
+
+| 경로 | 활성 조건과 전송 범위 |
+| --- | --- |
+| DDGS | Lite의 일반 웹 발견에서 기본 `on`입니다. 후보를 찾기 위해 DDGS가 선택하는 검색 엔진에 유효 검색어를 보냅니다. |
+| SearXNG | 운영자가 지정한 `SEARXNG_URL`의 `/search`로 유효 검색어와 검색 옵션을 보냅니다. 설정한 경우 Full에서 먼저 사용하고 Lite에서 보조 경로로 사용할 수 있습니다. |
+| OpenAI Responses 웹 검색 | `CRAWLER_OPENAI_WEB_SEARCH=on`과 기존 `OPENAI_API_KEY`가 있어야 사용할 수 있습니다. 고정된 `https://api.openai.com/v1/responses`에 유효 검색어와 선택적 긍정 맥락·언어를 보냅니다. 로컬 파일·보관함·수집한 원문은 이 호출의 전송 범위에서 제외합니다. 구조화된 검색 출처와 URL 인용을 정규화된 주소로 합치고 인용에 등장한 후보를 먼저 둡니다. `provider_return_order`와 `provider_citation_order`는 각각 원래 URL을 중복 제거한 목록(검색 출처 다음에 새 인용 URL을 추가)과 구조화된 인용 목록에서의 위치입니다. 최종 후보 순위는 달라질 수 있습니다. 모델이 생성한 답변 문장은 근거에 포함하지 않습니다. |
+| OpenAI Decisions 의미 재순위 | `research_web`에서 `CRAWLER_DECISIONS_API=auto`(기본값) 또는 `on`과 키가 있으면 사용할 수 있습니다. 설정된 `CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`로 질의와 의도 단서, 후보 제목·URL·스니펫, 크기를 제한한 원문 미리보기와 구간 발췌를 단계별로 보낼 수 있습니다. `decision_api`에서 실제 사용과 폴백을 확인합니다. |
+
+Wikipedia는 별도 자동 발견 공급자로 추가하지 않았습니다. 공개 Wikipedia 문서가 웹 검색 후보로 잡히거나 직접 URL로 주어지면, 다른 공개 원문처럼 수집 보호를 적용해 해당 URL을 읽습니다. 직접 URL이나 사이트 범위에서 원문을 읽을 때도 조건을 충족하면 Decisions 재순위가 작동할 수 있습니다.
+
+DDGS는 내부에서 여러 검색 엔진을 시도할 수 있습니다. DDGS가 빈 결과와 오류를 구별할 수 없는 신호를 내면 `ambiguous_empty_or_error`로 보고합니다. `CRAWLER_DDGS_SEARCH`는 일반 웹 발견 설정입니다. 뉴스 검색의 DDGS 경로는 별도입니다.
+
+## 설정 예시
+
+기본 설정에서는 기존 OpenAI 키가 있어도 **Responses 웹 검색은 꺼져 있습니다**. Decisions는 별도 `auto` 설정을 따릅니다. 아래 예시는 DDGS를 끄고 기존 키로 Responses 검색을 사용합니다. 의미 재순위에는 어휘·구문 단서를 사용합니다. 운영 적용 전에 검증된 설치판을 사용하고 해당 프로젝트 설정을 확인하세요.
+
+```dotenv
+CRAWLER_DDGS_SEARCH=off
+CRAWLER_OPENAI_WEB_SEARCH=on
+CRAWLER_OPENAI_WEB_SEARCH_MODEL=gpt-6-luna
+CRAWLER_OPENAI_WEB_SEARCH_DAILY_CAP=200
+CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT=20
+CRAWLER_WEB_SEARCH_POLICY=fallback
+CRAWLER_DECISIONS_API=off
+```
+
+`OPENAI_API_KEY`는 기존 자격증명을 사용합니다. 위 예시로 OpenAI만 쓰는 발견을 구성하려면 `SEARXNG_URL`도 비워 둡니다. `search_web`의 웹 후보 발견에도 같은 공급자 설정이 적용됩니다. 기본 `fallback`은 필요할 때 다음 공급자를 시도하며 `parallel`은 구성된 공급자의 병렬 경로를 선택합니다. 기본 `doctor`와 데스크톱 상태 카드에서 모드와 활성 여부를 확인할 수 있습니다. 이 표시는 설정 상태이며 실제 호출 결과는 발견 시도 기록에서 확인합니다.
+
+선택형 Responses 검색의 `gpt-6-luna` 요청은 `reasoning.effort=none`을 명시합니다. 다른 모델을 지정하면 해당 모델의 기본 추론 설정을 따릅니다.
+
+Responses 웹 검색에는 API 검색 호출료와 모델 토큰 요금이 적용될 수 있습니다. 별도로 활성화된 Decisions 재순위에도 API 비용이 발생할 수 있습니다. 추정 비용은 실제 청구액과 다를 수 있습니다. 일일 상한은 같은 키·모델에 대한 프로세스 내 UTC일별 Responses 요청 수를 제한하며, 실패하거나 취소된 실제 전송 시도도 셉니다. 프로세스를 다시 시작하면 이 카운터가 초기화됩니다. Responses 요청의 `store=false`와 API 제공자의 데이터 보존 정책은 각각 적용됩니다. [API 요금](https://developers.openai.com/api/docs/pricing), [API 데이터 보존](https://developers.openai.com/api/docs/guides/your-data#web-search)
+
+## GPT 지시문
+
+새로 설정할 때는 [v2](#v2)를 권장합니다. 두 버전 모두 첫 도구 선택을 안내합니다. 별도 지시 없이 실제 호스트에서 어떤 도구를 먼저 고르는지는 독립적으로 확인해야 합니다.
+
+### v1
+
+이전 실험을 재현할 때 쓰는 원문입니다. UTF-8 762바이트, SHA-256 `d06fbfc6653b59c30e3c59bc7372d9002fe57e88c9813156b1e455dd94b377b2`입니다.
+
+```text
+For an open-ended public-web research question, start with one research_web call. Use scrape_url to read a known public URL and search_literature to find scholarly papers, then resolve_paper or read_paper as needed. Preserve the intended meaning and use context, must_include, exclude_terms, or entity_type when they clarify the query. Inspect the returned status, discovery.attempts, and caller_handoff, then follow recovery guidance where useful. Distinguish search metadata, unread candidates, and unverified excerpts from checked source passages. Cite only evidence you have read and checked against the question, with its source URL. Follow a visual_unread read_source_image hint only when the image matters. State any gaps or limits that affect the answer.
+```
+
+### v2
+
+읽기 재시도와 인용 확인까지 안내하는 지시문입니다. UTF-8 969바이트, SHA-256 `2ef673516e05a9fad8c829fc37220835a2c1c5d742f0b0d4fa857e652e61cd94`입니다. 두 버전 모두 코드 블록 안의 한 줄만 사용하며 마지막 줄바꿈을 제외합니다.
+
+```text
+Start open web research with one research_web call. Use scrape_url for a known URL and search_literature for papers. Preserve context, target, year and edition. Increase max_read_attempts only with explicit user permission. Check status and intent_diagnostics.caller_handoff.action_hint. Match the returned sections to the question, conditions and exceptions. Distinguish article text, structured records and search metadata. Never cite unread sources, unverified excerpts or withheld material as evidence. If the evidence suffices, answer now. Otherwise take one targeted next step, clarify the question or state the limit. Avoid repeating an unchanged call. Recheck a saved section with its exact read_archive_hint. Use continue for new text and read_source_image only for essential visuals. Cite only what you received and checked. Give the source URL and relevant date for each claim. Label inferences and disclose material gaps, failed access and partial coverage.
+```

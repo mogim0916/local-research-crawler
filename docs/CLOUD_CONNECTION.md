@@ -15,7 +15,7 @@
 
 `GET /.well-known/local-research-crawler/instance?nonce=…`만 사전 인증 예외다. 이 경로도 루프백 연결·Host·Origin·nonce를 검사하고 HMAC 증명을 반환한다. 그 외 백엔드 HTTP는 Bearer와 기존 Origin 차단을 유지한다. UI는 별도의 탭 세션을 사용하며 Bearer를 브라우저에 전달하지 않는다. 인증 HTTP와 UI 프록시로 임의 로컬 파일을 읽을 수 없고 UI의 inbox 목록만 별도 로컬 작업으로 허용한다.
 
-새 21개 도구를 원격에서 사용하려면 **실제로 터널이 가리키는 서버**의 코드를 갱신하고 재시작한 다음 **ChatGPT Plugins Refresh**를 수행한다. 앱은 구버전 외부 서버·운영 터널을 자동 재시작하지 않는다. 앱 상태의 준비됨·백엔드 연결과 터널 `/readyz`, 실제 ChatGPT 도구 호출은 별도 확인이다.
+`read_source_image`를 포함한 24개 도구를 원격에서 사용하려면 **실제로 터널이 가리키는 서버**의 코드를 갱신하고 재시작한 다음 호스트에서 도구 목록을 새로 고친다. 앱은 구버전 외부 서버·운영 터널을 자동 재시작하지 않는다. 앱 상태의 준비됨·백엔드 연결과 터널 `/readyz`, 실제 ChatGPT 도구 호출은 별도 확인이다.
 
 ## Windows에서 다시 실행
 
