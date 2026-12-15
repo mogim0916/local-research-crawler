@@ -82,6 +82,16 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 **코드 복제만으로 기존 터널·키·클라우드 플러그인·보관함이 옮겨지지는 않습니다.** 이 저장소는 자동 시작 서비스나 계정 측 터널 생성을 실행하지 않습니다.
 
+### 다른 웹 도구(Firecrawl 등)와 함께 연결할 때
+
+모델은 도구 이름·설명·주석을 보고 어느 도구를 부를지 고릅니다. 이 크롤러의 MCP 도구는 그래서 다음을 함께 알립니다.
+
+- **언제 쓰는지:** 핵심 도구 설명은 "Use this when…"으로 시작합니다. URL을 읽을 때는 `scrape_url`, 출처 구간이 필요한 질문은 `research_web`, 후보 링크만 필요하면 `search_web`, 한 사이트의 쪽 목록은 `map_docs`, 한 사이트에 대한 질문은 `query_docs`, 경로 아래 여러 쪽은 `crawl_docs`를 씁니다. 주요 인수에도 설명이 붙어 있습니다.
+- **무엇을 바꾸는지(MCP 주석):** 검색·조회 도구는 `readOnlyHint: true`입니다. 읽은 원문을 로컬 보관함에 저장하는 도구는 `readOnlyHint: false`, `destructiveHint: false`입니다. 같은 URL을 다시 읽으면 그 URL의 보관본이 새 캡처로 바뀌고 다른 자료는 지우지 않습니다. 보관함만 읽는 도구는 `openWorldHint: false`입니다.
+- **늘 보이게:** 도구를 미뤄 불러오는 클라이언트를 위해 `research_web`·`scrape_url`·`search_web`에는 `_meta["anthropic/alwaysLoad"]`가 붙고, 이 세 도구가 목록 맨 앞에 옵니다.
+
+`scrape_url`은 `formats`로 링크 목록(`links`)·받은 그대로의 HTML(`html`)·화면 캡처(`screenshot`, `full_page_screenshot`)도 돌려주고, `actions`로 "더 보기" 클릭·스크롤·대기 뒤의 페이지를 읽습니다. 캡처와 페이지 조작은 이 PC의 헤드리스 Chromium을 쓰므로 운영자가 켜야 하며(아래 안내), 도구 설명 끝에 이 PC에서 켜져 있는지가 적힙니다. 정적으로 읽은 쪽에 닫힌 탭·접힌 펼치기·본문 버튼이 있으면 그 이름을 `page_controls`로 알려 주어 `actions`의 `click`으로 열 수 있게 합니다(아무것도 누르지 않은 관찰값). 본문이 짧고 문서 첨부(PDF·HWPX·DOCX·EPUB)가 있으면 짧은 본문 경고가 그 첨부 주소를 가리킵니다. 여러 사이트를 스스로 돌며 JSON 목록을 만들어 주는 원격 LLM 에이전트, 파일 업로드 파싱은 이 크롤러가 하지 않습니다. 이 크롤러는 모델 API를 자동 호출하지 않으므로 JSON 정리는 `research_web`·`scrape_url` 결과를 받은 대화 모델이 합니다.
+
 ## 검색과 읽기
 
 일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 특정 공개 URL에는 `urls`, 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
@@ -96,10 +106,16 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 `sources`는 `web`/`primary_sources`/`met` 검색 공급자입니다. `site`에는 `map_docs()`가 나열한 프로필 ID만 사용합니다. Met 소장품은 `sources=["met"]`이며 `site="met"`이 아닙니다. `no_aligned_candidates`는 후보는 있었지만 의도 관문을 통과하지 못했다는 뜻입니다. `rejected_pages`와 검색 오류를 살펴보고, 맥락을 지운 검색으로 자동 재시도하지 마세요. 발견 후 거부된 문서는 새로 보관하지 않으며 직접 지정한 URL과 기존 보관 자료는 별도 취급합니다.
 
+**기본 응답(`detail="compact"`)** 은 먼저 `findings`(관련 구간 원문과 출처·문자 범위·SHA), `check_before_citing`(인용 전 확인할 한계), `unread_attachments`(아직 읽지 않은 첨부), `next_calls`(다음에 호출할 도구와 그대로 쓸 인수)를 보여 줍니다. 쪽별 품질·의도 진단·후보·발견 기록 같은 상세 진단은 같은 호출에 `detail="full"`을 주면 모두 받을 수 있습니다(보관 자료는 `ttl_hours` 안에서 재사용하지만 발견 검색은 다시 실행합니다). MCP·REST·CLI의 기본값은 `compact`이고, 저장소 안의 Python API(`CrawlerService.research_web`)와 데스크톱 화면은 기존 호환을 위해 `full`을 씁니다. PDF 발견 구간에는 그 쪽의 괘선 표를 `tables`로 덧붙입니다. 표마다 제목 후보·열 이름과, 그 표를 가려내는 질의어가 든 행(표 제목이 그런 질의어를 가장 많이 담은 표는 첫 행들)을 보여 주어 어느 행이 어느 표에 속하는지 바로 보이게 합니다. 모든 표의 제목이나 행에 공통으로 든 낱말(쪽 제목·연도·`3분기` 같은 행 이름)로는 표를 고르지 않으며, 질의로 표를 구별할 수 없으면 질의어가 든 행을 모든 표에서 보여 줍니다. 대소문자는 구별하지 않고 `Group B`처럼 한 글자 이름은 인접 질의어 구로 맞춥니다. 구간 원문은 그대로이며 `tables`는 검증되지 않은 파생 보기입니다. 호출자가 준 범위(`domains`·`category`, 읽지 못한 `urls`, 읽은 쪽에 문자 그대로 없던 `must_include`) 때문에 발견이 없으면 그 제한만 뺀 같은 호출을 `next_calls`로 제안하고, `search_web`도 `domains`·`category`·질의 속 `site:` 때문에 결과가 비면 제한 없는 같은 검색을 `next_calls`로 제안합니다. 본문 없이 제목만 있는 절(쪽 제목 아래 바로 하위 제목)이 뽑히면 하위 절까지 함께 읽습니다. `support`는 Decisions API 재순위가 실행된 구간이면 그 확률(`support_basis: "decisions_api"`, `semantic_probability`)을, 아니면 어휘 일치 수준(`"lexical"`)을 뜻합니다. 같은 쪽에 반복된 같은 문단은 한 번만 보여 주고(`same_text_also_at`), 주제가 다르다고 판정된 공지의 첨부는 목록에만 남기고 다음 호출로 권하지 않습니다.
+
+**공지 → 첨부 따라가기.** 읽은 HTML 공지가 질문의 일부(대학·학년도·전형 등)만 맞고 학과명 같은 세부 항목이나 `must_include`가 본문에 없으면, 또는 짧은 공지가 첨부만 가리키면, 같은 출처(origin·`root_url`/`site` 범위·`domains` 안)의 문서 첨부(PDF/HWPX/DOCX/EPUB, 형식 미표기 게시판 다운로드 링크 포함)를 `max_attachments`(기본2, 0–4)까지 같은 요청·바이트·시간 예산 안에서 읽습니다. 첨부는 링크 문구가 질문어와 겹치는 순서로 고르고, 공지 페이지의 `attachments`에 읽음/범위 밖/한도/스크립트 링크/미지원 형식 상태를, 첨부 페이지에 `attachment_of`를 남깁니다. 첨부가 주제 맥락(대학·학년도 등)을 본문에 반복하지 않으면 공지 제목의 낱말만 `context_inherited_from`으로 공개해 물려받으며, `must_include`와 제외 판정은 항상 첨부 자체의 본문으로 합니다. 다른 호스트의 첨부·JS 버튼 첨부는 자동으로 읽지 않고 `next_calls`에 안내합니다. 저장된 첨부에는 `attachment_context`(연결 공지)가 함께 보관됩니다. 첨부가 최신·정확한 판본인지는 인증하지 않습니다.
+
 ```text
 python -m local_crawler research-web "게임 패치 조건" --domains leagueoflegends.com --max-pages 2
 python -m local_crawler research-web "Vincent van Gogh" --sources met --max-pages 1
 python -m local_crawler research-web "전시 기간" --urls https://example.org/exhibition/ --no-archive
+python -m local_crawler research-web "충북대 2026학년도 정시 입시결과" --urls https://www.example.ac.kr/board/view.do?id=1 --must-include 인문사회자율전공 --max-attachments 2
+python -m local_crawler read https://www.example.ac.kr/files/guide.pdf --pages 40-41 --view tables
 ```
 
 자료 경로는 일반 웹(`web`, 기본), 원전 후보(`primary_sources`: LoC/Internet Archive), Met 소장품(`met`, 명시 선택)입니다. Met은 현재 `v1.1/search`를 쓰고 원기록의 필드·JSON pointer를 보존합니다. 위키 HTML은 읽지만, 이 환경에서 robots가 차단한 Wikimedia 검색 API를 지원 경로로 노출하지 않습니다.
@@ -184,13 +200,17 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 
 하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 PDF·DOCX·EPUB·HWPX를 읽습니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
 
-입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·암호화 문서·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
+입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·열람 암호가 필요한 암호화 문서·암호화 HWPX·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
 
 NVIDIA와 어디가는 `metadata_only` 프로필로 본문을 자동 요청하지 않습니다. NVIDIA 이용조건의 자동 추출 제한과 어디가 robots 거절을 우회하지 않습니다. 약관 원문을 읽었다고 서비스 적용성·수집 허가가 확정되는 것은 아닙니다. 실제 표본·실패·원문 대조·현재 제약은 [기관 자료 검증 기록](docs/benchmarks/institutional-coverage-20261208.md)에 구별합니다. 운영 설치판과 서버 반영은 코드 패치와 별도입니다.
 
 HWPX 원본을 포함하는 공유 보관함은 이 형식을 아는 새 버전끼리 사용해야 합니다. 구버전 수신기의 확장자 검사와 호환되지 않으며, 혼합 버전 PC 간 동기화는 이번 패치에서 검증하지 않았습니다. 두 PC의 갱신과 운영 반영은 별도로 확인합니다.
 
 PDF는 총 3,000쪽·한 창 300쪽까지입니다. 300쪽 초과 문서를 범위 없이 읽으면 처음 1–300쪽과 `coverage.status="partial"`을 반환합니다. `scrape_url`·`read_paper`·`parse_document`의 `pages`, `parse_document`·`read_archive`의 `chapters`로 범위를 고릅니다. `read_archive`도 `pages`를 받으며 새 추출은 하지 않습니다. `pages`와 `chapters`는 상호배타이고, 보관함의 `field` 선택과도 함께 사용할 수 없습니다. 미추출 범위와 표시용 이어읽기 값은 [웹 앱 안내](docs/WEB_APP.md#긴-pdfepub과-이어-읽기)에서 구분합니다.
+
+**PDF 표 구조 보기.** `read_archive(url, pages="40-41", view="tables")`는 보존된 원본 PDF에서 선택한 쪽(최대10쪽)의 괘선(획선·얇은 채움 사각형)과 글자 위치를 다시 읽어 표마다 `caption_candidates`(표 바로 위 제목 후보), `columns`(머리행 추정, 다단 머리는 `상위 / 하위`), `rows`, `merged_cells`를 돌려줍니다. 병합 셀에 덮인 칸은 값을 채워 넣지 않고 `↑ 다군`처럼 위쪽 병합 셀을 표시합니다. 쪽마다 표 위치를 `[table p41-t1]`로 표시한 시각 순서 본문(`reading_order`)과 원문 쪽 링크(`page_views`, `원본URL#page=N`)를 함께 줍니다. 괘선 없는 표·회전 글자·스캔 쪽은 복원하지 않으며 결과는 `verified: false`인 파생 보기입니다. 보관된 Markdown·문자 위치·SHA는 바뀌지 않으니 표 값을 인용하기 전 원본 쪽과 대조하세요. 원본이 보관되지 않은 자료는 `original_unavailable`로 안내합니다.
+
+**암호화 PDF.** 소유자 암호만 걸려 어느 뷰어에서나 암호 없이 열리는 PDF는 빈 사용자 암호로 열어 추출하고, 선언된 권한 표시는 `pdf_encryption`에 관찰값으로 기록합니다(원본 바이트는 그대로 보존). 열람 암호가 필요한 PDF는 추측하지 않고 `encrypted_password_required`로 거절합니다.
 
 인용은 BibTeX·RIS·CSL-JSON으로 내보내며 항목별 `metadata_basis`와 미해결·모호성 판정을 확인합니다. 연도만 아는데 월·일을 만들지 않습니다. 인용 탐색은 OpenAlex 색인 한 단계이며 `reported_count`가 실제 반환 수와 다를 수 있습니다. 두 기능 모두 원문 서지의 독립 검증이나 망라적 인용 목록을 뜻하지 않습니다.
 
@@ -233,12 +253,15 @@ windows\setup.ps1 -Browser            # playwright 설치 + python -m playwright
 CRAWLER_BROWSER=on                    # .env: 켜기 (기본 off)
 CRAWLER_BROWSER_EXECUTABLE=           # 선택: 직접 설치한 Chrome/Chromium 실행 파일 경로
 python -m local_crawler scrape https://example.org/app --mode dynamic
+python -m local_crawler scrape https://example.org/list --formats markdown full_page_screenshot --actions "[{\"type\":\"click\",\"text\":\"Load more\"}]"
 ```
 
 - `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 정적 추출이 500자 미만이고 JS 앱 표지(noscript의 “JavaScript를 켜라”, 빈 앱 루트, 스크립트만 있는 본문)가 있을 때만 **한 번** 다시 시도합니다. 꺼져 있으면 `auto`는 경고만 붙입니다. 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달 여부(`render`)와 “JS 렌더링 결과” 경고가 붙습니다. 렌더링해도 본문이 늘지 않으면 정적 결과를 유지하고 `rendering: "static"`으로 표시합니다.
-- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
+- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초(페이지 조작이 있으면 +15초, 캡처는 +10초)를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
 - 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. HTTP 403·429나 robots 거부 뒤에 브라우저로 다시 시도하지 않습니다. 대량 수집(`crawl_docs`)에서는 브라우저를 쓰지 않습니다. 한 번에 한 페이지만 렌더링하며 브라우저는 처음 쓸 때 시작해 서버 종료 때 닫습니다.
-- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있고 접근성·스크롤·클릭 같은 상호작용 뒤의 내용은 읽지 않습니다.
+- **화면 캡처(`formats`):** `screenshot`은 1280×800 창, `full_page_screenshot`은 전체 페이지(높이 4,000px까지, 넘으면 `clipped: true`)를 PNG로 찍습니다. 5 MiB를 넘으면 JPEG로 다시 찍습니다. 캡처할 때만 이미지·글꼴을 불러오고(미디어는 계속 차단) 요청·바이트 한도는 같습니다. 파일은 보관함 옆 `screenshots/<앞 2자>/<SHA-256>.png`에 내용 digest 이름으로 저장되고, 응답의 `screenshot`에 상대 경로·SHA-256·크기·최종 URL이 붙습니다. MCP로 부르면 같은 그림이 이미지 블록으로도 전달됩니다. `links`는 쪽의 절대 링크(응답에는 300개까지), `html`은 서버가 보낸 HTML(렌더링했다면 DOM, `html_source`로 구별, 100,000자까지와 원본 SHA-256)입니다. 원본 HTML은 보관하지 않으므로 `html`을 요청하면 매번 새로 가져옵니다.
+- **페이지 조작(`actions`):** 최대 10단계로 `click`(CSS `selector` 또는 보이는 `text`, 예: Load more), `scroll`(`direction`, `times` 1–10화면), `wait`(`milliseconds` 5,000까지 또는 `selector`)만 합니다. 글자 입력과 호출자 스크립트 실행은 없습니다. 첫 단계부터 페이지는 GET·HEAD·OPTIONS 요청만 보낼 수 있어서 폼 제출·투표·API 쓰기는 거부됩니다(`write_refused`). 쓰기 폼 제출은 페이지 안에서도 막아 본문이 오류 페이지로 바뀌지 않게 합니다. 각 단계의 결과(`done`, `not_found`, `write_refused` 등)는 응답·보관본의 `actions`에 남고, 조작 뒤 읽은 보관본은 조작 없는 다음 요청에 재사용하지 않습니다. 조작 전체는 15초, 클릭·스크롤 뒤에는 그 단계가 시작한 요청이 잠잠해질 때까지 최대 2초를 기다립니다. 링크 클릭으로 다른 쪽에 가도 robots·공개 주소 규칙이 그대로 적용됩니다.
+- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있습니다. 로그인·입력이 필요한 상호작용은 하지 않습니다.
 
 ## 검증과 유지보수
 

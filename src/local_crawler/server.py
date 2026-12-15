@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from functools import wraps
 import hmac
@@ -19,10 +20,12 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi import Depends
 from fastmcp import FastMCP
+from fastmcp.tools.tool import ToolResult, default_serializer
+from mcp.types import ImageContent, TextContent
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from . import __version__
-from .browser import browser_status
+from .browser import PageAction, browser_status
 from .config import MIB, Settings
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
@@ -37,6 +40,44 @@ TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
               "search_archive", "read_archive", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
               "export_citations", "explore_citations", "research_web")
+
+# How each tool presents itself to MCP clients. Annotations are MCP hints (see mcp.types.ToolAnnotations):
+# read-only tools change nothing; the others add or refresh the source copies they read in the
+# local archive (a newer capture of the same URL replaces the older one; nothing else is deleted),
+# so they are additive, never destructive. openWorldHint is false only for tools that read local
+# state alone. Clients that defer tools (tool search) keep the three core tools loaded.
+_READ, _ARCHIVE, _LOCAL = ({"readOnlyHint": True, "openWorldHint": True},
+                           {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+                           {"readOnlyHint": True, "openWorldHint": False})
+_ALWAYS_LOAD = {"anthropic/alwaysLoad": True}
+_LISTED_FIRST = ("research_web", "scrape_url", "search_web", "map_docs", "query_docs", "crawl_docs",
+                 "parse_document", "search_archive", "read_archive")
+TOOL_SURFACE = {
+    "research_web": ("Web research with cited source passages", _ARCHIVE, _ALWAYS_LOAD),
+    "scrape_url": ("Read a URL: web page, PDF or document", _ARCHIVE, _ALWAYS_LOAD),
+    "search_web": ("Web search: candidate links", _READ, _ALWAYS_LOAD),
+    "map_docs": ("List a website's pages", _READ, None),
+    "query_docs": ("Answer from one website's pages", _ARCHIVE, None),
+    "crawl_docs": ("Collect pages under a site path", _ARCHIVE, None),
+    "parse_document": ("Read a PDF, DOCX, EPUB or HWPX file", _ARCHIVE, None),
+    "discover_resources": ("List files and media linked from a page", _ARCHIVE, None),
+    "search_news": ("News search", _ARCHIVE, None),
+    "monitor_news": ("Check news feeds for new items", _ARCHIVE, None),
+    "list_news_outlets": ("List monitored news outlets", _LOCAL, None),
+    "search_literature": ("Scholarly literature search", _READ, None),
+    "search_papers": ("arXiv search", _READ, None),
+    "resolve_paper": ("Resolve a paper identifier", _READ, None),
+    "read_paper": ("Read a scholarly paper", _ARCHIVE, None),
+    "explore_citations": ("Explore citing and cited papers", _READ, None),
+    "export_citations": ("Export citations (BibTeX, RIS, CSL-JSON)", _READ, None),
+    "search_filings": ("SEC filings search", _READ, None),
+    "search_public_documents": ("Public institutional documents search", _READ, None),
+    "search_primary_sources": ("Primary sources search (Library of Congress, Internet Archive)", _READ, None),
+    "search_archive": ("Search saved sources", _LOCAL, None),
+    "read_archive": ("Reopen saved source text or PDF tables", _LOCAL, None),
+    "list_sources": ("Study source presets", _LOCAL, None),
+}
+
 
 LiteratureSource = Annotated[
     Literal["arxiv", "pubmed", "europepmc", "crossref", "openalex", "semanticscholar", "eric", "kci", "hal"],
@@ -83,6 +124,35 @@ async def network_report() -> dict:
     return {"dns": dns, "proxy_environment_configured": proxy, "note": note}
 
 
+BROWSER_ON_NOTE = "Browser rendering is on here: screenshots, actions and mode=dynamic are available."
+BROWSER_OFF_NOTE = ("Browser rendering is off here: screenshots, actions and mode=dynamic return how the "
+                    "operator turns it on (CRAWLER_BROWSER=on).")
+
+
+def _screenshot_mcp_callable(service, method):
+    """scrape_url for MCP: a requested screenshot also travels as an image block.
+
+    The JSON text and structured result are what every other transport returns.
+    """
+    @wraps(method)
+    async def call(*args, **arguments):
+        result = await method(*args, **arguments)
+        shot = result.get("screenshot") if isinstance(result, dict) else None
+        if not isinstance(shot, dict):
+            return result
+        data = await asyncio.to_thread(service.read_screenshot, shot)
+        if data is None:
+            return result
+        return ToolResult(
+            content=[TextContent(type="text", text=default_serializer(result)),
+                     ImageContent(type="image", data=base64.b64encode(data).decode("ascii"),
+                                  mimeType=shot["media_type"])],
+            structured_content=result)
+
+    call.__annotations__ = get_type_hints(method, include_extras=True)
+    return call
+
+
 def _intent_mcp_callable(method, model):
     """Preserve keyword defaults when FastMCP resolves postponed annotations.
 
@@ -90,9 +160,14 @@ def _intent_mcp_callable(method, model):
     annotations on this local wrapper first, without modifying the service or
     the dependency. Use the REST field constraints for the same strict bounds.
     """
+    # A tool-surface default may differ from the in-process default (research_web
+    # detail is compact for MCP/REST/CLI and full for embedded evaluation code).
+    surface_defaults = {name: field.get_default() for name, field in model.model_fields.items()
+                        if name == "detail"}
+
     @wraps(method)
     async def call(**arguments):
-        return await method(**arguments)
+        return await method(**{**surface_defaults, **arguments})
 
     call.__annotations__ = get_type_hints(method, include_extras=True)
     for name, field in model.model_fields.items():
@@ -101,6 +176,11 @@ def _intent_mcp_callable(method, model):
             if field.description:
                 annotation = Annotated[annotation, Field(description=field.description)]
             call.__annotations__[name] = annotation
+    if surface_defaults:
+        signature = inspect.signature(method)
+        call.__signature__ = signature.replace(parameters=[
+            parameter.replace(default=surface_defaults.get(name, parameter.default))
+            for name, parameter in signature.parameters.items()])
     return call
 
 
@@ -114,7 +194,15 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
-        instructions=("Research the public web across games, subculture, pop culture, art, history and other topics. "
+        instructions=("Local Research Crawler runs on the user's own computer, honors robots.txt and needs no API key "
+                      "or credits. Use scrape_url when the user gives a URL (web page, PDF, DOCX, EPUB, HWPX), "
+                      "also for its links, raw HTML or a screenshot, or to click, scroll or wait first; "
+                      "research_web for a question that needs current or specific facts with cited source passages; "
+                      "search_web for candidate links only; map_docs to list a website's pages; query_docs for a "
+                      "question about one website; crawl_docs to collect pages under one site path; search_archive "
+                      "and read_archive to reuse anything read before. Every source keeps its URL, capture time and "
+                      "SHA-256. "
+                      "Research the public web across games, subculture, pop culture, art, history and other topics. "
                       "Use research_web for an open-ended question: find candidate sources, read selected pages "
                       "and return relevant sections with provenance, quality limits and failures. "
                       "No registered site or named index is required; choose suitable search terms and sources. "
@@ -139,7 +227,10 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "and search_web when only candidate search metadata is needed. "
                       "Use search_archive/read_archive to reuse saved evidence. "
                       "For questions requiring scholarly evidence, use search_literature across scholarly indexes. "
-                      "Literature results are compact by default (detail=\"full\" returns everything). "
+                      "Literature and research_web results are compact by default (detail=\"full\" returns "
+                      "every diagnostic field). research_web reads same-origin attachments of a matching notice "
+                      "that lacks the requested detail; follow next_calls for unread attachments. "
+                      "read_archive view=\"tables\" with pages reconstructs ruled PDF tables from the saved original. "
                       "For Korean scholarly topics, run two separate search_literature calls, one with Korean "
                       "search terms and one with their English translation. Synthesize both result sets. "
                       "Without a KCI API key, coverage of Korean journals is limited. "
@@ -176,10 +267,21 @@ def build_mcp(service: CrawlerService) -> FastMCP:
                       "JavaScript rendering is optional and off by default (CRAWLER_BROWSER=on); "
                       "without it, JS-only pages return a shell. Scanned PDFs are not supported."),
     )
-    for name in TOOL_NAMES:
+    # General-purpose tools are listed first; TOOL_NAMES keeps its order for the backend identity.
+    for name in sorted(TOOL_NAMES, key=lambda tool: (tool not in _LISTED_FIRST,
+                                                     _LISTED_FIRST.index(tool) if tool in _LISTED_FIRST else 0)):
         method = getattr(service, name)
         model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
-        mcp.tool(name=name)(_intent_mcp_callable(method, model) if model is not None else method)
+        title, hints, meta = TOOL_SURFACE[name]
+        description = None
+        if name == "scrape_url":
+            # Say whether this computer can take screenshots, so a client does not guess.
+            note = BROWSER_ON_NOTE if getattr(getattr(service, "browser", None), "enabled", False) else BROWSER_OFF_NOTE
+            description = "\n\n".join(part for part in (inspect.getdoc(method), note) if part)
+            method = _screenshot_mcp_callable(service, method)
+        mcp.tool(name=name, title=title, description=description,
+                 annotations={"title": title, **hints}, meta=meta)(
+            _intent_mcp_callable(method, model) if model is not None else method)
     return mcp
 
 
@@ -243,6 +345,9 @@ class ScrapeInput(Input):
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
     pages: str | None = Field(default=None, max_length=32)
+    formats: list[Literal["markdown", "links", "html", "screenshot", "full_page_screenshot"]] | None = Field(
+        default=None, min_length=1, max_length=5)
+    actions: list[PageAction] | None = Field(default=None, max_length=10)
 
 
 class CrawlInput(Input):
@@ -315,28 +420,41 @@ class QueryIntentInput(Input):
     context: str | None = Field(default=None, min_length=1, max_length=200,
         description="Positive topic clues for the wanted meaning only; put unwanted meanings in exclude_terms.")
     must_include: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=6,
-        description="Concepts required in the fetched source body; use only when their presence is essential.")
+        description=("Words or phrases that must appear in the fetched source body as written (a lexical match, "
+                     "not meaning); a page without one is rejected even if it answers. Use only when essential."))
     exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
         description="Unwanted meanings to distinguish; keep these separate from positive context.")
     entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
 
 
 class ResearchWebInput(QueryIntentInput):
-    query: str = Field(min_length=1, max_length=2000)
-    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5)
-    root_url: BoundedIdentifier | None = None
+    query: str = Field(min_length=1, max_length=2000, description=(
+        "The question or search terms in the user's language, keeping the words that fix its meaning."))
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=5, description=(
+        "URLs to read directly instead of searching: ones the user gave or a search returned; "
+        "guessed addresses often fail."))
+    root_url: BoundedIdentifier | None = Field(default=None, description=(
+        "Search and read only inside this website or path."))
     site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
     category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all"
-    domains: list[str] | None = Field(default=None, min_length=1, max_length=10)
+    domains: list[str] | None = Field(default=None, min_length=1, max_length=10, description=(
+        "Restrict discovery to these hosts, e.g. ['museum.go.kr', 'law.go.kr']."))
     sources: list[ResearchWebSource] | None = Field(default=None, min_length=1, max_length=10,
                                                   description=RESEARCH_SOURCE_DESCRIPTION)
-    max_pages: int = Field(default=3, ge=1, le=5, strict=True)
+    max_pages: int = Field(default=3, ge=1, le=5, strict=True, description="Pages to read, 1-5.")
     max_sections: int = Field(default=6, ge=1, le=10, strict=True)
     max_chars_per_section: int = Field(default=3500, ge=500, le=10000, strict=True)
     save_to_archive: bool = Field(default=True, strict=True)
     include_candidates: bool = Field(default=True, strict=True)
     ttl_hours: int = Field(default=24, ge=0, le=720, strict=True)
-    language: str | None = Field(default=None, min_length=1, max_length=40)
+    language: str | None = Field(default=None, min_length=1, max_length=40, description=(
+        "Optional language hint for discovery such as ko, en or ja; no translation is performed."))
+    max_attachments: int = Field(default=2, ge=0, le=4, strict=True, description=(
+        "Same-origin attachments (PDF/HWPX/DOCX/EPUB) to read when a matching notice page lacks the "
+        "requested detail or only points to its attached file; 0 lists them without reading."))
+    detail: Literal["compact", "full"] = Field(default="compact", description=(
+        "compact (default): findings with sources, checks before citing, unread attachments and next calls "
+        "with arguments. full: every diagnostic field (per-page quality, intent diagnostics, candidates)."))
 
     @model_validator(mode="after")
     def validate_scope(self):
@@ -398,11 +516,16 @@ class ReadInput(WindowInput):
     offset: int = Field(default=0, ge=0)
     max_chars: int = Field(default=12000, ge=100, le=40000)
     field: str | None = Field(default=None, max_length=4096)
+    view: Literal["text", "tables"] = Field(default="text", description=(
+        "text: saved Markdown. tables: with pages (at most 10), rebuild ruled PDF tables (caption "
+        "candidates, columns, rows, merged cells) and reading-order text from the preserved original."))
 
     @model_validator(mode="after")
     def validate_field_window(self):
         if self.field is not None and (self.pages is not None or self.chapters is not None):
             raise ValueError("field cannot be combined with pages or chapters")
+        if self.view == "tables" and (self.pages is None or self.field is not None or self.chapters is not None):
+            raise ValueError("view='tables' requires pages and excludes field and chapters")
         return self
 
 
@@ -416,11 +539,13 @@ class DocsMapInput(Input):
 
 
 class DocsQueryInput(QueryIntentInput):
-    query: str = Field(min_length=1, max_length=2000)
+    query: str = Field(min_length=1, max_length=2000, description="The question about the website, in the user's language.")
     site: str | None = Field(default=None, min_length=1, max_length=100, description=SITE_PROFILE_DESCRIPTION)
-    root_url: str | None = Field(default=None, min_length=1, max_length=4096)
-    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10)
-    max_pages: int = Field(default=5, ge=1, le=8)
+    root_url: str | None = Field(default=None, min_length=1, max_length=4096, description=(
+        "Website or path to search and read inside, e.g. https://docs.stripe.com/"))
+    urls: list[BoundedIdentifier] | None = Field(default=None, min_length=1, max_length=10, description=(
+        "Pages of the site to read directly."))
+    max_pages: int = Field(default=5, ge=1, le=8, description="Pages to read, 1-8.")
     max_sections: int = Field(default=6, ge=1, le=10)
     max_chars_per_section: int = Field(default=4000, ge=500, le=12000)
     ttl_hours: int = Field(default=24, ge=0, le=720)
@@ -614,6 +739,9 @@ def main() -> None:
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
     scrape.add_argument("--pages", help="PDF page window, such as 401-500")
+    scrape.add_argument("--formats", nargs="+",
+                        choices=["markdown", "links", "html", "screenshot", "full_page_screenshot"])
+    scrape.add_argument("--actions", help='JSON list of browser steps, e.g. [{"type":"click","text":"Load more"}]')
     papers = commands.add_parser("papers")
     papers.add_argument("query")
     papers.add_argument("--limit", type=int, default=5)
@@ -664,6 +792,8 @@ def main() -> None:
     research_web.add_argument("--must-include", nargs="+")
     research_web.add_argument("--exclude-terms", nargs="+")
     research_web.add_argument("--entity-type", choices=list(QueryEntityType.__args__), default="any")
+    research_web.add_argument("--max-attachments", type=int, default=2)
+    research_web.add_argument("--detail", choices=("compact", "full"), default="compact")
     filings = commands.add_parser("filings", help="Find SEC filings by company, ticker or CIK")
     filings.add_argument("company")
     filings.add_argument("--forms", nargs="+")
@@ -715,6 +845,8 @@ def main() -> None:
     read_window.add_argument("--field", help="Stored field or JSON Pointer; empty string selects the whole object")
     read_window.add_argument("--pages", help="Archived PDF page window")
     read_window.add_argument("--chapters", help="Archived EPUB chapter window")
+    read.add_argument("--view", choices=("text", "tables"), default="text",
+                      help="tables: rebuild ruled PDF tables for --pages from the saved original")
     crawl = commands.add_parser("crawl")
     crawl.add_argument("start_url")
     crawl.add_argument("--url-prefix", default="")
@@ -797,6 +929,8 @@ def main() -> None:
                           if k not in {"command", "project_dir", "transport", "host", "port"}}
                 if args.command == "news":
                     params["fetch_body"] = not params.pop("no_body")
+                if args.command == "scrape" and params.get("actions") is not None:
+                    params["actions"] = json.loads(params["actions"])
                 if args.command == "monitor-news":
                     params["fetch_bodies"] = not params.pop("no_bodies")
                     params.pop("output")

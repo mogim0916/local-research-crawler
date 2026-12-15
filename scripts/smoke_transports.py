@@ -38,6 +38,7 @@ FIXTURE_RESOURCE = "https://research.example/lecture-notes.pdf"
 DOCS_QUERY = {"query": "transportfixture", "root_url": "https://research.example/",
               "urls": [FIXTURE_URL]}
 RESEARCH_QUERY = {**DOCS_QUERY, "max_pages": 1, "max_sections": 2}
+RESEARCH_FULL_QUERY = {**RESEARCH_QUERY, "detail": "full"}
 EXPORT_QUERY = {"items": [FIXTURE_URL], "format": "bibtex", "resolve": False}
 ROOT = Path(__file__).resolve().parents[1]
 HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -180,6 +181,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str]) ->
         check_docs(docs, "STDIO")
         researched = await rpc.tool("research_web", RESEARCH_QUERY)
         check_research(researched, "STDIO")
+        check_research(await rpc.tool("research_web", RESEARCH_FULL_QUERY), "STDIO full")
         exported = await rpc.tool("export_citations", EXPORT_QUERY)
         check_export(exported, "STDIO")
         summary = {
@@ -230,6 +232,14 @@ def check_docs(result: dict, transport: str) -> None:
 
 
 def check_research(result: dict, transport: str) -> None:
+    if result.get("detail") == "compact":
+        require(bool(result["findings"]), f"{transport} compact research findings missing")
+        require(result["findings"][0]["source"]["url"] == FIXTURE_URL, f"{transport} compact provenance missing")
+        require("transportfixture" in result["findings"][0]["text"], f"{transport} compact research text missing")
+        require(not result["failures"], f"{transport} compact research reported failures")
+        require(result["content_trust"] and "intent_diagnostics" not in result,
+                f"{transport} compact research shape changed")
+        return
     require(bool(result["sections"]), f"{transport} cached research sections missing")
     require(result["sections"][0]["url"] == FIXTURE_URL, f"{transport} research provenance missing")
     require("transportfixture" in result["sections"][0]["text"], f"{transport} research text missing")
@@ -310,6 +320,8 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             researched = await rest.post("/api/web/research", headers=headers, json=RESEARCH_QUERY)
             require(researched.status_code == 200, "REST cached research request failed")
             check_research(researched.json(), "REST")
+            researched = await rest.post("/api/web/research", headers=headers, json=RESEARCH_FULL_QUERY)
+            check_research(researched.json(), "REST full")
             exported = await rest.post("/api/citations/export", headers=headers, json=EXPORT_QUERY)
             check_export(exported.json(), "REST")
             denied = await rest.post(
@@ -367,6 +379,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             check_docs(docs.data, "HTTP MCP")
             researched = await mcp.call_tool("research_web", RESEARCH_QUERY)
             check_research(researched.data, "HTTP MCP")
+            check_research((await mcp.call_tool("research_web", RESEARCH_FULL_QUERY)).data, "HTTP MCP full")
             exported = await mcp.call_tool("export_citations", EXPORT_QUERY)
             check_export(exported.data, "HTTP MCP")
         summary = {

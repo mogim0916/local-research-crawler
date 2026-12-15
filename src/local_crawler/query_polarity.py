@@ -23,9 +23,12 @@ _DENIAL_TRIGGER = re.compile(
     r"않|아니|아닌|아닙|없|달리|구별|구분|말고|"
     r"\b(?:not|never|unlike|rather|instead|distinct|opposed|outside|no)\b|n['’]t\b"
 )
+# Statements of what the document does not cover, in any field. Ordinary fact verbs
+# (분석하지/검토하지 않는다) are not coverage statements and stay outside this list.
 _KO_NON_COVERAGE = re.compile(
-    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
-    r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않"
+    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지|언급하지|소개하지|서술하지|수록하지|싣지|담지)\s*않|"
+    r"(?:다루고|설명하고|언급하고|소개하고)\s*있지\s*않|"
+    r"(?:포함되어|포함돼|언급되어|언급돼|소개되어|소개돼|수록되어|수록돼|적혀|남아)\s*있지\s*않"
 )
 _KO_MEANING = re.compile(r"(?:뜻하지|의미하지|가리키지)\s*않")
 _KO_NOT_DOCUMENT = re.compile(r"다루는\s*(?:글|자료|문서|안내)(?:이|가)\s*(?:아니|아닙)")
