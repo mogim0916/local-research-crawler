@@ -4,8 +4,12 @@ from collections import Counter
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC_PATH = ROOT / "docs/benchmarks/universal-intent-scale-v1/spec.json"
@@ -273,7 +277,7 @@ def test_scale_v2_cli_stratum_offline(tmp_path):
     assert "decision_api" not in payload
 
 
-async def test_scale_v2_harness_decisions_api_telemetry_and_network_guard(tmp_path):
+async def test_scale_v2_harness_decisions_api_telemetry_and_network_guard():
     import httpx
 
     harness = _load_eval_module()
@@ -303,6 +307,7 @@ async def test_scale_v2_harness_decisions_api_telemetry_and_network_guard(tmp_pa
         concurrency=2,
         max_cost_usd=1.0,
         decision_transport=mock_decisions,
+        emit_sections=True,
     )
     assert all(value == 0 for value in report["invariants"].values())
     dapi = report["decision_api"]
@@ -312,4 +317,137 @@ async def test_scale_v2_harness_decisions_api_telemetry_and_network_guard(tmp_pa
     assert dapi["total_cached_tokens"] > 0
     assert dapi["estimated_cost_usd"] > 0
     assert dapi["cost_circuit_breaker_tripped"] is False
+    assert any(
+        section["decision_probability"] == 0.9
+        for case in report["cases"] for section in case["section_observations"]
+    )
+
+
+@pytest.mark.parametrize(("left", "right", "same"), [
+    ("https://univEval.example.test/a", "https://univeval.example.test/a", True),
+    ("https://Example.TEST:443/a", "https://example.test/a", True),
+    ("HTTPS://Example.TEST:443/a", "https://example.test/a", True),
+    ("HTTP://Example.TEST:80/a", "http://example.test/a", True),
+    ("https://example.test:8443/a", "https://example.test/a", False),
+    ("https://example.test/A", "https://example.test/a", False),
+    ("https://example.test/a%2Fb", "https://example.test/a/b", False),
+    ("https://example.test/a%2Fb", "https://example.test/a%2fb", False),
+    ("https://example.test/a?b=2&utm_source=test&a=1#intro", "https://example.test/a?b=2&a=1", True),
+    ("https://example.test/a?b=2&a=1", "https://example.test/a?a=1&b=2", False),
+    ("https://bücher.example.test/a", "https://xn--bcher-kva.example.test/a", True),
+    ("https://example.test/a", "https://example.test/a/", False),
+])
+def test_score_url_identity_is_product_normalization(left, right, same):
+    from local_crawler.network import normalize_url
+
+    harness = _load_eval_module()
+    candidates = [{"url": left, "label": "relevant"}]
+    sections = [{"url": right}]
+    score = harness.score_case(candidates, "default", {}, [], sections, [], [], set(), url_identity=normalize_url)
+    assert score["relevant_in_sections"] == int(same)
+
+
+@pytest.mark.parametrize(("tail_1", "tail_2", "error"), [
+    ("/doc#first", "/doc#second", "normalized URL collision"),
+    ("/doc?utm_medium=x", "/doc?fbclid=y", "normalized URL collision"),
+    ("/a%2Fb", "/a/b", "legacy url_key routing collision"),
+    ("/doc?a=1&b=2", "/doc?b=2&a=1", "legacy url_key routing collision"),
+])
+def test_fixture_fetcher_rejects_collisions(tail_1, tail_2, error):
+    harness = _load_eval_module()
+    candidates = [{"url": f"https://example.test{tail}"} for tail in (tail_1, tail_2)]
+    with pytest.raises(ValueError, match=error):
+        harness.FixtureFetcher(candidates)
+
+
+@pytest.mark.parametrize(("urls", "error"), [
+    (["https://username:password@example.test/doc"], "invalid fixture URL"),
+    (["https://example.test/doc#first", "https://example.test/doc#last"], "normalized URL collision"),
+    (["HTTPS://Example.TEST:443/doc", "https://example.test/doc"], "normalized URL collision"),
+])
+async def test_spec_validation_precedes_decisions_setup_even_in_filtered_case(tmp_path, monkeypatch, urls, error):
+    from local_crawler.config import Settings
+
+    harness = _load_eval_module()
+    spec = tmp_path / "invalid.json"
+    harness.write_json_atomic(spec, {"queries": [{
+        "id": "invalid", "genre": "excluded", "candidates": [{"url": url} for url in urls],
+    }]})
+
+    def unexpected_settings():
+        pytest.fail("Decisions settings read before validating the spec")
+
+    monkeypatch.setattr(Settings, "from_env", unexpected_settings)
+    with pytest.raises(ValueError, match=error) as err:
+        await harness.run_evaluation(spec_path=spec, genre="filtered", decisions_api=True)
+    assert "password" not in str(err.value)
+
+
+async def test_scale_case_db_closed_and_observation_does_not_change_metrics(tmp_path, monkeypatch):
+    harness = _load_eval_module()
+    spec = harness.read_json(V2_SPEC_PATH)
+    spec["queries"] = [q for q in spec["queries"] if q["id"] == "SCALE2-031"]
+    path = tmp_path / "spec.json"
+    harness.write_json_atomic(path, spec)
+    closed = []
+
+    class TrackedConnection(sqlite3.Connection):
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(harness, "sqlite3", SimpleNamespace(
+        connect=lambda db_path: sqlite3.connect(db_path, factory=TrackedConnection),
+    ))
+    basic = await harness.run_evaluation(spec_path=path)
+    kept = await harness.run_evaluation(spec_path=path, keep_case_dirs=tmp_path / "keep", emit_sections=True)
+    assert basic["legacy_exact"] == kept["legacy_exact"]
+    assert basic["normalized"] == kept["normalized"]
+    assert basic["invariants"] == kept["invariants"]
+    assert basic["cases"][0]["metrics"] == kept["cases"][0]["metrics"]
+    assert "section_observations" not in basic["cases"][0]
+    assert len(closed) == 2 * len(kept["cases"])
+    for conn in closed:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            conn.execute("SELECT 1")
+    for row in kept["cases"]:
+        case_dir = Path(row["case_dir"])
+        assert case_dir.parent == tmp_path / "keep"
+        db_path = case_dir / "isolated.db"
+        assert db_path.rename(db_path.with_suffix(".moved")).is_file()
+        captures = harness.read_json(case_dir / "captures.json")["pages"]
+        pages = {(page["url"], harness.sha256_text(page["markdown"])): page["markdown"] for page in captures}
+        assert row["section_observations"]
+        for section in row["section_observations"]:
+            markdown = pages[section["url"], section["content_sha256"]]
+            start, end = section["char_range"]
+            assert section["text_sha256"] == harness.sha256_text(markdown[start:end])
+            assert isinstance(section["heading_path"], list)
+            assert section["level"]
+            assert section["decision_probability"] is None
+
+
+@pytest.mark.parametrize("retain", [False, True])
+async def test_scale_case_exception_propagates_and_context_is_cleaned(tmp_path, monkeypatch, retain):
+    from local_crawler.service import CrawlerService
+
+    harness = _load_eval_module()
+    query = harness.read_json(V2_SPEC_PATH)["queries"][0]
+    failed = RuntimeError("synthetic research failure")
+    visited = []
+
+    async def failing_research(self, *_args, **_kwargs):
+        visited.append(self.settings.db_path.parent)
+        raise failed
+
+    monkeypatch.setattr(CrawlerService, "research_web", failing_research)
+    monkeypatch.setattr(harness.tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(RuntimeError) as exc:
+        await harness.evaluate_case(query, "default", query["default_args"], keep_case_dirs=tmp_path if retain else None)
+    assert exc.value is failed
+    assert len(visited) == 1
+    assert visited[0].exists() is retain
+    if retain:
+        assert (visited[0] / "captures.json").is_file()
+    assert harness.CAPTURES.get() is harness.MOCK_PROVIDERS.get() is None
 

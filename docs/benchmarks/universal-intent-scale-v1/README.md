@@ -1,11 +1,17 @@
 # 범용 의도 규모 벤치마크 v1 (`universal-intent-scale-v1`)
 
-다양한 장르와 한국어·다국어 검색 의도 경계에서 `research_web`의 검증 구간 재현율(`section_recall`), 오의미 혼입률(`off_sense_intrusion_rate`), 미확인 발췌(`unverified_excerpts`) 분리 보고, 다중 제공자(Met·LOC·Internet Archive) 결합 및 무결성 불변량을 오프라인으로 측정하는 합성 규모 벤치마크다.
+다양한 장르와 한국어·다국어 검색 의도 경계에서 `research_web`의 문서별 구간 포함 여부, 미확인 발췌(`unverified_excerpts`), 다중 제공자(Met·LOC·Internet Archive) 결합 및 무결성 불변량을 오프라인으로 측정하는 합성 규모 벤치마크다.
 
 > **주의 및 한계 (`synthetic_offline_development_scale`)**
 > - 개발자가 작성한 **합성 오프라인 벤치마크**이며, 블라인드 또는 사전 등록 평가가 아니다(`blind: false`).
 > - 실시간 웹 의미 진실성 인증(`semantic_truth_certification: false`)이나 Firecrawl 대비 선호/우위 증명이 아니다.
 > - `unverified_excerpts`는 `relevant_in_sections`에 합산하지 않고 엄격히 분리 추적한다.
+
+## 구간 포함 지표
+
+집계 단위는 **문서 URL × 평가 조건**이다. 해당 문서에서 `sections`에 구간이 하나 이상 있으면 그 조건에서 한 건으로 센다. `relevant_doc_condition_section_presence`와 `irrelevant_doc_condition_section_presence`는 각각 관련·무관 라벨의 포함 건수이며, 각 `_rate`는 같은 라벨의 전체 문서·조건 수로 나눈 비율이다. 개별 구간의 관련성, 인용의 정답 여부, 정밀도는 별도 평가가 필요하다. 예를 들어 무관 문서 구간 포함률 0.34%를 정밀도 99.66%로 환산할 수 없다.
+
+새 보고서는 제품의 `normalize_url`을 적용한 `normalized`와 원문 URL 문자열로 대조한 `legacy_exact`를 함께 제공한다. 기존 `relevant_in_sections`, `section_recall`, `irrelevant_in_sections`, `off_sense_intrusion_rate` 키와 최상위 집계는 정규화 비교 결과를 가리킨다. 아래 과거 표에는 당시에 사용한 원문 URL 대조 결과를 보존했다. `url_identity_differences`에는 URL 대조 방식으로 일치 여부가 달라진 관측 항목을 기록한다.
 
 ## 데이터셋 구조
 
@@ -18,6 +24,8 @@
 ## 실행 방법
 
 오프라인 `NetworkGuard`로 소켓/DNS 접근을 차단하고 임시 SQLite 보관함에서 실행한다.
+
+`--keep-case-dirs DIR`로 평가 조건별 격리 DB와 `captures.json`을 보존할 수 있다. 기본 실행은 격리 디렉터리를 정리한다. `--emit-sections`는 JSON에 URL, 문자 범위, 본문·구간 SHA-256, 제목 경로, 판정 등급·확률 등 구간 관측 행을 추가한다. 두 옵션은 점수 집계 방식을 바꾸지 않는다.
 
 ### Linux (bash)
 
