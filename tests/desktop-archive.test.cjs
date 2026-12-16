@@ -173,7 +173,7 @@ test("batch statuses stay separate and a continuation targets the original, neve
   ui.render({pages,limits:{http_requests:4,limits_reached:["response_byte_limit"]}},
     "batch_scrape",{urls,save_to_archive:true});
   assert.equal(ui.calls.length,0);
-  for (const label of ["HTTP 요청 4회","48 KiB","1번째 주소와 중복","자동 인용 보류","읽기 실패","HTTP 403",
+  for (const label of ["HTTP 요청 4회","48 KiB","1번 주소와 중복","자동 인용 보류","읽기 실패","HTTP 403",
     "미열람","일부 표시",batchPage.title,"PDF 자동 인용 보류"]) assert.ok(ui.visible().includes(label),label);
   assert.ok(!ui.rows().some(e => e.tag === "img" || e.textContent === "WITHHELD"));
   assert.ok(!ui.button("인용 내보내기"));
@@ -389,6 +389,29 @@ test("crawl receipts distinguish prefix omissions, cached pages, held PDFs and f
   ui.button("보관함에 제목 입력").handlers.click();
   assert.equal(ui.el("archive-query").value,"<a>제목</a>");
   assert.equal(ui.calls.length,0);
+});
+
+test("crawl rereads require an in-scope page and the captured Markdown hash", async () => {
+  const ui = desktop();
+  const row = {...page, title:"원문", excerpt:"앞".repeat(start)};
+  const args = {start_url:url,include_paths:["/source"],exclude_paths:["/source/private"]};
+  const show = (changes={}) => ui.render({
+    attempted:1,saved:1,results:[{...row,...changes}],
+  },"crawl_docs",args);
+  show();
+  const saved = response(0,"앞".repeat(start)+text+tail);
+  assert.deepEqual(await ui.click("보관 추출문 확인",{...saved,warnings:["경고는 한 번"]}),
+    {url,offset:0,expected_content_sha256:digest});
+  assert.equal(ui.visible().split("경고는 한 번").length,2);
+  show();
+  await ui.click("보관 추출문 확인",{...saved,markdown:"바뀐 판본",content_sha256:raw});
+  assert.ok(!ui.visible().includes("바뀐 판본"));
+  assert.match(ui.error.textContent,/보관/);
+  for (const changes of [{content_sha256:undefined},{url:url+"/private/one"},
+                           {url:"https://other.example/source"},{final_url:url+"/private"}]) {
+    show(changes);
+    assert.ok(!ui.button("보관 추출문 확인"));
+  }
 });
 
 test("show estimates only for dispatched calls, and never follow up a blocked candidate automatically", () => {

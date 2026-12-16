@@ -2375,6 +2375,8 @@ class CrawlerService:
         the path list. Child sitemaps and redirects must satisfy it.
         Full text stays in the local archive. Check results for per-page errors,
         path_filter for skipped candidate occurrences and sitemap_discovery for limits.
+        Reopen a saved result with read_archive(url=row.url, expected_content_sha256=
+        row.content_sha256). The hash covers all extracted Markdown, not the preview.
         """
         if not 1 <= max_pages <= 50 or not 0 <= max_depth <= 5:
             raise ValueError("max_pages must be 1..50 and max_depth 0..5.")
@@ -2494,6 +2496,10 @@ class CrawlerService:
                     results.append({"url": current, "error": "Redirect left the requested crawl scope."})
                     continue
                 row = {key: page.get(key) for key in ("url", "title", "engine", "cached")}
+                # Pin the complete extraction, even when a preview cannot be shown.
+                # read_archive rejects a concurrent refresh with different text.
+                row.update(content_sha256=hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest(),
+                           total_chars=len(page["markdown"]))
                 if paths:
                     row["final_url"] = page["final_url"]
                 if is_pdf_extraction(page):

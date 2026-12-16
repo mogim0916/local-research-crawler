@@ -1,6 +1,7 @@
 """Path filtering with a real SafeFetcher, synthetic DNS/HTTP and an isolated archive."""
 
 import asyncio
+from hashlib import sha256
 import json
 import sys
 from urllib.parse import quote
@@ -84,6 +85,26 @@ async def test_links_use_case_sensitive_path_boundaries_and_keep_meaningful_quer
     assert result["attempted"] == result["saved"] == 3
     assert result["path_filter"]["omitted_candidates"]["excluded"] == 3
     assert service.archive.get(ROOT + "api/private", 3600) is None
+
+
+@pytest.mark.parametrize("options", [{}, {"include_paths": ["/docs"]}])
+async def test_crawl_preview_pins_complete_extraction_for_offline_reading(site, options):
+    service, routes, calls = site
+    routes["/docs/"] = article_html()
+    for cache in (False, True):
+        row, = (await service.crawl_docs(ROOT, max_depth=0, **options))["results"]
+        assert bool(row["cached"]) is cache
+        content = service.archive.get(ROOT, 3600)["markdown"]
+        assert len(content) == row["total_chars"]
+        assert sha256(content.encode()).hexdigest() == row["content_sha256"]
+        assert row["excerpt"] == content[:500]
+        expected = {"url": row["url"], "expected_content_sha256": row["content_sha256"]}
+        assert service.read_archive(**expected)["markdown"].startswith(row["excerpt"])
+    service.archive.save({"url": ROOT, "title": "Other edition", "markdown": "Changed",
+                          "engine": "text"})
+    with pytest.raises(ValueError):
+        service.read_archive(**expected)
+    assert calls == ["/robots.txt", "/docs/"]
 
 
 async def test_narrower_include_skips_start_and_uses_only_allowed_sitemap_seeds(site):

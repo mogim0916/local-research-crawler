@@ -220,7 +220,8 @@ function documentView(parent, value, wrapper, op, args, selection) {
   if (wrapper?.status) parts.push(node("p", "읽기 상태: " + wrapper.status, "small"));
   const coverage = value.coverage || wrapper?.coverage;
   if (coverage) parts.push(node("p", "추출 범위: " + (coverage.status === "complete" ? "전체 범위" : "일부 범위") + " · " + JSON.stringify(coverage), "warning"));
-  warning(sink, value.warnings); if (value.quality?.body_usable === false) parts.push(node("p","추출 품질이 보류된 문서입니다. 원본을 대조하세요.","warning"));
+  if (value !== wrapper) warning(sink, value.warnings);
+  if (value.quality?.body_usable === false) parts.push(node("p","추출 품질이 보류된 문서입니다. 원본을 대조하세요.","warning"));
   if (value.url || value.final_url || args.url) external(sink,value.final_url || value.url || args.url);
   if (value.extraction_status === "pdf_text_layer_unverified" || value.quote_omission_reason === pdfHold) {
     parts.push(node("p", "PDF 자동 인용 보류 · 원본과 대조하지 않은 PDF 추출 텍스트예요. 이 화면에서 원본 페이지 이미지를 확인하지 않았어요. 인용 전 문장, 표, 수식을 원본과 대조하세요.", "notice"));
@@ -421,7 +422,7 @@ function batchView(target, data, args) {
     item.append(node("h3",(index+1) + ". " + state + (row.title ? " · " + row.title : "")));
     displaySource(item,url,row.final_url);
     if (row.status === "duplicate" && Number.isInteger(row.duplicate_of) && row.duplicate_of >= 0 && row.duplicate_of < index)
-      item.append(node("p", (row.duplicate_of + 1) + "번째 주소와 중복돼요. 해당 결과를 확인하세요.", "small"));
+      item.append(node("p", (row.duplicate_of + 1) + "번 주소와 중복돼요. 해당 결과를 확인하세요.", "small"));
     if (row.reason) item.append(node("p",reasonLabel(row.reason) + (row.http_status_code ? " · HTTP " + row.http_status_code : "") + attempted, "warning"));
     if (row.status === "read" || row.status === "held") {
       const pin = saved && index === row.index && archivePin(row,args.urls?.[index]);
@@ -690,9 +691,19 @@ function fieldsView(target, data, args) {
     target.append(box);
   }
 }
+function crawlPin(row, args) {
+  const prefix = args.url_prefix || args.start_url;
+  if (!archiveDigest(row.content_sha256) || !Number.isSafeInteger(row.total_chars) || row.total_chars < 1) return null;
+  for (const address of [row.url, row.final_url ?? row.url]) {
+    if (!underPrefix(address, prefix) || !validPath(new URL(address).pathname)) return null;
+    const matches = path => validPath(path, true) && underPrefix(address, new URL(path, prefix).href);
+    if (args.exclude_paths?.some(matches) || (args.include_paths?.length && !args.include_paths.some(matches))) return null;
+  }
+  return {url:row.url, offset:0, expected_content_sha256:row.content_sha256};
+}
 function crawlView(target, data, args) {
   target.append(node("h2","경로별 수집 · 시도 " + data.attempted + "개 · 보관 " + data.saved + "개"),
-    node("p","기존 보관본이 포함될 수 있어요. 아래 미리보기는 최대 500자예요. 판본 해시가 없어 같은 추출문인지 확인하려면 보관함에서 직접 대조해 주세요.", "small"));
+    node("p","최대 500자까지 미리 보여 줘요. 보관 추출문을 열 때 본문 해시가 일치하는지 확인해요.", "small"));
   const filters = data.path_filter;
   if (filters) {
     if (filters.start_url_included === false) target.append(node("p","경로 조건에 따라 시작 주소는 읽지 않았어요.", "notice"));
@@ -715,7 +726,9 @@ function crawlView(target, data, args) {
       item.append(node("p",row.cached ? "보관본 재사용" : "보관함에 저장","small"));
       if (quotationHeld(row)) item.append(node("p",holdMessage(row.excerpt_omission_reason),"notice"));
       else if (row.excerpt) item.append(node("pre",row.excerpt));
-      if (row.title) item.append(button("보관함에 제목 입력", () => {
+      const pin = crawlPin(row, args);
+      if (pin) pinActions(item, row, pin, quotationHeld(row) ? holdMessage(row.excerpt_omission_reason) : undefined);
+      else if (row.title) item.append(button("보관함에 제목 입력", () => {
         switchPane("archive");
         $("archive-query").value = row.title;
         $("archive-query").focus();
