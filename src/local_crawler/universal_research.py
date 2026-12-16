@@ -31,6 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_json
 
+from ._research_document_links import MAX_HTML_BYTES, document_links, has_document_link
 from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, ADMISSION_QUERY_ALIASES
 from .decision_rerank import HARD_REJECT_REASONS
 from .document_types import document_suffix
@@ -970,6 +971,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 failed.append({"url": row["url"], "status": "total_timeout", "stage": "read"})
 
     pages, loaded, rejected, alignments, unverified = [], [], [], [], []
+    link_sources = {}
     precomputed = {}
     doc_decisions = {}
     record_items = []
@@ -1120,6 +1122,11 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 intent_alignment={"eligible": False, "level": "unassessed", "support_level": "unassessed",
                                   "reason": HTML_ENCODING_HOLD, "semantic_truth_verified": False},
             )
+        if (not held and alignment["eligible"] and projected["representation"] == "html-extracted"
+                and projected["evidence_kind"] == "source_passages" and not meta.get("legacy_cache")
+                and not page.get("quality", {}).get("cache_source_revalidation")
+                and projected["final_url"] == meta.get("response_url") and has_document_link(page)):
+            link_sources[(projected["url"], projected["content_sha256"], projected["raw_sha256"])] = page
         pages.append(projected)
         if merged_timed_out:
             break
@@ -1427,4 +1434,43 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if decisions_active and trace is not None:
         response["decision_api"] = trace.as_dict()
         response["limits"]["decision_section_filter_omitted_pages_count"] = len(decision_filtered_urls)
-    return _bounded(response)
+    # Freeze citations and handoff first. An optional lead must never displace evidence.
+    if not link_sources:
+        return _bounded(response)
+    seen = set(budget.responses) | {row["url"] for row in failed_urls}
+    seen.update(url for row in pages for url in (row["requested_url"], row["url"], row["final_url"]))
+    result = _bounded(response)
+    for row in result["pages"]:
+        source = link_sources.get((row["url"], row["content_sha256"], row["raw_sha256"]))
+        if not source:
+            continue
+        try:
+            if row["cached"]:
+                original = source.get("original") or {}
+                if not original.get("stored") or original.get("size", 0) > MAX_HTML_BYTES:
+                    continue
+                raw, mime = await cpu(service.originals.read, original), ""
+            else:
+                fetched = budget.responses.get(row["final_url"])
+                if not fetched:
+                    continue
+                raw, mime = fetched.content, fetched.content_type
+            links = await cpu(document_links, source, raw, mime)
+        except (ValueError, TypeError, OSError, TimeoutError):
+            continue
+        for link in links:
+            target = link["url"]
+            if (target in seen or budget.read_stop(target) or not _host_allowed(target, requested)
+                    or scopes and not any(url_in_scope(target, prefix) for prefix in scopes)):
+                continue
+            items = row.setdefault("document_links", [])
+            items.append(link)
+            if not _fits(result, _size(result)):
+                items.pop()
+                if not items:
+                    del row["document_links"]
+                break
+            seen.add(target)
+            if len(items) == 4:
+                break
+    return result
