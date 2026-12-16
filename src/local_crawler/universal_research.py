@@ -42,6 +42,7 @@ from .query_intent import (build_query_plan, rank_web_candidates,
                            _comparison_query, has_active_candidate_exclusion, requested_section_scope)
 from .query_formulation import formulate_provider_queries
 from ._research_handoff import add_read_hints, project_handoff, update_action
+from .discovery import KNOWN_SOURCE_ACTION
 from .discovery import CATEGORY_SOURCES, _MAX_RESPONSE as _MAX_DISCOVERY_RESPONSE, normalize_domains
 from .heritage_api import MetCollection
 from .extraction import HTML_VISIBILITY_REVISION, ExtractionError, _check_interstitial, _prune_static_html, extract_html_page
@@ -383,8 +384,8 @@ def _discovery_recovery(attempts, *, exhausted=False):
                  and math.isfinite(seconds) and seconds > 0]
     outcomes = {row.get("outcome") for row in attempts}
     actions = ["Report incomplete coverage. Do not retry the exhausted candidate pool."] if exhausted else [
-        "For a known public URL, use research_web with urls or use scrape_url to read the source.",
-        "For a known site or domain, use map_docs or query_docs, or limit web discovery with domains.",
+        KNOWN_SOURCE_ACTION,
+        "For a page without a research question, use scrape_url once instead.",
         "For scholarly sources, use search_literature.",
     ]
     if outcomes & {"skipped_unconfigured", "auth_error"}:

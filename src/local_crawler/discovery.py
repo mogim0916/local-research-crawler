@@ -33,6 +33,13 @@ import httpx
 from .network import USER_AGENT, _is_public, normalize_url
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 
+KNOWN_SOURCE_ACTION = (
+    "With an independently known public source in scope, call research_web once with the same "
+    "query and urls=[public_url] for a page or root_url=site_root for a site. Preserve saving "
+    "preferences. Never infer a URL from a relative link. Otherwise report the gap and stop "
+    "without repeating the search."
+)
+
 _SEARCH_TIMEOUT = 12.0
 _DISCOVERY_TIMEOUT = 25.0
 _HEDGE_DELAY = 6.0
@@ -197,13 +204,29 @@ def _publication(item: dict) -> tuple[str | None, str | None, str | None]:
     return None, None, None
 
 
+def _result_url(item: dict, source: str):
+    if source == "openai_web_search":
+        return item.get("url")
+    return item.get("href") or item.get("url") or item.get("link")
+
+
+def _relative_link(value) -> bool:
+    if not isinstance(value, str) or not 0 < len(value) <= 8192:
+        return False
+    value = value.strip()
+    if not value or any(char.isspace() for char in value):
+        return False
+    try:
+        return not urlsplit(value).scheme
+    except ValueError:
+        return False
+
+
 def _candidate(item: dict, source: str, category: str) -> dict | None:
     official = source == "openai_web_search"
     if official and item.get("structured_source") is not True:
         return None
-    raw_url = (
-        item.get("url") if official else item.get("href") or item.get("url") or item.get("link")
-    )
+    raw_url = _result_url(item, source)
     if not isinstance(raw_url, str):
         return None
     try:
@@ -534,7 +557,11 @@ class WebDiscovery:
             raise _Busy("Web search workers are still occupied.")
 
         def run():
-            return list(islice(DDGS(timeout=10).text(query, max_results=min(limit * 3, 60)), 60))
+            rows = DDGS(timeout=10).text(query, max_results=min(limit * 3, 60))
+            # Do not turn an empty mapping or string into a successful empty search.
+            if isinstance(rows, (dict, str, bytes)):
+                raise ValueError("Invalid DDGS result collection.")
+            return list(islice(rows, 60))
 
         try:
             worker = _DDGS_EXECUTOR.submit(run)
@@ -614,22 +641,32 @@ class WebDiscovery:
         return ProviderResult(results=rows, backend="auto" if provider == "ddgs" else None)
 
     @staticmethod
-    def _candidates(provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], int]:
+    def _candidates(provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], dict]:
+        # Account for each examined row once, before merging providers or applying the output limit.
         candidates = {}
-        invalid = 0
-        for rank, item in enumerate(rows[:60], start=1):
-            candidate = _candidate(item, provider, run.category) if isinstance(item, dict) else None
+        rows = rows[:60]
+        counts = dict(examined=len(rows), relative_url=0, invalid=0, domain_filtered=0, duplicate=0)
+        for rank, item in enumerate(rows, start=1):
+            if not isinstance(item, dict):
+                counts["invalid"] += 1
+                continue
+            candidate = _candidate(item, provider, run.category)
             if candidate is None:
-                invalid += 1
+                relative = _relative_link(_result_url(item, provider))
+                counts["relative_url" if relative else "invalid"] += 1
                 continue
             host = urlsplit(candidate["url"]).hostname or ""
             if run.domains and not _matches_domain(host, run.domains):
-                run.filtered += 1
+                counts["domain_filtered"] += 1
+                continue
+            if candidate["url"] in candidates:
+                counts["duplicate"] += 1
                 continue
             candidate["provider_local_rank"] = rank
-            candidates.setdefault(candidate["url"], candidate)
-        run.invalid += invalid
-        return list(candidates.values()), invalid
+            candidates[candidate["url"]] = candidate
+        run.filtered += counts["domain_filtered"]
+        run.invalid += counts["invalid"] + counts["relative_url"]
+        return list(candidates.values()), counts
 
     async def _attempt(self, provider: str, query: str, role: str, run: _SearchRun) -> dict:
         started = time.monotonic()
@@ -699,8 +736,9 @@ class WebDiscovery:
             if budget.expired() or (outcome in _SUCCESS and time.monotonic() >= run.deadline):
                 outcome = "timeout" if dispatched else "skipped_deadline"
             if outcome in _SUCCESS:
-                candidates, invalid = self._candidates(provider, result.results, run)
-                if not candidates and invalid and invalid == len(result.results[:60]):
+                candidates, counts = self._candidates(provider, result.results, run)
+                attempt["candidate_counts"] = counts
+                if not candidates and counts["examined"] and not counts["domain_filtered"]:
                     outcome = "invalid_response"
                 else:
                     outcome = "ok" if candidates else "empty"
@@ -909,6 +947,8 @@ class WebDiscovery:
                     if legacy_unconfigured
                     else "No web search provider is configured and enabled."
                 )
+        if not results:
+            output["recovery"] = {"suggested_actions": [KNOWN_SOURCE_ACTION]}
         for row in failed:
             reason = row["error_type"]
             reason = f" ({reason})" if reason else ""
@@ -938,7 +978,10 @@ class WebDiscovery:
                 f"Omitted {run.filtered} results outside the explicitly requested domains."
             )
         if run.invalid:
-            output["warnings"].append(f"Omitted {run.invalid} invalid search results.")
+            relative = sum(row.get("candidate_counts", {}).get("relative_url", 0) for row in run.attempts)
+            output["warnings"].append(
+                f"Omitted {run.invalid} invalid search results including {relative} relative URLs."
+            )
         return output
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .discovery import KNOWN_SOURCE_ACTION
 from .documents import PDF_QUOTE_HOLD
 from .html_encoding import HTML_ENCODING_HOLD
 from ._navigation_evidence import text_navigation_only
@@ -85,7 +86,7 @@ def _project_tools(result, handoff, weak_lead):
     # The weak-source fallback is only offered for a fully attempted pool.
     if _followup_index(result, handoff) is None and (handoff.get("unread_candidates_count") or not weak_lead):
         hidden.add("scrape_url")
-        if not handoff.get("scope_retry"):
+        if not handoff.get("scope_retry") and "discovery_failed" not in handoff.get("reasons", ()):
             hidden.add("research_web")
     handoff["suggested_next_tools"] = [tool for tool in tools if tool not in hidden]
 
@@ -119,6 +120,8 @@ def _next_step(result, diagnostics, handoff):
                                       "then compare its text with the rendered PDF before citing.")
     if (index := _followup_index(result, handoff)) is not None:
         return "scrape_url", f"use scrape_url once on candidates[{index}].url."
+    if "discovery_failed" in handoff.get("reasons", ()):
+        return "research_web", KNOWN_SOURCE_ACTION
     if handoff.get("scope_retry") and not result.get("sections") and not result.get("candidates"):
         return "research_web", ("retry research_web once with category='all' and without domains, "
                                 "unless the user asked for that scope.")
@@ -140,7 +143,7 @@ def update_action(result):
         return
     step, instruction = _next_step(result, diagnostics, handoff)
     handoff["next_if_needed"] = step
-    if step == "parse_document" and step not in handoff["suggested_next_tools"]:
+    if step in {"parse_document", "research_web"} and step not in handoff["suggested_next_tools"]:
         handoff["suggested_next_tools"] = [*handoff["suggested_next_tools"], step]
     counts = handoff["evidence_counts"]
     notices = []
