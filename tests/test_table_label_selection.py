@@ -390,3 +390,50 @@ async def test_offline_rerank_keeps_the_same_cell_and_archive_identity(tmp_path,
         assert sent_cell["char_range"] == result["sections"][0]["char_range"]
     finally:
         await service.aclose()
+
+
+MEASUREMENTS = (
+    "<table><tr><th>지역</th><th>평균 질량(kg)</th><th>총량(kg)</th></tr>"
+    "<tr><th>남부</th><td>63</td><td>126</td></tr>"
+    "<tr><th>북부</th><td>−3.50※</td><td>102</td></tr></table>"
+    "\n\n※ 북부 평균 질량은 보정값을 포함하지 않습니다."
+)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["몇 kg이야?", "몇킬로그램인가요?", "몇 kg인지 알려줘", "몇 kg?"],
+)
+def test_measurement_question_preserves_sign_precision_and_note(suffix):
+    result = select(MEASUREMENTS, "북부 평균 질량은 " + suffix)
+    selected = cells(MEASUREMENTS, result)
+    assert list(selected) == ["<td>−3.50※</td>"]
+    context = selected["<td>−3.50※</td>"]
+    assert "평균 질량(kg)" in context and "북부" in context
+    assert "보정값을 포함하지 않습니다." in context
+
+
+@pytest.mark.parametrize("suffix", ["인원은?", "인원수가 얼마야?", "인원은 몇 명이야?"])
+def test_count_noun_requires_people_unit(suffix):
+    source = MEASUREMENTS.split("\n")[0].replace("평균 질량(kg)", "야간(명)").replace("−3.50※", "15")
+    query = "북부 야간 " + suffix
+    assert list(cells(source, select(source, query))) == ["<td>15</td>"]
+    assert not any(s.get("table_evidence") for s in select(source.replace("명", "건"), query)["sections"])
+
+
+@pytest.mark.parametrize(
+    "source,query",
+    [
+        (MEASUREMENTS, "북부 평균 질량은 몇 g이야?"),
+        (MEASUREMENTS, "북부 평균 질량은 몇 KG이야?"),
+        (MEASUREMENTS, "북부 평균 질량은 몇 kg이 아니야?"),
+        (MEASUREMENTS, "북부 평균 질량은 몇 kg 이하야?"),
+        (MEASUREMENTS, "북부 최대 평균 질량은 몇 kg이야?"),
+        (MEASUREMENTS, "북부 몇 kg이야?"),
+        (MEASUREMENTS.replace("남부", "북부"), "북부 평균 질량은 몇 kg이야?"),
+        (MEASUREMENTS.replace("총량", "평균 질량"), "북부 평균 질량은 몇 kg이야?"),
+        (MEASUREMENTS.replace("(kg)", ""), "북부 평균 질량은 몇 kg이야?"),
+    ],
+)
+def test_measurement_question_cannot_supply_a_missing_or_ambiguous_label(source, query):
+    assert not any(s.get("table_evidence") for s in select(source, query)["sections"])

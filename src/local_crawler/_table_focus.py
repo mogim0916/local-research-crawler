@@ -3,6 +3,7 @@
 import re
 from unicodedata import normalize
 
+from .query_language import query_tokens
 from .query_intent import _comparison_query, _forms, _must_match_term, matched_query_terms
 from ._query_scope import academic_year_key, observed_scope, scope_labels
 
@@ -11,6 +12,39 @@ _QUESTION = re.compile(
     r"얼마(?:인지|인가요|입니까|예요|야)?|비교(?:해|하면|해주세요)?|차이(?:는|점)?|"
     r"대조|구별|compare|comparison|differences?|versus|vs"
 )
+# Only relax unanswered measurement words for a named row/column intersection.
+# Unit symbols are case sensitive. Never convert the number or its scale.
+_UNIT_NAMES = {
+    "초": "s", "분": "min", "시간": "h", "밀리초": "ms",
+    "미터": "m", "센티미터": "cm", "밀리미터": "mm", "킬로미터": "km",
+    "그램": "g", "킬로그램": "kg", "리터": "L", "밀리리터": "mL",
+    "퍼센트": "%", "원": "원", "명": "명", "개": "개", "건": "건",
+    "회": "회", "일": "일", "개월": "개월", "년": "년",
+}
+_SYMBOLS = set(_UNIT_NAMES) | set(_UNIT_NAMES.values())
+_QUANTITY = re.compile(
+    r"(?<!\w)(?:몇\s*(?P<unit>[a-zA-Z가-힣%]+?)(?:이야|야|인가요|인가|입니까|인지|이죠|죠|예요|이에요)?"
+    r"|인원(?:은|이|을|수[는가를]?)?)"
+    r"(?:\s+(?:알려줘|알려주세요|얼마야|얼마인가요))?[?.!\s]*$"
+)
+_FIELD_UNIT = re.compile(r"\(([^()]+)\)\s*$|\[([^\[\]]+)\]\s*$")
+
+
+def _quantity_question(query):
+    text = normalize("NFC", query)
+    match = _QUANTITY.search(text)
+    if not match:
+        return None
+    unit = match["unit"] or "명"
+    if unit not in _SYMBOLS:
+        return None
+    prefix = text[:match.start()]
+    if match["unit"] == "명":
+        prefix = re.sub(r"(?<!\w)인원(?:은|이|수[는가]?)?\s+$", "", prefix)
+    terms = set(query_tokens(text[len(prefix):])) - set(query_tokens(prefix))
+    return terms, _UNIT_NAMES.get(unit, unit)
+
+
 # Never infer a row key from position alone.
 _ACADEMIC_HEADER = re.compile(r"학년도|[学學]年度?|academic[ \t]+year", re.I)
 _YEAR_HEADER = re.compile(r"연도|년도|회계[ \t]*연도|(?:fiscal[ \t]+)?year", re.I)
@@ -263,6 +297,9 @@ class TableFocus:
             _choices((hits for h, hits in self.labels.items() if h in self.columns), compare),
             _choices((hits for h, hits in self.labels.items() if h not in self.columns), compare),
         )
+        self.quantity = _quantity_question(plan.raw_query)
+        if self.quantity and not self._unique_axes():
+            self.quantity = None
         self.named = set().union(*self.labels.values())
         if lead and not self.named:
             # A remote heading can identify the broader subject but cannot
@@ -272,6 +309,25 @@ class TableFocus:
             )
         named = self.named.intersection(self.topics) or self.named and self.shared
         self.active = bool(self.labels and (self.caption_terms or named))
+
+    def _unique_axes(self):
+        """Require separate, unambiguous names on both axes before relaxing a term."""
+        columns, rows = self.axes
+        if len(columns) != 1 or len(rows) != 1:
+            return False
+        for column, choices, other in ((True, columns, rows), (False, rows, columns)):
+            if not (choices[0].intersection(self.topics) - other[0]):
+                return False
+            matches = [
+                h for h, hits in self.labels.items()
+                if (h in self.columns) == column and choices[0] <= hits
+            ]
+            if len(matches) != 1:
+                return False
+            cell = matches[0].cell
+            if matches[0] == self.key_header or (cell.colspan if column else cell.rowspan) != 1:
+                return False
+        return True
 
     def isolate(self, row_hits, multiple):
         return self.active and bool(
@@ -389,9 +445,24 @@ class TableFocus:
         if not self.matches_field(slot, attached, keys):
             return False
         missing = self.topics - self.named - self.shared
-        return not missing or missing.issubset(
-            matched_query_terms(slot.cell.text, self.plan, missing)
-        )
+        if not missing or missing.issubset(matched_query_terms(slot.cell.text, self.plan, missing)):
+            return True
+        if not self.quantity or self.unit_headers or not is_measurement(slot.cell.text):
+            return False
+        terms, unit = self.quantity
+        if not missing <= terms or slot.cell.colspan != 1:
+            return False
+        # Do not borrow a unit from a sibling, caption or a different level.
+        columns = [h for h in attached if h in self.columns]
+        if len(columns) != 1:
+            return False
+        label = normalize("NFC", columns[0].cell.text)
+        match = _FIELD_UNIT.search(label)
+        if not match or any(c in label[:match.start()] for c in "()[]"):
+            return False
+        token = (match[1] or match[2]).strip()
+        embedded = re.findall(r"[원명개건%₩$€]", slot.cell.text)
+        return _UNIT_NAMES.get(token, token) == unit and (not embedded or embedded == [unit])
 
 
 def table_scope_labels(tables, plan):
