@@ -90,6 +90,21 @@ class CrawlerNetworkError(ValueError):
         self.download_charge_bytes: int | None = None
 
 
+class PartialResponseError(CrawlerNetworkError):
+    """A range or an incomplete body cannot establish the full representation."""
+
+
+def require_complete_response(url: str, status: int, headers: Mapping[str, str], size: int) -> None:
+    """Reject fragments of a successful GET before parsing or archiving them."""
+    if not 200 <= status < 300:
+        return
+    fields = {name.lower(): value for name, value in headers.items()
+              if name.lower() in {"content-length", "content-range"}}
+    length = fields.get("content-length", "")
+    if status == 206 or "content-range" in fields or (length.isdecimal() and int(length) != size):
+        raise PartialResponseError("Incomplete HTTP response.", url=url, status_code=status)
+
+
 @dataclass(frozen=True)
 class FetchResult:
     url: str
@@ -122,6 +137,7 @@ class HTTPBudget:
     requests: int = 0
     received: int = 0
     charged: int = 0
+    last_status: tuple[int, str] | None = None
 
     def stop_reason(self) -> str | None:
         if self.requests >= self.max_requests:
@@ -132,6 +148,7 @@ class HTTPBudget:
 
     @contextmanager
     def active(self):
+        self.last_status = None
         token = _http_budget.set(self)
         try:
             yield
@@ -531,7 +548,7 @@ class SafeFetcher:
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
-        download_state: _DownloadState | None = None,
+        download_state: _DownloadState | None = None, robots_policy: bool = False,
     ) -> tuple[FetchResult, str | None]:
         budget = _http_budget.get()
         if budget is not None and (reason := budget.stop_reason()):
@@ -615,6 +632,9 @@ class SafeFetcher:
                             max_bytes = min(max_bytes, budget.max_body_bytes - budget.charged)
                         response = await transport.handle_async_request(request)
                         try:
+                            if budget is not None:
+                                # A refusal still applies if its body is oversized or unreadable.
+                                budget.last_status = response.status_code, url
                             response.request = request
                             # Even an unsolicited compressed response is rejected before decoding.
                             encoding = response.headers.get("content-encoding", "identity").strip().lower()
@@ -642,6 +662,9 @@ class SafeFetcher:
                                 if len(content) + len(chunk) > max_bytes:
                                     raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                                 content.extend(chunk)
+                            if budget is not None or robots_policy:
+                                # A partial robots policy must never enter the shared cache.
+                                require_complete_response(url, response.status_code, response.headers, len(content))
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
@@ -707,7 +730,8 @@ class SafeFetcher:
                 remaining = min(remaining, download_state.limit - download_state.charged)
                 if remaining <= 0:
                     raise CrawlerNetworkError("Response exceeds download size limit.", url=current)
-            result, location = await self._request_once(current, remaining, download_state=download_state)
+            result, location = await self._request_once(current, remaining, download_state=download_state,
+                                                        robots_policy=download_state is None)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
@@ -736,7 +760,17 @@ class SafeFetcher:
                 policy = self._robots.get(key)
                 if policy is None or policy.expires <= time.monotonic():
                     origin_url = httpx.URL(url).copy_with(path="/robots.txt", query=None, fragment=None)
-                    result = await self._chain(str(origin_url), respect_robots=False, max_bytes=512 * 1024)
+                    try:
+                        result = await self._chain(str(origin_url), respect_robots=False, max_bytes=512 * 1024)
+                    except CrawlerNetworkError as exc:
+                        budget = _http_budget.get()
+                        if budget is None and not isinstance(exc, PartialResponseError):
+                            raise
+                        # Policy transfers are metered separately. A rejected policy
+                        # must not reserve a full document's logical download allowance.
+                        limit = budget.stop_reason() if budget is not None else None
+                        raise CrawlerNetworkError(limit or "robots.txt unavailable.", url=url,
+                                                  status_code=exc.status_code) from None
                     if result.status_code in {404, 410}:
                         parser = Protego.parse("")
                     elif 200 <= result.status_code < 300:

@@ -13,12 +13,16 @@ from .devdocs import _error
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction
 from .html_encoding import HTML_ENCODING_HOLD, encoding_held
-from .network import _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, SafeFetcher
+from .network import (
+    _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, PartialResponseError, SafeFetcher,
+    require_complete_response,
+)
 from .visual_source import public_archive_url
 
 
 MAX_HTTP_REQUESTS = 24
 MAX_HTTP_BODY_BYTES = 24 * 1024 * 1024
+_DENIAL_STATUSES = {401, 403, 407, 429, 451}
 _SECRET_KEYS = _API_SECRET_QUERY_NAMES | {
     "password", "passwd", "secret", "sessionid", "auth", "sig", "signature",
     "x-amz-signature", "x-amz-credential", "x-goog-signature", "x-goog-credential",
@@ -83,20 +87,26 @@ class _BatchBudget(research.ResearchBudget):
             raise _InvalidURL("invalid_public_url")
         if not 200 <= result.status_code < 300:
             raise CrawlerNetworkError("http_error", url=result.url, status_code=result.status_code)
+        require_complete_response(result.url, result.status_code, result.headers, len(result.content))
         return result
 
 
 def _failure(exc, row, budget, calls_before):
     # Never expose exception messages, paths, rejected URLs or HTTP headers.
-    code = "invalid_public_url" if isinstance(exc, _InvalidURL) else _error(exc)
+    code = ("invalid_public_url" if isinstance(exc, _InvalidURL) else
+            "partial_response" if isinstance(exc, PartialResponseError) else _error(exc))
     stop = budget.stop_reason()
     if stop and (code in {"budget_exhausted", "too_large"} or code == "timeout" and stop == "total_timeout"):
         code = stop
         budget.limits.append(stop)
     status = getattr(exc, "status_code", None)
+    last = budget.http.last_status
+    if calls_before < budget.calls and last and last[0] in _DENIAL_STATUSES:
+        status, refused_url = last
+        budget.stopped[budget.host_key(refused_url)] = code
     if type(status) is int and 100 <= status <= 599:
         row["http_status_code"] = status
-    if status in (401, 403, 407, 429, 451) or code in {
+    if status in _DENIAL_STATUSES or code in {
         "challenge", "login_required", "access_denied", "robots_disallowed", "robots_unavailable",
     }:
         budget.stopped[budget.host_key(row["url"])] = code

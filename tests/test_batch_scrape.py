@@ -15,7 +15,7 @@ from local_crawler import batch_scrape as batch, server, universal_research as r
 from local_crawler.config import Settings
 from local_crawler.documents import PDF_QUOTE_HOLD
 from local_crawler.html_encoding import HTML_ENCODING_HOLD
-from local_crawler.network import SafeFetcher
+from local_crawler.network import CrawlerNetworkError, FetchResult, SafeFetcher
 from local_crawler.service import CrawlerService
 from pdf_factory import make_text_pdf
 
@@ -167,7 +167,23 @@ async def test_originals_off_preserves_pdf_hold_and_extraction_hint_only(web):
     routes[A] = body(make_text_pdf(1), "application/pdf")
     row, = (await service.batch_scrape([A]))["pages"]
     assert row["archive_saved"] and not row["raw_original_stored"] and not service.originals.root.exists()
-    assert service.read_archive(**row["read_archive_hint"])["quote_omission_reason"] == PDF_QUOTE_HOLD
+    reopened = service.read_archive(**row["read_archive_hint"])
+    assert reopened["quote_omission_reason"] == PDF_QUOTE_HOLD
+    assert "read_pdf_page_hint" not in reopened
+
+
+async def test_batch_pdf_reopens_the_same_acquisition_offline(web):
+    service, routes, wire = web
+    pdf = make_text_pdf(2)
+    routes.update({A: (302, {"location": B}, b""), B: body(pdf, "application/pdf")})
+    row, = (await service.batch_scrape([A]))["pages"]
+    assert row["status"] == "held" and row["quote_omission_reason"] == PDF_QUOTE_HOLD
+    reopened = service.read_archive(**row["read_archive_hint"])
+    hint = reopened["read_pdf_page_hint"]["arguments"]
+    assert hint["url"] == A and hint["capture_sha256"] == sha256(pdf).hexdigest()
+    image = await service.read_pdf_page(**hint, pixels=True)
+    assert image._png and image.metadata["quote_eligible"] is False
+    assert image.metadata["parent"]["final_url"] == B and targets(wire) == [A, B]
 
 
 async def test_changed_archive_during_batch_and_storage_error_do_not_lose_text(web, monkeypatch):
@@ -342,6 +358,92 @@ async def test_denial_stops_same_host_and_www_preserves_other_hosts(web, denial)
     assert same["reason"] == alias["reason"] == "source_host_stopped"
     assert not same["read_attempted"] and not alias["read_attempted"]
     assert last["markdown"] == TEXT and "rejection details" not in str(result)
+
+
+@pytest.mark.parametrize("status,headers", [
+    (403, {"content-length": "11000000"}), (429, {"content-encoding": "unsupported"}),
+])
+async def test_rejected_denial_body_still_stops_requested_and_redirected_hosts(web, status, headers):
+    service, routes, wire = web
+    later, unaffected = OTHER + "/later", "https://third.example.test/a"
+    routes.update({A: (302, {"location": OTHER}, b"redirect"), OTHER: (status, headers, b""),
+                   B: body(), later: body(), unaffected: body()})
+    report = await service.batch_scrape([A, B, later, unaffected])
+    failed, same, redirected, good = report["pages"]
+    assert targets(wire) == [A, OTHER, unaffected]
+    assert failed["status"] == "failed" and failed["http_status_code"] == status
+    for unread in [same, redirected]:
+        assert unread["status"] == "unread" and unread["reason"] == "source_host_stopped"
+        assert not unread["read_attempted"]
+    assert good["markdown"] == TEXT
+    assert report["limits"]["downloaded_bytes"] == len(b"redirect" + TEXT.encode())
+
+
+@pytest.mark.parametrize("status,headers", [
+    (206, {}), (200, {"Content-Range": "bytes 0-9/1000"}), (200, {"Content-Length": "1000"}),
+])
+async def test_partial_response_cannot_replace_a_complete_article(web, status, headers):
+    service, routes, wire = web
+    routes[A] = body()
+    await service.scrape_url(A)
+    prefix = TEXT.partition(" 단,")[0].encode()
+    routes.update({A: (status, {"content-type": "text/markdown", **headers}, prefix), B: body()})
+    result = await service.batch_scrape([A, B])
+    failed, good = result["pages"]
+    assert targets(wire) == [A, A, B] and result["status"] == "partial"
+    assert failed["status"] == "failed" and failed["reason"] == "partial_response"
+    assert not failed["archive_saved"] and "markdown" not in failed and "read_archive_hint" not in failed
+    assert service.read_archive(A)["markdown"] == good["markdown"] == TEXT
+    assert result["limits"]["downloaded_bytes"] == len(prefix + TEXT.encode())
+
+
+async def test_partial_response_from_injected_fetcher_is_also_withheld(web, monkeypatch):
+    service, _, wire = web
+
+    async def fragment(url, **kwargs):
+        return FetchResult(url, TEXT.encode(), "text/markdown", 206)
+
+    monkeypatch.setattr(service.fetcher, "fetch", fragment)
+    row, = (await service.batch_scrape([A]))["pages"]
+    assert not wire and row["reason"] == "partial_response" and not row["archive_saved"]
+
+
+@pytest.mark.parametrize("status,headers", [(206, {}), (200, {"Content-Range": "bytes 0-12/256"})])
+async def test_partial_robots_does_not_grant_access_or_fill_the_cache(web, status, headers):
+    service, routes, wire = web
+    policy = ROOT + "/robots.txt"
+    routes.update({policy: (status, headers, b"User-agent: *"), A: body(), B: body()})
+    # The cache is also shared with non-batch readers.
+    with pytest.raises(CrawlerNetworkError, match="robots.txt unavailable"):
+        await service.fetcher.check_robots(A)
+    failed, unread = (await service.batch_scrape([A, B]))["pages"]
+    assert wire == [policy, policy] and failed["reason"] == "robots_unavailable"
+    assert unread["reason"] == "source_host_stopped" and not unread["read_attempted"]
+    routes[policy] = body(b"User-agent: *\nDisallow: /", "text/plain")
+    blocked, = (await service.batch_scrape([A]))["pages"]
+    assert wire == [policy] * 3 and blocked["reason"] == "robots_disallowed"
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+async def test_robot_size_reservation_only_counts_against_http_budget(web, monkeypatch, exhausted):
+    service, routes, wire = web
+    policy = ROOT + "/robots.txt"
+    routes.update({policy: (200, {"content-length": "524289"}, b""), OTHER: body()})
+    if exhausted:
+        monkeypatch.setattr(batch, "MAX_HTTP_BODY_BYTES", 100)
+    result = await service.batch_scrape([A, B, OTHER])
+    first, same, last = result["pages"]
+    limits = result["limits"]
+    assert first["status"] == "failed" and not same["read_attempted"]
+    assert limits["download_charge_bytes"] == limits["downloaded_bytes"]
+    if exhausted:
+        assert wire == [policy] and limits["http_body_charge_bytes"] == 100
+        assert first["reason"] == same["reason"] == last["reason"] == "http_body_byte_limit"
+    else:
+        assert wire.count(policy) == 1 and targets(wire) == [OTHER]
+        assert first["reason"] == "robots_unavailable" and same["reason"] == "source_host_stopped"
+        assert limits["http_body_charge_bytes"] == limits["http_body_bytes"] + 512 * 1024
+        assert last["markdown"] == TEXT
 
 
 async def test_invalid_addresses_and_secrets_never_dispatch_or_echo(web):
