@@ -77,7 +77,7 @@ def document_links(page, raw, content_type):
                        for node in [anchor, *ancestors])):
             continue
         label = nav.label(anchor)
-        if not label or len(label) > 160 or _PRIVATE.search(label):
+        if not label or len(label) > 160 or _PRIVATE.search(label) or re.search(r"[?@]", label):
             continue
         extracted.remove(target)
         found.append({"url": target, "link_text": label, "format_hint": target.rsplit(".", 1)[1].lower(),

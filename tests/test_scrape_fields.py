@@ -151,3 +151,21 @@ def test_cli_fields(tmp_path, monkeypatch, capsys):
     assert result["links"][0]["context"].startswith("Something")
     assert result["tables"][0]["read_archive_hint"]["offset"] == result["tables"][0]["start"]
     assert "metadata" not in result and "markdown" not in result
+
+@pytest.mark.asyncio
+async def test_collapsed_link_and_query_after_parentheses(tmp_path):
+    service = crawler(tmp_path)
+    markup = HTML.replace(b"</div>", b"""
+        <details><summary>More</summary><a href="/inside">Inside</a></details>
+        <p><a href="/outside">Outside</a></p>
+        <p><a href="/doc(1).pdf?key=secret">Download</a></p></div>""")
+    page = dict(extract_html_page(markup, URL), url=URL, final_url=URL)
+    page["title"] = "https://source.example/doc(1).pdf?key=secret"
+    page["markdown"] += "\n\n| item |\n|---|\n| https://source.example/doc(1).pdf?key=secret |"
+    result = select_fields(page, list(FIELDS), service.archive)
+    assert [item["label"] for item in result["links"]] == ["read more", "Outside"]
+    assert "secret" not in str(result)
+    assert "title" in result["omissions"]["metadata"]
+    assert "filtered_url" in result["omissions"]["tables"]
+    assert result["markdown"] == page["markdown"][:result["next_offset"]]
+    await service.aclose()

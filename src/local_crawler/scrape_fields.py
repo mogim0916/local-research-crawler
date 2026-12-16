@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 from ._research_document_links import _PRIVATE
 from ._table_source import MAX_TABLE_MARKDOWN_CHARS
-from .extraction import HTML_VISIBILITY_REVISION, MAX_LINKS
+from .extraction import HTML_VISIBILITY_REVISION, MAX_LINKS, _DISCLOSURE_END, _DISCLOSURE_START
 from .query_intent import _literal_parser, _parsed_tables
 from .visual_source import public_archive_url
 
@@ -18,8 +18,14 @@ _LIMIT = 48 * 1024
 _METADATA = ("title", "authors", "published_at", "updated_at", "engine", "fetched_at")
 # Raw source slices are never rewritten. Withhold a slice if it carries
 # an absolute URL with userinfo or a query, even across the response boundary.
-_PRIVATE_URL = re.compile(r"""https?://[^\s<>"')]*[?@]""", re.I)
+_URL_RUN = re.compile(r'https?://[^\s<>"]*', re.I)
 _INLINE = re.compile(r"(?<![!\\])\[([^\[\]\n\\]{1,200})\]\((https?://[^()\s<>]{1,2048})\)")
+
+
+def _private_url(text):
+    # Parentheses and apostrophes are legal in paths. Scan each run once,
+    # even when many URL prefixes are concatenated in the same word.
+    return next((m for m in _URL_RUN.finditer(text) if "?" in m[0] or "@" in m[0]), None)
 
 
 def validate_fields(fields, pages, images):
@@ -61,7 +67,7 @@ def _metadata(page, omitted):
         items = value if name == "authors" else [value]
         if (not isinstance(items, list) or not 1 <= len(items) <= 20
                 or any(not isinstance(v, str) or not v or len(v) > 1000
-                       or _PRIVATE_URL.search(v) or re.search(r"[\ud800-\udfff]", v) for v in items)
+                       or _private_url(v) or re.search(r"[\ud800-\udfff]", v) for v in items)
                 or _size(value) > 1024):
             omitted.append(name)
         else:
@@ -69,9 +75,19 @@ def _metadata(page, omitted):
     return result
 
 
-def _blocks(text):
+def _blocks(text, *, skip_collapsed=False):
     offsets = [0, *(m.end() for m in re.finditer("\n", text)), len(text)]
+    collapsed = 0
     for token in _literal_parser().parse(text):
+        if skip_collapsed:
+            if token.type == "html_block":
+                marker = token.content.strip()
+                if marker == _DISCLOSURE_START:
+                    collapsed += 1
+                elif marker == _DISCLOSURE_END and collapsed:
+                    collapsed -= 1
+            if collapsed:
+                continue
         if token.type == "inline" and token.map:
             start, end = token.map
             yield offsets[start], offsets[end], token.children or []
@@ -87,7 +103,7 @@ def _links(page, text, omitted):
         omitted.append("inventory_limit")
     # Require both an extracted anchor target and an unambiguous visible
     # Markdown link in the same source block. Never copy neighboring URLs.
-    for start, end, children in _blocks(text):
+    for start, end, children in _blocks(text, skip_collapsed=True):
         if any(child.type == "html_inline" for child in children):
             continue
         block = text[start:end]
@@ -237,7 +253,7 @@ def select_fields(page, fields, archive):
         else:
             budget = remaining // count
             for item in candidates(omitted):
-                if key == "tables" and _PRIVATE_URL.search(item["source"]):
+                if key == "tables" and _private_url(item["source"]):
                     omitted.append("filtered_url")
                     continue
                 if saved:
@@ -253,7 +269,7 @@ def select_fields(page, fields, archive):
         if omitted:
             result["omissions"][key] = sorted(set(omitted))
     if "markdown" in fields:
-        filtered = _PRIVATE_URL.search(text)
+        filtered = _private_url(text)
         end = filtered.start() if filtered else len(text)
         low, high = 0, min(end, remaining)
         while low < high:

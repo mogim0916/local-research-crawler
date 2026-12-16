@@ -136,3 +136,13 @@ async def test_host_refusal_also_suppresses_other_leads(make_service):
         "denied", url=denied, status_code=403)})
     result = await service.research_web(QUERY, urls=[URL, denied])
     assert "document_links" not in result["pages"][0]
+
+
+async def test_document_label_does_not_copy_query(make_service):
+    links = '<a href="other.pdf">https://culture.example.test/?key=secret</a>'
+    service = make_service({URL: notice(links + SCHEDULE)})
+    result = await service.research_web(QUERY, urls=[URL], save_to_archive=False)
+    items = result["pages"][0]["document_links"]
+    assert [item["url"] for item in items] == [ROOT + "schedule.pdf"]
+    assert [url for url, _ in service.fetcher.calls] == [URL]
+    assert rows(service) == 0
