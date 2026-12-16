@@ -1,9 +1,10 @@
 """Locate independent prose without rewriting source characters or offsets."""
 
 import re
+from typing import NamedTuple
 import unicodedata
 
-from ._navigation_evidence import pointer_subject
+from ._navigation_evidence import literal_statement, pointer_subject, protected_statement
 from .query_intent import _comparison_query, _DOCUMENT_NON_COVERAGE, _enough, _matched
 from .query_polarity import KO_NOT_PUBLISHED
 
@@ -31,17 +32,78 @@ _NOT_ABOUT = re.compile(
 )
 _NEGATIVE_ENDING = re.compile(r"(?:습니다|는다|아요|음|다|겠습니다)?$")
 _CONTRAST = re.compile(r"[,;:]|\b(?:but|however|although|whereas|instead|yet)\b")
+_INQUIRY = r"(?:a|an)\s+(?:question|inquiry|enquiry)\s+(?:about|regarding|concerning)\s+"
+_RECEIPT = re.compile(
+    r"(?P<ko>.{1,160}?)(?:에\s*(?:대한|관한|대해|관해)\s*|\s++(?:관련\s*)?)"
+    r"(?:문의|질문|질의)(?:[가이]?\s*(?:(?:접수|제출)(?:됨|(?:됐|되었)(?:다|습니다|음))|"
+    r"(?:들어)?왔(?:다|습니다|음))|[을를]\s*(?:받았|접수했|접수하였)(?:다|습니다|음))|"
+    rf"(?:we|i)\s+(?:have\s+)?received\s+{_INQUIRY}(?P<active>.{{1,160}})|"
+    rf"{_INQUIRY}(?P<passive>.{{1,160}}?)\s+(?:was|has been)\s+(?:received|submitted|filed)"
+)
+_RECEIPT_REQUEST = re.compile(
+    r"(?:문의|질문|질의).{0,36}(?:접수|제출|들어|받|왔|있었|건수|올라)|"
+    r"(?:접수|제출|들어온|받은).{0,36}(?:문의|질문|질의)|"
+    r"\b(?:questions?|inquir(?:y|ies)|enquir(?:y|ies)|asked)\b", re.I)
+_ANSWER_REQUEST = re.compile(
+    r"답변|회신|(?:문의|질문|질의).{0,24}(?:답은|답이|답을)|"
+    r"\b(?:answer|response|reply|replied|answered)\b", re.I)
+_LATER_NOTICE = re.compile(
+    r"메뉴|게시판|별책|부록|첨부|질의|질문|문의|확인|탭에서|자료실|[\u1100-\u11ff]|"
+    r"\b(?:supplement|appendix|annex|attachment|supplementary|question|inquiry|enquiry)\b", re.I)
+_REPLY = re.compile(r"(?:답변|회신|답|answer|response)\s*[:：]\s*\S", re.I)
+# An elliptical reply may depend entirely on the preceding subject. Accept
+# a short predicate only with a compatible field and unit. Another event's
+# attendance, price, or duration does not bind to this topic by proximity.
+_NUMBER = r"\d[\d,.]{0,18}"
+_REPLY_UNITS = (
+    (r"요금|가격|예산|금액|총액|회비|참가비|수강료|입장료|\b(?:price|cost|fee)s?\b",
+     rf"(?:{_NUMBER}\s*[천만억]?\s*원|[$€£₩]{_NUMBER}|무료|면제)"),
+    (r"인원|정원|몇\s*명|\b(?:capacity|headcount)\b", rf"{_NUMBER}\s*명"),
+    (r"일정|날짜|일자|기한|[가-힣]{2,12}일(?=[은는이가\s?]|$)|언제|\b(?:date|deadline)\b",
+     r"(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일"),
+    (r"기간|시간|\bduration\b", rf"{_NUMBER}\s*(?:초|분|시간|일|주|개월|년)"),
+)
+
+
+class _ReplyField(NamedTuple):
+    label: re.Pattern
+    unit: re.Pattern
+    short_answer: re.Pattern
+
+
+_REPLIES = tuple(
+    _ReplyField(
+        re.compile(label, re.I),
+        re.compile(unit, re.I),
+        re.compile(rf"(?:(?:총|약|합계|1인당|인당|it is)\s*)?{unit}"
+                   r"(?:입니다|이다|임)?(?:[.!。](?=\s|$)|$)", re.I),
+    )
+    for label, unit in _REPLY_UNITS
+)
 
 
 def _notice(sentence, plan):
+    """Return redirected terms, () for a generic notice or denial, or None for prose."""
+    if literal_statement(sentence):
+        return None
     if (pointer := pointer_subject(sentence)) is not None:
-        return not pointer or bool(_matched(pointer, plan.core_terms, plan, normalized=True))
+        if not pointer:
+            return ()
+        return _matched(pointer, plan.core_terms, plan, normalized=True) or None
     if _comparison_query(plan) or _CONTRAST.search(sentence):
-        return False
+        return None
+    # Acknowledging a question supports a claim about its receipt, not an
+    # answer to that question. Keep explicit claims and mixed clauses intact.
+    if receipt := _RECEIPT.fullmatch(sentence):
+        subject = receipt["ko"] or receipt["active"] or receipt["passive"]
+        requested = (plan.raw_query, plan._context_text)
+        asks_about_receipt = (any(_RECEIPT_REQUEST.search(part) for part in requested)
+                              and not any(_ANSWER_REQUEST.search(part) for part in requested))
+        if asks_about_receipt or protected_statement(subject):
+            return None
+        return _matched(subject, plan.core_terms, plan, normalized=True) or None
     # Recognise the author's declared subject only. A negated fact or a
     # disclaimer about a different topic cannot disqualify the heading.
-    if sentence.startswith((">", '"', "“", "‘", "'")):
-        return False
     if "아" in sentence and (explicit := _TOPIC_DISCLAIMER.fullmatch(sentence)):
         subject = explicit[1]
     elif omission := KO_NOT_PUBLISHED.fullmatch(sentence):
@@ -52,24 +114,26 @@ def _notice(sentence, plan):
         subject = about[1]
     elif scope := _DOCUMENT_NON_COVERAGE.match(sentence):
         if not _NEGATIVE_ENDING.fullmatch(sentence[scope.end():]):
-            return False
+            return None
         subject = scope["ko"] or scope["en"]
     else:
-        return False
-    return _enough(_matched(subject, plan.core_terms, plan, normalized=True), plan)
+        return None
+    return () if _enough(_matched(subject, plan.core_terms, plan, normalized=True), plan) else None
 
 
 def prose_start(text, left, right, plan):
-    """Skip a heading only when the first complete sentences redirect or deny.
+    """Omit a leading referral when independent prose supports its subject.
 
-    A heading can otherwise be essential to an indirect answer. The caller
-    still requires a local match in the remaining, contiguous source text.
+    Notices inside the body are ignored for this check only. The caller
+    always gets one contiguous range of the original text.
     """
     if plan.navigation_requested or not plan.core_terms:
         return left
     title = _TITLE.match(text, left, right)
     cursor = _SPACE.match(text, title.end() if title else left, right).end()
-    start, previous = left, None
+    start, previous, terms = left, None, None
+    prefix, body_start, parts = True, cursor, []
+    redirected = set()
     while cursor < right:
         # Do not decide on a partial clause, including a very long label.
         boundary = _END.search(text, cursor, min(cursor + 512, right))
@@ -77,9 +141,48 @@ def prose_start(text, left, right, plan):
             break
         end = boundary.start() if boundary else right
         sample = text[cursor:end].rstrip()
-        if sample != previous and not _notice(unicodedata.normalize("NFC", sample).casefold(), plan):
-            break
+        if not prefix and not _LATER_NOTICE.search(sample):
+            terms = None
+        elif sample != previous:
+            terms = _notice(unicodedata.normalize("NFC", sample).casefold(), plan)
         previous = sample
-        cursor = _SPACE.match(text, boundary.end() if boundary else right, right).end()
-        start = cursor
-    return start
+        after = _SPACE.match(text, boundary.end() if boundary else right, right).end()
+        if terms is None:
+            # Keep the normal path to one sentence. Only inspect later
+            # sentences in a bounded passage with signs of another referral.
+            if prefix and (right - after > 16_384 or not _LATER_NOTICE.search(text, after, right)):
+                break
+            prefix = False
+        else:
+            redirected.update(terms)
+            if prefix:
+                start = after
+            else:
+                parts.append(text[body_start:cursor])
+            body_start = after
+        cursor = after
+    if not redirected or start == right:
+        return start
+    # Repeating the site or institution from the heading does not answer a
+    # question about a different field, even if a number is present.
+    parts.append(text[body_start:right])
+    body = unicodedata.normalize("NFC", "\n".join(parts).strip()).casefold()
+    heading = _matched(title[0], plan.core_terms, plan) if title else ()
+    query = unicodedata.normalize("NFC", plan.raw_query)
+    fields = [field for field in _REPLIES if field.label.search(query)]
+    focus = redirected.difference(heading)
+    # A course name can occur in both a fee question and an unrelated class
+    # size. Require the field when only another quantity has been reported.
+    conflict = (bool(fields) and not any(field.unit.search(body) for field in fields)
+                and any(field.unit.search(body) for field in _REPLIES))
+    if not focus or conflict:
+        focus = {term for term in plan.core_terms if any(field.label.search(term) for field in fields)}
+        if conflict and not focus:
+            return right
+    if _matched(body, focus or redirected, plan, normalized=True):
+        return start
+    # Keep an immediate short answer with its subject in a single span.
+    if (start > left and not conflict
+            and (_REPLY.match(body) or any(field.short_answer.match(body) for field in fields))):
+        return left
+    return right

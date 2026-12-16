@@ -7,14 +7,24 @@ from lxml import etree
 
 _REQUEST = re.compile(
     r"목차|목록|링크|바로가기|사이트맵|공식\s*기록|자료실|색인|目次|目录|目錄|リンク|链接|連結|"
+    r"(?:어느|어떤|무슨)\s*(?:메뉴|게시판|탭|부록|별책)|"
+    r"확인(?:하는|할\s*수\s*있는)?\s*(?:메뉴|게시판|탭)|(?:메뉴|게시판)\s*(?:이름|위치)|"
+    r"어디(?:서|에서|에)?\s*(?:확인|찾|볼|봐|보[나면]|나와|실려|수록|게재)|"
+    r"\bwhere\s+(?:can|do|should|could)\s+(?:i|we|you)\s+(?:find|see|look up|check|read)\b|"
+    r"\bwhere\s+(?:is|are|was|were)\b.{1,120}\b(?:published|listed|reported|documented|available)\b|"
+    r"\bwhich\s+(?:menu|tab|appendix|supplement)\b|"
     r"\b(?:table of contents|toc|index|links?|urls?|directory|catalog(?:ue)?|list of|"
     r"official records?|site map|sitemap)\b", re.I)
 _NEGATED = re.compile(
-    r"(?:목차|목록|링크|색인)(?:은|는|이|가|을|를)?\s*(?:말고|제외|빼고|아닌|아니라)|"
-    r"\b(?:no|not|without|excluding)\s+(?:the\s+)?(?:links?|index|toc|table of contents)\b", re.I)
+    r"(?:목차|목록|링크|색인|메뉴|게시판|부록|별책)(?:은|는|이|가|을|를)?\s*(?:말고|제외|빼고|아닌|아니라)|"
+    r"\b(?:no|not|without|excluding)\s+(?:the\s+)?(?:links?|index|toc|menu|appendix|supplement|table of contents)\b", re.I)
 _INDEX = re.compile(
     r"(?:전체\s*)?(?:목차|차례)|관련\s*링크|바로가기|메뉴|둘러보기|목록|색인|目次|目录|目錄|"
     r"table of contents|contents|toc|on this page|index|menu|navigation|(?:quick |related )?links", re.I)
+_SUPPLEMENT = (
+    r"(?:(?:online|electronic|separate|print(?:ed)?|attached)\s+)?"
+    r"(?:supplement|appendix|annex|attachment|supplementary materials?)"
+)
 # Require a complete pointer. A date, a prohibition, or even one independent
 # statement outside it is enough to keep an otherwise very short policy.
 _DIRECTION = (
@@ -23,7 +33,8 @@ _DIRECTION = (
     r"(?:에서|을|를)?\s*(?:확인|참고|참조|클릭|바로가기)"
     r"(?:해\s*주세요|하세요|하시기\s*바랍니다|할\s*수\s*있습니다)?|"
     r"(?:for (?:more )?(?:details|information),? )?(?:please )?(?:see|visit|check|click|follow|read) "
-    r"(?:the )?(?:following |full |official |linked |separate )?(?:links?|announcement|notice|page|guide|here|\x00)"
+    r"(?:the )?(?:following |full |official |linked |separate )?"
+    rf"(?:links?|announcement|notice|page|guide|here|\x00|{_SUPPLEMENT})"
     r"(?: below| for (?:more |full )?(?:details|information))?"
 )
 _POINTER = re.compile(
@@ -63,15 +74,52 @@ _TOPIC_POINTER = re.compile(
 _DIRECTED_TOPIC = re.compile(
     r"(?:for\s+(?P<en>[^:;,!?]{1,180}),\s*|(?P<ko>[^:;,!?]{1,180}[은는을를])\s+)"
     rf"(?:{_DIRECTION})", re.I)
+# The destination names the container for the information. Require the
+# complete direction, including the final verb, so that an instruction to
+# perform an action in a menu is not mistaken for a referral.
+_LOCATION = re.compile(
+    r"(?P<ko>[^:;,!?]{1,180}?[은는을를])\s++"
+    r"(?P<place>(?:[^\s:;,!?]{1,24}\s++){0,5}(?:메뉴|게시판|탭|자료실|별책|부록|첨부\s*문서))"
+    r"(?:(?:에서|[을를])\s*(?:확인|참고|참조)(?:해\s*주세요|하세요|(?:하시기)?\s*바랍니다|할\s*수\s*있습니다)|"
+    r"에\s*(?:나와|실려|수록되어|기재되어)\s*있(?:다|습니다))|"
+    r"(?P<en>[^:;,!?]{1,180}?)\s+"
+    r"(?:(?:is|are)\s+(?:(?:listed|reported|published|available|given)\s+)?|can be found\s+)"
+    rf"in\s+(?:(?:the|a|an|our)\s+)?{_SUPPLEMENT}", re.I)
+# An annex may be a building and a supplement may be a physical product.
+# Without a publication cue, require a subject that names information.
+_AMBIGUOUS_PLACE = re.compile(
+    r"(?:is|are) in (?:(?:the|a|an|our) )?(?:supplement|annex|appendix|attachment)", re.I)
+_INFORMATION = re.compile(
+    r"\b(?:information|data|statistics|details?|results?|methods?|measurements?|figures?|sizes?|"
+    r"tables?|records?|instructions?|requirements?|prices?|fees?|rates?|dates?|schedules?)\b", re.I)
 _POINTER_CONDITION = re.compile(
     r"\b(?:is|are|must|shall|may|was|were|has|have|only|before|after|until|by|if|unless|not|no|closed|required)\b|"
-    r"(?:입니다|습니다|합니다|됩니다|까지|부터|아니다|아닙니다|않음|금지|마감|불가|면제|필수|무료)(?:\s|$)", re.I)
+    r"(?:입니다|습니다|합니다|됩니다|까지|부터|아니다|아닙니다|않음|금지|마감|불가|면제|필수|무료|"
+    r"경우(?:에만)?|한해|한하여|하면|되면|아니면|이며|이고|라서|지만|아닌|아니라)(?:\s|$)", re.I)
+_OTHER_CLAIM = re.compile(
+    r"[$£€₩=]|\d\s*(?:천|만|억|원|명|월|일|시|분|%)|\b\d+(?:\.\d+)?\s+[A-Za-z]+|"
+    r"\b(?:\w+ed\s+and|and\s+\w+ed)\b|(?:라는|다는)\s", re.I)
+
+
+def literal_statement(sentence):
+    return sentence.startswith((">", '"', "“", "‘", "'")) or "`" in sentence
+
+
+def protected_statement(sentence):
+    """A literal example, value, or separate assertion can itself be evidence."""
+    return literal_statement(sentence) or bool(
+        _OTHER_CLAIM.search(sentence) or _POINTER_CONDITION.search(sentence))
 
 
 def pointer_subject(sentence):
     """Return the named topic, an empty generic referral, or None for prose."""
+    if literal_statement(sentence):
+        return None
     if "](" in sentence:
         sentence = _LINK.sub(lambda match: match[1] or "", sentence)
+    # Collapse whitespace only in this classifier. The source offsets are
+    # unchanged, and long runs cannot be divided among adjacent expressions.
+    sentence = " ".join(sentence.split())
     if _POINTER.fullmatch(sentence):
         return ""
     # Inspect the topic separately because the direction itself can end in 있습니다.
@@ -79,6 +127,15 @@ def pointer_subject(sentence):
         topic = match["about"] or match["en"] or match["ko"] or ""
     elif match := _DIRECTED_TOPIC.fullmatch(sentence):
         topic = match["en"] or match["ko"]
+    elif match := _LOCATION.fullmatch(sentence):
+        topic = match["en"] or match["ko"]
+        place = match["place"] or ""
+        if (match["en"] and _AMBIGUOUS_PLACE.fullmatch(sentence[len(topic):].strip())
+                and not _INFORMATION.search(topic)):
+            return None
+        if protected_statement(topic) or _POINTER_CONDITION.search(place) or _OTHER_CLAIM.search(place):
+            return None
+        return topic
     else:
         return None
     return None if _POINTER_CONDITION.search(topic) else topic
