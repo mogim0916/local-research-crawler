@@ -32,6 +32,57 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
+def table_delivery(need, full, section):
+    """Additional check for the fixtures' single, simple pipe tables only.
+
+    Each need lists the row name, then column names, then their respective values.
+    Check positions independently of the original substring score.
+    """
+    n = len(need) // 2
+    require(n and len(need) == 2*n + 1, "unexpected table expectation")
+    label, columns, values = need[0], need[1:n+1], need[n+1:]
+    lines = []
+    offset = 0
+    for raw in full.splitlines(keepends=True):
+        line = raw.rstrip()
+        if line.startswith("|") and line.endswith("|"):
+            cells = [s.strip() for s in line[1:-1].split("|")]
+            lines.append((offset, line, cells))
+        offset += len(raw)
+    if not lines or any(lines[0][2].count(col) != 1 for col in columns):
+        return None
+    head, header, names = lines[0]
+    rows = [(pos, line, cells) for pos, line, cells in lines[2:] if cells[0] == label]
+    if len(rows) != 1:
+        return None
+    start, row, cells = rows[0]
+    indices = [names.index(col) for col in columns]
+    if len(names) != len(cells) or [cells[i] for i in indices] != values:
+        return None
+    a, b = section["char_range"]
+    if a <= head and b >= start + len(row):
+        return "table"
+    evidence = section.get("table_evidence", {})
+    if n != 1 or section["text"] != values[0] or not start <= a < b <= start + len(row):
+        return None
+    if row[:a-start].count("|") != indices[0] + 1:
+        return None
+    labels = evidence.get("context", [])
+
+    def attached(kind, text, base, line, index):
+        for item in labels:
+            x, y = item["char_range"]
+            if (item["kind"] == kind and item.get("text") == text and base <= x < y <= base + len(line)
+                    and line[:x-base].count("|") == index + 1):
+                return True
+        return False
+
+    if (attached("row_label_cell", label, start, row, 0)
+            and attached("header_cell", columns[0], head, header, indices[0])):
+        return "cell"
+    return None
+
+
 def check_result(svc, case, cap, url, result):
     """Score only text delivered at one source location, including exact table labels."""
     ident = case["id"]
@@ -40,7 +91,8 @@ def check_result(svc, case, cap, url, result):
     pages = result["pages"]
     scores = {"id": ident, "kind": case["kind"], "cap": cap, "status": result["status"]}
     if not pages:
-        return scores | {"read": False, "matched": False, "first_clean": False, "reopened": 0}
+        return scores | {"read": False, "matched": False, "first_clean": False, "reopened": 0,
+                         "eligible": 0, "deferred": False}
     require(len(pages) == 1 and pages[0]["url"] == url, f"{ident}: unexpected source")
     page = pages[0]
     full = svc.read_archive(**page["read_archive_hint"])["markdown"]
@@ -67,6 +119,8 @@ def check_result(svc, case, cap, url, result):
         excerpt = "\n".join(fragments)
         allowed = row.get("quote_eligible", True) and not row.get("navigation_only")
         eligible += int(allowed)
+        if allowed and case["kind"] == "table" and not scores.get("table_delivery"):
+            scores["table_delivery"] = table_delivery(case["need"], full, row)
         if not allowed and row.get("quote_omission_reason") == "incomplete_sentence":
             i, j = row["sentence_char_range"]
             require(0 <= i < j <= len(full) and i < b and j > a, f"{ident}: wrong sentence")
@@ -130,6 +184,9 @@ async def run(suite="v1"):
             totals = Counter(r["kind"] for r in part)
             hits = Counter(r["kind"] for r in part if r["matched"])
             print(cap, " ".join(f"{k}={hits[k]}/{v}" for k, v in totals.items()),
+                  "first_clean", sum(r["first_clean"] for r in part),
+                  "deferred", sum(r["deferred"] for r in part),
+                  "aligned_tables", sum(bool(r.get("table_delivery")) for r in part),
                   "reopened", sum(r["reopened"] for r in part))
             rows.extend(part)
     return {"suite": suite, "fixture_sha256": fingerprint, "rows": rows}
