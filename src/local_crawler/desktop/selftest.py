@@ -263,6 +263,12 @@ def _run_self_test():
             finally:
                 from docket._redis_memory import clear_memory_servers
                 await clear_memory_servers()
+        # Run the packaged child's real input and output pipes. The worker has
+        # its own deadline. It receives only a fresh, authored two-page PDF.
+        from ..pdf_page import _render
+        png, width, height, reduced = await _render(_pdf(), 2, 2)
+        require(png.startswith(b"\x89PNG\r\n\x1a\n") and 0 < width < height and not reduced,
+                "pdf_page_renderer")
 
     # Windows' loop creates an internal wakeup socketpair before the test guard.
     # No app listener is served. Native extension socket calls are not observed.
@@ -276,7 +282,8 @@ def _run_self_test():
     return {"status": "passed", "version": __version__, "frozen": is_frozen(),
             "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,
             "checks": checks, "network_attempts": len(network),
-            "guard_scope": "python_socket_api", "event_loop_internal_wakeup_allowed": True,
+            "guard_scope": "python_socket_api", "child_network_observed": False,
+            "event_loop_internal_wakeup_allowed": True,
             "redis_ipv6_probe_disabled": True}
 
 
