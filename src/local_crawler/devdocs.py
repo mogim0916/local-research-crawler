@@ -46,7 +46,7 @@ from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requ
                              source_labels)
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
-from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding
+from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
 from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
@@ -67,6 +67,11 @@ _HTML_TABLE = re.compile(r"<table(?=[\s/>])", re.I)
 _TABLE_LABEL = re.compile(
     r"""<(th|td|caption)(?:\s+(?:scope|headers|id|colspan|rowspan)=(?:"[\w -]+"|'[\w -]+'|[\w-]+))*"""
     r"\s*>[^<>]*</\1>", re.I,
+)
+_TABLE_HEADER_ROW = re.compile(r"<tr\s*>\s*(?:" + _TABLE_LABEL.pattern + r"\s*)+</tr>", re.I)
+_TABLE_UNIT_LINE = re.compile(
+    r"^ {0,3}(\(?(?:단위|units?)[ \t]*[:：][ \t]*[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}\)?)"
+    r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
 )
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _NUMERIC_MILLION_RE = re.compile(r"(?i)\b1\s+million\b")
@@ -841,19 +846,22 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
 
 
 def _table_context(table, row, span, owners, headers, keys, markdown, heading, maximum,
-                   note=None, scope=None):
+                   note=None, scope=None, unit=None, unit_line=None):
     """Keep explanatory labels separately readable at their original coordinates."""
     cell_excerpt = span != row.span
     references = {}
     readable = set()
+    limit = min(maximum, 4000)
+    if heading and heading[1] - heading[0] > limit:
+        return None
 
     def label_ref(label, kind):
         ref = label.span
-        if cell_excerpt and label.plain_span:
+        if label.quote_span:
             # Include the exact field name or unit with an isolated cell. Don't
             # expose an unrelated link destination or arbitrary tag attributes.
-            if not _TABLE_LABEL.fullmatch(markdown[slice(*ref)]):
-                ref = label.plain_span
+            if ref[1] - ref[0] > limit or not _TABLE_LABEL.fullmatch(markdown[slice(*ref)]):
+                ref = label.quote_span
             readable.add(ref)
         references[ref] = kind
 
@@ -861,12 +869,20 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
     for slot in headers:
         if slot.row.span == row.span and not cell_excerpt:
             continue
+        if slot.row.span in references:
+            continue
         if (slot.row.available and not cell_excerpt
+                and slot.row.span[1] - slot.row.span[0] <= limit
                 and all(cell.span in attached for cell in slot.row.cells)):
-            kind = "header_row" if slot.row.header else "explicit_header_row"
-            references[slot.row.span] = kind
-        else:
-            label_ref(slot.cell, "header_cell")
+            block = markdown[slice(*slot.row.span)]
+            if ((block.lstrip().startswith("|") or _TABLE_HEADER_ROW.fullmatch(block))
+                    and all(cell.quote_span for cell in slot.row.cells)):
+                kind = "header_row" if slot.row.header else "explicit_header_row"
+                references[slot.row.span] = kind
+                readable.add(slot.row.span)
+                continue
+        row_label = not slot.row.header and slot.cell.scope in {"", "row", "rowgroup"}
+        label_ref(slot.cell, "row_label_cell" if row_label else "header_cell")
     for slot in (*owners, *keys):
         if cell_excerpt:
             label_ref(slot.cell, "row_label_cell")
@@ -876,15 +892,27 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
             references[slot.row.span] = "rowspan_owner"
     if table.caption:
         label_ref(table.caption, "caption")
+    if unit:
+        label_ref(unit, "unit_cell")
+    if unit_line:
+        references[unit_line] = "unit"
+        readable.add(unit_line)
     if heading:
         references[heading] = "heading"
+        if not re.search(r"[\[\]<>|\x60]|https?://", markdown[slice(*heading)]):
+            readable.add(heading)
     if note:
         footnote, cell = note
         labels = [table.caption, *(slot.cell for slot in (*headers, *keys))] if cell_excerpt else ()
+        # A single row's unmarked condition is still in scope when the other
+        # cells are all included as labels for its sole value.
+        if (cell_excerpt and cell == row.span
+                and all(c.span == span or c is unit or c in labels for c in row.cells)):
+            cell = span
         if span[0] <= cell[0] < cell[1] <= span[1] and compatible_note(markdown, footnote, scope, labels):
             references[footnote] = "footnote"
     if (len(references) > 8 or any(start >= end for start, end in references)
-            or sum(end - start for start, end in references) > min(maximum, 4000)):
+            or sum(end - start for start, end in references) > limit):
         return None
     evidence = {"table_char_range": list(table.span),
                 "row_text_sha256": _sha(markdown[slice(*row.span)]),
@@ -976,14 +1004,15 @@ def _table_heading(markdown, section, excluded):
     return section.start, end - int(markdown[end - 1:end] == "\r")
 
 
-def _table_topic(table, markdown, heading, terms, plan):
+def _table_topic(table, markdown, heading, terms, plan, unit_line=None):
     """Short values can be named by the table's own immediately attached label."""
     if not terms:
         return ""
     labels = []
     if table.caption and table.caption.plain_span is not None:
         labels.append(table.caption.text)
-    if heading and not markdown[heading[1]:table.span[0]].strip():
+    before = unit_line[0] if unit_line else table.span[0]
+    if heading and not markdown[heading[1]:before].strip():
         label = markdown[slice(*heading)]
         if not re.search(r"[\[\]<>|\x60]|https?://", label):
             labels.append(label)
@@ -1062,7 +1091,11 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             continue
         section, inherited = parent
         heading = _table_heading(markdown, section, ranges)
-        topic = _table_topic(table, markdown, heading, topic_terms, plan) if requested else ""
+        line = _TABLE_UNIT_LINE.search(markdown, max(section.start, table.span[0] - 96), table.span[0])
+        unit_line = line.span(1) if line and not any(
+            a < line.end(1) and b > line.start(1) for a, b in ranges
+        ) else None
+        topic = _table_topic(table, markdown, heading, topic_terms, plan, unit_line) if requested else ""
         note = notes.get(table.span)
         if note and not any(a < note[0][1] and b > note[0][0] for a, b in ranges):
             managed.add(note[0])
@@ -1070,11 +1103,13 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             note = None
         note_span = note[0] if note else None
         first_candidate = len(candidates)
+        incomplete = False
         base = {**inherited, **caption}
         label = markdown[slice(*heading)] if heading else ""
         if re.search(r"[\[\]<>|\x60]|https?://", label):
             label = ""
-        lead = markdown[max(heading[1], table.span[0] - 1000):table.span[0]].strip() if label else ""
+        before = unit_line[0] if unit_line else table.span[0]
+        lead = markdown[max(heading[1], before - 1000):before].strip() if label else ""
         if lead and re.search(r"[\[\]<>|\x60]|https?://", lead):
             lead = "\x00"
         focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "")
@@ -1103,6 +1138,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 attached = layout.applicable(slot)
                 observed = _cell_scope(slot, attached, requested, markdown) if attached is not None else None
                 if observed is None:
+                    incomplete = True
                     break
                 units[slot] = attached, observed
                 headers.update(attached)
@@ -1128,8 +1164,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                         unavailable = unavailable or (table.span[0], "oversized_protected_block")
                         continue
                     context = _table_context(table, row, row.span, owners, headers, (), markdown, heading, maximum,
-                                             note, scope)
+                                             note, scope, unit_line=unit_line)
                     if context is None:
+                        incomplete = True
                         unavailable = unavailable or hint
                         continue
                     if required or needs_topic:
@@ -1196,6 +1233,11 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                         direct, keys = _table_row_labels(units, slot, shared, observed, conflict, requested, markdown)
                         if any(kind not in observed and kind not in direct and kind not in base for kind in shared):
                             continue
+                        # A heading can name the subject while only the columns
+                        # carry a requested year. Keep the non-scope row key too.
+                        for key in focus.row_key(slot, attached):
+                            if key not in keys and key in units and not conflict.intersection(units[key][1]):
+                                keys.append(key)
                     scope = {**base, **direct, **observed}
                     if not _table_fit(scope, requested) or focused and requested.keys() - scope.keys():
                         continue
@@ -1204,7 +1246,19 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                         continue
                     if not slot.cell.text.strip("\x00 \t\r\n"):
                         continue
-                    labels = _table_label_text((slot.cell, *(label.cell for label in (*attached, *keys))))
+                    if (keys and focus.key_header and focus.key_header not in context_headers
+                            and focus.keys.get(row.span) in keys):
+                        context_headers = (*context_headers, focus.key_header)
+                    fields = focus.context_labels(slot, context_headers, keys, units)
+                    if fields is None:
+                        incomplete = True
+                        unavailable = unavailable or hint
+                        continue
+                    context_headers, unit = fields
+                    field_cells = [label.cell for label in (*context_headers, *keys)]
+                    if unit:
+                        field_cells.append(unit)
+                    labels = _table_label_text((slot.cell, *field_cells))
                     view = PreparedText(labels)
                     if required and not all(_required_evidence(view, term, plan) for term in required):
                         continue
@@ -1216,8 +1270,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                             continue
                         view = PreparedText(labels + "\n\x00\n" + topic)
                     context = _table_context(table, row, slot.cell.span, (), context_headers, keys,
-                                             markdown, heading, maximum, note, scope)
-                    if context is None:
+                                             markdown, heading, maximum, note, scope, unit, unit_line)
+                    if context is None or not qualified_measurement(slot.cell.text, context["context"]):
+                        incomplete = True
                         unavailable = unavailable or hint
                         continue
                     evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
@@ -1227,7 +1282,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if found or focused:
                     continue
             unavailable = unavailable or hint
-        if (not requested and len(candidates) == first_candidate and not table.withheld
+        if (not requested and not incomplete and len(candidates) == first_candidate and not table.withheld
                 and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
             # No cell could be bound on its own, e.g. the subject is named only
             # by the document heading. Without a requested scope to enforce,

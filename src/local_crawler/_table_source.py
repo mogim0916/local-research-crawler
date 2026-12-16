@@ -4,6 +4,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
+from html import unescape
 from html.parser import HTMLParser
 from itertools import groupby
 import re
@@ -231,6 +232,11 @@ class Cell:
     rowspan: int
     colspan: int
     available: bool
+    formatted_span: tuple[int, int] | None = None
+
+    @property
+    def quote_span(self):
+        return self.plain_span or self.formatted_span
 
 
 @dataclass(frozen=True)
@@ -247,6 +253,11 @@ class Caption:
     span: tuple[int, int]
     plain_span: tuple[int, int] | None
     text: str
+    formatted_span: tuple[int, int] | None = None
+
+    @property
+    def quote_span(self):
+        return self.plain_span or self.formatted_span
 
 
 @dataclass(frozen=True, eq=False)
@@ -300,7 +311,19 @@ class HeaderMap:
     def applicable(self, slot):
         """Bind the data cell to its actual headers, or withhold an ambiguous association."""
         if slot.cell.headers is not None:
-            return self._explicit(slot.cell.headers)
+            headers = self._explicit(slot.cell.headers)
+            for header in headers or ():
+                scope = header.cell.scope
+                if scope == "row" or not scope and not header.row.header:
+                    if not header.top <= slot.top < header.bottom:
+                        return None
+                elif scope == "rowgroup" and header.row.group != slot.row.group:
+                    return None
+                elif scope in {"col", "colgroup"}:
+                    bounds = self._column_span(header)
+                    if not bounds or bounds[0] >= slot.right or bounds[1] <= slot.left:
+                        return None
+            return headers
         number = slot.top
         matches = {}
         for header in self.columns:
@@ -406,6 +429,7 @@ def _span_value(node, key):
 _LABEL_WRAPPER = re.compile(
     r"^\s*<(?P<tag>b|strong|p|span|em|a)(?:\s+[^<>]*)?>(?P<text>[\s\S]*)</(?P=tag)>\s*$", re.I,
 )
+_FORMATTING = re.compile(r"</?(?:b|strong|i|span|em)>", re.I)
 
 
 def _plain_span(source, start, end, visible):
@@ -421,6 +445,16 @@ def _plain_span(source, start, end, visible):
             return None
         end = start + wrapper.end("text")
         start += wrapper.start("text")
+    return None
+
+
+def _formatted_span(source, start, end, visible):
+    """Quote source spelling, without treating formatted offsets as plain text."""
+    if not visible or "\x00" in visible or end - start > _MAX_CELL_CHARS:
+        return None
+    body = _FORMATTING.sub("", source[start:end])
+    if "<" not in body and " ".join(unescape(body).split()) == visible:
+        return start, end
     return None
 
 
@@ -467,6 +501,7 @@ def _read_table(table, dom, source, position, protected_tex, visibility):
             visible = _cell_text(cell, protected_tex, visibility) if visibility.visible(cell) else ""
             content_span = position(raw.open_end), position(raw.content_end)
             plain_span = _plain_span(source, *content_span, visible)
+            formatted = None if plain_span else _formatted_span(source, *content_span, visible)
             header_ids = cell.get("headers")
             scope = cell.get("scope", "").strip().lower()
             if scope not in {"row", "col", "rowgroup", "colgroup"}:
@@ -475,7 +510,7 @@ def _read_table(table, dom, source, position, protected_tex, visibility):
                               cell.get("id", ""), cell.tag == "th",
                               tuple(header_ids.split()) if header_ids is not None else None, scope,
                               _span_value(cell, "rowspan"), _span_value(cell, "colspan"),
-                              visibility.complete(cell)))
+                              visibility.complete(cell), formatted))
         if group[0] == "table":
             if rows and rows[-1].group[0] != "table":
                 direct_group = row.start
@@ -494,9 +529,10 @@ def _read_table(table, dom, source, position, protected_tex, visibility):
         caption_span = tuple(position(offset) for offset in raw_caption.span)
         if visibility.complete(dom_captions[0]):
             text = _cell_text(dom_caption, protected_tex, visibility)
-            plain_span = _plain_span(source, position(raw_caption.open_end),
-                                     position(raw_caption.content_end), text)
-            caption = Caption(caption_span, plain_span, text)
+            content_span = position(raw_caption.open_end), position(raw_caption.content_end)
+            plain_span = _plain_span(source, *content_span, text)
+            formatted = None if plain_span else _formatted_span(source, *content_span, text)
+            caption = Caption(caption_span, plain_span, text, formatted)
         else:
             withheld.append(caption_span)
     if not withheld and not visibility.complete(dom):

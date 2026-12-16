@@ -11,14 +11,18 @@ _QUESTION = re.compile(
     r"얼마(?:인지|인가요|입니까|예요|야)?|비교(?:해|하면|해주세요)?|차이(?:는|점)?|"
     r"대조|구별|compare|comparison|differences?|versus|vs"
 )
-# Only the first column of a table explicitly labeling that column as a key
-# can act as a row label in the absence of a TH. Never infer this from position alone.
+# Never infer a row key from position alone.
 _ACADEMIC_HEADER = re.compile(r"학년도|[学學]年度?|academic[ \t]+year", re.I)
+_YEAR_HEADER = re.compile(r"연도|년도|회계[ \t]*연도|(?:fiscal[ \t]+)?year", re.I)
 _KEY = re.compile(
-    r"구분|(?:[가-힣]+\s*)?대상|지원자|신청자|분류|항목|유형|종류|대학(?:명)?|기관(?:명)?|category|group|item|type",
+    r"구분|(?:[가-힣]+\s*)?대상|지원자|신청자|분류|항목|유형|종류|"
+    r"(?:대학|기관|지역|지점|부서|품목|팀|도시|국가|부문|제품|회사|학교)(?:명)?|"
+    r"category|group|item|type|name|team|region|country|city|product|location",
     re.I,
 )
 _NUMBER = re.compile(r"[\s+−–\-.,%₩$€0-9※†‡]+(?:원|명|개|건)?")
+_UNIT = re.compile(r"단위|units?", re.I)
+_MARK = re.compile(r"[※†‡]|\*+")
 _SEPARATOR = "\n\x00\n"
 
 
@@ -93,6 +97,69 @@ def _choices(groups, compare):
     return (frozenset().union(*groups),)
 
 
+def _measurement_key(layout, header):
+    """Recognize a rectangular grid of distinct names followed only by numbers.
+
+    A text-valued competing field, a second possible key, a merged cell or
+    explicit header links rule out this inference. TH labels need no inference.
+    """
+    if (
+        not header.cell.header
+        or not header.cell.text
+        or any(scope_labels(header.cell.text))
+        or re.search(r"[\d%()₩$€]", header.cell.text)
+    ):
+        return False
+    width = len(layout.rows[header.top][1])
+    names = set()
+    for row, actual, owners in layout.rows:
+        if row.header:
+            continue
+        if (
+            not row.available
+            or owners
+            or len(actual) != width
+            or width < 2
+            or any(
+                s.cell.header
+                or s.cell.headers is not None
+                or s.cell.colspan != 1
+                or s.cell.rowspan != 1
+                or not s.cell.quote_span
+                for s in actual
+            )
+        ):
+            return False
+        name = normalize("NFC", actual[0].cell.text).strip()
+        if any(scope_labels(name)):
+            return False
+        name = name.casefold()
+        if (
+            not any(c.isalpha() for c in name)
+            or name in names
+            or any(c.isdigit() for c in name)
+            or not all(is_measurement(s.cell.text) for s in actual[1:])
+        ):
+            return False
+        names.add(name)
+    return len(names) > 1
+
+
+def is_measurement(text):
+    value = normalize("NFC", text).strip().rstrip("※†‡*")
+    return bool(_NUMBER.fullmatch(value) and any(c.isdigit() for c in value))
+
+
+def qualified_measurement(text, context):
+    """A named row cannot override conflicting, missing or repeated note marks."""
+    marks = _MARK.findall(text)
+    if not marks or not is_measurement(text):
+        return True
+    note = next((part["text"] for part in context if part["kind"] == "footnote"), "")
+    mark = _MARK.match(note)
+    return bool(mark and marks == [mark[0]])
+
+
 class TableFocus:
     """Topic terms live on a caption, a column, a row or the actual value.
 
@@ -109,7 +176,7 @@ class TableFocus:
             for term in terms
             if not _QUESTION.fullmatch(term)
         }
-        caption = table.caption.text if table.caption and table.caption.plain_span else ""
+        caption = table.caption.text if table.caption and table.caption.quote_span else ""
         self.context = _SEPARATOR.join(label for label in (heading, caption) if label)
         self.caption_terms = set(matched_query_terms(caption, plan, self.topics))
         self.shared = set(matched_query_terms(self.context, plan, self.topics))
@@ -120,35 +187,73 @@ class TableFocus:
         wanted = _label_terms(self.topics, plan)
         note_text = normalize("NFC", note_text)
         year_columns = [
-            h for h in layout.columns
-            if h.left == 0 and h.right == 1 and h.cell.available and h.cell.plain_span
+            h
+            for h in layout.columns
+            if h.left == 0
+            and h.right == 1
+            and h.cell.available
+            and h.cell.plain_span
             and _ACADEMIC_HEADER.fullmatch(normalize("NFC", h.cell.text.strip()))
         ]
         self.year_header = year_columns[0] if len(year_columns) == 1 else None
-        row_key = any(
-            h.left == 0
+        corners = [
+            h
+            for h in layout.columns
+            if h.left == 0
             and h.right == 1
             and h.cell.available
-            and _KEY.fullmatch(h.cell.text.strip())
-            for h in layout.columns
-        )
+            and h.cell.quote_span
+            and h.top in layout.leading_headers
+        ]
+        self.key_header = self.year_header
+        calendar_key = False
+        if len(corners) == 1:
+            corner = corners[0]
+            name = normalize("NFC", corner.cell.text.strip())
+            calendar_key = bool(_YEAR_HEADER.fullmatch(name))
+            if calendar_key or _KEY.fullmatch(name) or _measurement_key(layout, corner):
+                self.key_header = corner
+        self.multiple_rows = sum(not row.header for row, _, _ in layout.rows) > 1
+        self.unit_headers = [
+            h for h in layout.columns if _UNIT.fullmatch(normalize("NFC", h.cell.text.strip()))
+        ]
+        self.measurement_rows = set()
         for row, actual, owners in layout.rows:
             if not row.available:
                 continue
-            if (row_key or self.year_header) and not row.header and not owners and len(actual) > 1:
-                first = actual[0]
+            if self.key_header and not row.header and len(actual) + len(owners) > 1:
+                first = next(s for s in (*owners, *actual) if s.left == 0)
                 if (
                     not first.cell.header
-                    and first.cell.plain_span
+                    and first.cell.available
+                    and first.cell.text.strip()
+                    and first.cell.quote_span
                     and first.right == 1
-                    and (self.year_header or not _NUMBER.fullmatch(first.cell.text))
+                    and (
+                        self.year_header
+                        or not _NUMBER.fullmatch(first.cell.text)
+                        or calendar_key
+                        and academic_year_key(first.cell.text)
+                    )
+                    and self.key_header in (layout.applicable(first) or ())
                 ):
                     self.keys[row.span] = first
+            if (
+                self.unit_headers
+                and not row.header
+                and any(
+                    not s.cell.header
+                    and s is not self.keys.get(row.span)
+                    and is_measurement(s.cell.text)
+                    for s in actual
+                )
+            ):
+                self.measurement_rows.add(row.span)
             for slot in actual:
                 cell = slot.cell
                 if not cell.header and self.keys.get(row.span) is not slot:
                     continue
-                if not cell.plain_span or not cell.available:
+                if not cell.quote_span or not cell.available:
                     continue
                 self.labels[slot] = _field_matches(cell.text, plan, wanted)
                 name = normalize("NFC", cell.text.strip())
@@ -171,9 +276,11 @@ class TableFocus:
     def isolate(self, row_hits, multiple):
         return self.active and bool(
             self.caption_terms
-            or self.year_header and "academic_year" in self.plan.scope_request.wanted
+            or self.year_header
+            and "academic_year" in self.plan.scope_request.wanted
             or not self.topics.issubset(row_hits)
-            or multiple and self.axes[1]
+            or multiple
+            and self.axes[1]
         )
 
     def row_key(self, slot, attached):
@@ -184,6 +291,45 @@ class TableFocus:
                 return labels if len(labels) == 1 else []
         key = self.keys.get(slot.row.span)
         return [key] if key and key is not slot and slot.cell.headers is None else []
+
+    def context_labels(self, slot, headers, keys, units):
+        """Reject a detached number if a required label cannot be quoted with it."""
+        if not is_measurement(slot.cell.text):
+            return headers, None
+        if (
+            not all(h.cell.quote_span and h.cell.text for h in (*headers, *keys))
+            or slot.cell.rowspan != 1
+        ):
+            return None
+        if (
+            (self.multiple_rows or self.key_header)
+            and not keys
+            and not any(h not in self.columns for h in headers)
+        ):
+            return None
+        if not self.unit_headers:
+            return headers, None
+        # One dedicated unit column can qualify one measurement in this row.
+        # Do not borrow a unit from another value or a different record.
+        if len(self.unit_headers) != 1:
+            return None
+        header = self.unit_headers[0]
+        fields = [s for s, (linked, _) in units.items() if header in linked]
+        if len(fields) != 1 or not header.cell.quote_span:
+            return None
+        unit = fields[0]
+        if (
+            unit is slot
+            or unit.top != slot.top
+            or not unit.cell.quote_span
+            or not unit.cell.text
+            or unit.cell.colspan != 1
+            or unit.cell.rowspan != 1
+            or is_measurement(unit.cell.text)
+            or any(is_measurement(s.cell.text) for s in units if s is not slot and s not in keys)
+        ):
+            return None
+        return (*headers, header), unit.cell
 
     def resolve_note(self, layout, note):
         """An unmarked or unmatched note needs one unambiguous named destination."""
@@ -202,7 +348,8 @@ class TableFocus:
                 if attached is None:
                     return None
                 names = {
-                    normalize("NFC", h.cell.text.strip()) for h in (*attached, *self.row_key(slot, attached))
+                    normalize("NFC", h.cell.text.strip())
+                    for h in (*attached, *self.row_key(slot, attached))
                 }
                 if self.mentioned <= names:
                     if owner is not None:
@@ -215,8 +362,13 @@ class TableFocus:
         if self.keys.get(slot.row.span) is slot:
             return False
         labels = (*attached, *keys)
-        if keys and self.year_header:
-            labels = (*labels, self.year_header)
+        if keys and self.key_header:
+            labels = (*labels, self.key_header)
+        if slot.row.span in self.measurement_rows:
+            if any(unit in attached for unit in self.unit_headers):
+                return False
+            if is_measurement(slot.cell.text):
+                labels = (*labels, *self.unit_headers)
         if not any(h.cell.header and h.cell.text for h in attached):
             return False
         # Several sibling column names on one spanning value cannot establish
