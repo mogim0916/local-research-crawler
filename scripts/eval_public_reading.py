@@ -15,9 +15,12 @@ from local_crawler.config import Settings
 from local_crawler.network import SafeFetcher
 from local_crawler.service import CrawlerService
 
-CASES = Path(__file__).resolve().parents[1] / "docs/benchmarks/public-reading-v1/cases.json"
+BENCHMARKS = Path(__file__).resolve().parents[1] / "docs/benchmarks"
 HOST = "read-only.example.org"
-FINGERPRINT = "f3c4b9ca8d24a80ce886ec85e7d509d0c0ea2ce2ba8db5e4a951bee6dbd46a21"
+FINGERPRINTS = {
+    "v1": "f3c4b9ca8d24a80ce886ec85e7d509d0c0ea2ce2ba8db5e4a951bee6dbd46a21",
+    "v2": "cab5af157620bfde4e37a6ff29cdc4545d830acbd8ef86de7093b4955055dc9e",
+}
 
 
 def digest(text):
@@ -114,9 +117,10 @@ async def evaluate(folder, cases, cap):
     return rows
 
 
-async def run():
-    raw = CASES.read_bytes()
-    require(sha256(raw).hexdigest() == FINGERPRINT, "case file changed")
+async def run(suite="v1"):
+    raw = (BENCHMARKS / f"public-reading-{suite}/cases.json").read_bytes().replace(b"\r\n", b"\n")
+    fingerprint = sha256(raw).hexdigest()
+    require(fingerprint == FINGERPRINTS[suite], "case file changed")
     cases = json.loads(raw)
     require(len({case["id"] for case in cases}) == len(cases) == 24, "case roster")
     rows = []
@@ -128,14 +132,15 @@ async def run():
             print(cap, " ".join(f"{k}={hits[k]}/{v}" for k, v in totals.items()),
                   "reopened", sum(r["reopened"] for r in part))
             rows.extend(part)
-    return {"fixture_sha256": FINGERPRINT, "rows": rows}
+    return {"suite": suite, "fixture_sha256": fingerprint, "rows": rows}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=tuple(FINGERPRINTS), default="v1")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    report = asyncio.run(run())
+    report = asyncio.run(run(args.suite))
     if args.output:
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(report, out, indent=2, ensure_ascii=False)
