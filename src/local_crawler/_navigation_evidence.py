@@ -1,6 +1,7 @@
 """Recognize navigation without deleting or rewriting any captured text."""
 
 import re
+import unicodedata
 
 from lxml import etree
 
@@ -56,6 +57,7 @@ _STATEMENT = re.compile(
     r"\b(?:is|are|must|shall|may|opens?|closes?)\b[^.]{1,120}\.$", re.I)
 _BLOCKS = frozenset(("p", "li", "div", "br", "section", "article", "ul", "ol"))
 _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
+_ARROW = re.compile(r"[→⇒➜↗›»]")
 
 
 def requests_navigation(query, context=""):
@@ -147,6 +149,24 @@ def _link_marker(label):
     return "\x01" if _STATEMENT.search(label) and not _POINTER.fullmatch(label[:-1]) else "\x00"
 
 
+def arrow_pointers(text):
+    """Check every label in a flattened run, including any text after the last arrow."""
+    if len(text) > 256_000 or not _ARROW.search(text):
+        return False
+    previous = None
+    for raw in _ARROW.split(text):
+        label = raw.strip()
+        if not label or label == previous:
+            continue
+        if len(label) > 256:
+            return False
+        topic = pointer_subject(unicodedata.normalize("NFC", label))
+        if topic is None or protected_statement(topic) or _SUBSTANTIVE.search(topic):
+            return False
+        previous = label
+    return previous is not None
+
+
 def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
     observed = False
     title, unmarked, links = "", 0, 0
@@ -155,6 +175,9 @@ def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
     for kind, raw in blocks:
         if kind == "protected":
             return False
+        if kind != "heading" and arrow_pointers(raw):
+            observed = True
+            continue
         if len(raw) > 512 and "\x00" not in raw and "\x01" not in raw:
             return False
         line = " ".join(raw.split()).strip(" \t:：")

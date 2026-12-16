@@ -1572,6 +1572,12 @@ def evaluate_document_alignment(page, plan):
           and not _near(body_view.positive, plan.core_terms, plan, weak_terms=weak_short, window=near_window, normalized=True)
           and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
+    if (eligible and markdown and not tables and len(body) > 500
+            and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+        from ._prose_evidence import heading_lead
+        if lead := heading_lead(body, 0, len(body), plan):
+            level, reason = "weak", "heading_only_match"
+            body_positive = lead.body_terms
     score = 3 * coverage + 2.5 * phrase + .8 * len(title_positive) / max(1, len(plan.core_terms))
     score += 1.4 * len(context) / max(1, len(plan.context_terms))
     score += .8 if signal["match"] in {"match", "mixed"} else -.5 if signal["match"] == "conflict" else 0

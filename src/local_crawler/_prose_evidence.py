@@ -4,8 +4,11 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ._navigation_evidence import literal_statement, pointer_subject, protected_statement
-from .query_intent import _comparison_query, _DOCUMENT_NON_COVERAGE, _enough, _matched
+from ._navigation_evidence import arrow_pointers, literal_statement, pointer_subject, protected_statement
+from .query_intent import (
+    PreparedText, _comparison_query, _DOCUMENT_NON_COVERAGE, _enough, _exclusions,
+    _matched, _must_match_term, _required_evidence,
+)
 from .query_polarity import KO_NOT_PUBLISHED
 
 
@@ -15,6 +18,8 @@ _TITLE = re.compile(
 )
 _SPACE = re.compile(r"\s*")
 _END = re.compile(r"[\r\n]|[.!?。！？](?=\s|$)")
+_FIRST_STOP = re.compile(r"""[.!?。！？][”’"']?(?=\s)""")
+_STRUCTURE = re.compile(r"[#|<>\x60~\[\]]|(?:^|\n)[ \t]*[-+*•]\s")
 _TOPIC_DISCLAIMER = re.compile(
     r"(?:(?:이|본|해당)\s*(?:글|문서|자료|안내|보고서|페이지)(?:에서는|은|는)\s+)?"
     r"(.{1,160}?)\s*(?:관한|대한|다룬|다루는|소개하는|설명하는|관련(?:된|한)?)\s*(?:보도\s*)?"
@@ -119,6 +124,74 @@ def _notice(sentence, plan):
     else:
         return None
     return () if _enough(_matched(subject, plan.core_terms, plan, normalized=True), plan) else None
+
+
+def _repeated_without_support(body, plan, *, after_statement=False):
+    """Require exact repetition throughout the passage, never just a repeated prefix."""
+    if arrow_pointers(body):
+        return True
+    # Preserve measurements, dates and lineated text. Folding separators here
+    # is only for comparing repeated paragraphs, never for source offsets.
+    if re.search(r"\d|[^\r\n]\r?\n[^\r\n]", body):
+        return False
+    flat = " ".join(body.split())
+    if not flat or (not after_statement and not flat.endswith((".", "!", "?", "。", "！", "？"))):
+        return False
+    for sample in (flat + " ", flat):
+        # An exact period is the first matching rotation of the whole string.
+        period = (sample + sample).find(sample, 1)
+        if period * 4 <= len(sample):
+            unit = sample[:period]
+            return not _matched(unit, (*plan.core_terms, *plan.context_terms), plan)
+    return False
+
+
+class _HeadingLead(NamedTuple):
+    end: int
+    body_terms: list[str]
+
+
+def heading_lead(text, left, right, plan):
+    """A bounded, unstructured passage may depend on its heading alone.
+
+    A distinct opening statement can be shown beside its heading. Otherwise
+    leave the repeated body intact for inspection. An empty range indicates
+    a failed constraint. None keeps ordinary selection and clipping unchanged.
+    """
+    if (not 500 < right - left <= 65_536 or not plan.core_terms or plan.navigation_requested
+            or _comparison_query(plan) or plan.scope_request.kinds):
+        return None
+    title = _TITLE.match(text, left, right)
+    if not title or _STRUCTURE.search(text, title.end(), right):
+        return None
+    start = _SPACE.match(text, title.end(), right).end()
+    body = text[start:right].rstrip()
+    if not body or literal_statement(body):
+        return None
+    if _repeated_without_support(body, plan):
+        end = right
+    else:
+        boundary = _FIRST_STOP.search(text, start, min(start + 512, right))
+        if not boundary:
+            return None
+        end = boundary.end()
+        suffix = text[end:right].strip()
+        if (len(suffix) < len(body) // 2
+                or not _repeated_without_support(suffix, plan, after_statement=True)):
+            return None
+    if not _enough(_matched(title[0], plan.core_terms, plan), plan):
+        return None
+    lead = text[start:end]
+    body_terms = _matched(lead, plan.core_terms, plan) if end < right else []
+    if len(body_terms) == len(plan.core_terms):
+        return None
+    # A required term in the heading alone cannot justify a new passage.
+    if plan.must_include or plan.exclude_terms:
+        view = PreparedText(lead, markdown=True).literal_view
+        if (_exclusions(body, plan)[0]
+                or not all(_required_evidence(view, _must_match_term(t), plan) for t in plan.must_include)):
+            return _HeadingLead(left, [])
+    return _HeadingLead(end, body_terms)
 
 
 def prose_start(text, left, right, plan):

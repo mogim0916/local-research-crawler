@@ -39,7 +39,7 @@ def _section_kind(row, page):
     kind = row.get("evidence_kind")
     # A literal metadata observation is still metadata even with strong
     # lexical overlap. Records are also distinct from authored body text.
-    if row.get("quote_omission_reason") == "incomplete_sentence":
+    if row.get("quote_omission_reason") in {"incomplete_sentence", "heading_only_match"}:
         return "weak_sections"
     if kind in {"metadata_observation", "structured_record"}:
         return kind
@@ -214,7 +214,8 @@ def project_handoff(result, *, weak_lead=False):
     if not handoff.get("evidence_counts"):
         _classify_navigation(result, pages, handoff)
     if result.get("status") in {"ok", "metadata_only"} and result["sections"] and all(
-            row.get("quote_omission_reason") == "incomplete_sentence" for row in result["sections"]):
+            row.get("quote_omission_reason") in {"incomplete_sentence", "heading_only_match"}
+            for row in result["sections"]):
         result["status"] = "partial"
     counts = dict.fromkeys(("source_passages", "limited_text", "structured_record",
                            "metadata_observation", "weak_sections"), 0)

@@ -44,7 +44,7 @@ from .site_navigation import navigation_from_tree, embedded_from_tree, navigatio
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
-from ._prose_evidence import prose_start
+from ._prose_evidence import heading_lead, prose_start
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
 from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
@@ -341,6 +341,7 @@ class Section:
 class _ProseSection(Section):
     """A shortened candidate within a full, independently indexed section."""
     parent_range: tuple[int, int]
+    heading_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -2516,6 +2517,12 @@ class DevDocs:
                         content = _indexed_text(markdown, begin, row.end, hidden)
                         row = _ProseSection(begin, row.end, row.heading_path, content, 0, 0,
                                             (row.start, row.end))
+                    elif (row.heading_path and len(row.index_text) == row.end - begin
+                          and (lead := heading_lead(markdown, begin, row.end, plan))):
+                        if lead.end == begin:
+                            continue
+                        row = _ProseSection(begin, lead.end, row.heading_path, markdown[begin:lead.end],
+                                            0, 0, (begin, row.end), heading_only=True)
                 view = PreparedText(row.index_text, markdown=True)
                 if (enforce_alignment and len(row.heading_path) > 1 and not row.code_count
                         and not row.table_count and (alternatives or plan.exclude_terms)):
@@ -2589,10 +2596,13 @@ class DevDocs:
                     remainder.append(item)
             overflow = remainder
         seen_section_urls = set()
-        recovered, raw_markup = [], {}
+        recovered, heading_leads, raw_markup = [], [], {}
         for score, page, section, matched, excluded, section_level in first + overflow:
             if expired():
                 break
+            heading_only = isinstance(section, _ProseSection) and section.heading_only
+            if heading_only and len(sections) + len(recovered) + len(heading_leads) >= max_sections:
+                continue
             is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
             verified_first = (
                 page["url"] not in seen_section_urls
@@ -2712,7 +2722,7 @@ class DevDocs:
             scope_data = {"scope_evidence": list(evidence),
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
                           } if scope else {}
-            target = recovered if fallback else sections
+            target = heading_leads if heading_only else recovered if fallback else sections
             target.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],
                 "score": round(score, 4), "matched_terms": local_terms, "excluded_regions": excluded,
@@ -2733,10 +2743,15 @@ class DevDocs:
                 **({"table_evidence": section.table_evidence} if table_row else {}),
                 **({"quote_eligible": False, "quote_omission_reason": "incomplete_sentence",
                     "sentence_char_range": list(clipped[span])} if not table_row and span in clipped else {})})
-            if not fallback:
+            if heading_only:
+                if span not in clipped:
+                    target[-1].update(quote_eligible=False, quote_omission_reason="heading_only_match")
+                target[-1]["intent_alignment"]["level"] = "weak"
+            elif not fallback:
                 seen_section_urls.add(page["url"])
         # Recovered passages must not change the priority of successful ones.
         sections.extend(recovered[:max_sections - len(sections)])
+        sections.extend(heading_leads[:max_sections - len(sections)])
         selected_urls = {section["url"] for section in sections}
         omitted = [{"url": page["url"], "reason": (
             "suppressed_by_verified_pool" if page["url"] in suppressed else
