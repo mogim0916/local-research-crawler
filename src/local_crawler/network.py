@@ -114,6 +114,37 @@ class _DownloadState:
 
 
 @dataclass
+class HTTPBudget:
+    """Optional aggregate for sequential fetches, including robots and redirects."""
+
+    max_requests: int
+    max_body_bytes: int
+    requests: int = 0
+    received: int = 0
+    charged: int = 0
+
+    def stop_reason(self) -> str | None:
+        if self.requests >= self.max_requests:
+            return "http_request_limit"
+        if self.charged >= self.max_body_bytes:
+            return "http_body_byte_limit"
+        return None
+
+    @contextmanager
+    def active(self):
+        token = _http_budget.set(self)
+        try:
+            yield
+        finally:
+            _http_budget.reset(token)
+
+
+_http_budget: contextvars.ContextVar[HTTPBudget | None] = contextvars.ContextVar(
+    "local_crawler_http_budget", default=None,
+)
+
+
+@dataclass
 class _HostState:
     request_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     robots_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -502,6 +533,9 @@ class SafeFetcher:
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
         download_state: _DownloadState | None = None,
     ) -> tuple[FetchResult, str | None]:
+        budget = _http_budget.get()
+        if budget is not None and (reason := budget.stop_reason()):
+            raise CrawlerNetworkError(reason, url=url)
         original = httpx.URL(url)
         declared_agent = USER_AGENT
         if original.host in _SEC_HOSTS:
@@ -574,6 +608,11 @@ class SafeFetcher:
                         },
                     )
                     async with self._hop_transport(request) as transport:
+                        # Account before dispatch and as chunks arrive. A caller's
+                        # cancellation may preempt the logical fetch receipt.
+                        if budget is not None:
+                            budget.requests += 1
+                            max_bytes = min(max_bytes, budget.max_body_bytes - budget.charged)
                         response = await transport.handle_async_request(request)
                         try:
                             response.request = request
@@ -588,6 +627,8 @@ class SafeFetcher:
                                     # conservatively rather than treating a rejected
                                     # download as free; keep actual receipt separate.
                                     download_state.charged += max_bytes
+                                if budget is not None:
+                                    budget.charged += max_bytes
                                 raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                             content = bytearray()
                             async for chunk in response.aiter_bytes():
@@ -595,6 +636,9 @@ class SafeFetcher:
                                     # Count even the chunk that triggers rejection.
                                     download_state.received += len(chunk)
                                     download_state.charged += len(chunk)
+                                if budget is not None:
+                                    budget.received += len(chunk)
+                                    budget.charged += len(chunk)
                                 if len(content) + len(chunk) > max_bytes:
                                     raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                                 content.extend(chunk)
@@ -647,7 +691,14 @@ class SafeFetcher:
             if current in seen:
                 raise CrawlerNetworkError("Redirect loop detected.", url=current)
             if hop and (check := _redirect_guard.get()) is not None:
-                check(current)
+                try:
+                    check(current)
+                except CrawlerNetworkError:
+                    if download_state is not None:
+                        raise
+                    # The policy URL redirected, not the requested page. It
+                    # cannot establish that the page duplicates an earlier one.
+                    raise CrawlerNetworkError("robots.txt redirect denied by policy.", url=url) from None
             seen.add(current)
             if respect_robots:
                 await self._check_robots(current)

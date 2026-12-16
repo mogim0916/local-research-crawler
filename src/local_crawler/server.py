@@ -36,7 +36,7 @@ from .desktop.identity import BackendIdentity, PROOF_PATH
 if _TYPE_CHECKING:
     from fastmcp import FastMCP
 
-TOOL_NAMES = ("scrape_url", "crawl_docs", "search_news", "search_papers",
+TOOL_NAMES = ("scrape_url", "batch_scrape", "crawl_docs", "search_news", "search_papers",
               "search_literature", "resolve_paper", "read_paper", "search_web", "search_filings",
               "search_public_documents", "search_primary_sources", "parse_document",
               "search_archive", "read_archive", "list_sources", "discover_resources",
@@ -124,7 +124,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
         "local-research-crawler", version=__version__, lifespan=lifespan,
         instructions=("Default to one research_web call for an open-ended public-web question about games, "
                       "subculture, pop culture, art, history or any other topic. No registered site is required. "
-                      "Use scrape_url for a known URL, research_web with urls for selected pages, "
+                      "Use scrape_url for a known URL, batch_scrape to read 1–5 known URLs without a question, "
+                      "research_web with urls for a question about selected pages, "
                       "map_docs/query_docs within a site and search_web for candidate search metadata alone. Choose "
                       "among the full tool catalogue as needed. Preserve the target, year and edition. Use context "
                       "for positive topic clues, exclude_terms for unwanted meanings, must_include for essential "
@@ -200,7 +201,7 @@ def build_mcp(service: CrawlerService) -> FastMCP:
     for name in TOOL_NAMES:
         method = read_source_image if name == "read_source_image" else getattr(service, name)
         model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput,
-                 "crawl_docs": CrawlInput}.get(name)
+                 "crawl_docs": CrawlInput, "batch_scrape": BatchScrapeInput}.get(name)
         guidance = pdf_guidance.get(name)
         description = None
         if guidance:
@@ -272,6 +273,12 @@ class ScrapeInput(Input):
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
     pages: str | None = Field(default=None, max_length=32)
+
+
+class BatchScrapeInput(Input):
+    urls: list[BoundedIdentifier] = Field(min_length=1, max_length=5)
+    max_chars_per_page: int = Field(default=4000, ge=100, le=12000, strict=True)
+    save_to_archive: bool = Field(default=True, strict=True)
 
 
 class CrawlInput(Input):
@@ -543,6 +550,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     async def scrape(body: ScrapeInput):
         return await service.scrape_url(**body.model_dump())
 
+    @app.post("/api/batch-scrape", operation_id="batch_scrape")
+    async def batch_scrape(body: BatchScrapeInput):
+        return await service.batch_scrape(**body.model_dump())
+
     @app.post("/api/crawl", operation_id="crawl_docs")
     async def crawl(body: CrawlInput):
         return await service.crawl_docs(**body.model_dump())
@@ -669,6 +680,10 @@ def main() -> None:
     scrape.add_argument("--include-source-images", action="store_true",
                         help="Save eligible static HTML for verified embedded PNG hints (no pixels).")
     scrape.add_argument("--pages", help="PDF page window, such as 401-500")
+    batch = commands.add_parser("batch-scrape", help="Read 1–5 known public URLs as static pages")
+    batch.add_argument("urls", nargs="+")
+    batch.add_argument("--max-chars-per-page", type=int, default=4000)
+    batch.add_argument("--no-archive", dest="save_to_archive", action="store_false")
     papers = commands.add_parser("papers")
     papers.add_argument("query")
     papers.add_argument("--limit", type=int, default=5)
@@ -855,6 +870,7 @@ def main() -> None:
             async def run():
                 service = CrawlerService(settings)
                 names = {"scrape": "scrape_url", "papers": "search_papers", "news": "search_news",
+                         "batch-scrape": "batch_scrape",
                          "literature": "search_literature", "resolve": "resolve_paper", "read-paper": "read_paper",
                          "web": "search_web", "research-web": "research_web", "filings": "search_filings",
                          "public-documents": "search_public_documents",
@@ -885,6 +901,8 @@ def main() -> None:
                 temporary.replace(target)
                 print(json.dumps({"status": result["status"], "output": str(target),
                                   "totals": result["totals"]}, ensure_ascii=False))
+            elif args.command == "batch-scrape":
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
             else:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
         elif args.transport == "http":
