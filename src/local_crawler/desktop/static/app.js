@@ -135,8 +135,10 @@ function quotationHeld(row) {
 function archiveActions(actions, row, data, args, unverified = false) {
   const {url, read_archive_hint: hint, content_sha256: digest, char_range: span} = row;
   const clipped = row.quote_omission_reason === "incomplete_sentence";
+  const headingOnly = row.quote_omission_reason === "heading_only_match";
+  const reviewOnly = clipped || headingOnly;
   if (args.save_to_archive === false || row.archive_saved !== true || !inResearchScope(url, args) ||
-      quotationHeld(clipped ? {...row, quote_eligible:undefined} : row) ||
+      quotationHeld(reviewOnly ? {...row, quote_eligible:undefined} : row) ||
       !Array.isArray(span) || span.length !== 2) return;
   const [start, end] = span;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) return;
@@ -155,24 +157,29 @@ function archiveActions(actions, row, data, args, unverified = false) {
     (following.expected_content_sha256 === undefined || following.expected_content_sha256 === digest);
   const canContinue = end !== total && (following ? continues : total > end);
   const pinned = hint && ("expected_content_sha256" in hint || "max_chars" in hint);
-  if (clipped && !pinned) return;
+  if (reviewOnly && (!pinned || page?.archive_saved !== true ||
+      page.content_sha256 !== digest || !Number.isSafeInteger(total))) return;
   if (pinned) {
     const limit = Math.max(100, end - start);
     if (hint.url !== url || hint.offset !== start || hint.max_chars !== limit || limit > 40000 ||
         !archiveDigest(digest) || hint.expected_content_sha256 !== digest ||
         typeof row.text !== "string" || [...row.text].length !== end - start) return;
-    if (clipped) {
-      const sentence = row.sentence_char_range;
-      if (!Array.isArray(sentence) || sentence.length !== 2 || !sentence.every(Number.isSafeInteger) ||
-          page?.archive_saved !== true || page.content_sha256 !== digest || !Number.isSafeInteger(total)) return;
-      const [left, right] = sentence;
-      if (left < 0 || right > total || Math.max(start, left) >= Math.min(end, right)) return;
-      const request = {url, offset:left, max_chars:windowSize(right-left), expected_content_sha256:digest};
-      const selection = {start:left, end:right, text:row.text, checkStart:start, sentence:true, total};
-      actions.append(button("보관본에서 문장 확인", () => run("read_archive", request, selection)));
+    const request = {url, offset:start, max_chars:limit, expected_content_sha256:digest};
+    if (headingOnly) {
+      const selection = {start, end, text:row.text, total, hold:holdMessage(row.quote_omission_reason)};
+      actions.append(button("제목과 본문 대조", () => run("read_archive", request, selection)));
       return;
     }
-    const request = {url, offset: start, max_chars: limit, expected_content_sha256: digest};
+    if (clipped) {
+      const sentence = row.sentence_char_range;
+      if (!Array.isArray(sentence) || sentence.length !== 2 || !sentence.every(Number.isSafeInteger)) return;
+      const [left, right] = sentence;
+      if (left < 0 || right > total || Math.max(start, left) >= Math.min(end, right)) return;
+      const sentenceRequest = {...request, offset:left, max_chars:windowSize(right-left)};
+      const selection = {start:left, end:right, text:row.text, checkStart:start, sentence:true, total};
+      actions.append(button("보관본에서 문장 확인", () => run("read_archive", sentenceRequest, selection)));
+      return;
+    }
     const selection = {start, end, text: row.text, unverified};
     actions.append(button(unverified ? "미확인 조각 다시 읽기" : "보관 구간 다시 읽기",
       () => run("read_archive", request, selection)));
@@ -367,6 +374,7 @@ function holdMessage(reason) {
     context_truncated:"자동 인용 보류 · 본문이 잘려 조건이나 결론이 빠졌을 수 있어요.",
     possible_js_shell:"자동 인용 보류 · 자바스크립트가 필요한 페이지일 수 있어요.",
     navigation_only:"자동 인용 보류 · 이동 안내만 확인했어요.",
+    heading_only_match:"자동 인용 보류 · 제목에서만 질문과의 관련성을 확인했어요. 본문에 답이 있는지 대조하세요.",
     limited_extraction:"자동 인용 보류 · 본문을 일부만 추출했어요.",
   };
   return Object.hasOwn(labels,reason) ? labels[reason] : "자동 인용 보류 · 원문과 추출 상태를 확인하세요.";
@@ -770,11 +778,31 @@ function readSummary({limits, read_recovery}, target) {
   if (Object.hasOwn(stops, reason)) target.append(node("p", "읽기 종료 사유 · " + stops[reason], "small"));
   details(target, "후보별 읽기 기록", read_recovery);
 }
+function discoveryFailure(data) {
+  if (data.status !== "discovery_failed" && data.status !== "error") return "";
+  const attempts = data.discovery?.attempts ?? data.attempts;
+  if (!Array.isArray(attempts) || !attempts.length) return "";
+  const reasons = [];
+  const relative = attempts.reduce((sum, row) => {
+    const n = row.candidate_counts?.relative_url;
+    return Number.isSafeInteger(n) && n > 0 ? sum + n : sum;
+  },0);
+  if (relative) reasons.push("출처를 정할 수 없는 상대주소 " + relative + "건을 제외했어요.");
+  else if (attempts.some(row => row.outcome === "invalid_response"))
+    reasons.push("검색 응답에서 사용할 수 있는 후보를 확인하지 못했어요.");
+  if (attempts.some(row => row.outcome === "ambiguous_empty_or_error"))
+    reasons.push("검색 서비스가 보낸 빈 결과와 오류를 구별할 수 없어요.");
+  if (!reasons.length) reasons.push("검색을 완료하지 못했어요.");
+  return reasons.join(" ") + " 이미 알고 있는 공개 주소가 있다면 그 페이지에서 직접 찾아보세요.";
+}
 function buildRenderNodes(sink, data, op, args, selection) {
   if (op === "batch_scrape") return batchView(sink,data,args);
   if (op === "scrape_url" && args.fields) return fieldsView(sink,data,args);
   if (op === "crawl_docs") return crawlView(sink,data,args);
-  if (op === "research_web" || op === "search_web") usageNotice(data,sink);
+  const web = op === "research_web" || op === "search_web";
+  const discoveryIssue = web && discoveryFailure(data);
+  if (web) usageNotice(data,sink);
+  if (discoveryIssue) sink.append(node("p",discoveryIssue,"notice"));
   warning(sink,Array.isArray(data.warnings)?data.warnings.filter(v=>!silentWarnings.has(v)):data.warnings);intentNotice(data,sink);
   if (data.status && !silentStatuses.has(data.status)) sink.append(node("p","상태: "+data.status,"warning"));
   if (op === "export_citations" && data.content) {
@@ -812,7 +840,7 @@ function buildRenderNodes(sink, data, op, args, selection) {
       sink.append(c);
     }
     const hasPdfHold = pdfReadNotice(data, sink, args);
-    if (!data.sections.length && !hasPdfHold && data.status !== "needs_query_refinement") sink.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
+    if (!data.sections.length && !hasPdfHold && !discoveryIssue && data.status !== "needs_query_refinement") sink.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
     unverifiedExcerpts(data,args,sink);
     if (op === "research_web") {
       attachmentLeads(data,args,sink);
@@ -847,9 +875,12 @@ function buildRenderNodes(sink, data, op, args, selection) {
     details(sink,"인용 색인 범위",{status:data.status,seed:data.seed,next_cursor:data.next_cursor}); return;
   }
   const list = Array.isArray(data) ? data : data.results || data.entries || data.outlets || data.sources || data.sites;
-  if (Array.isArray(list)) { for (const item of list) sink.append(card(typeof item === "string"?{title:item}:item,op,args)); if (!list.length) sink.append(node("p","조건에 맞는 결과가 없습니다. 자료원 상태도 함께 확인하세요.","empty")); }
+  if (Array.isArray(list)) {
+    for (const item of list) sink.append(card(typeof item === "string"?{title:item}:item,op,args));
+    if (!list.length && !discoveryIssue) sink.append(node("p","조건에 맞는 결과가 없습니다. 자료원 상태도 함께 확인하세요.","empty"));
+  }
   else sink.append(node("pre",JSON.stringify(data,null,2)));
-  details(sink,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,truncated:data.truncated});
+  details(sink,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,attempts:op === "search_web" ? data.attempts : undefined,truncated:data.truncated});
 }
 function render(data, op, args={}, selection) {
   if (op === "read_archive" && !matchesSelection(data, args, selection)) {

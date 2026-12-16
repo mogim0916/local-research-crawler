@@ -225,6 +225,57 @@ test("held PDF extraction can be inspected by hash but no automatic citation or 
   assert.ok(!ui.button("보관된 PDF 추출문 확인") && !ui.button("PDF 추출 텍스트 읽기"));
 });
 
+test("failed discovery is distinguishable from a confirmed empty search without guessing a URL", () => {
+  const ui = desktop();
+  const invalid = {outcome:"invalid_response",candidate_counts:{examined:15,relative_url:15}};
+  for (const op of ["search_web","research_web"]) {
+    const show = (attempt, status) => ui.render(op === "research_web" ?
+      {sections:[],discovery:{attempts:[attempt]},status:status || "discovery_failed"} :
+      {results:[],attempts:[attempt],status:status || "error"},op);
+    show(invalid);
+    assert.match(ui.visible(),/상대주소 15건/);
+    assert.match(ui.visible(),/공개 주소/);
+    assert.doesNotMatch(ui.visible(),/구간을 찾지 못했습니다|조건에 맞는 결과가 없습니다/);
+    show({outcome:"ambiguous_empty_or_error"});
+    assert.match(ui.visible(),/빈 결과와 오류/);
+    assert.doesNotMatch(ui.visible(),/상대주소|조건에 맞는 결과가 없습니다/);
+    show({outcome:"empty",candidate_counts:{examined:0,relative_url:0}},"no_results");
+    assert.match(ui.visible(),/구간을 찾지 못했습니다|조건에 맞는 결과가 없습니다/);
+    assert.doesNotMatch(ui.visible(),/상대주소|빈 결과와 오류/);
+    show(invalid,"partial");
+    assert.doesNotMatch(ui.visible(),/상대주소|빈 결과와 오류/);
+  }
+  assert.equal(ui.calls.length,0);
+});
+
+test("a heading-only lead reopens with an explicit hold and keeps it across the continuation", async () => {
+  const ui = desktop();
+  const lead = {...section,quote_eligible:false,quote_omission_reason:"heading_only_match"};
+  ui.research(lead);
+  assert.match(ui.visible(),/제목에서만/);
+  assert.ok(!ui.button("보관 구간 다시 읽기") && !ui.button("보관 본문 이어 읽기"));
+  assert.deepEqual(await ui.click("제목과 본문 대조",response(start,text+tail)),hint);
+  assert.ok(ui.rows().some(e => e.tag === "pre" && e.textContent === text));
+  assert.ok(!ui.button("인용 내보내기"));
+  assert.match(ui.visible(),/제목에서만/);
+  assert.deepEqual(await ui.click("보관 본문 이어 읽기",response(end,tail)),{
+    url,offset:end,expected_content_sha256:digest,
+  });
+  assert.ok(!ui.button("인용 내보내기"));
+  assert.match(ui.visible(),/제목에서만/);
+  ui.research(lead);
+  await ui.click("제목과 본문 대조",response(start,text.replace("제","가")+tail));
+  assert.equal(ui.error.hidden,false);
+  for (const [row,source,args] of [
+    [{read_archive_hint:null}], [{same_body_as_archive:false}], [{evidence_kind:"pdf_extracted_unverified"}],
+    [{}, {archive_saved:false}], [{}, {content_sha256:raw}], [{}, {total_chars:undefined}],
+    [{}, {quote_eligible:false}], [{}, {}, {save_to_archive:false}],
+  ]) {
+    ui.research({...lead,...row},{...page,...source},args);
+    assert.ok(!ui.button("제목과 본문 대조") && !ui.button("보관 구간 다시 읽기") && !ui.button("보관 본문 이어 읽기"));
+  }
+});
+
 test("the incomplete sentence lead pins the actual sentence, compares the overlap and clips a minimum read", async () => {
   const ui = desktop();
   const whole = "앞".repeat(4)+text;
