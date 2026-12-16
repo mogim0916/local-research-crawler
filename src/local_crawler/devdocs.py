@@ -629,7 +629,7 @@ def _repeated_heading_starts(markdown, rows, maximum, expired):
 
 def _opposed_parent(path, alternatives, plan, view, prefix):
     """Apply an established sibling distinction to the child below that label."""
-    from .query_intent import _comparison_query, _LABEL_MARKER, _normalized, _right_bounded_match
+    from .query_intent import _comparison_query, _opposed_heading, _right_bounded_match
 
     if prefix and plan.exclude_terms and not _comparison_query(plan):
         label = PreparedText(prefix, markdown=True).literal_view.positive
@@ -637,13 +637,8 @@ def _opposed_parent(path, alternatives, plan, view, prefix):
             return True
     if not alternatives:
         return False
-    for heading in path[:-1]:
-        target = alternatives.get(_normalized(heading))
-        # A posting date or a symbol in prose cannot relabel an edition.
-        # For ordinary noun phrases retain explicit discussion of the target.
-        if target and (_LABEL_MARKER.search(target) or not _right_bounded_match(view.positive, target, plan)):
-            return True
-    return False
+    return any(_opposed_heading(heading, alternatives, view, plan, ancestor=True)
+               for heading in path[:-1])
 
 
 def _prefix_fits(prefix, section, requested):

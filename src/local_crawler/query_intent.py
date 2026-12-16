@@ -61,10 +61,22 @@ _HEADING_LINE_RE = re.compile(r"(?m)^ {0,3}\#{1,6}[^\n]*")
 # ATX closing hashes need preceding whitespace. In "## C#" the hash is
 # part of the literal, whereas "## C# ###" has a closing sequence as well.
 _ATX_HEADING_RE = re.compile(r"(?m)^ {0,3}(#{1,6})[ \t]++([^\r\n]*?[^ \t\r\n])(?:[ \t]++#+)?[ \t]*+\r?$")
-_LABEL_MARKER = re.compile(
-    r"(?<!\w)(?:(?:19|20)\d{2}년(?![도판]|\s*\d{1,2}월)|"
-    r"(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+]))"
+_YEAR_NUMBER = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_YEAR_LABEL = re.compile(
+    r"(?<!\S)(?P<year>(?:19|20)\d{2})(?:년도?(?:에는?|의|은)?)?(?=\s|$|[.,?？](?:\s|$))"
 )
+_YEAR_REFERENCE = re.compile(
+    r"\b(?:published|publication|posted|updated|issued|effective|released|copyright"
+    r"|academic|edition|model|code|id|named|titled)\b|게시|발행|발효|시행|적용|공고일|등록일"
+    r"|모델|코드|명칭|학년도|\d{1,2}월|[©“”‘’《》『』\x22\x60\[\]]|(?<!\w)'"
+)
+_YEAR_RANGE_OR_EXCLUSION = re.compile(
+    r"\b(?:since|before|after|until|through|onwards?|except|excluding)\b"
+    r"|\bnot(?: in)?\s+(?=(?:19|20)\d{2})"
+    r"|이전|이후|부터|까지|제외|말고|빼고"
+)
+_SYMBOL_LABEL = re.compile(r"(?<!\w)(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+])")
+_LABEL_MARKER = re.compile(_YEAR_LABEL.pattern + "|" + _SYMBOL_LABEL.pattern)
 # Conservative evidence strength only, not morphological rewriting. In
 # particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
 # must remain discoverable without certifying 사회/운동 as whole concepts.
@@ -1311,6 +1323,35 @@ def _section_mismatches(scope, text, headings):
     return bool(scope.mismatches(labels))
 
 
+def _single_year_label(text):
+    """Only a freestanding, unambiguous year can distinguish parallel headings."""
+    mark = _YEAR_LABEL.search(text)
+    if (mark and len(set(_YEAR_NUMBER.findall(text))) == 1
+            and not _YEAR_RANGE_OR_EXCLUSION.search(text) and not _YEAR_REFERENCE.search(text)):
+        return mark["year"]
+
+
+def _opposed_heading(heading, alternatives, view, plan, *, ancestor=False):
+    target = alternatives.get(_normalized(heading))
+    if not target:
+        return False
+    if (year := _single_year_label(target)) and year not in heading:
+        # A different year's section may discuss the requested observations.
+        # A posting date on its own is not such a discussion.
+        if year not in view.prose_positive:
+            return True
+        topics = [term for term in plan.core_terms if year not in term]
+        return not any(
+            year in sentence and not _YEAR_REFERENCE.search(sentence)
+            and any(m["year"] == year for m in _YEAR_LABEL.finditer(sentence))
+            and _matched(sentence, topics, plan, normalized=True)
+            for sentence in re.split(r"[.!?。]\s+|\n", view.prose_positive)
+        )
+    return (ancestor and bool(_SYMBOL_LABEL.search(target))) or not _right_bounded_match(
+        view.positive, target, plan
+    )
+
+
 def _alternative_headings(body, plan):
     """Disambiguate parallel labels only in simple, authored Markdown."""
     if len(body) > 64_000 or "# " not in body or _comparison_query(plan):
@@ -1318,10 +1359,14 @@ def _alternative_headings(body, plan):
     korean = ("## " in body and not plan.scope_request.kinds and _HAS_HANGUL_RE.search(plan.raw_query)
               and _simple_visible_markdown(body) is not None)
     fields = (plan.raw_query, plan._context_text, *plan.must_include)
-    if not korean and not any(any(c in value for c in "+#년") for value in fields):
+    if not korean and not any("+" in v or "#" in v or _YEAR_NUMBER.search(v) for v in fields):
         return {}
     clues = [_polarity_view(value).positive for value in fields if value]
-    markers = {mark[0]: mark["stem"] for clue in clues for mark in _LABEL_MARKER.finditer(clue)}
+    markers = {mark[0]: mark["stem"] for clue in clues for mark in _SYMBOL_LABEL.finditer(clue)}
+    if (not any(k.endswith("_year") for k in plan.scope_request.kinds)
+            and (year := _single_year_label(_normalized(" ".join(fields))))
+            and any(year in clue for clue in clues)):
+        markers[year] = None
     if not korean and (not markers or any(mark in body for mark in ("<", ">", "`", "~~~"))):
         return {}
     # Group by the actual parent, level and shared noun. A repeated heading in
@@ -1341,8 +1386,8 @@ def _alternative_headings(body, plan):
             labels = list(_LABEL_MARKER.finditer(label))
             if len(labels) == 1:
                 marker, = labels
-                key = (marker["stem"], label[:marker.start()], label[marker.end():])
-                value = marker[0]
+                value = _single_year_label(label) if marker["year"] else marker[0]
+                key = (marker["stem"], label[:marker.start()], label[marker.end():]) if value else None
             elif not labels and label in markers.values():
                 key, value = (label, "", ""), label
             else:
@@ -1355,7 +1400,10 @@ def _alternative_headings(body, plan):
         return {}
     contrasts = {}
     for titles in groups.values():
-        if len(titles) != 2 or any(counts[title] != 1 for title, _ in titles):
+        annual = _YEAR_NUMBER.fullmatch(titles[0][1] or "")
+        if len(titles) < 2 or (len(titles) > 2 and not annual):
+            continue
+        if len(contrasts) + len(titles) - 1 > 4 or any(counts[title] != 1 for title, _ in titles):
             continue
         if titles[0][1] is not None:
             wanted = [title for title, marker in titles if marker in markers]
@@ -1363,8 +1411,7 @@ def _alternative_headings(body, plan):
             wanted = [title for title, _ in titles
                       if any(_right_bounded_match(clue, title, plan) for clue in clues)]
         if len(wanted) == 1:
-            other = next(title for title, _ in titles if title != wanted[0])
-            contrasts[other] = wanted[0]
+            contrasts.update((title, wanted[0]) for title, _ in titles if title != wanted[0])
             if len(contrasts) == 4:
                 break
     return contrasts
@@ -1376,8 +1423,9 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
         return False
     excluded = _normalized(plan.exclude_terms[0])
     wanted = alternatives.get(excluded)
-    if not wanted or not _LABEL_MARKER.fullmatch(excluded) or (
-            title_active and not _contains(title, wanted, plan)):
+    # A bare number never relaxes a document-level exclusion.
+    explicit = _SYMBOL_LABEL.fullmatch(excluded) or re.fullmatch(r"(?:19|20)\d{2}년", excluded)
+    if not wanted or not explicit or title_active and not _contains(title, wanted, plan):
         return False
     # Do not forgive excluded terms in prose preceding the sibling, in its
     # descendants, or in the wanted passage. Require local positive evidence.
@@ -1582,8 +1630,7 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
                for term in plan.exclude_terms):
             eligible = False
     if heading_path and (alternatives := document_alignment.get("alternative_headings")):
-        target = alternatives.get(_normalized(heading_path[-1]))
-        if target and not _right_bounded_match(view.positive, target, plan):
+        if _opposed_heading(heading_path[-1], alternatives, view, plan):
             eligible = False
     if not comparison and denied and not matched:
         eligible = False
