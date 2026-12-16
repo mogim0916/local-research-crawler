@@ -968,7 +968,7 @@ class CrawlerService:
                       fallback_title_provenance: str | None = None, fetch_override=None,
                       bibliographic_record: dict | None = None,
                       pages: str | None = None, chapters: str | None = None,
-                      inspect_historical_html: bool = False) -> dict:
+                      inspect_historical_html: bool = False, include_source_images: bool = False) -> dict:
         _range_arguments(pages, chapters)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
@@ -983,6 +983,14 @@ class CrawlerService:
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         cached = self.archive.get_stored(clean, ttl_hours * 3600)
+        capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
+        # Only upgrade a normal static scrape. Never retry a rejected capture or
+        # silently repair a damaged original by replacing the acquisition.
+        if capture_images and cached and "original" not in cached and not cached.get("visual_status"):
+            from .visual_source import static_png_candidate
+
+            if static_png_candidate(cached) and not self.archive.stale_html_contract(cached):
+                cached = None
         if pages is None and chapters is None and cached:
             if (cached.get("engine") == "pypdf" and cached.get("page_count")
                     and (cached.get("page_count", 0) > 300 or "page_index" in cached or cached.get("page_window"))):
@@ -1135,6 +1143,28 @@ class CrawlerService:
             page["original"] = await asyncio.to_thread(
                 self.originals.save, response.content, suffix, url=clean, final_url=response.url,
                 mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
+        elif capture_images and html_page and page.get("embedded_images"):
+            from .visual_source import supports_png_capture
+
+            async with self._text_sem:
+                supported = await asyncio.to_thread(supports_png_capture, page, response)
+            if supported:
+                try:
+                    page["original"] = await asyncio.to_thread(
+                        self.originals.save, response.content, ".bin", url=clean, final_url=response.url,
+                        mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
+                except OSError:
+                    raise ValueError("Could not preserve the HTML original for image verification.") from None
+                page["representation"] = "html-extracted"
+                page["devdocs"] = {
+                    "representation": page["representation"], "retrieved_at": page["fetched_at"],
+                    "response_url": response.url, "canonical_url": response.url,
+                    "raw_sha256": page["original"]["sha256"],
+                    "content_sha256": hashlib.sha256(page["markdown"].encode()).hexdigest(),
+                    "anchors": {}, "version_label": {"kind": "unknown", "value": None},
+                }
+            else:
+                page["visual_status"] = "visual_unavailable"
         title_before_link = page.get("title")
         page = self._with_capture_bibliography(page, record, link_status)
         if not title_before_link and page.get("title") == fallback_title and fallback_title:
@@ -1186,7 +1216,7 @@ class CrawlerService:
         return page, response
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
-                         ttl_hours: int = 24, pages: str | None = None) -> dict:
+                         ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False) -> dict:
         """Read a public article, web page or PDF; save full text locally with its source.
 
         Returns up to 60,000 characters. Use read_archive for further sections.
@@ -1194,12 +1224,32 @@ class CrawlerService:
         visibility status and offsets in a response of up to 48 KiB.
         mode=dynamic renders JavaScript pages in headless Chromium and works only when the
         operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
-        ttl_hours=0 refreshes the source.
+        ttl_hours=0 refreshes the source. Set include_source_images=True to retain eligible
+        static HTML and get verified embedded PNG read_source_image_hint entries without pixels.
+        A cached page without its original may be refreshed once when storage is enabled.
         """
-        page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True)
+        page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True,
+                                  include_source_images=include_source_images)
         if page.get("historical_source") == "archived_html_extraction":
             return page
-        return _document_response(page, pages=pages)
+        result = _document_response(page, pages=pages)
+        if include_source_images and page.get("embedded_image_count"):
+            async with self._text_sem:
+                result.update(await asyncio.to_thread(self._scrape_image_inventory, page))
+        return result
+
+    def _scrape_image_inventory(self, page):
+        from .visual_source import image_inventory, static_png_candidate
+
+        if (self.originals.enabled and static_png_candidate(page)
+                and isinstance(page.get("original"), dict) and isinstance(page.get("devdocs"), dict)):
+            inventory = image_inventory(page, self.originals, archive_saved=True)
+            current = self.archive.get_stored(page["url"], 10**12)
+            if current and all(current.get(key) == page.get(key) for key in (
+                    "url", "final_url", "fetched_at", "original", "embedded_images", "embedded_image_count",
+                    "devdocs", "rendering", "representation", "markdown", "quote_eligible")):
+                return inventory
+        return image_inventory(page, self.originals, archive_saved=False)
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
                              chapters: str | None = None) -> dict:

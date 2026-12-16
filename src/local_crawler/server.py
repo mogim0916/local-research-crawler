@@ -186,7 +186,7 @@ def build_mcp(service: CrawlerService) -> FastMCP:
         "scrape_url": "PDF text is a visually unverified extraction. Check the rendered original before quoting.",
     }
     async def read_source_image(url: BoundedIdentifier, capture_sha256: ImageIdentifier, asset_id: ImageIdentifier):
-        """Deliver one saved original PNG for visual review using the exact research_web hint.
+        """Deliver one saved original PNG for visual review using the exact research_web or scrape_url hint.
 
         Use only when the visual matters. This tool reads the current public HTML archive offline.
         The three identifiers pin the acquisition and its registered image; other assets return visual_unavailable.
@@ -263,6 +263,7 @@ class Input(BaseModel):
 
 
 class ScrapeInput(Input):
+    include_source_images: bool = False
     url: str = Field(min_length=1, max_length=4096)
     mode: Literal["auto", "static", "dynamic"] = "auto"
     ttl_hours: int = Field(default=24, ge=0, le=720)
@@ -656,6 +657,8 @@ def main() -> None:
     scrape.add_argument("url")
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
+    scrape.add_argument("--include-source-images", action="store_true",
+                        help="Save eligible static HTML for verified embedded PNG hints (no pixels).")
     scrape.add_argument("--pages", help="PDF page window, such as 401-500")
     papers = commands.add_parser("papers")
     papers.add_argument("query")

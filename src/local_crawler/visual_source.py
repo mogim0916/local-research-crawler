@@ -297,11 +297,54 @@ def _static_hidden_html_nodes(tree, *, uncertain=None):
     return hidden
 
 
+def static_png_candidate(page):
+    rows = page.get("embedded_images")
+    return (page.get("rendering", "static") == "static" and page.get("quote_eligible") is not False
+            and isinstance(rows, list) and any(
+                isinstance(row, dict) and row.get("media_type") == "image/png"
+                and type(row.get("size_bytes")) is int and 0 < row["size_bytes"] <= MAX_IMAGE_BYTES
+                and isinstance(row.get("source"), dict) and row["source"].get("attribute") == "src"
+                for row in rows[:MAX_INVENTORY_ROWS]))
+
+
+def supports_png_capture(page, response):
+    """Check the fresh extraction before retaining any HTML for visual review."""
+    if (not static_png_candidate(page) or response.status_code != 200
+            or response.content_type.partition(";")[0].strip().lower() not in _HTML_TYPES
+            or len(response.content) > MAX_CAPTURE_BYTES
+            or any(key.lower() == "content-range" or
+                   (key.lower() == "content-type" and value != response.content_type)
+                   for key, value in (response.headers or {}).items())):
+        return False
+    try:
+        parent = {"requested_url": public_archive_url(page["url"]),
+                  "final_url": public_archive_url(page["final_url"]),
+                  "captured_at": page["fetched_at"], "raw_sha256": sha256(response.content).hexdigest()}
+        _, tree, hidden, uncertain = _image_tree(response.content, parent, response.content_type, page)
+        for row in page["embedded_images"][:MAX_INVENTORY_ROWS]:
+            if row["media_type"] != "image/png":
+                continue
+            try:
+                png = _read_asset(tree, hidden, uncertain, row)
+                _checked_result(parent, _asset_id(parent, row), row, png, pixels=False)
+                return True
+            except VisualUnavailable:
+                continue
+    except (ValueError, KeyError, TypeError):
+        return False
+    return False
+
+
 def _locator(raw: bytes, parent: dict, mime: str):
     from .extraction import extract_html_page
-    from .html_tree import parse_html_tree
 
     extracted = extract_html_page(raw, parent["final_url"], content_type=mime)
+    return _image_tree(raw, parent, mime, extracted)
+
+
+def _image_tree(raw, parent, mime, extracted):
+    from .html_tree import parse_html_tree
+
     tree = parse_html_tree(raw, parent["final_url"], content_type=mime)
     if tree is None or extracted.get("quote_eligible") is False:
         raise VisualUnavailable("unverified_source_scope")
