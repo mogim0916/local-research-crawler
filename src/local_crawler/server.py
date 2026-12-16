@@ -27,6 +27,7 @@ from .config import MIB, Settings
 from .crawl_paths import PathPrefixes
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
+from .scrape_fields import FIELDS, ScrapeField
 from .service import (ArchiveContentSHA256, CrawlerService, QueryEntityType, ResearchWebSource,
                       RESEARCH_SOURCE_DESCRIPTION, SITE_PROFILE_DESCRIPTION)
 from .research import ArxivSearchError
@@ -265,6 +266,7 @@ class Input(BaseModel):
 
 
 class ScrapeInput(Input):
+    fields: list[ScrapeField] | None = Field(default=None, min_length=1, max_length=4)
     include_source_images: bool = False
     url: str = Field(min_length=1, max_length=4096)
     mode: Literal["auto", "static", "dynamic"] = "auto"
@@ -661,6 +663,7 @@ def main() -> None:
     resources.add_argument("--limit", type=int, default=50)
     scrape = commands.add_parser("scrape")
     scrape.add_argument("url")
+    scrape.add_argument("--fields", nargs="+", choices=FIELDS, help="Select current HTML fields (48 KiB)")
     scrape.add_argument("--mode", choices=["auto", "static", "dynamic"], default="auto")
     scrape.add_argument("--ttl-hours", type=int, default=24)
     scrape.add_argument("--include-source-images", action="store_true",

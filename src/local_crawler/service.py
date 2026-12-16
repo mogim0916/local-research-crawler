@@ -23,6 +23,7 @@ from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 from pydantic import Field
 
+from .scrape_fields import ScrapeField, select_fields, validate_fields
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
@@ -1233,7 +1234,8 @@ class CrawlerService:
         return page, response
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
-                         ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False) -> dict:
+                         ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False,
+                         fields: list[ScrapeField] | None = None) -> dict:
         """Read a public article, web page or PDF; save full text locally with its source.
 
         Returns up to 60,000 characters. Use read_archive for further sections.
@@ -1244,9 +1246,17 @@ class CrawlerService:
         ttl_hours=0 refreshes the source. Set include_source_images=True to retain eligible
         static HTML and get verified embedded PNG read_source_image_hint entries without pixels.
         A cached page without its original may be refreshed once when storage is enabled.
+        For current HTML only, fields selects metadata, unread links, preserved HTML tables
+        and/or markdown within 48 KiB. For a span set read_archive_hint.offset to its start.
+        Omit pages and include_source_images when selecting fields.
         """
+        if fields is not None:
+            validate_fields(fields, pages, include_source_images)
         page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True,
                                   include_source_images=include_source_images)
+        if fields is not None:
+            async with self._text_sem:
+                return await asyncio.to_thread(select_fields, page, fields, self.archive)
         if page.get("historical_source") == "archived_html_extraction":
             return page
         result = _document_response(page, pages=pages)
