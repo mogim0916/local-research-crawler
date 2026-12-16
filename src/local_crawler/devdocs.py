@@ -44,6 +44,7 @@ from .site_navigation import navigation_from_tree, embedded_from_tree, navigatio
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
+from ._prose_evidence import prose_start
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
 from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
@@ -51,7 +52,7 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
                            inline_api_evidence, requested_section_scope,
-                           scope_title_matches, _VERSION_PATH)
+                           scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -92,7 +93,6 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)")
 _HTML_TABLE_START_RE = re.compile(r"^ {0,3}<table(?=[\s/>])", re.I)
 _HTML_TABLE_TAG_RE = re.compile(r"<(/?)table(?=[\s/>])[^>]*>", re.I)
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}.*\|")
-_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(={3,}|-{3,})[ \t]*$")
 _DOC_LINK_EXT_RE = re.compile(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", re.I)
 _DOC_TITLE_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", re.I)
@@ -331,6 +331,12 @@ class Section:
     index_text: str
     code_count: int
     table_count: int
+
+
+@dataclass(frozen=True)
+class _ProseSection(Section):
+    """A shortened candidate within a full, independently indexed section."""
+    parent_range: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -811,7 +817,11 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
             evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
             known_terms = {value for values in requested.values() for value in values}
             candidates = {}
-            for start, end in _source_windows(markdown, left, right, maximum, terms, auxiliary, plan, references):
+            begin = left
+            if (not original.code_count and not original.table_count
+                    and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+                begin = prose_start(markdown, left, right, plan)
+            for start, end in _source_windows(markdown, begin, right, maximum, terms, auxiliary, plan, references):
                 if expired():
                     return
                 if any(a < end and b > start for a, b in ranges):
@@ -2279,6 +2289,16 @@ class DevDocs:
                     continue
                 if row.heading_path and _HEADING_ONLY.fullmatch(row.index_text):
                     continue
+                if (not isinstance(row, _ScopedSection) and not row.code_count and not row.table_count
+                        and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+                    begin = prose_start(markdown, row.start, row.end, plan)
+                    if begin == row.end:
+                        continue
+                    if begin > row.start:
+                        hidden = sorted([*selection_ranges(markdown), *table_ranges])
+                        content = _indexed_text(markdown, begin, row.end, hidden)
+                        row = _ProseSection(begin, row.end, row.heading_path, content, 0, 0,
+                                            (row.start, row.end))
                 view = PreparedText(row.index_text, markdown=True)
                 counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan, view=view)))
                 tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view)
@@ -2447,7 +2467,7 @@ class DevDocs:
             scope_data = {"scope_evidence": list(evidence),
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
                           } if scope else {}
-            scope_start, scope_end = section.parent_range if scoped_excerpt else (section.start, section.end)
+            scope_start, scope_end = getattr(section, "parent_range", (section.start, section.end))
             target = recovered if fallback else sections
             target.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],

@@ -58,6 +58,13 @@ _HAS_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
 _HAS_HANGUL_RE = re.compile(r"[가-힣]")
 _COMPARISON_RE = re.compile(r"비교|차이|구별|대조|다른\s*점|\b(?:compare|comparison|differences?|versus|vs)\b")
 _HEADING_LINE_RE = re.compile(r"(?m)^ {0,3}\#{1,6}[^\n]*")
+# ATX closing hashes need preceding whitespace. In "## C#" the hash is
+# part of the literal, whereas "## C# ###" has a closing sequence as well.
+_ATX_HEADING_RE = re.compile(r"(?m)^ {0,3}(#{1,6})[ \t]++([^\r\n]*?[^ \t\r\n])(?:[ \t]++#+)?[ \t]*+\r?$")
+_LABEL_MARKER = re.compile(
+    r"(?<!\w)(?:(?:19|20)\d{2}년(?![도판]|\s*\d{1,2}월)|"
+    r"(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+]))"
+)
 # Conservative evidence strength only, not morphological rewriting. In
 # particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
 # must remain discoverable without certifying 사회/운동 as whole concepts.
@@ -1305,41 +1312,90 @@ def _section_mismatches(scope, text, headings):
 
 
 def _alternative_headings(body, plan):
-    """Disambiguate sibling Korean noun phrases only on simple, authored Markdown."""
-    if (len(body) > 64_000 or "## " not in body or plan.scope_request.kinds
-            or _comparison_query(plan) or not _HAS_HANGUL_RE.search(plan.raw_query)
-            or _simple_visible_markdown(body) is None):
+    """Disambiguate parallel labels only in simple, authored Markdown."""
+    if len(body) > 64_000 or "# " not in body or _comparison_query(plan):
+        return {}
+    korean = ("## " in body and not plan.scope_request.kinds and _HAS_HANGUL_RE.search(plan.raw_query)
+              and _simple_visible_markdown(body) is not None)
+    fields = (plan.raw_query, plan._context_text, *plan.must_include)
+    if not korean and not any(any(c in value for c in "+#년") for value in fields):
+        return {}
+    clues = [_polarity_view(value).positive for value in fields if value]
+    markers = {mark[0]: mark["stem"] for clue in clues for mark in _LABEL_MARKER.finditer(clue)}
+    if not korean and (not markers or any(mark in body for mark in ("<", ">", "`", "~~~"))):
         return {}
     # Group by the actual parent, level and shared noun. A repeated heading in
     # another part of the document is ambiguous and cannot be suppressed here.
     groups, counts, stack = {}, Counter(), []
-    for match in _HEADING_LINE_RE.finditer(body):
-        line = match[0].strip()
-        level = len(line) - len(line.lstrip("#"))
-        label = _normalized(line[level:].strip())
+    for match in _ATX_HEADING_RE.finditer(body):
+        level = len(match[1])
+        label = _normalized(match[2])
         while stack and stack[-1][0] >= level:
             stack.pop()
         counts[label] += 1
-        pair = re.fullmatch(r"[가-힣]{2,12} ([가-힣]{2,12})", label)
-        if stack and pair:
-            groups.setdefault((stack[-1], level, pair[1]), []).append(label)
+        if stack and korean and (pair := re.fullmatch(r"[가-힣]{2,12} ([가-힣]{2,12})", label)):
+            groups.setdefault((stack[-1], level, pair[1]), []).append((label, None))
+        if markers and len(label) <= 100 and "](" not in label:
+            # Exactly one differing year or symbol, in otherwise identical
+            # child headings. A joint parent and dates in prose cannot vote.
+            labels = list(_LABEL_MARKER.finditer(label))
+            if len(labels) == 1:
+                marker, = labels
+                key = (marker["stem"], label[:marker.start()], label[marker.end():])
+                value = marker[0]
+            elif not labels and label in markers.values():
+                key, value = (label, "", ""), label
+            else:
+                key = None
+            if key is not None:
+                parent = stack[-1] if stack else None
+                groups.setdefault((parent, level, key), []).append((label, value))
         stack.append((level, match.start()))
     if not groups or len(groups) > 64:
         return {}
-    clues = [_polarity_view(value).positive for value in (
-        plan.raw_query, plan._context_text, *plan.must_include) if value]
     contrasts = {}
     for titles in groups.values():
-        if len(titles) != 2 or any(counts[title] != 1 for title in titles):
+        if len(titles) != 2 or any(counts[title] != 1 for title, _ in titles):
             continue
-        wanted = [title for title in titles
-                  if any(_right_bounded_match(clue, title, plan) for clue in clues)]
+        if titles[0][1] is not None:
+            wanted = [title for title, marker in titles if marker in markers]
+        else:
+            wanted = [title for title, _ in titles
+                      if any(_right_bounded_match(clue, title, plan) for clue in clues)]
         if len(wanted) == 1:
-            other = next(title for title in titles if title != wanted[0])
+            other = next(title for title, _ in titles if title != wanted[0])
             contrasts[other] = wanted[0]
             if len(contrasts) == 4:
                 break
     return contrasts
+
+
+def _isolated_alternative(view, plan, alternatives, title, title_active):
+    """Count a joint header and an unwanted sibling as a single competing topic."""
+    if not alternatives or len(plan.exclude_terms) != 1:
+        return False
+    excluded = _normalized(plan.exclude_terms[0])
+    wanted = alternatives.get(excluded)
+    if not wanted or not _LABEL_MARKER.fullmatch(excluded) or (
+            title_active and not _contains(title, wanted, plan)):
+        return False
+    # Do not forgive excluded terms in prose preceding the sibling, in its
+    # descendants, or in the wanted passage. Require local positive evidence.
+    ignored = []
+    supported = False
+    for index, (left, right) in enumerate(view.headings):
+        label = _ATX_HEADING_RE.fullmatch(view.normalized, left, right)
+        if not label:
+            continue
+        end = view.headings[index + 1][0] if index + 1 < len(view.headings) else len(view.normalized)
+        if label[2] == excluded:
+            ignored.append((left, end))
+        elif label[2] == wanted:
+            supported = bool(_matched(view.positive[right:end], plan.core_terms, plan, normalized=True))
+        elif wanted in label[2] and excluded in label[2]:
+            ignored.append((left, right))
+    return supported and not _contains(
+        _mask_ranges(view.positive, ignored), excluded, plan, normalized=True)
 
 
 def evaluate_document_alignment(page, plan):
@@ -1407,9 +1463,12 @@ def evaluate_document_alignment(page, plan):
         for original, term in must_terms)
     strong_exclusion_context = (len(plan.core_terms) >= 2 and _enough(matched, plan)
                                 or compact_match or context_ok or must_extra or signal["match"] in {"match", "mixed"})
+    alternatives = _alternative_headings(body, plan) if markdown and plan.exclude_terms else {}
+    repeated = (not comparison and active >= 2 and active > max(1, phrase_count + len(context))
+                and not _isolated_alternative(body_view, plan, alternatives, title, title_active))
     hard_exclusion = bool(active and (not strong_exclusion_context
         or title_active and not compact_match and len(title_positive) < max(1, len(plan.core_terms) / 2)
-        or not comparison and active >= 2 and active > max(1, phrase_count + len(context))))
+        or repeated))
     denial_conflict = bool(not comparison and body_view["complete"] and (
         _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
         or not body_context and _author_disclaims_topic(body_view, denied, plan)))
@@ -1469,7 +1528,10 @@ def evaluate_document_alignment(page, plan):
     score += 1.4 * len(context) / max(1, len(plan.context_terms))
     score += .8 if signal["match"] in {"match", "mixed"} else -.5 if signal["match"] == "conflict" else 0
     score -= 1.5 * len(denied) + .8 * active
-    alternatives = _alternative_headings(body, plan) if eligible and markdown else {}
+    if eligible and markdown and not plan.exclude_terms:
+        alternatives = _alternative_headings(body, plan)
+    elif not eligible:
+        alternatives = {}
     support_level = {"strong": "strong", "medium": "moderate", "weak": "weak_unverified", "mismatch": "mismatch"}[level]
     return {"eligible": eligible, "level": level, "support_level": support_level,
         "score": 0.0 if hold_navigation else round(max(0, score), 4), "matched_terms": matched,
@@ -1511,6 +1573,14 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         eligible = False
     if plan.scope_request.conflicts or _section_mismatches(plan.scope_request, text, heading_path):
         eligible = False
+    if eligible and heading_path and plan.exclude_terms and not protected and not comparison:
+        # A subject label is stronger than a passing mention in the body.
+        # An ancestor can list all the options, including the excluded one.
+        label = PreparedText(heading_path[-1], markdown=True).literal_view.positive
+        ancestors = {_normalized(heading) for heading in heading_path[:-1]}
+        if any(_normalized(term) in ancestors or _right_bounded_match(label, term, plan)
+               for term in plan.exclude_terms):
+            eligible = False
     if heading_path and (alternatives := document_alignment.get("alternative_headings")):
         target = alternatives.get(_normalized(heading_path[-1]))
         if target and not _right_bounded_match(view.positive, target, plan):

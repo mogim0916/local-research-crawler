@@ -49,6 +49,30 @@ def requests_navigation(query, context=""):
         _NEGATED.search(part) for part in (query, context))
 
 
+# A prefix can consist of several prompts before real prose starts. Match
+# a whole sentence, never remove a tail with a separate condition or date.
+_TOPIC_POINTER = re.compile(
+    r"(?:please\s+)?(?:click|tap)\s+here(?:\s+(?:for|to\s+(?:read|view|see))\s+"
+    r"(?P<en>[^:;,!?]{1,180}))?|"
+    r"(?:(?P<ko>[^:;,!?]{1,180})\s+)?(?:(?:여기|링크)(?:을|를)?\s*클릭(?:하세요|해\s*주세요)?|"
+    r"(?:더|자세히)\s*보기|바로\s*가기)", re.I)
+_POINTER_CONDITION = re.compile(
+    r"\b(?:is|are|must|shall|may|only|before|after|until|by|if|unless|not|no|closed|required)\b|"
+    r"(?:입니다|습니다|합니다|됩니다|까지|부터|금지|마감|불가|면제|필수|무료)(?:\s|$)", re.I)
+
+
+def pointer_subject(sentence):
+    """Return the named topic, an empty generic referral, or None for prose."""
+    if "](" in sentence:
+        sentence = _LINK.sub(lambda match: match[1] or "", sentence)
+    if _POINTER.fullmatch(sentence):
+        return ""
+    match = _TOPIC_POINTER.fullmatch(sentence)
+    if match and not _POINTER_CONDITION.search(sentence):
+        return match["en"] or match["ko"] or ""
+    return None
+
+
 def _link_marker(label):
     # A lone linked sentence inside prose may itself state a rule. Do not
     # make that exception for a directory of headlines or a list of links.
