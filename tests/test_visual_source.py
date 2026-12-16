@@ -91,7 +91,7 @@ async def test_current_registered_png_is_exact_and_read_only(tmp_path):
     args = hint(page, service)
     async with Client(build_mcp(service)) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
-        assert len(tools) == 24
+        assert len(tools) == 26
         schema = tools["read_source_image"].inputSchema
         assert set(schema["properties"]) == set(schema["required"]) == set(args)
         reply = await client.call_tool("read_source_image", args)

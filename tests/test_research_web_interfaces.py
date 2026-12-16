@@ -207,8 +207,10 @@ async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools
             assert response.json()["query"] == FULL_ARGS["query"]
         async with Client(server.build_mcp(service)) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
-            assert set(tools) == LEGACY_TOOLS | {"research_web", "read_source_image"} == set(server.TOOL_NAMES)
-            assert len(tools) == 24
+            assert set(tools) == LEGACY_TOOLS | {
+                "research_web", "read_source_image", "batch_scrape", "read_pdf_page",
+            } == set(server.TOOL_NAMES)
+            assert len(tools) == 26
             assert tools["research_web"].inputSchema["required"] == ["query"]
             assert set(tools["research_web"].inputSchema["properties"]) == set(args)
             assert tools["research_web"].inputSchema["properties"]["sources"]["anyOf"][0]["items"]["enum"] == list(get_args(ResearchWebSource))
