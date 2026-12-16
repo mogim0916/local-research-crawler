@@ -17,16 +17,19 @@ _INDEX = re.compile(
     r"table of contents|contents|toc|on this page|index|menu|navigation|(?:quick |related )?links", re.I)
 # Require a complete pointer. A date, a prohibition, or even one independent
 # statement outside it is enough to keep an otherwise very short policy.
-_POINTER = re.compile(
-    r"(?:이|본)\s*페이지는\s*(?:목차|링크\s*목록)입니다|"
+_DIRECTION = (
     r"(?:(?:자세한|상세|세부)\s*(?:사항|내용|일정|정보|안내)(?:은|는)?\s*)?"
     r"(?:(?:아래|다음|해당|별도|관련)\s*)?(?:공지(?:문|사항)?|공고문?|링크|원문|첨부파일|여기|\x00)"
     r"(?:에서|을|를)?\s*(?:확인|참고|참조|클릭|바로가기)"
     r"(?:해\s*주세요|하세요|하시기\s*바랍니다|할\s*수\s*있습니다)?|"
-    r"자세히\s*보기|더\s*보기|바로가기|이전(?:\s*페이지)?|다음(?:\s*페이지)?|맨\s*위로|"
     r"(?:for (?:more )?(?:details|information),? )?(?:please )?(?:see|visit|check|click|follow|read) "
     r"(?:the )?(?:following |full |official |linked |separate )?(?:links?|announcement|notice|page|guide|here|\x00)"
-    r"(?: below| for (?:more |full )?(?:details|information))?|"
+    r"(?: below| for (?:more |full )?(?:details|information))?"
+)
+_POINTER = re.compile(
+    r"(?:이|본)\s*페이지는\s*(?:목차|링크\s*목록)입니다|"
+    rf"{_DIRECTION}|"
+    r"자세히\s*보기|더\s*보기|바로가기|이전(?:\s*페이지)?|다음(?:\s*페이지)?|맨\s*위로|"
     r"this page is (?:only )?(?:a |an )?(?:table of contents|index|list of links)|"
     r"read more|learn more|view details|next|previous|back to top|click here|詳細はこちら|查看详情", re.I)
 _SUBSTANTIVE = re.compile(
@@ -54,11 +57,15 @@ def requests_navigation(query, context=""):
 _TOPIC_POINTER = re.compile(
     r"(?:please\s+)?(?:click|tap)\s+here(?:\s+(?:for|to\s+(?:read|view|see))\s+"
     r"(?P<en>[^:;,!?]{1,180}))?|"
+    r"(?:please\s+)?(?:read|learn|find\s+out)\s+more\s+about\s+(?P<about>[^:;,!?]{1,180})|"
     r"(?:(?P<ko>[^:;,!?]{1,180})\s+)?(?:(?:여기|링크)(?:을|를)?\s*클릭(?:하세요|해\s*주세요)?|"
     r"(?:더|자세히)\s*보기|바로\s*가기)", re.I)
+_DIRECTED_TOPIC = re.compile(
+    r"(?:for\s+(?P<en>[^:;,!?]{1,180}),\s*|(?P<ko>[^:;,!?]{1,180}[은는을를])\s+)"
+    rf"(?:{_DIRECTION})", re.I)
 _POINTER_CONDITION = re.compile(
-    r"\b(?:is|are|must|shall|may|only|before|after|until|by|if|unless|not|no|closed|required)\b|"
-    r"(?:입니다|습니다|합니다|됩니다|까지|부터|금지|마감|불가|면제|필수|무료)(?:\s|$)", re.I)
+    r"\b(?:is|are|must|shall|may|was|were|has|have|only|before|after|until|by|if|unless|not|no|closed|required)\b|"
+    r"(?:입니다|습니다|합니다|됩니다|까지|부터|아니다|아닙니다|않음|금지|마감|불가|면제|필수|무료)(?:\s|$)", re.I)
 
 
 def pointer_subject(sentence):
@@ -67,10 +74,14 @@ def pointer_subject(sentence):
         sentence = _LINK.sub(lambda match: match[1] or "", sentence)
     if _POINTER.fullmatch(sentence):
         return ""
-    match = _TOPIC_POINTER.fullmatch(sentence)
-    if match and not _POINTER_CONDITION.search(sentence):
-        return match["en"] or match["ko"] or ""
-    return None
+    # Inspect the topic separately because the direction itself can end in 있습니다.
+    if match := _TOPIC_POINTER.fullmatch(sentence):
+        topic = match["about"] or match["en"] or match["ko"] or ""
+    elif match := _DIRECTED_TOPIC.fullmatch(sentence):
+        topic = match["en"] or match["ko"]
+    else:
+        return None
+    return None if _POINTER_CONDITION.search(topic) else topic
 
 
 def _link_marker(label):
@@ -113,7 +124,7 @@ def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
         if len(line) > 256:
             return False
         parts = [s.strip() for s in re.split(r"[.!?。！？|·]", line) if s.strip()]
-        if parts and all(_POINTER.fullmatch(s) for s in parts):
+        if parts and all(pointer_subject(s) is not None for s in parts):
             explicit_index |= under_index
             observed = True
             continue

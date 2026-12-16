@@ -37,6 +37,9 @@ def page(body):
 
 
 @pytest.mark.parametrize("body", [
+    "<p>장학금 신청 기간은 아래 링크에서 확인하세요.</p>" + LINKS,
+    "<p>For scholarship dates, follow the link below.</p>" + LINKS,
+    "<p>Read more about the scholarship.</p>",
     TOC + POINTER, LINKS, TOC, "<p>자세한 사항은 아래 링크를 참고하세요.</p>",
     "<h2>목차</h2><ol><li>신청 기간</li><li>제출 서류</li></ol>",
     "<h2>목차</h2><p>신청 기간</p><p>제출 서류</p>",
@@ -65,6 +68,9 @@ def test_generic_html_without_independent_body_cannot_be_promoted(body):
 
 @pytest.mark.parametrize("body", [
     TOC + '<h2 id="dates">일정</h2><p>' + POLICY + '</p><h2 id="forms">양식</h2><p>증명서 제출</p>',
+    "<p>Read more about why admission is free.</p>",
+    "<p>For members only, follow the link below.</p>",
+    "<p>장학금 신청 기간은 7일까지 아래 링크에서 확인하세요.</p>",
     TOC + "<p>입장은 무료입니다.</p>", TOC + "<p>접수 불가</p>", TOC + "<p>일정 미정</p>",
     TOC + "<p>예약제</p>", TOC + "<p>Members only</p>", TOC + "<p>수강 대상은 초등생</p>",
     TOC + "<p>신청</p><p>비공개</p>",

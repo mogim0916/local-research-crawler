@@ -31,6 +31,13 @@ def select(query, text, *, size=500, **hints):
 
 TOPIC = "별빛 관람 요금"
 PROMPTS = [
+    (TOPIC, "별빛 관람 요금은 다음 공고문에서 확인해 주세요."),
+    (TOPIC, "이 안내에는 별빛 관람 요금이 실려 있지 않습니다."),
+    (TOPIC, "별빛 관람 요금과 관련 없는 기사입니다."),
+    ("garden hours", "For garden hours, please see the official guide."),
+    ("garden hours", "Read more about garden hours."),
+    ("garden hours", "This isn’t about garden hours."),
+    ("garden hours", "This post isn't about garden hours."),
     (TOPIC, "여기를 클릭하세요."),
     (TOPIC, "별빛 관람 요금에 대한 자세한 내용은 여기를 클릭하세요."),
     (TOPIC, "별빛 관람 요금 자세히 보기."),
@@ -76,6 +83,10 @@ def test_decomposed_korean_and_scoped_label_have_independent_source_spans(size):
 @pytest.mark.parametrize(
     "fact",
     [
+        "별빛 관람 요금 인상안은 불승인되었습니다.",
+        "별빛 관람 요금 인상은 취소되었습니다. 아래 링크에서 확인하세요.",
+        "별빛 관람 요금은 무료가 아닙니다.",
+        "이 페이지에는 별빛 관람 요금이 실려 있지 않다는 주장은 틀렸습니다.",
         "성인은 5천 원, 미취학 어린이는 무료입니다.",
         "별빛 관람 요금은 인상되지 않았습니다.",
         "별빛 관람 요금을 다룬 첫 기사가 아닙니다.",

@@ -5,6 +5,7 @@ import unicodedata
 
 from ._navigation_evidence import pointer_subject
 from .query_intent import _comparison_query, _DOCUMENT_NON_COVERAGE, _enough, _matched
+from .query_polarity import KO_NOT_PUBLISHED
 
 
 _TITLE = re.compile(
@@ -18,6 +19,15 @@ _TOPIC_DISCLAIMER = re.compile(
     r"(.{1,160}?)\s*(?:관한|대한|다룬|다루는|소개하는|설명하는|관련(?:된|한)?)\s*(?:보도\s*)?"
     r"(?:글|자료|문서|안내문?|주제|내용|페이지|소식|기사|보고서|공지|게시물)[이가은는도]?"
     r"\s*(?:아니다|아닙니다|아님|아니에요)"
+)
+_UNRELATED = re.compile(
+    r"(?:(?:이|본|해당)\s*(?:글|문서|자료|기사|페이지)(?:은|는)\s+)?"
+    r"(.{1,160}?)(?:와|과|에|하고)?\s+(?:관련이?\s*없는|무관한)\s*"
+    r"(?:글|문서|기사|내용|자료|페이지)(?:입니다|이다|임)?"
+)
+_NOT_ABOUT = re.compile(
+    r"this(?:\s+(?:article|document|guide|page|report|paper|post))?\s+"
+    r"(?:is\s+not|isn['’]t)\s+about\s+(?!to\b)(.{1,160})"
 )
 _NEGATIVE_ENDING = re.compile(r"(?:습니다|는다|아요|음|다|겠습니다)?$")
 _CONTRAST = re.compile(r"[,;:]|\b(?:but|however|although|whereas|instead|yet)\b")
@@ -34,6 +44,12 @@ def _notice(sentence, plan):
         return False
     if "아" in sentence and (explicit := _TOPIC_DISCLAIMER.fullmatch(sentence)):
         subject = explicit[1]
+    elif omission := KO_NOT_PUBLISHED.fullmatch(sentence):
+        subject = omission["ko"]
+    elif unrelated := _UNRELATED.fullmatch(sentence):
+        subject = unrelated[1]
+    elif about := _NOT_ABOUT.fullmatch(sentence):
+        subject = about[1]
     elif scope := _DOCUMENT_NON_COVERAGE.match(sentence):
         if not _NEGATIVE_ENDING.fullmatch(sentence[scope.end():]):
             return False
