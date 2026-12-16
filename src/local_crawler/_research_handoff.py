@@ -38,10 +38,10 @@ def _section_kind(row, page):
     kind = row.get("evidence_kind")
     # A literal metadata observation is still metadata even with strong
     # lexical overlap. Records are also distinct from authored body text.
-    if kind in {"metadata_observation", "structured_record"}:
-        return kind
     if row.get("quote_omission_reason") == "incomplete_sentence":
         return "weak_sections"
+    if kind in {"metadata_observation", "structured_record"}:
+        return kind
     alignment = row.get("intent_alignment", {})
     document = page.get("intent_alignment", {})
     if (kind in {"source_passages", "limited_text"}
@@ -94,17 +94,19 @@ def _next_step(result, diagnostics, handoff):
     """Choose at most one usable lead, never interpolate source-supplied text."""
     if diagnostics.get("clarification_needed") or diagnostics.get("context_needed"):
         return "clarify", "ask which source conditions or meaning the user intends."
+    for index, row in enumerate(result["sections"]):
+        if row.get("sentence_char_range") and row.get("read_archive_hint"):
+            start, end = row["sentence_char_range"]
+            size = min(40000, max(100, end - start))
+            return "read_archive", (
+                "check the whole sentence with read_archive using url and expected_content_sha256 "
+                f"from sections[{index}].read_archive_hint, offset={start} and max_chars={size}. "
+                "Keep the hash and follow next_offset until sentence_char_range is covered. "
+                "Use only the characters within that range.")
     if _has_archive_cursor(result, handoff):
         return "read_archive", (
             "read the omitted passage once with read_archive at continue.url and continue.offset "
             "using continue_content_sha256 as expected_content_sha256.")
-    for index, row in enumerate(result["sections"]):
-        if row.get("sentence_char_range") and row.get("read_archive_hint"):
-            start, end = row["sentence_char_range"]
-            return "read_archive", (
-                "check the whole sentence with read_archive using url and expected_content_sha256 "
-                f"from sections[{index}].read_archive_hint, offset={start} and max_chars={min(40000, end - start)}. "
-                "Keep the hash and follow next_offset until sentence_char_range is covered.")
     for field in ("sections", "unverified_excerpts"):
         for index, row in enumerate(result.get(field, ())):
             if (row.get("continue") or {}).get("reader") == "read_archive":
@@ -120,6 +122,12 @@ def _next_step(result, diagnostics, handoff):
     if handoff.get("scope_retry") and not result.get("sections") and not result.get("candidates"):
         return "research_web", ("retry research_web once with category='all' and without domains, "
                                 "unless the user asked for that scope.")
+    for index, page in enumerate(result.get("pages", ())):
+        for position, link in enumerate(page.get("document_links", ())):
+            if link.get("content_read") is False and link.get("url"):
+                return "parse_document", (
+                    "if relevant and saving is allowed, use parse_document once with url_or_path from "
+                    f"pages[{index}].document_links[{position}].url. The link is unread. Verify the document first.")
     return "disclose_limits", "state the gaps and stop without repeating the request."
 
 
@@ -132,6 +140,8 @@ def update_action(result):
         return
     step, instruction = _next_step(result, diagnostics, handoff)
     handoff["next_if_needed"] = step
+    if step == "parse_document" and step not in handoff["suggested_next_tools"]:
+        handoff["suggested_next_tools"] = [*handoff["suggested_next_tools"], step]
     counts = handoff["evidence_counts"]
     notices = []
     if PDF_QUOTE_HOLD in result["warnings"]:
@@ -152,7 +162,7 @@ def update_action(result):
         notices.append("Candidates are metadata only.")
     if step == "clarify":
         notices.append("Before citing, " + instruction)
-    elif result["sections"] and all(row.get("navigation_only") for row in result["sections"]):
+    elif counts["metadata_observation"] and all(row.get("navigation_only") for row in result["sections"]):
         notices.append("If the visible labels answer the navigation request, give their source URL and stop."
                        " Otherwise " + instruction)
     elif len(result["sections"]) > counts["weak_sections"]:
@@ -200,6 +210,9 @@ def project_handoff(result, *, weak_lead=False):
     pages = {(page["url"], page["content_sha256"]): page for page in result["pages"]}
     if not handoff.get("evidence_counts"):
         _classify_navigation(result, pages, handoff)
+    if result.get("status") in {"ok", "metadata_only"} and result["sections"] and all(
+            row.get("quote_omission_reason") == "incomplete_sentence" for row in result["sections"]):
+        result["status"] = "partial"
     counts = dict.fromkeys(("source_passages", "limited_text", "structured_record",
                            "metadata_observation", "weak_sections"), 0)
     for row in result["sections"]:

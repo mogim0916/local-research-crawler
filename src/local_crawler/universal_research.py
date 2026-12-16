@@ -41,7 +41,7 @@ from .query_intent import (build_query_plan, rank_web_candidates,
                            select_candidates_for_read, build_unverified_excerpt, can_excerpt_unverified,
                            _comparison_query, has_active_candidate_exclusion, requested_section_scope)
 from .query_formulation import formulate_provider_queries
-from ._research_handoff import add_read_hints, project_handoff
+from ._research_handoff import add_read_hints, project_handoff, update_action
 from .discovery import CATEGORY_SOURCES, _MAX_RESPONSE as _MAX_DISCOVERY_RESPONSE, normalize_domains
 from .heritage_api import MetCollection
 from .extraction import HTML_VISIBILITY_REVISION, ExtractionError, _check_interstitial, _prune_static_html, extract_html_page
@@ -251,7 +251,8 @@ class ResearchBudget:
                 final_host = self.host_key(getattr(exc, "url", None) or clean)
                 self.stopped[final_host] = code
             self.failures.append({"url": clean, "status": "http_" + str(status) if status else code,
-                                  "stage": "fetch"})
+                                  "stage": "fetch",
+                                  **({"error_code": code} if status and code != "http_error" else {})})
             raise
         raw = result.content
         self._charge(result, len(raw))
@@ -1325,12 +1326,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                  if row["url"] in successful_requests and row["status"] == "redirect_out_of_scope"]
     unresolved = [row for row in budget.failures if not any(
         row["url"] == item["url"] and row["status"] == item["status"] for item in recovered)]
-    # A refused fetch is already recorded with its HTTP status; the generic
-    # read failure raised by the same exception adds no information.
-    fetch_failed = {row["url"] for row in unresolved if row.get("stage") == "fetch"}
+    # An HTTP exception can also classify as a timeout or an access
+    # denial. Keep the HTTP status and its more specific diagnosis together.
+    fetch_failed = {row["url"]: row for row in unresolved if row.get("stage") == "fetch"}
     failed_urls = list({(row["url"], row["status"]): row for row in [*unresolved, *failed]
-                        if not (row.get("stage") == "read" and row["status"] == "http_error"
-                                and row["url"] in fetch_failed)}.values())
+                        if not (row.get("stage") == "read" and row["url"] in fetch_failed
+                                and row["status"] in {"http_error", fetch_failed[row["url"]].get("error_code")})}.values())
     limited = bool(failed_urls or budget.limits or rejected or pdf_held_urls or diagnostics["clarification_needed"]
                    or direct is None and any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
                    or any(page.get("full_text") is False for page in pages))
@@ -1438,6 +1439,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if not link_sources:
         return _bounded(response)
     seen = set(budget.responses) | {row["url"] for row in failed_urls}
+    seen.update(row["url"] for row in candidates if row.get("read_attempted") or row.get("followup_blocked_reason"))
     seen.update(url for row in pages for url in (row["requested_url"], row["url"], row["final_url"]))
     result = _bounded(response)
     for row in result["pages"]:
@@ -1465,7 +1467,15 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 continue
             items = row.setdefault("document_links", [])
             items.append(link)
+            # Project the optional step with its link, after all higher-priority
+            # evidence. parse_document persists a capture, so respect opt-out.
+            diagnostics = result["intent_diagnostics"]
+            previous = diagnostics["caller_handoff"]
+            if save_to_archive and previous["next_if_needed"] == "disclose_limits":
+                diagnostics["caller_handoff"] = previous.copy()
+                update_action(result)
             if not _fits(result, _size(result)):
+                diagnostics["caller_handoff"] = previous
                 items.pop()
                 if not items:
                     del row["document_links"]
