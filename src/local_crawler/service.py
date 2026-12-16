@@ -30,6 +30,7 @@ from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, Re
 from .config import MIB, Settings
 from .crawl_paths import CrawlPaths, PathPrefixes
 from .documents import (
+    EmptyPDFTextError,
     PDF_EXTRACTED_UNVERIFIED,
     PDF_QUOTE_HOLD,
     document_index,
@@ -980,8 +981,17 @@ class CrawlerService:
                       bibliographic_record: dict | None = None,
                       pages: str | None = None, chapters: str | None = None,
                       inspect_historical_html: bool = False, include_source_images: bool = False,
-                      crawl_paths: CrawlPaths | None = None, capture_only_fetcher=None) -> dict:
+                      crawl_paths: CrawlPaths | None = None, capture_only_fetcher=None,
+                      allow_visual_only: bool = False) -> dict:
         _range_arguments(pages, chapters)
+        if allow_visual_only:
+            from .pdf_page import visual_only_response
+            from .visual_source import public_archive_url
+
+            if (not document_only or mode != "static" or capture_only_fetcher is not None
+                    or fetch_override is not None or chapters is not None or not self.originals.enabled):
+                raise ValueError("allow_visual_only requires a public PDF URL and original retention.")
+            public_archive_url(url)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
         dynamic = mode == "dynamic"
@@ -1025,6 +1035,8 @@ class CrawlerService:
         legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
         # A static capture does not answer an explicit request for the rendered page.
         if cached and (not dynamic or cached.get("rendering") == "browser"):
+            if allow_visual_only and cached.get("engine") != "pypdf":
+                raise ValueError("allow_visual_only requires a public PDF URL.")
             if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub", "hwpx"}:
                 raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
@@ -1038,10 +1050,26 @@ class CrawlerService:
                             return _historical_html_response(cached, pages=pages, chapters=chapters)
                         raise
                     return self._with_capture_bibliography(refreshed, record, link_status)
-                if record or link_status == "ambiguous_url" or cached.get("final_url") != clean:
+                if not allow_visual_only and (record or link_status == "ambiguous_url"
+                                              or cached.get("final_url") != clean):
                     cached = self._enrich_cached_bibliography(clean, record, link_status, crawl_paths)
-                extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
+                empty_window = False
+                try:
+                    extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
+                except EmptyPDFTextError as exc:
+                    if not allow_visual_only or exc.page_count != cached.get("page_count"):
+                        raise
+                    extended, empty_window = cached, True
                 if extended is not None:
+                    if allow_visual_only and pages and not empty_window:
+                        # An indexed empty page may have a generated Markdown heading.
+                        first, last, *_ = parse_range(pages, extended["page_count"])
+                        empty = (extended.get("quality") or {}).get("empty_text_pages", [])
+                        empty_window = all(number in empty for number in range(first, last + 1))
+                    if empty_window:
+                        async with self._document_sem:
+                            return await asyncio.to_thread(visual_only_response, self.archive, self.originals,
+                                                           self.settings.max_download_bytes, clean, extended, pages)
                     return extended
         api_scope = None if capture_only else is_official_api_scope(clean)
         pmc_id = None if capture_only else pmcid_from_fulltext_url(clean)
@@ -1110,6 +1138,8 @@ class CrawlerService:
                     raise ValueError("HTML refresh hop limit; no page was saved.")
         fetched_at = datetime.now(timezone.utc)
         suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
+        if allow_visual_only and suffix != ".pdf":
+            raise ValueError("allow_visual_only requires a public PDF URL.")
         if document_only and not suffix:
             raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
         if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
@@ -1117,9 +1147,18 @@ class CrawlerService:
         html_page = False
         if suffix:
             async with self._document_sem:
-                page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                               max_input_bytes=self.settings.max_download_bytes,
-                                               pages=pages, chapters=chapters)
+                try:
+                    page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
+                                                   max_input_bytes=self.settings.max_download_bytes,
+                                                   pages=pages, chapters=chapters)
+                except EmptyPDFTextError as exc:
+                    if not allow_visual_only:
+                        raise
+                    capture = {"url": clean, "final_url": response.url, "fetched_at": fetched_at.isoformat(),
+                               "page_count": exc.page_count}
+                    return await asyncio.to_thread(
+                        visual_only_response, self.archive, self.originals, self.settings.max_download_bytes,
+                        clean, capture, pages, response=response)
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
         else:
@@ -1311,7 +1350,8 @@ class CrawlerService:
         return image_inventory(page, self.originals, archive_saved=False)
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
-                             chapters: str | None = None) -> dict:
+                             chapters: str | None = None,
+                             allow_visual_only: Annotated[bool, Field(strict=True)] = False) -> dict:
         """Read PDF/DOCX/EPUB/HWPX from a public URL or inbox; preserve the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
@@ -1319,14 +1359,22 @@ class CrawlerService:
         that selected text via read_archive with the same range; next_extraction_pages
         and next_extraction_chapters identify units not yet extracted.
         For a saved public PDF, use read_pdf_page_hint.arguments for offline visual comparison.
-        Scanned PDFs require OCR, which is not included in this Lite release.
+        With original retention enabled, set allow_visual_only=true for a public PDF to keep
+        the original and get a visual hint even if the selected pages have no text.
+        A visual_only result has no extracted body. No OCR is performed.
         HWPX extracts text/tables with limited coverage; legacy HWP is unsupported.
         """
         _range_arguments(pages, chapters)
+        if type(allow_visual_only) is not bool:
+            raise ValueError("allow_visual_only must be a boolean.")
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
             page = await self._scrape(url_or_path, "static", 24, document_only=True,
-                                      pages=pages, chapters=chapters)
+                                      pages=pages, chapters=chapters, allow_visual_only=allow_visual_only)
+            if allow_visual_only and page.get("status") == "visual_only" and "markdown" not in page:
+                return page
             return await self._public_document_response(page, pages=pages, chapters=chapters)
+        if allow_visual_only:
+            raise ValueError("allow_visual_only requires a public PDF URL.")
         if not self.allow_local_files:
             raise ValueError("HTTP에서는 로컬 파일 경로를 읽을 수 없습니다. 공개 문서 URL을 사용하세요.")
         root = self.settings.document_root.resolve()

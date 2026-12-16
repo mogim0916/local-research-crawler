@@ -296,6 +296,36 @@ class Archive:
         page["cached"] = True
         return page
 
+    def save_visual_pdf(self, capture: dict, *, fetched_at: float) -> None:
+        """Record a raw acquisition without creating or changing an extracted page."""
+        stamp = _archive_fetched_at(fetched_at)
+        payload = json.dumps(capture, ensure_ascii=False, allow_nan=False)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            url = capture["url"]
+            if connection.execute("SELECT 1 FROM archive_pages WHERE url=?", (url,)).fetchone():
+                raise ValueError("An archived extraction already exists for this URL.")
+            # Optional and append-only. Do not migrate existing installations on startup.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS archive_pdf_visual (
+                    url TEXT NOT NULL, fetched_at REAL NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (url, fetched_at))
+            """)
+            connection.execute("INSERT INTO archive_pdf_visual VALUES (?,?,?)", (url, stamp, payload))
+
+    def get_visual_pdf(self, url: str) -> dict | None:
+        """Only the latest raw-only acquisition is eligible, until a body exists."""
+        with self._connect() as connection:
+            if not connection.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_pdf_visual'").fetchone():
+                return None
+            row = connection.execute("""
+                SELECT payload FROM archive_pdf_visual WHERE url=?
+                AND NOT EXISTS (SELECT 1 FROM archive_pages WHERE url=?)
+                ORDER BY fetched_at DESC LIMIT 1
+            """, (url, url)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
     def save(self, page: dict, *, fetched_at: float | None = None,
              preserve_newer: bool = False,
              expected_previous_payload_sha256: str | None = None) -> bool:

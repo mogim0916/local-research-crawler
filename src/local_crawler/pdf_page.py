@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import datetime
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import subprocess
 import sys
 
 from . import _pdf_page_worker as worker
-from .documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, PDF_QUOTE_HOLD, parse_range
+from .documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, MAX_PDF_PAGES, PDF_QUOTE_HOLD, parse_range
 from .document_types import _PDF_HEADER
 from .visual_source import (
     SHA256_PATTERN, SourceImage, VisualUnavailable, _png_dimensions, _read_regular,
@@ -27,10 +28,12 @@ _HOLD = {"quote_eligible": False, "quote_omission_reason": PDF_QUOTE_HOLD,
          "visual_content_verified": False}
 
 
-def _capture(page, originals, max_bytes, *, key, capture_sha256=None, acquisition_sha256=None):
+def _capture(page, originals, max_bytes, *, key, capture_sha256=None, acquisition_sha256=None, raw_only=False):
     if not page:
         raise VisualUnavailable("capture_not_found")
-    if page.get("engine") != "pypdf":
+    if not isinstance(page, dict):
+        raise VisualUnavailable("unverified_capture")
+    if not raw_only and page.get("engine") != "pypdf":
         raise VisualUnavailable("unsupported_source_format")
     if key != page.get("url"):
         raise VisualUnavailable("unverified_capture")
@@ -69,9 +72,18 @@ def _capture(page, originals, max_bytes, *, key, capture_sha256=None, acquisitio
         raise VisualUnavailable("unverified_capture")
     if acquisition_sha256 is not None and acquisition[1] != acquisition_sha256:
         raise VisualUnavailable("acquisition_sha256_mismatch")
+    if raw_only and acquisition_sha256 is not None and page.get("acquisition_sha256") != acquisition[1]:
+        raise VisualUnavailable("unverified_capture")
     parent = {"requested_url": key, "final_url": final, "captured_at": page["fetched_at"],
               "raw_sha256": digest, "acquisition_sha256": acquisition[1]}
     return raw, parent, count
+
+
+def _hint(parent, first):
+    arguments = {"url": parent["requested_url"], "capture_sha256": parent["raw_sha256"],
+                 "acquisition_sha256": parent["acquisition_sha256"], "page_number": first}
+    return {"visual_status": "visual_unread",
+            "read_pdf_page_hint": {"tool": "read_pdf_page", "arguments": arguments}}
 
 
 def pdf_page_view(page, originals, max_bytes, pages=None):
@@ -80,14 +92,62 @@ def pdf_page_view(page, originals, max_bytes, pages=None):
         url = public_archive_url(page.get("url"))
         _, parent, count = _capture(page, originals, max_bytes, key=url)
         first, *_ = parse_range(pages or "1", count)
-        arguments = {"url": url, "capture_sha256": parent["raw_sha256"],
-                     "acquisition_sha256": parent["acquisition_sha256"], "page_number": first}
-        return {"visual_status": "visual_unread",
-                "read_pdf_page_hint": {"tool": "read_pdf_page", "arguments": arguments}}
+        return _hint(parent, first)
     except VisualUnavailable as exc:
         return {"visual_status": "visual_unavailable", "visual_reason": str(exc)}
     except _READ_ERRORS:
         return {"visual_status": "visual_unavailable", "visual_reason": "raw_or_manifest_unavailable"}
+
+
+def visual_only_response(archive, originals, max_bytes, key, page, pages, *, response=None):
+    """Retain the exact download or use the current extraction's verified original."""
+    if key != public_archive_url(page.get("url")):
+        raise VisualUnavailable("unverified_capture")
+    public_archive_url(page.get("final_url"))
+    count = page["page_count"]
+    if type(count) is not int or not 1 <= count <= MAX_DOCUMENT_PAGES:
+        raise VisualUnavailable("pdf_page_count_limit")
+    first, _, window, clipped = parse_range(pages or f"1-{min(count, MAX_PDF_PAGES)}", count)
+    fresh = response is not None
+    try:
+        if fresh:
+            if (not originals.enabled or response.status_code != 200
+                    or not _PDF_HEADER.match(response.content[:1024])
+                    or response.content_type.partition(";")[0].strip().lower() not in _PDF_TYPES
+                    or any(k.lower() == "content-type" and v != response.content_type
+                           for k, v in (response.headers or {}).items())):
+                raise VisualUnavailable("unverified_capture")
+            if len(response.content) > min(max_bytes, MAX_INPUT_BYTES):
+                raise VisualUnavailable("pdf_input_byte_limit")
+            if archive.get_stored(key, 10**12):
+                raise VisualUnavailable("existing_archive_extraction")
+            stamp = datetime.fromisoformat(page["fetched_at"]).timestamp()
+            page["page_window"] = window
+            page["raw_sha256"] = sha256(response.content).hexdigest()
+            page["original"] = originals.save(response.content, ".pdf", url=key, final_url=page["final_url"],
+                                              mime=response.content_type, fetched_at=stamp, headers=response.headers)
+        _, parent, _ = _capture(page, originals, max_bytes, key=key, raw_only=fresh)
+        if fresh:
+            page["acquisition_sha256"] = parent["acquisition_sha256"]
+            archive.save_visual_pdf(page, fetched_at=stamp)
+            current = archive.get_visual_pdf(key)
+        else:
+            current = archive.get_stored(key, 10**12)
+        if not current or any(current.get(k) != page.get(k) for k in (
+                "url", "final_url", "fetched_at", "original", "page_count", "engine", "raw_sha256", "acquisition_sha256")):
+            raise VisualUnavailable("capture_changed")
+    except (OSError, sqlite3.Error):
+        raise VisualUnavailable("raw_or_manifest_unavailable") from None
+    warnings = ["No text was extracted on the selected pages. No OCR was performed. Check the rendered original."]
+    if clipped:
+        warnings.append("Requested last page exceeds page_count and was clipped.")
+    original = {field: page["original"][field] for field in ("sha256", "size", "ext", "stored")}
+    return {**_HOLD, **_hint(parent, first), "status": "visual_only", "extraction_status": "pdf_no_extracted_text",
+            "full_text": False, "quality": {"body_usable": False, "text_page_count": 0},
+            "source_text_verified": False, "ocr_performed": False, "warnings": warnings,
+            "url": key, "final_url": page["final_url"], "fetched_at": page["fetched_at"], "cached": not fresh,
+            "original": original, "raw_sha256": parent["raw_sha256"], "page_count": count,
+            "page_window": window}
 
 
 def _command():
@@ -170,8 +230,11 @@ async def read_pdf_page(archive, originals, max_bytes, url, capture_sha256, acqu
 
         def current():
             page = archive.get_stored(key, 10**12)
+            raw_only = page is None
+            if raw_only:
+                page = archive.get_visual_pdf(key)
             return _capture(page, originals, max_bytes, key=key, capture_sha256=capture_sha256,
-                            acquisition_sha256=acquisition_sha256)
+                            acquisition_sha256=acquisition_sha256, raw_only=raw_only)
 
         raw, parent, count = await asyncio.to_thread(current)
         if page_number > count:

@@ -62,7 +62,7 @@ def _original(name, details):
 
 
 def _report(value):
-    if not isinstance(value, dict) or set(value) not in (
+    if not isinstance(value, dict) or set(value) - {"archive_pdf_visual"} not in (
             {"archive_pages", "archive_fts"},
             {"archive_pages", "archive_fts", "news_items", "news_state", "news_checks", "sqlite_sequence"}):
         _fail()
