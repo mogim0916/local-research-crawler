@@ -40,6 +40,8 @@ def _section_kind(row, page):
     # lexical overlap. Records are also distinct from authored body text.
     if kind in {"metadata_observation", "structured_record"}:
         return kind
+    if row.get("quote_omission_reason") == "incomplete_sentence":
+        return "weak_sections"
     alignment = row.get("intent_alignment", {})
     document = page.get("intent_alignment", {})
     if (kind in {"source_passages", "limited_text"}
@@ -96,6 +98,13 @@ def _next_step(result, diagnostics, handoff):
         return "read_archive", (
             "read the omitted passage once with read_archive at continue.url and continue.offset "
             "using continue_content_sha256 as expected_content_sha256.")
+    for index, row in enumerate(result["sections"]):
+        if row.get("sentence_char_range") and row.get("read_archive_hint"):
+            start, end = row["sentence_char_range"]
+            return "read_archive", (
+                "check the whole sentence with read_archive using url and expected_content_sha256 "
+                f"from sections[{index}].read_archive_hint, offset={start} and max_chars={min(40000, end - start)}. "
+                "Keep the hash and follow next_offset until sentence_char_range is covered.")
     for field in ("sections", "unverified_excerpts"):
         for index, row in enumerate(result.get(field, ())):
             if (row.get("continue") or {}).get("reader") == "read_archive":
@@ -129,6 +138,8 @@ def update_action(result):
         notices.append("PDF quotes require checking the rendered original.")
     if HTML_ENCODING_HOLD in result["warnings"]:
         notices.append("Withhold quotes with uncertain decoding.")
+    if any(row.get("quote_omission_reason") == "incomplete_sentence" for row in result["sections"]):
+        notices.append("Do not draw conclusions from an incomplete sentence.")
     if counts["weak_sections"] or counts["unverified_excerpts"]:
         notices.append("Treat weak sections and unverified excerpts as leads only.")
     if "navigation_only" in handoff.get("reasons", ()):

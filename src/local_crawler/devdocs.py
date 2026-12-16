@@ -553,23 +553,7 @@ def _blocks(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return blocks
 
 
-def _leading_paragraph_span(text: str, section: Section, maximum: int) -> tuple[int, int]:
-    if section.end - section.start <= maximum:
-        return section.start, section.end
-    blocks = _blocks(text, section.start, section.end)
-    if blocks and blocks[0][1] - section.start <= maximum:
-        start = section.start
-        end = blocks[0][1]
-        for _, right in blocks[1:]:
-            if right - start <= maximum:
-                end = right
-            else:
-                break
-        return start, end
-    return section.start, min(section.end, section.start + maximum)
-
-
-_SENTENCE_END = re.compile(r"[.!?。！？](?:[”’\"']?)(?:[ \t]+|\n+)(?=\S)")
+_SENTENCE_END = re.compile(r"[.!?。！？](?:[”’\"']?)[ \t\r\n]+(?=\S)")
 _SCOPE_BOUNDARY = re.compile(r"[.!?。！？,;，；][”’\"']?[ \t]+|\r?\n+")
 _LOCAL_TITLE = re.compile(r"^ {0,3}(?:\*\*(?P<bold>[^*\n]{3,140})\*\*[ \t]*$|"
                           r"\[(?P<link>[^\]\n]{3,140})\]\([^\n]*\)[ \t]*$)")
@@ -754,6 +738,13 @@ def _window_atoms(text, left, right, maximum):
         if _protected_blocks(body)[0] or "|" in body:
             yield start, end
             continue
+        # A heading need not have an intervening blank line. Treat it as a
+        # separate atom, so a complete following sentence can still fit.
+        heading = _HEADING_ONLY.match(body) if "\n" in body else None
+        if heading and heading.end() < len(body):
+            yield start, start + heading.end()
+            start += heading.end()
+            body = text[start:end]
         cursor = start
         for marker in _SENTENCE_END.finditer(body):
             boundary = start + marker.end()
@@ -762,30 +753,128 @@ def _window_atoms(text, left, right, maximum):
         yield cursor, end
 
 
-def _source_windows(text, left, right, maximum, terms, auxiliary, plan, references=()):
+def _inside_value(text, at):
+    """Avoid cutting a signed decimal, a combining mark, or a decomposed Hangul syllable."""
+    if not 0 < at < len(text):
+        return False
+    prev, char = text[at - 1], text[at]
+    if unicodedata.combining(char) or "\u1161" <= char <= "\u1175" or "\u11a8" <= char <= "\u11c2":
+        return True
+    if char.isdecimal():
+        return prev.isdecimal() or prev in "−+-,."
+    return prev.isdecimal() and (char in "%‰" or (
+        char in ",." and at + 1 < len(text) and text[at + 1].isdecimal()))
+
+
+def _word_start(text, left, match):
+    """Avoid opening on a fraction of a value, without losing the match."""
+    if left and not text[left - 1].isspace():
+        gap = re.search(r"\s+", text[left:match])
+        if gap:
+            return left + gap.end()
+        while left < match and _inside_value(text, left):
+            left += 1
+    return left
+
+
+def _match_window(body, found, maximum):
+    left = _word_start(body, max(0, found - maximum // 4), found)
+    right = min(left + maximum, len(body))
+    # If a later value would be split, leave the whole word to the next read.
+    if right < len(body) and not body[right].isspace() and not body[right - 1].isspace():
+        right = next((i for i in range(right - 1, max(found, right - maximum // 4), -1)
+                      if body[i].isspace()), right)
+        boundary = right
+        while boundary > found and _inside_value(body, boundary):
+            boundary -= 1
+        if boundary > found:
+            right = boundary
+    return left, right
+
+
+def _sentence_windows(body, maximum, terms, auxiliary, plan, expired):
+    """Try the conclusion first, then the early match if the tail lost terms."""
+    found = _term_position(body, terms, auxiliary, plan=plan)
+    if found is None or expired and expired():
+        return
+    tail = len(body) - maximum
+    # An early mention need not be the only one. Keep the usual term ranking
+    # if the ending has fewer matches. Never stitch two fragments together.
+    later = found - tail if found >= tail else _term_position(body[tail:], terms, auxiliary, plan=plan)
+    if later is not None:
+        left = _word_start(body, tail, tail + later)
+        if not _inside_value(body, left):
+            yield left, len(body)
+            if found >= tail:
+                return
+    yield _match_window(body, found, maximum)
+
+
+def _leading_paragraph_span(text, start, end, maximum, clipped, *, focus=None):
+    """Fallback for semantic matches, subject to the same boundaries as lexical hits."""
+    atoms = _window_atoms(text, start, end, maximum)
+    for left, right in atoms:
+        if focus is not None and right <= focus:
+            continue
+        if right - left > maximum:
+            body = text[left:right]
+            if "|" in body or _protected_blocks(body)[0] or _HEADING_ONLY.fullmatch(body):
+                return None
+            body = body.rstrip()
+            if len(body) <= maximum:
+                return (left, left + len(body)) if body else None
+            a, b = _match_window(body, focus - left if focus is not None else 0, maximum)
+            span = left + a, left + b
+            if clipped is not None:
+                clipped[span] = (left, left + len(body))
+            return span
+        for _, next_end in atoms:
+            if next_end - left > maximum:
+                break
+            right = next_end
+        return left, right
+    return None
+
+
+def _source_windows(text, left, right, maximum, terms, auxiliary, plan, references=(), *,
+                    clipped=None, expired=None):
     """Enumerate adjacent windows over paragraph/sentence boundaries."""
     atoms = list(_window_atoms(text, left, right, maximum))
     last = 0
     for index, (start, end) in enumerate(atoms):
         if end - start > maximum:
+            if expired and expired():
+                return
             body = text[start:end]
             if _protected_blocks(body)[0] or "|" in body:
                 continue
+            # Whitespace after a sentence is expendable. Its last word is not.
+            start += len(body) - len(body.lstrip())
+            body = body.strip()
+            end = start + len(body)
+            if len(body) <= maximum:
+                if body:
+                    yield start, end
+                continue
             # Prefer an entire authored reference to the incidental version
             # strings in the Markdown destinations of neighboring links.
-            folded = body.casefold() if references else ""
-            found = next((position for term in references
-                          if (position := folded.find("[`" + term.casefold() + "`]")) >= 0), None)
-            if found is None:
-                found = _term_position(body, terms, auxiliary, plan=plan)
-            if found is not None:
-                window_start = start + max(0, found - maximum // 4)
-                yield window_start, min(end, window_start + maximum)
-                if references:
-                    window_start = max(0, end - start - maximum)
+            if references and "[`" in body:
+                folded = body.casefold()
+                found = next((position for term in references
+                              if (position := folded.find("[`" + term.casefold() + "`]")) >= 0), None)
+                if found is not None:
+                    window_start = start + max(0, found - maximum // 4)
+                    yield window_start, min(end, window_start + maximum)
+                    tail = len(body) - maximum
                     destination = next((mark for mark in _LINK_DESTINATION.finditer(body)
-                                        if mark.start() <= window_start < mark.end()), None)
-                    yield start + (destination.end() if destination else window_start), end
+                                        if mark.start() <= tail < mark.end()), None)
+                    yield start + (destination.end() if destination else tail), end
+                    continue
+            for a, b in _sentence_windows(body, maximum, terms, auxiliary, plan, expired):
+                span = (start + a, start + b)
+                if clipped is not None:
+                    clipped[span] = (start, end)
+                yield span
             continue
         last = max(last, index)
         while last + 1 < len(atoms) and atoms[last + 1][1] - start <= maximum:
@@ -794,7 +883,7 @@ def _source_windows(text, left, right, maximum, terms, auxiliary, plan, referenc
 
 
 def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxiliary, maximum, expired, references,
-                   roles=None):
+                   roles=None, *, clipped=None):
     ranges = sorted(ranges)
     version = _VERSION_PATH.search(urlsplit(page.get("final_url") or page["url"]).path)
     url_scope = {}
@@ -821,7 +910,8 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
             if (not original.code_count and not original.table_count
                     and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
                 begin = prose_start(markdown, left, right, plan)
-            for start, end in _source_windows(markdown, begin, right, maximum, terms, auxiliary, plan, references):
+            for start, end in _source_windows(markdown, begin, right, maximum, terms, auxiliary, plan, references,
+                                              clipped=clipped, expired=expired):
                 if expired():
                     return
                 if any(a < end and b > start for a, b in ranges):
@@ -841,9 +931,12 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
                 topic = match - known_terms
                 link_support = sum(href in text for href in references.values())
                 track_support = len(_TRACK_TIME.findall(text)) if "record_format" in requested else 0
+                # Preserve source order between sentences. Within one oversized
+                # sentence an equally relevant ending is offered first.
+                origin = clipped.get((start, end), (start, end))[0] if clipped else start
                 rank = (link_support, -start if link_support else 0, track_support,
                         sum(min(len(term), 16) for term in topic), len(topic),
-                        len(match), -start)
+                        len(match), -origin)
                 candidates[(start, end)] = rank
             if not candidates:
                 continue
@@ -1350,7 +1443,7 @@ def _expanded_excerpt(span, blocks, maximum):
 
 
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
-             allow_unmatched: bool = False, excluded_ranges=None):
+             allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in all_excluded if a < section.end and b > section.start]
@@ -1360,6 +1453,8 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
     def choose(spans, blocks=()):
         winner, score = None, 0
         for span in spans:
+            if expired and expired():
+                return None
             if not span:
                 continue
             if isinstance(span, _HeadingFallback):
@@ -1407,37 +1502,40 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
             clean.append((cursor, section.end))
         spans = []
         for left, right in clean:
+            if expired and expired():
+                return None
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
             span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan,
-                            allow_unmatched=allow_unmatched, excluded_ranges=())
+                            allow_unmatched=allow_unmatched, excluded_ranges=(), clipped=clipped, expired=expired)
             spans.append(span)
         best_span = choose(spans)
         if best_span is not None or not allow_unmatched or not clean:
             return best_span
-        first_left, first_right = clean[0]
-        return _leading_paragraph_span(
-            text, Section(first_left, first_right, section.heading_path, text[first_left:first_right], 0, 0), maximum
-        )
+        return _leading_paragraph_span(text, *clean[0], maximum, clipped)
     blocks = pipe_atoms(text, _blocks(text, section.start, section.end), section.end)
     eligible = (span for span in blocks if span[1] - span[0] <= maximum)
     # Short blocks precede equally good sentence windows, in source order.
     long_windows = (
         span for left, right in blocks if right - left > maximum
-        for span in _source_windows(text, left, right, maximum, terms, auxiliary, plan)
+        for span in _source_windows(text, left, right, maximum, terms, auxiliary, plan,
+                                    clipped=clipped, expired=expired)
     )
     winner = choose(chain(eligible, long_windows), blocks)
     if winner is None:
+        if expired and expired():
+            return None
         # Ordinary long prose may be clipped. Fences and tables remain indivisible.
         for left, right in blocks:
+            if expired and expired():
+                return None
             body = text[left:right]
-            if _protected_blocks(body)[0] or any("|" in line for line in body.splitlines()):
+            if _protected_blocks(body)[0] or "|" in body:
                 continue
             found = _term_position(body, terms, auxiliary, plan=plan)
             if found is not None:
-                left += max(0, found - maximum // 4)
-                return left, min(right, left + maximum)
+                return _leading_paragraph_span(text, left, right, maximum, clipped, focus=left + found)
         if allow_unmatched:
-            return _leading_paragraph_span(text, section, maximum)
+            return _leading_paragraph_span(text, section.start, section.end, maximum, clipped)
         return None
     return winner
 
@@ -2201,6 +2299,7 @@ class DevDocs:
         exclusion_ranges = {}
         scoped_ranges = {}
         managed_tables = {}
+        clipped_sentences = {}
         suppressed = set()
 
         def selection_ranges(markdown):
@@ -2274,7 +2373,8 @@ class DevDocs:
             if scope:
                 rows = _scope_windows(markdown, rows, [*selection_ranges(markdown), *table_ranges], scope, page,
                                       plan, relevant_terms, auxiliary, max_chars_per_section, expired,
-                                      document_context[page["url"]].get("inline_api_references", {}), roles)
+                                      document_context[page["url"]].get("inline_api_references", {}), roles,
+                                      clipped=clipped_sentences.setdefault(page["url"], {}))
                 rows, table_rows = chain(table_rows, rows), ()
                 if (enforce_alignment and verified_pool
                         and document_context[page["url"]].get("support_level") == "weak_unverified"):
@@ -2386,9 +2486,13 @@ class DevDocs:
             if page["url"] in managed_tables:
                 ranges = [*ranges, *managed_tables[page["url"]]]
             scoped_excerpt = isinstance(section, _ScopedSection)
+            clipped = clipped_sentences.get(page["url"], {})
             span = (section.start, section.end) if scoped_excerpt else _excerpt(
                 markdown, section, excerpt_terms, max_chars_per_section, auxiliary,
-                plan=plan, allow_unmatched=is_decision_rescued, excluded_ranges=ranges)
+                plan=plan, allow_unmatched=is_decision_rescued, excluded_ranges=ranges,
+                clipped=clipped, expired=expired if deadline is not None else None)
+            if "total_timeout" in warnings:
+                break
             archive_offsets = not page.get("quality", {}).get("cache_source_revalidation")
             if span is None:
                 warnings.append("oversized_protected_block")
@@ -2486,7 +2590,9 @@ class DevDocs:
                     "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction"),
                 "anchor": {"verified": bool(anchor), "id": anchor}, **meta, **scope_data,
                 **({"inline_api_references": references} if references else {}),
-                **({"table_evidence": section.table_evidence} if table_row else {})})
+                **({"table_evidence": section.table_evidence} if table_row else {}),
+                **({"quote_eligible": False, "quote_omission_reason": "incomplete_sentence",
+                    "sentence_char_range": list(clipped[span])} if not table_row and span in clipped else {})})
             if not fallback:
                 seen_section_urls.add(page["url"])
         # Recovered passages must not change the priority of successful ones.
