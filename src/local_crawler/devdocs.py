@@ -581,6 +581,76 @@ _SCOPED_NONBODY = re.compile(
 )
 
 
+def _repeated_heading_starts(markdown, rows, maximum, expired):
+    """Find the adjacent ancestor that distinguishes a repeated heading path.
+
+    Work backward through heading-only rows, at most five ancestors per child.
+    A sibling, prose, a link or an excluded region ends the contiguous prefix.
+    This is presentation context only. It cannot supply a missing body match.
+    """
+    if "<" in markdown and re.search(r"<[A-Za-z!/?]", markdown):
+        return {}
+    owners, repeated, prefixes = {}, set(), []
+    for index, child in enumerate(rows):
+        if expired():
+            return {}
+        path = child.heading_path
+        if len(path) < 2 or child.code_count or child.table_count or len(path[-1]) > maximum:
+            continue
+        suffix = (unicodedata.normalize("NFC", path[-1]),)
+        for depth in range(1, min(index + 1, len(path))):
+            # Even if this branch has intervening prose, another branch with
+            # the same heading may have room for its own direct parent.
+            if len(path[-depth - 1]) > maximum:
+                break
+            label = unicodedata.normalize("NFC", path[-depth - 1])
+            if owners.setdefault(suffix, label) != label:
+                repeated.add(suffix)
+            parent = rows[index - depth]
+            if (parent.heading_path != path[:-depth] or child.start - parent.start >= maximum
+                    or not _HEADING_ONLY.fullmatch(markdown, parent.start, parent.end)
+                    or parent.index_text != markdown[parent.start:parent.end]
+                    or re.search(r"[\[\]<>|\x60]|https?://", parent.index_text)):
+                break
+            prefixes.append((suffix, child.start, parent.start))
+            suffix = (label, *suffix)
+    starts = {}
+    for suffix, child, parent in prefixes:
+        if expired():
+            return {}
+        if suffix in repeated:
+            starts[child] = parent
+    return starts
+
+
+def _opposed_parent(path, alternatives, plan, view, prefix):
+    """Apply an established sibling distinction to the child below that label."""
+    from .query_intent import _comparison_query, _LABEL_MARKER, _normalized, _right_bounded_match
+
+    if prefix and plan.exclude_terms and not _comparison_query(plan):
+        label = PreparedText(prefix, markdown=True).literal_view.positive
+        if any(_right_bounded_match(label, term, plan) for term in plan.exclude_terms):
+            return True
+    if not alternatives:
+        return False
+    for heading in path[:-1]:
+        target = alternatives.get(_normalized(heading))
+        # A posting date or a symbol in prose cannot relabel an edition.
+        # For ordinary noun phrases retain explicit discussion of the target.
+        if target and (_LABEL_MARKER.search(target) or not _right_bounded_match(view.positive, target, plan)):
+            return True
+    return False
+
+
+def _prefix_fits(prefix, section, requested):
+    """Do not add back an outer year or role superseded by a nearer label."""
+    if not requested:
+        return True
+    observed = _scope_observations(prefix, requested, 0, "heading")
+    return all(values and values.keys() == {item["value"] for item in section.scope if item["kind"] == kind}
+               for kind, values in observed.items())
+
+
 def _scope_observations(label, requested, offset, source):
     observations = {}
     if source in {"heading", "local_title"} or source.startswith("table_"):
@@ -1403,6 +1473,12 @@ class _HeadingFallback(NamedTuple):
     end: int
 
 
+class _ClippedHeadingFallback(_HeadingFallback):
+    """An incomplete tie can offer a reread, never an independent quotation."""
+
+    __slots__ = ()
+
+
 _DISCLAIMED_TOPIC = re.compile(
     r"(?:관한|대한|다룬|다루는|소개하는|설명하는|관련(?:된|한)?)\s*(?:보도\s*)?"
     r"(?:글|자료|문서|안내문?|주제|내용|페이지|소식|기사|보고서|공지|게시물)[이가은는도]?\s*아(?:니|닌|닙|님)"
@@ -1451,11 +1527,14 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
         return section.start, section.end
 
     def choose(spans, blocks=()):
-        winner, score = None, 0
+        winner, score, winner_terms, held = None, 0, set(), None
         for span in spans:
             if expired and expired():
                 return None
             if not span:
+                continue
+            if isinstance(span, _ClippedHeadingFallback):
+                held = held or span
                 continue
             if isinstance(span, _HeadingFallback):
                 return span
@@ -1468,23 +1547,41 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                         or _HEADING_ONLY.fullmatch(body) or _LOCAL_TITLE.fullmatch(body.strip())):
                     continue
                 body = mask_examples(body)
-            hits = len(terms.intersection(_matching_tokens(body, terms, auxiliary, plan=plan)[0]))
-            if fallback and hits == score:
+            matches = terms.intersection(_matching_tokens(body, terms, auxiliary, plan=plan)[0])
+            hits = len(matches)
+            # A question may contain terms absent from the source language.
+            # A clipped sentence that independently repeats the heading's
+            # subject can still lead back to the whole sentence. Never let
+            # this tie displace an ordinary passage or a stronger match.
+            reread = (not fallback and not held and hits >= 2 and matches == winner_terms
+                      and plan is not None and clipped and span in clipped and section.heading_path
+                      and _HEADING_ONLY.fullmatch(text, *winner))
+            if reread:
+                from .query_intent import _near
+                body = mask_examples(body)
+                if _SCOPE_NOISE.match(body.lstrip()) or not _near(
+                        positive_index_text(body, plan), matches, plan, normalized=True):
+                    continue
+            if (fallback or reread) and hits == score:
                 if plan and plan.must_include:
                     from .query_intent import _must_match_term, _required_evidence
                     view = PreparedText(body, markdown=True).literal_view
                     if not all(_required_evidence(view, _must_match_term(t), plan) for t in plan.must_include):
                         continue
-                return _HeadingFallback(*_expanded_excerpt(span, blocks, maximum))
+                if fallback:
+                    return _HeadingFallback(*_expanded_excerpt(span, blocks, maximum))
+                held = _ClippedHeadingFallback(*span)
             if hits > score:
-                winner, score = span, hits
+                winner, score, winner_terms, held = span, hits, matches, None
                 if score == len(terms):
                     winner = _expanded_excerpt(winner, blocks, maximum)
                     if not section.heading_path or not _HEADING_ONLY.fullmatch(text, *winner):
                         return winner
         if winner and score < len(terms):
-            return _expanded_excerpt(winner, blocks, maximum)
-        return winner
+            winner = _expanded_excerpt(winner, blocks, maximum)
+            if held and _HEADING_ONLY.fullmatch(text, *winner):
+                return held
+        return winner or held
 
     if exclusions:
         protected, _, _ = _protected_blocks(text[section.start:section.end])
@@ -2300,6 +2397,7 @@ class DevDocs:
         scoped_ranges = {}
         managed_tables = {}
         clipped_sentences = {}
+        heading_starts = {}
         suppressed = set()
 
         def selection_ranges(markdown):
@@ -2331,6 +2429,12 @@ class DevDocs:
             else:
                 self._indexes.move_to_end(key)
             rows, excluded = indexed[:2]
+            if (len(rows) >= 4
+                    and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+                heading_starts[page["url"]] = _repeated_heading_starts(
+                    markdown, rows, max_chars_per_section, expired)
+                if "total_timeout" in warnings:
+                    break
             roles = {}
             # If these exact siblings are already disambiguated, let the
             # passage matcher retain explicit discussion under either heading.
@@ -2400,6 +2504,11 @@ class DevDocs:
                         row = _ProseSection(begin, row.end, row.heading_path, content, 0, 0,
                                             (row.start, row.end))
                 view = PreparedText(row.index_text, markdown=True)
+                if (enforce_alignment and len(row.heading_path) > 1 and not row.code_count
+                        and not row.table_count and (alternatives or plan.exclude_terms)):
+                    parent = heading_starts.get(page["url"], {}).get(row.start, row.start)
+                    if _opposed_parent(row.heading_path, alternatives, plan, view, markdown[parent:row.start]):
+                        continue
                 counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan, view=view)))
                 tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view)
                 for unsupported in terms - tokens:
@@ -2529,11 +2638,22 @@ class DevDocs:
                 document_context[page["url"]], token_count=token_count,
                 protected=bool(codes or tables))
             # Be conservative with labels, isolated terms and disclaimed topics.
-            if fallback and (excerpt_alignment["level"] != "strong" or codes or tables
-                             or token_count <= len(excerpt_terms)
-                             or (len(excerpt_terms) > 1 and excerpt_alignment["score_bonus"] <= 0)
-                             or not _independent_prose(text, plan)):
+            reread = isinstance(span, _ClippedHeadingFallback)
+            if reread and (span not in clipped or not excerpt_alignment["eligible"]
+                           or excerpt_alignment["weak_short_terms"] or excerpt_alignment["denied_only_terms"]
+                           or document_context[page["url"]].get("support_level") not in {"strong", "moderate"}):
                 continue
+            if fallback:
+                # An exclusion may be just beyond the cut. Check the actual
+                # sentence before telling the caller to reopen that range.
+                source = markdown[slice(*clipped[span])] if reread else text
+                if ((not reread and excerpt_alignment["level"] != "strong") or codes or tables
+                        or token_count <= len(excerpt_terms)
+                        or (len(excerpt_terms) > 1 and excerpt_alignment["score_bonus"] <= 0)
+                        or not _independent_prose(source, plan)):
+                    continue
+                if expired():
+                    break
             if is_decision_rescued:
                 if enforce_alignment and not excerpt_alignment["eligible"] and (
                     excerpt_alignment["matched_terms"] or excerpt_alignment["denied_only_terms"]
@@ -2548,6 +2668,14 @@ class DevDocs:
                 if not terms.intersection(_matching_tokens(checked_text,
                                                            terms, auxiliary, plan=plan)[0]):
                     continue
+            scope_start, scope_end = getattr(section, "parent_range", (section.start, section.end))
+            parent = heading_starts.get(page["url"], {}).get(start)
+            if (parent is not None and start == scope_start and end - parent <= max_chars_per_section
+                    and not (table_row or codes or tables or fallback or span in clipped)
+                    and not any(a < start and b > parent for a, b in ranges)
+                    and _prefix_fits(markdown[parent:start], section, page_scopes[page["url"]])):
+                start = scope_start = parent
+                text = evidence_text = markdown[start:end]
             meta = copy.deepcopy(page["devdocs"])
             anchors = meta.pop("anchors", {})
             meta.pop("attempted_urls", None)
@@ -2571,7 +2699,6 @@ class DevDocs:
             scope_data = {"scope_evidence": list(evidence),
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
                           } if scope else {}
-            scope_start, scope_end = getattr(section, "parent_range", (section.start, section.end))
             target = recovered if fallback else sections
             target.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],
