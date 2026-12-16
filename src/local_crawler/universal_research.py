@@ -651,8 +651,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
-        # These workers only analyze captured strings. They perform no network,
-        # archive writes or callbacks into service state. Cancellation does not
+        # These workers only analyze text or inspect stored acquisitions.
+        # They perform no network requests or archive writes. Cancellation does not
         # forcibly stop Python threads; section loops also check the deadline.
         async with asyncio.timeout(remaining):
             return await asyncio.to_thread(function, *args, **kwargs)
@@ -972,7 +972,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 failed.append({"url": row["url"], "status": "total_timeout", "stage": "read"})
 
     pages, loaded, rejected, alignments, unverified = [], [], [], [], []
-    link_sources = {}
+    link_sources, pdf_sources = {}, {}
     precomputed = {}
     doc_decisions = {}
     record_items = []
@@ -1117,6 +1117,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             )
             if page.get("page_window"):
                 projected["read_document_hint"]["pages"] = page["page_window"]
+            pdf_sources[(projected["url"], projected["content_sha256"], projected["raw_sha256"])] = page
         elif held:
             projected.update(
                 evidence_kind="limited_text", quote_eligible=False, section_omission_reason=HTML_ENCODING_HOLD,
@@ -1436,14 +1437,27 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         response["decision_api"] = trace.as_dict()
         response["limits"]["decision_section_filter_omitted_pages_count"] = len(decision_filtered_urls)
     # Freeze citations and handoff first. An optional lead must never displace evidence.
-    if not link_sources:
+    if not link_sources and not pdf_sources:
         return _bounded(response)
     seen = set(budget.responses) | {row["url"] for row in failed_urls}
     seen.update(row["url"] for row in candidates if row.get("read_attempted") or row.get("followup_blocked_reason"))
     seen.update(url for row in pages for url in (row["requested_url"], row["url"], row["final_url"]))
     result = _bounded(response)
     for row in result["pages"]:
-        source = link_sources.get((row["url"], row["content_sha256"], row["raw_sha256"]))
+        identity = (row["url"], row["content_sha256"], row["raw_sha256"])
+        if source := pdf_sources.get(identity):
+            view = {"visual_status": "visual_unavailable", "visual_reason": "capture_not_saved"}
+            if row["archive_saved"]:
+                try:
+                    view = await cpu(service._pdf_page_view, source, source.get("page_window"))
+                except TimeoutError:
+                    view["visual_reason"] = "total_timeout"
+            row.update(view)
+            if not _fits(result, _size(result)):
+                for key in view:
+                    row.pop(key, None)
+            continue
+        source = link_sources.get(identity)
         if not source:
             continue
         try:

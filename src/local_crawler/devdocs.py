@@ -163,6 +163,10 @@ def _metadata_projection(value, maximum=1200):
 def _bounded(result: dict) -> dict:
     """Bound whole records while retaining each section's exact page context."""
     while _size(result) > RESPONSE_BYTES:
+        # A visual follow-up must not displace the source or text reading hint.
+        if pdf := next((row for row in reversed(result.get("pages", [])) if row.get("read_pdf_page_hint")), None):
+            del pdf["read_pdf_page_hint"], pdf["visual_status"]
+            continue
         target = next((key for key in ("sites", "entries", "not_selected_candidates", "rejected_pages")
                        if result.get(key)), None)
         page_index = None
@@ -2061,13 +2065,15 @@ _ARCHIVE_NOT_LOADED = object()
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
-                 registry=None, save_original=None, document_semaphore=None, generic_link_depth=0):
+                 registry=None, save_original=None, document_semaphore=None, generic_link_depth=0,
+                 pdf_page_view=None):
         if type(generic_link_depth) is not int or generic_link_depth not in (0, 1):
             raise ValueError("generic_link_depth must be 0 or 1.")
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
         self.extract_html = extract_html
         self.max_download_bytes = max_download_bytes
         self.save_original = save_original
+        self.pdf_page_view = pdf_page_view
         self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
         self.generic_link_depth = generic_link_depth
         self.registry = registry if registry is not None else json.loads(_packaged_registry_text())["sites"]
@@ -2233,6 +2239,7 @@ class DevDocs:
             if target in attempts:
                 continue
             attempts.append(target)
+            obtained = None
             try:
                 response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
                 mime = response.content_type.split(";", 1)[0].strip().lower()
@@ -2260,6 +2267,10 @@ class DevDocs:
                     if self.save_original:
                         parameters = inspect.signature(self.save_original).parameters
                         options = {"requested_url": url} if "requested_url" in parameters else {}
+                        if "fetched_at" in parameters:
+                            # The immutable sidecar and the archived row identify one acquisition.
+                            obtained = _now()
+                            options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
                         page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
                     break
                 if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
@@ -2314,7 +2325,7 @@ class DevDocs:
                     raise
         if page is None or response is None:
             raise ValueError("unsupported representation")
-        obtained = _now()
+        obtained = obtained or _now()
         from .admissions import admissions_context
         context = admissions_context(page, response.url)
         if context is not None:
@@ -2813,6 +2824,9 @@ class DevDocs:
                                 page_rows[-1]["read_document_hint"]["pages"] = page["page_window"]
                             if PDF_QUOTE_HOLD not in warnings:
                                 warnings.append(PDF_QUOTE_HOLD)
+                            if self.pdf_page_view:
+                                page_rows[-1].update(await asyncio.to_thread(
+                                    self.pdf_page_view, page, page.get("page_window")))
                         elif encoding_held(page):
                             page_rows[-1].update(quote_eligible=False, section_omission_reason=HTML_ENCODING_HOLD)
                             if HTML_ENCODING_HOLD not in warnings:

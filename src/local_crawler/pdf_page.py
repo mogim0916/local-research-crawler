@@ -1,0 +1,195 @@
+"""Offline visual comparison of one page of a current public PDF acquisition."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+
+from . import _pdf_page_worker as worker
+from .documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, PDF_QUOTE_HOLD, parse_range
+from .document_types import _PDF_HEADER
+from .visual_source import (
+    SHA256_PATTERN, SourceImage, VisualUnavailable, _png_dimensions, _read_regular,
+    checked_image, public_archive_url, unavailable, verified_acquisition,
+)
+
+_PDF_TYPES = {"application/pdf", "application/x-pdf", "application/octet-stream", "binary/octet-stream"}
+_RENDER_TIMEOUT = 12
+_READ_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, sqlite3.Error)
+_HOLD = {"quote_eligible": False, "quote_omission_reason": PDF_QUOTE_HOLD,
+         "visual_content_verified": False}
+
+
+def _capture(page, originals, max_bytes, *, key, capture_sha256=None, acquisition_sha256=None):
+    if not page:
+        raise VisualUnavailable("capture_not_found")
+    if page.get("engine") != "pypdf":
+        raise VisualUnavailable("unsupported_source_format")
+    if key != page.get("url"):
+        raise VisualUnavailable("unverified_capture")
+    final = page.get("final_url")
+    public_archive_url(final)
+    ref = page.get("original")
+    if (not originals.enabled or not isinstance(ref, dict) or ref.get("stored") is not True
+            or ref.get("ext") != "pdf" or type(ref.get("size")) is not int or ref["size"] < 1
+            or not isinstance(ref.get("sha256"), str) or not re.fullmatch(SHA256_PATTERN, ref["sha256"])):
+        raise VisualUnavailable("raw_unavailable")
+    if ref["size"] > min(max_bytes, MAX_INPUT_BYTES):
+        raise VisualUnavailable("pdf_input_byte_limit")
+    digest = ref["sha256"]
+    if capture_sha256 is not None and digest != capture_sha256:
+        raise VisualUnavailable("capture_sha256_mismatch")
+    count = page.get("page_count")
+    if type(count) is not int or not 1 <= count <= MAX_DOCUMENT_PAGES:
+        raise VisualUnavailable("pdf_page_count_limit")
+    # A merged page window may retain a DevDocs profile from an earlier
+    # acquisition of identical bytes. Its timestamp cannot certify this row.
+    # Require the immutable sidecar for the current URLs and time below.
+    profile = page.get("devdocs", {})
+    if (not isinstance(profile, dict) or profile.get("raw_sha256", digest) != digest
+            or page.get("raw_sha256", digest) != digest):
+        raise VisualUnavailable("unverified_capture")
+    try:
+        raw = _read_regular(originals._path(digest, "pdf"), ref["size"])
+    except OSError:
+        raise VisualUnavailable("raw_unavailable") from None
+    if len(raw) != ref["size"] or sha256(raw).hexdigest() != digest:
+        raise VisualUnavailable("capture_integrity_failed")
+    if not _PDF_HEADER.match(raw[:1024]):
+        raise VisualUnavailable("unsupported_source_format")
+    acquisition = verified_acquisition(page, originals, "pdf", _PDF_TYPES)
+    if not acquisition:
+        raise VisualUnavailable("unverified_capture")
+    if acquisition_sha256 is not None and acquisition[1] != acquisition_sha256:
+        raise VisualUnavailable("acquisition_sha256_mismatch")
+    parent = {"requested_url": key, "final_url": final, "captured_at": page["fetched_at"],
+              "raw_sha256": digest, "acquisition_sha256": acquisition[1]}
+    return raw, parent, count
+
+
+def pdf_page_view(page, originals, max_bytes, pages=None):
+    """A hint verifies the stored capture only. No PDF engine runs until requested."""
+    try:
+        url = public_archive_url(page.get("url"))
+        _, parent, count = _capture(page, originals, max_bytes, key=url)
+        first, *_ = parse_range(pages or "1", count)
+        arguments = {"url": url, "capture_sha256": parent["raw_sha256"],
+                     "acquisition_sha256": parent["acquisition_sha256"], "page_number": first}
+        return {"visual_status": "visual_unread",
+                "read_pdf_page_hint": {"tool": "read_pdf_page", "arguments": arguments}}
+    except VisualUnavailable as exc:
+        return {"visual_status": "visual_unavailable", "visual_reason": str(exc)}
+    except _READ_ERRORS:
+        return {"visual_status": "visual_unavailable", "visual_reason": "raw_or_manifest_unavailable"}
+
+
+def _command():
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--pdf-page-worker"]
+    # Ignore user site, environment and working directory. Select exactly the
+    # package containing this service, including for a source checkout.
+    bootstrap = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                 "from local_crawler._pdf_page_worker import main; sys.exit(main())")
+    return [sys.executable, "-I", "-B", "-c", bootstrap, str(Path(__file__).resolve().parents[1])]
+
+
+async def _communicate(process, raw, number, count):
+    try:
+        with suppress(BrokenPipeError, ConnectionResetError):
+            process.stdin.write(worker.REQUEST.pack(number, count))
+            process.stdin.write(raw)
+            await process.stdin.drain()
+        process.stdin.close()
+        try:
+            await process.stdout.readexactly(worker.REPLY.size + worker.MAX_PNG_BYTES + 1)
+        except asyncio.IncompleteReadError as exc:
+            output = exc.partial
+        else:
+            raise VisualUnavailable("image_byte_limit")
+        status = await process.wait()
+        if status:
+            try:
+                reason = worker.Failure(status).name
+            except ValueError:  # Crash or an unrecognized exit status.
+                reason = "pdf_render_failed"
+            raise VisualUnavailable(reason)
+        return output
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            process.stdin.close()
+            # Drain after kill so a paused transport cannot block process.wait().
+            while await process.stdout.read(65536):
+                pass
+            await process.wait()
+
+
+async def _render(raw, number, count):
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
+    try:
+        async with asyncio.timeout(_RENDER_TIMEOUT):
+            process = await asyncio.create_subprocess_exec(
+                *_command(), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            output = await _communicate(process, raw, number, count)
+    except TimeoutError:
+        raise VisualUnavailable("pdf_render_timeout") from None
+    except (OSError, NotImplementedError):
+        raise VisualUnavailable("renderer_unavailable") from None
+    if len(output) < worker.REPLY.size:
+        raise VisualUnavailable("pdf_render_failed")
+    rendered, observed_count, reduced = worker.REPLY.unpack_from(output)
+    if (rendered, observed_count) != (number, count) or reduced not in (0, 1):
+        raise VisualUnavailable("pdf_render_failed")
+    png = output[worker.REPLY.size:]
+    width, height = _png_dimensions(png)
+    if max(width, height) > worker.MAX_EDGE:
+        raise VisualUnavailable("image_pixel_limit")
+    return png, width, height, bool(reduced)
+
+
+async def read_pdf_page(archive, originals, max_bytes, url, capture_sha256, acquisition_sha256,
+                        page_number, *, pixels) -> SourceImage:
+    try:
+        key = public_archive_url(url)
+        for name, value in (("capture", capture_sha256), ("acquisition", acquisition_sha256)):
+            if not isinstance(value, str) or not re.fullmatch(SHA256_PATTERN, value):
+                raise VisualUnavailable(f"invalid_{name}_sha256")
+        if type(page_number) is not int or not 1 <= page_number <= MAX_DOCUMENT_PAGES:
+            raise VisualUnavailable("invalid_page_number")
+
+        def current():
+            page = archive.get_stored(key, 10**12)
+            return _capture(page, originals, max_bytes, key=key, capture_sha256=capture_sha256,
+                            acquisition_sha256=acquisition_sha256)
+
+        raw, parent, count = await asyncio.to_thread(current)
+        if page_number > count:
+            raise VisualUnavailable("page_out_of_range")
+        png, width, height, reduced = await _render(raw, page_number, count)
+        # Do not deliver stale pixels if a refresh or raw replacement raced the worker.
+        _, latest, latest_count = await asyncio.to_thread(current)
+        if latest != parent or latest_count != count:
+            raise VisualUnavailable("capture_changed")
+        metadata = {**_HOLD, "parent": parent, "page_number": page_number, "page_count": count,
+                    "renderer": "pdfium", "mime_type": "image/png", "image_bytes": len(png),
+                    "image_sha256": sha256(png).hexdigest(), "width": width, "height": height,
+                    "reduced_to_fit_bytes": reduced, "source_text_verified": False,
+                    "visual_status": "delivered_for_review", "pixel_delivery": "mcp_only",
+                    "pixels_delivered": True}
+        return checked_image(metadata, png, pixels=pixels)
+    except VisualUnavailable as exc:
+        reason = str(exc)
+    except _READ_ERRORS:
+        reason = "raw_or_manifest_unavailable"
+    return SourceImage({**unavailable(reason).metadata, **_HOLD})

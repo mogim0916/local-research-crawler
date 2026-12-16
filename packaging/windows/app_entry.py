@@ -50,6 +50,9 @@ def normal(argv):
 
 
 def main():
+    if sys.argv[1:] == ["--pdf-page-worker"]:
+        from local_crawler._pdf_page_worker import main as render_one
+        return render_one()
     if len(sys.argv) > 1 and sys.argv[1] == "self-test":
         for stream in ("stdout", "stderr"):
             if getattr(sys, stream) is None:

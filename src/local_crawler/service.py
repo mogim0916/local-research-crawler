@@ -108,7 +108,7 @@ def _range_arguments(pages=None, chapters=None):
             parse_range(value, 3000)
 
 
-def _document_response(page, *, pages=None, chapters=None):
+def _document_response(page, *, pages=None, chapters=None, pdf_view=None):
     """A window response excludes archive gap markers; archive text stays intact."""
     if pages is None and chapters is None:
         if (page.get("engine") == "pypdf" and page.get("page_count")
@@ -119,12 +119,16 @@ def _document_response(page, *, pages=None, chapters=None):
     if pages is None and chapters is None:
         result = _bounded_page(page)
         if is_pdf_extraction(page):
+            # Visual hints are computed from the current capture, never historical payloads.
+            result.pop("read_pdf_page_hint", None)
+            result.pop("visual_reason", None)
             result.update(extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False,
-                          quote_omission_reason=PDF_QUOTE_HOLD)
+                          quote_omission_reason=PDF_QUOTE_HOLD, **(pdf_view or {}))
         return result
     maximum = 40000
     while True:
-        result = project_archive_response(page, max_chars=maximum, pages=pages, chapters=chapters)
+        result = project_archive_response(page, max_chars=maximum, pages=pages, chapters=chapters,
+                                          pdf_view=pdf_view)
         result.update(cached=page.get("cached", False),
                       truncated=result.get("next_offset") is not None,
                       next_extraction_pages=page.get("next_pages"),
@@ -823,14 +827,14 @@ class CrawlerService:
                 page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
             max_download_bytes=settings.max_download_bytes,
             document_semaphore=self._document_sem,
-            save_original=self._save_devdocs_original)
+            save_original=self._save_devdocs_original, pdf_page_view=self._pdf_page_view)
         self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
         self.decision_reranker = DecisionReranker(settings, transport=decision_transport)
 
-    def _save_devdocs_original(self, response, suffix, requested_url=None):
+    def _save_devdocs_original(self, response, suffix, requested_url=None, fetched_at=None):
         return self.originals.save(
             response.content, suffix, url=requested_url or response.url, final_url=response.url,
-            mime=response.content_type, fetched_at=datetime.now(timezone.utc).timestamp(),
+            mime=response.content_type, fetched_at=fetched_at,
             headers=response.headers)
 
     def _save_capture(self, page, *, fetched_at):
@@ -1287,7 +1291,7 @@ class CrawlerService:
                 return await asyncio.to_thread(select_fields, page, fields, self.archive)
         if page.get("historical_source") == "archived_html_extraction":
             return page
-        result = _document_response(page, pages=pages)
+        result = await self._public_document_response(page, pages=pages)
         if include_source_images and page.get("embedded_image_count"):
             async with self._text_sem:
                 result.update(await asyncio.to_thread(self._scrape_image_inventory, page))
@@ -1314,6 +1318,7 @@ class CrawlerService:
         pages/chapters choose a window of at most 300 units. next_offset continues
         that selected text via read_archive with the same range; next_extraction_pages
         and next_extraction_chapters identify units not yet extracted.
+        For a saved public PDF, use read_pdf_page_hint.arguments for offline visual comparison.
         Scanned PDFs require OCR, which is not included in this Lite release.
         HWPX extracts text/tables with limited coverage; legacy HWP is unsupported.
         """
@@ -1321,7 +1326,7 @@ class CrawlerService:
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
             page = await self._scrape(url_or_path, "static", 24, document_only=True,
                                       pages=pages, chapters=chapters)
-            return _document_response(page, pages=pages, chapters=chapters)
+            return await self._public_document_response(page, pages=pages, chapters=chapters)
         if not self.allow_local_files:
             raise ValueError("HTTP에서는 로컬 파일 경로를 읽을 수 없습니다. 공개 문서 URL을 사용하세요.")
         root = self.settings.document_root.resolve()
@@ -1450,6 +1455,7 @@ class CrawlerService:
         repeating a call. To recheck saved text use the section's read_archive_hint unchanged,
         including expected_content_sha256. Use continue for additional text. Review saved images
         with read_source_image only when needed. Check the rendered PDF before quoting.
+        Use read_pdf_page_hint.arguments for one page of the saved original when available.
 
         Inspect discovery.attempts. Distinguish a completed empty search from discovery_failed
         and partial results. Respect caller_handoff.recovery and retry intervals. Refine long
@@ -1523,6 +1529,8 @@ class CrawlerService:
                 if row["url"] in projected_urls:
                     row["archive_saved"] = False
                     row.pop("read_archive_hint", None)
+                    if row.pop("read_pdf_page_hint", None):
+                        row.update(visual_status="visual_unavailable", visual_reason="capture_changed")
                     if row.get("continue"):
                         row["continue"] = None
         if continuation and continuation["url"] in projected_urls:
@@ -2040,7 +2048,7 @@ class CrawlerService:
                 warnings.append("Body evidence was assessed from the returned PDF window.")
                 if partial_pdf:
                     warnings.append("Document coverage is partial.")
-            return {"status": "read", "paper": paper, "document": _document_response(page, pages=pages),
+            return {"status": "read", "paper": paper, "document": await self._public_document_response(page, pages=pages),
                     "attempts": attempts, "resolution": resolved,
                     **({"coverage": page["coverage"]} if page.get("coverage") else {}),
                     "body_presence": body_presence, "body_evidence": verdict["evidence"],
@@ -2066,7 +2074,7 @@ class CrawlerService:
             warnings_extra.append("Official open-access sources: " + "; ".join(official_notes) + ".")
         if reviewable:
             chars, page, verdict, candidate = max(reviewable, key=lambda item: item[0])
-            return {"status": "needs_review", "paper": candidate.get("paper"), "document": _document_response(page, pages=pages),
+            return {"status": "needs_review", "paper": candidate.get("paper"), "document": await self._public_document_response(page, pages=pages),
                     "attempts": attempts, "resolution": resolved, "body_presence": "insufficient_evidence",
                     "route": candidate["route"], "tier": _TIER_NAMES[candidate["tier"]],
                     "warnings": [
@@ -2244,6 +2252,7 @@ class CrawlerService:
         With pages/chapters, next_pages/next_chapters describe remaining display units
         within that range; missing_pages/missing_chapters require a new extraction.
         This offline read never extracts missing units. Keep the same range for next_offset.
+        read_pdf_page_hint.arguments opens a page of a retained public PDF for separate visual review.
         The transport may serialize that result more than once. Saved data is unchanged.
         """
         if offset < 0 or not 100 <= max_chars <= 40000:
@@ -2252,12 +2261,42 @@ class CrawlerService:
         page = self.archive.get_stored(key, 10**12)
         if not page:
             raise ValueError("이 URL은 보관함에 없습니다. 먼저 scrape_url 또는 parse_document로 저장하세요.")
+        pdf_view = None
+        if field is None and is_pdf_extraction(page) and key.startswith(("https://", "http://")):
+            pdf_view = self._pdf_page_view(page, pages, current=True)
         projected = project_archive_response(page, offset, max_chars, field=field, pages=pages, chapters=chapters,
-                                             expected_content_sha256=expected_content_sha256)
+                                             expected_content_sha256=expected_content_sha256, pdf_view=pdf_view)
         if self.archive.stale_html_contract(page):
             return _historical_html_response(page, offset, max_chars, field=field, pages=pages,
                                              chapters=chapters, projected=projected)
         return projected
+
+    def _pdf_page_view(self, page, pages=None, *, current=False):
+        from .pdf_page import pdf_page_view
+
+        if not current:
+            stored = self.archive.get_stored(page["url"], 10**12)
+            if not stored or any(page.get(key) != stored.get(key) for key in (
+                    "url", "final_url", "fetched_at", "engine", "original", "page_count")):
+                return {"visual_status": "visual_unavailable", "visual_reason": "capture_changed"}
+            page = stored
+        return pdf_page_view(page, self.originals, self.settings.max_download_bytes, pages)
+
+    async def _public_document_response(self, page, *, pages=None, chapters=None):
+        pdf_view = None
+        if is_pdf_extraction(page):
+            async with self._document_sem:
+                pdf_view = await asyncio.to_thread(self._pdf_page_view, page, pages)
+        return _document_response(page, pages=pages, chapters=chapters, pdf_view=pdf_view)
+
+    async def read_pdf_page(self, url: str, capture_sha256: str, acquisition_sha256: str,
+                            page_number: int, *, pixels: bool = False):
+        """Render one page of the current archived public PDF without a network request."""
+        from .pdf_page import read_pdf_page
+
+        async with self._document_sem:
+            return await read_pdf_page(self.archive, self.originals, self.settings.max_download_bytes,
+                                       url, capture_sha256, acquisition_sha256, page_number, pixels=pixels)
 
     async def read_source_image(self, url: str, capture_sha256: str, asset_id: str, *, pixels: bool = False):
         """Read one bounded original PNG from the current authenticated public-web archive."""
