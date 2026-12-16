@@ -11,6 +11,9 @@ let appStopped = false;
 let shutdownRequested = false;
 let statusTimer = null;
 let renderSeq = 0;
+let readingList = null;
+let readerBusy = false;
+let invalidReaderControl = null;
 let statusInFlight = false;
 let lastBannerKey = null;
 let lastStatusCardKey = null;
@@ -27,9 +30,29 @@ const unverifiedReasonLabels = {short_compound_only:"짧은 어휘 접두·복�
 function node(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; }
 function clear(e) { e.replaceChildren(); }
 function error(message) { if(appStopped)return;const e=$("error");e.textContent=String(message);e.hidden=false;e.tabIndex=-1;e.focus({preventScroll:true});e.scrollIntoView({block:"center"}); }
-function switchPane(name) { if(appStopped)return;renderSeq++;activePane = name; document.querySelectorAll(".pane").forEach(e => { e.hidden = e.id !== "pane-" + name; }); document.querySelectorAll("nav button").forEach(e => e.classList.toggle("selected", e.dataset.pane === name)); clear(results); $("error").hidden = true; }
+function switchPane(name) {
+  if (appStopped) return;
+  renderSeq++;
+  readingList = null;
+  activePane = name;
+  document.querySelectorAll(".pane").forEach(e => { e.hidden = e.id !== "pane-" + name; });
+  document.querySelectorAll("nav button").forEach(e => {
+    e.classList.toggle("selected", e.dataset.pane === name);
+    e.setAttribute("aria-current", e.dataset.pane === name ? "page" : "false");
+  });
+  clear(results);
+  $("error").hidden = true;
+}
 function button(text, action, cls="secondary") { const e = node("button", text, cls); e.type = "button"; e.addEventListener("click", action); return e; }
-function external(parent, raw) { try { const u = new URL(raw); if (!["https:","http:"].includes(u.protocol)) return; const a = node("a", "원문 사이트 · " + u.hostname, "source-link"); a.href = u.href; a.target = "_blank"; a.rel = "noopener noreferrer"; parent.append(a); } catch (_) {} }
+function external(parent, raw, label) {
+  const href = publicDocumentUrl(raw);
+  if (!href) return;
+  const a = node("a", label || "원문 사이트 · " + new URL(href).hostname, "source-link");
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  parent.append(a);
+}
 function details(parent, label, value) { if (value === undefined || value === null) return; const d = node("details"); d.append(node("summary", label), node("pre", JSON.stringify(value, null, 2))); parent.append(d); }
 function warning(parent, values) { if (!values) return; for (const text of (Array.isArray(values) ? values : [values]).slice(0,12)) parent.append(node("p", typeof text === "string" ? text : JSON.stringify(text), "warning")); }
 async function api(op, args={}) {
@@ -50,7 +73,7 @@ function number(id) { return $(id).value === "" ? null : Number($(id).value); }
 function selectedId(item) { return (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || item.id || item.url || item.landing_url || item.fulltext_url; }
 function graphId(item) { return item.identifiers?.openalex || (item.doi ? "doi:"+item.doi : null) || (item.identifiers?.doi ? "doi:"+item.identifiers.doi : null) || (/^(?:openalex:|https:\/\/openalex.org\/W|doi:10\.)/.test(item.id || "") ? item.id : null); }
 function citationFormat() { return $("citation-format").value; }
-function card(item, op) {
+function card(item, op, args = {}, pages = []) {
   const c = node("article", undefined, "result-card");
   const parts = [node("h3", item.title || item.name || item.url || item.id || "자료")];
   const sink = { append(...items) { parts.push(...items); } };
@@ -64,17 +87,34 @@ function card(item, op) {
   if (op === "search_archive" && item.excerpt_omission_reason === pdfHold) {
     parts.push(node("p", "PDF는 보관함에서 추출 텍스트를 읽을 수 있어요. 인용하기 전에는 원본 페이지를 확인해 주세요.", "notice"));
   }
-  const url = item.url || item.landing_url || item.fulltext_url || item.scopes?.[0]; if (url) external(sink,url);
+  const url = item.url || item.landing_url || item.fulltext_url || item.scopes?.[0];
+  const webCandidate = op === "search_web";
+  const permitted = !webCandidate || inResearchScope(url, args);
+  if (url && permitted) external(sink,url);
+  if (webCandidate && !item.fetched) parts.push(node("p", item.read_attempted ? "본문을 확보하지 못했어요." : "미열람 · 검색 정보만 표시해요.", "small"));
+  if (webCandidate && item.snippet_omission_reason === pdfHold) parts.push(node("p","PDF 자동 인용 보류 · 원본 페이지를 확인하세요.","warning"));
+  if (webCandidate && item.snippet_omission_reason === "pdf_no_extracted_text") parts.push(node("p",reasonLabel(item.snippet_omission_reason),"warning"));
   const actions = node("div", undefined, "actions"); const actionParts = []; const id = selectedId(item);
   const catalog = catalogOps.has(op);
   if (op === "map_docs") {
     if (item.scopes) actionParts.push(button("이 문서 범위 선택",()=>{$("docs-site").value=item.id;$("docs-root").value="";switchPane("docs");}));
     else if (url) actionParts.push(button("이 문서에서 질문 찾기",()=>run("query_docs",{...docScope(),...intentArgs("docs"),urls:[url],query:$("docs-query").value || item.title || "overview"})));
-  } else if (!catalog && (url || id)) {
+  } else if (webCandidate && permitted && args.save_to_archive !== false &&
+      !item.followup_blocked_reason && !item.snippet_omission_reason) {
+    const page = item.fetched === true && pages.find(row => row.url === url);
+    const pin = page && !quotationHeld(page) && archivePin(page,url);
+    if (pin) {
+      actionParts.push(button("보관 추출문 확인", () => run("read_archive",pin,{
+        total:page.total_chars,hold:"검색 후보에서 연 추출문이에요. 질문과의 관련성과 인용 범위를 직접 대조하세요.",
+      })));
+    } else if (!item.read_attempted && !item.fetched) {
+      actionParts.push(button("원문 읽고 보관", () => run("scrape_url", {url})));
+    }
+  } else if (!catalog && !webCandidate && (url || id)) {
     const scholarly = scholarlyOps.has(op);
     actionParts.push(button(op === "search_archive" ? "보관 본문 읽기" : "원문 읽기",()=>run(op === "search_archive" ? "read_archive" : scholarly ? "read_paper" : "scrape_url", op === "search_archive" ? {url} : scholarly ? {identifier:id} : {url})));
   }
-  if (id && !catalog) {
+  if (id && !catalog && !webCandidate && !quotationHeld(item)) {
     actionParts.push(button("인용 내보내기", () => run("export_citations", {items:[id],format:citationFormat()}), "quiet"));
     const seed=graphId(item);if (seed) actionParts.push(button("인용 탐색", () => run("explore_citations", {identifier:seed,direction:"both",limit:20}), "quiet"));
   }
@@ -83,36 +123,55 @@ function card(item, op) {
   c.append(...parts); return c;
 }
 function archiveDigest(value) {
-  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  return typeof value === "string" && value.length === 64 && /^[0-9a-f]{64}$/.test(value);
 }
 function quotationHeld(row) {
   const reasons = [pdfHold, "html_encoding_unverified", "legacy_html_visibility_unverified"];
   return row.quote_eligible === false || row.evidence_kind === "pdf_extracted_unverified" ||
     row.quality?.cache_source_revalidation || row.same_body_as_archive === false ||
-    [row.section_omission_reason, row.quote_omission_reason, row.omission_reason].some(r => reasons.includes(r));
+    row.extraction_status === "pdf_text_layer_unverified" ||
+    [row.section_omission_reason, row.quote_omission_reason, row.omission_reason, row.excerpt_omission_reason].some(r => reasons.includes(r));
 }
 function archiveActions(actions, row, data, args, unverified = false) {
   const {url, read_archive_hint: hint, content_sha256: digest, char_range: span} = row;
-  if (args.save_to_archive === false || row.archive_saved !== true || !publicDocumentUrl(url) ||
-      quotationHeld(row) || !Array.isArray(span) || span.length !== 2) return;
+  const clipped = row.quote_omission_reason === "incomplete_sentence";
+  if (args.save_to_archive === false || row.archive_saved !== true || !inResearchScope(url, args) ||
+      quotationHeld(clipped ? {...row, quote_eligible:undefined} : row) ||
+      !Array.isArray(span) || span.length !== 2) return;
   const [start, end] = span;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) return;
   if (hint != null && typeof hint !== "object") return;
-  const page = data.pages?.find(p => p.url === url);
+  const page = data.pages?.find(p => p.url === url && p.content_sha256 === digest) ||
+    data.pages?.find(p => p.url === url);
+  if (data.pages?.length && !page) return;
+  if (args.urls?.length && !args.urls.some(input => matchesInput(page?.requested_url || url,input))) return;
   if (page && (page.archive_saved === false || quotationHeld(page) ||
       (page.content_sha256 && page.content_sha256 !== digest))) return;
   const total = page?.total_chars ?? row.total_chars;
   if (total !== undefined && (!Number.isSafeInteger(total) || end > total)) return;
   const following = row.continue;
   const continues = following && following.url === url && following.offset === end &&
-    (!following.reader || following.reader === "read_archive");
+    (!following.reader || following.reader === "read_archive") &&
+    (following.expected_content_sha256 === undefined || following.expected_content_sha256 === digest);
   const canContinue = end !== total && (following ? continues : total > end);
   const pinned = hint && ("expected_content_sha256" in hint || "max_chars" in hint);
+  if (clipped && !pinned) return;
   if (pinned) {
     const limit = Math.max(100, end - start);
     if (hint.url !== url || hint.offset !== start || hint.max_chars !== limit || limit > 40000 ||
         !archiveDigest(digest) || hint.expected_content_sha256 !== digest ||
         typeof row.text !== "string" || [...row.text].length !== end - start) return;
+    if (clipped) {
+      const sentence = row.sentence_char_range;
+      if (!Array.isArray(sentence) || sentence.length !== 2 || !sentence.every(Number.isSafeInteger) ||
+          page?.archive_saved !== true || page.content_sha256 !== digest || !Number.isSafeInteger(total)) return;
+      const [left, right] = sentence;
+      if (left < 0 || right > total || Math.max(start, left) >= Math.min(end, right)) return;
+      const request = {url, offset:left, max_chars:windowSize(right-left), expected_content_sha256:digest};
+      const selection = {start:left, end:right, text:row.text, checkStart:start, sentence:true, total};
+      actions.append(button("보관본에서 문장 확인", () => run("read_archive", request, selection)));
+      return;
+    }
     const request = {url, offset: start, max_chars: limit, expected_content_sha256: digest};
     const selection = {start, end, text: row.text, unverified};
     actions.append(button(unverified ? "미확인 조각 다시 읽기" : "보관 구간 다시 읽기",
@@ -129,18 +188,29 @@ function archiveActions(actions, row, data, args, unverified = false) {
       () => run("read_archive", {url, offset: end, expected_content_sha256: digest})));
   }
 }
+function windowSize(length) { return Math.min(40000, Math.max(100, length)); }
 function matchesSelection(value, args, selection) {
-  if (args.expected_content_sha256 && value.content_sha256 !== args.expected_content_sha256) return false;
-  if (!selection) return true;
-  const {start, end, text} = selection;
+  if (!args.expected_content_sha256) return !selection;
+  if (value.content_sha256 !== args.expected_content_sha256 ||
+      (value.url !== undefined && value.url !== args.url) || value.offset !== (args.offset ?? 0)) return false;
+  if (args.field == null ? value.value_json !== undefined : value.field !== args.field) return false;
+  const body = args.field != null ? value.value_json : value.markdown;
   const offset = value.offset;
-  if (quotationHeld(value) || offset !== args.offset || offset < start || offset >= end ||
-      typeof value.markdown !== "string" || !value.markdown ||
-      !Number.isSafeInteger(value.content_chars) || value.content_chars < end) return false;
-  const chars = [...value.markdown];
+  if (!Number.isSafeInteger(offset) || offset < 0 || typeof body !== "string" ||
+      !Number.isSafeInteger(value.content_chars) || value.content_chars < offset ||
+      (selection?.total !== undefined && selection.total !== value.content_chars)) return false;
+  const chars = [...body];
   const stop = offset + chars.length;
-  return (value.next_offset ?? value.content_chars) === stop &&
-    chars.slice(0, end - offset).join("") === [...text].slice(offset - start, stop - start).join("");
+  if (chars.length > (args.max_chars ?? 12000) || stop > value.content_chars ||
+      (value.next_offset ?? value.content_chars) !== stop || (!chars.length && stop < value.content_chars)) return false;
+  if (!selection?.end) return true;
+  const {start, end, text, checkStart = start} = selection;
+  if (quotationHeld(value) || offset < start || offset >= end || value.content_chars < end) return false;
+  // A sentence may begin before the returned fragment or span several reads.
+  // Compare the overlap in code points, preserving every original character.
+  const expected = [...text];
+  const from = Math.max(offset, checkStart), to = Math.min(stop, end, checkStart + expected.length);
+  return from >= to || chars.slice(from-offset, to-offset).join("") === expected.slice(from-checkStart, to-checkStart).join("");
 }
 function documentView(parent, value, wrapper, op, args, selection) {
   const parts = [];
@@ -151,9 +221,11 @@ function documentView(parent, value, wrapper, op, args, selection) {
   const coverage = value.coverage || wrapper?.coverage;
   if (coverage) parts.push(node("p", "추출 범위: " + (coverage.status === "complete" ? "전체 범위" : "일부 범위") + " · " + JSON.stringify(coverage), "warning"));
   warning(sink, value.warnings); if (value.quality?.body_usable === false) parts.push(node("p","추출 품질이 보류된 문서입니다. 원본을 대조하세요.","warning"));
-  if (value.url || value.final_url) external(sink,value.final_url || value.url);
-  if (value.extraction_status === "pdf_text_layer_unverified" && value.quote_eligible === false) {
-    parts.push(node("p", "아래는 원본과 대조하지 않은 PDF 추출 텍스트예요. 인용하기 전에는 원본 페이지에서 문장, 표, 수식을 확인해 주세요.", "notice"));
+  if (value.url || value.final_url || args.url) external(sink,value.final_url || value.url || args.url);
+  if (value.extraction_status === "pdf_text_layer_unverified" || value.quote_omission_reason === pdfHold) {
+    parts.push(node("p", "PDF 자동 인용 보류 · 원본과 대조하지 않은 PDF 추출 텍스트예요. 이 화면에서 원본 페이지 이미지를 확인하지 않았어요. 인용 전 문장, 표, 수식을 원본과 대조하세요.", "notice"));
+  } else if (selection?.hold || quotationHeld(value)) {
+    parts.push(node("p", selection?.hold || "자동 인용 보류 · 추출 상태와 원문을 대조하세요.", "notice"));
   }
   const archived = op === "read_archive";
   const url = (archived && args.url) || value.url || wrapper?.url;
@@ -165,25 +237,30 @@ function documentView(parent, value, wrapper, op, args, selection) {
   if (archiveDigest(value.content_sha256)) range.expected_content_sha256 = value.content_sha256;
   let body = value.value_json ?? value.markdown;
   let offset = value.next_offset;
-  if (selection) {
+  if (selection?.end) {
     // A read has a 100-character minimum and may also stop early at 48 KiB.
     body = [...body].slice(0, selection.end - value.offset).join("");
     offset = value.offset + [...body].length;
     parts.push(node("p", "보관 추출문에서 다시 읽은 문자 범위 [" + value.offset + ", " + offset + ")", "small"));
+    if (selection.sentence) parts.push(node("p", offset < selection.end ?
+      "문장이 더 이어져요. 나머지를 확인하기 전까지 인용을 보류하세요." :
+      "요청한 문장의 끝까지 도달했어요. 앞부분과 조건을 함께 대조하세요.", "notice"));
     if (selection.unverified) parts.push(node("p", "관련성을 확인하지 않은 조각이에요. 인용 전에 원문을 대조해 주세요.", "warning"));
   } else if (offset === undefined && value.truncated && body) {
     offset = (value.offset || 0) + [...body].length;
   }
   if (body) parts.push(node("pre", body));
+  else if (quotationHeld(value)) parts.push(node("p", "표시할 추출 텍스트가 없어요. 원본에서 확인해 주세요.", "warning"));
   if (url && Number.isSafeInteger(offset) && offset > (value.offset || 0) &&
       (value.content_chars === undefined || offset < value.content_chars)) {
     const request = {url, offset, ...range};
-    if (selection && offset < selection.end) {
-      request.max_chars = Math.max(100, selection.end - offset);
-      nextParts.push(button("나머지 구간 다시 읽기", () => run("read_archive", request, selection)));
+    if (selection?.end && offset < selection.end) {
+      request.max_chars = windowSize(selection.end - offset);
+      nextParts.push(button(selection.sentence ? "나머지 문장 확인" : "나머지 구간 다시 읽기", () => run("read_archive", request, selection)));
     } else {
-      const label = selection ? "보관 본문 이어 읽기" : value.view === "field" ? "다음 필드 구간" : "다음 본문 구간";
-      nextParts.push(button(label, () => run("read_archive", request)));
+      const label = selection?.end ? "보관 본문 이어 읽기" : value.view === "field" ? "다음 필드 구간" : "다음 본문 구간";
+      const context = selection?.hold ? {hold:selection.hold,total:selection.total} : undefined;
+      nextParts.push(button(label, () => run("read_archive", request, context)));
     }
   }
   const extract=(r)=>{if(url.startsWith("file:")){const name=op==="inbox_parse"?args.name:decodeURIComponent(new URL(url).pathname.split("/").pop());run("inbox_parse",{name,...r});}else run("parse_document",{url_or_path:url,...r});};
@@ -192,7 +269,7 @@ function documentView(parent, value, wrapper, op, args, selection) {
     const requested=missing?.length ? (missing[0]===missing[missing.length-1]?String(missing[0]):missing[0]+"-"+missing[missing.length-1]) : value["next_extraction_"+kind] || (op!=="read_archive" ? value["next_"+kind] : null);
     if(url && requested)nextParts.push(button((kind==="pages"?"PDF 쪽 추출 · ":"EPUB 장 추출 · ")+requested,()=>extract({[kind]:requested})));
   }
-  if(url && !selection?.unverified && !quotationHeld(value))nextParts.push(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
+  if(url && !selection?.unverified && !selection?.hold && !selection?.sentence && !quotationHeld(value))nextParts.push(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
   if (nextParts.length) next.append(...nextParts);
   parts.push(next); details(sink,"수집·구조·품질 정보",{original:value.original,coverage, content_sha256:value.content_sha256,page_window:value.page_window,chapter_window:value.chapter_window,fetched_at:value.fetched_at,bibliographic_link:value.bibliographic_link,quality:value.quality});
   parent.append(...parts);
@@ -209,15 +286,176 @@ function intentNotice(data, target=results) {
   if(d?.observed_senses?.length){const c=node("details");const cParts=[node("summary","뜻을 구분할 때 참고할 자료"),node("p","자료의 제목·기록 유형을 참고한 관찰이며, 질문의 뜻을 확정한 것은 아니에요.","small")];for(const sense of d.observed_senses.slice(0,4)){const label=typeof sense.label==="string"&&sense.label.trim()?sense.label:typeof sense.title==="string"&&sense.title.trim()?sense.title:typeof sense.entity_type==="string"?"기록에 표시된 유형: "+(Object.hasOwn(entityKindLabels,sense.entity_type)?entityKindLabels[sense.entity_type]:sense.entity_type):null;if(label)cParts.push(node("p",label));}c.append(...cParts);target.append(c);}
   details(target,"질문과 자료를 비교한 정보",d);details(target,"질문에 맞지 않아 제외한 자료",data.rejected_pages);
 }
+// Reject credentials and obvious local targets before turning source text into
+// a link. The server independently checks DNS, redirects and access policy.
+const secretQuery = /^(?:api_key|apikey|access_token|authorization|token|key|x-api-key|x_api_key|password|passwd|secret|sessionid|auth|sig|signature|x-(?:amz|goog)-(?:signature|credential))$/i;
 function publicDocumentUrl(raw) {
+  if (typeof raw !== "string" || raw.length > 4096 || !/^https?:\/\/[^/?#]+/i.test(raw) ||
+      /[\s\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(raw) || /[@%]/.test(raw.split("/")[2].split(/[?#]/)[0])) return null;
   try {
     const url = new URL(raw);
-    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) return url.href;
+    if (url.username || url.password || url.port === "0") return null;
+    const host = url.hostname.replace(/\.$/, "");
+    if (host.startsWith("[")) {
+      if (!/^\[[23][0-9a-f]{3}:/.test(host) || /^\[(?:2002:|2001:(?::|db8:))/.test(host)) return null;
+    } else if (!host.includes(".") || host.includes("..") || /\.(?:localhost|local|internal|lan|home|arpa|onion)$/.test(host) ||
+        /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.1[89]|22[4-9]|2[34]\d|25\d)\.[\d.]+$/.test(host)) return null;
+    for (let key of url.searchParams.keys()) {
+      for (let i=0; i<5 && key.includes("%"); i++) key = decodeURIComponent(key);
+      if (secretQuery.test(key)) return null;
+    }
+    return url.href;
   } catch (_) {}
   return null;
 }
-function pdfReadNotice(data, target) {
-  const pages = (data.pages || []).filter(page => page.section_omission_reason === pdfHold);
+function inResearchScope(raw, args) {
+  const href = publicDocumentUrl(raw);
+  if (!href) return false;
+  const url = new URL(href);
+  if (args.domains?.length && !args.domains.some(domain => {
+    const name = domain.toLowerCase().replace(/\.$/, "");
+    return url.hostname === name || url.hostname.endsWith("." + name);
+  })) return false;
+  return !args.root_url || underPrefix(raw, args.root_url);
+}
+function underPrefix(raw, prefix) {
+  if (!publicDocumentUrl(raw) || !publicDocumentUrl(prefix)) return false;
+  const url = new URL(raw), root = new URL(prefix);
+  const path = value => decodeURIComponent(value.pathname).replace(/\/+$/, "");
+  try {
+    const child = path(url), parent = path(root);
+    return url.origin === root.origin && !/[%\\]|(?:^|\/)\.\.?(?:\/|$)/.test(child) &&
+      (child === parent || child.startsWith(parent + "/"));
+  } catch (_) { return false; }
+}
+// Only compare against the submitted address. Never reconstruct an archive
+// key from a redirect or reserialize the query for a follow-up request.
+function matchesInput(raw, submitted) {
+  if (!publicDocumentUrl(raw) || !publicDocumentUrl(submitted)) return false;
+  const url = new URL(submitted);
+  url.hash = "";
+  url.search = url.search.slice(1).split("&").filter(part => {
+    let key = part.split("=")[0];
+    try { key = decodeURIComponent(key); } catch (_) { return true; }
+    return !/^(?:utm_|fbclid$|gclid$)/i.test(key);
+  }).join("&");
+  return url.href === publicDocumentUrl(raw);
+}
+function archivePin(row, submitted) {
+  const {read_archive_hint:hint, content_sha256:digest} = row;
+  const url = row.url ?? (row.url_in_read_archive_hint === true ? hint?.url : null);
+  if (row.archive_saved !== true || row.archive_issue || row.same_body_as_archive === false ||
+      row.quality?.cache_source_revalidation || !matchesInput(url, submitted) ||
+      !archiveDigest(digest) || hint?.url !== url || hint.offset !== 0 ||
+      hint.expected_content_sha256 !== digest || !Number.isSafeInteger(row.total_chars) || row.total_chars < 0) return null;
+  return {url, offset:0, expected_content_sha256:digest};
+}
+function displaySource(target, url, finalUrl) {
+  if (publicDocumentUrl(url)) external(target, url, url);
+  if (finalUrl !== url && publicDocumentUrl(finalUrl)) {
+    const end = node("p", "최종 주소 · ", "small");
+    external(end,finalUrl,finalUrl);
+    target.append(end);
+  }
+}
+function holdMessage(reason) {
+  const labels = {
+    [pdfHold]:"PDF 자동 인용 보류 · 이 화면에서 원본 페이지를 대조하지 않았어요.",
+    html_encoding_unverified:"자동 인용 보류 · 원문의 문자 인코딩을 확인해 주세요.",
+    reviewed_extraction_hold:"자동 인용 보류 · 추출 검토에서 문제가 발견됐어요.",
+    context_truncated:"자동 인용 보류 · 본문이 잘려 조건이나 결론이 빠졌을 수 있어요.",
+    possible_js_shell:"자동 인용 보류 · 자바스크립트가 필요한 페이지일 수 있어요.",
+    navigation_only:"자동 인용 보류 · 이동 안내만 확인했어요.",
+    limited_extraction:"자동 인용 보류 · 본문을 일부만 추출했어요.",
+  };
+  return Object.hasOwn(labels,reason) ? labels[reason] : "자동 인용 보류 · 원문과 추출 상태를 확인하세요.";
+}
+function pinActions(target, row, pin, hold) {
+  if (!pin) return;
+  const context = {hold, total:row.total_chars};
+  const actions = node("div", undefined, "actions");
+  actions.append(button("보관 추출문 확인", () => run("read_archive",pin,context)));
+  if (typeof row.markdown === "string" && row.next_offset > 0 && row.next_offset < row.total_chars &&
+      row.next_offset === [...row.markdown].length && row.truncated === true &&
+      (row.char_range ? row.char_range[0] === 0 && row.char_range[1] === row.next_offset :
+        row.start === 0 && row.end === row.next_offset)) {
+    const next = {...pin, offset:row.next_offset};
+    actions.append(button("보관 본문 이어 읽기", () => run("read_archive",next,context)));
+  }
+  target.append(actions);
+}
+const readReasons = {
+  robots_disallowed:"robots.txt에서 접근을 허용하지 않아요.", robots_unavailable:"robots.txt를 확인하지 못했어요.",
+  invalid_public_url:"공개 주소로 확인되지 않았어요.", access_denied:"접근 거절", login_required:"로그인이 필요해요.",
+  source_host_stopped:"앞선 접근 제한으로 같은 사이트의 읽기를 중단했어요.", challenge:"접근 확인이 필요해요.",
+  http_error:"서버 요청 실패", network_error:"연결 실패", redirect_out_of_scope:"허용 범위 밖으로 이동했어요.",
+  unsupported_format:"지원하지 않는 형식", encrypted_document:"암호로 보호된 문서",
+  pdf_no_extracted_text:"PDF에서 텍스트를 추출하지 못했어요. 자동 인용을 보류하세요.",
+  metadata_only:"메타데이터만 허용돼요.", js_shell:"자바스크립트로 불러오는 페이지예요.",
+  too_large:"허용 크기를 넘었어요.", parser_limit:"추출 한도", budget_exhausted:"처리 한도",
+  unsupported:"지원하지 않는 자료", cached_html_source_scope_unavailable:"보관한 페이지의 공개 범위를 확인할 수 없어요.",
+  total_timeout:"전체 시간 한도", timeout:"응답 시간 초과", download_byte_limit:"다운로드 용량 한도",
+  page_character_limit:"주소당 글자 수 한도", response_byte_limit:"응답 크기 한도(48 KiB)",
+  logical_request_limit:"읽기 요청 한도", http_request_limit:"HTTP 요청 한도", http_body_byte_limit:"HTTP 본문 용량 한도",
+  save_failed:"보관 실패", archive_link_unavailable:"같은 보관본을 다시 열 수 없어요.",
+  max_pages:"문서 수 한도", max_depth:"깊이 한도", queue_limit:"대기 목록 한도", sitemap_url_limit:"사이트맵 주소 수 한도",
+  excluded:"제외 경로", not_included:"포함 경로 밖", outside_prefix:"수집 범위 밖", ambiguous_path:"불명확한 경로", invalid_url:"주소 오류",
+};
+function reasonLabel(reason) { return Object.hasOwn(readReasons,reason) ? readReasons[reason] : String(reason); }
+function batchView(target, data, args) {
+  const pages = data.pages || [], limits = data.limits || {};
+  const saved = args.save_to_archive !== false && data.save_to_archive !== false;
+  const counts = [];
+  if (Number.isInteger(limits.http_requests)) counts.push("HTTP 요청 " + limits.http_requests + "회");
+  if (Number.isInteger(limits.http_body_bytes)) counts.push("본문 수신 " + limits.http_body_bytes.toLocaleString("ko") + "바이트");
+  if (Number.isFinite(limits.elapsed_seconds)) counts.push(limits.elapsed_seconds + "초");
+  target.append(node("h2","주소별 읽기 결과 · " + pages.length + "개"),
+    node("p",[saved ? "저장 선택 · 각 주소의 보관 상태를 확인하세요." : "저장하지 않음 · 보관본으로 이어 읽을 수 없어요.",...counts].join(" · "), "small"));
+  if (limits.limits_reached?.length) target.append(node("p","적용된 한도 · " + limits.limits_reached.map(reasonLabel).join(" · "), "notice"));
+  const states = {read:"추출문", held:"자동 인용 보류", failed:"읽기 실패", unread:"미열람", duplicate:"중복"};
+  for (const [index,row] of pages.entries()) {
+    const item = node("article",undefined,"result-card");
+    const state = Object.hasOwn(states,row.status) ? states[row.status] : "상태 미확인";
+    const url = row.url ?? (row.url_in_read_archive_hint === true ? row.read_archive_hint?.url : null);
+    const attempted = row.read_attempted === false ? " · 요청 전" : "";
+    item.append(node("h3",(index+1) + ". " + state + (row.title ? " · " + row.title : "")));
+    displaySource(item,url,row.final_url);
+    if (row.status === "duplicate" && Number.isInteger(row.duplicate_of) && row.duplicate_of >= 0 && row.duplicate_of < index)
+      item.append(node("p", (row.duplicate_of + 1) + "번째 주소와 중복돼요. 해당 결과를 확인하세요.", "small"));
+    if (row.reason) item.append(node("p",reasonLabel(row.reason) + (row.http_status_code ? " · HTTP " + row.http_status_code : "") + attempted, "warning"));
+    if (row.status === "read" || row.status === "held") {
+      const pin = saved && index === row.index && archivePin(row,args.urls?.[index]);
+      const hold = row.status === "held" || quotationHeld(row) || row.truncated ? holdMessage(row.quote_omission_reason) : null;
+      const storage = row.archive_issue ? reasonLabel(row.archive_issue) : row.archive_saved === true ?
+        "추출문 보관" : row.archive_saved === false ? "추출문 미보관" : "추출문 보관 여부 미확인";
+      const facts = [storage];
+      if (typeof row.raw_original_stored === "boolean") facts.push(row.raw_original_stored ? "원본 보관" : "원본 미보관");
+      if (row.visual_unread) facts.push("그림 미열람");
+      if (row.needs_review) facts.push("추출 검토 필요");
+      if (row.warning_count) facts.push("주의 " + row.warning_count + "건");
+      if (row.merged_archive_text) facts.push("기존 보관본과 합침");
+      if (row.title_truncated) facts.push("제목 일부 생략");
+      if (row.evidence_kind === "metadata_observation") facts.push("메타데이터");
+      if (row.evidence_kind === "structured_record") facts.push("구조화된 기록");
+      item.append(node("p",facts.join(" · "),"small"));
+      if (hold) item.append(node("p",hold,"notice"));
+      if (row.status === "read" && typeof row.markdown === "string") {
+        item.append(node("p", (row.truncated ? "일부 표시 · " : "") + [...row.markdown].length +
+          "자 / 추출문 " + row.total_chars + "자", "small"),node("pre",row.markdown));
+      }
+      if (row.next_extraction_pages || row.next_extraction_chapters) item.append(node("p",
+        "추가 추출이 필요한 " + (row.next_extraction_pages ? "쪽 · " + row.next_extraction_pages : "장 · " + row.next_extraction_chapters), "warning"));
+      pinActions(item,row,pin,hold);
+      if (row.archive_saved && !pin) item.append(node("p","주소와 보관본 해시를 함께 확인할 수 없어 이어 읽기를 제공하지 않아요.", "warning"));
+      details(item,"추출 시각과 본문 해시",{fetched_at:row.fetched_at,content_sha256:row.content_sha256,char_range:row.char_range});
+    }
+    target.append(item);
+  }
+  details(target,"시간과 요청 한도",data.limits);
+}
+function pdfReadNotice(data, target, args) {
+  const pages = (data.pages || []).filter(page => page.section_omission_reason === pdfHold ||
+    page.quote_omission_reason === pdfHold || page.evidence_kind === "pdf_extracted_unverified");
   const heldCandidates = (data.candidates || []).filter(candidate =>
     candidate.fetched === true && candidate.snippet_omission_reason === pdfHold);
   const warnings = Array.isArray(data.warnings) ? data.warnings : [];
@@ -225,20 +463,30 @@ function pdfReadNotice(data, target) {
 
   const box = node("section", undefined, "result-card");
   box.append(node("h2", "PDF 원문 확인 안내"),
-    node("p", "PDF에서 추출한 텍스트는 원본 페이지와 대조해야 해서 자동 발췌를 보류했어요. 추출 텍스트로 내용을 찾아보고, 인용하기 전에는 원본 페이지를 확인해 주세요.", "notice"));
+    node("p", "PDF 자동 인용 보류 · 이 화면에서는 원본 페이지 이미지를 대조하지 않아요. 추출 텍스트는 참고용이며, 인용하기 전에 원본에서 문장과 표를 확인해 주세요.", "notice"));
   const shown = new Set();
   for (const page of [...pages, ...heldCandidates]) {
     const hint = page.read_document_hint;
-    const url = publicDocumentUrl(hint?.url_or_path || page.url);
-    if (!url || shown.has(url)) continue;
+    const url = page.url;
+    if (!inResearchScope(url,args) || shown.has(url)) continue;
     shown.add(url);
-    const args = {url_or_path: url};
-    optional(args, "pages", hint?.pages);
-    const source = publicDocumentUrl(page.final_url || page.response_url) || url;
+    const source = page.final_url || page.response_url || url;
     const actions = node("div", undefined, "actions");
     if (page.title) actions.append(node("span", page.title));
-    actions.append(button("PDF 추출 텍스트 읽기", () => run("parse_document", args)));
-    external(actions, source);
+    if (args.save_to_archive === false) {
+      actions.append(node("span","저장하지 않는 설정이라 새로 추출하지 않아요.","small"));
+    } else if (page.read_archive_hint) {
+      const pin = archivePin(page,url);
+      if (pin) actions.append(button("보관된 PDF 추출문 확인", () =>
+        run("read_archive",pin,{hold:holdMessage(pdfHold),total:page.total_chars})));
+    } else if ((!hint || hint.url_or_path === url) && inResearchScope(source,args) &&
+        (!hint?.pages || /^[1-9]\d{0,3}(-[1-9]\d{0,3})?$/.test(hint.pages))) {
+      const request = {url_or_path:url};
+      optional(request,"pages",hint?.pages);
+      actions.append(button("PDF 추출 텍스트 읽기", () => run("parse_document",request)),
+        node("span","추출문을 보관하며 새 요청이 발생할 수 있어요.","small"));
+    }
+    external(actions, inResearchScope(source,args) ? source : url);
     box.append(actions);
   }
   if (!shown.size) {
@@ -246,6 +494,36 @@ function pdfReadNotice(data, target) {
   }
   target.append(box);
   return true;
+}
+function attachmentLeads(data, args, target) {
+  const shown = new Set();
+  const box = node("section",undefined,"result-card");
+  box.append(node("h2","첨부 문서 후보 · 미열람"),
+    node("p", "본문에서 링크만 찾았어요. 문서의 내용은 읽기 전에 인용하지 마세요.", "warning"));
+  if (args.save_to_archive === false) box.append(node("p","저장을 꺼 두어 문서 추출과 보관을 요청하지 않아요.", "small"));
+  for (const page of data.pages || []) {
+    const from = page.final_url || page.url;
+    if (!inResearchScope(from,args) || quotationHeld(page)) continue;
+    for (const link of page.document_links || []) {
+      const url = link?.url;
+      if (link?.content_read !== false || link.discovery_basis !== "static_html_anchor_href" ||
+          !inResearchScope(url,args) || url.length > 1024 || /[?#]/.test(url) || shown.has(url) ||
+          new URL(url).origin !== new URL(from).origin) continue;
+      const extension = /\.(pdf|docx|epub|hwpx)$/i.exec(new URL(url).pathname)?.[1].toLowerCase();
+      if (!extension || extension !== link.format_hint) continue;
+      shown.add(url);
+      const item = node("div",undefined,"reader-item");
+      item.append(node("h3",extension.toUpperCase() + " · " + (link.link_text || "첨부 문서")),
+        node("p",url,"reader-address"),node("p","링크를 찾은 페이지 · " + from,"small"));
+      if (args.save_to_archive !== false) {
+        const read = button("첨부 문서 읽고 보관", () => run("parse_document",{url_or_path:url}));
+        read.setAttribute("aria-label","첨부 문서 읽고 보관 · " + (link.link_text || url));
+        item.append(read);
+      }
+      box.append(item);
+    }
+  }
+  if (shown.size) target.append(box);
 }
 function unverifiedExcerpts(data, args, target=results) {
   if(!Array.isArray(data.unverified_excerpts))return;
@@ -257,7 +535,7 @@ function unverifiedExcerpts(data, args, target=results) {
     const cParts = [];
     const cSink = { append(...items) { cParts.push(...items); } };
     cParts.push(node("h3", e.title || e.url || "원문 조각"));
-    external(cSink, e.url);
+    if (inResearchScope(e.url,args)) external(cSink, e.url);
     cParts.push(node("pre", e.text || ""));
     if (e.support_level === "weak_unverified") cParts.push(node("p", "미확인 어휘 단서가 있지만 관련 구간으로 확정된 것은 아니에요. 뜻이 맞는지 원문을 읽고 확인해 주세요.", "warning"));
     if (e.reason) cParts.push(node("p", "보류 사유: " + (Object.hasOwn(unverifiedReasonLabels,e.reason) ? unverifiedReasonLabels[e.reason] : e.reason), "small"));
@@ -270,12 +548,13 @@ function unverifiedExcerpts(data, args, target=results) {
     const actions = node("div", undefined, "actions");
     const actionParts = [];
     const actionSink = { append(...items) { actionParts.push(...items); } };
-    if (url) {
-      actionParts.push(button("원문 더 읽고 확인", () => run("scrape_url", {url})));
+    if (url && inResearchScope(url,args)) {
+      if (args.save_to_archive !== false) actionParts.push(button("원문 더 읽고 확인", () => run("scrape_url", {url})));
       archiveActions(actionSink, e, data, args, true);
       const query = args.query || data.query;
       if (typeof query === "string" && query.trim()) {
-        actionParts.push(button("이 사이트에서 더 찾기", () => run("query_docs", {...copiedIntentArgs(args), query, root_url:new URL(url).origin + "/"})));
+        cParts.push(node("p","‘이 사이트에서 더 찾기’를 누르면 새로 읽은 문서가 보관돼요.","small"));
+        actionParts.push(button("이 사이트에서 더 찾기", () => run("query_docs", {...copiedIntentArgs(args), query, root_url:args.root_url || new URL(url).origin + "/"})));
       }
     }
     if (actionParts.length) actions.append(...actionParts);
@@ -283,6 +562,178 @@ function unverifiedExcerpts(data, args, target=results) {
     boxParts.push(c);
   }
   box.append(...boxParts);target.append(box);
+}
+const metadataLabels = {title:"제목",authors:"저자",published_at:"발행일",updated_at:"수정일",engine:"추출 방식",fetched_at:"수집 시각"};
+const omissionLabels = {
+  ...metadataLabels, missing_or_filtered_url:"누락되거나 제외된 주소", missing_link_inventory:"링크 목록 없음",
+  inventory_limit:"링크 수 한도", unsafe_unmatched_or_unrendered_links:"공개 범위 또는 본문 위치 미확인",
+  unsupported_pipe_table:"지원하지 않는 표기", table_parse_limit:"표 해석 한도", parser_limit:"본문 해석 한도",
+  uncertain_visibility_or_structure:"표시 범위나 구조 미확인", table_size_limit:"표 크기 한도",
+  ambiguous_layout:"셀 배치 불확실", filtered_url:"주소가 포함된 구간 제외", response_limit:"응답 한도"
+};
+// Only lay out plain, rectangular cells. Keep richer markup and merged cells
+// as source text rather than guessing their contents, headers or alignment.
+function plainTable(row) {
+  if (!row.rows?.length || typeof row.source !== "string" || !["html","markdown"].includes(row.format)) return null;
+  const source = [...row.source];
+  if (source.length !== row.end - row.start) return null;
+  function cellText(span,tag) {
+    if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) ||
+        span[0] < row.start || span[0] > span[1] || span[1] > row.end) return null;
+    const raw = source.slice(span[0]-row.start,span[1]-row.start).join("");
+    if (row.format === "markdown") return raw;
+    const open = "<" + tag + ">", close = "</" + tag + ">";
+    if (!raw.startsWith(open) || !raw.endsWith(close)) return null;
+    const text = raw.slice(open.length,-close.length);
+    return /[<&]/.test(text) ? null : text;
+  }
+  const table = node("table");
+  if (row.caption_span) {
+    const caption = cellText(row.caption_span,"caption");
+    if (caption === null) return null;
+    table.append(node("caption",caption));
+  }
+  const width = row.rows[0]?.cells?.length;
+  if (!width) return null;
+  for (const {cells} of row.rows) {
+    if (cells?.length !== width) return null;
+    const tr = node("tr");
+    for (const [index,cell] of cells.entries()) {
+      if (cell.rowspan !== 1 || cell.colspan !== 1 || cell.column !== index) return null;
+      const tag = cell.header ? "th" : "td";
+      const value = cellText(cell.span,tag);
+      if (value === null) return null;
+      tr.append(node(tag,value));
+    }
+    table.append(tr);
+  }
+  const view = node("div",undefined,"table-scroll");
+  view.tabIndex = 0;
+  view.setAttribute("role","region");
+  view.setAttribute("aria-label","추출한 표");
+  view.append(table);
+  return view;
+}
+function fieldItem(box, key, row, index, data, pin, hold) {
+  const link = key === "links";
+  const item = node("article",undefined,"reader-item");
+  const {start,end,read_archive_hint:hint} = row;
+  const validRange = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start < end && end <= data.total_chars;
+  if (link) {
+    item.append(node("h3",row.label || "본문 링크"));
+    if (row.content_read === false && publicDocumentUrl(row.url) && !/[?#]/.test(row.url)) {
+      external(item,row.url,row.url);
+    }
+    if (row.context) item.append(node("pre",row.context));
+  } else {
+    item.append(node("h3","표 " + (index+1) + " · " + (row.format === "html" ? "HTML" : "Markdown")));
+    const preview = validRange && plainTable(row);
+    if (preview) {
+      const source = node("details");
+      source.append(node("summary","표의 추출 원문"),node("pre",row.source));
+      item.append(preview,source);
+    } else item.append(node("pre",row.source));
+    details(item,"행·셀·머리글 위치",{caption_span:row.caption_span,rows:row.rows});
+  }
+  if (validRange) item.append(node("p","추출문 문자 범위 [" + start + ", " + end + ")", "small"));
+  if (pin && validRange && hint?.url === pin.url && hint.offset === start &&
+      hint.expected_content_sha256 === pin.expected_content_sha256) {
+    const text = link ? "[" + row.label + "](" + row.url + ")" : row.source;
+    if (typeof text === "string" && [...text].length === end-start) {
+      const request = {...pin,offset:start,max_chars:windowSize(end-start)};
+      item.append(button(link ? "보관본에서 링크 위치 확인" : "보관본에서 표 확인", () =>
+        run("read_archive",request,{start,end,text,hold,total:data.total_chars})));
+    }
+  }
+  box.append(item);
+}
+function fieldsView(target, data, args) {
+  const pin = archivePin(data,args.url);
+  const hold = "자동 인용 보류 · 원문과 추출 범위, 누락된 항목을 확인하세요.";
+  const info = node("section",undefined,"result-card");
+  info.append(node("h2",data.metadata?.title || "선택한 항목"),node("p",hold,"notice"));
+  displaySource(info,data.url,data.final_url);
+  info.append(node("p",pin ? "같은 추출문을 보관함에서 열 수 있어요." : "같은 보관본으로 연결되는 주소와 해시를 확인하지 못했어요.", "small"));
+  if (data.truncated) info.append(node("p","일부 결과가 잘렸어요. 누락 사유와 표시 범위를 확인하세요.", "warning"));
+  for (const [key,reasons] of Object.entries(data.omissions || {})) {
+    if (!Array.isArray(reasons) || !reasons.length) continue;
+    const title = Object.hasOwn(fieldLabels,key) ? fieldLabels[key] : "출처";
+    const reasonsKo = reasons.map(reason => Object.hasOwn(omissionLabels,reason) ? omissionLabels[reason] : reason);
+    info.append(node("p",title + " 누락 · " + reasonsKo.join(", "), "warning"));
+  }
+  pinActions(info,data,pin,hold);
+  details(info,"본문 해시와 추출 기준",{content_sha256:data.content_sha256,total_chars:data.total_chars,scope:data.scope,omissions:data.omissions});
+  target.append(info);
+  for (const key of args.fields) {
+    const box = node("section",undefined,"result-card");
+    const value = data[key];
+    if (key === "metadata") {
+      box.append(node("h2","기본 정보"),node("p","페이지가 제공한 미검증 정보로, 본문 해시의 대조 범위에 포함되지 않아요.","small"));
+      const list = node("dl");
+      for (const [name,label] of Object.entries(metadataLabels)) {
+        if (value?.[name]) list.append(node("dt",label),node("dd",Array.isArray(value[name]) ? value[name].join(" · ") : value[name]));
+      }
+      box.append(list);
+    } else if (key === "markdown") {
+      box.append(node("h2","본문 Markdown"));
+      if (typeof value === "string") {
+        box.append(node("p","표시 " + [...value].length + "자 / 추출문 " + data.total_chars + "자", "small"));
+        if (value) box.append(node("pre",value));
+      }
+    } else {
+      const items = Array.isArray(value) ? value : [];
+      box.append(node("h2",fieldLabels[key] + " · " + items.length + "개"));
+      if (key === "links") box.append(node("p","미열람 · 주소를 누르면 외부 사이트가 열려요. 보관본에서 확인하는 것은 링크가 적힌 위치예요.", "small"));
+      if (!items.length) box.append(node("p","표시할 항목이 없어요. 원문에 없다고 단정할 수는 없어요.","small"));
+      items.forEach((row,index) => fieldItem(box,key,row,index,data,pin,hold));
+    }
+    target.append(box);
+  }
+}
+function crawlView(target, data, args) {
+  target.append(node("h2","경로별 수집 · 시도 " + data.attempted + "개 · 보관 " + data.saved + "개"),
+    node("p","기존 보관본이 포함될 수 있어요. 아래 미리보기는 최대 500자예요. 판본 해시가 없어 같은 추출문인지 확인하려면 보관함에서 직접 대조해 주세요.", "small"));
+  const filters = data.path_filter;
+  if (filters) {
+    if (filters.start_url_included === false) target.append(node("p","경로 조건에 따라 시작 주소는 읽지 않았어요.", "notice"));
+    for (const [label,omitted] of [["문서 후보",filters.omitted_candidates],["하위 사이트맵",filters.omitted_sitemaps]]) {
+      const counts = Object.entries(omitted || {}).map(([key,n]) => reasonLabel(key) + " " + n + "회");
+      if (counts.length) target.append(node("p",label + " 건너뜀 · " + counts.join(" · ") + " (중복 포함)", "small"));
+    }
+    if (filters.limits_reached?.length) target.append(node("p","수집 범위 제한 · " + filters.limits_reached.map(reasonLabel).join(" · "), "warning"));
+  }
+  if (data.sitemap_discovery?.truncated) target.append(node("p","사이트맵을 일부만 확인했어요.","warning"));
+  warning(target,data.warnings);
+  details(target,"수집 조건과 사이트맵",{...args,path_filter:filters,sitemap_discovery:data.sitemap_discovery});
+  if (!data.results?.length) target.append(node("p","수집한 문서가 없어요. 경로와 최대 깊이를 확인해 주세요.", "empty"));
+  for (const row of data.results || []) {
+    const item = node("article",undefined,"result-card");
+    item.append(node("h3",row.title || row.url || "문서"));
+    displaySource(item,row.url,row.final_url);
+    if ("error" in row) item.append(node("p","읽기 실패 · " + row.error, "warning"));
+    else {
+      item.append(node("p",row.cached ? "보관본 재사용" : "보관함에 저장","small"));
+      if (quotationHeld(row)) item.append(node("p",holdMessage(row.excerpt_omission_reason),"notice"));
+      else if (row.excerpt) item.append(node("pre",row.excerpt));
+      if (row.title) item.append(button("보관함에 제목 입력", () => {
+        switchPane("archive");
+        $("archive-query").value = row.title;
+        $("archive-query").focus();
+      }));
+    }
+    target.append(item);
+  }
+}
+function usageNotice(data, target) {
+  const costs = [];
+  const amount = value => Number.isFinite(value) && value >= 0 ? "$" + value.toFixed(6) : "금액 미확인";
+  for (const row of data.discovery?.attempts || data.attempts || []) {
+    if (row.provider === "openai_web_search" && row.request_dispatched === true)
+      costs.push("웹 검색 " + amount(row.estimated_cost_usd));
+  }
+  if (data.decision_api?.calls > 0) costs.push("의미 재순위 " +
+    amount(data.decision_api.input_tokens > 0 ? data.decision_api.estimated_cost_usd : null));
+  if (costs.length) target.append(node("p","API 비용 추정치 · " + costs.join(" · ") + " (실제 청구액과 다를 수 있어요)", "small"));
 }
 function readSummary({limits, read_recovery}, target) {
   if (!limits) return;
@@ -307,6 +758,10 @@ function readSummary({limits, read_recovery}, target) {
   details(target, "후보별 읽기 기록", read_recovery);
 }
 function buildRenderNodes(sink, data, op, args, selection) {
+  if (op === "batch_scrape") return batchView(sink,data,args);
+  if (op === "scrape_url" && args.fields) return fieldsView(sink,data,args);
+  if (op === "crawl_docs") return crawlView(sink,data,args);
+  if (op === "research_web" || op === "search_web") usageNotice(data,sink);
   warning(sink,Array.isArray(data.warnings)?data.warnings.filter(v=>!silentWarnings.has(v)):data.warnings);intentNotice(data,sink);
   if (data.status && !silentStatuses.has(data.status)) sink.append(node("p","상태: "+data.status,"warning"));
   if (op === "export_citations" && data.content) {
@@ -323,9 +778,15 @@ function buildRenderNodes(sink, data, op, args, selection) {
       const cSink = { append(...items) { cParts.push(...items); } };
       const {text, ...source} = s;
       cParts.push(node("h2", Array.isArray(s.heading_path) ? s.heading_path.join(" › ") : s.title || "관련 구간"));
-      external(cSink, s.url || s.source_url);
+      if (inResearchScope(s.url || s.source_url,args)) external(cSink, s.url || s.source_url);
+      if (s.quote_omission_reason === "incomplete_sentence") {
+        cParts.push(node("p","문장이 잘려 자동 인용을 보류했어요. 조건이나 부정 표현이 빠졌을 수 있으니 문장의 처음부터 끝까지 확인하세요.","notice"));
+      } else if (quotationHeld(s)) cParts.push(node("p",holdMessage(s.quote_omission_reason),"notice"));
+      if (s.navigation_only) cParts.push(node("p","이동 안내만 확인했어요. 연결된 문서는 따로 읽어 주세요.", "warning"));
+      else if (s.evidence_kind === "metadata_observation") cParts.push(node("p","메타데이터에서 찾은 정보예요. 본문을 따로 확인하세요.", "small"));
+      if (s.archive_saved === false) cParts.push(node("p","보관하지 않은 추출문이에요.", "small"));
       cParts.push(node("pre", text || ""));
-      if (s.truncated) cParts.push(node("p", "이 구간은 일부만 표시됐어요. 구간 출처에서 범위를 확인해 주세요.", "warning"));
+      if (s.truncated && s.quote_omission_reason !== "incomplete_sentence") cParts.push(node("p", "이 구간은 일부만 표시됐어요. 구간 출처에서 범위를 확인해 주세요.", "warning"));
       const actions = node("div", undefined, "actions");
       const actionParts = [];
       archiveActions({ append(...items) { actionParts.push(...items); } }, s, data, args);
@@ -337,28 +798,43 @@ function buildRenderNodes(sink, data, op, args, selection) {
       c.append(...cParts);
       sink.append(c);
     }
-    const hasPdfHold = pdfReadNotice(data, sink);
+    const hasPdfHold = pdfReadNotice(data, sink, args);
     if (!data.sections.length && !hasPdfHold && data.status !== "needs_query_refinement") sink.append(node("p","질문과 관련된 구간을 찾지 못했습니다. 표현이나 문서 범위를 바꿔 보세요.","empty"));
     unverifiedExcerpts(data,args,sink);
     if (op === "research_web") {
+      attachmentLeads(data,args,sink);
       const filteredPages=data.limits?.decision_section_filter_omitted_pages_count;
       if(Number.isInteger(filteredPages)&&filteredPages>0)sink.append(node("p","읽은 자료 "+filteredPages+"개에서 재순위 평가로 관련 구간 후보가 모두 제외됐어요. 필요한 자료는 원문을 열어 확인해 주세요.","notice"));
-      if (data.failed_urls?.length) { sink.append(node("h2", hasPdfHold ? "읽기 또는 분석이 완료되지 않은 자료" : "읽지 못한 자료")); for (const failed of data.failed_urls) { const c=node("article",undefined,"result-card");const cParts=[];const cSink={append(...items){cParts.push(...items);}};external(cSink,failed.url);warning(cSink,failed.error || failed.reason || failed.status || "읽기 실패");details(cSink,"실패 정보",failed);c.append(...cParts);sink.append(c); } }
-      if (data.candidates?.length) { sink.append(node("h2","검색 후보 · 본문 확보와 별도"));for (const candidate of data.candidates) sink.append(card(candidate,"search_web")); }
+      if (data.failed_urls?.length) {
+        sink.append(node("h2",hasPdfHold ? "읽기 또는 분석이 완료되지 않은 자료" : "읽지 못한 자료"));
+        for (const failed of data.failed_urls) {
+          const item = node("article",undefined,"result-card");
+          if (inResearchScope(failed.url,args)) external(item,failed.url);
+          const reason = failed.error_code || failed.status;
+          if (Object.hasOwn(readReasons,reason)) warning(item,reasonLabel(reason));
+          warning(item,failed.error || failed.reason || failed.status || "읽기 실패");
+          details(item,"실패 정보",failed);
+          sink.append(item);
+        }
+      }
+      if (data.candidates?.length) {
+        sink.append(node("h2","검색 후보 · 본문 확보와 별도"));
+        for (const candidate of data.candidates) sink.append(card(candidate,"search_web",args,data.pages));
+      }
       details(sink,"탐구 경로와 자료 신뢰",{routing:data.routing,content_trust:data.content_trust,status:data.status});
       details(sink,"구조화 원문 정보",data.structured_metadata);
       details(sink,"전체 품질 관찰",data.quality);
     }
     details(sink,"탐색·수집 상태",{pages:data.pages,discovery:data.discovery,limits:data.limits,as_of:data.as_of,warnings:data.warnings}); return;
   }
-  if (data.document || data.markdown || op === "read_archive") { documentView(sink,data.document || data,data,op,args,selection); details(sink,"읽기 시도와 판정",data.attempts); return; }
+  if (data.document || typeof data.markdown === "string" || op === "read_archive" || op === "parse_document") { documentView(sink,data.document || data,data,op,args,selection); details(sink,"읽기 시도와 판정",data.attempts); return; }
   if (data.references || data.cited_by) {
     for (const [key,label] of [["references","참고문헌"],["cited_by","피인용 문헌"]]) {const branch=data[key];if(!branch)continue;sink.append(node("h2",label+" · 반환 "+(branch.returned??branch.results?.length??0)+" / 색인 보고 "+(branch.reported_count??"미확인")));warning(sink,branch.warnings);for(const item of branch.results||[])sink.append(card(item,op));}
     if(data.next_cursor)sink.append(button("다음 인용 묶음",()=>run("explore_citations",{...args,identifier:args.identifier||graphId(data.seed)||data.seed?.id,direction:data.direction||"both",limit:data.limit_per_direction||20,cursor:data.next_cursor})));
     details(sink,"인용 색인 범위",{status:data.status,seed:data.seed,next_cursor:data.next_cursor}); return;
   }
   const list = Array.isArray(data) ? data : data.results || data.entries || data.outlets || data.sources || data.sites;
-  if (Array.isArray(list)) { for (const item of list) sink.append(card(typeof item === "string"?{title:item}:item,op)); if (!list.length) sink.append(node("p","조건에 맞는 결과가 없습니다. 자료원 상태도 함께 확인하세요.","empty")); }
+  if (Array.isArray(list)) { for (const item of list) sink.append(card(typeof item === "string"?{title:item}:item,op,args)); if (!list.length) sink.append(node("p","조건에 맞는 결과가 없습니다. 자료원 상태도 함께 확인하세요.","empty")); }
   else sink.append(node("pre",JSON.stringify(data,null,2)));
   details(sink,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,truncated:data.truncated});
 }
@@ -370,8 +846,26 @@ function render(data, op, args={}, selection) {
   clear(results);
   const out = [];
   const sink = { append(...items) { out.push(...items); } };
+  const reader = op === "batch_scrape" || (op === "scrape_url" && args.fields) || op === "crawl_docs";
+  const detail = op === "read_archive" || op === "parse_document";
+  if (reader || op === "research_web") readingList = {data,op,args};
+  else if (!detail) readingList = null;
+  else if (readingList) {
+    const previous = readingList;
+    out.push(button("읽기 결과로 돌아가기", () => {
+      renderSeq++;
+      $("error").hidden = true;
+      render(previous.data,previous.op,previous.args);
+      results.focus?.();
+    }, "quiet"));
+  }
   buildRenderNodes(sink, data, op, args, selection);
   if (out.length) results.append(...out);
+  if (reader || (readingList && detail)) {
+    results.tabIndex = -1;
+    results.focus?.({preventScroll:true});
+    results.scrollIntoView?.({block:"start"});
+  }
 }
 async function refreshStatus() {
   if (statusInFlight || appStopped) return;
@@ -400,6 +894,7 @@ async function refreshStatus() {
         lastFormDisabled = disabled;
         document.querySelectorAll(".pane form button,.pane form input,.pane form select,.pane form textarea").forEach(e=>{e.disabled=disabled;});
         webMode();
+        readerMode();
       }
       $("shutdown").textContent=["archive_pending","archive_error"].includes(status.status)?"화면 닫고 복구 기록 보존":"앱 종료";
       if(status.status==="stopped"){showShutdown();return;}
@@ -408,13 +903,17 @@ async function refreshStatus() {
     const statusCardKey = JSON.stringify([status.status, status.version, status.backend_connected, status.backend_mode, status.ui_port, status.backend_port, status.browser_rendering, status.openai_decisions, status.openai_decisions_mode, status.openai_web_search, status.openai_web_search_mode, status.ddgs_search, status.web_search_policy, status.tunnel_checked, status.tunnel_ready, status.shared_execution, status.keys_configured]);
     if (statusCardKey !== lastStatusCardKey) {
       lastStatusCardKey = statusCardKey;
+      webSourceMode();
       const c=$("status-card");clear(c);const cardParts=[];const cardSink={append(...items){cardParts.push(...items);}};const d=node("dl");const dlParts=[];for(const [label,value] of [["앱 상태",({ready:"준비됨",starting:"시작 중",stopping:"종료 중",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["의미 재순위 (Decisions API)",status.openai_decisions?(status.openai_decisions_mode==="on"?"사용":"사용 (자동)"):(status.openai_decisions_mode==="off"?"꺼짐 (비활성 설정)":"꺼짐 (OpenAI 키 미설정)")],["OpenAI 웹 검색",status.openai_web_search?"사용 (API 과금 가능)":(status.openai_web_search_mode==="on"?"꺼짐 (OpenAI 키 미설정)":"꺼짐")],["DDGS 웹 검색",status.ddgs_search?"사용":"꺼짐"],["웹 검색 정책",({fallback:"필요 시 다음 공급자",parallel:"병렬"}[status.web_search_policy]||status.web_search_policy)],["터널 상태",status.tunnel_checked?(status.tunnel_ready?"앱 연결 준비됨":"연결 확인 필요"):"이 화면에서 확인하지 않음"],["컴퓨터 전환",status.shared_execution?"다른 PC로 옮기기 전에 이 앱을 종료하세요":"공유 연결 미설정"]])dlParts.push(node("dt",label),node("dd",value));d.append(...dlParts);cardParts.push(d);details(cardSink,"자료원 키 설정 여부",status.keys_configured);c.append(...cardParts);
     }
   } catch(e){if(!appStopped){$("connection").textContent=shutdownRequested?"종료 결과 미확인":"연결 확인 필요";error(shutdownRequested?"앱 연결이 닫혔습니다. 보관함 저장·권한 반납의 완료는 확인하지 못했습니다. 다음 실행에서 복구 상태를 확인하세요.":e.message);}}
   finally {statusInFlight = false; if(status?.archive_sync&&!appStopped){clearTimeout(statusTimer);statusTimer=setTimeout(refreshStatus,500);}}
 }
 for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="checkbox";i.value=id;l.append(i,document.createTextNode(label));$("source-options").append(l);}
-document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>switchPane(b.dataset.pane)));
+document.querySelectorAll("nav button").forEach(b => {
+  if (b.dataset.pane === activePane) b.setAttribute("aria-current","page");
+  b.addEventListener("click",() => switchPane(b.dataset.pane));
+});
 $("research-form").addEventListener("submit",e=>{e.preventDefault();const args={query:$("research-query").value,discipline:$("research-discipline").value||"auto",limit:number("research-limit"),open_access_only:$("research-oa").checked};const chosen=[...$("source-options").querySelectorAll("input:checked")].map(i=>i.value);if(chosen.length)args.sources=chosen;optional(args,"year_from",number("research-from"));optional(args,"year_to",number("research-to"));run("search_literature",args);});
 $("identifier-form").addEventListener("submit",e=>{e.preventDefault();const a={identifier:$("paper-identifier").value};optional(a,"pages",$("paper-pages").value);run("read_paper",a);});
 function attemptRange() {
@@ -426,7 +925,23 @@ function attemptRange() {
 }
 $("web-max-pages").addEventListener("input", attemptRange);
 function webMode(){attemptRange();const research=$("web-kind").value==="research_web";$("web-research-options").hidden=!research;$("web-research-options").querySelectorAll("input,textarea,select").forEach(e=>{e.disabled=!research||(status?.archive_sync&&status.status!=="ready");});$("web-limit-control").hidden=research;webSourceMode();$("web-query").maxLength=research?2000:$("web-kind").value==="search_filings"?200:$("web-kind").value==="search_news"?300:500;}
-function webSourceMode(){const scoped=["web-urls","web-root","web-site"].some(id=>$(id).value.trim());const source=$("web-sources");source.disabled=$("web-kind").value!=="research_web"||scoped||Boolean(status?.archive_sync&&status.status!=="ready");source.title=scoped?"주소나 사이트 범위를 입력하면 그 범위에서 읽어요. 자료 경로는 검색할 때만 선택합니다.":"검색할 자료 경로를 선택하세요.";source.setAttribute("aria-description",source.title);}
+function webSourceMode(){
+  const scoped=["web-urls","web-root","web-site"].some(id=>$(id).value.trim());
+  const source=$("web-sources");
+  source.disabled=$("web-kind").value!=="research_web"||scoped||Boolean(status?.archive_sync&&status.status!=="ready");
+  source.title=scoped?"주소나 사이트 범위를 입력하면 그 범위에서 읽어요. 자료 경로는 검색할 때만 선택합니다.":"검색할 자료 경로를 선택하세요.";
+  source.setAttribute("aria-description",source.title);
+  const kind = $("web-kind").value;
+  const services = [];
+  if (status?.openai_web_search && (kind === "search_web" ||
+      (kind === "research_web" && !scoped && source.value === "web"))) services.push("웹 검색");
+  if (status?.openai_decisions && kind === "research_web") services.push("의미 재순위");
+  const notice = $("web-cost");
+  notice.hidden = !services.length;
+  notice.textContent = services.length ? "현재 설정에서는 OpenAI " + services.join("·") +
+    " API 사용료가 발생할 수 있어요. 공개 주소만 읽으려면 ‘주소로 읽기’를 선택하세요." : "";
+}
+$("web-sources").addEventListener("change",webSourceMode);
 for(const id of ["web-urls","web-root","web-site"])$(id).addEventListener("input",webSourceMode);
 $("web-kind").addEventListener("change",webMode);webMode();
 $("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-kind").value;const a={};a[op==="search_filings"?"company":"query"]=$("web-query").value;if(op==="research_web"){Object.assign(a,intentArgs("web"));a.max_pages=number("web-max-pages");
@@ -440,6 +955,130 @@ $("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-k
   if (raw) a.max_read_attempts = Number(raw);
   a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value.trim());optional(a,"site",$("web-site").value.trim());if(!a.urls&&!a.root_url&&!a.site)a.sources=[$("web-sources").value];optional(a,"language",$("web-language").value);}else a.limit=number("web-limit");if(["research_web","search_web"].includes(op)){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
 $("list-sources").addEventListener("click",()=>run("list_sources",{}));$("list-news").addEventListener("click",()=>run("list_news_outlets",{}));
+const readerModes = {batch_scrape:"reader-batch", scrape_url:"reader-fields", crawl_docs:"reader-crawl"};
+const fieldLabels = {metadata:"기본 정보", links:"본문 링크", tables:"표", markdown:"본문 Markdown"};
+function lines(id) { return $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
+function readerMode() {
+  const mode = $("reader-mode").value;
+  const locked = readerBusy || Boolean(status?.archive_sync && status.status !== "ready");
+  $("reader-mode").disabled = locked;
+  for (const [key,id] of Object.entries(readerModes)) {
+    $(id).hidden = mode !== key;
+    $(id).disabled = locked || mode !== key;
+  }
+  const submit = $("reader-submit");
+  submit.disabled = locked;
+  let summary;
+  if (mode === "batch_scrape") {
+    const save = $("batch-save").checked;
+    summary = "입력 " + lines("batch-urls").length + "/5개 · 전체 처리 기준 60초, HTTP 요청 24회, 응답 본문 24 MiB";
+    submit.textContent = save ? "읽고 보관" : "저장 없이 읽기";
+  } else if (mode === "scrape_url") {
+    summary = "웹페이지 1곳 · 선택 결과 최대 48 KiB · 추출문 보관";
+    submit.textContent = "선택 항목 읽고 보관";
+  } else {
+    const pages = number("crawl-pages"), depth = number("crawl-depth");
+    summary = Number.isInteger(pages) && pages >= 1 && pages <= 50 ?
+      "최대 " + (depth === 0 ? 1 : pages) + "개 문서 · 추출문 보관 · 24시간 이내 보관본 재사용 가능" :
+      "문서 수를 1~50 사이로 정해 주세요.";
+    submit.textContent = "경로 수집하고 보관";
+  }
+  if ($("reader-cost").textContent !== summary) $("reader-cost").textContent = summary;
+}
+function validPath(value, filter = false) {
+  try {
+    const path = decodeURIComponent(value);
+    return [...value].length <= (filter ? 512 : 4096) && path.startsWith("/") &&
+      !path.includes("//") && !/[\\%?#;\p{C}\u2028\u2029]/u.test(path) &&
+      (!filter || !/[*[\]{}|^$()]/.test(path)) &&
+      path.split("/").length === value.split("/").length &&
+      path.normalize("NFKC") === path.normalize("NFC") &&
+      path.split("/").every(segment => segment !== "." && segment !== ".." && segment.trim() === segment);
+  } catch (_) { return false; }
+}
+function readerProblem(id, message) {
+  const note = $("reader-error");
+  note.textContent = message;
+  note.hidden = false;
+  invalidReaderControl = $(id);
+  invalidReaderControl.setAttribute("aria-invalid","true");
+  invalidReaderControl.setAttribute("aria-errormessage","reader-error");
+  invalidReaderControl.focus();
+}
+function readerArgs(mode) {
+  const urlHelp = "로그인 정보나 키가 없는 공개 http 또는 https 주소를 입력해 주세요. 주소당 최대 4,096자예요.";
+  if (mode === "batch_scrape") {
+    const urls = lines("batch-urls"), count = number("batch-chars");
+    if (!urls.length || urls.length > 5) return readerProblem("batch-urls", "주소를 한 줄에 하나씩 1~5개 입력해 주세요.");
+    const bad = urls.findIndex(raw => !publicDocumentUrl(raw));
+    if (bad !== -1) return readerProblem("batch-urls", (bad+1) + "번째 주소를 확인하세요. " + urlHelp);
+    if (!Number.isInteger(count) || count < 100 || count > 12000)
+      return readerProblem("batch-chars", "주소당 글자 수는 100~12,000 사이의 정수로 입력해 주세요.");
+    return {urls, max_chars_per_page:count, save_to_archive:$("batch-save").checked};
+  }
+  if (mode === "scrape_url") {
+    const url = $("fields-url").value.trim();
+    if (!publicDocumentUrl(url)) return readerProblem("fields-url", urlHelp);
+    const fields = Object.keys(fieldLabels).filter(key => $("fields-" + key).checked);
+    if (!fields.length) return readerProblem("fields-metadata", "읽을 항목을 하나 이상 선택해 주세요.");
+    return {url, fields};
+  }
+  if (mode !== "crawl_docs") return readerProblem("reader-mode", "읽기 방법을 선택해 주세요.");
+  const start_url = $("crawl-start").value.trim(), prefix = $("crawl-prefix").value.trim();
+  const max_pages = number("crawl-pages"), max_depth = number("crawl-depth");
+  const args = {start_url, max_pages, max_depth};
+  optional(args, "url_prefix", prefix);
+  for (const [id, url] of [["crawl-start",start_url],["crawl-prefix",prefix || start_url]]) {
+    if (!publicDocumentUrl(url)) return readerProblem(id,urlHelp);
+    // Inspect the literal spelling before URL() can resolve dot segments.
+    const path = url.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/i, "");
+    if (!validPath(path || "/")) return readerProblem(id, "경로에 .. 또는 중복된 / 등이 있는지 확인해 주세요.");
+  }
+  if (prefix && !underPrefix(start_url,prefix))
+    return readerProblem("crawl-prefix", "시작 URL을 포함하는 같은 사이트의 상위 주소를 입력해 주세요. 프로토콜과 포트도 같아야 해요.");
+  for (const name of ["include","exclude"]) {
+    const id = "crawl-" + name, values = lines(id);
+    if (values.length > 16 || values.some(path => !validPath(path, true)))
+      return readerProblem(id, "/로 시작하는 실제 경로를 최대 16개 적어 주세요. 경로마다 512자 이내로, *, ?, .. 없이 입력하세요.");
+    if (values.length) args[name + "_paths"] = values;
+  }
+  if (!Number.isInteger(max_pages) || max_pages < 1 || max_pages > 50)
+    return readerProblem("crawl-pages", "문서 수를 1~50 사이의 정수로 입력해 주세요.");
+  if (!Number.isInteger(max_depth) || max_depth < 0 || max_depth > 5)
+    return readerProblem("crawl-depth", "깊이를 0~5 사이의 정수로 입력해 주세요.");
+  return args;
+}
+function updateReader() {
+  $("reader-error").hidden = true;
+  if (invalidReaderControl) {
+    invalidReaderControl.removeAttribute?.("aria-invalid");
+    invalidReaderControl.removeAttribute?.("aria-errormessage");
+    invalidReaderControl = null;
+  }
+  readerMode();
+}
+$("reader-mode").addEventListener("change", () => {
+  if (activePane === "reader") {
+    renderSeq++;
+    readingList = null;
+    clear(results);
+    $("error").hidden = true;
+  }
+  updateReader();
+});
+$("reader-form").addEventListener("input", updateReader);
+$("reader-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (readerBusy || appStopped || (status?.archive_sync && status.status !== "ready")) return;
+  updateReader();
+  const mode = $("reader-mode").value, args = readerArgs(mode);
+  if (!args) return;
+  readerBusy = true;
+  readerMode();
+  try { await run(mode,args); }
+  finally { readerBusy = false; if (!appStopped) readerMode(); }
+});
+readerMode();
 function docScope(){const a={};if($("docs-root").value)a.root_url=$("docs-root").value;else if($("docs-site").value)a.site=$("docs-site").value;return a;}
 $("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),...intentArgs("docs"),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});
 $("docs-map").addEventListener("click",()=>run("map_docs",{...docScope(),filter:$("docs-query").value,limit:100}));$("docs-registry").addEventListener("click",()=>run("map_docs",{}));
@@ -450,6 +1089,6 @@ $("inbox-parse").addEventListener("click",()=>run("inbox_parse",{name:$("inbox-f
 $("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
 $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
-function showShutdown(){appStopped=true;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
+function showShutdown(){appStopped=true;readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
 $("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
 (async()=>{try{const url=new URL(location.href);const code=url.searchParams.get("b");if(code){url.searchParams.delete("b");history.replaceState(null,"",url.pathname+url.search);const r=await fetch("/ui/api/session",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",body:JSON.stringify({code})});const d=await r.json();if(!r.ok)throw new Error(d.error||"앱 시작 코드를 확인하세요.");token=d.session;sessionStorage.setItem(sessionKey,token);}await refreshStatus();}catch(e){$("connection").textContent="앱 아이콘으로 열기";error(e.message);}})();

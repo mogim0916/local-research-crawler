@@ -19,7 +19,7 @@ function desktop() {
     };
   }
   for (const [tag, id] of html.matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)) {
-    ids.set(id, {...element(), value: tag.match(/value="([^"]*)"/)?.[1] ?? ""});
+    ids.set(id, {...element(), value: tag.match(/value="([^"]*)"/)?.[1] ?? "", checked:/\bchecked\b/.test(tag)});
   }
   const el = id => ids.get(id);
   const attempts = el("web-max-read-attempts");
@@ -27,6 +27,7 @@ function desktop() {
   el("web-research-options").querySelectorAll = () => [attempts];
   el("web-kind").value = "research_web";
   el("web-query").value = "museum history";
+  el("reader-mode").value = "batch_scrape";
   const context = vm.createContext({
     document: {createElement: element, createTextNode: element, getElementById: el, querySelectorAll: () => []},
     sessionStorage: {getItem: () => null}, URL, location: {href: "http://localhost/"},
@@ -40,7 +41,16 @@ function desktop() {
     el("web-form").handlers.submit({preventDefault() {}});
     return calls[0];
   }
-  return {el, submit, attempts, render: context.render};
+  async function submitReader(mode) {
+    calls.length = 0;
+    el("reader-mode").value = mode;
+    el("reader-mode").handlers.change();
+    assert.equal(calls.length,0);
+    await el("reader-form").handlers.submit({preventDefault() {}});
+    assert.ok(calls.length <= 1);
+    return calls.length ? JSON.parse(JSON.stringify(calls[0])) : undefined;
+  }
+  return {el, submit, attempts, render: context.render, read:submitReader, calls, context};
 }
 
 test("optional attempts track page changes, mode and direct URL scope", () => {
@@ -86,4 +96,122 @@ test("show observed attempts, captures, recovery and stop reason without inferri
   for (const part of ["읽기 시도 3/6회", "문서 확보 1/2건", "추가 후보에서 확보 1건", "논리 요청 0회", "다운로드 용량"])
     assert.ok(text.includes(part), part);
   assert.doesNotMatch(notices({limits: {candidate_reads: 0, pages_read: 0}}), /추가 후보에서 확보|undefined/);
+});
+
+test("queryless modes isolate their inputs and the cost and save preview never trigger requests", async () => {
+  const {el,read,calls} = desktop();
+  const url = "https://docs.example.test/자료";
+  el("batch-urls").value = " " + url + " \n\n" + url + "#again";
+  el("reader-form").handlers.input();
+  assert.match(el("reader-cost").textContent,/2\/5.*60초.*24회.*24 MiB/);
+  assert.equal(calls.length,0);
+  assert.deepEqual(await read("batch_scrape"),{op:"batch_scrape",args:{
+    urls:[url,url+"#again"],max_chars_per_page:4000,save_to_archive:true,
+  }});
+  el("batch-chars").value = "100";
+  el("batch-save").checked = false;
+  assert.equal((await read("batch_scrape")).args.save_to_archive,false);
+  assert.match(el("reader-submit").textContent,/저장 없이/);
+  el("fields-url").value = url;
+  assert.deepEqual(await read("scrape_url"),{op:"scrape_url",args:{
+    url,fields:["metadata","links","tables"],
+  }});
+  assert.ok(el("reader-batch").hidden && el("reader-batch").disabled);
+  assert.ok(!el("reader-fields").hidden && !el("reader-fields").disabled);
+  assert.match(el("reader-submit").textContent,/보관/);
+  for (const key of ["metadata","links","tables"]) el("fields-"+key).checked = false;
+  assert.equal(await read("scrape_url"),undefined);
+  assert.match(el("reader-error").textContent,/하나 이상/);
+  el("fields-markdown").checked = true;
+  assert.deepEqual(await read("scrape_url"),{op:"scrape_url",args:{url,fields:["markdown"]}});
+});
+
+test("invalid counts, private addresses and credential query keys never reach the reader", async () => {
+  const {el,read} = desktop();
+  const url = "https://museum.example.test/";
+  for (const invalid of ["", Array(6).fill(url).join("\n"),url + "x".repeat(4097), "not a URL",
+    "file:///inbox/paper.pdf","javascript:alert(0)","https://user:pass@museum.example.test/",
+    "http://localhost/","http://10.1.2.3","https://[::1]/","http://127.1/p","http://0x7f000001/",
+    url + "?Token=one", url + "?%2574oken=sensitive",url+"?X-Amz-Signature=two"]) {
+    el("batch-urls").value = invalid;
+    assert.equal(await read("batch_scrape"),undefined,invalid);
+    assert.ok(!el("reader-error").hidden);
+  }
+  el("batch-urls").value = Array(5).fill(url).join("\n");
+  for (const count of ["", "0", "99", "100.1", "12001"]) {
+    el("batch-chars").value = count;
+    assert.equal(await read("batch_scrape"),undefined);
+  }
+  el("batch-chars").value = "12000";
+  assert.equal((await read("batch_scrape")).args.urls.length,5);
+});
+
+test("path filters preserve literal origin-relative paths, bounds and the default prefix", async () => {
+  const {el,read} = desktop();
+  const url = "https://docs.example.test/guide/API";
+  el("crawl-start").value = url;
+  assert.deepEqual(await read("crawl_docs"),{op:"crawl_docs",args:{start_url:url,max_depth:2,max_pages:15}});
+  el("crawl-prefix").value = "https://docs.example.test/guide/";
+  el("crawl-include").value = "/guide/API\n/guide/공개";
+  el("crawl-exclude").value = "/guide/API/old\n";
+  el("crawl-pages").value = "50";
+  el("crawl-depth").value = "0";
+  assert.deepEqual(await read("crawl_docs"),{op:"crawl_docs",args:{start_url:url,
+    url_prefix:"https://docs.example.test/guide/",include_paths:["/guide/API","/guide/공개"],
+    exclude_paths:["/guide/API/old"],max_depth:0,max_pages:50}});
+  assert.match(el("reader-cost").textContent,/최대 1개/);
+  for (const entry of ["guide",url,"/guide/../a","/a//b","/*","/guide?x=1","/guide#p",
+    "/%2e%2e","/guide%2Fprivate","/guide%252fprivate","/"+ "가".repeat(512), Array(17).fill("/").join("\n")]) {
+    el("crawl-include").value = entry;
+    assert.equal(await read("crawl_docs"),undefined,entry);
+  }
+  el("crawl-include").value = "";
+  for (const prefix of ["https://docs.example.test/gui","http://docs.example.test/",
+    "https://other.test/","https://docs.example.test/guide/../","https://docs.example.test:8443/"]) {
+    el("crawl-prefix").value = prefix;
+    assert.equal(await read("crawl_docs"),undefined,prefix);
+  }
+  el("crawl-prefix").value = "";
+  el("crawl-depth").value = "6";
+  assert.equal(await read("crawl_docs"),undefined);
+  el("crawl-depth").value = "5";
+  el("crawl-pages").value = "51";
+  assert.equal(await read("crawl_docs"),undefined);
+});
+
+test("a pending reader request cannot be repeated by Enter and inactive sync locks the form", async () => {
+  const {el,context} = desktop();
+  el("batch-urls").value = "https://docs.example.test/";
+  let release, count = 0;
+  context.run = () => new Promise(resolve => { count++; release = resolve; });
+  const submit = () => el("reader-form").handlers.submit({preventDefault() {}});
+  const pending = submit();
+  assert.equal(el("reader-submit").disabled,true);
+  await submit();
+  assert.equal(count,1);
+  vm.runInContext('status = {archive_sync:{},status:"preparing"}',context);
+  release();
+  await pending;
+  await submit();
+  assert.equal(count,1);
+  assert.equal(el("reader-submit").disabled,true);
+});
+
+test("the paid-route notice follows the available search and ranking routes before submitting a question", () => {
+  const {el,context,calls} = desktop();
+  vm.runInContext('status = {openai_web_search:true,openai_decisions:true}',context);
+  el("web-sources").value = "web";
+  el("web-sources").handlers.change();
+  assert.match(el("web-cost").textContent,/웹 검색.*의미 재순위.*사용료/);
+  el("web-urls").value = "https://docs.example.test/";
+  el("web-urls").handlers.input();
+  assert.doesNotMatch(el("web-cost").textContent,/웹 검색/);
+  assert.match(el("web-cost").textContent,/의미 재순위/);
+  vm.runInContext('status.openai_decisions = false',context);
+  el("web-urls").handlers.input();
+  assert.ok(el("web-cost").hidden);
+  el("web-kind").value = "search_web";
+  el("web-kind").handlers.change();
+  assert.match(el("web-cost").textContent,/웹 검색/);
+  assert.equal(calls.length,0);
 });
