@@ -10,6 +10,8 @@ import importlib
 import json
 import re
 import time
+from contextlib import nullcontext
+from functools import partial
 from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +27,7 @@ from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
+from .crawl_paths import CrawlPaths, PathPrefixes
 from .documents import (
     PDF_EXTRACTED_UNVERIFIED,
     PDF_QUOTE_HOLD,
@@ -36,7 +39,7 @@ from .documents import (
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .docc import is_docc_url, parse_docc
 from .originals import OriginalStore
-from .devdocs import CachedHTMLScopeUnavailable, DevDocs, discover_docs
+from .devdocs import MAX_SITEMAP_URLS, CachedHTMLScopeUnavailable, DevDocs, discover_docs
 from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
@@ -44,7 +47,7 @@ from .extraction import HTML_VISIBILITY_REVISION, extract_html_page as _html_pag
 from .html_encoding import (
     HTML_ENCODING_HOLD, ambiguous_without_http, encoding_held, html_options, mark_encoding_limits,
 )
-from .network import FetchResult, SafeFetcher, normalize_url, url_in_scope
+from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
@@ -932,7 +935,8 @@ class CrawlerService:
                 return _with_bibliography(page, None, link_status=status)
         return _with_bibliography(page, record, link_status=status)
 
-    def _enrich_cached_bibliography(self, url: str, record: dict | None, status: str) -> dict:
+    def _enrich_cached_bibliography(self, url: str, record: dict | None, status: str,
+                                    crawl_paths: CrawlPaths | None = None) -> dict:
         # Read and update the latest payload under one writer lock; keep its actual DB timestamp.
         # Archive's shared serializer/write path preserves its FTS and payload atomicity.
         with self.archive._connect() as connection:
@@ -940,6 +944,8 @@ class CrawlerService:
             row = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
                                      (url,)).fetchone()
             page = json.loads(row["payload"])
+            if crawl_paths:
+                crawl_paths.check_cache(page)
             enriched = self._with_capture_bibliography(page, record, status)
             if enriched != page:
                 self.archive._save_values(connection, _archive_values(enriched, row["fetched_at"]),
@@ -968,7 +974,8 @@ class CrawlerService:
                       fallback_title_provenance: str | None = None, fetch_override=None,
                       bibliographic_record: dict | None = None,
                       pages: str | None = None, chapters: str | None = None,
-                      inspect_historical_html: bool = False, include_source_images: bool = False) -> dict:
+                      inspect_historical_html: bool = False, include_source_images: bool = False,
+                      crawl_paths: CrawlPaths | None = None) -> dict:
         _range_arguments(pages, chapters)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
@@ -982,7 +989,11 @@ class CrawlerService:
         clean = normalize_url(url)
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
+        if crawl_paths:
+            crawl_paths.require(clean)
         cached = self.archive.get_stored(clean, ttl_hours * 3600)
+        if cached and crawl_paths:
+            crawl_paths.check_cache(cached)
         capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
         # Only upgrade a normal static scrape. Never retry a rejected capture or
         # silently repair a damaged original by replacing the acquisition.
@@ -1017,7 +1028,7 @@ class CrawlerService:
                         raise
                     return self._with_capture_bibliography(refreshed, record, link_status)
                 if record or link_status == "ambiguous_url" or cached.get("final_url") != clean:
-                    cached = self._enrich_cached_bibliography(clean, record, link_status)
+                    cached = self._enrich_cached_bibliography(clean, record, link_status, crawl_paths)
                 extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
                 if extended is not None:
                     return extended
@@ -1041,6 +1052,8 @@ class CrawlerService:
         else:
             response = await self.fetcher.fetch(clean, scope_prefix=scope_prefix)
         response = _fetch_result(response)
+        if crawl_paths:
+            crawl_paths.require(response.url)
         reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
         navigation = []
         if not dynamic and fetch_override is None and not api_scope and not pmc_id:
@@ -1061,6 +1074,8 @@ class CrawlerService:
                     raise ValueError("HTML refresh loop; no page was saved.")
                 if scope_prefix and not url_in_scope(target, scope_prefix):
                     raise ValueError("HTML refresh left the requested crawl scope.")
+                if crawl_paths:
+                    crawl_paths.require(target)
                 navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
                 seen.add(target)
                 remaining = self.settings.max_download_bytes - navigation_bytes
@@ -1069,6 +1084,8 @@ class CrawlerService:
                 response = await self.fetcher.fetch(target, scope_prefix=scope_prefix,
                                                     max_bytes=remaining)
                 response = _fetch_result(response)
+                if crawl_paths:
+                    crawl_paths.require(response.url)
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 if response.url != target and response.url in seen:
                     raise ValueError("HTML refresh loop; no page was saved.")
@@ -2221,63 +2238,114 @@ class CrawlerService:
             return await asyncio.to_thread(read)
 
     async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
-                         max_depth: int = 2) -> dict:
+                         max_depth: int = 2, include_paths: PathPrefixes | None = None,
+                         exclude_paths: PathPrefixes | None = None) -> dict:
         """Collect a bounded subtree, honoring robots and a one-level sitemap index.
 
-        Returns source titles and excerpts; full text stays in the local archive.
-        sitemap_discovery reports discovery errors/limits separately from saved pages.
+        include_paths and exclude_paths narrow url_prefix (default start_url). Use 1-16
+        literal, case-sensitive paths from the origin, e.g. /docs/api. Each matches
+        that path and descendants, ignoring queries. Exclusions win. A filtered-out
+        start_url is skipped, leaving sitemap discovery only when max_depth > 0.
+        Robots checks and the fixed /sitemap.xml (unless excluded) can run outside
+        the path list. Child sitemaps and redirects must satisfy it.
+        Full text stays in the local archive. Check results for per-page errors,
+        path_filter for skipped candidate occurrences and sitemap_discovery for limits.
         """
         if not 1 <= max_pages <= 50 or not 0 <= max_depth <= 5:
             raise ValueError("max_pages must be 1..50 and max_depth 0..5.")
+        if not isinstance(start_url, str) or not isinstance(url_prefix, str):
+            raise ValueError("start_url and url_prefix must be strings.")
         root = normalize_url(start_url)
         prefix = normalize_url(url_prefix or root)
         if not url_in_scope(root, prefix):
             raise ValueError("start_url must be inside url_prefix (same origin and path boundary).")
-        queue = [(0, root)]
-        queued = {root: 0}
+        paths = (CrawlPaths(start_url, url_prefix, include_paths, exclude_paths)
+                 if include_paths is not None or exclude_paths is not None else None)
+        include_root = paths is None or paths.accept(root)
+        queue = [(0, root)] if include_root else []
+        queued = {root: 0} if include_root else {}
+        limits = set()
         visited: set[str] = set()
         results: list[dict] = []
         warnings: list[str] = []
         sitemap_discovery = None
-        if max_depth > 0:
+        if not include_root:
+            warnings.append("start_url skipped by path filters. No links will be read from that page.")
+
+        def enqueue(candidate, depth=None):
+            if len(queued) >= max_pages * 10:
+                limits.add("queue_limit")
+                return
+            if paths:
+                if not paths.accept(candidate):
+                    return
+                candidate = normalize_url(candidate)
+            elif not url_in_scope(candidate, prefix):
+                return
+            if depth is None:
+                # A sitemap seed costs at least one hop. Count segments independently
+                # of prefix spelling (e.g. non-ASCII and percent-encoded equivalents).
+                if paths:
+                    depth = max(1, urlsplit(candidate).path.rstrip("/").count("/") - paths.base.count("/"))
+                else:
+                    relative = urlsplit(candidate).path[len(urlsplit(prefix).path.rstrip("/")):]
+                    depth = max(1, len([p for p in relative.split("/") if p]))
+            if candidate in queued and depth >= queued[candidate]:
+                return
+            if depth > max_depth:
+                limits.add("max_depth")
+            else:
+                heapq.heappush(queue, (depth, candidate))
+                queued[candidate] = depth
+
+        async def fetch_map(target, **kwargs):
+            if not paths:
+                return await self.fetcher.fetch(target, **kwargs)
+            with guard_redirects(paths.require):
+                fetched = await self.fetcher.fetch(target, **kwargs)
+            if fetched.url != target:
+                paths.require(fetched.url)
+            return fetched
+
+        if max_depth > 0 and paths and not paths.discoverable():
+            warnings.append("Sitemap skipped by path filters.")
+        elif max_depth > 0:
             parts = urlsplit(root)
             sitemap = urlunsplit((parts.scheme, parts.netloc, "/sitemap.xml", "", ""))
             try:
-                response = await self.fetcher.fetch(sitemap)
+                response = await fetch_map(sitemap)
                 tree = ElementTree.fromstring(response.content)
                 if tree.tag.rsplit("}", 1)[-1] == "urlset":
+                    scanned = 0
                     for loc in tree.iter():
                         if loc.tag.rsplit("}", 1)[-1] != "loc" or not loc.text:
                             continue
+                        # With narrow filters the accepted queue might never fill.
+                        scanned += 1
+                        if paths and scanned > MAX_SITEMAP_URLS:
+                            limits.add("sitemap_url_limit")
+                            break
                         try:
                             candidate = normalize_url(loc.text.strip())
                         except ValueError:
+                            if paths:
+                                paths.omitted["invalid_url"] += 1
                             continue
-                        if candidate not in queued and url_in_scope(candidate, prefix):
-                            # Sitemap seeds count as a hop, and cannot bypass path depth limits.
-                            relative = urlsplit(candidate).path[len(urlsplit(prefix).path.rstrip("/")):]
-                            depth = max(1, len([p for p in relative.split("/") if p]))
-                            if depth <= max_depth:
-                                heapq.heappush(queue, (depth, candidate))
-                                queued[candidate] = depth
+                        enqueue(candidate)
                         if len(queued) >= max_pages * 10:
+                            limits.add("queue_limit")
                             break
                 elif tree.tag.rsplit("}", 1)[-1] == "sitemapindex":
-                    parent_fetcher = self.fetcher
-
                     class SeededFetcher:
                         async def fetch(self, target, **kwargs):
-                            return response if target == sitemap else await parent_fetcher.fetch(target, **kwargs)
+                            return response if target == sitemap else await fetch_map(target, **kwargs)
 
+                    child_filter = partial(paths.accept, sitemap=True) if paths else None
                     found = await discover_docs(SeededFetcher(), root, scopes=[prefix],
-                                                discovery={"llms_txt": [], "sitemap": [sitemap]})
+                                                discovery={"llms_txt": [], "sitemap": [sitemap]},
+                                                sitemap_only_filter=child_filter)
                     for entry in found.get("entries", []):
-                        candidate = entry["url"]
-                        relative = urlsplit(candidate).path[len(urlsplit(prefix).path.rstrip("/")):]
-                        depth = max(1, len([p for p in relative.split("/") if p]))
-                        if candidate not in queued and depth <= max_depth and len(queued) < max_pages * 10:
-                            heapq.heappush(queue, (depth, candidate))
-                            queued[candidate] = depth
+                        enqueue(entry["url"])
                     sitemap_discovery = {"truncated": bool(found.get("truncated")),
                                          **found.get("discovery", {})}
                     warnings.extend("Sitemap discovery: " + str(error.get("status", "unavailable"))
@@ -2295,11 +2363,14 @@ class CrawlerService:
                 continue
             visited.add(current)
             try:
-                page = await self._scrape(current, "auto", 24, scope_prefix=prefix)
+                with guard_redirects(paths.require) if paths else nullcontext():
+                    page = await self._scrape(current, "auto", 24, scope_prefix=prefix, crawl_paths=paths)
                 if not url_in_scope(page.get("final_url", current), prefix):
                     results.append({"url": current, "error": "Redirect left the requested crawl scope."})
                     continue
                 row = {key: page.get(key) for key in ("url", "title", "engine", "cached")}
+                if paths:
+                    row["final_url"] = page["final_url"]
                 if is_pdf_extraction(page):
                     row.update(excerpt=None, excerpt_omission_reason=PDF_QUOTE_HOLD,
                                extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False)
@@ -2310,12 +2381,17 @@ class CrawlerService:
                 results.append(row)
                 if depth < max_depth:
                     for candidate in page.get("links", []):
-                        if (len(queued) < max_pages * 10 and depth + 1 < queued.get(candidate, 99)
-                                and url_in_scope(candidate, prefix)):
-                            heapq.heappush(queue, (depth + 1, candidate))
-                            queued[candidate] = depth + 1
+                        enqueue(candidate, depth + 1)
+                elif page.get("links"):
+                    limits.add("max_depth")
             except Exception as exc:
                 results.append({"url": current, "error": str(exc)})
+        if len(queued) > len(visited):
+            limits.add("max_pages")
         return {"results": results, "warnings": warnings, "attempted": len(visited),
                 "saved": sum("error" not in r for r in results),
+                **({"path_filter": {"start_url_included": include_root,
+                                    "omitted_candidates": dict(paths.omitted),
+                                    "omitted_sitemaps": dict(paths.omitted_maps),
+                                    "limits_reached": sorted(limits)}} if paths else {}),
                 **({"sitemap_discovery": sitemap_discovery} if sitemap_discovery is not None else {})}

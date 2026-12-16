@@ -24,6 +24,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 from . import __version__
 from .browser import browser_status
 from .config import MIB, Settings
+from .crawl_paths import PathPrefixes
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
 from .service import (ArchiveContentSHA256, CrawlerService, QueryEntityType, ResearchWebSource,
@@ -197,7 +198,8 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
     for name in TOOL_NAMES:
         method = read_source_image if name == "read_source_image" else getattr(service, name)
-        model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput}.get(name)
+        model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput,
+                 "crawl_docs": CrawlInput}.get(name)
         guidance = pdf_guidance.get(name)
         description = None
         if guidance:
@@ -275,6 +277,10 @@ class CrawlInput(Input):
     url_prefix: str = Field(default="", max_length=4096)
     max_pages: int = Field(default=15, ge=1, le=50)
     max_depth: int = Field(default=2, ge=0, le=5)
+    include_paths: PathPrefixes | None = Field(
+        default=None, description="Literal origin-relative paths including descendants, e.g. /docs/api.")
+    exclude_paths: PathPrefixes | None = Field(
+        default=None, description="Omit these paths and descendants, even when included.")
 
 
 class NewsInput(Input):
@@ -773,6 +779,10 @@ def main() -> None:
     crawl.add_argument("--url-prefix", default="")
     crawl.add_argument("--max-pages", type=int, default=15)
     crawl.add_argument("--max-depth", type=int, default=2)
+    crawl.add_argument("--include-paths", nargs="+", action="extend", metavar="/PATH",
+                       help="Limit pages, including start_url, to these paths and descendants")
+    crawl.add_argument("--exclude-paths", nargs="+", action="extend", metavar="/PATH",
+                       help="Omit these paths and descendants, even when included")
     docs_map = commands.add_parser("docs-map", help="List registered documentation sites or map a scoped site")
     docs_map.add_argument("--site")
     docs_map.add_argument("--root-url")

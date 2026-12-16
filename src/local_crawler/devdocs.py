@@ -1778,7 +1778,7 @@ def _document_link(url: str, title="") -> bool:
         return False
 
 
-async def _discover(budget, root, scopes, hints, query="", *, entries=None):
+async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None):
     entries = entries if entries is not None else []
     seen = set()
     sitemap_count = 0
@@ -1856,6 +1856,8 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None):
         if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
             budget.reasons.append("sitemap_child_limit")
             break
+        if sitemap_only_filter is not None and not sitemap_only_filter(endpoint):
+            continue
         if not url_in_scope(endpoint, origin):
             continue
         try:
@@ -1870,6 +1872,9 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None):
                 add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
         except Exception as exc:
             budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
+    if sitemap_only_filter is not None:
+        # Filtered crawl_docs checks and fetches the seed through its own page queue.
+        return entries
     # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
     followed = {root}
     if budget.discovery_requests < MAX_DISCOVERY_REQUESTS and not _document_link(root):
@@ -1945,8 +1950,9 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None):
     return entries
 
 
-async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="") -> dict:
-    """Standalone bounded discovery for crawl_docs. Does not fetch document bodies."""
+async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="",
+                        sitemap_only_filter=None) -> dict:
+    """Bounded discovery. A sitemap-only filter guards child maps and skips seed HTML."""
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
     if not any(url_in_scope(root, scope) for scope in scopes):
@@ -1955,7 +1961,8 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     entries = []
     try:
         async with asyncio.timeout(90):
-            await _discover(budget, root, scopes, discovery or {}, query, entries=entries)
+            await _discover(budget, root, scopes, discovery or {}, query, entries=entries,
+                            sitemap_only_filter=sitemap_only_filter)
     except TimeoutError:
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),
