@@ -227,6 +227,15 @@ class _ImportFtsRows:
         return self.rows.get(url, ())
 
 
+class NewerCapturePreserved(ValueError):
+    """The requested acquisition did not become the current archive record."""
+
+    code = "newer_capture_preserved"
+
+    def __init__(self):
+        super().__init__(f"{self.code}: a newer acquisition is already archived for this URL.")
+
+
 class Archive:
     """Persist extracted pages and keep their FTS index in the same transaction.
 
@@ -343,24 +352,31 @@ class Archive:
             accepted, _ = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256)
         return accepted
 
-    def save_capture(self, page: dict, *, fetched_at: float) -> dict:
+    def save_capture(self, page: dict, *, fetched_at: float, require_current: bool = False) -> dict:
         """Store a fresh capture, retaining legacy evidence from the latest row.
 
         TTL controls reuse, never evidence retention. Read, history merge, page
         and FTS writes all share the writer lock, including concurrent refreshes.
+        Return the current row. Acquisition-specific callers use require_current
+        to avoid attributing a newer row to an older response.
         """
-        values = _archive_save_values(page, fetched_at, False, None)
+        values = _archive_save_values(page, fetched_at, True, None)
         with self._connect() as connection:
-            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            accepted, _ = self._save_values(connection, values, True, None, revalidate_legacy=True)
+            if not accepted and require_current:
+                raise NewerCapturePreserved()
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
                                        (values[0],)).fetchone()
             return json.loads(saved["payload"])
 
-    def merge_document_window(self, page: dict, *, fetched_at: float | None = None) -> dict:
+    def merge_document_window(self, page: dict, *, fetched_at: float | None = None,
+                              require_current: bool = False) -> dict:
         """Merge one same-original extraction under the archive writer lock.
 
         The existing acquisition timestamp survives a cache-only extraction.
         Changed originals start independent captures; previous evidence remains.
+        A late window from identical bytes may add missing units, but cannot
+        replace existing units or take ownership of acquisition metadata.
         """
         from .documents import (DocumentParseError, indexed_blocks, document_index,
                                 _pdf_quality_signals, _pdf_math_glyph_diagnostic,
@@ -402,13 +418,28 @@ class Archive:
             if previous and not same and fetched_at is None:
                 raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
             timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
-            merged = dict(previous) | page if same else dict(page)
+            delayed = prior is not None and timestamp < prior["fetched_at"]
             revisions = list(previous.get("page_revisions", [])) if same else []
             blocks = {}
             if same:
                 if previous.get(count_key) != total:
                     raise DocumentParseError("original_structure_conflict: same original has a changed unit count.")
                 blocks = blocks_from(previous)
+            if delayed:
+                incoming = {key: value for key, value in incoming.items() if key not in blocks}
+                if not same or not incoming:
+                    if require_current:
+                        raise NewerCapturePreserved()
+                    return previous
+                timestamp = prior["fetched_at"]
+                records_key, unit_key = (("page_text_metrics", "page_number") if kind == "Page"
+                                         else ("chapters", "number"))
+                page = previous | {
+                    "windows": page.get("windows", []),
+                    records_key: [item for item in page.get(records_key, []) if str(item[unit_key]) in incoming],
+                }
+            merged = dict(previous) | page if same else dict(page)
+            if same:
                 for number, block in incoming.items():
                     if number in blocks and blocks[number] != block:
                         revisions.append({"unit": kind.lower(), "number": int(number),
@@ -528,10 +559,14 @@ class Archive:
                 merged["reprocessed_at"] = time.time()
                 if fetched_at is None and "fetched_at" in previous:
                     merged["fetched_at"] = previous["fetched_at"]
-            values = _archive_save_values(merged, timestamp, False, None)
-            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            values = _archive_save_values(merged, timestamp, True, None)
+            self._save_values(connection, values, True, None, revalidate_legacy=True)
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?", (page["url"],)).fetchone()
-            return json.loads(saved["payload"])
+        # Commit any additive units first. The older acquisition still cannot
+        # claim the current title, timestamp, redirect or archive hints.
+        if delayed and require_current:
+            raise NewerCapturePreserved()
+        return json.loads(saved["payload"])
 
     @contextmanager
     def import_writer(self) -> Iterator[Callable[..., bool]]:
@@ -575,6 +610,8 @@ class Archive:
                FROM archive_pages WHERE url = ?""", (url,),
         ).fetchone()
         if prior is not None:
+            if preserve_newer and not expected_previous_payload_sha256 and prior["fetched_at"] > values[6]:
+                return False, None
             previous = json.loads(prior["payload"])
             decoded_current = json.loads(values[5])
             current = _retain_document_history(previous, decoded_current, prior["fetched_at"])

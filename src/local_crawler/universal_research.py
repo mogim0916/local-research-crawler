@@ -31,7 +31,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_json
 
+from ._parser_workers import run_parser
 from ._research_document_links import MAX_HTML_BYTES, document_links, has_document_link
+from .archive import NewerCapturePreserved
 from .devdocs import DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _sha, ADMISSION_QUERY_ALIASES
 from .decision_rerank import HARD_REJECT_REASONS
 from .document_types import document_suffix
@@ -650,7 +652,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     analysis_decision_deadline = deadline - analysis_reserve / 2
     discovery_deadline = min(started + DISCOVERY_SECONDS, read_deadline)
 
-    async def cpu(function, *args, **kwargs):
+    async def cpu(function, *args, parser_slot=None, **kwargs):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -658,6 +660,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         # They perform no network requests or archive writes. Cancellation does not
         # forcibly stop Python threads; section loops also check the deadline.
         async with asyncio.timeout(remaining):
+            if parser_slot is not None:
+                return await run_parser(parser_slot, function, *args, **kwargs)
             return await asyncio.to_thread(function, *args, **kwargs)
 
     registry = service.devdocs.registry
@@ -671,8 +675,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     candidate_terms = {}
     pdf_held_urls, pdf_aliases = set(), set()
 
-    def cached(url, hours):
-        page = service.archive.get(url, hours * 3600)
+    async def cached(url, hours):
+        page = await service._devdocs_cached(url, hours)
         if (page and page.get("embedded_images") and not (page.get("original") or {}).get("stored")
                 and service.settings.keep_originals != "off"):
             # A copy saved without its original (e.g. by scrape_url) cannot
@@ -706,7 +710,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     reader = DevDocs(budget, get_cached=cached if save_to_archive else None,
         registry=registry, extract_html=_extract_research_html,
         max_download_bytes=service.settings.max_download_bytes,
-        document_semaphore=service._document_sem, generic_link_depth=1)
+        document_semaphore=service._document_sem, text_semaphore=service._text_sem, generic_link_depth=1)
     scope_args = {"site": site} if site else {"root_url": root_url} if root_url else {}
     entry, root, scopes, scope = reader._scope(site, root_url) if scope_args else (None, None, None, None)
     if scopes and requested:
@@ -1025,6 +1029,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             break
         saved = bool(save_to_archive and record["cached"]
                      and not page.get("quality", {}).get("cache_source_revalidation"))
+        archive_issue = None
         if should_save and not record["cached"]:
             response = budget.responses.get(page["devdocs"]["response_url"])
             if response and not page.get("original") and hashlib.sha256(response.content).hexdigest() == page["devdocs"]["raw_sha256"]:
@@ -1041,8 +1046,14 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "before_capture_save",
                                "raw_original_stored": bool(page.get("original", {}).get("stored"))})
                 break
-            page = service._save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
-            saved = True
+            try:
+                page = service._save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
+                saved = True
+            except NewerCapturePreserved as exc:
+                # Keep the response and hashes from this request, without
+                # offering its offsets against a different acquisition.
+                archive_issue = exc.code
+                warnings.append(archive_issue)
         merged_timed_out = False
         if _sha(page["markdown"]) != captured_hash:
             try:
@@ -1093,13 +1104,15 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             "content_sha256": _sha(page["markdown"]), "raw_sha256": meta.get("raw_sha256"),
             "retrieved_at": meta["retrieved_at"], "quality": _metadata_projection(page.get("quality", {}), 2500),
             "warnings": copy.deepcopy(page.get("warnings", [])), "intent_alignment": alignment}
+        if archive_issue:
+            projected["archive_issue"] = archive_issue
         if saved:
             projected["read_archive_hint"] = {
                 "url": page["url"], "offset": 0, "expected_content_sha256": projected["content_sha256"],
             }
         if page.get("embedded_image_count"):
             try:
-                projected.update(await cpu(project_images, page, saved))
+                projected.update(await cpu(project_images, page, saved, parser_slot=service._text_sem))
             except TimeoutError:
                 projected.update(visual_unread=True, visual_status="visual_unavailable", visual_reason="total_timeout",
                                  embedded_image_count=page["embedded_image_count"],
@@ -1362,7 +1375,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             status = "no_aligned_candidates" if direct is None else "metadata_only"
     if not sections and rejected and direct is None:
         status = "no_aligned_candidates"
-    if ("total_timeout" in budget.limits and records) or HTML_ENCODING_HOLD in warnings:
+    if (("total_timeout" in budget.limits and records) or HTML_ENCODING_HOLD in warnings
+            or NewerCapturePreserved.code in warnings):
         status = "partial"
     if discovery_completeness == "failed" and not candidates:
         status = "discovery_failed"
@@ -1455,7 +1469,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             view = {"visual_status": "visual_unavailable", "visual_reason": "capture_not_saved"}
             if row["archive_saved"]:
                 try:
-                    view = await cpu(service._pdf_page_view, source, source.get("page_window"))
+                    view = await cpu(service._pdf_page_view, source, source.get("page_window"),
+                                     parser_slot=service._document_sem)
                 except TimeoutError:
                     view["visual_reason"] = "total_timeout"
             row.update(view)
@@ -1477,7 +1492,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 if not fetched:
                     continue
                 raw, mime = fetched.content, fetched.content_type
-            links = await cpu(document_links, source, raw, mime)
+            links = await cpu(document_links, source, raw, mime, parser_slot=service._text_sem)
         except (ValueError, TypeError, OSError, TimeoutError):
             continue
         for link in links:

@@ -548,7 +548,7 @@ class SafeFetcher:
     async def _request_once(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
-        download_state: _DownloadState | None = None, robots_policy: bool = False,
+        download_state: _DownloadState | None = None,
     ) -> tuple[FetchResult, str | None]:
         budget = _http_budget.get()
         if budget is not None and (reason := budget.stop_reason()):
@@ -662,9 +662,9 @@ class SafeFetcher:
                                 if len(content) + len(chunk) > max_bytes:
                                     raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
                                 content.extend(chunk)
-                            if budget is not None or robots_policy:
-                                # A partial robots policy must never enter the shared cache.
-                                require_complete_response(url, response.status_code, response.headers, len(content))
+                            # Check every GET before discarding range and length headers.
+                            # Only identity encoding reaches here, so byte counts are comparable.
+                            require_complete_response(url, response.status_code, response.headers, len(content))
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
@@ -730,8 +730,7 @@ class SafeFetcher:
                 remaining = min(remaining, download_state.limit - download_state.charged)
                 if remaining <= 0:
                     raise CrawlerNetworkError("Response exceeds download size limit.", url=current)
-            result, location = await self._request_once(current, remaining, download_state=download_state,
-                                                        robots_policy=download_state is None)
+            result, location = await self._request_once(current, remaining, download_state=download_state)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:

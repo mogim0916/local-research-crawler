@@ -26,6 +26,8 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from trafilatura.utils import decode_file
 
 from defusedxml import ElementTree as ET
+from ._parser_workers import ParserSlot, run_parser
+from .archive import NewerCapturePreserved
 from .extraction import extract_html_page
 from .html_encoding import HTML_ENCODING_HOLD, encoding_held, html_options
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
@@ -1942,6 +1944,8 @@ class CachedHTMLScopeUnavailable(ValueError):
 
 
 def _error(exc) -> str:
+    if isinstance(exc, NewerCapturePreserved):
+        return exc.code
     message = str(exc).lower()
     # Parser diagnostics describe the representation, never request budgets.
     if isinstance(exc, CachedHTMLScopeUnavailable):
@@ -2000,13 +2004,47 @@ def _document_link(url: str, title="") -> bool:
         return False
 
 
-async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None):
+def _index_links(response, title, source, root, scopes):
+    """Return plain link data without handing a mutable DOM to the caller."""
+    tree = navigation_tree(response.content, response.url, content_type=response.content_type)
+    if tree is None:
+        raise ValueError("unsupported HTML index")
+    titles = tree.xpath("//title/text()")
+    page_title = titles[0].strip() if titles else ""
+    if source == "seed_link":
+        context_title = title or page_title
+    else:
+        context_title = " | ".join(filter(None, [title, page_title]))
+    links = []
+
+    def collect(target, title, description, source):
+        if clean := _clean_link(target, root, scopes):
+            links.append((clean, title[:500], description[:1000], source))
+
+    for node in tree.xpath("//a[@href]")[:5000]:
+        try:
+            target = urljoin(response.url, node.get("href"))
+        except ValueError as exc:
+            # Preserve earlier in-scope results and the original discovery error.
+            return links, exc
+        collect(target, " ".join(node.itertext()).strip(),
+                context_title if document_suffix(target, "", b"") else "", source)
+    for row in navigation_from_tree(tree, response.url):
+        collect(row["url"], "", "", row["source"])
+    for row in embedded_from_tree(tree, response.url):
+        collect(row["url"], context_title, context_title, row["source"])
+    return links, None
+
+
+async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None,
+                    text_semaphore=None):
+    text_semaphore = text_semaphore or ParserSlot()
     entries = entries if entries is not None else []
     seen = set()
     sitemap_count = 0
-    def add(raw, title="", description="", source="link", lastmod=None):
+
+    def add_clean(clean, title, description, source, lastmod=None):
         nonlocal sitemap_count
-        clean = _clean_link(raw, root, scopes)
         if not clean or clean in seen or len(entries) >= MAX_SITEMAP_URLS + MAX_LLMS_LINKS + 5000:
             return
         if source == "sitemap":
@@ -2017,6 +2055,17 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
         seen.add(clean)
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
                         "source": source, "lastmod": lastmod})
+
+    def add(raw, title="", description="", source="link", lastmod=None):
+        add_clean(_clean_link(raw, root, scopes), title, description, source, lastmod)
+
+    async def add_index(response, title, source):
+        links, error = await run_parser(text_semaphore, _index_links, response, title, source, root, scopes)
+        for link in links:
+            add_clean(*link)
+        if error is not None:
+            raise error
+
     if hints.get("include_root"):
         add(root, hints.get("root_title", ""), hints.get("root_description", ""), source="registered_root")
     for seed in hints.get("seed_urls", [])[:100]:
@@ -2105,19 +2154,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                                           discovery=True, limit=MAX_DISCOVERY_BYTES, allowed_scopes=scopes)
             followed.add(response.url)
             reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-            tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-            if tree is None:
-                raise ValueError("unsupported HTML index")
-            titles = tree.xpath("//title/text()")
-            context_title = hints.get("root_title") or (titles[0].strip() if titles else "")
-            for node in tree.xpath("//a[@href]")[:5000]:
-                target = urljoin(response.url, node.get("href"))
-                add(target, " ".join(node.itertext()).strip(),
-                    description=context_title if document_suffix(target, "", b"") else "", source="seed_link")
-            for row in navigation_from_tree(tree, response.url):
-                add(row["url"], source=row["source"])
-            for row in embedded_from_tree(tree, response.url):
-                add(row["url"], context_title, description=context_title, source=row["source"])
+            await add_index(response, hints.get("root_title"), "seed_link")
         except Exception as exc:
             budget.errors.append({"url": root, "status": _error(exc), "stage": "seed"})
     # Opt-in bounded link expansion for institutional indexes without a useful
@@ -2144,20 +2181,8 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                     continue
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 followed.add(response.url)
-                tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-                if tree is None:
-                    raise ValueError("unsupported HTML index")
-                titles = tree.xpath("//title/text()")
-                context_title = " | ".join(filter(None, [row.get("title", ""), titles[0].strip() if titles else ""]))
                 before = len(entries)
-                for node in tree.xpath("//a[@href]")[:5000]:
-                    link_target = urljoin(response.url, node.get("href"))
-                    add(link_target, " ".join(node.itertext()).strip(),
-                        description=context_title if document_suffix(link_target, "", b"") else "", source="index_link")
-                for item in navigation_from_tree(tree, response.url):
-                    add(item["url"], source=item["source"])
-                for item in embedded_from_tree(tree, response.url):
-                    add(item["url"], context_title, description=context_title, source=item["source"])
+                await add_index(response, row.get("title"), "index_link")
                 next_frontier.extend(entries[before:])
             except Exception as exc:
                 budget.errors.append({"url": target, "status": _error(exc), "stage": "index_link"})
@@ -2173,7 +2198,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
 
 
 async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="",
-                        sitemap_only_filter=None) -> dict:
+                        sitemap_only_filter=None, text_semaphore=None) -> dict:
     """Bounded discovery. A sitemap-only filter guards child maps and skips seed HTML."""
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
@@ -2184,7 +2209,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     try:
         async with asyncio.timeout(90):
             await _discover(budget, root, scopes, discovery or {}, query, entries=entries,
-                            sitemap_only_filter=sitemap_only_filter)
+                            sitemap_only_filter=sitemap_only_filter, text_semaphore=text_semaphore)
     except TimeoutError:
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),
@@ -2280,11 +2305,49 @@ class _SizedCache(OrderedDict):
 _ARCHIVE_NOT_LOADED = object()
 
 
+def _html_fallback(extract_html, response, scopes):
+    options = html_options(extract_html, response.content_type)
+    fallback = extract_html(response.content, response.url, **options)
+    if not fallback.get("markdown", "").strip():
+        from .browser import js_shell_candidate
+        signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
+        raise ValueError("js_shell: empty HTML body" if signals else "empty HTML body")
+    fallback.setdefault("representation", "html-extracted")
+    links = markdown_alternates(response.url, scopes, headers=response.headers,
+                                html_content=response.content, content_type=response.content_type)
+    return fallback, links
+
+
+def _html_anchors(page, response, scopes):
+    canonical, anchors = response.url, {}
+    try:
+        if page.get("quality", {}).get("complex_tables"):
+            from ._preserved_table import preserved_table_ranges
+            if spans := preserved_table_ranges(page, response):
+                page["preserved_table_ranges"] = spans
+        tree = navigation_tree(response.content, response.url, content_type=response.content_type)
+        if tree is None:
+            raise ValueError("unsupported HTML anchors")
+        if page.get("preserved_table_ranges"):
+            from ._preserved_table import navigation_prefix
+            introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
+            if prefix := navigation_prefix(tree, introduction):
+                page["table_navigation_end"] = prefix
+        for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
+            anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
+        for node in tree.xpath("//link[@href]"):
+            if "canonical" in node.get("rel", "").lower().split():
+                canonical = _clean_link(node.get("href"), response.url, scopes) or response.url
+    except (ValueError, TypeError):
+        pass
+    return canonical, anchors
+
+
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
                  registry=None, save_original=None, document_semaphore=None, generic_link_depth=0,
-                 pdf_page_view=None):
+                 pdf_page_view=None, text_semaphore=None):
         if type(generic_link_depth) is not int or generic_link_depth not in (0, 1):
             raise ValueError("generic_link_depth must be 0 or 1.")
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
@@ -2292,7 +2355,11 @@ class DevDocs:
         self.max_download_bytes = max_download_bytes
         self.save_original = save_original
         self.pdf_page_view = pdf_page_view
-        self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
+        self.document_semaphore = document_semaphore or ParserSlot()
+        self.text_semaphore = text_semaphore or ParserSlot()
+        # Section indexing mutates this reader's _indexes cache. Serialize it
+        # independently so a timed-out HTML parser cannot block partial results.
+        self._section_slot = ParserSlot()
         self.generic_link_depth = generic_link_depth
         self.registry = registry if registry is not None else json.loads(_packaged_registry_text())["sites"]
         self._pages, self._maps, self._indexes = _SizedCache(), _SizedCache(), _SizedCache()
@@ -2361,7 +2428,8 @@ class DevDocs:
             result["discovery"]["requests"] = 0
             result["discovery"]["cached"] = True
             return result
-        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery, query=focus)
+        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery, query=focus,
+                                     text_semaphore=self.text_semaphore)
         self._put(self._maps, key, (time.time(), copy.deepcopy(result)), 16)
         return result
 
@@ -2400,7 +2468,8 @@ class DevDocs:
         # made. Consult that authoritative snapshot before the memory cache.
         page = archive_page
         if page is _ARCHIVE_NOT_LOADED:
-            page = self.get_cached(url, ttl_hours) if self.get_cached else None
+            page = (self.get_cached(url, ttl_hours)
+                    if self.get_cached and not inspect.iscoroutinefunction(self.get_cached) else None)
         if page and page.get("devdocs") and page.get("markdown"):
             digest = _sha(page["markdown"])
             raw_hash = page["devdocs"].get("raw_sha256")
@@ -2432,7 +2501,12 @@ class DevDocs:
         scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
         if scope is None:
             raise ValueError("URL is outside the requested documentation scope.")
-        archive_page = await asyncio.to_thread(self.get_cached, url, ttl_hours) if ttl_hours and self.get_cached else None
+        archive_page = None
+        if ttl_hours and self.get_cached:
+            if inspect.iscoroutinefunction(self.get_cached):
+                archive_page = await self.get_cached(url, ttl_hours)
+            else:
+                archive_page = await asyncio.to_thread(self.get_cached, url, ttl_hours)
         cached = self._cache(url, ttl_hours, archive_page=archive_page)
         if cached:
             # A page acquired under a broader scope may have redirected or
@@ -2464,20 +2538,17 @@ class DevDocs:
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
                 if is_heritage_record_url(response.url):
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_heritage_record, response.content, response.url)
+                    page = await run_parser(self.document_semaphore, parse_heritage_record, response.content, response.url)
                     break
                 if is_docc_url(response.url):
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_docc, response.content, response.url)
+                    page = await run_parser(self.document_semaphore, parse_docc, response.content, response.url)
                     page["source_links"] = page.get("links", [])
                     page["links"] = [row["url"] for row in page.get("links", [])]
                     page["representation"] = "docc-json-extracted"
                     break
                 if suffix:
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                                       max_input_bytes=self.max_download_bytes)
+                    page = await run_parser(self.document_semaphore, parse_document_bytes, response.content,
+                                            suffix, max_input_bytes=self.max_download_bytes)
                     page["representation"] = "document-extracted"
                     filename = attachment_filename(response.headers)
                     if filename and not page.get("title"):
@@ -2493,11 +2564,13 @@ class DevDocs:
                     break
                 if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
                                                or mime != "text/plain"):
-                    page = parse_markdown_source(response.content, response.content_type, response.url)
+                    page = await run_parser(self.text_semaphore, parse_markdown_source, response.content,
+                                            response.content_type, response.url)
                     break
                 if mime == "text/plain":
                     page = {"title": response.url.rsplit("/", 1)[-1], "authors": [], "published_at": None,
-                            "markdown": decode_file(response.content), "engine": "plain-text",
+                            "markdown": await run_parser(self.text_semaphore, decode_file, response.content),
+                            "engine": "plain-text",
                             "representation": "text-original", "content_kind": "plain_text", "links": [],
                             "quality": {"status": "extracted", "text_fidelity_verified": False,
                                         "source_completeness_verified": False, "encoding_inferred": True},
@@ -2506,15 +2579,8 @@ class DevDocs:
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
                     raise ValueError("unsupported MIME")
                 # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
-                options = html_options(self.extract_html, response.content_type)
-                fallback = self.extract_html(response.content, response.url, **options)
-                if not fallback.get("markdown", "").strip():
-                    from .browser import js_shell_candidate
-                    signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
-                    raise ValueError("js_shell: empty HTML body" if signals else "empty HTML body")
-                fallback.setdefault("representation", "html-extracted")
-                links = markdown_alternates(response.url, scopes, headers=response.headers,
-                                             html_content=response.content, content_type=response.content_type)
+                fallback, links = await run_parser(self.text_semaphore, _html_fallback, self.extract_html,
+                                                   response, scopes)
                 for candidate in links:
                     if candidate not in attempts and candidate not in requests:
                         requests.insert(0, candidate)
@@ -2526,7 +2592,8 @@ class DevDocs:
                         alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
                         other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
                                                    allowed_scopes=scopes)
-                        page = parse_markdown_source(other.content, other.content_type, other.url)
+                        page = await run_parser(self.text_semaphore, parse_markdown_source,
+                                                other.content, other.content_type, other.url)
                         response = other
                     except Exception as exc:
                         page = fallback
@@ -2551,26 +2618,7 @@ class DevDocs:
         headers = response.headers
         canonical, anchors = response.url, {}
         if page.get("representation") in {"html-extracted", "html-mediawiki"}:
-            try:
-                if page.get("quality", {}).get("complex_tables"):
-                    from ._preserved_table import preserved_table_ranges
-                    if spans := preserved_table_ranges(page, response):
-                        page["preserved_table_ranges"] = spans
-                tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-                if tree is None:
-                    raise ValueError("unsupported HTML anchors")
-                if page.get("preserved_table_ranges"):
-                    from ._preserved_table import navigation_prefix
-                    introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
-                    if prefix := navigation_prefix(tree, introduction):
-                        page["table_navigation_end"] = prefix
-                for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
-                    anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
-                for node in tree.xpath("//link[@href]"):
-                    if "canonical" in node.get("rel", "").lower().split():
-                        canonical = _clean_link(node.get("href"), response.url, scopes) or response.url
-            except (ValueError, TypeError):
-                pass
+            canonical, anchors = await run_parser(self.text_semaphore, _html_anchors, page, response, scopes)
         versioning = (entry or {}).get("versioning", {})
         version = {"kind": versioning.get("kind", "unknown"), "value": None, "alias": False}
         if version["kind"] == "rolling_current":
@@ -3170,8 +3218,8 @@ class DevDocs:
                             if PDF_QUOTE_HOLD not in warnings:
                                 warnings.append(PDF_QUOTE_HOLD)
                             if self.pdf_page_view:
-                                page_rows[-1].update(await asyncio.to_thread(
-                                    self.pdf_page_view, page, page.get("page_window")))
+                                page_rows[-1].update(await run_parser(
+                                    self.document_semaphore, self.pdf_page_view, page, page.get("page_window")))
                         elif encoding_held(page):
                             page_rows[-1].update(quote_eligible=False, section_omission_reason=HTML_ENCODING_HOLD)
                             if HTML_ENCODING_HOLD not in warnings:
@@ -3187,7 +3235,8 @@ class DevDocs:
                     warnings.append("no_document_candidates")
         except TimeoutError:
             warnings.append("total_timeout")
-        selected = self.select_sections(loaded, query, max_sections=max_sections,
+        selected = await run_parser(
+            self._section_slot, self.select_sections, loaded, query, max_sections=max_sections,
             max_chars_per_section=max_chars_per_section, plan=plan,
             admission_alias=admission_alias, enforce_alignment=enforce)
         sections, continuation = selected["sections"], selected["continue"]

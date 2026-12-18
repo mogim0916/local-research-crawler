@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import universal_research as research
+from .archive import NewerCapturePreserved
 from .browser import js_shell_candidate
 from .devdocs import _error
 from .document_types import document_suffix
@@ -137,6 +138,9 @@ def _save(service, page, row, budget):
         if saved["markdown"] != page["markdown"]:
             row["merged_archive_text"] = True
         return saved
+    except NewerCapturePreserved as exc:
+        row["archive_issue"] = exc.code
+        return page
     except Exception:
         row["archive_issue"] = "save_failed"
         return page

@@ -24,6 +24,7 @@ from trafilatura.utils import decode_file
 from pydantic import Field
 
 from .scrape_fields import ScrapeField, select_fields, validate_fields
+from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
@@ -787,8 +788,8 @@ class CrawlerService:
                                               concurrency=6 if settings.profile == "lite" else 12,
                                               sec_contact_email=settings.sec_contact_email)
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
-        self._document_sem = asyncio.Semaphore(1)
-        self._text_sem = asyncio.Semaphore(1)
+        self._document_sem = ParserSlot()
+        self._text_sem = ParserSlot()
         # Optional headless Chromium (off unless CRAWLER_BROWSER=on); started lazily on first use.
         self.browser = BrowserRenderer(settings, self.fetcher, driver_factory=browser_driver_factory)
         self.news = NewsSearch(self.fetcher, self._scrape, profile=settings.profile,
@@ -826,14 +827,25 @@ class CrawlerService:
         # Process-local handoff only: a bare URL in another service proves no bibliography.
         self._citation_registry: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()
         self.devdocs = DevDocs(
-            self.fetcher, get_cached=lambda url, hours: self.archive.get(url, hours * 3600),
+            self.fetcher, get_cached=self._devdocs_cached,
             save_page=lambda page: self._save_capture(
                 page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
             max_download_bytes=settings.max_download_bytes,
-            document_semaphore=self._document_sem,
+            document_semaphore=self._document_sem, text_semaphore=self._text_sem,
             save_original=self._save_devdocs_original, pdf_page_view=self._pdf_page_view)
         self.citation_graph = CitationGraphClient(self.fetcher, api_key=settings.openalex_api_key)
         self.decision_reranker = DecisionReranker(settings, transport=decision_transport)
+
+    async def _devdocs_cached(self, url, hours):
+        # Split the built-in lookup from HTML replay so ordinary database reads
+        # never queue behind a parser. Preserve other providers' derived views.
+        reader = self.archive.get
+        if getattr(reader, "__func__", None) is _SourceArchive.get:
+            reader = self.archive.get_stored
+        page = await asyncio.to_thread(reader, url, hours * 3600)
+        if page and self.archive.stale_html_contract(page):
+            return await run_parser(self._text_sem, self.archive.current_html_source, page)
+        return page
 
     def _save_devdocs_original(self, response, suffix, requested_url=None, fetched_at=None):
         return self.originals.save(
@@ -845,8 +857,8 @@ class CrawlerService:
         # Every acquisition path, including DevDocs, shares the same atomic
         # same-original window merge and keeps the complete archive/FTS view.
         if "page_index" in page or "chapter_index" in page:
-            return self.archive.merge_document_window(page, fetched_at=fetched_at)
-        return self.archive.save_capture(page, fetched_at=fetched_at)
+            return self.archive.merge_document_window(page, fetched_at=fetched_at, require_current=True)
+        return self.archive.save_capture(page, fetched_at=fetched_at, require_current=True)
 
     async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
         """Return a stored window, extract from a verified original, or request refetch."""
@@ -867,10 +879,9 @@ class CrawlerService:
             data = None
         if data is None:
             return None
-        async with self._document_sem:
-            parsed = await asyncio.to_thread(
-                parse_document_bytes, data, ".pdf" if kind == "pages" else ".epub",
-                max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
+        parsed = await run_parser(
+            self._document_sem, parse_document_bytes, data, ".pdf" if kind == "pages" else ".epub",
+            max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
         page = copy.deepcopy(cached)
         # Same bytes: preserve established bibliography when the parser has no
         # intrinsic value, including its injection/withdrawal provenance.
@@ -976,7 +987,11 @@ class CrawlerService:
                         # Search adapters may replace self.discovery without owning the provider.
                         await self._owned_discovery.aclose()
                     finally:
-                        await self.fetcher.aclose()
+                        try:
+                            await self.fetcher.aclose()
+                        finally:
+                            await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(),
+                                                 self.devdocs._section_slot.drain())
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
@@ -1047,7 +1062,7 @@ class CrawlerService:
             if not legacy_cache:
                 if self.archive.stale_html_contract(cached):
                     try:
-                        refreshed = await asyncio.to_thread(self.archive.current_html_source, cached)
+                        refreshed = await run_parser(self._text_sem, self.archive.current_html_source, cached)
                     except CachedHTMLScopeUnavailable:
                         if inspect_historical_html:
                             return _historical_html_response(cached, pages=pages, chapters=chapters)
@@ -1070,9 +1085,9 @@ class CrawlerService:
                         empty = (extended.get("quality") or {}).get("empty_text_pages", [])
                         empty_window = all(number in empty for number in range(first, last + 1))
                     if empty_window:
-                        async with self._document_sem:
-                            return await asyncio.to_thread(visual_only_response, self.archive, self.originals,
-                                                           self.settings.max_download_bytes, clean, extended, pages)
+                        return await run_parser(self._document_sem, visual_only_response, self.archive,
+                                                self.originals, self.settings.max_download_bytes,
+                                                clean, extended, pages)
                     return extended
         api_scope = None if capture_only else is_official_api_scope(clean)
         pmc_id = None if capture_only else pmcid_from_fulltext_url(clean)
@@ -1109,7 +1124,8 @@ class CrawlerService:
                     break
                 if response.content_type.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
                     break
-                target = immediate_refresh(response.content, response.url, content_type=response.content_type)
+                target = await run_parser(self._text_sem, immediate_refresh, response.content,
+                                          response.url, content_type=response.content_type)
                 if target is None:
                     break
                 if target in seen:
@@ -1137,7 +1153,8 @@ class CrawlerService:
             else:
                 if (response.content_type.split(";", 1)[0].strip().lower() in {"text/html", "application/xhtml+xml"}
                         and not document_suffix(response.url, response.content_type, response.content, response.headers)
-                        and immediate_refresh(response.content, response.url, content_type=response.content_type)):
+                        and await run_parser(self._text_sem, immediate_refresh, response.content,
+                                             response.url, content_type=response.content_type)):
                     raise ValueError("HTML refresh hop limit; no page was saved.")
         fetched_at = datetime.now(timezone.utc)
         suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
@@ -1149,28 +1166,27 @@ class CrawlerService:
             raise ValueError("pages requires PDF; chapters requires EPUB.")
         html_page = False
         if suffix:
-            async with self._document_sem:
-                try:
-                    page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                                   max_input_bytes=self.settings.max_download_bytes,
-                                                   pages=pages, chapters=chapters)
-                except EmptyPDFTextError as exc:
-                    if not allow_visual_only:
-                        raise
-                    capture = {"url": clean, "final_url": response.url, "fetched_at": fetched_at.isoformat(),
-                               "page_count": exc.page_count}
-                    return await asyncio.to_thread(
-                        visual_only_response, self.archive, self.originals, self.settings.max_download_bytes,
-                        clean, capture, pages, response=response)
+            try:
+                page = await run_parser(self._document_sem, parse_document_bytes, response.content, suffix,
+                                        max_input_bytes=self.settings.max_download_bytes,
+                                        pages=pages, chapters=chapters)
+            except EmptyPDFTextError as exc:
+                if not allow_visual_only:
+                    raise
+                capture = {"url": clean, "final_url": response.url, "fetched_at": fetched_at.isoformat(),
+                           "page_count": exc.page_count}
+                return await run_parser(
+                    self._document_sem, visual_only_response, self.archive, self.originals,
+                    self.settings.max_download_bytes, clean, capture, pages, response=response)
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
         else:
-            async with self._text_sem:
+            def parse_text():
                 mime = response.content_type.split(";", 1)[0].lower()
                 if is_heritage_record_url(response.url):
-                    page = await asyncio.to_thread(parse_heritage_record, response.content, response.url)
+                    page = parse_heritage_record(response.content, response.url)
                 elif is_docc_url(response.url):
-                    page = await asyncio.to_thread(parse_docc, response.content, response.url)
+                    page = parse_docc(response.content, response.url)
                     page["source_links"] = page.get("links", [])
                     page["links"] = [row["url"] for row in page.get("links", [])]
                     page["representation"] = "docc-json-extracted"
@@ -1179,13 +1195,13 @@ class CrawlerService:
                 elif (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
                         or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
                     parser = extract_pmc_efetch if pmc_id else extract_jats
-                    page = await asyncio.to_thread(parser, response.content, response.url)
+                    page = parser(response.content, response.url)
                     if not page.get("full_text"):
                         raise ValueError("This XML contains metadata or an abstract, not a full article body.")
                 elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
                     raise ValueError(f"Unsupported content type: {mime}")
                 elif mime == "text/plain":
-                    page = await asyncio.to_thread(extract_official_plain_text, response.content, response.url)
+                    page = extract_official_plain_text(response.content, response.url)
                     if page is None:
                         page = {"title": response.url, "markdown": decode_file(response.content),
                                 "engine": "text", "published_at": None, "authors": [],
@@ -1193,8 +1209,10 @@ class CrawlerService:
                 else:
                     # A rendered DOM was serialized locally and has no HTTP charset.
                     options = {} if dynamic else html_options(_html_page, response.content_type)
-                    page = await asyncio.to_thread(_html_page, response.content, response.url, **options)
-                    html_page = True
+                    return _html_page(response.content, response.url, **options), True
+                return page, False
+
+            page, html_page = await run_parser(self._text_sem, parse_text)
         if html_page:
             page, response = await self._browser_stage(page, response, clean, mode, scope_prefix, rendered)
         if not page.get("markdown", "").strip():
@@ -1215,8 +1233,7 @@ class CrawlerService:
         elif capture_images and html_page and page.get("embedded_images"):
             from .visual_source import supports_png_capture
 
-            async with self._text_sem:
-                supported = await asyncio.to_thread(supports_png_capture, page, response)
+            supported = await run_parser(self._text_sem, supports_png_capture, page, response)
             if supported:
                 try:
                     page["original"] = await asyncio.to_thread(
@@ -1286,8 +1303,8 @@ class CrawlerService:
         if mode != "auto" or scope_prefix:
             return page, response
         static_chars = len(page.get("markdown", "").strip())
-        if not js_shell_candidate(page.get("markdown", ""), response.content,
-                                  url=response.url, content_type=response.content_type):
+        if not await run_parser(self._text_sem, js_shell_candidate, page.get("markdown", ""),
+                                response.content, url=response.url, content_type=response.content_type):
             return page, response
         if not self.browser.enabled:
             page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), JS_SHELL_WARNING]))
@@ -1295,8 +1312,7 @@ class CrawlerService:
         note = None
         try:
             rendered = await self.browser.render(clean)
-            async with self._text_sem:
-                candidate = await asyncio.to_thread(_html_page, rendered.html, rendered.final_url)
+            candidate = await run_parser(self._text_sem, _html_page, rendered.html, rendered.final_url)
             if len(candidate.get("markdown", "").strip()) >= static_chars + AUTO_MIN_GAIN_CHARS:
                 candidate = annotate_rendered_page(candidate, rendered, static_chars=static_chars)
                 return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200)
@@ -1329,14 +1345,12 @@ class CrawlerService:
         page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True,
                                   include_source_images=include_source_images)
         if fields is not None:
-            async with self._text_sem:
-                return await asyncio.to_thread(select_fields, page, fields, self.archive)
+            return await run_parser(self._text_sem, select_fields, page, fields, self.archive)
         if page.get("historical_source") == "archived_html_extraction":
             return page
         result = await self._public_document_response(page, pages=pages)
         if include_source_images and page.get("embedded_image_count"):
-            async with self._text_sem:
-                result.update(await asyncio.to_thread(self._scrape_image_inventory, page))
+            result.update(await run_parser(self._text_sem, self._scrape_image_inventory, page))
         return result
 
     def _scrape_image_inventory(self, page):
@@ -1399,10 +1413,8 @@ class CrawlerService:
                 extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
                 if extended is not None:
                     return _document_response(extended, pages=pages, chapters=chapters)
-        async with self._document_sem:
-            page = await asyncio.to_thread(parse_document_bytes, data, path.suffix.lower(),
-                                           max_input_bytes=self.settings.max_download_bytes,
-                                           pages=pages, chapters=chapters)
+        page = await run_parser(self._document_sem, parse_document_bytes, data, path.suffix.lower(),
+                                max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
         fetched_at = datetime.now(timezone.utc)
@@ -2345,8 +2357,7 @@ class CrawlerService:
     async def _public_document_response(self, page, *, pages=None, chapters=None):
         pdf_view = None
         if is_pdf_extraction(page):
-            async with self._document_sem:
-                pdf_view = await asyncio.to_thread(self._pdf_page_view, page, pages)
+            pdf_view = await run_parser(self._document_sem, self._pdf_page_view, page, pages)
         return _document_response(page, pages=pages, chapters=chapters, pdf_view=pdf_view)
 
     async def read_pdf_page(self, url: str, capture_sha256: str, acquisition_sha256: str,
@@ -2371,8 +2382,7 @@ class CrawlerService:
             page = self.archive.get_stored(key, 10**12)
             return read_source_image(page, self.originals, capture_sha256, asset_id, pixels=pixels)
 
-        async with self._text_sem:
-            return await asyncio.to_thread(read)
+        return await run_parser(self._text_sem, read)
 
     async def crawl_docs(self, start_url: str, url_prefix: str = "", max_pages: int = 15,
                          max_depth: int = 2, include_paths: PathPrefixes | None = None,
@@ -2482,7 +2492,7 @@ class CrawlerService:
                     child_filter = partial(paths.accept, sitemap=True) if paths else None
                     found = await discover_docs(SeededFetcher(), root, scopes=[prefix],
                                                 discovery={"llms_txt": [], "sitemap": [sitemap]},
-                                                sitemap_only_filter=child_filter)
+                                                sitemap_only_filter=child_filter, text_semaphore=self._text_sem)
                     for entry in found.get("entries", []):
                         enqueue(entry["url"])
                     sitemap_discovery = {"truncated": bool(found.get("truncated")),
