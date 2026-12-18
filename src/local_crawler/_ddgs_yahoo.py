@@ -88,11 +88,17 @@ def _one(node, *path):
     return node
 
 
-def _inline(node):
+def _inline(node, *, title=False):
     yield node.text or ""
-    for child in node:
-        # The title starts in the tail of a span containing the site name and URL.
-        if child.tag in {"b", "em", "strong", "mark", "i"} and not _excluded(child):
+    for index, child in enumerate(node):
+        # Only the leading site badge belongs to the provider. Ordinary
+        # spans often carry the full qualifier, number or negation.
+        badge = (title and index == 0 and child.tag == "span"
+                 and {"d-ib", "p-abs"} <= _classes(child) and child.find("span") is not None)
+        if child.tag == "br":
+            yield " "
+        elif (not badge and child.tag in {"b", "em", "strong", "mark", "i", "span", "small", "u", "code"}
+              and not _excluded(child)):
             yield from _inline(child)
         yield child.tail or ""
 
@@ -110,7 +116,7 @@ def _mobile(tree) -> list[_Result]:
         )
         if link is None or not (url := _target(link.get("href", ""))):
             continue
-        title = " ".join("".join(_inline(link)).split())[:1000]
+        title = " ".join("".join(_inline(link, title=True)).split())[:1000]
         if not title:
             continue
         desc = _one(card, ("div", "grp-talgo-ext"), ("div", "compText"), ("p", "s-desc"))

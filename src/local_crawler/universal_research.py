@@ -920,7 +920,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 targets = unique + repeated
             elif ranked and mode == "web_discovery":
                 slots = max(1, len(candidates)) if read_recovery else page_limit
-                targets = select_candidates_for_read(candidates, slots)
+                general = (selected == ["web"] and category == "all" and not requested and not decisions_active
+                           and (language or "ko").lower() in {"ko", "ko-kr"})
+                targets = select_candidates_for_read(candidates, slots, plan=plan if general else None,
+                                                     initial_pages=page_limit, read_stop=budget.read_stop)
             selected_ids = {id(row) for row in targets[:page_limit]}
             for index, row in enumerate(candidates):
                 row.setdefault("provider_rank", index)

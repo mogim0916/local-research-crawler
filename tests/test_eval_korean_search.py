@@ -125,6 +125,38 @@ def test_reject_changed_suite(tmp_path, monkeypatch):
         audit.load_suite("v1")
 
 
+async def test_public_ip_candidate_does_not_hide_a_valid_host_match(case):
+    urls = [f"https://{case['domains'][0]}/", "https://1.1.1.1/", "https://[2606:4700:4700::1111]/"]
+    data = await receipt(case, urls)
+    row = audit.score_case(case, data)
+    assert row["first_rank"] == 1 and row["candidates"] == 3
+    for url in ("http://127.0.0.1/", "http://[::1]/"):
+        data["results"][1]["url"] = url
+        with pytest.raises(ValueError):
+            audit.score_case(case, data)
+
+
+async def test_opt_in_sampler_stops_if_ddgs_cannot_distinguish_a_refusal(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from ddgs.http_client import HttpClient
+
+    calls = []
+
+    def refuse(self, method, url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=429, text="<html></html>")
+
+    monkeypatch.setattr(HttpClient, "request", refuse)
+    monkeypatch.setattr(audit.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(WebDiscovery, "_health_identity", lambda self, name: "ko-test-refused")
+    output = tmp_path / "refused"
+    await audit.collect("v1", output)
+    assert calls
+    assert list(output.iterdir()) == [output / "H01.json"]
+    assert audit.evaluate("v1", output)["statuses"] == {"error": 1, "missing": 9}
+
+
 def test_reject_link(tmp_path):
     target = tmp_path / "target"
     target.write_text("{}", encoding="utf8")

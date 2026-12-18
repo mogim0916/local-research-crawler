@@ -7,6 +7,7 @@ consistency but their provenance and the relevance of pages are not verified.
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import re
 import stat
@@ -17,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from local_crawler.discovery import _PROVIDER_OUTCOMES, WebDiscovery, normalize_domains
-from local_crawler.network import normalize_url
+from local_crawler.network import _is_public, normalize_url
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "docs" / "benchmarks"
 HASHES = {
@@ -88,8 +89,10 @@ async def collect(suite, directory):
                         "limit": 5, "result": result}
             with (directory / (case["id"] + ".json")).open("x", encoding="utf-8") as stream:
                 json.dump(snapshot, stream, ensure_ascii=False, indent=2)
-            if any(row["outcome"] in {"ratelimited", "auth_error", "skipped_open_circuit",
-                                      "quota_exhausted", "http_error"} for row in result["attempts"]):
+            # DDGS may fold an upstream refusal into "No results found".
+            # Only a successful lookup or a confirmed empty response can continue.
+            if (not result["attempts"] or any(row["outcome"] not in {"ok", "empty"}
+                                             for row in result["attempts"])):
                 break
     finally:
         await discovery.aclose()
@@ -104,7 +107,12 @@ def candidate_host(value, seen):
     require(not host.endswith(".."))
     host = host.removesuffix(".")
     require(not host.endswith((".localhost", ".local", ".internal", ".home.arpa")))
-    return normalize_domains([host])[0]
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return normalize_domains([host])[0]
+    require(_is_public(str(address)))
+    return str(address)
 
 
 def score_case(case, snapshot):

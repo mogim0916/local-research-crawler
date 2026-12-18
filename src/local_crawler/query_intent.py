@@ -1076,6 +1076,12 @@ def _metadata_compound_hits(text, plan, weak):
     if hits:
         labels.extend(t for t in plan.core_terms if t not in spaced and any(c.isdigit() for c in t))
         for label in labels:
+            # Reuse only a plan-approved identifier without its Korean particle.
+            # Keep the strict version and extension boundaries below.
+            if not label.isascii() and re.match(r"[a-z_]", label):
+                label = next((form for form in _forms(label, plan)
+                              if form.isascii() and label.startswith(form)
+                              and re.fullmatch("[가-힣]+", label[len(form):])), label)
             year = _YEAR_LABEL.fullmatch(label)
             value = year["year"] + r"(?:년도?)?" if year else re.escape(label)
             pattern = r"(?<![\w.-])" + value + r"(?![+#]|[.,:-][a-z0-9])"
@@ -1145,6 +1151,27 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         fields = (plan.raw_query, plan._context_text, *plan.must_include)
         year = _single_year_label(_normalized(" ".join(fields)))
     title_years = {}
+
+    # Compare only parallel titles that differ in the suffix of one symbol.
+    # A bare stem, a mixed title or a mention in a URL is ambiguous.
+    def single_symbol(text):
+        marks = list(_SYMBOL_LABEL.finditer(text))
+        if (len(marks) != 1 or _UNCONFIRMED_LABEL.search(text) or _COMPARISON_RE.search(text)
+                or _YEAR_RANGE_OR_EXCLUSION.search(text) or _YEAR_NUMBER.search(text)
+                or quoted_literals(text)):
+            return None
+        mark = marks[0]
+        if ((not mark.start() or text[mark.start() - 1].isspace())
+                and re.match(r"(?:의|은|는|을|를|이|가|로|으로)?(?:\s|$)", text[mark.end():])):
+            return mark
+        return None
+
+    symbol = None
+    if (korean and not scope.kinds and not scope.conflicts and not plan._context_text
+            and not must_terms and not plan.exclude_terms and ("+" in plan.raw_query or "#" in plan.raw_query)):
+        symbol = single_symbol(_normalized(plan.raw_query))
+    parallel_lead = None
+    exact_titles = set()
     named_guide = None
     for index, row, view, matched, denied, context, active, contrast, title_hits in rows:
         positive_text = view["positive"]
@@ -1179,6 +1206,16 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
                 and (label := _single_year_label(_normalized(title)))
                 and all(value == label for value in _YEAR_NUMBER.findall(snippets))):
             title_years[index] = label
+        if (symbol and (index == 0 or parallel_lead) and refine and strong
+                and len(title_hits) == len(plan.core_terms)):
+            heading = " ".join(_normalized(title).split())
+            mark = single_symbol(heading + "\n" + _normalized(snippets))
+            if mark and mark.end() <= len(heading) and mark["stem"] == symbol["stem"]:
+                key = (heading[:mark.start()], heading[mark.end():])
+                if index == 0 and mark[0] != symbol[0]:
+                    parallel_lead = key
+                elif key == parallel_lead and mark[0] == symbol[0]:
+                    exact_titles.add(index)
         scope_fit = None
         if scope.kinds and not scope.conflicts and not row.get("title_generated"):
             # A matching title can displace a known conflicting lead. Sparse metadata
@@ -1207,6 +1244,9 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     has_strong = any(row[1]["meta_tier"] == "strong_meta" for row in rows)
     for index, row, _, matched, _, context, _, _, _ in rows:
         alignment = row["intent_alignment"]
+        if index in exact_titles:
+            # Clear the 1.8 lead threshold even with a 0.8 provider advantage.
+            alignment["score"] += 2.61
         if has_requested_year and title_years.get(index, year) != year:
             alignment["score"] -= 2
         if (has_strong and (alignment["weak_short_terms"]
@@ -1251,7 +1291,7 @@ def has_active_candidate_exclusion(row, plan) -> bool:
     return bool(active)
 
 
-def select_candidates_for_read(candidates, max_pages):
+def select_candidates_for_read(candidates, max_pages, *, plan=None, initial_pages=None, read_stop=None):
     """Share the existing read slots between provider order and intent leads.
 
     Metadata never certifies a body. No extra read slots or hidden retries are
@@ -1295,10 +1335,78 @@ def select_candidates_for_read(candidates, max_pages):
                 second["selection_reason"] = "selected_intent_top" if first is head and alternatives else "selected_provider_guard"
         rest = sorted((row for row in rows if not any(row is picked for picked in selected)),
                       key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
-        for row in rest[:max(0, max_pages - len(selected))]:
+        ordered = selected + rest
+        # Recovery needs every address, but only the initial sample competes
+        # for a read slot. Matching titles do not establish URL or body identity.
+        limit = initial_pages or max_pages
+        if (plan is not None and 1 < limit < len(ordered) and plan.clarity == "multi_term"
+                and not plan.scope_request.kinds and not plan.scope_request.conflicts
+                and not _comparison_query(plan) and not plan.profile_aliases
+                and not _YEAR_RANGE_OR_EXCLUSION.search(_normalized(plan.raw_query))
+                and re.fullmatch(r"[가-힣\s?？]+", _normalized(plan.raw_query))
+                and all(row.get("source_engine") == "ddgs" and row.get("url") for row in ordered)
+                and any(urlsplit(row["url"]).netloc.startswith("m.") for row in ordered[:limit])):
+            def readable_title(row):
+                title = row.get("title") or ""
+                # The reader caps candidate titles at 600 characters.
+                return (bool(title.strip()) and len(title) < 600 and not row.get("title_generated")
+                        and (read_stop is None or not read_stop(row["url"])))
+
+            def host(row):
+                return urlsplit(row["url"]).hostname.removeprefix("m.")
+
+            seen, repeats = {}, []
+            for row in ordered[:limit]:
+                if not readable_title(row):
+                    continue
+                url = urlsplit(row["url"])
+                key = (url.scheme, url.netloc.removeprefix("m."), url.path, url.query,
+                       url.fragment, row["title"])
+                # Only the actual provider head needs protection. When that
+                # head was demoted, its replacement may duplicate the first pick.
+                if key in seen and seen[key] != url.netloc and row is not head:
+                    repeats.append(row)
+                seen[key] = url.netloc
+
+            def related(row):
+                alignment = row["intent_alignment"]
+                matches = len(alignment["matched_terms"])
+                missing = len(alignment["missing_terms"])
+                if (not readable_title(row) or not alignment["eligible"] or alignment["denied_only_terms"]
+                        or matches < missing or (matches == missing and matches < 3)
+                        or row["meta_tier"] == "demoted_meta" and not alignment["weak_short_terms"]):
+                    return False
+                title = _normalized(row["title"])
+                text = title + "\n" + _normalized(row.get("snippet") or "")
+                if _polarity_view(text).ranges or _UNCONFIRMED_LABEL.search(text):
+                    return False
+                # A weak prefix elsewhere cannot supply either title match.
+                hits = set()
+                for term in alignment["matched_terms"]:
+                    for form in _forms(term, plan):
+                        pattern = _compiled_right_pattern(r"(?<!\w)" + re.escape(form))
+                        if len(form) >= 2 and (match := pattern.search(title)):
+                            hits.add(match.start())
+                            break
+                return len(hits) >= 2
+
+            hosts = {host(row) for row in ordered[:limit]}
+            for offset, repeated in enumerate(repeats):
+                replacement = next((row for row in ordered[limit:]
+                                    if host(row) not in hosts and related(row)), None)
+                if replacement is None:
+                    break
+                hosts.add(host(replacement))
+                ordered.remove(replacement)
+                ordered.remove(repeated)
+                ordered.insert(limit - 1, replacement)
+                ordered.insert(limit + offset, repeated)
+                if repeated is selected[-1]:
+                    selected.pop()
+                    repeated["selection_reason"] = "not_read_page_limit"
+        for row in ordered[len(selected):max_pages]:
             row["selection_reason"] = "selected_hybrid"
-            selected.append(row)
-        return selected
+        return ordered[:max_pages]
     represented = {first.get("source_engine")} if first.get("source_engine") else set()
     while len(selected) < max_pages:
         if len(selected) == 1:

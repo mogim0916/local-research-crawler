@@ -72,6 +72,17 @@ async def test_korean_uses_mobile_cards_with_no_extra_request(offline):
     ]
 
 
+async def test_visible_inline_spans_retain_negation_units_and_site_label_boundaries(offline):
+    offline.text = page(card(
+        title="입장 <span>불가</span> 안내",
+        body='주말은 <span>제외</span>됩니다. 10<small>원</small><br>정가<span hidden>무료</span>',
+    ))
+    found = await WebDiscovery(None).search("한국어 안내문")
+    (row,) = found["results"]
+    assert row["title"] == "입장 불가 안내"
+    assert row["snippet"] == "주말은 제외됩니다. 10원 정가"
+
+
 async def test_nested_results_in_the_description_group_keep_their_own_links(offline):
     # The outer result's summary is followed by another organic section inside
     # grp-talgo-ext. Similar-looking links in arbitrary widgets stay outside it.

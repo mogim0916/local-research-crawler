@@ -52,7 +52,8 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
                            inline_api_evidence, requested_section_scope,
-                           scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE)
+                           scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
+                           _comparison_query, _visible_markdown, _QUOTED_PROSE)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -1504,6 +1505,66 @@ def _independent_prose(text, plan):
     return any(s and not _LINK_PROMPT.search(s) for s in sentences)
 
 
+_REFERENCE_REQUEST = re.compile(
+    r"문헌|참고\s*(?:자료|도서|서적)|서지|주석|각주|미주|인용|출처|저작권|"
+    r"\b(?:references?|bibliography|footnotes?|endnotes?|citations?|cite|copyright)\b", re.I,
+)
+_REFERENCE_LABEL = re.compile(
+    r"(?:(?:참고|인용)(?:문헌|자료|도서|서적)|문헌목록|출처|(?:저작권|인용)(?:안내|정보|방법)?|"
+    r"references|bibliography|workscited|howtocite|copyright)", re.I,
+)
+_NOTE_LABEL = re.compile(r"(?:주석|각주|미주|footnotes?|endnotes?)\d*", re.I)
+_CITATION_NOTICE = re.compile(r"저작권|인용|출처\s*표(?:시|기)|copyright|[©ⓒ]", re.I)
+_QUOTED_WORK = re.compile(r"「[^「」\n]*」|『[^『』\n]*』|《[^《》\n]*》|〈[^〈〉\n]*〉")
+
+
+def _prefer_korean_prose(plan):
+    query = unicodedata.normalize("NFC", plan.raw_query)
+    if not _HANGUL_TERM_RE.search(query) or plan.navigation_requested or _comparison_query(plan):
+        return False
+    return not any(_REFERENCE_REQUEST.search(unicodedata.normalize("NFC", part))
+                   for part in (query, plan._context_text, *plan.must_include))
+
+
+def _reference_section(section):
+    # A substantive footnote can itself answer the question.
+    for heading in section.heading_path:
+        label = "".join(unicodedata.normalize("NFC", heading).split())
+        if _REFERENCE_LABEL.fullmatch(label):
+            return True
+        if _NOTE_LABEL.fullmatch(label) and _CITATION_NOTICE.search(
+                unicodedata.normalize("NFC", section.index_text)):
+            return True
+    return False
+
+
+def _supported_prose(text, title, plan, matched, *, require_subject=False):
+    # Check the actual excerpt outside labels, examples and quoted works.
+    visible, headings = _visible_markdown(text, scope_only=True)
+    prose = "\n".join(line for i, line in enumerate(visible.split("\n")) if i not in headings)
+    prose = _QUOTED_WORK.sub("\x00", _QUOTED_PROSE.sub("\x00", prose))
+    view = PreparedText(prose)
+    direct = matched_query_terms(prose, plan, matched, view=view)
+    if not direct or len(_TOKEN.findall(prose)) <= len(direct) or not _independent_prose(prose, plan):
+        return False
+    if require_subject:
+        from .query_intent import _compiled_right_pattern
+        from .query_language import literal_variants
+
+        subject = unicodedata.normalize("NFC", title).strip()
+        return (bool(re.fullmatch("[가-힣]{3,60}", subject))
+                and any(subject in literal_variants(term) for term in direct)
+                and bool(_compiled_right_pattern(r"(?<!\w)" + subject).search(view.prose_positive)))
+    if plan.must_include:
+        from .query_intent import _must_match_term, _required_evidence
+        if not all(_required_evidence(view, _must_match_term(term), plan) for term in plan.must_include):
+            return False
+    # A lone match on a publisher or generic field should not displace
+    # references when the document title identifies a different subject.
+    title_terms = matched_query_terms(title, plan)
+    return len(direct) > 1 or not title_terms or direct[0] in title_terms
+
+
 def _expanded_excerpt(span, blocks, maximum):
     # Keep sentence windows and clean partitions at their original bounds.
     if span not in blocks:
@@ -1547,22 +1608,26 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                         or _HEADING_ONLY.fullmatch(body) or _LOCAL_TITLE.fullmatch(body.strip())):
                     continue
                 body = mask_examples(body)
-            matches = terms.intersection(_matching_tokens(body, terms, auxiliary, plan=plan)[0])
+            tokens, weights = _matching_tokens(body, terms, auxiliary, plan=plan)
+            matches = terms.intersection(tokens)
             hits = len(matches)
-            # A question may contain terms absent from the source language.
-            # A clipped sentence that independently repeats the heading's
-            # subject can still lead back to the whole sentence. Never let
-            # this tie displace an ordinary passage or a stronger match.
-            reread = (not fallback and not held and hits >= 2 and matches == winner_terms
+            # A clipped sentence may repeat the heading with extra Korean
+            # aliases (e.g. an identifier with a particle). These weaker hits
+            # must not bypass the safeguards for a tied rereading lead.
+            reread = (not fallback and score >= 2 and matches >= winner_terms
                       and plan is not None and clipped and span in clipped and section.heading_path
-                      and _HEADING_ONLY.fullmatch(text, *winner))
+                      and _HEADING_ONLY.fullmatch(text, *winner)
+                      and all(term in weights and re.search("[가-힣]", term)
+                              for term in matches - winner_terms))
             if reread:
+                if held:
+                    continue
                 from .query_intent import _near
                 body = mask_examples(body)
                 if _SCOPE_NOISE.match(body.lstrip()) or not _near(
-                        positive_index_text(body, plan), matches, plan, normalized=True):
+                        positive_index_text(body, plan), winner_terms, plan, normalized=True):
                     continue
-            if (fallback or reread) and hits == score:
+            if reread or (fallback and hits == score):
                 if plan and plan.must_include:
                     from .query_intent import _must_match_term, _required_evidence
                     view = PreparedText(body, markdown=True).literal_view
@@ -1571,6 +1636,7 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                 if fallback:
                     return _HeadingFallback(*_expanded_excerpt(span, blocks, maximum))
                 held = _ClippedHeadingFallback(*span)
+                continue
             if hits > score:
                 winner, score, winner_terms, held = span, hits, matches, None
                 if score == len(terms):
@@ -2596,6 +2662,17 @@ class DevDocs:
                     remainder.append(item)
             overflow = remainder
         seen_section_urls = set()
+        prefer_prose = (enforce_alignment and not (requested_scope or comparison_kind or admission_alias)
+                        and _prefer_korean_prose(plan))
+        verified_floor, regular_floor = max(.1, best * .15), max(.1, best * .25)
+        prose_floor = regular_floor
+        if prefer_prose and ordered and _reference_section(ordered[0][2]):
+            # A bibliography can repeat the query in every book title. Compare
+            # potential replacements with the best non-reference passage, while
+            # retaining the absolute lower bound used for verified passages.
+            best_prose = next((row[0] for row in ordered if not _reference_section(row[2])), best)
+            prose_floor = max(verified_floor, best_prose * .25)
+        reference_slots, displaced_references = {}, []
         recovered, heading_leads, raw_markup = [], [], {}
         for score, page, section, matched, excluded, section_level in first + overflow:
             if expired():
@@ -2603,14 +2680,27 @@ class DevDocs:
             heading_only = isinstance(section, _ProseSection) and section.heading_only
             if heading_only and len(sections) + len(recovered) + len(heading_leads) >= max_sections:
                 continue
-            is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
-            verified_first = (
-                page["url"] not in seen_section_urls
-                and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
-                and section_level in {"strong", "medium"}
-            )
-            allow_rescued_floor = is_decision_rescued and page["url"] not in seen_section_urls and score >= .1
-            if (score < max(.1, best * (.15 if verified_first else .25)) and not allow_rescued_floor) or len(sections) >= max_sections:
+            url = page["url"]
+            is_decision_rescued = document_context[url].get("reason") == "decision_semantic_alignment"
+            verified = (document_context[url].get("support_level") in {"strong", "moderate"}
+                        and section_level in {"strong", "medium"})
+            first_for_page = url not in seen_section_urls
+            floor = verified_floor if verified and first_for_page else regular_floor
+            allow_rescued_floor = is_decision_rescued and first_for_page and score >= .1
+            ordinary = len(sections) < max_sections and (score >= floor or allow_rescued_floor)
+            # A reference can provisionally take the first verified passage's
+            # slot. Check later prose from that same page at the same floor.
+            # A weaker match can only take an equally weak reference slot
+            # within the same article, with its literal subject in the excerpt.
+            slots = reference_slots.get(url)
+            weak_exchange = (bool(slots) and section_level == "weak" and score >= prose_floor
+                             and document_context[url].get("support_level") == "moderate"
+                             and plan.clarity == "multi_term"
+                             and all(sections[i]["intent_alignment"]["level"] == "weak" for i, _ in slots))
+            replace_reference = (slots and (weak_exchange or verified and score >= verified_floor)
+                                 and not (heading_only or section.code_count or section.table_count)
+                                 and not _reference_section(section))
+            if not ordinary and not replace_reference:
                 continue
             excerpt_terms = relevant_terms
             markdown = page["markdown"]
@@ -2627,6 +2717,8 @@ class DevDocs:
                 break
             archive_offsets = not page.get("quality", {}).get("cache_source_revalidation")
             if span is None:
+                if not ordinary:
+                    continue
                 warnings.append("oversized_protected_block")
                 if continuation is None and archive_offsets:
                     for left, right in _blocks(page["markdown"], section.start, section.end):
@@ -2712,6 +2804,15 @@ class DevDocs:
                                  if terms.intersection(match.term.parts)}))
             local_index = section.index_text if scoped_excerpt else _indexed_text(markdown, start, end, ranges)
             local_terms = sorted(terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0]))
+            if replace_reference:
+                replace_reference = (not (fallback or codes or tables or span in clipped)
+                                     and (excerpt_alignment["level"] in {"strong", "medium"} or (
+                                         weak_exchange and not excerpt_alignment["weak_short_terms"]
+                                         and not excerpt_alignment["denied_only_terms"]))
+                                     and _supported_prose(local_index, str(page.get("title") or ""),
+                                                          plan, local_terms, require_subject=weak_exchange))
+                if not ordinary and not replace_reference:
+                    continue
             evidence = section.scope if scoped_excerpt else ()
             scope_counts = Counter(item["kind"] for item in evidence)
             references = inline_api_evidence(
@@ -2748,8 +2849,35 @@ class DevDocs:
                     target[-1].update(quote_eligible=False, quote_omission_reason="heading_only_match")
                 target[-1]["intent_alignment"]["level"] = "weak"
             elif not fallback:
-                seen_section_urls.add(page["url"])
+                if replace_reference:
+                    # Rotate only this page's reference positions. Keep the
+                    # score order of its references and every other page's slot.
+                    slots = reference_slots.pop(url)
+                    for position, _ in slots:
+                        sections[position], sections[-1] = sections[-1], sections[position]
+                    if weak_exchange:
+                        # References moved one position down, possibly into
+                        # the new last slot. Keep their original scores.
+                        positions = [pos for pos, _ in slots[1:]]
+                        if ordinary:
+                            positions.append(len(sections) - 1)
+                        if positions:
+                            reference_slots[url] = [(pos, prev) for pos, (_, prev) in zip(positions, slots)]
+                    if not ordinary:
+                        # Do not spend another source's first-pass slot on the
+                        # displaced entry, even if the budget is not full yet.
+                        displaced = sections.pop()
+                        if slots[-1][1] >= regular_floor:
+                            displaced_references.append((slots[-1][1], displaced))
+                elif (prefer_prose and (first_for_page or url in reference_slots)
+                      and not (scope or is_decision_rescued or section.code_count or section.table_count)
+                      and page.get("content_kind") not in {"metadata_observation", "collection_record"}
+                      and _reference_section(section)):
+                    reference_slots.setdefault(url, []).append((len(sections) - 1, score))
+                seen_section_urls.add(url)
         # Recovered passages must not change the priority of successful ones.
+        displaced_references.sort(key=lambda pair: -pair[0])
+        sections.extend(row for _, row in displaced_references[:max_sections - len(sections)])
         sections.extend(recovered[:max_sections - len(sections)])
         sections.extend(heading_leads[:max_sections - len(sections)])
         selected_urls = {section["url"] for section in sections}
