@@ -257,6 +257,16 @@ test("display the Korean setting once per web response only when reported", () =
   assert.match(notices({discovery:{attempts},sections:[]},"research_web"),/한국어 우선/);
   assert.doesNotMatch(notices({attempts:[{backend:"auto"}],results:[]},"search_web"),/한국어 우선/);
   assert.doesNotMatch(notices({attempts,results:[]},"search_news"),/한국어 우선/);
+  const searx = {provider:"searxng", provider_metadata:{configured_language:"ko"}};
+  for (const op of ["search_web","research_web"]) {
+    const count = rows => notices(op === "research_web"
+      ? {discovery:{attempts:rows},sections:[]} : {attempts:rows,results:[]}, op)
+      .match(/웹 검색 설정 · 한국어 우선/g)?.length ?? 0;
+    assert.equal(count([searx]),1);
+    assert.equal(count([...attempts,searx]),1);
+    assert.equal(count([{...searx,provider:"other"},
+      {provider:"searxng",provider_metadata:{configured_language:"en"}}]),0);
+  }
   const failure = {provider:"ddgs", outcome:"ambiguous_empty_or_error",
     provider_metadata:{yahoo_temporary_error:true}};
   assert.match(notices({status:"error",attempts:[failure],results:[]},"search_web"),/Yahoo.*일시/);

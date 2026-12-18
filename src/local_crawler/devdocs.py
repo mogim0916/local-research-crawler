@@ -53,7 +53,8 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            matched_query_terms, first_query_match_position, positive_index_text,
                            inline_api_evidence, requested_section_scope,
                            scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
-                           _comparison_query, _visible_markdown, _QUOTED_PROSE)
+                           _comparison_query, _visible_markdown, _QUOTED_PROSE,
+                           _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -1516,6 +1517,12 @@ _REFERENCE_LABEL = re.compile(
 _NOTE_LABEL = re.compile(r"(?:주석|각주|미주|footnotes?|endnotes?)\d*", re.I)
 _CITATION_NOTICE = re.compile(r"저작권|인용|출처\s*표(?:시|기)|copyright|[©ⓒ]", re.I)
 _QUOTED_WORK = re.compile(r"「[^「」\n]*」|『[^『』\n]*』|《[^《》\n]*》|〈[^〈〉\n]*〉")
+# Hold a denial of the subject or availability of its information. A
+# negative statement about a separate property can still answer the query.
+_UNAVAILABLE_SUBJECT = re.compile(
+    rf"{_SOURCE_PARTICLES}\s*(?:(?:관련\s*)?(?:정보|자료|설명|안내|내용){_SOURCE_PARTICLES}\s*)?"
+    rf"(?:{_UNCONFIRMED_LABEL.pattern})"
+)
 
 
 def _prefer_korean_prose(plan):
@@ -1547,17 +1554,23 @@ def _supported_prose(text, title, plan, matched, *, require_subject=False):
     direct = matched_query_terms(prose, plan, matched, view=view)
     if not direct or len(_TOKEN.findall(prose)) <= len(direct) or not _independent_prose(prose, plan):
         return False
-    if require_subject:
-        from .query_intent import _compiled_right_pattern
-        from .query_language import literal_variants
-
-        subject = unicodedata.normalize("NFC", title).strip()
-        return (bool(re.fullmatch("[가-힣]{3,60}", subject))
-                and any(subject in literal_variants(term) for term in direct)
-                and bool(_compiled_right_pattern(r"(?<!\w)" + subject).search(view.prose_positive)))
     if plan.must_include:
         from .query_intent import _must_match_term, _required_evidence
         if not all(_required_evidence(view, _must_match_term(term), plan) for term in plan.must_include):
+            return False
+    if require_subject or len(direct) == 1:
+        from .query_language import literal_variants
+
+        subject = unicodedata.normalize("NFC", title).strip()
+        if (re.fullmatch("[가-힣]{3,60}", subject)
+                and any(subject in literal_variants(term) for term in direct)):
+            # A link or label cannot borrow prose from a different sentence.
+            name = _bounded_label(subject)
+            return any((hit := name.search(sentence)) and not _UNAVAILABLE_SUBJECT.match(sentence, hit.end())
+                       and len(_TOKEN.findall(sentence)) > 1 and _independent_prose(sentence, plan)
+                       for paragraph in view.prose_positive.split("\n\n")
+                       for sentence in _SENTENCE_END.split(paragraph))
+        if require_subject:
             return False
     # A lone match on a publisher or generic field should not displace
     # references when the document title identifies a different subject.

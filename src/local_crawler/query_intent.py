@@ -79,10 +79,10 @@ _YEAR_RANGE_OR_EXCLUSION = re.compile(
 )
 _SYMBOL_LABEL = re.compile(r"(?<!\w)(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+])")
 _LABEL_MARKER = re.compile(_YEAR_LABEL.pattern + "|" + _SYMBOL_LABEL.pattern)
-# A negated or unavailable entry cannot certify the competing title's year.
-# Keep this narrower than full document polarity: it only disables a bonus.
+# A negated or unavailable label cannot earn extra ranking credit.
+# This only disables a bonus and never rejects a candidate.
 _UNCONFIRMED_LABEL = re.compile(
-    r"아님|아니|아닌|아닙|아냐|없[음는어습]|않[음는아습]|미(?:제공|발표|공개|등록|확정|발행)"
+    r"아님|아니|아닌|아닙|아냐|없[음는어습다]|않[음는아습다]|미(?:제공|발표|공개|등록|확정|발행)"
     r"|안\s*(?:함|됨)|\b(?:unavailable|missing|not)\b"
 )
 # Conservative evidence strength only, not morphological rewriting. In
@@ -1042,8 +1042,15 @@ def _entity_signal(page, requested):
     return {"requested": requested, "observed_types": observed, "observed_entity_types": kinds, "match": status}
 
 
-def _metadata_compound_hits(text, plan, weak):
-    """An independently bounded 3–4 word group can move within a title or snippet."""
+def _bounded_label(pattern):
+    """Require a whole name or identifier, preserving particles but not extensions."""
+    return _compiled_right_pattern(r"(?<![\w.-])(?:" + pattern + r")(?![+#]|[.,:-][a-z0-9])")
+
+
+def _metadata_compound_hits(text, plan, weak, *, min_words=3):
+    """An independently bounded group can move within a title or snippet."""
+    if _UNCONFIRMED_LABEL.search(text):
+        return set()
     hits = set()
     # Tokenization drops meaningful suffixes in C++ and C#. A compound match
     # must not promote a different language, numbered model or edition.
@@ -1058,10 +1065,10 @@ def _metadata_compound_hits(text, plan, weak):
                 and not _YEAR_NUMBER.fullmatch(parts[1])
             )
             if identifier and all(part in plan.core_terms for part in parts):
-                if not compiled_aux_pattern(group.pattern).search(text):
+                if not _bounded_label(group.pattern).search(text):
                     return set()
                 spaced.update(parts)
-        if (len(parts) < 3 or not any(term in weak for term in parts)
+        if (len(parts) < min_words or not any(term in weak for term in parts)
                 or not all(term in plan.core_terms and _HANGUL_2_80_RE.fullmatch(term) for term in parts)):
             continue
         # Only the last word may shed a query ending. Require both outer
@@ -1070,7 +1077,7 @@ def _metadata_compound_hits(text, plan, weak):
             if len(tail) < 2 or not parts[-1].startswith(tail):
                 continue
             word = "".join(parts[:-1]) + tail
-            if word in text and _compiled_right_pattern(r"(?<!\w)" + word).search(text):
+            if word in text and _bounded_label(word).search(text):
                 hits.update(parts)
                 break
     if hits:
@@ -1084,10 +1091,19 @@ def _metadata_compound_hits(text, plan, weak):
                               and re.fullmatch("[가-힣]+", label[len(form):])), label)
             year = _YEAR_LABEL.fullmatch(label)
             value = year["year"] + r"(?:년도?)?" if year else re.escape(label)
-            pattern = r"(?<![\w.-])" + value + r"(?![+#]|[.,:-][a-z0-9])"
-            if not _compiled_right_pattern(pattern).search(text):
+            if not _bounded_label(value).search(text):
                 return set()
     return hits
+
+
+def _complete_year_title(title, plan):
+    # Ordinary lexical hits include substrings. Only an independently bounded
+    # term or complete compound can distinguish the requested year's title.
+    partial = {term for term in plan.core_terms if not _YEAR_LABEL.fullmatch(term)
+               and not any(_bounded_label(p.pattern).search(title) for p in _patterns(term, plan))}
+    # Two-word compounds already count as lexical hits. Accept them here
+    # without changing the higher threshold for promoting a weak match.
+    return not partial or partial <= _metadata_compound_hits(title, plan, partial, min_words=2)
 
 
 def _named_guide_lead(plan, name, title, snippet):
@@ -1204,6 +1220,7 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
                 and all(term in title_hits or _YEAR_LABEL.fullmatch(term) for term in plan.core_terms)
                 and not _UNCONFIRMED_LABEL.search(_normalized(title + "\n" + snippets))
                 and (label := _single_year_label(_normalized(title)))
+                and (label != year or _complete_year_title(_normalized(title), plan))
                 and all(value == label for value in _YEAR_NUMBER.findall(snippets))):
             title_years[index] = label
         if (symbol and (index == 0 or parallel_lead) and refine and strong

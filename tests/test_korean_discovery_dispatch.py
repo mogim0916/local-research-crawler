@@ -224,7 +224,8 @@ async def test_relative_only_batch_keeps_counts_and_configured_fallback(ddgs):
     first, second = answer["attempts"]
     assert first["outcome"] == "invalid_response"
     assert first["candidate_counts"]["relative_url"] == 15
-    assert second["outcome"] == "ok" and "provider_metadata" not in second
+    assert second["outcome"] == "ok" and second["backend"] is None
+    assert second["provider_metadata"] == {"configured_language": "ko"}
     assert answer["completeness"] == "partial" and answer["source_engine"] == "searxng"
     assert "private-path" not in json.dumps(answer)
 
@@ -236,4 +237,5 @@ async def test_korean_never_enables_disabled_provider(ddgs, options):
     answer = await discovery.search("입시", language="ko")
     ddgs.assert_not_called()
     assert answer["provider_chain"] == ["searxng"]
-    assert "provider_metadata" not in answer["attempts"][0]
+    assert answer["attempts"][0]["backend"] is None
+    assert answer["attempts"][0]["provider_metadata"] == {"configured_language": "ko"}

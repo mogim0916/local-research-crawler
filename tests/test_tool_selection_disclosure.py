@@ -24,6 +24,7 @@ async def test_published_mcp_guidance_covers_tool_selection_and_search_disclosur
         for term in (
             "scrape_url", "search_literature", "must_include", "exclude_terms", "entity_type",
             "DDGS and SearXNG are keyword search providers",
+            "Hangul", "language=ko", "region or language hint",
             "configured SearXNG /search endpoint", "a separate discovery path can send",
             "CRAWLER_OPENAI_WEB_SEARCH=on", "OPENAI_API_KEY", "https://api.openai.com/v1/responses",
             "paid OpenAI web_search", "off by default even with a key",

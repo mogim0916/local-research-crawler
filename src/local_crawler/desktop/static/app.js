@@ -750,7 +750,8 @@ function usageNotice(data, target) {
   let korean = false;
   const amount = value => Number.isFinite(value) && value >= 0 ? "$" + value.toFixed(6) : "금액 미확인";
   for (const row of data.discovery?.attempts || data.attempts || []) {
-    if (row.backend === "korean_ordered") korean = true;
+    if (row.backend === "korean_ordered" ||
+        (row.provider === "searxng" && row.provider_metadata?.configured_language === "ko")) korean = true;
     if (row.provider === "openai_web_search" && row.request_dispatched === true)
       costs.push("웹 검색 " + amount(row.estimated_cost_usd));
   }

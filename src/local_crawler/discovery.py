@@ -46,6 +46,7 @@ _DISCOVERY_TIMEOUT = 25.0
 _HEDGE_DELAY = 6.0
 _DISPATCHED = ContextVar("search_request_dispatched", default=False)
 _KOREAN_DDGS: ContextVar[dict | None] = ContextVar("korean_ddgs", default=None)
+_SEARX_LANGUAGE: ContextVar[str | None] = ContextVar("searx_language", default=None)
 # DDGS 9.16 shuffles auto and groups Yahoo and DuckDuckGo together.
 # Select a single member of that group alongside independent sources.
 # DDGS still controls engine priorities and execution.
@@ -663,6 +664,9 @@ class WebDiscovery:
     async def _search_searxng(self, query: str, limit: int) -> list[dict]:
         if self._http_slots.locked():
             raise _Busy("SearXNG search workers are still occupied.")
+        params = {"q": query, "categories": "general", "format": "json"}
+        if language := _SEARX_LANGUAGE.get():
+            params["language"] = language
         async with asyncio.timeout(20), self._http_slots:
             async with (
                 httpx.AsyncClient(
@@ -675,7 +679,7 @@ class WebDiscovery:
                     client,
                     "GET",
                     f"{self.searxng_url}/search",
-                    params={"q": query, "categories": "general", "format": "json"},
+                    params=params,
                 ) as response,
             ):
                 response.raise_for_status()
@@ -768,6 +772,7 @@ class WebDiscovery:
             request_dispatched=False,
         )
         korean_ddgs = run.korean_ddgs(provider, query)
+        searx_language = None
         if korean_ddgs:
             # These are configured arguments, not a trace of individual engine requests.
             attempt.update(
@@ -777,6 +782,9 @@ class WebDiscovery:
                     "configured_region": _KOREAN_REGION,
                 },
             )
+        elif provider == "searxng" and _prefer_korean(run.language, run.raw_query, query):
+            searx_language = "ko"
+            attempt["provider_metadata"] = {"configured_language": searx_language}
         run.attempts.append(attempt)
         if (
             provider == "openai_web_search" and not getattr(self._openai_provider, "enabled", True)
@@ -798,6 +806,7 @@ class WebDiscovery:
             return attempt
 
         dispatch_token = _DISPATCHED.set(False)
+        searx_token = _SEARX_LANGUAGE.set(searx_language)
         ddgs_token = _KOREAN_DDGS.set(attempt.get("provider_metadata") if korean_ddgs else None)
         outcome = "cancelled"
         retry_after = None
@@ -858,6 +867,7 @@ class WebDiscovery:
         finally:
             attempt["request_dispatched"] |= _DISPATCHED.get()
             _KOREAN_DDGS.reset(ddgs_token)
+            _SEARX_LANGUAGE.reset(searx_token)
             _DISPATCHED.reset(dispatch_token)
             breaker, delay = health.finish(admission, outcome, retry_after)
             attempt.update(
