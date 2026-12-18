@@ -23,7 +23,7 @@ from ._korean_institution import (
     conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
-from ._korean_work_credit import work_conflict
+from ._korean_work_credit import WorkEvidence, work_evidence
 from ._korean_year_table import year_table_conflict
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
@@ -1112,7 +1112,7 @@ def weekday_schedule_term(view, plan, matched, *, tables=()):
     return None
 
 
-def _reader_support(view, plan, *, protected=False, tables=()):
+def _reader_support(view, plan, *, protected=False, tables=(), role_term=None):
     matched, denied = _support(view, plan.core_terms, plan)
     if (request := plan.word_question) and request.word in matched:
         # Headings, link destinations and protected markup cannot supply the
@@ -1125,8 +1125,9 @@ def _reader_support(view, plan, *, protected=False, tables=()):
         if not mentions_word(prose, request.word):
             matched.remove(request.word)
     weekday = None if protected else weekday_schedule_term(view, plan, matched, tables=tables)
-    if weekday and weekday not in matched:
-        matched = [term for term in plan.core_terms if term in matched or term == weekday]
+    if weekday or role_term:
+        matched = [term for term in plan.core_terms
+                   if term in matched or term == weekday or (term == role_term and term not in denied)]
     return matched, denied, weekday
 
 
@@ -2122,16 +2123,14 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
 QUOTATION_CONFLICTS = frozenset({
     "record_title_mismatch", "record_artist_mismatch",
     "activity_weekday_mismatch", "activity_topic_mismatch",
-    "table_status_mismatch", "table_unit_mismatch",
+    "table_status_mismatch", "table_unit_mismatch", "table_row_mismatch", "table_value_mismatch",
 })
 
 
-def _quotation_conflict(plan, body, *, markdown, title_positive, body_positive):
+def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_positive):
     """Check narrow literal requests only where the observed body can contradict them."""
     query = plan.raw_query
-    if reason := work_conflict(query, body):
-        return reason
-    if markdown and (reason := year_table_conflict(query, body)):
+    if markdown and (reason := year_table_conflict(query, body, tables=tables)):
         return reason
     if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
         return activity_conflict(query, body)
@@ -2151,14 +2150,25 @@ def evaluate_document_alignment(page, plan):
     mismatches = _document_mismatches(plan, indexed_body, page, tables)
     body_view = PreparedText(indexed_body, literal_source=body if markdown else None)
     title_view = _polarity_view(title)
-    body_positive, denied, weekday = _reader_support(body_view, plan, tables=tables, protected=bool(
-        navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"}))
+    comparison = _comparison_query(plan)
+    protected = bool(navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"})
+    check_quote = (not comparison and body_view.complete and not protected
+                   and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
+    credit = work_evidence(plan.raw_query, indexed_body) if check_quote else WorkEvidence()
+    role_term = credit.role_term
+    # Only an exact assignment in ordinary prose supports an inflected role.
+    # Do not add particle variants to global term matching or to caller hints.
+    if role_term and (plan._context_text or plan.profile_aliases or plan.exclude_terms or body_view.ranges
+                      or role_term not in plan.core_terms or markdown and _MARKUP.search(
+                          _HEADING_LINE_RE.sub("", indexed_body))):
+        role_term = None
+    body_positive, denied, weekday = _reader_support(
+        body_view, plan, tables=tables, protected=protected, role_term=role_term)
     if plan.word_question and page.get("content_kind") == "metadata_observation":
         body_positive = [term for term in body_positive if term != plan.word_question.word]
     body_context, denied_context = _support(body_view, plan.context_terms, plan)
     title_positive = _support(title_view, plan.core_terms, plan)[0]
     title_context = _support(title_view, plan.context_terms, plan)[0]
-    comparison = _comparison_query(plan)
     matched = list(dict.fromkeys([term for term in (*title_positive, *body_positive)
                                  if comparison or term not in denied]))
     context = list(dict.fromkeys([term for term in (*title_context, *body_context)
@@ -2247,11 +2257,9 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "scope_mismatch"
     elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
         eligible, level, reason = False, "mismatch", conflict
-    elif (not comparison and body_view["complete"] and not navigation_only
-          and page.get("content_kind") not in {"metadata_observation", "collection_record"}
-          and _HAS_HANGUL_RE.search(_normalized(plan.raw_query))
-          and (conflict := _quotation_conflict(
-              plan, indexed_body, markdown=markdown, title_positive=title_positive, body_positive=body_positive))):
+    elif (check_quote and (conflict := credit.conflict or _quotation_conflict(
+              plan, indexed_body, markdown=markdown, tables=tables,
+              title_positive=title_positive, body_positive=body_positive))):
         eligible, level, reason = False, "mismatch", conflict
     elif hold_navigation:
         # Distinct from a lexical gap. A positive semantic rerank cannot
@@ -2274,7 +2282,7 @@ def evaluate_document_alignment(page, plan):
         level, reason = "weak", "partial_meaning_support"
     elif (coverage == 1 if len(plan.core_terms) <= 3 else coverage >= .65) and (phrase or title_context_ok):
         level, reason = "strong", "phrase_match" if phrase else "title_context"
-    elif (not phrase and not weekday and not paragraph_multi_ok
+    elif (not phrase and not weekday and not role_term and not paragraph_multi_ok
           and not _near(body_view.positive, plan.core_terms, plan, weak_terms=weak_short, window=near_window, normalized=True)
           and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
@@ -2299,6 +2307,7 @@ def evaluate_document_alignment(page, plan):
         "positive_body_terms": [] if navigation_only else body_positive, "positive_context_terms": context,
         **({"navigation_only": True} if navigation_only else {}),
         **({"weekday_list": weekday} if weekday else {}),
+        **({"work_credit": role_term} if role_term else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
         "denied_only_terms": denied, "denied_only_context_terms": denied_context,
@@ -2316,8 +2325,10 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     if view is None or (view._markdown is None and (
             plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
         view = _polarity_view(text, markdown=True)
+    credit = (work_evidence(plan.raw_query, text) if not protected and document_alignment.get("work_credit")
+              else WorkEvidence())
     body_matched, denied, weekday = _reader_support(
-        view, plan, protected=protected or not document_alignment.get("weekday_list"))
+        view, plan, protected=protected or not document_alignment.get("weekday_list"), role_term=credit.role_term)
     headings = _matched(" ".join(heading_path), plan.core_terms, plan)
     comparison = _comparison_query(plan)
     matched = list(dict.fromkeys([*body_matched, *(term for term in headings if comparison or term not in denied)]))
@@ -2331,6 +2342,9 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     phrase = _phrase(view, plan, weak_terms=weak_short)
     strong_document = document_alignment.get("level") == "strong"
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
+    # An exact credit elsewhere cannot license a different role in this excerpt.
+    if document_alignment.get("work_credit") and not credit.role_term:
+        eligible = False
     if plan.word_question and plan.word_question.word not in body_matched:
         eligible = False
     if (eligible and not protected and not plan.navigation_requested
@@ -2371,7 +2385,7 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         and not document_alignment.get("positive_context_terms") and not plan.must_include
         and document_alignment.get("entity_signal", {}).get("match") != "match" else 80
     )
-    near = bool(weekday) or _near(positive_text, plan.core_terms, plan, weak_terms=weak_short,
+    near = bool(weekday or credit.role_term) or _near(positive_text, plan.core_terms, plan, weak_terms=weak_short,
                                   window=section_window, normalized=True)
     bonus = 2.5 * phrase + 1.0 * near
     weak_context = _weak_short_terms(positive_text, section_context, plan, normalized=True)

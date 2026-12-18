@@ -1,10 +1,10 @@
-"""Explicit creator and title conflicts in Korean quotation requests."""
+"""Explicit creator and title evidence in Korean quotation requests."""
 
 import re
 from typing import NamedTuple
 import unicodedata
 
-from ._korean_claim import COORDINATE, COPULA, NEGATED, asserted_quote, prose
+from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
@@ -21,7 +21,7 @@ _ENDING = re.compile(r"(?:습니다|다)[.。]?$")
 _OMITTED = re.compile(r"[은는을를] (?:(?:[가-힣]+ ){0,3}[가-힣]+에서 )?제외(?:했|됐|되었|하였)" + _ENDING.pattern)
 _REFERENCE = re.compile(r"작가|저자|화가|작품|제목|그림|표기|설명|기록|출처|(?:해당|[그이위앞]) (?:내용|문장)")
 _DISPUTED = re.compile(
-    r"귀속|미상|미확인|오류|오인|오해|오기|오표기|잘못|정정|수정|추정|논란|이견|진위|위작|불일치|"
+    r"귀속|미상|미확인|오류|오인|오해|오기|오표기|잘못|정정|수정|추정|추측|논란|논쟁|이견|진위|위작|불일치|"
     r"본명|필명|가명|예명|개명|개제|원제|공동|공저|맞는지|여부|누구|아닐|오자|오탈자|착오|혼동|반박|부정|"
     r"(?:작가|저자)(?:인지|명|가 맞)|저작권|동명|사칭|틀린|틀렸|함께 그(?:린|렸)|(?:인용|발췌)하지"
 )
@@ -31,6 +31,12 @@ class _Credit(NamedTuple):
     name: str
     role: str | None
     kind: str | None = None
+    role_term: str | None = None
+
+
+class WorkEvidence(NamedTuple):
+    conflict: str | None = None
+    role_term: str | None = None
 
 
 def _prefix(text, *, query=False):
@@ -102,7 +108,9 @@ def _reported(before, after, wanted, initial):
 
 
 _CREDIT_TITLE = re.compile(rf"({_WORK_MARK.pattern})(.{{1,120}}?)({_WORK_MARK.pattern})")
-_LABEL = re.compile(r"(?:[의은는] )?(작가|글쓴이|지은이|저자|그린이|화가|글|그림|옮긴이)[은는이가] ([가-힣]{2,10})")
+_LABEL = re.compile(r"(?:[의은는] )?((?:작가|글쓴이|지은이|저자|그린이|화가|글|그림|옮긴이|소장자)[은는이가도]) ([가-힣]{2,10})")
+_KINDS = frozenset("회화 유화 수채화 판화 목판화 사진 조각 시집 소설 소설집 수필집 동화집 그림책".split())
+_FOLLOWUP = re.compile(r"(?:(?:맞[으다]면|있[으다]면|그렇게|그렇다면|그럼) |(?:해당|그) (?:문장|구절|대목|문구))")
 _OCCUPATION = r"(?:화가|작가|시인|저자|소설가|삽화가)"
 _CREATOR = rf"(?:{_OCCUPATION} )?([가-힣]{{2,6}})(?: {_OCCUPATION})?[이가은는]"
 _DESCRIBED = re.compile(_CREATOR + r" (그린|쓴)(?: [가-힣]{1,12}[이가은는])?")
@@ -122,14 +130,20 @@ def _assignments(sentence, *, request=False):
                 return []
             title = work[2].replace(" ", "")
             before, after = part[:work.start()].strip(), part[work.end():].strip()
+            qualifier = before.rpartition(" ")[-1]
+            kind = qualifier if qualifier in _KINDS else None
         elif title:  # Another explicitly labelled role for the same work.
             before, after = "", part
         else:
             return []
         if _WORK_MARK.search(before + after):
             return []
+        role_term = None
         if label := _LABEL.fullmatch(after):
-            role, name = label.groups()
+            role_term, name = label.groups()
+            role = role_term[:-1]
+            if request and role == "소장자":  # Ownership is not a creator request.
+                return []
             if assigned:
                 if not name.endswith(("이", "가")):
                     return []
@@ -161,51 +175,73 @@ def _assignments(sentence, *, request=False):
             return []
         if not 2 <= len(name) <= 6 or _UNKNOWN_ARTIST.search(name):
             return []
-        assignments.append((title, _Credit(name, role)))
+        assignments.append((title, _Credit(name, role, kind, role_term)))
     return assignments
 
 
-def _declared_conflict(claim, body):
+def _declared_evidence(claim, body):
     requested = _assignments(claim, request=True)
     if len(requested) != 1 or len(body) > 64_000:
-        return None
+        return WorkEvidence()
     title, wanted = requested[0]
     text = unicodedata.normalize("NFC", body)
     if _DISPUTED.search(text):
-        return None
-    changed_title = changed_artist = False
+        return WorkEvidence()
+    changed_title = False
+    observed = None
     for sentence in prose(text):
         compact = sentence.replace(" ", "")
         if title not in compact and wanted.name not in compact:
             if _REFERENCE.search(sentence) and NEGATED.search(sentence):
-                return None
+                return WorkEvidence()
             continue
-        if (len(sentence) > 400 or _CAUTION.search(sentence)
+        if (len(sentence) > 400 or _CAUTION.search(sentence) or re.search("예시|만약", sentence)
                 or not (assignments := _assignments(sentence))):
-            return None
+            return WorkEvidence()
         for other, credit in assignments:
             if credit.role != wanted.role:
                 continue
+            if wanted.kind and credit.kind != wanted.kind:
+                if title == other and not credit.kind:
+                    return WorkEvidence()  # The unqualified title might be this work.
+                continue
             if title == other:
-                # In -이라고, 이 can also be the last syllable of the name.
-                if credit.name in {wanted.name, wanted.name + "이"} or wanted.name == credit.name + "이":
-                    return None
-                changed_artist = True
+                if observed and observed.name != credit.name:
+                    return WorkEvidence()
+                observed = credit
             elif credit.name == wanted.name:
                 changed_title = True
-    if changed_artist:
-        return "record_artist_mismatch"
-    if changed_title:
-        return "record_title_mismatch"
+    if not observed:
+        return WorkEvidence("record_title_mismatch" if changed_title else None)
+    if observed.name == wanted.name:
+        return WorkEvidence(role_term=wanted.role_term if observed.role_term else None)
+    # In -이라고, 이 can also be the last syllable of the name.
+    if observed.name == wanted.name + "이" or wanted.name == observed.name + "이":
+        return WorkEvidence()
+    return WorkEvidence("record_artist_mismatch")
 
 
 def work_conflict(query: str, body: str) -> str | None:
     """Require one shared identifier and a directly conflicting second one."""
+    return work_evidence(query, body).conflict
+
+
+def work_evidence(query: str, body: str) -> WorkEvidence:
     query = " ".join(unicodedata.normalize("NFC", query).split())
     if not _WORK_MARK.search(query) or _CAUTION.search(query) or _DISPUTED.search(query):
-        return None
+        return WorkEvidence()
+    # Only attach a follow-up quotation instruction referring back to the
+    # reported fact. Keep ordinary questions and unrelated sentences separate.
+    parts = STATEMENTS.split(query)
+    if (len(parts) == 2 and parts[0].endswith(("?", "？"))
+            and _FOLLOWUP.match(parts[1]) and QUOTE.search(parts[1])):
+        query = parts[0][:-1] + " " + parts[1]
     if claim := asserted_quote(query):
-        return _declared_conflict(claim, body)
+        return _declared_evidence(claim, body)
+    return WorkEvidence(_prose_conflict(query, body))
+
+
+def _prose_conflict(query, body):
     if not (target := _TITLE.search(query)) or not target[2].strip() or not (wanted := _request(query, target)):
         return None
 

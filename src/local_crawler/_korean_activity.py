@@ -8,7 +8,7 @@ from ._korean_claim import (
     COORDINATE, COPULA, NEGATED as _NEGATED, QUOTE, SOURCE_LEAD, STATEMENTS as _STATEMENTS,
     asserted_quote, prose,
 )
-from ._korean_institution import _PUBLIC_BODY, _SOURCE, conflicting_publisher
+from ._korean_institution import _PUBLIC_BODY, _SOURCE, _WORK_DELIMITERS, _WORK_MARK, conflicting_publisher
 
 
 _MULTIPLE = re.compile(
@@ -49,11 +49,13 @@ _GENERIC = frozenset(
 _PLACE = re.compile(r"(?:(?:집결|집합|모임|모이는|만나는) *(?:장소|곳)|장소)")
 _MEET = re.compile(r"어디(?:에서|서|에)? (?:모이|만나|집결|집합)")
 _SUPPLIES = re.compile(r"(?:(?:필요한|챙길|가져갈|지참할|개인) )?(?:준비물|지참물|준비 *물품)")
+_FACILITY = re.compile(r"([가-힣]{2,20}(?:관|교육원|문화원|센터|학교))(?:에서는|에서|에|의|이|가|은|는)?")
+_NOTICE_LEAD = re.compile(r"^(?:공지문?|안내문?|자료)에서? ")
 
 
 def _without_source(text):
     first, _, rest = text.partition(" ")
-    source = _SOURCE.fullmatch(first) or _PUBLIC_BODY.fullmatch(first)
+    source = _SOURCE.fullmatch(first) or _PUBLIC_BODY.fullmatch(first) or _FACILITY.fullmatch(first)
     return (source[1], rest) if source else (None, text)
 
 
@@ -143,8 +145,12 @@ def _notice_conflict(query, body, field):
     day, event = requested
     if field is _PLACE:
         return _exclusive_venue(day, event, body)
+    if _DAY_GROUP.search(body) or body.count(day) != 1:
+        return None
     sentence = _one_statement(body, _CLOCK)
-    if not sentence or _DAY_GROUP.search(body) or body.count(day) != 1:
+    if not sentence:
+        if re.match(r"몇 *시에 시작|시작 *시[간각]", query[cue.start():]):
+            return _mixed_starts(query, body, day, event)
         return None
     clock = _CLOCK.search(sentence)
     observed = _scheduled_subject(sentence[:clock.start()])
@@ -172,7 +178,8 @@ def _distinct_activities(requested, observed, query, compact_body):
             or requested[1] in _GENERIC or observed[1] in _GENERIC):
         return False
     topic = requested[1]
-    return (topic not in compact_body and observed[1] not in query
+    # A source or modifier joined to the topic by space folding is not its name.
+    return (topic in query and topic not in compact_body and observed[1] not in query
             and not any(topic[i:i + 2] in observed[1] for i in range(len(topic) - 1)))
 
 
@@ -201,7 +208,11 @@ _ACTION = re.compile(
     r"|모(?:인다|입니다|이)|만(?:난다|납니다)|열(?:린다|립니다))$"
 )
 _VALUE = r" (?P<value>[가-힣0-9: ]{1,50})"
-_LABEL = re.compile(rf"(.+?) (주제|{_PLACE.pattern}|{_VERB} *시[간각])[은는이가]" + _VALUE)
+_QUOTED_VALUE = re.compile(
+    rf"(?<= )({_WORK_MARK.pattern})([가-힣0-9: ]{{1,50}})({_WORK_MARK.pattern})"
+    rf"(?=$|{COPULA.pattern}|(?:에서?|으?로)(?: |$))"
+)
+_LABEL = re.compile(rf"(.+?) (주제|{_PLACE.pattern}|(?:진행|개최) *장소|{_VERB} *시[간각])[은는이가]" + _VALUE)
 _SHORT_LABEL = re.compile(r"([가-힣0-9]+(?:요일|반)[은는])" + _VALUE)
 _LOCATION = re.compile(r"(.+(?:때|에서|[은는이가])) ([가-힣0-9 ]{1,45}?)(?:에서|에|으로|로)")
 _HOURS = {h: i for i, h in enumerate("한 두 세 네 다섯 여섯 일곱 여덟 아홉 열 열한 열두".split(), 1)}
@@ -237,18 +248,35 @@ def _minutes(clock):
     return {early if am else early + 720}
 
 
+def _time_field(stem):
+    if stem in {"개최", "진행"}:
+        stem = "시작"
+    if stem == "집합":
+        stem = "집결"
+    return stem + " 시각"
+
+
 def _notice_value(part, shared, previous, request):
+    # Only remove a matching pair around a single local value, never a sentence.
+    if quoted := _QUOTED_VALUE.search(part):
+        if _WORK_DELIMITERS.get(quoted[1]) != quoted[3]:
+            return None
+        part = part[:quoted.start()] + quoted[2] + part[quoted.end():]
     field = None
     if label := _LABEL.fullmatch(part):
         field = label[2]
         if field.endswith(("시간", "시각")):
-            field = field[:2] + " 시각"
-        elif field != "주제" and field != "장소":
+            field = _time_field(field[:2])
+        elif field == "장소" or field.startswith(("진행", "개최")):
+            field = "개최 장소"
+        elif field != "주제":
             field = "집결 장소"
     elif previous and not shared and (label := _SHORT_LABEL.fullmatch(part)):
         field = previous.field
     if field:
         value = label["value"] if request else COPULA.sub("", label["value"])
+        if value in {"미확인", "미공개", "비공개", "미발표", "미상", "불명"}:
+            return None
         if field.endswith("시각"):
             if _CLOCK.fullmatch(value):
                 return label[1], field, _minutes(value)
@@ -264,9 +292,15 @@ def _notice_value(part, shared, previous, request):
     part = _ACTION.sub("", part)
     if clock := _CLOCK.search(part):
         if part[clock.end():] == "에":
-            return part[:clock.start()].strip(), stem + " 시각", _minutes(clock[0])
+            return part[:clock.start()].strip(), _time_field(stem), _minutes(clock[0])
     elif location := _LOCATION.fullmatch(part):
-        return location[1], stem + " 장소", location[2].replace(" ", "")
+        prefix, place = location.groups()
+        if day := _WEEKDAY.match(place):
+            prefix += " " + day[0]
+            place = place[day.end():]
+        if stem == "진행":
+            stem = "개최"
+        return prefix, stem + " 장소", place.replace(" ", "")
 
 
 def _notices(sentence, *, request=False):
@@ -296,7 +330,34 @@ def _notices(sentence, *, request=False):
     return notices
 
 
-def _declared_conflict(claim, body):
+def _mixed_starts(query, body, day, event):
+    """Every clock must have a named class and weekday of its own."""
+    requested = _COMPACT_ACTIVITY.fullmatch(event)
+    if not requested or not (clocks := _CLOCK.findall(body)):
+        return None
+    other_day = other_class = False
+    count = 0
+    for sentence in prose(body):
+        if not _SCHEDULE.search(sentence):
+            continue
+        if not (items := _notices(sentence)):
+            return None
+        for item in items:
+            if item.field != "시작 시각" or not item.day or item.group:
+                return None
+            count += 1
+            if item.day == day:
+                if not _distinct_activities(requested, _COMPACT_ACTIVITY.fullmatch(item.event), query, item.event):
+                    return None
+                other_class = True
+            elif item.event == event:
+                other_day = True
+    if other_day and other_class and count == len(clocks):
+        return "activity_weekday_mismatch"
+
+
+def _declared_conflict(claim, body, source):
+    claim = _NOTICE_LEAD.sub("", claim)
     requested = _notices(claim, request=True)
     if len(requested) != 1:
         return None
@@ -304,7 +365,10 @@ def _declared_conflict(claim, body):
     compact = "".join(body.split())
     reason = None
     for sentence in prose(body):
-        observed = _notices(sentence)
+        publisher, statement = _without_source(sentence)
+        if source and publisher and publisher != source:
+            return None
+        observed = _notices(_NOTICE_LEAD.sub("", statement))
         if not observed:
             if (_REFERENCE.search(sentence) and _NEGATED.search(sentence)
                     or wanted.event in sentence.replace(" ", "")
@@ -356,7 +420,7 @@ def activity_conflict(query: str, body: str) -> str | None:
             or conflicting_publisher(body, source)):
         return None
     if claim:
-        return _declared_conflict(claim, body)
+        return _declared_conflict(claim, body, source)
     field = fields[0]
     if _COMPARISON.search(body) or sum(bool(field.search(part)) for part in _STATEMENTS.split(query)) > 1:
         return None
@@ -365,7 +429,9 @@ def activity_conflict(query: str, body: str) -> str | None:
     statement = _one_statement(body, _SCHEDULE if field is _TIME else field)
     if not statement:
         return None
-    _, statement = _without_source(statement)
+    publisher, statement = _without_source(statement)
+    if source and publisher and publisher != source:
+        return None
     if field is _TIME:
         return _weekday_conflict(query, body, statement) if _TIME.search(query) else None
     return _topic_conflict(query, body, statement, field)
