@@ -1,4 +1,4 @@
-"""One optional ordering hint for unscoped Korean keyword results, never verification."""
+"""Korean institution ordering hints and explicit collection record conflicts."""
 
 import re
 from typing import NamedTuple
@@ -135,80 +135,134 @@ def _named_article(labels, name, terms, subjects, words, snippet):
 
 
 _WORK_DELIMITERS = {left: right for left, right in ("〈〉", "《》", "「」", "『』", "‘’", "“”", '""', "''")}
-_WORK_PARTICLE = r"(?:에는|에서는?|[에이가을를은는의])"
+_WORK_PARTICLE = r"(?:에서[는도]?|에[는도만선]?|으로는?|[이가을를은는의])"
 _WORK_END = r"(?: |[.?!？]?$)"
+_WORK_PREFIX = re.compile(
+    r"""(?P<role>작가 )?(?P<artist>[가-힣]{3,6}?|‘[가-힣]{3,6}’|“[가-힣]{3,6}”|"[가-힣]{3,6}"|'[가-힣]{3,6}')"""
+    r"(?P<suffix>의| 작가의?)? "
+    r"(?P<label>(?:[0-9]{4}년 )?작품 )?"
+)
+_UNKNOWN_ARTIST = re.compile(
+    r"^(?:작자|제작자|성명|이름)?(?:미상|미확인|미정|불명|익명|무명)[인의]?$"
+    r"|알수없|작가|화가|소장|미술|전시|대표|설치|조각"
+)
+_WORK_CAUTION = re.compile(r"없|아닐|또는|그리고|(?:^| )및 |부터|까지|이후|이전")
+_WORK_MARK = re.compile(r"""[〈〉《》「」『』‘’“”'"]""")
 
 
-def _work_request(name, words):
-    if (not name.endswith(("미술관", "박물관")) or len(words) < 3 or words[1] != "작품"
-            or not re.fullmatch("[가-힣]{3,6}", words[0])):
+class WorkQuestion(NamedTuple):
+    institution: str | None
+    artist: str
+    title: str
+    literal_artist: str
+    literal_title: str
+
+
+def parse_work_question(raw_query):
+    """Parse one creator and one explicitly bounded title, without changing the query."""
+    raw = " ".join(unicodedata.normalize("NFC", raw_query).split())
+    if _CAUTION.search(raw) or _WORK_CAUTION.search(raw):
         return None
-    # A case particle or quotation marks delimit the requested work. Leave
-    # ambiguous multiword names and generic requests to ordinary relevance.
-    text = " ".join(words[2:])
+    first, _, rest = raw.partition(" ")
+    source = _SOURCE.fullmatch(first)
+    if source:
+        if not source[1].endswith(("미술관", "박물관")):
+            return None
+        raw = rest.removeprefix("소장 ")
+    name = source[1] if source else None
+    prefix = _WORK_PREFIX.match(raw)
+    if not prefix or not (text := raw[prefix.end():]):
+        return None
+    artist = prefix["artist"].strip("‘’“”'\"")
+    if _UNKNOWN_ARTIST.search(artist):
+        return None
+    # A final 의 may be a syllable in a name. Preserve each possible literal
+    # when deciding whether the record actually contradicts the question.
+    literal_artist = artist + "의" if artist == prefix["artist"] and prefix["suffix"] == "의" else artist
     if close := _WORK_DELIMITERS.get(text[0]):
         stop = text.find(close, 1)
-        if (2 <= stop <= 121 and text[0] not in text[1:stop]
-                and re.match(_WORK_PARTICLE + "?" + _WORK_END, text[stop + 1:])):
-            return text[1:stop]
-        return None
+        tail = text[stop + 1:]
+        if (not 2 <= stop <= 121 or not text[1:stop].strip() or _WORK_MARK.search(text[1:stop] + tail)
+                or not (prefix["label"] or prefix["role"] or prefix["suffix"] or tail.startswith(" 작품"))
+                or not re.match(_WORK_PARTICLE + "?" + _WORK_END, tail)):
+            return None
+        return WorkQuestion(name, artist, text[1:stop], literal_artist, text[1:stop])
     # Split the complete particle before imposing a minimum name length.
     # Otherwise a generic request such as 제작에는 turns into a work named 제작에.
-    match = re.match(r"([가-힣]{1,40}?)" + _WORK_PARTICLE + _WORK_END, text)
-    if not match or len(match[1]) < 3:
+    match = re.match(r"([가-힣]{1,40}?(?: (?:[0-9]{1,4}|[IVXⅠ-Ⅻ]{1,6}))?)" + _WORK_PARTICLE + _WORK_END, text)
+    if not prefix["label"] or not match or len(match[1]) < 3 or _WORK_MARK.search(text):
         return None
     work = match[1]
-    if work in _GENERIC or work in {"소장품", "전시회", "설명문", "작품명", "재료명"}:
+    if work in _GENERIC or work in {"소장품", "전시회", "설명문", "작품명", "재료명", "설명서", "전시실", "시리즈", "후속작"}:
         return None
-    return work
+    return WorkQuestion(name, artist, work, literal_artist, match[0].rstrip(" .?!？"))
+
+
+def record_mismatch(raw_query, page):
+    """Use a labelled title or a corroborated record heading, never a byline or snippet."""
+    unit = page.get("source_unit")
+    labelled = isinstance(unit, dict) and unit.get("type") == "collection_item"
+    if not labelled and (unit or page.get("engine") != "markdownify:generic-authored-body"):
+        return None
+    if not (request := parse_work_question(raw_query)):
+        return None
+    titles = (request.title, request.literal_title)
+    title = None
+    if labelled:
+        title = unit.get("record_title")
+        if not isinstance(title, str) or not title.strip():
+            return None
+        title = unicodedata.normalize("NFC", title)
+        if title not in titles:
+            return "record_title_mismatch"
+    # A pre-existing capture can lack a labelled field. Require the complete
+    # creator/title/year heading and the same quoted title in its description.
+    heading, _, text = unicodedata.normalize("NFC", (page.get("markdown") or "")[:4096]).partition("\n")
+    if not (header := re.fullmatch(r"#{1,6} (.{1,512})", heading)):
+        return None
+    separator = r" *(?:\\?\||[·/—–]) *" if labelled else r" +(?:\\?\||[·/—–]) +"
+    parts = re.split(separator, header[1])
+    if len(parts) != 3:
+        return None
+    creator, work, year = parts
+    if labelled and creator == title:
+        creator, work = work, creator
+    if (not re.fullmatch(r"[가-힣]{3,6}", creator) or not re.fullmatch(r"[0-9]{4}", year)
+            or not 2 <= len(work) <= 120 or labelled and work != title):
+        return None
+    quoted = [left + work + right for left, right in _WORK_DELIMITERS.items()
+              if (labelled or left in "〈《「『") and left + work + right in text]
+    if creator in (request.artist, request.literal_artist):
+        if not labelled and quoted and work not in titles:
+            return "record_title_mismatch"
+    elif work in titles and not _UNKNOWN_ARTIST.search(creator):
+        # The heading's first field could also be a department. Require an
+        # attribution to this very work, not just another name in the prose.
+        credit = rf"(?<!\w){creator}(?: 작가)?(?:의 (?:(?:[가-힣]{{1,8}} )?작품 )?| 작품 )"
+        lead = re.split(r"[.!?。\n]", text.lstrip(), 1)[0]
+        if not _CAUTION.search(lead) and any(re.search(credit + re.escape(item), lead) for item in quoted):
+            return "record_artist_mismatch"
+    return None
 
 
 def record_title_mismatch(raw_query, page):
-    """A repeated artist or material cannot identify a different collection item."""
-    raw_query = unicodedata.normalize("NFC", raw_query)
-    if "작품" not in raw_query:
-        return False
-    unit, creator = page.get("source_unit"), None
-    if isinstance(unit, dict) and unit.get("type") == "collection_item":
-        title = unit.get("record_title")
-    elif not unit and page.get("engine") == "markdownify:generic-authored-body":
-        # A pre-existing capture can lack a labelled field. Do not refetch or
-        # rewrite it. Require both the creator/title/year heading and a second
-        # literal occurrence of the title before withholding a conflicting lead.
-        heading, _, text = (page.get("markdown") or "")[:4096].partition("\n")
-        if len(heading) > 512:
-            return False
-        parts = re.split(r" +(?:\\?\||[·/—–]) +", heading)
-        if (len(parts) != 3 or not re.fullmatch(r"#{1,6} [가-힣]{3,6}", parts[0])
-                or not re.fullmatch(r"[0-9]{4}", parts[2]) or not 2 <= len(parts[1]) <= 120
-                or not any(left + parts[1] + right in text for left, right in ("〈〉", "《》", "「」", "『』"))):
-            return False
-        creator, title = parts[0].split()[1], parts[1]
-    else:
-        return False
-    query = " ".join(raw_query.split())
-    if not isinstance(title, str) or not title or _CAUTION.search(query):
-        return False
-    words = query.split()
-    if not words or not (source := _SOURCE.fullmatch(words[0])):
-        return False
-    expected = _work_request(source[1], words[1:])
-    if not expected or (creator and creator != words[1]):
-        return False
-    observed = unicodedata.normalize("NFC", title)
-    return expected != observed and words[3] != observed
+    return record_mismatch(raw_query, page) == "record_title_mismatch"
 
 
-def _artist_record(labels, name, words, snippet, url, titles):
+def _artist_record(labels, request, snippet, url, titles):
     """A creator's record can diversify reads without identifying a particular work."""
-    if len(titles) != 2 or not (work := _work_request(name, words)):
+    if (len(titles) != 2 or not request or request.artist == request.title
+            or not re.fullmatch(r"[가-힣 ]{2,40}", request.title)):
         return False
-    artist = words[0]
+    name, artist, work = request.institution, request.artist, request.title
     # Both leads on the repeated host must independently name the same pair.
     for title in titles:
+        for left, right in _WORK_DELIMITERS.items():
+            title = title.replace(left + work + right, work).replace(left + artist + right, artist)
         if _QUOTES.search(title) or _CAUTION.search(title):
             return False
-        if not _mentions(title, artist) or not _mentions(title, work):
+        if (not _mentions(title, artist) or not _mentions(title, work)
+                or re.search(rf"(?<!\w){work} +(?:[0-9]|[IVXⅠ-Ⅻ]+(?!\w)|연작|시리즈|후속작)", title, re.I)):
             return False
     if labels[0] != name:
         labels = labels[::-1]
@@ -218,7 +272,7 @@ def _artist_record(labels, name, words, snippet, url, titles):
         return False
     # Require a direct biography and corroboration in the original address.
     # Do not guess between named works or synthesize another record URL.
-    if re.search(r"없|작품|대표작|[〈《『「<>]", snippet) or not re.match(
+    if re.search(r"없|작품|대표작|[<>]", snippet) or _WORK_MARK.search(snippet) or not re.match(
         rf"{artist}(?:\s*\([\d–— -]+\))?[은는] [^.!?。]{{1,120}} "
         r"(?:작가|화가|조각가)(?:이다|입니다)[.。]",
         snippet,
@@ -235,8 +289,10 @@ def named_source_index(
     if query not in (raw_query, _KOREAN_REQUEST.sub("", raw_query)):
         return None
     raw = unicodedata.normalize("NFC", raw_query).strip()
+    work = parse_work_question(raw) if repeated_titles else None
+    plain = re.fullmatch(r"[가-힣 ]+[?？.]?", raw)
     if (
-        not re.fullmatch(r"[가-힣 ]+[?？.]?", raw)
+        not plain and not (work and re.fullmatch(r"[가-힣 ]+[?？.]?", _WORK_MARK.sub("", raw)))
         or _CAUTION.search(raw)
         or re.search("부터|까지|이후|이전|없이|없는", raw)
         or any(scope_labels(raw))
@@ -275,8 +331,8 @@ def named_source_index(
             for word in re.findall(r"\w+", snippet)
         ):
             continue
-        if len(labels) != 2:
-            if _artist_record(labels, name, words, snippet, url, repeated_titles):
+        if len(labels) != 2 or not plain:
+            if _artist_record(labels, work, snippet, url, repeated_titles):
                 records.append(index)
             continue
         if _named_article(labels, name, terms, subjects, words, snippet):

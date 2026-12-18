@@ -63,6 +63,7 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
+QUERY_SECONDS = 90
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
 MAX_DISCOVERY_BYTES = 10 * 1024 * 1024
@@ -3174,8 +3175,9 @@ class DevDocs:
             terms.add("모집안내")
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
+        deadline = time.monotonic() + QUERY_SECONDS
         try:
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(QUERY_SECONDS):
                 if urls is not None:
                     candidates = []
                     for raw in urls:
@@ -3233,12 +3235,17 @@ class DevDocs:
                                              if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
                 if not candidates:
                     warnings.append("no_document_candidates")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                selected = await run_parser(
+                    self._section_slot, self.select_sections, loaded, query, max_sections=max_sections,
+                    max_chars_per_section=max_chars_per_section, plan=plan, deadline=deadline,
+                    admission_alias=admission_alias, enforce_alignment=enforce)
         except TimeoutError:
-            warnings.append("total_timeout")
-        selected = await run_parser(
-            self._section_slot, self.select_sections, loaded, query, max_sections=max_sections,
-            max_chars_per_section=max_chars_per_section, plan=plan,
-            admission_alias=admission_alias, enforce_alignment=enforce)
+            selected = {"sections": [], "continue": None, "warnings": ["total_timeout"],
+                        "alignments": [], "rejected_pages": []}
+        if "total_timeout" in selected["warnings"]:
+            budget.reasons.append("total_timeout")
         sections, continuation = selected["sections"], selected["continue"]
         warnings.extend(selected["warnings"])
         requested_years = plan.scope_request.wanted.get("academic_year")

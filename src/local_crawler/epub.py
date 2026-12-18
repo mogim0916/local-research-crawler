@@ -70,10 +70,24 @@ class _EpubConverter(_SourceMarkdownConverter):
         return anchor + super().convert_a(el, text, parent_tags)
 
 
-def _chapter(archive: ZipFile, path: str) -> tuple[str, str]:
-    # Validate XML with its declared encoding before handing decoded characters
-    # to the structural converter. Neither parser fetches linked resources.
-    root = _xml(archive, path)
+def _navigation(nav, base: str) -> list[dict]:
+    toc = []
+    for node in nav.iter():
+        if _tag(node) == "a" and node.get("href"):
+            target = node.get("href")
+            # Fragment-only nav entries refer to the nav document itself.
+            path = _local_path(base, target) if not target.startswith("#") else base
+            toc.append({"title": _text(node), "path": path, "href": target})
+        elif _tag(node) == "navPoint":
+            label = next((n for n in node.iter() if _tag(n) == "text"), None)
+            target = next((n.get("src") for n in node.iter() if _tag(n) == "content"), None)
+            if target:
+                toc.append({"title": _text(label) if label is not None else "",
+                            "path": _local_path(base, target), "href": target})
+    return toc
+
+
+def _chapter(root, path: str) -> tuple[str, str]:
     # ElementTree assigns ns0 prefixes; remove element namespaces structurally.
     for node in root.iter():
         if isinstance(node.tag, str):
@@ -153,28 +167,25 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
             for node in opf.iter():
                 if node.tag.startswith("{http://purl.org/dc/elements/1.1/}"):
                     metadata.setdefault(_tag(node), []).append(_text(node))
-            toc = []
-            for item in manifest.values():
-                if "nav" in item["properties"] or item["media_type"] == "application/x-dtbncx+xml":
-                    nav = _xml(archive, item["path"])
-                    for node in nav.iter():
-                        if _tag(node) == "a" and node.get("href"):
-                            target = node.get("href")
-                            # Fragment-only nav entries refer to the nav document itself.
-                            path = _local_path(item["path"], target) if not target.startswith("#") else item["path"]
-                            toc.append({"title": _text(node), "path": path, "href": target})
-                        elif _tag(node) == "navPoint":
-                            label = next((n for n in node.iter() if _tag(n) == "text"), None)
-                            target = next((n.get("src") for n in node.iter() if _tag(n) == "content"), None)
-                            if target:
-                                toc.append({"title": _text(label) if label is not None else "",
-                                            "path": _local_path(item["path"], target), "href": target})
             count = len(spine)
             first, last, normalized, clipped = parse_range(chapters or f"1-{min(count, 300)}", count)
+            nav_paths = dict.fromkeys(item["path"] for item in manifest.values()
+                                      if "nav" in item["properties"] or item["media_type"] == "application/x-dtbncx+xml")
+            navigation = {}
+            # Cache converted text within this window only. Every spine occurrence
+            # still contributes its own chapter header, linear flag and output cost.
+            converted = {}
             blocks, records, output, body_chars = {}, [], 0, 0
             for number in range(first, last + 1):
                 item = spine[number - 1]
-                title, text = _chapter(archive, item["path"])
+                path = item["path"]
+                if path not in converted:
+                    root = _xml(archive, path)
+                    if path in nav_paths:
+                        navigation[path] = _navigation(root, path)
+                    converted[path] = _chapter(root, path)
+                    del root
+                title, text = converted[path]
                 block = f"## [Chapter {number}] {title}\n\n" + ("[linear=no]\n\n" if item["linear"] == "no" else "") + text
                 if output + len(block) > MAX_DOCUMENT_CHARS - 128:
                     if not blocks:
@@ -185,6 +196,10 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                 body_chars += len(text.strip())
                 blocks[str(number)] = block
                 records.append({"number": number, "title": title, **item})
+            # Preserve manifest order even if the navigation document was in the spine.
+            toc = []
+            for path in nav_paths:
+                toc.extend(navigation[path] if path in navigation else _navigation(_xml(archive, path), path))
             markdown, index = indexed_blocks(blocks, count, kind="Chapter")
             if not body_chars:
                 raise DocumentParseError("EPUB has no extractable text.")

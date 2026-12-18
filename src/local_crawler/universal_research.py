@@ -660,9 +660,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         # They perform no network requests or archive writes. Cancellation does not
         # forcibly stop Python threads; section loops also check the deadline.
         async with asyncio.timeout(remaining):
-            if parser_slot is not None:
-                return await run_parser(parser_slot, function, *args, **kwargs)
-            return await asyncio.to_thread(function, *args, **kwargs)
+            # The request-local reader cannot bound work across cancellations.
+            if parser_slot is None:
+                parser_slot = service.devdocs._section_slot
+            return await run_parser(parser_slot, function, *args, **kwargs)
 
     registry = service.devdocs.registry
     budget = ResearchBudget(service.fetcher, registry, service.settings.max_download_bytes,

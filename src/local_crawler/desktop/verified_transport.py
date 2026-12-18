@@ -33,16 +33,17 @@ class VerifiedBackendTransport(httpx.AsyncBaseTransport):
             try:
                 headers = {k.lower(): v for k, v in response.headers}
                 if headers.get(b"content-encoding", b"identity").lower() != b"identity":
-                    raise ValueError("Compressed backend reply rejected")
+                    raise ProxyError("백엔드의 압축 응답을 거부했습니다.")
                 body = bytearray()
                 async for chunk in response.aiter_stream():
                     if len(body) + len(chunk) > limit:
-                        raise ValueError("Backend reply too large")
+                        raise ProxyError("도구 응답이 표시 한도를 넘었습니다.")
                     body.extend(chunk)
                 return response.status, response.headers, bytes(body)
             finally:
                 await response.aclose()
 
+        verified = False
         try:
             challenge = nonce()
             async with asyncio.timeout(3):
@@ -52,6 +53,7 @@ class VerifiedBackendTransport(httpx.AsyncBaseTransport):
                     extensions={"timeout": {k: 3 for k in ("connect", "read", "write", "pool")}}), 4096)
                 if code != 200 or not self.identity.matches_reply(json.loads(body), challenge, self.port):
                     raise ValueError("Backend identity changed")
+            verified = True
             if self.connection_state:
                 self.connection_state(True)
             headers = [(k, v) for k, v in request.headers.raw if k.lower() != b"accept-encoding"]
@@ -60,7 +62,16 @@ class VerifiedBackendTransport(httpx.AsyncBaseTransport):
                 request.method, str(request.url), headers=headers,
                 content=await request.aread(), extensions=request.extensions), 4 * 1024 * 1024)
             return httpx.Response(code, headers=headers, content=body, request=request)
-        except Exception:
+        except Exception as exc:
+            if verified:
+                if isinstance(exc, ProxyError):
+                    raise
+                if isinstance(exc, (TimeoutError, httpcore.TimeoutException)):
+                    # OperationProxy maps timeouts to its standard 504 warning.
+                    raise TimeoutError from None
+                if self.connection_state:
+                    self.connection_state(False)
+                raise ProxyError("백엔드 연결에서 응답을 읽지 못했습니다. 앱 상태를 확인하세요.") from None
             if self.connection_state:
                 self.connection_state(False)
             raise ProxyError("백엔드의 신원 또는 연결을 확인할 수 없습니다. 상태를 확인하고 앱을 다시 여세요.", 502) from None

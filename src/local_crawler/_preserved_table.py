@@ -229,11 +229,69 @@ def measurement_intersection(text, spans, plan, expired):
     return found
 
 
+_REVISION = re.compile(
+    r"정정|수정|무효|취소|철회|폐기|오류|오기(?:재|입|로|된|[\s.]|$)|오탈자|오표기|"
+    r"잘못|사용\s*(?:금지|불가|하지)|유효하지|틀렸|바로잡|변경"
+)
+_MEASURE = re.compile(r"값|수치|측정치|자료|데이터|통계|인쇄|표기|기재|무효|폐기|철회|\d")
+_TABLE_REFERENCE = re.compile(
+    r"(?<!\w)(?:(?:이|본|위|아래|해당)\s*표(?:의|는|가|를)?(?!\w)|표\s*전체|모든\s*(?:값|수치|지점))"
+)
+_BASIS = re.compile(rf"(?<!\w)({_TOKEN})\s*(?:기준|단위|로\s*(?:표기|계산|기재))")
+
+
+def _axis_label(name):
+    # Permit spaces within Korean fields and particles after a complete name.
+    return re.compile(r"(?<!\w)" + r" *".join(map(re.escape, name.replace(" ", "")))
+                      + r"(?:의|은|는|이|가|을|를|도|만|에서|와|과)?(?!\w)")
+
+
+def _measurement_revision(text, table, headers, context):
+    # Look one paragraph beyond a date or notice line, never through another
+    # table. Keep decimals intact and do not join unrelated announcements.
+    end = table.span[1]
+    following = text[end:end + 1000].partition("<table")[0].partition("\n#")[0]
+    lines = [line for line in following.splitlines() if line.strip()][:2]
+    context = normalize("NFC", "\n".join([context, *lines]))
+    if not (_REVISION.search(context) or _BASIS.search(context)):
+        return False
+    field, entity = sorted((h.cell for h in headers), key=lambda c: "(" not in c.text)
+    name = _FIELD.fullmatch(normalize("NFC", field.text))
+    field_label = _axis_label(name[1])
+    entity_label = _axis_label(normalize("NFC", entity.text))
+    unit = _UNITS[name[2]]
+    compact = context.replace(" ", "")
+    other_labels = {
+        (cell.scope, label)
+        for row in table.rows for cell in row.cells
+        if cell.header and cell not in (field, entity)
+        and 2 <= len(label := normalize("NFC", cell.text.partition("(")[0]).strip()) <= 80
+        and label.replace(" ", "") in compact
+    }
+    for sentence in re.split(r"\n|[!?。]|\.(?!\d)", context):
+        changed_unit = any(_UNITS[m[1]] != unit for m in _BASIS.finditer(sentence))
+        if not changed_unit and not _REVISION.search(sentence):
+            continue
+        table_wide = _TABLE_REFERENCE.search(sentence)
+        named_field = field_label.search(sentence)
+        named_entity = entity_label.search(sentence)
+        if not (named_field or named_entity or table_wide):
+            continue
+        # A named field may refer only to another region and vice versa.
+        if any(((scope == field.scope and not named_field) or (scope == entity.scope and not named_entity))
+               and _axis_label(label).search(sentence) for scope, label in other_labels):
+            continue
+        if changed_unit or named_field or _MEASURE.search(sentence):
+            return True
+    return False
+
+
 def unresolved_condition(text, table, headers, note, heading_path, publisher):
     """Do not detach a number from a denial, competing unit or unresolved note."""
     context = table_context_text(text, table, heading_path, note=note)
     if (_QUALIFIER.search(context) or _UNIT_DECLARATION.search(context)
-            or conflicting_publisher(context, publisher)):
+            or conflicting_publisher(context, publisher)
+            or _measurement_revision(text, table, headers, context)):
         return True
     if note:
         labels = {h.cell for h in headers}

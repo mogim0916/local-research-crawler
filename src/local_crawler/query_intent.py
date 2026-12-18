@@ -19,8 +19,8 @@ from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
 from ._korean_institution import (
-    conflicting_publisher, mentions_word, named_source_index, parse_word_question, record_title_mismatch,
-    word_source_title,
+    conflicting_publisher, mentions_word, named_source_index, parse_word_question, parse_work_question,
+    record_mismatch, word_source_title,
 )
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
@@ -1522,16 +1522,23 @@ def _sample_named_source(ordered, provider, limit, plan, read_stop):
             or not all(r.get("source_engine") in {"ddgs", "searxng"} and r.get("url") for r in ordered)):
         return
 
+    last = ordered[limit - 1]
+    work = (not plan.must_include and not plan.exclude_terms and not plan._context_text
+            and plan.entity_type == "any" and parse_work_question(plan.raw_query))
+
     def topics(row):
         alignment = row["intent_alignment"]
         return set(alignment["matched_terms"]) - set(alignment["weak_short_terms"])
 
     def readable(row):
         alignment = row["intent_alignment"]
+        # An explicit title can make another lead strong and demote both
+        # otherwise neutral rows for a weak counter such as 장 in 소장품.
+        weak_work = (work and work.institution and last["meta_tier"] == "demoted_meta"
+                     and alignment["weak_short_terms"] and "decision_score" not in alignment)
         return (alignment["eligible"] and not alignment["denied_only_terms"]
-                and row["meta_tier"] != "demoted_meta" and _readable_title(row, read_stop))
+                and (row["meta_tier"] != "demoted_meta" or weak_work) and _readable_title(row, read_stop))
 
-    last = ordered[limit - 1]
     if request := plan.word_question:
         # Prefer a direct word question to a general page of the same
         # institution. A weak prefix elsewhere in the snippet stays weak.
@@ -1551,12 +1558,12 @@ def _sample_named_source(ordered, provider, limit, plan, read_stop):
             ordered.insert(limit - 1, row)
             break
         return
-    if plan.clarity != "multi_term":
+    if plan.clarity != "multi_term" and not work:
         return
     # A different address on the same host can contribute a new topic. Only
     # defer it if an earlier, higher-scoring lead covers its non-weak terms.
     covered = topics(last)
-    if last["meta_tier"] != "neutral_meta" or len(covered) < 2 or not readable(last):
+    if last["meta_tier"] == "strong_meta" or len(covered) < 2 or not readable(last):
         return
     peer = next((row for row in ordered[:limit - 1]
                  if _read_host(row) == _read_host(last) and topics(row) >= covered
@@ -2099,8 +2106,8 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     elif mismatches:
         eligible, level, reason = False, "mismatch", "scope_mismatch"
-    elif not comparison and record_title_mismatch(plan.raw_query, page):
-        eligible, level, reason = False, "mismatch", "record_title_mismatch"
+    elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
+        eligible, level, reason = False, "mismatch", conflict
     elif hold_navigation:
         # Distinct from a lexical gap. A positive semantic rerank cannot
         # establish any body evidence on the other end of a link.
@@ -2286,8 +2293,8 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
             "reasons": list(dict.fromkeys([*( ["unspecified_bare_context"] if bare else []),
                 *( ["conflicting_scope"] if conflicts else []),
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
-                *( ["record_title_mismatch"] if any(row.get("reason") == "record_title_mismatch"
-                                                     for row in alignment_rows) else []),
+                *(row["reason"] for row in alignment_rows
+                  if row.get("reason") in {"record_title_mismatch", "record_artist_mismatch"}),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")

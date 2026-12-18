@@ -873,15 +873,31 @@ def _validate_docx_zip(content: bytes) -> None:
         raise DocumentParseError("Input is not a valid DOCX ZIP package.") from exc
 
 
-def _table_markdown(table) -> str:
+def _check_docx_output(size: int) -> None:
+    if size > MAX_OUTPUT_CHARS:
+        raise DocumentParseError(f"Extracted text exceeds the {MAX_OUTPUT_CHARS:,}-character limit.")
+
+
+def _table_markdown(table, output_chars: int) -> str:
     rows = []
+    columns = cell_chars = 0
     for row in table.rows:
-        cells = [cell.text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>").strip() for cell in row.cells]
+        cells = []
+        for cell in row.cells:
+            value = cell.text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>").strip()
+            cells.append(value)
+            cell_chars += len(value)
+            if value:
+                _check_docx_output(output_chars + cell_chars)
+        columns = max(columns, len(cells))
         rows.append(cells)
-    if not rows or not any(cell.strip() for row in rows for cell in row):
-        return ""
-    columns = max(map(len, rows))
-    if columns == 0:
+        if cell_chars:
+            # Rows are padded to the widest row. Count both header lines
+            # and each data row's newline, separators and outer pipes.
+            header = 9 * columns + 3
+            row_markup = 3 * columns + 2
+            _check_docx_output(output_chars + cell_chars + header + len(rows) * row_markup)
+    if not cell_chars:
         return ""
     # A blank Markdown header preserves all source rows as data instead of
     # pretending the document's first row was necessarily a header.
@@ -996,11 +1012,10 @@ def _parse_docx(content: bytes) -> dict:
                 level = min(int(match[1]), 6) if match else 1
                 text = "#" * level + " " + text
         elif isinstance(block, Table):
-            text = _table_markdown(block)
+            text = _table_markdown(block, output_chars + (2 if parts else 0))
         if text:
-            output_chars += len(text)
-            if output_chars > MAX_OUTPUT_CHARS:
-                raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.")
+            output_chars += len(text) + (2 if parts else 0)
+            _check_docx_output(output_chars)
             parts.append(text)
     if not parts:
         raise DocumentParseError("DOCX has no extractable body text or tables.")

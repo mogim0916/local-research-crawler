@@ -221,6 +221,23 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
         with sessions.pin(token) as authorized:
             if not authorized:
                 raise ProxyError("앱 세션이 만료됐습니다. 앱 아이콘을 다시 누르세요.", 401)
+            # The boundary already buffered the bounded body. These two
+            # synchronous controls never start proxy or local work.
+            if operation == "status":
+                body = await object_body(request)
+                if body:
+                    raise ProxyError("상태 조회에는 추가 입력이 없습니다.", 422)
+                return get_status()
+            if operation == "shutdown":
+                body = await object_body(request)
+                if set(body) - {"confirm_remote_disconnect"}:
+                    raise ProxyError("잘못된 종료 요청입니다.", 422)
+                remote_stops = get_status().get("remote_connections_stop_with_app",
+                                               state.get("backend_mode") == "owned_8765")
+                if remote_stops and body.get("confirm_remote_disconnect") is not True:
+                    raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
+                shutdown()
+                return {"status": "stopping"}
             # Only expired/evicted idle sessions can lose their gate. In-flight
             # sessions stay pinned through body parsing, awaits and cancellation.
             active = sessions.sessions
@@ -232,19 +249,6 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
                 raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
             body = await object_body(request)
             async with gate, total:
-                if operation == "status":
-                    if body:
-                        raise ProxyError("상태 조회에는 추가 입력이 없습니다.", 422)
-                    return get_status()
-                if operation == "shutdown":
-                    if set(body) - {"confirm_remote_disconnect"}:
-                        raise ProxyError("잘못된 종료 요청입니다.", 422)
-                    remote_stops = get_status().get("remote_connections_stop_with_app",
-                                                   state.get("backend_mode") == "owned_8765")
-                    if remote_stops and body.get("confirm_remote_disconnect") is not True:
-                        raise ProxyError("이 앱의 원격 연결도 종료됩니다. 종료 확인이 필요합니다.", 409)
-                    shutdown()
-                    return {"status": "stopping"}
                 if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox", "connection_export",
                                                   "archive_cancel", "archive_resolve"}:
                     return await local_action(operation, body)
