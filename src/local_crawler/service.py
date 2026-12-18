@@ -25,6 +25,7 @@ from trafilatura.utils import decode_file
 from pydantic import Field
 
 from .scrape_fields import ScrapeField, select_fields, validate_fields
+from ._capture_io import Acquisition, capture_publication
 from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
@@ -799,6 +800,7 @@ class CrawlerService:
         self.allow_local_files = allow_local_files
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
         self.archive = _SourceArchive(settings.db_path, self.originals, settings.max_download_bytes)
+        self._acquired = partial(Acquisition, self.archive.path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
                                               sec_contact_email=settings.sec_contact_email)
@@ -842,7 +844,7 @@ class CrawlerService:
         # Process-local handoff only: a bare URL in another service proves no bibliography.
         self._citation_registry: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()
         self.devdocs = DevDocs(
-            self.fetcher, get_cached=self._devdocs_cached,
+            self.fetcher, get_cached=self._devdocs_cached, acquired=self._acquired,
             save_page=lambda page: self._save_capture(
                 page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp()),
             max_download_bytes=settings.max_download_bytes,
@@ -871,9 +873,10 @@ class CrawlerService:
     def _save_capture(self, page, *, fetched_at):
         # Every acquisition path, including DevDocs, shares the same atomic
         # same-original window merge and keeps the complete archive/FTS view.
-        if "page_index" in page or "chapter_index" in page:
-            return self.archive.merge_document_window(page, fetched_at=fetched_at, require_current=True)
-        return self.archive.save_capture(page, fetched_at=fetched_at, require_current=True)
+        indexed = "page_index" in page or "chapter_index" in page
+        save = self.archive.merge_document_window if indexed else self.archive.save_capture
+        with capture_publication(self.archive.path, page, fetched_at) as earlier:
+            return save(page, fetched_at=fetched_at, require_current=True, earlier_on_tie=earlier)
 
     async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
         """Return a stored window, extract from a verified original, or request refetch."""
@@ -1123,6 +1126,7 @@ class CrawlerService:
             response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
         else:
             response = await fetcher.fetch(clean, scope_prefix=scope_prefix)
+        acquisition = self._acquired(clean)
         response = _fetch_result(response)
         if crawl_paths:
             crawl_paths.require(response.url)
@@ -1154,6 +1158,7 @@ class CrawlerService:
                 if remaining <= 0:
                     raise ValueError("HTML refresh aggregate download limit; no page was saved.")
                 response = await fetcher.fetch(target, scope_prefix=scope_prefix, max_bytes=remaining)
+                acquisition = self._acquired(clean)
                 response = _fetch_result(response)
                 if crawl_paths:
                     crawl_paths.require(response.url)
@@ -1228,7 +1233,8 @@ class CrawlerService:
 
             page, html_page = await run_parser(self._text_sem, parse_text)
         if html_page:
-            page, response = await self._browser_stage(page, response, clean, mode, scope_prefix, rendered)
+            page, response, acquisition = await self._browser_stage(
+                page, response, clean, mode, scope_prefix, rendered, acquisition)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
@@ -1279,7 +1285,7 @@ class CrawlerService:
                 attachment = attachment_filename(response.headers)
                 page["title"] = attachment or Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "content_disposition_filename_hint" if attachment else "url_filename_fallback"
-        page = annotate_reviewed_page(page)
+        page = acquisition.bind(annotate_reviewed_page(page))
         return page if capture_only else self._save_capture(page, fetched_at=fetched_at.timestamp())
 
     async def batch_scrape(self, urls: list[str], *, max_chars_per_page: int = 4000,
@@ -1306,36 +1312,37 @@ class CrawlerService:
                                   save_to_archive=save_to_archive)
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
-                             scope_prefix: str | None, rendered: RenderedPage | None):
+                             scope_prefix: str | None, rendered: RenderedPage | None, acquisition):
         """Mark a rendered page; in auto mode retry a JavaScript shell once with the browser.
 
         The browser is never used after an HTTP error, robots refusal or bot challenge: those
         raise before this point. Crawl scopes (bulk crawling) never start a browser.
         """
         if rendered is not None:
-            return annotate_rendered_page(page, rendered), response
+            return annotate_rendered_page(page, rendered), response, acquisition
         if mode != "auto" or scope_prefix:
-            return page, response
+            return page, response, acquisition
         static_chars = len(page.get("markdown", "").strip())
         if not await run_parser(self._text_sem, js_shell_candidate, page.get("markdown", ""),
                                 response.content, url=response.url, content_type=response.content_type):
-            return page, response
+            return page, response, acquisition
         if not self.browser.enabled:
             page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), JS_SHELL_WARNING]))
-            return page, response
+            return page, response, acquisition
         note = None
         try:
             rendered = await self.browser.render(clean)
+            rendered_acquisition = self._acquired(clean)
             candidate = await run_parser(self._text_sem, _html_page, rendered.html, rendered.final_url)
             if len(candidate.get("markdown", "").strip()) >= static_chars + AUTO_MIN_GAIN_CHARS:
                 candidate = annotate_rendered_page(candidate, rendered, static_chars=static_chars)
-                return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200)
+                return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200), rendered_acquisition
             note = "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
         except ValueError as exc:
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
         page["rendering"] = "static"
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
-        return page, response
+        return page, response, acquisition
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
                          ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False,
@@ -1419,6 +1426,7 @@ class CrawlerService:
             raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)
+        acquisition = self._acquired(path.as_uri())
         if len(data) > self.settings.max_download_bytes:
             raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
         cached = self.archive.get_stored(path.as_uri(), 10**12)
@@ -1437,7 +1445,7 @@ class CrawlerService:
         page["original"] = await asyncio.to_thread(
             self.originals.save, data, path.suffix.lower(), url=path.as_uri(), fetched_at=fetched_at.timestamp())
         page = annotate_reviewed_page(page)
-        page = self._save_capture(page, fetched_at=fetched_at.timestamp())
+        page = self._save_capture(acquisition.bind(page), fetched_at=fetched_at.timestamp())
         return _document_response(page, pages=pages, chapters=chapters)
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",

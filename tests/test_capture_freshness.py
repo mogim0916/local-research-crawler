@@ -25,7 +25,8 @@ A, B = url("a"), url("b")
 
 
 @pytest.mark.parametrize("same_text", [False, True])
-async def test_research_preserves_newer_capture_when_another_url_delays_save(tmp_path, monkeypatch, same_text):
+@pytest.mark.parametrize("tied", [False, True])
+async def test_research_preserves_newer_capture_when_another_url_delays_save(tmp_path, monkeypatch, same_text, tied):
     # The old capture can even have the same extracted text but different raw bytes.
     first = "\ufeff" + LATE if same_text else EARLY
     fetcher = Fetcher({A: response("a", first), B: response("b", EARLY.replace("9시", "8시"))})
@@ -39,7 +40,7 @@ async def test_research_preserves_newer_capture_when_another_url_delays_save(tmp
         return await fetch(target, **kwargs)
 
     fetcher.fetch = wait_for_b
-    stamps = iter(f"2026-12-15T{hour}:00:00+00:00" for hour in ("09", "10", "11"))
+    stamps = iter(f"2026-12-15T{hour}:00:00+00:00" for hour in ("09", "09" if tied else "10", "11"))
     monkeypatch.setattr("local_crawler.devdocs._now", lambda: next(stamps))
     settings = Settings(db_path=tmp_path / "archive.db", decisions_api="off", ddgs_search="off")
     async with aclosing(CrawlerService(settings, fetcher=fetcher)) as service:
@@ -60,7 +61,10 @@ async def test_research_preserves_newer_capture_when_another_url_delays_save(tmp
         old, other = result["pages"]
         assert other["archive_saved"] and other["url"] == B
         assert old["archive_issue"] == "newer_capture_preserved"
-        assert old["retrieved_at"] < latest["pages"][0]["retrieved_at"]
+        if tied:
+            assert old["retrieved_at"] == latest["pages"][0]["retrieved_at"] == "2026-12-15T09:00:00+00:00"
+        else:
+            assert old["retrieved_at"] < latest["pages"][0]["retrieved_at"]
         assert old["raw_original_stored"] and old["raw_sha256"] == sha256(first.encode()).hexdigest()
         ref = {"stored": True, "sha256": old["raw_sha256"], "ext": "bin", "size": len(first.encode())}
         assert service.originals.read(ref) == first.encode()

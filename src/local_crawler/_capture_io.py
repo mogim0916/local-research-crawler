@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
+from threading import Lock
 import time
+from weakref import WeakValueDictionary
 
 
 _WRITE_SECONDS = 3.0
@@ -32,6 +35,68 @@ class _CaptureWrite:
 
 
 current_write: ContextVar[_CaptureWrite | None] = ContextVar("capture_write", default=None)
+
+
+class _LiveURL:
+    """Only overlapping live responses need a shared, process-local order."""
+
+    def __init__(self):
+        self.writer = Lock()
+        self.issued = 0
+        self.committed = None
+
+
+_live_urls = WeakValueDictionary()
+_registration = Lock()
+
+
+class _PendingPage(dict):
+    """Keep the receipt outside the keys of the serializable page."""
+
+
+class Acquisition:
+    """Observe a response before parsing, independent of request or save order."""
+
+    def __init__(self, path, url):
+        self.key = path, url
+        with _registration:
+            self.live = _live_urls.get(self.key)
+            if self.live is None:
+                self.live = _live_urls[self.key] = _LiveURL()
+            self.live.issued += 1
+            self.number = self.live.issued
+
+    def bind(self, page):
+        pending = _PendingPage(page)
+        pending.acquisition = self
+        return pending
+
+    def __deepcopy__(self, memo):
+        # Copies of one pending extraction still describe the same acquisition.
+        return self
+
+
+@contextmanager
+def capture_publication(path, page, stamp):
+    """Break ties only against another successful live save, never an import.
+
+    This lock spans COMMIT and recording its success. Registration never waits
+    on I/O. Once all pending responses for the key disappear so does the order.
+    """
+    if not isinstance(page, _PendingPage) or page.acquisition.key != (path, page["url"]):
+        yield False
+        return
+    receipt = page.acquisition
+    live = receipt.live
+    write = current_write.get()
+    if not live.writer.acquire(timeout=min(.25, write.remaining()) if write else 15):
+        raise TimeoutError
+    try:
+        prior = live.committed
+        yield prior is not None and prior[0] == stamp and prior[1] > receipt.number
+        live.committed = stamp, receipt.number
+    finally:
+        live.writer.release()
 
 
 async def run_capture_write(function, /, *args, deadline, **kwargs):

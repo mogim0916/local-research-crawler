@@ -2427,10 +2427,11 @@ class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
                  registry=None, save_original=None, document_semaphore=None, generic_link_depth=0,
-                 pdf_page_view=None, text_semaphore=None):
+                 pdf_page_view=None, text_semaphore=None, acquired=None):
         if type(generic_link_depth) is not int or generic_link_depth not in (0, 1):
             raise ValueError("generic_link_depth must be 0 or 1.")
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
+        self.acquired = acquired or (lambda url: None)
         self.extract_html = extract_html
         self.max_download_bytes = max_download_bytes
         self.save_original = save_original
@@ -2603,13 +2604,14 @@ class DevDocs:
         check(response.url)  # Also enforce the guard for injected fetchers.
         return response
 
-    async def _page_response(self, target, scope, scopes, budget, attempts, navigation):
+    async def _page_response(self, url, target, scope, scopes, budget, attempts, navigation):
         """Resolve immediate HTML navigation before admitting any body or alternate."""
         # Include redirect bodies received during a registered scope migration.
         byte_limit = budget.page_bytes + self.max_download_bytes
         seen = set(attempts)
         response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
         while True:
+            acquisition = self.acquired(url)
             seen.add(response.url)
             remaining = byte_limit - budget.page_bytes
             mime = response.content_type.split(";", 1)[0].strip().lower()
@@ -2629,7 +2631,7 @@ class DevDocs:
             attempts.append(target)
             response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
             seen.add(target)
-        return response, mime, suffix, remaining
+        return response, mime, suffix, remaining, acquisition
 
     async def _page(self, url, scopes, entry, ttl_hours, budget):
         """Return the page, its state and the exact selected response for fresh reads.
@@ -2676,8 +2678,8 @@ class DevDocs:
             navigation = []
             obtained = None
             try:
-                response, mime, suffix, remaining = await self._page_response(
-                    target, scope, scopes, budget, attempts, navigation)
+                response, mime, suffix, remaining, acquisition = await self._page_response(
+                    url, target, scope, scopes, budget, attempts, navigation)
                 if navigation:
                     # Do not retry a superseded URL or treat its Markdown hints
                     # as evidence about the new page.
@@ -2744,9 +2746,10 @@ class DevDocs:
                             alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
                             other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
                                                        allowed_scopes=scopes)
+                        other_acquisition = self.acquired(url)
                         page = await run_parser(self.text_semaphore, parse_markdown_source,
                                                 other.content, other.content_type, other.url)
-                        response = other
+                        response, acquisition = other, other_acquisition
                     except Exception as exc:
                         page = fallback
                         response = fallback_response
@@ -2792,11 +2795,15 @@ class DevDocs:
             "raw_sha256": hashlib.sha256(response.content).hexdigest(), "version_label": version,
             "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
         if self.save_page:
-            saved = self.save_page(copy.deepcopy(page))
+            pending = copy.deepcopy(page)
+            saved = self.save_page(acquisition.bind(pending) if acquisition else pending)
             if isinstance(saved, dict):
                 page = saved
                 page["devdocs"]["content_sha256"] = _sha(page["markdown"])
         self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
+        if acquisition and not self.save_page:
+            # research_web defers the write. Never put this receipt in the cache.
+            page = acquisition.bind(page)
         return page, "read", response
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,

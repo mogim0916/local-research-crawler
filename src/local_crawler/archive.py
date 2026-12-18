@@ -237,6 +237,11 @@ class NewerCapturePreserved(ValueError):
         super().__init__(f"{self.code}: a newer acquisition is already archived for this URL.")
 
 
+def _newer_capture(prior, stamp, earlier_on_tie):
+    # Only the row observed under BEGIN IMMEDIATE can confirm a clock tie.
+    return prior["fetched_at"] > stamp or (earlier_on_tie and prior["fetched_at"] == stamp)
+
+
 class Archive:
     """Persist extracted pages and keep their FTS index in the same transaction.
 
@@ -359,7 +364,8 @@ class Archive:
             accepted, _ = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256)
         return accepted
 
-    def save_capture(self, page: dict, *, fetched_at: float, require_current: bool = False) -> dict:
+    def save_capture(self, page: dict, *, fetched_at: float, require_current: bool = False,
+                     earlier_on_tie: bool = False) -> dict:
         """Store a fresh capture, retaining legacy evidence from the latest row.
 
         TTL controls reuse, never evidence retention. Read, history merge, page
@@ -369,7 +375,8 @@ class Archive:
         """
         values = _archive_save_values(page, fetched_at, True, None)
         with self._connect() as connection:
-            accepted, _ = self._save_values(connection, values, True, None, revalidate_legacy=True)
+            accepted, _ = self._save_values(connection, values, True, None, revalidate_legacy=True,
+                                            earlier_on_tie=earlier_on_tie)
             if not accepted and require_current:
                 raise NewerCapturePreserved()
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
@@ -377,7 +384,7 @@ class Archive:
             return json.loads(saved["payload"])
 
     def merge_document_window(self, page: dict, *, fetched_at: float | None = None,
-                              require_current: bool = False) -> dict:
+                              require_current: bool = False, earlier_on_tie: bool = False) -> dict:
         """Merge one same-original extraction under the archive writer lock.
 
         The existing acquisition timestamp survives a cache-only extraction.
@@ -425,7 +432,7 @@ class Archive:
             if previous and not same and fetched_at is None:
                 raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
             timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
-            delayed = prior is not None and timestamp < prior["fetched_at"]
+            delayed = prior is not None and _newer_capture(prior, timestamp, earlier_on_tie)
             revisions = list(previous.get("page_revisions", [])) if same else []
             blocks = {}
             if same:
@@ -606,7 +613,7 @@ class Archive:
 
     @staticmethod
     def _save_values(connection, values, preserve_newer, expected_previous_payload_sha256, *,
-                     fts=None, revalidate_legacy=False):
+                     fts=None, revalidate_legacy=False, earlier_on_tie=False):
         url = values[0]
         # Ordinary saves and imports must retain an already preserved capture
         # just as fresh network reads do. Never merge a stale pre-lock snapshot.
@@ -617,7 +624,7 @@ class Archive:
                FROM archive_pages WHERE url = ?""", (url,),
         ).fetchone()
         if prior is not None:
-            if preserve_newer and not expected_previous_payload_sha256 and prior["fetched_at"] > values[6]:
+            if preserve_newer and not expected_previous_payload_sha256 and _newer_capture(prior, values[6], earlier_on_tie):
                 return False, None
             previous = json.loads(prior["payload"])
             decoded_current = json.loads(values[5])

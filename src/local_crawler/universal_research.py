@@ -727,6 +727,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         return image_inventory(page, service.originals, archive_saved=False)
 
     reader = DevDocs(budget, get_cached=cached if save_to_archive else None,
+        acquired=service._acquired if save_to_archive else None,
         registry=registry, extract_html=_extract_research_html,
         max_download_bytes=service.settings.max_download_bytes,
         document_semaphore=service._document_sem, text_semaphore=service._text_sem, generic_link_depth=1)
