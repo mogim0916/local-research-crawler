@@ -81,6 +81,26 @@ def test_a_similar_identifier_does_not_gain_strength_from_the_organization_name(
     assert select_candidates_for_read(ranked, 1)[0]["title"] == TITLE
 
 
+@pytest.mark.parametrize(("wanted", "other"), [
+    ("XR-2", "XR-20"), ("XR-2", "XR-2.1"), ("2.1", "2.2"), ("2.1", "2.10"),
+    ("2025년", "2024년"), ("C++", "C#"), ("C++의", "C#"), ("C#", "C++"),
+])
+def test_fused_institution_alone_cannot_replace_an_explicit_identifier(wanted, other):
+    topic = "교육" if "C" in wanted else "관측"
+    query = f"고운 도시 생태 연구소의 {wanted} {topic} 자료를 찾아줘"
+    head = f"{wanted} {topic}"
+    wrong = f"{topic}자료 {other} | 고운도시생태연구소"
+    ranked = rank(query, [{"title": head}, {"title": wrong}])
+    assert select_candidates_for_read(ranked, 1)[0]["title"] == head
+    assert next(r for r in ranked if r["title"] == wrong)["intent_alignment"]["weak_short_terms"]
+
+
+@pytest.mark.parametrize("label", ["XR-2", "2.1", "2025년", "C++", "C#"])
+def test_exact_identifier_still_allows_the_fused_name(label):
+    candidate, = rank(QUERY.replace("XR2", label), [{"title": TITLE.replace("XR 2", label)}])
+    assert candidate["meta_tier"] == "strong_meta"
+
+
 def test_a_spaced_identifier_keeps_the_whole_number():
     correct = TITLE.replace("XR 2", "XR2")
     ranked = rank(QUERY.replace("XR2", "XR 2"), [{"title": correct.replace("XR2", "XR20")}, {"title": correct}])
@@ -120,6 +140,15 @@ def test_unresolved_years_preserve_the_provider_guard(first, second):
     entries = [{"title": f"하늘 환경 연구소 {year} 실태 보고서"} for year in (first, second)]
     ranked = rank("하늘 환경 연구소 2025년 실태 보고서", entries)
     assert select_candidates_for_read(ranked, 1)[0]["title"] == entries[0]["title"]
+
+
+@pytest.mark.parametrize("note", ["아님", "자료 없음", "해당 없음", "미제공", "공개 안 함", "미발표"])
+def test_unavailable_or_denied_year_is_not_a_matching_parallel_heading(note):
+    ranked = rank("하늘 환경 연구소 2025년 실태 보고서", [
+        {"title": "하늘 환경 연구소 2024년 실태 보고서"},
+        {"title": f"하늘 환경 연구소 실태 보고서 2025년 {note}"},
+    ])
+    assert select_candidates_for_read(ranked, 1)[0]["provider_local_rank"] == 1
 
 
 def test_mixed_year_description_keeps_the_provider_guard():

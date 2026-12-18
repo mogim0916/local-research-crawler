@@ -74,6 +74,9 @@ from .response_projection import ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATT
 from .ranking import compact_result
 from .decision_rerank import DecisionReranker
 
+# Match the ISO-style hints accepted by research_web.
+_WEB_LANGUAGE_PATTERN = r"^[a-z]{2,3}(?:-[A-Za-z]{2})?$"
+WebLanguage = Annotated[str, Field(strict=True, pattern=_WEB_LANGUAGE_PATTERN)]
 ArchiveContentSHA256 = Annotated[str, Field(strict=True, pattern=ARCHIVE_SHA256_PATTERN)]
 ResearchWebSource = Literal["web", "primary_sources", "met"]
 QueryEntityType = Literal["any", "film_tv", "game", "book_comics", "music", "art_heritage",
@@ -1456,22 +1459,29 @@ class CrawlerService:
     async def search_web(
         self, query: str, limit: int = 10, domains: list[str] | None = None,
         category: Literal["all", "university", "government", "news", "technology", "policy", "admissions"] = "all",
+        language: WebLanguage | None = None,
     ) -> dict:
         """Find public-web candidates on any topic: games, culture, arts, history, technology or study.
 
         Category presets are transparent starting points, not a complete index.
         domains optionally restricts result hosts (for example stanford.edu,
         ocw.mit.edu, yale.edu, sec.gov or a newspaper). If a multi-site search
-        fails, narrow the question or use a single domain. Search terms go to
-        configured search providers. The paid OpenAI search route requires
-        CRAWLER_OPENAI_WEB_SEARCH=on and OPENAI_API_KEY. The response reports
-        provider attempts and distinguishes search failure from a completed
-        empty search. Returns search metadata only; use research_web for a
+        fails, narrow the question or use a single domain. Omit language for
+        automatic selection. An explicit hint (ko, ko-KR, en) takes precedence
+        over query language detection without filtering results by language.
+        Configured providers may receive the search terms and language hint.
+        The paid OpenAI search route requires CRAWLER_OPENAI_WEB_SEARCH=on
+        and OPENAI_API_KEY. The response reports provider attempts and
+        distinguishes search failure from a completed empty search.
+        Returns search metadata only; use research_web for a
         question with source passages or scrape_url for a selected URL's full
         text. Paywalls, robots restrictions and unavailable full text must be
         kept explicit.
         """
-        return await self.discovery.search(query, limit=limit, domains=domains, category=category)
+        if language is not None and (not isinstance(language, str) or not re.fullmatch(_WEB_LANGUAGE_PATTERN, language)):
+            raise ValueError("language must be an ISO-style language hint such as ko, en or ja.")
+        options = {"language": language} if language is not None else {}
+        return await self.discovery.search(query, limit=limit, domains=domains, category=category, **options)
 
     async def research_web(
         self, query: str, *, urls: list[str] | None = None,

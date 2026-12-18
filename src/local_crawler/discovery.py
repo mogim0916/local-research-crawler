@@ -593,7 +593,11 @@ class WebDiscovery:
             raise _Busy("Web search workers are still occupied.")
 
         def run():
-            rows = DDGS(timeout=10).text(query, max_results=min(limit * 3, 60), **options)
+            from ._ddgs_yahoo import yahoo_mobile_layout
+
+            client = DDGS(timeout=10)
+            with yahoo_mobile_layout(client if options else None, _MAX_RESPONSE):
+                rows = client.text(query, max_results=min(limit * 3, 60), **options)
             # Do not turn an empty mapping or string into a successful empty search.
             if isinstance(rows, (dict, str, bytes)):
                 raise ValueError("Invalid DDGS result collection.")

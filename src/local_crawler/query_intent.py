@@ -77,6 +77,12 @@ _YEAR_RANGE_OR_EXCLUSION = re.compile(
 )
 _SYMBOL_LABEL = re.compile(r"(?<!\w)(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+])")
 _LABEL_MARKER = re.compile(_YEAR_LABEL.pattern + "|" + _SYMBOL_LABEL.pattern)
+# A negated or unavailable entry cannot certify the competing title's year.
+# Keep this narrower than full document polarity: it only disables a bonus.
+_UNCONFIRMED_LABEL = re.compile(
+    r"아님|아니|아닌|아닙|아냐|없[음는어습]|않[음는아습]|미(?:제공|발표|공개|등록|확정|발행)"
+    r"|안\s*(?:함|됨)|\b(?:unavailable|missing|not)\b"
+)
 # Conservative evidence strength only, not morphological rewriting. In
 # particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
 # must remain discoverable without certifying 사회/운동 as whole concepts.
@@ -985,6 +991,10 @@ def _entity_signal(page, requested):
 def _metadata_compound_hits(text, plan, weak):
     """An independently bounded 3–4 word group can move within a title or snippet."""
     hits = set()
+    # Tokenization drops meaningful suffixes in C++ and C#. A compound match
+    # must not promote a different language, numbered model or edition.
+    labels = [m[0] for m in _SYMBOL_LABEL.finditer(_normalized(plan.raw_query))]
+    spaced = set()
     for group in auxiliary_terms(plan.raw_query):
         parts = group.parts
         # A matching name must not promote an unrelated model or version.
@@ -993,9 +1003,10 @@ def _metadata_compound_hits(text, plan, weak):
                 len(parts) == 2 and parts[0].isalpha() and parts[1][0].isdigit()
                 and not _YEAR_NUMBER.fullmatch(parts[1])
             )
-            if (identifier and all(part in plan.core_terms for part in parts)
-                    and not compiled_aux_pattern(group.pattern).search(text)):
-                return set()
+            if identifier and all(part in plan.core_terms for part in parts):
+                if not compiled_aux_pattern(group.pattern).search(text):
+                    return set()
+                spaced.update(parts)
         if (len(parts) < 3 or not any(term in weak for term in parts)
                 or not all(term in plan.core_terms and _HANGUL_2_80_RE.fullmatch(term) for term in parts)):
             continue
@@ -1008,6 +1019,14 @@ def _metadata_compound_hits(text, plan, weak):
             if word in text and _compiled_right_pattern(r"(?<!\w)" + word).search(text):
                 hits.update(parts)
                 break
+    if hits:
+        labels.extend(t for t in plan.core_terms if t not in spaced and any(c.isdigit() for c in t))
+        for label in labels:
+            year = _YEAR_LABEL.fullmatch(label)
+            value = year["year"] + r"(?:년도?)?" if year else re.escape(label)
+            pattern = r"(?<![\w.-])" + value + r"(?![+#]|[.,:-][a-z0-9])"
+            if not _compiled_right_pattern(pattern).search(text):
+                return set()
     return hits
 
 
@@ -1070,6 +1089,7 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             "strong_meta" if strong else "neutral_meta")
         if (year and refine and strong
                 and all(term in title_hits or _YEAR_LABEL.fullmatch(term) for term in plan.core_terms)
+                and not _UNCONFIRMED_LABEL.search(_normalized(title + "\n" + snippets))
                 and (label := _single_year_label(_normalized(title)))
                 and all(value == label for value in _YEAR_NUMBER.findall(snippets))):
             title_years[index] = label

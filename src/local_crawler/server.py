@@ -29,7 +29,7 @@ from .documents import MAX_DOCUMENT_PAGES
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
 from .scrape_fields import FIELDS, ScrapeField
-from .service import (ArchiveContentSHA256, CrawlerService, QueryEntityType, ResearchWebSource,
+from .service import (ArchiveContentSHA256, CrawlerService, QueryEntityType, ResearchWebSource, WebLanguage,
                       RESEARCH_SOURCE_DESCRIPTION, SITE_PROFILE_DESCRIPTION)
 from .research import ArxivSearchError
 from .desktop.identity import BackendIdentity, PROOF_PATH
@@ -359,6 +359,7 @@ class ReadPaperInput(ResolveInput):
 
 
 class WebInput(Input):
+    language: WebLanguage | None = None
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=10, ge=1, le=20)
     domains: list[str] | None = Field(default=None, max_length=10)
@@ -613,7 +614,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
 
     @app.post("/api/web/search", operation_id="search_web")
     async def web(body: WebInput):
-        return await service.search_web(**body.model_dump())
+        params = body.model_dump()
+        if body.language is None:
+            params.pop("language")
+        return await service.search_web(**params)
 
     @app.post("/api/web/research", operation_id="research_web")
     async def research_web(body: ResearchWebInput):
@@ -743,6 +747,8 @@ def main() -> None:
     web.add_argument("query")
     web.add_argument("--limit", type=int, default=10)
     web.add_argument("--domains", nargs="+")
+    web.add_argument("--language", default=argparse.SUPPRESS,
+                     help="Search language hint (ko, ko-KR, en). Omit for automatic selection.")
     web.add_argument("--category", choices=["all", "university", "government", "news",
                                           "technology", "policy", "admissions"], default="all")
     research_web = commands.add_parser("research-web", help="Find and read public-web evidence for a question")
