@@ -1,0 +1,511 @@
+[
+  {
+    "id": "g1",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g1",
+    "query": "독서 모임 자료에 『오월의 느린 우체통』의 그림을 담하루가 그렸다고 쓸 건데, 잎소리책방 소개에서 근거 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>잎소리책방 신간 소개</title></head><body><main><article><h1>잎소리책방 신간 소개</h1><p>잎소리책방이 이달에 함께 읽을 그림책을 골랐습니다. 이웃집 편지를 잘못 받아 든 아이가 봉투에 적힌 낯선 이름을 찾아 골목을 누비는 이야기입니다.</p><p>『오월의 느린 우체통』의 그림은 담하루가 그렸습니다.</p><p>면지에 그려진 작은 동네 지도에서 아이가 거쳐 간 가게들을 하나씩 찾아보세요. 책방 안쪽 창가에 열람용 책을 두었습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "오월의 느린 우체통",
+      "그림은",
+      "담하루"
+    ],
+    "forbidden": [],
+    "reason": "그림 작가 일치"
+  },
+  {
+    "id": "g2",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g2",
+    "query": "독서 모임 자료에 『오월의 느린 우체통』의 그림을 담하루가 그렸다고 쓸 건데, 잎소리책방 소개에서 근거 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>잎소리책방 신간 소개</title></head><body><main><article><h1>잎소리책방 신간 소개</h1><p>잎소리책방이 이달에 함께 읽을 그림책을 골랐습니다. 이웃집 편지를 잘못 받아 든 아이가 봉투에 적힌 낯선 이름을 찾아 골목을 누비는 이야기입니다.</p><p>『오월의 느린 우체통』의 그림은 류벼리가 그렸습니다.</p><p>면지에 그려진 작은 동네 지도에서 아이가 거쳐 간 가게들을 하나씩 찾아보세요. 책방 안쪽 창가에 열람용 책을 두었습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "류벼리"
+    ],
+    "reason": "그림 작가 불일치"
+  },
+  {
+    "id": "g3",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g3",
+    "query": "물달극단이 올린 연극 ‘안개를 빌려요’가 초연된 곳은 노을재소극장이라는 대목을 원문으로 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>물달극단 공연 기록</title></head><body><main><article><h1>물달극단 공연 기록</h1><p>물달극단의 지난 무대를 소개합니다. 항구의 기상 관측소를 지키던 두 친구가 각자 기억하는 바다를 관객에게 들려주는 이인극입니다.</p><p>연극 ‘안개를 빌려요’는 노을재소극장에서 초연됐다.</p><p>무대 뒤에서 손으로 돌리던 바람 기계와 배우들이 직접 만든 소품의 모습은 공연 사진첩에 남아 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "안개를 빌려요",
+      "노을재소극장",
+      "초연됐다"
+    ],
+    "forbidden": [],
+    "reason": "초연 장소 일치"
+  },
+  {
+    "id": "g4",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g4",
+    "query": "물달극단이 올린 연극 ‘안개를 빌려요’가 초연된 곳은 노을재소극장이라는 대목을 원문으로 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>물달극단 공연 기록</title></head><body><main><article><h1>물달극단 공연 기록</h1><p>물달극단의 지난 무대를 소개합니다. 항구의 기상 관측소를 지키던 두 친구가 각자 기억하는 바다를 관객에게 들려주는 이인극입니다.</p><p>연극 ‘안개를 빌려요’는 모래결소극장에서 초연됐다.</p><p>무대 뒤에서 손으로 돌리던 바람 기계와 배우들이 직접 만든 소품의 모습은 공연 사진첩에 남아 있습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "모래결소극장"
+    ],
+    "reason": "초연 장소 불일치"
+  },
+  {
+    "id": "g5",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g5",
+    "query": "참고문헌에 넣으려고요. 푸른솔방울출판사에서 『잠수부의 찻잔』 한국어판을 2019년에 처음 냈다는 문장을 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>푸른솔방울출판사 판권 안내</title></head><body><main><article><h1>푸른솔방울출판사 판권 안내</h1><p>오래된 판본을 찾는 독자 분들을 위해 편집부가 보관해 온 발행 기록을 공개합니다. 판권지에 쓰인 발행일을 기준으로 정리했습니다.</p><p>푸른솔방울출판사는 2019년에 『잠수부의 찻잔』 한국어판을 처음 펴냈습니다.</p><p>이후 표지를 새로 디자인하면서 책등에 있던 조개 문양을 앞표지로 옮겼습니다. 본문 편집은 그대로 유지했습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2019년",
+      "잠수부의 찻잔",
+      "한국어판을 처음"
+    ],
+    "forbidden": [],
+    "reason": "첫 발행 연도 일치"
+  },
+  {
+    "id": "g6",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g6",
+    "query": "참고문헌에 넣으려고요. 푸른솔방울출판사에서 『잠수부의 찻잔』 한국어판을 2019년에 처음 냈다는 문장을 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>푸른솔방울출판사 판권 안내</title></head><body><main><article><h1>푸른솔방울출판사 판권 안내</h1><p>오래된 판본을 찾는 독자 분들을 위해 편집부가 보관해 온 발행 기록을 공개합니다. 판권지에 쓰인 발행일을 기준으로 정리했습니다.</p><p>푸른솔방울출판사는 2021년에 『잠수부의 찻잔』 한국어판을 처음 펴냈습니다.</p><p>이후 표지를 새로 디자인하면서 책등에 있던 조개 문양을 앞표지로 옮겼습니다. 본문 편집은 그대로 유지했습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "2021년"
+    ],
+    "reason": "첫 발행 연도 불일치"
+  },
+  {
+    "id": "g7",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g7",
+    "query": "새벽실미술관의 〈파도의 뒷면〉이 목판화라는 걸 뒷받침하는 원문 한 줄만 부탁해.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>새벽실미술관 소장품 해설</title></head><body><main><article><h1>새벽실미술관 소장품 해설</h1><p>새벽실미술관의 수장고에서 꺼낸 이번 작품은 잔잔한 수면 위에 떠 있는 부표를 그린 작은 흑백 그림입니다. 작가는 작업실 창가에서 매일 같은 자리를 바라봤다고 합니다.</p><p>〈파도의 뒷면〉은 검은색 잉크 한 가지로 찍어 낸 목판화다.</p><p>가까이 다가가면 물결 사이에 아주 작게 남겨 놓은 하얀 여백까지 볼 수 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "파도의 뒷면",
+      "목판화"
+    ],
+    "forbidden": [],
+    "reason": "판화 기법 일치"
+  },
+  {
+    "id": "g8",
+    "category": "art",
+    "url": "https://leaf.example.test/archive/g8",
+    "query": "새벽실미술관의 〈파도의 뒷면〉이 목판화라는 걸 뒷받침하는 원문 한 줄만 부탁해.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>새벽실미술관 소장품 해설</title></head><body><main><article><h1>새벽실미술관 소장품 해설</h1><p>새벽실미술관의 수장고에서 꺼낸 이번 작품은 잔잔한 수면 위에 떠 있는 부표를 그린 작은 흑백 그림입니다. 작가는 작업실 창가에서 매일 같은 자리를 바라봤다고 합니다.</p><p>〈파도의 뒷면〉은 검은색 잉크 한 가지로 찍어 낸 석판화다.</p><p>가까이 다가가면 물결 사이에 아주 작게 남겨 놓은 하얀 여백까지 볼 수 있습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "석판화"
+    ],
+    "reason": "판화 기법 불일치"
+  },
+  {
+    "id": "g9",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g9",
+    "query": "마루별천문마당 여름 별자리 산책은 매주 금요일에 열린다고 친구한테 알려주려는데 공지에서 그 부분을 따 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>마루별천문마당 여름 공지</title></head><body><main><article><h1>마루별천문마당 여름 공지</h1><p>해가 진 뒤 마루별천문마당의 작은 언덕을 걸으며 맨눈으로 별을 찾아보세요. 길을 따라 놓인 의자에는 밤하늘을 올려다볼 수 있는 등받이가 있습니다.</p><p>여름 별자리 산책은 매주 금요일 저녁에 열립니다.</p><p>모이는 곳은 본관 앞 해시계입니다. 접수한 분들께는 출발 전에 종이 별자리판을 한 장씩 드립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "여름 별자리 산책",
+      "매주 금요일"
+    ],
+    "forbidden": [],
+    "reason": "진행 요일 일치"
+  },
+  {
+    "id": "g10",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g10",
+    "query": "마루별천문마당 여름 별자리 산책은 매주 금요일에 열린다고 친구한테 알려주려는데 공지에서 그 부분을 따 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>마루별천문마당 여름 공지</title></head><body><main><article><h1>마루별천문마당 여름 공지</h1><p>해가 진 뒤 마루별천문마당의 작은 언덕을 걸으며 맨눈으로 별을 찾아보세요. 길을 따라 놓인 의자에는 밤하늘을 올려다볼 수 있는 등받이가 있습니다.</p><p>여름 별자리 산책은 매주 토요일 저녁에 열립니다.</p><p>모이는 곳은 본관 앞 해시계입니다. 접수한 분들께는 출발 전에 종이 별자리판을 한 장씩 드립니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "토요일"
+    ],
+    "reason": "진행 요일 불일치"
+  },
+  {
+    "id": "g11",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g11",
+    "query": "귤빛생활공방 가죽 책갈피 수업 신청 마감이 오후 4시라고 적힌 문구 좀 복사해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>귤빛생활공방 참가 신청</title></head><body><main><article><h1>귤빛생활공방 참가 신청</h1><p>귤빛생활공방에서 자투리 가죽에 글자를 새기고 색실로 가장자리를 장식해 봅니다. 완성한 책갈피를 담아 갈 작은 봉투도 함께 준비합니다.</p><p>가죽 책갈피 수업 신청은 6월 8일 오후 4시에 마감합니다.</p><p>누리집에서 신청서를 작성한 뒤 내 신청 목록에 수업 이름이 뜨는지 확인해 주세요. 준비물은 따로 없습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "가죽 책갈피 수업 신청",
+      "오후 4시",
+      "마감"
+    ],
+    "forbidden": [],
+    "reason": "신청 마감 시각 일치"
+  },
+  {
+    "id": "g12",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g12",
+    "query": "귤빛생활공방 가죽 책갈피 수업 신청 마감이 오후 4시라고 적힌 문구 좀 복사해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>귤빛생활공방 참가 신청</title></head><body><main><article><h1>귤빛생활공방 참가 신청</h1><p>귤빛생활공방에서 자투리 가죽에 글자를 새기고 색실로 가장자리를 장식해 봅니다. 완성한 책갈피를 담아 갈 작은 봉투도 함께 준비합니다.</p><p>가죽 책갈피 수업 신청은 6월 8일 오후 6시에 마감합니다.</p><p>누리집에서 신청서를 작성한 뒤 내 신청 목록에 수업 이름이 뜨는지 확인해 주세요. 준비물은 따로 없습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "6시"
+    ],
+    "reason": "신청 마감 시각 불일치"
+  },
+  {
+    "id": "g13",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g13",
+    "query": "조약숲생태원 공지에서 반딧불이 관찰에 초등학생도 참여 가능하다는 근거를 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>조약숲생태원 탐방 안내</title></head><body><main><article><h1>조약숲생태원 탐방 안내</h1><p>여름밤 숲길을 따라 작은 불빛을 만나는 시간을 마련했습니다. 조약숲생태원 해설사가 앞장서서 천천히 걷고 중간에 잠시 쉬며 풀벌레 소리도 듣습니다.</p><p>반딧불이 관찰에는 초등학생도 참여할 수 있습니다.</p><p>관찰을 마치면 처음 출발한 곳으로 돌아옵니다. 숲길에서는 휴대전화 불빛을 꺼 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "반딧불이 관찰",
+      "초등학생도",
+      "참여할 수 있습니다"
+    ],
+    "forbidden": [],
+    "reason": "초등학생 참가 허용 여부 일치"
+  },
+  {
+    "id": "g14",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g14",
+    "query": "조약숲생태원 공지에서 반딧불이 관찰에 초등학생도 참여 가능하다는 근거를 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>조약숲생태원 탐방 안내</title></head><body><main><article><h1>조약숲생태원 탐방 안내</h1><p>여름밤 숲길을 따라 작은 불빛을 만나는 시간을 마련했습니다. 조약숲생태원 해설사가 앞장서서 천천히 걷고 중간에 잠시 쉬며 풀벌레 소리도 듣습니다.</p><p>반딧불이 관찰에는 초등학생도 참여할 수 없습니다.</p><p>관찰을 마치면 처음 출발한 곳으로 돌아옵니다. 숲길에서는 휴대전화 불빛을 꺼 주세요.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "없습니다"
+    ],
+    "reason": "초등학생 참가 허용 여부 불일치"
+  },
+  {
+    "id": "g15",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g15",
+    "query": "은물결영화마당 잔디밭 상영회에 비가 오면 실내로 옮긴다는 안내를 인용해 주실래요?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>은물결영화마당 야외 상영</title></head><body><main><article><h1>은물결영화마당 야외 상영</h1><p>은물결영화마당의 이번 기획전은 동네 사람들이 일 년 동안 촬영한 짧은 다큐멘터리로 꾸몄습니다. 작품을 만든 주민들과 관람객이 함께 앉아 영화를 봅니다.</p><p>비가 오면 잔디밭 상영회는 실내 상영관으로 자리를 옮깁니다.</p><p>행사 당일 소식은 매표소 옆 게시판과 마당 소식란에서 확인하실 수 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "비가 오면",
+      "잔디밭 상영회",
+      "실내 상영관으로 자리를 옮깁니다"
+    ],
+    "forbidden": [],
+    "reason": "우천 시 조치 일치"
+  },
+  {
+    "id": "g16",
+    "category": "activity",
+    "url": "https://leaf.example.test/archive/g16",
+    "query": "은물결영화마당 잔디밭 상영회에 비가 오면 실내로 옮긴다는 안내를 인용해 주실래요?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>은물결영화마당 야외 상영</title></head><body><main><article><h1>은물결영화마당 야외 상영</h1><p>은물결영화마당의 이번 기획전은 동네 사람들이 일 년 동안 촬영한 짧은 다큐멘터리로 꾸몄습니다. 작품을 만든 주민들과 관람객이 함께 앉아 영화를 봅니다.</p><p>비가 오면 잔디밭 상영회는 다음 주로 연기합니다.</p><p>행사 당일 소식은 매표소 옆 게시판과 마당 소식란에서 확인하실 수 있습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "다음 주로 연기합니다"
+    ],
+    "reason": "우천 시 조치 불일치"
+  },
+  {
+    "id": "g17",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g17",
+    "query": "참새울도서관에서 2023년에 그림책을 826권 대출했다는 근거로 표 한 행을 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>참새울도서관 대출 통계</title></head><body><main><article><h1>참새울도서관 대출 통계</h1><p>참새울도서관 어린이실의 연간 대출 통계입니다. 같은 이용자가 다른 날에 같은 책을 빌리면 각각 한 번씩 셌으며 대출 기한을 연장한 경우는 제외했습니다.</p><table><thead><tr><th>연도</th><th>분류</th><th>대출량</th></tr></thead><tbody><tr><td>2022년</td><td>그림책</td><td>714권</td></tr><tr><td>2023년</td><td>그림책</td><td>826권</td></tr><tr><td>2023년</td><td>동화책</td><td>982권</td></tr></tbody></table><p>방문 대출과 무인 대출기 이용 실적을 모두 합산했습니다. 단체 대출분은 별도 자료로 관리합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2023년",
+      "그림책",
+      "826권"
+    ],
+    "forbidden": [],
+    "reason": "집계 연도 일치"
+  },
+  {
+    "id": "g18",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g18",
+    "query": "참새울도서관에서 2023년에 그림책을 826권 대출했다는 근거로 표 한 행을 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>참새울도서관 대출 통계</title></head><body><main><article><h1>참새울도서관 대출 통계</h1><p>참새울도서관 어린이실의 연간 대출 통계입니다. 같은 이용자가 다른 날에 같은 책을 빌리면 각각 한 번씩 셌으며 대출 기한을 연장한 경우는 제외했습니다.</p><table><thead><tr><th>연도</th><th>분류</th><th>대출량</th></tr></thead><tbody><tr><td>2022년</td><td>그림책</td><td>714권</td></tr><tr><td>2024년</td><td>그림책</td><td>826권</td></tr><tr><td>2023년</td><td>동화책</td><td>982권</td></tr></tbody></table><p>방문 대출과 무인 대출기 이용 실적을 모두 합산했습니다. 단체 대출분은 별도 자료로 관리합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "2024년"
+    ],
+    "reason": "집계 연도 불일치"
+  },
+  {
+    "id": "g19",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g19",
+    "query": "달샘자전거센터의 2024년 체인 교체 실적이 135건이라고 나온 줄을 표에서 그대로 가져와 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달샘자전거센터 정비 기록</title></head><body><main><article><h1>달샘자전거센터 정비 기록</h1><p>달샘자전거센터에서 한 해 동안 완료한 정비 내역을 작업별로 집계했습니다. 한 대에 두 가지 작업을 한 경우에는 해당 항목에 각각 기록했습니다.</p><table><thead><tr><th>연도</th><th>작업</th><th>실적</th></tr></thead><tbody><tr><td>2023년</td><td>체인 교체</td><td>127건</td></tr><tr><td>2024년</td><td>체인 교체</td><td>135건</td></tr><tr><td>2024년</td><td>안장 교체</td><td>84건</td></tr></tbody></table><p>부품만 구입한 내역은 뺐습니다. 이동 수리 차량에서 처리한 작업은 이 표에 포함했습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2024년",
+      "체인 교체",
+      "135건"
+    ],
+    "forbidden": [],
+    "reason": "작업 종류 일치"
+  },
+  {
+    "id": "g20",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g20",
+    "query": "달샘자전거센터의 2024년 체인 교체 실적이 135건이라고 나온 줄을 표에서 그대로 가져와 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달샘자전거센터 정비 기록</title></head><body><main><article><h1>달샘자전거센터 정비 기록</h1><p>달샘자전거센터에서 한 해 동안 완료한 정비 내역을 작업별로 집계했습니다. 한 대에 두 가지 작업을 한 경우에는 해당 항목에 각각 기록했습니다.</p><table><thead><tr><th>연도</th><th>작업</th><th>실적</th></tr></thead><tbody><tr><td>2023년</td><td>체인 교체</td><td>127건</td></tr><tr><td>2024년</td><td>체인 세척</td><td>135건</td></tr><tr><td>2024년</td><td>안장 교체</td><td>84건</td></tr></tbody></table><p>부품만 구입한 내역은 뺐습니다. 이동 수리 차량에서 처리한 작업은 이 표에 포함했습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "체인 세척"
+    ],
+    "reason": "작업 종류 불일치"
+  },
+  {
+    "id": "g21",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g21",
+    "query": "모래새정원 표에서 2025년 감자 수확량이 320kg인 행을 원문으로 보고 싶어.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래새정원 수확 일지</title></head><body><main><article><h1>모래새정원 수확 일지</h1><p>모래새정원의 공동 텃밭에서 수확한 작물의 무게를 기록했습니다. 뿌리에 붙은 흙을 털어 내고 그늘에서 물기를 말린 뒤 저울로 쟀습니다.</p><table><thead><tr><th>연도</th><th>작물</th><th>수확량</th></tr></thead><tbody><tr><td>2024년</td><td>감자</td><td>288kg</td></tr><tr><td>2025년</td><td>감자</td><td>320kg</td></tr><tr><td>2025년</td><td>고구마</td><td>460kg</td></tr></tbody></table><p>텃밭 구역별 기록을 더해 연간 수확량을 냈습니다. 나눔 행사에 보낸 물량도 여기에 포함됩니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2025년",
+      "감자",
+      "320kg"
+    ],
+    "forbidden": [],
+    "reason": "수확량 수치 일치"
+  },
+  {
+    "id": "g22",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g22",
+    "query": "모래새정원 표에서 2025년 감자 수확량이 320kg인 행을 원문으로 보고 싶어.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래새정원 수확 일지</title></head><body><main><article><h1>모래새정원 수확 일지</h1><p>모래새정원의 공동 텃밭에서 수확한 작물의 무게를 기록했습니다. 뿌리에 붙은 흙을 털어 내고 그늘에서 물기를 말린 뒤 저울로 쟀습니다.</p><table><thead><tr><th>연도</th><th>작물</th><th>수확량</th></tr></thead><tbody><tr><td>2024년</td><td>감자</td><td>288kg</td></tr><tr><td>2025년</td><td>감자</td><td>302kg</td></tr><tr><td>2025년</td><td>고구마</td><td>460kg</td></tr></tbody></table><p>텃밭 구역별 기록을 더해 연간 수확량을 냈습니다. 나눔 행사에 보낸 물량도 여기에 포함됩니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "302kg"
+    ],
+    "reason": "수확량 수치 불일치"
+  },
+  {
+    "id": "g23",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g23",
+    "query": "여울잎기록관에서 2022년에 마을 사진을 48장 받았다고 쓰려 해요. 근거가 되는 표의 행을 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>여울잎기록관 자료 입수 현황</title></head><body><main><article><h1>여울잎기록관 자료 입수 현황</h1><p>여울잎기록관에 주민들이 기증한 자료를 정리했습니다. 기증자가 직접 붙인 이름을 먼저 확인한 뒤 자료의 형태에 맞춰 수량과 단위를 적었습니다.</p><table><thead><tr><th>입수 연도</th><th>자료명</th><th>수량</th></tr></thead><tbody><tr><td>2021년</td><td>마을 사진</td><td>36장</td></tr><tr><td>2022년</td><td>마을 사진</td><td>48장</td></tr><tr><td>2022년</td><td>주민 일기</td><td>12권</td></tr></tbody></table><p>자료를 처음 받은 해를 기준으로 분류했습니다. 같은 자료를 복사해 만든 전시용 사본은 집계에서 제외했습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2022년",
+      "마을 사진",
+      "48장"
+    ],
+    "forbidden": [],
+    "reason": "수량 단위 일치"
+  },
+  {
+    "id": "g24",
+    "category": "table",
+    "url": "https://leaf.example.test/archive/g24",
+    "query": "여울잎기록관에서 2022년에 마을 사진을 48장 받았다고 쓰려 해요. 근거가 되는 표의 행을 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>여울잎기록관 자료 입수 현황</title></head><body><main><article><h1>여울잎기록관 자료 입수 현황</h1><p>여울잎기록관에 주민들이 기증한 자료를 정리했습니다. 기증자가 직접 붙인 이름을 먼저 확인한 뒤 자료의 형태에 맞춰 수량과 단위를 적었습니다.</p><table><thead><tr><th>입수 연도</th><th>자료명</th><th>수량</th></tr></thead><tbody><tr><td>2021년</td><td>마을 사진</td><td>36장</td></tr><tr><td>2022년</td><td>마을 사진</td><td>48상자</td></tr><tr><td>2022년</td><td>주민 일기</td><td>12권</td></tr></tbody></table><p>자료를 처음 받은 해를 기준으로 분류했습니다. 같은 자료를 복사해 만든 전시용 사본은 집계에서 제외했습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "48상자"
+    ],
+    "reason": "수량 단위 불일치"
+  },
+  {
+    "id": "g25",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g25",
+    "query": "비단골수영장 아침 자유수영이 저녁보다 싼지 비교할 수 있게 요금 안내 원문을 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>비단골수영장 이용료</title></head><body><main><article><h1>비단골수영장 이용료</h1><p>비단골수영장은 강습에 등록하지 않은 분들을 위해 매일 일부 레인을 비워 둡니다. 입구에 붙인 배치도에서 자유수영 구역을 찾아주세요.</p><p>평일 성인 자유수영 요금은 아침 3천 원, 저녁 5천 원입니다.</p><p>입장권은 당일에 한해 안내대에서 판매합니다. 개인 사물함을 사용하실 분은 입장할 때 열쇠를 받아 가세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "자유수영",
+      "아침 3천 원",
+      "저녁 5천 원"
+    ],
+    "forbidden": [],
+    "reason": "두 시간대의 가격을 함께 비교할 수 있다."
+  },
+  {
+    "id": "g26",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g26",
+    "query": "검은달문고의 『풀잎 시계』가 장편이라는 글을 반박할 만한 출판사 설명이 있을까?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>검은달문고 바로잡습니다</title></head><body><main><article><h1>검은달문고 바로잡습니다</h1><p>검은달문고에서 새 책을 소개하며 배포했던 자료에 잘못된 부분이 있어 알립니다. 책의 구성을 설명한 첫 문단을 아래와 같이 바로잡습니다.</p><p>『풀잎 시계』는 장편소설이 아니라 단편 여섯 편을 묶은 소설집입니다.</p><p>각 작품 끝에는 처음 발표했던 지면의 이름을 적었습니다. 정정한 소개 자료는 이 글 아래에서 내려받을 수 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "풀잎 시계",
+      "장편소설이 아니라",
+      "단편 여섯 편"
+    ],
+    "forbidden": [],
+    "reason": "반박하려는 주장이 부정되는 문장이 직접 근거다."
+  },
+  {
+    "id": "g27",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g27",
+    "query": "산들콩야영장에선 차를 텐트 옆에 대도 된다고 써 놨는데 틀렸으면 안내문 근거로 고쳐 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>산들콩야영장 주차 안내</title></head><body><main><article><h1>산들콩야영장 주차 안내</h1><p>산들콩야영장을 처음 방문하는 분들께 짐 옮기는 방법을 알려 드립니다. 짐이 많을 때는 관리실 옆에 비치한 손수레를 무료로 빌릴 수 있습니다.</p><p>텐트 옆에는 주차할 수 없으니 입구 공용 주차장을 이용해 주세요.</p><p>손수레를 쓰신 뒤에는 다음 분을 위해 제자리에 놓아 주세요. 출입구에서 야영 구역까지 길이 평탄합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "텐트 옆에는 주차할 수 없으니",
+      "입구 공용 주차장"
+    ],
+    "forbidden": [],
+    "reason": "금지와 대안을 함께 제시해야 정정에 유용하다."
+  },
+  {
+    "id": "g28",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g28",
+    "query": "가람톱산책길 둑길 코스가 1.5km인 걸 확인할 수 있는 문장을 찾아 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>가람톱산책길 코스 소개</title></head><body><main><article><h1>가람톱산책길 코스 소개</h1><p>가람톱산책길 안내소에서는 처음 걷는 분들께 강물이 내려다보이는 평탄한 둑길을 추천합니다. 안내소 앞에서 출발해 나무다리 입구에서 걷기를 마칩니다.</p><p>둑길 코스는 출발점에서 종점까지 1,500m입니다.</p><p>길 중간에 잠시 쉴 수 있는 벤치가 있습니다. 돌아올 때는 다리 건너편에서 마을버스를 탈 수 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "둑길 코스",
+      "1,500m"
+    ],
+    "forbidden": [],
+    "reason": "미터로 적은 거리가 질문의 킬로미터 값과 같다."
+  },
+  {
+    "id": "g29",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g29",
+    "query": "별밀영화제 ‘달의 왼손’ 상영 후 GV가 있다는 걸 프로그램에서 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>별밀영화제 관객 안내</title></head><body><main><article><h1>별밀영화제 관객 안내</h1><p>별밀영화제의 마지막 날에는 오래된 극장에 대한 기억을 소재로 삼은 단편들을 소개합니다. 작품마다 다른 색의 조명을 사용한 점을 눈여겨보세요.</p><p>‘달의 왼손’ 상영이 끝나면 감독과 함께하는 관객과의 대화가 이어집니다.</p><p>무대 앞에 질문을 적어 낼 수 있는 카드가 마련돼 있습니다. 좌석을 옮기지 않고 그대로 참여하시면 됩니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "달의 왼손",
+      "상영이 끝나면",
+      "관객과의 대화"
+    ],
+    "forbidden": [],
+    "reason": "약어 대신 행사 이름을 풀어 썼다."
+  },
+  {
+    "id": "g30",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g30",
+    "query": "해솔깃공연장 낮 공연은 무료라는 문구 좀 찾아줘. 예약은 이미 했어.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>해솔깃공연장 입장 안내</title></head><body><main><article><h1>해솔깃공연장 입장 안내</h1><p>해솔깃공연장에서는 주말마다 작은 음악회를 엽니다. 낮과 저녁에 출연하는 연주자가 다르므로 예매 내역에서 공연 시간을 확인해 주세요.</p><p>낮 공연은 입장료를 받지 않지만 저녁 공연은 별도의 유료 티켓이 필요합니다.</p><p>예약 확인 문자를 매표소에 보여 주시면 좌석 번호가 적힌 입장권을 드립니다. 객석 안에서는 음료를 드실 수 없습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "낮 공연은",
+      "입장료를 받지 않지만"
+    ],
+    "forbidden": [],
+    "reason": "같은 문장 뒷부분의 유료 조건은 저녁에만 적용된다."
+  },
+  {
+    "id": "g31",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g31",
+    "query": "동그란잎도서실은 월요일에 문을 닫는다는 근거가 필요해요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>동그란잎도서실 휴관 안내</title></head><body><main><article><h1>동그란잎도서실 휴관 안내</h1><p>도서실 이용 시간을 문의하시는 분들이 많아 안내해 드립니다. 새 책을 정리하고 자료를 점검하는 날에는 열람실과 어린이방을 모두 쉽니다.</p><p>동그란잎도서실의 정기 휴관일은 매주 월요일입니다.</p><p>빌린 책은 건물 뒤편 반납함에 넣어 주세요. 다음에 문을 여는 날 아침에 직원이 수거해 반납 처리를 합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "정기 휴관일",
+      "매주 월요일"
+    ],
+    "forbidden": [],
+    "reason": "문을 닫는 날을 휴관일로 안내한다."
+  },
+  {
+    "id": "g32",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g32",
+    "query": "은꽃제본소 노트 만들기 수업이 한 시간 반 걸린다는 대목을 찾아줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>은꽃제본소 강좌 소개</title></head><body><main><article><h1>은꽃제본소 강좌 소개</h1><p>은꽃제본소의 첫 제본 수업에서는 종이를 접고 실로 꿰매는 과정을 배웁니다. 겉표지에 쓸 종이는 작업대 위에 있는 견본 중에서 고르실 수 있습니다.</p><p>노트 만들기 수업의 소요 시간은 90분입니다.</p><p>마지막에는 남은 종이로 책 모서리를 감싸는 작은 장식을 만듭니다. 완성한 노트와 장식은 가져가실 수 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "노트 만들기",
+      "90분"
+    ],
+    "forbidden": [],
+    "reason": "분으로 표시한 수업 시간이 한 시간 반이다."
+  },
+  {
+    "id": "g33",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g33",
+    "query": "『버스를 닮은 섬』 번역자가 목은새라는 근거를 기와별책마을에서 한 줄 따 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>기와별책마을 신간 소식</title></head><body><main><article><h1>기와별책마을 신간 소식</h1><p>기와별책마을에서 이번 달 함께 읽을 여행 에세이를 소개합니다. 바다를 건너 작은 섬에 도착한 작가는 버스 정류장마다 앉아 사람들을 만났습니다.</p><p>『버스를 닮은 섬』을 우리말로 옮긴 이는 목은새입니다.</p><p>책 뒤에 실린 짧은 글에는 지역마다 달라지는 인사말을 한국어로 어떻게 살렸는지 설명한 부분이 있습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "버스를 닮은 섬",
+      "우리말로 옮긴",
+      "목은새"
+    ],
+    "forbidden": [],
+    "reason": "우리말로 옮긴 사람을 번역자로 소개할 수 있다."
+  },
+  {
+    "id": "g34",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g34",
+    "query": "모시빛직물관에서 베틀 체험은 예약 없이 가도 된대. 안내문에 어떻게 적혀 있어?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모시빛직물관 체험실</title></head><body><main><article><h1>모시빛직물관 체험실</h1><p>모시빛직물관 체험실에 어린이와 어른이 함께 사용할 수 있는 작은 베틀을 설치했습니다. 여러 색깔의 실을 고르고 한 올씩 엮어 천을 만들어 보세요.</p><p>베틀 체험은 사전 신청 없이 현장에서 바로 참여하실 수 있습니다.</p><p>자리가 모두 찬 경우 입구에서 번호표를 뽑아 주세요. 차례가 되면 담당자가 번호를 불러 드립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "베틀 체험",
+      "사전 신청 없이",
+      "현장에서 바로"
+    ],
+    "forbidden": [],
+    "reason": "사전 신청이 필요 없다는 설명이 예약 조건을 뒷받침한다."
+  },
+  {
+    "id": "g35",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g35",
+    "query": "자갈눈사진관 골목 사진 공모에 한 사람당 최대 두 점까지 낼 수 있다고 적힌 부분 알려 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>자갈눈사진관 작품 접수</title></head><body><main><article><h1>자갈눈사진관 작품 접수</h1><p>자갈눈사진관에서는 사라져 가는 골목의 모습을 담은 사진을 모으고 있습니다. 오래전 찍은 사진도 촬영한 장소를 알 수 있다면 보내 주세요.</p><p>골목 사진 공모의 출품 한도는 1인 2점입니다.</p><p>사진마다 제목과 촬영 시기를 적어 주세요. 선정된 작품은 사진관 바깥 유리창에 한 달 동안 전시할 예정입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "골목 사진 공모",
+      "출품 한도",
+      "1인 2점"
+    ],
+    "forbidden": [],
+    "reason": "숫자로 줄여 쓴 한도와 질문의 수량이 같다."
+  },
+  {
+    "id": "g36",
+    "category": "control",
+    "url": "https://leaf.example.test/archive/g36",
+    "query": "파란돛소극장 낭독회는 먼저 온 순서대로 자리를 고를 수 있다던데 관련 안내 원문 부탁해.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>파란돛소극장 좌석 공지</title></head><body><main><article><h1>파란돛소극장 좌석 공지</h1><p>파란돛소극장에서 관객과 배우가 둥글게 둘러앉아 대본을 읽는 시간을 마련했습니다. 무대를 가운데에 놓고 의자를 두 줄로 배치합니다.</p><p>이번 낭독회는 입장 선착순으로 좌석을 자유롭게 선택하는 방식입니다.</p><p>일행과 나란히 앉고 싶으신 분은 함께 입장해 주세요. 입구에서 나눠 드리는 대본은 공연이 끝난 뒤 반납해 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "낭독회",
+      "입장 선착순",
+      "좌석을 자유롭게 선택"
+    ],
+    "forbidden": [],
+    "reason": "입장 순서에 따라 자리를 선택한다는 뜻이 같다."
+  }
+]
