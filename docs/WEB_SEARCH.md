@@ -67,6 +67,15 @@ python -m local_crawler research-web "국립국어원에서 설명하는 며칠�
 - `search_web`의 `attempts`, `research_web`의 `discovery.attempts`에서 시도별 `request_dispatched`, `outcome`, `provider_metadata`를 함께 보세요. 한국어 DDGS 설정은 `backend="korean_ordered"`, `configured_region="kr-ko"`, `configured_backend="yahoo,startpage,wikipedia"`로 기록합니다. 여러 엔진이 작동할 수 있고 지역 설정을 반영하지 않는 엔진도 있습니다. 이미 연결한 SearXNG에는 [검색 API](https://docs.searxng.org/dev/search_api.html)의 `language=ko`를 보내고 `configured_language="ko"`를 기록합니다.
 - `yahoo_temporary_error`는 서비스의 일시 오류 안내를 확인한 경우입니다. `yahoo_section_candidates`는 같은 응답에서 추가 형식을 읽어 얻은 필터 전 개수이고, `host_diversified`는 실제로 호스트 순서를 바꾼 경우에 기록합니다. 후보 수나 언어 설정만으로 본문이 질문에 답하는지는 알 수 없습니다.
 
+### 기관을 지목한 질문
+
+기관 이름과 확인할 대상을 함께 적으세요. 예를 들어 `국립중앙박물관 수요일 야간 개장 관람시간`처럼 물으면, 전체 웹 후보 안에서 기관과 주제가 함께 드러나는 자료를 앞에서 검토합니다. 검색 시도에 `provider_metadata.named_source_reordered=true`가 있으면 이 기준으로 순서가 바뀌었다는 뜻입니다. 특정 사이트만 허용하려면 `domains`를 명시하세요.
+
+- `candidates`에서 읽기 시도 여부를, `pages`와 `failed_urls`에서 취득 여부를 확인하세요. 사이트 이름이나 주소만으로 발행 기관과 본문 내용을 확정하지 않습니다.
+- 작품과 작가를 함께 물었는데 읽은 소장품의 제목이 분명히 다르면 `record_title_mismatch`로 구간을 보류합니다. 다른 URL에서 `content_sha256`이 같은 구간을 얻었다면 독립적인 두 출처로 세지 마세요.
+- 표를 읽은 경우 `table_evidence.context`에서 행·열 이름, 단위와 주석도 확인하세요. 연혁 한 행에 여러 날짜가 나오면 해당 사건을 명시한 문장과 날짜를 함께 대조하세요. `weak` 표시는 추가 확인이 필요하다는 뜻입니다.
+- 첫 자료가 불충분하면 `intent_diagnostics.caller_handoff.action_hint`가 같은 사이트의 다른 표를 한 번 읽도록 제안할 수 있습니다. 실제 호출 전까지 그 후보는 미열람 상태입니다. [실제 검색과 읽기 결과](benchmarks/KOREAN_SOURCE_READING.md)에서 첫 호출과 별도 확인의 차이를 볼 수 있습니다.
+
 ## 공급자와 데이터 전송
 
 | 경로 | 활성 조건과 전송 범위 |
