@@ -574,6 +574,8 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         return alignment
     if plan.clarity == "ambiguous_bare" or choice == "ambiguous_insufficient_context":
         return alignment
+    if plan.word_question and plan.word_question.word not in alignment["positive_body_terms"]:
+        return alignment
     if (choice == "same_sense_relevant"
             and ((conf >= 0.75 and dscore >= 1.35) or (conf >= 0.55 and dscore >= 1.75))
             and page.get("content_kind") != "metadata_observation"):

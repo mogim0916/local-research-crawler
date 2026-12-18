@@ -1,5 +1,6 @@
 """Read a named measurement from a table the HTML extractor had to fence."""
 
+from collections import Counter
 from dataclasses import replace
 import re
 from unicodedata import normalize
@@ -7,7 +8,7 @@ from unicodedata import normalize
 from lxml import etree
 
 from ._korean_institution import _CAUTION, _SOURCE
-from ._table_focus import mentions_label
+from ._table_focus import _UNIT_NAMES, mentions_label
 from ._table_source import (
     MAX_TABLE_MARKDOWN_CHARS, TableVisibility, _MarkupLimit, _TableMarkup, source_tables,
 )
@@ -19,16 +20,70 @@ from .query_intent import _PROTECTED_TEX, _literal_parser, _mask_ranges
 TABLE_NOTICE = "[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n"
 _OPEN = TABLE_NOTICE + "```html\n"
 _CLOSE = "\n```"
-_DAYS = re.compile(
-    r"([가-힣 ]{4,100}) (?:며칠|몇 ?일)(?:인지|인가요|인가|이야|입니까|이죠|이에요)?"
+# Use the same spellings as ordinary HTML tables, restricted to named physical
+# units. Neither a year (calendar or elapsed) nor an inferred scale is safe here.
+_UNITS = {symbol: symbol for symbol in "일 h min s ms m cm mm km g kg L mL m/s km/s".split()}
+_UNITS.update({name: symbol for name, symbol in _UNIT_NAMES.items() if symbol in _UNITS})
+_UNITS.update({"K": "K", "켈빈": "K", "AU": "AU", "천문단위": "AU"})
+_TOKEN = "|".join(map(re.escape, _UNITS))
+_HEADER_UNIT = re.compile(rf"\( *({_TOKEN}) *\)")
+_FIELD = re.compile(r"([가-힣 ]{2,80})" + _HEADER_UNIT.pattern)
+_ENDING = r"(?:인지|인가요|인가|이야|야|입니까|이죠|죠|이에요|예요)?"
+# A near miss still needs to withhold the entire fence. Only the exact,
+# case-sensitive question and source header below can identify a cell.
+MEASUREMENT_CUE = re.compile(rf"며칠|몇\s*(?:일|년|(?:{_TOKEN}|도){_ENDING}(?!\w))", re.I)
+_QUESTION = re.compile(
+    rf"([가-힣 ]{{4,100}}) (?:며칠|몇 ?({_TOKEN})){_ENDING}"
     r"(?: (?:찾아줘|알려줘|알려주세요|찾아주세요))?[.?!？]?"
 )
 _VALUE = re.compile(r"<td>\s*[+−-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?[※†‡]?\s*</td>")
-_EXTRA_FIELD = re.compile(r"단위|비고|주석|제한(?:조건)?|유의사항|예외(?:조건)?|units?|notes?", re.I)
+_EXTRA_FIELD = re.compile(r"단위|비고|주석|조건|제한(?:조건)?|유의사항|예외(?:조건)?|units?|notes?", re.I)
+_UNIT_DECLARATION = re.compile(r"단위(?:\s*[:：]|는|가|로)|\b(?:단위|units?)\b", re.I)
 _QUALIFIER = re.compile(
-    r"단위\s*[:：]|[※†‡]|^\s*(?:단[, ]|다만|예외|\*)|예시|가상|없|아니|아닌|아님|아닙|않|"
+    r"[※†‡]|^\s*(?:단[, ]|다만|예외|\*)|예시|가상|없|아니|아닌|아님|아닙|않|"
     r"미(?:제공|발표|공개|확인)|제외|\b(?:not|except|unless)\b", re.M | re.I,
 )
+
+
+def navigation_prefix(tree, introduction):
+    """Locate a flattened directory starting with two in-page skip links.
+
+    Desktop and mobile menus can collapse into one copy during extraction.
+    Require a source link for each occurrence and stop before the first
+    unmatched line, including any modal text or article heading.
+    """
+    from ._navigation_evidence import _SUBSTANTIVE, protected_statement
+
+    lines = introduction.splitlines(keepends=True)
+    if (len(lines) < 2 or not re.fullmatch(r"본문 *바로 *가기", lines[0].strip())
+            or not re.fullmatch(r"(?:대|주|전체)?메뉴 *바로 *가기", lines[1].strip())):
+        return 0
+    links = Counter()
+    skip = {line.strip() for line in lines[:2]}
+    for node in tree.iter("a", "table"):
+        if node.tag == "table":
+            break
+        if href := node.get("href"):
+            label = " ".join("".join(node.itertext()).split())
+            if label not in skip or href.startswith("#") and len(href) > 1:
+                links[label] += 1
+
+    end = repeated_end = 0
+    seen, repeated = set(), set()
+    for line in lines:
+        label = line.strip()
+        # Dots inside uppercase domain labels are not sentence boundaries.
+        if (not label or not links[label] or len(label) > 40 or protected_statement(label)
+                or _QUALIFIER.search(label) or _SUBSTANTIVE.search(re.sub(r"(?<=[A-Z])\.(?=[A-Z])", "", label))):
+            break
+        links[label] -= 1
+        end += len(line)
+        if label in seen and label not in skip:
+            repeated.add(label)
+            repeated_end = end
+        seen.add(label)
+    # Stop at the last repeated item. A following standalone link can be evidence.
+    return repeated_end if len(repeated) >= 2 else 0
 
 
 def preserved_table_ranges(page, response):
@@ -43,7 +98,7 @@ def preserved_table_ranges(page, response):
     if (not count or count != quality.get("preserved_tables") or quality.get("code_blocks")
             or max(len(text), len(response.content)) > MAX_TABLE_MARKDOWN_CHARS
             or text.count(_OPEN) != count or text.count("```") != count * 2
-            or "scope=" not in text or not re.search(r"\( *일 *\)", text)):
+            or "scope=" not in text or not _HEADER_UNIT.search(text)):
         return ()
     decoded, encoding, _ = decode_html(response.content, response.url, response.content_type)
     scanner = _TableMarkup(decoded)
@@ -74,10 +129,10 @@ def preserved_table_ranges(page, response):
     return spans if len(spans) == count else ()
 
 
-def _day_subject(plan, introduction):
+def _measurement_subject(plan, introduction):
     """Keep a publisher qualifier out of both axes, never add it to the quote."""
     query = " ".join(normalize("NFC", plan.raw_query).split())
-    match = _DAYS.fullmatch(query)
+    match = _QUESTION.fullmatch(query)
     if not match or _CAUTION.search(query):
         return None
     words = match[1].split()
@@ -87,7 +142,18 @@ def _day_subject(plan, introduction):
             return None
         words = words[2:]
     if len(words) >= 2:
-        return words[0], "".join(words[1:])
+        return words[0], "".join(words[1:]), _UNITS[match[2] or "일"]
+    return None
+
+
+def _field_unit(label, field):
+    # Korean field names may be spaced differently. Inside a unit, spaces
+    # matter (e.g. m s and ms are not the same measurement).
+    if match := _FIELD.fullmatch(label):
+        name = match[1].replace(" ", "")
+        if 2 <= len(name) <= 40 and field in {
+                name + ending for ending in ("", "이", "가", "은", "는")}:
+            return _UNITS[match[2]]
     return None
 
 
@@ -116,12 +182,12 @@ def _intersection(table, column, label, text):
     return slot, attached
 
 
-def day_intersection(text, spans, plan, expired):
+def measurement_intersection(text, spans, plan, expired):
     """Require one exact named entity and one unit-bearing field on opposite axes."""
-    subject = _day_subject(plan, text[:spans[0][0]])
+    subject = _measurement_subject(plan, text[:spans[0][0]])
     if not subject:
         return None
-    entity, field = subject
+    entity, field, unit = subject
     bounds = [(left + len(_OPEN), right - len(_CLOSE)) for left, right in spans]
     masks = [part for (left, right), (a, b) in zip(spans, bounds, strict=True)
              for part in ((left, a), (b, right))]
@@ -139,16 +205,18 @@ def day_intersection(text, spans, plan, expired):
             for cell in row.cells:
                 if not cell.header:
                     continue
-                value = normalize("NFC", cell.text).replace(" ", "")
-                other_fields |= bool(_EXTRA_FIELD.fullmatch(value))
+                label = normalize("NFC", cell.text)
+                value = label.replace(" ", "")
+                other_fields |= bool(_EXTRA_FIELD.fullmatch(value.partition("(")[0]))
                 if len(value) >= 2 and entity in {value, value + "의"}:
                     names.append(cell)
-                if (match := re.fullmatch(r"([가-힣]{2,40})\(일\)", value)) and field in {
-                        match[1] + ending for ending in ("", "이", "가", "은", "는")}:
+                if _field_unit(label, field) == unit:
                     fields.append(cell)
         if not names or not fields:
             continue
         if found or other_fields or len(names) != 1 or len(fields) != 1:
+            return None
+        if table.caption and _field_unit(normalize("NFC", table.caption.text), field) not in {None, unit}:
             return None
         headers = sorted((names[0], fields[0]), key=lambda c: c.scope)
         if [h.scope for h in headers] != ["col", "row"] or not all(h.plain_span for h in headers):
@@ -167,11 +235,13 @@ def unresolved_condition(text, table, headers, note, heading_path):
     after = note[0][1] if note else end
     following = text[after:after + 1000].lstrip().partition("\n\n")[0].partition("<table")[0]
     context = "\n".join((*heading_path, *before, table.caption.text if table.caption else "", following))
-    if _QUALIFIER.search(context):
+    if _QUALIFIER.search(context) or _UNIT_DECLARATION.search(context):
         return True
     if note:
         labels = {h.cell for h in headers}
         body = text[slice(*note[0])]
+        if _UNIT_DECLARATION.search(body):
+            return True
         return any(c.header and c not in labels and mentions_label(body, c.text.partition("(")[0])
                    for row in table.rows for c in row.cells)
     return False

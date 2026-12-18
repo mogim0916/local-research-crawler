@@ -191,7 +191,7 @@ async def test_inconsistent_counts_and_effective_query(case):
             audit.score_case(case, data | {"attempts": [attempt | mutation]})
 
 
-@pytest.mark.parametrize("suite", ["v1", "v2", "v3"])
+@pytest.mark.parametrize("suite", ["v1", "v2", "v3", "v4"])
 async def test_opt_in_sampler_pins_queries_and_stops_on_refusal(tmp_path, monkeypatch, suite):
     from unittest.mock import AsyncMock
 

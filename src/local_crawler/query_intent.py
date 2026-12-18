@@ -17,7 +17,9 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
-from ._korean_institution import named_source_index, record_title_mismatch
+from ._korean_institution import (
+    mentions_word, named_source_index, parse_word_question, record_title_mismatch, word_source_title,
+)
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
     _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
@@ -429,6 +431,7 @@ class QueryPlan:
     provider_query_whitespace_folded: bool = False
     provider_query_too_long: bool = False
     _context_text: str = field(default="", repr=False)
+    _scoped: bool = field(default=False, repr=False)
 
     @cached_property
     def navigation_requested(self):
@@ -439,6 +442,14 @@ class QueryPlan:
         # Keep the complete validated context locally. Its token budget is for ranking only.
         return resolve_scope(self.raw_query, self._context_text, self.must_include,
                              self.exclude_terms, _comparison_query(self))
+
+    @cached_property
+    def word_question(self):
+        if (self.clarity == "explicit" and not self.profile_aliases and not _PREDICATE_HOLD.search(self.raw_query)
+                and not self.scope_request.kinds and not self.scope_request.conflicts
+                and not _comparison_query(self)):
+            return parse_word_question(self.raw_query)
+        return None
 
     @cached_property
     def _weekday_request(self):
@@ -550,7 +561,7 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
                 term_aliases[concept] = tuple(dict.fromkeys((*forms, *expanded)))
     return QueryPlan(query, core, phrases, context_core, must, exclude, entity_type, clarity, provider,
         tuple(term_aliases.items()), tuple(profile), whitespace_folded, len(provider) > 500,
-        _context_text=context or "")
+        _context_text=context or "", _scoped=scoped)
 
 
 @lru_cache(maxsize=256)
@@ -952,6 +963,16 @@ def weekday_schedule_term(view, plan, matched):
 
 def _reader_support(view, plan, *, protected=False):
     matched, denied = _support(view, plan.core_terms, plan)
+    if (request := plan.word_question) and request.word in matched:
+        # Headings, link destinations and protected markup cannot supply the
+        # requested literal. Keep the original text and its offsets untouched.
+        prose = view.positive
+        if view._markdown is not None and _MARKUP.search(view.normalized):
+            visible, headings = view.schedule_prose
+            prose = PreparedText("\n".join(line for i, line in enumerate(visible.split("\n"))
+                                            if i not in headings)).positive
+        if not mentions_word(prose, request.word):
+            matched.remove(request.word)
     weekday = None if protected else weekday_schedule_term(view, plan, matched)
     if weekday and weekday not in matched:
         matched = [term for term in plan.core_terms if term in matched or term == weekday]
@@ -1317,14 +1338,16 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         if refine and weak_short:
             hits = _metadata_compound_hits(_normalized(title + "\n" + snippets), plan, weak_short)
             weak_short = [term for term in weak_short if term not in hits]
-        phrase = _phrase(view, plan, weak_terms=weak_short)
+        request = plan.word_question
+        word_hit = not request or mentions_word(_polarity_view(title + "\n" + snippets).positive, request.word)
+        phrase = _phrase(view, plan, weak_terms=weak_short if word_hit else [*weak_short, request.word])
         score = 1.2 * phrase + 2.5 * coverage
         score += 1.2 * sum(weights[term] for term in title_hits) / total
         score += .8 * len([term for term in context if term not in weak_context]) / max(1, len(plan.context_terms))
         score += 1.2 * (len(must_terms) - len(missing_must)) / max(1, len(must_terms))
         score -= .6 * len(denied) + .8 * active + .6 * len(weak_short)
         missing = [term for term in plan.core_terms if term not in matched]
-        strong = not denied and not active and not weak_short and len(plan.core_terms) >= 2 and (
+        strong = word_hit and not denied and not active and not weak_short and len(plan.core_terms) >= 2 and (
             len(matched) == len(plan.core_terms) or len(plan.core_terms) >= 3 and coverage >= .6 or phrase)
         row["meta_tier"] = "demoted_meta" if active or denied and len(denied) >= max(1, len(matched)) else (
             "strong_meta" if strong else "neutral_meta")
@@ -1432,8 +1455,8 @@ def _read_host(row):
 
 
 def _sample_named_source(ordered, provider, limit, plan, read_stop):
-    """Trade one repeated host for the requested publication, keeping both lead slots."""
-    if (plan is None or not 3 <= limit < len(ordered) or plan.clarity != "multi_term"
+    """Sample the requested publication, keeping both lead slots."""
+    if (plan is None or not 3 <= limit < len(ordered) or plan._scoped
             or plan.profile_aliases or plan.scope_request.kinds or plan.scope_request.conflicts
             or not _HAS_HANGUL_RE.search(_normalized(plan.raw_query))
             or not all(r.get("source_engine") in {"ddgs", "searxng"} and r.get("url") for r in ordered)):
@@ -1448,9 +1471,30 @@ def _sample_named_source(ordered, provider, limit, plan, read_stop):
         return (alignment["eligible"] and not alignment["denied_only_terms"]
                 and row["meta_tier"] != "demoted_meta" and _readable_title(row, read_stop))
 
+    last = ordered[limit - 1]
+    if request := plan.word_question:
+        # Prefer a direct word question to a general page of the same
+        # institution. A weak prefix elsewhere in the snippet stays weak.
+        if (not request.institution or plan.must_include or plan.exclude_terms
+                or plan._context_text or plan.entity_type != "any" or not readable(last)
+                or last["meta_tier"] != "neutral_meta" or not word_source_title(last, request, require_topic=False)):
+            return
+        for row in ordered[limit:]:
+            alignment = row["intent_alignment"]
+            if (_read_host(row) != _read_host(last) or not _readable_title(row, read_stop)
+                    or not alignment["eligible"] or alignment["denied_only_terms"]
+                    or row["meta_tier"] == "demoted_meta" and not alignment["weak_short_terms"]
+                    or request.word not in topics(row) or not word_source_title(row, request, require_topic=True)
+                    or _polarity_view(row["title"] + "\n" + (row.get("snippet") or "")).ranges):
+                continue
+            ordered.remove(row)
+            ordered.insert(limit - 1, row)
+            break
+        return
+    if plan.clarity != "multi_term":
+        return
     # A different address on the same host can contribute a new topic. Only
     # defer it if an earlier, higher-scoring lead covers its non-weak terms.
-    last = ordered[limit - 1]
     covered = topics(last)
     if last["meta_tier"] != "neutral_meta" or len(covered) < 2 or not readable(last):
         return
@@ -1903,6 +1947,8 @@ def evaluate_document_alignment(page, plan):
     title_view = _polarity_view(title)
     body_positive, denied, weekday = _reader_support(body_view, plan, protected=bool(
         tables or navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"}))
+    if plan.word_question and page.get("content_kind") == "metadata_observation":
+        body_positive = [term for term in body_positive if term != plan.word_question.word]
     body_context, denied_context = _support(body_view, plan.context_terms, plan)
     title_positive = _support(title_view, plan.core_terms, plan)[0]
     title_context = _support(title_view, plan.context_terms, plan)[0]
@@ -1993,7 +2039,7 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     elif mismatches:
         eligible, level, reason = False, "mismatch", "scope_mismatch"
-    elif not comparison and record_title_mismatch(plan.raw_query, page.get("source_unit")):
+    elif not comparison and record_title_mismatch(plan.raw_query, page):
         eligible, level, reason = False, "mismatch", "record_title_mismatch"
     elif hold_navigation:
         # Distinct from a lexical gap. A positive semantic rerank cannot
@@ -2005,6 +2051,8 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "metadata_only_match"
     elif plan.core_terms and not _enough(matched, plan):
         eligible, level, reason = False, "mismatch", "partial_term_only"
+    elif plan.word_question and plan.word_question.word not in body_positive:
+        level, reason = "weak", "partial_meaning_support"
     elif weak_short:
         level, reason = "weak", "short_compound_only"
     elif len(plan.core_terms) == 1 and not context_ok and not must_extra and signal["match"] not in {"match", "mixed"}:
@@ -2052,9 +2100,9 @@ def evaluate_document_alignment(page, plan):
 
 
 def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None):
-    # Plain prepared indexes can be reused unless a symbol needs visible Markdown.
+    # A literal or word question may require a visible Markdown index.
     if view is None or (view._markdown is None and (
-            plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
+            plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
         view = _polarity_view(text, markdown=True)
     body_matched, denied, weekday = _reader_support(
         view, plan, protected=protected or not document_alignment.get("weekday_list"))
@@ -2071,6 +2119,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     phrase = _phrase(view, plan, weak_terms=weak_short)
     strong_document = document_alignment.get("level") == "strong"
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
+    if plan.word_question and plan.word_question.word not in body_matched:
+        eligible = False
     if (eligible and not protected and not plan.navigation_requested
             and text_navigation_only(text, heading=heading_path[-1] if heading_path else "")):
         eligible = False

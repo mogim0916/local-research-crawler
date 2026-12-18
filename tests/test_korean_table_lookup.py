@@ -90,6 +90,86 @@ async def test_unit_can_be_in_the_column_heading():
     assert context["header_cell"] == "숙성기간(일)" and context["row_label_cell"] == "북부"
 
 
+@pytest.mark.parametrize(("label", "question"), [
+    ("숙성기간(시간)", "숙성 기간은 몇 시간인지 알려줘."),
+    ("숙성기간( h )", "숙성 기간이 몇시간인가요?"),
+    ("가열시간(분)", "가열 시간은 몇 min?"),
+    ("가열시간(min)", "가열 시간은 몇 분이야?"),
+    ("응답시간(s)", "응답 시간은 몇 초인가요?"),
+    ("응답시간(밀리초)", "응답 시간이 몇 ms인지 찾아줘."),
+    ("이동 거리(km)", "이동 거리는 몇 킬로미터인가요?"),
+    ("평균질량(킬로그램)", "평균 질량이 몇 kg인지 찾아줘."),
+    ("절대온도(K)", "절대 온도는 몇 켈빈인가요?"),
+    ("평균거리(AU)", "평균 거리는 몇 천문단위인지 찾아줘."),
+    ("평균속도(km/s)", "평균 속도는 몇 km/s인지 알려줘."),
+])
+async def test_measurement_requires_the_exact_unit_on_the_named_field(label, question):
+    table = TABLE.replace("포장기간(일)", "포장기간").replace("숙성기간(일)", label)
+    page, sections = await read(table, "해솔연구원 자료에서 북부의 " + question)
+    selected = [s for s in sections if s.get("table_evidence")]
+    assert [s["text"] for s in selected] == ["<td>7.20</td>"]
+    first, = selected
+    text = page["markdown"]
+    assert first["content_sha256"] == digest(text)
+    assert first["text"] == text[slice(*first["char_range"])]
+    context = {item["kind"]: item for item in first["table_evidence"]["context"]}
+    assert context["header_cell"]["text"] == "북부"
+    field = context["row_label_cell"]
+    assert field["text"] == text[slice(*field["char_range"])] == label
+    assert field["text_sha256"] == digest(label)
+
+
+async def test_units_distinguish_fields_without_rewriting_the_value_or_note():
+    table = (TABLE.replace("포장기간(일)", "숙성기간(시간)").replace("숙성기간(일)", "숙성기간(분)")
+             .replace("7.20", "1,007.20※"))
+    note = "※ 단, 준비 시간은 포함하지 않습니다."
+    _, sections = await read(table, QUERY.replace("며칠", "몇 분"), after=f"<p>{note}</p>")
+    first = sections[0]
+    assert first["text"] == "<td>1,007.20※</td>"
+    labels = {item["kind"]: item["text"] for item in first["table_evidence"]["context"]}
+    assert labels["row_label_cell"] == "숙성기간(분)" and labels["footnote"] == note
+
+
+@pytest.mark.parametrize(("field", "unit", "quantity"), [
+    ("숙성기간", "일", "몇 시간"),
+    ("숙성기간", "시간", "몇 분"),
+    ("응답시간", "ms", "몇 초"),
+    ("응답시간", "m s", "몇 밀리초"),
+    ("이동거리", "km", "몇 m"),
+    ("이동거리", "km", "몇 KM"),
+    ("이동거리", "KM", "몇 킬로미터"),
+    ("이동거리", "km/s", "몇 km"),
+    ("평균속도", "km", "몇 km/s"),
+    ("평균질량", "kg", "몇 g"),
+    ("평균질량", "kg", "몇 kg 이하"),
+    ("절대온도", "K", "몇 k"),
+    ("절대온도", "K", "몇 도"),
+    ("시행연도", "년", "몇 년"),
+])
+async def test_no_conversion_scale_guess_or_calendar_year(field, unit, quantity):
+    table = TABLE.replace("숙성기간(일)", f"{field}({unit})")
+    query = QUERY.replace("숙성 기간", field).replace("며칠", quantity)
+    _, sections = await read(table, query, chars=3500)
+    assert not any(s.get("table_evidence") or "<td" in s["text"] for s in sections)
+
+
+@pytest.mark.parametrize(("before", "after", "note"), [
+    ("포장기간(일)", "숙성기간(분)", ""),
+    ("숙성 참고값", "단위는 초", ""),
+    ("숙성 참고값", "숙성 기간(초)", ""),
+    ("숙성 참고값", "Unit: h", ""),
+    ("남부", "단위(초)", ""),
+    ("7.20", "7.20※", "<p>※ 단, 단위는 초이고 준비 시간은 포함하지 않습니다.</p>"),
+    ("7.20", "7<span hidden>0</span>.20", ""),
+    ("7.20", "7.20<sup>3</sup>", ""),
+    ("7.20", "7.20※", "<p>※ 단, " + "준비 시간과 " * 100 + "기타 시간은 제외합니다.</p>"),
+])
+async def test_explicit_unit_keeps_conflicts_and_incomplete_evidence_withheld(before, after, note):
+    table = TABLE.replace("숙성기간(일)", "숙성기간(min)").replace(before, after)
+    _, sections = await read(table, QUERY.replace("며칠", "몇 분"), after=note)
+    assert not any(s.get("table_evidence") or "<td" in s["text"] for s in sections)
+
+
 @pytest.mark.parametrize("table", [
     TABLE.replace("숙성기간(일)", "숙성기간(시간)"),
     TABLE.replace("숙성기간(일)", "숙성기간"),
@@ -149,3 +229,36 @@ async def test_markdown_copy_of_a_preservation_notice_is_still_code():
     source = {"url": URL, "devdocs": {}, "markdown": page["markdown"]}
     sections = DevDocs(None).select_sections([source], QUERY)["sections"]
     assert not any(s.get("table_evidence") for s in sections)
+
+
+SKIP = '<a href="#body">본문 바로가기</a><a href="#nav">주메뉴 바로가기</a>'
+DIRECTORY = "<ul>" + "".join(
+    f'<li><a href="/{i}">{label}</a></li>'
+    for i, label in enumerate(["해솔연구원", "과학", "북부", "남부", "요리", "맛", "북부", "남부", "요리"])
+) + "</ul>"
+
+
+async def test_only_the_table_cell_survives_a_flattened_directory():
+    page, sections = await read(intro=SKIP + DIRECTORY + "<p>로그인 창</p>")
+    assert page["markdown"].startswith("본문 바로가기")
+    assert [s["text"] for s in sections] == ["<td>7.20</td>"]
+    assert sections[0]["content_sha256"] == digest(page["markdown"])
+
+
+@pytest.mark.parametrize("tag", ["p", 'a href="/report"'])
+async def test_text_following_a_directory_can_still_supply_evidence(tag):
+    body = "북부의 숙성 기간은 계절별로 다릅니다."
+    page, sections = await read(intro=SKIP + DIRECTORY + f"<{tag}>{body}</{tag.split()[0]}>")
+    assert any(body in s["text"] == page["markdown"][slice(*s["char_range"])] for s in sections)
+
+
+@pytest.mark.parametrize("intro", [
+    DIRECTORY,
+    SKIP.replace("#body", "/report") + DIRECTORY,
+    SKIP + DIRECTORY.replace("href=", "title="),
+    SKIP + DIRECTORY.replace("과학", "※ 단, 북부는 제외"),
+    SKIP + DIRECTORY.replace("과학", "“북부”"),
+])
+async def test_lists_without_skip_links_or_with_conditions_are_not_masked(intro):
+    page, _ = await read(intro=intro)
+    assert "table_navigation_end" not in page

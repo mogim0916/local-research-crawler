@@ -1,12 +1,13 @@
 """One optional ordering hint for unscoped Korean keyword results, never verification."""
 
 import re
+from typing import NamedTuple
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from ._query_scope import scope_labels
 from .query_formulation import _KOREAN_REQUEST, _QUOTES
-from .query_language import is_request_word, literal_variants
+from .query_language import is_request_word, literal_variants, quoted_literals
 
 _SOURCE = re.compile(
     r"([가-힣]{2,18}(?:박물관|미술관|과학관|기념관|기록관|도서관|연구소|연구원|백과사전)"
@@ -22,6 +23,69 @@ _GENERIC = frozenset(
     "자료 정보 원문 설명 안내 이유 의미 역할 방법 원리 배경 원인 대한 관련 공식".split()
 )
 _SEPARATOR = re.compile(r"[|｜<>›»：:]|\s+[-–—]\s+")
+_WORD_QUESTION = re.compile(
+    r"""((?:[가-힣]{1,40} ){0,8})['"‘“]([가-힣]{1,40})['"’”][은는이가을를의] (?:어떻게 )?"""
+    r"(발음|표기|활용|뜻|어원|품사|띄어쓰기)"
+    r"(?:(?:하|되)(?:나요|죠)|합니까|됩니까|해요|해야 하나요|[은는이가을를]?(?: 무엇인가요?| 뭐예요| 알려주세요)?)"
+    r"[?？.]?"
+)
+_WORD_QUOTES = re.compile(r"""'[^'\n]*'|‘[^‘’\n]*’|"[^"\n]*"|“[^“”\n]*”|「[^「」\n]*」|『[^『』\n]*』""")
+
+
+class WordQuestion(NamedTuple):
+    word: str
+    field: str
+    institution: str | None
+
+
+def parse_word_question(query):
+    """One explicitly delimited Hangul word followed by a linguistic question."""
+    raw = " ".join(unicodedata.normalize("NFC", query).split())
+    found = _WORD_QUESTION.fullmatch(raw)
+    if (not found or quoted_literals(raw) != [found[2]] or _CAUTION.search(raw)
+            or re.search("부터|까지|이후|이전|없|또는|그리고|및|구분|다르게", found[1])):
+        return None
+    prefix = found[1].split()
+    source = prefix and _SOURCE.fullmatch(prefix[0])
+    name = source[1] if source and not any(_SOURCE.match(w) for w in prefix[1:]) else None
+    return WordQuestion(found[2], found[3], name)
+
+
+def _word_text(text, word):
+    # A particle inside the quotes is part of the cited form. Outside the
+    # quotes it can mark the role of the word in the surrounding sentence.
+    return _WORD_QUOTES.sub(lambda m: word if m[0][1:-1] == word else "\x00", text)
+
+
+def mentions_word(text, word):
+    if word not in text:
+        return False
+    return bool(re.search(
+        rf"""(?<![\w./?=%&#'"‘“-]){word}(?:[은는이가를을의로에과와]|으로|에서|이?라고)?"""
+        r"""(?![\w+#/'"’”-])(?!\s*(?:아니|아닌|아님|아닙|말고|제외|빼고))""",
+        _word_text(text, word),
+    ))
+
+
+def word_source_title(row, request, *, require_topic):
+    """A title label and host suffix are only sampling hints, never credentials."""
+    url = urlsplit(row["url"])
+    if (not (url.hostname or "").rstrip(".").endswith((".go.kr", ".ac.kr", ".re.kr"))
+            or "//" in unquote(url.path + url.query)):
+        return False
+    title = unicodedata.normalize("NFC", row["title"])
+    snippet = unicodedata.normalize("NFC", row.get("snippet") or "")
+    labels = [part.strip() for part in _SEPARATOR.split(title)]
+    if (not 2 <= len(labels) <= 4 or request.institution not in (labels[0], labels[-1])
+            or _CAUTION.search(title + "\n" + snippet) or "없" in title + snippet
+            or any((other := _SOURCE.match(w)) and other[1] != request.institution
+                   for w in re.findall(r"\w+", title + "\n" + snippet))):
+        return False
+    if not require_topic:
+        return request.word not in title + "\n" + snippet
+    topic = rf"{request.word}(?:의)? +{request.field}(?: (?:질문|문의|답변))?"
+    return any(re.fullmatch(rf"(?:{topic}|[가-힣]+ \({topic}\))", _word_text(label, request.word))
+               for label in labels)
 
 
 def _prose(snippet):
@@ -76,20 +140,40 @@ def _work_request(name, words):
     return work
 
 
-def record_title_mismatch(raw_query, unit):
+def record_title_mismatch(raw_query, page):
     """A repeated artist or material cannot identify a different collection item."""
-    if not isinstance(unit, dict) or unit.get("type") != "collection_item":
+    raw_query = unicodedata.normalize("NFC", raw_query)
+    if "작품" not in raw_query:
         return False
-    title = unit.get("record_title")
-    query = " ".join(unicodedata.normalize("NFC", raw_query).split())
+    unit, creator = page.get("source_unit"), None
+    if isinstance(unit, dict) and unit.get("type") == "collection_item":
+        title = unit.get("record_title")
+    elif not unit and page.get("engine") == "markdownify:generic-authored-body":
+        # A pre-existing capture can lack a labelled field. Do not refetch or
+        # rewrite it. Require both the creator/title/year heading and a second
+        # literal occurrence of the title before withholding a conflicting lead.
+        heading, _, text = (page.get("markdown") or "")[:4096].partition("\n")
+        if len(heading) > 512:
+            return False
+        parts = re.split(r" +(?:\\?\||[·/—–]) +", heading)
+        if (len(parts) != 3 or not re.fullmatch(r"#{1,6} [가-힣]{3,6}", parts[0])
+                or not re.fullmatch(r"[0-9]{4}", parts[2]) or not 2 <= len(parts[1]) <= 120
+                or not any(left + parts[1] + right in text for left, right in ("〈〉", "《》", "「」", "『』"))):
+            return False
+        creator, title = parts[0].split()[1], parts[1]
+    else:
+        return False
+    query = " ".join(raw_query.split())
     if not isinstance(title, str) or not title or _CAUTION.search(query):
         return False
     words = query.split()
     if not words or not (source := _SOURCE.fullmatch(words[0])):
         return False
     expected = _work_request(source[1], words[1:])
+    if not expected or (creator and creator != words[1]):
+        return False
     observed = unicodedata.normalize("NFC", title)
-    return bool(expected and expected != observed and words[3] != observed)
+    return expected != observed and words[3] != observed
 
 
 def _artist_record(labels, name, words, snippet, url, titles):

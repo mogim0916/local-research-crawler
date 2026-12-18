@@ -44,7 +44,7 @@ from .site_navigation import navigation_from_tree, embedded_from_tree, navigatio
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
-from ._prose_evidence import heading_lead, prose_start
+from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
 from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
@@ -1211,7 +1211,7 @@ def _competing_headers(headers, requested):
 
 
 def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
-    from ._preserved_table import day_intersection, unresolved_condition
+    from ._preserved_table import measurement_intersection, unresolved_condition
     from ._section_notes import adjacent_note
     from .query_intent import _exclusions, _must_match_term, _required_evidence
 
@@ -1220,7 +1220,7 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
     unavailable = (), managed, (spans[0][0], "table_row_context_unavailable")
     if requested or ranges or expired():
         return unavailable
-    result = day_intersection(markdown, spans, plan, expired)
+    result = measurement_intersection(markdown, spans, plan, expired)
     if not result:
         return unavailable
     visible, table, slot, headers = result
@@ -1255,12 +1255,15 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
     # nearby mention, without counting terms in a catalogue-like caption.
     row = _TableSection(start, end, parent.heading_path, view.positive, 0, 1, (),
                         table.span, 1.0, context)
+    if not plan.navigation_requested and (prefix := page.get("table_navigation_end")):
+        managed.add((0, prefix))
     return [row], managed, None
 
 
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
                    roles=None):
     """Score local visible rows while retaining separate original coordinates."""
+    from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
     from ._table_source import source_tables
     from .query_intent import (
         _PROTECTED_TEX, _literal_parser, _must_match_term, _required_evidence,
@@ -1270,8 +1273,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
     if tables is None:
         return (), {(0, len(markdown))}, (0, "table_row_context_unavailable")
     if (not tables and page.get("quality", {}).get("complex_tables")
-            and re.search(r"며칠|몇\s*일", unicodedata.normalize("NFC", plan.raw_query))):
-        from ._preserved_table import TABLE_NOTICE
+            and MEASUREMENT_CUE.search(unicodedata.normalize("NFC", plan.raw_query))):
         if page.get("preserved_table_ranges") and page.get("representation") == "html-extracted":
             return _preserved_window(page, indexed, ranges, requested, plan, maximum, expired)
         fences = {(a, b) for a, b, kind in _protected_blocks(markdown)[0]
@@ -1637,6 +1639,49 @@ def _supported_prose(text, title, plan, matched, *, require_subject=False):
     # references when the document title identifies a different subject.
     title_terms = matched_query_terms(title, plan)
     return len(direct) > 1 or not title_terms or direct[0] in title_terms
+
+
+def _record_description(record, tail, room, plan):
+    """Keep a contiguous lead when a field list crowds out its own description."""
+    title, sep, fields = record.partition("\n\n")
+    if not sep or not record.endswith("\n\n") or not (match := _LOCAL_TITLE.fullmatch(title)):
+        return ""
+    name = match["bold"]
+    if not name or not re.fullmatch(r"[가-힣]+(?: [가-힣]+)+", name):
+        return ""
+    rows = fields.rstrip().splitlines()
+    if len(rows) < 2 or not all(re.fullmatch(r"- \*\*[^*]+\*\* .+", row) for row in rows):
+        return ""
+    if len(matched_query_terms(name, plan)) < 2 or not matched_query_terms(
+            " ".join(row.split("**")[1] for row in rows), plan):
+        return ""
+    names = [name]
+    first, *_, last = name.split()
+    for row in rows:
+        # A catalog designation may precede the alternate name and date.
+        if alias := re.match(r"- \*\*(?:다른\s*명칭|별칭|이명)\*\* ([가-힣 ]+)(?=[(,]|$)", row):
+            value = alias[1].strip()
+            if variant := re.search(rf"\b{first} (?:.{{1,100}} )?{last}$", value):
+                names.append(variant[0])
+    tail = tail.partition("\n")[0]
+    end = 0
+    for stop in _SENTENCE_END.finditer(tail):
+        sentence = tail[end:stop.end()].rstrip()
+        if stop.end() > room or re.search(r"[*#|<>\x60~\[\]]", sentence) or not sentence.endswith("다."):
+            break
+        if not end and not any(
+                sentence.startswith((n + "은 ", n + "는 ")) or sentence.endswith(" " + n + "이다.")
+                for n in names):
+            return ""
+        # Stop on a topic switch instead of carrying another object's facts.
+        if end and (_PROSE_SCOPE_START.match(sentence).end()
+                    or re.match(r"(?:다른|또 다른|별개|그와 달리) ", sentence)
+                    or re.match(r"(?!(?:이|그|해당) )(?:[가-힣]+ ){0,3}[가-힣]+[은는이가] ", sentence)):
+            break
+        end = stop.end()
+    if re.match(r"(?:단|다만|그러나|하지만|예외|반면|그렇지만)(?:[ ,]|$)", tail[end:]):
+        return ""
+    return tail[:end]
 
 
 def _expanded_excerpt(span, blocks, maximum):
@@ -2478,6 +2523,11 @@ class DevDocs:
                 tree = navigation_tree(response.content, response.url, content_type=response.content_type)
                 if tree is None:
                     raise ValueError("unsupported HTML anchors")
+                if page.get("preserved_table_ranges"):
+                    from ._preserved_table import navigation_prefix
+                    introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
+                    if prefix := navigation_prefix(tree, introduction):
+                        page["table_navigation_end"] = prefix
                 for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
                     anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
                 for node in tree.xpath("//link[@href]"):
@@ -2718,6 +2768,26 @@ class DevDocs:
                 scored.append((base_score, page, section, matched, excluded, "medium"))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
+        # A passing use of a rare verb can outrank a definition. Only rotate
+        # existing weak prose slots on the same page, keeping scores and floors.
+        if (enforce_alignment and not (requested_scope or admission_alias)
+                and (title := author_query_title(plan)) and _prefer_korean_prose(plan)):
+            slots_by_url = {}
+            for i, (score, page, section, _, _, level) in enumerate(ordered):
+                if (level != "weak" or page.get("title") != title or score < max(.1, best * .25)
+                        or section.table_count or section.code_count or isinstance(section, _ScopedSection)):
+                    continue
+                slots = slots_by_url.setdefault(page["url"], [])
+                if (slots and section.heading_path and section.heading_path[-1] in {"내용 요약", "요약", "정의"}
+                        and section.end - section.start <= max_chars_per_section
+                        and author_lead(page["markdown"][section.start:section.end], title)):
+                    carry = ordered[i]
+                    for slot in slots:
+                        ordered[slot], carry = carry, ordered[slot]
+                    ordered[i] = carry
+                    slots.clear()
+                else:
+                    slots.append(i)
         # First give up to two passages per source a chance; fill remaining
         # slots afterwards. All scores use the same cross-document corpus.
         counts, first, overflow = Counter(), [], []
@@ -2866,6 +2936,16 @@ class DevDocs:
                                                            terms, auxiliary, plan=plan)[0]):
                     continue
             scope_start, scope_end = getattr(section, "parent_range", (section.start, section.end))
+            if (text.startswith("**") and not (scoped_excerpt or codes or tables or fallback or span in clipped
+                                               or replace_reference or is_decision_rescued)
+                    and excerpt_alignment["eligible"] and end < section.end and len(text) < max_chars_per_section):
+                room = max_chars_per_section - len(text)
+                lead = _record_description(text, markdown[end:min(section.end, end + room + 32)], room, plan)
+                if (lead and not any(a < end + len(lead) and b > end for a, b in ranges)
+                        and section_alignment(text + lead, section.heading_path, plan, document_context[page["url"]],
+                                              token_count=len(_TOKEN.findall(text + lead))) == excerpt_alignment):
+                    end += len(lead)
+                    text = evidence_text = markdown[start:end]
             parent = heading_starts.get(page["url"], {}).get(start)
             if (parent is not None and start == scope_start and end - parent <= max_chars_per_section
                     and not (table_row or codes or tables or fallback or span in clipped)

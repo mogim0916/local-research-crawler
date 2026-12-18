@@ -87,6 +87,40 @@ _REPLIES = tuple(
 )
 
 
+_AUTHOR_QUERY = re.compile(
+    r"(?:[가-힣]*사전에서\s+)?(?P<title>[가-힣]{2,40}?)"
+    r"(?:[을를]\s*(?:쓴|지은|저술한)\s*사람|의?\s*저자)[은는이가]?"
+    r"(?:\s*누구(?:인지|인가요|인가|야|예요|입니까)?)?(?:\s+알려줘)?[.?!]?"
+)
+_AUTHOR_DEFINITION = re.compile(
+    r"(?:[가-힣]+ ){0,5}[가-힣]{2,8}[이가] "
+    r"(?:쓴|지은|저술한|찬술한|집필한|(?:[가-힣·, ]{1,80} )?서술한) "
+    r"(?:책|역사서|저서|소설|작품|문집|시집)(?:이다|입니다)?"
+    r"|저자는 [가-힣]{2,8}(?:이다|입니다)"
+)
+
+
+def author_query_title(plan):
+    match = _AUTHOR_QUERY.fullmatch(plan.raw_query.strip())
+    if match and not (plan.must_include or plan.exclude_terms or plan._context_text or plan.scope_request.kinds):
+        return match["title"]
+    return None
+
+
+def author_lead(text, title):
+    """Require the work as the opening topic of an explicit definition."""
+    heading = _TITLE.match(text)
+    body = text[heading.end():].strip() if heading else text.strip()
+    sentence = re.split(r"[.。](?=\s|$)", body, maxsplit=1)[0]
+    if re.search(r"아니|아닌|않|없|미상|불명|미확인|비교|번역|편집|인용|발문|서문|해설|대신|다른|경우|조건|못 |안 ", sentence):
+        return False
+    for topic in (title, f"『{title}』", f"《{title}》"):
+        if sentence.startswith(topic):
+            tail = sentence[len(topic):]
+            return tail.startswith(("은 ", "는 ", "의 ")) and bool(_AUTHOR_DEFINITION.fullmatch(tail[2:]))
+    return False
+
+
 def _notice(sentence, plan):
     """Return redirected terms, () for a generic notice or denial, or None for prose."""
     if literal_statement(sentence):

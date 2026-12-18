@@ -5,6 +5,7 @@ from __future__ import annotations
 from .discovery import KNOWN_SOURCE_ACTION
 from .documents import PDF_QUOTE_HOLD
 from .html_encoding import HTML_ENCODING_HOLD
+from ._korean_table_lead import table_lead_index
 from ._navigation_evidence import text_navigation_only
 
 
@@ -54,12 +55,16 @@ def _section_kind(row, page):
     return "weak_sections"
 
 
+def _can_follow(row):
+    return (row.get("url") and not row.get("read_attempted") and not row.get("fetched")
+            and not row.get("followup_blocked_reason") and not row.get("snippet_omission_reason")
+            and row.get("intent_alignment", {}).get("scope_fit") != "mismatch")
+
+
 def _followup_index(result, handoff):
     if handoff.get("followup_candidates_count"):
         for index, row in enumerate(result["candidates"]):
-            if (row.get("url") and not row.get("read_attempted") and not row.get("fetched")
-                    and not row.get("followup_blocked_reason") and not row.get("snippet_omission_reason")
-                    and row.get("intent_alignment", {}).get("scope_fit") != "mismatch"):
+            if _can_follow(row):
                 return index
     return None
 
@@ -119,6 +124,13 @@ def _next_step(result, diagnostics, handoff):
             return "parse_document", (f"use parse_document once with pages[{index}].read_document_hint, "
                                       "then compare its text with the rendered PDF before citing.")
     if (index := _followup_index(result, handoff)) is not None:
+        table = table_lead_index(result, result["candidates"][index])
+        if table is not None and _can_follow(result["candidates"][table]):
+            no_save = "" if result["pages"][0]["archive_saved"] else ", save_to_archive=False"
+            return "research_web", (
+                "if another read is allowed, use research_web once with the original query, "
+                f"urls=[candidates[{table}].url], max_pages=1{no_save}. "
+                "Verify the publisher, row, column and unit in the source.")
         return "scrape_url", f"use scrape_url once on candidates[{index}].url."
     if "discovery_failed" in handoff.get("reasons", ()):
         return "research_web", KNOWN_SOURCE_ACTION
@@ -163,6 +175,9 @@ def update_action(result):
         notices.append("Disclose partial text coverage.")
     if counts["candidate_metadata"]:
         notices.append("Candidates are metadata only.")
+    visible = {(row["content_sha256"], row["url"]) for row in result["sections"]}
+    if len(visible) > len({digest for digest, _ in visible}):
+        notices.append("Do not count URLs with identical extracted text as independent sources.")
     if step == "clarify":
         notices.append("Before citing, " + instruction)
     elif counts["metadata_observation"] and all(row.get("navigation_only") for row in result["sections"]):
