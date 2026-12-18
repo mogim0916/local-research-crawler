@@ -137,13 +137,13 @@ def _declared_size(length: str, bound: int) -> int | None:
     return bound + 1 if len(digits) > len(str(bound)) else int(digits)
 
 
-def require_complete_response(url: str, status: int, headers: Mapping[str, str], size: int) -> None:
-    """Reject fragments of a successful GET before parsing or archiving them."""
+def require_complete_response(url: str, status: int, headers: Mapping[str, str], size: int | None) -> None:
+    """Reject ranges and, when the original byte count is known, length mismatches."""
     if not 200 <= status < 300:
         return
     fields = {name.lower(): value for name, value in headers.items()
               if name.lower() in {"content-length", "content-range"}}
-    length = _declared_size(fields.get("content-length", ""), size)
+    length = _declared_size(fields.get("content-length", ""), size) if size is not None else None
     if status == 206 or "content-range" in fields or (length is not None and length != size):
         raise PartialResponseError("Incomplete HTTP response.", url=url, status_code=status, code="partial_response")
 

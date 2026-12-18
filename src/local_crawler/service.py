@@ -51,7 +51,7 @@ from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
 from .extraction import HTML_VISIBILITY_REVISION, extract_html_page as _html_page, html_source_contract
 from .html_encoding import ambiguous_without_http, html_options, mark_encoding_limits
-from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, url_in_scope
+from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, require_complete_result, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
@@ -102,6 +102,7 @@ def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
 
 def _fetch_result(value) -> FetchResult:
     """Keep the historical injected-fetcher protocol's optional fields optional."""
+    require_complete_result(value, None)  # Includes injected readers and HTML refresh destinations.
     if isinstance(value, FetchResult):
         return value
     return FetchResult(value.url, value.content, value.content_type, value.status_code,
@@ -870,6 +871,11 @@ class CrawlerService:
             mime=response.content_type, fetched_at=fetched_at,
             headers=response.headers)
 
+    def _receipt(self, url):
+        # Keep the timestamp and tie-break order on the same response, before
+        # any parser waits. A replacement response gets its own receipt.
+        return self._acquired(url), datetime.now(timezone.utc)
+
     def _save_capture(self, page, *, fetched_at):
         # Every acquisition path, including DevDocs, shares the same atomic
         # same-original window merge and keeps the complete archive/FTS view.
@@ -1126,7 +1132,7 @@ class CrawlerService:
             response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
         else:
             response = await fetcher.fetch(clean, scope_prefix=scope_prefix)
-        acquisition = self._acquired(clean)
+        receipt = self._receipt(clean)
         response = _fetch_result(response)
         if crawl_paths:
             crawl_paths.require(response.url)
@@ -1158,7 +1164,7 @@ class CrawlerService:
                 if remaining <= 0:
                     raise ValueError("HTML refresh aggregate download limit; no page was saved.")
                 response = await fetcher.fetch(target, scope_prefix=scope_prefix, max_bytes=remaining)
-                acquisition = self._acquired(clean)
+                receipt = self._receipt(clean)
                 response = _fetch_result(response)
                 if crawl_paths:
                     crawl_paths.require(response.url)
@@ -1175,7 +1181,6 @@ class CrawlerService:
                         and await run_parser(self._text_sem, immediate_refresh, response.content,
                                              response.url, content_type=response.content_type)):
                     raise ValueError("HTML refresh hop limit; no page was saved.")
-        fetched_at = datetime.now(timezone.utc)
         suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
         if allow_visual_only and suffix != ".pdf":
             raise ValueError("allow_visual_only requires a public PDF URL.")
@@ -1192,6 +1197,7 @@ class CrawlerService:
             except EmptyPDFTextError as exc:
                 if not allow_visual_only:
                     raise
+                _, fetched_at = receipt
                 capture = {"url": clean, "final_url": response.url, "fetched_at": fetched_at.isoformat(),
                            "page_count": exc.page_count}
                 return await run_parser(
@@ -1233,8 +1239,9 @@ class CrawlerService:
 
             page, html_page = await run_parser(self._text_sem, parse_text)
         if html_page:
-            page, response, acquisition = await self._browser_stage(
-                page, response, clean, mode, scope_prefix, rendered, acquisition)
+            page, response, receipt = await self._browser_stage(
+                page, response, clean, mode, scope_prefix, rendered, receipt)
+        acquisition, fetched_at = receipt
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
                              + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
@@ -1312,37 +1319,37 @@ class CrawlerService:
                                   save_to_archive=save_to_archive)
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
-                             scope_prefix: str | None, rendered: RenderedPage | None, acquisition):
+                             scope_prefix: str | None, rendered: RenderedPage | None, receipt):
         """Mark a rendered page; in auto mode retry a JavaScript shell once with the browser.
 
         The browser is never used after an HTTP error, robots refusal or bot challenge: those
         raise before this point. Crawl scopes (bulk crawling) never start a browser.
         """
         if rendered is not None:
-            return annotate_rendered_page(page, rendered), response, acquisition
+            return annotate_rendered_page(page, rendered), response, receipt
         if mode != "auto" or scope_prefix:
-            return page, response, acquisition
+            return page, response, receipt
         static_chars = len(page.get("markdown", "").strip())
         if not await run_parser(self._text_sem, js_shell_candidate, page.get("markdown", ""),
                                 response.content, url=response.url, content_type=response.content_type):
-            return page, response, acquisition
+            return page, response, receipt
         if not self.browser.enabled:
             page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), JS_SHELL_WARNING]))
-            return page, response, acquisition
+            return page, response, receipt
         note = None
         try:
             rendered = await self.browser.render(clean)
-            rendered_acquisition = self._acquired(clean)
+            rendered_receipt = self._receipt(clean)
             candidate = await run_parser(self._text_sem, _html_page, rendered.html, rendered.final_url)
             if len(candidate.get("markdown", "").strip()) >= static_chars + AUTO_MIN_GAIN_CHARS:
                 candidate = annotate_rendered_page(candidate, rendered, static_chars=static_chars)
-                return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200), rendered_acquisition
+                return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200), rendered_receipt
             note = "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
         except ValueError as exc:
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
         page["rendering"] = "static"
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
-        return page, response, acquisition
+        return page, response, receipt
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
                          ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False,
@@ -1426,7 +1433,7 @@ class CrawlerService:
             raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)
-        acquisition = self._acquired(path.as_uri())
+        acquisition, fetched_at = self._receipt(path.as_uri())
         if len(data) > self.settings.max_download_bytes:
             raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
         cached = self.archive.get_stored(path.as_uri(), 10**12)
@@ -1439,7 +1446,6 @@ class CrawlerService:
                                 max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
         if not page.get("markdown", "").strip():
             raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
-        fetched_at = datetime.now(timezone.utc)
         page.update(url=path.as_uri(), title=page.get("title") or path.name,
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
         page["original"] = await asyncio.to_thread(

@@ -1,27 +1,30 @@
 """Explicitly conflicting subjects in short Korean activity notices."""
 
 import re
+from typing import NamedTuple
 import unicodedata
 
+from ._korean_claim import (
+    COORDINATE, COPULA, NEGATED as _NEGATED, QUOTE, SOURCE_LEAD, STATEMENTS as _STATEMENTS,
+    asserted_quote, prose,
+)
 from ._korean_institution import _PUBLIC_BODY, _SOURCE, conflicting_publisher
 
 
-_STATEMENTS = re.compile(r"[\r\n]|(?<=[.!?。！？])\s+")
-_QUOTE = re.compile(r"인용|발췌|그대로|원문(?:으로|에서|을 (?:보여|옮겨|읽어))")
 _MULTIPLE = re.compile(
     r"구별|차이|다른|달리|여러|각각|모두|또는|그리고| 및 |[과와] |부터|까지|관련|대신|말고|빼고"
 )
+_COMPARISON = re.compile(r"비교|대조")
 _UNCERTAIN = re.compile(
-    r"비교|대조|정정|수정|변경|취소|연기|중단|휴[관무점장]|제외|예외|미정|미확정|추후|오류|오타|틀린|틀렸|잘못|불일치|무효|예시"
+    r"정정|수정|변경|취소|연기|중단|휴[관무점장]|제외|예외|미정|미확정|추후|오류|오타|틀린|틀렸|잘못|불일치|무효|예시"
     r"|[0-9] *(?:년|월|일)|[0-9]{1,4}[./-][0-9]|이번 *주|다음 *주|지난 *주"
 )
-_NEGATED = re.compile(r"아니|아닌|아님|아닙|않|없|불가|미제공|(?<!\w)(?:안|못)(?!\w)")
 _REFERENCE = re.compile(r"(?:이|그|위|앞|기존|해당) *(?:내용|설명|공지|안내|문구|정보|일정)")
 _CLOCK = re.compile(
     r"(?<!\w)(?:(?:오[전후]|저녁|아침|밤|낮) *)?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열[한두]?)"
-    r" *시(?: *반)?(?=에|부터|까지|입|이|[ .。!]|$)|"
+    r" *시(?: *(?:반|[0-5]?[0-9]분))?(?=에|부터|까지|입|이|[ .。!]|$)|"
     r"(?<!\w)(?:(?:오[전후]|저녁|아침|밤|낮) *(?:0?[1-9]|1[0-2])|[01]?[0-9]|2[0-3])"
-    r"(?::[0-5][0-9](?![0-9])|시(?!간)(?: *[0-5]?[0-9]분)?(?! *[0-9]))"
+    r"(?::[0-5][0-9](?![0-9])|시(?!간)(?: *(?:반|[0-5]?[0-9]분))?(?! *[0-9]))"
 )
 _TIME_FIELD = r"(?:(?:시작|운영|종료|진행|이용|관람|개장|개관) *)?시(?:간표?|각)"
 _TIME = re.compile(_TIME_FIELD + r"|몇 *시(?!간)")
@@ -37,9 +40,9 @@ _VENUE_HEAD = re.compile(_VENUE_DAY + r"((?:[가-힣]{1,20} ){0,3}?[가-힣]{1,2
 _VENUE = re.compile(r"[가-힣0-9 ]{1,45}에서 (?:열립니다|진행합니다|모입니다|출발합니다|열린다|진행한다)[.。!]?$")
 _LINKED = re.compile(r"(?<!\w)단[ ,，]|다만|그날|같은 (?:장소|시각|시간)|왕복|순환|경유|정오|자정")
 
-_ACTIVITY = re.compile(
-    r"([가-힣]{2,20}) (교실|산책|수업|모임|체험|탐방|강좌|강연|워크숍|실습|기행|투어)(?:의|[은는]|에(?:서)?는?)? "
-)
+_KIND = r"(교실|산책|수업|모임|체험|탐방|강좌|강연|워크숍|실습|기행|투어)"
+_ACTIVITY = re.compile(r"([가-힣]{2,20}) " + _KIND + r"(?:의|[은는]|에(?:서)?는?)? ")
+_COMPACT_ACTIVITY = re.compile(r"([가-힣]{2,20})" + _KIND)
 _GENERIC = frozenset(
     "어린이 유아 가족 청소년 성인 일반 초등 학생 주말 평일 야간 특별 정규 체험 문화 교육 전통 프로그램".split()
 )
@@ -133,7 +136,7 @@ def _notice_conflict(query, body, field):
             or re.search(r"[?？]", body) or len(_STATEMENTS.split(query)) > 2
             or _REFERENCE.search(body) and _NEGATED.search(body)):
         return None
-    query = re.sub(r"^(?:[가-힣]{1,20} ){0,3}자료에서 ", "", query)
+    query = SOURCE_LEAD.sub("", query)
     cue = _WHEN.search(query) if field is _TIME else re.search(r"어디|장소", query)
     if not cue or not (requested := _scheduled_subject(query[:cue.start()])):
         return None
@@ -163,16 +166,20 @@ def _notice_conflict(query, body, field):
     return None
 
 
+def _distinct_activities(requested, observed, query, compact_body):
+    # A longer title or a shared stem may designate the same class.
+    if (not requested or not observed or requested[2] != observed[2]
+            or requested[1] in _GENERIC or observed[1] in _GENERIC):
+        return False
+    topic = requested[1]
+    return (topic not in compact_body and observed[1] not in query
+            and not any(topic[i:i + 2] in observed[1] for i in range(len(topic) - 1)))
+
+
 def _topic_conflict(query, body, statement, field):
     requested, observed = _ACTIVITY.match(query), _ACTIVITY.match(statement)
-    if (not requested or not observed or requested[2] != observed[2]
-            or requested[1] in _GENERIC or observed[1] in _GENERIC
+    if (not _distinct_activities(requested, observed, query, "".join(body.split()))
             or "요일" in query or "요일" in body or body.count(requested[2]) != 1):
-        return None
-    # A longer title or a shared stem may designate the same class.
-    topic = requested[1]
-    if (topic in "".join(body.split()) or observed[1] in query
-            or any(topic[i:i + 2] in observed[1] for i in range(len(topic) - 1))):
         return None
     target = query[requested.end():]
     if not (field.match(target) or field is _PLACE and _MEET.match(target)):
@@ -186,28 +193,172 @@ def _topic_conflict(query, body, statement, field):
     return None
 
 
+_GROUP = re.compile(r"(?<!\S)([가-힣A-Za-z0-9]{1,12}반)(?:[은는이가의]|에서)?(?= |$)")
+_SUBJECT_END = re.compile(r"(?: (?:참가자|참여자|수강생)들?[은는이가]| 때는?|에서는?|[은는이가의])$")
+_VERB = r"(?:시작|종료|진행|개최|출발|집결|집합)"
+_ACTION = re.compile(
+    rf" ({_VERB}(?:한다|합니다|된다|됩니다|하|되)"
+    r"|모(?:인다|입니다|이)|만(?:난다|납니다)|열(?:린다|립니다))$"
+)
+_VALUE = r" (?P<value>[가-힣0-9: ]{1,50})"
+_LABEL = re.compile(rf"(.+?) (주제|{_PLACE.pattern}|{_VERB} *시[간각])[은는이가]" + _VALUE)
+_SHORT_LABEL = re.compile(r"([가-힣0-9]+(?:요일|반)[은는])" + _VALUE)
+_LOCATION = re.compile(r"(.+(?:때|에서|[은는이가])) ([가-힣0-9 ]{1,45}?)(?:에서|에|으로|로)")
+_HOURS = {h: i for i, h in enumerate("한 두 세 네 다섯 여섯 일곱 여덟 아홉 열 열한 열두".split(), 1)}
+
+
+class _Notice(NamedTuple):
+    event: str
+    day: str | None
+    group: str | None
+    field: str
+    value: str | set[int]
+
+    def compatible_value(self, other):
+        if isinstance(self.value, set):
+            return not self.value.isdisjoint(other.value)
+        return self.value in other.value or other.value in self.value
+
+
+def _minutes(clock):
+    """An unqualified 1–12 may denote either half of the day."""
+    token = clock.replace(" ", "").replace(":", "시")
+    before, _, after = token.partition("시")
+    period = re.match(r"오[전후]|저녁|아침|밤|낮", before)
+    hour = before[period.end():] if period else before
+    hour = _HOURS[hour] if hour in _HOURS else int(hour)
+    minute = 30 if after == "반" else int(after.rstrip("분") or 0)
+    if not 1 <= hour <= 12:
+        return {hour * 60 + minute}
+    early = hour % 12 * 60 + minute
+    if not period:
+        return {early, early + 720}
+    am = period[0] in {"오전", "아침"} or period[0] == "밤" and hour == 12
+    return {early if am else early + 720}
+
+
+def _notice_value(part, shared, previous, request):
+    field = None
+    if label := _LABEL.fullmatch(part):
+        field = label[2]
+        if field.endswith(("시간", "시각")):
+            field = field[:2] + " 시각"
+        elif field != "주제" and field != "장소":
+            field = "집결 장소"
+    elif previous and not shared and (label := _SHORT_LABEL.fullmatch(part)):
+        field = previous.field
+    if field:
+        value = label["value"] if request else COPULA.sub("", label["value"])
+        if field.endswith("시각"):
+            if _CLOCK.fullmatch(value):
+                return label[1], field, _minutes(value)
+            return None
+        return label[1], field, value.replace(" ", "")
+    if not (action := _ACTION.search(part) or shared):
+        return None
+    stem = action[1][:2]
+    if stem.startswith(("모", "만", "집합")):
+        stem = "집결"
+    elif stem.startswith("열"):
+        stem = "개최"
+    part = _ACTION.sub("", part)
+    if clock := _CLOCK.search(part):
+        if part[clock.end():] == "에":
+            return part[:clock.start()].strip(), stem + " 시각", _minutes(clock[0])
+    elif location := _LOCATION.fullmatch(part):
+        return location[1], stem + " 장소", location[2].replace(" ", "")
+
+
+def _notices(sentence, *, request=False):
+    """Share the event or the final verb only within one coordinated sentence."""
+    if len(sentence) > 400 or _NEGATED.search(sentence) or _COMPARISON.search(sentence):
+        return []
+    notices = []
+    shared = _ACTION.search(sentence)
+    for part in COORDINATE.split(sentence):
+        if not (found := _notice_value(part, shared, notices[-1] if notices else None, request)):
+            return []
+        prefix, field, value = found
+        days = _WEEKDAY.findall(prefix)
+        groups = _GROUP.findall(prefix)
+        if len(days) > 1 or len(groups) > 1:
+            return []
+        weekday = days[0] if days else None
+        group = groups[0] if groups else None
+        event = _SUBJECT_END.sub("", _GROUP.sub("", _WEEKDAY.sub("", prefix)).strip()).replace(" ", "")
+        if notices and (weekday or group):
+            event = event or notices[-1].event
+        if not value or not re.fullmatch("[가-힣0-9]{2,60}", event) or "요일" in event:
+            return []
+        if group and not weekday and notices and notices[-1].event == event:
+            weekday = notices[-1].day
+        notices.append(_Notice(event, weekday, group, field, value))
+    return notices
+
+
+def _declared_conflict(claim, body):
+    requested = _notices(claim, request=True)
+    if len(requested) != 1:
+        return None
+    wanted = requested[0]
+    compact = "".join(body.split())
+    reason = None
+    for sentence in prose(body):
+        observed = _notices(sentence)
+        if not observed:
+            if (_REFERENCE.search(sentence) and _NEGATED.search(sentence)
+                    or wanted.event in sentence.replace(" ", "")
+                    and (not wanted.day or wanted.day in sentence or _NEGATED.search(sentence))):
+                return None
+            continue
+        for item in observed:
+            if item.field != wanted.field:
+                continue
+            if item.event != wanted.event:
+                if (wanted.day and item.day == wanted.day and wanted.group == item.group
+                        and wanted.compatible_value(item)
+                        and _distinct_activities(_COMPACT_ACTIVITY.fullmatch(wanted.event),
+                                               _COMPACT_ACTIVITY.fullmatch(item.event), claim, compact)):
+                    reason = "activity_topic_mismatch"
+                continue
+            if wanted.day and not item.day or wanted.group and not item.group:
+                return None
+            if wanted.day and item.day != wanted.day:
+                reason = reason or "activity_weekday_mismatch"
+                continue
+            if (not wanted.group or wanted.group == item.group) and wanted.compatible_value(item):
+                return None
+            reason = "activity_topic_mismatch"
+    return reason
+
+
 def activity_conflict(query: str, body: str) -> str | None:
     """Only a single quotation target and an explicit competing assertion qualify."""
     if len(query) > 240 or len(body) > 64_000:
         return None
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if (not _QUOTE.search(query) or not re.fullmatch(r"[가-힣 .?!。！？]+", query)
-            or _MULTIPLE.search(query) or _NEGATED.search(query) or _UNCERTAIN.search(query)):
+    if (not QUOTE.search(query) or _MULTIPLE.search(query) or _NEGATED.search(query)
+            or _COMPARISON.search(query) or _UNCERTAIN.search(query)):
         return None
     source, query = _without_source(query)
+    claim = asserted_quote(query)
+    if not claim and not re.fullmatch(r"[가-힣 .?!。！？]+", query):
+        return None
     fields = [cue for cue in (_TIME, _PLACE, _SUPPLIES) if cue.search(query)]
     if "요일" in query and "언제" in query and _TIME not in fields:
         fields.append(_TIME)
     if (_MEET.search(query) or "요일" in query and "어디" in query) and _PLACE not in fields:
         fields.append(_PLACE)
-    if len(fields) != 1:
-        return None
-    field = fields[0]
-    if sum(bool(field.search(part)) for part in _STATEMENTS.split(query)) > 1:
+    if not claim and len(fields) != 1:
         return None
     body = re.sub(r"[ \t]+", " ", unicodedata.normalize("NFC", body))
     if (_UNCERTAIN.search(body) or re.search(r"[|\x00\[\]<>\x60]", body)
             or conflicting_publisher(body, source)):
+        return None
+    if claim:
+        return _declared_conflict(claim, body)
+    field = fields[0]
+    if _COMPARISON.search(body) or sum(bool(field.search(part)) for part in _STATEMENTS.split(query)) > 1:
         return None
     if conflict := _notice_conflict(query, body, field):
         return conflict

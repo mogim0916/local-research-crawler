@@ -49,6 +49,7 @@ from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
+from ._korean_programs import has_program_notice, program_entry, program_request
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
 from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
@@ -2611,7 +2612,9 @@ class DevDocs:
         seen = set(attempts)
         response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
         while True:
-            acquisition = self.acquired(url)
+            # Timestamp the response before it can queue for parsing or wait
+            # for an alternate. A rejected alternate keeps the HTML receipt.
+            receipt = self.acquired(url), _now()
             seen.add(response.url)
             remaining = byte_limit - budget.page_bytes
             mime = response.content_type.split(";", 1)[0].strip().lower()
@@ -2631,7 +2634,7 @@ class DevDocs:
             attempts.append(target)
             response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
             seen.add(target)
-        return response, mime, suffix, remaining, acquisition
+        return response, mime, suffix, remaining, receipt
 
     async def _page(self, url, scopes, entry, ttl_hours, budget):
         """Return the page, its state and the exact selected response for fresh reads.
@@ -2676,9 +2679,8 @@ class DevDocs:
                 continue
             attempts.append(target)
             navigation = []
-            obtained = None
             try:
-                response, mime, suffix, remaining, acquisition = await self._page_response(
+                response, mime, suffix, remaining, receipt = await self._page_response(
                     url, target, scope, scopes, budget, attempts, navigation)
                 if navigation:
                     # Do not retry a superseded URL or treat its Markdown hints
@@ -2707,7 +2709,7 @@ class DevDocs:
                         options = {"requested_url": url} if "requested_url" in parameters else {}
                         if "fetched_at" in parameters:
                             # The immutable sidecar and the archived row identify one acquisition.
-                            obtained = _now()
+                            _, obtained = receipt
                             options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
                         page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
                     break
@@ -2746,10 +2748,10 @@ class DevDocs:
                             alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
                             other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
                                                        allowed_scopes=scopes)
-                        other_acquisition = self.acquired(url)
+                        other_receipt = self.acquired(url), _now()
                         page = await run_parser(self.text_semaphore, parse_markdown_source,
                                                 other.content, other.content_type, other.url)
-                        response, acquisition = other, other_acquisition
+                        response, receipt = other, other_receipt
                     except Exception as exc:
                         page = fallback
                         response = fallback_response
@@ -2768,7 +2770,7 @@ class DevDocs:
                     raise
         if page is None or response is None:
             raise ValueError("unsupported representation")
-        obtained = obtained or _now()
+        acquisition, obtained = receipt
         from .admissions import admissions_context
         context = admissions_context(page, response.url)
         if context is not None:
@@ -3076,8 +3078,35 @@ class DevDocs:
             best_prose = next((row[0] for row in ordered if not _reference_section(row[2])), best)
             prose_floor = max(verified_floor, best_prose * .25)
         reference_slots, displaced_references = {}, []
-        recovered, heading_leads, raw_markup = [], [], {}
-        for score, page, section, matched, excluded, section_level in first + overflow:
+        recovered, heading_leads, guide_items, raw_markup = [], [], [], {}
+
+        def passages():
+            for item in chain(first, overflow):
+                yield item, False
+            # An item can match only via a compound time label. Reserve all
+            # existing slots before checking weaker items in source order.
+            room = max_sections - len(sections) - len(displaced_references) - len(recovered) - len(heading_leads)
+            if (room <= 0 or not sections or not enforce_alignment or requested_scope or admission_alias
+                    or not (guide := program_request(plan))):
+                return
+            guide_pages = {}
+            for item in scored:
+                if len(guide_items) >= room or expired():
+                    return
+                score, page, section, matched, _, level = item
+                url = page["url"]
+                if (level != "weak" or score >= regular_floor or guide.activity not in matched
+                        or url not in seen_section_urls or _reference_section(section)
+                        or type(section) is not Section or section.code_count or section.table_count
+                        or section.end - section.start > max_chars_per_section
+                        or section.index_text != page["markdown"][section.start:section.end]):
+                    continue
+                if url not in guide_pages:
+                    guide_pages[url] = has_program_notice(guide, plan, page, document_context[url], sections)
+                if guide_pages[url] and program_entry(guide, section):
+                    yield item, True
+
+        for (score, page, section, matched, excluded, section_level), supplemental in passages():
             if expired():
                 break
             heading_only = isinstance(section, _ProseSection) and section.heading_only
@@ -3090,7 +3119,7 @@ class DevDocs:
             first_for_page = url not in seen_section_urls
             floor = verified_floor if verified and first_for_page else regular_floor
             allow_rescued_floor = is_decision_rescued and first_for_page and score >= .1
-            ordinary = len(sections) < max_sections and (score >= floor or allow_rescued_floor)
+            ordinary = len(sections) < max_sections and (score >= floor or allow_rescued_floor or supplemental)
             # A reference can provisionally take the first verified passage's
             # slot. Check later prose from that same page at the same floor.
             # A weaker match can only take an equally weak reference slot
@@ -3249,6 +3278,8 @@ class DevDocs:
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
                           } if scope else {}
             target = heading_leads if heading_only else recovered if fallback else sections
+            if supplemental:
+                target = guide_items
             target.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],
                 "score": round(score, 4), "matched_terms": local_terms, "excluded_regions": excluded,
@@ -3269,7 +3300,9 @@ class DevDocs:
                 **({"table_evidence": section.table_evidence} if table_row else {}),
                 **({"quote_eligible": False, "quote_omission_reason": "incomplete_sentence",
                     "sentence_char_range": list(clipped[span])} if not table_row and span in clipped else {})})
-            if heading_only:
+            if supplemental:
+                target[-1]["intent_alignment"]["level"] = "weak"
+            elif heading_only:
                 if span not in clipped:
                     target[-1].update(quote_eligible=False, quote_omission_reason="heading_only_match")
                 target[-1]["intent_alignment"]["level"] = "weak"
@@ -3305,6 +3338,7 @@ class DevDocs:
         sections.extend(row for _, row in displaced_references[:max_sections - len(sections)])
         sections.extend(recovered[:max_sections - len(sections)])
         sections.extend(heading_leads[:max_sections - len(sections)])
+        sections.extend(guide_items[:max_sections - len(sections)])
         selected_urls = {section["url"] for section in sections}
         omitted = [{"url": page["url"], "reason": (
             "suppressed_by_verified_pool" if page["url"] in suppressed else

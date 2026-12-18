@@ -4,6 +4,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
+from ._korean_claim import COORDINATE, COPULA, NEGATED, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
@@ -100,12 +101,112 @@ def _reported(before, after, wanted, initial):
     return credit
 
 
+_CREDIT_TITLE = re.compile(rf"({_WORK_MARK.pattern})(.{{1,120}}?)({_WORK_MARK.pattern})")
+_LABEL = re.compile(r"(?:[의은는] )?(작가|글쓴이|지은이|저자|그린이|화가|글|그림|옮긴이)[은는이가] ([가-힣]{2,10})")
+_OCCUPATION = r"(?:화가|작가|시인|저자|소설가|삽화가)"
+_CREATOR = rf"(?:{_OCCUPATION} )?([가-힣]{{2,6}})(?: {_OCCUPATION})?[이가은는]"
+_DESCRIBED = re.compile(_CREATOR + r" (그린|쓴)(?: [가-힣]{1,12}[이가은는])?")
+_PREDICATE = re.compile(r" (그렸|썼)(?:다|습니다)?$")
+_ASSIGNED = re.compile(r" 맡았(?:다|습니다)$")
+
+
+def _assignments(sentence, *, request=False):
+    """Bind a named credit to its title before comparing either of them."""
+    title = None
+    shared = _PREDICATE.search(sentence)
+    assigned = _ASSIGNED.search(sentence)
+    assignments = []
+    for part in COORDINATE.split(_ASSIGNED.sub("", sentence)):
+        if work := _CREDIT_TITLE.search(part):
+            if _WORK_DELIMITERS.get(work[1]) != work[3] or not work[2].strip():
+                return []
+            title = work[2].replace(" ", "")
+            before, after = part[:work.start()].strip(), part[work.end():].strip()
+        elif title:  # Another explicitly labelled role for the same work.
+            before, after = "", part
+        else:
+            return []
+        if _WORK_MARK.search(before + after):
+            return []
+        if label := _LABEL.fullmatch(after):
+            role, name = label.groups()
+            if assigned:
+                if not name.endswith(("이", "가")):
+                    return []
+                name = name[:-1]
+            elif not request:
+                if sentence.endswith(part) and not COPULA.search(name):
+                    return []
+                name = COPULA.sub("", name)
+            if role in {"글쓴이", "지은이", "저자"}:
+                role = "글"
+            elif role in {"그린이", "화가"}:
+                role = "그림"
+        elif (creator := _DESCRIBED.fullmatch(before)) and (not after or COPULA.fullmatch(after)):
+            name, role = creator[1], "그림" if creator[2] == "그린" else "글"
+        elif action := _PREDICATE.search(part) or shared:
+            # A subject may precede or follow its object. Only the verb may
+            # be omitted from an earlier clause and supplied at the end.
+            tail = _PREDICATE.sub("", after)
+            if not before and re.match("[은는을를] ", tail):
+                subject = tail[2:]
+            elif tail in {"을", "를"}:
+                subject = before
+            else:
+                return []
+            if not (creator := re.fullmatch(_CREATOR, subject)):
+                return []
+            name, role = creator[1], "그림" if action[1] == "그렸" else "글"
+        else:
+            return []
+        if not 2 <= len(name) <= 6 or _UNKNOWN_ARTIST.search(name):
+            return []
+        assignments.append((title, _Credit(name, role)))
+    return assignments
+
+
+def _declared_conflict(claim, body):
+    requested = _assignments(claim, request=True)
+    if len(requested) != 1 or len(body) > 64_000:
+        return None
+    title, wanted = requested[0]
+    text = unicodedata.normalize("NFC", body)
+    if _DISPUTED.search(text):
+        return None
+    changed_title = changed_artist = False
+    for sentence in prose(text):
+        compact = sentence.replace(" ", "")
+        if title not in compact and wanted.name not in compact:
+            if _REFERENCE.search(sentence) and NEGATED.search(sentence):
+                return None
+            continue
+        if (len(sentence) > 400 or _CAUTION.search(sentence)
+                or not (assignments := _assignments(sentence))):
+            return None
+        for other, credit in assignments:
+            if credit.role != wanted.role:
+                continue
+            if title == other:
+                # In -이라고, 이 can also be the last syllable of the name.
+                if credit.name in {wanted.name, wanted.name + "이"} or wanted.name == credit.name + "이":
+                    return None
+                changed_artist = True
+            elif credit.name == wanted.name:
+                changed_title = True
+    if changed_artist:
+        return "record_artist_mismatch"
+    if changed_title:
+        return "record_title_mismatch"
+
+
 def work_conflict(query: str, body: str) -> str | None:
     """Require one shared identifier and a directly conflicting second one."""
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if (not (target := _TITLE.search(query)) or not target[2].strip()
-            or _CAUTION.search(query) or _DISPUTED.search(query)
-            or not (wanted := _request(query, target))):
+    if not _WORK_MARK.search(query) or _CAUTION.search(query) or _DISPUTED.search(query):
+        return None
+    if claim := asserted_quote(query):
+        return _declared_conflict(claim, body)
+    if not (target := _TITLE.search(query)) or not target[2].strip() or not (wanted := _request(query, target)):
         return None
 
     title = target[2].replace(" ", "")

@@ -1,6 +1,7 @@
 """Withhold only unambiguous conflicts in one plain year or item table."""
 
 import re
+from typing import NamedTuple
 
 from ._korean_institution import _CAUTION
 
@@ -8,9 +9,10 @@ from ._korean_institution import _CAUTION
 _TABLE = re.compile(r"(?<!\w)표(?:의|를|에|에서|에는|에서는|로|상)?(?!\w)")
 _OTHER_REQUEST = re.compile(
     r"상태|여부|사유|이유|\b왜\b|과정|오류|불일치|상반기|하반기|"
-    r"(?:정정|수정)\s*전|환산|변환|계산|바꿔|바꾸|각각|그리고|또는|및|[,·/]|(?<!단위)(?<!연도)[와과]\s"
+    r"확인|진위|반례|는지|맞[나아]|[됐혔왔]나|되었나|(?:정정|수정)\s*이?전|환산|변환|계산|바꿔|바꾸|"
+    r"각각|그리고|또는|및|[,·/]|(?<!단위)(?<!연도)[와과]\s(?! *비고(?:를)?(?!\w))"
 )
-_CONFIRMED = re.compile(r"확정(?:된|한)?\s*(?:값|수치|치|수량|숫자|인원|금액|건수)")
+_AMOUNT = r"(?:값|수치|치|수량|숫자|인원|금액|건수)"
 _YEAR_HEADER = re.compile(r"(?:(?:등록|집계|조사|기준|보고|수집|발생|회계) *)?(?:연도|년도)")
 _YEAR_CELL = re.compile(r"([0-9]{4})(?: *년도?)?")
 _STATUS = re.compile(r"(?:(?:처리|집계|검토|확정|자료|검증) *)?상태|(?:확정|유효) *여부")
@@ -22,12 +24,12 @@ _UNCONFIRMED = re.compile(
 # an implied unit or a value with more than one spelling is inconclusive.
 _UNIT = (
     r"(?:(?P<scale>(?:십|백|천)?(?:만|억|조)|십|백|천) *)?"
-    r"(?P<unit>명|원|건|개|회|장|권|부|점|대|톤|가구|세대)"
+    r"(?P<unit>명|원|건|개|회|장|권|부|점|대|톤|가구|세대|마리|그루)"
 )
-_REQUESTED_UNIT = re.compile(rf"(?<!\w){_UNIT} *단위")
-_FIELD = re.compile(rf"(?P<label>[가-힣 ]{{2,60}}?)(?: *\( *(?:단위 *[:：] *)?{_UNIT} *\))?")
+_MEASURE = r"(?:[십백천만억조]{1,2} +)?[가-힣A-Za-z%]{1,10}"
+_FIELD = re.compile(rf"([가-힣 ·]{{2,60}}?)(?: *\( *(?:단위 *[:：] *)?({_MEASURE}) *\))?")
 _NUMBER = r"[+−-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?"
-_VALUE = re.compile(rf"{_NUMBER}(?: *{_UNIT})?")
+_VALUE = re.compile(rf"{_NUMBER}(?: *({_MEASURE}))?")
 _OTHER_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d{2}년)\d")
 
 
@@ -69,14 +71,11 @@ def _year_row(rows, year):
     return found
 
 
-_ITEM = re.compile(r"(?:항목|구분|지표|대상)(?:명)?")
-_MEASURE = r"(?:[십백천만억조]{1,2} +)?[가-힣A-Za-z%]{1,10}"
+_ITEM = re.compile(r"(?:항목|구분|지표|대상|강좌|과목|강의|행사|프로그램)(?:명)?")
 _RESULT = re.compile(
     r"(?:(?:측정|집계|조사|관측|산출|기록)[ ·]*){0,2}(?:결과|값|치|량|수치|수량|실적|건수|합계)"
-    rf"(?: *\( *(?:단위 *[:：] *)?({_MEASURE}) *\))?"
 )
 _LABEL = re.compile(r"(?:(\d{4}) *년도? *)?([가-힣][가-힣 ]{1,79})")
-_ITEM_VALUE = re.compile(rf"{_NUMBER}(?: *({_MEASURE}))?")
 _QUANTITY = re.compile(
     rf"(?<!\w)(?:(?:몇 *({_MEASURE}?)|얼마)"
     r"(?:야|이야|인가요|인가|인지|입니까|이에요|예요|이?었어|였어|였나요|이었나요)?"
@@ -84,7 +83,14 @@ _QUANTITY = re.compile(
 )
 _FINAL = re.compile(
     r"(?<!\w)(?:(?:정정|수정)(?:된|한)? *(?:(?:후|뒤)의? *)?)?"
-    r"(?:최종|확정)(?:된)? *(?:값|수치|치|수량|숫자|인원|금액|건수)[이가은는을를]?(?!\w)"
+    rf"(?:최종|확정)(?:된|한)? *{_AMOUNT}(?:[이가은는을를]|으?로)?(?!\w)"
+)
+_CLAIM = re.compile(
+    r"(?:비고(?:란)?에 +)?(?:(?P<action>[가-힣]{2,10}) *)?"
+    r"(?P<status>유효|확정)(?:(?:이?라고|으?로) *(?:적힌|기재된|표시된|기록된|나온)|한|된)"
+)
+_DISCARDED = re.compile(
+    rf"(?:(?:정정|수정) *이?전의? *)?(?:폐기|무효|취소|철회)(?:된)? *{_AMOUNT}"
 )
 _VOID = re.compile(r"(?:무효|취소|폐기|철회|미 *집계)(?: *처리)?(?:됨|입니다|되었습니다)?$")
 _CAUSE = re.compile(r"^(?:중복 *(?:집계|등록|계산)|(?:단위|집계|측정|입력) *(?:표기 *)?오류)로 *")
@@ -94,11 +100,20 @@ _RESOLVED = re.compile(
 )
 
 
-def _note_conflict(note, label, final):
+def _note_conflict(note, label, final, claim):
     """A denial must apply to this row. A replacement value may itself be evidence."""
-    if final and _UNCONFIRMED.fullmatch(note):
+    if claim:
+        # Cancellation of registration does not contradict a confirmed event.
+        action = claim["action"] or ""
+        if not note.startswith(action):
+            return None
+        note = note[len(action):].strip()
+        if claim["status"] == "유효":
+            # A valid observation can still be provisional.
+            return "table_status_mismatch" if _VOID.fullmatch(note) else None
+    if (claim or final) and (_UNCONFIRMED.fullmatch(note) or _DISCARDED.fullmatch(note)):
         return "table_status_mismatch"
-    if _OTHER_NUMBER.search(note) or _RESOLVED.search(note):
+    if claim or _OTHER_NUMBER.search(note) or _RESOLVED.search(note):
         return None
     for clause in re.split(r"[.。;]", note):
         clause = _CAUSE.sub("", clause.strip())
@@ -129,13 +144,28 @@ def _measure(token):
     return (symbol, None) if symbol in _UNIT_NAMES.values() else None
 
 
-def _item_request(query):
+class _Request(NamedTuple):
+    subject: str
+    unit: str | None = None
+    final: bool = False
+    conditional: bool = False
+
+
+def _request(query):
     quantities = list(_QUANTITY.finditer(query))
     final = _FINAL.search(query)
-    if len(quantities) > 1 or not (quantities or final):
+    if len(quantities) > 1:
         return None
-    # Match the entire subject before the quantity question. Neither an
-    # instruction after it nor the requested unit identifies a row.
+    if not (quantities or final):
+        # For a stated condition the row and field may be on opposite sides
+        # of "표에서". Keep both and check the remaining predicate after binding.
+        if not _CLAIM.search(query):
+            return None
+        text = re.split(r"(?<!\w)(?:그대로|인용)", query, maxsplit=1)[0]
+        text = re.split(r"(?<!\w)자료에서 +", text)[-1]
+        subject = re.sub(r"(?<!\w)(?:비고|구간)[을를]? *$", "", _TABLE.sub(" ", text))
+        return _Request(subject.strip(), conditional=True)
+    # Instructions after the quantity question cannot identify a row.
     prefix = query
     unit = None
     if quantities:
@@ -144,20 +174,35 @@ def _item_request(query):
         unit = quantity[1] or quantity[2]
     if final and (not quantities or final.end() == len(prefix)):
         prefix = query[:final.start()].strip()
-    return re.split(r"(?<!\w)(?:자료|표)에서 +", prefix)[-1], unit, bool(final)
+    subject = re.split(r"(?<!\w)(?:자료|표)에서 +", prefix)[-1]
+    return _Request(subject, unit, final=bool(final))
 
 
-def _item_conflict(request, year, header, rows):
-    field = _RESULT.fullmatch(header[1])
-    if (not request or not _ITEM.fullmatch(header[0]) or not field
-            or len(header) < 3 or header[2:-1] not in ([], ["단위"])
-            or not (header[-1] == "비고" or _STATUS.fullmatch(header[-1]))):
-        return None
-    subject, token, final = request
+def _select_row(request, year, field, header, rows):
+    """Return one row and the condition left after accounting for both axes."""
+    from ._preserved_table import _axis_label
+    from ._table_focus import _KEY
+
+    subject = request.subject
+    annual = _YEAR_HEADER.fullmatch(header[0])
     if year:
         if not (date := re.match(rf"{year} *년도? +", subject)):
             return None
         subject = subject[date.end():]
+    # Generic result columns leave the entire measurement in the row label.
+    # A named column must account for its own words, separate from that label.
+    if annual or request.conditional or not _RESULT.fullmatch(field):
+        if _FINAL.fullmatch(field) or len(field.replace(" ", "")) < 2:
+            return None
+        subject, count = _axis_label(field).subn(" ", subject)
+        if count != 1:
+            return None
+        subject = subject.strip()
+    if annual:
+        row = _year_row(rows, year)
+        return (row, subject) if row else None
+    if not (_ITEM.fullmatch(header[0]) or _KEY.fullmatch(header[0])):
+        return None
     bare = re.sub(r"(?<=[가-힣])(?:[은는의](?= )|[은는의이가을를]$)", "", subject)
     names = {subject.replace(" ", ""), bare.replace(" ", "")}
     matches = []
@@ -165,25 +210,46 @@ def _item_conflict(request, year, header, rows):
         label = _LABEL.fullmatch(row[0])
         if not label or re.search(r"정정|수정|확정", row[0]):
             return None
-        if label[1] == year and label[2].replace(" ", "") in names:
-            matches.append(row)
-    if len(matches) != 1:
+        if label[1] != year:
+            continue
+        if request.conditional:
+            rest, count = _axis_label(label[2]).subn(" ", subject)
+            if count > 1:
+                return None
+            if count:
+                rest = re.sub(r"(?<!\w)(?:조사|측정|집계|관측) *$", "", rest)
+                matches.append((row, rest.strip()))
+        elif label[2].replace(" ", "") in names:
+            matches.append((row, ""))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _row_conflict(request, header, row, field_unit, claim):
+    value = _VALUE.fullmatch(row[1])
+    if not value:
         return None
-    label, cell, *units, note = matches[0]
-    value = _ITEM_VALUE.fullmatch(cell)
-    if not value or len(note) > 240:
-        return None
-    requested = _measure(token) if token else None
-    scales = {_measure(text) for text in (field[1], value[1], *units) if text}
-    if (token and not requested) or None in scales or len(scales) > 1:
+    note = unit = None
+    for name, text in zip(header[2:], row[2:], strict=True):
+        if note is None and (name == "비고" or _STATUS.fullmatch(name)) and len(text) <= 240:
+            note = text
+        elif unit is None and name == "단위" and text:
+            unit = text
+        else:
+            return None
+
+    requested = _measure(request.unit) if request.unit else None
+    scales = {_measure(text) for text in (field_unit, value[1], unit) if text}
+    if (request.unit and not requested) or None in scales or len(scales) > 1:
         return None
     if requested and scales:
         observed, = scales
         if requested[0] != observed[0]:
             return None
-        if requested != observed and note in {"", "확정"}:
+        # Free-form notes could contain a correction or an alternative scale.
+        plain = not note or note in {"확정", "유효", "결산", "예산", "집계", "합계"} or _UNCONFIRMED.fullmatch(note)
+        if requested != observed and plain:
             return "table_unit_mismatch"
-    return _note_conflict(note, label, final)
+    return _note_conflict(note, row[0], request.final, claim) if note else None
 
 
 def year_table_conflict(query: str, body: str) -> str | None:
@@ -192,49 +258,23 @@ def year_table_conflict(query: str, body: str) -> str | None:
             or not _TABLE.search(query) or not ("인용" in query or "그대로" in query)
             or _CAUTION.search(query) or _UNCONFIRMED.search(query) or _OTHER_REQUEST.search(query)):
         return None
-    confirmed = _CONFIRMED.search(query) and re.search(r"정정|수정", query)
-    requested = _REQUESTED_UNIT.search(query)
-    item = _item_request(query)
-    if not (confirmed or requested or item) or query.count("단위") > 1:
+    if query.count("단위") > 1 or not (request := _request(query)):
         return None
 
-    from ._preserved_table import _axis_label
     from .query_intent import _single_year_label
 
     year = _single_year_label(query)
     if len(re.findall(r"\d+", query)) != (1 if year else 0) or not (table := _single_table(body)):
         return None
     header, rows = table
-    if not _YEAR_HEADER.fullmatch(header[0]):
-        return _item_conflict(item, year, header, rows)
-    if not (confirmed or requested) or not year or not (row := _year_row(rows, year)):
-        return None
     field = _FIELD.fullmatch(header[1])
-    value = _VALUE.fullmatch(row[1])
-    if (not field or not value or _CONFIRMED.fullmatch(field["label"])
-            or not _axis_label(field["label"]).search(query)):
+    if not field or not (match := _select_row(request, year, field[1], header, rows)):
         return None
-
-    status = unit = None
-    for name, text in zip(header[2:], row[2:], strict=True):
-        if status is None and _STATUS.fullmatch(name):
-            status = text
-        elif unit is None and name == "단위":
-            unit = re.fullmatch(_UNIT, text)
-            if not unit:
-                return None
-        else:
+    row, rest = match
+    claim = _CLAIM.fullmatch(rest)
+    if request.conditional:
+        if not claim or ("비고" in query and "비고" not in header[2:]):
             return None
-    units = {(m["unit"], m["scale"]) for m in (field, value, unit) if m and m["unit"]}
-    if len(units) > 1:
+    elif rest:
         return None
-    if status is not None and status != "확정":
-        if not _UNCONFIRMED.fullmatch(status):
-            return None
-        if confirmed:
-            return "table_status_mismatch"
-    if requested and units:
-        observed, scale = units.pop()
-        if requested["unit"] == observed and requested["scale"] != scale:
-            return "table_unit_mismatch"
-    return None
+    return _row_conflict(request, header, row, field[2], claim)
