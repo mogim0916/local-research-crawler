@@ -18,10 +18,13 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
+from ._korean_activity import activity_conflict
 from ._korean_institution import (
-    conflicting_publisher, mentions_word, named_source_index, parse_word_question, parse_work_question,
-    record_mismatch, word_source_title,
+    conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
+    parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
+from ._korean_work_credit import work_conflict
+from ._korean_year_table import year_table_conflict
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
     _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
@@ -1648,10 +1651,38 @@ def _sample_named_source(ordered, provider, limit, plan, read_stop):
         return
     if plan.clarity != "multi_term" and not work:
         return
+    covered = topics(last)
+    if len(covered) < 2 or not readable(last):
+        return
+    if not work and (guide := parse_guide_question(plan.raw_query, covered)):
+        earlier = ordered[:limit - 1]
+        anchors = {guide.institution, guide.topic}
+
+        def supports(row):
+            return readable(row) and anchors <= {literal_variants(term)[-1] for term in topics(row)}
+
+        if (not all(supports(row) for row in earlier)
+                or any(guide_source_title(row, guide) for row in ordered[:limit])):
+            return
+        # Keep distinct leads unless every earlier result already covers more
+        # and a strong guide can take the slot without losing any terms.
+        repeated = any(_read_host(row) == _read_host(last) for row in earlier)
+        strong_required = not repeated or last["meta_tier"] == "strong_meta"
+        if strong_required and not all(topics(row) > covered for row in earlier):
+            return
+        hosts = {_read_host(row) for row in ordered[:limit]}
+        guides = [row for row in ordered[limit:]
+                  if _read_host(row) not in hosts and supports(row)
+                  and (not strong_required or row["meta_tier"] == "strong_meta" and topics(row) >= covered)
+                  and guide_source_title(row, guide)
+                  and not _polarity_view(row["title"] + "\n" + (row.get("snippet") or "")).ranges]
+        if len(guides) == 1:
+            ordered.remove(guides[0])
+            ordered.insert(limit - 1, guides[0])
+        return
     # A different address on the same host can contribute a new topic. Only
     # defer it if an earlier, higher-scoring lead covers its non-weak terms.
-    covered = topics(last)
-    if last["meta_tier"] == "strong_meta" or len(covered) < 2 or not readable(last):
+    if last["meta_tier"] == "strong_meta":
         return
     peer = next((row for row in ordered[:limit - 1]
                  if _read_host(row) == _read_host(last) and topics(row) >= covered
@@ -2087,6 +2118,26 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
         _mask_ranges(view.positive, ignored), excluded, plan, normalized=True)
 
 
+# A positive lexical or semantic match must not overrule an explicit conflict.
+QUOTATION_CONFLICTS = frozenset({
+    "record_title_mismatch", "record_artist_mismatch",
+    "activity_weekday_mismatch", "activity_topic_mismatch",
+    "table_status_mismatch", "table_unit_mismatch",
+})
+
+
+def _quotation_conflict(plan, body, *, markdown, title_positive, body_positive):
+    """Check narrow literal requests only where the observed body can contradict them."""
+    query = plan.raw_query
+    if reason := work_conflict(query, body):
+        return reason
+    if markdown and (reason := year_table_conflict(query, body)):
+        return reason
+    if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
+        return activity_conflict(query, body)
+    return None
+
+
 def evaluate_document_alignment(page, plan):
     title, body = str(page.get("title") or ""), str(page.get("markdown") or "")
     markdown = page.get("content_kind") != "plain_text"
@@ -2195,6 +2246,12 @@ def evaluate_document_alignment(page, plan):
     elif mismatches:
         eligible, level, reason = False, "mismatch", "scope_mismatch"
     elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
+        eligible, level, reason = False, "mismatch", conflict
+    elif (not comparison and body_view["complete"] and not navigation_only
+          and page.get("content_kind") not in {"metadata_observation", "collection_record"}
+          and _HAS_HANGUL_RE.search(_normalized(plan.raw_query))
+          and (conflict := _quotation_conflict(
+              plan, indexed_body, markdown=markdown, title_positive=title_positive, body_positive=body_positive))):
         eligible, level, reason = False, "mismatch", conflict
     elif hold_navigation:
         # Distinct from a lexical gap. A positive semantic rerank cannot
@@ -2382,7 +2439,7 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
                 *( ["conflicting_scope"] if conflicts else []),
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
                 *(row["reason"] for row in alignment_rows
-                  if row.get("reason") in {"record_title_mismatch", "record_artist_mismatch"}),
+                  if row.get("reason") in QUOTATION_CONFLICTS),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")

@@ -249,6 +249,18 @@ def record_title_mismatch(raw_query, page):
     return record_mismatch(raw_query, page) == "record_title_mismatch"
 
 
+_ART_TERM = re.compile(
+    r"""(?<!\S)(?=.[가-힣])(?:‘[가-힣 ]{2,24}’|“[가-힣 ]{2,24}”|'[가-힣 ]{2,24}'|"[가-힣 ]{2,24}")"""
+    r"(?=이?라는 (?:예술|미술|조형|표현) (?:형식|양식|기법|장르)(?:[을를의]|(?!\w)))"
+)
+
+
+def _article_or_unavailable(url, text):
+    path = unquote(url.path + "?" + url.query)
+    return (re.search("없|불가|거부|중단|폐지|미운영|미확정|취소|보도|기사|기자|뉴스|후기", text)
+            or "//" in path or re.search(r"\b(?:news|article|press|notice)\b", (url.hostname or "") + path, re.I))
+
+
 def _artist_record(labels, request, snippet, url, titles):
     """A creator's record can diversify reads without identifying a particular work."""
     if (len(titles) != 2 or not request or request.artist == request.title
@@ -272,14 +284,79 @@ def _artist_record(labels, request, snippet, url, titles):
         return False
     # Require a direct biography and corroboration in the original address.
     # Do not guess between named works or synthesize another record URL.
-    if re.search(r"없|작품|대표작|[<>]", snippet) or _WORK_MARK.search(snippet) or not re.match(
+    bio = re.match(
         rf"{artist}(?:\s*\([\d–— -]+\))?[은는] [^.!?。]{{1,120}} "
         r"(?:작가|화가|조각가)(?:이다|입니다)[.。]",
         snippet,
-    ):
+    )
+    # Permit one quoted art form inside the biographical sentence only.
+    if (not bio or _article_or_unavailable(url, snippet)
+            or re.search(r"작품|대표작|동명이인|같은 이름|[<>]", snippet)
+            or _WORK_MARK.search(_ART_TERM.sub("", bio[0], 1) + snippet[bio.end():])):
         return False
     values = [value for _, value in parse_qsl(url.query) if re.search("[가-힣]", value)]
     return values == [artist]
+
+
+class GuideQuestion(NamedTuple):
+    institution: str
+    topic: str
+    activity: str | None
+
+
+def parse_guide_question(raw_query, covered):
+    """Identify a single document request or a named venue's programme."""
+    raw = " ".join(unicodedata.normalize("NFC", raw_query).split())
+    first, _, question = _KOREAN_REQUEST.sub("", raw).rstrip("?？.").partition(" ")
+    source = _SOURCE.fullmatch(first)
+    if not source or _CAUTION.search(raw) or _WORK_CAUTION.search(raw):
+        return None
+    card = re.fullmatch(
+        r"(?:자료 )?([가-힣]{2,16}(?:증|카드|증서|증명서))[을를] (?:만드는|발급받는|신청하는) "
+        r"(?:방법|절차)[은는을를]?(?: (?:어떻게 )?(?:안내|소개)(?:하나요|합니까|해요))?", question,
+    )
+    venue = re.fullmatch(
+        r"([가-힣]{2,16}(?:관|실|장|홀|센터))의 (상영|공연|교육|체험|전시) 프로그램[은는을를]? "
+        r"어디(?:에서|서) (?:(?:안내|소개)(?:하나요|합니까|해요)|(?:볼|확인할) 수 있(?:나요|습니까))", question,
+    )
+    if not (match := card or venue) or _SOURCE.match(match[1]):
+        return None
+    # Defer only a lead with no distinct topic beyond the name and object.
+    subjects = {literal_variants(term)[-1] for term in covered} - _GENERIC - {"절차"}
+    if subjects != {source[1], match[1]}:
+        return None
+    return GuideQuestion(source[1], match[1], venue[2] if venue else None)
+
+
+def guide_source_title(row, request):
+    """Require a guide heading and independent support in the description."""
+    url = urlsplit(row["url"])
+    host = (url.hostname or "").rstrip(".")
+    if not host.endswith((".go.kr", ".ac.kr", ".re.kr")):
+        return False
+    name, topic, activity = request
+    title = unicodedata.normalize("NFC", row["title"])
+    snippet = unicodedata.normalize("NFC", row.get("snippet") or "")
+    text = title + "\n" + snippet
+    if (_CAUTION.search(text) or conflicting_publisher(text, name) or _article_or_unavailable(url, text)
+            or not _mentions(snippet, name)):
+        return False
+    labels = [part.strip() for part in _SEPARATOR.split(title)]
+    if not activity:
+        action = rf"(?<![\w.-]){topic}[은는을를의]? (?:대리 |직접 )?(?:발급|수령|신청|교부)"
+        return (3 <= len(labels) <= 5 and labels[0] == name and labels[-1] == topic + " 발급"
+                and all(re.fullmatch(r"(?:[가-힣]+관 )?(?:자료 |시설 )?(?:이용|관람|방문)(?: ?안내| ?정보)?", label)
+                        for label in labels[1:-1])
+                and bool(re.search(action, snippet)))
+    if (len(labels) != 2 or labels[-1] != topic
+            or not re.fullmatch(r"(?:전시|시설|관람|이용|공연|교육|체험) ?안내", labels[0])):
+        return False
+    # Only the venue's own introductory sentence can support the activity.
+    lead = re.match(
+        rf"{name}의? (?:{topic} )?{topic}(?:[은는이가]|에서는?) ([^.!?。]{{1,180}}[다요])[.!?。]", snippet,
+    )
+    return bool(lead and (_mentions(lead[1], activity) or activity == "상영"
+                          and re.search(r"(?<!\w)(?:영화|영상)[도을를]? (?:관람|상영|감상)", lead[1])))
 
 
 def named_source_index(

@@ -2101,7 +2101,7 @@ def html_source_contract(url: str) -> str | None:
     return None
 
 
-HTML_VISIBILITY_REVISION = "static-html-v6"
+HTML_VISIBILITY_REVISION = "static-html-v7"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):

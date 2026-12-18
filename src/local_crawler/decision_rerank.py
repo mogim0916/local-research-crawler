@@ -18,7 +18,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import Settings
-from .query_intent import automatic_table_preview, first_query_match_position
+from .query_intent import QUOTATION_CONFLICTS, automatic_table_preview, first_query_match_position
 
 INPUT_USD_PER_M = 0.10
 CACHED_INPUT_USD_PER_M = 0.01
@@ -31,8 +31,7 @@ MAX_SECTIONS = 12
 
 HARD_REJECT_REASONS = frozenset({
     "scope_mismatch",
-    "record_title_mismatch",
-    "record_artist_mismatch",
+    *QUOTATION_CONFLICTS,
     "conflicting_scope",
     "missing_must_include",
     "excluded_by_intent",

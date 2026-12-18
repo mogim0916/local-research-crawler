@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 
-from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
+from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD, has_reviewed_extraction_hold
 from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD, is_pdf_extraction
 from .html_encoding import HTML_ENCODING_HOLD, encoding_held
 
@@ -146,8 +146,7 @@ def text_quote_hold(page: dict) -> str | None:
     """Return an explicit text hold. Metadata-only records and warnings can still be useful."""
     if encoding_held(page):
         return HTML_ENCODING_HOLD
-    reasons = (page.get("quality") or {}).get("body_usable_reasons") or []
-    if page.get("content_scope") == "reviewed_unusable_extraction" or REVIEWED_EXTRACTION_HOLD in reasons:
+    if has_reviewed_extraction_hold(page):
         return REVIEWED_EXTRACTION_HOLD
     return None
 

@@ -30,6 +30,7 @@ from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
 from .config import MIB, Settings
+from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
 from .documents import (
     EmptyPDFTextError,
@@ -68,6 +69,7 @@ from .primary_archive import InternetArchive
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .primary_filters import validate_primary_search
 from .source_public_text import extract_official_plain_text
+from .site_navigation import immediate_refresh
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
 from .response_projection import (
@@ -719,7 +721,9 @@ class _SourceArchive(Archive):
         stored_sha = hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest()
         size = original.get("size")
         if (original.get("ext") != "bin" or type(size) is not int or not 0 < size <= self.max_input_bytes
-                or (profile.get("raw_sha256") and profile["raw_sha256"] != original.get("sha256"))
+                or not isinstance(page.get("fetched_at"), str)
+                or any(source.get("raw_sha256") is not None and source["raw_sha256"] != original.get("sha256")
+                       for source in (page, profile))
                 or profile.get("retrieved_at", page.get("fetched_at")) != page.get("fetched_at")
                 or profile.get("response_url", response_url) != response_url
                 or profile.get("content_sha256", stored_sha) != stored_sha):
@@ -729,7 +733,9 @@ class _SourceArchive(Archive):
 
             raw = self.originals.read(original)
             mime = verified_html_mime(page, self.originals) if raw is not None else None
-            if raw is None:
+            # An immediate refresh requires the destination's own acquisition.
+            # Keep cache replay offline and withhold the superseded body.
+            if raw is None or immediate_refresh(raw, response_url, content_type=mime or "") is not None:
                 refreshed = {}
             elif page.get("engine") == "html-structured-metadata":
                 from .universal_research import _extract_research_html
@@ -745,6 +751,12 @@ class _SourceArchive(Archive):
             raise CachedHTMLScopeUnavailable("보관한 HTML 원본의 현재 공개 범위를 확인하지 못했습니다.")
 
         body_sha = hashlib.sha256(refreshed["markdown"].encode("utf-8")).hexdigest()
+        # Keep the acquisition path for the caller's scope checks and any
+        # literal-body hold saved before the current registry was installed.
+        if page.get("navigation"):
+            refreshed["navigation"] = page["navigation"]
+        if body_sha == stored_sha and has_reviewed_extraction_hold(page):
+            refreshed = with_reviewed_extraction_hold(refreshed)
         refreshed.update(url=page["url"], final_url=response_url, fetched_at=page["fetched_at"],
                          original=original, cached=True)
         refreshed["quality"]["cache_source_revalidation"] = {
@@ -1117,7 +1129,6 @@ class CrawlerService:
         reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
         navigation = []
         if not dynamic and fetch_override is None and not api_scope and not pmc_id:
-            from .site_navigation import immediate_refresh
             seen = {clean, response.url}
             navigation_bytes = response.download_charge_bytes or response.downloaded_bytes or len(response.content)
             # HTML refresh is navigation, not executable JavaScript. Each hop is
