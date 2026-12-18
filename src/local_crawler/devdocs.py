@@ -51,7 +51,7 @@ from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_bi
 from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
-                           inline_api_evidence, requested_section_scope,
+                           inline_api_evidence, requested_section_scope, weekday_schedule_term,
                            scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
                            _comparison_query, _visible_markdown, _QUOTED_PROSE,
                            _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL)
@@ -244,7 +244,7 @@ def _ranking_tokens(text: str, *, preserve=(), normalized: str | None = None,
                                      pretokenized=pretokenized)[0]
 
 
-def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None):
+def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None, schedule=False):
     tokens, exact = map(set, _ranking_and_exact_tokens(text, preserve=terms))
     weights = {}
     for match in auxiliary_matches(text, auxiliary):
@@ -254,7 +254,11 @@ def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None):
                 if part not in exact:
                     weights[part] = AUXILIARY_WEIGHT
     if plan is not None:
+        if schedule and view is None:
+            view = PreparedText(text, markdown=True)
         supported = set(matched_query_terms(text, plan, terms, view=view))
+        if schedule and (day := weekday_schedule_term(view, plan, supported)) in terms:
+            supported.add(day)
         tokens.difference_update(terms - supported)
         for term in supported:
             tokens.add(term)
@@ -1206,6 +1210,54 @@ def _competing_headers(headers, requested):
     return False
 
 
+def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
+    from ._preserved_table import day_intersection, unresolved_condition
+    from ._section_notes import adjacent_note
+    from .query_intent import _exclusions, _must_match_term, _required_evidence
+
+    markdown, spans = page["markdown"], page["preserved_table_ranges"]
+    managed = {tuple(span) for span in spans}
+    unavailable = (), managed, (spans[0][0], "table_row_context_unavailable")
+    if requested or ranges or expired():
+        return unavailable
+    result = day_intersection(markdown, spans, plan, expired)
+    if not result:
+        return unavailable
+    visible, table, slot, headers = result
+    start, end = slot.cell.span
+    parent = next((s for s in indexed if s.start <= table.span[0] < table.span[1] <= s.end), None)
+    if not parent or end - start > maximum:
+        return unavailable
+    heading = _table_heading(markdown, parent, ranges)
+    note = table_note(visible, table)
+    if adjacent_note(visible, table.span[1], len(visible)):
+        if not note or note[1] != slot.cell.span:
+            return unavailable
+        managed.add(note[0])
+    headings = (page.get("title") or "", *parent.heading_path)
+    if unresolved_condition(visible, table, headers, note, headings):
+        return unavailable
+    context = _table_context(table, slot.row, slot.cell.span, (), headers, (), markdown,
+                             heading, maximum - (end - start), note, {})
+    if (not context or not qualified_measurement(slot.cell.text, context["context"])
+            or note and not any(item["kind"] == "footnote" for item in context["context"])
+            or any("text" not in item for item in context["context"])):
+        return unavailable
+    labels = _table_label_text((slot.cell, *(h.cell for h in headers)))
+    view = PreparedText(labels)
+    if not all(_required_evidence(view, _must_match_term(t), plan)
+               for t in (*plan.must_include, *plan.context_terms)):
+        return unavailable
+    if plan.exclude_terms and _exclusions(
+            "\n".join([labels, *(part["text"] for part in context["context"])]), plan)[0]:
+        return unavailable
+    # The two explicit header links supply the same local proximity as a
+    # nearby mention, without counting terms in a catalogue-like caption.
+    row = _TableSection(start, end, parent.heading_path, view.positive, 0, 1, (),
+                        table.span, 1.0, context)
+    return [row], managed, None
+
+
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
                    roles=None):
     """Score local visible rows while retaining separate original coordinates."""
@@ -1217,6 +1269,15 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
     tables = source_tables(markdown, _literal_parser(), _PROTECTED_TEX) if _HTML_TABLE.search(markdown) else ()
     if tables is None:
         return (), {(0, len(markdown))}, (0, "table_row_context_unavailable")
+    if (not tables and page.get("quality", {}).get("complex_tables")
+            and re.search(r"며칠|몇\s*일", unicodedata.normalize("NFC", plan.raw_query))):
+        from ._preserved_table import TABLE_NOTICE
+        if page.get("preserved_table_ranges") and page.get("representation") == "html-extracted":
+            return _preserved_window(page, indexed, ranges, requested, plan, maximum, expired)
+        fences = {(a, b) for a, b, kind in _protected_blocks(markdown)[0]
+                  if kind == "code" and markdown[max(0, a - len(TABLE_NOTICE)):a] == TABLE_NOTICE}
+        if fences:
+            return (), fences, (min(fences)[0], "table_row_context_unavailable")
     if "|" in markdown:
         pipe_tables = []
         for section in indexed:
@@ -1593,7 +1654,7 @@ def _expanded_excerpt(span, blocks, maximum):
 
 
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
-             allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None):
+             allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None, schedule=False):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in all_excluded if a < section.end and b > section.start]
@@ -1621,7 +1682,7 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                         or _HEADING_ONLY.fullmatch(body) or _LOCAL_TITLE.fullmatch(body.strip())):
                     continue
                 body = mask_examples(body)
-            tokens, weights = _matching_tokens(body, terms, auxiliary, plan=plan)
+            tokens, weights = _matching_tokens(body, terms, auxiliary, plan=plan, schedule=schedule)
             matches = terms.intersection(tokens)
             hits = len(matches)
             # A clipped sentence may repeat the heading with extra Korean
@@ -1682,7 +1743,8 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                 return None
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
             span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan,
-                            allow_unmatched=allow_unmatched, excluded_ranges=(), clipped=clipped, expired=expired)
+                            allow_unmatched=allow_unmatched, excluded_ranges=(), clipped=clipped,
+                            expired=expired, schedule=schedule)
             spans.append(span)
         best_span = choose(spans)
         if best_span is not None or not allow_unmatched or not clean:
@@ -2409,6 +2471,10 @@ class DevDocs:
         canonical, anchors = response.url, {}
         if page.get("representation") in {"html-extracted", "html-mediawiki"}:
             try:
+                if page.get("quality", {}).get("complex_tables"):
+                    from ._preserved_table import preserved_table_ranges
+                    if spans := preserved_table_ranges(page, response):
+                        page["preserved_table_ranges"] = spans
                 tree = navigation_tree(response.content, response.url, content_type=response.content_type)
                 if tree is None:
                     raise ValueError("unsupported HTML anchors")
@@ -2609,7 +2675,9 @@ class DevDocs:
                     if _opposed_parent(row.heading_path, alternatives, plan, view, markdown[parent:row.start]):
                         continue
                 counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan, view=view)))
-                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view)
+                schedule = document_context[page["url"]].get("weekday_list") and not (row.code_count or row.table_count)
+                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view,
+                                                    schedule=schedule)
                 for unsupported in terms - tokens:
                     counts.pop(unsupported, None)
                 for additional in tokens - set(counts):
@@ -2725,7 +2793,8 @@ class DevDocs:
             span = (section.start, section.end) if scoped_excerpt else _excerpt(
                 markdown, section, excerpt_terms, max_chars_per_section, auxiliary,
                 plan=plan, allow_unmatched=is_decision_rescued, excluded_ranges=ranges,
-                clipped=clipped, expired=expired if deadline is not None else None)
+                clipped=clipped, expired=expired if deadline is not None else None,
+                schedule=document_context[url].get("weekday_list") in matched)
             if "total_timeout" in warnings:
                 break
             archive_offsets = not page.get("quality", {}).get("cache_source_revalidation")
@@ -2816,7 +2885,11 @@ class DevDocs:
             kinds.extend(sorted({match.term.kind for match in auxiliary_matches(evidence_text, auxiliary)
                                  if terms.intersection(match.term.parts)}))
             local_index = section.index_text if scoped_excerpt else _indexed_text(markdown, start, end, ranges)
-            local_terms = sorted(terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0]))
+            local_terms = terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0])
+            if day := excerpt_alignment.get("weekday_list"):
+                kinds.append("korean_weekday_list")
+                local_terms.add(day)
+            local_terms = sorted(local_terms)
             if replace_reference:
                 replace_reference = (not (fallback or codes or tables or span in clipped)
                                      and (excerpt_alignment["level"] in {"strong", "medium"} or (

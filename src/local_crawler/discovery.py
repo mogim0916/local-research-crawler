@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ._korean_institution import named_source_index
 from .network import USER_AGENT, _is_public, normalize_url
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 from .query_formulation import _QUOTES
@@ -844,7 +845,14 @@ class WebDiscovery:
                 else:
                     outcome = "ok" if candidates else "empty"
                     if candidates:
-                        if korean_ddgs and run.unrestricted_query(query):
+                        korean_keyword = korean_ddgs or searx_language is not None
+                        unrestricted = korean_keyword and run.unrestricted_query(query)
+                        if unrestricted and not run.context and run.limit > 1 and len(candidates) > 2:
+                            index = named_source_index(run.raw_query, query, candidates)
+                            if index is not None and index > 1:
+                                candidates.insert(1, candidates.pop(index))
+                                attempt["provider_metadata"]["named_source_reordered"] = True
+                        if korean_ddgs and unrestricted:
                             ordered = _diversify_hosts(candidates)
                             if ordered != candidates:
                                 attempt["provider_metadata"]["host_diversified"] = True

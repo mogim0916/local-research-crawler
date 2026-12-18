@@ -24,6 +24,7 @@ BENCHMARKS = Path(__file__).resolve().parents[1] / "docs" / "benchmarks"
 HASHES = {
     "v1": "bbaefcaec4bac8fae947158aa32c0e7c7af2ec6ad311739b55c321c632a6c9da",
     "v2": "2ac821ed812aaf7ddd70751815b4c2b8410e8ee33c7a2f8dd5ea2ea4415cd733",
+    "v3": "03906d9d9d84a1c25a4782f8ef42f434ed2ee0aa6c8527fea6ecd11ebabecc0b",
 }
 LOSSES = ("invalid", "relative_url", "domain_filtered", "duplicate")
 

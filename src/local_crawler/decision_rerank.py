@@ -31,6 +31,7 @@ MAX_SECTIONS = 12
 
 HARD_REJECT_REASONS = frozenset({
     "scope_mismatch",
+    "record_title_mismatch",
     "conflicting_scope",
     "missing_must_include",
     "excluded_by_intent",

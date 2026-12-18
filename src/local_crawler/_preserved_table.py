@@ -1,0 +1,177 @@
+"""Read a named measurement from a table the HTML extractor had to fence."""
+
+from dataclasses import replace
+import re
+from unicodedata import normalize
+
+from lxml import etree
+
+from ._korean_institution import _CAUTION, _SOURCE
+from ._table_focus import mentions_label
+from ._table_source import (
+    MAX_TABLE_MARKDOWN_CHARS, TableVisibility, _MarkupLimit, _TableMarkup, source_tables,
+)
+from .html_encoding import decode_html
+from .html_tree import parse_decoded_html
+from .query_intent import _PROTECTED_TEX, _literal_parser, _mask_ranges
+
+
+TABLE_NOTICE = "[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n"
+_OPEN = TABLE_NOTICE + "```html\n"
+_CLOSE = "\n```"
+_DAYS = re.compile(
+    r"([가-힣 ]{4,100}) (?:며칠|몇 ?일)(?:인지|인가요|인가|이야|입니까|이죠|이에요)?"
+    r"(?: (?:찾아줘|알려줘|알려주세요|찾아주세요))?[.?!？]?"
+)
+_VALUE = re.compile(r"<td>\s*[+−-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?[※†‡]?\s*</td>")
+_EXTRA_FIELD = re.compile(r"단위|비고|주석|제한(?:조건)?|유의사항|예외(?:조건)?|units?|notes?", re.I)
+_QUALIFIER = re.compile(
+    r"단위\s*[:：]|[※†‡]|^\s*(?:단[, ]|다만|예외|\*)|예시|가상|없|아니|아닌|아님|아닙|않|"
+    r"미(?:제공|발표|공개|확인)|제외|\b(?:not|except|unless)\b", re.M | re.I,
+)
+
+
+def preserved_table_ranges(page, response):
+    """Check the original DOM before trusting any code fence as a source table.
+
+    Compare complete serialized elements in order. An example, a pruned label
+    or even a single removed inline digit must not acquire cell coordinates.
+    """
+    text = page["markdown"]
+    quality = page.get("quality", {})
+    count = quality.get("complex_tables")
+    if (not count or count != quality.get("preserved_tables") or quality.get("code_blocks")
+            or max(len(text), len(response.content)) > MAX_TABLE_MARKDOWN_CHARS
+            or text.count(_OPEN) != count or text.count("```") != count * 2
+            or "scope=" not in text or not re.search(r"\( *일 *\)", text)):
+        return ()
+    decoded, encoding, _ = decode_html(response.content, response.url, response.content_type)
+    scanner = _TableMarkup(decoded)
+    try:
+        scanner.feed(decoded)
+        scanner.close()
+    except (_MarkupLimit, ValueError, AssertionError):
+        return ()
+    if (encoding.get("uncertain") or len(scanner.tables) != count
+            or any(t.invalid or not t.end for t in scanner.tables)):
+        return ()
+    tree = parse_decoded_html(decoded)
+    if tree is None:
+        return ()
+    visibility = TableVisibility(tree, "", _literal_parser(), _PROTECTED_TEX)
+    spans = []
+    end = 0
+    for node in tree.iter("table"):
+        if (len(spans) >= count or not visibility.complete(node)
+                or next(node.iterancestors("blockquote"), None) is not None):
+            return ()
+        markup = etree.tostring(node, encoding="unicode", with_tail=False)
+        start = text.find(_OPEN + markup + _CLOSE, end)
+        if start < 0:
+            return ()
+        end = start + len(_OPEN) + len(markup) + len(_CLOSE)
+        spans.append([start, end])
+    return spans if len(spans) == count else ()
+
+
+def _day_subject(plan, introduction):
+    """Keep a publisher qualifier out of both axes, never add it to the quote."""
+    query = " ".join(normalize("NFC", plan.raw_query).split())
+    match = _DAYS.fullmatch(query)
+    if not match or _CAUTION.search(query):
+        return None
+    words = match[1].split()
+    if source := _SOURCE.fullmatch(words[0]):
+        if (words[1:2] != ["자료에서"] or not re.search(
+                rf"(?m)^(?:[A-Z]{{2,12}} +)?{source[1]} *$", introduction)):
+            return None
+        words = words[2:]
+    if len(words) >= 2:
+        return words[0], "".join(words[1:])
+    return None
+
+
+def _intersection(table, column, label, text):
+    # A later rowspan may overrun its group. Only a complete, rectangular
+    # prefix with no merges can be interpreted independently of that tail.
+    stop = next(i for i, row in enumerate(table.rows) if label in row.cells) + 1
+    prefix = table.rows[:stop]
+    width = len(prefix[0].cells)
+    if not 2 <= width <= 128 or column not in prefix[0].cells:
+        return None
+    for i, row in enumerate(prefix):
+        if len(row.cells) != width or row.header != (i == 0):
+            return None
+        if any(c.rowspan != 1 or c.colspan != 1 or c.headers is not None
+               or c.header != (i == 0 or j == 0) for j, c in enumerate(row.cells)):
+            return None
+    layout = replace(table, rows=prefix).layout()
+    if layout is None:
+        return None
+    slot = layout.rows[-1][1][prefix[0].cells.index(column)]
+    attached = layout.applicable(slot)
+    if (not attached or {h.cell for h in attached} != {column, label}
+            or not slot.cell.plain_span or not _VALUE.fullmatch(text[slice(*slot.cell.span)])):
+        return None
+    return slot, attached
+
+
+def day_intersection(text, spans, plan, expired):
+    """Require one exact named entity and one unit-bearing field on opposite axes."""
+    subject = _day_subject(plan, text[:spans[0][0]])
+    if not subject:
+        return None
+    entity, field = subject
+    bounds = [(left + len(_OPEN), right - len(_CLOSE)) for left, right in spans]
+    masks = [part for (left, right), (a, b) in zip(spans, bounds, strict=True)
+             for part in ((left, a), (b, right))]
+    visible = _mask_ranges(text, masks)
+    tables = source_tables(visible, _literal_parser(), _PROTECTED_TEX)
+    if not tables or [table.span for table in tables] != bounds:
+        return None
+    found = None
+    for table in tables:
+        if expired() or not table.rows or table.withheld or table.quoted:
+            return None
+        names, fields, other_fields = [], [], False
+        for row in table.rows:
+            other_fields |= row.group[0] == "tfoot"
+            for cell in row.cells:
+                if not cell.header:
+                    continue
+                value = normalize("NFC", cell.text).replace(" ", "")
+                other_fields |= bool(_EXTRA_FIELD.fullmatch(value))
+                if len(value) >= 2 and entity in {value, value + "의"}:
+                    names.append(cell)
+                if (match := re.fullmatch(r"([가-힣]{2,40})\(일\)", value)) and field in {
+                        match[1] + ending for ending in ("", "이", "가", "은", "는")}:
+                    fields.append(cell)
+        if not names or not fields:
+            continue
+        if found or other_fields or len(names) != 1 or len(fields) != 1:
+            return None
+        headers = sorted((names[0], fields[0]), key=lambda c: c.scope)
+        if [h.scope for h in headers] != ["col", "row"] or not all(h.plain_span for h in headers):
+            return None
+        pair = _intersection(table, *headers, text)
+        if pair is None:
+            return None
+        found = (visible, table, *pair)
+    return found
+
+
+def unresolved_condition(text, table, headers, note, heading_path):
+    """Do not detach a number from a denial, competing unit or unresolved note."""
+    start, end = table.span
+    before = text[max(0, start - 1000):start].rpartition("</table>")[2].rstrip().splitlines()[-2:]
+    after = note[0][1] if note else end
+    following = text[after:after + 1000].lstrip().partition("\n\n")[0].partition("<table")[0]
+    context = "\n".join((*heading_path, *before, table.caption.text if table.caption else "", following))
+    if _QUALIFIER.search(context):
+        return True
+    if note:
+        labels = {h.cell for h in headers}
+        body = text[slice(*note[0])]
+        return any(c.header and c not in labels and mentions_label(body, c.text.partition("(")[0])
+                   for row in table.rows for c in row.cells)
+    return False
