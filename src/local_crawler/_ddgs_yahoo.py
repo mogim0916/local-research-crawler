@@ -144,8 +144,19 @@ def _new_yahoo(client):
         return None
 
 
+def _temporary_error(tree):
+    for heading in tree.iter("h2"):
+        parent = heading.getparent()
+        if (parent is not None and parent.tag == "div" and "zrp_yst" in _classes(parent)
+                and "zrpmsg" in _classes(heading)
+                and (heading.text or "").strip().startswith("We had temporary problems searching for web pages.")
+                and not _excluded(heading) and not any(_excluded(p) for p in heading.iterancestors())):
+            return True
+    return False
+
+
 @contextmanager
-def yahoo_mobile_layout(client, max_bytes: int):
+def yahoo_mobile_layout(client, max_bytes: int, *, observed: dict | None = None):
     """Offer a single extra parse of the same successful response, never a retry."""
     engine = _new_yahoo(client) if client is not None else None
     if engine is None:
@@ -161,10 +172,18 @@ def yahoo_mobile_layout(client, max_bytes: int):
         try:
             if (
                 len(text) <= max_bytes
-                and "searchCenterMiddle" in text
+                and ("searchCenterMiddle" in text or "zrpmsg" in text)
                 and len(text.encode()) <= max_bytes
             ):
-                return _mobile(engine.extract_tree(text)) or rows
+                tree = engine.extract_tree(text)
+                if "zrpmsg" in text and _temporary_error(tree):
+                    if observed is not None:
+                        observed["yahoo_temporary_error"] = True
+                    return rows
+                extra = _mobile(tree)
+                if observed is not None and extra:
+                    observed["yahoo_section_candidates"] = len(extra)
+                return extra or rows
         except (AttributeError, LxmlError, RuntimeError, TypeError, ValueError):
             pass
         return rows

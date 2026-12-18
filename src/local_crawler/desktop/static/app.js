@@ -793,7 +793,9 @@ function discoveryFailure(data) {
   if (relative) reasons.push("출처를 정할 수 없는 상대주소 " + relative + "건을 제외했어요.");
   else if (attempts.some(row => row.outcome === "invalid_response"))
     reasons.push("검색 응답에서 사용할 수 있는 후보를 확인하지 못했어요.");
-  if (attempts.some(row => row.outcome === "ambiguous_empty_or_error"))
+  if (attempts.some(row => row.provider === "ddgs" && row.provider_metadata?.yahoo_temporary_error === true))
+    reasons.push("Yahoo에서 일시적인 검색 오류를 알렸어요.");
+  else if (attempts.some(row => row.outcome === "ambiguous_empty_or_error"))
     reasons.push("검색 서비스가 보낸 빈 결과와 오류를 구별할 수 없어요.");
   if (!reasons.length) reasons.push("검색을 완료하지 못했어요.");
   return reasons.join(" ") + " 이미 알고 있는 공개 주소가 있다면 그 페이지에서 직접 찾아보세요.";

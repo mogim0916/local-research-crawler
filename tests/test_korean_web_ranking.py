@@ -8,6 +8,7 @@ import pytest
 from local_crawler.query_intent import (
     build_query_plan,
     evaluate_document_alignment,
+    matched_query_terms,
     rank_web_candidates,
     select_candidates_for_read,
 )
@@ -105,6 +106,17 @@ def test_a_spaced_identifier_keeps_the_whole_number():
     correct = TITLE.replace("XR 2", "XR2")
     ranked = rank(QUERY.replace("XR2", "XR 2"), [{"title": correct.replace("XR2", "XR20")}, {"title": correct}])
     assert select_candidates_for_read(ranked, 1)[0]["title"] == correct
+
+
+def test_latin_particle_and_inflected_intent_preserve_the_original_and_exact_identifiers():
+    question = "XR-2와 map과 배열의 위치를 고정하려면"
+    plan = build_query_plan(question)
+    assert plan.raw_query == question
+    terms = matched_query_terms("XR-2 map 배열 위치 고정 안내", plan)
+    assert {"xr-2와", "map과", "고정하려면"} <= set(terms)
+    assert not matched_query_terms("XR-20 mapping", plan)
+    assert not matched_query_terms("map", build_query_plan('"map과" 배열'))
+    assert not matched_query_terms("고정", build_query_plan('"고정하려면" 배열'))
 
 
 def test_no_compound_bonus_from_a_generated_title_or_a_quoted_query_fragment():

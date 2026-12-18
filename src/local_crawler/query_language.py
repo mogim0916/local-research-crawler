@@ -17,6 +17,7 @@ _PARTICLES = ("으로부터", "에게서는", "에서는", "에게서", "으로�
               "에서도", "으로도", "에게도", "부터도", "까지도",
               "에서만", "으로만", "에게만", "부터만", "까지만",
               "이란", "라는", "에서", "에게", "으로", "부터", "까지", "처럼", "보다",
+              "에는", "에도", "에만", "에선",
               "들도", "들만", "은", "는", "을", "를", "의", "에")
 _REQUEST = re.compile(r"(?:(?:알려|찾아|보여)(?:줘|주세요|줄래요?|주실래요?)|"
     r"(?:설명|정리|비교|요약)(?:해)?(?:줘|주세요|줄래요?|주실래요?)|"
@@ -30,7 +31,7 @@ _MILLION_TOKEN = re.compile(r"1[ \t]*million|1m|1000000|1,000,000")
 _HANGUL_STEM = re.compile(r"[가-힣]{2,}")
 # Light-verb (하다/되다) endings on a noun of two or more syllables. The noun is
 # an added matching form only; the question's own form always stays first.
-_LIGHT_VERB_ENDINGS = ("합니다", "됩니다", "하지", "하는", "하면", "하여", "해야", "해서", "했던", "했다",
+_LIGHT_VERB_ENDINGS = ("하려면", "되려면", "합니다", "됩니다", "하지", "하는", "하면", "하여", "해야", "해서", "했던", "했다",
                        "되는", "되지", "되어", "한", "할", "된", "될")
 _LATIN_STEM = re.compile(r"[a-z_][a-z0-9_.:-]{1,}")
 _YEAR_SUFFIX = re.compile(r"(\d{3,4})(?:학년도|년도|년)")
@@ -107,7 +108,9 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
             forms.append(stem)
             stripped = True
             break
-    if not stripped and term.endswith(("도", "만")):
+    # A script boundary makes these detachable from identifiers. Applying
+    # the same rule to Hangul names would split 고양이, 카이로 and 사과.
+    if not stripped and term.endswith(("도", "만", "이", "가", "과", "와", "로")):
         stem = term[:-1]
         if _LATIN_STEM.fullmatch(stem):
             forms.append(stem)

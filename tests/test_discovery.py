@@ -188,6 +188,9 @@ async def test_all_categories_keep_korean_query_and_send_the_declared_query_scop
     query = "2027학년도 모집요강·개인정보 정책과 인공지능 기술"
     found = await discovery.search(query, category=category, limit=3)
     domains = [domain for _, domain in CATEGORY_SOURCES[category]]
+    if category in {"government", "university"}:
+        domains.insert(0, "go.kr" if category == "government" else "ac.kr")
+    assert [site["domain"] for site in found["category_sources"]] == domains
     suffix = " (" + " OR ".join(f"site:{domain}" for domain in domains) + ")" if domains else ""
     assert calls == [(query + suffix, 3)]
     assert found["query"] == query

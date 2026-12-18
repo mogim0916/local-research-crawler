@@ -157,3 +157,36 @@ async def test_inconsistent_counts_and_effective_query(case):
     ]:
         with pytest.raises(ValueError):
             audit.score_case(case, data | {"attempts": [attempt | mutation]})
+
+
+@pytest.mark.parametrize("suite", ["v1", "v2"])
+async def test_opt_in_sampler_pins_queries_and_stops_on_refusal(tmp_path, monkeypatch, suite):
+    from unittest.mock import AsyncMock
+
+    cases = audit.load_suite(suite)
+    sleep = AsyncMock()
+    calls = []
+
+    async def fake(self, query, *, limit):
+        assert limit == 5 and self._providers() == ["ddgs"] and self.fetcher is None
+        case = cases[len(calls)]
+        assert query == case["query"]
+        calls.append(query)
+        return await receipt(case, [], "empty" if len(calls) == 1 else "ratelimited")
+
+    class Isolated(WebDiscovery):
+        search = fake
+
+    monkeypatch.setattr(audit, "WebDiscovery", Isolated)
+    monkeypatch.setattr(audit.asyncio, "sleep", sleep)
+    monkeypatch.setenv("SEARXNG_URL", "https://should-not-be-used.example/")
+    monkeypatch.setenv("CRAWLER_OPENAI_WEB_SEARCH", "on")
+    output = tmp_path / "snapshots"
+    await audit.collect(suite, output)
+    sleep.assert_awaited_once_with(4)
+    with pytest.raises(FileExistsError):
+        await audit.collect(suite, output)
+    assert len(calls) == 2
+    report = audit.evaluate(suite, output)
+    assert report["statuses"] == {"no_results": 1, "error": 1, "missing": len(cases) - 2}
+    assert report["with_candidates"] == report["target_hits"] == 0

@@ -31,6 +31,32 @@ def ddgs(monkeypatch, request):
     return constructor
 
 
+@pytest.mark.parametrize(("category", "seed"), [("government", "go.kr"), ("university", "ac.kr")])
+@pytest.mark.parametrize(("query", "language", "use_seed"), [
+    ("학술 자료", None, True), ("Orion", "ko-KR", True), ("자료", "en", False),
+    ('"한국" as a string', None, False), ("Orion", None, False),
+])
+async def test_category_starts_include_korean_namespaces_only_when_requested(
+    ddgs, category, seed, query, language, use_seed
+):
+    from local_crawler.discovery import CATEGORY_SOURCES
+
+    found = await WebDiscovery(None).search(query, category=category, language=language)
+    expected = ([seed] if use_seed else []) + [host for _, host in CATEGORY_SOURCES[category]]
+    sites = " OR ".join(f"site:{host}" for host in expected)
+    assert found["effective_query"] == f"{query} ({sites})"
+    assert [item["domain"] for item in found["category_sources"]] == expected
+    assert ddgs.return_value.text.call_count == 1
+    assert found["results"][0]["url"] == ROW["href"]
+
+
+async def test_english_category_after_korean_request_does_not_inherit_a_korean_seed(ddgs):
+    discovery = WebDiscovery(None)
+    await discovery.search("국내 대학", category="university")
+    found = await discovery.search("records", category="university")
+    assert "site:ac.kr" not in found["effective_query"]
+
+
 @pytest.mark.parametrize(
     "query, language, formulated",
     [

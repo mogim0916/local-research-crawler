@@ -1,19 +1,22 @@
-"""Offline Lite search audit. Run with --suite v1 DIR containing one <id>.json per call.
+"""Score local Lite search snapshots from DIR (one <id>.json per call).
 
 Reports host matches only. The benchmark is pinned, responses are checked for
 consistency but their provenance and the relevance of pages are not verified.
 """
 
 import argparse
+import asyncio
 import hashlib
 import json
 import re
 import stat
 from collections import Counter
+from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from local_crawler.discovery import _PROVIDER_OUTCOMES, normalize_domains
+from local_crawler.discovery import _PROVIDER_OUTCOMES, WebDiscovery, normalize_domains
 from local_crawler.network import normalize_url
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "docs" / "benchmarks"
@@ -65,6 +68,31 @@ def load_suite(suite):
         require(re.fullmatch(r"[A-Za-z0-9_-]+", case["id"]))
         require(case["domains"] and normalize_domains(case["domains"]) == case["domains"])
     return cases
+
+
+async def collect(suite, directory):
+    """Opt-in, one pass of the pinned public queries. No .env, API keys, DB or page fetches."""
+    cases = load_suite(suite)
+    check_directory(directory.parent)
+    directory.mkdir(mode=0o700, exist_ok=False)
+    check_directory(directory)
+    discovery = WebDiscovery(None, profile="lite", ddgs_search="on", searxng_url="", openai_provider=None)
+    try:
+        require(discovery._providers() == ["ddgs"])
+        for index, case in enumerate(cases):
+            if index:
+                await asyncio.sleep(4)
+            started = datetime.now(timezone.utc).isoformat()
+            result = await discovery.search(case["query"], limit=5)
+            snapshot = {"started_utc": started, "ddgs_version": version("ddgs"),
+                        "limit": 5, "result": result}
+            with (directory / (case["id"] + ".json")).open("x", encoding="utf-8") as stream:
+                json.dump(snapshot, stream, ensure_ascii=False, indent=2)
+            if any(row["outcome"] in {"ratelimited", "auth_error", "skipped_open_circuit",
+                                      "quota_exhausted", "http_error"} for row in result["attempts"]):
+                break
+    finally:
+        await discovery.aclose()
 
 
 def candidate_host(value, seen):
@@ -165,10 +193,18 @@ def evaluate(suite, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=HASHES, required=True)
+    parser.add_argument("--live", action="store_true", help=(
+        "Send this suite's fixed public queries to DDGS, saving untrusted search metadata "
+        "in a new local directory. Without this switch no requests are made."
+    ))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
+        if args.live:
+            asyncio.run(collect(args.suite, args.directory))
         report = evaluate(args.suite, args.directory)
+    except FileExistsError:
+        parser.error("--live requires a new output directory.")
     except (ValueError, OSError):
         parser.error("Check the pinned suite and local snapshot directory.")
     print(json.dumps(report, indent=2))

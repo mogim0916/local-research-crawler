@@ -66,6 +66,7 @@ async def test_korean_uses_mobile_cards_with_no_extra_request(offline):
         ("새 소식", "두 번째", TARGET.replace("guide", "news")),
     ]
     assert all(r["metadata_only"] and not r["content_read"] for r in result["results"])
+    assert result["attempts"][0]["provider_metadata"]["yahoo_section_candidates"] == 2
     assert [c for c in offline.calls if c[1] == "search.yahoo.com"] == [
         ("GET", "search.yahoo.com", {"params": {"p": "가상대"}})
     ]
@@ -100,6 +101,26 @@ def test_thumbnail_group_may_contain_next_card_but_does_not_supply_a_result(cont
     widget = f'<div {container}><a href="{LINK}">사진</a>{second}</div>'
     rows = _mobile(Yahoo().extract_tree(page(card(nested=widget))))
     assert [r.title for r in rows] == ["입학 전형 안내", "둘째"][:count]
+
+
+@pytest.mark.parametrize("cause", ["temporary", "plain", "hidden", "echo", "unrelated"])
+async def test_only_an_explicit_temporary_error_heading_is_reported(offline, cause):
+    message = "We had temporary problems searching for web pages. Search again"
+    heading = f'<div class="msg zrp_yst"><h2 class="msg zrpmsg">{message}</h2></div>'
+    offline.text = {
+        "temporary": heading,
+        "plain": "<div>No results</div>",
+        "hidden": f"<aside hidden>{heading}</aside>",
+        "echo": f"<title>{message}</title><p>{message}</p>",
+        "unrelated": heading.replace("zrp_yst", "unrelated"),
+    }[cause] + '<ul><li class="yprops-item"><a href="https://menu.test/">Menu</a></li></ul>'
+    found = await WebDiscovery(None).search("자료 찾기")
+    assert found["results"] == [] and found["status"] == "error"
+    (attempt,) = found["attempts"]
+    assert attempt["outcome"] == "ambiguous_empty_or_error"
+    assert attempt["provider_metadata"].get("yahoo_temporary_error", False) is (cause == "temporary")
+    assert sum(host == "search.yahoo.com" for _, host, _ in offline.calls) == 1
+    assert message not in str(found)
 
 
 async def test_native_results_take_precedence_even_on_a_mixed_page(offline):

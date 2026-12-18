@@ -45,7 +45,7 @@ _SEARCH_TIMEOUT = 12.0
 _DISCOVERY_TIMEOUT = 25.0
 _HEDGE_DELAY = 6.0
 _DISPATCHED = ContextVar("search_request_dispatched", default=False)
-_KOREAN_DDGS = ContextVar("korean_ddgs", default=False)
+_KOREAN_DDGS: ContextVar[dict | None] = ContextVar("korean_ddgs", default=None)
 # DDGS 9.16 shuffles auto and groups Yahoo and DuckDuckGo together.
 # Select a single member of that group alongside independent sources.
 # DDGS still controls engine priorities and execution.
@@ -60,6 +60,10 @@ _DDGS_SLOTS = threading.BoundedSemaphore(2)
 _MAX_RESPONSE = 2 * 1024 * 1024
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
+_KOREAN_CATEGORY_SEEDS = {
+    "government": ("한국 행정·입법·사법기관", "go.kr"),
+    "university": ("한국 대학·대학원", "ac.kr"),
+}
 CATEGORY_SOURCES = {
     "all": (),
     "university": (
@@ -480,6 +484,13 @@ def _korean_terms(query: str) -> bool:
     return bool(_HANGUL.search(_SITE_OPERATOR.sub(" ", query[start:])))
 
 
+def _prefer_korean(language: str | None, raw: str, query: str) -> bool:
+    if language is not None:
+        return isinstance(language, str) and language.lower() in {"ko", "ko-kr"}
+    # Formulation can remove a Korean request wrapper or add a topic hint.
+    return _korean_terms(raw) or (query != raw and _korean_terms(query))
+
+
 def _diversify_hosts(candidates: list[dict]) -> list[dict]:
     """Keep two per host first, then restore deferred rows in provider order."""
     seen = {}
@@ -513,12 +524,7 @@ class _SearchRun:
     filtered: int = 0
 
     def korean_ddgs(self, provider: str, query: str) -> bool:
-        if provider != "ddgs":
-            return False
-        if self.language is not None:
-            return isinstance(self.language, str) and self.language.lower() in {"ko", "ko-kr"}
-        # Formulation can remove a Korean request wrapper or add a topic hint.
-        return _korean_terms(self.raw_query) or _korean_terms(query)
+        return provider == "ddgs" and _prefer_korean(self.language, self.raw_query, query)
 
     def unrestricted_query(self, query: str) -> bool:
         if self.domains or self.category != "all":
@@ -610,8 +616,10 @@ class WebDiscovery:
         from ddgs import DDGS
 
         # Capture the task-local choice before crossing the worker-thread boundary.
+        metadata = _KOREAN_DDGS.get()
+        observed = {}
         options = (
-            {"region": _KOREAN_REGION, "backend": _KOREAN_BACKEND} if _KOREAN_DDGS.get() else {}
+            {"region": _KOREAN_REGION, "backend": _KOREAN_BACKEND} if metadata is not None else {}
         )
 
         # Admission is process-wide and nonblocking. A timed-out/cancelled Python
@@ -623,7 +631,7 @@ class WebDiscovery:
             from ._ddgs_yahoo import yahoo_mobile_layout
 
             client = DDGS(timeout=10)
-            with yahoo_mobile_layout(client if options else None, _MAX_RESPONSE):
+            with yahoo_mobile_layout(client if options else None, _MAX_RESPONSE, observed=observed):
                 rows = client.text(query, max_results=min(limit * 3, 60), **options)
             # Do not turn an empty mapping or string into a successful empty search.
             if isinstance(rows, (dict, str, bytes)):
@@ -644,7 +652,13 @@ class WebDiscovery:
                 future.exception()
 
         pending.add_done_callback(consume)
-        return await asyncio.wait_for(asyncio.shield(pending), timeout=_SEARCH_TIMEOUT)
+        try:
+            return await asyncio.wait_for(asyncio.shield(pending), timeout=_SEARCH_TIMEOUT)
+        finally:
+            # The worker never owns the receipt. A late result cannot change
+            # an already returned failure or the metadata of the next call.
+            if metadata is not None and pending.done() and not pending.cancelled():
+                metadata.update(observed)
 
     async def _search_searxng(self, query: str, limit: int) -> list[dict]:
         if self._http_slots.locked():
@@ -784,7 +798,7 @@ class WebDiscovery:
             return attempt
 
         dispatch_token = _DISPATCHED.set(False)
-        ddgs_token = _KOREAN_DDGS.set(korean_ddgs)
+        ddgs_token = _KOREAN_DDGS.set(attempt.get("provider_metadata") if korean_ddgs else None)
         outcome = "cancelled"
         retry_after = None
         budget = asyncio.timeout(max(0.0, run.deadline - time.monotonic()))
@@ -942,7 +956,11 @@ class WebDiscovery:
         if not isinstance(category, str) or category not in CATEGORY_SOURCES:
             raise ValueError("category must be one of: " + ", ".join(CATEGORY_SOURCES) + ".")
         requested = normalize_domains(domains)
-        presets = [{"name": name, "domain": domain} for name, domain in CATEGORY_SOURCES[category]]
+        sources = CATEGORY_SOURCES[category]
+        if (not requested and category in _KOREAN_CATEGORY_SEEDS
+                and _prefer_korean(language, raw, variants[0])):
+            sources = (_KOREAN_CATEGORY_SEEDS[category], *sources)
+        presets = [{"name": name, "domain": domain} for name, domain in sources]
         suffix = _site_suffix(requested or [entry["domain"] for entry in presets])
         effective_query = variants[0] + suffix
         providers = self._providers()
