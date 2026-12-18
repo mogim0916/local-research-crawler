@@ -76,6 +76,12 @@ python -m local_crawler research-web "국립국어원에서 설명하는 며칠�
 - 표를 읽은 경우 `table_evidence.context`에서 행·열 이름, 단위와 주석도 확인하세요. 연혁 한 행에 여러 날짜가 나오면 해당 사건을 명시한 문장과 날짜를 함께 대조하세요. `weak` 표시는 추가 확인이 필요하다는 뜻입니다.
 - 첫 자료가 불충분하면 `intent_diagnostics.caller_handoff.action_hint`가 같은 사이트의 다른 표를 한 번 읽도록 제안할 수 있습니다. 실제 호출 전까지 그 후보는 미열람 상태입니다. [실제 검색과 읽기 결과](benchmarks/KOREAN_SOURCE_READING.md)에서 첫 호출과 별도 확인의 차이를 볼 수 있습니다.
 
+### 한국어 원문을 그대로 인용할 때
+
+하나의 사실을 지정해 인용을 요청하면 원문의 명시적인 충돌을 검사합니다. 작품의 창작자·역할과 제목, 행사의 요일·시각·장소, 표의 연도·항목·단위·수치와 확정 상태를 함께 봅니다. 분명한 충돌은 `rejected_pages`의 사유와 `intent_diagnostics.caller_handoff.reasons`에서 확인할 수 있습니다. 예컨대 `table_value_mismatch`는 지목한 행에 다른 수치가 있다는 뜻입니다. 이때도 읽은 페이지의 정보는 남습니다.
+
+자연스러운 표현이 조금 바뀌어도 반대 내용이 `weak` 구간에 남을 수 있습니다. `status=ok`만으로 인용하지 마세요. `caller_handoff.evidence_counts`에 약한 구간만 있으면 원문에서 해당 인물이 실제로 맡은 역할, 행사 시각, 수치의 행과 단위를 직접 확인하세요. 게시판의 질문과 답변도 작성자를 구별해야 합니다. 확인하기 어려우면 무엇이 부족한지 밝히세요. [처음 보는 문항에서의 결과](benchmarks/CRAWLER_RELIABILITY.md)를 함께 참고하세요.
+
 ## 공급자와 데이터 전송
 
 | 경로 | 활성 조건과 전송 범위 |
