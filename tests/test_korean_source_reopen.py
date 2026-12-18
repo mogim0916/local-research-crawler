@@ -90,11 +90,12 @@ async def test_cached_record_keeps_its_title_when_the_question_changes(tmp_path,
             assert page.pop("source_unit")["record_title"] == "구름결 2"
             service.archive.save_capture(page, fetched_at=datetime.fromisoformat(page["fetched_at"]).timestamp())
     async with offline(tmp_path, fetcher) as service:
-        result = await service.research_web(WORK_QUERY, urls=[URL])
-        assert result["pages"][0]["intent_alignment"]["reason"] == "record_title_mismatch"
-        assert not result["sections"] and not result["unverified_excerpts"]
+        for title in ("구름결", "‘구름결’", "「구름결」"):
+            result = await service.research_web(WORK_QUERY.replace("구름결", title), urls=[URL])
+            assert result["pages"][0]["intent_alignment"]["reason"] == "record_title_mismatch"
+            assert not result["sections"] and not result["unverified_excerpts"]
+            assert result["pages"][0]["status"] == "cached"
         assert len(fetcher.calls) == 1
-        assert result["pages"][0]["status"] == "cached"
         assert service.read_archive(**section["read_archive_hint"])["markdown"].startswith(section["text"])
 
 

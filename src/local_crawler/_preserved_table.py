@@ -7,8 +7,8 @@ from unicodedata import normalize
 
 from lxml import etree
 
-from ._korean_institution import _CAUTION, _SOURCE
-from ._table_focus import _UNIT_NAMES, mentions_label
+from ._korean_institution import _CAUTION, _SOURCE, conflicting_publisher
+from ._table_focus import _UNIT_NAMES, mentions_label, table_context_text
 from ._table_source import (
     MAX_TABLE_MARKDOWN_CHARS, TableVisibility, _MarkupLimit, _TableMarkup, source_tables,
 )
@@ -31,8 +31,9 @@ _FIELD = re.compile(r"([가-힣 ]{2,80})" + _HEADER_UNIT.pattern)
 _ENDING = r"(?:인지|인가요|인가|이야|야|입니까|이죠|죠|이에요|예요)?"
 # A near miss still needs to withhold the entire fence. Only the exact,
 # case-sensitive question and source header below can identify a cell.
-MEASUREMENT_CUE = re.compile(rf"며칠|몇\s*(?:일|년|(?:{_TOKEN}|도){_ENDING}(?!\w))", re.I)
-_QUESTION = re.compile(
+_WITHHOLD = "|".join(map(re.escape, sorted(set(_UNIT_NAMES) - set(_UNITS))))
+MEASUREMENT_CUE = re.compile(rf"며칠|몇\s*(?:일|년|(?:{_TOKEN}|{_WITHHOLD}|%|도){_ENDING}(?!\w))", re.I)
+MEASUREMENT_QUESTION = re.compile(
     rf"([가-힣 ]{{4,100}}) (?:며칠|몇 ?({_TOKEN})){_ENDING}"
     r"(?: (?:찾아줘|알려줘|알려주세요|찾아주세요))?[.?!？]?"
 )
@@ -132,7 +133,7 @@ def preserved_table_ranges(page, response):
 def _measurement_subject(plan, introduction):
     """Keep a publisher qualifier out of both axes, never add it to the quote."""
     query = " ".join(normalize("NFC", plan.raw_query).split())
-    match = _QUESTION.fullmatch(query)
+    match = MEASUREMENT_QUESTION.fullmatch(query)
     if not match or _CAUTION.search(query):
         return None
     words = match[1].split()
@@ -142,7 +143,7 @@ def _measurement_subject(plan, introduction):
             return None
         words = words[2:]
     if len(words) >= 2:
-        return words[0], "".join(words[1:]), _UNITS[match[2] or "일"]
+        return words[0], "".join(words[1:]), _UNITS[match[2] or "일"], source[1] if source else None
     return None
 
 
@@ -187,7 +188,7 @@ def measurement_intersection(text, spans, plan, expired):
     subject = _measurement_subject(plan, text[:spans[0][0]])
     if not subject:
         return None
-    entity, field, unit = subject
+    entity, field, unit, publisher = subject
     bounds = [(left + len(_OPEN), right - len(_CLOSE)) for left, right in spans]
     masks = [part for (left, right), (a, b) in zip(spans, bounds, strict=True)
              for part in ((left, a), (b, right))]
@@ -224,23 +225,20 @@ def measurement_intersection(text, spans, plan, expired):
         pair = _intersection(table, *headers, text)
         if pair is None:
             return None
-        found = (visible, table, *pair)
+        found = (visible, table, *pair, publisher)
     return found
 
 
-def unresolved_condition(text, table, headers, note, heading_path):
+def unresolved_condition(text, table, headers, note, heading_path, publisher):
     """Do not detach a number from a denial, competing unit or unresolved note."""
-    start, end = table.span
-    before = text[max(0, start - 1000):start].rpartition("</table>")[2].rstrip().splitlines()[-2:]
-    after = note[0][1] if note else end
-    following = text[after:after + 1000].lstrip().partition("\n\n")[0].partition("<table")[0]
-    context = "\n".join((*heading_path, *before, table.caption.text if table.caption else "", following))
-    if _QUALIFIER.search(context) or _UNIT_DECLARATION.search(context):
+    context = table_context_text(text, table, heading_path, note=note)
+    if (_QUALIFIER.search(context) or _UNIT_DECLARATION.search(context)
+            or conflicting_publisher(context, publisher)):
         return True
     if note:
         labels = {h.cell for h in headers}
         body = text[slice(*note[0])]
-        if _UNIT_DECLARATION.search(body):
+        if _UNIT_DECLARATION.search(body) or conflicting_publisher(body, publisher):
             return True
         return any(c.header and c not in labels and mentions_label(body, c.text.partition("(")[0])
                    for row in table.rows for c in row.cells)

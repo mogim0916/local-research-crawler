@@ -13,6 +13,7 @@ _SOURCE = re.compile(
     r"([가-힣]{2,18}(?:박물관|미술관|과학관|기념관|기록관|도서관|연구소|연구원|백과사전)"
     r"|국립[가-힣]{2,14}원)(?:에서는|에서|에|의|이|가|은|는)?"
 )
+_PUBLIC_BODY = re.compile(r"([가-힣]{2,20}(?:재단|공단|공사))(?:에서는|에서|에|의|이|가|은|는)?")
 _CAUTION = re.compile(
     r"아니|아닌|아님|아닙|않|없(?:음|습니다|다|어)|안\s*(?:함|됨)|비공개|미(?:제공|발표|공개|등록|확인)"
     r"|제외|말고|빼고|대신|비교|차이|대조|구별|달리|다른|관련\s*사이트|목록|모음|링크|바로가기|↗|→|://"
@@ -36,6 +37,17 @@ class WordQuestion(NamedTuple):
     word: str
     field: str
     institution: str | None
+
+
+def conflicting_publisher(text, expected):
+    """Nearby attribution can contradict a page title. It cannot certify the publisher."""
+    if not expected:
+        return False
+    for word in re.findall("[가-힣]+", unicodedata.normalize("NFC", text)):
+        source = _SOURCE.match(word) or _PUBLIC_BODY.fullmatch(word)
+        if source and source[1] != expected:
+            return True
+    return False
 
 
 def parse_word_question(query):
@@ -122,20 +134,31 @@ def _named_article(labels, name, terms, subjects, words, snippet):
     return False
 
 
+_WORK_DELIMITERS = {left: right for left, right in ("〈〉", "《》", "「」", "『』", "‘’", "“”", '""', "''")}
+_WORK_PARTICLE = r"(?:에는|에서는?|[에이가을를은는의])"
+_WORK_END = r"(?: |[.?!？]?$)"
+
+
 def _work_request(name, words):
     if (not name.endswith(("미술관", "박물관")) or len(words) < 3 or words[1] != "작품"
             or not re.fullmatch("[가-힣]{3,6}", words[0])):
         return None
     # A case particle or quotation marks delimit the requested work. Leave
     # ambiguous multiword names and generic requests to ordinary relevance.
-    match = re.match(
-        r"(?:〈([^〈〉]{1,120})〉|《([^《》]{1,120})》|([가-힣]{3,40}?)(?=에는|에서|[에이가을를은는의]))"
-        r"(?:에는|에서|[에이가을를은는의])?(?: |[.?!？]?$)", " ".join(words[2:]),
-    )
-    if not match:
+    text = " ".join(words[2:])
+    if close := _WORK_DELIMITERS.get(text[0]):
+        stop = text.find(close, 1)
+        if (2 <= stop <= 121 and text[0] not in text[1:stop]
+                and re.match(_WORK_PARTICLE + "?" + _WORK_END, text[stop + 1:])):
+            return text[1:stop]
         return None
-    work = next(part for part in match.groups() if part)
-    if match[3] and (work in _GENERIC or work in {"소장품", "전시회", "설명문", "작품명", "재료명"}):
+    # Split the complete particle before imposing a minimum name length.
+    # Otherwise a generic request such as 제작에는 turns into a work named 제작에.
+    match = re.match(r"([가-힣]{1,40}?)" + _WORK_PARTICLE + _WORK_END, text)
+    if not match or len(match[1]) < 3:
+        return None
+    work = match[1]
+    if work in _GENERIC or work in {"소장품", "전시회", "설명문", "작품명", "재료명"}:
         return None
     return work
 

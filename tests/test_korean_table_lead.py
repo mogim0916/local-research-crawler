@@ -56,6 +56,9 @@ async def test_hint_changes_only_the_next_step_and_requires_an_explicit_second_c
 
 @pytest.mark.parametrize("query, options", [
     (QUERY.replace("며칠인지", "어떤지"), {}),
+    (QUERY.replace("며칠인지", "몇 개월인지"), {}),
+    (QUERY.replace("며칠인지", "몇 명인지"), {}),
+    (QUERY.replace("며칠인지", "몇 퍼센트인지"), {}),
     (QUERY.replace("해솔연구원 자료에서 ", ""), {}),
     (QUERY.replace("해솔연구원", "별빛연구원"), {}),
     (QUERY.replace("북부의", "북부의 평균"), {}),

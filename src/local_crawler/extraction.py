@@ -2851,6 +2851,54 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
     return replacements, math_count, code_count, warnings
 
 
+def _density_row_table(source, markdown, render):
+    """Restore only a complete, uniquely located projection of one public row-labelled table."""
+    if source.tag not in {"article", "main"} or "\n|" not in markdown:
+        return markdown, False
+    candidates = source.xpath(
+        './/table[caption and tbody/tr/th[@scope="row"] and not(thead or tfoot)]'
+    )
+    tables = [table for table in candidates if _notice_table(table)]
+    if len(tables) != 1:
+        return markdown, False
+    table = tables[0]
+    rows = table.xpath(_RECOVERY_TABLE_ROWS)
+    menus = {"menu", "nav", "navigation"}
+    if (len(rows) > markdown.count("\n| ") or not _record_visible(table)
+            or menus & _body_identity_tokens(table)
+            or any(part.tag not in {"html", "body", "article", "main", "section", "div"}
+                   or menus & _body_identity_tokens(part) for part in table.iterancestors())
+            or table.xpath(".//*[@rowspan or @colspan or @headers]")
+            or not all(len(row) == 2 and row[0].tag == "th" and row[0].get("scope") == "row"
+                       and row[1].tag == "td" and _text(row[0]) and _text(row[1]) for row in rows)):
+        return markdown, False
+    # Check the original DOM, before controls and hidden fragments are pruned.
+    allowed = {"caption", "colgroup", "col", "tbody", "tr", "th", "td", "div", "p", "br",
+               "span", "b", "strong", "em", "i"}
+    for node in table.iterdescendants():
+        if node.tag not in allowed:
+            return markdown, False
+        if (set(node.attrib) - {"scope", "width"}
+                and (menus & _body_identity_tokens(node) or not _record_visible(node))):
+            return markdown, False
+
+    # Replacing a long table with a placeholder can change which surrounding
+    # prose survives density selection. Match the renderer's own output as a
+    # whole block instead, without parsing or rebuilding its cells from pipes.
+    original = lxml_html.tostring(table, encoding="unicode", with_tail=False)
+    if "LOCALCRAWLERPROTECTED" in original:
+        return markdown, False
+    projected = render(original)
+    if (not projected.startswith("| ") or projected.count("\n| ") != len(rows)
+            or markdown.count(projected) != 1):
+        return markdown, False
+    before, _, after = markdown.partition(projected)
+    if ((before and not before.endswith("\n\n"))
+            or (after.strip() and not after.lstrip(" \t").startswith("\n\n"))):
+        return markdown, False
+    return before + _recovered_html(copy.deepcopy(table)) + after, True
+
+
 def _protect_density_disclosures(content, replacements, url):
     from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -3609,6 +3657,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             else:
                 _drop(image)
     serialized = lxml_html.tostring(content, encoding="unicode", with_tail=not authored_body)
+    row_table_preserved = False
     if authored_body:
         from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -3621,11 +3670,18 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     elif adapter == "generic":
         # Trafilatura's document pipeline needs body/html wrappers; passing a
         # bare <main> can silently discard its entire contents.
-        article_html = "<html><body>" + serialized + "</body></html>"
-        markdown = trafilatura.extract(article_html, url=url, output_format="markdown",
+        def render(fragment):
+            article_html = "<html><body>" + fragment + "</body></html>"
+            return trafilatura.extract(article_html, url=url, output_format="markdown",
                                        include_links=True, include_tables=True,
                                        include_images=bool(uvu_figures),
                                        include_comments=False) or ""
+
+        markdown = render(serialized)
+        if pruned is None and not (scholarly_landing or research_square_adapter):
+            markdown, row_table_preserved = _density_row_table(resource_root, markdown, render)
+            if row_table_preserved:
+                warnings.append("표의 행 이름과 셀의 문단 구조를 HTML로 보존했습니다. 시각적 배열은 검토하지 않았습니다.")
         engine = "trafilatura"
     else:
         from ._html_markdown import _SourceMarkdownConverter, _SpringerMarkdownConverter
@@ -3693,6 +3749,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     if image_count > MAX_IMAGES:
         warnings.append(f"그림 정보는 전체 {image_count}개 중 {MAX_IMAGES}개까지 반환합니다.")
     preserved_tables = sum(kind == "table" for _, kind in replacements.values())
+    preserved_tables += int(row_table_preserved)
     preserved_math_pre = sum(kind == "math_pre" for _, kind in replacements.values())
     inline_code_spans = sum(kind == "inline_code" for _, kind in replacements.values())
     complex_tables = sum(kind == "table" and bool(re.search(r"\s(?:rowspan|colspan)=", value))

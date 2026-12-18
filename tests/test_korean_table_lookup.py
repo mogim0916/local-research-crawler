@@ -206,6 +206,28 @@ async def test_ambiguous_or_unavailable_measurement_stays_withheld(table):
     assert not any(s.get("table_evidence") or "<td" in s["text"] for s in sections)
 
 
+@pytest.mark.parametrize("unit", ["개월", "년", "개", "명", "건", "퍼센트", "%", "원"])
+async def test_unsupported_quantities_cannot_expose_the_fenced_values(unit):
+    _, sections = await read(query=QUERY.replace("며칠", "몇 " + unit), chars=3500)
+    assert not any(s.get("table_evidence") or "<td" in s["text"] for s in sections)
+
+
+@pytest.mark.parametrize("changes", [
+    {"table": TABLE.replace("북부", "동부"), "after": "<p>별빛연구원</p>" + TABLE},
+    {"table": TABLE.replace("숙성 참고값", "별빛연구원의 숙성 참고값")},
+    {"intro": INTRO + "<p>북부 자료는 예시입니다.</p><p>조사 결과</p>"},
+    {"after": "<p>출처 - 별빛연구원</p>"},
+])
+async def test_another_publisher_or_nearby_qualification_blocks_the_cell(changes):
+    _, sections = await read(**changes)
+    assert not any(s.get("table_evidence") or "<td" in s["text"] for s in sections)
+
+
+async def test_matching_local_publisher_can_identify_a_later_table():
+    _, sections = await read(TABLE.replace("북부", "동부"), after=INTRO + TABLE)
+    assert [s["text"] for s in sections if s.get("table_evidence")] == ["<td>7.20</td>"]
+
+
 @pytest.mark.parametrize("changes", [
     {"query": QUERY.replace("해솔연구원", "별빛연구원")},
     {"query": QUERY.replace("숙성", "평균 숙성")},

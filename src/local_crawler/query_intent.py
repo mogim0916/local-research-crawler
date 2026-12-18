@@ -7,6 +7,7 @@ mentions are local lexical heuristics, not a linguistic safety guarantee.
 from dataclasses import dataclass, field
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from datetime import date
 from functools import cached_property, lru_cache
 import copy
 from itertools import islice
@@ -18,7 +19,8 @@ from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
 from ._korean_institution import (
-    mentions_word, named_source_index, parse_word_question, record_title_mismatch, word_source_title,
+    conflicting_publisher, mentions_word, named_source_index, parse_word_question, record_title_mismatch,
+    word_source_title,
 )
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
@@ -908,6 +910,64 @@ _WEEKDAY_ROW = re.compile(
 )
 _SCHEDULE_CLOSED = re.compile(r"제외|말고|빼고|휴관|휴무|중단|취소|불가|미운영|미개방|휴점|닫음")
 _SCHEDULE_HOLD = re.compile(_SCHEDULE_CLOSED.pattern + r"""|[|\x00"'“”‘’《》『』「」]""")
+
+
+_ORDINAL_QUESTION = re.compile(
+    r"(?P<source>[가-힣]{3,32}) (?P<field>[가-힣]{2,12}?)(?:[을를] (?:살펴)?보면|에 따르면|에서) "
+    r"(?P<term>(?P<number>제[1-9][0-9]{0,2})(?P<name>[가-힣]{2,24})[은는]) "
+    r"언제 (?:[가-힣]{1,10}[을를] )?[가-힣]{1,16}(?:나요|습니까|어요|죠|나|니|는가)[?？]?"
+)
+_HISTORY_HOLD = re.compile(
+    r"단위|미정|보류|예정|정정|무산|철거|폐[관쇄장업]|닫|중지|연기|가정|예시|[※†‡]"
+    r"|[0-9]{4}년?\s*[-~∼～–—]\s*[0-9]{2,4}"
+)
+_HISTORY_DATE = re.compile(r"([0-9]{4})\. ?([0-9]{1,2})\. ?([0-9]{1,2})\.? (.{1,120})")
+
+
+def ordinal_history_question(plan, title):
+    """A named source and a single ordinal subject, never a general particle alias."""
+    if (plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.entity_type != "any" or plan.scope_request.kinds or plan.scope_request.conflicts):
+        return None
+    question = _ORDINAL_QUESTION.fullmatch(" ".join(_normalized(plan.raw_query).split()))
+    if (question and question["term"] in plan.core_terms and question["source"] == _normalized(title)
+            and not plan.navigation_requested and not _comparison_query(plan)):
+        return question
+
+
+def ordinal_history_term(question, value, context):
+    """Read repeated dated entries in one visible cell without inferring which date answers 'when'."""
+    if conflicting_publisher(context, question["source"]):
+        return None
+    value = _normalized(value)
+    text = "\n".join((question[0], value, _normalized(context)))
+    if any(pattern.search(text) for pattern in (
+            _PREDICATE_HOLD, _UNCONFIRMED_LABEL, _COMPARISON_RE, _YEAR_RANGE_OR_EXCLUSION,
+            _SCHEDULE_HOLD, _HISTORY_HOLD)):
+        return None
+    event = re.compile(rf"(?:([가-힣]{{2,32}}) )?{question['number']} ?{question['name']} "
+                       r"([가-힣]{2,24}(?: [가-힣]{1,24}){0,5})")
+    dates, actions = set(), set()
+    for line in filter(None, value.splitlines()):
+        entry = _HISTORY_DATE.fullmatch(line)
+        if not entry:
+            return None
+        try:
+            day = date(int(entry[1]), int(entry[2]), int(entry[3]))
+        except ValueError:
+            return None
+        # Keep an unrelated preliminary milestone in the original row, but
+        # never join a date to another line, ordinal, identifier or unit.
+        if re.fullmatch(r"[가-힣 ]+(?:\([0-9]{1,2}[가-힣]{1,4}\)[가-힣 ]+)?", entry[4]):
+            continue
+        hit = event.fullmatch(entry[4])
+        if (not hit or hit[1] and not question["source"].startswith(hit[1])
+                or re.search(r"(?<!\w)(?:미|안 |못 |계획)", hit[2]) or hit[2] in actions):
+            return None
+        dates.add(day)
+        actions.add(hit[2])
+    if len(dates) >= 2:
+        return question["term"]
 
 
 def weekday_schedule_term(view, plan, matched):

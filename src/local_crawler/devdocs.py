@@ -47,11 +47,14 @@ from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requ
 from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
-from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
+from ._table_focus import (
+    TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement, table_context_text,
+)
 from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
                            inline_api_evidence, requested_section_scope, weekday_schedule_term,
+                           ordinal_history_question, ordinal_history_term,
                            scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
                            _comparison_query, _visible_markdown, _QUOTED_PROSE,
                            _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL)
@@ -360,6 +363,7 @@ class _ScopedSection(Section):
 @dataclass(frozen=True)
 class _TableSection(_ScopedSection):
     table_evidence: dict
+    history_term: str | None = None
 
 
 def _protected_blocks(text: str):
@@ -1223,7 +1227,7 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
     result = measurement_intersection(markdown, spans, plan, expired)
     if not result:
         return unavailable
-    visible, table, slot, headers = result
+    visible, table, slot, headers, publisher = result
     start, end = slot.cell.span
     parent = next((s for s in indexed if s.start <= table.span[0] < table.span[1] <= s.end), None)
     if not parent or end - start > maximum:
@@ -1235,7 +1239,7 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
             return unavailable
         managed.add(note[0])
     headings = (page.get("title") or "", *parent.heading_path)
-    if unresolved_condition(visible, table, headers, note, headings):
+    if unresolved_condition(visible, table, headers, note, headings, publisher):
         return unavailable
     context = _table_context(table, slot.row, slot.cell.span, (), headers, (), markdown,
                              heading, maximum - (end - start), note, {})
@@ -1272,6 +1276,18 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
     tables = source_tables(markdown, _literal_parser(), _PROTECTED_TEX) if _HTML_TABLE.search(markdown) else ()
     if tables is None:
         return (), {(0, len(markdown))}, (0, "table_row_context_unavailable")
+    history = (ordinal_history_question(plan, str(page.get("title") or ""))
+               if tables and not requested and page.get("content_kind") != "collection_record" else None)
+    history_rows, history_tables = set(), set()
+    if history:
+        field = re.compile(rf"(?:주요 ?)?{history['field']}")
+        for table in tables:
+            if table.caption and history["field"] in unicodedata.normalize("NFC", table.caption.text):
+                history_tables.add(table.span)
+            for row in table.rows:
+                if any(c.header and field.fullmatch(unicodedata.normalize("NFC", c.text)) for c in row.cells):
+                    history_rows.add(row.span)
+                    history_tables.add(table.span)
     if (not tables and page.get("quality", {}).get("complex_tables")
             and MEASUREMENT_CUE.search(unicodedata.normalize("NFC", plan.raw_query))):
         if page.get("preserved_table_ranges") and page.get("representation") == "html-extracted":
@@ -1351,6 +1367,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         if lead and re.search(r"[\[\]<>|\x60]|https?://", lead):
             lead = "\x00"
         focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "")
+        # Only an authored HTML row with its own label and a single value
+        # can support this reading. Do not fall back to all sibling fields.
+        history_table = table.span in history_tables
         if focus.active:
             note = focus.resolve_note(layout, note)
         if version and "version" in requested and "version" not in base:
@@ -1387,6 +1406,22 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 # by one column does not authorize quoting its neighbors.
                 needs_topic = bool(requested and topic_terms and not row_hits.intersection(topic_terms))
                 focused = focus.isolate(row_hits, len(units) > 1)
+                history_term = None
+                if history_table:
+                    if (len(history_rows) != 1 or row.span not in history_rows or not row_hits
+                            or owners or len(actual) != 2 or len(units) != 1 or len(headers) != 1
+                            or actual[0] not in headers or actual[0].cell.scope != "row"
+                            or not actual[0].cell.plain_span or table.quoted or table.withheld
+                            or not table.caption or not table.caption.quote_span or table.span in notes or unit_line
+                            or any(s.cell.colspan != 1 or s.cell.rowspan != 1 for s in actual)
+                            or not focus.matches_field(actual[1], headers, ())
+                            or re.search(r"<(?!/?(?:tr|th|td|div|p|br)\b)", markdown[slice(*row.span)], re.I)):
+                        continue
+                    context = table_context_text(markdown, table, section.heading_path, section_start=section.start)
+                    history_term = ordinal_history_term(history, actual[1].cell.text, context)
+                    if not history_term:
+                        continue
+                    focused = False
                 if bare_number_row(actual, headers, topic_terms.intersection(row_hits)):
                     continue
                 if requested and (needs_topic or required) and _competing_headers(headers, requested):
@@ -1421,7 +1456,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                     evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
                     weight = sum(_required_evidence(row_view, term, plan) for term in required)
                     candidates.append(_TableSection(*row.span, section.heading_path, row_view.positive,
-                        0, 1, evidence, table.span, 2.5 * weight, context))
+                        0, 1, evidence, table.span, AUXILIARY_WEIGHT if history_term else 2.5 * weight,
+                        context, history_term))
                     continue
 
                 # A row containing independently scoped values cannot serve as a
@@ -1520,8 +1556,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if found or focused:
                     continue
             unavailable = unavailable or hint
-        if (not requested and not incomplete and len(candidates) == first_candidate and not table.withheld
-                and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
+        if (not requested and not history_table and not incomplete and len(candidates) == first_candidate
+                and not table.withheld and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
             # No cell could be bound on its own, e.g. the subject is named only
             # by the document heading. Without a requested scope to enforce,
             # keep a labeled table whole in its section instead of masking it
@@ -2762,7 +2798,8 @@ class DevDocs:
                          + min(3.0, document_context[page["url"]]["score"] * .25))
                 if isinstance(section, _ScopedSection):
                     score += .5 * len({item["kind"] for item in section.scope}) + section.local_value
-                scored.append((score, page, section, matched, excluded, alignment["level"]))
+                level = "weak" if isinstance(section, _TableSection) and section.history_term else alignment["level"]
+                scored.append((score, page, section, matched, excluded, level))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
                 scored.append((base_score, page, section, matched, excluded, "medium"))
@@ -2966,6 +3003,10 @@ class DevDocs:
                                  if terms.intersection(match.term.parts)}))
             local_index = section.index_text if scoped_excerpt else _indexed_text(markdown, start, end, ranges)
             local_terms = terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0])
+            if table_row and section.history_term:
+                kinds.append("korean_ordinal_history")
+                local_terms.add(section.history_term)
+                excerpt_alignment["level"] = "weak"
             if day := excerpt_alignment.get("weekday_list"):
                 kinds.append("korean_weekday_list")
                 local_terms.add(day)

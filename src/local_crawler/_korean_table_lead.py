@@ -9,10 +9,8 @@ from ._query_scope import scope_labels
 from .query_formulation import _KOREAN_REQUEST, _QUOTES
 
 
-_MEASUREMENT = re.compile(
-    r"([가-힣]+) 자료에서 ([가-힣]{2,20})의 ([가-힣]{2,20}) ([가-힣]{2,20})[은는이가] "
-    r"(?:며칠|몇 ?(?:초|분|시간|일|개월|년|개|명|미터|킬로미터|그램|킬로그램|퍼센트))"
-    r"(?:인지|인가요?|이야|입니까|이죠|이에요)?[?？.]?"
+_MEASUREMENT_PREFIX = re.compile(
+    r"([가-힣]+) 자료에서 ([가-힣]{2,20})의 ([가-힣]{2,20}) ([가-힣]{2,20})[은는이가]"
 )
 
 
@@ -49,7 +47,10 @@ def _weak_measurement(result):
             or attempts[0].get("effective_query") != query):
         return None
     query = normalize("NFC", query)
-    request = _MEASUREMENT.fullmatch(query)
+    from ._preserved_table import MEASUREMENT_QUESTION
+
+    measurement = MEASUREMENT_QUESTION.fullmatch(query)
+    request = measurement and _MEASUREMENT_PREFIX.fullmatch(measurement[1])
     if (not request or not _SOURCE.fullmatch(request[1]) or _CAUTION.search(query)
             or any(scope_labels(query)) or any(_SOURCE.match(w) for w in request.groups()[1:])):
         return None

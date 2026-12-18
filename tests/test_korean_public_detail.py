@@ -167,7 +167,10 @@ WORK_QUERY = "해담미술관의 이아름 작품 구름결에는 유리 조각�
 
 
 @pytest.mark.parametrize("other", ["별빛들", "구름결 2", "구름결 연작"])
-@pytest.mark.parametrize("requested", ["구름결에는", "〈구름결〉에는"])
+@pytest.mark.parametrize("requested", [
+    "구름결에는", "〈구름결〉에는", "《구름결》에는", "「구름결」에는", "『구름결』에는",
+    "‘구름결’에는", "“구름결”에는", "'구름결'에는", '"구름결"에는',
+])
 def test_a_record_for_another_work_does_not_support_the_requested_one(other, requested):
     raw = document().decode().replace("해담전시관", "해담미술관").replace("구름결", other)
     # An incidental mention of the requested item cannot change the record title.
@@ -180,7 +183,10 @@ def test_a_record_for_another_work_does_not_support_the_requested_one(other, req
 
 @pytest.mark.parametrize("query", [
     WORK_QUERY, WORK_QUERY.replace("구름결에는", "〈구름결〉에는"),
-    WORK_QUERY.replace("구름결에는", "소개에서"), "해담미술관의 이아름 작품 별빛들과 구름결 비교",
+    WORK_QUERY.replace("구름결에는", "소개에서"), WORK_QUERY.replace("구름결", "제작"),
+    WORK_QUERY.replace("구름결", "소개"), WORK_QUERY.replace("구름결", "표현"),
+    WORK_QUERY.replace("구름결에는", "설명에서는"), WORK_QUERY.replace("구름결", "‘구름결’"),
+    "해담미술관의 이아름 작품 별빛들과 구름결 비교",
 ])
 def test_only_an_explicit_title_conflict_can_withhold_a_record(query):
     page = extract_html_page(document().replace("해담전시관".encode(), "해담미술관".encode()), URL)
