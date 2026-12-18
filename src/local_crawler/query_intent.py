@@ -18,12 +18,13 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
-from ._korean_activity import activity_conflict
+from ._korean_activity import activity_conflict, marked_notices
+from ._korean_claim import marked_quote_conflict
 from ._korean_institution import (
-    conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
+    _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
-from ._korean_work_credit import WorkEvidence, work_evidence
+from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
 from ._korean_year_table import year_table_conflict
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
@@ -2121,7 +2122,7 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
 
 # A positive lexical or semantic match must not overrule an explicit conflict.
 QUOTATION_CONFLICTS = frozenset({
-    "record_title_mismatch", "record_artist_mismatch",
+    "record_title_mismatch", "record_artist_mismatch", "quotation_attribute_mismatch",
     "activity_weekday_mismatch", "activity_topic_mismatch",
     "table_status_mismatch", "table_unit_mismatch", "table_row_mismatch", "table_value_mismatch",
 })
@@ -2133,7 +2134,11 @@ def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_po
     if markdown and (reason := year_table_conflict(query, body, tables=tables)):
         return reason
     if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
-        return activity_conflict(query, body)
+        if reason := activity_conflict(query, body):
+            return reason
+        if (not tables and not plan.must_include and not plan.exclude_terms and _WORK_MARK.search(query)
+                and len(body) <= 64_000 and not _MARKUP.search(_HEADING_LINE_RE.sub("", body))):
+            return marked_quote_conflict(query, body, marked_credits, marked_notices)
     return None
 
 

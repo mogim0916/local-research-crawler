@@ -17,9 +17,12 @@ _MULTIPLE = re.compile(
 _COMPARISON = re.compile(r"비교|대조")
 _UNCERTAIN = re.compile(
     r"정정|수정|변경|취소|연기|중단|휴[관무점장]|제외|예외|미정|미확정|추후|오류|오타|틀린|틀렸|잘못|불일치|무효|예시"
-    r"|[0-9] *(?:년|월|일)|[0-9]{1,4}[./-][0-9]|이번 *주|다음 *주|지난 *주"
+    r"|철회|폐기|반박|반증|허위|거짓|사실과 *다|[0-9] *(?:년|월|일)|[0-9]{1,4}[./-][0-9]|다음 *주|지난 *주"
 )
-_REFERENCE = re.compile(r"(?:이|그|위|앞|기존|해당) *(?:내용|설명|공지|안내|문구|정보|일정)")
+_THIS_WEEK = re.compile(r"이번 *주")
+_REFERENCE = re.compile(r"(?:이|그|위|앞|기존|해당) *(?:내용|설명|공지|안내|문구|정보|일정|주장|문장|구절)")
+_EARLIER = re.compile(r"(?:이전|종전|당초|예전|기존) *(?:시각|시간|일정|안내|공지)")
+_ALTERNATE = re.compile(r"^(?:지금|현재|이제|실제|(?:첫|두|다른|추가|[0-9]+) *회)")
 _CLOCK = re.compile(
     r"(?<!\w)(?:(?:오[전후]|저녁|아침|밤|낮) *)?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열[한두]?)"
     r" *시(?: *(?:반|[0-5]?[0-9]분))?(?=에|부터|까지|입|이|[ .。!]|$)|"
@@ -29,7 +32,7 @@ _CLOCK = re.compile(
 _TIME_FIELD = r"(?:(?:시작|운영|종료|진행|이용|관람|개장|개관) *)?시(?:간표?|각)"
 _TIME = re.compile(_TIME_FIELD + r"|몇 *시(?!간)")
 _WHEN = re.compile(_TIME.pattern + r"|언제")
-_WEEKDAY = re.compile(r"(?<!\S)(?:매주 *)?([월화수목금토일]요일)(?:에는?|마다|은|의)?(?= |$)")
+_WEEKDAY = re.compile(r"(?<!\S)(?:매주 *)?([월화수목금토일]요일)(?:에?만|에는?|마다|은|의)?(?= |$)")
 _SCHEDULE = re.compile(r"요일|[0-9] *[:시]|오[전후]|시각|시간|" + _CLOCK.pattern)
 _DAY_GROUP = re.compile(r"평일|주중|주말|공휴일|매일|다른 *날|[월화수목금토일] *[,·ㆍ/~∼～–—-]|\([월화수목금토일]\)")
 _CLOSED = re.compile(
@@ -50,12 +53,15 @@ _PLACE = re.compile(r"(?:(?:집결|집합|모임|모이는|만나는) *(?:장소
 _MEET = re.compile(r"어디(?:에서|서|에)? (?:모이|만나|집결|집합)")
 _SUPPLIES = re.compile(r"(?:(?:필요한|챙길|가져갈|지참할|개인) )?(?:준비물|지참물|준비 *물품)")
 _FACILITY = re.compile(r"([가-힣]{2,20}(?:관|교육원|문화원|센터|학교))(?:에서는|에서|에|의|이|가|은|는)?")
-_NOTICE_LEAD = re.compile(r"^(?:공지문?|안내문?|자료)에서? ")
+_NOTICE_LEAD = re.compile(r"^(?:공지문?|안내문?|자료|(?P<schedule>일정표?|시간표))에서? ")
 
 
 def _without_source(text):
     first, _, rest = text.partition(" ")
     source = _SOURCE.fullmatch(first) or _PUBLIC_BODY.fullmatch(first) or _FACILITY.fullmatch(first)
+    if (not source and (lead := _NOTICE_LEAD.match(rest)) and lead["schedule"]
+            and re.fullmatch("[가-힣]{2,20}", first) and "요일" not in first):
+        return first.removesuffix("의"), rest
     return (source[1], rest) if source else (None, text)
 
 
@@ -204,9 +210,9 @@ _GROUP = re.compile(r"(?<!\S)([가-힣A-Za-z0-9]{1,12}반)(?:[은는이가의]|�
 _SUBJECT_END = re.compile(r"(?: (?:참가자|참여자|수강생)들?[은는이가]| 때는?|에서는?|[은는이가의])$")
 _VERB = r"(?:시작|종료|진행|개최|출발|집결|집합)"
 _ACTION = re.compile(
-    rf" ({_VERB}(?:한다|합니다|된다|됩니다|하|되)"
-    r"|모(?:인다|입니다|이)|만(?:난다|납니다)|열(?:린다|립니다))$"
+    rf" ((?:{_VERB}[한된]|모인|만난|열린|연)다|(?:{_VERB}[합됩]|모입|만납|열립|엽)니다|{_VERB}[하되]|모이)$"
 )
+_RELATIVE_TIME = re.compile(rf"({_CLOCK.pattern})에 (?:({_VERB})[하되]|열리)는 ")
 _VALUE = r" (?P<value>[가-힣0-9: ]{1,50})"
 _QUOTED_VALUE = re.compile(
     rf"(?<= )({_WORK_MARK.pattern})([가-힣0-9: ]{{1,50}})({_WORK_MARK.pattern})"
@@ -287,13 +293,20 @@ def _notice_value(part, shared, previous, request):
     stem = action[1][:2]
     if stem.startswith(("모", "만", "집합")):
         stem = "집결"
-    elif stem.startswith("열"):
+    elif stem.startswith(("열", "연", "엽")):
         stem = "개최"
     part = _ACTION.sub("", part)
     if clock := _CLOCK.search(part):
         if part[clock.end():] == "에":
             return part[:clock.start()].strip(), _time_field(stem), _minutes(clock[0])
-    elif location := _LOCATION.fullmatch(part):
+        return None
+    if stem in {"진행", "개최"} and (day := _WEEKDAY.search(part)):
+        # The weekday itself can be the only value, before or after the event.
+        # In particular, do not read a final "요일에" as a venue.
+        subject = _WEEKDAY.sub("", part).strip()
+        if (not day.start() or day.end() == len(part)) and re.search("[은는이가을를]$", subject):
+            return part, "개최 요일", day[1]
+    if location := _LOCATION.fullmatch(part):
         prefix, place = location.groups()
         if day := _WEEKDAY.match(place):
             prefix += " " + day[0]
@@ -307,6 +320,10 @@ def _notices(sentence, *, request=False):
     """Share the event or the final verb only within one coordinated sentence."""
     if len(sentence) > 400 or _NEGATED.search(sentence) or _COMPARISON.search(sentence):
         return []
+    day = _WEEKDAY.match(sentence)
+    relative = None if request else _RELATIVE_TIME.match(sentence, day.end() + 1 if day else 0)
+    if relative:
+        sentence = sentence[:relative.start()] + sentence[relative.end():]
     notices = []
     shared = _ACTION.search(sentence)
     for part in COORDINATE.split(sentence):
@@ -319,7 +336,13 @@ def _notices(sentence, *, request=False):
             return []
         weekday = days[0] if days else None
         group = groups[0] if groups else None
-        event = _SUBJECT_END.sub("", _GROUP.sub("", _WEEKDAY.sub("", prefix)).strip()).replace(" ", "")
+        subject = _GROUP.sub("", _WEEKDAY.sub("", prefix)).strip()
+        # Only an action can take an object. Keep the literal 을 in a name such as 마을.
+        if subject.endswith(("을", "를")) and _ACTION.search(part):
+            subject = subject[:-1]
+        else:
+            subject = _SUBJECT_END.sub("", subject)
+        event = subject.replace(" ", "")
         if notices and (weekday or group):
             event = event or notices[-1].event
         if not value or not re.fullmatch("[가-힣0-9]{2,60}", event) or "요일" in event:
@@ -327,6 +350,13 @@ def _notices(sentence, *, request=False):
         if group and not weekday and notices and notices[-1].event == event:
             weekday = notices[-1].day
         notices.append(_Notice(event, weekday, group, field, value))
+    # Bind a leading time modifier only to the one subject independently
+    # identified by the rest of the sentence. Retain its main predicate too.
+    if relative:
+        if len(notices) != 1:
+            return []
+        field = _time_field(relative[2] or "개최")
+        notices.append(notices[0]._replace(field=field, value=_minutes(relative[1])))
     return notices
 
 
@@ -356,6 +386,75 @@ def _mixed_starts(query, body, day, event):
         return "activity_weekday_mismatch"
 
 
+def _marked_notice(part, request):
+    prefix, title, after = part
+    period = ""
+    # Bind a fronted clock only to an immediately following named subject.
+    if clock := _CLOCK.search(prefix):
+        if (prefix[clock.end():] not in {"에", "에는"} or after[:1] not in {"이", "가", "은", "는"}
+                or not _ACTION.fullmatch(after[1:])):
+            return None
+        prefix = prefix[:clock.start()].strip()
+        after = after[:1] + " " + clock[0] + "에" + after[1:]
+    if prefix and not _WEEKDAY.fullmatch(prefix):
+        if not (_WEEKDAY.search(after) and prefix.endswith(("에", " 동안"))):
+            return None
+        period = re.sub(r"(?:에| 동안)$", "", prefix).replace(" ", "")
+        prefix = ""
+    joiner = "" if re.match(r"[은는이가을를의] ", after) else " "
+    line = (prefix + " " + title + joiner + after).strip()
+    notices = _notices(line, request=request)
+    if len(notices) != 1:
+        return None
+    item, = notices
+    event = item.event
+    # In an uninflected label the last syllable may be part of a noun
+    # (e.g. 강의 장소). Preserve it unless 의 directly follows the title.
+    if label := _LABEL.fullmatch(line):
+        event = _GROUP.sub("", _WEEKDAY.sub("", label[1])).replace(" ", "")
+        if event == title + "의":
+            event = title
+    if event.count(title) != 1:
+        return None
+    left, _, right = event.partition(title)
+    scope = (period, left, right, item.group, item.field)
+    if item.field.endswith("장소"):
+        # Require the same number of labels with matching endings and only
+        # one different word. A longer address can still describe this room.
+        if label:
+            place = label["value"] if request else COPULA.sub("", label["value"])
+        elif location := _LOCATION.fullmatch(_ACTION.sub("", line)):
+            place = _WEEKDAY.sub("", location[2])
+        else:
+            return None
+        words = place.split()
+        if "".join(words) == item.value:
+            return (*scope, tuple(w[-1] for w in words)), item, words
+    elif item.field == "개최 요일" or item.field.endswith("시각"):
+        return scope, item, [item.value] if isinstance(item.value, set) else []
+
+
+def marked_notices(target, source, query, body):
+    if (_MULTIPLE.search(query) or _UNCERTAIN.search(query) or _UNCERTAIN.search(body)
+            or _THIS_WEEK.search(query) or _EARLIER.search(body) or _LINKED.search(body)
+            or body.count("요일") > 1 or len(_CLOCK.findall(body)) > 1):
+        return None
+    asked, read = _marked_notice(target, True), _marked_notice(source, False)
+    if not asked or not read:
+        return None
+    scope, wanted, expected = asked
+    other_scope, other, observed = read
+    # A shared day and clock can identify the same slot even if titles differ.
+    clock = wanted.field.endswith("시각")
+    if (scope != other_scope or bool(wanted.day) != bool(other.day) or wanted.day and _DAY_GROUP.search(body)
+            or target.title != source.title and not (wanted.day and clock)):
+        return None
+    fields = [("activity_topic_mismatch", target.title, source.title),
+              ("activity_weekday_mismatch", wanted.day, other.day)]
+    fields.extend(("activity_topic_mismatch", a, b) for a, b in zip(expected, observed, strict=True))
+    return fields
+
+
 def _declared_conflict(claim, body, source):
     claim = _NOTICE_LEAD.sub("", claim)
     requested = _notices(claim, request=True)
@@ -365,17 +464,34 @@ def _declared_conflict(claim, body, source):
     compact = "".join(body.split())
     reason = None
     for sentence in prose(body):
+        mentions_event = wanted.event in sentence.replace(" ", "")
+        if _THIS_WEEK.search(sentence) and mentions_event and ("요일" in sentence or _CLOCK.search(sentence)):
+            return None
+        if (_ALTERNATE.match(sentence) and isinstance(wanted.value, set)
+                and any(wanted.value & _minutes(clock[0]) for clock in _CLOCK.finditer(sentence))):
+            return None
         publisher, statement = _without_source(sentence)
         if source and publisher and publisher != source:
             return None
         observed = _notices(_NOTICE_LEAD.sub("", statement))
         if not observed:
             if (_REFERENCE.search(sentence) and _NEGATED.search(sentence)
-                    or wanted.event in sentence.replace(" ", "")
-                    and (not wanted.day or wanted.day in sentence or _NEGATED.search(sentence))):
+                    or wanted.field == "개최 요일" and wanted.day in sentence
+                    or mentions_event and (not wanted.day or wanted.day in sentence or _NEGATED.search(sentence))):
                 return None
             continue
         for item in observed:
+            if wanted.field == "개최 요일":
+                # A qualified listing can be a session of the requested event.
+                if not wanted.group and item.day == wanted.day and item.event.endswith(wanted.event):
+                    return None
+                if item.event != wanted.event or item.group != wanted.group:
+                    continue
+                if not item.day or item.day == wanted.day:
+                    return None
+                if item.field in {"개최 요일", "개최 장소", "시작 시각", "시작 장소"}:
+                    reason = "activity_weekday_mismatch"
+                continue
             if item.field != wanted.field:
                 continue
             if item.event != wanted.event:
@@ -402,7 +518,7 @@ def activity_conflict(query: str, body: str) -> str | None:
         return None
     query = " ".join(unicodedata.normalize("NFC", query).split())
     if (not QUOTE.search(query) or _MULTIPLE.search(query) or _NEGATED.search(query)
-            or _COMPARISON.search(query) or _UNCERTAIN.search(query)):
+            or _COMPARISON.search(query) or _UNCERTAIN.search(query) or _THIS_WEEK.search(query)):
         return None
     source, query = _without_source(query)
     claim = asserted_quote(query)
@@ -420,9 +536,12 @@ def activity_conflict(query: str, body: str) -> str | None:
             or conflicting_publisher(body, source)):
         return None
     if claim:
+        if query.count("요일") > 1 or _EARLIER.search(query) or _EARLIER.search(body):
+            return None
         return _declared_conflict(claim, body, source)
     field = fields[0]
-    if _COMPARISON.search(body) or sum(bool(field.search(part)) for part in _STATEMENTS.split(query)) > 1:
+    if (_COMPARISON.search(body) or _THIS_WEEK.search(body)
+            or sum(bool(field.search(part)) for part in _STATEMENTS.split(query)) > 1):
         return None
     if conflict := _notice_conflict(query, body, field):
         return conflict
