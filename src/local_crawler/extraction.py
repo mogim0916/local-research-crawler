@@ -853,18 +853,20 @@ def _visible_body_nodes(scope, xpath):
             and _body_visible(node)]
 
 
-def _heading_matches_title(heading, title):
+def _heading_matches_title(heading, title, *, allow_suffix=False):
     value = _text(heading)
-    return bool(value and (title == value or any(title.startswith(value + delimiter)
-                                                 for delimiter in (" - ", " | ", " – ", " — ", " · "))))
+    return bool(value and (title == value or any(
+        title.startswith(value + delimiter) or (allow_suffix and title.endswith(delimiter + value))
+        for delimiter in (" - ", " | ", " – ", " — ", " · ")
+    )))
 
 
-def _matches_document_heading(heading):
+def _matches_document_heading(heading, *, allow_suffix=False):
     # The metadata extractor can derive its title from the very H1 being
     # checked. New recovery paths require independent document evidence.
     root = heading.getroottree().getroot()
     titles = root.xpath("./head/title")
-    return (len(titles) == 1 and _heading_matches_title(heading, _text(titles[0]))
+    return (len(titles) == 1 and _heading_matches_title(heading, _text(titles[0]), allow_suffix=allow_suffix)
             and _text(heading).casefold() not in {
                 value.casefold() for _, value in _meta_values(root, {"og:site_name", "application-name"})
             })
@@ -1457,6 +1459,95 @@ def _prose_block(block):
             and any(_prose_block(p) for p in block.iterchildren("p")))
 
 
+_DOCUMENT_TOOL = re.compile(r"공유|프린트|인쇄|(?:주소|링크|url)\s*복사|\b(?:share|print|copy (?:link|url))\b", re.I)
+_ACCOUNT_PANEL = re.compile(
+    r"(?:고객|회원|개인)\s*(?:정보|명|번호|아이디)|(?:customer|member|user|personal)[-_ ]?"
+    r"(?:info|name|id|number|details)|로그인|\b(?:log ?in|sign in)\b", re.I,
+)
+
+
+def _account_marker(node):
+    return _login_marker(node) or _ACCOUNT_PANEL.search(" ".join(
+        node.get(key, "") for key in ("id", "class", "name", "aria-label", "itemprop", "itemtype")
+    ))
+
+
+def _document_tools_only(selected):
+    # Never skip prose or an image outside the buttons, even if the region
+    # calls itself a toolbar.
+    buttons = list(selected.iter("button"))
+    if (not 2 <= len(buttons) <= 12
+            or any(node.tag not in {"button", "span", "i", "img", "ul", "ol", "li", "div"}
+                   or "form" in node.attrib or "formaction" in node.attrib or _account_marker(node)
+                   or _body_restricted(node, authored=True) or _disclosure_restricted(node)
+                   for node in selected.iterdescendants())
+            or selected.xpath(".//text()[normalize-space() and not(ancestor::button)]"
+                              "|.//img[not(ancestor::button)]")):
+        return False
+    for button in buttons:
+        label = " ".join([_text(button), button.get("title", ""), button.get("aria-label", ""),
+                          *button.xpath(".//img/@alt")])
+        if (button.get("type", "button").lower() != "button" or len(label) > 120
+                or _ACCOUNT_PANEL.search(label) or not _DOCUMENT_TOOL.search(label)):
+            return False
+    return True
+
+
+def _article_after_tools(main, selected):
+    # Some templates label the page actions as an article, wrapping them
+    # separately from the document. Consider only the sole other article.
+    articles = main.xpath(".//article")
+    if len(articles) != 2 or articles[0] is not selected:
+        return None
+    article = articles[1]
+    if (not _record_visible(article) or not _record_visible(selected.getparent())
+            or selected.get("role", "").lower() not in {"", "toolbar"}
+            or _body_restricted(selected, authored=True) or _disclosure_restricted(selected)):
+        return None
+    for region in articles:
+        if (_other_panel(region) or _account_marker(region)
+                or any(node.tag not in {"html", "body", "main", "div", "section", "header"}
+                       or _other_panel(node) or _account_marker(node) for node in region.iterancestors())):
+            return None
+    # An isolated hidden state form can accompany the tools. A sign-in
+    # panel or a data-entry form in this main makes the scope uncertain.
+    if (main.xpath('.//input[translate(@type,"HIDDEN","hidden")!="hidden"]|.//select|.//textarea')
+            or any(_account_marker(form) or form.get("action") or _text(form)
+                   or any(child.tag != "input" for child in form) for form in main.iter("form"))):
+        return None
+    # Require an intact, independently titled read-only document. Do not
+    # stitch around a hidden condition, a form, a comment or a link card.
+    blocks = _document_blocks(article)
+    if not blocks or len(blocks) != len(article):
+        return None
+    allowed = _TABLE_ELEMENTS | _HEADING_INLINE | {
+        "header", "section", "div", "img", "br", "p", "ol", "ul", "li", "blockquote",
+    }
+    if any((node.tag not in allowed and not _HEADING_TAG.fullmatch(node.tag))
+           or (node.attrib and (_account_marker(node)
+                                or node.get("role", "").lower() not in {"", "heading", "region", "note"}))
+           for node in article.iterdescendants()):
+        return None
+    text = _text(article)
+    if _ACCOUNT_FIELD.search(text) or _ACCOUNT_PANEL.search(text) or _NON_DOCUMENT_PANEL.search(text):
+        return None
+    heading = next((node for node in article.iterdescendants() if _HEADING_TAG.fullmatch(node.tag)), None)
+    if heading is None or not _matches_document_heading(heading, allow_suffix=True):
+        return None
+    lead = heading.getnext()
+    if lead is None or lead is not article.find(".//p") or len(_text(lead)) < 60:
+        return None
+    for link in article.iter("a"):
+        # Omit only stand-alone booking actions, never an inline qualification.
+        row = link.getparent()
+        if (row.tag != "div" or len(row) != 2 or row[1] is not link or not _HEADING_TAG.fullmatch(row[0].tag)
+                or not re.fullmatch(r"[가-힣 ]{0,40}(?:예약|신청)(?:하기)?|(?:reserve|book|apply)(?: now)?", _text(link), re.I)
+                or any(node.tag not in _HEADING_INLINE for node in link.iterdescendants())
+                or (row.text or "").strip() or (row[0].tail or "").strip() or (link.tail or "").strip()):
+            return None
+    return article, blocks
+
+
 def _public_main_blocks(root, selected):
     """Recover only a self-contained public main or a parallel series of headed articles."""
     if selected.tag != "article" and selected.find(".//form") is None:
@@ -1472,6 +1563,9 @@ def _public_main_blocks(root, selected):
         return None
     if selected.getparent() is main and len(main) == 1:
         return None
+    if (selected.tag == "article" and main in selected.iterancestors() and selected.find(".//button") is not None
+            and _document_tools_only(selected)):
+        return _article_after_tools(main, selected)
     unavailable = selected.tag == "article" and (
         not _recovery_visible(selected) or any(_panel_marker(n) for n in (selected, *selected.iterancestors()))
         or not any(((node.text or "").strip() or node.tag in {"img", "math", "pre", "table"}
@@ -2358,12 +2452,14 @@ def _form_visible_text(node) -> str:
         ' or ancestor::footer or ancestor::select or ancestor::textarea or ancestor::button)]'))).strip()
 
 
-def _login_form(node) -> bool:
-    if node.xpath('.//input[translate(@type,"PASSWORD","password")="password"]'):
-        return True
+def _login_marker(node) -> bool:
     markers = " ".join(node.get(key, "") for key in ("role", "id", "class", "name", "action", "aria-label"))
     return bool(re.search(r"(?<![a-z])(?:log[-_]?in|sign[-_]?in)"
                           r"(?:form|box|area|wrap|panel)?(?:$|[^a-z])|로그인", markers, re.I))
+
+
+def _login_form(node) -> bool:
+    return bool(node.xpath('.//input[translate(@type,"PASSWORD","password")="password"]')) or _login_marker(node)
 
 
 def _search_or_login_form(node) -> bool:
@@ -3576,6 +3672,9 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
                 content.append(copied)
                 if part.find(".//img") is not None:
                     retained_image_source.update(zip(copied.iter(), part.iter(), strict=True))
+            if scope.tag == "article":  # Separate heading actions checked by _article_after_tools.
+                for link in content.xpath(".//a"):
+                    link.drop_tree()
             if not titles and not _meta_values(root, {"og:title", "twitter:title"}):
                 labels = root.xpath("./head/title[normalize-space()]") or content.xpath("./h1[normalize-space()]")
                 title = _text(labels[0]) if len(labels) == 1 else url

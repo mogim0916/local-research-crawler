@@ -412,6 +412,27 @@ def _discovery_recovery(attempts, *, exhausted=False):
     return {"retry_after_seconds": max(cooldowns, default=None), "suggested_actions": actions}
 
 
+def _warn_board_inquiry(markdown, passages):
+    """Identify one paired post and reply, without interpreting the reply."""
+    if (markdown.count("**답변자**") != 1 or markdown.count("**작성자**") != 1
+            or "```" in markdown or "~~~" in markdown):
+        return
+    question = re.search(
+        r"(?m)^#{1,6} [^\n]+\n+\*\*작성자\*\*[^\n]+\n+\*\*등록일\*\* *\d{4}", markdown)
+    answer = re.search(
+        r"(?m)^#{1,6} (?:\\\[답변\\\]|\[답변\])[^\n]*\n+\*\*답변자\*\*[^\n]+\n+\*\*답변일\*\* *\d{4}", markdown)
+    if not question or not answer or question.end() >= answer.start():
+        return
+    if re.search(r"(?m)^#{1,6} ", markdown[question.end():answer.start()]):
+        return
+    for passage in passages:
+        start, end = passage["char_range"]
+        if start < answer.start() and end > question.start():
+            passage.setdefault("warnings", []).append(
+                f"이 구간에 이용자 문의 글이 포함됩니다. 문서의 답변 제목은 문자 오프셋 {answer.start()}에서 "
+                "시작합니다. 문의 내용을 답변으로 인용하지 마세요.")
+
+
 def _bounded(result):
     """Retain a passage together with its exact page quality and provenance."""
     def identity(row):
@@ -1318,6 +1339,11 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 if key in projected:
                     excerpt[key] = copy.deepcopy(projected[key])
             unverified.append(excerpt)
+    for page in loaded:
+        if by_url[page["url"]]["representation"] == "html-extracted":
+            passages = [row for row in (*sections, *unverified) if row["url"] == page["url"]]
+            if passages:
+                _warn_board_inquiry(page["markdown"], passages)
     diagnostics = intent_diagnostics(plan, candidates, alignments, candidate_terms=candidate_terms)
     unread = followup = 0
     for row in candidates:
