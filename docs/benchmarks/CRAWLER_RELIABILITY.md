@@ -4,7 +4,7 @@
 
 **판정**　수집 실패가 나더라도 온전한 이전 판본을 보존하고 다른 읽기를 계속하는 동작이 개선됐다. 한국어 원문은 질문과 관련된 구간을 찾는 용도로 사용한다. 처음 본 인용 검사에서 잘못된 조건을 담은 12건 중 11건이 약한 구간에 남았다. 사람이 확인하지 않은 문장을 그대로 답의 근거로 채택하기에는 부족하다.
 
-[개발 전 계획](../plans/CRAWLER_RELIABILITY_20261216.md)과 [공개 자료 읽기](../PUBLIC_READING.md)에 범위와 결과 해석을 정리했다.
+[개발 전 계획](../plans/CRAWLER_RELIABILITY_20261216.md)과 [공개 자료 읽기](../PUBLIC_READING.md)에 범위와 결과 해석을 정리했다. [다음 세션 인계 명세](../plans/KOREAN_EVIDENCE_HANDOFF_20261218.md)에서 당시 실험 번호에 대응하는 GitHub 커밋과 사례별 재현 방법을 확인할 수 있다.
 
 ## 동일 조건으로 재현한 실패
 
@@ -59,19 +59,22 @@ G에서 반환된 34개 구간은 모두 `weak`다. 23개는 필요한 문장이
 
 ## 반복 검사와 배포 경계
 
-저장소 루트의 격리 환경에서 실행한다. 결과 경로는 새 이름을 쓴다. 첫 두 명령은 합성 입력만 사용한다.
+저장소 루트의 격리 환경에서 실행한다. 결과 경로는 새 이름을 쓴다. 첫 세 명령은 합성 입력만 사용한다. 12월 18일에 [D–G 126건](korean-quotations-v2/)과 v2 재생을 추가했다. 이제 G도 공개된 회귀 검사 자료다. v1은 정확한 문자열로, v2는 기대 문구의 공백 차이를 허용해 채점한다. 원문과 위치 대조는 동일하게 유지한다. v2의 누락·노출 사례는 종료 코드와 별도로 `runs[].failures`에서 확인한다.
 
 ~~~powershell
 python scripts/stress_public_reading.py --rounds 12
-python scripts/eval_korean_quotations.py --output ko-quote-run.json
+python scripts/eval_korean_quotations.py --suite v1 --output ko-quote-run.json
+python scripts/eval_korean_quotations.py --suite v2 --output ko-quote-v2.json
 python scripts/eval_public_reading.py --suite v1 --output reading-v1.json
 python scripts/eval_public_reading.py --suite v2 --output reading-v2.json
 python scripts/smoke_transports.py --output transport-run.json
 python scripts/smoke_desktop.py
 ~~~
 
+### 12월 17일 제품 검증 기록
+
 - 전체 Python 검사 10,100건 통과, 51건 건너뜀, 실패 0건, 경고 6건. 저장소에 없는 검토 원문, 심볼릭 링크 권한과 플랫폼 조건 때문에 일부 검사를 건너뛰었다. Node 57건과 Ruff도 통과했다.
 - 고정 공개 읽기 v1·v2 합계 48건에서 3,500자 한도는 48건, 500자 한도는 40건이 기대 조건을 충족했다. 나머지 8건은 긴 문장으로 보류했다. 첫 구간부터 맞은 수는 각각 41건과 33건이었다.
 - 실제 응답을 보존한 이전 재생 100건에서 소스와 새 wheel의 후보·시도·실패, 페이지 87개와 구간 123개의 해시·본문·위치·표 문맥을 대조했다. 차이가 없었다. 이 재생은 실제 기관 여섯 문항과 분리했다.
 - 소스와 새 wheel의 격리 데스크톱, STDIO·인증 HTTP 26개 도구 목록과 선별 호출, 로컬 REST를 확인했다. Windows 시험 빌드 자체 검사 43개와 배포 스캔을 통과했고 ZIP 파일 2,327개를 빌드 폴더와 대조했다. 스캔은 알려진 경로 패턴 두 종류를 확인했고 실제 비밀값은 제공하지 않았다.
-- 실제 사용자 설치, 운영 보관함, 원격 터널, 외부 앱과의 연결 및 유료 검색은 이 검사의 범위 밖이다. 공개하지 않는 원문과 점검 기록은 저장소 외부에 보존했다.
+- 실제 사용자 설치, 운영 보관함, 원격 터널, 외부 앱과의 연결 및 유료 검색은 이 검사의 범위 밖이다. 실웹 수집 원본과 원격 응답을 포함한 점검 기록은 저장소 외부에 보존했다.
