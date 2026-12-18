@@ -982,6 +982,35 @@ def _entity_signal(page, requested):
     return {"requested": requested, "observed_types": observed, "observed_entity_types": kinds, "match": status}
 
 
+def _metadata_compound_hits(text, plan, weak):
+    """An independently bounded 3–4 word group can move within a title or snippet."""
+    hits = set()
+    for group in auxiliary_terms(plan.raw_query):
+        parts = group.parts
+        # A matching name must not promote an unrelated model or version.
+        if group.kind == "letter_digit_boundary" and group.literal.isascii():
+            identifier = len(parts) == 1 or (
+                len(parts) == 2 and parts[0].isalpha() and parts[1][0].isdigit()
+                and not _YEAR_NUMBER.fullmatch(parts[1])
+            )
+            if (identifier and all(part in plan.core_terms for part in parts)
+                    and not compiled_aux_pattern(group.pattern).search(text)):
+                return set()
+        if (len(parts) < 3 or not any(term in weak for term in parts)
+                or not all(term in plan.core_terms and _HANGUL_2_80_RE.fullmatch(term) for term in parts)):
+            continue
+        # Only the last word may shed a query ending. Require both outer
+        # boundaries so a prefix of a longer name cannot strengthen the group.
+        for tail in _forms(parts[-1], plan):
+            if len(tail) < 2 or not parts[-1].startswith(tail):
+                continue
+            word = "".join(parts[:-1]) + tail
+            if word in text and _compiled_right_pattern(r"(?<!\w)" + word).search(text):
+                hits.update(parts)
+                break
+    return hits
+
+
 def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     """Unread metadata is a ranked lead, not evidence for hard rejection."""
     if type(use_provider_prior) is not bool:
@@ -1007,16 +1036,31 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     df = Counter(term for _, _, _, matched, _, _, _, _, _ in rows for term in matched)
     weights = {term: math.log(1 + (len(rows) + .5) / (df[term] + .5)) for term in plan.core_terms}
     total = sum(weights.values()) or 1
-    for _, row, view, matched, denied, context, active, contrast, title_hits in rows:
+    korean = (len(plan.core_terms) >= 3 and any(_HAS_HANGUL_RE.search(term) for term in plan.core_terms)
+              and not quoted_literals(plan.raw_query) and not _comparison_query(plan))
+    year = None
+    if (korean and not scope.kinds and not scope.conflicts
+            and any(_YEAR_LABEL.fullmatch(term) for term in plan.core_terms)):
+        fields = (plan.raw_query, plan._context_text, *plan.must_include)
+        year = _single_year_label(_normalized(" ".join(fields)))
+    title_years = {}
+    for index, row, view, matched, denied, context, active, contrast, title_hits in rows:
         positive_text = view["positive"]
         coverage = sum(weights[term] for term in matched) / total
         weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
+        weak_context = _weak_short_terms(positive_text, context, plan, normalized=True)
+        missing_must = [original for original, term in must_terms if not _required_evidence(view, term, plan)]
+        title = str(row.get("title") or "")[:1000]
+        snippets = str(row.get("snippet") or row.get("description") or "")[:2000]
+        refine = (korean and not row.get("title_generated") and not view.ranges and not active
+                  and not missing_must and not weak_context and len(context) == len(plan.context_terms))
+        if refine and weak_short:
+            hits = _metadata_compound_hits(_normalized(title + "\n" + snippets), plan, weak_short)
+            weak_short = [term for term in weak_short if term not in hits]
         phrase = _phrase(view, plan, weak_terms=weak_short)
         score = 1.2 * phrase + 2.5 * coverage
         score += 1.2 * sum(weights[term] for term in title_hits) / total
-        weak_context = _weak_short_terms(positive_text, context, plan, normalized=True)
         score += .8 * len([term for term in context if term not in weak_context]) / max(1, len(plan.context_terms))
-        missing_must = [original for original, term in must_terms if not _required_evidence(view, term, plan)]
         score += 1.2 * (len(must_terms) - len(missing_must)) / max(1, len(must_terms))
         score -= .6 * len(denied) + .8 * active + .6 * len(weak_short)
         missing = [term for term in plan.core_terms if term not in matched]
@@ -1024,12 +1068,15 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             len(matched) == len(plan.core_terms) or len(plan.core_terms) >= 3 and coverage >= .6 or phrase)
         row["meta_tier"] = "demoted_meta" if active or denied and len(denied) >= max(1, len(matched)) else (
             "strong_meta" if strong else "neutral_meta")
+        if (year and refine and strong
+                and all(term in title_hits or _YEAR_LABEL.fullmatch(term) for term in plan.core_terms)
+                and (label := _single_year_label(_normalized(title)))
+                and all(value == label for value in _YEAR_NUMBER.findall(snippets))):
+            title_years[index] = label
         scope_fit = None
         if scope.kinds and not scope.conflicts and not row.get("title_generated"):
             # A matching title can displace a known conflicting lead. Sparse metadata
             # and mixed editions remain available under the normal provider prior.
-            title = str(row.get("title") or "")[:1000]
-            snippets = str(row.get("snippet") or row.get("description") or "")[:2000]
             labels = observed_scope(title + "\n" + snippets, scope.kinds)
             if scope.mismatches(labels):
                 scope_fit = "mismatch"
@@ -1048,9 +1095,14 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             "weak_short_terms": weak_short,
             "weak_context_terms": weak_context,
             "metadata_is_body_evidence": False, "deprioritized_partial": bool(missing)}
+    # A different year matters only alongside an otherwise complete title
+    # for the requested year. It never creates a hard source-scope conflict.
+    has_requested_year = year and year in title_years.values()
     has_strong = any(row[1]["meta_tier"] == "strong_meta" for row in rows)
     for index, row, _, matched, _, context, _, _, _ in rows:
         alignment = row["intent_alignment"]
+        if has_requested_year and title_years.get(index, year) != year:
+            alignment["score"] -= 2
         if (has_strong and (alignment["weak_short_terms"]
                 or len(plan.core_terms) >= 2 and len(matched) <= 1
                 and not context and len(alignment["missing_must_include"]) == len(must_terms)

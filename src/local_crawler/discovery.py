@@ -32,6 +32,7 @@ import httpx
 
 from .network import USER_AGENT, _is_public, normalize_url
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
+from .query_formulation import _QUOTES
 
 KNOWN_SOURCE_ACTION = (
     "With an independently known public source in scope, call research_web once with the same "
@@ -44,6 +45,14 @@ _SEARCH_TIMEOUT = 12.0
 _DISCOVERY_TIMEOUT = 25.0
 _HEDGE_DELAY = 6.0
 _DISPATCHED = ContextVar("search_request_dispatched", default=False)
+_KOREAN_DDGS = ContextVar("korean_ddgs", default=False)
+# DDGS 9.16 shuffles auto and groups Yahoo and DuckDuckGo together.
+# Select a single member of that group alongside independent sources.
+# DDGS still controls engine priorities and execution.
+_KOREAN_BACKEND = "yahoo,startpage,wikipedia"
+_KOREAN_REGION = "kr-ko"
+_HANGUL = re.compile(r"[\u1100-\u11ff\u3131-\u318e\ua960-\ua97c가-힣\ud7b0-\ud7fb]")
+_SITE_OPERATOR = re.compile(r"(?<!\w)site:[^\s()]+", re.IGNORECASE)
 _DDGS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="web-discovery")
 _DDGS_SLOTS = threading.BoundedSemaphore(2)
 _MAX_RESPONSE = 2 * 1024 * 1024
@@ -301,7 +310,7 @@ def _retry_after(response: httpx.Response) -> float | None:
     return None
 
 
-def _legacy_failure(exc: Exception, provider: str) -> ProviderResult:
+def _legacy_failure(exc: Exception) -> ProviderResult:
     name = type(exc).__name__
     text = str(exc)
     retry_after = None
@@ -328,7 +337,6 @@ def _legacy_failure(exc: Exception, provider: str) -> ProviderResult:
         outcome = "invalid_response"
     return ProviderResult(
         outcome=outcome,
-        backend="auto" if provider == "ddgs" else None,
         error_type=name,
         error_class=outcome,
         error_message_sha256=sha256(text.encode("utf-8", "replace")).hexdigest(),
@@ -456,6 +464,20 @@ def _site_suffix(hints: list[str]) -> str:
     return ""
 
 
+def _korean_terms(query: str) -> bool:
+    """Do not infer the request language from quoted examples or a site: host."""
+    if not _HANGUL.search(query):
+        return False
+    start = 0
+    for quote in _QUOTES.finditer(query):
+        if _HANGUL.search(_SITE_OPERATOR.sub(" ", query[start : quote.start()])):
+            return True
+        if quote.lastgroup == "uncertain":
+            return False
+        start = quote.end()
+    return bool(_HANGUL.search(_SITE_OPERATOR.sub(" ", query[start:])))
+
+
 @dataclass
 class _SearchRun:
     started: float
@@ -465,10 +487,19 @@ class _SearchRun:
     category: str
     language: str | None
     context: str | None
+    raw_query: str
     attempts: list[dict] = field(default_factory=list)
     batches: dict[str, list[dict]] = field(default_factory=dict)
     invalid: int = 0
     filtered: int = 0
+
+    def korean_ddgs(self, provider: str, query: str) -> bool:
+        if provider != "ddgs":
+            return False
+        if self.language is not None:
+            return isinstance(self.language, str) and self.language.lower() in {"ko", "ko-kr"}
+        # Formulation can remove a Korean request wrapper or add a topic hint.
+        return _korean_terms(self.raw_query) or _korean_terms(query)
 
     def merged(self, providers: list[str], limit: int) -> list[dict]:
         batches = [self.batches.get(provider, []) for provider in providers]
@@ -551,13 +582,18 @@ class WebDiscovery:
     async def _search_ddgs(self, query: str, limit: int) -> list[dict]:
         from ddgs import DDGS
 
+        # Capture the task-local choice before crossing the worker-thread boundary.
+        options = (
+            {"region": _KOREAN_REGION, "backend": _KOREAN_BACKEND} if _KOREAN_DDGS.get() else {}
+        )
+
         # Admission is process-wide and nonblocking. A timed-out/cancelled Python
         # thread cannot be killed safely, so its slot stays occupied until it exits.
         if not _DDGS_SLOTS.acquire(blocking=False):
             raise _Busy("Web search workers are still occupied.")
 
         def run():
-            rows = DDGS(timeout=10).text(query, max_results=min(limit * 3, 60))
+            rows = DDGS(timeout=10).text(query, max_results=min(limit * 3, 60), **options)
             # Do not turn an empty mapping or string into a successful empty search.
             if isinstance(rows, (dict, str, bytes)):
                 raise ValueError("Invalid DDGS result collection.")
@@ -638,7 +674,7 @@ class WebDiscovery:
         rows = await engine(query, run.limit)
         if not isinstance(rows, list):
             raise ValueError("Search provider returned an invalid result list.")
-        return ProviderResult(results=rows, backend="auto" if provider == "ddgs" else None)
+        return ProviderResult(results=rows)
 
     @staticmethod
     def _candidates(provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], dict]:
@@ -686,6 +722,16 @@ class WebDiscovery:
             estimated_cost_usd=None,
             request_dispatched=False,
         )
+        korean_ddgs = run.korean_ddgs(provider, query)
+        if korean_ddgs:
+            # These are configured arguments, not a trace of individual engine requests.
+            attempt.update(
+                backend="korean_ordered",
+                provider_metadata={
+                    "configured_backend": _KOREAN_BACKEND,
+                    "configured_region": _KOREAN_REGION,
+                },
+            )
         run.attempts.append(attempt)
         if (
             provider == "openai_web_search" and not getattr(self._openai_provider, "enabled", True)
@@ -707,6 +753,7 @@ class WebDiscovery:
             return attempt
 
         dispatch_token = _DISPATCHED.set(False)
+        ddgs_token = _KOREAN_DDGS.set(korean_ddgs)
         outcome = "cancelled"
         retry_after = None
         budget = asyncio.timeout(max(0.0, run.deadline - time.monotonic()))
@@ -724,7 +771,7 @@ class WebDiscovery:
                     attempt["request_dispatched"] = (
                         getattr(exc.__cause__, "request_dispatched", False) is True
                     )
-                result = _legacy_failure(exc, provider)
+                result = _legacy_failure(exc)
 
             outcome = result.outcome if result.outcome in _PROVIDER_OUTCOMES else "invalid_response"
             metadata = result.metadata if isinstance(result.metadata, dict) else {}
@@ -760,6 +807,7 @@ class WebDiscovery:
                     attempt["provider_metadata"] = safe_metadata
         finally:
             attempt["request_dispatched"] |= _DISPATCHED.get()
+            _KOREAN_DDGS.reset(ddgs_token)
             _DISPATCHED.reset(dispatch_token)
             breaker, delay = health.finish(admission, outcome, retry_after)
             attempt.update(
@@ -807,8 +855,10 @@ class WebDiscovery:
                         continue
                     provider = active.pop(task)
                     attempt = task.result()
+                    # The ordered DDGS request already offers multiple engines in one call.
                     if (
                         attempt["outcome"] == "network_error"
+                        and not run.korean_ddgs(provider, query)
                         and counts[provider] == 1
                         and attempt["breaker_after"] == "closed"
                         and run.deadline - time.monotonic() >= 15
@@ -905,6 +955,7 @@ class WebDiscovery:
             category,
             language,
             context,
+            raw,
         )
         await self._schedule(providers, effective_query, role, run)
         if len(variants) == 2 and not run.batches and time.monotonic() < run.deadline:
