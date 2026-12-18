@@ -53,6 +53,8 @@ _KOREAN_BACKEND = "yahoo,startpage,wikipedia"
 _KOREAN_REGION = "kr-ko"
 _HANGUL = re.compile(r"[\u1100-\u11ff\u3131-\u318e\ua960-\ua97c가-힣\ud7b0-\ud7fb]")
 _SITE_OPERATOR = re.compile(r"(?<!\w)site:[^\s()]+", re.IGNORECASE)
+# Preserve literal addresses and bare DNS names, including IDNs, but allow versions like 2.1.
+_ADDRESS_HINT = re.compile(r"://|[\w-]\.(?:[^\W\d_]{2}|\d{1,3}\.\d{1,3}\.\d{1,3})", re.I)
 _DDGS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="web-discovery")
 _DDGS_SLOTS = threading.BoundedSemaphore(2)
 _MAX_RESPONSE = 2 * 1024 * 1024
@@ -478,6 +480,23 @@ def _korean_terms(query: str) -> bool:
     return bool(_HANGUL.search(_SITE_OPERATOR.sub(" ", query[start:])))
 
 
+def _diversify_hosts(candidates: list[dict]) -> list[dict]:
+    """Keep two per host first, then restore deferred rows in provider order."""
+    seen = {}
+    first, deferred = [], []
+    for candidate in candidates:
+        host = (urlsplit(candidate["url"]).hostname or "").rstrip(".")
+        prefix, _, rest = host.partition(".")
+        if prefix in {"m", "www"} and "." in rest:
+            host = rest
+        seen[host] = seen.get(host, 0) + 1
+        if seen[host] <= 2:
+            first.append(candidate)
+        else:
+            deferred.append(candidate)
+    return first + deferred
+
+
 @dataclass
 class _SearchRun:
     started: float
@@ -500,6 +519,14 @@ class _SearchRun:
             return isinstance(self.language, str) and self.language.lower() in {"ko", "ko-kr"}
         # Formulation can remove a Korean request wrapper or add a topic hint.
         return _korean_terms(self.raw_query) or _korean_terms(query)
+
+    def unrestricted_query(self, query: str) -> bool:
+        if self.domains or self.category != "all":
+            return False
+        return not any(
+            _QUOTES.search(text) or _SITE_OPERATOR.search(text) or _ADDRESS_HINT.search(text)
+            for text in (self.raw_query, query)
+        )
 
     def merged(self, providers: list[str], limit: int) -> list[dict]:
         batches = [self.batches.get(provider, []) for provider in providers]
@@ -794,6 +821,11 @@ class WebDiscovery:
                 else:
                     outcome = "ok" if candidates else "empty"
                     if candidates:
+                        if korean_ddgs and run.unrestricted_query(query):
+                            ordered = _diversify_hosts(candidates)
+                            if ordered != candidates:
+                                attempt["provider_metadata"]["host_diversified"] = True
+                                candidates = ordered
                         run.batches.setdefault(provider, []).extend(candidates)
                         attempt["result_count"] = len(candidates)
             retry_after = bounded_retry_after(result.retry_after_s)

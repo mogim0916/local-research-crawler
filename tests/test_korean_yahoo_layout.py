@@ -85,6 +85,23 @@ async def test_nested_results_in_the_description_group_keep_their_own_links(offl
     ]
 
 
+@pytest.mark.parametrize(("container", "count"), [
+    ('class="grp grp-thumbnail-section"', 2),
+    ('class="grp grp-thumbnail-section" aria-hidden="true"', 1),
+    ('class="grp sponsored grp-thumbnail-section"', 1),
+    ('class="grp grp-thumbnail-section-widget"', 1),
+])
+def test_thumbnail_group_may_contain_next_card_but_does_not_supply_a_result(container, count):
+    from ddgs.engines.yahoo import Yahoo
+
+    from local_crawler._ddgs_yahoo import _mobile
+
+    second = card(LINK.replace("guide", "news"), "둘째", "둘째 설명")
+    widget = f'<div {container}><a href="{LINK}">사진</a>{second}</div>'
+    rows = _mobile(Yahoo().extract_tree(page(card(nested=widget))))
+    assert [r.title for r in rows] == ["입학 전형 안내", "둘째"][:count]
+
+
 async def test_native_results_take_precedence_even_on_a_mixed_page(offline):
     offline.text = (
         page(card())

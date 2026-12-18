@@ -258,6 +258,7 @@ def check_pdf(response, args):
 
 
 OFFLINE_CHECKS = {
+    "search_web": ("/api/web/search", {"query": "가상 연구소 XR-2", "language": "ko-KR"}),
     "batch_scrape": ("/api/batch-scrape", {"urls": ["file:///unread.pdf"], "save_to_archive": False}),
     "crawl_docs": ("/api/crawl", {"start_url": FIXTURE_URL, "max_depth": 0,
                                   "exclude_paths": ["/transport-fixture"]}),
@@ -266,7 +267,11 @@ OFFLINE_CHECKS = {
 
 
 def check_reading(name, data):
-    if name == "batch_scrape":
+    if name == "search_web":
+        require(data["metadata_only"] and not data["attempts"] and not data["results"]
+                and data["status"] == "error" and data["effective_query"] == "가상 연구소 XR-2",
+                "Search hint did not respect the disabled providers")
+    elif name == "batch_scrape":
         require(data["pages"][0]["reason"] == "invalid_public_url" and not data["save_to_archive"]
                 and data["limits"]["http_requests"] == 0, "Local file admitted to a batch")
     elif name == "crawl_docs":
@@ -435,7 +440,8 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
             require(proof.status_code == 200, "HTTP instance proof unavailable")
             project = outside.parent / "fixture-project"
             settings = Settings(db_path=project / "state/archive.db", document_root=project / "inbox",
-                                bearer_token=token)
+                                bearer_token=token, ddgs_search="off", openai_web_search="off",
+                                decisions_api="off")
             identity = BackendIdentity(token, settings.db_path, TOOL_NAMES, settings=settings)
             require(identity.matches_reply(proof.json(), challenge, port),
                     "HTTP instance proof signature invalid")
@@ -613,7 +619,8 @@ async def run() -> dict:
         }
     }
     token = secrets.token_urlsafe(48)
-    env.update(PYTHONUTF8="1", MCP_BEARER_TOKEN=token)
+    env.update(PYTHONUTF8="1", MCP_BEARER_TOKEN=token, CRAWLER_DDGS_SEARCH="off",
+               CRAWLER_OPENAI_WEB_SEARCH="off", CRAWLER_DECISIONS_API="off")
     # Leave room for nested capture paths during Windows temporary directory cleanup.
     prefix = "lc-" if os.name == "nt" else "local-crawler-transport-smoke-"
     with tempfile.TemporaryDirectory(prefix=prefix) as directory:

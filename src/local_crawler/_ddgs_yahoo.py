@@ -63,17 +63,19 @@ def _excluded(node):
     )
 
 
-def _cards(parent):
-    for item in parent.iterchildren("section"):
+def _cards(parent, *, in_card=False):
+    for item in parent.iterchildren("section", "div"):
         classes = _classes(item)
-        if {"dd", "algo", "s-algo"} <= classes and not _excluded(item):
+        if _excluded(item):
+            continue
+        if item.tag == "section" and {"dd", "algo", "s-algo"} <= classes:
             yield item
-            # The next section can sit beside the description, one level
-            # deeper. Do not descend into widgets or the snippet itself.
+            yield from _cards(item, in_card=True)
+        elif (in_card and item.tag == "div" and "grp" in classes
+              and classes & {"grp-talgo-ext", "grp-thumbnail-section"}):
+            # A following organic section can sit beside the description
+            # or thumbnail. Never interpret the image or snippet as a card.
             yield from _cards(item)
-            extension = _one(item, ("div", "grp-talgo-ext"))
-            if extension is not None:
-                yield from _cards(extension)
 
 
 def _one(node, *path):

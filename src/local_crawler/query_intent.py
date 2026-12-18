@@ -18,7 +18,9 @@ from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
-from .query_language import query_tokens, quoted_literals, is_request_word, literal_variants
+from .query_language import (
+    _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
+)
 from .query_polarity import denied_spans, MAX_DENIED_SPANS
 from ._navigation_evidence import requests_navigation, text_navigation_only
 from ._query_scope import observed_scope, resolve_scope, scope_labels as scope_labels
@@ -644,6 +646,58 @@ def _weak_short_terms(text, terms, plan, *, normalized=False):
     return weak
 
 
+_SOURCE_WORD_END = r"(?=\s|$|[.,!?。！？](?!\S))"
+_SOURCE_LIGHT_VERB = re.compile(
+    r"(?<!\S)([가-힣]{2})(?:" + "|".join(_LIGHT_VERB_ENDINGS) + ")" + _SOURCE_WORD_END
+)
+# Some negative constructions describe facts outside the topical denial detector.
+_PREDICATE_HOLD = re.compile(
+    r"않|없|아니|아닌|아님|아닙|(?:하|되)지(?!\w)|(?<!\w)(?:안|못)(?:[되됐됩돼하했합해]|(?!\w))"
+)
+
+
+def _predicate_sentences(prose):
+    # The ordinary short-term index also sees code, headings and quotations.
+    if _MARKUP.search(prose):
+        prose, headings = _visible_markdown(prose, scope_only=True)
+        if headings:
+            prose = "\n".join(line for i, line in enumerate(prose.split("\n")) if i not in headings)
+    for paragraph in re.split(r"\n[ \t]*\n", _QUOTED_PROSE.sub("\x00", prose)):
+        if not re.search(r"""["'“”‘’《》『』「」|]""", paragraph):
+            yield from re.split(r"(?<=[.!?。！？])\s+", paragraph)
+
+
+def _weak_source_terms(text, terms, plan, source):
+    """A freestanding predicate needs an independent concept in the same prose sentence."""
+    weak = _weak_short_terms(text, terms, plan, normalized=True)
+    # Keep the supplementary match out of metadata, literal requirements,
+    # context, comparisons and queries carrying identifiers or scope labels.
+    if (not weak or source is None or source.ranges or len(terms) < 2
+            or plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.entity_type != "any" or plan.scope_request.kinds or _comparison_query(plan)
+            or not re.fullmatch(r"[가-힣\s?!。！？]+", _normalized(plan.raw_query))):
+        return weak
+    stems = {term: form for term in weak for form in _forms(term, plan)
+             if _SHORT_HANGUL_2.fullmatch(form)}
+    nouns = set(stems.values())
+    prose = source.positive
+    if (not nouns or len(prose) > 256_000
+            or not any(m[1] in nouns for m in _SOURCE_LIGHT_VERB.finditer(prose))):
+        return weak
+    anchors = [compiled_aux_pattern(r"(?<!\S)" + re.escape(form) + _SOURCE_PARTICLES + _SOURCE_WORD_END)
+               for term in terms if term not in weak and nouns.isdisjoint(_forms(term, plan))
+               for form in _forms(term, plan) if len(form) >= 2]
+    if not anchors:
+        return weak
+    for sentence in _predicate_sentences(prose):
+        hits = {m[1] for m in _SOURCE_LIGHT_VERB.finditer(sentence) if m[1] in nouns}
+        if hits and not _PREDICATE_HOLD.search(sentence) and any(p.search(sentence) for p in anchors):
+            weak = [term for term in weak if stems.get(term) not in hits]
+            if not weak:
+                break
+    return weak
+
+
 @lru_cache(maxsize=256)
 def _comparison_query(plan):
     return bool(_COMPARISON_RE.search(_normalized(plan.raw_query)))
@@ -1030,6 +1084,34 @@ def _metadata_compound_hits(text, plan, weak):
     return hits
 
 
+def _named_guide_lead(plan, name, title, snippet):
+    """Keep a provider lead for a named guide without counting a partial topic as a hit."""
+    query = _normalized(plan.raw_query)
+    # Keep scope and identifiers, including symbols dropped by tokenization,
+    # under the existing ranking rules.
+    if (plan.scope_request.kinds or plan.scope_request.conflicts
+            or not re.fullmatch(r"[가-힣\s?？]+", query) or _YEAR_RANGE_OR_EXCLUSION.search(query)):
+        return False
+    title = _normalized(title).strip()
+    labels = [part.strip() for part in re.split(r"[>›»→|｜]", title)]
+    if (len(labels) < 2 or not re.fullmatch(r"[가-힣]{4,}", labels[0])
+            or labels[0] not in literal_variants(name)):
+        return False
+    # Require a standalone topic in the final menu item and the snippet.
+    # A shared prefix in an unrelated compound is insufficient.
+    leaf = re.fullmatch(r"([가-힣]{2,})\s+(?:안내|정보)(?:\s+[-–—]\s+\S+)?", labels[-1])
+    if not leaf:
+        return False
+    fields = {leaf[1] + suffix for suffix in ("시간", "기간", "일정", "요금", "비용", "방법", "절차")}
+    if not any(fields.intersection(literal_variants(term)) for term in plan.core_terms if term != name):
+        return False
+    topic = _compiled_right_pattern(r"(?<!\w)" + leaf[1])
+    mentions = [part for part in re.split(r"[.!?。;\n]", _normalized(snippet)) if topic.search(part)]
+    relevant = "\n".join((query, title, *mentions))
+    return bool(mentions and not _UNCONFIRMED_LABEL.search(relevant)
+                and not _COMPARISON_RE.search(relevant) and not re.search(r"제외|말고|빼고", relevant))
+
+
 def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     """Unread metadata is a ranked lead, not evidence for hard rejection."""
     if type(use_provider_prior) is not bool:
@@ -1063,6 +1145,7 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         fields = (plan.raw_query, plan._context_text, *plan.must_include)
         year = _single_year_label(_normalized(" ".join(fields)))
     title_years = {}
+    named_guide = None
     for index, row, view, matched, denied, context, active, contrast, title_hits in rows:
         positive_text = view["positive"]
         coverage = sum(weights[term] for term in matched) / total
@@ -1073,6 +1156,9 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         snippets = str(row.get("snippet") or row.get("description") or "")[:2000]
         refine = (korean and not row.get("title_generated") and not view.ranges and not active
                   and not missing_must and not weak_context and len(context) == len(plan.context_terms))
+        if (index == 0 and use_provider_prior and refine and len(matched) == 1 and not weak_short
+                and _named_guide_lead(plan, matched[0], title, snippets)):
+            named_guide = row
         if refine and weak_short:
             hits = _metadata_compound_hits(_normalized(title + "\n" + snippets), plan, weak_short)
             weak_short = [term for term in weak_short if term not in hits]
@@ -1126,7 +1212,8 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
         if (has_strong and (alignment["weak_short_terms"]
                 or len(plan.core_terms) >= 2 and len(matched) <= 1
                 and not context and len(alignment["missing_must_include"]) == len(must_terms)
-                and len(str(row.get("snippet") or row.get("description") or "")) >= 60)):
+                and len(str(row.get("snippet") or row.get("description") or "")) >= 60
+                and row is not named_guide)):
             row["meta_tier"] = "demoted_meta"
         row["provider_rank"] = index
         raw_local = row.get("provider_local_rank")
@@ -1568,7 +1655,8 @@ def evaluate_document_alignment(page, plan):
     title_active = _exclusions(title, plan, title_view, positive=bool(title_positive or title_context))[0]
     active += title_active
     signal = _entity_signal(page, plan.entity_type)
-    weak_short = _weak_short_terms(observed_positive, matched, plan, normalized=True) if observed_positive else []
+    source = None if page.get("content_kind") in {"metadata_observation", "collection_record"} else body_view
+    weak_short = _weak_source_terms(observed_positive, matched, plan, source) if observed_positive else []
     phrase = _phrase(body_view, plan, weak_terms=weak_short)
     coverage = len(matched) / max(1, len(plan.core_terms))
     compact_topic = _compact_hangul_topic(plan) if active else None
@@ -1690,7 +1778,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     section_context = _support(view, plan.context_terms, plan)[0]
     active, _ = _exclusions(text, plan, view, positive=bool(body_matched or section_context))
     positive_text = view["positive"]
-    weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
+    source = view if not protected and document_alignment.get("level") in {"strong", "medium"} else None
+    weak_short = _weak_source_terms(positive_text, matched, plan, source)
     phrase = _phrase(view, plan, weak_terms=weak_short)
     strong_document = document_alignment.get("level") == "strong"
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
