@@ -29,9 +29,14 @@ from defusedxml import ElementTree as ET
 from ._parser_workers import ParserSlot, run_parser
 from .archive import NewerCapturePreserved
 from .extraction import extract_html_page
-from .html_encoding import HTML_ENCODING_HOLD, encoding_held, html_options
+from .html_encoding import html_options
+from .response_projection import text_quote_hold
+from .review_registry import annotate_reviewed_page
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
-from .network import normalize_url, url_in_scope
+from .network import (
+    CrawlerNetworkError, download_receipt, guard_redirects, network_error_code, network_status_code, normalize_url,
+    require_complete_result, url_in_scope,
+)
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .documents import (
     EmptyPDFTextError,
@@ -42,7 +47,7 @@ from .documents import (
 )
 from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
-from .site_navigation import navigation_from_tree, embedded_from_tree, navigation_tree
+from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
@@ -133,7 +138,7 @@ def _metadata_projection(value, maximum=1200):
         return copy.deepcopy(value)
     if isinstance(value, dict):
         result = {"metadata_truncated": True}
-        preferred = ("status", "cache_source_revalidation", "encoding_uncertain",
+        preferred = ("status", "cache_source_revalidation", "encoding_uncertain", "body_usable", "body_usable_reasons",
                      "full_text", "limited", "partial", "text_fidelity_verified",
                      "source_completeness_verified", "scientific_validity_verified", "layout_preserved",
                      "ocr_supported", "confidence", "engine", "limitations", "warnings",
@@ -1737,6 +1742,38 @@ def _expanded_excerpt(span, blocks, maximum):
     return start, end
 
 
+_SCHEDULE_NOTE = re.compile(
+    r"[※†‡]|(?<!\w)(?:단[ ,，]|다만|예외)|예약자?만|예약 *필수|(?:입장|접수) *마감"
+)
+
+
+def _incomplete_schedule(markdown, start, end, section):
+    # A sentence window may end just before a condition in its paragraph.
+    # A table can also separate the hours from a qualifying note.
+    left, right = getattr(section, "parent_range", (section.start, section.end))
+    if ((start > section.start and markdown[start - 1] != "\n")
+            or (end < section.end and markdown[end - 1] != "\n")):
+        return True
+    return any(_SCHEDULE_NOTE.search(unicodedata.normalize("NFC", fragment))
+               for fragment in (markdown[left:start], markdown[end:right]) if fragment)
+
+
+def _schedule_passage(markdown, row, plan, excluded):
+    """Quote one complete stretch of prose, never join material across a table."""
+    blocks = pipe_atoms(markdown, _blocks(markdown, row.start, row.end), row.end)
+    cursor = row.start
+    for left, right in chain(blocks, [(row.end, row.end)]):
+        if left < row.end and not _protected_blocks(markdown[left:right])[2]:
+            continue
+        if left > cursor and not any(a < left and b > cursor for a, b in excluded):
+            text = markdown[cursor:left]
+            view = PreparedText(text, markdown=True)
+            if weekday_schedule_term(view, plan, matched_query_terms(text, plan, view=view)):
+                return _ProseSection(cursor, left, row.heading_path, text, 0, 0, (row.start, row.end))
+        cursor = right
+    return row
+
+
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
              allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None, schedule=False):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
@@ -1867,6 +1904,7 @@ class _Budget:
         self.fetcher = fetcher
         self.discovery_requests = 0
         self.page_requests = 0
+        self.page_bytes = 0
         self.max_pages = max_pages
         self.bytes = 0
         # bytes is the charged discovery budget, including conservative size
@@ -1895,13 +1933,14 @@ class _Budget:
             remaining = MAX_DISCOVERY_BYTES - self.bytes
             request_limit = remaining if limit is None else min(limit, remaining)
 
+        page_start = self.page_bytes
+
         def charge(value, *, fallback=0, size_failure=False):
+            reserve = (request_limit or 0) if size_failure and discovery else 0
+            received, charged = download_receipt(value, fallback, reserve)
             if not discovery:
+                self.page_bytes += charged
                 return
-            received = max(fallback, getattr(value, "downloaded_bytes", None) or 0)
-            reported = getattr(value, "download_charge_bytes", None)
-            charged = max(received, reported if reported is not None else (
-                request_limit if size_failure else 0))
             self.downloaded_bytes += received
             self.estimated_bytes += charged - received
             self.bytes += charged
@@ -1910,8 +1949,11 @@ class _Budget:
 
         try:
             result = await self.fetcher.fetch(url, scope_prefix=scope, max_bytes=request_limit)
-        except ValueError as exc:
-            charge(exc, size_failure=_error(exc) == "too_large")
+        except Exception as exc:
+            code = _error(exc)
+            charge(exc, size_failure=code == "too_large")
+            if not isinstance(exc, ValueError):
+                raise
             # SafeFetcher rejects a redirect *before* requesting an out-of-scope
             # target. Only a registry-declared second scope can be tried afresh,
             # with its own robots check and the same public-address safeguards.
@@ -1919,24 +1961,23 @@ class _Budget:
             seen = (_seen or set()) | {url}
             other = next((item for item in (allowed_scopes or [])
                           if target and item != scope and url_in_scope(target, item)), None)
-            if "scope" not in str(exc).lower() or not other or target in seen or len(seen) >= 5:
+            if (code != "redirect_out_of_scope" or network_status_code(exc) in {403, 429}
+                    or not other or target in seen or len(seen) >= 5):
                 raise
+            if not discovery and limit is not None:
+                limit -= self.page_bytes - page_start
+                if limit <= 0:
+                    raise ValueError("too_large") from exc
             return await self.fetch(target, other, discovery=discovery, limit=limit,
                                     allowed_scopes=allowed_scopes, _seen=seen)
-        if discovery:
-            # Downloaded response bytes consume the aggregate budget even when
-            # the individual resource is rejected below. Once exhausted, later
-            # discovery attempts must stop before issuing another request.
-            charge(result, fallback=len(result.content))
-            if self.bytes > MAX_DISCOVERY_BYTES:
-                self.reasons.append("discovery_byte_limit")
-                raise ValueError("discovery_byte_limit")
+        charge(result, fallback=len(result.content))
+        # Charge bytes even if the individual response is rejected below.
+        if discovery and self.bytes > MAX_DISCOVERY_BYTES:
+            self.reasons.append("discovery_byte_limit")
+            raise ValueError("discovery_byte_limit")
         if not url_in_scope(result.url, scope):
             raise ValueError("redirect_out_of_scope")
-        if not 200 <= result.status_code < 300:
-            raise ValueError("http_error")
-        if limit is not None and len(result.content) > limit:
-            raise ValueError("too_large")
+        require_complete_result(result, request_limit)
         return result
 
 
@@ -1947,7 +1988,29 @@ class CachedHTMLScopeUnavailable(ValueError):
 def _error(exc) -> str:
     if isinstance(exc, NewerCapturePreserved):
         return exc.code
+    if code := network_error_code(exc):
+        return code
+    if isinstance(exc, UnicodeDecodeError):
+        return "decode_error"
     message = str(exc).lower()
+    # A total budget can be exhausted even when the next document would fit
+    # its own cap. Older adapters signal these failures only by message.
+    if message.partition(":")[0] == "download_byte_limit":
+        return "download_byte_limit"
+    if message == "markdown_invalid_utf8":
+        return "decode_error"
+    if isinstance(exc, CrawlerNetworkError):
+        if message.startswith("hostname could not be resolved"):
+            return "dns_error"
+        if message.startswith("blocked non-public destination"):
+            return "non_public_destination"
+        if message.startswith(("redirect loop", "too many redirects", "redirect has no location",
+                               "redirect url is invalid")):
+            return "redirect_error"
+        if message.startswith(("server ignored identity encoding", "http request failed (decodingerror)")):
+            return "decode_error"
+        if "pacing allowance" in message:
+            return "robots_pacing_limit"
     # Parser diagnostics describe the representation, never request budgets.
     if isinstance(exc, CachedHTMLScopeUnavailable):
         return "cached_html_source_scope_unavailable"
@@ -1976,13 +2039,29 @@ def _error(exc) -> str:
     if isinstance(exc, TimeoutError) or any(value in message for value in
                                            ("timeout", "timed out", "time limit", "time_limit")):
         return "timeout"
-    if "size" in message or "too_large" in message or "download" in message:
+    if message.startswith("http request failed ("):
+        return "network_error"
+    if ("size" in message or "too_large" in message or "too large" in message
+            or "download" in message and ("limit" in message or "exceed" in message)):
         return "too_large"
     if "limit" in message:
         return "budget_exhausted"
-    if getattr(exc, "status_code", None) or "http" in message:
+    if network_status_code(exc) or message.startswith(("http ", "http_")):
         return "http_error"
+    if isinstance(exc, CrawlerNetworkError):
+        return "network_error"
     return "unsupported" if isinstance(exc, (ValueError, UnicodeError)) else "network_error"
+
+
+def _parser_error_details(exc) -> dict:
+    """A transport message that resembles a parser diagnostic is still private."""
+    if not isinstance(exc, ValueError) or isinstance(exc, CrawlerNetworkError):
+        return {}
+    message = str(exc)
+    token = message.partition(": ")[0]
+    if re.fullmatch(r"(?:unsupported_document_format:|hwpx_|docc_|heritage_)[a-z0-9_]{1,64}", token):
+        return {"error_code": token}
+    return {"error_code": "encrypted_document_unsupported"} if "encrypted" in message.lower() else {}
 
 
 def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
@@ -2498,7 +2577,65 @@ class DevDocs:
             return copy.deepcopy(cached[1])
         return None
 
+    def _check_refresh_policy(self, url):
+        from .universal_research import _policy
+
+        if _policy(url, self.registry):
+            raise CrawlerNetworkError("HTML refresh left the permitted body scope.", url=url)
+
+    async def _refresh_fetch(self, budget, target, scopes, remaining, seen):
+        # The refresh must stay on its own origin even across HTTP redirects.
+        # Do not retry in a second registered scope.
+        scope = next((item for item in scopes if url_in_scope(target, item)), None)
+        if scope is None:
+            raise ValueError("HTML refresh left the requested documentation scope.")
+
+        def check(url):
+            if url in seen:
+                raise CrawlerNetworkError("HTML refresh loop.", url=url)
+            # Recovery checks each destination and reports the blocking profile.
+            if not getattr(budget.fetcher, "read_recovery", False):
+                self._check_refresh_policy(url)
+
+        check(target)
+        with guard_redirects(check):
+            response = await budget.fetch(target, scope, limit=remaining)
+        check(response.url)  # Also enforce the guard for injected fetchers.
+        return response
+
+    async def _page_response(self, target, scope, scopes, budget, attempts, navigation):
+        """Resolve immediate HTML navigation before admitting any body or alternate."""
+        # Include redirect bodies received during a registered scope migration.
+        byte_limit = budget.page_bytes + self.max_download_bytes
+        seen = set(attempts)
+        response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
+        while True:
+            seen.add(response.url)
+            remaining = byte_limit - budget.page_bytes
+            mime = response.content_type.split(";", 1)[0].strip().lower()
+            reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+            suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+            if suffix or mime not in {"text/html", "application/xhtml+xml"}:
+                break
+            target = await run_parser(self.text_semaphore, immediate_refresh, response.content,
+                                      response.url, content_type=response.content_type)
+            if target is None:
+                break
+            navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
+            if len(navigation) > 3:
+                raise ValueError("HTML refresh hop limit")
+            if remaining <= 0:
+                raise ValueError("HTML refresh aggregate download limit")
+            attempts.append(target)
+            response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
+            seen.add(target)
+        return response, mime, suffix, remaining
+
     async def _page(self, url, scopes, entry, ttl_hours, budget):
+        """Return the page, its state and the exact selected response for fresh reads.
+
+        The response stays separate from cacheable, serializable page data.
+        """
         scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
         if scope is None:
             raise ValueError("URL is outside the requested documentation scope.")
@@ -2513,15 +2650,19 @@ class DevDocs:
             # A page acquired under a broader scope may have redirected or
             # selected a canonical representation outside this request's scope.
             final = cached.get("final_url") or url
-            if not any(url_in_scope(final, allowed) for allowed in scopes):
-                raise ValueError("Cached document is outside the requested documentation scope.")
+            locations = [final, *(step[key] for step in cached.get("navigation", []) for key in ("from", "to"))]
+            for location in locations:
+                if not any(url_in_scope(location, allowed) for allowed in scopes):
+                    raise ValueError("Cached document is outside the requested documentation scope.")
+                if cached.get("navigation"):
+                    self._check_refresh_policy(location)
             canonical = (cached.get("devdocs") or {}).get("canonical_url")
             if canonical and not any(url_in_scope(canonical, allowed) for allowed in scopes):
                 # Like a fresh HTML read, cite the in-scope response rather
                 # than a broader canonical alias. Preserve the stored evidence.
                 cached = copy.deepcopy(cached)
                 cached["devdocs"]["canonical_url"] = final
-            return cached, "cached"
+            return cached, "cached", None
         alternate = (entry or {}).get("markdown_alternate", {})
         candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
         attempts, response, page = [], None, None
@@ -2532,12 +2673,17 @@ class DevDocs:
             if target in attempts:
                 continue
             attempts.append(target)
+            navigation = []
             obtained = None
             try:
-                response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
-                mime = response.content_type.split(";", 1)[0].strip().lower()
-                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-                suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+                response, mime, suffix, remaining = await self._page_response(
+                    target, scope, scopes, budget, attempts, navigation)
+                if navigation:
+                    # Do not retry a superseded URL or treat its Markdown hints
+                    # as evidence about the new page.
+                    requests.clear()
+                    origin = "/".join(response.url.split("/", 3)[:3]) + "/"
+                    scopes = [item for item in scopes if url_in_scope(item, origin)]
                 if is_heritage_record_url(response.url):
                     page = await run_parser(self.document_semaphore, parse_heritage_record, response.content, response.url)
                     break
@@ -2563,8 +2709,9 @@ class DevDocs:
                             options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
                         page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
                     break
-                if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
-                                               or mime != "text/plain"):
+                markdown_hint = ((target != url and not navigation)
+                                 or urlsplit(response.url if navigation else target).path.endswith(".md"))
+                if mime in MARKDOWN_MIMES and (mime != "text/plain" or markdown_hint):
                     page = await run_parser(self.text_semaphore, parse_markdown_source, response.content,
                                             response.content_type, response.url)
                     break
@@ -2586,13 +2733,17 @@ class DevDocs:
                     if candidate not in attempts and candidate not in requests:
                         requests.insert(0, candidate)
                 page = fallback
-                if requests and budget.page_requests < budget.max_pages:
+                if requests and budget.page_requests < budget.max_pages and (not navigation or remaining):
                     fallback_response = response
                     try:
                         alternate_url = requests.pop(0)
-                        alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
-                        other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
-                                                   allowed_scopes=scopes)
+                        if navigation:
+                            seen = {*attempts, response.url, *(step["from"] for step in navigation)}
+                            other = await self._refresh_fetch(budget, alternate_url, scopes, remaining, seen)
+                        else:
+                            alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
+                            other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
+                                                       allowed_scopes=scopes)
                         page = await run_parser(self.text_semaphore, parse_markdown_source,
                                                 other.content, other.content_type, other.url)
                         response = other
@@ -2603,9 +2754,12 @@ class DevDocs:
                 break
             except Exception as exc:
                 # Never use alternate requests to bypass policy/HTTP denial.
-                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "redirect_out_of_scope", "too_large", "budget_exhausted",
+                if navigation:
+                    raise
+                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
+                                    "redirect_out_of_scope", "too_large", "budget_exhausted", "download_byte_limit",
                                     "challenge", "login_required", "access_denied", "source_host_stopped"}
-                        or getattr(exc, "status_code", None) in {403, 429}):
+                        or network_status_code(exc) in {403, 429}):
                     raise
                 if not requests:
                     raise
@@ -2629,6 +2783,8 @@ class DevDocs:
             if match:
                 version.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
         page.update(url=url, final_url=response.url, fetched_at=obtained, cached=False)
+        if navigation:
+            page["navigation"] = navigation
         page["devdocs"] = {"representation": page["representation"], "retrieved_at": obtained,
             "response_url": response.url,
             "http_last_modified": headers.get("last-modified"), "http_etag": headers.get("etag"),
@@ -2641,7 +2797,7 @@ class DevDocs:
                 page = saved
                 page["devdocs"]["content_sha256"] = _sha(page["markdown"])
         self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
-        return page, "read"
+        return page, "read", response
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
@@ -2787,6 +2943,9 @@ class DevDocs:
                     continue
                 if row.heading_path and _HEADING_ONLY.fullmatch(row.index_text):
                     continue
+                if (row.table_count and not row.code_count and not isinstance(row, _ScopedSection)
+                        and document_context[page["url"]].get("weekday_list")):
+                    row = _schedule_passage(markdown, row, plan, [*selection_ranges(markdown), *table_ranges])
                 if (not isinstance(row, _ScopedSection) and not row.code_count and not row.table_count
                         and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
                     begin = prose_start(markdown, row.start, row.end, plan)
@@ -2990,6 +3149,9 @@ class DevDocs:
             excerpt_alignment = section_alignment(evidence_text, section.heading_path, plan,
                 document_context[page["url"]], token_count=token_count,
                 protected=bool(codes or tables))
+            if excerpt_alignment.get("weekday_list") and (
+                    span in clipped or _incomplete_schedule(markdown, start, end, section)):
+                continue
             # Be conservative with labels, isolated terms and disclaimed topics.
             reread = isinstance(span, _ClippedHeadingFallback)
             if reread and (span not in clipped or not excerpt_alignment["eligible"]
@@ -3197,7 +3359,8 @@ class DevDocs:
                 for candidate in targets[:max_pages]:
                     url = candidate["url"]
                     try:
-                        page, status = await self._page(url, scopes, entry, ttl_hours, budget)
+                        page, status, _ = await self._page(url, scopes, entry, ttl_hours, budget)
+                        page = annotate_reviewed_page(page)
                         meta = copy.deepcopy(page["devdocs"])
                         meta.pop("anchors", None)
                         meta.pop("attempted_urls", None)
@@ -3222,17 +3385,14 @@ class DevDocs:
                             if self.pdf_page_view:
                                 page_rows[-1].update(await run_parser(
                                     self.document_semaphore, self.pdf_page_view, page, page.get("page_window")))
-                        elif encoding_held(page):
-                            page_rows[-1].update(quote_eligible=False, section_omission_reason=HTML_ENCODING_HOLD)
-                            if HTML_ENCODING_HOLD not in warnings:
-                                warnings.append(HTML_ENCODING_HOLD)
+                        elif hold := text_quote_hold(page):
+                            page_rows[-1].update(quote_eligible=False, section_omission_reason=hold)
+                            if hold not in warnings:
+                                warnings.append(hold)
                         else:
                             loaded.append(page)
                     except Exception as exc:
-                        page_rows.append({"url": url, "status": _error(exc),
-                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
-                                          **({"error_code": str(exc).split(": ", 1)[0]}
-                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
+                        page_rows.append({"url": url, "status": _error(exc), **_parser_error_details(exc)})
                 if not candidates:
                     warnings.append("no_document_candidates")
                 if time.monotonic() >= deadline:
@@ -3256,7 +3416,7 @@ class DevDocs:
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
-            status = ("partial" if loaded or PDF_QUOTE_HOLD in warnings or HTML_ENCODING_HOLD in warnings
+            status = ("partial" if loaded or any(row.get("section_omission_reason") for row in page_rows)
                       else "blocked" if any("robots" in row["status"] for row in page_rows) else "error")
         if enforce and candidates and not sections and not failures and not budget.reasons and not warnings:
             status = "no_aligned_candidates"

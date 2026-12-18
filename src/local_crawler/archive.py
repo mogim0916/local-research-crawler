@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
-from .review_registry import annotate_reviewed_page
+from ._capture_io import current_write
+from .review_registry import annotate_reviewed_page, may_have_review_hold
 
 
 _INSERT_PAGE = """
@@ -281,11 +282,17 @@ class Archive:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path, timeout=15.0)
+        write = current_write.get()
+        # Only interactive captures have a short busy wait. Imports and other
+        # callers keep their existing policy and never share this connection.
+        timeout = min(0.25, write.remaining()) if write else 15.0
+        connection = sqlite3.connect(self.path, timeout=timeout)
         connection.row_factory = sqlite3.Row
         try:
             with connection:
                 yield connection
+                if write and connection.in_transaction:
+                    write.publish()  # raising here rolls back both page and FTS
         finally:
             connection.close()
 
@@ -742,6 +749,8 @@ class Archive:
         # punctuation before quoting also makes arbitrary user prose safe.
         quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
         with self._connect() as connection:
+            # Keep snippets and any later review lookup on the same revision.
+            connection.execute("BEGIN")
             results = self._search_rows(connection, " AND ".join(quoted), limit, (), "exact")
             if len(results) < limit and any(_allows_prefix(term) for term in terms):
                 # The star is appended by code outside the quotes, so user input
@@ -929,6 +938,7 @@ class Archive:
         rows = connection.execute(
             f"""
             SELECT p.url, p.title, p.published_at, p.engine,
+                json_extract(p.payload, '$.final_url') AS final_url,
                 json_extract(p.payload, '$.title_provenance') AS title_provenance,
                 json_extract(p.payload, '$.quality') AS quality_json,
                 json_extract(p.payload, '$.warnings') AS warnings_json,
@@ -946,6 +956,13 @@ class Archive:
             result = dict(row)
             result["quality"] = json.loads(result.pop("quality_json") or "null")
             result["warnings"] = json.loads(result.pop("warnings_json") or "[]")
+            # A review can postdate the archive. Load the full text only for
+            # hits at registered addresses, without modifying the FTS index.
+            if may_have_review_hold(result["url"], result.pop("final_url")):
+                stored = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
+                                            (result["url"],)).fetchone()
+                page = annotate_reviewed_page(json.loads(stored["payload"]))
+                result.update(quality=page.get("quality"), warnings=page.get("warnings", []))
             result["match"] = match
             results.append(result)
         return results

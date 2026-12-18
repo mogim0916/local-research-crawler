@@ -704,14 +704,46 @@ _PREDICATE_HOLD = re.compile(
 )
 
 
+_CORRECTION = re.compile(r"정정|수정(?!일)|오류|오타|무효|폐기|철회|잘못|틀렸|보류|미정|미확정|단위|환산|예시|참고용")
+_STATEMENT_REF = re.compile(
+    r"(?<!\w)(?:위|아래|앞|뒤|해당|상기|전술|기존|이전|이|그) *(?:의 *)?(?:내용|안내|설명|표|문구|정보|사항|것)"
+)
+_TIME_CUE = re.compile(r"요일|시간|시각|일정|운영|영업|적용|개[관장방]|폐[관장]|휴[관무장점]|오[전후]|\d{1,2} *[:시]")
+
+
+def _independent_denials(view, plan, *, schedule=False):
+    """Only a separate, unrelated paragraph may contain a topical denial.
+
+    Check complete source paragraphs in the denial index's own coordinates.
+    Never make a positive sentence by erasing the denied object.
+    """
+    if not view.complete or _STATEMENT_REF.search(view.denied_text):
+        return False
+    cursor = 0
+    for end in re.finditer(r"\n[ \t\r]*\n|\Z", view.normalized):
+        paragraph = view.normalized[cursor:end.start()]
+        denied = view.denied(cursor, end.start())
+        cursor = end.end()
+        if denied:
+            if (_MARKUP.search(paragraph) or _matched(paragraph, plan.core_terms, plan, normalized=True)
+                    or schedule and _TIME_CUE.search(paragraph)):
+                return False
+        elif _PREDICATE_HOLD.search(paragraph):
+            return False
+        if _CORRECTION.search(paragraph):
+            return False
+    return True
+
+
 def _predicate_sentences(prose):
     # The ordinary short-term index also sees code, headings and quotations.
     if _MARKUP.search(prose):
-        prose, headings = _visible_markdown(prose, scope_only=True)
+        prose, headings = _visible_markdown(prose, scope_only=True, schedule=True)
         if headings:
-            prose = "\n".join(line for i, line in enumerate(prose.split("\n")) if i not in headings)
+            prose = "\n".join("\x00" if i in headings else line for i, line in enumerate(prose.split("\n")))
+        prose = prose.replace("\n\x00\n", "\n\n")
     for paragraph in re.split(r"\n[ \t]*\n", _QUOTED_PROSE.sub("\x00", prose)):
-        if not re.search(r"""["'“”‘’《》『』「」|]""", paragraph):
+        if not re.search(r"""["'“”‘’《》『』「」|\x00]""", paragraph):
             yield from re.split(r"(?<=[.!?。！？])\s+", paragraph)
 
 
@@ -720,7 +752,7 @@ def _weak_source_terms(text, terms, plan, source):
     weak = _weak_short_terms(text, terms, plan, normalized=True)
     # Keep the supplementary match out of metadata, literal requirements,
     # context, comparisons and queries carrying identifiers or scope labels.
-    if (not weak or source is None or source.ranges or len(terms) < 2
+    if (not weak or source is None or len(terms) < 2
             or plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
             or plan.entity_type != "any" or plan.scope_request.kinds or _comparison_query(plan)
             or not re.fullmatch(r"[가-힣\s?!。！？]+", _normalized(plan.raw_query))):
@@ -728,9 +760,10 @@ def _weak_source_terms(text, terms, plan, source):
     stems = {term: form for term in weak for form in _forms(term, plan)
              if _SHORT_HANGUL_2.fullmatch(form)}
     nouns = set(stems.values())
-    prose = source.positive
+    prose = source.normalized
     if (not nouns or len(prose) > 256_000
-            or not any(m[1] in nouns for m in _SOURCE_LIGHT_VERB.finditer(prose))):
+            or not any(m[1] in nouns for m in _SOURCE_LIGHT_VERB.finditer(prose))
+            or source.ranges and not _independent_denials(source, plan)):
         return weak
     anchors = [compiled_aux_pattern(r"(?<!\S)" + re.escape(form) + _SOURCE_PARTICLES + _SOURCE_WORD_END)
                for term in terms if term not in weak and nouns.isdisjoint(_forms(term, plan))
@@ -739,7 +772,8 @@ def _weak_source_terms(text, terms, plan, source):
         return weak
     for sentence in _predicate_sentences(prose):
         hits = {m[1] for m in _SOURCE_LIGHT_VERB.finditer(sentence) if m[1] in nouns}
-        if hits and not _PREDICATE_HOLD.search(sentence) and any(p.search(sentence) for p in anchors):
+        if (hits and not _PREDICATE_HOLD.search(sentence) and any(p.search(sentence) for p in anchors)
+                and (not source.ranges or all(_contains(sentence, t, plan, normalized=True) for t in plan.core_terms))):
             weak = [term for term in weak if stems.get(term) not in hits]
             if not weak:
                 break
@@ -902,10 +936,11 @@ def _support(view, terms, plan):
 # A second interval may follow an admission cutoff in the same paragraph.
 _CLOCK = (r"(?:오[전후][ \t]*(?:0?[1-9]|1[0-2])|[01]?[0-9]|2[0-3])"
           r"(?::[0-5][0-9]|시(?:[ \t]?[0-5]?[0-9]분)?)")
+_CLOCK_INTERVAL = re.compile(rf"{_CLOCK}[ \t]*(?:[-~∼～–—]|부터)[ \t]*{_CLOCK}")
+_WEEKDAY_NAMES = re.compile(r"(?P<days>[월화수목금토일](?:[ \t]{0,3}[,，·ㆍ、][ \t]{0,3}[월화수목금토일]){0,6})요일")
 _WEEKDAY_ROW = re.compile(
-    r"(?:매주[ \t]+)?(?P<days>[월화수목금토일](?:[ \t]{0,3}[,，·ㆍ、][ \t]{0,3}[월화수목금토일]){0,6})"
-    r"요일(?:에는?|은|마다)?(?:[ \t]*[:：][ \t]*|[ \t]+)"
-    rf"{_CLOCK}[ \t]*(?:[-~∼～–—]|부터)[ \t]*{_CLOCK}(?:까지)?(?:입니다|이다)?(?=$|[\s(.,;!?])"
+    r"(?:매주[ \t]+)?" + _WEEKDAY_NAMES.pattern + r"(?:에는?|은|마다)?(?:[ \t]*[:：][ \t]*|[ \t]+)"
+    + _CLOCK_INTERVAL.pattern + r"(?:까지)?(?:입니다|이다)?(?=$|[\s(.,;!?])"
     r"[ \t]*(?:\([^()]{1,32}\))?[ \t,;]*"
 )
 _SCHEDULE_CLOSED = re.compile(r"제외|말고|빼고|휴관|휴무|중단|취소|불가|미운영|미개방|휴점|닫음")
@@ -970,33 +1005,95 @@ def ordinal_history_term(question, value, context):
         return question["term"]
 
 
-def weekday_schedule_term(view, plan, matched):
+_SCHEDULE_DATE = re.compile(r"[0-9]{1,4} *(?:년|월|일)|[0-9]{4}[./-][0-9]|지난해|작년|올해|내년|이번 *주|다음 *주")
+_SCHEDULE_CONDITION = re.compile(
+    r"[※†‡]|(?<!\w)(?:단[ ,，]|다만|예외)|입장|출입|관람|방문|접수|이용|예약|폐쇄|평일|주말|공휴일"
+)
+_OTHER_CLOSURE = re.compile(
+    r"(?:매주\s+)?([월화수목금토일])요일(?:은|에는?)?\s*[:：]?\s*(?:휴관|휴무|휴점)(?:입니다)?"
+)
+
+
+def _schedule_conflict(prose, day):
+    # A second reference may narrow or override the first interval, even in
+    # a later paragraph. Do not resolve precedence or attach an exception.
+    groups = [m["days"] for m in _WEEKDAY_NAMES.finditer(prose) if day in m["days"]]
+    if len(groups) != 1:
+        return True
+    for sentence in re.split(r"[\x00\n]|[.!?。！？](?:\s|$)", prose):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if (len(_CLOCK_INTERVAL.findall(sentence)) > len(_WEEKDAY_NAMES.findall(sentence))
+                or _CORRECTION.search(sentence)):
+            return True
+        timing = _TIME_CUE.search(sentence)
+        reference = _STATEMENT_REF.search(sentence)
+        # 불가 can concern a separate payment or service. An actual closure
+        # or cancellation still applies without a repeated subject.
+        if (closed := _SCHEDULE_CLOSED.search(sentence)) and (
+                closed[0] != "불가" or not closed.start() or timing or reference
+                or _SCHEDULE_CONDITION.search(sentence)):
+            other = _OTHER_CLOSURE.fullmatch(sentence)
+            if not other or other[1] in groups[0]:
+                return True
+        if reference and _PREDICATE_HOLD.search(sentence) and not _DOCUMENT_NON_COVERAGE.search(sentence):
+            return True
+        if timing and (_PREDICATE_HOLD.search(sentence) or _UNCONFIRMED_LABEL.search(sentence)
+                       or _COMPARISON_RE.search(sentence) or _SCHEDULE_DATE.search(sentence)
+                       or re.search(r"변경|예외|중지|연기|휴장|폐쇄|닫습|분으로", sentence)):
+            return True
+    return False
+
+
+def _unrelated_schedule_tables(tables, prose, plan):
+    if tables is None or any(t.withheld or t.quoted or not t.rows for t in tables):
+        return False
+    cells = [cell.text for table in tables for row in table.rows for cell in row.cells]
+    cells.extend(table.caption.text for table in tables if table.caption)
+    cells.extend(line for line in prose.splitlines() if "|" in line)
+    value = _normalized("\n".join(cells))
+    return not (_TIME_CUE.search(value) or _CORRECTION.search(value) or _SCHEDULE_CLOSED.search(value)
+                or _PREDICATE_HOLD.search(value) or _matched(value, plan.core_terms, plan, normalized=True))
+
+
+def weekday_schedule_term(view, plan, matched, *, tables=()):
     """Supplement a reader's local time-field hit without changing literal matching."""
-    if (not plan._weekday_request or view.ranges or len(view.normalized) > 256_000
+    if (not plan._weekday_request or len(view.normalized) > 256_000
             or "요일" not in view.normalized):
         return None
     day, required, field = plan._weekday_request
-    if not all(term in matched for term in required):
+    if (not all(term in matched for term in required)
+            or view.ranges and not _independent_denials(view, plan, schedule=True)):
         return None
     prose, headings = view.schedule_prose
+    has_tables = tables is None or bool(tables) or "|" in prose
+    if (_schedule_conflict(prose, day[0])
+            or has_tables and not _unrelated_schedule_tables(tables, prose, plan)):
+        return None
+    local = set(plan.core_terms) - {day, *required} if has_tables or view.ranges else set()
     remaining = 0
-    lines = prose.split("\n")
-    for i, raw in enumerate(lines):
+    for i, raw in enumerate(prose.split("\n")):
         line = raw.rstrip()
-        label = field.search(line) if "시간" in line else None
+        if i in headings and (_SCHEDULE_DATE.search(line) or _COMPARISON_RE.search(line)):
+            return None
+        sentence = re.split(r"[.!?。！？](?:\s|$)", line, maxsplit=1)[0]
+        label = field.search(sentence) if "시간" in sentence else None
         if not line or not (remaining or label):
             remaining = max(0, remaining - len(raw) - 1)
             continue
         # A label can introduce adjacent schedule rows only. A heading alone
         # never supplies the time, and a different field ends the local group.
-        sentences = re.split(r"[.!?。！？](?:\s|$)", line, maxsplit=2)
-        sentence = sentences[0]
         if (len(sentence) > 400 or _PREDICATE_HOLD.search(sentence)
                 or _UNCONFIRMED_LABEL.search(sentence) or _SCHEDULE_HOLD.search(sentence)):
             remaining = 0
             continue
         pos = 0
         if label:
+            if not all(any(_bounded_label(re.escape(form)).search(sentence[:label.start()])
+                           for form in _forms(term, plan)) for term in local):
+                remaining = 0
+                continue
             remaining = label.start() + 80
             pos = label.end()
         while pos < len(sentence) and sentence[pos].isspace():
@@ -1006,22 +1103,13 @@ def weekday_schedule_term(view, plan, matched):
             if len(set(days)) != len(days):
                 break
             if day[0] in days[:-1]:
-                # An immediate exception may qualify the interval after a
-                # sentence break or on the next line of the same paragraph.
-                following = sentences[1].strip() if len(sentences) > 1 else ""
-                if not following and i + 1 < len(lines):
-                    following = re.split(r"[.!?。！？](?:\s|$)", lines[i + 1][:400], maxsplit=1)[0]
-                separate = re.fullmatch(r"(?:매주\s+)?([월화수목금토일])요일(?:은|에는?)?\s*[:：]?\s*"
-                                        r"(?:휴관|휴무|휴점)(?:입니다)?", following.strip())
-                if separate and separate[1] != day[0] or not _SCHEDULE_CLOSED.search(following[:400]):
-                    return day
-                break
+                return day
             pos = row.end()
         remaining = max(0, remaining - len(raw) - 1) if pos == len(line) else 0
     return None
 
 
-def _reader_support(view, plan, *, protected=False):
+def _reader_support(view, plan, *, protected=False, tables=()):
     matched, denied = _support(view, plan.core_terms, plan)
     if (request := plan.word_question) and request.word in matched:
         # Headings, link destinations and protected markup cannot supply the
@@ -1033,7 +1121,7 @@ def _reader_support(view, plan, *, protected=False):
                                             if i not in headings)).positive
         if not mentions_word(prose, request.word):
             matched.remove(request.word)
-    weekday = None if protected else weekday_schedule_term(view, plan, matched)
+    weekday = None if protected else weekday_schedule_term(view, plan, matched, tables=tables)
     if weekday and weekday not in matched:
         matched = [term for term in plan.core_terms if term in matched or term == weekday]
     return matched, denied, weekday
@@ -2012,8 +2100,8 @@ def evaluate_document_alignment(page, plan):
     mismatches = _document_mismatches(plan, indexed_body, page, tables)
     body_view = PreparedText(indexed_body, literal_source=body if markdown else None)
     title_view = _polarity_view(title)
-    body_positive, denied, weekday = _reader_support(body_view, plan, protected=bool(
-        tables or navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"}))
+    body_positive, denied, weekday = _reader_support(body_view, plan, tables=tables, protected=bool(
+        navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"}))
     if plan.word_question and page.get("content_kind") == "metadata_observation":
         body_positive = [term for term in body_positive if term != plan.word_question.word]
     body_context, denied_context = _support(body_view, plan.context_terms, plan)

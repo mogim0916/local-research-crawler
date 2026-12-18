@@ -7,7 +7,9 @@ import hashlib
 import json
 import re
 
+from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
 from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD, is_pdf_extraction
+from .html_encoding import HTML_ENCODING_HOLD, encoding_held
 
 
 ARCHIVE_RESPONSE_MAX_BYTES = 48 * 1024
@@ -140,11 +142,21 @@ def _publication_signals(page: dict) -> dict:
     return signals
 
 
+def text_quote_hold(page: dict) -> str | None:
+    """Return an explicit text hold. Metadata-only records and warnings can still be useful."""
+    if encoding_held(page):
+        return HTML_ENCODING_HOLD
+    reasons = (page.get("quality") or {}).get("body_usable_reasons") or []
+    if page.get("content_scope") == "reviewed_unusable_extraction" or REVIEWED_EXTRACTION_HOLD in reasons:
+        return REVIEWED_EXTRACTION_HOLD
+    return None
+
+
 def _quality_summary(quality: dict) -> dict:
     summary: dict = {}
     cur_size = 2
     findings = quality.get("reviewed_extraction_findings") or []
-    if ("reviewed_extraction_hold" in (quality.get("body_usable_reasons") or [])
+    if (REVIEWED_EXTRACTION_HOLD in (quality.get("body_usable_reasons") or [])
             or any(isinstance(finding, dict) and finding.get("decision") == "hold_extraction"
                    for finding in findings)):
         summary["reviewed_extraction_hold_present"] = True
@@ -208,6 +220,9 @@ def _body_header(page: dict, expected_content_sha256: str | None = None) -> dict
     if is_pdf_extraction(page):
         header.update(extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False,
                       quote_omission_reason=PDF_QUOTE_HOLD)
+        cur_size = _size(header)
+    elif hold := text_quote_hold(page):
+        header.update(quote_eligible=False, quote_omission_reason=hold)
         cur_size = _size(header)
     if isinstance(page.get("quality"), dict):
         quality = _quality_summary(page["quality"])

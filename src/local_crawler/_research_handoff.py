@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
 from .discovery import KNOWN_SOURCE_ACTION
 from .documents import PDF_QUOTE_HOLD
 from .html_encoding import HTML_ENCODING_HOLD
@@ -163,6 +164,8 @@ def update_action(result):
         notices.append("PDF quotes require checking the rendered original.")
     if HTML_ENCODING_HOLD in result["warnings"]:
         notices.append("Withhold quotes with uncertain decoding.")
+    if REVIEWED_EXTRACTION_HOLD in result["warnings"]:
+        notices.append("Do not quote text withheld after source review.")
     if any(row.get("quote_omission_reason") == "incomplete_sentence" for row in result["sections"]):
         notices.append("Do not draw conclusions from an incomplete sentence.")
     if counts["weak_sections"] or counts["unverified_excerpts"]:
@@ -238,7 +241,7 @@ def project_handoff(result, *, weak_lead=False):
         counts[_section_kind(row, pages[row["url"], row["content_sha256"]])] += 1
     counts.update(
         unverified_excerpts=len(result.get("unverified_excerpts", ())),
-        held_pages=sum(page.get("section_omission_reason") in {PDF_QUOTE_HOLD, HTML_ENCODING_HOLD}
+        held_pages=sum(page.get("section_omission_reason") in {PDF_QUOTE_HOLD, HTML_ENCODING_HOLD, REVIEWED_EXTRACTION_HOLD}
                        for page in result["pages"]),
         candidate_metadata=len(result["candidates"]),
         unread_candidates=sum(not row.get("read_attempted") for row in result["candidates"]),

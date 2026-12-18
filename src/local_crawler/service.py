@@ -9,6 +9,7 @@ import heapq
 import importlib
 import json
 import re
+import sqlite3
 import time
 from contextlib import nullcontext
 from functools import partial
@@ -47,9 +48,7 @@ from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
 from .extraction import HTML_VISIBILITY_REVISION, extract_html_page as _html_page, html_source_contract
-from .html_encoding import (
-    HTML_ENCODING_HOLD, ambiguous_without_http, encoding_held, html_options, mark_encoding_limits,
-)
+from .html_encoding import ambiguous_without_http, html_options, mark_encoding_limits
 from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
@@ -71,7 +70,9 @@ from .primary_filters import validate_primary_search
 from .source_public_text import extract_official_plain_text
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
-from .response_projection import ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, project_archive_response
+from .response_projection import (
+    ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, project_archive_response, text_quote_hold,
+)
 from .ranking import compact_result
 from .decision_rerank import DecisionReranker
 
@@ -129,6 +130,8 @@ def _document_response(page, *, pages=None, chapters=None, pdf_view=None):
             result.pop("visual_reason", None)
             result.update(extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False,
                           quote_omission_reason=PDF_QUOTE_HOLD, **(pdf_view or {}))
+        elif hold := text_quote_hold(page):
+            result.update(quote_eligible=False, quote_omission_reason=hold)
         return result
     maximum = 40000
     while True:
@@ -774,7 +777,7 @@ class _SourceArchive(Archive):
             "anchors": {},
             "version_label": profile.get("version_label", {"kind": "unknown", "value": None}),
         }
-        return refreshed
+        return annotate_reviewed_page(refreshed)
 
 
 class CrawlerService:
@@ -1591,9 +1594,20 @@ class CrawlerService:
                         changed.remove(url)
             return changed
 
-        if targets and (changed := await asyncio.to_thread(changed_extractions)):
+        changed = set()
+        if targets:
+            try:
+                async with asyncio.timeout(3):
+                    changed = await asyncio.to_thread(changed_extractions)
+            except (OSError, sqlite3.Error):
+                # A storage outage can outlast the failed write. Preserve the
+                # captures but withdraw any links we could not revalidate.
+                changed = set(targets)
+        if changed:
             projected_urls.update(changed)
             result["warnings"].append("archive_link_unavailable")
+            if result["status"] in {"ok", "records_read"}:
+                result["status"] = "partial"
         # Replayed sources and replaced versions remain useful evidence for
         # this request. Their offsets cannot address the current stored text.
         for key in ("pages", "sections", "unverified_excerpts", "rejected_pages"):
@@ -1601,6 +1615,11 @@ class CrawlerService:
                 if row["url"] in projected_urls:
                     row["archive_saved"] = False
                     row.pop("read_archive_hint", None)
+                    if key == "pages" and row["url"] in changed:
+                        row["archive_issue"] = "archive_link_unavailable"
+                        if row.get("embedded_images"):
+                            row.update(embedded_images=[], embedded_images_omitted=row["embedded_image_count"],
+                                       visual_status="visual_unavailable", visual_reason="current_archive_manifest_unavailable")
                     if row.pop("read_pdf_page_hint", None):
                         row.update(visual_status="visual_unavailable", visual_reason="capture_changed")
                     if row.get("continue"):
@@ -2180,8 +2199,8 @@ class CrawlerService:
             elif self.archive.stale_html_contract(row):
                 row.update(excerpt=None, excerpt_omission_reason="legacy_html_visibility_unverified",
                            quote_eligible=False)
-            elif encoding_held(row):
-                row.update(excerpt=None, excerpt_omission_reason=HTML_ENCODING_HOLD, quote_eligible=False)
+            elif hold := text_quote_hold(row):
+                row.update(excerpt=None, excerpt_omission_reason=hold, quote_eligible=False)
         return rows
 
     def list_sources(self, topic: str = "", limit: int = 20, offset: int = 0) -> dict:
@@ -2527,8 +2546,8 @@ class CrawlerService:
                 if is_pdf_extraction(page):
                     row.update(excerpt=None, excerpt_omission_reason=PDF_QUOTE_HOLD,
                                extraction_status=PDF_EXTRACTED_UNVERIFIED, quote_eligible=False)
-                elif encoding_held(page):
-                    row.update(excerpt=None, excerpt_omission_reason=HTML_ENCODING_HOLD, quote_eligible=False)
+                elif hold := text_quote_hold(page):
+                    row.update(excerpt=None, excerpt_omission_reason=hold, quote_eligible=False)
                 else:
                     row["excerpt"] = page["markdown"][:500]
                 results.append(row)

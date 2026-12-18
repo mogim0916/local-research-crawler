@@ -17,6 +17,7 @@ _DECISION_SCOPES = {
     "annotate_extraction": {"extraction_revision", "literal_markdown"},
 }
 _ADMISSION_DECISIONS = {"exclude_main_text", "hold_extraction"}
+REVIEWED_EXTRACTION_HOLD = "reviewed_extraction_hold"
 
 
 def _canonical_json_sha256(value):
@@ -203,7 +204,7 @@ def attach_reviewed_extraction_findings(page, evidence, *, raw_sha256=None, page
     updates = {"quality": quality, "warnings": warnings}
     if any(d["decision"] == "hold_extraction" for d in matches):
         quality.update(body_usable=False, body_usable_reasons=list(dict.fromkeys([
-            *(quality.get("body_usable_reasons") or []), "reviewed_extraction_hold"])))
+            *(quality.get("body_usable_reasons") or []), REVIEWED_EXTRACTION_HOLD])))
         updates.update(full_text=False, content_scope="reviewed_unusable_extraction")
     return page | updates
 

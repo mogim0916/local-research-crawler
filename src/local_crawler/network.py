@@ -81,10 +81,12 @@ def sec_user_agent(contact_email: str) -> str:
 class CrawlerNetworkError(ValueError):
     """An unsafe, unavailable, disallowed, or oversized resource."""
 
-    def __init__(self, message: str, *, url: str = "", status_code: int | None = None):
+    def __init__(self, message: str, *, url: str = "", status_code: int | None = None,
+                 code: str | None = None):
         super().__init__(message)
         self.url = url
         self.status_code = status_code
+        self.code = code
         # None means an older/injected fetcher did not report body accounting.
         self.downloaded_bytes: int | None = None
         self.download_charge_bytes: int | None = None
@@ -94,15 +96,56 @@ class PartialResponseError(CrawlerNetworkError):
     """A range or an incomplete body cannot establish the full representation."""
 
 
+_NETWORK_CODES = frozenset({
+    "dns_error", "non_public_destination", "redirect_error", "redirect_out_of_scope",
+    "robots_pacing_limit", "robots_disallowed", "robots_unavailable", "decode_error",
+    "timeout", "tls_error", "network_error", "http_error", "partial_response", "too_large", "download_byte_limit",
+})
+
+
+def network_status_code(exc: BaseException) -> int | None:
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
+    return int(status) if isinstance(status, int) and 100 <= status <= 599 else None
+
+
+def network_error_code(exc: BaseException) -> str | None:
+    """Return only fixed public codes. Older fetchers may have no structured cause."""
+    if isinstance(exc, PartialResponseError):
+        return "partial_response"
+    if isinstance(exc, CrawlerNetworkError):
+        code = getattr(exc, "code", None)
+        return code if type(code) is str and code in _NETWORK_CODES else None
+    if isinstance(exc, httpx.HTTPError):
+        if isinstance(exc, httpx.TimeoutException):
+            return "timeout"
+        if isinstance(exc, httpx.DecodingError):
+            return "decode_error"
+        if isinstance(exc, httpx.TooManyRedirects):
+            return "redirect_error"
+        if isinstance(exc, httpx.HTTPStatusError):
+            return "http_error"
+        return "tls_error" if _caused_by_certificate_failure(exc) else "network_error"
+    return None
+
+
+def _declared_size(length: str, bound: int) -> int | None:
+    """An arbitrarily long decimal must still take the normal size rejection path."""
+    length = length.strip()
+    if not length.isdecimal():
+        return None
+    digits = length.lstrip("0") or "0"
+    return bound + 1 if len(digits) > len(str(bound)) else int(digits)
+
+
 def require_complete_response(url: str, status: int, headers: Mapping[str, str], size: int) -> None:
     """Reject fragments of a successful GET before parsing or archiving them."""
     if not 200 <= status < 300:
         return
     fields = {name.lower(): value for name, value in headers.items()
               if name.lower() in {"content-length", "content-range"}}
-    length = fields.get("content-length", "")
-    if status == 206 or "content-range" in fields or (length.isdecimal() and int(length) != size):
-        raise PartialResponseError("Incomplete HTTP response.", url=url, status_code=status)
+    length = _declared_size(fields.get("content-length", ""), size)
+    if status == 206 or "content-range" in fields or (length is not None and length != size):
+        raise PartialResponseError("Incomplete HTTP response.", url=url, status_code=status, code="partial_response")
 
 
 @dataclass(frozen=True)
@@ -117,6 +160,36 @@ class FetchResult:
     # Public fetch totals include redirect bodies, but exclude robots policy reads.
     downloaded_bytes: int | None = None
     download_charge_bytes: int | None = None
+
+
+def download_receipt(value, fallback: int = 0, reserve: int = 0) -> tuple[int, int]:
+    """Known receipt and conservative charge, including already buffered HTTP errors."""
+    if isinstance(value, httpx.HTTPStatusError):
+        response = value.response
+        try:
+            fallback = max(fallback, response.num_bytes_downloaded or len(response.content))
+        except httpx.ResponseNotRead:
+            pass  # Never start a new read to measure the cost of a failed one.
+    received = max(fallback, getattr(value, "downloaded_bytes", None) or 0)
+    return received, max(received, getattr(value, "download_charge_bytes", None) or reserve)
+
+
+def require_complete_result(result: FetchResult, max_bytes: int | None) -> None:
+    """Also check injected fetchers, retaining the redirect receipt on rejection."""
+    size = len(result.content)
+    received, charged = download_receipt(result, size)
+    try:
+        if not 200 <= result.status_code < 300:
+            raise CrawlerNetworkError("Source returned an HTTP error", url=result.url,
+                                      status_code=result.status_code, code="http_error")
+        if max_bytes is not None and charged > max_bytes:
+            raise CrawlerNetworkError("too_large: fetch result exceeded the request cap.",
+                                      url=result.url, code="too_large")
+        require_complete_response(result.url, result.status_code, getattr(result, "headers", None) or {}, size)
+    except CrawlerNetworkError as exc:
+        exc.downloaded_bytes = received
+        exc.download_charge_bytes = charged
+        raise
 
 
 @dataclass
@@ -194,7 +267,15 @@ def guard_redirects(check: Callable[[str], None]):
     The check may raise CrawlerNetworkError. Keeping it in the current task also
     covers callers that wrap fetch() to meter or record the original arguments.
     """
-    token = _redirect_guard.set(check)
+    # A nested reader may narrow the caller's policy, never replace it.
+    parent = _redirect_guard.get()
+
+    def combined(url):
+        if parent is not None:
+            parent(url)
+        check(url)
+
+    token = _redirect_guard.set(combined)
     try:
         yield
     finally:
@@ -539,9 +620,10 @@ class SafeFetcher:
             message = "Hostname could not be resolved."
             if proxy_environment_configured():
                 message += _PROXY_UNSUPPORTED
-            raise CrawlerNetworkError(message, url=url) from exc
+            raise CrawlerNetworkError(message, url=url, code="dns_error") from exc
         if not addresses or any(not _is_public(address) for address in addresses):
-            raise CrawlerNetworkError("Blocked non-public destination.", url=url)
+            raise CrawlerNetworkError("Blocked non-public destination.", url=url,
+                                      code="non_public_destination" if addresses else "dns_error")
         # Prefer IPv4 because some Windows hosts advertise IPv6 without connectivity.
         return next((address for address in addresses if ":" not in address), addresses[0])
 
@@ -565,6 +647,7 @@ class SafeFetcher:
         state = self._host_state(original.host)
         state.users += 1
         authenticated_failure = None
+        failure_status = None
         try:
             async with state.request_lock:
                 # Time queued on the lock above still counts against the network
@@ -580,7 +663,7 @@ class SafeFetcher:
                             f"request, beyond the {max(clock.pacing_left, 0.0):.0f}s left of this "
                             f"request's {self.max_pacing_wait:g}s pacing allowance. "
                             "Retry after that delay; the request was not sent.",
-                            url=url,
+                            url=url, code="robots_pacing_limit",
                         )
                     if wait:
                         clock.pacing_left -= wait
@@ -592,7 +675,7 @@ class SafeFetcher:
                         f"robots.txt for {original.host} asks for a {wait:.0f}s wait before this "
                         f"request, longer than the {self.timeout:g}s request limit. "
                         "Retry after that delay; the request was not sent.",
-                        url=url,
+                        url=url, code="robots_pacing_limit",
                     )
                 # asyncio.sleep can wake before time.monotonic() reaches the target (the
                 # Windows loop clock resolution is ~15.6 ms), which would shorten the
@@ -632,6 +715,9 @@ class SafeFetcher:
                             max_bytes = min(max_bytes, budget.max_body_bytes - budget.charged)
                         response = await transport.handle_async_request(request)
                         try:
+                            # A denial must still stop the host if its body cannot be read.
+                            if response.status_code >= 400:
+                                failure_status = response.status_code
                             if budget is not None:
                                 # A refusal still applies if its body is oversized or unreadable.
                                 budget.last_status = response.status_code, url
@@ -639,9 +725,11 @@ class SafeFetcher:
                             # Even an unsolicited compressed response is rejected before decoding.
                             encoding = response.headers.get("content-encoding", "identity").strip().lower()
                             if encoding not in {"", "identity"}:
-                                raise CrawlerNetworkError("Server ignored identity encoding; compressed response rejected.", url=url)
-                            length = response.headers.get("content-length")
-                            if length and length.isdecimal() and int(length) > max_bytes:
+                                raise CrawlerNetworkError(
+                                    "Server ignored identity encoding; compressed response rejected.",
+                                    url=url, status_code=failure_status, code="decode_error")
+                            length = _declared_size(response.headers.get("content-length", ""), max_bytes)
+                            if length is not None and length > max_bytes:
                                 if download_state is not None:
                                     # No body was read. Reserve the allowed size
                                     # conservatively rather than treating a rejected
@@ -649,7 +737,8 @@ class SafeFetcher:
                                     download_state.charged += max_bytes
                                 if budget is not None:
                                     budget.charged += max_bytes
-                                raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
+                                raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
+                                                          status_code=failure_status, code="too_large")
                             content = bytearray()
                             async for chunk in response.aiter_bytes():
                                 if download_state is not None:
@@ -660,7 +749,8 @@ class SafeFetcher:
                                     budget.received += len(chunk)
                                     budget.charged += len(chunk)
                                 if len(content) + len(chunk) > max_bytes:
-                                    raise CrawlerNetworkError("Response exceeds download size limit.", url=url)
+                                    raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
+                                                              status_code=failure_status, code="too_large")
                                 content.extend(chunk)
                             # Check every GET before discarding range and length headers.
                             # Only identity encoding reaches here, so byte counts are comparable.
@@ -680,7 +770,9 @@ class SafeFetcher:
                             await response.aclose()
         except httpx.HTTPError as exc:
             message = f"HTTP request failed ({type(exc).__name__})."
-            if _caused_by_certificate_failure(exc):
+            code = network_error_code(exc)
+            failure_status = failure_status or network_status_code(exc)
+            if code == "tls_error":
                 message = (
                     "HTTP request failed (TLS certificate verification failed; a TLS-intercepting "
                     "proxy or security software may be on this network)."
@@ -693,12 +785,12 @@ class SafeFetcher:
             if authorization or extra_headers or declared_agent != USER_AGENT:
                 # An upstream exception may retain the request, including headers.
                 # Raise outside this except block to avoid retaining it as context.
-                authenticated_failure = message
+                authenticated_failure = CrawlerNetworkError(message, url=url, status_code=failure_status, code=code)
             else:
-                raise CrawlerNetworkError(message, url=url) from exc
+                raise CrawlerNetworkError(message, url=url, status_code=failure_status, code=code) from exc
         finally:
             state.users -= 1
-        raise CrawlerNetworkError(authenticated_failure, url=url)
+        raise authenticated_failure
 
     async def _chain(
         self, url: str, *, respect_robots: bool, max_bytes: int,
@@ -710,9 +802,10 @@ class SafeFetcher:
         scope = normalize_url(scope_prefix) if scope_prefix is not None else None
         for hop in range(self.max_redirects + 1):
             if scope is not None and not url_in_scope(current, scope):
-                raise CrawlerNetworkError("URL or redirect left the requested crawl scope.", url=current)
+                raise CrawlerNetworkError("URL or redirect left the requested crawl scope.",
+                                          url=current, code="redirect_out_of_scope")
             if current in seen:
-                raise CrawlerNetworkError("Redirect loop detected.", url=current)
+                raise CrawlerNetworkError("Redirect loop detected.", url=current, code="redirect_error")
             if hop and (check := _redirect_guard.get()) is not None:
                 try:
                     check(current)
@@ -721,7 +814,8 @@ class SafeFetcher:
                         raise
                     # The policy URL redirected, not the requested page. It
                     # cannot establish that the page duplicates an earlier one.
-                    raise CrawlerNetworkError("robots.txt redirect denied by policy.", url=url) from None
+                    raise CrawlerNetworkError("robots.txt redirect denied by policy.",
+                                              url=url, code="robots_unavailable") from None
             seen.add(current)
             if respect_robots:
                 await self._check_robots(current)
@@ -729,23 +823,21 @@ class SafeFetcher:
             if download_state is not None and download_state.limit is not None:
                 remaining = min(remaining, download_state.limit - download_state.charged)
                 if remaining <= 0:
-                    raise CrawlerNetworkError("Response exceeds download size limit.", url=current)
+                    raise CrawlerNetworkError("Response exceeds download size limit.", url=current, code="too_large")
             result, location = await self._request_once(current, remaining, download_state=download_state)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
-                raise CrawlerNetworkError("Redirect has no Location header.", url=current)
+                raise CrawlerNetworkError("Redirect has no Location header.", url=current, code="redirect_error")
             if hop == self.max_redirects:
-                raise CrawlerNetworkError("Too many redirects.", url=current)
+                raise CrawlerNetworkError("Too many redirects.", url=current, code="redirect_error")
             try:
                 current = normalize_url(urljoin(current, location))
-            except CrawlerNetworkError:
-                raise
             except ValueError:
                 # urljoin itself can reject malformed IPv6/authority syntax.
                 # Route the error through fetch's accounting and never echo an
                 # untrusted Location value into user-visible error text.
-                raise CrawlerNetworkError("Redirect URL is invalid.", url=current) from None
+                raise CrawlerNetworkError("Redirect URL is invalid.", url=current, code="redirect_error") from None
         raise AssertionError("Unreachable redirect state")
 
     async def _check_robots(self, url: str) -> None:
@@ -763,13 +855,14 @@ class SafeFetcher:
                         result = await self._chain(str(origin_url), respect_robots=False, max_bytes=512 * 1024)
                     except CrawlerNetworkError as exc:
                         budget = _http_budget.get()
-                        if budget is None and not isinstance(exc, PartialResponseError):
+                        if budget is None and network_error_code(exc) not in {"partial_response", "too_large"}:
                             raise
                         # Policy transfers are metered separately. A rejected policy
                         # must not reserve a full document's logical download allowance.
                         limit = budget.stop_reason() if budget is not None else None
                         raise CrawlerNetworkError(limit or "robots.txt unavailable.", url=url,
-                                                  status_code=exc.status_code) from None
+                                                  status_code=exc.status_code,
+                                                  code=None if limit else "robots_unavailable") from None
                     if result.status_code in {404, 410}:
                         parser = Protego.parse("")
                     elif 200 <= result.status_code < 300:
@@ -778,7 +871,7 @@ class SafeFetcher:
                         raise CrawlerNetworkError(
                             f"robots.txt unavailable (HTTP {result.status_code}); request stopped.",
                             url=url,
-                            status_code=result.status_code,
+                            status_code=result.status_code, code="robots_unavailable",
                         )
                     crawl_delay = parser.crawl_delay(ROBOT_AGENT) or 0
                     rate = parser.request_rate(ROBOT_AGENT)
@@ -791,7 +884,7 @@ class SafeFetcher:
                         self._robots.popitem(last=False)
                 self._robots.move_to_end(key)
                 if not policy.parser.can_fetch(url, ROBOT_AGENT):
-                    raise CrawlerNetworkError("robots.txt disallows this URL.", url=url)
+                    raise CrawlerNetworkError("robots.txt disallows this URL.", url=url, code="robots_disallowed")
         finally:
             state.users -= 1
 
@@ -846,7 +939,7 @@ class SafeFetcher:
                     raise CrawlerNetworkError(
                         f"HTTP {result.status_code} while fetching resource.",
                         url=result.url,
-                        status_code=result.status_code,
+                        status_code=result.status_code, code="http_error",
                     )
                 return FetchResult(result.url, result.content, result.content_type, result.status_code,
                                    result.headers, downloaded.received, downloaded.charged)
@@ -855,7 +948,7 @@ class SafeFetcher:
             exc.download_charge_bytes = downloaded.charged
             raise
         except TimeoutError as exc:
-            failure = CrawlerNetworkError("Request exceeded its total time limit.", url=url)
+            failure = CrawlerNetworkError("Request exceeded its total time limit.", url=url, code="timeout")
             failure.downloaded_bytes = downloaded.received
             failure.download_charge_bytes = downloaded.charged
             raise failure from exc
