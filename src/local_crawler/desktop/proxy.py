@@ -42,6 +42,7 @@ def _contains_secret_in_value(value: object, redactor: Redactor) -> bool:
 
 _OPERATIONS = {
     "scrape_url": ("/api/scrape", "ScrapeInput", 180),
+    "batch_scrape": ("/api/batch-scrape", "BatchScrapeInput", 90),
     "crawl_docs": ("/api/crawl", "CrawlInput", 600),
     "search_news": ("/api/news", "NewsInput", 90),
     "monitor_news": ("/api/news/monitor", "MonitorNewsInput", 120),
@@ -58,6 +59,7 @@ _OPERATIONS = {
     "parse_document": ("/api/document", "DocumentInput", 180),
     "search_archive": ("/api/archive/search", "ArchiveInput", 15),
     "read_archive": ("/api/archive/read", "ReadInput", 15),
+    "read_pdf_page": ("/api/archive/pdf-page", "PDFPageInput", 30),
     "list_sources": ("/api/sources", "SourcesInput", 15),
     "discover_resources": ("/api/resources", "ResourcesInput", 120),
     "map_docs": ("/api/docs/map", "DocsMapInput", 120),

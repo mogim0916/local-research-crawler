@@ -3,7 +3,7 @@
 ## 질문에 맞는 도구
 
 - 공개 웹의 개방형 질문은 `research_web` 한 번으로 시작합니다. 게임·서브컬처·대중문화·예술·역사·교육·기술·정책 등에서 후보를 찾고, 그중 선택한 공개 페이지를 읽어 관련 구간과 출처를 반환합니다. `category=all`과 기본 웹 발견에는 등록 사이트 목록이 필요 없습니다.
-- 이미 알고 있는 공개 URL의 본문은 `scrape_url`로 읽습니다. 여러 URL을 이미 골랐다면 `research_web(urls=[…])`에 넘겨 질문과 관련된 구간을 찾습니다. 사이트 안에서 탐색하려면 `root_url` 또는 `map_docs`와 `query_docs`를 사용합니다.
+- 이미 알고 있는 공개 URL의 본문은 `scrape_url`로 읽습니다. 질문 없이 1~5개의 지정 페이지를 읽을 때는 `batch_scrape`를 사용합니다. 여러 URL을 이미 골랐다면 `research_web(urls=[…])`에 넘겨 질문과 관련된 구간을 찾습니다. 사이트 안에서 탐색하려면 `root_url` 또는 `map_docs`와 `query_docs`를 사용합니다.
 - 학술 논문은 `search_literature`로 찾고 필요하면 `resolve_paper`와 `read_paper`를 사용합니다. 제목과 초록을 확보한 상태와 논문 본문을 읽은 상태를 구별합니다.
 - ‘운동’의 뜻이 앞 대화에서 정해졌다면 그 단서를 유지합니다. 예를 들어 사회운동을 찾을 때 `query="운동"`, `context="시민운동·집단행동"`, `must_include=["사회 운동"]`, `exclude_terms=["헬스장"]`처럼 줄 수 있습니다. `context`에는 원하는 뜻을, `must_include`에는 원문에서 꼭 확인할 개념을, `exclude_terms`에는 빼려는 뜻을 넣습니다. 영화·장소처럼 자료의 대상 유형이 알려졌다면 `entity_type`도 쓸 수 있습니다.
 
@@ -44,9 +44,11 @@
 
 후보가 있어도 원문을 못 읽었거나 읽은 원문에서 질문에 맞는 구간을 찾지 못할 수 있습니다. 후보의 제목·URL, 미열람 자료, `unverified_excerpts`는 확인할 단서입니다. 인용할 때는 읽은 `sections`가 질문에 답하는지 확인하고, URL·취득 시각·구간 위치·출처 해시·부분 추출 표시를 살핍니다. 자료에 나온 주장 자체의 진위는 그 주장에 맞는 추가 근거로 확인합니다.
 
-텍스트를 추출할 수 있는 PDF도 `research_web`와 `query_docs`에서는 자동 구간과 발췌를 보류합니다. `research_web`가 PDF로 확인한 후보는 검색 스니펫도 보류합니다. `search_archive`는 일치한 PDF의 주소를 보여 주고 본문 발췌는 보류합니다. `read_document_hint`의 주소를 `parse_document`에 넘기거나 `scrape_url`로 공개 URL을 읽고, 보관한 자료는 `read_archive`로 이어 읽을 수 있습니다. 추출 텍스트의 문장 순서·부정어·표·수식은 인용 전에 렌더링된 원본 페이지와 대조하세요. 받은 `sections`나 다른 이어 읽기 단서가 없고 보류된 PDF가 있으면 `caller_handoff.next_if_needed`가 `parse_document`와 해당 `pages[i].read_document_hint`를 가리킵니다.
+텍스트를 추출할 수 있는 PDF도 `research_web`와 `query_docs`에서는 자동 구간과 발췌를 보류합니다. `research_web`가 PDF로 확인한 후보는 검색 스니펫도 보류합니다. `search_archive`는 일치한 PDF의 주소를 보여 주고 본문 발췌는 보류합니다. `read_document_hint`의 주소를 `parse_document`에 넘기거나 `scrape_url`로 공개 URL을 읽고, 보관한 자료는 `read_archive`로 이어 읽을 수 있습니다. `read_pdf_page_hint.arguments`를 MCP `read_pdf_page`에 넘기고 필요한 쪽 번호를 지정합니다. 추출 텍스트의 문장 순서·부정어·표·수식은 인용 전에 렌더링된 원본 페이지와 대조하세요. 받은 `sections`나 다른 이어 읽기 단서가 없고 보류된 PDF가 있으면 `caller_handoff.next_if_needed`가 `parse_document`와 해당 `pages[i].read_document_hint`를 가리킵니다.
 
-그림이 답에 필요하고 `visual_unread`가 표시되면 `read_source_image_hint`의 URL·원본 해시·자산 ID를 MCP `read_source_image`에 넘기세요. 현재 보관된 공개 정적 HTML에서 검증할 수 있는 내장 PNG 한 장을 전달합니다. 새로 다운로드하지 않으며 인증 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 픽셀 전달 여부와 그림의 내용을 실제로 읽었는지는 따로 확인하세요. `scrape_url`로 먼저 저장한 페이지에는 원본 HTML이 없어 그림을 검증할 수 없으므로, 원본 보관이 켜져 있으면 `research_web`가 그 페이지를 한 번 다시 취득합니다.
+그림이 답에 필요하고 `visual_unread`가 표시되면 `read_source_image_hint`의 URL·원본 해시·자산 ID를 MCP `read_source_image`에 넘기세요. 현재 보관된 공개 정적 HTML에서 검증할 수 있는 내장 PNG 한 장을 전달합니다. 새로 다운로드하지 않으며 인증 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 픽셀 전달 여부와 그림의 내용을 실제로 읽었는지는 따로 확인하세요. 그림을 확인할 예정이라면 `scrape_url`에 `include_source_images=True`를 지정하세요. 기본 저장 방식으로 수집한 페이지에 원본이 없으면 원본 보관 설정에 따라 `research_web`가 한 번 다시 취득할 수 있습니다.
+
+`search_web.attempts`와 `research_web.discovery.attempts`의 `candidate_counts`는 확인한 행·상대주소·기타 무효·도메인 제외·중복을 구분합니다. `examined=0`인 정상 빈 결과와 `invalid_response`, `ambiguous_empty_or_error`를 구분하세요. 집계할 수 없는 응답에는 집계가 없습니다. 주소를 임의로 복원하지 마세요. 독립적으로 아는 공개 주소가 있으면 그 페이지나 사이트에서 한 번 확인하세요. [열람과 보류 기준](PUBLIC_READING.md)을 참고하세요.
 
 ## 공급자와 데이터 전송
 

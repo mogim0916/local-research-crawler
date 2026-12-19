@@ -293,7 +293,8 @@ def _slice_response(header: dict, key: str, text: str, offset: int, max_chars: i
 
 def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_000,
                              *, field: str | None = None, pages: str | None = None,
-                             chapters: str | None = None, expected_content_sha256: str | None = None) -> dict:
+                             chapters: str | None = None, expected_content_sha256: str | None = None,
+                             pdf_view: dict | None = None) -> dict:
     """Return an excerpt with a 48 KiB ceiling on compact UTF-8 structured JSON.
 
     Offsets count characters in the chosen representation. Default excerpts
@@ -308,8 +309,10 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
         if field is not None or (pages is not None and chapters is not None):
             raise ValueError("Choose one of field, pages, or chapters.")
         return project_document_window(page, pages=pages, chapters=chapters, offset=offset, max_chars=max_chars,
-                                       expected_content_sha256=expected_content_sha256)
+                                       expected_content_sha256=expected_content_sha256, pdf_view=pdf_view)
     header = _body_header(page, expected_content_sha256)
+    if pdf_view:
+        header.update(pdf_view)
     if field is None:
         return _slice_response(header, "markdown", page["markdown"], offset, max_chars)
     if not isinstance(field, str) or len(field) > 4096:
@@ -321,7 +324,7 @@ def project_archive_response(page: dict, offset: int = 0, max_chars: int = 12_00
 
 def project_document_window(page: dict, *, pages: str | None = None, chapters: str | None = None,
                             offset: int = 0, max_chars: int = 12_000,
-                            expected_content_sha256: str | None = None) -> dict:
+                            expected_content_sha256: str | None = None, pdf_view: dict | None = None) -> dict:
     """Read stored units only; extraction and network access are caller operations."""
     from .documents import document_index, parse_range
 
@@ -330,6 +333,8 @@ def project_document_window(page: dict, *, pages: str | None = None, chapters: s
     if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 100 <= max_chars <= 40_000:
         raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
     header = _body_header(page, expected_content_sha256)
+    if pdf_view:
+        header.update(pdf_view)
     kind = "pages" if pages is not None else "chapters"
     count_key = "page_count" if kind == "pages" else "chapter_count"
     total = page.get(count_key)

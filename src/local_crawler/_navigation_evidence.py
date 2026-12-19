@@ -1,32 +1,47 @@
 """Recognize navigation without deleting or rewriting any captured text."""
 
 import re
+import unicodedata
 
 from lxml import etree
 
 
 _REQUEST = re.compile(
     r"목차|목록|링크|바로가기|사이트맵|공식\s*기록|자료실|색인|目次|目录|目錄|リンク|链接|連結|"
+    r"(?:어느|어떤|무슨)\s*(?:메뉴|게시판|탭|부록|별책)|"
+    r"확인(?:하는|할\s*수\s*있는)?\s*(?:메뉴|게시판|탭)|(?:메뉴|게시판)\s*(?:이름|위치)|"
+    r"어디(?:서|에서|에)?\s*(?:확인|찾|볼|봐|보[나면]|나와|실려|수록|게재)|"
+    r"\bwhere\s+(?:can|do|should|could)\s+(?:i|we|you)\s+(?:find|see|look up|check|read)\b|"
+    r"\bwhere\s+(?:is|are|was|were)\b.{1,120}\b(?:published|listed|reported|documented|available)\b|"
+    r"\bwhich\s+(?:menu|tab|appendix|supplement)\b|"
     r"\b(?:table of contents|toc|index|links?|urls?|directory|catalog(?:ue)?|list of|"
     r"official records?|site map|sitemap)\b", re.I)
 _NEGATED = re.compile(
-    r"(?:목차|목록|링크|색인)(?:은|는|이|가|을|를)?\s*(?:말고|제외|빼고|아닌|아니라)|"
-    r"\b(?:no|not|without|excluding)\s+(?:the\s+)?(?:links?|index|toc|table of contents)\b", re.I)
+    r"(?:목차|목록|링크|색인|메뉴|게시판|부록|별책)(?:은|는|이|가|을|를)?\s*(?:말고|제외|빼고|아닌|아니라)|"
+    r"\b(?:no|not|without|excluding)\s+(?:the\s+)?(?:links?|index|toc|menu|appendix|supplement|table of contents)\b", re.I)
 _INDEX = re.compile(
     r"(?:전체\s*)?(?:목차|차례)|관련\s*링크|바로가기|메뉴|둘러보기|목록|색인|目次|目录|目錄|"
     r"table of contents|contents|toc|on this page|index|menu|navigation|(?:quick |related )?links", re.I)
+_SUPPLEMENT = (
+    r"(?:(?:online|electronic|separate|print(?:ed)?|attached)\s+)?"
+    r"(?:supplement|appendix|annex|attachment|supplementary materials?)"
+)
 # Require a complete pointer. A date, a prohibition, or even one independent
 # statement outside it is enough to keep an otherwise very short policy.
-_POINTER = re.compile(
-    r"(?:이|본)\s*페이지는\s*(?:목차|링크\s*목록)입니다|"
+_DIRECTION = (
     r"(?:(?:자세한|상세|세부)\s*(?:사항|내용|일정|정보|안내)(?:은|는)?\s*)?"
     r"(?:(?:아래|다음|해당|별도|관련)\s*)?(?:공지(?:문|사항)?|공고문?|링크|원문|첨부파일|여기|\x00)"
     r"(?:에서|을|를)?\s*(?:확인|참고|참조|클릭|바로가기)"
     r"(?:해\s*주세요|하세요|하시기\s*바랍니다|할\s*수\s*있습니다)?|"
-    r"자세히\s*보기|더\s*보기|바로가기|이전(?:\s*페이지)?|다음(?:\s*페이지)?|맨\s*위로|"
     r"(?:for (?:more )?(?:details|information),? )?(?:please )?(?:see|visit|check|click|follow|read) "
-    r"(?:the )?(?:following |full |official |linked |separate )?(?:links?|announcement|notice|page|guide|here|\x00)"
-    r"(?: below| for (?:more |full )?(?:details|information))?|"
+    r"(?:the )?(?:following |full |official |linked |separate )?"
+    rf"(?:links?|announcement|notice|page|guide|here|\x00|{_SUPPLEMENT})"
+    r"(?: below| for (?:more |full )?(?:details|information))?"
+)
+_POINTER = re.compile(
+    r"(?:이|본)\s*페이지는\s*(?:목차|링크\s*목록)입니다|"
+    rf"{_DIRECTION}|"
+    r"자세히\s*보기|더\s*보기|바로가기|이전(?:\s*페이지)?|다음(?:\s*페이지)?|맨\s*위로|"
     r"this page is (?:only )?(?:a |an )?(?:table of contents|index|list of links)|"
     r"read more|learn more|view details|next|previous|back to top|click here|詳細はこちら|查看详情", re.I)
 _SUBSTANTIVE = re.compile(
@@ -42,6 +57,7 @@ _STATEMENT = re.compile(
     r"\b(?:is|are|must|shall|may|opens?|closes?)\b[^.]{1,120}\.$", re.I)
 _BLOCKS = frozenset(("p", "li", "div", "br", "section", "article", "ul", "ol"))
 _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
+_ARROW = re.compile(r"[→⇒➜↗›»]")
 
 
 def requests_navigation(query, context=""):
@@ -49,10 +65,106 @@ def requests_navigation(query, context=""):
         _NEGATED.search(part) for part in (query, context))
 
 
+# A prefix can consist of several prompts before real prose starts. Match
+# a whole sentence, never remove a tail with a separate condition or date.
+_TOPIC_POINTER = re.compile(
+    r"(?:please\s+)?(?:click|tap)\s+here(?:\s+(?:for|to\s+(?:read|view|see))\s+"
+    r"(?P<en>[^:;,!?]{1,180}))?|"
+    r"(?:please\s+)?(?:read|learn|find\s+out)\s+more\s+about\s+(?P<about>[^:;,!?]{1,180})|"
+    r"(?:(?P<ko>[^:;,!?]{1,180})\s+)?(?:(?:여기|링크)(?:을|를)?\s*클릭(?:하세요|해\s*주세요)?|"
+    r"(?:더|자세히)\s*보기|바로\s*가기)", re.I)
+_DIRECTED_TOPIC = re.compile(
+    r"(?:for\s+(?P<en>[^:;,!?]{1,180}),\s*|(?P<ko>[^:;,!?]{1,180}[은는을를])\s+)"
+    rf"(?:{_DIRECTION})", re.I)
+# The destination names the container for the information. Require the
+# complete direction, including the final verb, so that an instruction to
+# perform an action in a menu is not mistaken for a referral.
+_LOCATION = re.compile(
+    r"(?P<ko>[^:;,!?]{1,180}?[은는을를])\s++"
+    r"(?P<place>(?:[^\s:;,!?]{1,24}\s++){0,5}(?:메뉴|게시판|탭|자료실|별책|부록|첨부\s*문서))"
+    r"(?:(?:에서|[을를])\s*(?:확인|참고|참조)(?:해\s*주세요|하세요|(?:하시기)?\s*바랍니다|할\s*수\s*있습니다)|"
+    r"에\s*(?:나와|실려|수록되어|기재되어)\s*있(?:다|습니다))|"
+    r"(?P<en>[^:;,!?]{1,180}?)\s+"
+    r"(?:(?:is|are)\s+(?:(?:listed|reported|published|available|given)\s+)?|can be found\s+)"
+    rf"in\s+(?:(?:the|a|an|our)\s+)?{_SUPPLEMENT}", re.I)
+# An annex may be a building and a supplement may be a physical product.
+# Without a publication cue, require a subject that names information.
+_AMBIGUOUS_PLACE = re.compile(
+    r"(?:is|are) in (?:(?:the|a|an|our) )?(?:supplement|annex|appendix|attachment)", re.I)
+_INFORMATION = re.compile(
+    r"\b(?:information|data|statistics|details?|results?|methods?|measurements?|figures?|sizes?|"
+    r"tables?|records?|instructions?|requirements?|prices?|fees?|rates?|dates?|schedules?)\b", re.I)
+_POINTER_CONDITION = re.compile(
+    r"\b(?:is|are|must|shall|may|was|were|has|have|only|before|after|until|by|if|unless|not|no|closed|required)\b|"
+    r"(?:입니다|습니다|합니다|됩니다|까지|부터|아니다|아닙니다|않음|금지|마감|불가|면제|필수|무료|"
+    r"경우(?:에만)?|한해|한하여|하면|되면|아니면|이며|이고|라서|지만|아닌|아니라)(?:\s|$)", re.I)
+_OTHER_CLAIM = re.compile(
+    r"[$£€₩=]|\d\s*(?:천|만|억|원|명|월|일|시|분|%)|\b\d+(?:\.\d+)?\s+[A-Za-z]+|"
+    r"\b(?:\w+ed\s+and|and\s+\w+ed)\b|(?:라는|다는)\s", re.I)
+
+
+def literal_statement(sentence):
+    return sentence.startswith((">", '"', "“", "‘", "'")) or "`" in sentence
+
+
+def protected_statement(sentence):
+    """A literal example, value, or separate assertion can itself be evidence."""
+    return literal_statement(sentence) or bool(
+        _OTHER_CLAIM.search(sentence) or _POINTER_CONDITION.search(sentence))
+
+
+def pointer_subject(sentence):
+    """Return the named topic, an empty generic referral, or None for prose."""
+    if literal_statement(sentence):
+        return None
+    if "](" in sentence:
+        sentence = _LINK.sub(lambda match: match[1] or "", sentence)
+    # Collapse whitespace only in this classifier. The source offsets are
+    # unchanged, and long runs cannot be divided among adjacent expressions.
+    sentence = " ".join(sentence.split())
+    if _POINTER.fullmatch(sentence):
+        return ""
+    # Inspect the topic separately because the direction itself can end in 있습니다.
+    if match := _TOPIC_POINTER.fullmatch(sentence):
+        topic = match["about"] or match["en"] or match["ko"] or ""
+    elif match := _DIRECTED_TOPIC.fullmatch(sentence):
+        topic = match["en"] or match["ko"]
+    elif match := _LOCATION.fullmatch(sentence):
+        topic = match["en"] or match["ko"]
+        place = match["place"] or ""
+        if (match["en"] and _AMBIGUOUS_PLACE.fullmatch(sentence[len(topic):].strip())
+                and not _INFORMATION.search(topic)):
+            return None
+        if protected_statement(topic) or _POINTER_CONDITION.search(place) or _OTHER_CLAIM.search(place):
+            return None
+        return topic
+    else:
+        return None
+    return None if _POINTER_CONDITION.search(topic) else topic
+
+
 def _link_marker(label):
     # A lone linked sentence inside prose may itself state a rule. Do not
     # make that exception for a directory of headlines or a list of links.
     return "\x01" if _STATEMENT.search(label) and not _POINTER.fullmatch(label[:-1]) else "\x00"
+
+
+def arrow_pointers(text):
+    """Check every label in a flattened run, including any text after the last arrow."""
+    if len(text) > 256_000 or not _ARROW.search(text):
+        return False
+    previous = None
+    for raw in _ARROW.split(text):
+        label = raw.strip()
+        if not label or label == previous:
+            continue
+        if len(label) > 256:
+            return False
+        topic = pointer_subject(unicodedata.normalize("NFC", label))
+        if topic is None or protected_statement(topic) or _SUBSTANTIVE.search(topic):
+            return False
+        previous = label
+    return previous is not None
 
 
 def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
@@ -63,6 +175,9 @@ def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
     for kind, raw in blocks:
         if kind == "protected":
             return False
+        if kind != "heading" and arrow_pointers(raw):
+            observed = True
+            continue
         if len(raw) > 512 and "\x00" not in raw and "\x01" not in raw:
             return False
         line = " ".join(raw.split()).strip(" \t:：")
@@ -89,7 +204,7 @@ def _only_navigation(blocks, *, under_index=False, pruned_menu=False):
         if len(line) > 256:
             return False
         parts = [s.strip() for s in re.split(r"[.!?。！？|·]", line) if s.strip()]
-        if parts and all(_POINTER.fullmatch(s) for s in parts):
+        if parts and all(pointer_subject(s) is not None for s in parts):
             explicit_index |= under_index
             observed = True
             continue

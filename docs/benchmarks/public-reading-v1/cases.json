@@ -1,0 +1,360 @@
+[
+  {
+    "id": "R01",
+    "topic": "게임",
+    "kind": "answer",
+    "query": "이슬목장에서 잠든 풍차를 깨우는 방법은?",
+    "options": {},
+    "html": "<html><head><title>이슬목장 산책 수첩</title></head><body><article><h1>이슬목장 산책 수첩</h1><p>잠든 풍차를 깨우려면 울타리에 달린 풀잎 종을 세 번 울린다. 바람이 불면 날개에 붙은 이슬이 정원으로 떨어진다.</p></article></body></html>",
+    "need": [
+      "풀잎 종을 세 번 울린다"
+    ],
+    "avoid": [],
+    "rationale": "동작과 횟수가 함께 필요하다."
+  },
+  {
+    "id": "R02",
+    "topic": "서브컬처",
+    "kind": "answer",
+    "query": "How do Threadfin readers vote for the bonus comic?",
+    "options": {},
+    "html": "<html><head><title>Threadfin Zine Club</title></head><body><article><h1>Threadfin Zine Club</h1><p>Readers vote for the bonus comic by folding a corner of the ballot over their favorite sketch. The folded ballots go into a glass jar beside the exit.</p></article></body></html>",
+    "need": [
+      "folding a corner of the ballot over their favorite sketch"
+    ],
+    "avoid": [],
+    "rationale": "투표 용지 표시 방법을 확인한다."
+  },
+  {
+    "id": "R03",
+    "topic": "문화예술",
+    "kind": "answer",
+    "query": "Blue Shoal 공연에서 파도 소리를 어떻게 냈어?",
+    "options": {},
+    "html": "<html><head><title>숨빛 극장 공연 노트</title></head><body><article><h1>숨빛 극장 공연 노트</h1><p>Blue Shoal의 무대 뒤에는 긴 나무 상자가 있다. 연주자는 상자 안의 유리구슬을 천천히 굴려 파도 소리를 냈다.</p></article></body></html>",
+    "need": [
+      "유리구슬을 천천히 굴려"
+    ],
+    "avoid": [],
+    "rationale": "소리를 만든 재료와 동작을 찾는다."
+  },
+  {
+    "id": "R04",
+    "topic": "역사",
+    "kind": "answer",
+    "query": "채운포에서 장날을 하루 미룬 까닭은?",
+    "options": {},
+    "html": "<html><head><title>채운포 옛 장터 기록</title></head><body><article><h1>채운포 옛 장터 기록</h1><p>채운포의 첫 가을 장날은 하루 늦춰졌다. 큰비에 징검다리가 잠겨 건너편 마을 짐꾼들이 오지 못했기 때문이다.</p></article></body></html>",
+    "need": [
+      "큰비에 징검다리가 잠겨"
+    ],
+    "avoid": [],
+    "rationale": "장날 변경의 원인이 직접 제시된다."
+  },
+  {
+    "id": "R05",
+    "topic": "정책",
+    "kind": "answer",
+    "query": "Where can residents return borrowed garden maps at Moss Quay?",
+    "options": {},
+    "html": "<html><head><title>Moss Quay library pilot</title></head><body><article><h1>Moss Quay library pilot</h1><p>The Moss Quay library lends garden maps to residents for weekend walks. Return borrowed garden maps at the orchard kiosk before dusk.</p></article></body></html>",
+    "need": [
+      "orchard kiosk"
+    ],
+    "avoid": [],
+    "rationale": "반납 장소를 찾는다."
+  },
+  {
+    "id": "R06",
+    "topic": "기술",
+    "kind": "answer",
+    "query": "PebbleInk에서 줄 번호를 숨기는 메뉴는?",
+    "options": {},
+    "html": "<html><head><title>PebbleInk 편집 도움말</title></head><body><article><h1>PebbleInk 편집 도움말</h1><p>편집 창을 열고 View 메뉴에서 Line Marks를 끄면 줄 번호가 사라진다. 저장된 글의 내용은 그대로 유지된다.</p></article></body></html>",
+    "need": [
+      "View 메뉴에서 Line Marks를 끄면"
+    ],
+    "avoid": [],
+    "rationale": "메뉴와 설정 항목을 함께 찾는다."
+  },
+  {
+    "id": "R07",
+    "topic": "게임",
+    "kind": "table",
+    "query": "구름배의 노을섬 정박 시간은 몇 초야?",
+    "options": {},
+    "html": "<html><head><title>구름배 부두 운항 규칙</title></head><body><article><h1>구름배 부두 운항 규칙</h1><table><tr><th>항구</th><th>정박 시간(초)</th><th>승선 인원(명)</th></tr><tr><th>노을섬</th><td>37</td><td>14</td></tr><tr><th>하늘곶</th><td>52</td><td>19</td></tr></table></article></body></html>",
+    "need": [
+      "노을섬",
+      "정박 시간(초)",
+      "37"
+    ],
+    "avoid": [
+      "14",
+      "52"
+    ],
+    "rationale": "지정한 행과 열의 교차값을 단위와 함께 읽는다."
+  },
+  {
+    "id": "R08",
+    "topic": "입학",
+    "kind": "table",
+    "query": "솔비늘학교 판화반의 오후 모집 인원은?",
+    "options": {},
+    "html": "<html><head><title>솔비늘학교 체험반 모집</title></head><body><article><h1>솔비늘학교 체험반 모집</h1><table><tr><th>과정</th><th>오전(명)</th><th>오후(명)</th></tr><tr><th>직조반</th><td>16</td><td>21</td></tr><tr><th>판화반</th><td>13</td><td>28</td></tr></table></article></body></html>",
+    "need": [
+      "판화반",
+      "오후(명)",
+      "28"
+    ],
+    "avoid": [
+      "13",
+      "21"
+    ],
+    "rationale": "지정한 행과 열의 교차값을 단위와 함께 읽는다."
+  },
+  {
+    "id": "R09",
+    "topic": "과학",
+    "kind": "table",
+    "query": "What was the dawn depth at Reed Basin?",
+    "options": {},
+    "html": "<html><head><title>Dune Mist Survey</title></head><body><article><h1>Dune Mist Survey</h1><table><tr><th>Site</th><th>Dusk depth (mm)</th><th>Dawn depth (mm)</th></tr><tr><th>Reed Basin</th><td>43</td><td>68</td></tr><tr><th>Slate Cove</th><td>35</td><td>74</td></tr></table></article></body></html>",
+    "need": [
+      "Reed Basin",
+      "Dawn depth (mm)",
+      "68"
+    ],
+    "avoid": [
+      "43",
+      "74"
+    ],
+    "rationale": "지정한 행과 열의 교차값을 단위와 함께 읽는다."
+  },
+  {
+    "id": "R10",
+    "topic": "문화예술",
+    "kind": "table",
+    "query": "Loop Hall 조명 높이는 몇 m야?",
+    "options": {},
+    "html": "<html><head><title>빛실 전시장 설치 도면</title></head><body><article><h1>빛실 전시장 설치 도면</h1><table><tr><th>공간</th><th>조명 높이(m)</th><th>벽 길이(m)</th></tr><tr><th>Fern Hall</th><td>3.8</td><td>7.6</td></tr><tr><th>Loop Hall</th><td>4.2</td><td>9.1</td></tr></table></article></body></html>",
+    "need": [
+      "Loop Hall",
+      "조명 높이(m)",
+      "4.2"
+    ],
+    "avoid": [
+      "3.8",
+      "9.1"
+    ],
+    "rationale": "지정한 행과 열의 교차값을 단위와 함께 읽는다."
+  },
+  {
+    "id": "R11",
+    "topic": "게임",
+    "kind": "scope",
+    "query": "모래별 v3.1의 출발 지점은?",
+    "options": {},
+    "html": "<html><head><title>모래별 패치 기록</title></head><body><article><h1>모래별 패치 기록</h1><h2>v3.0</h2><p>출발 지점은 자갈문이다.</p><h2>v3.1</h2><p>출발 지점은 달개울이다.</p></article></body></html>",
+    "need": [
+      "v3.1",
+      "달개울"
+    ],
+    "avoid": [
+      "자갈문"
+    ],
+    "rationale": "버전별 시작 장소가 다르다."
+  },
+  {
+    "id": "R12",
+    "topic": "서브컬처",
+    "kind": "scope",
+    "query": "Which booth hosts the Kite+ signing?",
+    "options": {},
+    "html": "<html><head><title>Loom fan fair</title></head><body><article><h1>Loom fan fair</h1><h2>Kite</h2><p>The signing is at booth Copper.</p><h2>Kite+</h2><p>The signing is at booth Violet.</p></article></body></html>",
+    "need": [
+      "Kite+",
+      "booth Violet"
+    ],
+    "avoid": [
+      "booth Copper"
+    ],
+    "rationale": "더하기 기호로 팀 이름을 구분한다."
+  },
+  {
+    "id": "R13",
+    "topic": "역사",
+    "kind": "scope",
+    "query": "깃돌의 옛 역인 새말역은 언제 문을 열었어?",
+    "options": {},
+    "html": "<html><head><title>깃돌 지방지</title></head><body><article><h1>깃돌 지방지</h1><h2>새말역 장터</h2><h3>개장</h3><p>은력 82년에 문을 열었다.</p><h2>새말역 철도역</h2><h3>개장</h3><p>은력 71년에 문을 열었다.</p></article></body></html>",
+    "need": [
+      "새말역 철도역",
+      "은력 71년"
+    ],
+    "avoid": [
+      "은력 82년"
+    ],
+    "rationale": "같은 소제목의 상위 항목을 구분한다."
+  },
+  {
+    "id": "R14",
+    "topic": "입학",
+    "kind": "scope",
+    "query": "단비섬학교 2032학년도 면접일은?",
+    "options": {},
+    "html": "<html><head><title>단비섬학교 입학 요강</title></head><body><article><h1>단비섬학교 입학 요강</h1><h2>2031학년도</h2><p>면접일은 5월 17일이다.</p><h2>2032학년도</h2><p>면접일은 6월 23일이다.</p></article></body></html>",
+    "need": [
+      "2032학년도",
+      "6월 23일"
+    ],
+    "avoid": [
+      "5월 17일"
+    ],
+    "rationale": "인접 학년도의 날짜를 혼동하지 않는다."
+  },
+  {
+    "id": "R15",
+    "topic": "정책",
+    "kind": "scope",
+    "query": "미리내동 공유 창고 운영안에서 확정된 휴무일은?",
+    "options": {
+      "exclude_terms": [
+        "초안"
+      ]
+    },
+    "html": "<html><head><title>미리내동 공유 창고</title></head><body><article><h1>미리내동 공유 창고</h1><h2>초안</h2><p>정기 휴무일은 수요일이다.</p><h2>확정안</h2><p>정기 휴무일은 월요일이다.</p></article></body></html>",
+    "need": [
+      "확정안",
+      "월요일"
+    ],
+    "avoid": [
+      "수요일"
+    ],
+    "rationale": "초안을 제외하고 확정안을 읽는다."
+  },
+  {
+    "id": "R16",
+    "topic": "기술",
+    "kind": "scope",
+    "query": "What does seal mean in the FinchFold editor?",
+    "options": {},
+    "html": "<html><head><title>FinchFold glossary</title></head><body><article><h1>FinchFold glossary</h1><h2>Seal in the icon pack</h2><p>Seal denotes a marine mammal.</p><h2>Seal in the FinchFold editor</h2><p>Seal means lock the current layer.</p></article></body></html>",
+    "need": [
+      "FinchFold editor",
+      "lock the current layer"
+    ],
+    "avoid": [
+      "marine mammal"
+    ],
+    "rationale": "동음이의어의 편집기 의미만 찾는다."
+  },
+  {
+    "id": "R17",
+    "topic": "입학",
+    "kind": "negative",
+    "query": "별잔학교 서류 제출 기한은?",
+    "options": {},
+    "html": "<html><head><title>별잔학교 지원 안내</title></head><body><article><h1>별잔학교 지원 안내</h1><p>서류 제출 기한은 아래 링크에서 확인하세요.</p><a href=\"/dates\">지원 일정 보기</a></article></body></html>",
+    "need": [],
+    "avoid": [
+      "지원 일정 보기"
+    ],
+    "rationale": "기한 자체는 없다."
+  },
+  {
+    "id": "R18",
+    "topic": "서브컬처",
+    "kind": "negative",
+    "query": "Wisp Loom 키링 판매 장소는?",
+    "options": {},
+    "html": "<html><head><title>Wisp Loom 굿즈 소식</title></head><body><article><h1>Wisp Loom 굿즈 소식</h1><p>이 글은 Wisp Loom 키링 판매 장소를 다루지 않습니다.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "다루지 않습니다"
+    ],
+    "rationale": "판매 장소에 관한 서술이 없다."
+  },
+  {
+    "id": "R19",
+    "topic": "과학",
+    "kind": "negative",
+    "query": "What is the mean drift speed in Petal Drift Atlas?",
+    "options": {},
+    "html": "<html><head><title>Petal Drift Atlas</title></head><body><article><h1>Petal Drift Atlas</h1><p>For mean drift speed, follow the link below.</p><a href=\"/data\">Open measurement log</a></article></body></html>",
+    "need": [],
+    "avoid": [
+      "Open measurement log"
+    ],
+    "rationale": "측정값 없이 연결만 안내한다."
+  },
+  {
+    "id": "R20",
+    "topic": "문화예술",
+    "kind": "negative",
+    "query": "비단풀 전시의 대표작 제목은?",
+    "options": {},
+    "html": "<html><head><title>비단풀 전시 자료</title></head><body><article><h1>비단풀 전시 자료</h1><p>이 페이지에는 비단풀 전시의 대표작 제목이나 작품 목록이 실려 있지 않습니다.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "실려 있지 않습니다"
+    ],
+    "rationale": "대표작 정보가 없다는 고지뿐이다."
+  },
+  {
+    "id": "R21",
+    "topic": "역사",
+    "kind": "long",
+    "query": "Did the Tinleaf archivists confirm the age of the ferry token?",
+    "options": {},
+    "html": "<html><head><title>Tinleaf archive</title></head><body><article><h1>Tinleaf archive</h1><p>Tinleaf archivists, after comparing the faint rings on the ferry token with drawings in the harbor ledger, reading the account of a winter crossing in a notebook found under the old toll desk, tracing the route of a boat that once carried baskets of wool to the market, reviewing the inventory of metal pieces recovered from the landing, and asking the town museum to check whether the paper label inside the wooden box had been attached at the time of collection or added by a later keeper during the move to the hill, did not confirm the age of the token.</p></article></body></html>",
+    "need": [
+      "Tinleaf archivists",
+      "did not confirm the age"
+    ],
+    "avoid": [],
+    "rationale": "첫 주어와 문장 끝의 유보 또는 부정을 함께 읽는다."
+  },
+  {
+    "id": "R22",
+    "topic": "과학",
+    "kind": "long",
+    "query": "Did Amber Moss researchers establish that shade increases growth?",
+    "options": {},
+    "html": "<html><head><title>Amber Moss observations</title></head><body><article><h1>Amber Moss observations</h1><p>Researchers studying Amber Moss, despite recording the height of each patch in a sheltered garden every morning for a full season, comparing the color of the tips with a printed chart under the same lamp, weighing the water collected in small cups beside the stones, checking the notes from an earlier trial on the other side of the valley, and repeating the comparison after removing plots where a fallen branch had changed the amount of light reaching the ground for several weeks toward the end of summer, could not establish that shade increases growth.</p></article></body></html>",
+    "need": [
+      "Researchers studying Amber Moss",
+      "could not establish that shade increases growth"
+    ],
+    "avoid": [],
+    "rationale": "첫 주어와 문장 끝의 유보 또는 부정을 함께 읽는다."
+  },
+  {
+    "id": "R23",
+    "topic": "정책",
+    "kind": "long",
+    "query": "Willow Row council이 주말 시장 연장을 승인했어?",
+    "options": {},
+    "html": "<html><head><title>Willow Row 소식</title></head><body><article><h1>Willow Row 소식</h1><p>Willow Row council, having reviewed the proposal to extend the weekend market, listened to stall holders who wanted more time to pack up after the last visitors had left the square, considered the letters from nearby residents who use the lane to reach their gardens before sunset, examined a plan showing where the fruit carts would stand while the central fountain was being restored, and compared the hours of the smaller market across the river with the timetable of the last tram from the southern gate, deferred the decision until autumn.</p></article></body></html>",
+    "need": [
+      "Willow Row council",
+      "deferred the decision until autumn"
+    ],
+    "avoid": [],
+    "rationale": "첫 주어와 문장 끝의 유보 또는 부정을 함께 읽는다."
+  },
+  {
+    "id": "R24",
+    "topic": "기술",
+    "kind": "long",
+    "query": "Does PaperRipple guarantee identical line breaks across devices?",
+    "options": {},
+    "html": "<html><head><title>PaperRipple release notes</title></head><body><article><h1>PaperRipple release notes</h1><p>PaperRipple, even when the same font file is installed on both devices and the reader has selected the same page size, disabled automatic adjustments to the margins, checked that the spacing between letters matches the setting in the original document, copied the dictionary of preferred word divisions from the desktop edition, removed all local overrides saved by the preview panel during a previous session and opened the document again in a fresh window with the default theme and the usual set of page controls, does not guarantee identical line breaks across devices.</p></article></body></html>",
+    "need": [
+      "PaperRipple",
+      "does not guarantee identical line breaks"
+    ],
+    "avoid": [],
+    "rationale": "첫 주어와 문장 끝의 유보 또는 부정을 함께 읽는다."
+  }
+]

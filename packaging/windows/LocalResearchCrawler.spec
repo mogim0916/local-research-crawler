@@ -13,7 +13,7 @@ runtime_policy = runpy.run_path(str(source / "packaging/windows/runtime_ssl.py")
 datas += [(item["source_path"], ".") for item in runtime_policy["policies"]]
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
                 "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
-                "fontTools", "lxml", "lupa", "docket", "burner_redis"):
+                "fontTools", "lxml", "lupa", "docket", "burner_redis", "pypdfium2", "pypdfium2_raw"):
     if package == "burner_redis" and find_spec(package) is None:
         raise RuntimeError("The pinned in-process MCP task backend is missing")
     data, binary, hidden = collect_all(package, include_py_files=False,

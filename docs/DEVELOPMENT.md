@@ -60,7 +60,7 @@ python scripts/smoke_transports.py --output tmp/new-transport-run/receipt.json
 python scripts/smoke_desktop.py --evidence-dir tmp/new-desktop-run
 ```
 
-전송 스모크는 임시 프로젝트의 합성 DB로 **24개 도구** 목록과 등록부·캐시 문서 질의·`resolve=False` 인용 내보내기·`read_source_image`의 성공 및 거절 응답을 확인한다. Bearer·Origin·로컬 경로·64 KiB 요청 제한과 신원 증명 Host/Origin 보호도 확인한다. 외부 사이트와 키 준비 상태에 의존하지 않는다. 데스크톱 스모크는 실제 루프백 포트와 별도 상태 폴더를 쓰며 운영 서버·보관함을 대상으로 실행하지 않는다. 신원 증명은 빌드 해시를 포함하므로 다른 작업자의 제품 소스 수정이 멈춘 시점에 실행한다.
+전송 스모크는 임시 프로젝트의 합성 DB로 **26개 도구** 목록과 등록부·캐시 문서 질의·`resolve=False` 인용 내보내기·`read_source_image`의 성공 및 거절 응답을 확인한다. 보관 PDF 쪽의 MCP 픽셀, 일괄 읽기와 경로 필터, HTML 선택 필드도 합성 자료로 검사한다. 고정 지문은 [공개 웹 읽기 평가](benchmarks/PUBLIC_READING.md)를 따른다. Bearer·Origin·로컬 경로·64 KiB 요청 제한과 신원 증명 Host/Origin 보호도 확인한다. 외부 사이트와 키 준비 상태에 의존하지 않는다. 데스크톱 스모크는 실제 루프백 포트와 별도 상태 폴더를 쓰며 운영 서버·보관함을 대상으로 실행하지 않는다. 신원 증명은 빌드 해시를 포함하므로 다른 작업자의 제품 소스 수정이 멈춘 시점에 실행한다.
 
 ## 아이콘·브라우저 검증
 

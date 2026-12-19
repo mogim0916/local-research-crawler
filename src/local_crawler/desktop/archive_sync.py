@@ -142,7 +142,7 @@ class ArchiveSync:
             with sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5) as db:
                 db.set_progress_handler(lambda: (budget.check() or 0), 1000)
                 names = core._schema(db)
-                for name in ("archive_pages", "news_items", "news_state", "news_checks"):
+                for name in ("archive_pages", "archive_pdf_visual", "news_items", "news_state", "news_checks"):
                     if name in names and db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
                         return True
         return ArchiveSync._has_originals(path.parent / "originals", budget)

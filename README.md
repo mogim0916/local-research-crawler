@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **24개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG를 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **26개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
 모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
@@ -84,6 +84,10 @@ HTTP는 기본적으로 `127.0.0.1:8765`에서 Bearer 인증을 요구합니다.
 
 ## 검색과 읽기
 
+개발판의 **주소로 읽기**에서 여러 URL을 순서대로 읽거나 HTML의 링크·표를 골라 보고 사이트의 일부 경로만 수집할 수 있습니다. [사용법과 한도](docs/PUBLIC_READING.md) · [#15와 비교한 검사 결과](docs/benchmarks/PUBLIC_READING.md)
+
+**보관함을 공유한다면** 텍스트 없는 PDF를 `allow_visual_only=True`로 처음 저장하기 전에 모든 PC를 함께 갱신하세요. 구버전은 새 테이블이 있는 백업과 동기화 자료를 거부할 수 있습니다.
+
 일반 질문은 `research_web` 한 번으로 검색·원문 읽기·관련 구간·출처·보관을 연결합니다. 이미 아는 공개 URL의 본문은 `scrape_url`로 읽고, 선택한 URL들의 관련 구간은 `research_web(urls=…)`로 찾습니다. 사이트 안의 탐색에는 임의 `root_url` 또는 선택 프로필 `site`를 사용합니다. 등록 목록 밖 사이트도 사용할 수 있으며 기본 `category="all"`은 장르나 기관 목록으로 제한하지 않습니다.
 
 검색어의 뜻을 구별해야 하면 대화의 단서를 query에 남기고 `context`(원하는 뜻의 긍정 맥락), `must_include`(본문에서 확인할 필수 개념), `exclude_terms`(제외할 다른 뜻의 단서), `entity_type`(영화/음악/장소 등)을 선택적으로 넘깁니다. 예를 들어 `research_web(query="운동", context="사회학 시민운동", must_include=["사회 운동"])`처럼 호출합니다. `query_docs`도 같은 인자를 받습니다. 미열람 제목·요약은 후보 순위에 쓰고, 실제 본문의 긍정 설명과 ‘그 주제를 다루지 않는다’는 언급을 구별합니다. 기본 정렬은 어휘·구문 단서를 사용하며, `research_web`에서 활성화된 모델은 후보와 확보한 본문·구간의 의미 및 관련도를 재평가할 수 있습니다. 필수 개념이나 제외 조건을 무시하거나, 주제를 다루지 않는다고 명시한 문서를 우선할 수 없습니다. 주장 진위 확인과 미열람 원문 확인은 별도입니다.
@@ -133,10 +137,11 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | SEC 회사별 공시 목록 | `search_filings` |
 | World Bank·Federal Register 문서 검색 | `search_public_documents` |
 | LoC·Internet Archive 원전 후보 검색 | `search_primary_sources` |
-| 공개 URL·문서 읽기 | `scrape_url`, `parse_document` |
-| 작은 문서 하위 경로 수집 | `crawl_docs` |
+| 공개 URL·HTML 항목 선택·문서 읽기 | `scrape_url`, `parse_document` |
+| 질문 없이 지정 URL 1~5개 읽기 | `batch_scrape` |
+| 같은 사이트 경로 포함·제외 수집 | `crawl_docs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
-| 보관된 공개 HTML의 내장 PNG 검토 | `read_source_image` |
+| 보관된 공개 HTML의 내장 PNG·PDF 한 쪽 검토 | `read_source_image`, `read_pdf_page` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
 | 임의 사이트/선택 프로필의 지도·원문 구간 | `map_docs`, `query_docs` |
 | BibTeX·RIS·CSL-JSON 내보내기 | `export_citations` |
@@ -152,7 +157,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 `read_paper`는 본문이 없는 구독 미리보기를 전문으로 취급하지 않습니다. 반복 인코딩 손상 신호가 있는 PDF는 원본 대조가 필요하며, 추출 문자를 추정해 고치지 않습니다. DOI 등으로 해석한 서지와 같은 서비스에서 검색 직후 선택한 정확한 URL의 서지는 보관함에 출처와 함께 연결합니다. URL 연결은 5분 동안 유지되며 충돌한 서지를 추정 병합하지 않습니다. 원문 DOI나 알려진 최종 주소가 다른 작품을 가리키면 해당 논문의 읽기 성공으로 반환하지 않습니다. 뒤늦은 URL 모호성이 확인되면 실제 주입한 서지만 철회하고 원문 값·과거 주장은 보존합니다. `year`만 아는 경우 발행일을 만들어 넣지 않고, 공공자료의 `document_date`도 발행일과 구분합니다. 이 연결은 원문 서지 검증을 뜻하지 않습니다.
 
-공개 HTML의 그림이 질문에 필요하면 `research_web` 페이지의 `visual_unread`와 `read_source_image_hint`를 확인하세요. 힌트의 URL·취득 원본 SHA-256·자산 ID를 함께 넘기면 현재 보관본에서 원본 PNG 한 장을 검토용 MCP ImageContent로 받습니다. 취득 출처, 그림 해시·크기·HTML 위치·제목 경로와 작성자가 선언한 대체문구·캡션도 함께 제공됩니다. 응답의 `delivered_for_review`는 픽셀 전달을 뜻하며 OCR이나 본문 인용 검증은 별도입니다. `read_archive(field="embedded_images")`에는 그림 목록의 메타데이터가 있습니다.
+공개 HTML의 그림이 질문에 필요하면 `research_web` 또는 `scrape_url(include_source_images=True)` 응답의 `visual_unread`와 `read_source_image_hint`를 확인하세요. 힌트의 URL·취득 원본 SHA-256·자산 ID를 함께 넘기면 현재 보관본에서 원본 PNG 한 장을 검토용 MCP ImageContent로 받습니다. 취득 출처, 그림 해시·크기·HTML 위치·제목 경로와 작성자가 선언한 대체문구·캡션도 함께 제공됩니다. 응답의 `delivered_for_review`는 픽셀 전달을 뜻하며 OCR이나 본문 인용 검증은 별도입니다. `read_archive(field="embedded_images")`에는 그림 목록의 메타데이터가 있습니다.
 
 저장된 공개 정적 HTML과 현재 본문 범위를 확인하며, 파일 입력과 새 다운로드는 사용하지 않습니다. 저장을 끄거나 원본을 확인할 수 없으면 `visual_unavailable`을 반환합니다. 최초 지원 범위는 PNG 한 장, 원본 이미지 192 KiB, 최대 한 변 4096픽셀·총 400만 픽셀, MCP 결과 256 KiB입니다. 일반 텍스트 응답 한도는 48 KiB입니다. JPEG·GIF·APNG·SVG 및 지원 범위 밖 PNG 청크는 픽셀 응답을 보류합니다. 인증된 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 로컬 MCP와 오프라인 모의 Responses 전달을 검증했으며, 실제 ChatGPT 호스트의 픽셀 전달은 미확인입니다. PDF 인용 보류는 아래 안내를 따릅니다.
 
@@ -189,7 +194,7 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 
 예시 URL·파일은 자신의 자료로 바꾸세요. `map_docs`는 등록부·범위 안의 문서 지도를, `query_docs`는 원문 구간과 URL·취득 시각·해시·문자 범위·버전 정보를 반환합니다. 문서 전체나 사이트 전체의 읽기를 보장하지 않습니다.
 
-텍스트를 추출할 수 있는 일반 PDF도 `research_web`의 `sections`와 `unverified_excerpts`, `query_docs`의 자동 구간에서는 보류합니다. `read_document_hint`에 표시된 PDF는 `parse_document`나 `scrape_url`로 직접 읽을 수 있습니다. 추출 텍스트를 인용하기 전에는 렌더링된 원본 페이지를 대조하세요.
+텍스트를 추출할 수 있는 일반 PDF도 `research_web`의 `sections`와 `unverified_excerpts`, `query_docs`의 자동 구간에서는 보류합니다. `read_document_hint`에 표시된 PDF는 `parse_document`나 `scrape_url`로 직접 읽을 수 있습니다. `read_pdf_page_hint`가 있으면 MCP `read_pdf_page`에서 원하는 쪽을 열고 인용 전에 추출 텍스트와 대조하세요. 그림 전달로 자동 인용 보류가 해제되지는 않습니다.
 
 등록 프로필은 **23개**이며 문서·정책·입학 경로를 분리합니다. MIT OCW·Stanford 공개 강좌, OpenAI·Anthropic·Google·Microsoft Learn·AWS·Apple·WebKit, 서울대·연세대·고려대·KAIST 등의 공식 진입점을 추가했습니다. `search_web`의 `technology`·`policy`·`admissions`는 검색 엔진에 주는 비포괄적인 사이트 힌트이며, 별도 검색 색인이 아닙니다. `domains`를 지정하면 그 도메인 제한이 우선합니다.
 

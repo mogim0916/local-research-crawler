@@ -31,6 +31,11 @@ _KO_NON_COVERAGE = re.compile(
     r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
     r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않"
 )
+# "실려 있지 않다" can also describe cargo. Require the document location.
+KO_NOT_PUBLISHED = re.compile(
+    r"^\s*(?:이|본|해당)\s*(?:글|문서|자료|기사|안내|보고서|페이지)(?:에는|에서는|에)\s+"
+    r"(?P<ko>[^\n.!?。]{1,160}?)\s+(?:실려|게재되어|수록되어)\s*있지\s*않(?:습니다|는다|아요|음|다)?\s*$"
+)
 _KO_MEANING = re.compile(r"(?:뜻하지|의미하지|가리키지)\s*않")
 _KO_NOT_DOCUMENT = re.compile(r"다루는\s*(?:글|자료|문서|안내)(?:이|가)\s*(?:아니|아닙)")
 _KO_ABSENCE = re.compile(
@@ -167,6 +172,8 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
                     left, right = _ko_object(text, match.start(), sense=kind == "sense_negation")
                     if left < right:
                         local.add((left, right, kind))
+        if match := KO_NOT_PUBLISHED.fullmatch(text):
+            local.add((*match.span("ko"), "non_coverage"))
         for match in _KO_ABSENCE.finditer(text):
             if len(text) - match.end() <= 50:
                 left, right = _ko_object(text, match.end("noun"), sense=False)

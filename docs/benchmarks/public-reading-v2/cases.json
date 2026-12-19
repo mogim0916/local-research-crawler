@@ -1,0 +1,385 @@
+[
+  {
+    "id": "B01",
+    "kind": "answer",
+    "topic": "달빛 부두",
+    "query": "달빛 부두에서 조수 카드를 언제 되찾아?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>달빛 부두</title></head><body><article><h1>달빛 부두</h1><p>낚시를 마치면 미끼만 회수한다.</p><p>달빛 부두의 조수 카드는 배가 귀항한 뒤 첫 새벽에 손으로 돌아온다.</p></article></body></html>",
+    "need": [
+      "조수 카드",
+      "귀항한 뒤 첫 새벽"
+    ],
+    "avoid": [
+      "미끼만 회수"
+    ],
+    "rationale": "회수 시점 구분"
+  },
+  {
+    "id": "B02",
+    "kind": "answer",
+    "topic": "여울 시민청",
+    "query": "여울 시민청 분실물 대리 수령에 필요한 서류는?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>여울 시민청</title></head><body><article><h1>여울 시민청</h1><p>본인이 오시면 회원증을 보여 주세요.</p><p>여울 시민청 분실물 대리 수령에는 서명한 위임장과 대리인 신분증이 모두 필요합니다.</p></article></body></html>",
+    "need": [
+      "대리 수령",
+      "서명한 위임장",
+      "대리인 신분증"
+    ],
+    "avoid": [
+      "회원증"
+    ],
+    "rationale": "두 서류 확인"
+  },
+  {
+    "id": "B03",
+    "kind": "answer",
+    "topic": "먹빛 행렬",
+    "query": "먹빛 행렬 마지막 장면에서 비 소리를 어떻게 냈어?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>먹빛 행렬</title></head><body><article><h1>먹빛 행렬</h1><p>첫 장에서는 양철판을 흔들어 천둥을 표현했다.</p><p>먹빛 행렬 마지막 장면의 비 소리는 마른 콩을 한지 위로 굴려 만들었다.</p></article></body></html>",
+    "need": [
+      "비 소리",
+      "마른 콩",
+      "한지 위로 굴려"
+    ],
+    "avoid": [
+      "양철판"
+    ],
+    "rationale": "장면별 효과음"
+  },
+  {
+    "id": "B04",
+    "kind": "answer",
+    "topic": "Reed logger",
+    "query": "How does the Reed logger handle a full queue?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>Reed logger</title></head><body><article><h1>Reed logger</h1><p>A failed upload starts a new timer.</p><p>When the Reed logger detects a full queue it pauses sampling until two slots are free.</p></article></body></html>",
+    "need": [
+      "full queue",
+      "pauses sampling",
+      "two slots are free"
+    ],
+    "avoid": [
+      "new timer"
+    ],
+    "rationale": "재개 조건 포함"
+  },
+  {
+    "id": "B05",
+    "kind": "answer",
+    "topic": "서릿골 장부",
+    "query": "서릿골 장부에서 종이 거래가 줄어든 이유는?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>서릿골 장부</title></head><body><article><h1>서릿골 장부</h1><p>면포 값은 큰비 뒤로 올랐다.</p><p>서릿골 장부의 종이 거래가 줄어든 까닭은 제지소가 값을 곡식으로 직접 받기 시작했기 때문이다.</p></article></body></html>",
+    "need": [
+      "종이 거래",
+      "곡식으로 직접 받기"
+    ],
+    "avoid": [
+      "큰비"
+    ],
+    "rationale": "별도 품목과 구별"
+  },
+  {
+    "id": "B06",
+    "kind": "answer",
+    "topic": "해솔 수목원",
+    "query": "해솔 수목원 야간 산책은 비가 와도 열리나요?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>해솔 수목원</title></head><body><article><h1>해솔 수목원</h1><p>낮 해설은 온실로 옮깁니다.</p><p>해솔 수목원 야간 산책은 약한 비에도 취소하며 예약금은 전액 돌려드립니다.</p></article></body></html>",
+    "need": [
+      "야간 산책",
+      "약한 비에도 취소"
+    ],
+    "avoid": [
+      "온실"
+    ],
+    "rationale": "우천 취소 확인"
+  },
+  {
+    "id": "B07",
+    "kind": "table",
+    "topic": "도담 악기실",
+    "query": "도담 악기실 해금 대여 기간과 보증금은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>도담 악기실</title></head><body><article><h1>도담 악기실</h1><table><tr><th>악기</th><th>기간(일)</th><th>보증금(원)</th></tr><tr><td>대금</td><td>12</td><td>9000</td></tr><tr><td>해금</td><td>17</td><td>6000</td></tr></table></article></body></html>",
+    "need": [
+      "해금",
+      "기간(일)",
+      "보증금(원)",
+      "17",
+      "6000"
+    ],
+    "avoid": [],
+    "rationale": "단위와 두 값"
+  },
+  {
+    "id": "B08",
+    "kind": "table",
+    "topic": "Lime kiln",
+    "query": "What are the Lime kiln soak time and peak temperature for amber glaze?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>Lime kiln</title></head><body><article><h1>Lime kiln</h1><table><tr><th>Glaze</th><th>Soak (min)</th><th>Peak (C)</th></tr><tr><td>Amber</td><td>45</td><td>880</td></tr><tr><td>Jade</td><td>30</td><td>910</td></tr></table></article></body></html>",
+    "need": [
+      "Amber",
+      "Soak (min)",
+      "Peak (C)",
+      "45",
+      "880"
+    ],
+    "avoid": [],
+    "rationale": "온도와 유지 시간"
+  },
+  {
+    "id": "B09",
+    "kind": "table",
+    "topic": "물새 조사",
+    "query": "물새 조사 동쪽 못의 봄과 가을 개체 수는?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>물새 조사</title></head><body><article><h1>물새 조사</h1><table><tr><th>지점</th><th>봄(마리)</th><th>가을(마리)</th></tr><tr><td>서쪽 못</td><td>36</td><td>28</td></tr><tr><td>동쪽 못</td><td>28</td><td>49</td></tr></table></article></body></html>",
+    "need": [
+      "동쪽 못",
+      "봄(마리)",
+      "가을(마리)",
+      "28",
+      "49"
+    ],
+    "avoid": [],
+    "rationale": "같은 수의 다른 계절 구별"
+  },
+  {
+    "id": "B10",
+    "kind": "table",
+    "topic": "등대 셔틀",
+    "query": "등대 셔틀 새벽편 출발지와 도착 시각은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>등대 셔틀</title></head><body><article><h1>등대 셔틀</h1><table><tr><th>편명</th><th>출발지</th><th>도착 시각</th></tr><tr><td>새벽편</td><td>돌문</td><td>06:35</td></tr><tr><td>낮편</td><td>장터</td><td>13:20</td></tr></table></article></body></html>",
+    "need": [
+      "새벽편",
+      "출발지",
+      "도착 시각",
+      "돌문",
+      "06:35"
+    ],
+    "avoid": [],
+    "rationale": "장소와 시각 연결"
+  },
+  {
+    "id": "B11",
+    "kind": "scope",
+    "topic": "항아리전",
+    "query": "두레미술관 항아리전 휴관일은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>항아리전</title></head><body><article><h1>항아리전</h1><h2>모래미술관</h2><p>항아리전은 화요일에 쉽니다.</p><h2>두레미술관</h2><p>항아리전은 목요일에 쉽니다.</p></article></body></html>",
+    "need": [
+      "두레미술관",
+      "목요일에 쉽니다"
+    ],
+    "avoid": [
+      "화요일"
+    ],
+    "rationale": "순회 전시 기관 구별"
+  },
+  {
+    "id": "B12",
+    "kind": "scope",
+    "topic": "유리섬",
+    "query": "유리섬 정식판의 등불 지속 시간은?",
+    "options": {
+      "exclude_terms": [
+        "체험판"
+      ]
+    },
+    "html": "<html><head><meta charset=\"utf-8\"><title>유리섬</title></head><body><article><h1>유리섬</h1><h2>체험판</h2><p>등불 지속 시간은 90초였다.</p><h2>정식판</h2><p>등불 지속 시간은 65초로 조정됐다.</p></article></body></html>",
+    "need": [
+      "정식판",
+      "65초"
+    ],
+    "avoid": [
+      "90초"
+    ],
+    "rationale": "판본 구별"
+  },
+  {
+    "id": "B13",
+    "kind": "scope",
+    "topic": "연못기금",
+    "query": "2028년 연못기금 정산 기한은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>연못기금</title></head><body><article><h1>연못기금</h1><h2>2028년 연못기금</h2><p>정산은 11월 3일까지 마쳐야 한다.</p><h2>2027년 연못기금</h2><p>정산 기한은 12월 8일이었다.</p></article></body></html>",
+    "need": [
+      "2028년",
+      "11월 3일"
+    ],
+    "avoid": [
+      "12월 8일"
+    ],
+    "rationale": "이전 연도 제외"
+  },
+  {
+    "id": "B14",
+    "kind": "scope",
+    "topic": "Cove residency",
+    "query": "Who selects fellows for the Cove residency winter session?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>Cove residency</title></head><body><article><h1>Cove residency</h1><h2>Summer session</h2><p>The studio director selects fellows.</p><h2>Winter session</h2><p>A jury of local potters selects fellows.</p></article></body></html>",
+    "need": [
+      "Winter session",
+      "jury of local potters"
+    ],
+    "avoid": [
+      "studio director"
+    ],
+    "rationale": "계절별 심사 주체"
+  },
+  {
+    "id": "B15",
+    "kind": "scope",
+    "topic": "별무리 사본",
+    "query": "별무리 사본 을본의 결락 위치는?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>별무리 사본</title></head><body><article><h1>별무리 사본</h1><h2>갑본과 을본 대조 개요</h2><p>두 사본 모두 표지가 없다.</p><h2>갑본</h2><p>결락 위치는 제칠장 끝이다.</p><h2>을본</h2><p>결락 위치는 제삼장 중간이다.</p></article></body></html>",
+    "need": [
+      "을본",
+      "제삼장 중간"
+    ],
+    "avoid": [
+      "제칠장 끝"
+    ],
+    "rationale": "병기된 제목과 실제 절 구별"
+  },
+  {
+    "id": "B16",
+    "kind": "scope",
+    "topic": "마루 공방",
+    "query": "마루 공방 토요일 개인 수강료는?",
+    "options": {
+      "exclude_terms": [
+        "단체반"
+      ]
+    },
+    "html": "<html><head><meta charset=\"utf-8\"><title>마루 공방</title></head><body><article><h1>마루 공방</h1><h2>토요일 단체반</h2><p>수강료는 인당 이만원입니다.</p><h2>토요일 개인반</h2><p>수강료는 회당 오만원입니다.</p></article></body></html>",
+    "need": [
+      "토요일 개인반",
+      "회당 오만원"
+    ],
+    "avoid": [
+      "이만원"
+    ],
+    "rationale": "단체 요금 제외"
+  },
+  {
+    "id": "B17",
+    "kind": "negative",
+    "topic": "누리극장",
+    "query": "누리극장 재개관 날짜는?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>누리극장</title></head><body><article><h1>누리극장</h1><p>재개관 날짜 안내는 새 소식 메뉴에서 확인하세요.</p><p>이곳은 누리극장의 옛 간판 사진을 모아 둔 공간입니다.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "새 소식 메뉴"
+    ],
+    "rationale": "다른 페이지 안내뿐"
+  },
+  {
+    "id": "B18",
+    "kind": "negative",
+    "topic": "모래연대기",
+    "query": "모래연대기 숨은 결말 해금 조건은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>모래연대기</title></head><body><article><h1>모래연대기</h1><p>이 글에서는 모래연대기 숨은 결말 해금 조건을 다루지 않습니다.</p><p>배경 음악 녹음에 참여한 합창단의 인터뷰를 실었습니다.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "합창단"
+    ],
+    "rationale": "주제 부인"
+  },
+  {
+    "id": "B19",
+    "kind": "negative",
+    "topic": "Fen survey",
+    "query": "What is the sample size of the Fen survey?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>Fen survey</title></head><body><article><h1>Fen survey</h1><p>Sample size and methods are in the print supplement.</p><p>This index lists the photographers who visited the marsh.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "print supplement"
+    ],
+    "rationale": "별책만 언급"
+  },
+  {
+    "id": "B20",
+    "kind": "negative",
+    "topic": "참새길",
+    "query": "참새길 정비 예산 총액은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>참새길</title></head><body><article><h1>참새길</h1><p>참새길 정비 예산 총액에 대한 질의가 접수됐다.</p><p>회의 참석자는 주민 42명과 시청 담당자 두 명이었다.</p></article></body></html>",
+    "need": [],
+    "avoid": [
+      "42명"
+    ],
+    "rationale": "관련 없는 인원수"
+  },
+  {
+    "id": "B21",
+    "kind": "long",
+    "topic": "솔바람 자료실",
+    "query": "솔바람 자료실 구술 녹음 공개가 가능한 조건은?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>솔바람 자료실</title></head><body><article><h1>솔바람 자료실</h1><p>솔바람 자료실 구술 녹음 가운데 철길이 놓이기 전 나루터의 모습을 기억하는 주민들이 겨울 사랑방에 둘러앉아 마지막 나룻배가 떠나던 날의 일을 돌아가며 이야기한 대목은, 처음 채록을 맡은 연구자가 현장에서 각자에게 마을 안에서만 함께 듣기로 약속하고 녹음기를 켰다는 사실이 뒤늦게 발견된 수첩 첫 장에 적혀 있고, 당시 모임을 주선한 이장이 보관해 온 출석부와 실제 목소리를 대조해 보니 잠시 차를 내러 들렀다가 대화에 참여한 이웃 두 사람의 이름이 빠져 있어 기존 명단에 오른 구술자들이 모두 자료 기증에 찬성했다는 사정만으로 그 자리에 있던 사람들의 뜻을 온전히 확인했다고 보기 어려우며, 화자별로 파일을 나누더라도 뒤에서 들리는 웃음소리나 서로를 부르는 별명만으로 누구의 이야기인지 짐작할 수 있다는 마을 기록위원회의 검토 의견에 따라, 이번 가을 전시를 준비하는 기획팀이 요청한 것처럼 전시장 안에서만 들을 수 있는 헤드폰을 설치하고 관람객이 개인 기기로 복제할 수 없도록 재생 장치를 따로 마련하는 경우에도 현장에서 발언한 사람 전원의 서면 동의를 새로 받기 전에는 공개할 수 없다.</p></article></body></html>",
+    "need": [
+      "솔바람 자료실 구술 녹음",
+      "전원의 서면 동의",
+      "공개할 수 없다"
+    ],
+    "avoid": [],
+    "rationale": "공개 제한"
+  },
+  {
+    "id": "B22",
+    "kind": "long",
+    "topic": "여름 항해제",
+    "query": "여름 항해제 돛 그림 공모에 공동 작품도 출품할 수 있어?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>여름 항해제</title></head><body><article><h1>여름 항해제</h1><p>여름 항해제 돛 그림 공모에 공동 작품을 내고자 하는 동아리는, 배마다 돛의 폭이 조금씩 달라 부두에 걸어 놓은 견본과 같은 크기로 밑그림을 그려도 실제 배에 옮기는 과정에서 좌우 끝의 무늬가 접힐 수 있으니 중요한 도안은 가운데에 모으고, 아침 햇살을 등지고 출항할 때와 저녁에 돌아올 때 그림의 인상이 어떻게 달라지는지 심사위원들이 살펴볼 수 있도록 천의 앞뒤를 각각 밝은 곳과 그늘에서 찍은 사진을 한 장씩 골라 빛이 들어오는 방향과 함께 표시한 다음, 물에 닿아도 색이 쉽게 빠지지 않는지 작은 천 조각으로 시험해 본 결과와 사용한 물감의 종류를 작업 일지 끝에 적고, 축제 기간에 바람이 거세져 육상 전시로 바뀔 때를 대비해 실내 벽에 걸 수 있는 고리의 위치를 뒷면에 연필로 가볍게 표시하되, 이런 준비를 모두 마치고 대표자가 자신의 이름으로 온라인 참가 신청까지 끝냈더라도 접수 마감일에 운영본부가 실제 제작에 참여한 학생들의 의사를 개별 확인할 수 있도록 구성원이 각자 맡은 일과 연락처를 적어 직접 서명한 명단을 원화에 동봉한 경우에만 출품할 수 있다.</p></article></body></html>",
+    "need": [
+      "여름 항해제 돛 그림",
+      "직접 서명한 명단",
+      "동봉한 경우에만 출품"
+    ],
+    "avoid": [],
+    "rationale": "공동 제출 요건"
+  },
+  {
+    "id": "B23",
+    "kind": "long",
+    "topic": "빙하 관측소",
+    "query": "빙하 관측소의 야간 변위 자료를 평균에 넣어도 돼?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>빙하 관측소</title></head><body><article><h1>빙하 관측소</h1><p>빙하 관측소의 야간 변위 자료 중 해가 지기 직전에 산등성이에서 내려온 안개가 계곡 바닥에 고이기 시작한 시각부터 다음 날 아침 첫 순찰대가 표지판에 맺힌 물방울을 닦아 낸 시각까지 자동으로 저장된 값은, 평소처럼 능선 위에 설치한 기준점에서 보낸 신호가 일정한 간격으로 잡혔고 장비 내부에 기록된 전원 상태나 온도 변화에서도 눈에 띄는 이상이 보이지 않아 처음에는 얼음이 한밤중에 갑자기 빠르게 이동한 흔적으로 해석됐으나, 같은 시간에 맞은편 바위턱에서 촬영한 연속 사진을 확대해 보니 삼각대 다리 하나가 낮에 녹은 눈이 흘러든 틈으로 서서히 가라앉으면서 렌즈가 향하는 방향 자체가 달라진 사실이 드러났고, 현장 일지에 남은 수평계 사진 두 장만으로는 기울기가 바뀐 순간을 분 단위로 특정하기 어려워 나중에 확보한 보정 계수를 밤새 기록된 모든 값에 일괄 적용하면 실제로 얼음이 움직인 거리까지 줄여 계산할 우려가 있으므로, 별도의 기준 카메라로 찍은 영상에서 시간대별 기울기를 복원하는 작업이 끝나기 전에는 일평균 산출에 포함하지 않는다.</p></article></body></html>",
+    "need": [
+      "빙하 관측소의 야간 변위",
+      "복원하는 작업",
+      "일평균 산출에 포함하지 않는다"
+    ],
+    "avoid": [],
+    "rationale": "검증 전 제외"
+  },
+  {
+    "id": "B24",
+    "kind": "long",
+    "topic": "Copper Lane",
+    "query": "Can Copper Lane rehearsal passes be used at the evening performance?",
+    "options": {},
+    "html": "<html><head><meta charset=\"utf-8\"><title>Copper Lane</title></head><body><article><h1>Copper Lane</h1><p>Copper Lane rehearsal passes issued to volunteers who helped the costume department move its collection of winter coats from the old warehouse to the new dressing rooms, including those printed on the same green paper as the tickets sold at the box office and those bearing a handwritten note from the conductor thanking the holder for staying late to help the musicians find their seats after the stage manager changed the layout of the orchestra pit to accommodate the extra percussion players invited for the final scene of the festival production, may be used to enter the balcony during the afternoon sound check but do not grant admission to the evening performance.</p></article></body></html>",
+    "need": [
+      "Copper Lane rehearsal passes",
+      "do not grant admission",
+      "evening performance"
+    ],
+    "avoid": [],
+    "rationale": "저녁 입장 불가"
+  }
+]

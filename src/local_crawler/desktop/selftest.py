@@ -156,7 +156,7 @@ async def _research_configuration(require, folder):
         try:
             async with Client(build_mcp(service)) as client:
                 tools = {tool.name: tool for tool in await client.list_tools()}
-                require(set(tools) == set(TOOL_NAMES) and len(tools) == 24, "research_mcp_catalogue")
+                require(set(tools) == set(TOOL_NAMES) and len(tools) == 26, "research_mcp_catalogue")
                 require(tools["research_web"].inputSchema["required"] == ["query"], "research_web_optional_defaults")
                 # Omit every optional reading limit: packaged defaults must work.
                 result = (await client.call_tool("research_web", {"query": "Synthetic mythology", "urls": [url]})).data
@@ -215,7 +215,9 @@ def _run_self_test():
             require(bool(root.joinpath(name).read_bytes()), name)
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
-        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 24 and {"research_web", "read_source_image"} <= set(TOOL_NAMES), "tool_catalogue")
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 26 and {
+            "research_web", "read_source_image", "read_pdf_page", "batch_scrape",
+        } <= set(TOOL_NAMES), "tool_catalogue")
         context = ssl.create_default_context(cafile=certifi.where())
         require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
                 "verified_tls_context")
@@ -261,6 +263,12 @@ def _run_self_test():
             finally:
                 from docket._redis_memory import clear_memory_servers
                 await clear_memory_servers()
+        # Run the packaged child's real input and output pipes. The worker has
+        # its own deadline. It receives only a fresh, authored two-page PDF.
+        from ..pdf_page import _render
+        png, width, height, reduced = await _render(_pdf(), 2, 2)
+        require(png.startswith(b"\x89PNG\r\n\x1a\n") and 0 < width < height and not reduced,
+                "pdf_page_renderer")
 
     # Windows' loop creates an internal wakeup socketpair before the test guard.
     # No app listener is served. Native extension socket calls are not observed.
@@ -274,7 +282,8 @@ def _run_self_test():
     return {"status": "passed", "version": __version__, "frozen": is_frozen(),
             "utf8_mode": sys.flags.utf8_mode, "build_id": runtime_id,
             "checks": checks, "network_attempts": len(network),
-            "guard_scope": "python_socket_api", "event_loop_internal_wakeup_allowed": True,
+            "guard_scope": "python_socket_api", "child_network_observed": False,
+            "event_loop_internal_wakeup_allowed": True,
             "redis_ipv6_probe_disabled": True}
 
 

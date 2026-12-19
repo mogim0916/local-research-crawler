@@ -89,6 +89,10 @@ class DocumentParseError(ValueError):
 class EmptyPDFTextError(DocumentParseError):
     """No non-whitespace text was extracted from the requested PDF pages."""
 
+    def __init__(self, page_count: int):
+        super().__init__("PDF has no extractable text; it may be scanned and require OCR.")
+        self.page_count = page_count
+
 
 PDF_QUOTE_HOLD = "pdf_visual_fidelity_unverified"
 PDF_EXTRACTED_UNVERIFIED = "pdf_text_layer_unverified"
@@ -247,7 +251,7 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
         parts.append(f"## Page {number}\n\n{page_text}")
 
     if not parts:
-        raise EmptyPDFTextError("PDF has no extractable text; it may be scanned and require OCR.")
+        raise EmptyPDFTextError(page_count)
     warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures, "
                 "and does not perform OCR. Verify equations and diagrams against the original PDF."]
     if empty_pages:

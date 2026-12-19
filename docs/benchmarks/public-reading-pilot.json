@@ -1,0 +1,118 @@
+{
+  "pages": [
+    [
+      "P01",
+      "https://docs.python.org/3/library/itertools.html",
+      [
+        "product",
+        "cartesian product",
+        "repeat"
+      ]
+    ],
+    [
+      "P02",
+      "https://developer.mozilla.org/ko/docs/Web/HTTP/Reference/Status/404",
+      [
+        "404",
+        "not found|찾을 수 없|찾지 못|찾을 수가 없"
+      ]
+    ],
+    [
+      "P03",
+      "https://science.nasa.gov/moon/facts/",
+      [
+        "distance|away",
+        "384,400|384400|238,855|238855"
+      ]
+    ],
+    [
+      "P04",
+      "https://www.minecraft.net/en-us/article/what-minecraft",
+      [
+        "creative",
+        "survival"
+      ]
+    ],
+    [
+      "P05",
+      "https://www.metmuseum.org/art/collection/search/436535",
+      [
+        "wheat field with cypresses",
+        "van gogh",
+        "1889"
+      ]
+    ],
+    [
+      "P06",
+      "https://whc.unesco.org/en/list/816/",
+      [
+        "hwaseong",
+        "1796"
+      ]
+    ],
+    [
+      "P07",
+      "https://ko.wikipedia.org/wiki/훈민정음",
+      [
+        "세종",
+        "1446"
+      ]
+    ],
+    [
+      "P08",
+      "https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html",
+      [
+        "4.5:1|4.5 to 1",
+        "3:1|3 to 1"
+      ]
+    ],
+    [
+      "P09",
+      "https://www.museum.go.kr/MUSEUM/contents/M0101000000.do?menuId=tour-guidance-142",
+      [
+        "수요일|수·토|수, 토|수,토|수ㆍ토|수 토|수· 토|수 / 토",
+        "21:00|21시|오후 9시"
+      ]
+    ],
+    [
+      "P10",
+      "https://www.archives.gov/founding-docs/declaration-transcript",
+      [
+        "july 4, 1776|july 4 1776",
+        "pursuit of happiness"
+      ]
+    ]
+  ],
+  "searches": [
+    [
+      "S01",
+      "파이썬 itertools product repeat 데카르트 곱",
+      "docs.python.org"
+    ],
+    [
+      "S02",
+      "국립중앙박물관 수요일 야간 개장 관람시간",
+      "museum.go.kr"
+    ],
+    [
+      "S03",
+      "Wheat Field with Cypresses 1889 Van Gogh collection",
+      "metmuseum.org"
+    ],
+    [
+      "S04",
+      "Minecraft creative vs survival mode differences",
+      "minecraft.net"
+    ],
+    [
+      "S05",
+      "average distance from Earth to Moon kilometers",
+      "nasa.gov"
+    ],
+    [
+      "S06",
+      "수원 화성 유네스코 세계유산 등재 연도",
+      "unesco.org|heritage.go.kr|khs.go.kr|unesco.or.kr"
+    ]
+  ]
+}

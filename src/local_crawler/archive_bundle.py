@@ -376,7 +376,14 @@ def _known_schema():
         complete = _schema_rows(connection)
         archive_only = {key: value for key, value in complete.items()
                         if key[2].startswith("archive_")}
-    return archive_only, complete
+        connection.execute("""
+            CREATE TABLE archive_pdf_visual (
+                url TEXT NOT NULL, fetched_at REAL NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY (url, fetched_at))
+        """)
+        visual = {key: value for key, value in _schema_rows(connection).items()
+                  if key[2] == "archive_pdf_visual"}
+    return archive_only, complete, archive_only | visual, complete | visual
 
 
 def _schema(connection):
@@ -475,15 +482,17 @@ def _database_report(path, budget):
         if mismatch or counts[0] != counts[1] or distinct != counts[1]:
             raise BundleError("Archive pages and full-text rows differ.")
         report = {}
-        for table in ("archive_pages", "archive_fts", *_NEWS_COLUMNS, "sqlite_sequence"):
+        for table in ("archive_pages", "archive_fts", "archive_pdf_visual", *_NEWS_COLUMNS, "sqlite_sequence"):
             if table not in tables:
                 continue
             order = "url" if table == "archive_pages" else "rowid"
             report[table] = _digest_rows(connection.execute(
                 f'SELECT {"rowid," if table == "archive_fts" else ""}* FROM "{table}" ORDER BY {order}'
             ), budget)
-        for (payload,) in connection.execute("SELECT payload FROM archive_pages ORDER BY url"):
-            _references(payload, references, invalid)
+        for table in ("archive_pages", "archive_pdf_visual"):
+            if table in tables:
+                for (payload,) in connection.execute(f"SELECT payload FROM {table} ORDER BY url"):
+                    _references(payload, references, invalid)
     _fts_integrity(path, budget)
     return report, references, invalid[0]
 

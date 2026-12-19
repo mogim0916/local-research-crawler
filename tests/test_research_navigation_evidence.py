@@ -37,6 +37,12 @@ def page(body):
 
 
 @pytest.mark.parametrize("body", [
+    "<p>장학금 신청 기간은 아래 링크에서 확인하세요.</p>" + LINKS,
+    "<p>장학금 신청 기간은 ‘학사 지원’ 메뉴에서 확인하세요.</p>",
+    "<p>장학금 신청 기간은 별책에 실려 있습니다.</p>",
+    "<p>Scholarship dates are listed in the online supplement.</p>",
+    "<p>For scholarship dates, follow the link below.</p>" + LINKS,
+    "<p>Read more about the scholarship.</p>",
     TOC + POINTER, LINKS, TOC, "<p>자세한 사항은 아래 링크를 참고하세요.</p>",
     "<h2>목차</h2><ol><li>신청 기간</li><li>제출 서류</li></ol>",
     "<h2>목차</h2><p>신청 기간</p><p>제출 서류</p>",
@@ -65,6 +71,9 @@ def test_generic_html_without_independent_body_cannot_be_promoted(body):
 
 @pytest.mark.parametrize("body", [
     TOC + '<h2 id="dates">일정</h2><p>' + POLICY + '</p><h2 id="forms">양식</h2><p>증명서 제출</p>',
+    "<p>Read more about why admission is free.</p>",
+    "<p>For members only, follow the link below.</p>",
+    "<p>장학금 신청 기간은 7일까지 아래 링크에서 확인하세요.</p>",
     TOC + "<p>입장은 무료입니다.</p>", TOC + "<p>접수 불가</p>", TOC + "<p>일정 미정</p>",
     TOC + "<p>예약제</p>", TOC + "<p>Members only</p>", TOC + "<p>수강 대상은 초등생</p>",
     TOC + "<p>신청</p><p>비공개</p>",
@@ -195,6 +204,32 @@ async def test_explicit_index_query_returns_the_requested_labels_as_metadata(ser
     assert "신청 기간" in section["text"] and section["evidence_kind"] == "metadata_observation"
     reading = service.read_archive(**section["read_archive_hint"])
     assert reading["markdown"].startswith(section["text"])
+
+
+@pytest.mark.parametrize("notice,question", [
+    ("장학금 신청 기간은 학사 소식 메뉴에서 확인하세요.", "장학금 신청 기간은 어느 메뉴에서 확인하나요?"),
+    ("장학금 신청 기간에 대한 문의가 접수됐습니다.", "장학금 신청 기간에 대한 문의가 접수됐나요?"),
+])
+async def test_direct_read_preserves_notice_and_cache_without_implying_the_answer(service, notice, question):
+    raw = article(f"<p>{notice}</p><p>한빛대는 행사장에 안내판 14개를 설치했습니다.</p>")
+    add(service, raw)
+    result = await service.research_web(TOPIC, urls=[URL])
+    assert not result["sections"] and not result["unverified_excerpts"]
+    handoff = result["intent_diagnostics"]["caller_handoff"]
+    assert handoff["evidence_counts"]["source_passages"] == 0
+    assert handoff["next_if_needed"] == "disclose_limits"
+    (page,) = result["pages"]
+    assert page["raw_sha256"] == sha256(raw).hexdigest()
+    stored = service.read_archive(**page["read_archive_hint"])
+    assert notice in stored["markdown"] and "14개" in stored["markdown"]
+    assert stored["content_sha256"] == sha256(stored["markdown"].encode()).hexdigest()
+
+    followup = await service.research_web(question, urls=[URL])
+    assert followup["pages"][0]["cached"] and len(service.fetcher.calls) == 1
+    (section,) = followup["sections"]
+    assert notice in section["text"] and section["content_sha256"] == stored["content_sha256"]
+    assert section["text"] == stored["markdown"][slice(*section["char_range"])]
+    assert service.read_archive(**section["read_archive_hint"])["markdown"].startswith(section["text"])
 
 
 async def test_actual_body_wins_single_slot_and_exact_saved_offsets(service):

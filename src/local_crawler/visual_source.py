@@ -85,7 +85,8 @@ def public_archive_url(value) -> str:
         try:
             ipaddress.ip_address(host)
         except ValueError:
-            if "." not in host or host.endswith((".local", ".localhost", ".internal", ".home.arpa")):
+            if ("." not in host or host.endswith((".local", ".localhost", ".internal", ".home.arpa"))
+                    or all(re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", label) for label in host.split("."))):
                 raise VisualUnavailable("invalid_archive_url") from None
         else:
             if not _is_public(host):
@@ -106,7 +107,8 @@ def _read_regular(path, maximum: int) -> bytes:
         raise VisualUnavailable("raw_unavailable")
     with io_path.open("rb") as stream:
         opened = os.fstat(stream.fileno())
-        if (opened.st_dev, opened.st_ino) != (first.st_dev, first.st_ino) or not stat.S_ISREG(opened.st_mode):
+        if ((opened.st_dev, opened.st_ino) != (first.st_dev, first.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size > maximum):
             raise VisualUnavailable("raw_unavailable")
         data = stream.read(maximum + 1)
     if len(data) > maximum:
@@ -147,8 +149,14 @@ def _capture(page: dict, originals: OriginalStore):
 
 def verified_html_mime(page, originals):
     """Find the HTML MIME for these already verified bytes and this acquisition."""
+    match = verified_acquisition(page, originals, "bin", _HTML_TYPES)
+    return match[0] if match else None
+
+
+def verified_acquisition(page, originals, ext, mime_types):
+    """Match public acquisition metadata and its own digest to the archived reference."""
     ref = page["original"]
-    path = originals._path(ref["sha256"], "bin")
+    path = originals._path(ref["sha256"], ext)
     requested, final = page["url"], page.get("final_url") or page["url"]
     captured_at = page.get("fetched_at")
     if not isinstance(captured_at, str):
@@ -159,7 +167,7 @@ def verified_html_mime(page, originals):
     # The legacy convenience sidecar can describe a different acquisition of
     # the same bytes. Match the immutable acquisition sidecar instead.
     prefix = path.name + ".capture-"
-    mime = None
+    mime = digest = None
     with os.scandir(path_for_io(path.parent)) as entries:
         for index, entry in enumerate(entries):
             if index >= MAX_CAPTURE_ENTRIES:
@@ -175,19 +183,22 @@ def verified_html_mime(page, originals):
             except (OSError, ValueError, RecursionError):
                 continue
             if (isinstance(record, dict) and record.get("url") == requested
-                    and record.get("final_url") == final and record.get("fetched_at") == obtained.timestamp()
+                    and record.get("final_url") == final and type(record.get("fetched_at")) in (int, float)
+                    and record["fetched_at"] == obtained.timestamp()
                     and record.get("sha256") == ref["sha256"] and type(record.get("size")) is int
                     and record["size"] == ref["size"]):
                 candidate = record.get("mime")
                 observed = record.get("headers", {})
                 if (not isinstance(candidate, str)
-                        or candidate.partition(";")[0].strip().lower() not in _HTML_TYPES
+                        or candidate.partition(";")[0].strip().lower() not in mime_types
                         or not isinstance(observed, dict)
                         or observed.get("content-type", candidate) != candidate
                         or (mime and mime != candidate)):
                     return None
-                mime = candidate
-    return mime
+                if ext == "pdf" and digest and digest != match[1]:
+                    return None  # Ambiguous acquisition, even if both report the same MIME.
+                mime, digest = candidate, match[1]
+    return (mime, digest) if mime else None
 
 
 def _asset_id(parent: dict, row: dict) -> str:
@@ -297,11 +308,54 @@ def _static_hidden_html_nodes(tree, *, uncertain=None):
     return hidden
 
 
+def static_png_candidate(page):
+    rows = page.get("embedded_images")
+    return (page.get("rendering", "static") == "static" and page.get("quote_eligible") is not False
+            and isinstance(rows, list) and any(
+                isinstance(row, dict) and row.get("media_type") == "image/png"
+                and type(row.get("size_bytes")) is int and 0 < row["size_bytes"] <= MAX_IMAGE_BYTES
+                and isinstance(row.get("source"), dict) and row["source"].get("attribute") == "src"
+                for row in rows[:MAX_INVENTORY_ROWS]))
+
+
+def supports_png_capture(page, response):
+    """Check the fresh extraction before retaining any HTML for visual review."""
+    if (not static_png_candidate(page) or response.status_code != 200
+            or response.content_type.partition(";")[0].strip().lower() not in _HTML_TYPES
+            or len(response.content) > MAX_CAPTURE_BYTES
+            or any(key.lower() == "content-range" or
+                   (key.lower() == "content-type" and value != response.content_type)
+                   for key, value in (response.headers or {}).items())):
+        return False
+    try:
+        parent = {"requested_url": public_archive_url(page["url"]),
+                  "final_url": public_archive_url(page["final_url"]),
+                  "captured_at": page["fetched_at"], "raw_sha256": sha256(response.content).hexdigest()}
+        _, tree, hidden, uncertain = _image_tree(response.content, parent, response.content_type, page)
+        for row in page["embedded_images"][:MAX_INVENTORY_ROWS]:
+            if row["media_type"] != "image/png":
+                continue
+            try:
+                png = _read_asset(tree, hidden, uncertain, row)
+                _checked_result(parent, _asset_id(parent, row), row, png, pixels=False)
+                return True
+            except VisualUnavailable:
+                continue
+    except (ValueError, KeyError, TypeError):
+        return False
+    return False
+
+
 def _locator(raw: bytes, parent: dict, mime: str):
     from .extraction import extract_html_page
-    from .html_tree import parse_html_tree
 
     extracted = extract_html_page(raw, parent["final_url"], content_type=mime)
+    return _image_tree(raw, parent, mime, extracted)
+
+
+def _image_tree(raw, parent, mime, extracted):
+    from .html_tree import parse_html_tree
+
     tree = parse_html_tree(raw, parent["final_url"], content_type=mime)
     if tree is None or extracted.get("quote_eligible") is False:
         raise VisualUnavailable("unverified_source_scope")
@@ -483,7 +537,11 @@ def _describe(parent: dict, asset_id: str, row: dict, png: bytes) -> dict:
 
 
 def _checked_result(parent, asset_id, row, png, *, pixels):
-    metadata = _describe(parent, asset_id, row, png)
+    return checked_image(_describe(parent, asset_id, row, png), png, pixels=pixels)
+
+
+def checked_image(metadata, png, *, pixels):
+    """Bound the complete MCP result, including the duplicated metadata and base64 pixels."""
     text = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
     overhead = len(json.dumps({"structuredContent": metadata, "content": [{"text": text}]}, ensure_ascii=True))
     if overhead + 4 * ((len(png) + 2) // 3) + 1024 > MAX_IMAGE_WIRE_BYTES:

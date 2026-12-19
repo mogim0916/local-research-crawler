@@ -229,3 +229,11 @@ def test_trigger_guard_preserves_each_supported_construction(text, monkeypatch):
 
     monkeypatch.setattr(query_polarity, "_DENIAL_TRIGGER", AlwaysScan())
     assert denied_spans(text) == observed
+
+
+def test_publication_denial_requires_a_document_and_leaves_following_facts_alone():
+    text = "이 기사에는 운항 계획이 실려 있지 않습니다. 운항 계획은 취소되었습니다."
+    assert _observed(text) == [("운항 계획이", "non_coverage")]
+    assert not denied_spans("이 선박에는 위험 물질이 실려 있지 않습니다.")
+    assert not denied_spans(f"```\n{text}\n```")
+    assert not denied_spans(f"`{text[:-1]}`")

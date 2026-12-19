@@ -200,7 +200,84 @@ def seed_visual_fixture(db_path: Path) -> tuple[dict, dict]:
     return args, args | {"asset_id": _asset_id(parent, page["embedded_images"][1])}
 
 
-async def stdio_check(command: list[str], outside: Path, env: dict[str, str], image_args: dict, limited_args: dict) -> dict:
+async def seed_pdf_fixture(project: Path) -> dict:
+    """Produce a genuine two-page acquisition through the ordinary static parser, offline."""
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    from local_crawler.network import FetchResult
+    from local_crawler.service import CrawlerService
+
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject(key): NameObject(value) for key, value in (
+        ("/Type", "/Font"), ("/Subtype", "/Type1"), ("/BaseFont", "/Helvetica"))})
+    fonts = DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    for number, (width, height) in enumerate(((96, 64), (64, 96)), 1):
+        page = writer.add_blank_page(width=width, height=height)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 10 Tf 5 20 Td (Page {number}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    data = BytesIO()
+    writer.write(data)
+
+    class Offline:
+        async def fetch(self, url, **kwargs):
+            require(url == FIXTURE_RESOURCE, "Unexpected PDF fixture request")
+            return FetchResult(url, data.getvalue(), "application/pdf", 200)
+
+        async def aclose(self):
+            pass
+
+    cfg = Settings(db_path=project / "state/archive.db", document_root=project / "inbox",
+                   decisions_api="off", openai_web_search="off", ddgs_search="off")
+    service = CrawlerService(cfg, fetcher=Offline(), allow_local_files=False)
+    try:
+        page = await service.parse_document(FIXTURE_RESOURCE)
+        args = page["read_pdf_page_hint"]["arguments"]
+        require(args["capture_sha256"] == hashlib.sha256(data.getvalue()).hexdigest(),
+                "PDF hint did not match the downloaded PDF")
+        return args | {"page_number": 2}
+    finally:
+        await service.aclose()
+
+
+def check_pdf(response, args):
+    metadata = unwrap(response)
+    text, image = response["content"]
+    require(text["type"] == "text" and json.loads(text["text"]) == metadata, "PDF provenance mismatch")
+    require(image["type"] == "image" and image["mimeType"] == "image/png", "Missing PDF page PNG")
+    pixels = base64.b64decode(image["data"], validate=True)
+    require(pixels.startswith(PNG[:8]) and metadata["image_sha256"] == hashlib.sha256(pixels).hexdigest()
+            and metadata["page_number"] == 2 and metadata["height"] > metadata["width"]
+            and metadata["parent"]["raw_sha256"] == args["capture_sha256"]
+            and metadata["parent"]["acquisition_sha256"] == args["acquisition_sha256"]
+            and metadata["pixels_delivered"] and not metadata["quote_eligible"]
+            and len(json.dumps(response).encode()) <= MAX_IMAGE_WIRE_BYTES,
+            "PDF page number, capture, delivery or hold changed")
+
+
+OFFLINE_CHECKS = {
+    "batch_scrape": ("/api/batch-scrape", {"urls": ["file:///unread.pdf"], "save_to_archive": False}),
+    "crawl_docs": ("/api/crawl", {"start_url": FIXTURE_URL, "max_depth": 0,
+                                  "exclude_paths": ["/transport-fixture"]}),
+    "scrape_url": ("/api/scrape", {"url": VISUAL_URL, "fields": ["metadata", "markdown"]}),
+}
+
+
+def check_reading(name, data):
+    if name == "batch_scrape":
+        require(data["pages"][0]["reason"] == "invalid_public_url" and not data["save_to_archive"]
+                and data["limits"]["http_requests"] == 0, "Local file admitted to a batch")
+    elif name == "crawl_docs":
+        require(not data["path_filter"]["start_url_included"], "Crawl exclusion lost")
+    elif name == "scrape_url":
+        require("metadata" in data and data["archive_saved"] and "Visual fixture" in data["markdown"]
+                and data["read_archive_hint"]["expected_content_sha256"] == data["content_sha256"],
+                "Selected HTML fields did not retain archive identity")
+
+
+async def stdio_check(command, outside, env, image_args, limited_args, pdf_args) -> dict:
     process = await spawn(command + ["--transport", "stdio"], outside, env, stdio=True)
     try:
         rpc = StdioRPC(process)
@@ -216,7 +293,7 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str], im
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 24, "Expected twenty-four MCP tools")
+        require(len(names) == 26, "Expected twenty-six MCP tools")
         for tool in listed["tools"]:
             if tool["name"] == "research_web":
                 require({"query", "urls", "root_url", "site", "domains", "sources", "max_pages",
@@ -229,6 +306,9 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str], im
                 require("refresh" in tool["inputSchema"]["properties"],
                         "STDIO research metadata refresh parameter missing")
         visual = check_image(await rpc.request("tools/call", {"name": "read_source_image", "arguments": image_args}))
+        check_pdf(await rpc.request("tools/call", {"name": "read_pdf_page", "arguments": pdf_args}), pdf_args)
+        for name, (_, args) in OFFLINE_CHECKS.items():
+            check_reading(name, await rpc.tool(name, args))
         check_missing_image(await rpc.request("tools/call", {"name": "read_source_image",
             "arguments": image_args | {"asset_id": "../outside.png"}}), "invalid_asset_id")
         check_missing_image(await rpc.request("tools/call", {"name": "read_source_image",
@@ -263,6 +343,8 @@ async def stdio_check(command: list[str], outside: Path, env: dict[str, str], im
             "tools": names,
             "archive_search": True,
             "archive_read": True,
+            "pdf_page_pixels": True,
+            "reading_checks": list(OFFLINE_CHECKS),
             "cached_scrape": True,
             "source_catalogue": True,
             "resource_listing": True,
@@ -319,7 +401,7 @@ def check_export(result: dict, transport: str) -> None:
     require("Transport fixture" in result["content"], f"{transport} citation title missing")
 
 
-async def http_check(command: list[str], outside: Path, env: dict[str, str], token: str, image_args: dict, limited_args: dict) -> dict:
+async def http_check(command, outside, env, token, image_args, limited_args, pdf_args) -> dict:
     port = available_port()
     origin = f"http://127.0.0.1:{port}"
     headers = {"Authorization": f"Bearer {token}"}
@@ -340,7 +422,7 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     except httpx.ConnectError:
                         pass
                     await asyncio.sleep(0.2)
-            require(len(ready.json()["tools"]) == 24, "HTTP health tool count mismatch")
+            require(sorted(ready.json()["tools"]) == sorted(TOOL_NAMES), "HTTP health tool catalogue mismatch")
             for endpoint in ("/health", "/mcp/", "/docs", "/openapi.json"):
                 require(
                     (await rest.get(endpoint)).status_code == 401,
@@ -397,6 +479,15 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             require((await rest.post("/mcp/", headers=headers | {"Origin": "https://untrusted.example"},
                                      json=rpc_call)).status_code == 403, "Image MCP accepted browser origin")
             metadata = (await rest.post(image_route, headers=headers, json=image_args)).json()
+            for name, (route, args) in OFFLINE_CHECKS.items():
+                require((await rest.post(route, json=args)).status_code == 401, f"{name} accepted no bearer")
+                check_reading(name, (await rest.post(route, json=args, headers=headers)).json())
+            pdf_route = "/api/archive/pdf-page"
+            require((await rest.post(pdf_route, json=pdf_args)).status_code == 401, "PDF REST is public")
+            info = (await rest.post(pdf_route, json=pdf_args, headers=headers, timeout=20)).json()
+            require(info["page_number"] == 2 and info["visual_status"] == "metadata_only"
+                    and not info["pixels_delivered"] and not info["quote_eligible"] and "data" not in info,
+                    "PDF REST did not preserve the metadata-only response and quote hold")
             require(metadata["pixel_delivery"] == "mcp_only" and metadata["pixels_delivered"] is False
                     and metadata["visual_status"] == "metadata_only" and "data" not in metadata,
                     "Image REST misrepresented image delivery")
@@ -430,6 +521,11 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
                     require("refresh" in tool.inputSchema["properties"],
                             "HTTP research metadata refresh parameter missing")
             image = await mcp.call_tool("read_source_image", image_args)
+            pdf = await mcp.call_tool("read_pdf_page", pdf_args)
+            check_pdf({"content": [item.model_dump() for item in pdf.content],
+                       "structuredContent": pdf.structured_content, "isError": pdf.is_error}, pdf_args)
+            for name, (_, args) in OFFLINE_CHECKS.items():
+                check_reading(name, (await mcp.call_tool(name, args)).data)
             visual = check_image({"content": [item.model_dump() for item in image.content],
                                   "structuredContent": image.structured_content, "isError": image.is_error})
             missing = await mcp.call_tool("read_source_image", image_args | {"url": "file:///private.png"})
@@ -471,7 +567,9 @@ async def http_check(command: list[str], outside: Path, env: dict[str, str], tok
             "binding": "127.0.0.1",
             "ephemeral_port": True,
             "real_tcp_socket": True,
-                **visual,
+            **visual,
+            "pdf_page_pixels": True,
+            "reading_checks": list(OFFLINE_CHECKS),
             "tool_count": len(listed),
             "bearer_required": True,
             "incorrect_bearer_rejected": True,
@@ -558,6 +656,7 @@ async def run() -> dict:
             }
         )
         image_args, limited_args = seed_visual_fixture(project / "state/archive.db")
+        pdf_args = await seed_pdf_fixture(project)
         command = [str(entrypoint), "--project-dir", str(project)]
         doctor = await spawn(command + ["doctor"], outside, env, stdio=True)
         try:
@@ -571,8 +670,8 @@ async def run() -> dict:
             require(result["http_token_configured"], "Child environment token not detected")
         finally:
             await reap(doctor)
-        stdio_report = await stdio_check(command, outside, env, image_args, limited_args)
-        http_report = await http_check(command, outside, env, token, image_args, limited_args)
+        stdio_report = await stdio_check(command, outside, env, image_args, limited_args, pdf_args)
+        http_report = await http_check(command, outside, env, token, image_args, limited_args, pdf_args)
         return {
             "status": "passed",
             "completed_at_utc": datetime.now(UTC).isoformat(),
