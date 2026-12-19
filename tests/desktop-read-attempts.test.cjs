@@ -215,3 +215,60 @@ test("the paid-route notice follows the available search and ranking routes befo
   assert.match(el("web-cost").textContent,/웹 검색/);
   assert.equal(calls.length,0);
 });
+
+test("only web modes share an optional language hint and scoped reading keeps it", () => {
+  const {el,submit} = desktop();
+  const kind = el("web-kind"), hint = el("web-language");
+  for (const mode of ["research_web","search_web"]) {
+    kind.value = mode;
+    kind.handlers.change();
+    assert.equal(el("web-language-control").hidden,false);
+    assert.equal(hint.disabled,false);
+    hint.value = "  ";
+    assert.equal("language" in submit("").args,false);
+    hint.value = " ko ";
+    assert.equal(submit("").args.language,"ko");
+    hint.value = "ja";
+    assert.equal(submit("").args.language,"ja");
+    el("web-root").value = "https://docs.example.test/";
+    el("web-root").handlers.input();
+    const args = submit("").args;
+    assert.equal(args.language,"ja");
+    assert.equal(args.root_url,mode === "research_web" ? el("web-root").value : undefined);
+    assert.equal("sources" in args,false);
+  }
+  for (const mode of ["search_public_documents","search_news","search_filings"]) {
+    kind.value = mode;
+    kind.handlers.change();
+    assert.equal(el("web-language-control").hidden,true);
+    assert.equal(hint.disabled,true);
+    assert.equal("language" in submit("").args,false);
+  }
+});
+
+test("display the Korean setting once per web response only when reported", () => {
+  const {el,render} = desktop();
+  function notices(data,op) {
+    render(data,op,{});
+    return el("results").children.map(node => node.textContent).join("\n");
+  }
+  const attempts = [{backend:"korean_ordered"},{backend:"korean_ordered"}];
+  assert.equal(notices({attempts,results:[]},"search_web").match(/한국어 우선/g)?.length,1);
+  assert.match(notices({discovery:{attempts},sections:[]},"research_web"),/한국어 우선/);
+  assert.doesNotMatch(notices({attempts:[{backend:"auto"}],results:[]},"search_web"),/한국어 우선/);
+  assert.doesNotMatch(notices({attempts,results:[]},"search_news"),/한국어 우선/);
+  const searx = {provider:"searxng", provider_metadata:{configured_language:"ko"}};
+  for (const op of ["search_web","research_web"]) {
+    const count = rows => notices(op === "research_web"
+      ? {discovery:{attempts:rows},sections:[]} : {attempts:rows,results:[]}, op)
+      .match(/웹 검색 설정 · 한국어 우선/g)?.length ?? 0;
+    assert.equal(count([searx]),1);
+    assert.equal(count([...attempts,searx]),1);
+    assert.equal(count([{...searx,provider:"other"},
+      {provider:"searxng",provider_metadata:{configured_language:"en"}}]),0);
+  }
+  const failure = {provider:"ddgs", outcome:"ambiguous_empty_or_error",
+    provider_metadata:{yahoo_temporary_error:true}};
+  assert.match(notices({status:"error",attempts:[failure],results:[]},"search_web"),/Yahoo.*일시/);
+  assert.doesNotMatch(notices({status:"ok",attempts:[failure],results:[]},"search_web"),/Yahoo.*일시/);
+});

@@ -8,11 +8,12 @@ import time
 from urllib.parse import urlsplit
 
 from . import universal_research as research
+from .archive import NewerCapturePreserved
 from .browser import js_shell_candidate
 from .devdocs import _error
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction
-from .html_encoding import HTML_ENCODING_HOLD, encoding_held
+from .response_projection import text_quote_hold
 from .network import (
     _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, PartialResponseError, SafeFetcher,
     require_complete_response,
@@ -137,6 +138,9 @@ def _save(service, page, row, budget):
         if saved["markdown"] != page["markdown"]:
             row["merged_archive_text"] = True
         return saved
+    except NewerCapturePreserved as exc:
+        row["archive_issue"] = exc.code
+        return page
     except Exception:
         row["archive_issue"] = "save_failed"
         return page
@@ -157,10 +161,9 @@ def _describe(row, page, response, max_chars):
         row["next_extraction_pages"] = page["next_pages"]
     if page.get("next_chapters"):
         row["next_extraction_chapters"] = page["next_chapters"]
-    hold = (PDF_QUOTE_HOLD if is_pdf_extraction(page) else
-            HTML_ENCODING_HOLD if encoding_held(page) else
-            "reviewed_extraction_hold" if page.get("content_scope") == "reviewed_unusable_extraction" else
-            "quotation_withheld" if page.get("quote_eligible") is False else None)
+    hold = PDF_QUOTE_HOLD if is_pdf_extraction(page) else text_quote_hold(page)
+    if not hold and page.get("quote_eligible") is False:
+        hold = "quotation_withheld"
     if hold:
         row.update(status="held", quote_eligible=False, quote_omission_reason=hold)
         return

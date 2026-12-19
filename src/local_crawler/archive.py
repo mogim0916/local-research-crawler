@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
-from .review_registry import annotate_reviewed_page
+from ._capture_io import current_write
+from .review_registry import annotate_reviewed_page, may_have_review_hold
 
 
 _INSERT_PAGE = """
@@ -227,6 +228,20 @@ class _ImportFtsRows:
         return self.rows.get(url, ())
 
 
+class NewerCapturePreserved(ValueError):
+    """The requested acquisition did not become the current archive record."""
+
+    code = "newer_capture_preserved"
+
+    def __init__(self):
+        super().__init__(f"{self.code}: a newer acquisition is already archived for this URL.")
+
+
+def _newer_capture(prior, stamp, earlier_on_tie):
+    # Only the row observed under BEGIN IMMEDIATE can confirm a clock tie.
+    return prior["fetched_at"] > stamp or (earlier_on_tie and prior["fetched_at"] == stamp)
+
+
 class Archive:
     """Persist extracted pages and keep their FTS index in the same transaction.
 
@@ -272,11 +287,17 @@ class Archive:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path, timeout=15.0)
+        write = current_write.get()
+        # Only interactive captures have a short busy wait. Imports and other
+        # callers keep their existing policy and never share this connection.
+        timeout = min(0.25, write.remaining()) if write else 15.0
+        connection = sqlite3.connect(self.path, timeout=timeout)
         connection.row_factory = sqlite3.Row
         try:
             with connection:
                 yield connection
+                if write and connection.in_transaction:
+                    write.publish()  # raising here rolls back both page and FTS
         finally:
             connection.close()
 
@@ -343,24 +364,33 @@ class Archive:
             accepted, _ = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256)
         return accepted
 
-    def save_capture(self, page: dict, *, fetched_at: float) -> dict:
+    def save_capture(self, page: dict, *, fetched_at: float, require_current: bool = False,
+                     earlier_on_tie: bool = False) -> dict:
         """Store a fresh capture, retaining legacy evidence from the latest row.
 
         TTL controls reuse, never evidence retention. Read, history merge, page
         and FTS writes all share the writer lock, including concurrent refreshes.
+        Return the current row. Acquisition-specific callers use require_current
+        to avoid attributing a newer row to an older response.
         """
-        values = _archive_save_values(page, fetched_at, False, None)
+        values = _archive_save_values(page, fetched_at, True, None)
         with self._connect() as connection:
-            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            accepted, _ = self._save_values(connection, values, True, None, revalidate_legacy=True,
+                                            earlier_on_tie=earlier_on_tie)
+            if not accepted and require_current:
+                raise NewerCapturePreserved()
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
                                        (values[0],)).fetchone()
             return json.loads(saved["payload"])
 
-    def merge_document_window(self, page: dict, *, fetched_at: float | None = None) -> dict:
+    def merge_document_window(self, page: dict, *, fetched_at: float | None = None,
+                              require_current: bool = False, earlier_on_tie: bool = False) -> dict:
         """Merge one same-original extraction under the archive writer lock.
 
         The existing acquisition timestamp survives a cache-only extraction.
         Changed originals start independent captures; previous evidence remains.
+        A late window from identical bytes may add missing units, but cannot
+        replace existing units or take ownership of acquisition metadata.
         """
         from .documents import (DocumentParseError, indexed_blocks, document_index,
                                 _pdf_quality_signals, _pdf_math_glyph_diagnostic,
@@ -402,13 +432,28 @@ class Archive:
             if previous and not same and fetched_at is None:
                 raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
             timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
-            merged = dict(previous) | page if same else dict(page)
+            delayed = prior is not None and _newer_capture(prior, timestamp, earlier_on_tie)
             revisions = list(previous.get("page_revisions", [])) if same else []
             blocks = {}
             if same:
                 if previous.get(count_key) != total:
                     raise DocumentParseError("original_structure_conflict: same original has a changed unit count.")
                 blocks = blocks_from(previous)
+            if delayed:
+                incoming = {key: value for key, value in incoming.items() if key not in blocks}
+                if not same or not incoming:
+                    if require_current:
+                        raise NewerCapturePreserved()
+                    return previous
+                timestamp = prior["fetched_at"]
+                records_key, unit_key = (("page_text_metrics", "page_number") if kind == "Page"
+                                         else ("chapters", "number"))
+                page = previous | {
+                    "windows": page.get("windows", []),
+                    records_key: [item for item in page.get(records_key, []) if str(item[unit_key]) in incoming],
+                }
+            merged = dict(previous) | page if same else dict(page)
+            if same:
                 for number, block in incoming.items():
                     if number in blocks and blocks[number] != block:
                         revisions.append({"unit": kind.lower(), "number": int(number),
@@ -528,10 +573,14 @@ class Archive:
                 merged["reprocessed_at"] = time.time()
                 if fetched_at is None and "fetched_at" in previous:
                     merged["fetched_at"] = previous["fetched_at"]
-            values = _archive_save_values(merged, timestamp, False, None)
-            self._save_values(connection, values, False, None, revalidate_legacy=True)
+            values = _archive_save_values(merged, timestamp, True, None)
+            self._save_values(connection, values, True, None, revalidate_legacy=True)
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?", (page["url"],)).fetchone()
-            return json.loads(saved["payload"])
+        # Commit any additive units first. The older acquisition still cannot
+        # claim the current title, timestamp, redirect or archive hints.
+        if delayed and require_current:
+            raise NewerCapturePreserved()
+        return json.loads(saved["payload"])
 
     @contextmanager
     def import_writer(self) -> Iterator[Callable[..., bool]]:
@@ -564,7 +613,7 @@ class Archive:
 
     @staticmethod
     def _save_values(connection, values, preserve_newer, expected_previous_payload_sha256, *,
-                     fts=None, revalidate_legacy=False):
+                     fts=None, revalidate_legacy=False, earlier_on_tie=False):
         url = values[0]
         # Ordinary saves and imports must retain an already preserved capture
         # just as fresh network reads do. Never merge a stale pre-lock snapshot.
@@ -575,6 +624,8 @@ class Archive:
                FROM archive_pages WHERE url = ?""", (url,),
         ).fetchone()
         if prior is not None:
+            if preserve_newer and not expected_previous_payload_sha256 and _newer_capture(prior, values[6], earlier_on_tie):
+                return False, None
             previous = json.loads(prior["payload"])
             decoded_current = json.loads(values[5])
             current = _retain_document_history(previous, decoded_current, prior["fetched_at"])
@@ -705,6 +756,8 @@ class Archive:
         # punctuation before quoting also makes arbitrary user prose safe.
         quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
         with self._connect() as connection:
+            # Keep snippets and any later review lookup on the same revision.
+            connection.execute("BEGIN")
             results = self._search_rows(connection, " AND ".join(quoted), limit, (), "exact")
             if len(results) < limit and any(_allows_prefix(term) for term in terms):
                 # The star is appended by code outside the quotes, so user input
@@ -892,6 +945,7 @@ class Archive:
         rows = connection.execute(
             f"""
             SELECT p.url, p.title, p.published_at, p.engine,
+                json_extract(p.payload, '$.final_url') AS final_url,
                 json_extract(p.payload, '$.title_provenance') AS title_provenance,
                 json_extract(p.payload, '$.quality') AS quality_json,
                 json_extract(p.payload, '$.warnings') AS warnings_json,
@@ -909,6 +963,13 @@ class Archive:
             result = dict(row)
             result["quality"] = json.loads(result.pop("quality_json") or "null")
             result["warnings"] = json.loads(result.pop("warnings_json") or "[]")
+            # A review can postdate the archive. Load the full text only for
+            # hits at registered addresses, without modifying the FTS index.
+            if may_have_review_hold(result["url"], result.pop("final_url")):
+                stored = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
+                                            (result["url"],)).fetchone()
+                page = annotate_reviewed_page(json.loads(stored["payload"]))
+                result.update(quality=page.get("quality"), warnings=page.get("warnings", []))
             result["match"] = match
             results.append(result)
         return results

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from fastmcp import Client
 
 from local_crawler import server
-from local_crawler.network import FetchResult
+from local_crawler.network import FetchResult, PartialResponseError
 from test_visual_source import AUTH, URL, make_service, png, source
 
 
@@ -36,15 +36,31 @@ async def test_scrape_once_and_reopen_without_network(tmp_path, warm):
     await service.aclose()
 
 
-@pytest.mark.parametrize("keep,raw,status", [
-    ("off", source(), 200), ("documents", source(), 206),
-    ("documents", source(png()[:-5]), 200),
-    ("documents", source(image_attrs='srcset="https://external.example/img"'), 200),
-    ("documents", source().replace(b"data:image/png", b"https://external.example/img"), 200),
+@pytest.mark.parametrize("status,headers", [(206, {}), (200, {"Content-Range": "bytes 0-99/200"})])
+async def test_partial_page_cannot_publish_an_embedded_image(tmp_path, status, headers):
+    service = make_service(tmp_path, keep_originals="documents")
+    fetch = service.fetcher.fetch = AsyncMock(return_value=FetchResult(URL, source(), "text/html", status, headers))
+    try:
+        with pytest.raises(PartialResponseError) as info:
+            await service.scrape_url(URL, include_source_images=True)
+        assert info.value.code == "partial_response"
+        assert not service.originals.root.exists()
+        assert service.archive.get_stored(URL, 3600) is None
+        assert not service.search_archive("Declared")
+        fetch.assert_awaited_once()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("keep,raw", [
+    ("off", source()),
+    ("documents", source(png()[:-5])),
+    ("documents", source(image_attrs='srcset="https://external.example/img"')),
+    ("documents", source().replace(b"data:image/png", b"https://external.example/img")),
 ])
-async def test_no_unsupported_capture(tmp_path, keep, raw, status):
+async def test_no_unsupported_capture(tmp_path, keep, raw):
     service = make_service(tmp_path, keep_originals=keep)
-    fetch = service.fetcher.fetch = AsyncMock(return_value=FetchResult(URL, raw, "text/html", status, {}))
+    fetch = service.fetcher.fetch = AsyncMock(return_value=FetchResult(URL, raw, "text/html", 200, {}))
     result = await service.scrape_url(URL, include_source_images=True)
     assert "read_source_image_hint" not in json.dumps(result)
     assert not service.originals.root.exists()

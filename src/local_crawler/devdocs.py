@@ -26,10 +26,17 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from trafilatura.utils import decode_file
 
 from defusedxml import ElementTree as ET
+from ._parser_workers import ParserSlot, run_parser
+from .archive import NewerCapturePreserved
 from .extraction import extract_html_page
-from .html_encoding import HTML_ENCODING_HOLD, encoding_held, html_options
+from .html_encoding import html_options
+from .response_projection import text_quote_hold
+from .review_registry import annotate_reviewed_page
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
-from .network import normalize_url, url_in_scope
+from .network import (
+    CrawlerNetworkError, download_receipt, guard_redirects, network_error_code, network_status_code, normalize_url,
+    require_complete_result, url_in_scope,
+)
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .documents import (
     EmptyPDFTextError,
@@ -40,22 +47,29 @@ from .documents import (
 )
 from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
-from .site_navigation import navigation_from_tree, embedded_from_tree, navigation_tree
+from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
+from ._korean_programs import has_program_notice, program_entry, program_request
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
-from ._prose_evidence import heading_lead, prose_start
+from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
 from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
-from ._table_focus import TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement
+from ._table_focus import (
+    TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement, table_context_text,
+)
 from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, section_alignment, intent_diagnostics,
                            matched_query_terms, first_query_match_position, positive_index_text,
-                           inline_api_evidence, requested_section_scope,
-                           scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE)
+                           inline_api_evidence, requested_section_scope, weekday_schedule_term,
+                           ordinal_history_question, ordinal_history_term,
+                           scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
+                           _comparison_query, _visible_markdown, _QUOTED_PROSE,
+                           _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
+QUERY_SECONDS = 90
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
 MAX_DISCOVERY_BYTES = 10 * 1024 * 1024
@@ -125,7 +139,7 @@ def _metadata_projection(value, maximum=1200):
         return copy.deepcopy(value)
     if isinstance(value, dict):
         result = {"metadata_truncated": True}
-        preferred = ("status", "cache_source_revalidation", "encoding_uncertain",
+        preferred = ("status", "cache_source_revalidation", "encoding_uncertain", "body_usable", "body_usable_reasons",
                      "full_text", "limited", "partial", "text_fidelity_verified",
                      "source_completeness_verified", "scientific_validity_verified", "layout_preserved",
                      "ocr_supported", "confidence", "engine", "limitations", "warnings",
@@ -242,7 +256,7 @@ def _ranking_tokens(text: str, *, preserve=(), normalized: str | None = None,
                                      pretokenized=pretokenized)[0]
 
 
-def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None):
+def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None, schedule=False):
     tokens, exact = map(set, _ranking_and_exact_tokens(text, preserve=terms))
     weights = {}
     for match in auxiliary_matches(text, auxiliary):
@@ -252,7 +266,11 @@ def _matching_tokens(text, terms, auxiliary=(), *, plan=None, view=None):
                 if part not in exact:
                     weights[part] = AUXILIARY_WEIGHT
     if plan is not None:
+        if schedule and view is None:
+            view = PreparedText(text, markdown=True)
         supported = set(matched_query_terms(text, plan, terms, view=view))
+        if schedule and (day := weekday_schedule_term(view, plan, supported)) in terms:
+            supported.add(day)
         tokens.difference_update(terms - supported)
         for term in supported:
             tokens.add(term)
@@ -354,6 +372,7 @@ class _ScopedSection(Section):
 @dataclass(frozen=True)
 class _TableSection(_ScopedSection):
     table_evidence: dict
+    history_term: str | None = None
 
 
 def _protected_blocks(text: str):
@@ -1204,9 +1223,60 @@ def _competing_headers(headers, requested):
     return False
 
 
+def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
+    from ._preserved_table import measurement_intersection, unresolved_condition
+    from ._section_notes import adjacent_note
+    from .query_intent import _exclusions, _must_match_term, _required_evidence
+
+    markdown, spans = page["markdown"], page["preserved_table_ranges"]
+    managed = {tuple(span) for span in spans}
+    unavailable = (), managed, (spans[0][0], "table_row_context_unavailable")
+    if requested or ranges or expired():
+        return unavailable
+    result = measurement_intersection(markdown, spans, plan, expired)
+    if not result:
+        return unavailable
+    visible, table, slot, headers, publisher = result
+    start, end = slot.cell.span
+    parent = next((s for s in indexed if s.start <= table.span[0] < table.span[1] <= s.end), None)
+    if not parent or end - start > maximum:
+        return unavailable
+    heading = _table_heading(markdown, parent, ranges)
+    note = table_note(visible, table)
+    if adjacent_note(visible, table.span[1], len(visible)):
+        if not note or note[1] != slot.cell.span:
+            return unavailable
+        managed.add(note[0])
+    headings = (page.get("title") or "", *parent.heading_path)
+    if unresolved_condition(visible, table, headers, note, headings, publisher):
+        return unavailable
+    context = _table_context(table, slot.row, slot.cell.span, (), headers, (), markdown,
+                             heading, maximum - (end - start), note, {})
+    if (not context or not qualified_measurement(slot.cell.text, context["context"])
+            or note and not any(item["kind"] == "footnote" for item in context["context"])
+            or any("text" not in item for item in context["context"])):
+        return unavailable
+    labels = _table_label_text((slot.cell, *(h.cell for h in headers)))
+    view = PreparedText(labels)
+    if not all(_required_evidence(view, _must_match_term(t), plan)
+               for t in (*plan.must_include, *plan.context_terms)):
+        return unavailable
+    if plan.exclude_terms and _exclusions(
+            "\n".join([labels, *(part["text"] for part in context["context"])]), plan)[0]:
+        return unavailable
+    # The two explicit header links supply the same local proximity as a
+    # nearby mention, without counting terms in a catalogue-like caption.
+    row = _TableSection(start, end, parent.heading_path, view.positive, 0, 1, (),
+                        table.span, 1.0, context)
+    if not plan.navigation_requested and (prefix := page.get("table_navigation_end")):
+        managed.add((0, prefix))
+    return [row], managed, None
+
+
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
                    roles=None):
     """Score local visible rows while retaining separate original coordinates."""
+    from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
     from ._table_source import source_tables
     from .query_intent import (
         _PROTECTED_TEX, _literal_parser, _must_match_term, _required_evidence,
@@ -1215,6 +1285,26 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
     tables = source_tables(markdown, _literal_parser(), _PROTECTED_TEX) if _HTML_TABLE.search(markdown) else ()
     if tables is None:
         return (), {(0, len(markdown))}, (0, "table_row_context_unavailable")
+    history = (ordinal_history_question(plan, str(page.get("title") or ""))
+               if tables and not requested and page.get("content_kind") != "collection_record" else None)
+    history_rows, history_tables = set(), set()
+    if history:
+        field = re.compile(rf"(?:주요 ?)?{history['field']}")
+        for table in tables:
+            if table.caption and history["field"] in unicodedata.normalize("NFC", table.caption.text):
+                history_tables.add(table.span)
+            for row in table.rows:
+                if any(c.header and field.fullmatch(unicodedata.normalize("NFC", c.text)) for c in row.cells):
+                    history_rows.add(row.span)
+                    history_tables.add(table.span)
+    if (not tables and page.get("quality", {}).get("complex_tables")
+            and MEASUREMENT_CUE.search(unicodedata.normalize("NFC", plan.raw_query))):
+        if page.get("preserved_table_ranges") and page.get("representation") == "html-extracted":
+            return _preserved_window(page, indexed, ranges, requested, plan, maximum, expired)
+        fences = {(a, b) for a, b, kind in _protected_blocks(markdown)[0]
+                  if kind == "code" and markdown[max(0, a - len(TABLE_NOTICE)):a] == TABLE_NOTICE}
+        if fences:
+            return (), fences, (min(fences)[0], "table_row_context_unavailable")
     if "|" in markdown:
         pipe_tables = []
         for section in indexed:
@@ -1286,6 +1376,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         if lead and re.search(r"[\[\]<>|\x60]|https?://", lead):
             lead = "\x00"
         focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "")
+        # Only an authored HTML row with its own label and a single value
+        # can support this reading. Do not fall back to all sibling fields.
+        history_table = table.span in history_tables
         if focus.active:
             note = focus.resolve_note(layout, note)
         if version and "version" in requested and "version" not in base:
@@ -1322,6 +1415,22 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 # by one column does not authorize quoting its neighbors.
                 needs_topic = bool(requested and topic_terms and not row_hits.intersection(topic_terms))
                 focused = focus.isolate(row_hits, len(units) > 1)
+                history_term = None
+                if history_table:
+                    if (len(history_rows) != 1 or row.span not in history_rows or not row_hits
+                            or owners or len(actual) != 2 or len(units) != 1 or len(headers) != 1
+                            or actual[0] not in headers or actual[0].cell.scope != "row"
+                            or not actual[0].cell.plain_span or table.quoted or table.withheld
+                            or not table.caption or not table.caption.quote_span or table.span in notes or unit_line
+                            or any(s.cell.colspan != 1 or s.cell.rowspan != 1 for s in actual)
+                            or not focus.matches_field(actual[1], headers, ())
+                            or re.search(r"<(?!/?(?:tr|th|td|div|p|br)\b)", markdown[slice(*row.span)], re.I)):
+                        continue
+                    context = table_context_text(markdown, table, section.heading_path, section_start=section.start)
+                    history_term = ordinal_history_term(history, actual[1].cell.text, context)
+                    if not history_term:
+                        continue
+                    focused = False
                 if bare_number_row(actual, headers, topic_terms.intersection(row_hits)):
                     continue
                 if requested and (needs_topic or required) and _competing_headers(headers, requested):
@@ -1356,7 +1465,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                     evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
                     weight = sum(_required_evidence(row_view, term, plan) for term in required)
                     candidates.append(_TableSection(*row.span, section.heading_path, row_view.positive,
-                        0, 1, evidence, table.span, 2.5 * weight, context))
+                        0, 1, evidence, table.span, AUXILIARY_WEIGHT if history_term else 2.5 * weight,
+                        context, history_term))
                     continue
 
                 # A row containing independently scoped values cannot serve as a
@@ -1455,8 +1565,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if found or focused:
                     continue
             unavailable = unavailable or hint
-        if (not requested and not incomplete and len(candidates) == first_candidate and not table.withheld
-                and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
+        if (not requested and not history_table and not incomplete and len(candidates) == first_candidate
+                and not table.withheld and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
             # No cell could be bound on its own, e.g. the subject is named only
             # by the document heading. Without a requested scope to enforce,
             # keep a labeled table whole in its section instead of masking it
@@ -1504,6 +1614,121 @@ def _independent_prose(text, plan):
     return any(s and not _LINK_PROMPT.search(s) for s in sentences)
 
 
+_REFERENCE_REQUEST = re.compile(
+    r"문헌|참고\s*(?:자료|도서|서적)|서지|주석|각주|미주|인용|출처|저작권|"
+    r"\b(?:references?|bibliography|footnotes?|endnotes?|citations?|cite|copyright)\b", re.I,
+)
+_REFERENCE_LABEL = re.compile(
+    r"(?:(?:참고|인용)(?:문헌|자료|도서|서적)|문헌목록|출처|(?:저작권|인용)(?:안내|정보|방법)?|"
+    r"references|bibliography|workscited|howtocite|copyright)", re.I,
+)
+_NOTE_LABEL = re.compile(r"(?:주석|각주|미주|footnotes?|endnotes?)\d*", re.I)
+_CITATION_NOTICE = re.compile(r"저작권|인용|출처\s*표(?:시|기)|copyright|[©ⓒ]", re.I)
+_QUOTED_WORK = re.compile(r"「[^「」\n]*」|『[^『』\n]*』|《[^《》\n]*》|〈[^〈〉\n]*〉")
+# Hold a denial of the subject or availability of its information. A
+# negative statement about a separate property can still answer the query.
+_UNAVAILABLE_SUBJECT = re.compile(
+    rf"{_SOURCE_PARTICLES}\s*(?:(?:관련\s*)?(?:정보|자료|설명|안내|내용){_SOURCE_PARTICLES}\s*)?"
+    rf"(?:{_UNCONFIRMED_LABEL.pattern})"
+)
+
+
+def _prefer_korean_prose(plan):
+    query = unicodedata.normalize("NFC", plan.raw_query)
+    if not _HANGUL_TERM_RE.search(query) or plan.navigation_requested or _comparison_query(plan):
+        return False
+    return not any(_REFERENCE_REQUEST.search(unicodedata.normalize("NFC", part))
+                   for part in (query, plan._context_text, *plan.must_include))
+
+
+def _reference_section(section):
+    # A substantive footnote can itself answer the question.
+    for heading in section.heading_path:
+        label = "".join(unicodedata.normalize("NFC", heading).split())
+        if _REFERENCE_LABEL.fullmatch(label):
+            return True
+        if _NOTE_LABEL.fullmatch(label) and _CITATION_NOTICE.search(
+                unicodedata.normalize("NFC", section.index_text)):
+            return True
+    return False
+
+
+def _supported_prose(text, title, plan, matched, *, require_subject=False):
+    # Check the actual excerpt outside labels, examples and quoted works.
+    visible, headings = _visible_markdown(text, scope_only=True)
+    prose = "\n".join(line for i, line in enumerate(visible.split("\n")) if i not in headings)
+    prose = _QUOTED_WORK.sub("\x00", _QUOTED_PROSE.sub("\x00", prose))
+    view = PreparedText(prose)
+    direct = matched_query_terms(prose, plan, matched, view=view)
+    if not direct or len(_TOKEN.findall(prose)) <= len(direct) or not _independent_prose(prose, plan):
+        return False
+    if plan.must_include:
+        from .query_intent import _must_match_term, _required_evidence
+        if not all(_required_evidence(view, _must_match_term(term), plan) for term in plan.must_include):
+            return False
+    if require_subject or len(direct) == 1:
+        from .query_language import literal_variants
+
+        subject = unicodedata.normalize("NFC", title).strip()
+        if (re.fullmatch("[가-힣]{3,60}", subject)
+                and any(subject in literal_variants(term) for term in direct)):
+            # A link or label cannot borrow prose from a different sentence.
+            name = _bounded_label(subject)
+            return any((hit := name.search(sentence)) and not _UNAVAILABLE_SUBJECT.match(sentence, hit.end())
+                       and len(_TOKEN.findall(sentence)) > 1 and _independent_prose(sentence, plan)
+                       for paragraph in view.prose_positive.split("\n\n")
+                       for sentence in _SENTENCE_END.split(paragraph))
+        if require_subject:
+            return False
+    # A lone match on a publisher or generic field should not displace
+    # references when the document title identifies a different subject.
+    title_terms = matched_query_terms(title, plan)
+    return len(direct) > 1 or not title_terms or direct[0] in title_terms
+
+
+def _record_description(record, tail, room, plan):
+    """Keep a contiguous lead when a field list crowds out its own description."""
+    title, sep, fields = record.partition("\n\n")
+    if not sep or not record.endswith("\n\n") or not (match := _LOCAL_TITLE.fullmatch(title)):
+        return ""
+    name = match["bold"]
+    if not name or not re.fullmatch(r"[가-힣]+(?: [가-힣]+)+", name):
+        return ""
+    rows = fields.rstrip().splitlines()
+    if len(rows) < 2 or not all(re.fullmatch(r"- \*\*[^*]+\*\* .+", row) for row in rows):
+        return ""
+    if len(matched_query_terms(name, plan)) < 2 or not matched_query_terms(
+            " ".join(row.split("**")[1] for row in rows), plan):
+        return ""
+    names = [name]
+    first, *_, last = name.split()
+    for row in rows:
+        # A catalog designation may precede the alternate name and date.
+        if alias := re.match(r"- \*\*(?:다른\s*명칭|별칭|이명)\*\* ([가-힣 ]+)(?=[(,]|$)", row):
+            value = alias[1].strip()
+            if variant := re.search(rf"\b{first} (?:.{{1,100}} )?{last}$", value):
+                names.append(variant[0])
+    tail = tail.partition("\n")[0]
+    end = 0
+    for stop in _SENTENCE_END.finditer(tail):
+        sentence = tail[end:stop.end()].rstrip()
+        if stop.end() > room or re.search(r"[*#|<>\x60~\[\]]", sentence) or not sentence.endswith("다."):
+            break
+        if not end and not any(
+                sentence.startswith((n + "은 ", n + "는 ")) or sentence.endswith(" " + n + "이다.")
+                for n in names):
+            return ""
+        # Stop on a topic switch instead of carrying another object's facts.
+        if end and (_PROSE_SCOPE_START.match(sentence).end()
+                    or re.match(r"(?:다른|또 다른|별개|그와 달리) ", sentence)
+                    or re.match(r"(?!(?:이|그|해당) )(?:[가-힣]+ ){0,3}[가-힣]+[은는이가] ", sentence)):
+            break
+        end = stop.end()
+    if re.match(r"(?:단|다만|그러나|하지만|예외|반면|그렇지만)(?:[ ,]|$)", tail[end:]):
+        return ""
+    return tail[:end]
+
+
 def _expanded_excerpt(span, blocks, maximum):
     # Keep sentence windows and clean partitions at their original bounds.
     if span not in blocks:
@@ -1518,8 +1743,40 @@ def _expanded_excerpt(span, blocks, maximum):
     return start, end
 
 
+_SCHEDULE_NOTE = re.compile(
+    r"[※†‡]|(?<!\w)(?:단[ ,，]|다만|예외)|예약자?만|예약 *필수|(?:입장|접수) *마감"
+)
+
+
+def _incomplete_schedule(markdown, start, end, section):
+    # A sentence window may end just before a condition in its paragraph.
+    # A table can also separate the hours from a qualifying note.
+    left, right = getattr(section, "parent_range", (section.start, section.end))
+    if ((start > section.start and markdown[start - 1] != "\n")
+            or (end < section.end and markdown[end - 1] != "\n")):
+        return True
+    return any(_SCHEDULE_NOTE.search(unicodedata.normalize("NFC", fragment))
+               for fragment in (markdown[left:start], markdown[end:right]) if fragment)
+
+
+def _schedule_passage(markdown, row, plan, excluded):
+    """Quote one complete stretch of prose, never join material across a table."""
+    blocks = pipe_atoms(markdown, _blocks(markdown, row.start, row.end), row.end)
+    cursor = row.start
+    for left, right in chain(blocks, [(row.end, row.end)]):
+        if left < row.end and not _protected_blocks(markdown[left:right])[2]:
+            continue
+        if left > cursor and not any(a < left and b > cursor for a, b in excluded):
+            text = markdown[cursor:left]
+            view = PreparedText(text, markdown=True)
+            if weekday_schedule_term(view, plan, matched_query_terms(text, plan, view=view)):
+                return _ProseSection(cursor, left, row.heading_path, text, 0, 0, (row.start, row.end))
+        cursor = right
+    return row
+
+
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
-             allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None):
+             allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None, schedule=False):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
     exclusions = [(max(section.start, a), min(section.end, b))
                   for a, b in all_excluded if a < section.end and b > section.start]
@@ -1547,22 +1804,26 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                         or _HEADING_ONLY.fullmatch(body) or _LOCAL_TITLE.fullmatch(body.strip())):
                     continue
                 body = mask_examples(body)
-            matches = terms.intersection(_matching_tokens(body, terms, auxiliary, plan=plan)[0])
+            tokens, weights = _matching_tokens(body, terms, auxiliary, plan=plan, schedule=schedule)
+            matches = terms.intersection(tokens)
             hits = len(matches)
-            # A question may contain terms absent from the source language.
-            # A clipped sentence that independently repeats the heading's
-            # subject can still lead back to the whole sentence. Never let
-            # this tie displace an ordinary passage or a stronger match.
-            reread = (not fallback and not held and hits >= 2 and matches == winner_terms
+            # A clipped sentence may repeat the heading with extra Korean
+            # aliases (e.g. an identifier with a particle). These weaker hits
+            # must not bypass the safeguards for a tied rereading lead.
+            reread = (not fallback and score >= 2 and matches >= winner_terms
                       and plan is not None and clipped and span in clipped and section.heading_path
-                      and _HEADING_ONLY.fullmatch(text, *winner))
+                      and _HEADING_ONLY.fullmatch(text, *winner)
+                      and all(term in weights and re.search("[가-힣]", term)
+                              for term in matches - winner_terms))
             if reread:
+                if held:
+                    continue
                 from .query_intent import _near
                 body = mask_examples(body)
                 if _SCOPE_NOISE.match(body.lstrip()) or not _near(
-                        positive_index_text(body, plan), matches, plan, normalized=True):
+                        positive_index_text(body, plan), winner_terms, plan, normalized=True):
                     continue
-            if (fallback or reread) and hits == score:
+            if reread or (fallback and hits == score):
                 if plan and plan.must_include:
                     from .query_intent import _must_match_term, _required_evidence
                     view = PreparedText(body, markdown=True).literal_view
@@ -1571,6 +1832,7 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                 if fallback:
                     return _HeadingFallback(*_expanded_excerpt(span, blocks, maximum))
                 held = _ClippedHeadingFallback(*span)
+                continue
             if hits > score:
                 winner, score, winner_terms, held = span, hits, matches, None
                 if score == len(terms):
@@ -1603,7 +1865,8 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
                 return None
             subset = Section(left, right, section.heading_path, text[left:right], 0, 0)
             span = _excerpt(text, subset, terms, maximum, auxiliary, plan=plan,
-                            allow_unmatched=allow_unmatched, excluded_ranges=(), clipped=clipped, expired=expired)
+                            allow_unmatched=allow_unmatched, excluded_ranges=(), clipped=clipped,
+                            expired=expired, schedule=schedule)
             spans.append(span)
         best_span = choose(spans)
         if best_span is not None or not allow_unmatched or not clean:
@@ -1642,6 +1905,7 @@ class _Budget:
         self.fetcher = fetcher
         self.discovery_requests = 0
         self.page_requests = 0
+        self.page_bytes = 0
         self.max_pages = max_pages
         self.bytes = 0
         # bytes is the charged discovery budget, including conservative size
@@ -1670,13 +1934,14 @@ class _Budget:
             remaining = MAX_DISCOVERY_BYTES - self.bytes
             request_limit = remaining if limit is None else min(limit, remaining)
 
+        page_start = self.page_bytes
+
         def charge(value, *, fallback=0, size_failure=False):
+            reserve = (request_limit or 0) if size_failure and discovery else 0
+            received, charged = download_receipt(value, fallback, reserve)
             if not discovery:
+                self.page_bytes += charged
                 return
-            received = max(fallback, getattr(value, "downloaded_bytes", None) or 0)
-            reported = getattr(value, "download_charge_bytes", None)
-            charged = max(received, reported if reported is not None else (
-                request_limit if size_failure else 0))
             self.downloaded_bytes += received
             self.estimated_bytes += charged - received
             self.bytes += charged
@@ -1685,8 +1950,11 @@ class _Budget:
 
         try:
             result = await self.fetcher.fetch(url, scope_prefix=scope, max_bytes=request_limit)
-        except ValueError as exc:
-            charge(exc, size_failure=_error(exc) == "too_large")
+        except Exception as exc:
+            code = _error(exc)
+            charge(exc, size_failure=code == "too_large")
+            if not isinstance(exc, ValueError):
+                raise
             # SafeFetcher rejects a redirect *before* requesting an out-of-scope
             # target. Only a registry-declared second scope can be tried afresh,
             # with its own robots check and the same public-address safeguards.
@@ -1694,24 +1962,23 @@ class _Budget:
             seen = (_seen or set()) | {url}
             other = next((item for item in (allowed_scopes or [])
                           if target and item != scope and url_in_scope(target, item)), None)
-            if "scope" not in str(exc).lower() or not other or target in seen or len(seen) >= 5:
+            if (code != "redirect_out_of_scope" or network_status_code(exc) in {403, 429}
+                    or not other or target in seen or len(seen) >= 5):
                 raise
+            if not discovery and limit is not None:
+                limit -= self.page_bytes - page_start
+                if limit <= 0:
+                    raise ValueError("too_large") from exc
             return await self.fetch(target, other, discovery=discovery, limit=limit,
                                     allowed_scopes=allowed_scopes, _seen=seen)
-        if discovery:
-            # Downloaded response bytes consume the aggregate budget even when
-            # the individual resource is rejected below. Once exhausted, later
-            # discovery attempts must stop before issuing another request.
-            charge(result, fallback=len(result.content))
-            if self.bytes > MAX_DISCOVERY_BYTES:
-                self.reasons.append("discovery_byte_limit")
-                raise ValueError("discovery_byte_limit")
+        charge(result, fallback=len(result.content))
+        # Charge bytes even if the individual response is rejected below.
+        if discovery and self.bytes > MAX_DISCOVERY_BYTES:
+            self.reasons.append("discovery_byte_limit")
+            raise ValueError("discovery_byte_limit")
         if not url_in_scope(result.url, scope):
             raise ValueError("redirect_out_of_scope")
-        if not 200 <= result.status_code < 300:
-            raise ValueError("http_error")
-        if limit is not None and len(result.content) > limit:
-            raise ValueError("too_large")
+        require_complete_result(result, request_limit)
         return result
 
 
@@ -1720,7 +1987,31 @@ class CachedHTMLScopeUnavailable(ValueError):
 
 
 def _error(exc) -> str:
+    if isinstance(exc, NewerCapturePreserved):
+        return exc.code
+    if code := network_error_code(exc):
+        return code
+    if isinstance(exc, UnicodeDecodeError):
+        return "decode_error"
     message = str(exc).lower()
+    # A total budget can be exhausted even when the next document would fit
+    # its own cap. Older adapters signal these failures only by message.
+    if message.partition(":")[0] == "download_byte_limit":
+        return "download_byte_limit"
+    if message == "markdown_invalid_utf8":
+        return "decode_error"
+    if isinstance(exc, CrawlerNetworkError):
+        if message.startswith("hostname could not be resolved"):
+            return "dns_error"
+        if message.startswith("blocked non-public destination"):
+            return "non_public_destination"
+        if message.startswith(("redirect loop", "too many redirects", "redirect has no location",
+                               "redirect url is invalid")):
+            return "redirect_error"
+        if message.startswith(("server ignored identity encoding", "http request failed (decodingerror)")):
+            return "decode_error"
+        if "pacing allowance" in message:
+            return "robots_pacing_limit"
     # Parser diagnostics describe the representation, never request budgets.
     if isinstance(exc, CachedHTMLScopeUnavailable):
         return "cached_html_source_scope_unavailable"
@@ -1749,13 +2040,29 @@ def _error(exc) -> str:
     if isinstance(exc, TimeoutError) or any(value in message for value in
                                            ("timeout", "timed out", "time limit", "time_limit")):
         return "timeout"
-    if "size" in message or "too_large" in message or "download" in message:
+    if message.startswith("http request failed ("):
+        return "network_error"
+    if ("size" in message or "too_large" in message or "too large" in message
+            or "download" in message and ("limit" in message or "exceed" in message)):
         return "too_large"
     if "limit" in message:
         return "budget_exhausted"
-    if getattr(exc, "status_code", None) or "http" in message:
+    if network_status_code(exc) or message.startswith(("http ", "http_")):
         return "http_error"
+    if isinstance(exc, CrawlerNetworkError):
+        return "network_error"
     return "unsupported" if isinstance(exc, (ValueError, UnicodeError)) else "network_error"
+
+
+def _parser_error_details(exc) -> dict:
+    """A transport message that resembles a parser diagnostic is still private."""
+    if not isinstance(exc, ValueError) or isinstance(exc, CrawlerNetworkError):
+        return {}
+    message = str(exc)
+    token = message.partition(": ")[0]
+    if re.fullmatch(r"(?:unsupported_document_format:|hwpx_|docc_|heritage_)[a-z0-9_]{1,64}", token):
+        return {"error_code": token}
+    return {"error_code": "encrypted_document_unsupported"} if "encrypted" in message.lower() else {}
 
 
 def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
@@ -1778,13 +2085,47 @@ def _document_link(url: str, title="") -> bool:
         return False
 
 
-async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None):
+def _index_links(response, title, source, root, scopes):
+    """Return plain link data without handing a mutable DOM to the caller."""
+    tree = navigation_tree(response.content, response.url, content_type=response.content_type)
+    if tree is None:
+        raise ValueError("unsupported HTML index")
+    titles = tree.xpath("//title/text()")
+    page_title = titles[0].strip() if titles else ""
+    if source == "seed_link":
+        context_title = title or page_title
+    else:
+        context_title = " | ".join(filter(None, [title, page_title]))
+    links = []
+
+    def collect(target, title, description, source):
+        if clean := _clean_link(target, root, scopes):
+            links.append((clean, title[:500], description[:1000], source))
+
+    for node in tree.xpath("//a[@href]")[:5000]:
+        try:
+            target = urljoin(response.url, node.get("href"))
+        except ValueError as exc:
+            # Preserve earlier in-scope results and the original discovery error.
+            return links, exc
+        collect(target, " ".join(node.itertext()).strip(),
+                context_title if document_suffix(target, "", b"") else "", source)
+    for row in navigation_from_tree(tree, response.url):
+        collect(row["url"], "", "", row["source"])
+    for row in embedded_from_tree(tree, response.url):
+        collect(row["url"], context_title, context_title, row["source"])
+    return links, None
+
+
+async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None,
+                    text_semaphore=None):
+    text_semaphore = text_semaphore or ParserSlot()
     entries = entries if entries is not None else []
     seen = set()
     sitemap_count = 0
-    def add(raw, title="", description="", source="link", lastmod=None):
+
+    def add_clean(clean, title, description, source, lastmod=None):
         nonlocal sitemap_count
-        clean = _clean_link(raw, root, scopes)
         if not clean or clean in seen or len(entries) >= MAX_SITEMAP_URLS + MAX_LLMS_LINKS + 5000:
             return
         if source == "sitemap":
@@ -1795,6 +2136,17 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
         seen.add(clean)
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
                         "source": source, "lastmod": lastmod})
+
+    def add(raw, title="", description="", source="link", lastmod=None):
+        add_clean(_clean_link(raw, root, scopes), title, description, source, lastmod)
+
+    async def add_index(response, title, source):
+        links, error = await run_parser(text_semaphore, _index_links, response, title, source, root, scopes)
+        for link in links:
+            add_clean(*link)
+        if error is not None:
+            raise error
+
     if hints.get("include_root"):
         add(root, hints.get("root_title", ""), hints.get("root_description", ""), source="registered_root")
     for seed in hints.get("seed_urls", [])[:100]:
@@ -1883,19 +2235,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                                           discovery=True, limit=MAX_DISCOVERY_BYTES, allowed_scopes=scopes)
             followed.add(response.url)
             reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-            tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-            if tree is None:
-                raise ValueError("unsupported HTML index")
-            titles = tree.xpath("//title/text()")
-            context_title = hints.get("root_title") or (titles[0].strip() if titles else "")
-            for node in tree.xpath("//a[@href]")[:5000]:
-                target = urljoin(response.url, node.get("href"))
-                add(target, " ".join(node.itertext()).strip(),
-                    description=context_title if document_suffix(target, "", b"") else "", source="seed_link")
-            for row in navigation_from_tree(tree, response.url):
-                add(row["url"], source=row["source"])
-            for row in embedded_from_tree(tree, response.url):
-                add(row["url"], context_title, description=context_title, source=row["source"])
+            await add_index(response, hints.get("root_title"), "seed_link")
         except Exception as exc:
             budget.errors.append({"url": root, "status": _error(exc), "stage": "seed"})
     # Opt-in bounded link expansion for institutional indexes without a useful
@@ -1922,20 +2262,8 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                     continue
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 followed.add(response.url)
-                tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-                if tree is None:
-                    raise ValueError("unsupported HTML index")
-                titles = tree.xpath("//title/text()")
-                context_title = " | ".join(filter(None, [row.get("title", ""), titles[0].strip() if titles else ""]))
                 before = len(entries)
-                for node in tree.xpath("//a[@href]")[:5000]:
-                    link_target = urljoin(response.url, node.get("href"))
-                    add(link_target, " ".join(node.itertext()).strip(),
-                        description=context_title if document_suffix(link_target, "", b"") else "", source="index_link")
-                for item in navigation_from_tree(tree, response.url):
-                    add(item["url"], source=item["source"])
-                for item in embedded_from_tree(tree, response.url):
-                    add(item["url"], context_title, description=context_title, source=item["source"])
+                await add_index(response, row.get("title"), "index_link")
                 next_frontier.extend(entries[before:])
             except Exception as exc:
                 budget.errors.append({"url": target, "status": _error(exc), "stage": "index_link"})
@@ -1951,7 +2279,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
 
 
 async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="",
-                        sitemap_only_filter=None) -> dict:
+                        sitemap_only_filter=None, text_semaphore=None) -> dict:
     """Bounded discovery. A sitemap-only filter guards child maps and skips seed HTML."""
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
@@ -1962,7 +2290,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     try:
         async with asyncio.timeout(90):
             await _discover(budget, root, scopes, discovery or {}, query, entries=entries,
-                            sitemap_only_filter=sitemap_only_filter)
+                            sitemap_only_filter=sitemap_only_filter, text_semaphore=text_semaphore)
     except TimeoutError:
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),
@@ -2058,19 +2386,62 @@ class _SizedCache(OrderedDict):
 _ARCHIVE_NOT_LOADED = object()
 
 
+def _html_fallback(extract_html, response, scopes):
+    options = html_options(extract_html, response.content_type)
+    fallback = extract_html(response.content, response.url, **options)
+    if not fallback.get("markdown", "").strip():
+        from .browser import js_shell_candidate
+        signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
+        raise ValueError("js_shell: empty HTML body" if signals else "empty HTML body")
+    fallback.setdefault("representation", "html-extracted")
+    links = markdown_alternates(response.url, scopes, headers=response.headers,
+                                html_content=response.content, content_type=response.content_type)
+    return fallback, links
+
+
+def _html_anchors(page, response, scopes):
+    canonical, anchors = response.url, {}
+    try:
+        if page.get("quality", {}).get("complex_tables"):
+            from ._preserved_table import preserved_table_ranges
+            if spans := preserved_table_ranges(page, response):
+                page["preserved_table_ranges"] = spans
+        tree = navigation_tree(response.content, response.url, content_type=response.content_type)
+        if tree is None:
+            raise ValueError("unsupported HTML anchors")
+        if page.get("preserved_table_ranges"):
+            from ._preserved_table import navigation_prefix
+            introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
+            if prefix := navigation_prefix(tree, introduction):
+                page["table_navigation_end"] = prefix
+        for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
+            anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
+        for node in tree.xpath("//link[@href]"):
+            if "canonical" in node.get("rel", "").lower().split():
+                canonical = _clean_link(node.get("href"), response.url, scopes) or response.url
+    except (ValueError, TypeError):
+        pass
+    return canonical, anchors
+
+
 class DevDocs:
     def __init__(self, fetcher, *, get_cached=None, save_page=None,
                  extract_html=extract_html_page, max_download_bytes=10 * 1024 * 1024,
                  registry=None, save_original=None, document_semaphore=None, generic_link_depth=0,
-                 pdf_page_view=None):
+                 pdf_page_view=None, text_semaphore=None, acquired=None):
         if type(generic_link_depth) is not int or generic_link_depth not in (0, 1):
             raise ValueError("generic_link_depth must be 0 or 1.")
         self.fetcher, self.get_cached, self.save_page = fetcher, get_cached, save_page
+        self.acquired = acquired or (lambda url: None)
         self.extract_html = extract_html
         self.max_download_bytes = max_download_bytes
         self.save_original = save_original
         self.pdf_page_view = pdf_page_view
-        self.document_semaphore = document_semaphore or asyncio.Semaphore(1)
+        self.document_semaphore = document_semaphore or ParserSlot()
+        self.text_semaphore = text_semaphore or ParserSlot()
+        # Section indexing mutates this reader's _indexes cache. Serialize it
+        # independently so a timed-out HTML parser cannot block partial results.
+        self._section_slot = ParserSlot()
         self.generic_link_depth = generic_link_depth
         self.registry = registry if registry is not None else json.loads(_packaged_registry_text())["sites"]
         self._pages, self._maps, self._indexes = _SizedCache(), _SizedCache(), _SizedCache()
@@ -2139,7 +2510,8 @@ class DevDocs:
             result["discovery"]["requests"] = 0
             result["discovery"]["cached"] = True
             return result
-        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery, query=focus)
+        result = await discover_docs(self.fetcher, root, scopes=scopes, discovery=discovery, query=focus,
+                                     text_semaphore=self.text_semaphore)
         self._put(self._maps, key, (time.time(), copy.deepcopy(result)), 16)
         return result
 
@@ -2178,7 +2550,8 @@ class DevDocs:
         # made. Consult that authoritative snapshot before the memory cache.
         page = archive_page
         if page is _ARCHIVE_NOT_LOADED:
-            page = self.get_cached(url, ttl_hours) if self.get_cached else None
+            page = (self.get_cached(url, ttl_hours)
+                    if self.get_cached and not inspect.iscoroutinefunction(self.get_cached) else None)
         if page and page.get("devdocs") and page.get("markdown"):
             digest = _sha(page["markdown"])
             raw_hash = page["devdocs"].get("raw_sha256")
@@ -2206,25 +2579,95 @@ class DevDocs:
             return copy.deepcopy(cached[1])
         return None
 
+    def _check_refresh_policy(self, url):
+        from .universal_research import _policy
+
+        if _policy(url, self.registry):
+            raise CrawlerNetworkError("HTML refresh left the permitted body scope.", url=url)
+
+    async def _refresh_fetch(self, budget, target, scopes, remaining, seen):
+        # The refresh must stay on its own origin even across HTTP redirects.
+        # Do not retry in a second registered scope.
+        scope = next((item for item in scopes if url_in_scope(target, item)), None)
+        if scope is None:
+            raise ValueError("HTML refresh left the requested documentation scope.")
+
+        def check(url):
+            if url in seen:
+                raise CrawlerNetworkError("HTML refresh loop.", url=url)
+            # Recovery checks each destination and reports the blocking profile.
+            if not getattr(budget.fetcher, "read_recovery", False):
+                self._check_refresh_policy(url)
+
+        check(target)
+        with guard_redirects(check):
+            response = await budget.fetch(target, scope, limit=remaining)
+        check(response.url)  # Also enforce the guard for injected fetchers.
+        return response
+
+    async def _page_response(self, url, target, scope, scopes, budget, attempts, navigation):
+        """Resolve immediate HTML navigation before admitting any body or alternate."""
+        # Include redirect bodies received during a registered scope migration.
+        byte_limit = budget.page_bytes + self.max_download_bytes
+        seen = set(attempts)
+        response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
+        while True:
+            # Timestamp the response before it can queue for parsing or wait
+            # for an alternate. A rejected alternate keeps the HTML receipt.
+            receipt = self.acquired(url), _now()
+            seen.add(response.url)
+            remaining = byte_limit - budget.page_bytes
+            mime = response.content_type.split(";", 1)[0].strip().lower()
+            reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
+            suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+            if suffix or mime not in {"text/html", "application/xhtml+xml"}:
+                break
+            target = await run_parser(self.text_semaphore, immediate_refresh, response.content,
+                                      response.url, content_type=response.content_type)
+            if target is None:
+                break
+            navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
+            if len(navigation) > 3:
+                raise ValueError("HTML refresh hop limit")
+            if remaining <= 0:
+                raise ValueError("HTML refresh aggregate download limit")
+            attempts.append(target)
+            response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
+            seen.add(target)
+        return response, mime, suffix, remaining, receipt
+
     async def _page(self, url, scopes, entry, ttl_hours, budget):
+        """Return the page, its state and the exact selected response for fresh reads.
+
+        The response stays separate from cacheable, serializable page data.
+        """
         scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
         if scope is None:
             raise ValueError("URL is outside the requested documentation scope.")
-        archive_page = await asyncio.to_thread(self.get_cached, url, ttl_hours) if ttl_hours and self.get_cached else None
+        archive_page = None
+        if ttl_hours and self.get_cached:
+            if inspect.iscoroutinefunction(self.get_cached):
+                archive_page = await self.get_cached(url, ttl_hours)
+            else:
+                archive_page = await asyncio.to_thread(self.get_cached, url, ttl_hours)
         cached = self._cache(url, ttl_hours, archive_page=archive_page)
         if cached:
             # A page acquired under a broader scope may have redirected or
             # selected a canonical representation outside this request's scope.
             final = cached.get("final_url") or url
-            if not any(url_in_scope(final, allowed) for allowed in scopes):
-                raise ValueError("Cached document is outside the requested documentation scope.")
+            locations = [final, *(step[key] for step in cached.get("navigation", []) for key in ("from", "to"))]
+            for location in locations:
+                if not any(url_in_scope(location, allowed) for allowed in scopes):
+                    raise ValueError("Cached document is outside the requested documentation scope.")
+                if cached.get("navigation"):
+                    self._check_refresh_policy(location)
             canonical = (cached.get("devdocs") or {}).get("canonical_url")
             if canonical and not any(url_in_scope(canonical, allowed) for allowed in scopes):
                 # Like a fresh HTML read, cite the in-scope response rather
                 # than a broader canonical alias. Preserve the stored evidence.
                 cached = copy.deepcopy(cached)
                 cached["devdocs"]["canonical_url"] = final
-            return cached, "cached"
+            return cached, "cached", None
         alternate = (entry or {}).get("markdown_alternate", {})
         candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
         attempts, response, page = [], None, None
@@ -2235,27 +2678,28 @@ class DevDocs:
             if target in attempts:
                 continue
             attempts.append(target)
-            obtained = None
+            navigation = []
             try:
-                response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
-                mime = response.content_type.split(";", 1)[0].strip().lower()
-                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-                suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
+                response, mime, suffix, remaining, receipt = await self._page_response(
+                    url, target, scope, scopes, budget, attempts, navigation)
+                if navigation:
+                    # Do not retry a superseded URL or treat its Markdown hints
+                    # as evidence about the new page.
+                    requests.clear()
+                    origin = "/".join(response.url.split("/", 3)[:3]) + "/"
+                    scopes = [item for item in scopes if url_in_scope(item, origin)]
                 if is_heritage_record_url(response.url):
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_heritage_record, response.content, response.url)
+                    page = await run_parser(self.document_semaphore, parse_heritage_record, response.content, response.url)
                     break
                 if is_docc_url(response.url):
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_docc, response.content, response.url)
+                    page = await run_parser(self.document_semaphore, parse_docc, response.content, response.url)
                     page["source_links"] = page.get("links", [])
                     page["links"] = [row["url"] for row in page.get("links", [])]
                     page["representation"] = "docc-json-extracted"
                     break
                 if suffix:
-                    async with self.document_semaphore:
-                        page = await asyncio.to_thread(parse_document_bytes, response.content, suffix,
-                                                       max_input_bytes=self.max_download_bytes)
+                    page = await run_parser(self.document_semaphore, parse_document_bytes, response.content,
+                                            suffix, max_input_bytes=self.max_download_bytes)
                     page["representation"] = "document-extracted"
                     filename = attachment_filename(response.headers)
                     if filename and not page.get("title"):
@@ -2265,17 +2709,20 @@ class DevDocs:
                         options = {"requested_url": url} if "requested_url" in parameters else {}
                         if "fetched_at" in parameters:
                             # The immutable sidecar and the archived row identify one acquisition.
-                            obtained = _now()
+                            _, obtained = receipt
                             options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
                         page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
                     break
-                if mime in MARKDOWN_MIMES and (target != url or urlsplit(target).path.endswith(".md")
-                                               or mime != "text/plain"):
-                    page = parse_markdown_source(response.content, response.content_type, response.url)
+                markdown_hint = ((target != url and not navigation)
+                                 or urlsplit(response.url if navigation else target).path.endswith(".md"))
+                if mime in MARKDOWN_MIMES and (mime != "text/plain" or markdown_hint):
+                    page = await run_parser(self.text_semaphore, parse_markdown_source, response.content,
+                                            response.content_type, response.url)
                     break
                 if mime == "text/plain":
                     page = {"title": response.url.rsplit("/", 1)[-1], "authors": [], "published_at": None,
-                            "markdown": decode_file(response.content), "engine": "plain-text",
+                            "markdown": await run_parser(self.text_semaphore, decode_file, response.content),
+                            "engine": "plain-text",
                             "representation": "text-original", "content_kind": "plain_text", "links": [],
                             "quality": {"status": "extracted", "text_fidelity_verified": False,
                                         "source_completeness_verified": False, "encoding_inferred": True},
@@ -2284,28 +2731,27 @@ class DevDocs:
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
                     raise ValueError("unsupported MIME")
                 # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
-                options = html_options(self.extract_html, response.content_type)
-                fallback = self.extract_html(response.content, response.url, **options)
-                if not fallback.get("markdown", "").strip():
-                    from .browser import js_shell_candidate
-                    signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
-                    raise ValueError("js_shell: empty HTML body" if signals else "empty HTML body")
-                fallback.setdefault("representation", "html-extracted")
-                links = markdown_alternates(response.url, scopes, headers=response.headers,
-                                             html_content=response.content, content_type=response.content_type)
+                fallback, links = await run_parser(self.text_semaphore, _html_fallback, self.extract_html,
+                                                   response, scopes)
                 for candidate in links:
                     if candidate not in attempts and candidate not in requests:
                         requests.insert(0, candidate)
                 page = fallback
-                if requests and budget.page_requests < budget.max_pages:
+                if requests and budget.page_requests < budget.max_pages and (not navigation or remaining):
                     fallback_response = response
                     try:
                         alternate_url = requests.pop(0)
-                        alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
-                        other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
-                                                   allowed_scopes=scopes)
-                        page = parse_markdown_source(other.content, other.content_type, other.url)
-                        response = other
+                        if navigation:
+                            seen = {*attempts, response.url, *(step["from"] for step in navigation)}
+                            other = await self._refresh_fetch(budget, alternate_url, scopes, remaining, seen)
+                        else:
+                            alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
+                            other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
+                                                       allowed_scopes=scopes)
+                        other_receipt = self.acquired(url), _now()
+                        page = await run_parser(self.text_semaphore, parse_markdown_source,
+                                                other.content, other.content_type, other.url)
+                        response, receipt = other, other_receipt
                     except Exception as exc:
                         page = fallback
                         response = fallback_response
@@ -2313,15 +2759,18 @@ class DevDocs:
                 break
             except Exception as exc:
                 # Never use alternate requests to bypass policy/HTTP denial.
-                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "redirect_out_of_scope", "too_large", "budget_exhausted",
+                if navigation:
+                    raise
+                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
+                                    "redirect_out_of_scope", "too_large", "budget_exhausted", "download_byte_limit",
                                     "challenge", "login_required", "access_denied", "source_host_stopped"}
-                        or getattr(exc, "status_code", None) in {403, 429}):
+                        or network_status_code(exc) in {403, 429}):
                     raise
                 if not requests:
                     raise
         if page is None or response is None:
             raise ValueError("unsupported representation")
-        obtained = obtained or _now()
+        acquisition, obtained = receipt
         from .admissions import admissions_context
         context = admissions_context(page, response.url)
         if context is not None:
@@ -2329,17 +2778,7 @@ class DevDocs:
         headers = response.headers
         canonical, anchors = response.url, {}
         if page.get("representation") in {"html-extracted", "html-mediawiki"}:
-            try:
-                tree = navigation_tree(response.content, response.url, content_type=response.content_type)
-                if tree is None:
-                    raise ValueError("unsupported HTML anchors")
-                for node in tree.xpath("//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6][@id]"):
-                    anchors[" ".join(node.itertext()).strip().rstrip("¶").strip()] = node.get("id")
-                for node in tree.xpath("//link[@href]"):
-                    if "canonical" in node.get("rel", "").lower().split():
-                        canonical = _clean_link(node.get("href"), response.url, scopes) or response.url
-            except (ValueError, TypeError):
-                pass
+            canonical, anchors = await run_parser(self.text_semaphore, _html_anchors, page, response, scopes)
         versioning = (entry or {}).get("versioning", {})
         version = {"kind": versioning.get("kind", "unknown"), "value": None, "alias": False}
         if version["kind"] == "rolling_current":
@@ -2349,6 +2788,8 @@ class DevDocs:
             if match:
                 version.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
         page.update(url=url, final_url=response.url, fetched_at=obtained, cached=False)
+        if navigation:
+            page["navigation"] = navigation
         page["devdocs"] = {"representation": page["representation"], "retrieved_at": obtained,
             "response_url": response.url,
             "http_last_modified": headers.get("last-modified"), "http_etag": headers.get("etag"),
@@ -2356,12 +2797,16 @@ class DevDocs:
             "raw_sha256": hashlib.sha256(response.content).hexdigest(), "version_label": version,
             "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
         if self.save_page:
-            saved = self.save_page(copy.deepcopy(page))
+            pending = copy.deepcopy(page)
+            saved = self.save_page(acquisition.bind(pending) if acquisition else pending)
             if isinstance(saved, dict):
                 page = saved
                 page["devdocs"]["content_sha256"] = _sha(page["markdown"])
         self._put(self._pages, url, (time.time(), copy.deepcopy(page)), 32)
-        return page, "read"
+        if acquisition and not self.save_page:
+            # research_web defers the write. Never put this receipt in the cache.
+            page = acquisition.bind(page)
+        return page, "read", response
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
@@ -2507,6 +2952,9 @@ class DevDocs:
                     continue
                 if row.heading_path and _HEADING_ONLY.fullmatch(row.index_text):
                     continue
+                if (row.table_count and not row.code_count and not isinstance(row, _ScopedSection)
+                        and document_context[page["url"]].get("weekday_list")):
+                    row = _schedule_passage(markdown, row, plan, [*selection_ranges(markdown), *table_ranges])
                 if (not isinstance(row, _ScopedSection) and not row.code_count and not row.table_count
                         and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
                     begin = prose_start(markdown, row.start, row.end, plan)
@@ -2530,7 +2978,9 @@ class DevDocs:
                     if _opposed_parent(row.heading_path, alternatives, plan, view, markdown[parent:row.start]):
                         continue
                 counts = Counter(match.group().casefold() for match in _TOKEN.finditer(positive_index_text(row.index_text, plan, view=view)))
-                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view)
+                schedule = document_context[page["url"]].get("weekday_list") and not (row.code_count or row.table_count)
+                tokens, weights = _matching_tokens(row.index_text, terms, auxiliary, plan=plan, view=view,
+                                                    schedule=schedule)
                 for unsupported in terms - tokens:
                     counts.pop(unsupported, None)
                 for additional in tokens - set(counts):
@@ -2565,12 +3015,33 @@ class DevDocs:
                          + min(3.0, document_context[page["url"]]["score"] * .25))
                 if isinstance(section, _ScopedSection):
                     score += .5 * len({item["kind"] for item in section.scope}) + section.local_value
-                scored.append((score, page, section, matched, excluded, alignment["level"]))
+                level = "weak" if isinstance(section, _TableSection) and section.history_term else alignment["level"]
+                scored.append((score, page, section, matched, excluded, level))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
                 scored.append((base_score, page, section, matched, excluded, "medium"))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
+        # A passing use of a rare verb can outrank a definition. Only rotate
+        # existing weak prose slots on the same page, keeping scores and floors.
+        if (enforce_alignment and not (requested_scope or admission_alias)
+                and (title := author_query_title(plan)) and _prefer_korean_prose(plan)):
+            slots_by_url = {}
+            for i, (score, page, section, _, _, level) in enumerate(ordered):
+                if (level != "weak" or page.get("title") != title or score < max(.1, best * .25)
+                        or section.table_count or section.code_count or isinstance(section, _ScopedSection)):
+                    continue
+                slots = slots_by_url.setdefault(page["url"], [])
+                if (slots and section.heading_path and section.heading_path[-1] in {"내용 요약", "요약", "정의"}
+                        and section.end - section.start <= max_chars_per_section
+                        and author_lead(page["markdown"][section.start:section.end], title)):
+                    carry = ordered[i]
+                    for slot in slots:
+                        ordered[slot], carry = carry, ordered[slot]
+                    ordered[i] = carry
+                    slots.clear()
+                else:
+                    slots.append(i)
         # First give up to two passages per source a chance; fill remaining
         # slots afterwards. All scores use the same cross-document corpus.
         counts, first, overflow = Counter(), [], []
@@ -2596,21 +3067,72 @@ class DevDocs:
                     remainder.append(item)
             overflow = remainder
         seen_section_urls = set()
-        recovered, heading_leads, raw_markup = [], [], {}
-        for score, page, section, matched, excluded, section_level in first + overflow:
+        prefer_prose = (enforce_alignment and not (requested_scope or comparison_kind or admission_alias)
+                        and _prefer_korean_prose(plan))
+        verified_floor, regular_floor = max(.1, best * .15), max(.1, best * .25)
+        prose_floor = regular_floor
+        if prefer_prose and ordered and _reference_section(ordered[0][2]):
+            # A bibliography can repeat the query in every book title. Compare
+            # potential replacements with the best non-reference passage, while
+            # retaining the absolute lower bound used for verified passages.
+            best_prose = next((row[0] for row in ordered if not _reference_section(row[2])), best)
+            prose_floor = max(verified_floor, best_prose * .25)
+        reference_slots, displaced_references = {}, []
+        recovered, heading_leads, guide_items, raw_markup = [], [], [], {}
+
+        def passages():
+            for item in chain(first, overflow):
+                yield item, False
+            # An item can match only via a compound time label. Reserve all
+            # existing slots before checking weaker items in source order.
+            room = max_sections - len(sections) - len(displaced_references) - len(recovered) - len(heading_leads)
+            if (room <= 0 or not sections or not enforce_alignment or requested_scope or admission_alias
+                    or not (guide := program_request(plan))):
+                return
+            guide_pages = {}
+            for item in scored:
+                if len(guide_items) >= room or expired():
+                    return
+                score, page, section, matched, _, level = item
+                url = page["url"]
+                if (level != "weak" or score >= regular_floor or guide.activity not in matched
+                        or url not in seen_section_urls or _reference_section(section)
+                        or type(section) is not Section or section.code_count or section.table_count
+                        or section.end - section.start > max_chars_per_section
+                        or section.index_text != page["markdown"][section.start:section.end]):
+                    continue
+                if url not in guide_pages:
+                    guide_pages[url] = has_program_notice(guide, plan, page, document_context[url], sections)
+                if guide_pages[url] and program_entry(guide, section):
+                    yield item, True
+
+        for (score, page, section, matched, excluded, section_level), supplemental in passages():
             if expired():
                 break
             heading_only = isinstance(section, _ProseSection) and section.heading_only
             if heading_only and len(sections) + len(recovered) + len(heading_leads) >= max_sections:
                 continue
-            is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
-            verified_first = (
-                page["url"] not in seen_section_urls
-                and document_context[page["url"]].get("support_level") in {"strong", "moderate"}
-                and section_level in {"strong", "medium"}
-            )
-            allow_rescued_floor = is_decision_rescued and page["url"] not in seen_section_urls and score >= .1
-            if (score < max(.1, best * (.15 if verified_first else .25)) and not allow_rescued_floor) or len(sections) >= max_sections:
+            url = page["url"]
+            is_decision_rescued = document_context[url].get("reason") == "decision_semantic_alignment"
+            verified = (document_context[url].get("support_level") in {"strong", "moderate"}
+                        and section_level in {"strong", "medium"})
+            first_for_page = url not in seen_section_urls
+            floor = verified_floor if verified and first_for_page else regular_floor
+            allow_rescued_floor = is_decision_rescued and first_for_page and score >= .1
+            ordinary = len(sections) < max_sections and (score >= floor or allow_rescued_floor or supplemental)
+            # A reference can provisionally take the first verified passage's
+            # slot. Check later prose from that same page at the same floor.
+            # A weaker match can only take an equally weak reference slot
+            # within the same article, with its literal subject in the excerpt.
+            slots = reference_slots.get(url)
+            weak_exchange = (bool(slots) and section_level == "weak" and score >= prose_floor
+                             and document_context[url].get("support_level") == "moderate"
+                             and plan.clarity == "multi_term"
+                             and all(sections[i]["intent_alignment"]["level"] == "weak" for i, _ in slots))
+            replace_reference = (slots and (weak_exchange or verified and score >= verified_floor)
+                                 and not (heading_only or section.code_count or section.table_count)
+                                 and not _reference_section(section))
+            if not ordinary and not replace_reference:
                 continue
             excerpt_terms = relevant_terms
             markdown = page["markdown"]
@@ -2622,11 +3144,14 @@ class DevDocs:
             span = (section.start, section.end) if scoped_excerpt else _excerpt(
                 markdown, section, excerpt_terms, max_chars_per_section, auxiliary,
                 plan=plan, allow_unmatched=is_decision_rescued, excluded_ranges=ranges,
-                clipped=clipped, expired=expired if deadline is not None else None)
+                clipped=clipped, expired=expired if deadline is not None else None,
+                schedule=document_context[url].get("weekday_list") in matched)
             if "total_timeout" in warnings:
                 break
             archive_offsets = not page.get("quality", {}).get("cache_source_revalidation")
             if span is None:
+                if not ordinary:
+                    continue
                 warnings.append("oversized_protected_block")
                 if continuation is None and archive_offsets:
                     for left, right in _blocks(page["markdown"], section.start, section.end):
@@ -2660,6 +3185,9 @@ class DevDocs:
             excerpt_alignment = section_alignment(evidence_text, section.heading_path, plan,
                 document_context[page["url"]], token_count=token_count,
                 protected=bool(codes or tables))
+            if excerpt_alignment.get("weekday_list") and (
+                    span in clipped or _incomplete_schedule(markdown, start, end, section)):
+                continue
             # Be conservative with labels, isolated terms and disclaimed topics.
             reread = isinstance(span, _ClippedHeadingFallback)
             if reread and (span not in clipped or not excerpt_alignment["eligible"]
@@ -2692,6 +3220,16 @@ class DevDocs:
                                                            terms, auxiliary, plan=plan)[0]):
                     continue
             scope_start, scope_end = getattr(section, "parent_range", (section.start, section.end))
+            if (text.startswith("**") and not (scoped_excerpt or codes or tables or fallback or span in clipped
+                                               or replace_reference or is_decision_rescued)
+                    and excerpt_alignment["eligible"] and end < section.end and len(text) < max_chars_per_section):
+                room = max_chars_per_section - len(text)
+                lead = _record_description(text, markdown[end:min(section.end, end + room + 32)], room, plan)
+                if (lead and not any(a < end + len(lead) and b > end for a, b in ranges)
+                        and section_alignment(text + lead, section.heading_path, plan, document_context[page["url"]],
+                                              token_count=len(_TOKEN.findall(text + lead))) == excerpt_alignment):
+                    end += len(lead)
+                    text = evidence_text = markdown[start:end]
             parent = heading_starts.get(page["url"], {}).get(start)
             if (parent is not None and start == scope_start and end - parent <= max_chars_per_section
                     and not (table_row or codes or tables or fallback or span in clipped)
@@ -2711,7 +3249,24 @@ class DevDocs:
             kinds.extend(sorted({match.term.kind for match in auxiliary_matches(evidence_text, auxiliary)
                                  if terms.intersection(match.term.parts)}))
             local_index = section.index_text if scoped_excerpt else _indexed_text(markdown, start, end, ranges)
-            local_terms = sorted(terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0]))
+            local_terms = terms.intersection(_matching_tokens(local_index, terms, auxiliary, plan=plan)[0])
+            if table_row and section.history_term:
+                kinds.append("korean_ordinal_history")
+                local_terms.add(section.history_term)
+                excerpt_alignment["level"] = "weak"
+            if day := excerpt_alignment.get("weekday_list"):
+                kinds.append("korean_weekday_list")
+                local_terms.add(day)
+            local_terms = sorted(local_terms)
+            if replace_reference:
+                replace_reference = (not (fallback or codes or tables or span in clipped)
+                                     and (excerpt_alignment["level"] in {"strong", "medium"} or (
+                                         weak_exchange and not excerpt_alignment["weak_short_terms"]
+                                         and not excerpt_alignment["denied_only_terms"]))
+                                     and _supported_prose(local_index, str(page.get("title") or ""),
+                                                          plan, local_terms, require_subject=weak_exchange))
+                if not ordinary and not replace_reference:
+                    continue
             evidence = section.scope if scoped_excerpt else ()
             scope_counts = Counter(item["kind"] for item in evidence)
             references = inline_api_evidence(
@@ -2723,6 +3278,8 @@ class DevDocs:
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
                           } if scope else {}
             target = heading_leads if heading_only else recovered if fallback else sections
+            if supplemental:
+                target = guide_items
             target.append({"url": page["url"], "text": text, "heading_path": list(section.heading_path),
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],
                 "score": round(score, 4), "matched_terms": local_terms, "excluded_regions": excluded,
@@ -2743,15 +3300,45 @@ class DevDocs:
                 **({"table_evidence": section.table_evidence} if table_row else {}),
                 **({"quote_eligible": False, "quote_omission_reason": "incomplete_sentence",
                     "sentence_char_range": list(clipped[span])} if not table_row and span in clipped else {})})
-            if heading_only:
+            if supplemental:
+                target[-1]["intent_alignment"]["level"] = "weak"
+            elif heading_only:
                 if span not in clipped:
                     target[-1].update(quote_eligible=False, quote_omission_reason="heading_only_match")
                 target[-1]["intent_alignment"]["level"] = "weak"
             elif not fallback:
-                seen_section_urls.add(page["url"])
+                if replace_reference:
+                    # Rotate only this page's reference positions. Keep the
+                    # score order of its references and every other page's slot.
+                    slots = reference_slots.pop(url)
+                    for position, _ in slots:
+                        sections[position], sections[-1] = sections[-1], sections[position]
+                    if weak_exchange:
+                        # References moved one position down, possibly into
+                        # the new last slot. Keep their original scores.
+                        positions = [pos for pos, _ in slots[1:]]
+                        if ordinary:
+                            positions.append(len(sections) - 1)
+                        if positions:
+                            reference_slots[url] = [(pos, prev) for pos, (_, prev) in zip(positions, slots)]
+                    if not ordinary:
+                        # Do not spend another source's first-pass slot on the
+                        # displaced entry, even if the budget is not full yet.
+                        displaced = sections.pop()
+                        if slots[-1][1] >= regular_floor:
+                            displaced_references.append((slots[-1][1], displaced))
+                elif (prefer_prose and (first_for_page or url in reference_slots)
+                      and not (scope or is_decision_rescued or section.code_count or section.table_count)
+                      and page.get("content_kind") not in {"metadata_observation", "collection_record"}
+                      and _reference_section(section)):
+                    reference_slots.setdefault(url, []).append((len(sections) - 1, score))
+                seen_section_urls.add(url)
         # Recovered passages must not change the priority of successful ones.
+        displaced_references.sort(key=lambda pair: -pair[0])
+        sections.extend(row for _, row in displaced_references[:max_sections - len(sections)])
         sections.extend(recovered[:max_sections - len(sections)])
         sections.extend(heading_leads[:max_sections - len(sections)])
+        sections.extend(guide_items[:max_sections - len(sections)])
         selected_urls = {section["url"] for section in sections}
         omitted = [{"url": page["url"], "reason": (
             "suppressed_by_verified_pool" if page["url"] in suppressed else
@@ -2791,8 +3378,9 @@ class DevDocs:
             terms.add("모집안내")
         budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
         loaded, warnings = [], []
+        deadline = time.monotonic() + QUERY_SECONDS
         try:
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(QUERY_SECONDS):
                 if urls is not None:
                     candidates = []
                     for raw in urls:
@@ -2812,7 +3400,8 @@ class DevDocs:
                 for candidate in targets[:max_pages]:
                     url = candidate["url"]
                     try:
-                        page, status = await self._page(url, scopes, entry, ttl_hours, budget)
+                        page, status, _ = await self._page(url, scopes, entry, ttl_hours, budget)
+                        page = annotate_reviewed_page(page)
                         meta = copy.deepcopy(page["devdocs"])
                         meta.pop("anchors", None)
                         meta.pop("attempted_urls", None)
@@ -2835,26 +3424,29 @@ class DevDocs:
                             if PDF_QUOTE_HOLD not in warnings:
                                 warnings.append(PDF_QUOTE_HOLD)
                             if self.pdf_page_view:
-                                page_rows[-1].update(await asyncio.to_thread(
-                                    self.pdf_page_view, page, page.get("page_window")))
-                        elif encoding_held(page):
-                            page_rows[-1].update(quote_eligible=False, section_omission_reason=HTML_ENCODING_HOLD)
-                            if HTML_ENCODING_HOLD not in warnings:
-                                warnings.append(HTML_ENCODING_HOLD)
+                                page_rows[-1].update(await run_parser(
+                                    self.document_semaphore, self.pdf_page_view, page, page.get("page_window")))
+                        elif hold := text_quote_hold(page):
+                            page_rows[-1].update(quote_eligible=False, section_omission_reason=hold)
+                            if hold not in warnings:
+                                warnings.append(hold)
                         else:
                             loaded.append(page)
                     except Exception as exc:
-                        page_rows.append({"url": url, "status": _error(exc),
-                                          **({"error_code": "encrypted_document_unsupported"} if "encrypted" in str(exc).lower() else {}),
-                                          **({"error_code": str(exc).split(": ", 1)[0]}
-                                             if str(exc).startswith(("unsupported_document_format:", "hwpx_", "docc_", "heritage_")) else {})})
+                        page_rows.append({"url": url, "status": _error(exc), **_parser_error_details(exc)})
                 if not candidates:
                     warnings.append("no_document_candidates")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                selected = await run_parser(
+                    self._section_slot, self.select_sections, loaded, query, max_sections=max_sections,
+                    max_chars_per_section=max_chars_per_section, plan=plan, deadline=deadline,
+                    admission_alias=admission_alias, enforce_alignment=enforce)
         except TimeoutError:
-            warnings.append("total_timeout")
-        selected = self.select_sections(loaded, query, max_sections=max_sections,
-            max_chars_per_section=max_chars_per_section, plan=plan,
-            admission_alias=admission_alias, enforce_alignment=enforce)
+            selected = {"sections": [], "continue": None, "warnings": ["total_timeout"],
+                        "alignments": [], "rejected_pages": []}
+        if "total_timeout" in selected["warnings"]:
+            budget.reasons.append("total_timeout")
         sections, continuation = selected["sections"], selected["continue"]
         warnings.extend(selected["warnings"])
         requested_years = plan.scope_request.wanted.get("academic_year")
@@ -2865,7 +3457,7 @@ class DevDocs:
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
         status = "ok" if sections else "no_relevant_sections"
         if failures or warnings or budget.reasons or mapped.get("truncated"):
-            status = ("partial" if loaded or PDF_QUOTE_HOLD in warnings or HTML_ENCODING_HOLD in warnings
+            status = ("partial" if loaded or any(row.get("section_omission_reason") for row in page_rows)
                       else "blocked" if any("robots" in row["status"] for row in page_rows) else "error")
         if enforce and candidates and not sections and not failures and not budget.reasons and not warnings:
             status = "no_aligned_candidates"

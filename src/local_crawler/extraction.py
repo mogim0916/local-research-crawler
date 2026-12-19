@@ -16,6 +16,7 @@ from datetime import date, datetime
 from hashlib import sha1, sha256
 from html import escape, unescape
 from pathlib import PurePosixPath
+from typing import NamedTuple
 from unicodedata import category
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
@@ -852,18 +853,20 @@ def _visible_body_nodes(scope, xpath):
             and _body_visible(node)]
 
 
-def _heading_matches_title(heading, title):
+def _heading_matches_title(heading, title, *, allow_suffix=False):
     value = _text(heading)
-    return bool(value and (title == value or any(title.startswith(value + delimiter)
-                                                 for delimiter in (" - ", " | ", " – ", " — ", " · "))))
+    return bool(value and (title == value or any(
+        title.startswith(value + delimiter) or (allow_suffix and title.endswith(delimiter + value))
+        for delimiter in (" - ", " | ", " – ", " — ", " · ")
+    )))
 
 
-def _matches_document_heading(heading):
+def _matches_document_heading(heading, *, allow_suffix=False):
     # The metadata extractor can derive its title from the very H1 being
     # checked. New recovery paths require independent document evidence.
     root = heading.getroottree().getroot()
     titles = root.xpath("./head/title")
-    return (len(titles) == 1 and _heading_matches_title(heading, _text(titles[0]))
+    return (len(titles) == 1 and _heading_matches_title(heading, _text(titles[0]), allow_suffix=allow_suffix)
             and _text(heading).casefold() not in {
                 value.casefold() for _, value in _meta_values(root, {"og:site_name", "application-name"})
             })
@@ -1118,16 +1121,17 @@ def _notice_excluded(node):
     )
 
 
-def _notice_table(table):
-    """Require a public caption, explicit row or column headings and actual data."""
-    if (table.find("caption") is None or not _recovery_visible(table) or _notice_excluded(table)
+def _notice_table(table, *, bulletin=False):
+    """Require public row or column headings, actual data and normally a caption."""
+    if ((not bulletin and table.find("caption") is None)
+            or not _recovery_visible(table) or _notice_excluded(table)
             or any(_notice_excluded(node) for node in table.iterancestors())
             or table.xpath(".//table|.//form|.//input|.//button|.//select|.//textarea"
                            "|.//td//a[@href and not(starts-with(@href, '#'))]")):
         return False
     captions = table.findall("caption")
     rows = table.xpath(_RECOVERY_TABLE_ROWS)
-    if len(captions) != 1 or len(rows) < 2:
+    if len(captions) > 1 or not rows:
         return False
 
     def public_text(node):
@@ -1139,9 +1143,13 @@ def _notice_table(table):
         return (label is not None and label.get("scope") == "row" and public_text(label)
                 and any(public_text(cell) for cell in row.iterchildren("td")))
 
-    if not public_text(captions[0]):
+    if captions and not public_text(captions[0]):
         return False
     headers = rows[0].findall("th")
+    if len(rows) == 1:
+        # A separately titled bulletin with prose can have one key/value row.
+        return (bulletin and [cell.tag for cell in rows[0]] == ["th", "td"]
+                and headers[0].get("scope", "row") == "row" and all(public_text(cell) for cell in rows[0]))
     if len(headers) < 2:
         return labeled_row(rows[0]) and labeled_row(rows[1])
     if not _text(headers[0]) and _recovery_visible(headers[0]) and labeled_row(rows[1]):
@@ -1207,7 +1215,7 @@ def _generic_body_scope(root, selected, title):
     """Find a bounded authored region from the supplied static HTML."""
     mains = _visible_body_nodes(root, "//main|//*[@role='main']")
     main = mains[0] if len(mains) == 1 else None
-    if selected.tag == "article" and not _body_visible(selected):
+    if selected.tag == "article" and not _recovery_visible(selected):
         return None
     region = selected if selected.tag == "article" else main
     if region is not None or selected.tag == "body":
@@ -1350,6 +1358,277 @@ def _recovery_visible(node):
     )
 
 
+_NON_DOCUMENT_PANEL = re.compile(
+    r"(?<![a-z])(?:comments?|repl(?:y|ies)|reviews?|feedback|profile|account|menu|nav|related|"
+    r"recommend(?:ed|ations?)?|carousel|search[-_]?results?)(?:$|[^a-z])|댓글|답글|검색\s*결과", re.I,
+)
+_ACCOUNT_FIELD = re.compile(
+    r"이름|성명|학번|전화번호|연락처|이메일|아이디|비밀번호|주민등록|생년월일|계좌번호|"
+    r"\b(?:name|phone|password|e-?mail|account|username|student id|date of birth)\b", re.I,
+)
+
+
+def _panel_marker(node):
+    if not node.attrib:
+        return False
+    markers = " ".join(node.get(key, "") for key in (
+        "id", "class", "role", "itemprop", "itemtype", "name", "aria-label",
+    ))
+    return _NON_DOCUMENT_PANEL.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", markers))
+
+
+def _other_panel(node):
+    return (_panel_marker(node) or _notice_excluded(node)
+            or node.get("role", "").lower() in {"textbox", "searchbox", "combobox", "button", "link"}
+            or "contenteditable" in node.attrib or "onclick" in node.attrib)
+
+
+def _document_blocks(region, *, bulletin=False, skip=None):
+    # Work on the source tree before detaching anything. A control or a hidden
+    # fragment *inside* a sentence cannot safely be deleted from its text.
+    if (region.text or "").strip() or any((child.tail or "").strip() for child in region):
+        return []
+    blocks = []
+    for block in region:
+        if block is skip or not isinstance(block.tag, str) or not _recovery_visible(block):
+            continue
+        if bulletin and block.tag in {"input", "button", "label"}:
+            continue
+        if (bulletin and block.tag == "div" and block.find(".//input") is not None
+                and not (block.text or "").strip()
+                and all(child.tag in {"label", "input", "button"} and not (child.tail or "").strip()
+                        for child in block.iterdescendants())):
+            continue
+        if block.tag in {"aside", "nav", "footer"} or (
+                block.tag in {"div", "section", "article"} and _other_panel(block)):
+            continue
+        for node in block.iter():
+            if not isinstance(node.tag, str):
+                continue
+            if (node.tag in {"form", "input", "button", "select", "textarea", "label", "fieldset"}
+                    or (node is not block and node.tag == "article")
+                    or (node.attrib and (_other_panel(node) or _disclosure_restricted(node)
+                                         or _body_restricted(node, authored=True)
+                                         or (_body_chrome(node) and node.tag != "script")))):
+                return []
+        blocks.append(block)
+    return blocks
+
+
+def _bulletin_blocks(form):
+    # Some read-only bulletin templates name the entire form searchForm.
+    # A title corroborated by head/title, substantial prose and one data grid
+    # can stand on their own. Do not unwrap an arbitrary search panel.
+    if (not _search_or_login_form(form) or _login_form(form) or _other_panel(form)
+            or form.get("action") or "onsubmit" in form.attrib
+            or form.xpath(".//form|.//textarea|.//select|.//fieldset|.//*[@contenteditable or @formaction]")
+            or any(node.get("role", "").lower() in {"textbox", "searchbox", "combobox", "spinbutton"}
+                   for node in form.xpath(".//*[@role]"))
+            or any(node.get("type", "").lower() not in {"hidden", "search"}
+                   and not (node.get("type", "text").lower() == "text"
+                            and node.get("name", "").lower() in {"q", "query", "keyword", "searchkeyword"})
+                   for node in form.iter("input"))
+            or (form.get("id") and form.getroottree().xpath('//*[@form=$id]', id=form.get("id")))):
+        return []
+    blocks = _document_blocks(form, bulletin=True)
+    if (not blocks or blocks[0].tag != "h1" or not _matches_document_heading(blocks[0])
+            or re.search(r"검색|로그인|댓글|\b(?:search|login|sign in)\b", _text(blocks[0]), re.I)
+            or any(block.tag not in {"p", "table", "blockquote"} for block in blocks[1:])):
+        return []
+    tables = [block for block in blocks if block.tag == "table"]
+    if (len(tables) != 1 or not _notice_table(tables[0], bulletin=True)
+            or any(_ACCOUNT_FIELD.search(_text(cell)) for cell in tables[0].iter("th"))):
+        return []
+    index = blocks.index(tables[0])
+    leads = [block for block in blocks[1:index] if block.tag == "p"]
+    if (leads and all(not p.xpath(".//a") and len(_form_visible_text(p)) >= 80 for p in leads)
+            and all(block.get("role") == "note" or _NOTE_PREFIX.match(_text(block))
+                    for block in blocks[index + 1:])):
+        return blocks
+    return []
+
+
+def _prose_block(block):
+    if block.tag == "p":
+        text = block.xpath(".//text()[not(ancestor::a or ancestor::script) and normalize-space()]")
+        return any(char.isalnum() for run in text for char in run)
+    return (block.tag in {"section", "div"}
+            and ("articleBody" in block.get("itemprop", "").split()
+                 or _ARTICLE_BODY_CLASSES.intersection(block.get("class", "").split())
+                 or (block.tag == "section" and block.xpath("./h2[not(.//a)]")))
+            and any(_prose_block(p) for p in block.iterchildren("p")))
+
+
+_DOCUMENT_TOOL = re.compile(r"공유|프린트|인쇄|(?:주소|링크|url)\s*복사|\b(?:share|print|copy (?:link|url))\b", re.I)
+_ACCOUNT_PANEL = re.compile(
+    r"(?:고객|회원|개인)\s*(?:정보|명|번호|아이디)|(?:customer|member|user|personal)[-_ ]?"
+    r"(?:info|name|id|number|details)|로그인|\b(?:log ?in|sign in)\b", re.I,
+)
+
+
+def _account_marker(node):
+    return _login_marker(node) or _ACCOUNT_PANEL.search(" ".join(
+        node.get(key, "") for key in ("id", "class", "name", "aria-label", "itemprop", "itemtype")
+    ))
+
+
+def _document_tools_only(selected):
+    # Never skip prose or an image outside the buttons, even if the region
+    # calls itself a toolbar.
+    buttons = list(selected.iter("button"))
+    if (not 2 <= len(buttons) <= 12
+            or any(node.tag not in {"button", "span", "i", "img", "ul", "ol", "li", "div"}
+                   or "form" in node.attrib or "formaction" in node.attrib or _account_marker(node)
+                   or _body_restricted(node, authored=True) or _disclosure_restricted(node)
+                   for node in selected.iterdescendants())
+            or selected.xpath(".//text()[normalize-space() and not(ancestor::button)]"
+                              "|.//img[not(ancestor::button)]")):
+        return False
+    for button in buttons:
+        label = " ".join([_text(button), button.get("title", ""), button.get("aria-label", ""),
+                          *button.xpath(".//img/@alt")])
+        if (button.get("type", "button").lower() != "button" or len(label) > 120
+                or _ACCOUNT_PANEL.search(label) or not _DOCUMENT_TOOL.search(label)):
+            return False
+    return True
+
+
+def _article_after_tools(main, selected):
+    # Some templates label the page actions as an article, wrapping them
+    # separately from the document. Consider only the sole other article.
+    articles = main.xpath(".//article")
+    if len(articles) != 2 or articles[0] is not selected:
+        return None
+    article = articles[1]
+    if (not _record_visible(article) or not _record_visible(selected.getparent())
+            or selected.get("role", "").lower() not in {"", "toolbar"}
+            or _body_restricted(selected, authored=True) or _disclosure_restricted(selected)):
+        return None
+    for region in articles:
+        if (_other_panel(region) or _account_marker(region)
+                or any(node.tag not in {"html", "body", "main", "div", "section", "header"}
+                       or _other_panel(node) or _account_marker(node) for node in region.iterancestors())):
+            return None
+    # An isolated hidden state form can accompany the tools. A sign-in
+    # panel or a data-entry form in this main makes the scope uncertain.
+    if (main.xpath('.//input[translate(@type,"HIDDEN","hidden")!="hidden"]|.//select|.//textarea')
+            or any(_account_marker(form) or form.get("action") or _text(form)
+                   or any(child.tag != "input" for child in form) for form in main.iter("form"))):
+        return None
+    # Require an intact, independently titled read-only document. Do not
+    # stitch around a hidden condition, a form, a comment or a link card.
+    blocks = _document_blocks(article)
+    if not blocks or len(blocks) != len(article):
+        return None
+    allowed = _TABLE_ELEMENTS | _HEADING_INLINE | {
+        "header", "section", "div", "img", "br", "p", "ol", "ul", "li", "blockquote",
+    }
+    if any((node.tag not in allowed and not _HEADING_TAG.fullmatch(node.tag))
+           or (node.attrib and (_account_marker(node)
+                                or node.get("role", "").lower() not in {"", "heading", "region", "note"}))
+           for node in article.iterdescendants()):
+        return None
+    text = _text(article)
+    if _ACCOUNT_FIELD.search(text) or _ACCOUNT_PANEL.search(text) or _NON_DOCUMENT_PANEL.search(text):
+        return None
+    heading = next((node for node in article.iterdescendants() if _HEADING_TAG.fullmatch(node.tag)), None)
+    if heading is None or not _matches_document_heading(heading, allow_suffix=True):
+        return None
+    lead = heading.getnext()
+    if lead is None or lead is not article.find(".//p") or len(_text(lead)) < 60:
+        return None
+    for link in article.iter("a"):
+        # Omit only stand-alone booking actions, never an inline qualification.
+        row = link.getparent()
+        if (row.tag != "div" or len(row) != 2 or row[1] is not link or not _HEADING_TAG.fullmatch(row[0].tag)
+                or not re.fullmatch(r"[가-힣 ]{0,40}(?:예약|신청)(?:하기)?|(?:reserve|book|apply)(?: now)?", _text(link), re.I)
+                or any(node.tag not in _HEADING_INLINE for node in link.iterdescendants())
+                or (row.text or "").strip() or (row[0].tail or "").strip() or (link.tail or "").strip()):
+            return None
+    return article, blocks
+
+
+def _public_main_blocks(root, selected):
+    """Recover only a self-contained public main or a parallel series of headed articles."""
+    if selected.tag != "article" and selected.find(".//form") is None:
+        return None
+    mains = [node for node in root.xpath("//main|//*[@role='main']") if _recovery_visible(node)]
+    if not mains and selected.tag == "body":
+        mains = [selected]
+    if len(mains) != 1:
+        return None
+    main, = mains
+    if any(node.tag not in {"html", "body", "div", "section", "main"} or _other_panel(node)
+           for node in (main, *main.iterancestors())):
+        return None
+    if selected.getparent() is main and len(main) == 1:
+        return None
+    if (selected.tag == "article" and main in selected.iterancestors() and selected.find(".//button") is not None
+            and _document_tools_only(selected)):
+        return _article_after_tools(main, selected)
+    unavailable = selected.tag == "article" and (
+        not _recovery_visible(selected) or any(_panel_marker(n) for n in (selected, *selected.iterancestors()))
+        or not any(((node.text or "").strip() or node.tag in {"img", "math", "pre", "table"}
+                    or any((child.tail or "").strip() for child in node)) and _recovery_visible(node)
+                   for node in selected.iter() if isinstance(node.tag, str))
+    )
+    if selected.tag != "article" or unavailable:
+        forms = main.findall("form")
+        if (len(forms) == 1 and _recovery_visible(forms[0]) and not (main.text or "").strip()
+                and all(not (child.tail or "").strip()
+                        and (child is forms[0] or child is selected or not _recovery_visible(child)) for child in main)):
+            blocks = _bulletin_blocks(forms[0])
+            if blocks:
+                return forms[0], blocks
+        if selected.tag != "article":
+            return None
+    if not unavailable and (selected.getparent() is not main or len(main.findall("article")) < 2):
+        return None
+    blocks = _document_blocks(main, skip=selected if unavailable else None)
+    if not blocks:
+        return None
+    articles = [block for block in blocks if block.tag == "article"]
+    if not articles:
+        if (any(_prose_block(block) for block in blocks)
+                and all(block.tag in {"h1", "h2", "p", "table", "blockquote", "pre", "ol", "ul"}
+                        or _prose_block(block) for block in blocks)):
+            return main, blocks
+        return None
+    if (blocks != articles and not (blocks[0].tag == "h1" and blocks[1:] == articles)
+            or not unavailable and len(articles) < 2):
+        return None
+    levels = set()
+    for article in articles:
+        headings = article.xpath("./h1|./h2|./h3")
+        if (len(headings) != 1 or not _text(headings[0]) or headings[0].xpath(".//a")
+                or (len(articles) > 1 and _matches_document_heading(headings[0]))
+                or not any(_prose_block(block) for block in article)):
+            return None
+        levels.add(headings[0].tag)
+    return (main, blocks) if len(levels) == 1 else None
+
+
+def _breadcrumb_title(root):
+    """Some sites publish Home as og:title and the page path as og:site_name."""
+    titles = root.xpath("./head/title")
+    trails = _meta_values(root, {"og:site_name"})
+    if (len(titles) != 1 or len(trails) != 1
+            or _meta_values(root, {"og:title"}) != [("og:title", "Home")]):
+        return None
+    title = _text(titles[0])
+    trail = trails[0][1]
+    if len(title) > 200 or title not in {trail, trail + ">상세"}:
+        return None
+    parts = [part.strip() for part in trail.split(">")]
+    if not (2 <= len(parts) <= 8 and all(parts) and re.search("[가-힣]{2}", parts[-1])):
+        return None
+    headings = [h for h in root.xpath("./body//h1|./body//h2")
+                if _SPACE.sub(" ", h.text or "").strip() == _text(h) == parts[-1] and _record_visible(h)
+                and not any(n.tag in {"a", "aside", "form", "button", "details"}
+                            for n in (h, *h.iterancestors()))]
+    return title if len(headings) == 1 else None
+
+
 def _ordered_document_scope(main):
     # A document can place authored, linked clauses in a wrapper separate from
     # the navigational article cards and notices. Look for repeated headings
@@ -1431,18 +1710,174 @@ def _intro_scope(root, selected, title):
     return matches[0] if len(matches) == 1 else (None, None)
 
 
-def _source_structure_scope(root, selected, title):
+def _layout_record_form(main, dialog):
+    """A viewer dialog can be the sole article inside a read-only detail page."""
+    if (not (_body_identity_tokens(dialog) & {"dialog", "popup", "modal"}
+             or dialog.get("role") in {"dialog", "alertdialog"})
+            or dialog.find(".//button") is None or len(_text(dialog)) >= 300
+            or main.xpath(".//article") != [dialog] or main.find(".//table") is not None):
+        return False
+    forms = list(main.iterancestors("form"))
+    if len(forms) != 1:
+        return False
+    form, = forms
+    # Permit hidden state and non-submitting viewer buttons. Even controls
+    # outside main can make this a search, login or data-entry form.
+    return not (
+        _search_or_login_form(form) or "action" in form.attrib or "onsubmit" in form.attrib
+        or form.get("method", "get").lower() not in {"get", "post"}
+        or form.xpath('.//form|.//textarea|.//fieldset|.//*[@contenteditable or @formaction]'
+                      '|.//select[@name or not(ancestor::nav)]|.//label[not(ancestor::nav)]'
+                      '|.//input[translate(@type,"HIDDEN","hidden")!="hidden"]'
+                      '|.//button[translate(@type,"BUTTON","button")!="button"]')
+        or any(node.get("role", "").strip().lower() in {"textbox", "searchbox", "combobox", "spinbutton"}
+               for node in form.xpath(".//*[@role]"))
+        or (form.get("id") and main.getroottree().xpath('//*[@form=$id]', id=form.get("id")))
+    )
+
+
+def _record_visible(node):
+    # Validate the original lineage before detaching any text from the page.
+    return (_recovery_visible(node) and all(
+        not _disclosure_restricted(part) and not _notice_excluded(part)
+        and "onclick" not in part.attrib and "data-tex" not in part.attrib and "contenteditable" not in part.attrib
+        and part.get("role", "").strip().lower() in {"", "main", "region", "heading"}
+        and not _body_identity_tokens(part).intersection({"dialog", "recommendations", "carousel"})
+        for part in (node, *node.iterancestors())
+    ))
+
+
+def _record_paragraphs(prose):
+    # A single text column may have a trailing viewer button. Do not join
+    # adjacent columns or skip a qualification between paragraphs.
+    after = prose.getnext()
+    if (prose.tail or "").strip() or (after is not None and after.tag == "p"):
+        return []
+    if prose.tag == "p":
+        return [prose]
+    column = prose.find("div")
+    if column is None:
+        column = prose
+    for wrapper in {prose, column}:
+        if (wrapper.text or "").strip():
+            return []
+        for child in wrapper:
+            if (child.tail or "").strip():
+                return []
+            if child is column or (wrapper is column and child.tag in {"p", "br"}):
+                continue
+            if child.tag != "button" or child.getnext() is not None:
+                return []
+    return [p for p in column.findall("p") if _text(p)]
+
+
+class _RecoveredBody(NamedTuple):
+    scope: lxml_html.HtmlElement | None = None
+    mode: str | None = None
+    intro_heading: lxml_html.HtmlElement | None = None
+    record_title: str | None = None
+
+
+def _layout_record_scope(main, selected):
+    if not _layout_record_form(main, selected):
+        return None
+    # Require one definition group immediately followed by the description.
+    # Its values corroborate the record identity, never become body prose.
+    lists = main.xpath(".//dl")
+    if not lists:
+        return None
+    fields = lists[-1]
+    while fields.getnext() is None and fields.getparent() is not main:
+        fields = fields.getparent()
+    prose = fields.getnext()
+    if (prose is None or prose.tag not in {"div", "section", "p"}
+            or fields.tag not in {"dl", "ul", "section", "div"} or (fields.tail or "").strip()
+            or fields.xpath("self::dl|.//dl") != lists or not _record_visible(fields)):
+        return None
+    inline = {"b", "br", "em", "i", "small", "span", "strong"}
+    record = {}
+    title_keys = set()
+    for row in lists:
+        if (any(parent.tag not in {"html", "body", "main", "form", "div", "section", "ul", "li"}
+                for parent in row.iterancestors())
+                or [child.tag for child in row] != ["dt", "dd"] * len(row.findall("dt"))):
+            return None
+        for value in row.findall("dd"):
+            label = value.getprevious()
+            key = _text(label)
+            if key.casefold() in {"제목", "작품명", "자료명", "title"}:
+                title_keys.add(key)
+            if key in record:
+                return None
+            if (key and _text(value) and all(
+                    _record_visible(node) and (node is field or node.tag in inline)
+                    for field in (label, value) for node in field.iter())):
+                record[key] = _text(value)
+    values = set(record.values())
+
+    headings = main.xpath(f".//*[{_BODY_HEADING}][not(ancestor::article)]")
+    preceding = set(fields.xpath(f"preceding::*[{_BODY_HEADING}]"))
+    if (len(values) < 3 or not headings or headings[0] not in preceding
+            or any(h.tag <= headings[0].tag for h in headings[1:])):
+        return None
+    heading = headings[0]
+    if len(_text(heading)) > 512:
+        return None
+    parts = {part.strip() for part in re.split(r"[|·/—–]", _text(heading))} & values
+    if len(parts) < 2:
+        return None
+    # A quoted artist cannot stand in for an explicitly labelled work title.
+    if title_keys:
+        parts &= {record.get(key) for key in title_keys}
+        if len(parts) != 1 or len(title_keys) != 1:
+            return None
+
+    paragraphs = _record_paragraphs(prose)
+    if (not paragraphs or len(_text(paragraphs[0])) < 100
+            or len(set(map(_text, paragraphs))) != len(paragraphs)):
+        return None
+    # A prefix of another work's title (including a numbered sequel) is insufficient.
+    text = _text(paragraphs[0])
+    quotes = ("〈〉", "《》", "「」", "『』", "“”", "‘’", '""', "''")
+    # A subsection headed by another work can mention this one in comparison.
+    for subheading in headings[1:]:
+        if subheading in preceding:
+            label = _text(subheading)
+            if any(label.startswith(left) and label.endswith(right) and label[1:-1] not in parts
+                   for left, right in quotes):
+                return None
+    if not any(len(part) > 1 and any(c.isalpha() for c in part) and left + part + right in text
+               for part in parts for left, right in quotes):
+        return None
+    scope = lxml_html.Element("div")
+    for block in [heading, *paragraphs]:
+        if ((block.tail or "").strip()
+                or any(parent.tag not in {"html", "body", "form", "main", "div", "section", "header"}
+                       for parent in block.iterancestors())
+                or any((node is not block and node.tag not in inline) or not _record_visible(node)
+                       for node in block.iter())):
+            return None
+        copied = copy.deepcopy(block)
+        copied.tail = None
+        scope.append(copied)
+    return _RecoveredBody(scope, "record", record_title=next(iter(parts)) if title_keys else None)
+
+
+def _source_structure_scope(root, selected, title, *, intact_dom):
     if selected.tag == "body":
-        return _headed_tables_scope(selected), "tables", None
+        return _RecoveredBody(_headed_tables_scope(selected), "tables")
     if selected.tag != "article":
-        return None, None, None
+        return _RecoveredBody()
     mains = [node for node in root.xpath("//main|//*[@role='main']") if _recovery_visible(node)]
     if len(mains) == 1 and mains[0] not in selected.iterancestors():
-        return _ordered_document_scope(mains[0]), "clauses", None
+        return _RecoveredBody(_ordered_document_scope(mains[0]), "clauses")
+    # A stylesheet removal may have erased a field or part of a qualification.
+    if len(mains) == 1 and intact_dom:
+        return _layout_record_scope(mains[0], selected) or _RecoveredBody()
     if not mains:
         region, heading = _intro_scope(root, selected, title)
-        return region, "intro", heading
-    return None, None, None
+        return _RecoveredBody(region, "intro", heading)
+    return _RecoveredBody()
 
 
 _TEXT_UNITS = {
@@ -1760,7 +2195,7 @@ def html_source_contract(url: str) -> str | None:
     return None
 
 
-HTML_VISIBILITY_REVISION = "static-html-v6"
+HTML_VISIBILITY_REVISION = "static-html-v7"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):
@@ -2017,14 +2452,25 @@ def _form_visible_text(node) -> str:
         ' or ancestor::footer or ancestor::select or ancestor::textarea or ancestor::button)]'))).strip()
 
 
+def _login_marker(node) -> bool:
+    markers = " ".join(node.get(key, "") for key in ("role", "id", "class", "name", "action", "aria-label"))
+    return bool(re.search(r"(?<![a-z])(?:log[-_]?in|sign[-_]?in)"
+                          r"(?:form|box|area|wrap|panel)?(?:$|[^a-z])|로그인", markers, re.I))
+
+
+def _login_form(node) -> bool:
+    return bool(node.xpath('.//input[translate(@type,"PASSWORD","password")="password"]')) or _login_marker(node)
+
+
+def _search_or_login_form(node) -> bool:
+    markers = " ".join(node.get(key, "") for key in ("role", "id", "class", "name", "action"))
+    return bool(_login_form(node) or node.xpath('.//input[translate(@type,"SEARCH","search")="search"]')
+                or re.search(r"(?<![a-z])search(?:form|box|area|wrap|panel)?(?:$|[^a-z])|검색", markers, re.I))
+
+
 def _authored_form(node, total_text_length: int) -> bool:
     """Distinguish content wrappers from search/login controls before removal."""
-    if node.xpath('.//input[translate(@type,"PASSWORD","password")="password"]'):
-        return False
-    markers = " ".join(node.get(key, "") for key in ("role", "id", "class", "name", "action"))
-    if (node.xpath('.//input[translate(@type,"SEARCH","search")="search"]')
-            or re.search(r"(?<![a-z])(?:search|log[-_]?in|sign[-_]?in)"
-                         r"(?:form|box|area|wrap|panel)?(?:$|[^a-z])|검색|로그인", markers, re.I)):
+    if _search_or_login_form(node):
         return False
     if node.xpath(".//table|.//h1|.//h2|.//h3|.//h4"):
         return True
@@ -2669,6 +3115,54 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
     return replacements, math_count, code_count, warnings
 
 
+def _density_row_table(source, markdown, render):
+    """Restore only a complete, uniquely located projection of one public row-labelled table."""
+    if source.tag not in {"article", "main"} or "\n|" not in markdown:
+        return markdown, False
+    candidates = source.xpath(
+        './/table[caption and tbody/tr/th[@scope="row"] and not(thead or tfoot)]'
+    )
+    tables = [table for table in candidates if _notice_table(table)]
+    if len(tables) != 1:
+        return markdown, False
+    table = tables[0]
+    rows = table.xpath(_RECOVERY_TABLE_ROWS)
+    menus = {"menu", "nav", "navigation"}
+    if (len(rows) > markdown.count("\n| ") or not _record_visible(table)
+            or menus & _body_identity_tokens(table)
+            or any(part.tag not in {"html", "body", "article", "main", "section", "div"}
+                   or menus & _body_identity_tokens(part) for part in table.iterancestors())
+            or table.xpath(".//*[@rowspan or @colspan or @headers]")
+            or not all(len(row) == 2 and row[0].tag == "th" and row[0].get("scope") == "row"
+                       and row[1].tag == "td" and _text(row[0]) and _text(row[1]) for row in rows)):
+        return markdown, False
+    # Check the original DOM, before controls and hidden fragments are pruned.
+    allowed = {"caption", "colgroup", "col", "tbody", "tr", "th", "td", "div", "p", "br",
+               "span", "b", "strong", "em", "i"}
+    for node in table.iterdescendants():
+        if node.tag not in allowed:
+            return markdown, False
+        if (set(node.attrib) - {"scope", "width"}
+                and (menus & _body_identity_tokens(node) or not _record_visible(node))):
+            return markdown, False
+
+    # Replacing a long table with a placeholder can change which surrounding
+    # prose survives density selection. Match the renderer's own output as a
+    # whole block instead, without parsing or rebuilding its cells from pipes.
+    original = lxml_html.tostring(table, encoding="unicode", with_tail=False)
+    if "LOCALCRAWLERPROTECTED" in original:
+        return markdown, False
+    projected = render(original)
+    if (not projected.startswith("| ") or projected.count("\n| ") != len(rows)
+            or markdown.count(projected) != 1):
+        return markdown, False
+    before, _, after = markdown.partition(projected)
+    if ((before and not before.endswith("\n\n"))
+            or (after.strip() and not after.lstrip(" \t").startswith("\n\n"))):
+        return markdown, False
+    return before + _recovered_html(copy.deepcopy(table)) + after, True
+
+
 def _protect_density_disclosures(content, replacements, url):
     from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -3159,16 +3653,41 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     omissions = set()
     authored_body = access_limited = False
     disclosures = None
-    scope = recovery_mode = retained_image_source = None
+    scope = recovery_mode = retained_image_source = record_title = None
     if adapter == "generic" and not (scholarly_landing or research_square_adapter):
-        scope = _generic_body_scope(root, resource_root, title)
-        if scope is not None:
+        blocks = _public_main_blocks(root, resource_root) if pruned is None else None
+        if blocks is not None:
+            scope, parts = blocks
+            # A page-wide guessed byline can belong to the excluded panel.
+            # Keep explicit head metadata and the original restriction signal.
+            meta = None
+            access_limited = any(_body_access_limited(part) for part in (
+                resource_root, *resource_root.iterancestors(), *scope,
+            ) if isinstance(part.tag, str))
+            content = resource_root = lxml_html.Element("div")
+            retained_image_source = {}
+            for part in parts:
+                copied = copy.deepcopy(part)
+                copied.tail = None
+                content.append(copied)
+                if part.find(".//img") is not None:
+                    retained_image_source.update(zip(copied.iter(), part.iter(), strict=True))
+            if scope.tag == "article":  # Separate heading actions checked by _article_after_tools.
+                for link in content.xpath(".//a"):
+                    link.drop_tree()
+            if not titles and not _meta_values(root, {"og:title", "twitter:title"}):
+                labels = root.xpath("./head/title[normalize-space()]") or content.xpath("./h1[normalize-space()]")
+                title = _text(labels[0]) if len(labels) == 1 else url
+            authored_body = True
+        elif (scope := _generic_body_scope(root, resource_root, title)) is not None:
             content, copied_scope = _authored_body_copy(resource_root, scope, title)
             if scope.find(".//details") is not None and scope.find(".//img") is not None:
                 retained_image_source = dict(zip(copied_scope.iter(), scope.iter(), strict=True))
             authored_body = True
         else:
-            scope, recovery_mode, intro_heading = _source_structure_scope(root, resource_root, title)
+            scope, recovery_mode, intro_heading, record_title = _source_structure_scope(
+                root, resource_root, title, intact_dom=pruned is None,
+            )
             if scope is not None:
                 heading_path = []
                 while intro_heading is not None and intro_heading is not scope:
@@ -3187,13 +3706,19 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
                 authored_body = True
             else:
                 recovery_mode = None
+        # Correct the displayed label only after body selection. A breadcrumb
+        # does not independently establish that a text should be extracted.
+        if not titles and title == "Home":
+            title = _breadcrumb_title(root) or title
     if adapter == "generic":
         source_scope = scope if scope is not None else resource_root
         body_ancestry = (content, *source_scope.iterancestors())
         disclosures = _public_disclosures(content, source_scope, authored=authored_body)
         if disclosures is not None and content is not source_scope:
             body_ancestry += (source_scope,)
-        if any(_body_restricted(node, authored=authored_body)
+        if any(_body_restricted(node, authored=authored_body or source_scope.tag == "article")
+               or (source_scope.tag == "article" and _recovery_restricted(node))
+               or (node.tag == "form" and (_login_form(node) or node.get("role", "").strip().lower() == "search"))
                or (disclosures is not None and _disclosure_access_limited(node)) for node in body_ancestry):
             access_limited = any(_body_access_limited(node)
                                  or (disclosures is not None and _disclosure_access_limited(node))
@@ -3201,7 +3726,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             content = lxml_html.Element("div")
             scope = None
         else:
-            access_limited = _prune_generic_body(
+            access_limited |= _prune_generic_body(
                 content, authored=authored_body, disclosures=disclosures, omissions=omissions,
             )
     excelsior_h5p_ids = []
@@ -3244,6 +3769,10 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     if adapter == "purdue-owl-lesson":
         title = _text(content.xpath('./h1[@id="main-heading"]')[0])
     source_unit = learning.source_unit if learning is not None else None
+    if record_title is not None:
+        source_unit = {"type": "collection_item", "scope": "single_source_page",
+                       "record_title": record_title,
+                       "provenance": "Visible title field matching the record heading and quoted prose"}
     if adapter == "openstax-textbook":
         classes = content.get("class", "").split()
         unit_type = ("textbook_section" if "chapter-content-module" in classes else
@@ -3255,7 +3784,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
                        "provenance": "OpenStax data-book-content element class/data-uuid-key"}
     answer_markers = _source_answer_markers(content)
     unresolved_resources, script_navigation_links, post_forms = _script_resource_diagnostics(root, navigation)
-    content_forms_unwrapped = noncontent_forms_removed = 0
+    content_forms_unwrapped = int(scope is not None and scope.tag == "form")
+    noncontent_forms_removed = 0
     if adapter == "generic":
         total_text_length = len(_form_visible_text(content))
         for node in list(content.xpath(".//form")):
@@ -3417,6 +3947,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             else:
                 _drop(image)
     serialized = lxml_html.tostring(content, encoding="unicode", with_tail=not authored_body)
+    row_table_preserved = False
     if authored_body:
         from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -3429,11 +3960,18 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     elif adapter == "generic":
         # Trafilatura's document pipeline needs body/html wrappers; passing a
         # bare <main> can silently discard its entire contents.
-        article_html = "<html><body>" + serialized + "</body></html>"
-        markdown = trafilatura.extract(article_html, url=url, output_format="markdown",
+        def render(fragment):
+            article_html = "<html><body>" + fragment + "</body></html>"
+            return trafilatura.extract(article_html, url=url, output_format="markdown",
                                        include_links=True, include_tables=True,
                                        include_images=bool(uvu_figures),
                                        include_comments=False) or ""
+
+        markdown = render(serialized)
+        if pruned is None and not (scholarly_landing or research_square_adapter):
+            markdown, row_table_preserved = _density_row_table(resource_root, markdown, render)
+            if row_table_preserved:
+                warnings.append("표의 행 이름과 셀의 문단 구조를 HTML로 보존했습니다. 시각적 배열은 검토하지 않았습니다.")
         engine = "trafilatura"
     else:
         from ._html_markdown import _SourceMarkdownConverter, _SpringerMarkdownConverter
@@ -3501,6 +4039,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     if image_count > MAX_IMAGES:
         warnings.append(f"그림 정보는 전체 {image_count}개 중 {MAX_IMAGES}개까지 반환합니다.")
     preserved_tables = sum(kind == "table" for _, kind in replacements.values())
+    preserved_tables += int(row_table_preserved)
     preserved_math_pre = sum(kind == "math_pre" for _, kind in replacements.values())
     inline_code_spans = sum(kind == "inline_code" for _, kind in replacements.values())
     complex_tables = sum(kind == "table" and bool(re.search(r"\s(?:rowspan|colspan)=", value))

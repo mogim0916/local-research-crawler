@@ -7,6 +7,7 @@ mentions are local lexical heuristics, not a linguistic safety guarantee.
 from dataclasses import dataclass, field
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from datetime import date
 from functools import cached_property, lru_cache
 import copy
 from itertools import islice
@@ -17,8 +18,18 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
+from ._korean_activity import activity_conflict, marked_notices
+from ._korean_claim import marked_quote_conflict
+from ._korean_institution import (
+    _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
+    parse_word_question, parse_work_question, record_mismatch, word_source_title,
+)
+from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
+from ._korean_year_table import year_table_conflict
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
-from .query_language import query_tokens, quoted_literals, is_request_word, literal_variants
+from .query_language import (
+    _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
+)
 from .query_polarity import denied_spans, MAX_DENIED_SPANS
 from ._navigation_evidence import requests_navigation, text_navigation_only
 from ._query_scope import observed_scope, resolve_scope, scope_labels as scope_labels
@@ -77,6 +88,12 @@ _YEAR_RANGE_OR_EXCLUSION = re.compile(
 )
 _SYMBOL_LABEL = re.compile(r"(?<!\w)(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+])")
 _LABEL_MARKER = re.compile(_YEAR_LABEL.pattern + "|" + _SYMBOL_LABEL.pattern)
+# A negated or unavailable label cannot earn extra ranking credit.
+# This only disables a bonus and never rejects a candidate.
+_UNCONFIRMED_LABEL = re.compile(
+    r"아님|아니|아닌|아닙|아냐|없[음는어습다]|않[음는아습다]|미(?:제공|발표|공개|등록|확정|발행)"
+    r"|안\s*(?:함|됨)|\b(?:unavailable|missing|not)\b"
+)
 # Conservative evidence strength only, not morphological rewriting. In
 # particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
 # must remain discoverable without certifying 사회/운동 as whole concepts.
@@ -160,9 +177,10 @@ def _simple_visible_markdown(text):
 
 
 def _visible_markdown(text, *, reference_url="", references=None, scope_only=False,
-                      table_requirements=False):
+                      table_requirements=False, schedule=False):
     """Project authored prose and independent visible cells for literal matching."""
-    simple = _simple_visible_markdown(text)
+    # Schedule matching distinguishes separate paragraphs from list siblings.
+    simple = None if schedule else _simple_visible_markdown(text)
     if simple is not None:
         return simple
     parser = _literal_parser()
@@ -217,8 +235,11 @@ def _visible_markdown(text, *, reference_url="", references=None, scope_only=Fal
                 and not (paragraph.text or "").strip() and not (node.tail or "").strip()):
             append("\n")
             return
+        if schedule and (tag == "a" or node.get("aria-hidden", "").lower() == "true"):
+            append("\x00")
+            return
         if scope_only and tag in {"nav", "footer", "aside", "blockquote"}:
-            append("\n")
+            append("\x00" if schedule else "\n")
             return
         if tag == "table":
             append_table(node, public)
@@ -253,6 +274,8 @@ def _visible_markdown(text, *, reference_url="", references=None, scope_only=Fal
                 append(child.tail)
         if tag in _BLOCK_TAGS:
             append("\n")
+        if schedule and tag in {"p", "hr"}:
+            append("\x00\n")
 
     visit(tree.body)
     return "".join(parts), heading_lines
@@ -414,6 +437,7 @@ class QueryPlan:
     provider_query_whitespace_folded: bool = False
     provider_query_too_long: bool = False
     _context_text: str = field(default="", repr=False)
+    _scoped: bool = field(default=False, repr=False)
 
     @cached_property
     def navigation_requested(self):
@@ -424,6 +448,42 @@ class QueryPlan:
         # Keep the complete validated context locally. Its token budget is for ranking only.
         return resolve_scope(self.raw_query, self._context_text, self.must_include,
                              self.exclude_terms, _comparison_query(self))
+
+    @cached_property
+    def word_question(self):
+        if (self.clarity == "explicit" and not self.profile_aliases and not _PREDICATE_HOLD.search(self.raw_query)
+                and not self.scope_request.kinds and not self.scope_request.conflicts
+                and not _comparison_query(self)):
+            return parse_word_question(self.raw_query)
+        return None
+
+    @cached_property
+    def _weekday_request(self):
+        # Only a simple question about one weekday and an explicit time field.
+        # Keep quoted literals, dates, ranges and intent constraints unchanged.
+        if not any("요일" in term for term in self.core_terms):
+            return None
+        query = _normalized(self.raw_query)
+        if (self.must_include or self.exclude_terms or self._context_text or self.profile_aliases
+                or self.entity_type != "any" or self.scope_request.kinds or _comparison_query(self)
+                or not re.fullmatch(r"[가-힣\s?？]+", query) or query.count("요일") != 1
+                or _YEAR_RANGE_OR_EXCLUSION.search(query) or _PREDICATE_HOLD.search(query)
+                or _SCHEDULE_HOLD.search(query)):
+            return None
+        day = next((t for t in self.core_terms if re.fullmatch(r"[월화수목금토일]요일(?:에는?|은|의)?", t)), None)
+        if not day or self.navigation_requested:
+            return None
+        for i, term in enumerate(self.core_terms):
+            for form in _forms(term, self):
+                fields = (term,)
+                if form in {"시간", "시간표"} and i and self.core_terms[i - 1] != day:
+                    fields = (self.core_terms[i - 1], term)
+                    form = fields[0] + form
+                if label := re.fullmatch(r"([가-힣]{2,12})(시간표?)", form):
+                    return day, fields, re.compile(
+                        rf"(?<![\w.-]){label[1]}[ \t]{{0,4}}{label[2]}(?:은|는)?(?:[ \t]*[:：]|(?=\s|$))"
+                    )
+        return None
 
     @cached_property
     def _alias_lookup(self):
@@ -507,7 +567,7 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
                 term_aliases[concept] = tuple(dict.fromkeys((*forms, *expanded)))
     return QueryPlan(query, core, phrases, context_core, must, exclude, entity_type, clarity, provider,
         tuple(term_aliases.items()), tuple(profile), whitespace_folded, len(provider) > 500,
-        _context_text=context or "")
+        _context_text=context or "", _scoped=scoped)
 
 
 @lru_cache(maxsize=256)
@@ -638,6 +698,92 @@ def _weak_short_terms(text, terms, plan, *, normalized=False):
     return weak
 
 
+_SOURCE_WORD_END = r"(?=\s|$|[.,!?。！？](?!\S))"
+_SOURCE_LIGHT_VERB = re.compile(
+    r"(?<!\S)([가-힣]{2})(?:" + "|".join(_LIGHT_VERB_ENDINGS) + ")" + _SOURCE_WORD_END
+)
+# Some negative constructions describe facts outside the topical denial detector.
+_PREDICATE_HOLD = re.compile(
+    r"않|없|아니|아닌|아님|아닙|(?:하|되)지(?!\w)|(?<!\w)(?:안|못)(?:[되됐됩돼하했합해]|(?!\w))"
+)
+
+
+_CORRECTION = re.compile(r"정정|수정(?!일)|오류|오타|무효|폐기|철회|잘못|틀렸|보류|미정|미확정|단위|환산|예시|참고용")
+_STATEMENT_REF = re.compile(
+    r"(?<!\w)(?:위|아래|앞|뒤|해당|상기|전술|기존|이전|이|그) *(?:의 *)?(?:내용|안내|설명|표|문구|정보|사항|것)"
+)
+_TIME_CUE = re.compile(r"요일|시간|시각|일정|운영|영업|적용|개[관장방]|폐[관장]|휴[관무장점]|오[전후]|\d{1,2} *[:시]")
+
+
+def _independent_denials(view, plan, *, schedule=False):
+    """Only a separate, unrelated paragraph may contain a topical denial.
+
+    Check complete source paragraphs in the denial index's own coordinates.
+    Never make a positive sentence by erasing the denied object.
+    """
+    if not view.complete or _STATEMENT_REF.search(view.denied_text):
+        return False
+    cursor = 0
+    for end in re.finditer(r"\n[ \t\r]*\n|\Z", view.normalized):
+        paragraph = view.normalized[cursor:end.start()]
+        denied = view.denied(cursor, end.start())
+        cursor = end.end()
+        if denied:
+            if (_MARKUP.search(paragraph) or _matched(paragraph, plan.core_terms, plan, normalized=True)
+                    or schedule and _TIME_CUE.search(paragraph)):
+                return False
+        elif _PREDICATE_HOLD.search(paragraph):
+            return False
+        if _CORRECTION.search(paragraph):
+            return False
+    return True
+
+
+def _predicate_sentences(prose):
+    # The ordinary short-term index also sees code, headings and quotations.
+    if _MARKUP.search(prose):
+        prose, headings = _visible_markdown(prose, scope_only=True, schedule=True)
+        if headings:
+            prose = "\n".join("\x00" if i in headings else line for i, line in enumerate(prose.split("\n")))
+        prose = prose.replace("\n\x00\n", "\n\n")
+    for paragraph in re.split(r"\n[ \t]*\n", _QUOTED_PROSE.sub("\x00", prose)):
+        if not re.search(r"""["'“”‘’《》『』「」|\x00]""", paragraph):
+            yield from re.split(r"(?<=[.!?。！？])\s+", paragraph)
+
+
+def _weak_source_terms(text, terms, plan, source):
+    """A freestanding predicate needs an independent concept in the same prose sentence."""
+    weak = _weak_short_terms(text, terms, plan, normalized=True)
+    # Keep the supplementary match out of metadata, literal requirements,
+    # context, comparisons and queries carrying identifiers or scope labels.
+    if (not weak or source is None or len(terms) < 2
+            or plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.entity_type != "any" or plan.scope_request.kinds or _comparison_query(plan)
+            or not re.fullmatch(r"[가-힣\s?!。！？]+", _normalized(plan.raw_query))):
+        return weak
+    stems = {term: form for term in weak for form in _forms(term, plan)
+             if _SHORT_HANGUL_2.fullmatch(form)}
+    nouns = set(stems.values())
+    prose = source.normalized
+    if (not nouns or len(prose) > 256_000
+            or not any(m[1] in nouns for m in _SOURCE_LIGHT_VERB.finditer(prose))
+            or source.ranges and not _independent_denials(source, plan)):
+        return weak
+    anchors = [compiled_aux_pattern(r"(?<!\S)" + re.escape(form) + _SOURCE_PARTICLES + _SOURCE_WORD_END)
+               for term in terms if term not in weak and nouns.isdisjoint(_forms(term, plan))
+               for form in _forms(term, plan) if len(form) >= 2]
+    if not anchors:
+        return weak
+    for sentence in _predicate_sentences(prose):
+        hits = {m[1] for m in _SOURCE_LIGHT_VERB.finditer(sentence) if m[1] in nouns}
+        if (hits and not _PREDICATE_HOLD.search(sentence) and any(p.search(sentence) for p in anchors)
+                and (not source.ranges or all(_contains(sentence, t, plan, normalized=True) for t in plan.core_terms))):
+            weak = [term for term in weak if stems.get(term) not in hits]
+            if not weak:
+                break
+    return weak
+
+
 @lru_cache(maxsize=256)
 def _comparison_query(plan):
     return bool(_COMPARISON_RE.search(_normalized(plan.raw_query)))
@@ -704,6 +850,10 @@ class PreparedText:
             return None
         visible, headings = _visible_markdown(self._markdown)
         return PreparedText(visible, heading_lines=headings)
+
+    @cached_property
+    def schedule_prose(self):
+        return _visible_markdown(self.normalized, scope_only=True, schedule=True)
 
     @cached_property
     def _heading_starts(self):
@@ -784,6 +934,202 @@ def _support(view, terms, plan):
         elif affirmative:
             positive.append(term)
     return positive, denied_only
+
+
+# Match the entire list and its own interval, never the isolated syllable 수.
+# A second interval may follow an admission cutoff in the same paragraph.
+_CLOCK = (r"(?:오[전후][ \t]*(?:0?[1-9]|1[0-2])|[01]?[0-9]|2[0-3])"
+          r"(?::[0-5][0-9]|시(?:[ \t]?[0-5]?[0-9]분)?)")
+_CLOCK_INTERVAL = re.compile(rf"{_CLOCK}[ \t]*(?:[-~∼～–—]|부터)[ \t]*{_CLOCK}")
+_WEEKDAY_NAMES = re.compile(r"(?P<days>[월화수목금토일](?:[ \t]{0,3}[,，·ㆍ、][ \t]{0,3}[월화수목금토일]){0,6})요일")
+_WEEKDAY_ROW = re.compile(
+    r"(?:매주[ \t]+)?" + _WEEKDAY_NAMES.pattern + r"(?:에는?|은|마다)?(?:[ \t]*[:：][ \t]*|[ \t]+)"
+    + _CLOCK_INTERVAL.pattern + r"(?:까지)?(?:입니다|이다)?(?=$|[\s(.,;!?])"
+    r"[ \t]*(?:\([^()]{1,32}\))?[ \t,;]*"
+)
+_SCHEDULE_CLOSED = re.compile(r"제외|말고|빼고|휴관|휴무|중단|취소|불가|미운영|미개방|휴점|닫음")
+_SCHEDULE_HOLD = re.compile(_SCHEDULE_CLOSED.pattern + r"""|[|\x00"'“”‘’《》『』「」]""")
+
+
+_ORDINAL_QUESTION = re.compile(
+    r"(?P<source>[가-힣]{3,32}) (?P<field>[가-힣]{2,12}?)(?:[을를] (?:살펴)?보면|에 따르면|에서) "
+    r"(?P<term>(?P<number>제[1-9][0-9]{0,2})(?P<name>[가-힣]{2,24})[은는]) "
+    r"언제 (?:[가-힣]{1,10}[을를] )?[가-힣]{1,16}(?:나요|습니까|어요|죠|나|니|는가)[?？]?"
+)
+_HISTORY_HOLD = re.compile(
+    r"단위|미정|보류|예정|정정|무산|철거|폐[관쇄장업]|닫|중지|연기|가정|예시|[※†‡]"
+    r"|[0-9]{4}년?\s*[-~∼～–—]\s*[0-9]{2,4}"
+)
+_HISTORY_DATE = re.compile(r"([0-9]{4})\. ?([0-9]{1,2})\. ?([0-9]{1,2})\.? (.{1,120})")
+
+
+def ordinal_history_question(plan, title):
+    """A named source and a single ordinal subject, never a general particle alias."""
+    if (plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.entity_type != "any" or plan.scope_request.kinds or plan.scope_request.conflicts):
+        return None
+    question = _ORDINAL_QUESTION.fullmatch(" ".join(_normalized(plan.raw_query).split()))
+    if (question and question["term"] in plan.core_terms and question["source"] == _normalized(title)
+            and not plan.navigation_requested and not _comparison_query(plan)):
+        return question
+
+
+def ordinal_history_term(question, value, context):
+    """Read repeated dated entries in one visible cell without inferring which date answers 'when'."""
+    if conflicting_publisher(context, question["source"]):
+        return None
+    value = _normalized(value)
+    text = "\n".join((question[0], value, _normalized(context)))
+    if any(pattern.search(text) for pattern in (
+            _PREDICATE_HOLD, _UNCONFIRMED_LABEL, _COMPARISON_RE, _YEAR_RANGE_OR_EXCLUSION,
+            _SCHEDULE_HOLD, _HISTORY_HOLD)):
+        return None
+    event = re.compile(rf"(?:([가-힣]{{2,32}}) )?{question['number']} ?{question['name']} "
+                       r"([가-힣]{2,24}(?: [가-힣]{1,24}){0,5})")
+    dates, actions = set(), set()
+    for line in filter(None, value.splitlines()):
+        entry = _HISTORY_DATE.fullmatch(line)
+        if not entry:
+            return None
+        try:
+            day = date(int(entry[1]), int(entry[2]), int(entry[3]))
+        except ValueError:
+            return None
+        # Keep an unrelated preliminary milestone in the original row, but
+        # never join a date to another line, ordinal, identifier or unit.
+        if re.fullmatch(r"[가-힣 ]+(?:\([0-9]{1,2}[가-힣]{1,4}\)[가-힣 ]+)?", entry[4]):
+            continue
+        hit = event.fullmatch(entry[4])
+        if (not hit or hit[1] and not question["source"].startswith(hit[1])
+                or re.search(r"(?<!\w)(?:미|안 |못 |계획)", hit[2]) or hit[2] in actions):
+            return None
+        dates.add(day)
+        actions.add(hit[2])
+    if len(dates) >= 2:
+        return question["term"]
+
+
+_SCHEDULE_DATE = re.compile(r"[0-9]{1,4} *(?:년|월|일)|[0-9]{4}[./-][0-9]|지난해|작년|올해|내년|이번 *주|다음 *주")
+_SCHEDULE_CONDITION = re.compile(
+    r"[※†‡]|(?<!\w)(?:단[ ,，]|다만|예외)|입장|출입|관람|방문|접수|이용|예약|폐쇄|평일|주말|공휴일"
+)
+_OTHER_CLOSURE = re.compile(
+    r"(?:매주\s+)?([월화수목금토일])요일(?:은|에는?)?\s*[:：]?\s*(?:휴관|휴무|휴점)(?:입니다)?"
+)
+
+
+def _schedule_conflict(prose, day):
+    # A second reference may narrow or override the first interval, even in
+    # a later paragraph. Do not resolve precedence or attach an exception.
+    groups = [m["days"] for m in _WEEKDAY_NAMES.finditer(prose) if day in m["days"]]
+    if len(groups) != 1:
+        return True
+    for sentence in re.split(r"[\x00\n]|[.!?。！？](?:\s|$)", prose):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if (len(_CLOCK_INTERVAL.findall(sentence)) > len(_WEEKDAY_NAMES.findall(sentence))
+                or _CORRECTION.search(sentence)):
+            return True
+        timing = _TIME_CUE.search(sentence)
+        reference = _STATEMENT_REF.search(sentence)
+        # 불가 can concern a separate payment or service. An actual closure
+        # or cancellation still applies without a repeated subject.
+        if (closed := _SCHEDULE_CLOSED.search(sentence)) and (
+                closed[0] != "불가" or not closed.start() or timing or reference
+                or _SCHEDULE_CONDITION.search(sentence)):
+            other = _OTHER_CLOSURE.fullmatch(sentence)
+            if not other or other[1] in groups[0]:
+                return True
+        if reference and _PREDICATE_HOLD.search(sentence) and not _DOCUMENT_NON_COVERAGE.search(sentence):
+            return True
+        if timing and (_PREDICATE_HOLD.search(sentence) or _UNCONFIRMED_LABEL.search(sentence)
+                       or _COMPARISON_RE.search(sentence) or _SCHEDULE_DATE.search(sentence)
+                       or re.search(r"변경|예외|중지|연기|휴장|폐쇄|닫습|분으로", sentence)):
+            return True
+    return False
+
+
+def _unrelated_schedule_tables(tables, prose, plan):
+    if tables is None or any(t.withheld or t.quoted or not t.rows for t in tables):
+        return False
+    cells = [cell.text for table in tables for row in table.rows for cell in row.cells]
+    cells.extend(table.caption.text for table in tables if table.caption)
+    cells.extend(line for line in prose.splitlines() if "|" in line)
+    value = _normalized("\n".join(cells))
+    return not (_TIME_CUE.search(value) or _CORRECTION.search(value) or _SCHEDULE_CLOSED.search(value)
+                or _PREDICATE_HOLD.search(value) or _matched(value, plan.core_terms, plan, normalized=True))
+
+
+def weekday_schedule_term(view, plan, matched, *, tables=()):
+    """Supplement a reader's local time-field hit without changing literal matching."""
+    if (not plan._weekday_request or len(view.normalized) > 256_000
+            or "요일" not in view.normalized):
+        return None
+    day, required, field = plan._weekday_request
+    if (not all(term in matched for term in required)
+            or view.ranges and not _independent_denials(view, plan, schedule=True)):
+        return None
+    prose, headings = view.schedule_prose
+    has_tables = tables is None or bool(tables) or "|" in prose
+    if (_schedule_conflict(prose, day[0])
+            or has_tables and not _unrelated_schedule_tables(tables, prose, plan)):
+        return None
+    local = set(plan.core_terms) - {day, *required} if has_tables or view.ranges else set()
+    remaining = 0
+    for i, raw in enumerate(prose.split("\n")):
+        line = raw.rstrip()
+        if i in headings and (_SCHEDULE_DATE.search(line) or _COMPARISON_RE.search(line)):
+            return None
+        sentence = re.split(r"[.!?。！？](?:\s|$)", line, maxsplit=1)[0]
+        label = field.search(sentence) if "시간" in sentence else None
+        if not line or not (remaining or label):
+            remaining = max(0, remaining - len(raw) - 1)
+            continue
+        # A label can introduce adjacent schedule rows only. A heading alone
+        # never supplies the time, and a different field ends the local group.
+        if (len(sentence) > 400 or _PREDICATE_HOLD.search(sentence)
+                or _UNCONFIRMED_LABEL.search(sentence) or _SCHEDULE_HOLD.search(sentence)):
+            remaining = 0
+            continue
+        pos = 0
+        if label:
+            if not all(any(_bounded_label(re.escape(form)).search(sentence[:label.start()])
+                           for form in _forms(term, plan)) for term in local):
+                remaining = 0
+                continue
+            remaining = label.start() + 80
+            pos = label.end()
+        while pos < len(sentence) and sentence[pos].isspace():
+            pos += 1
+        while i not in headings and pos < remaining and (row := _WEEKDAY_ROW.match(sentence, pos)):
+            days = re.findall(r"[월화수목금토일]", row["days"])
+            if len(set(days)) != len(days):
+                break
+            if day[0] in days[:-1]:
+                return day
+            pos = row.end()
+        remaining = max(0, remaining - len(raw) - 1) if pos == len(line) else 0
+    return None
+
+
+def _reader_support(view, plan, *, protected=False, tables=(), role_term=None):
+    matched, denied = _support(view, plan.core_terms, plan)
+    if (request := plan.word_question) and request.word in matched:
+        # Headings, link destinations and protected markup cannot supply the
+        # requested literal. Keep the original text and its offsets untouched.
+        prose = view.positive
+        if view._markdown is not None and _MARKUP.search(view.normalized):
+            visible, headings = view.schedule_prose
+            prose = PreparedText("\n".join(line for i, line in enumerate(visible.split("\n"))
+                                            if i not in headings)).positive
+        if not mentions_word(prose, request.word):
+            matched.remove(request.word)
+    weekday = None if protected else weekday_schedule_term(view, plan, matched, tables=tables)
+    if weekday or role_term:
+        matched = [term for term in plan.core_terms
+                   if term in matched or term == weekday or (term == role_term and term not in denied)]
+    return matched, denied, weekday
 
 
 def _required_evidence(view, term, plan):
@@ -982,6 +1328,98 @@ def _entity_signal(page, requested):
     return {"requested": requested, "observed_types": observed, "observed_entity_types": kinds, "match": status}
 
 
+def _bounded_label(pattern):
+    """Require a whole name or identifier, preserving particles but not extensions."""
+    return _compiled_right_pattern(r"(?<![\w.-])(?:" + pattern + r")(?![+#]|[.,:-][a-z0-9])")
+
+
+def _metadata_compound_hits(text, plan, weak, *, min_words=3):
+    """An independently bounded group can move within a title or snippet."""
+    if _UNCONFIRMED_LABEL.search(text):
+        return set()
+    hits = set()
+    # Tokenization drops meaningful suffixes in C++ and C#. A compound match
+    # must not promote a different language, numbered model or edition.
+    labels = [m[0] for m in _SYMBOL_LABEL.finditer(_normalized(plan.raw_query))]
+    spaced = set()
+    for group in auxiliary_terms(plan.raw_query):
+        parts = group.parts
+        # A matching name must not promote an unrelated model or version.
+        if group.kind == "letter_digit_boundary" and group.literal.isascii():
+            identifier = len(parts) == 1 or (
+                len(parts) == 2 and parts[0].isalpha() and parts[1][0].isdigit()
+                and not _YEAR_NUMBER.fullmatch(parts[1])
+            )
+            if identifier and all(part in plan.core_terms for part in parts):
+                if not _bounded_label(group.pattern).search(text):
+                    return set()
+                spaced.update(parts)
+        if (len(parts) < min_words or not any(term in weak for term in parts)
+                or not all(term in plan.core_terms and _HANGUL_2_80_RE.fullmatch(term) for term in parts)):
+            continue
+        # Only the last word may shed a query ending. Require both outer
+        # boundaries so a prefix of a longer name cannot strengthen the group.
+        for tail in _forms(parts[-1], plan):
+            if len(tail) < 2 or not parts[-1].startswith(tail):
+                continue
+            word = "".join(parts[:-1]) + tail
+            if word in text and _bounded_label(word).search(text):
+                hits.update(parts)
+                break
+    if hits:
+        labels.extend(t for t in plan.core_terms if t not in spaced and any(c.isdigit() for c in t))
+        for label in labels:
+            # Reuse only a plan-approved identifier without its Korean particle.
+            # Keep the strict version and extension boundaries below.
+            if not label.isascii() and re.match(r"[a-z_]", label):
+                label = next((form for form in _forms(label, plan)
+                              if form.isascii() and label.startswith(form)
+                              and re.fullmatch("[가-힣]+", label[len(form):])), label)
+            year = _YEAR_LABEL.fullmatch(label)
+            value = year["year"] + r"(?:년도?)?" if year else re.escape(label)
+            if not _bounded_label(value).search(text):
+                return set()
+    return hits
+
+
+def _complete_year_title(title, plan):
+    # Ordinary lexical hits include substrings. Only an independently bounded
+    # term or complete compound can distinguish the requested year's title.
+    partial = {term for term in plan.core_terms if not _YEAR_LABEL.fullmatch(term)
+               and not any(_bounded_label(p.pattern).search(title) for p in _patterns(term, plan))}
+    # Two-word compounds already count as lexical hits. Accept them here
+    # without changing the higher threshold for promoting a weak match.
+    return not partial or partial <= _metadata_compound_hits(title, plan, partial, min_words=2)
+
+
+def _named_guide_lead(plan, name, title, snippet):
+    """Keep a provider lead for a named guide without counting a partial topic as a hit."""
+    query = _normalized(plan.raw_query)
+    # Keep scope and identifiers, including symbols dropped by tokenization,
+    # under the existing ranking rules.
+    if (plan.scope_request.kinds or plan.scope_request.conflicts
+            or not re.fullmatch(r"[가-힣\s?？]+", query) or _YEAR_RANGE_OR_EXCLUSION.search(query)):
+        return False
+    title = _normalized(title).strip()
+    labels = [part.strip() for part in re.split(r"[>›»→|｜]", title)]
+    if (len(labels) < 2 or not re.fullmatch(r"[가-힣]{4,}", labels[0])
+            or labels[0] not in literal_variants(name)):
+        return False
+    # Require a standalone topic in the final menu item and the snippet.
+    # A shared prefix in an unrelated compound is insufficient.
+    leaf = re.fullmatch(r"([가-힣]{2,})\s+(?:안내|정보)(?:\s+[-–—]\s+\S+)?", labels[-1])
+    if not leaf:
+        return False
+    fields = {leaf[1] + suffix for suffix in ("시간", "기간", "일정", "요금", "비용", "방법", "절차")}
+    if not any(fields.intersection(literal_variants(term)) for term in plan.core_terms if term != name):
+        return False
+    topic = _compiled_right_pattern(r"(?<!\w)" + leaf[1])
+    mentions = [part for part in re.split(r"[.!?。;\n]", _normalized(snippet)) if topic.search(part)]
+    relevant = "\n".join((query, title, *mentions))
+    return bool(mentions and not _UNCONFIRMED_LABEL.search(relevant)
+                and not _COMPARISON_RE.search(relevant) and not re.search(r"제외|말고|빼고", relevant))
+
+
 def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     """Unread metadata is a ranked lead, not evidence for hard rejection."""
     if type(use_provider_prior) is not bool:
@@ -1007,29 +1445,86 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
     df = Counter(term for _, _, _, matched, _, _, _, _, _ in rows for term in matched)
     weights = {term: math.log(1 + (len(rows) + .5) / (df[term] + .5)) for term in plan.core_terms}
     total = sum(weights.values()) or 1
-    for _, row, view, matched, denied, context, active, contrast, title_hits in rows:
+    korean = (len(plan.core_terms) >= 3 and any(_HAS_HANGUL_RE.search(term) for term in plan.core_terms)
+              and not quoted_literals(plan.raw_query) and not _comparison_query(plan))
+    year = None
+    if (korean and not scope.kinds and not scope.conflicts
+            and any(_YEAR_LABEL.fullmatch(term) for term in plan.core_terms)):
+        fields = (plan.raw_query, plan._context_text, *plan.must_include)
+        year = _single_year_label(_normalized(" ".join(fields)))
+    title_years = {}
+
+    # Compare only parallel titles that differ in the suffix of one symbol.
+    # A bare stem, a mixed title or a mention in a URL is ambiguous.
+    def single_symbol(text):
+        marks = list(_SYMBOL_LABEL.finditer(text))
+        if (len(marks) != 1 or _UNCONFIRMED_LABEL.search(text) or _COMPARISON_RE.search(text)
+                or _YEAR_RANGE_OR_EXCLUSION.search(text) or _YEAR_NUMBER.search(text)
+                or quoted_literals(text)):
+            return None
+        mark = marks[0]
+        if ((not mark.start() or text[mark.start() - 1].isspace())
+                and re.match(r"(?:의|은|는|을|를|이|가|로|으로)?(?:\s|$)", text[mark.end():])):
+            return mark
+        return None
+
+    symbol = None
+    if (korean and not scope.kinds and not scope.conflicts and not plan._context_text
+            and not must_terms and not plan.exclude_terms and ("+" in plan.raw_query or "#" in plan.raw_query)):
+        symbol = single_symbol(_normalized(plan.raw_query))
+    parallel_lead = None
+    exact_titles = set()
+    named_guide = None
+    for index, row, view, matched, denied, context, active, contrast, title_hits in rows:
         positive_text = view["positive"]
         coverage = sum(weights[term] for term in matched) / total
         weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
-        phrase = _phrase(view, plan, weak_terms=weak_short)
+        weak_context = _weak_short_terms(positive_text, context, plan, normalized=True)
+        missing_must = [original for original, term in must_terms if not _required_evidence(view, term, plan)]
+        title = str(row.get("title") or "")[:1000]
+        snippets = str(row.get("snippet") or row.get("description") or "")[:2000]
+        refine = (korean and not row.get("title_generated") and not view.ranges and not active
+                  and not missing_must and not weak_context and len(context) == len(plan.context_terms))
+        if (index == 0 and use_provider_prior and refine and len(matched) == 1 and not weak_short
+                and _named_guide_lead(plan, matched[0], title, snippets)):
+            named_guide = row
+        if refine and weak_short:
+            hits = _metadata_compound_hits(_normalized(title + "\n" + snippets), plan, weak_short)
+            weak_short = [term for term in weak_short if term not in hits]
+        request = plan.word_question
+        word_hit = not request or mentions_word(_polarity_view(title + "\n" + snippets).positive, request.word)
+        phrase = _phrase(view, plan, weak_terms=weak_short if word_hit else [*weak_short, request.word])
         score = 1.2 * phrase + 2.5 * coverage
         score += 1.2 * sum(weights[term] for term in title_hits) / total
-        weak_context = _weak_short_terms(positive_text, context, plan, normalized=True)
         score += .8 * len([term for term in context if term not in weak_context]) / max(1, len(plan.context_terms))
-        missing_must = [original for original, term in must_terms if not _required_evidence(view, term, plan)]
         score += 1.2 * (len(must_terms) - len(missing_must)) / max(1, len(must_terms))
         score -= .6 * len(denied) + .8 * active + .6 * len(weak_short)
         missing = [term for term in plan.core_terms if term not in matched]
-        strong = not denied and not active and not weak_short and len(plan.core_terms) >= 2 and (
+        strong = word_hit and not denied and not active and not weak_short and len(plan.core_terms) >= 2 and (
             len(matched) == len(plan.core_terms) or len(plan.core_terms) >= 3 and coverage >= .6 or phrase)
         row["meta_tier"] = "demoted_meta" if active or denied and len(denied) >= max(1, len(matched)) else (
             "strong_meta" if strong else "neutral_meta")
+        if (year and refine and strong
+                and all(term in title_hits or _YEAR_LABEL.fullmatch(term) for term in plan.core_terms)
+                and not _UNCONFIRMED_LABEL.search(_normalized(title + "\n" + snippets))
+                and (label := _single_year_label(_normalized(title)))
+                and (label != year or _complete_year_title(_normalized(title), plan))
+                and all(value == label for value in _YEAR_NUMBER.findall(snippets))):
+            title_years[index] = label
+        if (symbol and (index == 0 or parallel_lead) and refine and strong
+                and len(title_hits) == len(plan.core_terms)):
+            heading = " ".join(_normalized(title).split())
+            mark = single_symbol(heading + "\n" + _normalized(snippets))
+            if mark and mark.end() <= len(heading) and mark["stem"] == symbol["stem"]:
+                key = (heading[:mark.start()], heading[mark.end():])
+                if index == 0 and mark[0] != symbol[0]:
+                    parallel_lead = key
+                elif key == parallel_lead and mark[0] == symbol[0]:
+                    exact_titles.add(index)
         scope_fit = None
         if scope.kinds and not scope.conflicts and not row.get("title_generated"):
             # A matching title can displace a known conflicting lead. Sparse metadata
             # and mixed editions remain available under the normal provider prior.
-            title = str(row.get("title") or "")[:1000]
-            snippets = str(row.get("snippet") or row.get("description") or "")[:2000]
             labels = observed_scope(title + "\n" + snippets, scope.kinds)
             if scope.mismatches(labels):
                 scope_fit = "mismatch"
@@ -1048,13 +1543,22 @@ def rank_web_candidates(entries, plan, *, use_provider_prior=True):
             "weak_short_terms": weak_short,
             "weak_context_terms": weak_context,
             "metadata_is_body_evidence": False, "deprioritized_partial": bool(missing)}
+    # A different year matters only alongside an otherwise complete title
+    # for the requested year. It never creates a hard source-scope conflict.
+    has_requested_year = year and year in title_years.values()
     has_strong = any(row[1]["meta_tier"] == "strong_meta" for row in rows)
     for index, row, _, matched, _, context, _, _, _ in rows:
         alignment = row["intent_alignment"]
+        if index in exact_titles:
+            # Clear the 1.8 lead threshold even with a 0.8 provider advantage.
+            alignment["score"] += 2.61
+        if has_requested_year and title_years.get(index, year) != year:
+            alignment["score"] -= 2
         if (has_strong and (alignment["weak_short_terms"]
                 or len(plan.core_terms) >= 2 and len(matched) <= 1
                 and not context and len(alignment["missing_must_include"]) == len(must_terms)
-                and len(str(row.get("snippet") or row.get("description") or "")) >= 60)):
+                and len(str(row.get("snippet") or row.get("description") or "")) >= 60
+                and row is not named_guide)):
             row["meta_tier"] = "demoted_meta"
         row["provider_rank"] = index
         raw_local = row.get("provider_local_rank")
@@ -1092,7 +1596,117 @@ def has_active_candidate_exclusion(row, plan) -> bool:
     return bool(active)
 
 
-def select_candidates_for_read(candidates, max_pages):
+def _readable_title(row, read_stop):
+    title = row.get("title") or ""
+    # The reader caps candidate titles at 600 characters.
+    return (bool(title.strip()) and len(title) < 600 and not row.get("title_generated")
+            and (read_stop is None or not read_stop(row["url"])))
+
+
+def _read_host(row):
+    return (urlsplit(row["url"]).hostname or "").removeprefix("m.")
+
+
+def _sample_named_source(ordered, provider, limit, plan, read_stop):
+    """Sample the requested publication, keeping both lead slots."""
+    if (plan is None or not 3 <= limit < len(ordered) or plan._scoped
+            or plan.profile_aliases or plan.scope_request.kinds or plan.scope_request.conflicts
+            or not _HAS_HANGUL_RE.search(_normalized(plan.raw_query))
+            or not all(r.get("source_engine") in {"ddgs", "searxng"} and r.get("url") for r in ordered)):
+        return
+
+    last = ordered[limit - 1]
+    work = (not plan.must_include and not plan.exclude_terms and not plan._context_text
+            and plan.entity_type == "any" and parse_work_question(plan.raw_query))
+
+    def topics(row):
+        alignment = row["intent_alignment"]
+        return set(alignment["matched_terms"]) - set(alignment["weak_short_terms"])
+
+    def readable(row):
+        alignment = row["intent_alignment"]
+        # An explicit title can make another lead strong and demote both
+        # otherwise neutral rows for a weak counter such as 장 in 소장품.
+        weak_work = (work and work.institution and last["meta_tier"] == "demoted_meta"
+                     and alignment["weak_short_terms"] and "decision_score" not in alignment)
+        return (alignment["eligible"] and not alignment["denied_only_terms"]
+                and (row["meta_tier"] != "demoted_meta" or weak_work) and _readable_title(row, read_stop))
+
+    if request := plan.word_question:
+        # Prefer a direct word question to a general page of the same
+        # institution. A weak prefix elsewhere in the snippet stays weak.
+        if (not request.institution or plan.must_include or plan.exclude_terms
+                or plan._context_text or plan.entity_type != "any" or not readable(last)
+                or last["meta_tier"] != "neutral_meta" or not word_source_title(last, request, require_topic=False)):
+            return
+        for row in ordered[limit:]:
+            alignment = row["intent_alignment"]
+            if (_read_host(row) != _read_host(last) or not _readable_title(row, read_stop)
+                    or not alignment["eligible"] or alignment["denied_only_terms"]
+                    or row["meta_tier"] == "demoted_meta" and not alignment["weak_short_terms"]
+                    or request.word not in topics(row) or not word_source_title(row, request, require_topic=True)
+                    or _polarity_view(row["title"] + "\n" + (row.get("snippet") or "")).ranges):
+                continue
+            ordered.remove(row)
+            ordered.insert(limit - 1, row)
+            break
+        return
+    if plan.clarity != "multi_term" and not work:
+        return
+    covered = topics(last)
+    if len(covered) < 2 or not readable(last):
+        return
+    if not work and (guide := parse_guide_question(plan.raw_query, covered)):
+        earlier = ordered[:limit - 1]
+        anchors = {guide.institution, guide.topic}
+
+        def supports(row):
+            return readable(row) and anchors <= {literal_variants(term)[-1] for term in topics(row)}
+
+        if (not all(supports(row) for row in earlier)
+                or any(guide_source_title(row, guide) for row in ordered[:limit])):
+            return
+        # Keep distinct leads unless every earlier result already covers more
+        # and a strong guide can take the slot without losing any terms.
+        repeated = any(_read_host(row) == _read_host(last) for row in earlier)
+        strong_required = not repeated or last["meta_tier"] == "strong_meta"
+        if strong_required and not all(topics(row) > covered for row in earlier):
+            return
+        hosts = {_read_host(row) for row in ordered[:limit]}
+        guides = [row for row in ordered[limit:]
+                  if _read_host(row) not in hosts and supports(row)
+                  and (not strong_required or row["meta_tier"] == "strong_meta" and topics(row) >= covered)
+                  and guide_source_title(row, guide)
+                  and not _polarity_view(row["title"] + "\n" + (row.get("snippet") or "")).ranges]
+        if len(guides) == 1:
+            ordered.remove(guides[0])
+            ordered.insert(limit - 1, guides[0])
+        return
+    # A different address on the same host can contribute a new topic. Only
+    # defer it if an earlier, higher-scoring lead covers its non-weak terms.
+    if last["meta_tier"] == "strong_meta":
+        return
+    peer = next((row for row in ordered[:limit - 1]
+                 if _read_host(row) == _read_host(last) and topics(row) >= covered
+                 and row["intent_alignment"]["score"] > last["intent_alignment"]["score"]
+                 and readable(row)), None)
+    if peer is None:
+        return
+    index = named_source_index(plan.raw_query, plan.provider_query, provider,
+                               repeated_titles=(_normalized(peer["title"]), _normalized(last["title"])))
+    if index is None:
+        return
+    lead = provider[index]
+    if (len(topics(lead)) < 2 or not readable(lead)
+            or any(_read_host(row) == _read_host(lead) for row in ordered[:limit])
+            or _polarity_view(lead["title"] + "\n" + (lead.get("snippet") or "")).ranges):
+        return
+    # Keep every original address and the relative order of the recovery tail.
+    ordered.remove(lead)
+    ordered.insert(limit - 1, lead)
+
+
+def select_candidates_for_read(candidates, max_pages, *, plan=None, initial_pages=None, read_stop=None):
     """Share the existing read slots between provider order and intent leads.
 
     Metadata never certifies a body. No extra read slots or hidden retries are
@@ -1136,10 +1750,70 @@ def select_candidates_for_read(candidates, max_pages):
                 second["selection_reason"] = "selected_intent_top" if first is head and alternatives else "selected_provider_guard"
         rest = sorted((row for row in rows if not any(row is picked for picked in selected)),
                       key=lambda row: (row["meta_tier"] == "demoted_meta", -score(row), row["provider_rank"]))
-        for row in rest[:max(0, max_pages - len(selected))]:
+        ordered = selected + rest
+        # Recovery needs every address, but only the initial sample competes
+        # for a read slot. Matching titles do not establish URL or body identity.
+        limit = initial_pages or max_pages
+        if (plan is not None and 1 < limit < len(ordered) and plan.clarity == "multi_term"
+                and not plan.scope_request.kinds and not plan.scope_request.conflicts
+                and not _comparison_query(plan) and not plan.profile_aliases
+                and not _YEAR_RANGE_OR_EXCLUSION.search(_normalized(plan.raw_query))
+                and re.fullmatch(r"[가-힣\s?？]+", _normalized(plan.raw_query))
+                and all(row.get("source_engine") == "ddgs" and row.get("url") for row in ordered)
+                and any(urlsplit(row["url"]).netloc.startswith("m.") for row in ordered[:limit])):
+            seen, repeats = {}, []
+            for row in ordered[:limit]:
+                if not _readable_title(row, read_stop):
+                    continue
+                url = urlsplit(row["url"])
+                key = (url.scheme, url.netloc.removeprefix("m."), url.path, url.query,
+                       url.fragment, row["title"])
+                # Only the actual provider head needs protection. When that
+                # head was demoted, its replacement may duplicate the first pick.
+                if key in seen and seen[key] != url.netloc and row is not head:
+                    repeats.append(row)
+                seen[key] = url.netloc
+
+            def related(row):
+                alignment = row["intent_alignment"]
+                matches = len(alignment["matched_terms"])
+                missing = len(alignment["missing_terms"])
+                if (not _readable_title(row, read_stop) or not alignment["eligible"] or alignment["denied_only_terms"]
+                        or matches < missing or (matches == missing and matches < 3)
+                        or row["meta_tier"] == "demoted_meta" and not alignment["weak_short_terms"]):
+                    return False
+                title = _normalized(row["title"])
+                text = title + "\n" + _normalized(row.get("snippet") or "")
+                if _polarity_view(text).ranges or _UNCONFIRMED_LABEL.search(text):
+                    return False
+                # A weak prefix elsewhere cannot supply either title match.
+                hits = set()
+                for term in alignment["matched_terms"]:
+                    for form in _forms(term, plan):
+                        pattern = _compiled_right_pattern(r"(?<!\w)" + re.escape(form))
+                        if len(form) >= 2 and (match := pattern.search(title)):
+                            hits.add(match.start())
+                            break
+                return len(hits) >= 2
+
+            hosts = {_read_host(row) for row in ordered[:limit]}
+            for offset, repeated in enumerate(repeats):
+                replacement = next((row for row in ordered[limit:]
+                                    if _read_host(row) not in hosts and related(row)), None)
+                if replacement is None:
+                    break
+                hosts.add(_read_host(replacement))
+                ordered.remove(replacement)
+                ordered.remove(repeated)
+                ordered.insert(limit - 1, replacement)
+                ordered.insert(limit + offset, repeated)
+                if repeated is selected[-1]:
+                    selected.pop()
+                    repeated["selection_reason"] = "not_read_page_limit"
+        _sample_named_source(ordered, provider, limit, plan, read_stop)
+        for row in ordered[len(selected):max_pages]:
             row["selection_reason"] = "selected_hybrid"
-            selected.append(row)
-        return selected
+        return ordered[:max_pages]
     represented = {first.get("source_engine")} if first.get("source_engine") else set()
     while len(selected) < max_pages:
         if len(selected) == 1:
@@ -1446,6 +2120,28 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
         _mask_ranges(view.positive, ignored), excluded, plan, normalized=True)
 
 
+# A positive lexical or semantic match must not overrule an explicit conflict.
+QUOTATION_CONFLICTS = frozenset({
+    "record_title_mismatch", "record_artist_mismatch", "quotation_attribute_mismatch",
+    "activity_weekday_mismatch", "activity_topic_mismatch",
+    "table_status_mismatch", "table_unit_mismatch", "table_row_mismatch", "table_value_mismatch",
+})
+
+
+def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_positive):
+    """Check narrow literal requests only where the observed body can contradict them."""
+    query = plan.raw_query
+    if markdown and (reason := year_table_conflict(query, body, tables=tables)):
+        return reason
+    if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
+        if reason := activity_conflict(query, body):
+            return reason
+        if (not tables and not plan.must_include and not plan.exclude_terms and _WORK_MARK.search(query)
+                and len(body) <= 64_000 and not _MARKUP.search(_HEADING_LINE_RE.sub("", body))):
+            return marked_quote_conflict(query, body, marked_credits, marked_notices)
+    return None
+
+
 def evaluate_document_alignment(page, plan):
     title, body = str(page.get("title") or ""), str(page.get("markdown") or "")
     markdown = page.get("content_kind") != "plain_text"
@@ -1459,11 +2155,25 @@ def evaluate_document_alignment(page, plan):
     mismatches = _document_mismatches(plan, indexed_body, page, tables)
     body_view = PreparedText(indexed_body, literal_source=body if markdown else None)
     title_view = _polarity_view(title)
-    body_positive, denied = _support(body_view, plan.core_terms, plan)
+    comparison = _comparison_query(plan)
+    protected = bool(navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"})
+    check_quote = (not comparison and body_view.complete and not protected
+                   and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
+    credit = work_evidence(plan.raw_query, indexed_body) if check_quote else WorkEvidence()
+    role_term = credit.role_term
+    # Only an exact assignment in ordinary prose supports an inflected role.
+    # Do not add particle variants to global term matching or to caller hints.
+    if role_term and (plan._context_text or plan.profile_aliases or plan.exclude_terms or body_view.ranges
+                      or role_term not in plan.core_terms or markdown and _MARKUP.search(
+                          _HEADING_LINE_RE.sub("", indexed_body))):
+        role_term = None
+    body_positive, denied, weekday = _reader_support(
+        body_view, plan, tables=tables, protected=protected, role_term=role_term)
+    if plan.word_question and page.get("content_kind") == "metadata_observation":
+        body_positive = [term for term in body_positive if term != plan.word_question.word]
     body_context, denied_context = _support(body_view, plan.context_terms, plan)
     title_positive = _support(title_view, plan.core_terms, plan)[0]
     title_context = _support(title_view, plan.context_terms, plan)[0]
-    comparison = _comparison_query(plan)
     matched = list(dict.fromkeys([term for term in (*title_positive, *body_positive)
                                  if comparison or term not in denied]))
     context = list(dict.fromkeys([term for term in (*title_context, *body_context)
@@ -1496,7 +2206,8 @@ def evaluate_document_alignment(page, plan):
     title_active = _exclusions(title, plan, title_view, positive=bool(title_positive or title_context))[0]
     active += title_active
     signal = _entity_signal(page, plan.entity_type)
-    weak_short = _weak_short_terms(observed_positive, matched, plan, normalized=True) if observed_positive else []
+    source = None if page.get("content_kind") in {"metadata_observation", "collection_record"} else body_view
+    weak_short = _weak_source_terms(observed_positive, matched, plan, source) if observed_positive else []
     phrase = _phrase(body_view, plan, weak_terms=weak_short)
     coverage = len(matched) / max(1, len(plan.core_terms))
     compact_topic = _compact_hangul_topic(plan) if active else None
@@ -1549,6 +2260,12 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     elif mismatches:
         eligible, level, reason = False, "mismatch", "scope_mismatch"
+    elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
+        eligible, level, reason = False, "mismatch", conflict
+    elif (check_quote and (conflict := credit.conflict or _quotation_conflict(
+              plan, indexed_body, markdown=markdown, tables=tables,
+              title_positive=title_positive, body_positive=body_positive))):
+        eligible, level, reason = False, "mismatch", conflict
     elif hold_navigation:
         # Distinct from a lexical gap. A positive semantic rerank cannot
         # establish any body evidence on the other end of a link.
@@ -1559,6 +2276,8 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "metadata_only_match"
     elif plan.core_terms and not _enough(matched, plan):
         eligible, level, reason = False, "mismatch", "partial_term_only"
+    elif plan.word_question and plan.word_question.word not in body_positive:
+        level, reason = "weak", "partial_meaning_support"
     elif weak_short:
         level, reason = "weak", "short_compound_only"
     elif len(plan.core_terms) == 1 and not context_ok and not must_extra and signal["match"] not in {"match", "mixed"}:
@@ -1568,7 +2287,7 @@ def evaluate_document_alignment(page, plan):
         level, reason = "weak", "partial_meaning_support"
     elif (coverage == 1 if len(plan.core_terms) <= 3 else coverage >= .65) and (phrase or title_context_ok):
         level, reason = "strong", "phrase_match" if phrase else "title_context"
-    elif (not phrase and not paragraph_multi_ok
+    elif (not phrase and not weekday and not role_term and not paragraph_multi_ok
           and not _near(body_view.positive, plan.core_terms, plan, weak_terms=weak_short, window=near_window, normalized=True)
           and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
@@ -1592,6 +2311,8 @@ def evaluate_document_alignment(page, plan):
         "missing_terms": [term for term in plan.core_terms if term not in matched],
         "positive_body_terms": [] if navigation_only else body_positive, "positive_context_terms": context,
         **({"navigation_only": True} if navigation_only else {}),
+        **({"weekday_list": weekday} if weekday else {}),
+        **({"work_credit": role_term} if role_term else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
         "denied_only_terms": denied, "denied_only_context_terms": denied_context,
@@ -1605,11 +2326,14 @@ def evaluate_document_alignment(page, plan):
 
 
 def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None):
-    # Plain prepared indexes can be reused unless a symbol needs visible Markdown.
+    # A literal or word question may require a visible Markdown index.
     if view is None or (view._markdown is None and (
-            plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
+            plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
         view = _polarity_view(text, markdown=True)
-    body_matched, denied = _support(view, plan.core_terms, plan)
+    credit = (work_evidence(plan.raw_query, text) if not protected and document_alignment.get("work_credit")
+              else WorkEvidence())
+    body_matched, denied, weekday = _reader_support(
+        view, plan, protected=protected or not document_alignment.get("weekday_list"), role_term=credit.role_term)
     headings = _matched(" ".join(heading_path), plan.core_terms, plan)
     comparison = _comparison_query(plan)
     matched = list(dict.fromkeys([*body_matched, *(term for term in headings if comparison or term not in denied)]))
@@ -1618,10 +2342,16 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     section_context = _support(view, plan.context_terms, plan)[0]
     active, _ = _exclusions(text, plan, view, positive=bool(body_matched or section_context))
     positive_text = view["positive"]
-    weak_short = _weak_short_terms(positive_text, matched, plan, normalized=True)
+    source = view if not protected and document_alignment.get("level") in {"strong", "medium"} else None
+    weak_short = _weak_source_terms(positive_text, matched, plan, source)
     phrase = _phrase(view, plan, weak_terms=weak_short)
     strong_document = document_alignment.get("level") == "strong"
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
+    # An exact credit elsewhere cannot license a different role in this excerpt.
+    if document_alignment.get("work_credit") and not credit.role_term:
+        eligible = False
+    if plan.word_question and plan.word_question.word not in body_matched:
+        eligible = False
     if (eligible and not protected and not plan.navigation_requested
             and text_navigation_only(text, heading=heading_path[-1] if heading_path else "")):
         eligible = False
@@ -1660,13 +2390,16 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         and not document_alignment.get("positive_context_terms") and not plan.must_include
         and document_alignment.get("entity_signal", {}).get("match") != "match" else 80
     )
-    bonus = 2.5 * phrase + 1.0 * _near(positive_text, plan.core_terms, plan, weak_terms=weak_short, window=section_window, normalized=True)
+    near = bool(weekday or credit.role_term) or _near(positive_text, plan.core_terms, plan, weak_terms=weak_short,
+                                  window=section_window, normalized=True)
+    bonus = 2.5 * phrase + 1.0 * near
     weak_context = _weak_short_terms(positive_text, section_context, plan, normalized=True)
     bonus += .6 * len([term for term in section_context if term not in weak_context]) / max(1, len(plan.context_terms))
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
     level = "mismatch" if not eligible else "weak" if weak_short else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
     return {"eligible": eligible, "score_multiplier": round(multiplier, 4), "score_bonus": round(bonus, 4),
+            **({"weekday_list": weekday} if weekday else {}),
             "matched_terms": matched, "denied_only_terms": denied, "weak_short_terms": weak_short, "level": level}
 
 
@@ -1724,6 +2457,8 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
             "reasons": list(dict.fromkeys([*( ["unspecified_bare_context"] if bare else []),
                 *( ["conflicting_scope"] if conflicts else []),
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
+                *(row["reason"] for row in alignment_rows
+                  if row.get("reason") in QUOTATION_CONFLICTS),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")

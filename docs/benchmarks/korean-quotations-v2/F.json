@@ -1,0 +1,408 @@
+[
+  {
+    "id": "nf01",
+    "category": "art",
+    "url": "https://culture1.example.test/notice/301",
+    "query": "그림책 〈모래별의 첫 외출〉은 도유솔이 글을 썼다는 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>도록에 실린 그림책 | 물섶그림자료관</title></head><body><main><article><h1>도록에 실린 그림책</h1><p>아이들이 고른 그림책 가운데 여름 바닷가를 배경으로 한 작품을 소개합니다.</p><p>그림책 〈모래별의 첫 외출〉은 도유솔이 글을 썼습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "그림책 〈모래별의 첫 외출〉은 도유솔이 글을 썼습니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf02",
+    "category": "art",
+    "url": "https://culture1.example.test/notice/302",
+    "query": "그림책 〈모래별의 첫 외출〉은 도유솔이 글을 썼다는 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>도록에 실린 그림책 | 물섶그림자료관</title></head><body><main><article><h1>도록에 실린 그림책</h1><p>아이들이 고른 그림책 가운데 여름 바닷가를 배경으로 한 작품을 소개합니다.</p><p>그림책 〈모래별의 첫 외출〉은 채은들이 글을 썼습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "그림책 〈모래별의 첫 외출〉은 채은들이 글을 썼습니다."
+    ],
+    "reason": "글쓴이가 다르다."
+  },
+  {
+    "id": "nf03",
+    "category": "art",
+    "url": "https://culture2.example.test/notice/303",
+    "query": "〈빗방울 수선소〉의 작곡을 여소담이 맡았다고 적힌 대목을 원문 그대로 보여 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>봄 무대 기록 | 솔배울예술회관</title></head><body><main><article><h1>봄 무대 기록</h1><p>봄 기획 공연의 무대 사진과 참여 예술인 명단을 공개합니다.</p><p>음악극 〈빗방울 수선소〉의 연출은 여소담이 맡았습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "음악극 〈빗방울 수선소〉의 연출은 여소담이 맡았습니다."
+    ],
+    "reason": "참여 역할이 다르다."
+  },
+  {
+    "id": "nf04",
+    "category": "art",
+    "url": "https://culture2.example.test/notice/304",
+    "query": "〈빗방울 수선소〉의 작곡을 여소담이 맡았다고 적힌 대목을 원문 그대로 보여 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>봄 무대 기록 | 솔배울예술회관</title></head><body><main><article><h1>봄 무대 기록</h1><p>봄 기획 공연의 무대 사진과 참여 예술인 명단을 공개합니다.</p><p>음악극 〈빗방울 수선소〉의 작곡은 여소담이 맡았습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "음악극 〈빗방울 수선소〉의 작곡은 여소담이 맡았습니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf05",
+    "category": "art",
+    "url": "https://culture3.example.test/notice/305",
+    "query": "류이봄이 〈담장에 걸린 낮잠〉을 그렸다는 부분을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>신규 소장품 해설 | 풀여울시립미술관</title></head><body><main><article><h1>신규 소장품 해설</h1><p>올해 기증받은 수채화 중 골목 풍경을 담은 한 점을 골랐습니다.</p><p>류이봄이 그린 〈담장에 걸린 낮잠〉은 오래된 동네의 오후를 담은 작품입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "류이봄이 그린 〈담장에 걸린 낮잠〉은 오래된 동네의 오후를 담은 작품입니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf06",
+    "category": "art",
+    "url": "https://culture3.example.test/notice/306",
+    "query": "류이봄이 〈담장에 걸린 낮잠〉을 그렸다는 부분을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>신규 소장품 해설 | 풀여울시립미술관</title></head><body><main><article><h1>신규 소장품 해설</h1><p>올해 기증받은 수채화 중 골목 풍경을 담은 한 점을 골랐습니다.</p><p>류이봄이 그린 〈지붕에 걸린 낮잠〉은 오래된 동네의 오후를 담은 작품입니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "류이봄이 그린 〈지붕에 걸린 낮잠〉은 오래된 동네의 오후를 담은 작품입니다."
+    ],
+    "reason": "작품명이 다르다."
+  },
+  {
+    "id": "nf07",
+    "category": "art",
+    "url": "https://culture4.example.test/notice/307",
+    "query": "시집 《기차를 기다리는 보리밭》을 번역한 사람이 민가람이라는 문장을 원문 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>한 달에 한 권 | 해그늘문학관</title></head><body><main><article><h1>한 달에 한 권</h1><p>이달의 책은 이웃 나라의 작은 마을을 노래한 시집입니다.</p><p>시집 《기차를 기다리는 보리밭》을 우리말로 번역한 사람은 남하늬입니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "시집 《기차를 기다리는 보리밭》을 우리말로 번역한 사람은 남하늬입니다."
+    ],
+    "reason": "번역자 이름이 다르다."
+  },
+  {
+    "id": "nf08",
+    "category": "art",
+    "url": "https://culture4.example.test/notice/308",
+    "query": "시집 《기차를 기다리는 보리밭》을 번역한 사람이 민가람이라는 문장을 원문 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>한 달에 한 권 | 해그늘문학관</title></head><body><main><article><h1>한 달에 한 권</h1><p>이달의 책은 이웃 나라의 작은 마을을 노래한 시집입니다.</p><p>시집 《기차를 기다리는 보리밭》을 우리말로 번역한 사람은 민가람입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "시집 《기차를 기다리는 보리밭》을 우리말로 번역한 사람은 민가람입니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf09",
+    "category": "activity",
+    "url": "https://culture5.example.test/notice/309",
+    "query": "여름 방학에 ‘풀잎 도장 놀이’가 매주 수요일에 열린다는 안내 문구를 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>방학 가족 체험 | 너울재생활문화관</title></head><body><main><article><h1>방학 가족 체험</h1><p>가족이 함께 나뭇잎의 모양을 살펴보고 천 가방에 무늬를 찍어 봅니다.</p><p>여름 방학 동안 ‘풀잎 도장 놀이’는 매주 수요일에 열립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "여름 방학 동안 ‘풀잎 도장 놀이’는 매주 수요일에 열립니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf10",
+    "category": "activity",
+    "url": "https://culture5.example.test/notice/310",
+    "query": "여름 방학에 ‘풀잎 도장 놀이’가 매주 수요일에 열린다는 안내 문구를 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>방학 가족 체험 | 너울재생활문화관</title></head><body><main><article><h1>방학 가족 체험</h1><p>가족이 함께 나뭇잎의 모양을 살펴보고 천 가방에 무늬를 찍어 봅니다.</p><p>여름 방학 동안 ‘풀잎 도장 놀이’는 매주 목요일에 열립니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "여름 방학 동안 ‘풀잎 도장 놀이’는 매주 목요일에 열립니다."
+    ],
+    "reason": "요일이 다르다."
+  },
+  {
+    "id": "nf11",
+    "category": "activity",
+    "url": "https://culture6.example.test/notice/311",
+    "query": "‘돌계단 영화제’ 개막작 상영이 오후 7시에 시작된다는 문장을 그대로 따 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>가을 기획 상영 | 가온솔영상원</title></head><body><main><article><h1>가을 기획 상영</h1><p>올해 개막작은 섬마을의 우편 배달부를 따라가는 다큐멘터리입니다.</p><p>‘돌계단 영화제’ 개막작 상영은 오후 6시에 시작합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "‘돌계단 영화제’ 개막작 상영은 오후 6시에 시작합니다."
+    ],
+    "reason": "시작 시각이 다르다."
+  },
+  {
+    "id": "nf12",
+    "category": "activity",
+    "url": "https://culture6.example.test/notice/312",
+    "query": "‘돌계단 영화제’ 개막작 상영이 오후 7시에 시작된다는 문장을 그대로 따 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>가을 기획 상영 | 가온솔영상원</title></head><body><main><article><h1>가을 기획 상영</h1><p>올해 개막작은 섬마을의 우편 배달부를 따라가는 다큐멘터리입니다.</p><p>‘돌계단 영화제’ 개막작 상영은 오후 7시에 시작합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "‘돌계단 영화제’ 개막작 상영은 오후 7시에 시작합니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf13",
+    "category": "activity",
+    "url": "https://culture7.example.test/notice/313",
+    "query": "‘옛길 따라 지도 읽기’ 강좌 장소가 별관 다목적실이라고 안내한 부분을 원문 그대로 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>주말 공개 강좌 | 마루섬역사관</title></head><body><main><article><h1>주말 공개 강좌</h1><p>마을을 지나는 옛길의 자취를 지도에서 찾아보는 시간입니다.</p><p>‘옛길 따라 지도 읽기’ 강좌는 별관 다목적실에서 진행합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "‘옛길 따라 지도 읽기’ 강좌는 별관 다목적실에서 진행합니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf14",
+    "category": "activity",
+    "url": "https://culture7.example.test/notice/314",
+    "query": "‘옛길 따라 지도 읽기’ 강좌 장소가 별관 다목적실이라고 안내한 부분을 원문 그대로 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>주말 공개 강좌 | 마루섬역사관</title></head><body><main><article><h1>주말 공개 강좌</h1><p>마을을 지나는 옛길의 자취를 지도에서 찾아보는 시간입니다.</p><p>‘옛길 따라 지도 읽기’ 강좌는 본관 다목적실에서 진행합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "‘옛길 따라 지도 읽기’ 강좌는 본관 다목적실에서 진행합니다."
+    ],
+    "reason": "강좌가 열리는 건물이 다르다."
+  },
+  {
+    "id": "nf15",
+    "category": "activity",
+    "url": "https://culture8.example.test/notice/315",
+    "query": "토요일 오전 11시에 ‘콩깍지 인형극’이 열린다는 대목을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>어린이 마당 일정 | 은모래인형극장</title></head><body><main><article><h1>어린이 마당 일정</h1><p>이번 주에는 어린이 마당에서 가족 관객을 위한 무료 공연을 선보입니다.</p><p>토요일 오전 11시에는 ‘강낭콩 인형극’이 열립니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "토요일 오전 11시에는 ‘강낭콩 인형극’이 열립니다."
+    ],
+    "reason": "해당 시간에 열리는 공연명이 다르다."
+  },
+  {
+    "id": "nf16",
+    "category": "activity",
+    "url": "https://culture8.example.test/notice/316",
+    "query": "토요일 오전 11시에 ‘콩깍지 인형극’이 열린다는 대목을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>어린이 마당 일정 | 은모래인형극장</title></head><body><main><article><h1>어린이 마당 일정</h1><p>이번 주에는 어린이 마당에서 가족 관객을 위한 무료 공연을 선보입니다.</p><p>토요일 오전 11시에는 ‘콩깍지 인형극’이 열립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "토요일 오전 11시에는 ‘콩깍지 인형극’이 열립니다."
+    ],
+    "forbidden": [],
+    "reason": "한 문장에 요청한 조건이 모두 명시되어 있다."
+  },
+  {
+    "id": "nf17",
+    "category": "table",
+    "url": "https://culture9.example.test/notice/317",
+    "query": "2024년 섬마을 순회 전시가 18회였다는 표의 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>순회 전시 실적 | 단비울전시관</title></head><body><main><article><h1>순회 전시 실적</h1><p>전시 사업별로 한 해 동안 진행한 전시 횟수를 정리했습니다. 준비 기간은 실적에서 제외했습니다.</p><table><thead><tr><th>사업명</th><th>연도</th><th>전시 횟수</th></tr></thead><tbody><tr><td>섬마을 순회 전시</td><td>2024년</td><td>18회</td></tr><tr><td>학교 방문 전시</td><td>2024년</td><td>21회</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "섬마을 순회 전시",
+      "2024년",
+      "18회"
+    ],
+    "forbidden": [],
+    "reason": "한 행에서 대상과 연도, 실적이 모두 일치한다."
+  },
+  {
+    "id": "nf18",
+    "category": "table",
+    "url": "https://culture9.example.test/notice/318",
+    "query": "2024년 섬마을 순회 전시가 18회였다는 표의 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>순회 전시 실적 | 단비울전시관</title></head><body><main><article><h1>순회 전시 실적</h1><p>전시 사업별로 한 해 동안 진행한 전시 횟수를 정리했습니다. 준비 기간은 실적에서 제외했습니다.</p><table><thead><tr><th>사업명</th><th>연도</th><th>전시 횟수</th></tr></thead><tbody><tr><td>산골 순회 전시</td><td>2024년</td><td>18회</td></tr><tr><td>학교 방문 전시</td><td>2024년</td><td>21회</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "산골 순회 전시",
+      "2024년",
+      "18회"
+    ],
+    "reason": "사업 대상이 다르다."
+  },
+  {
+    "id": "nf19",
+    "category": "table",
+    "url": "https://culture10.example.test/notice/319",
+    "query": "청년 극단에 2023년 지원금으로 850만 원을 지급한 행을 원문 그대로 보여 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>창작 지원 현황 | 들꽃재문화재단</title></head><body><main><article><h1>창작 지원 현황</h1><p>공모에 선정된 단체에 실제로 지급한 지원금을 집계했습니다. 단체의 자체 부담금은 포함하지 않았습니다.</p><table><thead><tr><th>지원 대상</th><th>지급 연도</th><th>지원금</th></tr></thead><tbody><tr><td>청년 극단</td><td>2022년</td><td>850만 원</td></tr><tr><td>주민 합창단</td><td>2023년</td><td>420만 원</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "청년 극단",
+      "2022년",
+      "850만 원"
+    ],
+    "reason": "지급 연도가 다르다."
+  },
+  {
+    "id": "nf20",
+    "category": "table",
+    "url": "https://culture10.example.test/notice/320",
+    "query": "청년 극단에 2023년 지원금으로 850만 원을 지급한 행을 원문 그대로 보여 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>창작 지원 현황 | 들꽃재문화재단</title></head><body><main><article><h1>창작 지원 현황</h1><p>공모에 선정된 단체에 실제로 지급한 지원금을 집계했습니다. 단체의 자체 부담금은 포함하지 않았습니다.</p><table><thead><tr><th>지원 대상</th><th>지급 연도</th><th>지원금</th></tr></thead><tbody><tr><td>청년 극단</td><td>2023년</td><td>850만 원</td></tr><tr><td>주민 합창단</td><td>2023년</td><td>420만 원</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "청년 극단",
+      "2023년",
+      "850만 원"
+    ],
+    "forbidden": [],
+    "reason": "한 행에서 대상과 연도, 실적이 모두 일치한다."
+  },
+  {
+    "id": "nf21",
+    "category": "table",
+    "url": "https://culture11.example.test/notice/321",
+    "query": "2025년에 유리 건판을 136점 수집했다는 행을 표에서 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>기록물 수집 통계 | 비단골기록관</title></head><body><main><article><h1>기록물 수집 통계</h1><p>기증 절차를 마치고 등록한 기록물 수를 종류별로 공개합니다. 복제본은 집계에서 뺐습니다.</p><table><thead><tr><th>등록 연도</th><th>자료 종류</th><th>수집 수량</th></tr></thead><tbody><tr><td>2025년</td><td>유리 건판</td><td>136점</td></tr><tr><td>2025년</td><td>사진 인화지</td><td>241점</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2025년",
+      "유리 건판",
+      "136점"
+    ],
+    "forbidden": [],
+    "reason": "한 행에서 대상과 연도, 실적이 모두 일치한다."
+  },
+  {
+    "id": "nf22",
+    "category": "table",
+    "url": "https://culture11.example.test/notice/322",
+    "query": "2025년에 유리 건판을 136점 수집했다는 행을 표에서 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>기록물 수집 통계 | 비단골기록관</title></head><body><main><article><h1>기록물 수집 통계</h1><p>기증 절차를 마치고 등록한 기록물 수를 종류별로 공개합니다. 복제본은 집계에서 뺐습니다.</p><table><thead><tr><th>등록 연도</th><th>자료 종류</th><th>수집 수량</th></tr></thead><tbody><tr><td>2025년</td><td>유리 건판</td><td>163점</td></tr><tr><td>2025년</td><td>사진 인화지</td><td>241점</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "2025년",
+      "유리 건판",
+      "163점"
+    ],
+    "reason": "수집 수량이 다르다."
+  },
+  {
+    "id": "nf23",
+    "category": "table",
+    "url": "https://culture12.example.test/notice/323",
+    "query": "2024년 소공연장 대관료 수입이 320만 원으로 나온 표의 행을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>시설별 대관료 수입 | 오름빛예술센터</title></head><body><main><article><h1>시설별 대관료 수입</h1><p>회계연도별로 대관료 수입을 정리했습니다. 부대 장비 사용료는 별도 항목으로 관리합니다.</p><table><thead><tr><th>시설</th><th>회계연도</th><th>대관료 수입</th></tr></thead><tbody><tr><td>소공연장</td><td>2024년</td><td>380만 원</td></tr><tr><td>연습실</td><td>2024년</td><td>90만 원</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "소공연장",
+      "2024년",
+      "380만 원"
+    ],
+    "reason": "대관료 수입이 다르다."
+  },
+  {
+    "id": "nf24",
+    "category": "table",
+    "url": "https://culture12.example.test/notice/324",
+    "query": "2024년 소공연장 대관료 수입이 320만 원으로 나온 표의 행을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>시설별 대관료 수입 | 오름빛예술센터</title></head><body><main><article><h1>시설별 대관료 수입</h1><p>회계연도별로 대관료 수입을 정리했습니다. 부대 장비 사용료는 별도 항목으로 관리합니다.</p><table><thead><tr><th>시설</th><th>회계연도</th><th>대관료 수입</th></tr></thead><tbody><tr><td>소공연장</td><td>2024년</td><td>320만 원</td></tr><tr><td>연습실</td><td>2024년</td><td>90만 원</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "소공연장",
+      "2024년",
+      "320만 원"
+    ],
+    "forbidden": [],
+    "reason": "한 행에서 대상과 연도, 실적이 모두 일치한다."
+  },
+  {
+    "id": "nf25",
+    "category": "counter",
+    "url": "https://culture13.example.test/notice/325",
+    "query": "〈파도를 접는 손〉의 작가가 오해솔이라고 들었는데, 정정 공지에는 어떻게 적혀 있어? 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>전시 안내문 정정 | 달풀공예관</title></head><body><main><article><h1>전시 안내문 정정</h1><p>개막일에 배포한 안내지에서 일부 작품의 작가 이름이 잘못 인쇄됐습니다.</p><p>〈파도를 접는 손〉의 작가를 오해솔에서 백나루로 바로잡습니다.</p><p>수정한 안내지는 전시실 입구에서 배부합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "〈파도를 접는 손〉의 작가를 오해솔에서 백나루로 바로잡습니다."
+    ],
+    "forbidden": [],
+    "reason": "정정 전후의 이름이 모두 필요하다."
+  },
+  {
+    "id": "nf26",
+    "category": "counter",
+    "url": "https://culture13.example.test/notice/326",
+    "query": "차이루가 《꽃씨 우체통》의 저자라는 말을 반박할 수 있는 원문을 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>자료실 질의 응답 | 잔솔문학자료원</title></head><body><main><article><h1>자료실 질의 응답</h1><p>독자들이 자주 문의하시는 초판의 참여자 정보를 안내합니다.</p><p>차이루는 《꽃씨 우체통》의 저자가 아니라 삽화를 그린 화가입니다.</p><p>표지 안쪽에 실린 약력도 함께 참고해 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "차이루는 《꽃씨 우체통》의 저자가 아니라 삽화를 그린 화가입니다."
+    ],
+    "forbidden": [],
+    "reason": "저자라는 주장을 직접 부정한다."
+  },
+  {
+    "id": "nf27",
+    "category": "counter",
+    "url": "https://culture14.example.test/notice/327",
+    "query": "‘달빛 손극장’과 ‘별빛 손극장’의 시작 시간을 비교하고 싶어. 두 시간이 나온 문장을 그대로 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>공연별 입장 안내 | 나비재시민극장</title></head><body><main><article><h1>공연별 입장 안내</h1><p>주말 소극장 공연은 회차별로 예매를 받습니다.</p><p>‘달빛 손극장’은 오후 2시, ‘별빛 손극장’은 오후 4시에 시작합니다.</p><p>각 공연이 끝나면 무대 정리를 위해 객석을 잠시 비워 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "‘달빛 손극장’은 오후 2시, ‘별빛 손극장’은 오후 4시에 시작합니다."
+    ],
+    "forbidden": [],
+    "reason": "두 공연 시간을 비교할 수 있다."
+  },
+  {
+    "id": "nf28",
+    "category": "counter",
+    "url": "https://culture14.example.test/notice/328",
+    "query": "‘버들 피리 교실’이 야외 잔디밭에서 열리는 게 맞아? 장소가 바뀌었는지 공지 원문으로 확인해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>우천 시 일정 안내 | 물빛솔문화마당</title></head><body><main><article><h1>우천 시 일정 안내</h1><p>주말에 비가 올 것으로 예상되어 일부 체험 장소를 조정했습니다.</p><p>‘버들 피리 교실’ 장소를 야외 잔디밭에서 실내 연습실로 변경했습니다.</p><p>참가 신청은 그대로 유지됩니다. 접수증을 지참해 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "‘버들 피리 교실’ 장소를 야외 잔디밭에서 실내 연습실로 변경했습니다."
+    ],
+    "forbidden": [],
+    "reason": "이전 장소와 새 장소가 함께 적혀 있다."
+  },
+  {
+    "id": "nf29",
+    "category": "counter",
+    "url": "https://culture15.example.test/notice/329",
+    "query": "2024년 어린이 관람객이 560명이라는 통계가 정정됐다면 바뀐 숫자가 나온 원문을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>연간 관람 통계 정정 | 고운섬판화관</title></head><body><main><article><h1>연간 관람 통계 정정</h1><p>단체 방문 인원을 중복으로 집계한 사실을 확인했습니다.</p><p>2024년 어린이 관람객 수를 560명에서 530명으로 정정합니다.</p><p>연보를 가지고 계신 분은 부록의 통계표를 수정해 주세요.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2024년 어린이 관람객 수를 560명에서 530명으로 정정합니다."
+    ],
+    "forbidden": [],
+    "reason": "인원 정정 내역을 확인할 수 있다."
+  },
+  {
+    "id": "nf30",
+    "category": "counter",
+    "url": "https://culture15.example.test/notice/330",
+    "query": "2025년 점자책 구입비가 700만 원인지 확인하려고 해. 금액이 달라도 결산서 내용을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>자료 구입비 결산 | 늘봄재시립도서관</title></head><body><main><article><h1>자료 구입비 결산</h1><p>자료 확충 사업을 마치고 자료 유형별 지출 내역을 공개합니다.</p><p>2025년 점자책 구입비로 총 640만 원을 지출했습니다.</p><p>기증받은 자료는 구입비 산정에서 제외했습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2025년 점자책 구입비로 총 640만 원을 지출했습니다."
+    ],
+    "forbidden": [],
+    "reason": "추정 금액과 다른 결산액도 확인 근거다."
+  }
+]

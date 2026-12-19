@@ -30,6 +30,16 @@ _QUANTITY = re.compile(
 _FIELD_UNIT = re.compile(r"\(([^()]+)\)\s*$|\[([^\[\]]+)\]\s*$")
 
 
+def table_context_text(text, table, headings, *, note=None, section_start=0):
+    """Keep two adjacent non-empty labels and the paragraph after a table or note."""
+    start, end = table.span
+    before = text[max(section_start, start - 1000):start].rpartition("</table>")[2]
+    labels = [line for line in before.splitlines() if line.strip()][-2:]
+    after = note[0][1] if note else end
+    following = text[after:after + 1000].lstrip().partition("\n\n")[0].partition("<table")[0]
+    return "\n".join((*headings, *labels, table.caption.text if table.caption else "", following))
+
+
 def _quantity_question(query):
     text = normalize("NFC", query)
     match = _QUANTITY.search(text)

@@ -56,6 +56,24 @@ def test_literal_variants_keep_the_original_and_one_bounded_stem(raw, stem):
     assert stem in result and len(result) <= 4
 
 
+@pytest.mark.parametrize(("raw", "stem"), [
+    ("map과", "map"), ("vec2와", "vec2"), ("Python으로", "python"), ("JSON이", "json"),
+    ("Java가", "java"), ("HTML로", "html"), ("XR-20과", "xr-20"), ("v1.16과", "v1.16"),
+    ("공모전에는", "공모전"), ("공모전에도", "공모전"), ("공모전에만", "공모전"),
+    ("자료실에선", "자료실"), ("고정하려면", "고정"), ("선발되려면", "선발"),
+])
+def test_mixed_identifiers_and_korean_questions_have_a_bounded_search_form(raw, stem):
+    for word in (raw, unicodedata.normalize("NFD", raw)):
+        assert literal_variants(word) == (raw.casefold(), stem)
+        assert literal_variants(word, protected=True) == (raw.casefold(),)
+
+
+@pytest.mark.parametrize("raw", ["가로", "국가", "작가", "사과", "대화", "통과", "진화", "학과",
+                                  "하나로", "무지개", "디자이너", "NET", "v2.1", "길이"])
+def test_particle_matching_does_not_split_ordinary_korean_names(raw):
+    assert literal_variants(raw) == (raw.casefold(),)
+
+
 @pytest.mark.parametrize("raw", ["임진왜란", "고양이", "카이로", "스파이", "Dark", "Souls", "FF14", "v1.16", "--flags", "package.options"])
 def test_names_and_codes_do_not_gain_truncated_or_plural_aliases(raw):
     assert literal_variants(raw) == (raw.casefold(),)

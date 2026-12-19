@@ -43,6 +43,17 @@ def _pattern(compact):
         pattern = r"(?<![a-z0-9_.-])" + pattern + r"(?![a-z0-9_]|[.,]\d)"
     elif compact[-1].isdigit():
         pattern += r"(?!\d|[.,]\d)"
+    # Only extend spacing to NBSP and ideographic space for whole Korean
+    # compounds. Keep at least two characters on either side and don't
+    # split Latin runs or relax existing digit and identifier rules.
+    if re.fullmatch(r"[가-힣]{4,}|[a-z]{2,}[가-힣]{2,}", compact):
+        if compact[0].isascii():
+            spaced = pieces[0] + r"[\u00a0\u3000]" + "".join(pieces[1:])
+        else:
+            blocks = [compact[:2], *compact[2:-2], compact[-2:]]
+            spaced = r"[\u00a0\u3000]?".join(blocks)
+        end = r"(?=(?:은|는|이|가|을|를|의|에|에서|와|과)?(?![\w/-]|\.\w))"
+        pattern = rf"(?:{pattern}|(?<![\w./:-]){spaced}{end})"
     return pattern
 
 

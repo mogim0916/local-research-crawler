@@ -50,12 +50,44 @@
 
 `search_web.attempts`와 `research_web.discovery.attempts`의 `candidate_counts`는 확인한 행·상대주소·기타 무효·도메인 제외·중복을 구분합니다. `examined=0`인 정상 빈 결과와 `invalid_response`, `ambiguous_empty_or_error`를 구분하세요. 집계할 수 없는 응답에는 집계가 없습니다. 주소를 임의로 복원하지 마세요. 독립적으로 아는 공개 주소가 있으면 그 페이지나 사이트에서 한 번 확인하세요. [열람과 보류 기준](PUBLIC_READING.md)을 참고하세요.
 
+## 한국어 자료 찾기
+
+한글이 들어 있는 질문은 평소처럼 입력하세요. 영어 이름·코드만 넣고 한국어 자료를 찾을 때는 `language="ko"`를 지정합니다. 기본 Lite 검색은 별도 가입이나 키 없이 사용할 수 있습니다. 외부 검색 서비스에 검색어를 보내므로 공개해도 되는 말만 입력하세요. [웹 앱 사용법](WEB_APP.md#웹-탐구에서-읽기-횟수와-구간-선택)과 [공개 표본 결과](benchmarks/KOREAN_SEARCH.md)도 참고하세요.
+
+```powershell
+python -m local_crawler web "GitHub Pages" --language ko --limit 5
+python -m local_crawler research-web "국립국어원에서 설명하는 며칠의 표기" --domains korean.go.kr --max-pages 2 --no-archive
+```
+
+첫 명령은 후보만 찾습니다. 둘째 명령은 지정한 사이트와 하위 도메인에서 최대 두 페이지를 읽고 새 보관 기록을 남기지 않습니다. 설치된 실행 파일을 쓸 때는 `python -m local_crawler`를 `local-crawler`로 바꾸면 됩니다. 실행 폴더의 설정을 먼저 확인하세요. 키가 있다면 아래의 선택형 서비스가 작동할 수 있습니다.
+
+- MCP·REST의 `search_web`와 `research_web`에서 모두 `language`를 생략하거나 `ko`, `ko-KR`처럼 지정할 수 있습니다. 일반 웹 검색은 원래 질문과 실제 검색어의 한글을 살핍니다. 따옴표 안의 한글 예시나 `site:` 뒤의 한글 도메인만으로는 자동 선택하지 않습니다. 다른 언어를 지정하면 한국어 우선 설정을 끕니다. 질문 번역이나 결과 언어 필터는 적용하지 않습니다.
+- 한국어로 `government` 또는 `university`를 선택하면 기존 검색 대상에 각각 `go.kr`, `ac.kr`을 더합니다. [한국인터넷정보센터의 도메인 구분](https://www.krnic.or.kr/jsp/resources/domainInfo/krDomainInfo.jsp)을 참고한 검색어 단서입니다. 특정 기관 안에서만 찾으려면 `domains`를 직접 지정하세요. 이때는 분야별 기본 도메인을 대체하고, 검색 결과의 주소도 다시 걸러 냅니다.
+- 일반 한국어 검색에서 같은 호스트가 앞자리를 채우면 DDGS가 돌려준 다른 사이트를 먼저 보여 줄 수 있습니다. `provider_local_rank`가 원래 순위입니다. `research_web`은 같은 제목과 경로의 모바일·PC 후보가 겹치면 관련 있는 다른 사이트를 먼저 읽을 수 있습니다. 미룬 주소도 후보로 남습니다. 같은 본문이라는 판정은 하지 않습니다.
+- `search_web`의 `attempts`, `research_web`의 `discovery.attempts`에서 시도별 `request_dispatched`, `outcome`, `provider_metadata`를 함께 보세요. 한국어 DDGS 설정은 `backend="korean_ordered"`, `configured_region="kr-ko"`, `configured_backend="yahoo,startpage,wikipedia"`로 기록합니다. 여러 엔진이 작동할 수 있고 지역 설정을 반영하지 않는 엔진도 있습니다. 이미 연결한 SearXNG에는 [검색 API](https://docs.searxng.org/dev/search_api.html)의 `language=ko`를 보내고 `configured_language="ko"`를 기록합니다.
+- `yahoo_temporary_error`는 서비스의 일시 오류 안내를 확인한 경우입니다. `yahoo_section_candidates`는 같은 응답에서 추가 형식을 읽어 얻은 필터 전 개수이고, `host_diversified`는 실제로 호스트 순서를 바꾼 경우에 기록합니다. 후보 수나 언어 설정만으로 본문이 질문에 답하는지는 알 수 없습니다.
+
+### 기관을 지목한 질문
+
+기관 이름과 확인할 대상을 함께 적으세요. 예를 들어 `국립중앙박물관 수요일 야간 개장 관람시간`처럼 물으면, 전체 웹 후보 안에서 기관과 주제가 함께 드러나는 자료를 앞에서 검토합니다. 검색 시도에 `provider_metadata.named_source_reordered=true`가 있으면 이 기준으로 순서가 바뀌었다는 뜻입니다. 특정 사이트만 허용하려면 `domains`를 명시하세요.
+
+- `candidates`에서 읽기 시도 여부를, `pages`와 `failed_urls`에서 취득 여부를 확인하세요. 사이트 이름이나 주소만으로 발행 기관과 본문 내용을 확정하지 않습니다.
+- 작품과 작가를 함께 물었는데 읽은 소장품의 제목이 분명히 다르면 `record_title_mismatch`로 구간을 보류합니다. 다른 URL에서 `content_sha256`이 같은 구간을 얻었다면 독립적인 두 출처로 세지 마세요.
+- 표를 읽은 경우 `table_evidence.context`에서 행·열 이름, 단위와 주석도 확인하세요. 연혁 한 행에 여러 날짜가 나오면 해당 사건을 명시한 문장과 날짜를 함께 대조하세요. `weak` 표시는 추가 확인이 필요하다는 뜻입니다.
+- 첫 자료가 불충분하면 `intent_diagnostics.caller_handoff.action_hint`가 같은 사이트의 다른 표를 한 번 읽도록 제안할 수 있습니다. 실제 호출 전까지 그 후보는 미열람 상태입니다. [실제 검색과 읽기 결과](benchmarks/KOREAN_SOURCE_READING.md)에서 첫 호출과 별도 확인의 차이를 볼 수 있습니다.
+
+### 한국어 원문을 그대로 인용할 때
+
+하나의 사실을 지정해 인용을 요청하면 원문의 명시적인 충돌을 검사합니다. 작품의 창작자·역할과 제목, 행사의 요일·시각·장소, 표의 연도·항목·단위·수치와 확정 상태를 함께 봅니다. 분명한 충돌은 `rejected_pages`의 사유와 `intent_diagnostics.caller_handoff.reasons`에서 확인할 수 있습니다. 예컨대 `table_value_mismatch`는 지목한 행에 다른 수치가 있다는 뜻입니다. 이때도 읽은 페이지의 정보는 남습니다.
+
+자연스러운 표현이 조금 바뀌어도 반대 내용이 `weak` 구간에 남을 수 있습니다. `status=ok`만으로 인용하지 마세요. `caller_handoff.evidence_counts`에 약한 구간만 있으면 원문에서 해당 인물이 실제로 맡은 역할, 행사 시각, 수치의 행과 단위를 직접 확인하세요. 게시판의 질문과 답변도 작성자를 구별해야 합니다. 확인하기 어려우면 무엇이 부족한지 밝히세요. [처음 보는 문항에서의 결과](benchmarks/CRAWLER_RELIABILITY.md)를 함께 참고하세요.
+
 ## 공급자와 데이터 전송
 
 | 경로 | 활성 조건과 전송 범위 |
 | --- | --- |
-| DDGS | Lite의 일반 웹 발견에서 기본 `on`입니다. 후보를 찾기 위해 DDGS가 선택하는 검색 엔진에 유효 검색어를 보냅니다. |
-| SearXNG | 운영자가 지정한 `SEARXNG_URL`의 `/search`로 유효 검색어와 검색 옵션을 보냅니다. 설정한 경우 Full에서 먼저 사용하고 Lite에서 보조 경로로 사용할 수 있습니다. |
+| DDGS | Lite의 일반 웹 발견에서 기본 `on`입니다. 후보를 찾기 위해 DDGS가 선택하는 검색 엔진에 유효 검색어를 보내며, 한국어 우선일 때 지역 힌트와 엔진 목록을 지정합니다. |
+| SearXNG | 운영자가 지정한 `SEARXNG_URL`의 `/search`로 유효 검색어와 검색 옵션을 보냅니다. 한국어 우선이면 언어 힌트를 포함합니다. 설정한 경우 Full에서 먼저 사용하고 Lite에서 보조 경로로 사용할 수 있습니다. |
 | OpenAI Responses 웹 검색 | `CRAWLER_OPENAI_WEB_SEARCH=on`과 기존 `OPENAI_API_KEY`가 있어야 사용할 수 있습니다. 고정된 `https://api.openai.com/v1/responses`에 유효 검색어와 선택적 긍정 맥락·언어를 보냅니다. 로컬 파일·보관함·수집한 원문은 이 호출의 전송 범위에서 제외합니다. 구조화된 검색 출처와 URL 인용을 정규화된 주소로 합치고 인용에 등장한 후보를 먼저 둡니다. `provider_return_order`와 `provider_citation_order`는 각각 원래 URL을 중복 제거한 목록(검색 출처 다음에 새 인용 URL을 추가)과 구조화된 인용 목록에서의 위치입니다. 최종 후보 순위는 달라질 수 있습니다. 모델이 생성한 답변 문장은 근거에 포함하지 않습니다. |
 | OpenAI Decisions 의미 재순위 | `research_web`에서 `CRAWLER_DECISIONS_API=auto`(기본값) 또는 `on`과 키가 있으면 사용할 수 있습니다. 설정된 `CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`로 질의와 의도 단서, 후보 제목·URL·스니펫, 크기를 제한한 원문 미리보기와 구간 발췌를 단계별로 보낼 수 있습니다. `decision_api`에서 실제 사용과 폴백을 확인합니다. |
 
