@@ -979,7 +979,7 @@ def year_table_evidence(query: str, body: str, *, tables=None, title="") -> Tabl
     from ._korean_table_grounding import quantity_evidence
 
     record = quantity_evidence(query, body, tables, title)
-    if has_table and not record.row_key and not record.conflict:
+    if has_table and not record.conflict:
         from ._korean_table_lookup import table_lookup
 
         return table_lookup(query, body, tables, record)

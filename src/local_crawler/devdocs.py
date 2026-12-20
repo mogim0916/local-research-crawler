@@ -1324,7 +1324,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
     from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
     from ._table_source import source_tables
     from .query_intent import (
-        _PROTECTED_TEX, _literal_parser, _must_match_term, _required_evidence,
+        _PROTECTED_TEX, _exclusions, _literal_parser, _must_match_term, _required_evidence,
     )
 
     tables = source_tables(markdown, _literal_parser(), _PROTECTED_TEX) if _HTML_TABLE.search(markdown) else ()
@@ -1653,6 +1653,10 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                             or focus.requires_note and not any(p["kind"] == "footnote" for p in context["context"])):
                         incomplete = True
                         unavailable = unavailable or hint
+                        continue
+                    if plan.exclude_terms and _exclusions("\n".join([
+                            labels, *(p["text"] for p in context["context"] if "text" in p)]), plan)[0]:
+                        incomplete = True
                         continue
                     evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
                     candidates.append(_TableSection(start, end, section.heading_path, view.positive,
@@ -3090,6 +3094,10 @@ class DevDocs:
             table_rows, table_ranges = (), ()
             if (page.get("content_kind") not in {"plain_text", "metadata_observation"}
                     and page.get("engine") != "pypdf" and (_HTML_TABLE.search(markdown) or pipe_tables)):
+                # An unresolved year/row intersection cannot be replaced by
+                # the whole grid or nearby prose scored on the table's terms.
+                if document_context[page["url"]].get("table_condition_unbound") == "matrix_scope":
+                    continue
                 ranges = selection_ranges(markdown)
                 table_record = document_context[page["url"]].get("table_record")
                 missing_note = not table_record and document_context[page["url"]].get("table_condition_unbound") == "footnote"

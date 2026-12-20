@@ -114,6 +114,16 @@ def needs_binding(table, terms, plan):
 
 def has_text_values(table):
     """Whether some data cell holds more than a bare number or a header label."""
+    # A plain data cell in the first column of a year matrix is a row
+    # label, just as it would be in an explicit TH. It cannot stand in
+    # for a missing value and release the full matrix as explanatory text.
+    if table.caption and table.rows and len(table.rows[0].cells) > 1:
+        head = table.rows[0].cells
+        if (all(re.fullmatch(r"(?:19|20)\d{2} *년도?", normalize("NFC", h.text)) for h in head[1:])
+                and all(len(row.cells) == len(head)
+                        and all(is_measurement(c.text) for c in row.cells[1:])
+                        for row in table.rows if not row.header)):
+            return False
     return any(
         not cell.header and cell.text.strip() and not _NUMBER.fullmatch(cell.text)
         for row in table.rows

@@ -10,11 +10,12 @@ from typing import NamedTuple
 from unicodedata import normalize
 
 from ._korean_table_grounding import (
-    _CAPTION_YEAR, _CONTEXT_CHANGE, _FIGURE, _PART_YEAR, _Reading, _ambiguous_label, _record_key,
+    _CAPTION_YEAR, _CHECK, _CONTEXT_CHANGE, _EMPHASIS, _FIGURE, _MARKS, _PART_YEAR, _REBUT,
+    _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _consume_label, _record_key,
     _record_note, _source_location, _unit,
 )
 from ._korean_table_layout import Measurement
-from ._korean_year_table import _NUMBER, TableEvidence
+from ._korean_year_table import _NUMBER, TableEvidence, _decimal
 from ._section_notes import (
     _pipe_source, adjacent_measurement_text, adjacent_note, ambiguous_table_context, pipe_caption,
     table_unit_span,
@@ -33,8 +34,24 @@ _PAIR = re.compile(
     rf"({_ROLE}) */ *({_ROLE}) *[:：] *({_PEOPLE}) */ *({_PEOPLE})"
 )
 _YEAR = re.compile(r"((?:19|20)[0-9]{2})(?: *년도?)?")
+_ADJACENT_YEARS = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}(?: *년도?)?\s*(?:\||</th>\s*<th\b[^>]{0,180}>)\s*(?:19|20)\d{2}(?!\d)", re.I,
+)
 _COUNT_SUFFIX = r"수량|건수|횟수|인원|권수|개수|장수|량|수"
-_METRIC = re.compile(rf"(.+?) +([가-힣]{{2,18}}?) *(?:{_COUNT_SUFFIX}) *\( *([가-힣A-Za-z%]{{1,12}}) *\)")
+_MATRIX_TITLE = re.compile(r"([\w ·-]{2,140}?) *\( *(?:단위 *[:：] *)?([가-힣A-Za-zµ°℃%²³/]{1,12}) *\)")
+_DIGITS = "영일이삼사오육칠팔구"
+_SPELLED_YEAR = re.compile(
+    rf"(?<!\w)(일?천구백|이천)(?:([{_DIGITS[2:]}]?)십)?([{_DIGITS[1:]}]?) *년(?=[도에의은을이\s,.?!]|$)"
+)
+_REQUEST_END = re.compile(
+    r"(?:찾아|알려|보여|뽑아|뽑자|붙여|제시|인용|옮겨|발췌|입증|뒷받침|지지|반박|반증|확인|검증|정리|필요)"
+    r"(?:해|해줘|하는|할|하다|합니다|하세요|주세요|줘|줘요|해줘요|해주세요|줄래요?)?"
+    r"|줘|주세요|줄래요?|주실래요?|부탁(?:해|합니다)|싶어(?:요)?|맞는지|맞나요?|사실인지|얼마(?:인가요?|인지)?"
+)
+_REQUEST_OBJECT = re.compile(
+    r"(?:이|그|해당|직접|정확한|그대로|정정|최종|원문|기록|내용|말|설명|진술|자료|데이터|표|값|수치|출처|부분|문장|구절|주장|근거|증거)"
+    r"(?:에서|으로|[은는이가의을를에로])?만?"
+)
 _ACTION_YEAR = re.compile(r"([가-힣]{2,12}) *연도")
 _ACTION_COUNT = re.compile(rf"([가-힣]{{2,12}}?) *(?:{_COUNT_SUFFIX}) *\( *([가-힣A-Za-z%]{{1,12}}) *\)")
 _NUMBER_CELL = re.compile(rf"({_NUMBER})([※†‡]?)")
@@ -73,6 +90,7 @@ class _Choice(NamedTuple):
     heading: tuple[int, int] | None = None
     guide: tuple[int, int] | None = None
     notes: tuple = ()
+    assertion: str | None = None
 
 
 class _NoteClaim(NamedTuple):
@@ -106,7 +124,7 @@ def _sources(body, tables):
     from .scrape_fields import _pipe_tables
 
     sources = list((_parsed_tables(body) if tables is None else tables) or ())
-    if "|" in body and body.count("|") <= 8192:
+    if "|" in body and body.count("|") <= 8192 and not re.search(r"\r(?!\n)", body):
         omitted = []
         for item in _pipe_tables(body.replace(r"\~", " ~"), omitted):
             span = item["start"], item["end"]
@@ -169,31 +187,107 @@ def _dated_actions(query, table, head, year):
                 yield row, _Choice(col, (0, date), field, year, unit, weak="scope")
 
 
-def _year_matrix(query, table, head, year):
-    if not table.caption or not all(_YEAR.fullmatch(name) for name in head[1:]):
-        return
+def _written_year(match):
+    """Only unambiguous Sino-Korean calendar years in the existing 1900–2099 range."""
+    base = 2000 if match[1] == "이천" else 1900
+    tens = _DIGITS.index(match[2] or "일") if match[2] is not None else 0
+    return f"{base + 10 * tens + _DIGITS.index(match[3] or '영')}년"
+
+
+def _matrix_subject(query, unit):
+    """Separate the lookup instruction and asserted value without modifying the query plan."""
+    from ._table_focus import _UNIT_NAMES
+
+    words = _MARKS.sub(" ", query).strip(" .?!。？！").split()
+    if words and _REQUEST_END.fullmatch(words[-1]):
+        while words and (_REQUEST_END.fullmatch(words[-1]) or _REQUEST_OBJECT.fullmatch(words[-1])):
+            words.pop()
+    subject = re.sub(_CAPTION_YEAR.pattern + r"(?:에는|[에의은을])?", " ", " ".join(words))
+    symbol = _UNIT_NAMES.get(unit, unit)
+    units = "|".join(map(re.escape, [symbol, *(n for n, s in _UNIT_NAMES.items() if s == symbol and n != s)]))
+    amount = re.compile(
+        rf"(?<![\w.+−-])({_NUMBER}|몇) *(?:{units})"
+        r"(?:이?다|입니다|(?:이었|였)(?:다|습니다)|이?라[는고]|인가요?|입니까|인지|이야|예요|이에요|으?로|[이는은을를나])?(?!\w)"
+    )
+    figures = list(amount.finditer(subject))
+    if len(figures) > 1:
+        return None
+    number = None
+    if figures:
+        m, = figures
+        number = None if m[1] == "몇" else m[1]
+        prefix = re.sub(r"(?<!\w)(?:값|수치)(?:은|는|이|가)? *$", "", subject[:m.start()])
+        subject = prefix + " " + subject[m.end():]
+    return _text(subject.strip(" .?!。？！")), number
+
+
+def _matrix_owner(subject, title, field):
+    """An axis-only question is possible. A named question needs its entire local subject."""
+    if not subject:
+        return True
+    # A verb can express the operation named by a quantity heading.
+    if field and re.search(rf"(?<!\w){re.escape(field)}(?:했|한|하|량)", subject):
+        subject = re.sub(rf"(?<!\w){re.escape(field)}(?:했[가-힣]{{0,6}}|한|하나요?|량[은는이가]?)", field, subject)
+        title = re.sub(rf"({re.escape(field)}) *(?:{_COUNT_SUFFIX})$", r"\1", title)
+    for word in sorted(title.split(), key=len, reverse=True):
+        if (subject := _consume_label(subject, word)) is None:
+            return False
+    # The object can repeat the product named by its producer.
+    product = re.sub(r"[을를의]$", "", subject)
+    return not subject or len(product) >= 2 and any(w.startswith(product) for w in title.split()[:-1])
+
+
+def _matrix_title(body, table):
+    if not table.caption or len(table.caption.text) > 180:
+        return None
+    title = _EMPHASIS.sub(r"\2", _text(table.caption.text))
+    unit = table_unit_span(body, table.span[0])
+    separate = _UNIT_LABEL.search(body[slice(*unit)]) if unit else None
+    metric = _MATRIX_TITLE.fullmatch(title)
+    if metric and not unit:
+        return metric.groups()
+    if separate and not metric and re.fullmatch(r"[\w ·-]{2,140}", title):
+        return title, separate[1]
+    if metric and separate and metric[2] == separate[1]:
+        return metric.groups()
+    return None
+
+
+def _year_matrix(query, body, table, head, year, metric):
     dates = [m[1] for name in head[1:] if (m := _YEAR.fullmatch(name))]
     if year not in dates or len(set(dates)) != len(dates):
         return
-    title = _text(table.caption.text)
-    metric = _METRIC.fullmatch(title)
-    if not metric or _ambiguous_label(title) or _PART_YEAR.search(title) or _CAUTION.search(title):
+    name, unit = metric
+    if _ambiguous_label(name) or _PART_YEAR.search(name) or _CAUTION.search(name):
         return
-    owner, field, unit = metric.groups()
-    if any(h.isdigit() for h in head[1:]) and not re.search(r"연간|연도별", owner):
+    if any(h.isdigit() for h in head[1:]) and not re.search(r"연간|연도별", name):
         return
-    owner = re.sub(r" +(?:연간|연도별)$", "", owner)
-    if not _requested_measure(query, owner, field, unit):
+    if not (request := _matrix_subject(query, unit)):
         return
+    subject, number = request
+    name = re.sub(r"(?<!\w)(?:연간|연도별) +", "", name)
+    field = re.sub(r"(?: +|(?<=[가-힣]{2}))(?:수량|건수|횟수|인원|권수|개수|장수|량)$", "", name).split()[-1]
+    before = table.span[0]
+    headings = list(_PLAIN_HEADING.finditer(body, max(0, before - 700), before))
+    heading = headings[-1] if headings and not body[headings[-1].end():before].strip() else None
     col = dates.index(year) + 1
     for row in table.rows[1:]:
         label = _text(row.cells[0].text)
-        if len(label) < 2 or not _named(query, label):
+        remaining = _consume_label(subject, label)
+        value = _text(row.cells[col].text)
+        unavailable = not number and _UNAVAILABLE.fullmatch(value)
+        if len(label) < 2 or remaining is None or not (unavailable or _NUMBER_CELL.fullmatch(value)):
             continue
-        if _NUMBER_CELL.fullmatch(_text(row.cells[col].text)):
-            # A natural-language action and an unusual count noun can
-            # locate a cell without establishing the whole proposition.
-            yield row, _Choice(col, (0,), field, year, unit, weak="scope")
+        scope = None
+        metric_only = len(name.split()) > 2 and _consume_label(remaining, " ".join(name.split()[-2:])) == ""
+        if not metric_only and not _matrix_owner(remaining, name, field):
+            if not heading or (remaining := _consume_label(remaining, _text(heading[1]))) is None:
+                continue
+            if not _matrix_owner(remaining, name, field):
+                continue
+            scope = heading.start(), heading.end() - int(heading[0].endswith("\r"))
+        weak = "scope" if number or "몇" in query or _REBUT.search(query) or unavailable or metric_only else None
+        yield row, _Choice(col, (0,), field, year, unit, weak=weak, heading=scope, assertion=number)
 
 
 def _identity(text):
@@ -364,6 +458,24 @@ def _compatible_units(text, expected):
     return True
 
 
+def _qualified_field(text, table, row, choice):
+    """Preserve a modifier between the last axis and the metric in a local annotation."""
+    from ._preserved_table import _axis_label
+
+    if not choice.year or len(choice.keys) != 1 or not table.caption:
+        return choice.field
+    label = _axis_label(_text(row.cells[choice.keys[0]].text)).search(text)
+    year = _CAPTION_YEAR.search(text)
+    if not (label and year):
+        return choice.field
+    tail = text[max(label.end(), year.end()):]
+    modifier, field, _ = tail.partition(choice.field)
+    if not field or not modifier.strip():
+        return choice.field
+    name = _text(modifier + field)
+    return name if name in _EMPHASIS.sub(r"\2", _text(table.caption.text)) else None
+
+
 def _evidence(query, body, sources, table, row, choice, prior):
     column = choice.column
     target = row.cells[column]
@@ -382,21 +494,47 @@ def _evidence(query, body, sources, table, row, choice, prior):
     marked = re.search(r"[※†‡]$", target.text)
     note_span, adjacent = None, choice.guide
     if marked:
-        claim = _NoteClaim(query, choice.year, _unit(choice.unit) if choice.unit else None)
+        subject = query + " " + _text(table.caption.text) if table.caption else query
+        claim = _NoteClaim(subject, choice.year, _unit(choice.unit) if choice.unit else None)
         grid = [[_text(c.text) for c in r.cells] for r in table.rows]
-        if (not note or not _compatible_units(body[slice(*note[0])], choice.unit)
-                or not _record_note(claim, grid, reading, body[slice(*note[0])])):
+        text = _text(body[slice(*note[0])]) if note else ""
+        field = _qualified_field(text, table, row, choice)
+        if (not note or not field or not _compatible_units(text, choice.unit)
+                or not _record_note(claim, grid, reading._replace(field=field), text)):
             return TableEvidence(unresolved="footnote")
         note_span = note[0]
     elif following := adjacent_measurement_text(body, table.span[1]):
         span, complete = following
         text = _text(body[slice(*span)])
-        if _CONTEXT_CHANGE.search(text) or note:
-            if (complete and not adjacent and _compatible_units(text, choice.unit)
+        alternative = (choice.year and choice.year in _CAPTION_YEAR.findall(text)
+                       and re.search(rf"{_NUMBER} *{re.escape(choice.unit)}", text))
+        if _CONTEXT_CHANGE.search(text) or note or alternative:
+            if (complete and not adjacent and _qualified_field(text, table, row, choice)
+                    and _compatible_units(text, choice.unit)
                     and _same_measure(query, text, table, row, choice)):
                 adjacent = span
             elif note or choice.field in text and not choice.value:
                 return TableEvidence(unresolved="context")
+    if choice.assertion and not (_CHECK.search(query) or re.search(r"(?:인가요?|입니까)[?？.]?$", query)):
+        # A claimed answer cannot select a row, and a corrected source
+        # number must not be presented as support for its older value.
+        observed = _NUMBER_CELL.fullmatch(_text(target.text))[1]
+        qualifier = adjacent or note_span
+        if qualifier and _CONTEXT_CHANGE.search(text := _text(body[slice(*qualifier)])):
+            replacements = re.findall(rf"(?<![\w.,])({_NUMBER}) *{re.escape(choice.unit)}", text)
+            if len(replacements) != 1:
+                return TableEvidence(unresolved="matrix_scope")
+            observed, = replacements
+        # A request to read the table using a nominal search value may
+        # return the actual countervalue as a weak lead. It never licenses
+        # a stale number, an explicit assertion, or the other cells.
+        table_search = (not qualifier and re.search(r"(?<!\w)표(?:를|가|에서)(?!\w)", query)
+                        and not any(m["unit"] != "년" for m in _FIGURE.finditer(query))
+                        and not re.search(r"확정|최종|만(?!\w)|입증|지지", query))
+        if not table_search and (_decimal(choice.assertion) == _decimal(observed)) == bool(_REBUT.search(query)):
+            return TableEvidence(unresolved="matrix_scope")
+    if choice.year and re.search(r"(?<!\w)(?:최종|정정)(?!\w)", query) and not (note_span or adjacent):
+        return TableEvidence(unresolved="matrix_scope")
     plain = [t.span for t in sources]
     location = _source_location(body, table, row, reading, plain, note=note_span, adjacent=adjacent)
     location["lookup_columns"] = [column, *choice.keys]
@@ -424,7 +562,7 @@ def _evidence(query, body, sources, table, row, choice, prior):
 
 
 def table_lookup(query, body, tables, prior):
-    query = _text(query)
+    query = _SPELLED_YEAR.sub(_written_year, _text(query))
     if len(body) > 64_000 or _MULTI.search(query):
         return prior
     years = _CAPTION_YEAR.findall(query)
@@ -436,25 +574,37 @@ def table_lookup(query, body, tables, prior):
         kind = "summary"
     elif (course or "학점" in query) and re.search(r"몇|무엇|뭐|알려|어떻", query):
         kind = "course"
-    elif len(years) == 1 and ("몇" in query or re.search(r"\d+ *[가-힣]{1,10}(?:이?라|을|를|이|인)", query)):
+    elif len(years) == 1:
         kind = "annual"
     else:
         return prior
+    if prior.row_key and (kind != "annual" or not _ADJACENT_YEARS.search(body)):
+        return prior
     sources = _sources(body, tables)
-    relevant = False
+    relevant = matrix = False
     found = []
     for table in sources:
         if not (head := _shape(table)):
+            # A malformed year header cannot transfer its score to an
+            # introduction. This signal alone never creates a reading.
+            if kind == "annual" and not table.quoted and _ADJACENT_YEARS.search(body, *table.span):
+                relevant = True
             continue
         if kind == "annual":
             actions = sum(bool(_ACTION_YEAR.fullmatch(h)) for h in head) >= 2
-            if not actions and not any(_YEAR.fullmatch(h) for h in head):
+            metric = None
+            if (len(head) >= 3 and not actions and all(_YEAR.fullmatch(h) for h in head[1:])
+                    and any(_named(query, _text(r.cells[0].text)) for r in table.rows[1:])):
+                metric = _matrix_title(body, table)
+                relevant = True
+            if not metric and (not actions or prior.row_key):
                 continue
+            matrix |= bool(metric)
             relevant = True
             if _PART_YEAR.search(query) or re.search(r"아닌|말고|대신|제외", query):
                 continue
-            reader = _dated_actions if actions else _year_matrix
-            matches = reader(query, table, head, years[0])
+            matches = (_year_matrix(query, body, table, head, years[0], metric) if metric
+                       else _dated_actions(query, table, head, years[0]))
         elif kind == "course":
             if not any(_COURSE_ID.fullmatch(h) for h in head):
                 continue
@@ -472,10 +622,25 @@ def table_lookup(query, body, tables, prior):
             matches = _session_rows(query, body, table, head, roles[0]) if len(roles) == 1 else ()
         for row, choice in matches:
             if found:
-                return TableEvidence(unresolved="multiple")
+                return TableEvidence(unresolved="matrix_scope" if matrix else "multiple")
             found.append((table, row, choice))
     if not found:
+        if matrix:
+            from .query_intent import _mask_ranges
+
+            # Independent prose may state another subject's measurement.
+            # It must survive as a lead without borrowing a table value.
+            outside = _mask_ranges(body, [t.span for t in sources])
+            if any(years[0] in line and re.search(r"\d", _CAPTION_YEAR.sub("", line))
+                   for line in outside.splitlines() if not line.lstrip().startswith("#")):
+                return TableEvidence(unresolved="scope")
+            return TableEvidence(unresolved="matrix_scope")
+        if prior.row_key:
+            return prior
         if relevant or sources and kind == "session" and re.search(r"모집|정원|신청 *인원", body):
             return TableEvidence(unresolved=prior.unresolved or "scope")
         return prior
-    return _evidence(query, body, sources, *found[0], prior)
+    evidence = _evidence(query, body, sources, *found[0], prior)
+    if matrix and not evidence.row_key:
+        return TableEvidence(unresolved="matrix_scope")
+    return evidence
