@@ -4,18 +4,19 @@ Runs strictly offline by default using NetworkGuard against local synthetic
 fixtures and isolated temporary SQLite archives. When ``--decisions-api`` is
 passed, allows ONLY ``api.openai.com`` (plus configured proxy host if set)
 through NetworkGuard while blocking all web hosts. The estimated cost ceiling
-stops new cases after a completed case reaches it. In-flight work may overshoot
-and failed requests can have unknown charges. Check execution.complete first.
+stops new cases when a request reaches it or has unknown usage. In-flight
+cases can overshoot. Check execution.complete before interpreting counts.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 from collections import Counter, defaultdict
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 import contextvars
 import copy
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 from html import escape as html_escape
 import json
@@ -27,13 +28,16 @@ import socket
 import sqlite3
 import sys
 import tempfile
+from unittest.mock import patch
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 if __package__:
+    from . import _intent_scale_archive as archives
     from . import _intent_scale_audit as audit
 else:  # Also support importlib loading this script by absolute path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
+        import _intent_scale_archive as archives
         import _intent_scale_audit as audit
     finally:
         sys.path.pop(0)
@@ -138,7 +142,7 @@ def _configured_proxy_hosts() -> set[str]:
 class NetworkGuard:
     def __init__(self, *, allowed_hosts: set[str] | None = None) -> None:
         self.attempts: list[dict] = []
-        self._originals: list[tuple[object, str, object]] = []
+        self._patches = ExitStack()
         self._allowed_hosts = {h.lower() for h in (allowed_hosts or set()) if h}
         self._allowed_ips: set[str] = set()
         if self._allowed_hosts & {"127.0.0.1", "localhost"}:
@@ -195,19 +199,19 @@ class NetworkGuard:
                 return orig_connect_ex(sock, address)
             record_denied("socket.connect_ex", address)
 
-        for owner, name, replacement in (
-            (socket, "create_connection", guarded_create_connection),
-            (socket, "getaddrinfo", guarded_getaddrinfo),
-            (socket.socket, "connect", guarded_connect),
-            (socket.socket, "connect_ex", guarded_connect_ex),
-        ):
-            self._originals.append((owner, name, getattr(owner, name)))
-            setattr(owner, name, replacement)
+        with ExitStack() as stack:
+            for owner, name, replacement in (
+                (socket, "create_connection", guarded_create_connection),
+                (socket, "getaddrinfo", guarded_getaddrinfo),
+                (socket.socket, "connect", guarded_connect),
+                (socket.socket, "connect_ex", guarded_connect_ex),
+            ):
+                stack.enter_context(patch.object(owner, name, replacement))
+            self._patches = stack.pop_all()
         return self
 
     def __exit__(self, *_args) -> None:
-        for owner, name, original in reversed(self._originals):
-            setattr(owner, name, original)
+        self._patches.close()
 
 
 def build_html_fixture(candidate: dict) -> str:
@@ -445,11 +449,24 @@ async def evaluate_case(
             if observer is not None:
                 observer.attach(service.decision_reranker)
             result = await service.research_web(query_spec["query"], **kwargs)
-            with closing(sqlite3.connect(service.settings.db_path)) as conn:
-                archive_versions = {
-                    url: (sha256_text(markdown), json.loads(payload)["devdocs"]["raw_sha256"])
-                    for url, markdown, payload in conn.execute("SELECT url, markdown, payload FROM archive_pages")
-                }
+
+            def score_open_archive():
+                with closing(sqlite3.connect(service.settings.db_path)) as conn:
+                    archive_versions = archives.versions(conn)
+                return score_response(
+                    query_spec, condition, call_args, result, captures, fetcher, archive_versions,
+                    case_dir=folder if keep_case_dirs is not None else None, emit_sections=emit_sections,
+                    service=service,
+                )
+
+            # Synchronous hint reads must not run down a different model
+            # request's deadline. Keep the disposable database alive until done.
+            worker = asyncio.create_task(asyncio.to_thread(score_open_archive))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
         finally:
             MOCK_PROVIDERS.reset(prov_token)
             CAPTURES.reset(token)
@@ -459,15 +476,9 @@ async def evaluate_case(
                     "id": query_spec["id"], "condition": condition, "pages": captures,
                 })
 
-    return score_response(
-        query_spec, condition, call_args, result, captures, fetcher, archive_versions,
-        case_dir=folder if keep_case_dirs is not None else None, emit_sections=emit_sections,
-    )
-
 
 def score_response(query_spec, condition, call_args, result, captures, fetcher, archive_versions,
-                   *, case_dir=None, emit_sections=False):
-    from local_crawler.decision_rerank import HARD_REJECT_REASONS
+                   *, case_dir=None, emit_sections=False, service=None):
     from local_crawler.network import normalize_url
 
     candidates = query_spec["candidates"]
@@ -479,15 +490,12 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
         candidates, condition, call_args, captures, sections, excerpts, pages, archived_urls,
         raw_hashes=fetcher.raw_hashes, archive_versions=archive_versions,
     )
+    checks = archives.check_links(service, result, captures) if service is not None else {}
+    archive = archives.inspect(service, result, captures, docs, checks)
+    errors["archive_truthfulness_errors"] += archive["additional_false_claims"] + archive["cursor_errors"]
     problems = audit.check_response(query_spec["query"], call_args, result, docs, fetcher.calls)
-    expected_stages = []
-    if result["intent_diagnostics"]["query_plan"]["clarity"] != "ambiguous_bare" and len(candidates) >= 2:
-        expected_stages.append("stage1_candidates")
-    if any(p["evidence_kind"] != "metadata_observation"
-           and p["intent_alignment"]["reason"] not in HARD_REJECT_REASONS for p in pages):
-        expected_stages.append("stage2_documents")
-    if sections:
-        expected_stages.append("stage3_sections")
+    if archive["cursor_errors"]:
+        problems.append("archive_cursor")
     legacy_exact = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "legacy_exact"))
     normalized = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "normalized"))
 
@@ -506,11 +514,12 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
         "call_args": call_args,
         "input_sha256": audit.fingerprint([query_spec, condition, call_args]),
         "documents": docs,
+        "archive_integrity": dict(archive),
         "problems": problems,
         "failed_urls": result.get("failed_urls", []),
         "limits_reached": result["limits"]["limits_reached"],
         "no_relevant_labels": normalized["relevant_total"] == 0,
-        "expected_stages": expected_stages,
+        "expected_stages": [],
         "status": result.get("status"),
         "metrics": normalized,
         "legacy_exact": legacy_exact,
@@ -682,36 +691,11 @@ def _case_problems(query, expected, case):
 
 
 def _attach_questions(case, usage):
-    by_url = defaultdict(list)
-    for stage in usage["stages"]:
-        for question in stage["questions"]:
-            by_url[question["url"]].append(question)
-    for doc in case["documents"]:
-        asked = by_url[doc["normalized_url"]]
-        doc["model_questions"] = {q["name"]: q["state"] for q in asked}
-        delivered = doc.get("decision", {})
-        # A missing answer and an answer dropped during projection are different.
-        # A zero-probability section can be intentionally absent from the result.
-        requested = {q["name"].rsplit("_", 1)[0]: q["state"] for q in asked}
-        if requested.get("cand") == "received" and "candidate_score" not in doc:
-            usage["problems"].append("missing_candidate_score")
-        pair = [requested.get(k) for k in ("doc_choice", "doc_score")]
-        if pair == ["received", "received"]:
-            if not {"choice", "score"} <= delivered.keys():
-                usage["problems"].append("missing_document_decision")
-            if requested.get("doc_stance") == "received" and "claim_stance" not in delivered:
-                usage["problems"].append("missing_claim_stance")
-            if any(q["state"] == "received" for q in by_url[None]) and "request_direction" not in delivered:
-                usage["problems"].append("missing_request_direction")
-        if delivered and pair != ["received", "received"]:
-            usage["problems"].append("unexpected_document_decision")
-        if "claim_stance" in delivered and requested.get("doc_stance") != "received":
-            usage["problems"].append("unexpected_claim_stance")
-        if "request_direction" in delivered and not any(q["state"] == "received" for q in by_url[None]):
-            usage["problems"].append("unexpected_request_direction")
+    audit.decisions.check_projections(case["documents"], usage)
     usage["problems"] = list(dict.fromkeys(usage["problems"]))
     if usage["problems"] and usage["mode"] == "model":
         usage["mode"] = "api_error"
+    case["expected_stages"] = usage["expected_stages"]
     case["decision_observations"] = {k: v for k, v in usage.items() if k != "trace"}
 
 
@@ -755,6 +739,7 @@ def _execution(plan, cases, errors, declared, selected):
 
 def _decision_summary(plan, model, concurrency, max_cost, tripped):
     usage = [p["api"] for p in plan if "api" in p]
+    stages = [s for entry in usage for s in entry["stages"]]
     traces = [u["trace"] for u in usage]
     latencies = sorted(t["latency_ms"] for t in traces if t["calls"])
     reasons = Counter(reason for t in traces for reason in t["fallback_reasons"])
@@ -770,6 +755,14 @@ def _decision_summary(plan, model, concurrency, max_cost, tripped):
         "total_input_tokens": sum(t["input_tokens"] for t in traces),
         "total_cached_tokens": sum(t["cached_tokens"] for t in traces),
         "estimated_cost_usd": round(sum(t["estimated_cost_usd"] for t in traces), 6),
+        "known_estimated_cost_usd": round(sum(u["known_estimated_cost_usd"] for u in usage), 8),
+        "fully_metered_dispatches": sum(s["attempts"] and not s["usage_issue"] for s in stages),
+        "failed_with_known_usage": sum(not s["response"] and s["input_tokens"] > 0 for s in stages),
+        "planned_questions": sum(len(q) for u in usage for q in u["planned_questions"].values()),
+        "sent_questions": sum(s["sent_questions"] for s in stages),
+        "usage_issue_counts": dict(Counter(reason for u in usage for reason in u["usage_issues"].values())),
+        "answer_issue_counts": dict(sum((Counter(counts) for u in usage
+                                          for counts in u["answer_issues"].values()), Counter())),
         "p50_latency_ms": _percentile(latencies, 0.50),
         "p95_latency_ms": _percentile(latencies, 0.95),
         "refusals": sum(t["refusals"] for t in traces),
@@ -786,16 +779,35 @@ def _decision_summary(plan, model, concurrency, max_cost, tripped):
         "by_question": {key: dict(by_question[key]) for key in (
             "cand", "doc_choice", "doc_score", "req_dir", "doc_stance", "sec",
         )},
-        "estimated_cost_incomplete": any(
-            u["failed_dispatches"] or "cost_unknown" in u["problems"] or "invalid_trace" in u["problems"]
-            for u in usage
-        ),
+        "estimated_cost_incomplete": any(u["estimated_cost_incomplete"] for u in usage),
         "questions": dict(sum((Counter(u["question_counts"]) for u in usage), Counter())),
         "case_outcomes": dict(Counter(u["mode"] for u in usage)),
         "problems": dict(Counter(p for u in usage for p in u["problems"])),
     }
 
 
+def _exclusive_run(function):
+    """The socket and provider guards are process-wide, even across import aliases."""
+    @wraps(function)
+    async def guarded(**kwargs):
+        # Claim the shared namespace in one operation, before changing sys.path
+        # or touching credentials. Concurrency inside this one run is unaffected.
+        token = object()
+        key = "_local_crawler_intent_scale_session"
+        if vars(socket).setdefault(key, token) is not token:
+            raise RuntimeError("Another scale evaluation is active in this process")
+        with ExitStack() as stack:
+            stack.callback(delattr, socket, key)
+            src = str((kwargs.get("src_dir") or ROOT / "src").resolve())
+            if src not in sys.path:
+                sys.path.insert(0, src)
+                stack.callback(sys.path.remove, src)
+            return await function(**kwargs)
+
+    return guarded
+
+
+@_exclusive_run
 async def run_evaluation(
     *,
     spec_path: Path = DEFAULT_SPEC,
@@ -814,15 +826,6 @@ async def run_evaluation(
         raise ValueError("concurrency must be between 1 and 8.")
     if not audit.number(max_cost_usd) or max_cost_usd <= 0:
         raise ValueError("max_cost_usd must be positive.")
-
-    if src_dir is not None:
-        resolved_src = str(src_dir.resolve())
-        if resolved_src not in sys.path:
-            sys.path.insert(0, resolved_src)
-    else:
-        default_src = str((ROOT / "src").resolve())
-        if default_src not in sys.path:
-            sys.path.insert(0, default_src)
 
     import local_crawler
     from local_crawler.devdocs import DevDocs
@@ -876,9 +879,6 @@ async def run_evaluation(
     from local_crawler.primary_sources import LibraryOfCongress
 
     original_page = DevDocs._page
-    original_met = MetCollection.search
-    original_loc = LibraryOfCongress.search
-    original_ia = InternetArchive.search
 
     async def observed_page(instance, *values, **options):
         result = await original_page(instance, *values, **options)
@@ -916,8 +916,16 @@ async def run_evaluation(
     interrupted = False
     sem = asyncio.Semaphore(concurrency if decisions_api else 1)
 
+    def record_charge(cost, issue):
+        nonlocal total_cost_usd, cost_breaker_tripped, cost_unknown
+        # Close admission as soon as this request settles. Another in-flight
+        # case can otherwise finish and admit its successor before this one ends.
+        total_cost_usd = round(total_cost_usd + cost, 8)
+        cost_breaker_tripped |= total_cost_usd >= max_cost_usd
+        cost_unknown |= issue is not None
+
     async def run_one(idx, query, condition, call_args):
-        nonlocal total_cost_usd, cost_breaker_tripped, cost_unknown, interrupted
+        nonlocal interrupted, cost_unknown
         expected = plan[idx]
         async with sem:
             if interrupted:
@@ -927,6 +935,8 @@ async def run_evaluation(
                 return
             expected["outcome"] = "started"
             observer = audit.DecisionObserver() if decisions_api else None
+            if observer is not None:
+                observer.on_usage = record_charge
             case = {}
             try:
                 case = await evaluate_case(
@@ -941,14 +951,21 @@ async def run_evaluation(
                     raise ValueError("invalid case result")
                 if all(isinstance(case.get(k), str) for k in ("id", "condition")):
                     expected["received_as"] = [case["id"], case["condition"]]
-                expected["archive_link_unavailable"] = "archive_link_unavailable" in (case.get("warnings") or ())
+                expected["archive_link_unavailable"] = (
+                    "archive_link_unavailable" in (case.get("warnings") or ())
+                    or "archive_link_unavailable" in (case.get("archive_issues") or {}).values()
+                )
                 problems = _case_problems(query, expected, case)
                 if problems:
                     expected.update(outcome="invalid_result", problems=problems)
                 else:
                     json.dumps(case, allow_nan=False)
                     expected.update(outcome="received", problems=list(case["problems"]))
-                    if not decisions_api and case.get("decision_api"):
+                    if not decisions_api and (case.get("decision_api") or any(
+                        "candidate_score" in doc or "decision" in doc
+                        or any(s["decision_probability"] is not None for s in doc["section_decisions"])
+                        for doc in case["documents"]
+                    )):
                         expected["problems"].append("unexpected_api_usage")
             except (KeyboardInterrupt, asyncio.CancelledError):
                 # Close admission before the semaphore wakes another paid case.
@@ -961,11 +978,7 @@ async def run_evaluation(
                 if observer is not None:
                     usage = observer.assess(case, decisions_model)
                     expected["api"] = usage
-                    total_cost_usd = round(total_cost_usd + usage["trace"]["estimated_cost_usd"], 6)
-                    if total_cost_usd >= max_cost_usd:
-                        cost_breaker_tripped = True
-                    if "cost_unknown" in usage["problems"] or "invalid_trace" in usage["problems"]:
-                        cost_unknown = True
+                    cost_unknown |= usage["estimated_cost_incomplete"]
                     if expected["outcome"] == "received":
                         _attach_questions(case, usage)
                     expected.setdefault("problems", []).extend(usage["problems"])
@@ -976,27 +989,23 @@ async def run_evaluation(
                     expected["outcome"] = "invalid" if expected["problems"] else "ok"
                     ordered[idx] = case
 
-    DevDocs._page = observed_page
-    MetCollection.search = mocked_met
-    LibraryOfCongress.search = mocked_loc
-    InternetArchive.search = mocked_ia
-    try:
-        with NetworkGuard(allowed_hosts=allowed_hosts) as guard:
-            if not evaluation_errors:
-                tasks = [asyncio.create_task(run_one(i, *args)) for i, args in enumerate(tasks_spec)]
-                try:
-                    await asyncio.gather(*tasks)
-                except (KeyboardInterrupt, asyncio.CancelledError, Exception) as exc:
-                    evaluation_errors.append("interrupted" if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError))
-                                             else "runner_" + type(exc).__name__)
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-    finally:
-        DevDocs._page = original_page
-        MetCollection.search = original_met
-        LibraryOfCongress.search = original_loc
-        InternetArchive.search = original_ia
+    with (
+        NetworkGuard(allowed_hosts=allowed_hosts) as guard,
+        patch.object(DevDocs, "_page", observed_page),
+        patch.object(MetCollection, "search", mocked_met),
+        patch.object(LibraryOfCongress, "search", mocked_loc),
+        patch.object(InternetArchive, "search", mocked_ia),
+    ):
+        if not evaluation_errors:
+            tasks = [asyncio.create_task(run_one(i, *args)) for i, args in enumerate(tasks_spec)]
+            try:
+                await asyncio.gather(*tasks)
+            except (KeyboardInterrupt, asyncio.CancelledError, Exception) as exc:
+                evaluation_errors.append("interrupted" if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError))
+                                         else "runner_" + type(exc).__name__)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     case_records = [case for case in ordered if case is not None]
     if cost_breaker_tripped:
@@ -1013,6 +1022,9 @@ async def run_evaluation(
     network_attempts = len(guard.attempts)
     archive_link_unavailable_cases = sum(bool(p.get("archive_link_unavailable")) for p in plan)
     execution = _execution(plan, case_records, evaluation_errors, declared, queries)
+    archive = Counter()
+    for case in case_records:
+        archive.update(case["archive_integrity"])
     execution["rates"] = {
         rate: overall[rate] if execution["complete"] and overall[denominator] else None
         for _, _, rate, denominator in SECTION_PRESENCE
@@ -1042,13 +1054,16 @@ async def run_evaluation(
         "source_package_dir": src_id["package_dir"],
         "source_bundle_sha256": src_id["bundle_sha256"],
         "evaluator_sha256": {path.name: sha256_bytes(path.read_bytes())
-                             for path in (Path(__file__), Path(audit.__file__))},
+                             for path in (Path(__file__), Path(audit.__file__), Path(audit.decisions.__file__),
+                                          Path(archives.__file__))},
         "filters": {"genre": genre, "stratum": stratum},
         "execution": execution,
         "response_status_counts": dict(Counter(c["status"] for c in case_records)),
         "failed_url_counts": dict(Counter(x["status"] for c in case_records for x in c["failed_urls"])),
         "invariants": invariants,
         "archive_link_unavailable_cases": archive_link_unavailable_cases,
+        "archive_integrity": dict(archive),
+        "source_checks": dict(Counter(d["source_check"] for c in case_records for d in c["documents"])),
         **normalized,
         "legacy_exact": summarize_scores(case_records, "legacy_exact"),
         "normalized": normalized,
@@ -1067,11 +1082,13 @@ async def run_evaluation(
             "irrelevant_doc_condition_section_presence_rate": "Irrelevant URLs with a section divided by irrelevant URLs.",
             "scope": "Document presence only. Does not score passage relevance, citation correctness, or precision.",
             "integrity": "Only traceable, nonempty, unique passages earn section or excerpt credit.",
+            "archive": "A withdrawn link after a confirmed write fails availability, not truthfulness. The visible passage can still count.",
             "denominators": "Overall covers scored cases including fallbacks. See execution.planned for the full selection.",
             "no_relevant_labels": "No recall denominator. Historical 0.0 is a placeholder. Ambiguous labels stay unscored.",
             "model": "total_calls counts parsed responses. transport_attempts counts HTTPX dispatches.",
             "fallbacks": "Cases with a fallback. Returned reasons are deduplicated per case, not failed call counts.",
-            "cost": "New cases stop at the estimate limit or missing usage. Concurrent work can overshoot. Failed charges may be unknown.",
+            "cost": "Use observed input usage including billed failures. Unknown usage stops admission. In-flight cases may overshoot.",
+            "known_estimated_cost_usd": "Unrounded input total at configured prices. estimated_cost_usd preserves per-case rounding.",
             "latency": "Percentiles of per-case summed successful-call latency, in milliseconds.",
             "url_identity": "normalized uses product normalize_url; legacy_exact uses raw string equality.",
             "compatibility_aliases": {

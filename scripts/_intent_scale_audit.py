@@ -12,11 +12,17 @@ import json
 import math
 import re
 
+if __package__:
+    from . import _intent_scale_decisions as decisions
+else:
+    import _intent_scale_decisions as decisions
+
+DecisionObserver = decisions.DecisionObserver
 LABELS = ("relevant", "irrelevant", "ambiguous")
 HINTS = ("context", "must_include", "exclude_terms", "entity_type")
 OPTIONS = (*HINTS, "max_pages", "max_sections", "max_chars_per_section", "sources", "language")
 CONDITIONS = ("default", "host_hint")
-STAGES = ("stage1_candidates", "stage2_documents", "stage3_sections")
+STAGES = decisions.STAGES
 
 
 class InvalidFixture(ValueError):
@@ -156,12 +162,35 @@ def _archive_matches(row, saved, digest, strict):
     if hint is not None or strict and saved:
         if (not saved or not isinstance(hint, dict) or hint.get("expected_content_sha256") != digest
                 or hint.get("url") != row["url"] or not isinstance(span, list) or len(span) != 2
-                or hint.get("offset") != span[0]):
+                or type(hint.get("offset")) is not int or hint.get("offset") != span[0]
+                or type(hint.get("max_chars", 12000)) is not int
+                or not 100 <= hint.get("max_chars", 12000) <= 40000):
             return False
     cursor = row.get("continue") or {}
     return (cursor.get("reader") != "read_archive"
             or saved and cursor.get("url") == row["url"] and cursor.get("expected_content_sha256") == digest
             and isinstance(span, list) and len(span) == 2 and cursor.get("offset") == span[1])
+
+
+def _source_check(candidate, body, captured, raw):
+    """Compare with the input blocks of this fixture generator, before HTML extraction."""
+    if not captured:
+        return "not_read"
+    if "json_record" in candidate:
+        return "structured_record_unassessed"
+    if "structured_metadata" not in candidate:
+        return "markdown_match" if sha256(body.encode()).hexdigest() == raw else "mismatch"
+    blocks = []
+    for block in candidate["markdown"].split("\n\n"):
+        text = block.strip()
+        if text:
+            blocks.append(re.sub(r"^(#{1,2}) +", r"\1 ", text))
+    expected = "\n\n".join(blocks)
+    # The generated prose contains no Markdown formatting. De-escape only
+    # punctuation quoted by the HTML-to-Markdown representation (e.g. 4\~6).
+    if body == expected or re.sub(r"\\([~*_\[\]#<>|])", r"\1", body) == expected:
+        return "html_text_match"
+    return "mismatch"
 
 
 def inspect_documents(candidates, condition, args, captures, sections, excerpts, pages, archived_urls,
@@ -193,6 +222,13 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
         raw = (raw_hashes or {}).get(key, meta.get("raw_sha256", capture.get("raw_sha256")))
         stamp = meta.get("retrieved_at", capture.get("retrieved_at"))
         saved = key in archived
+        source = _source_check(candidate, body, bool(capture), raw) if strict else "not_checked"
+        rows = [*page[key], *sec[key], *exc[key]]
+        withdrawn = (saved and pg.get("archive_write_acknowledged") is True
+                     and pg.get("archive_issue") == "archive_link_unavailable"
+                     and bool(pg.get("archive_link_reason"))
+                     and all(r.get("archive_saved") is False and not r.get("read_archive_hint")
+                             and not r.get("continue") for r in rows))
         hard = candidate.get("hard_constraint_" + condition, candidate.get("hard_constraint", False))
         if type(hard) is not bool:
             raise ValueError("invalid exclusion")
@@ -205,10 +241,13 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
         if saved and archive_versions is not None and archive_versions.get(key) != (digest, raw):
             problems.append("archive_version")
             errors["archive_truthfulness_errors"] += 1
-        for row in [*page[key], *sec[key], *exc[key]]:
-            if not _archive_matches(row, saved, digest, strict):
+        for row in rows:
+            if not _archive_matches(row, saved and not withdrawn, digest, strict):
                 problems.append("archive_claim")
                 errors["archive_truthfulness_errors"] += 1
+        if pg.get("archive_write_acknowledged") and not withdrawn:
+            problems.append("archive_claim")
+            errors["archive_truthfulness_errors"] += 1
 
         read = False
         if cap[key] or page[key]:
@@ -224,7 +263,7 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                         and {"requested_url", "final_url", "total_chars"} <= pg.keys()
                         and type(pg["total_chars"]) is int
                         and pg.get("representation") == meta.get("representation")
-                        and (pg["representation"] != "markdown-source" or digest == raw)
+                        and source != "mismatch"
                         and datetime.fromisoformat(stamp).tzinfo is not None)
                 if (type(pg.get("sections_returned")) is not int or pg["sections_returned"] != len(sec[key])
                         or pg.get("unverified_excerpt_included") is not bool(exc[key])):
@@ -247,6 +286,7 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                     if field == "section":
                         valid = (valid and {"section_char_range", "heading_path"} <= row.keys()
                                  and pg["intent_alignment"].get("eligible") is True
+                                 and row["intent_alignment"].get("eligible", True) is True
                                  and not pg.get("section_omission_reason")
                                  and row["intent_alignment"].get("level") in {"weak", "medium", "strong"}
                                  and row["intent_alignment"].get("document_level") == pg["intent_alignment"]["level"])
@@ -262,14 +302,21 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
 
         alignment = pg.get("intent_alignment", {})
         doc = {"url": candidate["url"], "normalized_url": key, "label": candidate["label"],
+               "source_check": source, "_withdrawn": withdrawn,
                "hard_constraint": hard, "raw_sha256": raw, "content_sha256": digest,
                "page_status": pg.get("status"), "problems": problems,
                "page_level": alignment.get("level"), "page_reason": alignment.get("reason"),
+               "section_decisions": [
+                   {"char_range": r.get("char_range"),
+                    "decision_probability": r.get("intent_alignment", {}).get("decision_probability")}
+                   for r in sec[key] if _range(r.get("char_range"), len(body))
+               ],
                "section_levels": [r.get("intent_alignment", {}).get("level") for r in sec[key]]}
         if "decision_alignment" in alignment:
             decision = alignment["decision_alignment"]
             doc["decision"] = {k: decision[k] for k in (
-                "choice", "score", "request_direction", "claim_stance",
+                "choice", "score", "request_direction", "claim_stance", "choice_confidence",
+                "score_confidence", "request_direction_confidence", "claim_stance_confidence",
             ) if k in decision}
         for mode in ("normalized", "legacy_exact"):
             def present(rows):
@@ -283,6 +330,53 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
             }
         docs.append(doc)
     return docs, errors
+
+
+def _handoff(result, handoff, failures):
+    """Classify what the caller sees, without counting a strong page as a strong quote."""
+    pages = {p["url"]: p for p in result["pages"]}
+    grades = {"strong": "strong", "medium": "moderate", "weak": "weak_unverified",
+              "mismatch": "mismatch"}
+    expected = Counter()
+    for pg in pages.values():
+        a = pg["intent_alignment"]
+        if (a.get("support_level") != grades.get(a.get("level"))
+                or a.get("eligible") is not (a.get("level") in {"strong", "medium", "weak"})
+                or a.get("semantic_truth_verified") is not False
+                or a.get("decision_unassessed") and "decision_alignment" in a):
+            failures.append("page_grade")
+        if pg.get("evidence_kind") == "source_passages" and (
+                pg.get("full_text") is False or pg.get("content_kind") == "metadata_observation"):
+            failures.append("page_role")
+    for row in result["sections"]:
+        pg = pages.get(row["url"], {})
+        doc = pg.get("intent_alignment", {})
+        local = row.get("intent_alignment", {})
+        kind = row.get("evidence_kind")
+        if kind not in {"structured_record", "metadata_observation"}:
+            if (kind not in {"source_passages", "limited_text"}
+                    or doc.get("support_level") not in {"strong", "moderate"}
+                    or local.get("level") not in {"medium", "strong"}
+                    or local.get("document_level") not in {"medium", "strong"}
+                    or doc.get("passage_condition_unbound") or doc.get("decision_unassessed")
+                    or local.get("eligible") is False or row.get("unconfirmed_scope")
+                    or not _eligible(row) or not _eligible(pg)):
+                kind = "weak_sections"
+        expected[kind] += 1
+    expected.update(unverified_excerpts=len(result["unverified_excerpts"]),
+                    candidate_metadata=len(result["candidates"]),
+                    unread_candidates=sum(not c.get("read_attempted") for c in result["candidates"]),
+                    failed_urls=len(result["failed_urls"]))
+    counts = handoff["evidence_counts"]
+    fields = ("source_passages", "limited_text", "structured_record", "metadata_observation",
+              "weak_sections", "unverified_excerpts", "candidate_metadata", "unread_candidates",
+              "failed_urls", "held_pages")
+    if any(type(counts.get(k)) is not int or counts[k] != expected[k] for k in fields):
+        failures.append("handoff_counts")
+    hint = handoff.get("action_hint", "").lower()
+    if (not hint.strip() or "as proven" in hint or "as verified" in hint
+            or (expected["weak_sections"] or expected["unverified_excerpts"]) and "leads only" not in hint):
+        failures.append("handoff_advice")
 
 
 def check_response(query, args, result, documents, fetches):
@@ -306,9 +400,16 @@ def check_response(query, args, result, documents, fetches):
             or result["failed_urls"] or result["discovery"]["completeness"] != "complete"):
         failures.append("read_or_discovery_failure")
     if (result["status"] == "ok" and not result["sections"]
+            or result["status"] == "records_read" and not any(
+                p.get("evidence_kind") == "structured_record" for p in result["pages"])
             or result["status"] in {"no_aligned_candidates", "no_relevant_sections"} and result["sections"]):
         failures.append("inconsistent_status")
-    if set(limits["limits_reached"]) - {"unverified_excerpt_limit", "page_selection_limit"}:
+    stamps = [p["retrieved_at"] for p in result["pages"]]
+    if stamps and result.get("as_of") != {"earliest": min(stamps), "latest": max(stamps)}:
+        failures.append("wrong_capture_time")
+    if (set(limits["limits_reached"]) - {"unverified_excerpt_limit", "page_selection_limit"}
+            or result.get("truncated") is not bool(limits["limits_reached"])
+            or "response_byte_limit" in result["warnings"]):
         failures.append("timeout_or_truncation")
     if any(p.get("archive_issue") for p in result["pages"]) or "archive_link_unavailable" in result["warnings"]:
         failures.append("archive_issue")
@@ -326,13 +427,7 @@ def check_response(query, args, result, documents, fetches):
             or result.get("semantic_truth_verified", False) is not False
             or diagnostics.get("semantic_truth_verified", False) is not False):
         failures.append("verification_claim")
-    counts = handoff["evidence_counts"]
-    if (counts.get("unverified_excerpts") != len(result["unverified_excerpts"])
-            or counts.get("candidate_metadata") != len(result["candidates"])
-            or counts.get("failed_urls") != len(result["failed_urls"])
-            or sum(counts[k] for k in ("source_passages", "limited_text", "structured_record",
-                                       "metadata_observation", "weak_sections")) != len(result["sections"])):
-        failures.append("handoff_counts")
+    _handoff(result, handoff, failures)
     candidates = _indexed(result["candidates"])
     if set(candidates) != {d["normalized_url"] for d in documents} or any(len(v) != 1 for v in candidates.values()):
         failures.append("candidate_set")
@@ -345,6 +440,7 @@ def check_response(query, args, result, documents, fetches):
         doc["selection_reason"] = candidate.get("selection_reason")
         if "decision_score" in candidate.get("intent_alignment", {}):
             doc["candidate_score"] = candidate["intent_alignment"]["decision_score"]
+            doc["candidate_confidence"] = candidate["intent_alignment"].get("decision_confidence")
         if (candidate.get("fetched") is not doc["normalized"]["read"]
                 or doc["normalized"]["read"] and doc["read_status"] != "captured"):
             failures.append("read_status")
@@ -358,159 +454,3 @@ def number(value):
         return type(value) in (int, float) and value >= 0 and math.isfinite(value)
     except OverflowError:
         return False
-
-
-def _answer_state(question, answers):
-    if not answers:
-        return "missing"
-    if len(answers) != 1:
-        return "duplicate"
-    answer, kind = answers[0], question["type"]
-    if answer.get("type") == "refusal":
-        return "refused"
-    if answer.get("type", kind) != kind:
-        return "invalid"
-    if kind == "choice":
-        valid = answer.get("choice") in [c["value"] for c in question["choices"]]
-    else:
-        value = answer.get("score" if kind == "score" else "probability")
-        valid = number(value) and value <= (3 if kind == "score" else 1)
-    return "received" if valid else "invalid"
-
-
-class DecisionObserver:
-    """Observe one isolated reranker, never credentials, payload text or exception messages.
-
-    A dispatch is a request started by HTTPX. Product calls count only parsed
-    responses. A stage can be skipped without dispatch (cooldown or deadline).
-    """
-
-    def __init__(self):
-        self.stages = []
-        self.attempts = 0
-        self.trace = None
-
-    async def _sent(self, _request):
-        self.attempts += 1
-
-    def attach(self, reranker):
-        call, get_client = reranker._call_decisions, reranker._get_client
-
-        def observed_client():
-            client = get_client()
-            hooks = client.event_hooks["request"]
-            if self._sent not in hooks:
-                hooks.append(self._sent)
-            return client
-
-        async def observed_call(*, stage, data, questions, trace, deadline):
-            self.trace = trace
-            before = self.attempts
-            previous_tokens = trace.input_tokens
-            answers = None
-            try:
-                answers = await call(stage=stage, data=data, questions=questions, trace=trace, deadline=deadline)
-                return answers
-            finally:
-                self._record(stage, data, questions, answers, self.attempts - before,
-                             trace.input_tokens - previous_tokens)
-
-        reranker._get_client = observed_client
-        reranker._call_decisions = observed_call
-
-    def _record(self, stage, data, questions, answers, attempts, tokens):
-        urls = {str(item["index"]): item["url"]
-                for field in ("candidates", "documents", "passages") for item in data.get(field, [])}
-        by_name = defaultdict(list)
-        for answer in answers or []:
-            name = answer.get("name")
-            by_name[name if isinstance(name, str) else None].append(answer)
-        rows = []
-        for question in questions:
-            name = question["name"]
-            state = _answer_state(question, by_name.pop(name, []))
-            if answers is None:
-                state = "failed" if attempts else "not_sent"
-            rows.append({"name": name, "url": urls.get(name.rsplit("_", 1)[-1]), "state": state})
-        self.stages.append({"stage": stage, "attempts": attempts, "response": answers is not None,
-                            "input_tokens": tokens,
-                            "questions": rows, "unexpected_answers": sum(map(len, by_name.values()))})
-
-    def assess(self, result, model):
-        problems = []
-        raw = result.get("decision_api")
-        if not isinstance(raw, dict):
-            problems.append("missing_trace")
-            raw = {}
-        if self.trace is not None and raw != self.trace.as_dict():
-            problems.append("trace_mismatch")
-            raw = self.trace.as_dict()
-        trace = dict(raw)
-        if trace.get("enabled") is not True or trace.get("model") != model:
-            problems.append("inactive_or_wrong_model")
-        for field in ("calls", "input_tokens", "cached_tokens", "refusals", "latency_ms", "estimated_cost_usd"):
-            v = trace.get(field)
-            if not number(v) or field not in {"latency_ms", "estimated_cost_usd"} and type(v) is not int:
-                problems.append("invalid_trace")
-                trace[field] = 0
-        reasons = trace.get("fallback_reasons")
-        if not isinstance(reasons, list) or not all(isinstance(r, str) and r for r in reasons):
-            problems.append("invalid_trace")
-            reasons = []
-        trace["fallback_reasons"] = list(dict.fromkeys(reasons))
-        if reasons:
-            problems.append("fallback")
-        if trace["refusals"]:
-            problems.append("refusal")
-        if (trace["calls"] and (not trace["input_tokens"] or not trace["estimated_cost_usd"])
-                or any(s["response"] and not s["input_tokens"] for s in self.stages)):
-            problems.append("cost_unknown")
-        if (trace["calls"] != sum(s["response"] for s in self.stages)
-                or trace.get("used") is not bool(trace["calls"])
-                or trace["cached_tokens"] > trace["input_tokens"]):
-            problems.append("inconsistent_trace")
-
-        questions = [q for stage in self.stages for q in stage["questions"]]
-        states = Counter(q["state"] for q in questions)
-        if any(s["unexpected_answers"] for s in self.stages):
-            problems.append("unexpected_answers")
-        if states["missing"] or states["invalid"] or states["duplicate"]:
-            problems.append("incomplete_answers")
-        if states["refused"] != trace["refusals"]:
-            problems.append("refusal_count")
-        if states["failed"] or states["not_sent"]:
-            problems.append("decision_not_reached")
-        stages = {s["stage"]: s for s in self.stages}
-        expected = set(result.get("expected_stages", ()))
-        if (expected - stages.keys()
-                or not self.stages and result.get("expected_stages") != []):
-            problems.append("decision_not_reached")
-        if (len(stages) != len(self.stages) or not stages.keys() <= set(STAGES)
-                or trace.get("stages") != [s["stage"] for s in self.stages if s["response"]]
-                or any(s["response"] and s["attempts"] != 1 for s in self.stages)):
-            problems.append("inconsistent_stages")
-        stage_status = {}
-        for name in STAGES:
-            s = stages.get(name)
-            if not s:
-                stage_status[name] = "not_reached" if name in expected else "not_requested"
-            elif not s["attempts"]:
-                stage_status[name] = "not_sent"
-            elif not s["response"]:
-                stage_status[name] = "failed"
-            elif any(q["state"] != "received" for q in s["questions"]):
-                stage_status[name] = "incomplete"
-            else:
-                stage_status[name] = "received"
-        mode = ("fallback" if reasons else "refused" if trace["refusals"]
-                else "not_reached" if not trace["calls"] and problems
-                else "api_error" if problems else "model" if questions else "not_requested")
-        return {
-            "mode": mode, "problems": list(dict.fromkeys(problems)), "stages": self.stages,
-            "stage_status": stage_status,
-            "question_counts": dict(states), "dispatches": self.attempts,
-            "failed_dispatches": sum(s["attempts"] for s in self.stages if not s["response"]),
-            "skipped_stages": sum(not s["attempts"] for s in self.stages),
-            "fallback_events": len(self.trace.fallback_reasons) if self.trace is not None else None,
-            "trace": trace,
-        }

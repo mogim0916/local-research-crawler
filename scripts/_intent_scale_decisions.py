@@ -1,0 +1,428 @@
+"""Per-case observations for scale runs, independent of the product's decision trace.
+
+Freeze eligible targets before the reranker can filter or reorder them. Observe the
+HTTP request and only the bounded body bytes consumed by the product. Retain no
+credentials, payload text, free-form responses or exception messages.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from hashlib import sha256
+import json
+import unicodedata
+
+STAGES = ("stage1_candidates", "stage2_documents", "stage3_sections")
+_FIELDS = dict(zip(STAGES, ("candidates", "documents", "passages")))
+_TYPES = {"cand": "score", "doc_choice": "choice", "doc_score": "score",
+          "doc_stance": "choice", "req_dir": "choice", "sec": "predicate"}
+
+
+def _valid_number(value, limit):
+    return type(value) in (int, float) and 0 <= value <= limit
+
+
+def _answer(question, items):
+    """A duplicate never wins, but an explicit veto or refusal remains observable."""
+    if not items:
+        return {"state": "missing"}
+    kind = question["type"]
+    if len(items) != 1:
+        return {"state": "duplicate", "refused": any(x.get("type") == "refusal" for x in items),
+                "veto": kind == "predicate" and any(_answer(question, [x]).get("value") == 0 for x in items)}
+    row = items[0]
+    if row.get("type") == "refusal":
+        return {"state": "refused", "refused": True}
+    confidence = row.get("confidence")
+    invalid = {"state": "invalid"}
+    if (row.get("type") != kind or (kind != "predicate" or "confidence" in row)
+            and not _valid_number(confidence, 1)):
+        return invalid
+    if kind == "choice":
+        value = row.get("choice")
+        allowed = {v["value"] for v in question["choices"]}
+        probs = row.get("probabilities", [])
+        if not isinstance(value, str) or value not in allowed or not isinstance(probs, list):
+            return invalid
+        total = 0
+        for p in probs:
+            if (not isinstance(p, dict) or not isinstance(p.get("value"), str)
+                    or p["value"] not in allowed or not _valid_number(p.get("probability"), 1)):
+                return invalid
+            allowed.remove(p["value"])
+            total += p["probability"]
+        if total > 1.000001:
+            return invalid
+    else:
+        value = row.get("probability" if kind == "predicate" else "score")
+        if not _valid_number(value, 1 if kind == "predicate" else 3):
+            return invalid
+    return {"state": "received", "value": value, "confidence": confidence}
+
+
+def _usage(body, dispatched):
+    """Do not infer billing from HTTP status or from the presence of an answer list."""
+    if not dispatched:
+        return 0, 0, None
+    if body is None or dispatched != 1:
+        return 0, 0, "usage_unavailable"
+    usage = body.get("usage")
+    if not isinstance(usage, dict) or "input_tokens" not in usage:
+        return 0, 0, "missing_input_tokens"
+    total = usage["input_tokens"]
+    if type(total) is not int or not 0 < total <= 1_000_000_000:
+        return 0, 0, "invalid_input_tokens"
+    details = usage.get("input_tokens_details", {})
+    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else None
+    if type(cached) is not int or not 0 <= cached <= total:
+        return total, 0, "invalid_cached_tokens"
+    return total, cached, None
+
+
+def _estimated_cost(tokens, cached):
+    from local_crawler.decision_rerank import INPUT_USD_PER_M, CACHED_INPUT_USD_PER_M
+
+    return round(((tokens - cached) * INPUT_USD_PER_M + cached * CACHED_INPUT_USD_PER_M) / 1e6, 8)
+
+
+def _body_answers(body):
+    if body is not None:
+        for field in ("answers", "output", "decisions"):
+            if isinstance(body.get(field), list):
+                return body[field]
+    return None
+
+
+def _target(item, index, stage):
+    target = {"index": index, "url": item["url"]}
+    if stage == STAGES[1]:
+        target["content_sha256"] = sha256(item["markdown"].encode()).hexdigest()
+        target["raw_sha256"] = item["devdocs"].get("raw_sha256")
+    elif stage == STAGES[2]:
+        target.update(char_range=list(item["char_range"]), content_sha256=item["content_sha256"])
+    return target
+
+
+class DecisionObserver:
+    def __init__(self):
+        self.stages = []
+        self.problems = []
+        self.trace = None
+        self.targets = {}
+        self.planned = {}
+        self.attempts = 0
+        self.on_usage = None
+
+    def _plan(self, stage, items, *, stance=False):
+        if stage in self.targets:
+            self.problems.append("duplicate_plan")
+        targets = [_target(item, index, stage) for index, item in enumerate(items)]
+        self.targets[stage] = targets
+        names = {}
+        if targets and stance:
+            names["req_dir"] = None
+        prefixes = {STAGES[0]: ["cand"], STAGES[1]: ["doc_choice", "doc_score"],
+                    STAGES[2]: ["sec"]}[stage]
+        if stance:
+            prefixes.append("doc_stance")
+        for target in targets:
+            for prefix in prefixes:
+                names[f"{prefix}_{target['index']}"] = target
+        self.planned[stage] = names
+
+    def attach(self, reranker):
+        from local_crawler import decision_rerank as dr
+        from local_crawler.query_intent import _refutation_or_check_query
+
+        candidates = reranker.score_candidates
+        documents = reranker.evaluate_documents
+        sections = reranker.rerank_sections
+        get_client = reranker._get_client
+        call = reranker._call_decisions
+
+        async def before_candidates(rows, plan, **kw):
+            self._plan(STAGES[0], rows[:dr.MAX_CANDIDATES])
+            return await candidates(rows, plan, **kw)
+
+        async def before_documents(pages, alignments, plan, **kw):
+            eligible = [p for p in pages if p.get("content_kind") != "metadata_observation"
+                        and alignments[p["url"]].get("reason") not in dr.HARD_REJECT_REASONS]
+            # Use the declared request triggers, not whether the product later
+            # chose to send req_dir or retained a decision on the returned page.
+            query = unicodedata.normalize("NFC", plan.raw_query)
+            stance = bool(dr._STANCE_QUERY_RE.search(query) or _refutation_or_check_query(plan))
+            self._plan(STAGES[1], eligible[:dr.MAX_DOCUMENTS], stance=stance)
+            return await documents(pages, alignments, plan, **kw)
+
+        async def before_sections(rows, plan, **kw):
+            self._plan(STAGES[2], rows[:dr.MAX_SECTIONS])
+            return await sections(rows, plan, **kw)
+
+        def observed_client():
+            client = get_client()
+            for name, hook in (("request", self._sent), ("response", self._response)):
+                if hook not in client.event_hooks[name]:
+                    client.event_hooks[name].append(hook)
+            return client
+
+        async def observed_call(*, stage, data, questions, trace, deadline):
+            self.trace = trace
+            self.sent = self.body = self.status = None
+            before = self.attempts
+            answers = None
+            try:
+                answers = await call(stage=stage, data=data, questions=questions, trace=trace, deadline=deadline)
+                return answers
+            finally:
+                self._record(stage, data, questions, answers, self.attempts - before)
+                self.sent = self.body = None
+
+        reranker.score_candidates = before_candidates
+        reranker.evaluate_documents = before_documents
+        reranker.rerank_sections = before_sections
+        reranker._get_client = observed_client
+        reranker._call_decisions = observed_call
+
+    async def _sent(self, request):
+        self.attempts += 1
+        self.sent = json.loads(request.content)
+
+    async def _response(self, response):
+        # Preserve streaming, size checks and cancellation. Never consume an
+        # untrusted body that the client itself declined to read.
+        from local_crawler.decision_rerank import MAX_RESPONSE_JSON_BYTES
+
+        self.status = response.status_code
+        original = response.aiter_bytes
+
+        async def observe(*args, **kw):
+            buf = bytearray()
+            async for chunk in original(*args, **kw):
+                if len(buf) + len(chunk) <= MAX_RESPONSE_JSON_BYTES:
+                    buf.extend(chunk)
+                yield chunk
+            self.body = bytes(buf)
+
+        response.aiter_bytes = observe
+
+    def _record(self, stage, data, questions, answers, attempts):
+        targets = self.targets.get(stage, [])
+        plan = self.planned.get(stage, {})
+        if self.sent is not None:
+            actual = self.sent["input"][1]["content"][1]["data"]
+            if (actual != data or self.sent["questions"] != questions
+                    or self.sent.get("model") != self.trace.model):
+                self.problems.append("request_changed")
+            data, questions = actual, self.sent["questions"]
+        rows = data.get(_FIELDS[stage], [])
+        if (len(rows) != len(targets) or any(
+                item["index"] != target["index"] or item["url"] != target["url"][:500]
+                or item.get("char_range") != target.get("char_range")
+                for item, target in zip(rows, targets))):
+            self.problems.append("wrong_decision_targets")
+        declared = Counter((q["name"], q["type"]) for q in questions)
+        if declared != Counter((k, _TYPES[k.rstrip("_0123456789")]) for k in plan):
+            self.problems.append("wrong_decision_questions")
+
+        body = None
+        if self.body:
+            try:
+                value = json.loads(self.body)
+                if isinstance(value, dict):
+                    body = value
+            except (ValueError, RecursionError):
+                pass
+        tokens, cached, usage_issue = _usage(body, attempts)
+        if self.on_usage is not None:
+            self.on_usage(_estimated_cost(tokens, cached), usage_issue)
+        raw = _body_answers(body)
+        indexed = defaultdict(list)
+        issues = Counter()
+        if answers is not None:
+            if raw is None or answers != [a for a in raw if isinstance(a, dict)]:
+                self.problems.append("altered_wire_answers")
+            for item in raw or []:
+                if not isinstance(item, dict):
+                    issues["invalid"] += 1
+                elif isinstance(item.get("name"), str) and item["name"] in plan:
+                    indexed[item["name"]].append(item)
+                else:
+                    issues["unexpected"] += 1
+        observed = []
+        for q in questions:
+            name = q["name"]
+            target = plan.get(name)
+            if target is None and name != "req_dir":
+                continue  # Unexpected question, retain no arbitrary identifiers.
+            outcome = (_answer(q, indexed[name]) if answers is not None
+                       else {"state": "failed" if attempts else "not_sent"})
+            if outcome["state"] in {"missing", "duplicate", "invalid"}:
+                issues[outcome["state"]] += 1
+            observed.append({"name": name, "url": None, **(target or {}), **outcome})
+        self.stages.append({
+            "stage": stage, "attempts": attempts, "http_status": self.status, "response": answers is not None,
+            "sent_questions": len(questions) if attempts else 0,
+            "input_tokens": tokens, "cached_tokens": cached, "usage_issue": usage_issue,
+            "questions": observed, "answer_issues": dict(issues), "unexpected_answers": issues["unexpected"],
+        })
+
+    def assess(self, result, model):
+        problems = list(self.problems)
+        returned = result.get("decision_api")
+        if not isinstance(returned, dict):
+            problems.append("missing_trace")
+            returned = {}
+        trace = self.trace.as_dict() if self.trace is not None else returned
+        if trace != returned:
+            problems.append("trace_mismatch")
+        if trace.get("enabled") is not True or trace.get("model") != model:
+            problems.append("inactive_or_wrong_model")
+        accepted = [s["stage"] for s in self.stages if s["response"]]
+        questions = [q for s in self.stages for q in s["questions"]]
+        states = Counter(q["state"] for q in questions)
+        answer_issues = {s["stage"]: s["answer_issues"] for s in self.stages if s["answer_issues"]}
+        refusals = sum(bool(q.get("refused")) for q in questions)
+        tokens = sum(s["input_tokens"] for s in self.stages)
+        cached = sum(s["cached_tokens"] for s in self.stages)
+        known_cost = _estimated_cost(tokens, cached)
+        usage_issues = {s["stage"]: s["usage_issue"] for s in self.stages if s["usage_issue"]}
+        if trace.get("calls") and not self.attempts:
+            usage_issues["unobserved"] = "unobserved_calls"
+        if (trace.get("calls") != len(accepted) or trace.get("used") is not bool(accepted)
+                or trace.get("stages") != accepted or trace.get("refusals") != refusals
+                or trace.get("answer_issues", {}) != answer_issues):
+            problems.append("inconsistent_trace")
+        latency = trace.get("latency_ms", 0)
+        if not _valid_number(latency, 1e12):
+            problems.append("invalid_trace")
+            latency = 0
+        cost = trace.get("estimated_cost_usd")
+        if (trace.get("input_tokens", 0) != tokens or trace.get("cached_tokens", 0) != cached
+                or not _valid_number(cost, 1e9) or abs(cost - known_cost) > .000000501
+                or trace.get("usage_issues", {}) != usage_issues
+                or trace.get("estimated_cost_incomplete", False) is not bool(usage_issues)):
+            problems.append("usage_mismatch")
+        if usage_issues:
+            problems.append("cost_unknown")
+        reasons = trace.get("fallback_reasons", [])
+        if not isinstance(reasons, list) or not all(isinstance(r, str) and r for r in reasons):
+            problems.append("invalid_trace")
+            reasons = []
+        reasons = list(dict.fromkeys(reasons))
+        if reasons:
+            problems.append("fallback")
+        if refusals:
+            problems.append("refusal")
+        if answer_issues:
+            problems.append("incomplete_answers")
+        if any(s["unexpected_answers"] for s in self.stages):
+            problems.append("unexpected_answers")
+
+        stages = {s["stage"]: s for s in self.stages}
+        expected = [stage for stage in STAGES if self.planned.get(stage)]
+        if (states["failed"] or states["not_sent"] or set(expected) - stages.keys()
+                or result.get("documents") and STAGES[1] not in self.planned):
+            problems.append("decision_not_reached")
+        if (len(stages) != len(self.stages) or not stages.keys() <= set(expected)
+                or any(s["response"] and s["attempts"] != 1 for s in self.stages)):
+            problems.append("inconsistent_stages")
+        stage_status = {}
+        for name in STAGES:
+            s = stages.get(name)
+            if not s:
+                stage_status[name] = "not_reached" if name in expected else "not_requested"
+            elif not s["attempts"]:
+                stage_status[name] = "not_sent"
+            elif not s["response"]:
+                stage_status[name] = "failed"
+            elif (s["answer_issues"] or s["sent_questions"] != len(self.planned.get(name, {}))
+                  or any(q["state"] != "received" for q in s["questions"])):
+                stage_status[name] = "incomplete"
+            else:
+                stage_status[name] = "received"
+        mode = ("fallback" if reasons else "refused" if refusals
+                else "not_reached" if not accepted and problems
+                else "api_error" if problems else "model" if questions else "not_requested")
+        return {
+            "mode": mode, "problems": list(dict.fromkeys(problems)), "stages": self.stages,
+            "stage_status": stage_status, "planned_questions": self.planned,
+            "expected_stages": expected, "answer_issues": answer_issues, "usage_issues": usage_issues,
+            "estimated_cost_incomplete": bool(usage_issues), "known_estimated_cost_usd": known_cost,
+            "question_counts": dict(states), "dispatches": self.attempts,
+            "failed_dispatches": sum(s["attempts"] for s in self.stages if not s["response"]),
+            "skipped_stages": sum(not s["attempts"] for s in self.stages),
+            "fallback_events": len(self.trace.fallback_reasons) if self.trace is not None else None,
+            "trace": {"calls": len(accepted), "input_tokens": tokens, "cached_tokens": cached,
+                      "latency_ms": latency, "estimated_cost_usd": round(known_cost, 6),
+                      "refusals": refusals, "fallback_reasons": reasons},
+        }
+
+
+def _projected_number(actual, value, *, keep_nonzero=False):
+    rounded = round(value, 4)
+    return type(actual) in (int, float) and actual == (value if keep_nonzero and not rounded else rounded)
+
+
+def check_projections(documents, usage):
+    """Compare delivered values, not just field presence. Filtered passages can be absent."""
+    problems = usage["problems"]
+    by_url = defaultdict(list)
+    for stage in usage["stages"]:
+        for q in stage["questions"]:
+            by_url[q["url"]].append(q)
+    direction = next((q for q in by_url[None] if q["state"] == "received"), None)
+    for doc in documents:
+        asked = by_url[doc["normalized_url"]]
+        doc["model_questions"] = {q["name"]: q["state"] for q in asked}
+        if any(q.get("content_sha256", doc["content_sha256"]) != doc["content_sha256"]
+               or q.get("raw_sha256", doc["raw_sha256"]) != doc["raw_sha256"] for q in asked):
+            problems.append("wrong_decision_version")
+        valid = {q["name"].rsplit("_", 1)[0]: q for q in asked if q["state"] == "received"}
+        candidate = valid.get("cand")
+        if candidate is not None:
+            if "candidate_score" not in doc:
+                problems.append("missing_candidate_score")
+            elif (not _projected_number(doc["candidate_score"], candidate["value"])
+                  or not _projected_number(doc.get("candidate_confidence"), candidate["confidence"],
+                                           keep_nonzero=True)):
+                problems.append("changed_candidate_score")
+        elif "candidate_score" in doc:
+            problems.append("unexpected_candidate_score")
+        decision = doc.get("decision", {})
+        choice, score = valid.get("doc_choice"), valid.get("doc_score")
+        if choice and score:
+            if not {"choice", "score"} <= decision.keys():
+                problems.append("missing_document_decision")
+            elif (choice["value"] != decision["choice"]
+                  or not _projected_number(decision["score"], score["value"])
+                  or not _projected_number(decision.get("choice_confidence"), choice["confidence"])
+                  or not _projected_number(decision.get("score_confidence"), score["confidence"],
+                                           keep_nonzero=True)):
+                problems.append("changed_document_decision")
+            for key, question in (("request_direction", direction), ("claim_stance", valid.get("doc_stance"))):
+                if question and key not in decision:
+                    problems.append("missing_" + key)
+                elif not question and key in decision:
+                    problems.append("unexpected_" + key)
+                elif question and (decision[key] != question["value"] or not _projected_number(
+                        decision.get(key + "_confidence"), question["confidence"])):
+                    problems.append("changed_" + key)
+        elif decision:
+            problems.append("unexpected_document_decision")
+
+        passages = {tuple(q["char_range"]): q for q in asked if "char_range" in q}
+        for row in doc["section_decisions"]:
+            q = passages.get(tuple(row["char_range"]))
+            probability = row["decision_probability"]
+            if q and (q.get("veto") or q.get("value") == 0):
+                problems.append("section_veto_ignored")
+            elif q and q["state"] == "received":
+                if not _projected_number(probability, q["value"], keep_nonzero=True):
+                    problems.append("changed_section_probability")
+            elif probability is not None:
+                problems.append("unexpected_section_probability")
+            elif not q:
+                problems.append("unplanned_section")
+        if doc["normalized"]["unverified_excerpt"] and any(
+            q.get("veto") or q.get("value") == 0 for q in passages.values()
+        ):
+            problems.append("section_veto_ignored")

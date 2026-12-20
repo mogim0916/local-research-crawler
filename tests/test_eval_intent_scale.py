@@ -417,8 +417,12 @@ async def test_scale_case_db_closed_and_observation_does_not_change_metrics(tmp_
 
     class TrackedConnection(sqlite3.Connection):
         def close(self):
-            closed.append(self)
             super().close()
+            # SQLite checks thread affinity before reporting a closed handle.
+            # Exercise the original close assertion on the owning worker.
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                self.execute("SELECT 1")
+            closed.append(self)
 
     monkeypatch.setattr(harness, "sqlite3", SimpleNamespace(
         connect=lambda db_path: sqlite3.connect(db_path, factory=TrackedConnection),
@@ -431,9 +435,6 @@ async def test_scale_case_db_closed_and_observation_does_not_change_metrics(tmp_
     assert basic["cases"][0]["metrics"] == kept["cases"][0]["metrics"]
     assert "section_observations" not in basic["cases"][0]
     assert len(closed) == 2 * len(kept["cases"])
-    for conn in closed:
-        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
-            conn.execute("SELECT 1")
     for row in kept["cases"]:
         case_dir = Path(row["case_dir"])
         assert case_dir.parent == tmp_path / "keep"
