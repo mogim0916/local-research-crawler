@@ -683,6 +683,31 @@ _ARCHIVE_READ_TTL = 10**12
 _INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
 
 
+def _cached_digest(value):
+    return isinstance(value, str) and re.fullmatch(ARCHIVE_SHA256_PATTERN, value) is not None
+
+
+def _valid_cached_profile(profile):
+    # Captures without a DevDocs profile use the legacy adapter. A partial
+    # profile must not invent a digest or overwrite a section's text or span
+    # when its provenance fields are expanded into the response.
+    if profile is None or profile == {}:
+        return True
+    if not isinstance(profile, dict) or profile.keys() - {
+        "representation", "retrieved_at", "response_url", "canonical_url", "http_last_modified",
+        "http_etag", "content_language", "content_sha256", "raw_sha256", "anchors",
+        "version_label", "attempted_urls", "legacy_cache",
+    }:
+        return False
+    anchors = profile.get("anchors", {})
+    return (_cached_digest(profile.get("content_sha256"))
+            and (profile.get("raw_sha256") is None or _cached_digest(profile["raw_sha256"]))
+            and isinstance(profile.get("retrieved_at"), str)
+            and isinstance(profile.get("version_label", {}), dict)
+            and all(isinstance(profile.get(key, ""), str) for key in ("response_url", "canonical_url", "representation"))
+            and isinstance(anchors, dict) and all(isinstance(v, str) for v in anchors.values()))
+
+
 def _valid_research_hint(row):
     hint = row.get("read_archive_hint")
     if not isinstance(hint, dict) or hint.keys() - {"url", "offset", "max_chars", "expected_content_sha256"}:
@@ -712,13 +737,23 @@ class _SourceArchive(Archive):
         if page:
             # Catch damaged metadata inside the individual cache read, before
             # it can break quote selection or serialization of the entire batch.
-            if page.get("url") != url or not isinstance(page.get("quality", {}), dict):
+            original = page.get("original", {})
+            if (page.get("url") != url or not isinstance(page.get("quality", {}), dict)
+                    or not isinstance(page.get("title"), str) or not isinstance(page.get("engine"), str)
+                    or not isinstance(page.get("warnings", []), list)
+                    or not isinstance(page.get("content_kind", ""), str)
+                    or not isinstance(page.get("representation", ""), str)
+                    or not isinstance(page.get("final_url", url), str)
+                    or not isinstance(page.get("full_text", True), bool)
+                    or not isinstance(original, dict) or not isinstance(original.get("stored", False), bool)
+                    or original.get("sha256") is not None and not _cached_digest(original["sha256"])
+                    or not _valid_cached_profile(page.get("devdocs"))):
                 raise ValueError("Invalid cached archive metadata.")
             archive_body_metadata(page)
             # Research can expose fields the compact archive header abbreviated
             # or omitted. Check their wire encoding without copying the body,
             # previous captures, tables or the complete stored object.
-            for name in ("title", "warnings", "quality", "encoding", "coverage", "admissions_context",
+            for name in ("title", "devdocs", "warnings", "quality", "encoding", "coverage", "admissions_context",
                          "structured_metadata", "structured_record", "source_kind_hint"):
                 if name in page:
                     json.dumps(page[name], ensure_ascii=False, allow_nan=False).encode("utf-8")

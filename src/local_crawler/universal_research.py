@@ -693,11 +693,13 @@ def _quantity_dates(text):
     return {tuple(int(n) for n in match if n) for match in _QUANTITY_DATE.findall(text)}
 
 
-def _single_quantity_statement(claim, body, *, query, title):
+def _single_quantity_statement(claim, body, *, query, title, matched_spans=None):
     """Compare a measurement within its own subject and period, without quoting it."""
     from ._korean_institution import conflicting_publisher
-    from ._korean_passages import _prose_rows
-    from ._korean_table_grounding import _EMPHASIS
+    from ._korean_passages import _FOLLOWUP, _MARKUP, _REVISION, _prose_rows
+    from ._korean_table_grounding import _EMPHASIS, _GENERIC
+    from ._section_notes import adjacent_measurement_text, adjacent_note
+    from .query_intent import _mask_prose_markup_linear
 
     if (claim.bound or claim.start or claim.margin or claim.action or claim.status or not claim.unit
             or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
@@ -715,10 +717,20 @@ def _single_quantity_statement(claim, body, *, query, title):
     dates = _quantity_dates(query) or ({(int(claim.year),)} if claim.year else set())
     title_dates = _quantity_dates(title)
     title_source = source and source in title and not conflicting_publisher(title, source)
+    visible = _mask_prose_markup_linear(body, _fail_on_budget=True) if "<" in body else body
+    if visible is None:
+        return "scope"
     readings = set()
     seen = False
     for row in _prose_rows(body):
         text = _EMPHASIS.sub(r"\2", row.text)
+        if (row.protected or _MARKUP.search(text)
+                or visible is not body and visible[row.start:row.end] != body[row.start:row.end]):
+            # A tag may split the subject or hide a value. Visible fragments
+            # can warrant a hold, never a reading assembled across markup.
+            if subject.search(text) or subject.search(unicodedata.normalize("NFC", visible[row.start:row.end])):
+                seen = True
+            continue
         if not (match := subject.search(text)):
             # A mention of the requested population elsewhere on the page
             # cannot supply the absent qualifier on this metric.
@@ -726,7 +738,7 @@ def _single_quantity_statement(claim, body, *, query, title):
                 seen = True
             continue
         seen = True
-        if row.protected or row.end - row.start > 2000:
+        if row.end - row.start > 2000:
             continue
         prefix = text[:match.start()]
         if dates and (_quantity_dates(prefix) or _quantity_dates(row.heading) or title_dates) != dates:
@@ -741,42 +753,72 @@ def _single_quantity_statement(claim, body, *, query, title):
             # A different publisher, sub-period or population cannot prove
             # a disagreement. A separately attributed statement still can.
             continue
-        readings.add(_quantity_value(claim, text[match.end():]))
+        note = adjacent_note(visible, row.end, len(visible))
+        if not note and (next_text := adjacent_measurement_text(visible, row.end)):
+            # An explicit withdrawal can refer to "the previous figure"
+            # across a paragraph break without repeating its subject.
+            following = unicodedata.normalize("NFC", visible[slice(*next_text[0])])
+            if ((lead := _FOLLOWUP.match(following)) and _GENERIC.match(following, lead.end())
+                    and _REVISION.search(following)):
+                note = next_text
+        if note:
+            note_dates = _quantity_dates(visible[slice(*note[0])])
+            if not dates or not note_dates or not dates.isdisjoint(note_dates):
+                readings.add("scope")
+                continue
+        reading = _quantity_value(claim, text[match.end():])
+        readings.add(reading)
+        if matched_spans is not None and reading == "match":
+            matched_spans.append((row.start, row.end))
     if len(readings) == 1:
         return readings.pop()
     return "scope" if seen else None
 
 
-def _quantity_preview_limit(query, page, *, check_match):
+def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
     """Recognize a missing scope or a competing exact reading, never infer support."""
     body = page.get("markdown") or ""
     if not body or len(body) > 64_000 or not re.search(r"\d", query):
         return None
-    table = "|" in body or "<" in body
-    if table and (not check_match or len(body) > 2000 or page.get("content_kind") == "plain_text"):
-        return None
     from ._korean_table_grounding import _claim, _readings
     from ._korean_year_table import _iter_plain_tables
+    from .query_intent import _mask_ranges, _parsed_tables
 
     request = " ".join(query.split())
-    if not table:
-        # Preserve the full date for the local comparison. The common
-        # claim parser uses a year label to separate the subject and unit.
-        request = _QUANTITY_DATE.sub(r"\1년", request)
-    if not (claim := _claim(request)):
+    # Keep the full date for prose. A year-only table cannot settle a
+    # more specific request for a particular month or day.
+    annual = _QUANTITY_DATE.sub(r"\1년", request)
+    if not (claim := _claim(annual)):
         return None
-    if table:
-        # Short tables need no section row key. Before rejecting one, check
-        # for the same unique normalized reading (including 장 and 매).
-        tables, omitted = _iter_plain_tables(body)
-        if not omitted and len(tables) == 1:
-            matches = list(_readings(claim, body, tables))
-            if len(matches) == 1 and matches[0][2].result is None:
-                return "match"
-        return None
-    body = unicodedata.normalize("NFC", body)
     title = unicodedata.normalize("NFC", page.get("title") or "")
-    text = title + "\n" + body
+    if page.get("content_kind") != "plain_text" and ("|" in body or "<" in body):
+        html = _parsed_tables(body)
+        if html is None:
+            return "scope"
+        tables, omitted = _iter_plain_tables(body, html)
+        # Ignore only the actual structured records. A footer separator
+        # or unrelated table must not disable an independent prose check.
+        spans = {table.span for table in html} | {(start, end) for start, end, _, _ in tables}
+        if spans:
+            # Preserve source offsets. A date or population inside a table
+            # cannot supply a missing condition to a separate paragraph.
+            prose = _mask_ranges(body, sorted(spans))
+            result = _single_quantity_statement(
+                claim, prose, query=query, title=title, matched_spans=matched_spans)
+            # A short table can independently express the same normalized
+            # quantity (including 장 and 매) without a selected row key.
+            if ((check_match and len(body) <= 2000 or result == "match")
+                    and not omitted and len(tables) == 1
+                    and not any(len(date) > 1 for date in _quantity_dates(request))):
+                matches = list(_readings(claim, body, tables))
+                if result == "match" and any(row.result in {"value", "footnote"} for _, _, row in matches):
+                    return "scope"
+                if len(matches) == 1 and matches[0][2].result is None:
+                    if result == "match" and matched_spans is not None:
+                        matched_spans.append(matches[0][:2])
+                    return "match" if result in {None, "match"} else "scope"
+            return result
+    text = title + "\n" + unicodedata.normalize("NFC", body)
     if claim.year and claim.year not in _YEAR_NUMBER.findall(text):
         return "scope"
     asked = set(_COHORT.findall(claim.subject))
@@ -819,12 +861,13 @@ def _unresolved_contradiction(alignment):
         alignment["decision_contradiction_unresolved"] = True
 
 
-def _local_alignment(page, plan):
+def _local_alignment(page, plan, *, matched_spans=None):
     """Apply the same source check to the first capture and a revised one."""
-    return _apply_document_decision(evaluate_document_alignment(page, plan), None, page, plan)
+    return _apply_document_decision(evaluate_document_alignment(page, plan), None, page, plan,
+                                    matched_spans=matched_spans)
 
 
-def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan) -> dict:
+def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan, *, matched_spans=None) -> dict:
     if alignment["reason"] in HARD_REJECT_REASONS or page.get("content_kind") == "metadata_observation":
         return alignment
     if not dec and not re.search(r"\d", plan.raw_query):
@@ -846,6 +889,7 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         limit = _quantity_preview_limit(
             raw_query, page, check_match=bool(dec and dec.get("preview_complete") is True
                                               and dec.get("claim_stance") == "contradicts"),
+            matched_spans=matched_spans,
         )
         bound = limit == "match"
         if limit == "scope" or (limit == "different" and not dec):
@@ -1412,7 +1456,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
 
     pages, loaded, rejected, alignments, unverified = [], [], [], [], []
     link_sources, pdf_sources = {}, {}
-    precomputed = {}
+    precomputed, quantity_spans = {}, {}
     doc_decisions = {}
     decision_unassessed_urls: set[str] = set()
     record_items = []
@@ -1443,12 +1487,14 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     for record, captured_hash, alignment in record_items:
         page = record["page"]
         decision = doc_decisions.get(page["url"])
+        matched_spans = []
         try:
             if alignment is None:
-                alignment = await cpu(_local_alignment, page, plan)
+                alignment = await cpu(_local_alignment, page, plan, matched_spans=matched_spans)
             else:
                 # A source check can scan more than the model preview.
-                alignment = await cpu(_apply_document_decision, alignment, decision, page, plan)
+                alignment = await cpu(_apply_document_decision, alignment, decision, page, plan,
+                                      matched_spans=matched_spans)
         except TimeoutError:
             budget.limits.append("total_timeout")
             failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
@@ -1498,7 +1544,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if _sha(page["markdown"]) != captured_hash:
             try:
                 previous = alignment.get("decision_alignment")
-                alignment = await cpu(_local_alignment, page, plan)
+                matched_spans = []
+                alignment = await cpu(_local_alignment, page, plan, matched_spans=matched_spans)
                 # Previous decisions can still limit a merge, but must not
                 # confirm its passages or be reported against the new hash.
                 if previous and decision:
@@ -1544,6 +1591,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 decision_unassessed_urls.add(page["url"])
         if not merged_timed_out and not held:
             precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
+            if matched_spans and alignment.get("support_level") in {"strong", "moderate"}:
+                quantity_spans[page["url"]] = matched_spans
         if not held and not alignment["eligible"]:
             rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
                 "reason": alignment["reason"], "matched_terms": alignment["matched_terms"],
@@ -1704,6 +1753,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     for section in sections:
         page = by_url[section["url"]]
         local = section["intent_alignment"]
+        # Another section's matching sentence does not establish a table's
+        # period, population or value. Keep that table available as a lead.
+        if section.get("table_count") and (matches := quantity_spans.get(section["url"])):
+            start, end = section["char_range"]
+            if not any(start <= a and b <= end for a, b in matches):
+                local.update(level="weak", table_condition_unbound=True)
         if (page["intent_alignment"].get("reason") == "decision_semantic_alignment"
                 and not section.get("matched_terms") and "decision_probability" not in local):
             # This passage entered the pool solely on a document-level
@@ -1784,7 +1839,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if weak_observed:
         handoff["reasons"].append("weak_eligible_source")
     for key in ("table_condition_unbound", "passage_condition_unbound", "decision_contradiction_unresolved"):
-        if key not in handoff["reasons"] and any(row.get(key) for row in alignments):
+        if key not in handoff["reasons"] and (any(row.get(key) for row in alignments)
+                or any(row["intent_alignment"].get(key) for row in sections)):
             handoff["reasons"].append(key)
     if any(row["intent_alignment"].get("decision_section_unassessed") for row in sections):
         handoff["reasons"].append("decision_section_unassessed")
