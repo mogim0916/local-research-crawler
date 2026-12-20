@@ -293,3 +293,26 @@ async def test_plain_text_redirect_preserves_original_and_negation(make_service)
     assert "do not apply" in result["sections"][0]["text"]
     assert service.originals.read(service.archive.get(url, 3600)["original"]) == text.encode()
     check_sections(result, service)
+
+
+async def test_archive_revalidation_timeout_withdraws_link_without_crashing(make_service, monkeypatch):
+    service = make_service({URL: response()})
+    calls = []
+
+    def slow_stale(_stored):
+        calls.append(True)
+        raise TimeoutError("simulated lock wait timeout")
+
+    monkeypatch.setattr(service.archive, "stale_html_contract", slow_stale)
+    result = await service.research_web("게임", urls=[URL], save_to_archive=True)
+    assert calls
+    assert result["status"] == "partial"
+    assert "archive_link_unavailable" in result["warnings"]
+    assert result["pages"][0]["archive_saved"] is False
+    assert result["pages"][0]["archive_issue"] == "archive_link_unavailable"
+    assert "read_archive_hint" not in result["pages"][0]
+    assert result.get("continue") is None
+    assert "read_archive" not in (result.get("handoff") or {}).get("suggested_next_tools", ())
+    assert result["sections"]
+    assert "게임" in result["sections"][0]["text"]
+    assert all("read_archive_hint" not in s and s["archive_saved"] is False for s in result["sections"])

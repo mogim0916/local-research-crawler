@@ -76,7 +76,7 @@ def _html_table(body, tables):
                     or cell.scope not in ("", "row" if i else "col")):
                 return None
         rows.append([cell.text for cell in row.cells])
-    return rows[0], rows[1:]
+    return rows[0], rows[1:], caption
 
 
 def _single_table(body, tables):
@@ -101,7 +101,7 @@ def _single_table(body, tables):
     header = cells(table["rows"][0])
     if not 2 <= len(header) <= 5:
         return None
-    return header, [cells(row) for row in table["rows"][1:]]
+    return header, [cells(row) for row in table["rows"][1:]], ""
 
 
 def _year_row(rows, year):
@@ -615,6 +615,20 @@ def _classified_conflict(query, header, rows):
                 and not same_year_same_amount_other and not same_year_overlap_other
                 and (not request.unit or next(iter(key_measures)) == _unit_key(request.unit))):
             return None
+    if columns.inferred and not dated and len(named) == 1:
+        # On an inferred label column, refuse table_row_mismatch if every year
+        # has only one row unless the requested item appears in every other year.
+        years_seen = {}
+        item_years = set()
+        for y_val, k_val in seen:
+            years_seen[y_val] = years_seen.get(y_val, 0) + 1
+            if k_val in named:
+                item_years.add(y_val)
+        other_years = set(years_seen) - {request.year}
+        if request.year not in years_seen or (
+            all(cnt == 1 for cnt in years_seen.values()) and not (other_years and other_years <= item_years)
+        ):
+            return None
     if not named and len(alternatives) == 1:
         # Do not infer a conflict from a mere missing name. A unique figure
         # in the requested year must explicitly belong to a parallel label.
@@ -653,7 +667,6 @@ _WIDE_PROSE_CHANGE_RE = re.compile(
 _WIDE_SUMMARY_HEAD_RE = re.compile(r"최다|최대|최소|순위|상위|대표|우승|수상|1위|선정")
 _WIDE_NON_METRIC_COL_RE = re.compile(r"비고|상태|구분|단계|지역|권역|지점|기관|분기|반기|월|항목|분류|유형")
 _WIDE_SIGN_WORD_RE = re.compile(r"증가|감소|상승|하락|플러스|마이너스")
-_WIDE_UNIT_FAMILY_RE = re.compile(r"^(?:원|명|건|개|회|장|매|권|부|점|대|톤|가구|세대|마리|그루|세|층|분|시간|일|개월|년|%|%p|km|m|cm|mm|kg|g|L|mL|곳|개소|석)$")
 
 
 def _norm_ws(text):
@@ -682,8 +695,61 @@ def _num_token_regex(decimal_val):
         int_pat = rf"(?:{re.escape(int_part)}|{re.escape(grouped)})"
     else:
         int_pat = re.escape(int_part)
-    frac_pat = rf"(?:\.{re.escape(frac_part)}0*)?" if frac_part else r"(?:\.0+)?"
+    frac_pat = rf"\.{re.escape(frac_part)}0*" if frac_part else r"(?:\.0+)?"
     return rf"(?<![0-9.])[+−-]?{int_pat}{frac_pat}(?![0-9.])"
+
+
+_WIDE_BASE_UNITS = {
+    "원": "money", "명": "people", "건": "count", "개": "count", "회": "freq",
+    "장": "sheet", "매": "sheet", "권": "vol", "부": "copy", "점": "point",
+    "대": "unit", "톤": "weight", "가구": "house", "세대": "house",
+    "마리": "animal", "그루": "tree", "세": "age", "층": "floor",
+    "분": "time", "시간": "time", "일": "day", "개월": "month", "년": "year",
+    "%": "pct", "%p": "pct", "km": "len", "m": "len", "cm": "len", "mm": "len",
+    "kg": "weight", "g": "weight", "L": "vol_liq", "mL": "vol_liq",
+    "곳": "place", "개소": "place", "석": "seat",
+}
+_WIDE_UNIT_SCALE_RE = re.compile(r"^(?:(?:십|백|천)?(?:만|억|조)|십|백|천)")
+_WIDE_ALT_VAL_RE = re.compile(rf"(?<![0-9.])(?P<num>{_NUMBER})\s*(?P<unit>{_WIDE_UNITS})(?![0-9A-Za-z])")
+_WIDE_ALT_DEC_RE = re.compile(r"(?<![0-9.~∼～–\-])(?:\d{1,3}(?:,\d{3})+|\d+\.\d+)(?![0-9.~∼～–\-년쪽)\]])")
+
+
+def _wide_unit_family(unit):
+    base = _WIDE_UNIT_SCALE_RE.sub("", _norm_wide_unit(unit))
+    return _WIDE_BASE_UNITS.get(base, base)
+
+
+_WIDE_SENT_SEP_RE = re.compile(r"(?<!\d)\.(?!\d)|。")
+
+
+def _has_alt_stem_value(text, stem_pat, qunit_family):
+    """Return True when a value-like number (same unit family or comma/decimal) appears near col_stem."""
+    if not stem_pat:
+        return False
+    norm = re.sub(r"[ \t\u00a0]+", " ", text)
+    stem_re = re.compile(stem_pat)
+    for sm in stem_re.finditer(norm):
+        line_start = norm.rfind("\n", 0, sm.start()) + 1
+        line_end = norm.find("\n", sm.end())
+        if line_end == -1:
+            line_end = len(norm)
+        left_bound = max(line_start, sm.start() - 25)
+        for sep_m in _WIDE_SENT_SEP_RE.finditer(norm, left_bound, sm.start()):
+            left_bound = sep_m.end()
+        right_bound = min(line_end, sm.end() + 25)
+        sep_r = _WIDE_SENT_SEP_RE.search(norm, sm.end(), right_bound)
+        if sep_r:
+            right_bound = sep_r.start()
+        window = norm[left_bound:right_bound]
+        for vm in _WIDE_ALT_VAL_RE.finditer(window):
+            unit_norm = _norm_wide_unit(vm["unit"])
+            if unit_norm == "년" and qunit_family != "year":
+                continue
+            if _wide_unit_family(unit_norm) == qunit_family:
+                return True
+        if _WIDE_ALT_DEC_RE.search(window):
+            return True
+    return False
 
 
 def _iter_plain_tables(prose_body):
@@ -767,12 +833,14 @@ def _wide_annual_conflict(query, body, tables):
     prose_body, dropped_lines = split_fenced_and_blockquotes(body, markdown=True)
     col_compact = col.replace(" ", "")
     col_stem = re.sub(r"(?:값|수치|수량|금액|인원|수)$", "", col_compact)
+    col_stem_pat = r"\s*".join(re.escape(ch) for ch in col_stem) if len(col_stem) >= 2 else ""
+    qunit_family = _wide_unit_family(qunit)
     num_pat = re.compile(_num_token_regex(q_dec))
     for dline in dropped_lines:
         d_compact = dline.replace(" ", "")
         if num_pat.search(dline) or (
             (col in dline or col_compact in d_compact) and _WIDE_PROSE_CHANGE_RE.search(dline)
-        ):
+        ) or _has_alt_stem_value(dline, col_stem_pat, qunit_family):
             return None
     plain_tables, has_omitted_pipe = _iter_plain_tables(prose_body)
     hits = []
@@ -836,6 +904,8 @@ def _wide_annual_conflict(query, body, tables):
         return None
     if num_pat.search(outside):
         return None
+    if _has_alt_stem_value(outside, col_stem_pat, qunit_family):
+        return None
     if q_dec == o_dec:
         return None
     # Sign-only mismatch (e.g. 2.3% vs −2.3%) abstains unless query explicitly states sign or direction word.
@@ -851,13 +921,13 @@ def year_table_conflict(query: str, body: str, *, tables=None) -> str | None:
             or _CAUTION.search(query) or query.count("단위") > 1):
         return None
     if table := _single_table(body, tables):
-        header, rows = table
+        header, rows, caption = table
         if reason := _classified_conflict(query, header, rows):
             if reason == "table_row_mismatch":
                 headings = " ".join(
                     line for line in body.splitlines() if line.lstrip().startswith("#")
                 )
-                if _WIDE_SUMMARY_HEAD_RE.search(headings):
+                if _WIDE_SUMMARY_HEAD_RE.search(f"{headings} {caption}"):
                     return None
             return reason
         if (not _UNCONFIRMED.search(query) and _TABLE.search(query)

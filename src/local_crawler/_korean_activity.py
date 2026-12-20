@@ -647,6 +647,9 @@ def _heading_above_text(text: str, pos: int) -> str:
     return ""
 
 
+_LABEL_BULLET_PREFIX_RE = re.compile(r"(?:[-*+•·▶▷※]|\d{1,3}[.)]|\(\d{1,3}\)|[가-하][.)])?")
+
+
 def _label_deadline_conflict(raw_event, expected_pub, wanted_date, wanted_minutes, prose_body, body_nfc, blocks):
     """Detect unambiguous single-occurrence label-style deadlines (e.g. '- 발권 마감: 16:30')."""
     if wanted_date is not None:
@@ -661,8 +664,9 @@ def _label_deadline_conflict(raw_event, expected_pub, wanted_date, wanted_minute
         return _LABEL_ABSTAIN
     kind = qm["kind"]
     # Count both label-style ("발권 마감") and narrative-style ("발권은 ... 마감") mentions for this kind.
+    # Use a lookahead so greedy matching cannot swallow a second mention on the same line.
     all_label_mentions = re.findall(rf"(?<!\w){kind}[ \t]*마감", prose_body)
-    all_narrative_mentions = re.findall(rf"(?<!\w){kind}(?:은|는|이|가)?[^\n.。]{{0,30}}마감", prose_body)
+    all_narrative_mentions = re.findall(rf"(?<!\w){kind}(?=(?:은|는|이|가)?[^\n.。]{{0,120}}?마감)", prose_body)
     if not all_label_mentions:
         return None
     if len(all_label_mentions) != 1 or len(all_narrative_mentions) != 1:
@@ -686,7 +690,12 @@ def _label_deadline_conflict(raw_event, expected_pub, wanted_date, wanted_minute
             or "?" in line or "？" in line):
         return _LABEL_ABSTAIN
     before_kind = prose_body[line_start:hit.start()].rstrip(" \t")
-    if before_kind and re.search(r"[가-힣0-9A-Za-z]$", before_kind):
+    before_stripped = before_kind.strip()
+    if before_stripped and not (
+        _LABEL_BULLET_PREFIX_RE.fullmatch(before_stripped)
+        or before_stripped.endswith("(")
+        or re.fullmatch(r"(?:<[a-zA-Z][a-zA-Z0-9]*>)+", before_stripped)
+    ):
         return _LABEL_ABSTAIN
     # Check heading above, current line, and +/-40-char vicinity for weekday/season/date/period qualifiers.
     head_above = _heading_above_text(prose_body, hit.start())
