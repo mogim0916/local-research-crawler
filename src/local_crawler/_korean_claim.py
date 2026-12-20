@@ -106,3 +106,362 @@ def marked_quote_conflict(query, body, *readers):
         if fields := reader(target, source, query, body):
             return _single_difference(fields, claim.replace(" ", ""), compact)
     return None
+
+
+_ELIG_ACTION = r"(?:참여|참가|입장|이용|관람|신청|출입)"
+_ELIG_POS_PAT = rf"{_ELIG_ACTION}(?:할\s*수\s*있|[이가]?\s*가능하|[이가]?\s*됩|[이가]?\s*된)"
+_ELIG_NEG_PAT = rf"{_ELIG_ACTION}(?:할\s*수\s*없|[이가]?\s*불가능하|[이가]?\s*불가하|[이가]?\s*안\s*되|[이가]?\s*안\s*됩|[이가]?\s*안\s*된|하지\s*못하|하지\s*못합)"
+_ELIG_POS_BODY_PAT = (
+    rf"{_ELIG_ACTION}(?:할\s*수\s*있(?:습니다|다|어요|아요)|"
+    rf"[이가]?\s*가능(?:합니다|하다|해요|함)|[이가]?\s*(?:됩니다|된다|돼요))(?=$|[\s.!?。！？])"
+)
+_ELIG_NEG_BODY_PAT = (
+    rf"{_ELIG_ACTION}(?:할\s*수\s*없(?:습니다|다|어요|아요)|"
+    rf"[이가]?\s*(?:불가능|불가)(?:합니다|하다|해요|함)|[이가]?\s*(?:불가능|불가)(?=$|[.!?。！？])|"
+    rf"[이가]?\s*안\s*(?:됩니다|된다|돼요)|하지\s*못(?:합니다|한다|해요))(?=$|[\s.!?。！？])"
+)
+_ELIG_POS = re.compile(rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*있|[이가]?\s*가능(?:합|하|해|함)|[이가]?\s*(?:됩|된|돼))")
+_ELIG_NEG = re.compile(rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*없|[이가]?\s*(?:불가능|불가)(?:합|하|해|함)?|[이가]?\s*안\s*(?:됩|된|돼)|하지\s*못(?:합|하|해))")
+_ELIG_CLAIM = re.compile(
+    r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)에(?:는|서는|서)?\s+"
+    r"(?P<audience>[가-힣0-9]{2,16}?)(?:도|은|는|이|가|만)\s+"
+    rf"(?P<predicate>{_ELIG_POS_PAT}|{_ELIG_NEG_PAT})"
+)
+_ELIG_BODY_CLAIM = re.compile(
+    r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)에(?:는|서는|서)?\s+"
+    r"(?P<audience>[가-힣0-9]{2,16}?)(?:도|은|는|이|가|만)\s+"
+    rf"(?P<predicate>{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})"
+)
+_ELIG_DISPUTED = re.compile(
+    r"확인|검증|비판|반[례론박]|부정|정정|수정|바로잡|틀[린렸]|잘못|변경|바뀌|취소|연기|중단|"
+    r"미정|미확정|미확인|추후|예외|예시|만약|동반|보호자|경우에만|한해|제한|제외|여부|맞는지|사실인지|"
+    r"거짓|오해|오보|오기|참고|다만|단[ ,，]|사실이\s*아니|사실과\s*다르|작년|지난해|이전|종전|과거"
+)
+_ELIG_SOURCE_LEAD = re.compile(r"^(?:[가-힣]{1,20} ){0,3}(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s+")
+_ELIG_CLAUSE_COND = re.compile(
+    r"단[ ,，]|다만|예외|보호자|동반|경우에|한해|제외|말고|빼고|변경|정정|취소|"
+    r"지만|으나|만[,，]|는데|반면|아니라|않|들었|소문|드뭅|드물|\[|\]"
+)
+_ELIG_QUOTE_MARK = re.compile(r"[‘’“”\"'〈〉《》「」『』]")
+_ELIG_PAREN_SPAN = re.compile(r"\([^()]{1,400}\)")
+_ELIG_PAREN_KW = re.compile(r"보호자|동반|승인|예외|가능|불가|제외|한해|경우|단[ ,，]|다만")
+_ELIG_GLOBAL_RETRACT = re.compile(r"거짓|오해|오보|사실이\s*아니|사실과\s*다르")
+_ELIG_ORG_TOKEN = re.compile(
+    r"[가-힣]{2,20}(?:생태원|공예원|도서관|박물관|미술관|출판사?|문고|책방|기록관|정원|센터|과학관|습지관|천문대|극단|영화마당|별관|공방)"
+)
+_ELIG_FOLLOWUP_START = re.compile(r"^(?:단[ ,，]|다만|하지만|그러나|※|[-*]\s|\d+[.)]\s|[○•▶]|참고|유의|\(|위\s|이는\s|단서)")
+_ELIG_TIME_CHANGE = re.compile(
+    r"부터|이후|변경|정정|취소|오기|수정|예외|다만|단[ ,，]|"
+    r"보호자(?:를|가|와|과)?\s*(?:동반|함께)|부모(?:님)?(?:이|가|와|과)?\s*(?:함께|동반)"
+)
+_ELIG_RETRACT_OTHER = re.compile(
+    r"무효|폐기|적용\s*(?:되지\s*않|안\s*(?:됩|된|돼|되|됨))|유효하지\s*않|효력이?\s*없|더\s*이상\s*적용"
+)
+_ELIG_THEMATIC_BREAK_RE = re.compile(r"^ {0,3}(?:[-*_][ \t]*){3,}$")
+_ELIG_OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_ELIG_CLOSE_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_ELIG_BLOCKQUOTE_RE = re.compile(r"^ {0,3}>[ \t]?")
+_ELIG_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_ELIG_LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+_ELIG_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n+")
+
+
+def _visual_indent(line: str) -> int:
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4 - (width % 4)
+        else:
+            break
+    return width
+
+
+def split_fenced_and_blockquotes(text: str, *, markdown: bool = True) -> tuple[str, list[str]]:
+    """Drop CommonMark fenced code, non-list indented code, and > blockquotes; also return dropped quote/indented lines."""
+    if not markdown:
+        return text, []
+    kept: list[str] = []
+    dropped: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    fence_max_indent = 3
+    in_quote = False
+    quote_lazy_ok = False
+    prev_blank = True
+    prev_block = "blank"
+    list_indent: int | None = None
+    for line in text.splitlines():
+        if fence_char:
+            l_indent = _visual_indent(line)
+            l_rest = line.lstrip(" \t")
+            close_m = _ELIG_CLOSE_FENCE_RE.match(l_rest)
+            if (l_indent <= fence_max_indent and close_m
+                    and close_m[1][0] == fence_char and len(close_m[1]) >= fence_len):
+                fence_char = ""
+                fence_len = 0
+                fence_max_indent = 3
+                prev_blank = True
+                prev_block = "fence"
+            else:
+                dropped.append(line)
+                prev_blank = False
+                prev_block = "fence"
+            kept.append("")
+            if not fence_char:
+                list_indent = None
+            continue
+        open_m = _ELIG_OPEN_FENCE_RE.match(line)
+        if open_m and not (open_m[1][0] == "`" and "`" in line[open_m.end():]):
+            fence_char = open_m[1][0]
+            fence_len = len(open_m[1])
+            fence_max_indent = 3
+            in_quote = False
+            quote_lazy_ok = False
+            list_indent = None
+            kept.append("")
+            prev_blank = False
+            prev_block = "fence"
+            continue
+        if not line.strip():
+            in_quote = False
+            quote_lazy_ok = False
+            kept.append("")
+            prev_blank = True
+            continue
+        indent = _visual_indent(line)
+        stripped = line.lstrip(" \t")
+        if quote_m := _ELIG_BLOCKQUOTE_RE.match(line):
+            inner = line[quote_m.end():]
+            in_quote = True
+            list_indent = None
+            inner_stripped = inner.lstrip(" \t")
+            inner_open = _ELIG_OPEN_FENCE_RE.match(inner)
+            quote_lazy_ok = bool(
+                inner_stripped
+                and _visual_indent(inner) < 4
+                and not _ELIG_HEADING_RE.match(inner)
+                and not _ELIG_THEMATIC_BREAK_RE.match(inner)
+                and not (inner_open and not (inner_open[1][0] == "`" and "`" in inner[inner_open.end():]))
+            )
+            kept.append("")
+            dropped.append(inner)
+            prev_blank = False
+            prev_block = "quote"
+            continue
+        if in_quote:
+            if (quote_lazy_ok and not _ELIG_HEADING_RE.match(line)
+                    and not _ELIG_LIST_ITEM_RE.match(stripped)
+                    and not _ELIG_THEMATIC_BREAK_RE.match(line)):
+                kept.append("")
+                dropped.append(line)
+                prev_blank = False
+                prev_block = "quote"
+                continue
+            in_quote = False
+            quote_lazy_ok = False
+        if indent >= 4:
+            if list_indent is not None and indent >= list_indent:
+                if prev_blank and indent >= list_indent + 4:
+                    kept.append("")
+                    dropped.append(line)
+                    prev_blank = False
+                    prev_block = "code"
+                    continue
+                kept.append(line)
+                prev_blank = False
+                prev_block = "list"
+                continue
+            if prev_blank or prev_block in {"code", "heading", "hr"}:
+                kept.append("")
+                dropped.append(line)
+                prev_blank = False
+                prev_block = "code"
+                continue
+        if _ELIG_THEMATIC_BREAK_RE.match(line):
+            list_indent = None
+            kept.append(line)
+            prev_blank = False
+            prev_block = "hr"
+            continue
+        if _ELIG_HEADING_RE.match(line):
+            list_indent = None
+            kept.append(line)
+            prev_blank = False
+            prev_block = "heading"
+            continue
+        if list_m := _ELIG_LIST_ITEM_RE.match(stripped):
+            if indent < 4 or list_indent is not None:
+                list_indent = indent + list_m.end()
+                after_marker = stripped[list_m.end():]
+                li_open = _ELIG_OPEN_FENCE_RE.match(after_marker)
+                if li_open and not (li_open[1][0] == "`" and "`" in after_marker[li_open.end():]):
+                    fence_char = li_open[1][0]
+                    fence_len = len(li_open[1])
+                    fence_max_indent = list_indent + 3
+                    in_quote = False
+                    quote_lazy_ok = False
+                    kept.append("")
+                    prev_blank = False
+                    prev_block = "fence"
+                    continue
+                kept.append(line)
+                prev_blank = False
+                prev_block = "list"
+                continue
+        elif list_indent is not None and indent < list_indent:
+            list_indent = None
+        kept.append(line)
+        prev_blank = False
+        prev_block = "list" if list_indent is not None else "para"
+    return "\n".join(kept), dropped
+
+
+def strip_fenced_and_blockquotes(text: str, *, markdown: bool = True) -> str:
+    """Drop CommonMark fenced code blocks, non-list indented code, and > blockquotes (with lazy continuation)."""
+    return split_fenced_and_blockquotes(text, markdown=markdown)[0]
+
+
+def _has_paren_condition(text: str, kw_re: re.Pattern[str]) -> bool:
+    return any(kw_re.search(m.group()) for m in _ELIG_PAREN_SPAN.finditer(text))
+
+
+def _eligibility_polarity(predicate):
+    if match := _ELIG_NEG.match(predicate):
+        return match["action"], False
+    if match := _ELIG_POS.match(predicate):
+        return match["action"], True
+    return None, None
+
+
+def _clean_eligibility_event(text):
+    cleaned = text.strip()
+    while match := _ELIG_SOURCE_LEAD.match(cleaned):
+        cleaned = cleaned[match.end():].strip()
+    return "".join(cleaned.split())
+
+
+def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str | None:
+    """Detect direct allow-vs-deny polarity contradiction for one event and audience.
+
+    Only explicit single-claim Korean quotation requests qualify; exceptions,
+    refutations, neutral checks, past/quoted/contrastive claims, and conflicting
+    publisher notices abstain. Dispute/temporal/parenthetical guards apply to
+    headings, matching paragraphs, follow-up exception paragraphs, and any
+    other paragraph repeating the audience and action.
+    """
+    if len(query) > 240 or len(body) > 64_000:
+        return None
+    query = " ".join(unicodedata.normalize("NFC", query).split())
+    if (STATEMENTS.search(query) or not (claim := asserted_quote(query))
+            or _ELIG_DISPUTED.search(query) or re.search(r"[?？]", query)):
+        return None
+    match = _ELIG_CLAIM.search(claim)
+    if not match:
+        return None
+    action, wanted_allowed = _eligibility_polarity(match["predicate"])
+    if action is None:
+        return None
+    event = _clean_eligibility_event(match["event"])
+    audience = match["audience"]
+    if len(event) < 2 or len(audience) < 2:
+        return None
+    body_nfc = unicodedata.normalize("NFC", body)
+    publisher = ""
+    if lead := _ELIG_SOURCE_LEAD.match(query):
+        publisher = re.sub(r"(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s*$", "", lead[0]).strip()
+        if publisher and (publisher not in body_nfc or conflicting_publisher(body_nfc, publisher)):
+            return None
+    if (_ELIG_GLOBAL_RETRACT.search(body_nfc)
+            or _CAUTION.search(claim.replace(match["predicate"], ""))):
+        return None
+    prose_body, dropped_lines = split_fenced_and_blockquotes(body_nfc, markdown=markdown)
+    for dline in dropped_lines:
+        d_stripped = dline.strip()
+        if not d_stripped:
+            continue
+        d_compact = "".join(d_stripped.split())
+        if (_ELIG_DISPUTED.search(d_stripped)
+                or _ELIG_TIME_CHANGE.search(d_stripped)
+                or _ELIG_RETRACT_OTHER.search(d_stripped)
+                or _ELIG_FOLLOWUP_START.match(d_stripped)
+                or (audience in d_compact and action in d_compact)
+                or (action in d_compact and (_ELIG_POS.search(d_stripped) or _ELIG_NEG.search(d_stripped)))):
+            return None
+    for line in prose_body.splitlines():
+        if line.lstrip().startswith("#"):
+            if _ELIG_DISPUTED.search(line):
+                return None
+            if publisher:
+                for org in _ELIG_ORG_TOKEN.findall(line):
+                    if org != publisher:
+                        return None
+    blocks = [b for b in _ELIG_PARAGRAPH_SPLIT.split(prose_body) if b.strip()]
+    matched_states = set()
+    matched_indices: list[int] = []
+    for idx, block in enumerate(blocks):
+        block_compact = "".join(block.split())
+        if event not in block_compact:
+            if audience in block_compact and action in block_compact:
+                return None
+            stripped = block.lstrip()
+            if _ELIG_RETRACT_OTHER.search(block):
+                return None
+            if len(block) <= 600 and (
+                _ELIG_FOLLOWUP_START.match(stripped)
+                or _ELIG_TIME_CHANGE.search(block)
+            ):
+                return None
+            if action in block_compact and (_ELIG_POS.search(block) or _ELIG_NEG.search(block)):
+                return None
+            continue
+        if (_ELIG_DISPUTED.search(block) or _has_paren_condition(block, _ELIG_PAREN_KW)
+                or _ELIG_TIME_CHANGE.search(block) or _ELIG_RETRACT_OTHER.search(block)):
+            return None
+        if publisher:
+            for org in _ELIG_ORG_TOKEN.findall(block):
+                if org != publisher:
+                    return None
+        matched_indices.append(idx)
+        for sentence in prose(block):
+            compact = "".join(sentence.split())
+            if len(sentence) > 300 or "?" in sentence or "？" in sentence:
+                if (event in compact and audience in compact) or action in sentence:
+                    return None
+                continue
+            if event not in compact or audience not in compact:
+                if _ELIG_FOLLOWUP_START.match(sentence.lstrip()) or _ELIG_RETRACT_OTHER.search(sentence):
+                    return None
+                if audience in compact and action in compact:
+                    return None
+                if action in compact and (_ELIG_POS.search(sentence) or _ELIG_NEG.search(sentence)):
+                    return None
+                continue
+            if _ELIG_CLAUSE_COND.search(sentence) or _ELIG_QUOTE_MARK.search(sentence):
+                return None
+            matches = list(_ELIG_BODY_CLAIM.finditer(sentence))
+            if not matches:
+                if action in sentence:
+                    return None
+                continue
+            if len(matches) != 1:
+                return None
+            found_match = matches[0]
+            outside_pred = sentence[:found_match.start("predicate")] + " " + sentence[found_match.end("predicate"):]
+            if sentence.count(action) != 1 or _CAUTION.search(outside_pred):
+                return None
+            obs_action, obs_allowed = _eligibility_polarity(found_match["predicate"])
+            obs_event = _clean_eligibility_event(found_match["event"])
+            if obs_action != action or found_match["audience"] != audience or obs_event != event:
+                return None
+            matched_states.add(obs_allowed)
+    if matched_states == {not wanted_allowed}:
+        for idx in matched_indices:
+            if idx + 1 < len(blocks):
+                nxt = blocks[idx + 1].lstrip()
+                if (_ELIG_FOLLOWUP_START.match(nxt)
+                        or (_ELIG_TIME_CHANGE.search(nxt) and len(nxt) <= 600)):
+                    return None
+        return "activity_eligibility_mismatch"
+    return None

@@ -215,17 +215,25 @@ async def test_budget_retains_linked_quality_offsets_and_is_exactly_bounded(make
 
 async def test_timeout_retains_completed_page_and_cancels_remaining_fetch(make_service, monkeypatch):
     other = "https://other.example.test/slow.md"
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
 
     async def slow():
-        await asyncio.sleep(1)
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return response(other)
 
     service = make_service({URL: response(), other: slow})
-    monkeypatch.setattr(research, "TOTAL_SECONDS", .2)
+    monkeypatch.setattr(research, "TOTAL_SECONDS", 1.0)
     result = await service.research_web("게임", urls=[URL, other], save_to_archive=False)
     assert result["sections"] and len(result["pages"]) == 1
     assert "total_timeout" in result["limits"]["limits_reached"]
     assert result["status"] == "partial"
+    assert not started.is_set() or cancelled.is_set()
 
 
 @pytest.mark.parametrize("options", [

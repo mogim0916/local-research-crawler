@@ -18,8 +18,8 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
-from ._korean_activity import activity_conflict, marked_notices
-from ._korean_claim import marked_quote_conflict
+from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
+from ._korean_claim import eligibility_conflict, marked_quote_conflict
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
@@ -815,19 +815,50 @@ class PreparedText:
     No global text cache and no replacement of the preserved source. Positive
     masking is lazy; support checks need neither a prose nor a denied copy.
     """
-    def __init__(self, text, *, markdown=False, heading_lines=None, literal_source=None):
+    def __init__(self, text, *, markdown=False, heading_lines=None, literal_source=None, _observations=None):
         self.normalized = _normalized(text)
         self._markdown = literal_source if literal_source is not None else text if markdown else None
         self._heading_lines = heading_lines
-        observations = denied_spans(self.normalized)
+        observations = denied_spans(self.normalized) if _observations is None else _observations
         self.ranges = []
-        for left, right, _ in observations:
+        self.non_coverage_ranges = []
+        self.sense_negation_ranges = []
+        for left, right, kind in observations:
             if self.ranges and left <= self.ranges[-1][1]:
                 self.ranges[-1] = (self.ranges[-1][0], max(right, self.ranges[-1][1]))
             else:
                 self.ranges.append((left, right))
+            target = self.non_coverage_ranges if kind == "non_coverage" else self.sense_negation_ranges
+            if target and left <= target[-1][1]:
+                target[-1] = (target[-1][0], max(right, target[-1][1]))
+            else:
+                target.append((left, right))
         self._ends = [right for _, right in self.ranges]
         self.complete = len(observations) < MAX_DENIED_SPANS
+        self._sense_relaxed = False
+
+    def relax_sense_negation_spans(self, allowed_spans):
+        if not self.sense_negation_ranges or not allowed_spans:
+            return self
+        obs = [(left, right, "non_coverage") for left, right in self.non_coverage_ranges]
+        removed = 0
+        for left, right in self.sense_negation_ranges:
+            if any(left < a_right and a_left < right for a_left, a_right in allowed_spans):
+                removed += 1
+            else:
+                obs.append((left, right, "sense_negation"))
+        if not removed:
+            return self
+        obs.sort(key=lambda item: (item[0], item[1]))
+        view = PreparedText(
+            self.normalized,
+            heading_lines=self._heading_lines,
+            literal_source=self._markdown,
+            _observations=obs,
+        )
+        view.complete = self.complete
+        view._sense_relaxed = True
+        return view
 
     @cached_property
     def headings(self):
@@ -890,7 +921,18 @@ class PreparedText:
 
     @cached_property
     def authored_denial_ranges(self):
-        ranges = iter(self.ranges)
+        return self._authored_subset(self.ranges)
+
+    @cached_property
+    def authored_non_coverage_ranges(self):
+        return self._authored_subset(self.non_coverage_ranges)
+
+    @cached_property
+    def authored_sense_negation_ranges(self):
+        return self._authored_subset(self.sense_negation_ranges)
+
+    def _authored_subset(self, span_list):
+        ranges = iter(span_list)
         current = next(ranges, None)
         authored = []
         for quote in _QUOTED_PROSE.finditer(self.normalized):
@@ -2120,10 +2162,729 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
         _mask_ranges(view.positive, ignored), excluded, plan, normalized=True)
 
 
+_REFUTATION_QUERY_RE = re.compile(
+    r"반박|반론|반례|바로잡(?:아|는|을|기|으려|고|을\s*수)|틀렸(?:으면|는지)|잘못됐는지|"
+    r"정정(?:해|하(?:는|고|려)|\s*요청(?:해|하(?:려고|고|려|겠|는)|할)|할)|"
+    r"오류(?:를|가|인지)?\s*(?:반박|정정|바로잡|지적|검증)"
+)
+_NEGATED_REFUTATION_RE = re.compile(
+    r"정정할\s*(?:부분|내용|것|게|필요)(?:이|가)?\s*없|정정(?:해|하)\s*달라는\s*(?:게|것이)\s*아[니님]|"
+    r"정정\s*요청(?:과|은|는)\s*(?:무관|별개|아니)|정정\s*없이|"
+    r"반박(?:할|해\s*달라는)\s*(?:게|것이)\s*아[니님]|"
+    r"반박할\s*필요(?:는|가)?\s*없|"
+    r"반박\s*말고|반박(?:은|이|을)?\s*(?:필요\s*없|원하지\s*않|하지\s*(?:말|마)|없이)|"
+    r"반론(?:은|이|을)?\s*(?:필요\s*없|원하지\s*않|하지\s*(?:말|마)|없이)|"
+    r"반박이\s*아니라|반박의\s*여지가\s*없|"
+    r"반박할\s*수\s*(?:가\s*)?없|반박\s*불가(?!능한지|능할|인지|한지|능한|능하다는)|"
+    r"반박하는\s*(?:글|문서|내용|자료)(?:이|가)\s*아니|"
+    r"반박하는\s*(?:게|것이)\s*아[니님]"
+)
+_STRONG_REFUTATION_RE = re.compile(r"반박|반론|반례|바로잡|틀렸(?:으면|는지)|잘못됐는지")
+_EXPLICIT_CORRECTION_RE = re.compile(r"정정(?:해|하(?:는|고|려)|\s*요청|할)")
+_REFUTATION_SOURCE_RE = re.compile(
+    r"정정(?:해\s*둔\s*|\s*(?:요청\s*)?(?:접수\s*)?)"
+    r"(?:공지(?:글)?|안내(?:문)?|문서?|자료(?:실)?|게시판|게시글|게시물|페이지|보도|기사|글|건)(?:에서|에|의)|"
+    r"정정\s*요청서(?:에서|에|의)"
+)
+_GENERIC_NOTICE_TITLE_RE = re.compile(r"(?:안내|공지|소식|목록|보고서|자료집|보도자료)$")
+_LEAD_WORK_TOPIC_RE = re.compile(
+    r"^\s*([〈《「『])([^〈〉《》「」『』\n]{1,80})([〉》」』])(?:의|은|는|에서는|에서)\s+"
+)
+_PRONOUN_WORK_RE = re.compile(r"(?:이|해당|본)\s*(?:작품|책|도서|소설)")
+_NEUTRAL_CHECK_RE = re.compile(
+    r"(?<=[가-힣0-9])인지\s*(?:아닌지|확인|알아|궁금|맞)|맞는지|사실인지|사실인가요|사실이야|"
+    r"진짜(?:야|인가|인지)|근거가\s*있는지"
+)
+_SUPPORT_REQUEST_RE = re.compile(r"근거|뒷받침|증거|인용|발췌|그대로|원문|따\s*줘|복사해|옮겨\s*(?:줘|주|적|담)")
+_TITLE_QUOTE_TAIL_RE = re.compile(
+    r"(?:(?:의|에 (?:대한|관한)|관련(?:된|한)?) )?"
+    r"(?:(?:내용|부분|문장|구절|대목|설명|언급)(?: ?(?:을|를))? )?"
+    r"(?:원문(?:을|으로)? )?(?:그대로 )?"
+    r"(?:(?:인용|발췌)(?: ?(?:해|하여))?|옮겨) ?(?:줘|주세요|줄래요?|주실래요?)[.!。]?"
+)
+_RAW_HTML_BLOCK_TAGS = frozenset(
+    ("script", "style", "code", "pre", "table", "template", "textarea", "iframe", "svg", "math", "head", "noscript")
+)
+_ASCII_LOWER_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_GFM_SEP_LINE_RE = re.compile(
+    r"^ {0,3}(?:\|[ \t]*)?:?-{1,}:?(?:[ \t]*\|[ \t]*:?-{1,}:?)*(?:[ \t]*\|)?[ \t]*$"
+)
+_SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+_ATX_SKIP_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_NUM_LIST_START_RE = re.compile(r"^ {0,3}\d+[.)][ \t]")
+_REF_LINK_DEF_RE = re.compile(r"^ {0,3}\[[^\]\n]{1,200}\]:[ \t]*(?:(?:<[^>\n]+>|[^ \t\r\n]+)[ \t]*)?$")
+_LINK_ONLY_LIST_RE = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])[ \t]+\[[^\]\n]+\](?:\[[^\]\n]*\])?[ \t]*$")
+_CONTRAST_AFTER_TITLE_RE = re.compile(
+    r"^\s*(?:(?:과|와)(?:는|도)?\s*(?:달리|달라|다르게|구별|구분|별개|비교|대조|반대)|"
+    r"에\s*비(?:해|하면|하여)|보다|대조적으로|반대로|비교해)"
+)
+_NEW_CLAUSE_TOPIC_RE = re.compile(
+    r"(?:[,，]|지만|으나|는데|그러나|반면|다만|(?<=[가-힣])(?:고|며))\s+"
+    r"(?!(?:이|그|해당|본)\s*(?:작품|책|도서|소설)(?:은|는|에는|로는)?(?:\s|$))"
+    r"(?:(?:사실|실제|원래|보통|지금|현재|아직|최근|이번|대신|결국|이는|다만|이건|그건)\s+)?"
+    r"(?!(?:사실|실제|원래|보통|지금|현재|아직|최근|이번|대신|결국|이는|다만|이건|그건)(?:은|는|에는|로는)?(?:\s|$))"
+    r"(?:[가-힣0-9]{1,8}\s+)?[가-힣0-9]{2,12}[은는](?:\s|$)"
+)
+_MARKED_TITLE_RE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])")
+_MARKED_PAIR = {"〈": "〉", "《": "》", "「": "」", "『": "』"}
+_QUOTED_SUBJECT_RE = re.compile(r"([‘“])([^’”\n]{2,60})([’”])(?=[은는이가의을를])")
+_QUOTED_SUBJECT_PAIR = {"‘": "’", "“": "”"}
+_SENTENCE_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[.!?。！？])\s+")
+
+
+def _strip_marked_titles(text: str) -> str:
+    return _MARKED_TITLE_RE.sub(
+        lambda m: " " if _MARKED_PAIR.get(m[1]) == m[3] else m[0],
+        text,
+    )
+
+
+_NESTABLE_RAW_HTML_TAGS = frozenset(("template",))
+
+
+def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> str | None:
+    """True O(N) masking of HTML comments/tags/blocks, backtick spans, image alt text, and MD link destinations."""
+    n = len(text)
+    if n == 0:
+        return text
+    # Length-preserving ASCII-only lowercase (avoids Unicode len('İ') != len('İ'.lower()) index drift).
+    lower_ascii = text.translate(_ASCII_LOWER_TRANS)
+    # Precompute paragraph index per char (whitespace-only lines separate paragraphs) & backtick runs in one O(N) pass.
+    para_of = [0] * n
+    p_idx = 0
+    line_start = 0
+    while line_start < n:
+        nl = text.find("\n", line_start)
+        line_end = n if nl == -1 else nl + 1
+        if not text[line_start:line_end].strip():
+            p_idx += 1
+        for k in range(line_start, line_end):
+            para_of[k] = p_idx
+        line_start = line_end
+    bt_runs: dict[int, list[tuple[int, int]]] = {}
+    bt_cursor: dict[int, int] = {}
+    scan_i = 0
+    while scan_i < n:
+        if text[scan_i] == "\\" and scan_i + 1 < n:
+            scan_i += 2
+            continue
+        if text[scan_i] == "`":
+            r_end = scan_i
+            while r_end < n and text[r_end] == "`":
+                r_end += 1
+            bt_runs.setdefault(r_end - scan_i, []).append((scan_i, para_of[scan_i]))
+            scan_i = r_end
+            continue
+        scan_i += 1
+
+    mask_spans: list[tuple[int, int]] = []
+    open_parens: list[tuple[int, bool]] = []
+    bracket_depth = 0
+    cur_para = 0
+    no_more_quote = {"'": n, '"': n}
+    failed_tag_scan = 0
+    failed_tag_budget = 4 * n
+    i = 0
+    while i < n:
+        if para_of[i] != cur_para:
+            cur_para = para_of[i]
+            open_parens.clear()
+            bracket_depth = 0
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "<":
+            if text.startswith("<!--", i):
+                end = text.find("-->", i + 4)
+                stop = n if end == -1 else end + 3
+                mask_spans.append((i, stop))
+                i = stop
+                continue
+            if i + 1 < n and ((text[i + 1].isascii() and text[i + 1].isalpha()) or text[i + 1] in "/!?"):
+                j = i + 1
+                is_close = text[j] == "/"
+                is_decl = text[j] in "!?"
+                if is_close:
+                    j += 1
+                name_start = j
+                while j < n and text[j].isascii() and (text[j].isalnum() or text[j] == "-"):
+                    j += 1
+                tag_name = lower_ascii[name_start:j]
+                boundary_ok = bool(tag_name) and (j == n or text[j] in " \t\r\n>/")
+                if is_decl:
+                    boundary_ok = True
+                if boundary_ok and failed_tag_scan >= failed_tag_budget and _fail_on_budget:
+                    return None
+                if boundary_ok and failed_tag_scan < failed_tag_budget:
+                    scan = j
+                    gt = -1
+                    aborted_by_budget = False
+                    last_non_ws = ""
+                    while scan < n:
+                        sc = text[scan]
+                        if sc in ('"', "'") and (last_non_ws == "=" or (is_decl and last_non_ws in ("", " ", "="))):
+                            if scan + 1 >= no_more_quote[sc]:
+                                aborted_by_budget = True
+                                break
+                            close_q = text.find(sc, scan + 1)
+                            if close_q == -1:
+                                no_more_quote[sc] = min(no_more_quote[sc], scan + 1)
+                                failed_tag_scan += n - (scan + 1)
+                                aborted_by_budget = True
+                                break
+                            if para_of[close_q] != cur_para and not (
+                                tag_name in _RAW_HTML_BLOCK_TAGS or is_decl
+                            ):
+                                failed_tag_scan += close_q - scan
+                                aborted_by_budget = True
+                                break
+                            last_non_ws = sc
+                            scan = close_q + 1
+                            continue
+                        if sc == ">":
+                            gt = scan
+                            break
+                        if sc == "<":
+                            break
+                        if not sc.isspace():
+                            last_non_ws = sc
+                        scan += 1
+                    if gt != -1:
+                        self_closing = gt > i and text[gt - 1] == "/"
+                        if not is_close and not self_closing and tag_name in _RAW_HTML_BLOCK_TAGS:
+                            close_needle = f"</{tag_name}"
+                            open_needle = f"<{tag_name}"
+                            nestable = tag_name in _NESTABLE_RAW_HTML_TAGS
+                            depth = 1
+                            search_at = gt + 1
+                            block_end = n
+                            while True:
+                                found_close = lower_ascii.find(close_needle, search_at)
+                                if found_close == -1:
+                                    break
+                                if nestable:
+                                    found_open = lower_ascii.find(open_needle, search_at, found_close)
+                                    if found_open != -1:
+                                        oa = found_open + len(open_needle)
+                                        if oa < n and text[oa] in " \t\r\n>/":
+                                            depth += 1
+                                        search_at = oa
+                                        continue
+                                after = found_close + len(close_needle)
+                                ws_after = after
+                                while ws_after < n and text[ws_after] in " \t\r\n":
+                                    ws_after += 1
+                                if ws_after < n and text[ws_after] == ">":
+                                    depth -= 1
+                                    if depth <= 0:
+                                        block_end = ws_after + 1
+                                        break
+                                    search_at = ws_after + 1
+                                    continue
+                                search_at = found_close + 1
+                            mask_spans.append((i, block_end))
+                            i = block_end
+                            continue
+                        mask_spans.append((i, gt + 1))
+                        i = gt + 1
+                        continue
+                    failed_tag_scan += max(1, scan - j)
+                    if aborted_by_budget and _fail_on_budget and failed_tag_scan >= failed_tag_budget:
+                        return None
+            i += 1
+            continue
+        if ch == "`":
+            run_end = i
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            run_len = run_end - i
+            runs = bt_runs.get(run_len) or ()
+            cur = bt_cursor.get(run_len, 0)
+            while cur < len(runs) and runs[cur][0] <= i:
+                cur += 1
+            if cur < len(runs) and runs[cur][1] == cur_para:
+                matched_end = runs[cur][0] + run_len
+                bt_cursor[run_len] = cur + 1
+                mask_spans.append((i, matched_end))
+                i = matched_end
+                continue
+            bt_cursor[run_len] = cur
+            i = run_end
+            continue
+        if ch == "!" and i + 1 < n and text[i + 1] == "[":
+            alt_end = text.find("]", i + 2, min(n, i + 512))
+            if alt_end != -1 and para_of[alt_end] == cur_para and alt_end + 1 < n:
+                nxt = text[alt_end + 1]
+                if nxt == "(":
+                    mask_spans.append((i, alt_end + 1))
+                    open_parens.append((alt_end + 1, True))
+                    i = alt_end + 2
+                    continue
+                if nxt == "[":
+                    ref_end = text.find("]", alt_end + 2, min(n, alt_end + 258))
+                    if ref_end != -1 and para_of[ref_end] == cur_para:
+                        mask_spans.append((i, ref_end + 1))
+                        i = ref_end + 1
+                        continue
+                    mask_spans.append((i, alt_end + 1))
+                    i = alt_end + 1
+                    continue
+        if ch == "[":
+            bracket_depth += 1
+            i += 1
+            continue
+        if ch == "]" and i + 1 < n and text[i + 1] == "(":
+            if bracket_depth > 0:
+                bracket_depth -= 1
+                open_parens.append((i + 1, True))
+                i += 2
+                continue
+            i += 1
+            continue
+        if ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+            i += 1
+            continue
+        if ch == "(":
+            if open_parens:
+                open_parens.append((i, False))
+            i += 1
+            continue
+        if ch == ")" and open_parens:
+            start_idx, is_link = open_parens.pop()
+            if is_link:
+                mask_spans.append((start_idx, i + 1))
+            i += 1
+            continue
+        i += 1
+
+    if not mask_spans:
+        return text
+    # Difference-array single pass: strictly O(N) even for deeply nested link destinations.
+    delta = [0] * (n + 1)
+    for start, end in mask_spans:
+        if 0 <= start < end <= n:
+            delta[start] += 1
+            delta[end] -= 1
+    out = list(text)
+    depth = 0
+    for idx in range(n):
+        depth += delta[idx]
+        if depth > 0 and out[idx] not in "\r\n":
+            out[idx] = " "
+    return "".join(out)
+
+
+def _prose_only_for_title_quote(body: str, tables, *, markdown: bool = True) -> str | None:
+    if len(body) > 64_000:
+        return None
+    if not markdown:
+        return body
+    if tables is None:
+        return None
+    from ._korean_claim import strip_fenced_and_blockquotes
+    all_table_spans = tuple(sorted(table.span for table in tables))
+    no_tables = _mask_ranges(body, all_table_spans) if all_table_spans else body
+    cleaned = strip_fenced_and_blockquotes(no_tables, markdown=True)
+    # Remove ATX heading lines before raw-HTML block scanning so "## <script>" cannot swallow body prose.
+    pre_lines = cleaned.splitlines()
+    for idx, line in enumerate(pre_lines):
+        if _ATX_SKIP_RE.match(line):
+            pre_lines[idx] = ""
+    cleaned = _mask_prose_markup_linear("\n".join(pre_lines), _fail_on_budget=True)
+    if cleaned is None:
+        return None
+    lines = cleaned.splitlines()
+    drop = [False] * len(lines)
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if _ATX_SKIP_RE.match(line) or _LINK_ONLY_LIST_RE.match(line):
+            drop[idx] = True
+            idx += 1
+            continue
+        if _REF_LINK_DEF_RE.match(line):
+            drop[idx] = True
+            if line.rstrip().endswith(":") and idx + 1 < len(lines) and lines[idx + 1].strip():
+                drop[idx + 1] = True
+            idx += 1
+            continue
+        if idx > 0 and _SETEXT_UNDERLINE_RE.match(line) and lines[idx - 1].strip():
+            prev = lines[idx - 1].lstrip(" \t")
+            is_list = prev.startswith(("-", "*", "+")) or bool(_NUM_LIST_START_RE.match(lines[idx - 1]))
+            if not drop[idx - 1] and not (line.lstrip().startswith("-") and is_list):
+                drop[idx] = True
+                up = idx - 1
+                while up >= 0 and not drop[up] and lines[up].strip():
+                    p_up = lines[up].lstrip(" \t")
+                    if p_up.startswith(("-", "*", "+")) or _NUM_LIST_START_RE.match(lines[up]):
+                        break
+                    drop[up] = True
+                    up -= 1
+                idx += 1
+                continue
+        if "|" in line and _GFM_SEP_LINE_RE.match(line):
+            drop[idx] = True
+            if idx > 0 and not drop[idx - 1] and "|" in lines[idx - 1]:
+                drop[idx - 1] = True
+            dn = idx + 1
+            while dn < len(lines) and not drop[dn] and lines[dn].strip() and not _ATX_SKIP_RE.match(lines[dn]):
+                drop[dn] = True
+                dn += 1
+            idx = dn
+            continue
+        idx += 1
+    return "\n".join("" if drop[i] else line for i, line in enumerate(lines))
+
+
+def _refutation_or_check_query(plan) -> bool:
+    """True only for explicit Korean refutation, correction, or neutral-check requests."""
+    if _comparison_query(plan):
+        return False
+    query = _normalized(plan.raw_query)
+    if not _HAS_HANGUL_RE.search(query):
+        return False
+    query_no_titles = _strip_marked_titles(query)
+    # Mask negated refutation phrases instead of aborting so a trailing neutral check still qualifies.
+    unnegated = _NEGATED_REFUTATION_RE.sub(" ", query_no_titles)
+    if _NEUTRAL_CHECK_RE.search(unnegated):
+        return True
+    if _REFUTATION_SOURCE_RE.search(unnegated) and not _STRONG_REFUTATION_RE.search(unnegated):
+        return False
+    if _REFUTATION_QUERY_RE.search(unnegated):
+        return True
+    if re.search(r"여부(?!\s*관련)", unnegated) and not _SUPPORT_REQUEST_RE.search(unnegated):
+        return True
+    return False
+
+
+def _marked_work_titles(text: str) -> tuple[str, ...]:
+    titles = []
+    for match in _MARKED_TITLE_RE.finditer(_normalized(text)):
+        if _MARKED_PAIR.get(match[1]) == match[3]:
+            compact = "".join(match[2].split())
+            if compact:
+                titles.append(compact)
+    return tuple(dict.fromkeys(titles))
+
+
+def _marked_title_pairs(text: str) -> tuple[tuple[str, str], ...]:
+    pairs = []
+    for match in _MARKED_TITLE_RE.finditer(_normalized(text)):
+        if _MARKED_PAIR.get(match[1]) == match[3]:
+            compact = "".join(match[2].split())
+            if compact:
+                pairs.append((match[1], compact))
+    return tuple(dict.fromkeys(pairs))
+
+
+def _marked_title_quote_terms(plan) -> tuple[str, ...]:
+    """Return title core terms only for a bare single marked-title quote request."""
+    if (plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.word_question or plan.entity_type != "any"
+            or _comparison_query(plan) or _refutation_or_check_query(plan)):
+        return ()
+    query = _normalized(plan.raw_query).strip()
+    titles = [match for match in _MARKED_TITLE_RE.finditer(query) if _MARKED_PAIR.get(match[1]) == match[3]]
+    if len(titles) != 1 or titles[0].start() != 0:
+        return ()
+    tail = " ".join(query[titles[0].end():].split())
+    if not tail or len(tail) > 80 or not _TITLE_QUOTE_TAIL_RE.fullmatch(tail):
+        return ()
+    title_tokens = {_normalized(tok) for tok in _tokens(titles[0][2])}
+    if not title_tokens:
+        return ()
+    terms = tuple(term for term in plan.core_terms if term in title_tokens)
+    return terms if terms and len(terms) == len(title_tokens) else ()
+
+
+def _non_generic_work_titles(text: str) -> tuple[str, ...]:
+    titles = _marked_work_titles(text)
+    if len(titles) <= 1:
+        return titles
+    filtered = tuple(
+        title for title in titles
+        if not _GENERIC_NOTICE_TITLE_RE.search(title)
+    )
+    return filtered or titles
+
+
+def _quoted_subject_titles(text: str) -> tuple[str, ...]:
+    titles = []
+    for match in _QUOTED_SUBJECT_RE.finditer(_normalized(text)):
+        if _QUOTED_SUBJECT_PAIR.get(match[1]) == match[3]:
+            compact = "".join(match[2].split())
+            if compact:
+                titles.append(compact)
+    return tuple(dict.fromkeys(titles))
+
+
+def _sentence_spans(text: str):
+    start = 0
+    for match in _SENTENCE_SPLIT_RE.finditer(text):
+        if match.start() > start:
+            yield start, match.start()
+        start = match.end()
+    if start < len(text):
+        yield start, len(text)
+
+
+def _sentence_topic_marks(sentence: str) -> list[tuple[int, int, str]]:
+    """Collect marked work-title spans in sentence outside curly or ASCII quotes."""
+    marks: list[tuple[int, int, str]] = []
+    in_dq = 0
+    in_sq = 0
+    in_ascii_dq = False
+    in_ascii_sq = False
+    quote_positions = set()
+    slen = len(sentence)
+    for idx, ch in enumerate(sentence):
+        if ch == "“":
+            in_dq += 1
+        elif ch == "”" and in_dq > 0:
+            in_dq -= 1
+        elif ch == "‘":
+            in_sq += 1
+        elif ch == "’" and in_sq > 0:
+            in_sq -= 1
+        elif ch == '"':
+            in_ascii_dq = not in_ascii_dq
+        elif ch == "'":
+            prev_alnum = idx > 0 and sentence[idx - 1].isascii() and sentence[idx - 1].isalnum()
+            next_alnum = idx + 1 < slen and sentence[idx + 1].isascii() and sentence[idx + 1].isalnum()
+            if not (prev_alnum and next_alnum):
+                in_ascii_sq = not in_ascii_sq
+        if in_dq or in_sq or in_ascii_dq or in_ascii_sq:
+            quote_positions.add(idx)
+    for m in _MARKED_TITLE_RE.finditer(sentence):
+        if _MARKED_PAIR.get(m[1]) == m[3] and m.start() not in quote_positions:
+            compact = "".join(m[2].split())
+            if compact:
+                marks.append((m.start(), m.end(), compact))
+    return marks
+
+
+def _span_binds_to_req_titles(
+    sentence: str,
+    local_start: int,
+    local_end: int,
+    req_titles: tuple[str, ...],
+    topic_marks: list[tuple[int, int, str]],
+) -> bool:
+    """Bind a negation span inside a sentence to its nearest preceding non-quoted work title."""
+    # Reject if any non-requested title starts inside the negation span itself.
+    for m in _MARKED_TITLE_RE.finditer(sentence):
+        if (_MARKED_PAIR.get(m[1]) == m[3]
+                and local_start <= m.start() < local_end
+                and "".join(m[2].split()) not in req_titles):
+            return False
+    preceding = [mark for mark in topic_marks if mark[0] < local_end]
+    if not preceding:
+        return False
+    prev_start, prev_end, prev_title = preceding[-1]
+    if prev_title not in req_titles:
+        return False
+    if _CONTRAST_AFTER_TITLE_RE.match(sentence[prev_end:]):
+        return False
+    between = sentence[prev_end:local_start] if prev_end < local_start else ""
+    if between and (
+        between.count("‘") > between.count("’")
+        or between.count("“") > between.count("”")
+        or between.count('"') % 2 == 1
+        or between.count("'") % 2 == 1
+        or _NEW_CLAUSE_TOPIC_RE.search(between)
+    ):
+        return False
+    return True
+
+
+def _allowed_sense_negation_spans(view, plan) -> list[tuple[int, int]]:
+    """Return authored sense_negation spans eligible for refutation/check relaxation.
+
+    Only spans inside sentences that name every requested work title (or quoted
+    subject) qualify, preventing document-wide relaxation from leaking corrections
+    about a different work or unrelated sentence.
+    """
+    if not _refutation_or_check_query(plan) or not view.authored_sense_negation_ranges:
+        return []
+    if _non_coverage_hits_marked_title(view, plan):
+        return []
+    req_titles = _non_generic_work_titles(plan.raw_query)
+    quoted_subjects = () if req_titles else _quoted_subject_titles(plan.raw_query)
+    allowed: list[tuple[int, int]] = []
+    for s_left, s_right in _sentence_spans(view.normalized):
+        local = [
+            span for span in view.authored_sense_negation_ranges
+            if span[0] < s_right and s_left < span[1]
+        ]
+        if not local:
+            continue
+        sentence = view.normalized[s_left:s_right]
+        if req_titles:
+            sentence_titles = set(_marked_work_titles(sentence))
+            if not all(title in sentence_titles for title in req_titles):
+                continue
+            topic_marks = _sentence_topic_marks(sentence)
+            local = [
+                span for span in local
+                if _span_binds_to_req_titles(
+                    sentence, max(0, span[0] - s_left), min(len(sentence), span[1] - s_left),
+                    req_titles, topic_marks,
+                )
+            ]
+            if not local:
+                continue
+        elif quoted_subjects:
+            compact_sentence = "".join(sentence.split())
+            if not all(subj in compact_sentence for subj in quoted_subjects):
+                continue
+        else:
+            subject_terms = [
+                term for term in plan.core_terms
+                if not is_request_word(term) and term not in _GRAMMAR
+            ]
+            if not subject_terms:
+                continue
+            matched_subjs = [term for term in subject_terms if _contains(sentence, term, plan, normalized=True)]
+            if len(matched_subjs) < len(subject_terms) and len(matched_subjs) < 2:
+                continue
+        allowed.extend(local)
+    return list(dict.fromkeys(allowed))
+
+
+def _non_coverage_hits_marked_title(view, plan) -> bool:
+    """Reject when authored non_coverage names a requested work title with no body coverage."""
+    authored = view.authored_non_coverage_ranges
+    if not authored:
+        return False
+    req_titles = _marked_work_titles(plan.raw_query)
+    if not req_titles:
+        return False
+    non_cov_titles = {
+        title
+        for left, right in authored
+        for title in _marked_work_titles(view.normalized[left:right])
+    }
+    if not non_cov_titles:
+        return False
+    masked = sorted([*authored, *view.headings])
+    outside = _mask_ranges(view.normalized, masked)
+    outside_titles = set(_marked_work_titles(outside))
+    # Allow a narrow sub-aspect disclaimer only when the immediately following sentence
+    # supplies a pronoun correction with no intervening other work title
+    # (e.g. "『A』의 줄거리는 다루지 않습니다. 이 작품은 장편이 아니라 연작입니다.").
+    subaspect_only = all(
+        (stripped := _MARKED_TITLE_RE.sub("", view.normalized[left:right]))
+        and re.search(r"의\s+[가-힣]+", stripped)
+        and not re.search(r"여부|전체|전반|전부|내용", stripped)
+        for left, right in authored
+    )
+    if subaspect_only and view.authored_sense_negation_ranges:
+        spans = list(_sentence_spans(view.normalized))
+        for idx, (s_left, s_right) in enumerate(spans):
+            if not any(left < s_right and s_left < right for left, right in authored):
+                continue
+            if idx + 1 >= len(spans):
+                continue
+            n_left, n_right = spans[idx + 1]
+            if not any(left < n_right and n_left < right for left, right in view.authored_sense_negation_ranges):
+                continue
+            nxt_text = view.normalized[n_left:n_right]
+            nxt_titles = _marked_work_titles(nxt_text)
+            if _PRONOUN_WORK_RE.search(nxt_text) and not any(t not in req_titles for t in nxt_titles):
+                return False
+    return any(title in non_cov_titles and title not in outside_titles for title in req_titles)
+
+
+def _support_sense_negation_conflict(view, plan, body_positive, denied) -> bool:
+    """Block affirmative support quotation requests when the same sentence negates a requested term."""
+    if (_comparison_query(plan) or _refutation_or_check_query(plan) or not view.complete
+            or not view.authored_sense_negation_ranges):
+        return False
+    query = _normalized(plan.raw_query)
+    if not _HAS_HANGUL_RE.search(query) or not _SUPPORT_REQUEST_RE.search(query):
+        return False
+    req_titles = _non_generic_work_titles(plan.raw_query)
+    query_view = PreparedText(plan.raw_query)
+    # Include both denied terms and quotation-ending core-term stems (e.g., 500명이라는 -> 500명)
+    # as long as the stem is not negated in the query itself or affirmed outside denied ranges.
+    # Do not strip single-syllable particles like 이/가 (avoids 소설가->소설, 고양이->고양).
+    candidates = list(dict.fromkeys(denied))
+    for term in plan.core_terms:
+        stem = re.sub(r"이?라(?:는|고)$", "", term)
+        if (stem != term and len(stem) >= 2 and not is_request_word(stem) and stem not in _GRAMMAR
+                and not _contains(view.positive, stem, plan, normalized=True)):
+            candidates.append(stem)
+    if not candidates:
+        return False
+    query_denied = set(_support(query_view, candidates, plan)[1])
+    meaningful_denied = [
+        term for term in dict.fromkeys(candidates)
+        if term not in query_denied and not is_request_word(term) and term not in _GRAMMAR
+        and any(len(form) >= 2 for form in _forms(term, plan))
+    ]
+    if not meaningful_denied:
+        return False
+    anchor_core = [
+        term for term in plan.core_terms
+        if term not in meaningful_denied and term not in denied
+        and not is_request_word(term) and term not in _GRAMMAR
+    ]
+    for s_left, s_right in _sentence_spans(view.normalized):
+        local_spans = [(max(s_left, left), min(s_right, right))
+                       for left, right in view.authored_sense_negation_ranges if left < s_right and s_left < right]
+        if not local_spans:
+            continue
+        sentence = view.normalized[s_left:s_right]
+        if req_titles:
+            if not all(title in set(_marked_work_titles(sentence)) for title in req_titles):
+                continue
+            topic_marks = _sentence_topic_marks(sentence)
+            local_spans = [
+                span for span in local_spans
+                if _span_binds_to_req_titles(
+                    sentence, span[0] - s_left, span[1] - s_left,
+                    req_titles, topic_marks,
+                )
+            ]
+            if not local_spans:
+                continue
+        else:
+            if not anchor_core:
+                continue
+            matched_anchors = [
+                term for term in anchor_core
+                if _contains(sentence, term, plan, normalized=True)
+                or (len(term) >= 3 and term[-1] in "이가은는을를"
+                    and _contains(sentence, term[:-1], plan, normalized=True))
+            ]
+            if len(matched_anchors) < len(anchor_core) and len(matched_anchors) < 2:
+                continue
+        if not any(_contains(sentence, term, plan, normalized=True) for term in body_positive):
+            continue
+        # Strip only a leading valid bracketed work-title topic + particle so a title
+        # topic leak cannot block a corrected alternative, while "『A』가 아니라 『B』" stays caught.
+        cleaned_locals = []
+        for left, right in local_spans:
+            seg = view.normalized[left:right]
+            topic = _LEAD_WORK_TOPIC_RE.match(seg)
+            tail = seg[topic.end():].strip() if topic else ""
+            if (topic and _MARKED_PAIR.get(topic[1]) == topic[3] and tail
+                    and tail not in view.normalized[right:]):
+                seg = seg[topic.end():]
+            cleaned_locals.append(seg)
+        local_denied = "\n\x00\n".join(cleaned_locals)
+        if _matched(local_denied, meaningful_denied, plan, normalized=True):
+            return True
+    return False
+
+
 # A positive lexical or semantic match must not overrule an explicit conflict.
 QUOTATION_CONFLICTS = frozenset({
     "record_title_mismatch", "record_artist_mismatch", "quotation_attribute_mismatch",
-    "activity_weekday_mismatch", "activity_topic_mismatch",
+    "activity_weekday_mismatch", "activity_time_mismatch", "activity_topic_mismatch",
+    "activity_eligibility_mismatch",
     "table_status_mismatch", "table_unit_mismatch", "table_row_mismatch", "table_value_mismatch",
 })
 
@@ -2135,6 +2896,10 @@ def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_po
         return reason
     if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
         if reason := activity_conflict(query, body):
+            return reason
+        if reason := deadline_time_conflict(query, body, markdown=markdown):
+            return reason
+        if reason := eligibility_conflict(query, body, markdown=markdown):
             return reason
         if (not tables and not plan.must_include and not plan.exclude_terms and _WORK_MARK.search(query)
                 and len(body) <= 64_000 and not _MARKUP.search(_HEADING_LINE_RE.sub("", body))):
@@ -2154,9 +2919,11 @@ def evaluate_document_alignment(page, plan):
     scope = plan.scope_request
     mismatches = _document_mismatches(plan, indexed_body, page, tables)
     body_view = PreparedText(indexed_body, literal_source=body if markdown else None)
+    raw_body_view = body_view
     title_view = _polarity_view(title)
     comparison = _comparison_query(plan)
     protected = bool(navigation_only or page.get("content_kind") in {"metadata_observation", "collection_record"})
+    refutation_sense = False
     check_quote = (not comparison and body_view.complete and not protected
                    and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
     credit = work_evidence(plan.raw_query, indexed_body) if check_quote else WorkEvidence()
@@ -2180,6 +2947,35 @@ def evaluate_document_alignment(page, plan):
                                  if comparison or term not in denied_context]))
     if comparison:
         matched = list(dict.fromkeys([*matched, *denied]))
+    # Only relax matching authored sense_negation spans for a refutation/check query
+    # when those spans would otherwise cause a topical_denial_conflict; never downgrade
+    # queries that already pass with ordinary positive evidence.
+    allowed_sense_spans = (
+        _allowed_sense_negation_spans(raw_body_view, plan)
+        if (not comparison and not protected and body_view.complete
+            and (_authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
+                 or not body_context and _author_disclaims_topic(body_view, denied, plan)))
+        else []
+    )
+    if allowed_sense_spans and not _non_coverage_hits_marked_title(raw_body_view, plan):
+        candidate_view = raw_body_view.relax_sense_negation_spans(allowed_sense_spans)
+        c_bp, c_denied, c_weekday = _reader_support(
+            candidate_view, plan, tables=tables, protected=protected, role_term=role_term)
+        if plan.word_question and page.get("content_kind") == "metadata_observation":
+            c_bp = [term for term in c_bp if term != plan.word_question.word]
+        c_bc, c_dc = _support(candidate_view, plan.context_terms, plan)
+        c_matched = list(dict.fromkeys([term for term in (*title_positive, *c_bp) if term not in c_denied]))
+        c_context = list(dict.fromkeys([term for term in (*title_context, *c_bc) if term not in c_dc]))
+        still_denied = (
+            _authored_denial_conflict(candidate_view, plan, c_matched, c_context, c_denied, c_dc)
+            or not c_bc and _author_disclaims_topic(candidate_view, c_denied, plan)
+        )
+        if not still_denied:
+            refutation_sense = True
+            body_view = candidate_view
+            body_positive, denied, weekday = c_bp, c_denied, c_weekday
+            body_context, denied_context = c_bc, c_dc
+            matched, context = c_matched, c_context
     needs_joined = any(_SHORT_HANGUL.fullmatch(form)
         for term in (*matched, *context) for form in _forms(term, plan))
     observed_positive = title_view["positive"] + "\n" + body_view["positive"] if needs_joined else ""
@@ -2194,6 +2990,10 @@ def evaluate_document_alignment(page, plan):
             must_view = PreparedText(visible, heading_lines=headings)
         else:
             must_view = body_view.literal_view
+            if refutation_sense and must_view is not body_view:
+                must_allowed = _allowed_sense_negation_spans(must_view, plan)
+                if must_allowed:
+                    must_view = must_view.relax_sense_negation_spans(must_allowed)
     must_missing = [original for original, term in must_terms if must_view is None
                     or term in denied or term in denied_context or not _required_evidence(must_view, term, plan)]
     references = inline_api_evidence(
@@ -2227,10 +3027,30 @@ def evaluate_document_alignment(page, plan):
                 and not _isolated_alternative(body_view, plan, alternatives, title, title_active))
     hard_exclusion = bool(active and (not strong_exclusion_context
         or title_active and not compact_match and len(title_positive) < max(1, len(plan.core_terms) / 2)
-        or repeated))
+        or repeated
+        or refutation_sense
+        or (_refutation_or_check_query(plan) and bool(raw_body_view.authored_sense_negation_ranges))))
+    refutation_missing_title = False
+    if (not comparison and body_view["complete"] and _refutation_or_check_query(plan)
+            and raw_body_view.authored_sense_negation_ranges):
+        req_titles = _non_generic_work_titles(plan.raw_query)
+        if req_titles:
+            prose_text = _mask_ranges(raw_body_view.normalized, raw_body_view.headings)
+            prose_compact = "".join(prose_text.split())
+            sense_other_title = False
+            for s_left, s_right in _sentence_spans(prose_text):
+                if any(left < s_right and s_left < right for left, right in raw_body_view.authored_sense_negation_ranges):
+                    if any(t not in req_titles for t in _marked_work_titles(prose_text[s_left:s_right])):
+                        sense_other_title = True
+                        break
+            if sense_other_title and not any(title in prose_compact for title in req_titles):
+                refutation_missing_title = True
     denial_conflict = bool(not comparison and body_view["complete"] and (
         _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
-        or not body_context and _author_disclaims_topic(body_view, denied, plan)))
+        or not body_context and _author_disclaims_topic(body_view, denied, plan)
+        or (_refutation_or_check_query(plan) and _non_coverage_hits_marked_title(raw_body_view, plan))
+        or refutation_missing_title
+        or (not refutation_sense and _support_sense_negation_conflict(raw_body_view, plan, body_positive, denied))))
     eligible, level, reason = True, "medium", "positive_lexical_support"
     corroborated_three = (
         len(plan.core_terms) == 3 and len(matched) >= 2 and phrase
@@ -2275,7 +3095,20 @@ def evaluate_document_alignment(page, plan):
     elif plan.core_terms and not body_positive and not body_context and not must_extra and not comparison:
         eligible, level, reason = False, "mismatch", "metadata_only_match"
     elif plan.core_terms and not _enough(matched, plan):
-        eligible, level, reason = False, "mismatch", "partial_term_only"
+        title_terms = _marked_title_quote_terms(plan)
+        req_pairs = _marked_title_pairs(plan.raw_query) if title_terms else ()
+        prose_hit = False
+        if (title_terms and body_view["complete"] and not protected and not denied
+                and all(term in body_positive for term in title_terms)
+                and len(req_pairs) == 1):
+            prose_only = _prose_only_for_title_quote(body, tables, markdown=markdown)
+            if prose_only is not None:
+                prose_view = PreparedText(prose_only, markdown=markdown)
+                prose_hit = prose_view.complete and req_pairs[0] in _marked_title_pairs(prose_view.positive)
+        if prose_hit:
+            level, reason = "weak", "partial_meaning_support"
+        else:
+            eligible, level, reason = False, "mismatch", "partial_term_only"
     elif plan.word_question and plan.word_question.word not in body_positive:
         level, reason = "weak", "partial_meaning_support"
     elif weak_short:
@@ -2286,11 +3119,59 @@ def evaluate_document_alignment(page, plan):
     elif denied or signal["match"] == "conflict" or (len(plan.core_terms) <= 3 and coverage < 1 and not corroborated_three):
         level, reason = "weak", "partial_meaning_support"
     elif (coverage == 1 if len(plan.core_terms) <= 3 else coverage >= .65) and (phrase or title_context_ok):
-        level, reason = "strong", "phrase_match" if phrase else "title_context"
+        level, reason = ("weak", "refutation_sense_negation") if refutation_sense else (
+            "strong", "phrase_match" if phrase else "title_context")
     elif (not phrase and not weekday and not role_term and not paragraph_multi_ok
           and not _near(body_view.positive, plan.core_terms, plan, weak_terms=weak_short, window=near_window, normalized=True)
           and not context_ok and not must_extra):
         level, reason = "weak", "weak_nonadjacent_context"
+    if eligible and refutation_sense and level in {"strong", "medium"}:
+        level, reason = "weak", "refutation_sense_negation"
+    elif (eligible and not refutation_sense and not comparison and not protected
+          and body_view["complete"]
+          and (allowed_extra := _allowed_sense_negation_spans(raw_body_view, plan))
+          and (level == "weak" and denied or _non_generic_work_titles(plan.raw_query))):
+        # Re-evaluate exclusions and support fields on the relaxed view so
+        # exclude_terms cannot be bypassed by a delayed sense_negation relaxation.
+        resolved_view = raw_body_view.relax_sense_negation_spans(allowed_extra)
+        r_bp, r_denied, r_weekday = _reader_support(
+            resolved_view, plan, tables=tables, protected=protected, role_term=role_term)
+        if plan.word_question and page.get("content_kind") == "metadata_observation":
+            r_bp = [term for term in r_bp if term != plan.word_question.word]
+        r_bc, r_dc = _support(resolved_view, plan.context_terms, plan)
+        r_matched = list(dict.fromkeys([term for term in (*title_positive, *r_bp) if term not in r_denied]))
+        r_context = list(dict.fromkeys([term for term in (*title_context, *r_bc) if term not in r_dc]))
+        r_active, r_contrast = _exclusions(body, plan, resolved_view, positive=bool(r_bp or r_bc))
+        r_active += title_active
+        if r_active:
+            eligible, level, reason = False, "mismatch", "excluded_by_intent"
+            active = r_active
+            contrast = r_contrast
+            body_positive, denied, weekday = r_bp, r_denied, r_weekday
+            body_context, denied_context = r_bc, r_dc
+            matched, context = r_matched, r_context
+            coverage = len(matched) / max(1, len(plan.core_terms))
+            phrase = _phrase(resolved_view, plan, weak_terms=weak_short)
+        elif not (_authored_denial_conflict(resolved_view, plan, r_matched, r_context, r_denied, r_dc)
+                  or not r_bc and _author_disclaims_topic(resolved_view, r_denied, plan)):
+            refutation_sense = True
+            body_view = resolved_view
+            body_positive, denied, weekday = r_bp, r_denied, r_weekday
+            body_context, denied_context = r_bc, r_dc
+            matched, context = r_matched, r_context
+            contrast = r_contrast
+            if needs_joined:
+                r_obs_pos = title_view["positive"] + "\n" + resolved_view["positive"]
+                weak_context = _weak_short_terms(r_obs_pos, context, plan, normalized=True)
+                context = [term for term in context if term not in weak_context]
+                weak_short = _weak_source_terms(r_obs_pos, matched, plan, None if protected else resolved_view)
+            coverage = len(matched) / max(1, len(plan.core_terms))
+            phrase = _phrase(body_view, plan, weak_terms=weak_short)
+            if level in {"strong", "medium"} or (
+                not r_denied and reason == "partial_meaning_support"
+                and (len(plan.core_terms) > 3 or coverage == 1 or corroborated_three)
+            ):
+                level, reason = "weak", "refutation_sense_negation"
     if (eligible and markdown and not tables and len(body) > 500
             and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
         from ._prose_evidence import heading_lead
@@ -2313,6 +3194,7 @@ def evaluate_document_alignment(page, plan):
         **({"navigation_only": True} if navigation_only else {}),
         **({"weekday_list": weekday} if weekday else {}),
         **({"work_credit": role_term} if role_term else {}),
+        **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
         "denied_only_terms": denied, "denied_only_context_terms": denied_context,
@@ -2330,6 +3212,17 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     if view is None or (view._markdown is None and (
             plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
         view = _polarity_view(text, markdown=True)
+    if not protected and view._sense_relaxed:
+        refutation_sense = True
+    else:
+        allowed_section_spans = (
+            _allowed_sense_negation_spans(view, plan)
+            if not protected and document_alignment.get("refutation_sense_negation")
+            else []
+        )
+        refutation_sense = bool(allowed_section_spans)
+        if refutation_sense:
+            view = view.relax_sense_negation_spans(allowed_section_spans)
     credit = (work_evidence(plan.raw_query, text) if not protected and document_alignment.get("work_credit")
               else WorkEvidence())
     body_matched, denied, weekday = _reader_support(
@@ -2370,6 +3263,9 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
             eligible = False
     if not comparison and denied and not matched:
         eligible = False
+    if (not protected and document_alignment.get("refutation_sense_negation")
+            and not refutation_sense and view.authored_sense_negation_ranges):
+        eligible = False
     # A compact Korean concept can have exact body evidence without a bigram.
     compact_topic = _compact_hangul_topic(plan) if active >= 2 and not phrase else None
     compact_match = compact_topic and _right_bounded_match(view.positive, compact_topic, plan)
@@ -2397,7 +3293,11 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     bonus += .6 * len([term for term in section_context if term not in weak_context]) / max(1, len(plan.context_terms))
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
-    level = "mismatch" if not eligible else "weak" if weak_short else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
+    level = "mismatch" if not eligible else "weak" if weak_short or refutation_sense else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
+    if eligible and (document_alignment.get("refutation_sense_negation")
+                     or document_alignment.get("reason") == "refutation_sense_negation"
+                     or document_alignment.get("decision_contradiction_unresolved")) and level in {"strong", "medium"}:
+        level = "weak"
     return {"eligible": eligible, "score_multiplier": round(multiplier, 4), "score_bonus": round(bonus, 4),
             **({"weekday_list": weekday} if weekday else {}),
             "matched_terms": matched, "denied_only_terms": denied, "weak_short_terms": weak_short, "level": level}
@@ -2458,7 +3358,8 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
                 *( ["conflicting_scope"] if conflicts else []),
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
                 *(row["reason"] for row in alignment_rows
-                  if row.get("reason") in QUOTATION_CONFLICTS),
+                  if row.get("reason") in QUOTATION_CONFLICTS
+                  or row.get("reason") == "decision_claim_contradiction"),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")

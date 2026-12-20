@@ -176,6 +176,10 @@ def update_action(result):
         notices.append("Label records and metadata as such.")
     if counts["limited_text"]:
         notices.append("Disclose partial text coverage.")
+    if "decision_section_filter" in handoff.get("reasons", ()):
+        notices.append("Candidate passages were withheld by relevance verification.")
+    if "decision_unassessed" in handoff.get("reasons", ()):
+        notices.append("Merged page content changed after relevance verification; re-check the returned passage directly.")
     if counts["candidate_metadata"]:
         notices.append("Candidates are metadata only.")
     visible = {(row["content_sha256"], row["url"]) for row in result["sections"]}

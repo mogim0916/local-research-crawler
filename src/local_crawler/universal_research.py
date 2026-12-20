@@ -28,6 +28,7 @@ import math
 import re
 import sqlite3
 import time
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_json
@@ -40,13 +41,16 @@ from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
 from .devdocs import (
     DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _parser_error_details, _sha, ADMISSION_QUERY_ALIASES,
 )
-from .decision_rerank import HARD_REJECT_REASONS
+from .decision_rerank import HARD_REJECT_REASONS, _needs_claim_stance
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
 from .query_intent import (build_query_plan, rank_web_candidates,
                            evaluate_document_alignment, intent_diagnostics,
                            select_candidates_for_read, build_unverified_excerpt, can_excerpt_unverified,
-                           _comparison_query, has_active_candidate_exclusion, requested_section_scope)
+                           _comparison_query, _SUPPORT_REQUEST_RE, _STRONG_REFUTATION_RE,
+                           _EXPLICIT_CORRECTION_RE, _REFUTATION_SOURCE_RE,
+                           _NEGATED_REFUTATION_RE, _refutation_or_check_query, _strip_marked_titles,
+                           has_active_candidate_exclusion, requested_section_scope)
 from .query_formulation import formulate_provider_queries
 from ._research_handoff import add_read_hints, project_handoff, update_action
 from .discovery import KNOWN_SOURCE_ACTION
@@ -576,22 +580,142 @@ def _bounded(result):
             return result
 
 
+_OPEN_INTERROGATIVE_RE = re.compile(
+    r"몇\s*(?:시|명|개|번|살|원|월|일|년|권|층|분|장|매|회|학년|번째)(?!(?:이|가)?\s*(?:아니|든|나|라도))|"
+    r"어디(?!(?:서|에|로)?(?:든|나))|"
+    r"언제(?!나|든)|"
+    r"누구(?!(?:에게|한테)?(?:든|나))|"
+    r"(?<!\S)누가|"
+    r"무엇(?!(?:보다|이든|이나|에나|든|나))|"
+    r"(?<!\S)뭐(?=[야가을를은는]|예요|에요|인지|\s|$)|"
+    r"얼마(?!나|든)|"
+    r"얼마나(?=[^.!?。！？]{0,40}(?:나요|습니까|는지|인지|까요|[?？]))|"
+    r"(?<!\S)(?:며칠|어떻게|어째서|왜(?!냐하면)|무슨(?!\s*일이\s*있어도))|"
+    r"(?<!\S)(?:어느|어떤)\s+(?!경우에도|정도)[가-힣]"
+)
+_ARTICLE_QUESTION_TITLE_RE = re.compile(r"^.{1,80}[?？]\s*[^.!。！？?？]{0,30}(?:에서|에서는)\s+")
+_POLITE_QUOTE_TAIL_RE = re.compile(
+    r"(?:(?:원문|문장|문구|구절|대목|근거|내용|안내문?)(?:을|를)?\s*)?"
+    r"(?:그대로\s*)?"
+    r"(?:인용|발췌|옮겨|복사|따)\s*(?:해|하여)?\s*"
+    r"(?:줘|주세요|줄래요?|주실래요?|주시겠(?:어요|습니까)|(?:줄|주실)\s*수\s*있(?:나요|어요|습니까))[.!。?？]*$"
+)
+_YES_NO_OR_CHECK_GATE_RE = re.compile(
+    r"[?？]|[가-힣](?:나요|까요|가요)(?=$|[\s,，.?？!])|습니까|"
+    r"[가-힣0-9](?:는지|은지|한지|던지)[를는도]?(?=\s|$|[,，.?？!])|"
+    r"(?<=[가-힣0-9])인지(?:\s*(?:$|[,，.?？!]|아닌지|판단|확인|알려|알아|검토|근거|안내|원문|문장|문구|여부)|[를은는도](?=\s|$|[,，.?？!]))|"
+    r"가능한가(?=\s|[.?？!]|$)|"
+    r"(?<=\s)맞나(?=\s|$|[,，.?？!])|"
+    r"여부를?\s*(?:확인(?!한다는|하는|받고|후|해야|할(?:\s|$))|알려|검토(?!한다는|하는)|판단(?!한다는|하는)|조사|따져|점검|검증)|"
+    r"얼마나\s*[^.!?。！？]{0,20}지(?:\s|$|[,，])"
+)
+_EXPLICIT_CLAIM_RETRIEVAL_RE = re.compile(r"(?:이라는|라는|다는)\s*(?:대목|문장|문구|줄|안내|글|말|주장|사실|내용|부분)")
+
+
+_ASSERTED_AFTER_TITLE_RE = re.compile(r"(?:라는|이라는|다는|다고)\s*(?:문장|문구|대목|근거|내용|표기|규정|안내)")
+
+
+def _strip_query_titles_for_gate(raw_query: str) -> str:
+    stripped_titles = _strip_marked_titles(raw_query)
+    if m := _ARTICLE_QUESTION_TITLE_RE.match(stripped_titles):
+        rest = stripped_titles[m.end():].strip()
+        if _ASSERTED_AFTER_TITLE_RE.search(rest):
+            return rest
+    return stripped_titles.strip()
+
+
+def _is_yes_no_or_check_query(raw_query: str) -> bool:
+    clean = _strip_query_titles_for_gate(raw_query)
+    stripped = _POLITE_QUOTE_TAIL_RE.sub("", clean).strip()
+    target = stripped or clean
+    return bool(_YES_NO_OR_CHECK_GATE_RE.search(target))
+
+
 def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan) -> dict:
     if not dec or alignment["reason"] in HARD_REJECT_REASONS or page.get("content_kind") == "metadata_observation":
         return alignment
     p_negative = float(dec.get("p_negative", dec["choice_confidence"] if dec["choice"] in {
         "off_sense_homonym", "topical_denial_or_non_coverage", "unrelated"} else 0.0))
+    req_dir = dec.get("request_direction")
+    req_dir_conf = float(dec.get("request_direction_confidence", 0.0)) if req_dir else 0.0
+    claim_stance = dec.get("claim_stance")
+    stance_conf = float(dec.get("claim_stance_confidence", 0.0)) if claim_stance else 0.0
     alignment["decision_alignment"] = {
         "choice": dec["choice"],
         "choice_confidence": round(dec["choice_confidence"], 4),
         "score": round(dec["score"], 4),
         "score_confidence": round(dec["score_confidence"], 4),
         **({"p_negative": round(p_negative, 4)} if "p_negative" in dec else {}),
+        **({"request_direction": req_dir, "request_direction_confidence": round(req_dir_conf, 4)}
+           if req_dir else {}),
+        **({"claim_stance": claim_stance, "claim_stance_confidence": round(stance_conf, 4)}
+           if claim_stance else {}),
     }
     alignment["semantic_truth_verified"] = False
     choice = dec["choice"]
     conf = dec["choice_confidence"]
     dscore = dec["score"]
+    refute_or_check = _refutation_or_check_query(plan)
+    raw_query = unicodedata.normalize("NFC", str(plan.raw_query or ""))
+    query_no_titles = _strip_marked_titles(raw_query)
+    gate_query = _strip_query_titles_for_gate(raw_query)
+    lexical_support = bool(_SUPPORT_REQUEST_RE.search(query_no_titles))
+    claim_retrieval = lexical_support or bool(_EXPLICIT_CLAIM_RETRIEVAL_RE.search(query_no_titles))
+    preview_complete = dec.get("preview_complete") is True
+    # Only bypass decision_topical_denial when lexical intent, model direction, stance
+    # confidence, and local refutation_sense_negation relaxation all agree.
+    refuting_match = (
+        refute_or_check
+        and req_dir == "refute_or_correct"
+        and req_dir_conf >= 0.65
+        and claim_stance == "contradicts"
+        and stance_conf >= 0.55
+        and bool(alignment.get("refutation_sense_negation"))
+        and not alignment.get("denied_only_terms")
+    )
+    yes_no_check = _is_yes_no_or_check_query(raw_query)
+    open_q = bool(_OPEN_INTERROGATIVE_RE.search(gate_query))
+    high_dir_contradiction = (
+        req_dir_conf >= (0.80 if yes_no_check else 0.65) and stance_conf >= 0.70
+    )
+    high_stance_contradiction = (
+        req_dir_conf >= 0.45 and stance_conf >= 0.85 and not yes_no_check
+    )
+    strong_claim_contradiction = (
+        not refute_or_check and lexical_support
+        and not open_q
+        and req_dir == "support_claim"
+        and claim_stance == "contradicts"
+        and (high_dir_contradiction or high_stance_contradiction)
+        and not _comparison_query(plan) and plan.clarity != "ambiguous_bare"
+    )
+    if strong_claim_contradiction:
+        if preview_complete:
+            alignment["eligible"] = False
+            alignment["level"] = "mismatch"
+            alignment["support_level"] = "mismatch"
+            alignment["reason"] = "decision_claim_contradiction"
+            alignment["score"] = 0.0
+            return alignment
+        # Incomplete long-doc preview: do not hard-reject, but cap strong/medium
+        # to weak (and propagate via decision_contradiction_unresolved to sections).
+        if alignment.get("eligible") and alignment.get("level") in {"strong", "medium"}:
+            alignment["level"] = "weak"
+            alignment["support_level"] = "weak_unverified"
+        alignment["decision_contradiction_unresolved"] = True
+    elif (not refute_or_check and claim_retrieval
+          and not open_q
+          and req_dir == "support_claim"
+          and claim_stance == "contradicts"
+          and (stance_conf >= 0.70 or (req_dir_conf >= 0.50 and stance_conf >= 0.50))
+          and not _comparison_query(plan) and plan.clarity != "ambiguous_bare"):
+        # Monotonic mid-band / low-direction-conf contradiction (e.g. wr-0566, wr-1780,
+        # 0.50/0.80, yes_no 0.75/0.90, 0.50/0.50, explicit claim retrieval): never hard-reject,
+        # always cap strong/medium to weak and mark unresolved.
+        if alignment.get("eligible") and alignment.get("level") in {"strong", "medium"}:
+            alignment["level"] = "weak"
+            alignment["support_level"] = "weak_unverified"
+        alignment["decision_contradiction_unresolved"] = True
     is_negative_choice = choice in {"off_sense_homonym", "topical_denial_or_non_coverage", "unrelated"}
     negative_block = (
         (is_negative_choice and (conf >= 0.65 or p_negative >= 0.72) and dscore <= 1.25)
@@ -599,7 +723,7 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
     )
     if negative_block and not (
         choice == "off_sense_homonym" and (_comparison_query(plan) or plan.clarity == "ambiguous_bare")
-    ):
+    ) and not (choice == "topical_denial_or_non_coverage" and refuting_match):
         alignment["eligible"] = False
         alignment["level"] = "mismatch"
         alignment["support_level"] = "mismatch"
@@ -613,6 +737,29 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
     if plan.clarity == "ambiguous_bare" or choice == "ambiguous_insufficient_context":
         return alignment
     if plan.word_question and plan.word_question.word not in alignment["positive_body_terms"]:
+        return alignment
+    # Never promote a contradicting/inconclusive passage on a claim-support request,
+    # a supporting/inconclusive passage on a refutation request, a refutation sense-negation
+    # match, or a page containing an explicit exclude_terms mention.
+    unnegated_query = _NEGATED_REFUTATION_RE.sub(" ", query_no_titles)
+    effective_strong_refutation = bool(
+        _STRONG_REFUTATION_RE.search(unnegated_query)
+        or (_EXPLICIT_CORRECTION_RE.search(unnegated_query) and not _REFUTATION_SOURCE_RE.search(unnegated_query))
+    )
+    stance_needed = _needs_claim_stance(plan)
+    if ((not refute_or_check
+         and ((req_dir == "support_claim" and claim_stance != "supports")
+              or ((lexical_support or stance_needed)
+                  and claim_stance in {"contradicts", "inconclusive"})))
+            or (stance_needed and claim_stance is None)
+            or ((req_dir == "refute_or_correct" or effective_strong_refutation)
+                and claim_stance in {"supports", "inconclusive", "not_applicable", None})
+            or (refute_or_check and req_dir == "support_claim" and req_dir_conf >= 0.65
+                and claim_stance == "contradicts")
+            or (not refute_or_check and (stance_needed or lexical_support)
+                and claim_stance == "supports" and stance_conf < 0.55)
+            or alignment.get("refutation_sense_negation")
+            or alignment.get("incidental_exclusion_mentions", 0) > 0):
         return alignment
     if (choice == "same_sense_relevant"
             and ((conf >= 0.75 and dscore >= 1.35) or (conf >= 0.55 and dscore >= 1.75))
@@ -1038,6 +1185,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     link_sources, pdf_sources = {}, {}
     precomputed = {}
     doc_decisions = {}
+    decision_unassessed_urls: set[str] = set()
     record_items = []
     if decisions_active:
         for record in records:
@@ -1119,8 +1267,25 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if _sha(page["markdown"]) != captured_hash:
             try:
                 alignment = await cpu(evaluate_document_alignment, page, plan)
-                if decisions_active:
-                    alignment = _apply_document_decision(alignment, doc_decisions.get(page["url"]), page, plan)
+                # On a post-merge body change, never promote from stale pre-merge verdicts;
+                # preserve conservative negative blocks and cap unresolved contradicts to weak.
+                if decisions_active and (stale_dec := doc_decisions.get(page["url"])):
+                    blocked_check = _apply_document_decision(
+                        dict(alignment), {**stale_dec, "preview_complete": False}, page, plan
+                    )
+                    if not blocked_check["eligible"] and blocked_check["reason"].startswith("decision_"):
+                        alignment = blocked_check
+                    else:
+                        if "decision_alignment" in blocked_check:
+                            alignment["decision_alignment"] = blocked_check["decision_alignment"]
+                        if (alignment.get("eligible")
+                                and not _refutation_or_check_query(plan)
+                                and stale_dec.get("claim_stance") == "contradicts"):
+                            if alignment.get("level") in {"strong", "medium"}:
+                                alignment["level"] = "weak"
+                                alignment["support_level"] = "weak_unverified"
+                            alignment["decision_contradiction_unresolved"] = True
+                    alignment["decision_unassessed"] = True
             except TimeoutError:
                 budget.limits.append("total_timeout")
                 failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "merged_alignment",
@@ -1145,6 +1310,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         held = PDF_QUOTE_HOLD if pdf_held else text_quote_hold(page)
         if not held:
             alignments.append({"url": page["url"], **alignment})
+            if alignment.get("decision_unassessed"):
+                decision_unassessed_urls.add(page["url"])
         if not merged_timed_out and not held:
             precomputed[page["url"]] = {"content_sha256": _sha(page["markdown"]), "alignment": alignment}
         if not held and not alignment["eligible"]:
@@ -1524,6 +1691,14 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     if decisions_active and trace is not None:
         response["decision_api"] = trace.as_dict()
         response["limits"]["decision_section_filter_omitted_pages_count"] = len(decision_filtered_urls)
+        if decision_filtered_urls:
+            reasons = response["intent_diagnostics"]["caller_handoff"].setdefault("reasons", [])
+            if "decision_section_filter" not in reasons:
+                reasons.append("decision_section_filter")
+        if decision_unassessed_urls:
+            reasons = response["intent_diagnostics"]["caller_handoff"].setdefault("reasons", [])
+            if "decision_unassessed" not in reasons:
+                reasons.append("decision_unassessed")
     # Freeze citations and handoff first. An optional lead must never displace evidence.
     if not link_sources and not pdf_sources:
         return _bounded(response)

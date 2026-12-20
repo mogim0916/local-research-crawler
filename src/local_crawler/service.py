@@ -1624,7 +1624,7 @@ class CrawlerService:
             try:
                 async with asyncio.timeout(3):
                     changed = await asyncio.to_thread(changed_extractions)
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error, TimeoutError):
                 # A storage outage can outlast the failed write. Preserve the
                 # captures but withdraw any links we could not revalidate.
                 changed = set(targets)

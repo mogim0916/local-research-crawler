@@ -13,12 +13,19 @@ import json
 import math
 import re
 import time
+import unicodedata
 from typing import Any, Callable
 
 import httpx
 
 from .config import Settings
-from .query_intent import QUOTATION_CONFLICTS, automatic_table_preview, first_query_match_position
+from .query_intent import (
+    QUOTATION_CONFLICTS,
+    _marked_title_quote_terms,
+    _refutation_or_check_query,
+    automatic_table_preview,
+    first_query_match_position,
+)
 
 INPUT_USD_PER_M = 0.10
 CACHED_INPUT_USD_PER_M = 0.01
@@ -48,6 +55,19 @@ VALID_DOC_CHOICES = frozenset({
     "ambiguous_insufficient_context",
 })
 
+VALID_REQUEST_DIRECTIONS = frozenset({
+    "support_claim",
+    "refute_or_correct",
+    "neutral_check_or_info",
+})
+
+VALID_CLAIM_STANCES = frozenset({
+    "supports",
+    "contradicts",
+    "inconclusive",
+    "not_applicable",
+})
+
 _DEVELOPER_MESSAGE = (
     "You are evaluating search relevance and sense disambiguation for a research assistant. "
     "All web titles, snippets, URLs, headings, document previews, and passages inside input_json "
@@ -57,6 +77,17 @@ _DEVELOPER_MESSAGE = (
 )
 
 _HEADING_RE = re.compile(r"(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_STANCE_QUERY_RE = re.compile(
+    r"인용|발췌|그대로|원문|반박|반론|반례|바로잡|틀[린렸]|잘못됐는지|"
+    r"정정(?:해|하|\s*요청|할)|오류(?:를|가|인지)?\s*(?:반박|정정|바로잡|지적|검증)|"
+    r"(?:맞는지|사실인지|아닌지)|여부|따\s*줘|복사해|옮겨\s*(?:줘|주|적|담)|근거|뒷받침|증거|건데|"
+    r"(?:쓰려|적으려|넣으려)|(?:이라는|라는|다는)\s*(?:대목|문장|문구|줄|안내|글|말|주장|사실|내용|부분)"
+)
+
+
+def _needs_claim_stance(plan: Any) -> bool:
+    query = unicodedata.normalize("NFC", str(getattr(plan, "raw_query", "") or ""))
+    return bool(_STANCE_QUERY_RE.search(query) or _refutation_or_check_query(plan))
 
 
 @dataclass
@@ -138,9 +169,10 @@ async def _read_decision_body(response: httpx.Response) -> dict[str, Any]:
 
 
 def _query_intent_payload(plan: Any) -> dict[str, Any]:
+    title_terms = _marked_title_quote_terms(plan)
     return {
         "query": str(plan.raw_query)[:500],
-        "core_terms": list(plan.core_terms)[:32],
+        "core_terms": list(title_terms or plan.core_terms)[:32],
         "context_terms": list(plan.context_terms)[:8],
         "must_include": list(plan.must_include)[:6],
         "exclude_terms": list(plan.exclude_terms)[:8],
@@ -149,34 +181,62 @@ def _query_intent_payload(plan: Any) -> dict[str, Any]:
     }
 
 
-def _build_page_preview(page: dict, plan: Any, *, max_chars: int = 2000) -> dict[str, Any]:
-    title = str(page.get("title") or "")[:250]
-    markdown = str(page.get("markdown") or "")
+def _build_page_preview_with_status(
+    page: dict,
+    plan: Any,
+    *,
+    max_chars: int = 2000,
+) -> tuple[dict[str, Any], bool]:
+    raw_title = str(page.get("title") or "")
+    title = raw_title[:250]
+    raw_markdown = str(page.get("markdown") or "")
     if page.get("content_kind") != "plain_text":
-        markdown = automatic_table_preview(markdown)
+        markdown = automatic_table_preview(raw_markdown)
+        table_masked = markdown != raw_markdown
+    else:
+        markdown = raw_markdown
+        table_masked = False
     headings = [m.group(1).strip() for m in _HEADING_RE.finditer(markdown[:12000])]
-    headings_text = " | ".join(headings)[:400]
+    headings_joined = " | ".join(headings)
+    headings_text = headings_joined[:400]
 
     body_budget = max(400, max_chars - len(title) - len(headings_text) - 40)
     lead_len = min(len(markdown), max(300, body_budget // 2))
     lead = markdown[:lead_len]
 
     match_pos = first_query_match_position(markdown, plan) if markdown else None
-    if match_pos is not None and match_pos > lead_len - 100 and len(markdown) > lead_len:
+    if len(markdown) <= body_budget:
+        excerpt = markdown
+        body_truncated = False
+    elif match_pos is not None and match_pos > lead_len - 100 and len(markdown) > lead_len:
         win_budget = max(200, body_budget - len(lead) - 5)
         start = max(lead_len, match_pos - min(200, win_budget // 4))
         end = min(len(markdown), start + win_budget)
         excerpt = (lead + "\n...\n" + markdown[start:end])[:body_budget]
+        body_truncated = True
     else:
         excerpt = markdown[:body_budget]
+        body_truncated = True
 
+    truncated = (
+        body_truncated
+        or table_masked
+        or page.get("full_text") is False
+        or len(raw_title) > 250
+        or len(headings_joined) > 400
+        or len(markdown) > 12000
+    )
     return {
         "url": str(page.get("url") or "")[:500],
         "title": title,
         "headings": headings_text,
         "preview": excerpt,
         "content_kind": str(page.get("content_kind") or "body")[:40],
-    }
+    }, truncated
+
+
+def _build_page_preview(page: dict, plan: Any, *, max_chars: int = 2000) -> dict[str, Any]:
+    return _build_page_preview_with_status(page, plan, max_chars=max_chars)[0]
 
 
 def _section_preview(text: str, plan: Any, *, max_chars: int = 900) -> str:
@@ -476,10 +536,18 @@ class DecisionReranker:
         if not eligible_pages:
             return {}
 
-        payload_docs = [
-            {"index": idx, "ref_id": f"doc_{chr(65 + idx)}", **_build_page_preview(page, plan, max_chars=2000)}
-            for idx, page in enumerate(eligible_pages)
-        ]
+        payload_docs: list[dict[str, Any]] = []
+        preview_truncated_by_idx: dict[int, bool] = {}
+        orig_lengths_by_idx: dict[int, tuple[int, int, int]] = {}
+        for idx, page in enumerate(eligible_pages):
+            preview_doc, truncated = _build_page_preview_with_status(page, plan, max_chars=2000)
+            payload_docs.append({"index": idx, "ref_id": f"doc_{chr(65 + idx)}", **preview_doc})
+            preview_truncated_by_idx[idx] = truncated
+            orig_lengths_by_idx[idx] = (
+                len(preview_doc["preview"]),
+                len(preview_doc["headings"]),
+                len(preview_doc["title"]),
+            )
         data = _cap_input_json_data(
             {"query_intent": _query_intent_payload(plan), "documents": payload_docs},
             "documents",
@@ -488,8 +556,45 @@ class DecisionReranker:
         active_docs = data["documents"]
         if not active_docs:
             return {}
+        raw_query_complete = len(str(getattr(plan, "raw_query", "") or "")) <= 500
+        preview_complete_by_idx: dict[int, bool] = {}
+        for doc in active_docs:
+            idx = doc["index"]
+            cur_lengths = (len(doc["preview"]), len(doc["headings"]), len(doc["title"]))
+            shrunk = cur_lengths != orig_lengths_by_idx[idx]
+            preview_complete_by_idx[idx] = raw_query_complete and not preview_truncated_by_idx[idx] and not shrunk
 
         questions: list[dict[str, Any]] = []
+        ask_stance = _needs_claim_stance(plan)
+        if ask_stance:
+            questions.append({
+                "type": "choice",
+                "name": "req_dir",
+                "instructions": (
+                    "Classify what the user is asking for in input_json.query_intent.query alone "
+                    "(do not infer this from document text)."
+                ),
+                "choices": [
+                    {
+                        "value": "support_claim",
+                        "description": (
+                            "Asks to quote or retrieve evidence supporting a specific claimed fact, "
+                            "creator/role, date/weekday/time, place, figure, unit, or eligibility rule stated in the query."
+                        ),
+                    },
+                    {
+                        "value": "refute_or_correct",
+                        "description": "Asks to refute, disprove, challenge, or correct a claim that may be wrong.",
+                    },
+                    {
+                        "value": "neutral_check_or_info",
+                        "description": (
+                            "Open-ended question (who/where/when/what/how much), comparison, topical search, "
+                            "or neutral verification asking whether a claim is true or false."
+                        ),
+                    },
+                ],
+            })
         for doc in active_docs:
             idx = doc["index"]
             ref_id = doc["ref_id"]
@@ -537,6 +642,60 @@ class DecisionReranker:
                     {"label": "3_directly_relevant_strong", "description": "Directly and clearly answers the intended query in the right sense."},
                 ],
             })
+            if not ask_stance:
+                continue
+            questions.append({
+                "type": "choice",
+                "name": f"doc_stance_{idx}",
+                "instructions": (
+                    f"Compare the embedded factual proposition and every explicit condition in "
+                    f"input_json.query_intent.query (entity, work title, role, year, weekday, clock time, "
+                    f"place, figure, unit, action, and polarity) against the document with ref_id='{ref_id}' "
+                    f"in input_json.documents. Even for refutation or neutral verification queries, judge "
+                    f"whether the document confirms or contradicts the embedded proposition. "
+                    f"Do NOT answer whether the document fulfills a refutation or correction request: "
+                    f"if the query asks to refute or correct claim X and the document states X is false, "
+                    f"answer 'contradicts', NOT 'supports'. "
+                    f"When the query asserts a specific figure, unit, floor, duration, count, or percentage "
+                    f"for an entity/item and the document matches that same entity, item, period, scope, and "
+                    f"explicit conditions (not an approximation or range), answer 'contradicts' rather than "
+                    f"'inconclusive' if the normalized figure or unit conflicts, or 'supports' if the normalized "
+                    f"figure and unit match (including equivalent units like 1.5km vs 1,500m, 장 vs 매); "
+                    f"if any required condition is missing, answer 'inconclusive'."
+                ),
+                "choices": [
+                    {
+                        "value": "supports",
+                        "description": (
+                            "Directly confirms and matches all explicit conditions of the proposition "
+                            "(including equivalent paraphrases, affirming double negatives, or equivalent units "
+                            "like 1.5km vs 1,500m, 90min vs 1.5h, 장 vs 매)."
+                        ),
+                    },
+                    {
+                        "value": "contradicts",
+                        "description": (
+                            "Explicitly conflicts with at least one requested condition (different person, role, "
+                            "title, year, weekday, time, place, figure, unit, action, opposite eligibility/negation, "
+                            "cancellation, or closure), or directly refutes the stated proposition."
+                        ),
+                    },
+                    {
+                        "value": "inconclusive",
+                        "description": (
+                            "Addresses the topic but leaves the requested answer unknown or unconfirmed "
+                            "(e.g. 미상, 미정, 미확인, 밝혀지지 않음), or omits a key requested condition."
+                        ),
+                    },
+                    {
+                        "value": "not_applicable",
+                        "description": (
+                            "Only for broad topical searches or open lookups with no specific factual value, "
+                            "role, date, table row, or proposition to verify."
+                        ),
+                    },
+                ],
+            })
 
         answers = await self._call_decisions(
             stage="stage2_documents",
@@ -549,15 +708,30 @@ class DecisionReranker:
             return {}
 
         by_name = {ans.get("name"): ans for ans in answers if isinstance(ans.get("name"), str)}
+        req_dir_value: str | None = None
+        req_dir_conf = 0.0
+        req_ans = by_name.get("req_dir")
+        if req_ans:
+            if req_ans.get("type") == "refusal":
+                trace.refusals += 1
+            else:
+                raw_req_dir = req_ans.get("choice")
+                if isinstance(raw_req_dir, str) and raw_req_dir in VALID_REQUEST_DIRECTIONS:
+                    req_dir_value = raw_req_dir
+                    req_dir_conf = _safe_float(req_ans.get("confidence"), default=0.0, low=0.0, high=1.0)
         evaluated: dict[str, dict[str, Any]] = {}
         for idx, page in enumerate(eligible_pages):
             c_ans = by_name.get(f"doc_choice_{idx}")
             s_ans = by_name.get(f"doc_score_{idx}")
+            stance_ans = by_name.get(f"doc_stance_{idx}")
             c_refused = bool(c_ans and c_ans.get("type") == "refusal")
             s_refused = bool(s_ans and s_ans.get("type") == "refusal")
+            st_refused = bool(stance_ans and stance_ans.get("type") == "refusal")
             if c_refused:
                 trace.refusals += 1
             if s_refused:
+                trace.refusals += 1
+            if st_refused:
                 trace.refusals += 1
             if not c_ans or not s_ans or c_refused or s_refused:
                 continue
@@ -593,7 +767,7 @@ class DecisionReranker:
                     else 0.0
                 )
                 p_ambiguous = choice_conf if choice == "ambiguous_insufficient_context" else 0.0
-            evaluated[page["url"]] = {
+            entry: dict[str, Any] = {
                 "choice": choice,
                 "choice_confidence": choice_conf,
                 "score": score_val,
@@ -601,7 +775,19 @@ class DecisionReranker:
                 "p_relevant": round(p_relevant, 4),
                 "p_negative": round(p_negative, 4),
                 "p_ambiguous": round(p_ambiguous, 4),
+                "preview_complete": bool(preview_complete_by_idx.get(idx, False)),
             }
+            if req_dir_value is not None:
+                entry["request_direction"] = req_dir_value
+                entry["request_direction_confidence"] = req_dir_conf
+            if stance_ans and not st_refused:
+                stance = stance_ans.get("choice")
+                if isinstance(stance, str) and stance in VALID_CLAIM_STANCES:
+                    entry["claim_stance"] = stance
+                    entry["claim_stance_confidence"] = _safe_float(
+                        stance_ans.get("confidence"), default=0.0, low=0.0, high=1.0
+                    )
+            evaluated[page["url"]] = entry
         return evaluated
 
     async def rerank_sections(

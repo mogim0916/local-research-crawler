@@ -481,6 +481,15 @@ async def evaluate_case(
                 })
     if differences:
         out_case["url_identity_differences"] = differences
+    if result.get("warnings"):
+        out_case["warnings"] = list(result["warnings"])
+    archive_issues = {
+        page["url"]: page["archive_issue"]
+        for page in pages
+        if page.get("archive_issue")
+    }
+    if archive_issues:
+        out_case["archive_issues"] = archive_issues
     if "decision_api" in result:
         out_case["decision_api"] = result["decision_api"]
     if keep_case_dirs is not None:

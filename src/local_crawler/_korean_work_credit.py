@@ -4,7 +4,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, asserted_quote, prose
+from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, _OPEN, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
@@ -204,6 +204,14 @@ def marked_credits(target, source, query, body):
             ("quotation_attribute_mismatch", wanted.role, other.role))
 
 
+_CLAIM_FRAMING = re.compile(
+    r"(?:^|(?<=\s)|(?<=[,，]))(?P<claim>(?:[가-힣]{2,8}\s+)?[〈《「『][^〈〉《》「」『』\n]{1,120}[〉》」』]"
+    r"[^,，.!?。！？]{2,80}?(?:그렸|썼))다고\s+"
+    r"(?:쓸|적을|쓰려고|적으려고|기재할|넣을)\s*(?:건데|하는데|해요|합니다|해)"
+    r"(?:\s*[,，]\s*|\s+)(?P<tail>[가-힣0-9 ]{2,70})[.!。！]?$"
+)
+
+
 def _assignments(sentence, *, request=False):
     """Bind a named credit to its title before comparing either of them."""
     title = None
@@ -226,18 +234,36 @@ def _assignments(sentence, *, request=False):
             return []
         role_term = None
         final = sentence.endswith(part)
-        if label := _LABEL.fullmatch(after):
+        if label := _LABEL.fullmatch(after) or (
+                _PREDICATE.search(after) and _LABEL.fullmatch(_PREDICATE.sub("", after))):
+            if request and work is not None and part[:work.start()].endswith(_JOINED):
+                return []
             role_term, name = label.groups()
             role = role_term[:-1]
+            local_verb = _PREDICATE.search(after)
             if not request and role_term.endswith(("을", "를")):
                 return []
-            if assigned:
+            if local_verb:
+                if not request and not local_verb[0].endswith(("다", "습니다")):
+                    return []
+                if role not in {"그림", "글", "삽화"} or not name.endswith(("이", "가")):
+                    return []
+                expected_verb = "그렸" if role in {"그림", "삽화"} else "썼"
+                if local_verb[1] != expected_verb:
+                    return []
+                name = name[:-1]
+            elif assigned:
                 if not name.endswith(("이", "가")):
                     return []
                 name = name[:-1]
             elif not request:
                 if final and not COPULA.search(name):
                     return []
+                if not final and name.endswith("이"):
+                    idx_part = sentence.find(part)
+                    after_part = sentence[idx_part + len(part):] if idx_part != -1 else ""
+                    if shared or not re.match(r"(?:고|으?며)(?:[,，]|\s|$)", after_part):
+                        return []
                 name = COPULA.sub("", name)
         elif request and after.startswith("의 "):
             prefix = before.removesuffix(" " + kind) if kind else before
@@ -360,6 +386,40 @@ def work_evidence(query: str, body: str) -> WorkEvidence:
             if _MORE_THAN_CREDIT.search(report.partition(claim)[2]):
                 return WorkEvidence()
             return _declared_evidence(claim, body)
+        if (not STATEMENTS.search(report) and not _OPEN.search(report)
+                and not report.endswith(("?", "？"))
+                and (framed := _CLAIM_FRAMING.search(report)) and QUOTE.search(framed["tail"])):
+            prefix = report[:framed.start("claim")]
+            claim_text = framed["claim"]
+            # Inspect the token immediately before the marked title in the original
+            # report so long/short unclassified lead words cannot bypass the guard.
+            mark_m = _WORK_MARK.search(claim_text)
+            if not mark_m:
+                return WorkEvidence()
+            mark_abs = framed.start("claim") + mark_m.start()
+            before_mark = report[:mark_abs]
+            before_stripped = before_mark.rstrip()
+            if before_stripped and before_stripped[-1] not in ",，.!?。！？\n":
+                prev_tok = before_stripped.rsplit(None, 1)[-1]
+                if prev_tok not in _KINDS and not prev_tok.endswith(("에", "에서", "에는")):
+                    return WorkEvidence()
+                if mark_m.start() > 0:
+                    lead_word, sep, rest = claim_text.partition(" ")
+                    if lead_word not in _KINDS:
+                        prefix = report[:mark_abs]
+                        claim_text = claim_text[mark_m.start():]
+            if (not _WORK_MARK.search(prefix)
+                    and not _MORE_THAN_CREDIT.search(framed["tail"]) and not _DISPUTED.search(framed["tail"])
+                    and not re.search(
+                        r"만약|만일|예시|예문|예를\s*들|예컨대|가령|이를테면|"
+                        r"사실이?(?:라면|면)|맞(?:다면|으면)|정확하(?:다면|면)|확실하(?:다면|면)|"
+                        r"그렇다면|진짜(?:라면|면)|참이?(?:라면|면)|가정|소문|루머|혹시",
+                        prefix + " " + framed["tail"],
+                    )
+                    and not _MORE_THAN_CREDIT.search(prefix) and not _CAUTION.search(prefix)):
+                # Reuse the same single-assignment parser for conversational framing
+                # such as "『책』의 그림을 A가 그렸다고 쓸 건데, ... 인용해 줘."
+                return _declared_evidence(claim_text, body)
     return WorkEvidence(_prose_conflict(query, body))
 
 

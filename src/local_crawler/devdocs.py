@@ -65,7 +65,8 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            ordinal_history_question, ordinal_history_term,
                            scope_title_matches, _VERSION_PATH, _ATX_HEADING_RE,
                            _comparison_query, _visible_markdown, _QUOTED_PROSE,
-                           _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL)
+                           _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL,
+                           _allowed_sense_negation_spans)
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -2972,6 +2973,11 @@ class DevDocs:
                         row = _ProseSection(begin, lead.end, row.heading_path, markdown[begin:lead.end],
                                             0, 0, (begin, row.end), heading_only=True)
                 view = PreparedText(row.index_text, markdown=True)
+                if (document_context[page["url"]].get("refutation_sense_negation")
+                        and not (row.code_count or row.table_count)):
+                    allowed_spans = _allowed_sense_negation_spans(view, plan)
+                    if allowed_spans:
+                        view = view.relax_sense_negation_spans(allowed_spans)
                 if (enforce_alignment and len(row.heading_path) > 1 and not row.code_count
                         and not row.table_count and (alternatives or plan.exclude_terms)):
                     parent = heading_starts.get(page["url"], {}).get(row.start, row.start)

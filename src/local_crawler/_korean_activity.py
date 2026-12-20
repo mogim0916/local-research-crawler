@@ -6,7 +6,7 @@ import unicodedata
 
 from ._korean_claim import (
     COORDINATE, COPULA, NEGATED as _NEGATED, QUOTE, SOURCE_LEAD, STATEMENTS as _STATEMENTS,
-    asserted_quote, prose,
+    asserted_quote, prose, split_fenced_and_blockquotes,
 )
 from ._korean_institution import _PUBLIC_BODY, _SOURCE, _WORK_DELIMITERS, _WORK_MARK, conflicting_publisher
 
@@ -554,3 +554,371 @@ def activity_conflict(query: str, body: str) -> str | None:
     if field is _TIME:
         return _weekday_conflict(query, body, statement) if _TIME.search(query) else None
     return _topic_conflict(query, body, statement, field)
+
+
+_DEADLINE_QUOTE = re.compile(r"복사해|따\s*줘|옮겨\s*(?:줘|주세요|줄래요?|주실래요?|적어\s*줘|담아\s*줘)")
+_DEADLINE_DISPUTED = re.compile(
+    r"확인|검증|비판|반[례론박]|부정|정정|수정|바로잡|틀[린렸]|잘못|변경|바뀌|취소|연기|중단|"
+    r"미정|미확정|미확인|추후|예외|예시|만약|여부|맞는지|사실인지|비교|대조|또는|각각|"
+    r"몇\s*시|언제|누구|어디|연장|조기|선착순|작년|지난해|이전|종전|과거|"
+    r"다만|단[ ,，]|보호자|제외|오기|참고|기한"
+)
+_DEADLINE_GLOBAL_RETRACT = re.compile(r"거짓|오해|오보|사실이\s*아니|사실과\s*다르")
+_DEADLINE_CLAUSE_COND = re.compile(
+    r"단[ ,，]|다만|경우에|한해|제외|말고|빼고|아니라|아님|없|않|(?<!\w)안(?:\s+|(?=[됩된돼되됨됐될받하해합한할함했열끝닫]))|지만|으나|는데|선착순|연장|조기|기한"
+)
+_DEADLINE_QUOTE_MARK = re.compile(r"[‘’“”\"'〈〉《》「」『』]")
+_DEADLINE_PAREN_SPAN = re.compile(r"\([^()]{1,400}\)")
+_DEADLINE_PAREN_KW = re.compile(
+    r"마감|연장|조기|변경|예외|경우|선착순|기준|기한|단[ ,，]|다만|"
+    r"요일|동절기|하절기|성수기|비수기|시즌|회차|\d+\s*월|\d+\s*일|\d+\s*차|기간"
+)
+_DEADLINE_SOURCE_LEAD = re.compile(r"^(?:[가-힣]{1,20} ){0,3}(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s+")
+_DEADLINE_ORG_TOKEN = re.compile(
+    r"[가-힣]{2,20}(?:생태원|공예원|도서관|박물관|미술관|출판사?|문고|책방|기록관|정원|센터|과학관|습지관|천문대|극단|영화마당|별관|공방)"
+)
+_DEADLINE_FOLLOWUP_START = re.compile(r"^(?:단[ ,，]|다만|하지만|그러나|※|[-*]\s|\(|위\s|이는\s|단서)")
+_DEADLINE_CHANGE_OTHER = re.compile(
+    r"기한|연장|변경|정정|조기|취소|예외|다만|단[ ,，]|앞당|늦추|늦춥|늦췄|늘리|늘렸|늘린|늘립|미루|미룹|미뤘|"
+    r"무효|폐기|적용되지\s*않|적용\s*안\s*(?:됩|된|돼|되|됨|될|됐|함|합|하|해)|(?<!\w)안\s*(?:끝|닫)|유효하지\s*않|효력이?\s*없|더\s*이상\s*적용"
+)
+_DEADLINE_QUERY_RE = re.compile(
+    r"(?:^|\s)(?P<event>[가-힣0-9 ]{2,40}?)\s+마감(?:이|은|을|에| *시각이| *시간이)?\s+"
+    rf"(?:(?P<month>[0-9]{{1,2}})월\s*(?P<day>[0-9]{{1,2}})일\s+)?(?P<clock>{_CLOCK.pattern})"
+)
+_DEADLINE_BODY_RE = re.compile(
+    r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)(?:은|는|이|가)\s+"
+    rf"(?:(?P<month>[0-9]{{1,2}})월\s*(?P<day>[0-9]{{1,2}})일\s+)?(?P<clock>{_CLOCK.pattern})에?\s+"
+    r"마감(?:합니다|한다|돼요|됩니다|해요|함)?(?=$|[\s.!?。！？])"
+)
+_DEADLINE_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n+")
+
+
+def _is_org_name(token: str) -> bool:
+    facility = _FACILITY.fullmatch(token)
+    return bool(_SOURCE.fullmatch(token) or _PUBLIC_BODY.fullmatch(token)
+                or (facility and facility[1] == token) or _DEADLINE_ORG_TOKEN.fullmatch(token))
+
+
+_LABEL_DEADLINE_KIND = r"(?:입장|발권|접수|신청|예매|매표|관람|등록|제출)"
+_LABEL_DEADLINE_QUERY_RE = re.compile(rf"^(?:(?P<pub>\S+)\s+)?(?P<kind>{_LABEL_DEADLINE_KIND})$")
+# Disjoint horizontal-whitespace branches prevent quadratic backtracking on long whitespace before non-clock text.
+_LABEL_DEADLINE_BODY_RE = re.compile(
+    rf"(?<!\w)(?P<kind>{_LABEL_DEADLINE_KIND})마감(?:[ \t]*[:：][ \t]*|[ \t]+)(?P<clock>{_CLOCK.pattern})|"
+    rf"(?<!\w)(?P<kind_ws>{_LABEL_DEADLINE_KIND})[ \t]+마감(?:[ \t]*[:：][ \t]*|[ \t]+)(?P<clock_ws>{_CLOCK.pattern})"
+)
+_LABEL_QUALIFIER_RE = re.compile(
+    r"[월화수목금토일]요일|동절기|하절기|성수기|비수기|시즌|회차|\d+\s*월|\d+\s*일|\d+\s*차|기간"
+)
+_LABEL_ABSTAIN = object()
+_FACILITY_OR_PUB_RE = re.compile(
+    r"[가-힣]{2,20}(?:생태원|공예원|도서관|박물관|미술관|출판사?|문고|책방|기록관|정원|센터|과학관|습지관|천문대|극단|영화마당|별관|공방|교육원|문화원|학교)"
+)
+
+
+def _outermost_paren_spans(text: str) -> list[tuple[int, int]] | None:
+    """Return balanced outermost paren spans; return None if parentheses are unbalanced."""
+    spans: list[tuple[int, int]] = []
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return None
+            depth -= 1
+            if depth == 0:
+                spans.append((start, idx + 1))
+                start = -1
+    return None if depth != 0 else spans
+
+
+def _heading_above_text(text: str, pos: int) -> str:
+    for line in reversed(text[:pos].splitlines()):
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            return s
+        return ""
+    return ""
+
+
+def _label_deadline_conflict(raw_event, expected_pub, wanted_date, wanted_minutes, prose_body, body_nfc, blocks):
+    """Detect unambiguous single-occurrence label-style deadlines (e.g. '- 발권 마감: 16:30')."""
+    if wanted_date is not None:
+        return None
+    qm = _LABEL_DEADLINE_QUERY_RE.fullmatch(raw_event)
+    if not qm:
+        return None
+    pub = qm["pub"]
+    if pub and (not _is_org_name(pub) or pub not in body_nfc or conflicting_publisher(body_nfc, pub)):
+        return _LABEL_ABSTAIN
+    if expected_pub and pub and expected_pub != pub:
+        return _LABEL_ABSTAIN
+    kind = qm["kind"]
+    # Count both label-style ("발권 마감") and narrative-style ("발권은 ... 마감") mentions for this kind.
+    all_label_mentions = re.findall(rf"(?<!\w){kind}[ \t]*마감", prose_body)
+    all_narrative_mentions = re.findall(rf"(?<!\w){kind}(?:은|는|이|가)?[^\n.。]{{0,30}}마감", prose_body)
+    if not all_label_mentions:
+        return None
+    if len(all_label_mentions) != 1 or len(all_narrative_mentions) != 1:
+        return _LABEL_ABSTAIN
+    label_hits = [
+        h for h in _LABEL_DEADLINE_BODY_RE.finditer(prose_body)
+        if (h["kind"] or h["kind_ws"]) == kind
+    ]
+    if len(label_hits) != 1:
+        return _LABEL_ABSTAIN
+    hit = label_hits[0]
+    clock_str = hit["clock"] or hit["clock_ws"]
+    clock_span = hit.span("clock") if hit["clock"] is not None else hit.span("clock_ws")
+    line_start = prose_body.rfind("\n", 0, hit.start()) + 1
+    line_end = prose_body.find("\n", hit.end())
+    if line_end == -1:
+        line_end = len(prose_body)
+    line = prose_body[line_start:line_end]
+    # Reject inline quotes, inline code, pipe table rows, and preceding qualifiers (e.g. 단체/사전/야간/1차).
+    if ("|" in line or "`" in line or _DEADLINE_QUOTE_MARK.search(line)
+            or "?" in line or "？" in line):
+        return _LABEL_ABSTAIN
+    before_kind = prose_body[line_start:hit.start()].rstrip(" \t")
+    if before_kind and re.search(r"[가-힣0-9A-Za-z]$", before_kind):
+        return _LABEL_ABSTAIN
+    # Check heading above, current line, and +/-40-char vicinity for weekday/season/date/period qualifiers.
+    head_above = _heading_above_text(prose_body, hit.start())
+    prev_nl = prose_body.rfind("\n", 0, max(0, line_start - 1)) + 1
+    prev_line = prose_body[prev_nl:max(0, line_start - 1)] if line_start > 0 else ""
+    vicinity = prose_body[max(line_start, hit.start() - 40):min(line_end, hit.end() + 40)]
+    if (_DAY_GROUP.search(vicinity)
+            or _DAY_GROUP.search(head_above)
+            or _DAY_GROUP.search(prev_line)
+            or _LABEL_QUALIFIER_RE.search(line)
+            or _LABEL_QUALIFIER_RE.search(head_above)
+            or _LABEL_QUALIFIER_RE.search(prev_line)
+            or _DEADLINE_DISPUTED.search(line)
+            or _DEADLINE_CHANGE_OTHER.search(line)
+            or _DEADLINE_CLAUSE_COND.search(vicinity)):
+        return _LABEL_ABSTAIN
+    # Reject other clock occurrences matching the requested time anywhere in prose.
+    for clock_m in _CLOCK.finditer(prose_body):
+        if clock_m.span() == clock_span:
+            continue
+        try:
+            other_min = _minutes(clock_m.group())
+        except (ValueError, KeyError):
+            return _LABEL_ABSTAIN
+        if not wanted_minutes.isdisjoint(other_min):
+            return _LABEL_ABSTAIN
+    for idx, block in enumerate(blocks):
+        if hit.group(0) not in block:
+            if _DEADLINE_CHANGE_OTHER.search(block) or (
+                len(block) <= 600 and _DEADLINE_FOLLOWUP_START.match(block.lstrip())
+            ):
+                return _LABEL_ABSTAIN
+            if expected_pub:
+                for org in (*_DEADLINE_ORG_TOKEN.findall(block), *_FACILITY_OR_PUB_RE.findall(block)):
+                    if org != expected_pub:
+                        return _LABEL_ABSTAIN
+            continue
+        if expected_pub:
+            for org in (*_DEADLINE_ORG_TOKEN.findall(block), *_FACILITY_OR_PUB_RE.findall(block)):
+                if org != expected_pub:
+                    return _LABEL_ABSTAIN
+        if (_DEADLINE_DISPUTED.search(block) or _DEADLINE_CHANGE_OTHER.search(block)
+                or _DAY_GROUP.search(block) or _LABEL_QUALIFIER_RE.search(block)):
+            return _LABEL_ABSTAIN
+        paren_spans = _outermost_paren_spans(block)
+        if paren_spans is None:
+            return _LABEL_ABSTAIN
+        for p_start, p_end in paren_spans:
+            outer = block[p_start:p_end]
+            inner = outer[1:-1].strip()
+            if inner == hit.group(0).strip():
+                continue
+            if _DEADLINE_PAREN_KW.search(outer) or _CLOCK.search(outer):
+                return _LABEL_ABSTAIN
+        if idx + 1 < len(blocks):
+            nxt = blocks[idx + 1].lstrip()
+            if (_DEADLINE_FOLLOWUP_START.match(nxt)
+                    or (_DEADLINE_CHANGE_OTHER.search(nxt) and len(nxt) <= 200)):
+                return _LABEL_ABSTAIN
+    try:
+        obs_minutes = _minutes(clock_str)
+    except (ValueError, KeyError):
+        return _LABEL_ABSTAIN
+    if wanted_minutes.isdisjoint(obs_minutes):
+        return "activity_time_mismatch"
+    return _LABEL_ABSTAIN
+
+
+def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> str | None:
+    """Detect direct clock-time mismatch for a single explicit Korean deadline request."""
+    if len(query) > 240 or len(body) > 64_000 or "마감" not in query or "마감" not in body:
+        return None
+    query = " ".join(unicodedata.normalize("NFC", query).split())
+    if (_STATEMENTS.search(query) or re.search(r"[?？]", query)
+            or not (QUOTE.search(query) or _DEADLINE_QUOTE.search(query))
+            or _DEADLINE_DISPUTED.search(query) or _DEADLINE_CLAUSE_COND.search(query)):
+        return None
+    if len(list(_CLOCK.finditer(query))) != 1:
+        return None
+    q_match = _DEADLINE_QUERY_RE.search(query)
+    if not q_match:
+        return None
+    raw_event = q_match["event"].strip()
+    source_lead = _DEADLINE_SOURCE_LEAD.match(raw_event)
+    publisher = None
+    if source_lead:
+        publisher = re.sub(r"(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s*$", "", source_lead[0]).strip()
+        raw_event = raw_event[source_lead.end():].strip()
+    if len(raw_event) < 2:
+        return None
+    wanted_date = (int(q_match["month"]), int(q_match["day"])) if q_match["month"] and q_match["day"] else None
+    try:
+        wanted_minutes = _minutes(q_match["clock"])
+    except (ValueError, KeyError):
+        return None
+    body_nfc = unicodedata.normalize("NFC", body)
+    if publisher and (publisher not in body_nfc or conflicting_publisher(body_nfc, publisher)):
+        return None
+    if _DEADLINE_GLOBAL_RETRACT.search(body_nfc):
+        return None
+    prose_body, dropped_lines = split_fenced_and_blockquotes(body_nfc, markdown=markdown)
+    for dline in dropped_lines:
+        d_stripped = dline.strip()
+        if not d_stripped:
+            continue
+        if (_DEADLINE_CHANGE_OTHER.search(d_stripped)
+                or _DEADLINE_DISPUTED.search(d_stripped)
+                or _DEADLINE_FOLLOWUP_START.match(d_stripped)):
+            return None
+        for clock_m in _CLOCK.finditer(d_stripped):
+            try:
+                other_min = _minutes(clock_m.group())
+            except (ValueError, KeyError):
+                return None
+            if not wanted_minutes.isdisjoint(other_min):
+                return None
+    q_compact = "".join(raw_event.split())
+    lead_pub, _, lead_rest = raw_event.partition(" ")
+    lead_is_org = bool(lead_rest and _is_org_name(lead_pub))
+    lead_rest_compact = "".join(lead_rest.split()) if lead_is_org else ""
+    expected_pub = publisher or (lead_pub if lead_is_org else "")
+    for line in prose_body.splitlines():
+        if line.lstrip().startswith("#"):
+            if _DEADLINE_DISPUTED.search(line):
+                return None
+            if expected_pub:
+                for org in _DEADLINE_ORG_TOKEN.findall(line):
+                    if org != expected_pub:
+                        return None
+    blocks = [b for b in _DEADLINE_PARAGRAPH_SPLIT.split(prose_body) if b.strip()]
+    label_conflict = _label_deadline_conflict(
+        raw_event, expected_pub, wanted_date, wanted_minutes, prose_body, body_nfc, blocks
+    )
+    if label_conflict is _LABEL_ABSTAIN:
+        return None
+    if label_conflict:
+        return label_conflict
+    matched_disjoint = False
+    matched_any = False
+    matched_indices: list[int] = []
+    for idx, block in enumerate(blocks):
+        if "마감" not in block:
+            if _DEADLINE_CHANGE_OTHER.search(block) or (
+                len(block) <= 600 and _DEADLINE_FOLLOWUP_START.match(block.lstrip())
+            ):
+                return None
+            for clock_m in _CLOCK.finditer(block):
+                try:
+                    other_min = _minutes(clock_m.group())
+                except (ValueError, KeyError):
+                    return None
+                if not wanted_minutes.isdisjoint(other_min):
+                    return None
+            continue
+        if (_DEADLINE_DISPUTED.search(block)
+                or _DEADLINE_CHANGE_OTHER.search(block)
+                or any(_DEADLINE_PAREN_KW.search(m.group()) or _CLOCK.search(m.group())
+                       for m in _DEADLINE_PAREN_SPAN.finditer(block))):
+            return None
+        if expected_pub:
+            for org in _DEADLINE_ORG_TOKEN.findall(block):
+                if org != expected_pub:
+                    return None
+        for sentence in prose(block):
+            if "마감" not in sentence:
+                if _DEADLINE_CHANGE_OTHER.search(sentence) or _DEADLINE_FOLLOWUP_START.match(sentence.lstrip()):
+                    return None
+                for clock_m in _CLOCK.finditer(sentence):
+                    try:
+                        other_min = _minutes(clock_m.group())
+                    except (ValueError, KeyError):
+                        return None
+                    if not wanted_minutes.isdisjoint(other_min):
+                        return None
+                continue
+            if len(sentence) > 300 or "?" in sentence or "？" in sentence:
+                return None
+            if _DEADLINE_CLAUSE_COND.search(sentence) or _DEADLINE_QUOTE_MARK.search(sentence):
+                return None
+            b_matches = list(_DEADLINE_BODY_RE.finditer(sentence))
+            if not b_matches:
+                obs_compact = "".join(sentence.split())
+                if q_compact in obs_compact or (lead_rest_compact and lead_rest_compact in obs_compact):
+                    return None
+                for clock_m in _CLOCK.finditer(sentence):
+                    try:
+                        other_min = _minutes(clock_m.group())
+                    except (ValueError, KeyError):
+                        return None
+                    if not wanted_minutes.isdisjoint(other_min):
+                        return None
+                continue
+            if len(b_matches) != 1 or len(list(_CLOCK.finditer(sentence))) != 1:
+                return None
+            bm = b_matches[0]
+            obs_compact = "".join(bm["event"].split())
+            exact_event = obs_compact == q_compact
+            if not exact_event and lead_rest_compact and obs_compact == lead_rest_compact:
+                if lead_pub in body_nfc and not conflicting_publisher(body_nfc, lead_pub):
+                    exact_event = True
+            if not exact_event:
+                # Abstain on superset/subset event names (e.g. 주말 도자기 수업 vs 도자기 수업)
+                # or whenever another deadline sentence carries the requested clock time.
+                target_cmp = lead_rest_compact or q_compact
+                if obs_compact in q_compact or q_compact in obs_compact or obs_compact in target_cmp or target_cmp in obs_compact:
+                    return None
+                try:
+                    other_min = _minutes(bm["clock"])
+                except (ValueError, KeyError):
+                    return None
+                if not wanted_minutes.isdisjoint(other_min):
+                    return None
+                continue
+            if wanted_date:
+                if not (bm["month"] and bm["day"]) or wanted_date != (int(bm["month"]), int(bm["day"])):
+                    return None
+            try:
+                obs_minutes = _minutes(bm["clock"])
+            except (ValueError, KeyError):
+                return None
+            matched_any = True
+            matched_indices.append(idx)
+            if wanted_minutes.isdisjoint(obs_minutes):
+                matched_disjoint = True
+            else:
+                return None
+    if matched_any and matched_disjoint:
+        for idx in matched_indices:
+            if idx + 1 < len(blocks):
+                nxt = blocks[idx + 1].lstrip()
+                if (_DEADLINE_FOLLOWUP_START.match(nxt)
+                        or (_DEADLINE_CHANGE_OTHER.search(nxt) and len(nxt) <= 200)):
+                    return None
+        return "activity_time_mismatch"
+    return None
