@@ -767,6 +767,7 @@ def _plain_grid(table, *, compact=True):
 
 def _iter_plain_tables(prose_body, tables=None):
     from .query_intent import _parsed_tables
+    from ._section_notes import pipe_caption
     from .scrape_fields import _pipe_tables
 
     out = []
@@ -788,7 +789,11 @@ def _iter_plain_tables(prose_body, tables=None):
             if all(len(row) == width for row in grid):
                 span = (pt["start"], pt["end"])
                 if not any(s <= span[0] and span[1] <= e for s, e, _, _ in out):
-                    out.append((span[0], span[1], "", grid))
+                    caption = ""
+                    if pipe_caption(pt["source"].splitlines()):
+                        caption = grid[0][0]
+                        grid = [grid[1], *grid[3:]]
+                    out.append((span[0], span[1], caption, grid))
     return out, bool(omitted)
 
 
@@ -951,7 +956,16 @@ class TableEvidence(NamedTuple):
 
 
 def year_table_evidence(query: str, body: str, *, tables=None, title="") -> TableEvidence:
-    if len(query) > 500 or len(body) > 64_000:
+    if len(query) > 500 or len(body) > 512_000:
+        return TableEvidence()
+    if len(body) > 64_000:
+        # A long table can still supply a local reading. Keep the previous
+        # bound on whole-document conflict checks, even for exact figures.
+        if tables and len(tables) == 1 and len(tables[0].rows) <= 1024 and "|" not in body:
+            from ._korean_table_grounding import quantity_evidence
+            record = quantity_evidence(query, body, tables, title)
+            if record.row_key:
+                return TableEvidence(unresolved="long_document", row_key=record.row_key)
         return TableEvidence()
     has_table = "|" in body or "<" in body
     if not has_table and not _TABLE.search(query):

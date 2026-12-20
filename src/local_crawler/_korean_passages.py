@@ -6,6 +6,7 @@ The existing document and section checks still decide eligibility.
 """
 
 import re
+from decimal import Decimal
 from typing import NamedTuple
 from unicodedata import normalize
 
@@ -31,6 +32,9 @@ class Passage(NamedTuple):
     unbound: bool = False
     title: tuple[int, int] | None = None
     implicit_subject: bool = False
+    withhold: bool = False
+    ranked: bool = False
+    local_match: str | None = None
 
 
 class _Sentence(NamedTuple):
@@ -368,7 +372,7 @@ def _rain(query, body, rows, fits):
     return _one(rows, hits)
 
 
-def korean_passage(plan, body, alignment=None, *, maximum=1200):
+def _literal_passage(plan, body, alignment, maximum):
     """A unique complete notice, or None to leave ordinary retrieval alone.
 
     The document pass needs only the fields that can be unbound. On selection
@@ -405,3 +409,484 @@ def korean_passage(plan, body, alignment=None, *, maximum=1200):
         return _eligibility(query, rows)
     if not fits or sum(row.text.count("요일") for row in rows) > 1:
         return _weekday(query, body, rows)
+
+
+# A declarative sentence can be quoted inside a question about its truth.
+# Keep the work title inside that statement, not the surrounding quotation.
+_ASSERTION = re.compile(r"""[‘“"«']([^‘’“”"«»'\n]{4,180}다)[’”"»']""")
+_SUBJECT = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,100})([〉》」』])")
+_READING = re.compile(
+    r"[?？]|궁금|알고 싶|알려|근거|인용|발췌|확인|반박|정정|바로잡|주장|일치|뒷받침|지지하|"
+    r"원문|구절|문장|대목|자료|누구|몇 |어디|어떻게|언제|맞[을는춰]|골라|뽑아|보여|찾아"
+)
+_AGAINST = re.compile(
+    r"반박|반례|바로잡|정정할|반대되는|오류를 입증|잘못됐다고|사실과 다르다면|"
+    r"어긋나|뒤집|틀렸다면|[과와] 다른 (?:근거|기록|자료|증거)"
+)
+_ONLY = re.compile(r"지지하|뒷받침|근거만|입증[하할]|(?:구절|문장|기록|대목|곳|부분|원문)만|일치하는|한해서")
+_CHECK = re.compile(
+    r"여부|맞[는을나아]|틀[리렸]|사실인|사실일|인지 |알고 싶|궁금|미정|미상|불확실|달라도|"
+    r"누구|누가|언제|얼마|어디|어떻게|무엇|몇 *[시분년월일개명건부점권장]|인가요|"
+    r"(?:[가-힣]할|신청할|참여할|들어갈|빌릴) 수 (?:있|없)(?:나요|습니까)"
+)
+_UNSET = re.compile(
+    r"미정|미확정|미상|미집계|불명|추후|아직.{0,25}(?:못|않|없|중)|(?:정하|확정하|집계하|확인되|알려지|밝혀지)지 않|"
+    r"(?:알|확인할|판단할|특정할) 수 없|모른다|모릅니다|자료가 없|기록(?:이 없|하지 못)|"
+    r"(?:논의|협의|조사|확인|조정|검토|측정) 중|(?:공개하|집계하|산출하)지 않았|정하지 못|알아내지 못|확정 전"
+)
+_CHANGE = re.compile(r"아니라|아닌 |아니며|바로잡|정정|수정|철회|무효|변경|중단|취소|휴관|폐강|폐지")
+_EXCEPTION = re.compile(
+    r"^(?:단[,， ]|다만|그러나|하지만|※|예외|정정[:：]|"
+    r"(?:이|위|기존|해당|종전|앞선) (?:공지|안내|내용|발표|일정|시간표|설명|기록))"
+)
+_WITHDRAWN = re.compile(
+    r"(?:이|위|기존|해당|종전|앞선) (?:공지|안내|내용|발표|일정|시간표|설명|기록)[은는이가을를] "
+    r"(?:취소|무효|폐기|철회)(?:됐|되었|했|합|됩|입)(?:습니다|니다|다)$"
+)
+_NEGATIVE_END = re.compile(r"(?:아닙니다|아니다|아니었다|(?:하|되|리)지 않(?:습니다|는다))$")
+_PARTICLE = re.compile(r"(?:에서는|에서도|에게도|에게|에서|으로|에는|에도|부터|까지|보다|마다|[의은는이가을를에도만과와로])$")
+_NOISE = frozenset("""
+    원문 문장 자료 구절 대목 부분 주장 내용 해당 근거 다음 아래 거기 말이 안내 문구 확인 실제
+    있어 있는 여부 모두 함께 보여 찾아 인용 기록 설명 알려 필요 그대로 알려줘 싶어 맞는지 비교
+    대한 출처 같은 누구 사람 경우 전체 정말 올해 지금 어떤 알려주세요 알고 총수 이름
+    오는 비가 오면 와도 있다 없다 않는다 오전 오후 야간 저녁 말보다 사용 가장 실적 모든 전원
+    """.split())
+_LABEL = re.compile(r"[가-힣]{2,40}")
+_CALENDAR = re.compile(r"(?<!\d)(?:[12]\d{3}년|(?:1[012]|0?[1-9])월)|[월화수목금토일]요일|평일|공?휴일|주말")
+_SCOPE = {
+    "language": re.compile(r"한국어|일본어|영어|중국어|독일어|프랑스어|원서"),
+    "edition": re.compile(r"초판|개정판|보급판|기념판|합본|특별판|전자책|종이책"),
+    "class": re.compile(r"(?<![가-힣])(?:[가-힣]{2,8}반|(?:유아|초등|중등|고등|대학|일반)부)(?=[은는이가의에을를 ]|$)"),
+    "district": re.compile(r"(?<![가-힣])[가-힣]{2,12}(?:동|읍|군|구)(?=(?:의|에서|은|는|이|가)?(?!\w))"),
+    "cohort": re.compile(r"예선|결선|단체|개인(?!가|지|데)|어르신|어린이|청소년|청년|성인|미성년|초등학생|중학생|고등학생|관객|출연자"),
+    "period": re.compile(r"(?<![가-힣])(?:주간|낮|야간|심야|저녁|밤)(?=(?:에[도는]?|[은는이가의])?(?!\w))"),
+    "relative": re.compile(r"작년|올해|전월"),
+    "channel": re.compile(r"온라인|현장|사전|방문 접수|전화|이메일"),
+    "charge": re.compile(r"(?<![가-힣])[가-힣]{2,8}(?:비|료)(?=[은는이가을를의 ]|$)"),
+}
+_FIELDS = (
+    r"작사|노랫말|가사", r"작곡|편곡", r"번역|옮긴|옮겼", r"대본|극작",
+    r"저자|글쓴이|집필|원작|글[을은]|썼|쓴 사람", r"그린이|그린 |그렸|그림(?!책)|삽화|작화",
+    r"연출", r"주연", r"초연|(?:첫|처음) *(?:공연|연주)", r"발행|발간|간행|출간|출판|창간|처음 나|나온 날짜",
+    r"기법|제작|만들 때|판화", r"해설", r"상영|영화", r"강연|강의", r"공연|음악회",
+    r"신청|접수", r"관람", r"입장|들어[갈가]", r"발권|예매", r"대출", r"대관|빌릴",
+    r"출발|출항|떠날", r"집결|모[입인여이]", r"마감|끝[나난내납났]|종료|폐장", r"시작",
+    r"우천|비가 |비 오는|비를 만나|비로 취소|보슬비|약한 비", r"배포|배부|나[눈눠눴]", r"대여",
+    r"개방|영업|문을 [열닫]|휴관|쉬[지는]", r"촬영|찍[은었]", r"기부|기증", r"이용자|방문객",
+    r"관객|관람객", r"(?<![가-힣])정원|인원", r"후원", r"발송|보[냈낸]", r"참여|참가",
+    r"예약", r"휴무|점심시간", r"운행|버스|셔틀", r"대회|경기", r"주민|거주지|주소|사는 곳|가입",
+    r"요금|무료|유료|비용|면제", r"기념식", r"어린이|유아|학생", r"온도|기온|수온",
+    r"복사|복제", r"등록|가입", r"출입구|출입문|입구", r"반입|가지고 들어", r"발급",
+)
+_CONCEPTS = tuple(re.compile(field) for field in _FIELDS)
+_ASIDE = re.compile(
+    r"받침대|액자|가장자리|보관 상자|표지|부록|홍보|예행|연습|리허설|재연|재공연|시연|"
+    r"편집회의|직원 회의|설명회|발표회|기념품|장비 대여|예매 창구|준비 시간|전날|끝난 뒤|마친 뒤|"
+    r"마지막 주문|무관하게|앞 식당|뒤에 열|물품 판매|공연의 관람"
+)
+_SLOT = re.compile(
+    r"상영|강연|공연|해설|(?<![가-힣])회의|관람(?!객)|입장|신청|접수|발권|예매|출발|집결|대관|대출|발급|"
+    r"작사|작곡|편곡|그림(?!책)|글쓴이|연출|무대 디자인|대본|촬영|설명회|발표회|편집"
+)
+_UNIT_WORD = (r"킬로그램|킬로미터|밀리리터|미터|리터|kg|km|ml|cm|%(?:포인트|p)?|톤|g|m|l|건|명|개|"
+              r"가구|곳|권|부|장|매|종|상자|통|그루|포기|점|판|세")
+_AMOUNT = re.compile(r"(?<![\d.,])([+−-]?\d{1,12}(?:,\d{3}){0,2}(?:\.\d{1,8})?) *(" + _UNIT_WORD
+                     + r")(?![a-z\d/])", re.I)
+_WH_UNIT = re.compile(r"몇 *(" + _UNIT_WORD + r")(?=[이가을를에 ]|인가|인지|입니까|$)", re.I)
+_UNITS = {"장": "매", "킬로그램": "kg", "미터": "m", "킬로미터": "km", "밀리리터": "ml", "리터": "l", "%포인트": "%p"}
+_SCALE = {"톤": ("g", 1_000_000), "kg": ("g", 1000), "km": ("cm", 100_000),
+          "m": ("cm", 100), "l": ("ml", 1000)}
+_RAW_TIME = re.compile(r"(?<!\d)(오[전후] *|밤 *|낮 *)?(\d{1,3})(?:시 *(\d{1,3})분|:(\d{2,3}))")
+_AGE_LIMIT = re.compile(r"(?<!\d)(\d{1,2}) *세(?:[를을])? *(이상|초과|미만|이하|부터)")
+_DECREASE = re.compile(r"하락|감소|내려[간갔]|낮[았은]|줄[어었]|떨어[졌지]|영하")
+_ALTERNATE_EVENT = re.compile(r"(?<!\w)[가-힣]{2,10}(?:회|단|반|부|팀)(?=[은는이가의에을를 ]|$)")
+_RAIN_WORD = re.compile(r"우천|비가 |비 오는|비를 만나|비로 취소|보슬비|약한 비")
+_WRONG_CONDITION = re.compile(r"강풍|맑은 날|비가 (?:오지 않|안 오)")
+_REQUESTED_NOUN = re.compile(r"(?<![가-힣])([가-힣]{2,16})[은는이가을를] ")
+_OBJECT = re.compile(
+    r"(?<![가-힣])([가-힣]{2,16})[을를은는] (?:다시 |재)?(발급|복사|실[을어]|반입|가지고 들어|배포|운반|대여|판매|수령|촬영)"
+)
+_TOTAL = re.compile(r"전체|모든|전원")
+_SUBSET = re.compile(r"일부|응답자|설문에|중 (?:성인|아동|남성|여성|학생)")
+_MEASURE_FIELD = {"g": re.compile(r"무게|중량"), "cm": re.compile(r"길이|거리"), "ml": re.compile(r"부피|용량")}
+_VOLUME = re.compile(r"(?<!\d)(?:제?(\d{1,3}) *권|([첫두세네]) *(?:번째 *)?권)")
+_ORDINAL = {"첫": "1", "두": "2", "세": "3", "네": "4"}
+_ASK_FIELD = re.compile(r"([가-힣0-9 ]{2,32})[은는이가] (?:어디|언제|누구|어느|무엇)")
+_CLASS_NAME = re.compile(r"(?<!\w)([가-힣]{2,12}) ([가-힣]{2,12}) (?:교실|수업|강좌)(?=[은는이가의에을를 ]|$)")
+_FEE_SCOPE = re.compile(r"(무료|유료) ([가-힣]{2,12})")
+_NO_RECORD = re.compile(
+    r"([가-힣0-9 ]{2,32})[을를] (?:확인|입증)(?:해 줄|할(?: 수 있는)?) "
+    r"(?:기록|자료|문서|근거)[이가] 없(?:다|습니다)"
+)
+
+
+def _words(text):
+    words = set()
+    text = re.sub(r"\d[가-힣]+|[월화수목금토일]요일[가-힣]*", " ", text)
+    for token in _LABEL.findall(text):
+        stem = _PARTICLE.sub("", token)
+        if len(stem) < 2:
+            stem = token
+        if stem not in _NOISE and token not in _NOISE:
+            words.add(stem)
+    return words
+
+
+def _dimensions(text):
+    dates = _CALENDAR.findall(text)
+    result = {end: {d for d in dates if d.endswith(end)} for end in ("년", "월", "요일")}
+    result["holiday"] = {d for d in dates if d in {"평일", "주말", "휴일", "공휴일"}}
+    text = (text.replace("우리말", "한국어").replace("첫 판", "초판").replace("지난해", "작년")
+            .replace("전년", "작년").replace("전달", "전월").replace("전자우편", "이메일")
+            .replace("관람객", "관객").replace("출연진", "출연자").replace("인터넷", "온라인"))
+    result.update((key, set(pattern.findall(_CLOCK.sub("", text) if key == "period" else text)))
+                  for key, pattern in _SCOPE.items())
+    result["period"] = {"주간" if x in {"주간", "낮"} else "야간" for x in result["period"]}
+    result["volume"] = {number or _ORDINAL[ordinal] for number, ordinal in _VOLUME.findall(text)}
+    return result
+
+
+def _slots(text):
+    normalized = text.replace("접수", "신청").replace("예매", "발권")
+    normalized = re.sub(r"삽화|작화|그린 ?이|그렸", "그림", normalized)
+    normalized = re.sub(r"집필|(?<![가-힣])글[을은]", "글쓴이", normalized)
+    return set(_SLOT.findall(normalized))
+
+
+def _amounts(text):
+    amounts = {}
+    for match in _AMOUNT.finditer(text):
+        unit = _UNITS.get(match[2].lower(), match[2].lower())
+        kind, scale = _SCALE.get(unit, (unit, 1))
+        value = Decimal(match[1].replace(",", "").replace("−", "-")) * scale
+        if (match[1][0] not in "+−-" and (_DECREASE.search(text, match.end(), match.end() + 12)
+                or text[max(0, match.start() - 3):match.start()] == "영하 ")):
+            value = -value
+        amounts.setdefault(kind, set()).add(value)
+    for unit in _WH_UNIT.findall(text):
+        unit = _UNITS.get(unit.lower(), unit.lower())
+        amounts.setdefault(_SCALE.get(unit, (unit, 1))[0], set())
+    if not amounts:
+        for kind, pattern in _MEASURE_FIELD.items():
+            if pattern.search(text):
+                amounts[kind] = set()
+    return amounts
+
+
+def _only_request(query):
+    """A refutation request may itself quote a positive proposition."""
+    if re.search(r"반박(?:하지| 말고|할 필요|이 아니라)|지지하지|여부|모른다면|맞든|달라도", query):
+        return None
+    if _AGAINST.search(query):
+        return "refute"
+    if _ONLY.search(query) and not _CHECK.search(query):
+        return "support"
+    return None
+
+
+def _value_conflict(request, statement):
+    """Compare explicitly supplied values only after their subjects have been selected."""
+    if _UNSET.search(statement):
+        return "unknown"
+    denied = bool(_NEGATIVE_END.search(statement))
+    if (_CHANGE.search(statement) or re.search(r"다만|단[,，]|대신|제외|불가", statement)
+            or not denied and re.search(r"아니|아닌|않", statement)
+            or re.search(r"아니|아닌|않|불가|제외|금지", request)):
+        return None
+    asked, seen = _CLOCK.findall(request), _CLOCK.findall(statement)
+    if len(asked) == len(seen) == 1 and not _AMOUNT.search(request):
+        if _minutes(asked[0]).isdisjoint(_minutes(seen[0])):
+            return None if denied else "different"
+        return "different" if denied else "same"
+    wanted, actual = _amounts(request), _amounts(statement)
+    if wanted.keys() != actual.keys() or len(wanted) != 1:
+        return None
+    unit, = wanted
+    if len(wanted[unit]) != 1 or len(actual[unit]) != 1:
+        return None
+    value, = wanted[unit]
+    if unit == "세" and (limit := _AGE_LIMIT.search(statement)):
+        if (_AGE_LIMIT.search(request) or not re.search(r"신청|참[가여]|입장", request)
+                or re.search(r"불가|없|않|제외|금지", request + statement)):
+            return None
+        number = int(limit[1])
+        allowed = {"이상": value >= number, "부터": value >= number, "초과": value > number,
+                   "미만": value < number, "이하": value <= number}[limit[2]]
+        return "same" if allowed else "different"
+    if re.search(r"이상|미만|이내|초과|이하|최[대소]|대략|약 |[~∼]", request + statement):
+        return None
+    if wanted == actual:
+        return "different" if denied else "same"
+    return None if denied else "different"
+
+
+def _quantity_correction(wanted, text):
+    """A single explicit old/new pair with the unit requested by an open question."""
+    if wanted.title or wanted.direction or not (ask := _WH_UNIT.search(wanted.text)):
+        return False
+    values = list(_AMOUNT.finditer(text))
+    if len(values) != 2:
+        return False
+    old, new = values
+    return (old[2] == new[2] == ask[1] and old[1] != new[1]
+            and text[old.end():new.start()].strip() in {"이 아닌", "가 아닌", "이 아니라", "가 아니라"})
+
+
+def _prose_rows(body):
+    """Skip code/examples without projecting positions from a different string."""
+    fence = None
+    rows = []
+    for row in _sentences(body):
+        text = row.text
+        if marker := re.match(r"^(\x60{3,}|~{3,})", text):
+            if not fence:
+                fence = marker[1]
+            elif text[0] == fence[0] and len(marker[1]) >= len(fence) and text == marker[1]:
+                fence = None
+            continue
+        if fence or "\x60" in text or "~~" in text or text.startswith("#"):
+            continue
+        if rows and _EXCEPTION.match(text) and not body[rows[-1].end:row.start].strip():
+            # Keep the actual end even if a very long exception cannot be
+            # scored or quoted in full. Do not silently drop it at the cut.
+            previous = rows[-1]
+            full = (_norm(body[previous.start:row.end]).rstrip(".。!")
+                    if row.end - previous.start <= 2000 else previous.text)
+            rows[-1] = _Sentence(previous.start, row.end, full)
+        else:
+            rows.append(row)
+    return rows
+
+
+class _Reading(NamedTuple):
+    text: str
+    direction: str | None
+    title: str | None
+    words: set[str]
+    nouns: set[str]
+    fields: set[re.Pattern]
+    slots: set[str]
+    activities: set[str]
+    dimensions: dict[str, set[str]]
+    units: dict[str, set]
+
+
+class _Match(NamedTuple):
+    score: int
+    position: int
+    mismatch: bool
+    malformed: bool
+    local_match: bool
+
+
+def _reading(plan):
+    query = _norm(plan.raw_query)
+    if (not re.search("[가-힣]", query) or not _READING.search(query)
+            or re.search(r"각각|둘 다|(?:서로|끼리) 비교|차이점|검색어|제외하고", query)):
+        return None
+    claim = _ASSERTION.search(query)
+    if claim and _ASSERTION.search(query, claim.end()):
+        return None
+    request = claim[1] if claim else _norm(plan.raw_query.strip().splitlines()[-1])
+    titles = _SUBJECT.findall(request)
+    if len(titles) > 1 or titles and _WORK_DELIMITERS.get(titles[0][0]) != titles[0][2]:
+        return None
+    title = titles[0][1].replace(" ", "") if titles else None
+    question = _SUBJECT.sub(" ", request)
+    words = _words(question)
+    nouns = set(_REQUESTED_NOUN.findall(question)) & words
+    leading = re.match(r"([가-힣]{2,16}) [가-힣]{2,16}", question)
+    if leading and not title and leading[1] in words:
+        nouns.add(leading[1])
+    dimensions = _dimensions(question)
+    fields = {p for p in _CONCEPTS if p.search(question)}
+    slots = _slots(question)
+    activities = set(_ALTERNATE_EVENT.findall(question))
+    units = _amounts(question)
+    if not title and (len(words) < 2 or not (
+            fields or any(dimensions.values()) or units or _CLOCK.search(question) or _OBJECT.search(question))):
+        return None
+    direction = _only_request(query)
+    # Publication years, premiere dates and the day an event takes place
+    # may themselves be the disputed answer. Do not use them as filters.
+    if title:
+        for kind in ("년", "월", "요일", "holiday"):
+            dimensions[kind].clear()
+        units = {}
+    else:
+        dimensions["volume"].clear()
+        if (re.search(r"열[리린]|요일[은이가]|요일에만 있|상영일|기념식|첫 (?:회|행사)", question)
+                and not _CLOCK.search(question)):
+            dimensions["요일"].clear()
+    if not (_CLOCK.search(question) or "마감" in question or "현장에서" in question
+            or re.search(r"(?:온라인|현장|사전|방문|전화) *(?:접수|신청|예약|예매|발권)", question)):
+        dimensions["channel"].clear()
+    if len(dimensions["월"]) == 1 and re.search("마감일|발행|예약", question):
+        dimensions["월"].clear()
+    return _Reading(question, direction, title, words, nouns, fields, slots, activities, dimensions, units)
+
+
+def _match_statement(wanted, idx, row):
+    """Use roles and conditions as discriminators, not the proposed figure."""
+    if len(row.text) > 2000 or row.text.endswith(("?", "？")):
+        return None
+    if wanted.title and not any(t.replace(" ", "") == wanted.title and _WORK_DELIMITERS.get(a) == b
+                                for a, t, b in _SUBJECT.findall(row.text)):
+        return None
+    request = wanted.text
+    text = _SUBJECT.sub(" ", row.text)
+    common = wanted.words & _words(text)
+    if not wanted.title and not common:
+        return None
+    observed = _dimensions(text)
+    shared = sum(len(v & observed[k]) for k, v in wanted.dimensions.items())
+    conflict = any(v and observed[k] and v.isdisjoint(observed[k]) for k, v in wanted.dimensions.items())
+    months = wanted.dimensions["월"]
+    if len(months) > 1 and observed["월"] and not months.issubset(observed["월"]):
+        conflict = True
+    local = {p for p in wanted.fields if p.search(text)}
+    quantities = _amounts(text)
+    unit_match = bool(wanted.units.keys() & quantities.keys())
+    events = set(_ALTERNATE_EVENT.findall(text))
+    same_kind = any(a[-1] == b[-1] for a in wanted.activities for b in events)
+    if not wanted.title and len(common) < 2 and not (
+            shared or unit_match or same_kind or local and conflict and any(len(w) >= 3 for w in common)):
+        return None
+    if same_kind and wanted.activities.isdisjoint(events):
+        conflict = True
+    if wanted.units and quantities and not unit_match:
+        conflict = True
+    ancillary = bool(_ASIDE.search(text) and not _ASIDE.search(request))
+    slots = _slots(text)
+    if wanted.slots and slots and wanted.slots.isdisjoint(slots):
+        conflict = True
+    if wanted.direction == "support" and _WITHDRAWN.search(text):
+        conflict = True
+    if "신청" in wanted.slots and "신청" not in slots and ("현장" in request or "세" in wanted.units):
+        conflict = True
+    if ("과정" in request and re.search(r"들을|수강|참여", request)
+            and "관람" in slots and not re.search(r"수강|참여|과정", text)):
+        conflict = True
+    if re.search(r"초연|첫 공연", request) and re.search(r"낭독회|연습|발표회|기념공연", text) and "초연" not in text:
+        conflict = True
+    # Do not borrow an age or price from a similarly named activity.
+    if (wanted.dimensions["cohort"] and (name := _CLASS_NAME.search(request))
+            and (other := _CLASS_NAME.search(text)) and name[2] == other[2]
+            and _PARTICLE.sub("", name[1]) != _PARTICLE.sub("", other[1])
+            and not _CALENDAR.search(name[0]) and not _CALENDAR.search(other[0])):
+        conflict = True
+    if ((fee := _FEE_SCOPE.search(request)) and (other_fee := _FEE_SCOPE.search(text))
+            and fee[1] != other_fee[1] and other_fee[2].startswith(fee[2])):
+        conflict = True
+    rain = bool(_RAIN_WORD.search(request))
+    if rain and _WRONG_CONDITION.search(text):
+        conflict = True
+    if wanted.units and (when := _CLOCK.search(request.replace("새벽", "오전"))) and (actual := _CLOCK.search(text)):
+        if _minutes(when[0]).isdisjoint(_minutes(actual[0])):
+            conflict = True
+    if ancillary and (wanted.title or re.search("전날|기념품|장비 대여|앞 식당|공연의 관람", text)):
+        conflict = True
+    subset = bool(_SUBSET.search(text) and not _SUBSET.search(request) and "%" in text)
+    if subset and _TOTAL.search(request) and not _TOTAL.search(text):
+        conflict = True
+    if re.search(r"(?:기념식|개막식|시상식|행사)의? (?:요일|날짜)", request) and not local and observed["요일"]:
+        conflict = True
+    if (obj := _OBJECT.search(request)) and obj[1] not in text:
+        if (other := _OBJECT.search(text)) and obj[2] == other[2]:
+            conflict = True
+    time_question = _CLOCK.search(request) or re.search(r"몇 *시|시각|시간|언제|마감", request)
+    malformed = bool(time_question and any(
+        int(m[2]) > (12 if m[1] else 23) or int(m[3] or m[4]) > 59 for m in _RAW_TIME.finditer(text)
+    ))
+    # Accept a lexical gap only with an independently named subject and
+    # matching weather condition, measured amount or year-specific figure.
+    physical = bool(wanted.units.keys() & quantities.keys() & _MEASURE_FIELD.keys())
+    linked = bool(len(common) >= 2 and (rain and _RAIN_WORD.search(text)
+                  or (wanted.dimensions["년"] & observed["년"] or physical) and unit_match
+                  and _value_conflict(request, text) == "same"))
+    score = (3 * len(common) + 6 * len(wanted.nouns & common) + 4 * len(local) + 9 * shared
+             + 4 * bool(_UNSET.search(text) or _CHANGE.search(text)) + 4 * physical - 8 * (ancillary or subset))
+    return _Match(score, idx, conflict or malformed, malformed, linked)
+
+
+def _work_limit(wanted, row, body):
+    """Distinguish a named missing record from general non-coverage."""
+    if (not wanted.title or wanted.direction or not (mark := _SUBJECT.match(row.text))
+            or len(_WORK_MARK.findall(row.text)) != 2):
+        return None
+    asked = wanted.text.strip().removeprefix("의 ")
+    statement = row.text[mark.end():].strip().removeprefix("의 ")
+    role = _OPEN_ROLE.match(asked)
+    unknown = _UNKNOWN_CREDIT.match(statement)
+    if role and unknown and role[1] == unknown[1]:
+        return Passage(row.start, row.end, ranked=True, local_match="named_role")
+    field = _ASK_FIELD.match(asked)
+    missing = _NO_RECORD.fullmatch(statement)
+    if field and missing and field[1] == missing[1]:
+        # The explicit limit is useful on an open lookup. Only the original
+        # title is an index key. The missing value is never counted as given.
+        marks = list(_WORK_MARK.finditer(body, row.start, row.end))
+        if len(marks) != 2:
+            return None
+        left, right = marks
+        return Passage(row.start, row.end, unbound=True, implicit_subject=True, ranked=True,
+                       title=(left.start(), right.end()), local_match="record_limit")
+
+
+def _contrast(plan, body, maximum):
+    """Rank co-occurring subject and field ahead of an identical proposed answer."""
+    wanted = _reading(plan)
+    if not wanted or re.search(r"[|\x00\[\]<>]|^(?: {4}|\t)", body, re.M):
+        return None
+    rows = _prose_rows(body)
+    candidates = [hit for idx, row in enumerate(rows) if (hit := _match_statement(wanted, idx, row))]
+    if not candidates:
+        return None
+    possible = sorted((c for c in candidates if not c.mismatch), reverse=True)
+    if not possible:
+        # A rival may be useful context. It cannot establish this claim.
+        top = max(candidates)
+        row = rows[top.position]
+        return Passage(row.start, row.end, unbound=True, withhold=bool(wanted.direction) or top.malformed)
+    top = possible[0]
+    if len(possible) > 1 and top.score - possible[1].score < 2:
+        return None
+    row = rows[top.position]
+    if len(possible) == 1 and (limit := _work_limit(wanted, row, body)):
+        return limit
+    if (wanted.direction and len(possible) == 1 and row.end - row.start <= 2000
+            and (not wanted.title or _UNSET.search(row.text))):
+        relation = _value_conflict(wanted.text, row.text)
+        if relation == "unknown" or (wanted.direction == "support" and relation == "different"
+                                     or wanted.direction == "refute" and relation == "same"):
+            return Passage(row.start, row.end, unbound=True, withhold=True)
+    linked = None
+    if top.local_match and len(possible) == 1 and (
+            len(candidates) > 1 or wanted.units.keys() & _MEASURE_FIELD.keys()):
+        linked = "stated_condition"
+    elif top.score >= 12 and _quantity_correction(wanted, row.text):
+        linked = "quantity_correction"
+    distinct = len(possible) == 1 and len(candidates) > 1 and top.score >= 12
+    if not linked and not distinct and (len(body) <= maximum or len(candidates) == 1 and not top.local_match):
+        return None
+    return Passage(row.start, row.end, ranked=True, local_match=linked)
+
+
+def korean_passage(plan, body, alignment=None, *, maximum=1200):
+    literal = _literal_passage(plan, body, alignment, maximum)
+    if (literal or maximum == 0 or not body or len(body) > 64_000 or len(plan.raw_query) > 240
+            or plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
+            or plan.entity_type != "any" or plan.scope_request.kinds - {"source_role"}
+            or plan.word_question or (plan.navigation_requested and not _ONLY.search(plan.raw_query)
+                                      and not _AGAINST.search(plan.raw_query))):
+        return literal
+    selected = _contrast(plan, body, maximum)
+    if selected and selected.local_match == "record_limit":
+        return selected
+    if selected and selected.unbound and alignment is None and _literal_passage(plan, body, {}, maximum):
+        return None
+    if selected and selected.unbound and alignment is not None:
+        # A different topic cannot become a preferred quotation just because
+        # it was the only legible hit. Leave ordinary weak retrieval alone.
+        return None
+    return selected

@@ -95,6 +95,13 @@ def needs_binding(table, terms, plan):
     """A named field must not fall back to the whole undifferentiated HTML block."""
     if not table.rows:
         return False
+    if table.caption and not plan.scope_request.kinds and not plan.must_include and not plan.exclude_terms:
+        from ._korean_table_grounding import bound_record
+        from ._korean_table_layout import compact_measurement
+        # Preserve the complete matrix for a general assertion when it fits.
+        # Oversized tables and ones with attached notes are managed separately.
+        if (record := bound_record(plan.raw_query, table, whole=True)) and not compact_measurement(table, record):
+            return False
     terms = _label_terms(terms, plan)
     if table.caption and matched_query_terms(table.caption.text, plan, terms):
         return True
@@ -324,11 +331,18 @@ class TableFocus:
         named = self.named.intersection(self.topics) or self.named and self.shared
         self.active = bool(self.labels and (self.caption_terms or named))
         self.keep_record = False
-        if (500 < table.span[1] - table.span[0] <= 64_000 and not plan.scope_request.kinds
-                and not plan.must_include and not plan.exclude_terms):
-            from ._korean_table_grounding import has_bound_row
-            self.keep_record = has_bound_row(plan.raw_query, table)
-            self.active |= self.keep_record
+        self.measurement = None
+        if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
+            from ._korean_table_grounding import bound_record, may_select_record
+            from ._korean_table_layout import compact_measurement
+            if may_select_record(plan) and (table.span[1] - table.span[0] > 500 or plan.scope_request.kinds or note_text):
+                record = bound_record(plan.raw_query, table, heading=heading, note=note_text)
+                if record:
+                    self.measurement = compact_measurement(table, record, layout)
+                    self.keep_record = self.measurement is None
+                    self.active = True
+                    if self.measurement:
+                        self.key_header = None
 
     def _unique_axes(self):
         """Require separate, unambiguous names on both axes before relaxing a term."""
@@ -350,6 +364,8 @@ class TableFocus:
         return True
 
     def isolate(self, row_hits, multiple):
+        if self.measurement:
+            return True
         # An asserted quantity can require several sibling cells (date,
         # subject and value). Keep their source row with its original headers.
         if self.keep_record:
@@ -364,6 +380,8 @@ class TableFocus:
         )
 
     def row_key(self, slot, attached):
+        if self.measurement:
+            return self.measurement.keys if slot == self.measurement.value else ()
         if self.year_header:
             # Real TH row labels are already bound by the source's header map.
             labels = [h for h in attached if not h.row.header and h.left == 0 and h.right == 1]
@@ -466,6 +484,8 @@ class TableFocus:
         return True
 
     def match(self, slot, attached, keys):
+        if self.measurement:
+            return slot == self.measurement.value
         if not self.matches_field(slot, attached, keys):
             return False
         missing = self.topics - self.named - self.shared

@@ -27,6 +27,7 @@ from ._korean_institution import (
 )
 from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
 from ._korean_year_table import TableEvidence, year_table_evidence
+from ._korean_table_grounding import COMPARE_RECORD, may_select_record
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
     _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
@@ -3087,8 +3088,9 @@ def evaluate_document_alignment(page, plan):
         or refutation_missing_title
         or (not refutation_sense and _support_sense_negation_conflict(raw_body_view, plan, body_positive, denied))))
     eligible, level, reason = True, "medium", "positive_lexical_support"
+    compare_record = comparison and body_view.complete and not protected and COMPARE_RECORD.search(plan.raw_query)
     table = (year_table_evidence(plan.raw_query, indexed_body, tables=tables, title=title)
-             if check_quote and markdown else TableEvidence())
+             if (check_quote or compare_record) and markdown else TableEvidence())
     corroborated_three = (
         len(plan.core_terms) == 3 and len(matched) >= 2 and phrase
         and not denied and not weak_short and signal["match"] != "conflict"
@@ -3220,11 +3222,30 @@ def evaluate_document_alignment(page, plan):
     # An explicit fee or closing time on another programme is a lexical
     # distractor. Keep the requested programme's own description as a lead.
     previewable = eligible or reason in _GAP_EXCERPT_REASONS
+    check_correction = (reason == "topical_denial_conflict" and "몇" in plan.raw_query
+                        and raw_body_view.authored_sense_negation_ranges
+                        and not raw_body_view.authored_non_coverage_ranges and not mismatches)
+    check_limit = (reason == "topical_denial_conflict" and len(raw_body_view.authored_non_coverage_ranges) == 1
+                   and not (active or mismatches or plan.scope_request.kinds or raw_body_view.authored_sense_negation_ranges))
     focus = (korean_passage(plan, indexed_body)
-             if check_quote and previewable and not tables and not table.unresolved else None)
-    if eligible and focus and focus.unbound:
+             if check_quote and (previewable or check_correction or check_limit) and not tables
+             and not table.unresolved and not credit.bound else None)
+    if focus and (check_correction and focus.local_match != "quantity_correction"
+                  or check_limit and focus.local_match != "record_limit"):
+        focus = None
+    if focus and focus.withhold:
+        eligible, level, reason = False, "mismatch", "passage_condition_unbound"
+    elif focus and focus.local_match == "record_limit":
+        eligible, level, reason = True, "weak", "passage_condition_unbound"
+    elif eligible and focus and focus.unbound:
         level, reason = "weak", "passage_condition_unbound"
-    elif (focus and raw_body_view.authored_sense_negation_ranges
+    elif (focus and focus.local_match and (check_correction or reason == "partial_term_only" and not denied)
+          and not (active or plan.scope_request.kinds)
+          and matched_query_terms(indexed_body[focus.start:focus.end], plan)):
+        # A single statement supplies the named subject and its condition.
+        # Retain it for checking without treating aliases as verified support.
+        eligible, level, reason = True, "weak", "partial_meaning_support"
+    elif (focus and not focus.ranked and raw_body_view.authored_sense_negation_ranges
           and event_quote_claim(" ".join(_normalized(plan.raw_query).split()))):
         # "Free" in an adjacent session can mask "not free" on the one
         # requested. Apply the same support-only guard to the actual span.
@@ -3256,8 +3277,7 @@ def evaluate_document_alignment(page, plan):
         **({"work_condition": True} if credit.bound else {}),
         **({"table_condition_unbound": table.unresolved} if table.unresolved and previewable else {}),
         **({"passage_condition_unbound": True} if focus and focus.unbound else {}),
-        **({"table_row_key": table.row_key} if (eligible and table.row_key and not plan.must_include
-            and not plan.exclude_terms and not plan.scope_request.kinds) else {}),
+        **({"table_row_key": table.row_key} if eligible and table.row_key and may_select_record(plan) else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,

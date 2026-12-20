@@ -7,10 +7,11 @@ from unicodedata import normalize
 
 from ._korean_claim import EVENT_CHECK, QUOTE, _OPEN
 from ._korean_institution import _CAUTION, conflicting_publisher
+from ._korean_table_layout import INDEX_LABEL, compact_measurement, physical_record, record_grid
 from ._korean_year_table import (
     _CONDITIONAL, _DECLARED_STATUS, _DISPUTE, _FIELD, _ITEM, _MEASURE, _NUMBER, _ROW, _STATUS, _TABLE, _VALUE,
     _WIDE_SUMMARY_HEAD_RE, _YEAR_CELL, _YEAR_HEADER, _decimal, _iter_plain_tables, _measure,
-    _norm_ws, _plain_grid, _unit_key, TableEvidence,
+    _norm_ws, _unit_key, TableEvidence,
 )
 
 
@@ -22,7 +23,8 @@ _INTERVAL = rf"(?:{_NUMBER} *(?:{_MEASURE})? *(?:\\?~|∼|～|–|-) *)?"
 _FIGURE = re.compile(
     rf"(?<![\w.,+−±~-])(?P<start>{_INTERVAL})(?P<margin>± *)?(?P<number>{_NUMBER}) *(?P<unit>{_MEASURE}?)"
     r"(?: *(?P<bound>이상|이하|초과|미만))?"
-    r"(?:(?:이?라|(?:이었|였)다)[는고]|인|이?면|으?로"
+    r"(?:(?P<plain>이?다|입니다|(?:이었|였)(?:다|습니다))|(?:이?라|(?:이었|였)다)[는고]|인|이?면|으?로"
+    r"""|(?P<literal>(?=[.。]?(?:[’”'"»」』》〉]|$)))"""
     r"|[을를]? +(?P<action>(?:기증)?받았|[가-힣]{2,12}했)다[는고])"
     r"(?!\w)"
 )
@@ -38,24 +40,57 @@ _UNIT_LABEL = re.compile(rf"단위 *[:：] *({_MEASURE})(?= *[)\]】]|$)")
 _CAPTION_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2}) *년도?")
 _GENERIC = re.compile(r"수량|인원|실적|결과|값|수치|건수|금액")
 _SCOPE = re.compile(r"비고|조건|구분|분기|반기|세대|구간|기간|분류|등급|성별|연령대|자료명?|대상|지역|유형|단계")
+_MARKS = re.compile(r"""[‘’“”'"«»「」『』《》〈〉]""")
+_QUOTED_YEAR = re.compile(r"""[‘“«「『《〈"'](?= *(?:19|20)\d{2} *년)""")
+_SUPPORT = re.compile(r"근거|입증|증거|뒷받침|지지|원문|일치하는|사실이라고|맞다고 *확인|인용|발췌|옮겨 *적")
+_ONLY_SUPPORT = re.compile(r"입증|뒷받침|지지[하할]|근거만|증거만|일치하는|사실이라고 *쓴 *곳만|맞다고 *확인한")
+_REBUT = re.compile(r"반박|반증|반대되|바로잡|틀렸|잘못(?:됐|되|된)|어긋나|뒤집|사실과 *다[를른]|오류|거짓|정정할")
+COMPARE_RECORD = re.compile(r"(?:자료|원문|본문|보고서|통계|기록|표)[과와] *(?:비교|대조)")
+_CHECK = re.compile(
+    r"맞(?:는지|나[요]?|아[요]?|든)|사실(?:인지|일까|인가)|판단할 *자료|검토|일치합니까|"
+    r"맞춰 *보|여부|확인을 *부탁|불확실|미확인|미정|아직|원문은? *뭐라고|"
+    r"어떻게|살펴보|검증|진위|사실이야|맞습니까|맞을까"
+)
+_ASK_UNIT = re.compile(
+    rf"(?<!\w)(?:몇 *(?P<unit>{_MEASURE}?)"
+    r"(?:인가요?|이야|야|입니까|인지|이죠|죠|예요|이에요)?"
+    rf"|(?P<scale>{_MEASURE}) *단위(?:로)?|얼마(?:인지|야|인가요?|입니까)?)"
+    r"(?=$|[\s?.!？])"
+)
+_ASK_RECORD = re.compile(
+    r"(?<=[가-힣])(?:은|는|을|를)? *(?:몇 *명|얼마|알려|보여|인용|발췌|찾아|[?？])"
+)
+_METRIC_END = re.compile(r"(?:금액|인원|누계|합계|수치|수량|실적|비율|인원수|건수|요금|[가-힣]량| 수)$")
+_AGGREGATE = re.compile(r"(?<!\w)(?:연간 *)?(?:누계|합계|총계|누적)(?:[은는이가을를의])?(?!\w)")
+_REPORT_LABEL = re.compile(r"(?:^| +)(?:(?:연간|연도별|부문별|항목별) *)?(?:기록|결과|실적|통계|집계|현황|보고서)$")
+_DIMENSION = re.compile(
+    r" +(?:부문|항목|구분|분야|분류|대상|종목|유형)(?:에서(?:는)?|[은는이가을를의에]|중)(?!\w)"
+)
+_PART_YEAR = re.compile(r"(?:상|하)반기|[1-4] *분기|(?:1[012]|[1-9]) *월|월간|월평균|분기별|일평균|하루|한 *달")
+_UNAVAILABLE = re.compile(r"미(?:집계|정|상|공개|산정|확정|발표)|집계 *전|자료 *없음|확인 *불가")
+_FOOTNOTE = re.compile(r"[※†‡]$")
+_EMPHASIS = re.compile(r"(\*\*|__)([^*_<>\[\]\x60\n]+)\1")
 
 
 class _Claim(NamedTuple):
     subject: str
     year: str | None
-    number: str
-    unit: tuple
+    number: str | None
+    unit: tuple | None
     bound: str | None
     action: str
     source: str
     status: str | None
     start: str | None
     margin: bool
+    direction: str = "support"
+    statement: bool = False
+    support_only: bool = False
 
 
 def _unit(text):
     text = text.strip()
-    if text in _PACKAGES or text == "%p":
+    if text in _PACKAGES or text in {"%p", "편", "종", "팀", "통", "구획", "곳", "석", "병", "세"}:
         return text, None
     if measure := _measure(text):
         return _unit_key(measure)
@@ -66,25 +101,72 @@ def _range_start(m):
         return _VALUE.fullmatch(m["start"].rstrip(" ~\\∼～–-"))
 
 
-def _claim(query):
+def _statement_parts(query, amount):
+    """An error *count* or an unconfirmed *status* need not be a request to refute."""
+    before = query[:amount.start()]
+    left = 0
+    for separator in re.finditer(r"[.!?。！？:：] *", before):
+        left = separator.end()
+    if opening := _QUOTED_YEAR.search(before, left):
+        left = opening.end()
+    return before[left:], query[:left] + " " + query[amount.end():]
+
+
+def _claim(query, *, table=False):
+    """Separate a quoted assertion from its instruction before binding any axes.
+
+    Prose decision checks consume support claims only. The table reader also
+    uses the same subject to look up an open question or a contrary figure.
+    """
     from .query_intent import _YEAR_LABEL
 
-    if (len(query) > 500 or not re.search(r"\d", query)
-            or not (QUOTE.search(query) or re.search(r"근거|입증|뒷받침", query))
-            or _CAUTION.search(query) or EVENT_CHECK.search(query) or _DISPUTE.search(query)
-            or _OPEN.search(query) or re.search(r"환산|계산|변환|달라도|상관없이", query)):
+    if len(query) > 500 or not re.search(r"\d", query) or re.search(r"환산|계산|변환|달라도|상관없이", query):
         return None
+    query = _norm_ws(normalize("NFC", query))
     amounts = [m for m in _FIGURE.finditer(query) if m["unit"] != "년"]
-    if len(amounts) != 1 or not (unit := _unit(amounts[0]["unit"])):
+    statement = len(amounts) == 1 and (amounts[0]["plain"] is not None or amounts[0]["literal"] is not None)
+    direction = "support"
+    instruction = ""
+    questions = []
+    if statement:
+        prefix, instruction = _statement_parts(query, amounts[0])
+        if _CHECK.search(instruction) or COMPARE_RECORD.search(instruction):
+            direction = "check"
+        elif _REBUT.search(instruction):
+            direction = "refute"
+        elif not _SUPPORT.search(instruction):
+            return None
+        if direction != "support" and not table:
+            return None
+    elif table and not amounts:
+        questions = list(_ASK_UNIT.finditer(query))
+        if not questions:
+            questions = [m for m in _ASK_RECORD.finditer(query) if _METRIC_END.search(query[:m.start()])]
+        if not questions:
+            return None
+        direction = "open"
+    elif (not (QUOTE.search(query) or re.search(r"근거|입증|뒷받침", query))
+            or _CAUTION.search(query) or EVENT_CHECK.search(query) or _DISPUTE.search(query) or _OPEN.search(query)):
         return None
-    m, = amounts
-    rest = query[:m.start()] + " " + query[m.end():]
+    if direction == "open":
+        m = questions[-1]
+        symbol = (m["unit"] or m["scale"]) if m.re is _ASK_UNIT else None
+    elif len(amounts) == 1:
+        m, = amounts
+        symbol = m["unit"]
+    else:
+        return None
+    unit = _unit(symbol) if symbol else None
+    if symbol and not unit:
+        return None
+    prefix = _MARKS.sub(" ", prefix if statement else query[:m.start()])
+    rest = prefix + " " + _MARKS.sub(" ", query[m.end():])
     dates = list(_YEAR_LABEL.finditer(rest))
-    if len(dates) > 1 or re.search(r"\d", re.sub(
+    if (direction == "open" and not dates) or len(dates) > 1 or re.search(r"\d", re.sub(
             r"(?<!\w)\d{1,3}(?:대|분기|세|인당)(?!\w)", " ", _YEAR_LABEL.sub(" ", rest))):
         return None
-    subject = _norm_ws(_YEAR_LABEL.sub(" ", query[:m.start()]))
-    org = _SOURCE.match(subject)
+    subject = _norm_ws(_YEAR_LABEL.sub(" ", prefix))
+    org = _SOURCE.match(subject) if not statement and direction != "open" else None
     if org:
         subject = subject[org.end():]
     subject = re.split(r"(?:^| +)(?:원문 +)?(?:자료|통계|표|실적표|집계표|보고서)에(?:서)? +", subject)[-1]
@@ -96,29 +178,51 @@ def _claim(query):
     subject = _norm_ws(_DECLARED_STATUS.sub(" ", subject))
     if not subject or len(subject) > 120:
         return None
+    if direction == "open":
+        if re.search(r"비교|차이|대조|각각|모두|이전|이후", query):
+            return None
+        return _Claim(subject, dates[0]["year"], None, unit, None, "", "",
+                      statuses[0] if statuses else None, None, False, "open")
     start = _range_start(m)
     if start and start["unit"] and _unit(start["unit"]) != unit:
         return None
     action = (m["action"] or "").removesuffix("했")
     return _Claim(subject, dates[0]["year"] if dates else None, m["number"], unit, m["bound"],
                   action, org["name"] if org else "", statuses[0] if statuses else None,
-                  start["number"] if start else None, bool(m["margin"]))
+                  start["number"] if start else None, bool(m["margin"]), direction, statement,
+                  direction == "support" and bool(_ONLY_SUPPORT.search(instruction)))
 
 
-def _matches_subject(claim, year_kind, field, labels):
+def _consume_label(text, name):
     from ._preserved_table import _axis_label
 
+    if (not name or len(name) > 80 or not re.fullmatch(r"[\w ]+", name)
+            or name.replace(" ", "") not in text.replace(" ", "")):
+        return None
+    axis = _axis_label(name)
+    match = axis.search(text)
+    if not match or axis.search(text, match.end()):
+        return None
+    # "아동 부문에서" and "판화 항목의" still have distinct labels.
+    end = match.end()
+    if role := _DIMENSION.match(text, end):
+        end = role.end()
+    return _norm_ws(text[:match.start()] + " " + text[end:])
+
+
+def _caption_parts(caption):
+    text = _CAPTION_YEAR.sub(" ", _UNIT_LABEL.sub(" ", caption))
+    return [_norm_ws(s) for s in re.split(r"[·|｜;]| +- +", text)]
+
+
+def _matches_subject(claim, year_kind, field, labels, caption):
     # Consume complete names, not fragments of a different population. A
     # subject, period or condition left over on either side stays unresolved.
     remaining = claim.subject
     for name in sorted(labels, key=len, reverse=True):
-        if (not name or len(name) > 80 or not re.fullmatch(r"[\w ]+", name)
-                or name.replace(" ", "") not in remaining.replace(" ", "")):
+        remaining = _consume_label(remaining, name)
+        if remaining is None:
             return False
-        remaining, n = _axis_label(name).subn(" ", remaining)
-        if n != 1:
-            return False
-    remaining = _norm_ws(remaining)
     if claim.action:
         kind = year_kind or field.removesuffix("수량").removesuffix("량").strip()
         if claim.action.endswith("받았"):
@@ -135,18 +239,36 @@ def _matches_subject(claim, year_kind, field, labels):
         stem = re.fullmatch(r"([가-힣]{2,12}) *(?:횟수|건수|수량)", field)
         if not remaining and stem and any(name.endswith(stem[1]) for name in labels):
             return True
-        remaining, n = _axis_label(field).subn(" ", remaining)
-        if n != 1:
+        remaining = _consume_label(remaining, field)
+        if remaining is None:
             return False
-    return not remaining.strip() or bool(field and re.fullmatch(r"(?:값|수치)[이가]?", remaining.strip()))
+    if _AGGREGATE.search(caption):
+        remaining = _norm_ws(_AGGREGATE.sub(" ", remaining))
+    for part in _caption_parts(caption):
+        part = _REPORT_LABEL.sub("", _norm_ws(_AGGREGATE.sub(" ", part)))
+        if not part:
+            continue
+        if (rest := _consume_label(remaining, part)) is not None:
+            remaining = rest
+        elif part.endswith((" 부문", " 대상", " 전용")):
+            return False
+    return not remaining or bool(field and re.fullmatch(r"(?:값|수치)[이가]?", remaining))
 
 
 class _Reading(NamedTuple):
     row: list[str]
     result: str | None
+    column: int
 
 
 def _compare(claim, text, units):
+    if _UNAVAILABLE.fullmatch(text):
+        if claim.unit and any(u and _unit(u) != claim.unit for u in units):
+            return "unit"
+        return None if claim.direction in {"open", "check"} else "missing"
+    mark = _FOOTNOTE.search(text)
+    if mark:
+        text = text[:-1]
     limit = _BOUND.search(text)
     if (limit[1] if limit else None) != claim.bound:
         return "condition"
@@ -161,20 +283,35 @@ def _compare(claim, text, units):
     if len(observed) != 1 or None in observed:
         return "unit"
     actual, = observed
-    if actual != claim.unit:
+    if claim.unit and actual != claim.unit:
         if (actual[0] in _PACKAGES and claim.unit[0] in _INDIVIDUAL
                 or actual[0] in _INDIVIDUAL and claim.unit[0] in _PACKAGES):
             return "packaging"
         return "unit"
-    if _decimal(value["number"]) != _decimal(claim.number):
-        return "value"
-    return None
+    if claim.number is not None and _decimal(value["number"]) != _decimal(claim.number):
+        if claim.direction not in {"refute", "check"}:
+            return "value"
+    elif claim.direction == "refute":
+        return "matching_value"
+    return "footnote" if mark else None
+
+
+def _label_text(text):
+    """Only unwrap a complete emphasized cell for comparison, never the quoted row."""
+    if text.startswith(("**", "__")) and (m := _EMPHASIS.fullmatch(text)):
+        return m[2].strip()
+    return text
 
 
 def _read_grid(claim, grid, caption="", unit_line=""):
     """Resolve a date down a column or across a header, never in both places."""
-    header, *rows = grid
+    header = [_label_text(h) for h in grid[0]]
+    rows = grid[1:]
+    caption = _label_text(caption)
     if not rows or len(header) > 32 or len(set(header)) != len(header) or not all(header):
+        return
+    if (_WIDE_SUMMARY_HEAD_RE.search(_AGGREGATE.sub(" ", caption))
+            or any(m[0] not in claim.subject for m in _PART_YEAR.finditer(caption))):
         return
     dates = [i for i, h in enumerate(header) if _YEAR_HEADER.fullmatch(h)
              or re.fullmatch(r"[가-힣]{2,12} *연도", h)]
@@ -183,7 +320,7 @@ def _read_grid(claim, grid, caption="", unit_line=""):
     if (len(dates) > 1 or (dates and years) or bool(claim.year) != bool(dates or years or caption_years)
             or caption_years and caption_years != {claim.year}):
         return
-    if dates and any(claim.year in r[dates[0]] and not _YEAR_CELL.fullmatch(r[dates[0]]) for r in rows):
+    if dates and any(claim.year in r[dates[0]] and not _YEAR_CELL.fullmatch(_label_text(r[dates[0]])) for r in rows):
         return
     year_kind = ""
     if dates and not _YEAR_HEADER.fullmatch(header[dates[0]]):
@@ -191,22 +328,30 @@ def _read_grid(claim, grid, caption="", unit_line=""):
     if year_kind and not claim.action:
         return
     unit = header.index("단위") if "단위" in header else None
+    # On a horizontal year axis the metric and its unit can be jointly
+    # declared in the caption. No value may borrow another column's unit.
+    metrics = [m for part in _caption_parts(caption) if years and (m := _FIELD.fullmatch(part))
+               and m[2] and _unit(m[2])]
+    if len(metrics) > 1:
+        return
     labels, values = [], {}
     for i, title in enumerate(header):
-        if i in dates or i == unit:
+        if i in dates or i == unit or INDEX_LABEL.fullmatch(title):
             continue
         if i in years:
             if years[i][1] == claim.year:
-                values[i] = ("", years[i][2])
+                values[i] = (metrics[0][1] if metrics else "", years[i][2])
         elif (_ITEM.fullmatch(title) or _SCOPE.fullmatch(title) or _STATUS.fullmatch(title)
-              or all(not re.search(r"\d", row[i]) for row in rows)):
+              or all(not re.search(r"\d", row[i]) and not _UNAVAILABLE.fullmatch(row[i]) for row in rows)):
             labels.append(i)
         elif named := _FIELD.fullmatch(title):
             values[i] = (named[1], named[2])
     shared_units = _UNIT_LABEL.findall(caption) + _UNIT_LABEL.findall(unit_line)
+    shared_units.extend(m[2] for m in metrics)
     if (unit is not None or shared_units) and len(values) != 1:
         return
-    for row in rows:
+    for original in rows:
+        row = [_label_text(text) for text in original]
         if dates:
             year = _YEAR_CELL.fullmatch(row[dates[0]])
             if not year or year[1] != claim.year:
@@ -221,19 +366,39 @@ def _read_grid(claim, grid, caption="", unit_line=""):
             continue
         names = [row[i] for i in labels if i not in statuses]
         for col, (field, field_unit) in values.items():
-            if _matches_subject(claim, year_kind, field, names):
+            if _matches_subject(claim, year_kind, field, names, caption):
                 units = (field_unit, row[unit] if unit is not None else None, *shared_units)
-                yield _Reading(row, _compare(claim, row[col], units))
+                yield _Reading(original, _compare(claim, row[col], units), col)
 
 
 def _readings(claim, text, tables):
-    for start, end, caption, grid in tables:
+    labels = list(re.finditer(r"(?m)^ {0,3}#{1,6} +(.+)$", text))
+    idx = 0
+    heading = ""
+    for start, end, caption, grid in sorted(tables, key=lambda t: t[0]):
+        while idx < len(labels) and labels[idx].end() <= start:
+            heading = labels[idx][1].strip()
+            idx += 1
         # A free-standing unit declaration must immediately precede this
         # table. Do not look through a paragraph or another table.
         line = text[max(0, start - 96):start].rstrip().rpartition("\n")[2].strip()
         unit_line = line if re.match(r"[(\[【]? *단위 *[:：]", line) else ""
-        for reading in _read_grid(claim, grid, caption, unit_line):
+        scope = caption or (heading if claim.statement or claim.direction == "open" else "")
+        for reading in _read_grid(claim, grid, scope, unit_line):
             yield start, end, reading
+
+
+def _record_tables(text, tables=None):
+    from .query_intent import _parsed_tables
+
+    if tables is None:
+        tables = _parsed_tables(text)
+    plain, omitted = _iter_plain_tables(text, tables)
+    covered = {(left, right) for left, right, _, _ in plain}
+    for table in tables or ():
+        if table.span not in covered and (grid := record_grid(table)):
+            plain.append((*table.span, table.caption.text if table.caption else "", grid))
+    return plain, omitted
 
 
 def row_key(text):
@@ -248,26 +413,47 @@ def _record_key(row):
 def contains_record(query, text, key):
     """Recheck a selected excerpt, including the header of a whole table."""
     if "\x00" in text:
+        if key.startswith("cell/"):
+            # The reader appends heading and caption after the local labels.
+            _, n, digest = key.split("/")
+            return _record_key(text.split("\x00")[:int(n)]) == digest
         return row_key(text) == key
-    if not ("|" in text or "<" in text) or not (claim := _claim(query)):
+    if not ("|" in text or "<" in text) or not (claim := _claim(query, table=True)):
         return False
-    plain, _ = _iter_plain_tables(text)
+    plain, _ = _record_tables(text)
     return any(r.result is None and _record_key(r.row) == key for _, _, r in _readings(claim, text, plain))
 
 
 def asks_for_annual_record(query):
-    return bool((claim := _claim(query)) and claim.year)
+    return bool((claim := _claim(query, table=True)) and claim.year)
 
 
-def has_bound_row(query, table):
+def may_select_record(plan):
+    """A parsed calendar year can also be the requested year of a named event."""
+    return (not plan.must_include and not plan.exclude_terms and not plan.scope_request.excluded
+            and not plan.scope_request.kinds - {"event_year"})
+
+
+def bound_record(query, table, *, heading="", whole=False, note=""):
     """A complete rectangular record carries its own dimensions and conditions."""
-    if not (claim := _claim(query)) or not (grid := _plain_grid(table)):
-        return False
-    readings = list(_read_grid(claim, grid, table.caption.text if table.caption else ""))
-    return len(readings) == 1 and readings[0].result is None
+    if not (claim := _claim(query, table=True)) or not (grid := record_grid(table)):
+        return None
+    lookup = claim.statement or claim.direction == "open"
+    if whole and (not lookup or _ROW.search(re.sub(r"줄 +수", " ", query)) or not table.caption):
+        return None
+    scope = table.caption.text if table.caption else heading.lstrip("# ") if lookup else ""
+    readings = list(_read_grid(claim, grid, scope))
+    if len(readings) != 1:
+        return None
+    record, = readings
+    if (record.result is None or record.result == "footnote" and note) and physical_record(table, record.row):
+        return record
+    return None
 
 
 def _context_unclear(claim, labels, outside):
+    if _AGGREGATE.search(claim.subject):
+        labels = _AGGREGATE.sub(" ", labels)
     if (conflicting_publisher(labels, claim.source) or _WIDE_SUMMARY_HEAD_RE.search(labels)
             or any(m[0] not in claim.subject for m in _CONDITIONAL.finditer(outside))):
         return True
@@ -283,9 +469,14 @@ def _context_unclear(claim, labels, outside):
 def _possibly_table_only(claim, outside, plain):
     # A separate paragraph may support a general quotation. Do not treat an
     # unrelated table on the same page as a condition on that paragraph.
-    if re.search(r"\d", outside.replace(claim.year, "") if claim.year else outside):
-        return False
     keys = {word[:2] for word in claim.subject.split() if len(word) >= 2}
+    if claim.number:
+        from ._korean_year_table import _num_token_regex
+        value = re.compile(_num_token_regex(_decimal(claim.number)))
+        for line in outside.splitlines():
+            if (not line.lstrip().startswith("#") and not _CONTEXT_CHANGE.search(line)
+                    and value.search(line) and any(key in line for key in keys)):
+                return False
     return any(key in cell for _, _, _, grid in plain for row in grid for cell in row for key in keys)
 
 
@@ -315,12 +506,12 @@ def quantity_evidence(query, body, tables, title):
     """Do not turn an incomplete table match into a contradiction or a positive."""
     from .query_intent import _mask_ranges
 
-    if not (claim := _claim(_norm_ws(normalize("NFC", query)))):
+    if not (claim := _claim(query, table=True)):
         return TableEvidence()
     literal = _TABLE.search(query) or _ROW.search(query)
-    plain, omitted = _iter_plain_tables(body, tables)
+    plain, omitted = _record_tables(body, tables)
     if not plain:
-        if _TABLE.search(query):
+        if (_TABLE.search(query) or claim.statement and (tables or omitted)) and claim.direction == "support":
             return TableEvidence(unresolved="structure")
         return TableEvidence()
     outside = _mask_ranges(body, sorted((start, end) for start, end, _, _ in plain))
@@ -328,15 +519,37 @@ def quantity_evidence(query, body, tables, title):
         return TableEvidence()
     captions = "\n".join(caption for _, _, caption, _ in plain)
     labels = captions + "\n" + "\n".join(s for s in outside.splitlines() if s.lstrip().startswith("#"))
-    if omitted or _context_unclear(claim, labels, captions + "\n" + outside):
+    if omitted:
         return TableEvidence(unresolved="context")
     readings = list(_readings(claim, body, plain))
     if len(readings) != 1:
         return TableEvidence(unresolved="multiple" if readings else "scope")
     start, end, reading = readings[0]
+    source = next((t for t in tables or () if t.span == (start, end)), None)
+    if source and not physical_record(source, reading.row):
+        return TableEvidence(unresolved="structure")
+    if reading.result == "footnote":
+        from ._section_notes import adjacent_note
+
+        note = adjacent_note(body, end, len(body))
+        if (note and note[1] and body[start:end].count(note[1]) == 1
+                and any(value.endswith(note[1]) for value in reading.row)):
+            # A qualifying note must travel with its own marked record.
+            # Keep the row as a lead without certifying the qualified value.
+            return TableEvidence(unresolved="footnote", row_key=_record_key(reading.row))
+    if _context_unclear(claim, labels, captions + "\n" + outside):
+        return TableEvidence(unresolved="context")
+    if (reading.result == "value" and claim.support_only and claim.year and len(plain) == 1
+            and not (claim.start or claim.margin or claim.bound)
+            and not re.search(r"[\d|<>]|예시|추정|잠정|예정|정정|변경", outside)
+            and (amount := _VALUE.fullmatch(reading.row[reading.column]))
+            and abs(_decimal(amount["number"])) != abs(_decimal(claim.number))):
+        # Only the identified source row supplies the countervalue. A missing
+        # population, different unit or merely unsigned magnitude cannot.
+        return TableEvidence(conflict="table_value_mismatch")
     # Only a unique, plain record with no alternative quantity can establish
     # a literal packaging mismatch. It says nothing about how many items fit.
-    if (reading.result == "packaging" and len(plain) == 1 and claim.year
+    if (reading.result == "packaging" and claim.direction == "support" and len(plain) == 1 and claim.year
             and not (claim.bound or claim.start or claim.margin)
             and QUOTE.search(query) and literal and (claim.source in outside or claim.source in title)
             and _single_package_measure(plain[0][3], reading.row)
@@ -344,6 +557,8 @@ def quantity_evidence(query, body, tables, title):
         return TableEvidence(conflict="table_unit_mismatch")
     if reading.result:
         return TableEvidence(unresolved=reading.result)
-    if end - start > 500 or literal and (len(body) > 500 or len(plain) > 1):
+    if source and (cell := compact_measurement(source, reading)):
+        return TableEvidence(row_key=f"cell/{len(cell.labels)}/{_record_key(cell.labels)}")
+    if claim.statement or claim.direction == "open" or end - start > 500 or literal and (len(body) > 500 or len(plain) > 1):
         return TableEvidence(row_key=_record_key(reading.row))
     return TableEvidence()

@@ -1782,7 +1782,7 @@ def _schedule_passage(markdown, row, plan, excluded):
     return row
 
 
-def _passage_rows(markdown, rows, plan, document, maximum, clipped):
+def _passage_rows(markdown, rows, plan, document, maximum, clipped, expired):
     """Narrow only an independently eligible source statement.
 
     Keep the original heading and partition boundaries. Ranking on this
@@ -1805,13 +1805,26 @@ def _passage_rows(markdown, rows, plan, document, maximum, clipped):
                 break
             start, end = span
         text = markdown[start:end]
-        if (not matched_query_terms(text, plan)
-                or not section_alignment(text, row.heading_path, plan, document)["eligible"]):
+        record_limit = focus.local_match == "record_limit"
+        # For a named absence statement the denial can cover the title too.
+        # Rank on the explicit title span and return the full, weak notice.
+        index = markdown[slice(*focus.title)] if record_limit else text
+        local = section_alignment(index, row.heading_path, plan, document)
+        if not matched_query_terms(index, plan) or not local["eligible"]:
             break
+        if focus.ranked and local["level"] == "weak" and document.get("level") == "strong":
+            # A shorter sentence can lose context that made a complete
+            # reading possible. Retain the ordinary window if it already
+            # covers the requested statement, without upgrading the snippet.
+            previous = (row.start, row.end) if isinstance(row, _ScopedSection) else _excerpt(
+                markdown, row, set(plan.core_terms), maximum, auxiliary_terms(plan.raw_query),
+                plan=plan, excluded_ranges=(), expired=expired)
+            if previous and previous[0] <= focus.start and focus.end <= previous[1]:
+                break
         evidence = getattr(row, "scope", ())
         if focus.title:
             a, b = focus.title
-            if not left <= a < b <= start:
+            if not (left <= a < b <= start or record_limit and start <= a < b <= end):
                 break
             title = markdown[a:b]
             evidence += ({"kind": "title", "source": "prose_scope", "value": title,
@@ -1822,7 +1835,10 @@ def _passage_rows(markdown, rows, plan, document, maximum, clipped):
             # for the whole statement and never offer the prefix as a quote.
             clipped[start, end] = (focus.start, focus.end)
         kind = _DependentSection if focus.implicit_subject or incomplete else _ScopedSection
-        return [kind(start, end, row.heading_path, text, 0, 0, evidence, (left, right), 0)]
+        # A locally matched condition can supply a weak lead despite few
+        # literal terms. Keep the existing threshold for competing pages.
+        local_value = .1 if focus.local_match and document.get("reason") == "partial_meaning_support" else 0
+        return [kind(start, end, row.heading_path, index, 0, 0, evidence, (left, right), local_value)]
     return rows
 
 
@@ -2999,7 +3015,7 @@ class DevDocs:
             if (enforce_alignment and not (admission_alias or table_ranges or excluded or pairs)
                     and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
                 rows = _passage_rows(markdown, rows, plan, document_context[page["url"]],
-                                     max_chars_per_section, clipped_sentences.setdefault(page["url"], {}))
+                                     max_chars_per_section, clipped_sentences.setdefault(page["url"], {}), expired)
             for row in chain(table_rows, rows):
                 if expired():
                     break
@@ -3240,7 +3256,8 @@ class DevDocs:
                 continue
             _, codes, tables = _protected_blocks(text)
             table_row = isinstance(section, _TableSection)
-            evidence_text = section.index_text if table_row else text
+            use_local_index = table_row or isinstance(section, _DependentSection)
+            evidence_text = section.index_text if use_local_index else text
             if table_row:
                 tables = 1
             token_count = len(_TOKEN.findall(evidence_text))
@@ -3277,7 +3294,7 @@ class DevDocs:
                     continue
                 if admission_alias and not relevant_terms.intersection(_matching_tokens(evidence_text, relevant_terms, auxiliary, plan=plan)[0]):
                     continue
-                checked_text = evidence_text if table_row else _indexed_text(markdown, start, end, ranges)
+                checked_text = evidence_text if use_local_index else _indexed_text(markdown, start, end, ranges)
                 if not terms.intersection(_matching_tokens(checked_text,
                                                            terms, auxiliary, plan=plan)[0]):
                     continue

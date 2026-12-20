@@ -43,7 +43,9 @@ def adjacent_note(text, position, limit):
         return None
     body = text[start : boundary.start() if boundary else stop].rstrip()
     visible = normalize("NFC", body)
-    if not body or any(char in body for char in "<>[]|\x60") or not _CONDITION.search(visible):
+    revision = re.match(r"[※†‡]", visible) and re.search(r"\d", visible) and re.search(r"정정|바로잡", visible)
+    if (not body or any(char in body for char in "<>[]|\x60")
+            or not (_CONDITION.search(visible) or revision)):
         return None
     match = _NOTE.match(visible)
     if match:
@@ -212,13 +214,36 @@ def academic_pipe_tables(text, tokens, plan):
             yield table
 
 
+def pipe_caption(lines):
+    """A padded title cell and divider may precede the actual header.
+
+    Preserve the two positions separately. A second populated cell or an
+    incomplete column heading is not an unambiguous captioned grid.
+    """
+    if len(lines) < 5:
+        return None
+    caption, border, heading, divider = (s.rstrip("\r\n") for s in lines[:4])
+    if (not _DIVIDER.fullmatch(border) or not _DIVIDER.fullmatch(divider)
+            or any(line.count("|") != border.count("|") for line in (caption, heading, divider))
+            or not re.fullmatch(r" {0,3}\|[^|]+\|(?: *\|)+ *", caption)
+            or any(_DIVIDER.fullmatch(s.rstrip("\r\n")) for s in lines[4:])):
+        return None
+    value = caption.split("|", 2)[1].strip()
+    names = [name.strip() for name in heading.strip()[1:-1].split("|")]
+    if (not value or not re.search(r"[가-힣A-Za-z]", value)
+            or not all(names) or len(set(names)) != len(names)):
+        return None
+    left = caption.index(value)
+    return left, left + len(value)
+
+
 def scoped_pipe_table(text, start, end, requested, terms, plan):
     """Adapt explicit, plain Markdown rows to the same source layout as HTML.
 
     Bind only tables that carry scope labels or named fields. A simple table and
     a note underneath a single scoped heading can remain one literal span.
     """
-    from ._table_source import Cell, Row, Table
+    from ._table_source import Caption, Cell, Row, Table
 
     body = text[start:end]
     if not body.lstrip(" ").startswith("|") or not _DIVIDER.search(body):
@@ -227,7 +252,9 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
     if len(body) > 2 * 1024 * 1024 or body.count("|") > 8192:
         return Table(span, withheld=(span,))
     lines = body.splitlines(keepends=True)
-    if not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan):
+    title = pipe_caption(lines)
+    if (not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
+            and not (title and named_pipe_fields(lines[2:], terms, plan))):
         return None
     # The HTML adapter escapes range tildes. Only mask for this syntax check.
     if re.search(r"[\x60\\<>\[\]$]|https?://", body.replace(r"\~", "  ")):
@@ -235,7 +262,12 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
     if len(lines) < 3 or not _DIVIDER.fullmatch(lines[1].rstrip("\r\n")):
         return Table(span, withheld=(span,))
     width = lines[1].count("|")
-    rows, cursor = [], start
+    rows, cursor, caption = [], start, None
+    if title:
+        pos = start + title[0], start + title[1]
+        caption = Caption(pos, pos, text[slice(*pos)])
+        cursor += len(lines[0]) + len(lines[1])
+        lines = lines[2:]
     for number, line in enumerate(lines):
         left = cursor
         cursor += len(line)
@@ -270,4 +302,4 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
                 )
             )
         rows.append(Row((left, left + len(raw)), ("table", start), tuple(cells), header, True))
-    return Table(span, tuple(rows))
+    return Table(span, tuple(rows), caption=caption)
