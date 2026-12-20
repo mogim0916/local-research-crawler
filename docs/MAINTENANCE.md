@@ -48,6 +48,23 @@
 - `scripts/smoke_desktop.py`는 격리 프로젝트의 수명주기·포트·세션·인증 보호를 검사한다. 실제 아이콘 설치와 실제 브라우저 조작은 별도 근거로 남긴다. `scripts/e2e_web_ui.py`는 합성 브라우저 시나리오 준비 도구이며 실행만으로 화면 검사가 완료된 것은 아니다.
 - 결과에는 대상 코드·검사 범위·pass/skip을 적는다. 과거 CI는 새 변경의 검증이 아니며 원문 없는 clone의 skip도 품질 통과가 아니다.
 
+### 평가기와 응답을 함께 확인할 때
+
+저장소 루트에서 프로젝트 가상환경으로 아래 네 고정 자료와 검색 의도 평가를 오프라인으로 재생한다. 보고서는 실행마다 별도 폴더에 남긴다.
+
+```powershell
+$out = New-Item -ItemType Directory -Path ("tmp/eval-" + [guid]::NewGuid())
+python scripts/eval_korean_quotations.py --suite v1 --output "$out/quote-v1.json"
+python scripts/eval_korean_quotations.py --suite v2 --output "$out/quote-v2.json"
+python scripts/eval_korean_evidence.py --decisions-api off --output "$out/control-v1.json"
+python scripts/eval_korean_evidence.py --decisions-api off --fixture docs/benchmarks/korean-evidence-heldout-v2.json --output "$out/heldout-v2.json"
+python scripts/eval_intent_scale.py --spec docs/benchmarks/universal-intent-scale-v2/spec.json --emit-sections --out "$out/intent-scale.json"
+```
+
+앞 네 보고서의 `summary`는 문구 회수·미노출을 센다. `audit`에서 실제 전달 구간의 출처와 범위, 약한 단서와 정정을 따로 본다. 점수가 의심되면 같은 질문과 글자 한도로 원문과 응답을 직접 대조하고, 저장한 관측 행을 `--observed`로 다시 채점해 추출과 판정 중 어디서 달라졌는지 좁힌다. [평가기 감사](benchmarks/POST19_EVALUATOR_AUDIT.md)와 [같은 HTML의 세 방식 비교](benchmarks/POST19_CRAWL4AI.md)를 참고한다.
+
+`eval_intent_scale.py`는 먼저 `execution.complete`가 참이고 `invariants`에 위반이 없는지 확인한다. 재집계가 어긋나면 `execution.errors`와 해당 사례의 관측 URL·구간을 대조한다. `overall`의 문서 회수율로 인용 정확도를 판단하지 않는다. `evidence`에서 실제 노출된 구간과 미확인 발췌를, `archive_integrity`에서 보관본 연결 상태를 확인한다. 재현할 때는 `spec_sha256`, `source_bundle_sha256`, `evaluator_sha256`을 맞추고 필요하면 `--genre`와 `--stratum`으로 범위를 좁힌다.
+
 ### 범용 탐구의 읽기 복구
 
 MCP·REST의 `research_web`는 기본적으로 `max_pages`만큼만 시도한다. 이 기본값을 유지하려면 `max_read_attempts`(CLI에서는 `--max-read-attempts`)를 생략하고 데스크톱에서는 최대 읽기 시도 횟수를 비워 둔다. 읽기를 복구하려면 `max_pages` 이상, `min(24, 2 * max_pages)` 이하의 `max_read_attempts`를 지정한다. 예를 들어 `max_pages=3, max_read_attempts=6`은 페이지 3개를 확보할 때까지 이미 발견한 후보를 최대 6개 시도한다. 읽은 메타데이터·보류된 PDF·질문과 무관한 페이지·캐시도 확보 수에 포함한다.
