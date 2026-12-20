@@ -195,17 +195,17 @@ def _warning_excerpt(warnings: list, quality: object) -> list:
     return [warnings[index] for index in sorted(indices)]
 
 
-def _body_header(page: dict, expected_content_sha256: str | None = None) -> dict:
-    # Verify the same snapshot we slice, before inspecting any requested field
-    # or unit. Stored digests may refer to a raw capture or an older extraction.
-    if expected_content_sha256 is not None and (
-        not isinstance(expected_content_sha256, str)
-        or not re.fullmatch(ARCHIVE_SHA256_PATTERN, expected_content_sha256)
-    ):
-        raise ValueError("expected_content_sha256 must be 64 lowercase hexadecimal characters.")
-    digest = hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest()
-    if expected_content_sha256 is not None and digest != expected_content_sha256:
-        raise ValueError("보관한 추출문의 content_sha256이 요청한 값과 달라 해당 구간을 열지 않았습니다.")
+def archive_body_metadata(page: dict) -> tuple[dict, list[str]]:
+    """Build the bounded citation and warning metadata without hashing the body."""
+    try:
+        return _body_metadata(page)
+    except (TypeError, ValueError, AttributeError, KeyError, RecursionError, OverflowError):
+        # Corrupt stored data must fail as an ordinary unreadable archive view.
+        # Do not expose raw metadata or silently omit publication/quality holds.
+        raise ValueError("보관한 자료의 인용 정보나 품질 경고를 읽을 수 없습니다.") from None
+
+
+def _body_metadata(page: dict) -> tuple[dict, list[str]]:
     header: dict = {"view": "body"}
     partial_paths: list[str] = []
     if signals := _publication_signals(page):
@@ -265,6 +265,21 @@ def _body_header(page: dict, expected_content_sha256: str | None = None) -> dict
             if new_size is not None:
                 cur_size = new_size
 
+    return header, partial_paths
+
+
+def _body_header(page: dict, expected_content_sha256: str | None = None) -> dict:
+    # Verify the same snapshot we slice, before inspecting any requested field
+    # or unit. Stored digests may refer to a raw capture or an older extraction.
+    if expected_content_sha256 is not None and (
+        not isinstance(expected_content_sha256, str)
+        or not re.fullmatch(ARCHIVE_SHA256_PATTERN, expected_content_sha256)
+    ):
+        raise ValueError("expected_content_sha256 must be 64 lowercase hexadecimal characters.")
+    digest = hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest()
+    if expected_content_sha256 is not None and digest != expected_content_sha256:
+        raise ValueError("보관한 추출문의 content_sha256이 요청한 값과 달라 해당 구간을 열지 않았습니다.")
+    header, partial_paths = archive_body_metadata(page)
     paths = list(dict.fromkeys((*partial_paths, *(f"/{_pointer_token(key)}" for key in page
                                                  if key not in header and key != "markdown"))))
     header.update(metadata_omitted=bool(paths), metadata_field_count=len(paths),

@@ -74,7 +74,8 @@ from .site_navigation import immediate_refresh
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
 from .response_projection import (
-    ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, project_archive_response, text_quote_hold,
+    ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, archive_body_metadata, project_archive_response,
+    text_quote_hold,
 )
 from .ranking import compact_result
 from .decision_rerank import DecisionReranker
@@ -678,6 +679,23 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
     return page
 
 
+_ARCHIVE_READ_TTL = 10**12
+_INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
+
+
+def _valid_research_hint(row):
+    hint = row.get("read_archive_hint")
+    if not isinstance(hint, dict) or hint.keys() - {"url", "offset", "max_chars", "expected_content_sha256"}:
+        return False
+    span = row.get("char_range", (0, 0))
+    offset, maximum = hint.get("offset", 0), hint.get("max_chars", 12_000)
+    return (row.get("archive_saved") is True and hint.get("url") == row["url"]
+            and hint.get("expected_content_sha256") == row["content_sha256"]
+            and isinstance(span, (tuple, list)) and len(span) == 2
+            and type(offset) is int and offset >= 0 and offset == span[0]
+            and type(maximum) is int and 100 <= maximum <= 40_000)
+
+
 class _SourceArchive(Archive):
     """Return a current source projection for automated cache consumers."""
 
@@ -689,8 +707,25 @@ class _SourceArchive(Archive):
     def get_stored(self, url, ttl_seconds):
         return super().get(url, ttl_seconds)
 
+    def get_for_docs(self, url, ttl_seconds):
+        page = self.get_stored(url, ttl_seconds)
+        if page:
+            # Catch damaged metadata inside the individual cache read, before
+            # it can break quote selection or serialization of the entire batch.
+            if page.get("url") != url or not isinstance(page.get("quality", {}), dict):
+                raise ValueError("Invalid cached archive metadata.")
+            archive_body_metadata(page)
+            # Research can expose fields the compact archive header abbreviated
+            # or omitted. Check their wire encoding without copying the body,
+            # previous captures, tables or the complete stored object.
+            for name in ("title", "warnings", "quality", "encoding", "coverage", "admissions_context",
+                         "structured_metadata", "structured_record", "source_kind_hint"):
+                if name in page:
+                    json.dumps(page[name], ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return page
+
     def research_link_issues(self, targets, deadline):
-        """Check the actual read_archive payload in one snapshot, regardless of cache TTL."""
+        """Check each advertised extraction once against the same read_archive snapshot."""
         issues = dict.fromkeys(targets, "missing")
         slots = ",".join("?" for _ in targets)
         if time.monotonic() >= deadline:
@@ -699,24 +734,30 @@ class _SourceArchive(Archive):
             # Cancelling to_thread cannot interrupt SQLite's default 15s busy wait.
             wait_ms = max(0, int((deadline - time.monotonic()) * 1000))
             connection.execute(f"PRAGMA busy_timeout = {wait_ms}")
-            rows = connection.execute(f"SELECT url, payload FROM archive_pages WHERE url IN ({slots})",
+            connection.text_factory = self._archive_text
+            rows = connection.execute(f"SELECT url, payload, fetched_at FROM archive_pages WHERE url IN ({slots})",
                                       tuple(targets))
-            for url, payload in rows:
+            for row in rows:
                 if time.monotonic() >= deadline:
                     raise TimeoutError
+                url = row["url"]
                 try:
-                    stored = json.loads(payload)
-                    if stored["url"] != url or not isinstance(stored["markdown"], str):
+                    stored = self._page_from_row(row, _ARCHIVE_READ_TTL)
+                    if stored is None:
+                        issues[url] = "expired"
+                    elif stored.get("url") != url:
                         issues[url] = "corrupt"
                     elif self.stale_html_contract(stored):
                         issues[url] = "stale_html"
-                    elif hashlib.sha256(stored["markdown"].encode()).hexdigest() != targets[url]:
+                    # The smallest body view exercises the real metadata and
+                    # UTF-8 projection and hashes the entire stored Markdown.
+                    elif project_archive_response(stored, max_chars=100)["content_sha256"] != targets[url]:
                         issues[url] = "replaced"
                     else:
                         del issues[url]
                 except TimeoutError:
                     issues[url] = "timeout"
-                except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                except _INVALID_ARCHIVE_ROW:
                     # One unreadable payload does not disqualify the other URLs.
                     issues[url] = "corrupt"
         return issues
@@ -891,7 +932,7 @@ class CrawlerService:
         # never queue behind a parser. Preserve other providers' derived views.
         reader = self.archive.get
         if getattr(reader, "__func__", None) is _SourceArchive.get:
-            reader = self.archive.get_stored
+            reader = self.archive.get_for_docs
         page = await asyncio.to_thread(reader, url, hours * 3600)
         if page and self.archive.stale_html_contract(page):
             return await run_parser(self._text_sem, self.archive.current_html_source, page)
@@ -1632,11 +1673,18 @@ class CrawlerService:
         # selected. Check each exposed extraction once, including pages with
         # no passages and cursors whose pages were dropped. The read-time
         # hash guards later races.
-        targets = {row["url"]: row["content_sha256"]
-                   for key in ("pages", "sections", "unverified_excerpts") for row in result[key]
-                   if row.get("read_archive_hint")}
+        targets, invalid = {}, set()
+        for key in ("pages", "sections", "unverified_excerpts"):
+            for row in result[key]:
+                if row.get("archive_saved") or "read_archive_hint" in row:
+                    if not _valid_research_hint(row):
+                        invalid.add(row["url"])
+                    else:
+                        targets[row["url"]] = row["content_sha256"]
         if continuation and continuation.get("reader") == "read_archive":
             targets[continuation["url"]] = handoff.get("continue_content_sha256")
+        for url in invalid:
+            targets.pop(url, None)
 
         changed = {}
         if targets:
@@ -1655,6 +1703,7 @@ class CrawlerService:
                 # A storage outage can outlast the failed write. Preserve the
                 # captures but withdraw any links we could not revalidate.
                 changed = dict.fromkeys(targets, "storage_error")
+        changed.update(dict.fromkeys(invalid, "invalid_hint"))
         if changed:
             projected_urls.update(changed)
             result["warnings"].append("archive_link_unavailable")
@@ -2407,7 +2456,7 @@ class CrawlerService:
         if offset < 0 or not 100 <= max_chars <= 40000:
             raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
         key = normalize_url(url) if urlsplit(url).scheme in {"http", "https"} else url
-        page = self.archive.get_stored(key, 10**12)
+        page = self.archive.get_stored(key, _ARCHIVE_READ_TTL)
         if not page:
             raise ValueError("이 URL은 보관함에 없습니다. 먼저 scrape_url 또는 parse_document로 저장하세요.")
         pdf_view = None
