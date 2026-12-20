@@ -800,6 +800,9 @@ async def run_evaluation(
     normalized = summarize_scores(case_records, "normalized")
     overall = normalized["overall"]
     network_attempts = len(guard.attempts)
+    archive_link_unavailable_cases = sum(
+        1 for row in case_records if "archive_link_unavailable" in (row.get("warnings") or ())
+    )
     invariants = {
         "network_attempts": network_attempts,
         "offset_sha_errors": overall["offset_sha_errors"],
@@ -826,6 +829,7 @@ async def run_evaluation(
         "source_bundle_sha256": src_id["bundle_sha256"],
         "filters": {"genre": genre, "stratum": stratum},
         "invariants": invariants,
+        "archive_link_unavailable_cases": archive_link_unavailable_cases,
         **normalized,
         "legacy_exact": summarize_scores(case_records, "legacy_exact"),
         "normalized": normalized,

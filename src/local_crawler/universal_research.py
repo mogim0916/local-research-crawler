@@ -699,10 +699,12 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
             return alignment
         # Incomplete long-doc preview: do not hard-reject, but cap strong/medium
         # to weak (and propagate via decision_contradiction_unresolved to sections).
-        if alignment.get("eligible") and alignment.get("level") in {"strong", "medium"}:
-            alignment["level"] = "weak"
-            alignment["support_level"] = "weak_unverified"
-        alignment["decision_contradiction_unresolved"] = True
+        if alignment.get("eligible"):
+            if alignment.get("level") in {"strong", "medium"}:
+                alignment["contradiction_weak_cap_from"] = alignment["level"]
+                alignment["level"] = "weak"
+                alignment["support_level"] = "weak_unverified"
+            alignment["decision_contradiction_unresolved"] = True
     elif (not refute_or_check and claim_retrieval
           and not open_q
           and req_dir == "support_claim"
@@ -712,10 +714,12 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         # Monotonic mid-band / low-direction-conf contradiction (e.g. wr-0566, wr-1780,
         # 0.50/0.80, yes_no 0.75/0.90, 0.50/0.50, explicit claim retrieval): never hard-reject,
         # always cap strong/medium to weak and mark unresolved.
-        if alignment.get("eligible") and alignment.get("level") in {"strong", "medium"}:
-            alignment["level"] = "weak"
-            alignment["support_level"] = "weak_unverified"
-        alignment["decision_contradiction_unresolved"] = True
+        if alignment.get("eligible"):
+            if alignment.get("level") in {"strong", "medium"}:
+                alignment["contradiction_weak_cap_from"] = alignment["level"]
+                alignment["level"] = "weak"
+                alignment["support_level"] = "weak_unverified"
+            alignment["decision_contradiction_unresolved"] = True
     is_negative_choice = choice in {"off_sense_homonym", "topical_denial_or_non_coverage", "unrelated"}
     negative_block = (
         (is_negative_choice and (conf >= 0.65 or p_negative >= 0.72) and dscore <= 1.25)
@@ -727,6 +731,8 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         alignment["eligible"] = False
         alignment["level"] = "mismatch"
         alignment["support_level"] = "mismatch"
+        alignment.pop("decision_contradiction_unresolved", None)
+        alignment.pop("contradiction_weak_cap_from", None)
         alignment["reason"] = {
             "off_sense_homonym": "decision_off_sense",
             "topical_denial_or_non_coverage": "decision_topical_denial",
@@ -1282,6 +1288,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                                 and not _refutation_or_check_query(plan)
                                 and stale_dec.get("claim_stance") == "contradicts"):
                             if alignment.get("level") in {"strong", "medium"}:
+                                alignment["contradiction_weak_cap_from"] = alignment["level"]
                                 alignment["level"] = "weak"
                                 alignment["support_level"] = "weak_unverified"
                             alignment["decision_contradiction_unresolved"] = True

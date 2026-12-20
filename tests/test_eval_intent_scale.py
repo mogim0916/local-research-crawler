@@ -101,6 +101,7 @@ async def test_scale_eval_full_offline_regression_gates():
         "archive_truthfulness_errors": 0,
         "hard_constraint_leak_errors": 0,
     }
+    assert report["archive_link_unavailable_cases"] == 0
 
     overall = report["overall"]
     assert overall["queries_evaluated"] == 80
@@ -450,4 +451,37 @@ async def test_scale_case_exception_propagates_and_context_is_cleaned(tmp_path, 
     if retain:
         assert (visited[0] / "captures.json").is_file()
     assert harness.CAPTURES.get() is harness.MOCK_PROVIDERS.get() is None
+
+
+async def test_scale_eval_counts_archive_link_unavailable_per_case(monkeypatch):
+    harness = _load_eval_module()
+    spec = harness.read_json(V2_SPEC_PATH)
+    target_genre = spec["queries"][0]["genre"]
+    sample_warnings = [
+        ["archive_link_unavailable", "archive_link_unavailable"],
+        ["archive_link_unavailable"],
+        [],
+        None,
+    ]
+    idx = 0
+
+    async def fake_eval(query, condition, *_args, **_kwargs):
+        nonlocal idx
+        warn = sample_warnings[idx] if idx < len(sample_warnings) else []
+        idx += 1
+        bucket = harness.empty_bucket()
+        bucket["queries_evaluated"] = 1
+        return {
+            "id": query["id"],
+            "genre": query["genre"],
+            "stratum": query["stratum"],
+            "condition": condition,
+            "warnings": warn,
+            "legacy_exact": dict(bucket),
+            "normalized": dict(bucket),
+        }
+
+    monkeypatch.setattr(harness, "evaluate_case", fake_eval)
+    report = await harness.run_evaluation(spec_path=V2_SPEC_PATH, genre=target_genre)
+    assert report["archive_link_unavailable_cases"] == 2
 

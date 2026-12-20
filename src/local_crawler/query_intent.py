@@ -2314,34 +2314,37 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                 boundary_ok = bool(tag_name) and (j == n or text[j] in " \t\r\n>/")
                 if is_decl:
                     boundary_ok = True
-                if boundary_ok and failed_tag_scan >= failed_tag_budget and _fail_on_budget:
-                    return None
                 if boundary_ok and failed_tag_scan < failed_tag_budget:
                     scan = j
                     gt = -1
-                    aborted_by_budget = False
                     last_non_ws = ""
+                    is_known_decl = False
+                    if is_decl:
+                        for kw in ("<!doctype", "<?xml"):
+                            if lower_ascii.startswith(kw, i):
+                                kw_end = i + len(kw)
+                                if kw_end == n or text[kw_end] in " \t\r\n>":
+                                    is_known_decl = True
+                                    break
+                    allow_cross_para = tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl
                     while scan < n:
                         sc = text[scan]
-                        if sc in ('"', "'") and (last_non_ws == "=" or (is_decl and last_non_ws in ("", " ", "="))):
+                        if sc in ('"', "'") and (last_non_ws == "=" or is_known_decl):
                             if scan + 1 >= no_more_quote[sc]:
-                                aborted_by_budget = True
                                 break
                             close_q = text.find(sc, scan + 1)
                             if close_q == -1:
                                 no_more_quote[sc] = min(no_more_quote[sc], scan + 1)
                                 failed_tag_scan += n - (scan + 1)
-                                aborted_by_budget = True
                                 break
-                            if para_of[close_q] != cur_para and not (
-                                tag_name in _RAW_HTML_BLOCK_TAGS or is_decl
-                            ):
+                            if para_of[close_q] != cur_para and not allow_cross_para:
                                 failed_tag_scan += close_q - scan
-                                aborted_by_budget = True
                                 break
                             last_non_ws = sc
                             scan = close_q + 1
                             continue
+                        if para_of[scan] != cur_para and not allow_cross_para:
+                            break
                         if sc == ">":
                             gt = scan
                             break
@@ -2359,15 +2362,20 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                             depth = 1
                             search_at = gt + 1
                             block_end = n
+                            found_close = -2
+                            found_open = -2
                             while True:
-                                found_close = lower_ascii.find(close_needle, search_at)
+                                if found_close != -1 and found_close < search_at:
+                                    found_close = lower_ascii.find(close_needle, search_at)
                                 if found_close == -1:
                                     break
                                 if nestable:
-                                    found_open = lower_ascii.find(open_needle, search_at, found_close)
-                                    if found_open != -1:
+                                    if found_open != -1 and found_open < search_at:
+                                        found_open = lower_ascii.find(open_needle, search_at)
+                                    if found_open != -1 and found_open < found_close:
                                         oa = found_open + len(open_needle)
                                         if oa < n and text[oa] in " \t\r\n>/":
+                                            # HTML5 non-void elements (including <template>) do not self-close on '/>'.
                                             depth += 1
                                         search_at = oa
                                         continue
@@ -2390,7 +2398,7 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                         i = gt + 1
                         continue
                     failed_tag_scan += max(1, scan - j)
-                    if aborted_by_budget and _fail_on_budget and failed_tag_scan >= failed_tag_budget:
+                    if _fail_on_budget and failed_tag_scan >= failed_tag_budget:
                         return None
             i += 1
             continue

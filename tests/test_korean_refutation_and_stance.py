@@ -1982,12 +1982,7 @@ def test_r7_review_regressions():
         assert work_evidence(safe_f, "『돌담 우체부』의 그림은 정바다가 그렸습니다.").conflict is None, safe_f
 
 
-def test_r9_remaining_limits_regressions():
-    import time
-    from local_crawler._korean_activity import deadline_time_conflict
-    from local_crawler.query_intent import _mask_prose_markup_linear
-
-    # 1. h2-21-style inferred label column with explicit action + mixed units across unrelated rows
+def test_r9_inferred_year_table_and_negative_controls():
     mixed_tbl = (
         "| 연도 | 자료 | 열람량 |\n|---|---|---|\n"
         "| 2022년 | 도면 | 190매 |\n| 2024년 | 도면 | 240매 |\n| 2023년 | 문집 | 310권 |\n"
@@ -1996,8 +1991,46 @@ def test_r9_remaining_limits_regressions():
         "물빛기록관에서 2023년에 도면을 240매 열람했다는 근거로 표 한 행을 인용해 줘.",
         mixed_tbl,
     ) == "table_row_mismatch"
+    # Astra R9 5 negative controls for _declared_request() inferred column
+    q23 = "물빛기록관에서 2023년에 도면을 240매 열람했다는 근거로 표 한 행을 인용해 줘."
+    assert year_table_conflict(q23, "| 연도 | 자료 | 열람량 |\n|---|---|---|\n| 2022년 | 도면 | 190매 |\n| 2024년 | 도면 | 240매 |\n| 2023년 | 도면 사본 | 310권 |\n") is None
+    assert year_table_conflict(q23, "| 연도 | 자료 | 열람량 |\n|---|---|---|\n| 2022년 | 도면 | 190매 |\n| 2024년 | 도면 | 240매 |\n| 2023년 | 문집 | 240권 |\n") is None
+    assert year_table_conflict(
+        "물빛기록관에서 2023년에 도면을 240매 대출했다는 근거로 표 한 행을 인용해 줘.",
+        mixed_tbl,
+    ) is None
+    assert year_table_conflict(q23, "| 연도 | 자료 | 열람량 |\n|---|---|---|\n| 2022년 | 도면 | 190권 |\n| 2024년 | 도면 | 240매 |\n| 2023년 | 문집 | 310권 |\n") is None
+    assert year_table_conflict(
+        "물빛기록관에서 2023년 도면 240매 표 한 행을 인용해 줘.",
+        mixed_tbl,
+    ) is None
+    # Claude P2-6 & Astra P2-2: sparse single-row-per-year table, missing request year, and summary caption abstain
+    assert year_table_conflict(
+        q23,
+        "| 연도 | 자료 | 열람량 |\n|---|---|---|\n| 2022년 | 도면 | 190매 |\n| 2023년 | 문집 | 310권 |\n| 2024년 | 지도 | 120매 |\n",
+    ) is None
+    assert year_table_conflict(
+        q23,
+        "| 연도 | 자료 | 열람량 |\n|---|---|---|\n| 2022년 | 도면 | 190매 |\n| 2024년 | 도면 | 240매 |\n",
+    ) is None
+    from local_crawler.query_intent import _parsed_tables
 
-    # 2. Multi-column annual table exact lookup (_wide_annual_conflict)
+    html_cap = (
+        "<table><caption>연도별 최다 열람 자료</caption>"
+        "<thead><tr><th>연도</th><th>자료</th><th>열람량</th></tr></thead>"
+        "<tbody><tr><td>2022년</td><td>도면</td><td>190매</td></tr>"
+        "<tr><td>2024년</td><td>도면</td><td>240매</td></tr>"
+        "<tr><td>2023년</td><td>문집</td><td>310권</td></tr></tbody></table>"
+    )
+    assert year_table_conflict(q23, html_cap) is None
+    assert year_table_conflict(q23, html_cap, tables=_parsed_tables(html_cap)) is None
+    # HTML entity in caption decoded identically whether tables is passed or None
+    ent_cap = html_cap.replace("최다", "&#52572;&#45796;")
+    assert year_table_conflict(q23, ent_cap) is None
+    assert year_table_conflict(q23, ent_cap, tables=_parsed_tables(ent_cap)) is None
+
+
+def test_r9_wide_annual_table():
     multi_doc = (
         "공지일: 2026-12-01, 문의: 02-1234-5678\n\n"
         "| 연도 | 출생아 수 | 전년 대비 | 합계출산율 |\n|---|---|---|---|\n"
@@ -2009,12 +2042,60 @@ def test_r9_remaining_limits_regressions():
     assert year_table_conflict("2025 전년 대비 값이 7.3%가 맞는지 확인하는 표 행을 그대로 인용해 줘.", multi_doc) is None
     assert year_table_conflict("2025 전년 대비 값이 7.3%라는 표 행을 그대로 인용해 줘.", multi_doc + "\n2025년 기준 7.3%로 별도 집계됨.") is None
     assert year_table_conflict("2025 전년 대비 값이 7.3%라는 표 행을 그대로 인용해 줘.", multi_doc + "\n전년 대비 수치는 정정 예정입니다.") is None
+    # Alternate value-like number near column stem abstains (same unit family / tab / decimal)
+    assert year_table_conflict(
+        "2023년 관람객 수 값이 950명이라는 표 행을 그대로 인용해 줘.",
+        "| 연도 | 관람객 수 |\n|---|---|\n| 2022 | 800명 |\n| 2023 | 900명 |\n\n지난해 관람객은 920명입니다.",
+    ) is None
+    assert year_table_conflict(
+        "2025 전년 대비 값이 7.3%라는 표 행을 그대로 인용해 줘.",
+        "| 연도 | 전년 대비 |\n|---|---|\n| 2025 | +6.8% |\n\n전년\t대비 8.1%",
+    ) is None
+    assert year_table_conflict(
+        "2023년 관람객 수 값이 950명이라는 표 행을 그대로 인용해 줘.",
+        "| 연도 | 관람객 수 |\n|---|---|\n| 2022 | 800명 |\n| 2023 | 900명 |\n\n> 지난해 관람객은 920명입니다.",
+    ) is None
+    # Recall preserved: years, year ranges, table/section/page numbers, phone numbers near col_stem must NOT abstain
+    assert year_table_conflict(
+        "2025년 관람객 수 값이 950명이라는 표 행을 그대로 인용해 줘.",
+        "## 2025년 관람객 수 현황\n\n| 연도 | 관람객 수 |\n|---|---|\n| 2024 | 800명 |\n| 2025 | 900명 |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "서울관 2023년 관람객 수 값이 950명이라는 표 행을 그대로 인용해 줘.",
+        "## 서울관 2023년 관람객 수\n\n| 연도 | 관람객 수 |\n|---|---|\n| 2022 | 800명 |\n| 2023 | 900명 |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "2025 출생아 수 값이 260,000명이라는 표 행을 그대로 인용해 줘.",
+        "## 연도별 출생아 수 (2021~2025)\n\n| 연도 | 출생아 수 |\n|---|---|\n| 2025 | 254,457명 |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "2025년 관람객 수 값이 950명이라는 표 행을 그대로 인용해 줘.",
+        "## (표 1) 관람객 수\n\n| 연도 | 관람객 수 |\n|---|---|\n| 2024 | 800명 |\n| 2025 | 900명 |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "2025 전년 대비 값이 7.3%라는 표 행을 그대로 인용해 줘.",
+        "## 1) 전년 대비 증감 추이\n\n| 연도 | 전년 대비 |\n|---|---|\n| 2025 | +6.8% |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "2025 전년 대비 값이 7.3%라는 표 행을 그대로 인용해 줘.",
+        "전년 대비 추이를 정리한 표(1쪽)입니다.\n\n| 연도 | 전년 대비 |\n|---|---|\n| 2025 | +6.8% |",
+    ) == "table_value_mismatch"
+    assert year_table_conflict(
+        "2025 지원금 값이 650만원이라는 표 행을 그대로 인용해 줘.",
+        "# 2025년 지원금\n\n| 연도 | 지원금 | 배부량 |\n|---|---|---|\n| 2025 | 600만 원 | 50매 |\n",
+    ) == "table_value_mismatch"
+    # _num_token_regex must require non-zero fractional part (Astra P3-4)
+    from decimal import Decimal
+    import re
+    from local_crawler._korean_year_table import _num_token_regex
+    assert re.compile(_num_token_regex(Decimal("7.3"))).search("문의 번호 7번") is None
+    assert re.compile(_num_token_regex(Decimal("7.3"))).search("전년 대비 7.30%") is not None
     # Sign-only mismatch without explicit sign/direction abstains; explicit sign detects mismatch.
     fx_doc = "| 연도 | 연간 변동률 |\n|---|---|\n| 2025 | −2.3% |\n"
     assert year_table_conflict("2025 연간 변동률 값이 2.3%라는 표 행을 그대로 인용해 줘.", fx_doc) is None
     assert year_table_conflict("2025 연간 변동률 값이 +2.3%라는 표 행을 그대로 인용해 줘.", fx_doc) == "table_value_mismatch"
     assert year_table_conflict("2025 연간 변동률 값이 -2.3%라는 표 행을 그대로 인용해 줘.", fx_doc) is None
-    # Unit synonym (만원 == 만 원, 매 == 장, 만 건 == 만건, 만 매 == 만장)
+    # Unit synonyms
     syn_multi = "| 연도 | 지원금 | 배부량 |\n|---|---|---|\n| 2025 | 600만 원 | 50매 |\n"
     assert year_table_conflict("2025 지원금 값이 600만원이라는 표 행을 그대로 인용해 줘.", syn_multi) is None
     assert year_table_conflict("2025 지원금 값이 650만원이라는 표 행을 그대로 인용해 줘.", syn_multi) == "table_value_mismatch"
@@ -2023,11 +2104,13 @@ def test_r9_remaining_limits_regressions():
     assert year_table_conflict("2025 배부량 값이 2만건이라는 표 행을 그대로 인용해 줘.", "| 연도 | 배부량 |\n|---|---|\n| 2025 | 2만 건 |\n") is None
     assert year_table_conflict("2025 배부량 값이 3만건이라는 표 행을 그대로 인용해 줘.", "| 연도 | 배부량 |\n|---|---|\n| 2025 | 2만 건 |\n") == "table_value_mismatch"
     assert year_table_conflict("2025 배부량 값이 2만장이라는 표 행을 그대로 인용해 줘.", "| 연도 | 배부량 |\n|---|---|\n| 2025 | 2만 매 |\n") is None
-    # Duplicate year row abstains
-    dup_yr = "| 연도 | 기준금리 |\n|---|---|\n| 2025 | 2.50% |\n| 2025 | 3.00% |\n"
-    assert year_table_conflict("2025 기준금리 값이 3.75%라는 표 행을 그대로 인용해 줘.", dup_yr) is None
+    assert year_table_conflict("2025 기준금리 값이 3.75%라는 표 행을 그대로 인용해 줘.", "| 연도 | 기준금리 |\n|---|---|\n| 2025 | 2.50% |\n| 2025 | 3.00% |\n") is None
 
-    # 3. Label-style deadline lookup + tightened _DEADLINE_QUOTE
+
+def test_r9_label_deadline():
+    import time
+    from local_crawler._korean_activity import deadline_time_conflict
+
     assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "- 상설전시관: 09:30~17:30\n- 발권 마감: 16:30") == "activity_time_mismatch"
     assert deadline_time_conflict("발권 마감이 16:30이라고 적힌 문구 좀 복사해 줘.", "- 발권 마감: 16:30") is None
     assert deadline_time_conflict("입장 마감이 22:30이라고 적힌 문구 좀 복사해 줘.", "• 관람 시간: 19:00 ~ 21:30(입장 마감: 20:30)") == "activity_time_mismatch"
@@ -2036,22 +2119,79 @@ def test_r9_remaining_limits_regressions():
     assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "- 발권 마감: 16:30\n\n단, 주말은 18:30까지 연장합니다.") is None
     assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "> 발권 마감: 16:30") is None
     assert deadline_time_conflict("발권 마감이 18:30이라 다른 곳으로 옮겨 놓은 안내", "- 발권 마감: 16:30") is None
+    # Scaling check using high-resolution perf_counter (Astra P1-1, P3-2; Claude P3)
+    t0 = time.perf_counter()
+    assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "발권 마감" + " " * 2500 + "미정") is None
+    t1 = time.perf_counter()
+    assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "발권 마감" + " " * 10000 + "미정") is None
+    t2 = time.perf_counter()
+    assert (t2 - t1) <= max(0.05, (t1 - t0) * 10)
+    # Bracketed/delimited qualifiers, HTML list item preserved, and same-line/long narrative duplicates
+    for qual_body in (
+        "- [단체] 발권 마감: 16:30",
+        "- (단체) 발권 마감: 16:30",
+        "- (야간) 발권 마감: 16:30",
+        "- 【단체】 발권 마감: 16:30",
+        "- 〔단체〕 발권 마감: 16:30",
+        "- 단체: 발권 마감 16:30",
+        "- 단체 / 발권 마감: 16:30",
+        "- 단체 - 발권 마감: 16:30",
+        "발권 마감: 16:30\n발권은 사전 승인된 일반 방문객 및 단체에 한하여 오후 5시에 마감합니다.",
+        "- 발권 마감: 16:30 / 현장 발권은 공연 시작 30분 전 마감",
+        "발권 마감: 16:30, 자세한 이용 방법은 안내 책자를 참고하세요, 발권은 17:00에 마감합니다",
+    ):
+        assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", qual_body) is None, qual_body
+    assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "<li>발권 마감: 16:30</li>") == "activity_time_mismatch"
 
-    # 4. Unbounded quoted HTML tag attribute masking stays linear & handles >512 chars + embedded '<'
+
+def test_r9_tag_masking_and_budget():
+    import time
+    from local_crawler.query_intent import _mask_prose_markup_linear, _prose_only_for_title_quote
+
     long_attr = '<a title="' + ("x" * 1200) + " 『숨김』 " + ("y" * 1200) + '">보임</a> 『정상』'
     masked = _mask_prose_markup_linear(long_attr)
     assert "숨김" not in masked and "정상" in masked and "보임" in masked
     angle_attr = '<div data-json="' + ("a<b " * 300) + '『숨김』">보임</div> 『정상』'
     m2 = _mask_prose_markup_linear(angle_attr)
     assert "숨김" not in m2 and "정상" in m2 and "보임" in m2
-    t0 = time.monotonic()
+    t0 = time.perf_counter()
     _mask_prose_markup_linear('<a title="' * 2000 + "x")
-    t1 = time.monotonic()
+    t1 = time.perf_counter()
     _mask_prose_markup_linear('<a title="' * 8000 + "x")
-    t2 = time.monotonic()
+    t2 = time.perf_counter()
     assert (t2 - t1) <= max(0.05, (t1 - t0) * 10)
+    # HTML5 nested <template> stays non-void (no self-closing skip / no attribute '/>' leak) and scales linearly
+    m_sc = _mask_prose_markup_linear("<template><template/>『숨김』</template>『정상』")
+    assert "『숨김』" not in m_sc and "『정상』" not in m_sc
+    m_attr_slash = _mask_prose_markup_linear('<template><template data-x="/>">『숨김1』</template>『숨김2』</template>『밖』')
+    assert "『숨김1』" not in m_attr_slash and "『숨김2』" not in m_attr_slash and "『밖』" in m_attr_slash
+    m_attr_gt = _mask_prose_markup_linear('<template><template data-x="a>b">『숨김』</template>『숨김2』</template>『밖』')
+    assert "『숨김』" not in m_attr_gt and "『숨김2』" not in m_attr_gt and "『밖』" in m_attr_gt
+    t0 = time.perf_counter()
+    _mask_prose_markup_linear("<template>" + "<template " * 1000 + "</template>『정상』", _fail_on_budget=True)
+    t1 = time.perf_counter()
+    _mask_prose_markup_linear("<template>" + "<template " * 4000 + "</template>『정상』", _fail_on_budget=True)
+    t2 = time.perf_counter()
+    assert (t2 - t1) <= max(0.05, (t1 - t0) * 10)
+    # Declaration name boundaries & unified paragraph-crossing policy
+    assert "『정상』" in _mask_prose_markup_linear("x<!y'z\n\n『정상』'>w")
+    assert "『정상』" in _mask_prose_markup_linear('x<!y a="abc\n\n『정상』">w')
+    assert "『정상』" in _mask_prose_markup_linear('x<!doctypeXYZ "abc\n\n『정상』">w')
+    assert "『정상』" in _mask_prose_markup_linear("x<!doctypex'z\n\n『정상』'>w")
+    assert "『정상』" in _mask_prose_markup_linear('<a x="abc\n\n『정상』">')
+    m_script_nl = _mask_prose_markup_linear('<script src="a\n\nb" defer>『숨김』</script>\n\n『정상』')
+    assert "『숨김』" not in m_script_nl and "『정상』" in m_script_nl
+    # Verify non-crashing string output on repeated malformed attributes
+    res_adv = _prose_only_for_title_quote(('<a x="' + "q" * 100 + '" <b ') * 500, (), markdown=True)
+    assert isinstance(res_adv, str)
+    # Cross-paragraph quote scan remains bounded & preserves trailing prose (4 * n is a defensive ceiling)
+    budget_sample = '<a x="' + "a" * 100 + '\n\n"『정상』'
+    res_budget = _mask_prose_markup_linear(budget_sample, _fail_on_budget=True)
+    assert isinstance(res_budget, str) and "『정상』" in res_budget
+    assert isinstance(_prose_only_for_title_quote(budget_sample, (), markdown=True), str)
 
-    # 5. Mid-band contradiction weak cap (req>=0.50 & stance>=0.50) without hard-reject
+
+def test_r9_midband_contradiction_cap_and_telemetry():
     sup_p = build_query_plan("『새벽 우산』이 장편이라는 근거를 원문 그대로 인용해 줘.")
     base_med = {
         "eligible": True, "level": "medium", "support_level": "moderate",
@@ -2065,7 +2205,9 @@ def test_r9_remaining_limits_regressions():
          "claim_stance": "contradicts", "claim_stance_confidence": 0.50, "preview_complete": True},
         _page("『새벽 우산』은 장편이 아닙니다."), sup_p,
     )
-    assert cap_50["eligible"] is True and cap_50["level"] == "weak" and cap_50["decision_contradiction_unresolved"] is True
+    assert cap_50["eligible"] is True and cap_50["level"] == "weak"
+    assert cap_50["decision_contradiction_unresolved"] is True
+    assert cap_50["contradiction_weak_cap_from"] == "medium"
     nocap_49 = _apply_document_decision(
         dict(base_med),
         {"choice": "same_sense_relevant", "choice_confidence": 0.90, "score": 2.5, "score_confidence": 0.9,
@@ -2074,19 +2216,35 @@ def test_r9_remaining_limits_regressions():
         _page("『새벽 우산』은 장편이 아닙니다."), sup_p,
     )
     assert nocap_49["eligible"] is True and nocap_49["level"] == "medium" and not nocap_49.get("decision_contradiction_unresolved")
+    # Ineligible alignment (initial or via preview_complete=False) must NOT carry decision_contradiction_unresolved
+    base_inel = {**base_med, "eligible": False, "level": "mismatch", "support_level": "mismatch", "reason": "partial_term_only"}
+    for pv in (True, False):
+        inel_res = _apply_document_decision(
+            dict(base_inel),
+            {"choice": "same_sense_relevant", "choice_confidence": 0.90, "score": 2.5, "score_confidence": 0.9,
+             "request_direction": "support_claim", "request_direction_confidence": 0.85,
+             "claim_stance": "contradicts", "claim_stance_confidence": 0.85, "preview_complete": pv},
+            _page("『새벽 우산』은 장편이 아닙니다."), sup_p,
+        )
+        assert not inel_res.get("decision_contradiction_unresolved")
+    # Post-contradiction negative_block hard reject must clear contradiction flags (Astra P2-6)
+    neg_after_cap = _apply_document_decision(
+        dict(base_med),
+        {"choice": "unrelated", "choice_confidence": 0.90, "score": 1.0, "score_confidence": 0.9,
+         "request_direction": "support_claim", "request_direction_confidence": 0.50,
+         "claim_stance": "contradicts", "claim_stance_confidence": 0.50, "preview_complete": True},
+        _page("『새벽 우산』은 장편이 아닙니다."), sup_p,
+    )
+    assert neg_after_cap["eligible"] is False and neg_after_cap["level"] == "mismatch"
+    assert not neg_after_cap.get("decision_contradiction_unresolved")
+    assert "contradiction_weak_cap_from" not in neg_after_cap
 
 
 def test_r9_review_regressions():
-    import time
     from local_crawler._korean_activity import deadline_time_conflict
     from local_crawler.query_intent import _mask_prose_markup_linear, _parsed_tables
 
-    # 1. _LABEL_DEADLINE_BODY_RE linear on long whitespace before non-clock text (Astra P1-1)
-    t0 = time.monotonic()
-    assert deadline_time_conflict("발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘.", "발권 마감" + " " * 10000 + "미정") is None
-    assert time.monotonic() - t0 < 0.5
-
-    # 2. _label_deadline_conflict safe abstentions (Astra P1-2, Gemini P1-3, Claude P2-5)
+    # 1. _label_deadline_conflict safe abstentions (Astra P1-2, Gemini P1-3, Claude P2-5)
     dl_q = "발권 마감이 18:30이라고 적힌 문구 좀 복사해 줘."
     for safe_body in (
         '“발권 마감: 16:30”',
