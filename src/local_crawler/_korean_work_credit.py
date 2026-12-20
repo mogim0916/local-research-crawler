@@ -4,8 +4,11 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, _OPEN, asserted_quote, prose
+from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, _OPEN, _REPORT, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
+from ._korean_work_facts import (
+    DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, attribute_evidence, contrast, retracts,
+)
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
 _PREFIX = re.compile(
@@ -34,11 +37,7 @@ class _Credit(NamedTuple):
     role: str | None
     kind: str | None = None
     role_term: str | None = None
-
-
-class WorkEvidence(NamedTuple):
-    conflict: str | None = None
-    role_term: str | None = None
+    edition: str | None = None
 
 
 def _subject(pattern, before, request):
@@ -121,11 +120,16 @@ def _reported(before, after, wanted, initial):
 
 
 _CREDIT_TITLE = re.compile(rf"({_WORK_MARK.pattern})(.{{1,120}}?)({_WORK_MARK.pattern})")
-_ROLE = r"(?:작가|글쓴이|지은이|저자|그린이|화가|글|그림|삽화|촬영자|옮긴이|소장자|기증자)"
+_ROLE = r"(?:작가|글쓴이|지은이|저자|그린이|화가|글|그림|삽화|촬영자|옮긴이|번역자|역자|소장자|기증자)"
+_CREDIT_REFERENCE = re.compile(_ROLE + r"|필자|귀속")
+_OPEN_ROLE = re.compile(rf"(?:의 )?({_ROLE})[은는이가을를] (?:누구|누군|알고 싶)")
+_UNKNOWN_CREDIT = re.compile(rf"({_ROLE})[은는이가] *(?:미상|불명|확인되지 않|알 수 없|밝혀지지 않)")
+_CREDIT_EDITION = re.compile(rf"^(?:의 )?({_EDITION.pattern})(?:의)? +")
+_UNRELATED_ROLE = re.compile(r"편집|기증|소장|감수|서문|표지|해설")
 _LABEL = re.compile(rf"(?:[의은는] )?({_ROLE}[은는이가도을를]) ([가-힣]{{2,10}})")
 _ATTRIBUTION = re.compile(rf"({_ROLE}[이가]) ([가-힣]{{2,6}})인(?: ([가-힣]+))?")
 _ROLE_NAMES = {"글쓴이": "글", "지은이": "글", "저자": "글", "그린이": "그림", "화가": "그림", "삽화": "그림",
-               "감독": "연출",
+               "감독": "연출", "번역자": "옮긴이", "역자": "옮긴이",
                "촬영자": "촬영", "그린": "그림", "쓴": "글", "촬영한": "촬영", "찍은": "촬영"}
 _CLAUSES = re.compile(COORDINATE.pattern + r"|(?:(?<=쓰)|(?<=그리))(?:고|며),? +")
 _NOMINAL = re.compile(rf"({_WORK_MARK.pattern}|{_ROLE}[이가은는도] [가-힣]{{2,6}})임을 ")
@@ -145,6 +149,7 @@ _PREDICATE = re.compile(r" (그렸|썼)(?:다|습니다)?$")
 _ASSIGNED = re.compile(r" 맡았(?:다|습니다)$")
 _DUTY = re.compile(r"(?:[의은는] )?([가-힣]{2,8})([을를이가은는]) ([가-힣]{2,8})([을를이가은는])")
 _AGENT = re.compile(r"[을를] (?:([가-힣]{2,8}로) )?([가-힣]{2,8}한) (?:사람|이)[이가은는] ([가-힣]{2,10})")
+_TRANSLATOR = re.compile(r"[을를] (?:([가-힣]{2,8})로 )?(?:옮긴|번역한) (?:사람|이)[이가은는] ([가-힣]{2,10})")
 
 
 def _role_action(before, after, kind, final):
@@ -226,6 +231,10 @@ def _assignments(sentence, *, request=False):
             before, after = part[:work.start()].strip(), part[work.end():].strip()
             qualifier = before.rpartition(" ")[-1]
             kind = qualifier if qualifier in _KINDS else None
+            edition = None
+            if edition_label := _CREDIT_EDITION.match(after):
+                edition = edition_label[1]
+                after = after[edition_label.end():]
         elif title:  # Another explicitly labelled role for the same work.
             before, after = "", part
         else:
@@ -265,6 +274,10 @@ def _assignments(sentence, *, request=False):
                     if shared or not re.match(r"(?:고|으?며)(?:[,，]|\s|$)", after_part):
                         return []
                 name = COPULA.sub("", name)
+        elif not request and (translated := _TRANSLATOR.fullmatch(after)) and COPULA.search(translated[2]):
+            name, role = COPULA.sub("", translated[2]), "옮긴이"
+            if translated[1]:
+                edition = "한국어판" if translated[1] == "우리말" else translated[1] + "판"
         elif request and after.startswith("의 "):
             prefix = before.removesuffix(" " + kind) if kind else before
             if not (subject := _subject(_SUBJECT, prefix, request)):
@@ -309,7 +322,7 @@ def _assignments(sentence, *, request=False):
             return []
         if request and role in {"소장자", "기증자"}:
             return []
-        assignments.append((title, _Credit(name, _ROLE_NAMES.get(role, role), kind, role_term)))
+        assignments.append((title, _Credit(name, _ROLE_NAMES.get(role, role), kind, role_term, edition)))
     return assignments
 
 
@@ -319,19 +332,50 @@ def _declared_evidence(claim, body):
         return WorkEvidence()
     title, wanted = requested[0]
     text = unicodedata.normalize("NFC", body)
-    if _DISPUTED.search(text):
-        return WorkEvidence()
+    disputed = bool(_DISPUTED.search(text))
     other_titles = set()
-    mentioned = False
+    mentioned = scoped = False
     observed = None
+    revised = ambiguous = False
     for sentence in prose(text):
         compact = sentence.replace(" ", "")
+        if _WORK_MARK.search(sentence):
+            scoped = False
+        elif scoped and retracts(sentence, any(
+                _ROLE_NAMES.get(label, label) == wanted.role for label in _CREDIT_REFERENCE.findall(sentence))):
+            observed = None
+            revised = True
+            ambiguous = False
+            continue
         if title not in compact and wanted.name not in compact:
             if _REFERENCE.search(sentence) and NEGATED.search(sentence):
                 return WorkEvidence()
             continue
-        if (len(sentence) > 400 or _CAUTION.search(sentence) or re.search("예시|만약", sentence)
+        if len(sentence) > 400:
+            return WorkEvidence()
+        correction = bool(REVISION_LEAD.match(sentence))
+        if correction:
+            sentence = REVISION_LEAD.sub("", sentence)
+        denied = bool(DENIED_VALUE.search(sentence))
+        if denied:
+            sentence = DENIED_VALUE.sub("이다", sentence)
+        if pair := contrast(sentence):
+            left, right = _assignments(pair[0] + "이다"), _assignments(pair[1])
+            if (len(left) == len(right) == 1 and left[0][0] == right[0][0] == title
+                    and left[0][1].role == right[0][1].role == wanted.role):
+                correction = True
+                sentence = pair[1]
+                compact = sentence.replace(" ", "")
+        if (_CAUTION.search(sentence) or re.search("예시|만약", sentence)
                 or not (assignments := _assignments(sentence))):
+            if (title in compact and any(_ROLE_NAMES.get(role, role) == wanted.role
+                                        for role in _UNKNOWN_CREDIT.findall(sentence))):
+                ambiguous = True
+                continue
+            if (observed and observed.name != wanted.name and not _WORK_MARK.search(sentence)
+                    and _UNRELATED_ROLE.search(sentence)):
+                disputed = True
+                continue
             return WorkEvidence()
         # An extra mention of the requested name outside any parsed credit
         # can be another attribution, for instance in a relative clause.
@@ -339,22 +383,41 @@ def _declared_evidence(claim, body):
             return WorkEvidence()
         for other, credit in assignments:
             mentioned |= title == other
-            if credit.role != wanted.role:
+            if credit.role != wanted.role or wanted.edition and wanted.edition != credit.edition:
                 continue
             if wanted.kind and credit.kind != wanted.kind:
                 if title == other and not credit.kind:
                     return WorkEvidence()  # The unqualified title might be this work.
                 continue
             if title == other:
+                scoped = True
+                if denied:
+                    if wanted.name == credit.name:
+                        observed = None
+                        revised = True
+                    continue
+                if correction:
+                    observed = None
+                    revised = True
+                    ambiguous = False
                 if observed and observed.name != credit.name:
-                    return WorkEvidence()
+                    ambiguous = True
                 observed = credit
-            elif credit.name == wanted.name:
+            elif not denied and credit.name == wanted.name:
                 other_titles.add(other)
+    if ambiguous:
+        return WorkEvidence(bound=False)
     if not observed:
-        return WorkEvidence("record_title_mismatch" if not mentioned and len(other_titles) == 1 else None)
+        if not mentioned and len(other_titles) == 1 and not disputed:
+            return WorkEvidence("record_title_mismatch")
+        return WorkEvidence(bound=False if mentioned or other_titles else None)
     if observed.name == wanted.name:
-        return WorkEvidence(role_term=wanted.role_term if observed.role_term else None)
+        return WorkEvidence(role_term=wanted.role_term if observed.role_term and not disputed else None, bound=True)
+    # An uncertain source can fail to supply the requested credit without
+    # being evidence of the opposite. Do not treat narrative "잘못" in a
+    # synopsis as a reason to expose a different illustrator as a match.
+    if disputed or revised or observed.edition != wanted.edition:
+        return WorkEvidence(bound=False)
     # In -이라고, 이 can also be the last syllable of the name.
     if observed.name == wanted.name + "이" or wanted.name == observed.name + "이":
         return WorkEvidence()
@@ -366,9 +429,48 @@ def work_conflict(query: str, body: str) -> str | None:
     return work_evidence(query, body).conflict
 
 
-def work_evidence(query: str, body: str) -> WorkEvidence:
+def _open_role_evidence(query: str, body: str) -> WorkEvidence:
+    """Keep an unknown answer. Withhold only fully parsed, other-role credits."""
+    if (len(body) > 64_000 or len(query) > 240 or not QUOTE.search(query)
+            or len(_WORK_MARK.findall(query)) != 2 or not (work := _CREDIT_TITLE.search(query))
+            or _WORK_DELIMITERS.get(work[1]) != work[3]
+            or not (question := _OPEN_ROLE.match(query[work.end():].strip()))):
+        return WorkEvidence()
+    role = _ROLE_NAMES.get(question[1], question[1])
+    if role not in {"그림", "글", "옮긴이", "작가"}:
+        return WorkEvidence()
+    title = work[2].replace(" ", "")
+    kind = query[:work.start()].strip().rpartition(" ")[-1]
+    found = answer = False
+    for sentence in prose(unicodedata.normalize("NFC", body)):
+        if not _WORK_MARK.search(sentence):
+            if _CREDIT_REFERENCE.search(sentence) or re.search("그렸|썼|번역|옮겼|미상|불명", sentence):
+                return WorkEvidence()  # Possible follow-up or qualification.
+            continue
+        if title not in sentence.replace(" ", ""):
+            continue
+        if len(sentence) > 400 or _CAUTION.search(sentence) or not (credits := _assignments(sentence)):
+            return WorkEvidence()
+        for other, credit in credits:
+            if title != other:
+                continue
+            if kind in _KINDS and kind != credit.kind:
+                return WorkEvidence()
+            if role == credit.role:
+                answer = True
+            elif "작가" in {role, credit.role} and credit.role not in {"소장자", "기증자"}:
+                return WorkEvidence()  # This generic role can include author or illustrator.
+            found = True
+    return WorkEvidence(bound=answer if found else None)
+
+
+def work_evidence(query: str, body: str, *, headings: tuple[str, ...] = ()) -> WorkEvidence:
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if not _WORK_MARK.search(query) or _CAUTION.search(query) or _DISPUTED.search(query):
+    if not _WORK_MARK.search(query) or _CAUTION.search(query):
+        return WorkEvidence()
+    if _OPEN_ROLE.search(query):
+        return _open_role_evidence(query, body)
+    if _DISPUTED.search(query):
         return WorkEvidence()
     # Only attach a follow-up quotation instruction referring back to the
     # reported fact. Keep ordinary questions and unrelated sentences separate.
@@ -377,12 +479,19 @@ def work_evidence(query: str, body: str) -> WorkEvidence:
             and _FOLLOWUP.match(parts[1]) and QUOTE.search(parts[1])):
         query = parts[0][:-1] + " " + parts[1]
     if len(query) <= 240:
+        attribute = attribute_evidence(query, body, headings)
+        if attribute.conflict or attribute.bound is not None:
+            return attribute
         # Reuse the single-assertion and open-question checks for -임을 and
         # -을 …(으)로. Only the local parse changes, never the quoted text.
         report = _DECLARATION.sub(r"\1이라고", query) if "로 " in query else query
         if "임을 " in report:
             report = _NOMINAL.sub(r"\1이라고 ", report)
-        if claim := asserted_quote(report):
+        claim = asserted_quote(report)
+        if (not claim and not _OPEN.search(report) and (short := _REPORT.fullmatch(report))
+                and re.search(r"따 *[줘주]", short[2])):
+            claim = short[1]
+        if claim:
             if _MORE_THAN_CREDIT.search(report.partition(claim)[2]):
                 return WorkEvidence()
             return _declared_evidence(claim, body)

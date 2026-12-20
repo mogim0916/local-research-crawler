@@ -1974,6 +1974,8 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
             end = min(end, left)
     if start >= end or not text[start:end].strip():
         return None
+    if alignment.get("work_condition") and not work_evidence(plan.raw_query, text[start:end]).bound:
+        return None
     weak = bool(alignment.get("eligible"))
     excerpt = {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
         "final_url": page.get("final_url", page["url"]), "retrieved_at": page["devdocs"]["retrieved_at"],
@@ -2934,7 +2936,9 @@ def evaluate_document_alignment(page, plan):
     refutation_sense = False
     check_quote = (not comparison and body_view.complete and not protected
                    and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
-    credit = work_evidence(plan.raw_query, indexed_body) if check_quote else WorkEvidence()
+    check_work = (check_quote and _WORK_MARK.search(plan.raw_query) and not _refutation_or_check_query(plan)
+                  and not (markdown and _MARKUP.search(_HEADING_LINE_RE.sub("", indexed_body))))
+    credit = work_evidence(plan.raw_query, indexed_body) if check_work else WorkEvidence()
     role_term = credit.role_term
     # Only an exact assignment in ordinary prose supports an inflected role.
     # Do not add particle variants to global term matching or to caller hints.
@@ -3053,8 +3057,16 @@ def evaluate_document_alignment(page, plan):
                         break
             if sense_other_title and not any(title in prose_compact for title in req_titles):
                 refutation_missing_title = True
+    # In "〈... 풀〉은 A가 아니라 B다" the negation window can start
+    # inside the title. Keep the actual denied value and any non-coverage
+    # checks, but do not count the title and its particle against B.
+    title_only = (credit.bound and denied and not denied_context and not body_view.authored_non_coverage_ranges
+                  and any(_WORK_MARK.search(body_view.normalized, start, end)
+                          for start, end in body_view.authored_sense_negation_ranges)
+                  and any(all(term in {"은", "는", "이", "가"} or term in name for term in denied)
+                          for name in _marked_work_titles(plan.raw_query)))
     denial_conflict = bool(not comparison and body_view["complete"] and (
-        _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
+        not title_only and _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
         or not body_context and _author_disclaims_topic(body_view, denied, plan)
         or (_refutation_or_check_query(plan) and _non_coverage_hits_marked_title(raw_body_view, plan))
         or refutation_missing_title
@@ -3090,6 +3102,10 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "scope_mismatch"
     elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
         eligible, level, reason = False, "mismatch", conflict
+    elif credit.bound is False:
+        # A neighbouring title, role or edition does not answer this
+        # quotation request. This is not a claim-stance contradiction.
+        eligible, level, reason = False, "mismatch", "work_condition_unbound"
     elif (check_quote and (conflict := credit.conflict or _quotation_conflict(
               plan, indexed_body, markdown=markdown, tables=tables,
               title_positive=title_positive, body_positive=body_positive))):
@@ -3202,6 +3218,7 @@ def evaluate_document_alignment(page, plan):
         **({"navigation_only": True} if navigation_only else {}),
         **({"weekday_list": weekday} if weekday else {}),
         **({"work_credit": role_term} if role_term else {}),
+        **({"work_condition": True} if credit.bound else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
@@ -3231,7 +3248,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         refutation_sense = bool(allowed_section_spans)
         if refutation_sense:
             view = view.relax_sense_negation_spans(allowed_section_spans)
-    credit = (work_evidence(plan.raw_query, text) if not protected and document_alignment.get("work_credit")
+    check_work = document_alignment.get("work_credit") or document_alignment.get("work_condition")
+    credit = (work_evidence(plan.raw_query, text, headings=tuple(heading_path)) if not protected and check_work
               else WorkEvidence())
     body_matched, denied, weekday = _reader_support(
         view, plan, protected=protected or not document_alignment.get("weekday_list"), role_term=credit.role_term)
@@ -3250,6 +3268,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     eligible = bool(document_alignment.get("eligible", True) and (matched or not plan.core_terms))
     # An exact credit elsewhere cannot license a different role in this excerpt.
     if document_alignment.get("work_credit") and not credit.role_term:
+        eligible = False
+    if document_alignment.get("work_condition") and not credit.bound:
         eligible = False
     if plan.word_question and plan.word_question.word not in body_matched:
         eligible = False
@@ -3367,7 +3387,7 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
                 *(row["reason"] for row in alignment_rows
                   if row.get("reason") in QUOTATION_CONFLICTS
-                  or row.get("reason") == "decision_claim_contradiction"),
+                  or row.get("reason") in {"decision_claim_contradiction", "work_condition_unbound"}),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")
