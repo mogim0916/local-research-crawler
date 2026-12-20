@@ -108,36 +108,69 @@ def marked_quote_conflict(query, body, *readers):
     return None
 
 
+EVENT_CHECK = re.compile(
+    r"반[박례론]|반대|바로잡|틀[렸린]|검토|검증|확인|부정|비판|정정|거짓|달라도|상관없이|"
+    r"맞[나아는]|사실인가|사실이야|여부|(?:는지|인지|한지)(?=[를는도 ,?.]|$)"
+)
+EVENT_COPY = re.compile(r"(?:따|복사해|옮겨(?: 적어| 담아)?) *(?:줘|주세요|줄래요?|주실래요?)[.?!。！？]?$")
+_POLITE_REQUEST = re.compile(
+    r"(?:줘|주세요|줄래요?|주실래요?|주시겠어요|주시겠습니까|(?:줄|주실) 수 있(?:나요|어요|습니까))[?？]$"
+)
+_IF_STATED = re.compile(
+    r"(?:그런|이런|그러한|해당|그) (?:안내문?|문구|문장|내용|공지)(?:이|가)? "
+    r"(?:있으면|있다면|있는 경우에만) "
+)
+
+
+def event_quote_claim(query):
+    """Read one supplied proposition. A plain yes/no question accepts either answer."""
+    if _OPEN.search(query) or EVENT_CHECK.search(query):
+        return None
+    parts = STATEMENTS.split(query)
+    if len(parts) > 2 or not (report := _REPORT.fullmatch(parts[0])):
+        return None
+    tail = report[2]
+    if len(parts) == 2:
+        # "X라고 했나요? 그런 안내가 있으면 인용" asks for a quote of X only.
+        if (not re.fullmatch(r"(?:안내|공지|명시)?(?:했나요|했습니까|하나요|했어요)", tail)
+                or not _IF_STATED.match(parts[1]) or NEGATED.search(parts[1])):
+            return None
+        tail = parts[1]
+    if (query.endswith(("?", "？")) and not _POLITE_REQUEST.search(query)
+            or not (QUOTE.search(tail) or EVENT_COPY.search(tail))):
+        return None
+    return SOURCE_LEAD.sub("", report[1])
+
+
 _ELIG_ACTION = r"(?:참여|참가|입장|이용|관람|신청|출입)"
-_ELIG_POS_PAT = rf"{_ELIG_ACTION}(?:할\s*수\s*있|[이가]?\s*가능하|[이가]?\s*됩|[이가]?\s*된)"
-_ELIG_NEG_PAT = rf"{_ELIG_ACTION}(?:할\s*수\s*없|[이가]?\s*불가능하|[이가]?\s*불가하|[이가]?\s*안\s*되|[이가]?\s*안\s*됩|[이가]?\s*안\s*된|하지\s*못하|하지\s*못합)"
+_ELIG_POS_PAT = rf"{_ELIG_ACTION}(?:할 *수 *있다|[이가]? *(?:가능(?:하다)?|된다))"
+_ELIG_NEG_PAT = rf"{_ELIG_ACTION}(?:할 *수 *없다|[이가]? *(?:(?:불가능|불가)(?:하다)?|안 *된다)|하지 *못한다)"
 _ELIG_POS_BODY_PAT = (
     rf"{_ELIG_ACTION}(?:할\s*수\s*있(?:습니다|다|어요|아요)|"
-    rf"[이가]?\s*가능(?:합니다|하다|해요|함)|[이가]?\s*(?:됩니다|된다|돼요))(?=$|[\s.!?。！？])"
+    rf"[이가]?\s*가능(?:합니다|하다|해요|함|입니다|이다)?|[이가]?\s*(?:됩니다|된다|돼요))"
 )
 _ELIG_NEG_BODY_PAT = (
     rf"{_ELIG_ACTION}(?:할\s*수\s*없(?:습니다|다|어요|아요)|"
-    rf"[이가]?\s*(?:불가능|불가)(?:합니다|하다|해요|함)|[이가]?\s*(?:불가능|불가)(?=$|[.!?。！？])|"
-    rf"[이가]?\s*안\s*(?:됩니다|된다|돼요)|하지\s*못(?:합니다|한다|해요))(?=$|[\s.!?。！？])"
+    rf"[이가]?\s*(?:불가능|불가)(?:합니다|하다|해요|함|입니다|이다)?|"
+    rf"[이가]?\s*안\s*(?:됩니다|된다|돼요)|하지\s*못(?:합니다|한다|해요))"
 )
-_ELIG_POS = re.compile(rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*있|[이가]?\s*가능(?:합|하|해|함)|[이가]?\s*(?:됩|된|돼))")
-_ELIG_NEG = re.compile(rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*없|[이가]?\s*(?:불가능|불가)(?:합|하|해|함)?|[이가]?\s*안\s*(?:됩|된|돼)|하지\s*못(?:합|하|해))")
-_ELIG_CLAIM = re.compile(
-    r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)에(?:는|서는|서)?\s+"
-    r"(?P<audience>[가-힣0-9]{2,16}?)(?:도|은|는|이|가|만)\s+"
-    rf"(?P<predicate>{_ELIG_POS_PAT}|{_ELIG_NEG_PAT})"
+_ELIG_POS = re.compile(rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*있|[이가]?\s*가능|[이가]?\s*(?:됩|된|돼))")
+_ELIG_NEG = re.compile(
+    rf"(?P<action>{_ELIG_ACTION})(?:할\s*수\s*없|[이가]?\s*불가|[이가]?\s*안\s*(?:됩|된|돼)|하지\s*못(?:합|하|해|한))"
 )
-_ELIG_BODY_CLAIM = re.compile(
-    r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)에(?:는|서는|서)?\s+"
-    r"(?P<audience>[가-힣0-9]{2,16}?)(?:도|은|는|이|가|만)\s+"
-    rf"(?P<predicate>{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})"
+_ELIG_SUBJECT = (
+    r"(?P<event>[가-힣0-9 ]{2,40}?)(?:에(?:는|서는|서)?|[은는이가]) "
+    r"(?:(?P<audience>[가-힣0-9]{2,16}?)(?:도|은|는|이|가|만) )?"
+    r"(?:(?P<channel>현장|온라인|사전|당일|방문|전화)(?:에서|으로|로)? *)?"
 )
+_ELIG_CLAIM = re.compile(_ELIG_SUBJECT + rf"(?P<predicate>{_ELIG_POS_PAT}|{_ELIG_NEG_PAT})")
+_ELIG_BODY_CLAIM = re.compile(_ELIG_SUBJECT + rf"(?P<predicate>{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})")
 _ELIG_DISPUTED = re.compile(
     r"확인|검증|비판|반[례론박]|부정|정정|수정|바로잡|틀[린렸]|잘못|변경|바뀌|취소|연기|중단|"
     r"미정|미확정|미확인|추후|예외|예시|만약|동반|보호자|경우에만|한해|제한|제외|여부|맞는지|사실인지|"
     r"거짓|오해|오보|오기|참고|다만|단[ ,，]|사실이\s*아니|사실과\s*다르|작년|지난해|이전|종전|과거"
 )
-_ELIG_SOURCE_LEAD = re.compile(r"^(?:[가-힣]{1,20} ){0,3}(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s+")
+_ELIG_SOURCE_LEAD = re.compile(r"^(?:[가-힣]{1,20} ){0,3}?(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s+")
 _ELIG_CLAUSE_COND = re.compile(
     r"단[ ,，]|다만|예외|보호자|동반|경우에|한해|제외|말고|빼고|변경|정정|취소|"
     r"지만|으나|만[,，]|는데|반면|아니라|않|들었|소문|드뭅|드물|\[|\]"
@@ -147,7 +180,13 @@ _ELIG_PAREN_SPAN = re.compile(r"\([^()]{1,400}\)")
 _ELIG_PAREN_KW = re.compile(r"보호자|동반|승인|예외|가능|불가|제외|한해|경우|단[ ,，]|다만")
 _ELIG_GLOBAL_RETRACT = re.compile(r"거짓|오해|오보|사실이\s*아니|사실과\s*다르")
 _ELIG_ORG_TOKEN = re.compile(
-    r"[가-힣]{2,20}(?:생태원|공예원|도서관|박물관|미술관|출판사?|문고|책방|기록관|정원|센터|과학관|습지관|천문대|극단|영화마당|별관|공방)"
+    r"[가-힣]{2,20}(?:생태원|공예원|도서관|박물관|미술관|출판사?|문고|책방|기록관|정원|센터|과학관|습지관|천문대|극단|영화마당|별관|공방|회관)"
+)
+_ELIG_VENUE = re.compile(r"([가-힣]{2,20}(?:관|공방|교육원|센터|마당|극장|천문대))(?:에서는?|의) ")
+_ELIG_JOINT = re.compile(r"[과와] | 및 | 모두|또는|공통|같은 |해당 |^(?:이|그|본|두|모든|전체|일부) ")
+_ELIG_PROGRAMS = tuple(
+    "행사 프로그램 축제 관찰 관측 탐방 체험 강좌 수업 실습 강연 워크숍 교실 공예 대회 해설 "
+    "모임 공연 연극 상영회 음악회 낭독회 영화제 전시회".split()
 )
 _ELIG_FOLLOWUP_START = re.compile(r"^(?:단[ ,，]|다만|하지만|그러나|※|[-*]\s|\d+[.)]\s|[○•▶]|참고|유의|\(|위\s|이는\s|단서)")
 _ELIG_TIME_CHANGE = re.compile(
@@ -336,10 +375,23 @@ def _eligibility_polarity(predicate):
 
 
 def _clean_eligibility_event(text):
-    cleaned = text.strip()
-    while match := _ELIG_SOURCE_LEAD.match(cleaned):
-        cleaned = cleaned[match.end():].strip()
-    return "".join(cleaned.split())
+    # A source lead is removed once, before reading the subject. 안내 inside
+    # the event name (e.g. 미술관 안내 프로그램) must remain significant.
+    return "".join(text.split())
+
+
+def _separate_eligibility(wanted, other):
+    """Only disregard a complete independent assertion, never a possible exception."""
+    event, observed = map(_clean_eligibility_event, (wanted["event"], other["event"]))
+    if event != observed:
+        # A standalone time or condition such as 이번 주 or 사전 예약자 may
+        # refer back to the same activity, even in a new paragraph.
+        return (event not in observed and observed not in event and " " in other["event"]
+                and other["audience"] == wanted["audience"] and other["channel"] == wanted["channel"]
+                and not _ELIG_JOINT.search(other["event"]) and observed.endswith(_ELIG_PROGRAMS))
+    # An overlapping group (e.g. 어린이 / 초등학생) may qualify the rule.
+    groups = {wanted["audience"], other["audience"]}
+    return "성인" in groups and bool(groups & {"유아", "어린이", "유치원생", "초등학생"})
 
 
 def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str | None:
@@ -354,26 +406,29 @@ def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str
     if len(query) > 240 or len(body) > 64_000:
         return None
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if (STATEMENTS.search(query) or not (claim := asserted_quote(query))
-            or _ELIG_DISPUTED.search(query) or re.search(r"[?？]", query)):
-        return None
-    match = _ELIG_CLAIM.search(claim)
-    if not match:
-        return None
-    action, wanted_allowed = _eligibility_polarity(match["predicate"])
-    if action is None:
-        return None
-    event = _clean_eligibility_event(match["event"])
-    audience = match["audience"]
-    if len(event) < 2 or len(audience) < 2:
+    if (not re.search(_ELIG_ACTION, query) or not (claim := event_quote_claim(query))
+            or _ELIG_DISPUTED.search(_IF_STATED.sub("", query))):
         return None
     body_nfc = unicodedata.normalize("NFC", body)
     publisher = ""
     if lead := _ELIG_SOURCE_LEAD.match(query):
         publisher = re.sub(r"(?:자료|공지|안내|게시글|누리집)(?:에서|에는|에)?\s*$", "", lead[0]).strip()
-        if publisher and (publisher not in body_nfc or conflicting_publisher(body_nfc, publisher)):
+        if publisher and publisher not in body_nfc:
             return None
-    if (_ELIG_GLOBAL_RETRACT.search(body_nfc)
+        claim = claim.removeprefix(lead[0])
+    elif venue := _ELIG_VENUE.match(claim):
+        publisher, claim = venue[1], claim[venue.end():]
+    match = _ELIG_CLAIM.fullmatch(claim)
+    if not match or _ELIG_JOINT.search(match["event"]):
+        return None
+    action, wanted_allowed = _eligibility_polarity(match["predicate"])
+    if action is None:
+        return None
+    event = _clean_eligibility_event(match["event"])
+    qualifier = match["audience"] or match["channel"]
+    if len(event) < 2 or not qualifier:
+        return None
+    if (conflicting_publisher(body_nfc, publisher) or _ELIG_GLOBAL_RETRACT.search(body_nfc)
             or _CAUTION.search(claim.replace(match["predicate"], ""))):
         return None
     prose_body, dropped_lines = split_fenced_and_blockquotes(body_nfc, markdown=markdown)
@@ -386,7 +441,7 @@ def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str
                 or _ELIG_TIME_CHANGE.search(d_stripped)
                 or _ELIG_RETRACT_OTHER.search(d_stripped)
                 or _ELIG_FOLLOWUP_START.match(d_stripped)
-                or (audience in d_compact and action in d_compact)
+                or (qualifier in d_compact and action in d_compact)
                 or (action in d_compact and (_ELIG_POS.search(d_stripped) or _ELIG_NEG.search(d_stripped)))):
             return None
     for line in prose_body.splitlines():
@@ -402,9 +457,8 @@ def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str
     matched_indices: list[int] = []
     for idx, block in enumerate(blocks):
         block_compact = "".join(block.split())
-        if event not in block_compact:
-            if audience in block_compact and action in block_compact:
-                return None
+        related = event in block_compact
+        if not related:
             stripped = block.lstrip()
             if _ELIG_RETRACT_OTHER.search(block):
                 return None
@@ -413,47 +467,45 @@ def eligibility_conflict(query: str, body: str, *, markdown: bool = True) -> str
                 or _ELIG_TIME_CHANGE.search(block)
             ):
                 return None
-            if action in block_compact and (_ELIG_POS.search(block) or _ELIG_NEG.search(block)):
-                return None
-            continue
-        if (_ELIG_DISPUTED.search(block) or _has_paren_condition(block, _ELIG_PAREN_KW)
+            if action not in block_compact:
+                continue
+        elif (_ELIG_DISPUTED.search(block) or _has_paren_condition(block, _ELIG_PAREN_KW)
                 or _ELIG_TIME_CHANGE.search(block) or _ELIG_RETRACT_OTHER.search(block)):
             return None
         if publisher:
             for org in _ELIG_ORG_TOKEN.findall(block):
                 if org != publisher:
                     return None
-        matched_indices.append(idx)
+        if related:
+            matched_indices.append(idx)
         for sentence in prose(block):
+            if publisher and sentence.startswith(publisher):
+                sentence = re.sub(rf"^{re.escape(publisher)}(?:에서는?|의)? ", "", sentence)
             compact = "".join(sentence.split())
             if len(sentence) > 300 or "?" in sentence or "？" in sentence:
-                if (event in compact and audience in compact) or action in sentence:
+                if (event in compact and qualifier in compact) or action in sentence:
                     return None
                 continue
-            if event not in compact or audience not in compact:
-                if _ELIG_FOLLOWUP_START.match(sentence.lstrip()) or _ELIG_RETRACT_OTHER.search(sentence):
-                    return None
-                if audience in compact and action in compact:
-                    return None
-                if action in compact and (_ELIG_POS.search(sentence) or _ELIG_NEG.search(sentence)):
+            if _ELIG_FOLLOWUP_START.match(sentence) or _ELIG_RETRACT_OTHER.search(sentence):
+                return None
+            if action not in compact:
+                continue
+            found_match = _ELIG_BODY_CLAIM.fullmatch(sentence)
+            if not found_match:
+                if qualifier in compact or _ELIG_POS.search(sentence) or _ELIG_NEG.search(sentence):
                     return None
                 continue
             if _ELIG_CLAUSE_COND.search(sentence) or _ELIG_QUOTE_MARK.search(sentence):
                 return None
-            matches = list(_ELIG_BODY_CLAIM.finditer(sentence))
-            if not matches:
-                if action in sentence:
-                    return None
+            if _separate_eligibility(match, found_match):
                 continue
-            if len(matches) != 1:
-                return None
-            found_match = matches[0]
             outside_pred = sentence[:found_match.start("predicate")] + " " + sentence[found_match.end("predicate"):]
             if sentence.count(action) != 1 or _CAUTION.search(outside_pred):
                 return None
             obs_action, obs_allowed = _eligibility_polarity(found_match["predicate"])
             obs_event = _clean_eligibility_event(found_match["event"])
-            if obs_action != action or found_match["audience"] != audience or obs_event != event:
+            if (obs_action != action or obs_event != event or found_match["audience"] != match["audience"]
+                    or found_match["channel"] != match["channel"]):
                 return None
             matched_states.add(obs_allowed)
     if matched_states == {not wanted_allowed}:
