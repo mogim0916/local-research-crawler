@@ -7,9 +7,12 @@ credentials, payload text, free-form responses or exception messages.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from hashlib import sha256
 import json
-import unicodedata
+
+if __package__:
+    from . import _decision_inputs as inputs
+else:
+    import _decision_inputs as inputs
 
 STAGES = ("stage1_candidates", "stage2_documents", "stage3_sections")
 _FIELDS = dict(zip(STAGES, ("candidates", "documents", "passages")))
@@ -92,11 +95,11 @@ def _body_answers(body):
     return None
 
 
-def _target(item, index, stage):
+def _target(item, index, stage, sources):
     target = {"index": index, "url": item["url"]}
     if stage == STAGES[1]:
-        target["content_sha256"] = sha256(item["markdown"].encode()).hexdigest()
-        target["raw_sha256"] = item["devdocs"].get("raw_sha256")
+        source = sources[item["url"]]
+        target.update(content_sha256=source.content_sha256, raw_sha256=source.raw_sha256)
     elif stage == STAGES[2]:
         target.update(char_range=list(item["char_range"]), content_sha256=item["content_sha256"])
     return target
@@ -109,29 +112,28 @@ class DecisionObserver:
         self.trace = None
         self.targets = {}
         self.planned = {}
+        self.sources = {}
+        self.inputs = {}
+        self.omitted_passages = []
         self.attempts = 0
         self.on_usage = None
 
-    def _plan(self, stage, items, *, stance=False):
+    def _plan(self, stage, items, plan):
         if stage in self.targets:
             self.problems.append("duplicate_plan")
-        targets = [_target(item, index, stage) for index, item in enumerate(items)]
+        expected = inputs.prepare(_FIELDS[stage], items, plan, self.sources)
+        self.inputs[stage] = expected
+        self.problems.extend(expected.problems)
+        targets = [_target(item, i, stage, self.sources) for i, item in enumerate(items[:expected.count])]
         self.targets[stage] = targets
-        names = {}
-        if targets and stance:
-            names["req_dir"] = None
-        prefixes = {STAGES[0]: ["cand"], STAGES[1]: ["doc_choice", "doc_score"],
-                    STAGES[2]: ["sec"]}[stage]
-        if stance:
-            prefixes.append("doc_stance")
-        for target in targets:
-            for prefix in prefixes:
-                names[f"{prefix}_{target['index']}"] = target
-        self.planned[stage] = names
+        if stage == STAGES[2] and expected.omitted:
+            self.omitted_passages = [_target(items[i], i, stage, self.sources)
+                                     for i in range(expected.count, len(items))]
+        self.planned[stage] = {name: None if i is None else targets[i]
+                               for name, i in expected.questions().items()}
 
     def attach(self, reranker):
         from local_crawler import decision_rerank as dr
-        from local_crawler.query_intent import _refutation_or_check_query
 
         candidates = reranker.score_candidates
         documents = reranker.evaluate_documents
@@ -140,21 +142,17 @@ class DecisionObserver:
         call = reranker._call_decisions
 
         async def before_candidates(rows, plan, **kw):
-            self._plan(STAGES[0], rows[:dr.MAX_CANDIDATES])
+            self._plan(STAGES[0], rows[:dr.MAX_CANDIDATES], plan)
             return await candidates(rows, plan, **kw)
 
         async def before_documents(pages, alignments, plan, **kw):
-            eligible = [p for p in pages if p.get("content_kind") != "metadata_observation"
-                        and alignments[p["url"]].get("reason") not in dr.HARD_REJECT_REASONS]
-            # Use the declared request triggers, not whether the product later
-            # chose to send req_dir or retained a decision on the returned page.
-            query = unicodedata.normalize("NFC", plan.raw_query)
-            stance = bool(dr._STANCE_QUERY_RE.search(query) or _refutation_or_check_query(plan))
-            self._plan(STAGES[1], eligible[:dr.MAX_DOCUMENTS], stance=stance)
+            eligible, self.sources = inputs.documents(pages, alignments)
+            self._plan(STAGES[1], eligible, plan)
             return await documents(pages, alignments, plan, **kw)
 
         async def before_sections(rows, plan, **kw):
-            self._plan(STAGES[2], rows[:dr.MAX_SECTIONS])
+            self._plan(STAGES[2], rows[:dr.MAX_SECTIONS], plan)
+            self.sources.clear()
             return await sections(rows, plan, **kw)
 
         def observed_client():
@@ -207,21 +205,26 @@ class DecisionObserver:
     def _record(self, stage, data, questions, answers, attempts):
         targets = self.targets.get(stage, [])
         plan = self.planned.get(stage, {})
+        expected = self.inputs.get(stage)
+        input_issues = []
         if self.sent is not None:
-            actual = self.sent["input"][1]["content"][1]["data"]
+            actual = inputs.wire_data(self.sent)
+            input_issues = expected.check(actual) if expected else ["unplanned_decision_input"]
             if (actual != data or self.sent["questions"] != questions
                     or self.sent.get("model") != self.trace.model):
-                self.problems.append("request_changed")
+                input_issues.append("request_changed")
             data, questions = actual, self.sent["questions"]
         rows = data.get(_FIELDS[stage], [])
-        if (len(rows) != len(targets) or any(
-                item["index"] != target["index"] or item["url"] != target["url"][:500]
+        if (not isinstance(rows, list) or len(rows) != len(targets) or any(
+                not isinstance(item, dict) or item.get("index") != target["index"]
+                or item.get("url") != target["url"][:500]
                 or item.get("char_range") != target.get("char_range")
                 for item, target in zip(rows, targets))):
-            self.problems.append("wrong_decision_targets")
+            input_issues.append("wrong_decision_targets")
         declared = Counter((q["name"], q["type"]) for q in questions)
         if declared != Counter((k, _TYPES[k.rstrip("_0123456789")]) for k in plan):
-            self.problems.append("wrong_decision_questions")
+            input_issues.append("wrong_decision_questions")
+        self.problems.extend(input_issues)
 
         body = None
         if self.body:
@@ -229,6 +232,8 @@ class DecisionObserver:
                 value = json.loads(self.body)
                 if isinstance(value, dict):
                     body = value
+                    if "model" in body and body["model"] != self.trace.model:
+                        self.problems.append("wrong_response_model")
             except (ValueError, RecursionError):
                 pass
         tokens, cached, usage_issue = _usage(body, attempts)
@@ -260,13 +265,18 @@ class DecisionObserver:
             observed.append({"name": name, "url": None, **(target or {}), **outcome})
         self.stages.append({
             "stage": stage, "attempts": attempts, "http_status": self.status, "response": answers is not None,
+            "input_verified": not input_issues if self.sent is not None else None,
+            "omitted_by_byte_limit": expected.omitted if expected else None,
             "sent_questions": len(questions) if attempts else 0,
             "input_tokens": tokens, "cached_tokens": cached, "usage_issue": usage_issue,
             "questions": observed, "answer_issues": dict(issues), "unexpected_answers": issues["unexpected"],
         })
 
     def assess(self, result, model):
+        self.sources.clear()
         problems = list(self.problems)
+        if "query" in result and any(p.query_sha != inputs.digest(result["query"]) for p in self.inputs.values()):
+            problems.append("wrong_decision_query")
         returned = result.get("decision_api")
         if not isinstance(returned, dict):
             problems.append("missing_trace")
@@ -334,7 +344,8 @@ class DecisionObserver:
                 stage_status[name] = "not_sent"
             elif not s["response"]:
                 stage_status[name] = "failed"
-            elif (s["answer_issues"] or s["sent_questions"] != len(self.planned.get(name, {}))
+            elif (s["input_verified"] is False or s["answer_issues"]
+                  or s["sent_questions"] != len(self.planned.get(name, {}))
                   or any(q["state"] != "received" for q in s["questions"])):
                 stage_status[name] = "incomplete"
             else:
@@ -345,6 +356,7 @@ class DecisionObserver:
         return {
             "mode": mode, "problems": list(dict.fromkeys(problems)), "stages": self.stages,
             "stage_status": stage_status, "planned_questions": self.planned,
+            "passages_omitted_by_byte_limit": self.omitted_passages,
             "expected_stages": expected, "answer_issues": answer_issues, "usage_issues": usage_issues,
             "estimated_cost_incomplete": bool(usage_issues), "known_estimated_cost_usd": known_cost,
             "question_counts": dict(states), "dispatches": self.attempts,
@@ -370,6 +382,8 @@ def check_projections(documents, usage):
         for q in stage["questions"]:
             by_url[q["url"]].append(q)
     direction = next((q for q in by_url[None] if q["state"] == "received"), None)
+    clipped = {(p["url"], p["content_sha256"], tuple(p["char_range"]))
+               for p in usage.get("passages_omitted_by_byte_limit", [])}
     for doc in documents:
         asked = by_url[doc["normalized_url"]]
         doc["model_questions"] = {q["name"]: q["state"] for q in asked}
@@ -420,7 +434,7 @@ def check_projections(documents, usage):
                     problems.append("changed_section_probability")
             elif probability is not None:
                 problems.append("unexpected_section_probability")
-            elif not q:
+            elif not q and (doc["normalized_url"], doc["content_sha256"], tuple(row["char_range"])) not in clipped:
                 problems.append("unplanned_section")
         if doc["normalized"]["unverified_excerpt"] and any(
             q.get("veto") or q.get("value") == 0 for q in passages.values()

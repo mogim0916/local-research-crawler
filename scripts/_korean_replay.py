@@ -23,9 +23,11 @@ from local_crawler.extraction import extract_html_page
 from local_crawler.network import FetchResult
 
 if __package__:
+    from . import _decision_inputs as inputs
     from . import _korean_audit as audit
     from . import _korean_grounding as g
 else:
+    import _decision_inputs as inputs
     import _korean_audit as audit
     import _korean_grounding as g
 
@@ -103,6 +105,9 @@ def _observe(receipt, data):
         return
     if not isinstance(body, dict):
         return
+    if "model" in body and (not isinstance(body["model"], str)
+                            or inputs.digest(body["model"]) != receipt["model_sha256"]):
+        receipt["input_issues"].append("wrong_response_model")
     usage = body.get("usage")
     tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
     if type(tokens) is int and 0 < tokens <= 1_000_000_000:
@@ -138,6 +143,8 @@ def _observe(receipt, data):
             status = "valid"
             key = "probability" if name in _SECTION_NAMES else group[0]["type"]
             receipt["values"][name] = group[0][key]
+            if name in _FIELDS:
+                receipt["confidences"][name] = group[0]["confidence"]
         receipt["questions"][name] = status
 
 
@@ -168,9 +175,38 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         super().__init__(trust_env=False)
         self.begin_case()
 
-    def begin_case(self):
+    def begin_case(self, case=None):
         self.questions = []
         self.receipts = []
+        self.plans = {}
+        self.sources = {}
+        self.input_issues = []
+        if case:
+            self.query_sha = inputs.digest(case["query"])
+            self.raw_sha = g.digest(case["html"])
+            self.exclude = tuple(dict.fromkeys(s.strip() for s in case.get("exclude_terms") or ()))
+
+    def attach(self, reranker, model):
+        """Observe each instance before construction of questions and previews."""
+        documents = reranker.evaluate_documents
+        sections = reranker.rerank_sections
+        self.model_sha = inputs.digest(model)
+
+        async def before_documents(pages, alignments, plan, **kwargs):
+            eligible, self.sources = inputs.documents(pages, alignments)
+            if len(self.sources) != 1 or next(iter(self.sources.values())).raw_sha256 != self.raw_sha:
+                self.input_issues.append("wrong_decision_version")
+            if plan.exclude_terms != self.exclude:
+                self.input_issues.append("wrong_decision_query")
+            self.plans[_DOC] = inputs.prepare("documents", eligible, plan, self.sources)
+            return await documents(pages, alignments, plan, **kwargs)
+
+        async def before_sections(rows, plan, **kwargs):
+            self.plans[_SEC] = inputs.prepare("passages", rows[:MAX_SECTIONS], plan, self.sources)
+            return await sections(rows, plan, **kwargs)
+
+        reranker.evaluate_documents = before_documents
+        reranker.rerank_sections = before_sections
 
     async def handle_async_request(self, request):
         payload = json.loads(request.content)
@@ -178,9 +214,22 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         names = {q["name"] for q in questions}
         sections = bool(names & _SECTION_NAMES)
         expected = _SECTION_NAMES if sections else _FIELDS.keys()
-        receipt = dict(stage=_SEC if sections else _DOC, parsed=False, unexpected_answers=0,
+        stage = _SEC if sections else _DOC
+        receipt = dict(stage=stage, parsed=False, unexpected_answers=0, input_issues=[],
+                       model_sha256=inputs.digest(payload.get("model")), confidences={},
                        questions=dict.fromkeys(sorted(names & expected), "unanswered"),
                        values={}, refusals=0, usage_issue="usage_unavailable")
+        planned = self.plans.get(stage)
+        actual = inputs.wire_data(payload)
+        if planned:
+            receipt["input_issues"].extend(planned.check(actual))
+            receipt["omitted_by_byte_limit"] = planned.omitted
+            if names != planned.questions().keys():
+                receipt["input_issues"].append("wrong_decision_questions")
+            if receipt["model_sha256"] != self.model_sha:
+                receipt["input_issues"].append("wrong_decision_model")
+        else:
+            receipt["input_issues"].append("unplanned_decision_input")
         if (len(questions) != len(receipt["questions"]) or not names or any(
                 q.get("type") != ("predicate" if sections else "score" if q["name"] == "doc_score_0" else "choice")
                 for q in questions) or not sections and
@@ -190,8 +239,13 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         if sections:
             # Include offsets, never previews or URLs. This replay has one
             # document per case. A removed passage with probability 0 is valid.
-            data = payload["input"][1]["content"][1]["data"]
-            receipt["ranges"] = {f"sec_{p['index']}": p["char_range"] for p in data["passages"]}
+            passages = actual.get("passages")
+            receipt["ranges"] = {
+                f"sec_{p['index']}": p["char_range"] for p in passages if isinstance(p, dict)
+                and type(p.get("index")) is int and 0 <= p["index"] < MAX_SECTIONS
+                and isinstance(p.get("char_range"), list) and len(p["char_range"]) == 2
+                and all(type(n) is int for n in p["char_range"])
+            } if isinstance(passages, list) else {}
             if names != receipt["ranges"].keys():
                 receipt["invalid_questions"] = True
         self.questions.append(names.intersection(_PROJECTED))
@@ -372,6 +426,9 @@ def _reconcile(details, receipts, result):
         refused += receipt["refusals"]
         if receipt.get("invalid_questions"):
             problems.append("invalid_questions")
+        problems.extend(receipt["input_issues"])
+        if result.get("decision_api") and inputs.digest(details["model"]) != receipt["model_sha256"]:
+            problems.append("wrong_reported_model")
         if receipt["usage_issue"]:
             details["usage_issues"][stage] = receipt["usage_issue"]
             details["estimated_cost_incomplete"] = True
@@ -413,6 +470,13 @@ def _reconcile(details, receipts, result):
                     break
                 if applied.get(_FIELDS[name]) != (round(value, 4) if name == "doc_score_0" else value):
                     problems.append("document_answer_not_applied")
+                confidence = receipt["confidences"][name]
+                expected = round(confidence, 4)
+                if not expected and name == "doc_score_0":
+                    expected = confidence
+                actual = applied.get(_FIELDS[name] + "_confidence")
+                if type(actual) not in (int, float) or actual != expected:
+                    problems.append("document_confidence_not_applied")
     if result.get("decision_api") and (
             details["calls"] != parsed or details["reported_input_tokens"] != tokens
             or details["reported_cached_tokens"] != cached or details["refusals"] != refused
@@ -471,6 +535,23 @@ def _charge(report, row, result, meter):
         usage["estimated_cost_incomplete"] = True
         result = {}
     if meter and (meter.receipts or not requests):
+        expected = {stage: plan.questions() for stage, plan in meter.plans.items()}
+        usage["planned_questions"] = {stage: list(names) for stage, names in expected.items()}
+        usage["problems"].extend(meter.input_issues)
+        for stage, plan in meter.plans.items():
+            usage["problems"].extend(plan.problems)
+            if plan.query_sha != meter.query_sha:
+                usage["problems"].append("wrong_decision_query")
+            if expected[stage] and not any(r["stage"] == stage for r in meter.receipts):
+                usage["problems"].append("decision_input_not_sent")
+        for key, name in _PROJECTED.items():
+            if key in expected.get(_DOC, {}) and usage[name] == "not_requested":
+                usage[name] = "omitted"
+        source = meter.sources.get(row["url"])
+        if row["execution"] == "ok" and meter.sources and (
+                source is None or source.content_sha256 != row["audit"].get("content_sha256")):
+            usage["problems"].append("wrong_decision_version")
+        meter.sources.clear()
         # A malformed page cannot be used for projection checks. Its completed
         # HTTP traffic still counts toward the budget.
         _reconcile(usage, meter.receipts, result if row["execution"] == "ok" else {})
@@ -478,7 +559,12 @@ def _charge(report, row, result, meter):
         report["estimated_cost_incomplete"] = True
     row["api"] = usage
     if set(usage["problems"]) & {"invalid_trace", "invalid_projection", "inconsistent_calls",
-                                "inconsistent_stages", "document_answer_not_applied"}:
+                                "inconsistent_stages", "document_answer_not_applied",
+                                "document_confidence_not_applied", "wrong_decision_model",
+                                "wrong_response_model", "wrong_reported_model", "wrong_decision_query",
+                                "wrong_decision_version", "wrong_document_preview",
+                                "decision_source_unverified", "wrong_decision_questions",
+                                "invalid_decision_input", "unplanned_decision_input"}:
         row["audit"].update(direction_ok=None, stance_ok=None)
     report["decision_model"] = report["decision_model"] or usage["model"]
     report["decision_calls"] += usage["calls"]
@@ -506,7 +592,7 @@ def _offline_decision(result):
 async def _evaluate(case, cap, row, report, *, scorer, saved, service, fetcher, meter, timeout, options):
     result, entry = None, None
     if meter:
-        meter.begin_case()
+        meter.begin_case(case)
     if saved is not None:
         key = (case["id"], cap)
         if key not in saved:
@@ -584,6 +670,7 @@ def _stage_totals(usage):
     for receipt in (r for u in usage for r in u.get("receipts", [])):
         totals = stages.setdefault(receipt["stage"], Counter())
         totals["attempts"] += 1
+        totals["input_errors"] += bool(receipt["input_issues"] or receipt.get("invalid_questions"))
         totals["parsed"] += receipt["parsed"]
         totals["fully_answered"] += int(receipt["parsed"] and not receipt.get("invalid_questions")
                                         and not receipt["unexpected_answers"]
@@ -680,6 +767,8 @@ async def run(report, groups, *, service_type, scorer, summarize, mode="off", ob
                         meter = QuestionMeter()
                     service = service_type(cfg, fetcher=fetcher, allow_local_files=False,
                                            **({"decision_transport": meter} if meter else {}))
+                    if meter and hasattr(service, "decision_reranker"):
+                        meter.attach(service.decision_reranker, cfg.decisions_model)
                 except Exception as exc:
                     state["errors"].append("setup_" + type(exc).__name__)
                     stop = "setup_failed"
