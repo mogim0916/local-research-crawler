@@ -132,6 +132,12 @@ def _safe_float(value: Any, *, default: float, low: float, high: float) -> float
     return max(low, min(high, val))
 
 
+def _confidence(answer: dict) -> float:
+    """Missing or invalid confidence must not authorize a promotion or rejection."""
+    value = answer.get("confidence")
+    return float(value) if type(value) in {int, float} and 0 <= value <= 1 else 0.0
+
+
 def _estimate_cost_usd(input_tokens: int, cached_tokens: int) -> float:
     non_cached = max(0, input_tokens - cached_tokens)
     return (non_cached * INPUT_USD_PER_M + cached_tokens * CACHED_INPUT_USD_PER_M) / 1_000_000.0
@@ -536,11 +542,16 @@ class DecisionReranker:
         if not eligible_pages:
             return {}
 
+        ask_stance = _needs_claim_stance(plan)
         payload_docs: list[dict[str, Any]] = []
         preview_truncated_by_idx: dict[int, bool] = {}
         orig_lengths_by_idx: dict[int, tuple[int, int, int]] = {}
         for idx, page in enumerate(eligible_pages):
             preview_doc, truncated = _build_page_preview_with_status(page, plan, max_chars=2000)
+            if ask_stance:
+                # Reserve the field before capping. Changing false to true
+                # after clipping reduces the serialized byte count.
+                preview_doc["preview_truncated"] = truncated
             payload_docs.append({"index": idx, "ref_id": f"doc_{chr(65 + idx)}", **preview_doc})
             preview_truncated_by_idx[idx] = truncated
             orig_lengths_by_idx[idx] = (
@@ -563,34 +574,34 @@ class DecisionReranker:
             cur_lengths = (len(doc["preview"]), len(doc["headings"]), len(doc["title"]))
             shrunk = cur_lengths != orig_lengths_by_idx[idx]
             preview_complete_by_idx[idx] = raw_query_complete and not preview_truncated_by_idx[idx] and not shrunk
+            if ask_stance:
+                doc["preview_truncated"] = not preview_complete_by_idx[idx]
 
         questions: list[dict[str, Any]] = []
-        ask_stance = _needs_claim_stance(plan)
         if ask_stance:
             questions.append({
                 "type": "choice",
                 "name": "req_dir",
                 "instructions": (
-                    "Classify what the user is asking for in input_json.query_intent.query alone "
-                    "(do not infer this from document text)."
+                    "Use input_json.query_intent.query alone. Classify the requested answer. "
+                    "A request to cite the answer can still be neutral. Distinguish a negative claim "
+                    "from a negated request to refute."
                 ),
                 "choices": [
                     {
                         "value": "support_claim",
                         "description": (
-                            "Asks to quote or retrieve evidence supporting a specific claimed fact, "
-                            "creator/role, date/weekday/time, place, figure, unit, or eligibility rule stated in the query."
+                            "Seeks evidence for a stated fact, value or rule, including a negative claim."
                         ),
                     },
                     {
                         "value": "refute_or_correct",
-                        "description": "Asks to refute, disprove, challenge, or correct a claim that may be wrong.",
+                        "description": "Seeks to refute or correct a claim. A correction notice can also be a source name.",
                     },
                     {
                         "value": "neutral_check_or_info",
                         "description": (
-                            "Open-ended question (who/where/when/what/how much), comparison, topical search, "
-                            "or neutral verification asking whether a claim is true or false."
+                            "Asks who, where, when or how much, compares, searches a topic or checks whether a claim is true."
                         ),
                     },
                 ],
@@ -604,6 +615,7 @@ class DecisionReranker:
                 "instructions": (
                     f"Classify the document with ref_id='{ref_id}' in input_json.documents "
                     "by its primary relevance and sense alignment with input_json.query_intent."
+                    + (" A correction or useful negative answering a check counts as coverage." if ask_stance else "")
                 ),
                 "choices": [
                     {
@@ -648,50 +660,40 @@ class DecisionReranker:
                 "type": "choice",
                 "name": f"doc_stance_{idx}",
                 "instructions": (
-                    f"Compare the embedded factual proposition and every explicit condition in "
-                    f"input_json.query_intent.query (entity, work title, role, year, weekday, clock time, "
-                    f"place, figure, unit, action, and polarity) against the document with ref_id='{ref_id}' "
-                    f"in input_json.documents. Even for refutation or neutral verification queries, judge "
-                    f"whether the document confirms or contradicts the embedded proposition. "
-                    f"Do NOT answer whether the document fulfills a refutation or correction request: "
-                    f"if the query asks to refute or correct claim X and the document states X is false, "
-                    f"answer 'contradicts', NOT 'supports'. "
-                    f"When the query asserts a specific figure, unit, floor, duration, count, or percentage "
-                    f"for an entity/item and the document matches that same entity, item, period, scope, and "
-                    f"explicit conditions (not an approximation or range), answer 'contradicts' rather than "
-                    f"'inconclusive' if the normalized figure or unit conflicts, or 'supports' if the normalized "
-                    f"figure and unit match (including equivalent units like 1.5km vs 1,500m, 장 vs 매); "
-                    f"if any required condition is missing, answer 'inconclusive'."
+                    "Compare the claim in input_json.query_intent.query with the visible preview for "
+                    f"ref_id='{ref_id}' in input_json.documents. Preserve negation. Even if asked to refute X, "
+                    "a correction denying X contradicts X. "
+                    "Bind the answer to the same subject, work, edition, role, event, period, population, "
+                    "metric, action and conditions. Never combine different table records. "
+                    "Distinguish a missing scope from an incompatible answer within that scope. "
+                    "Base confidence on visible evidence only. A truncated query or preview may omit exceptions."
                 ),
                 "choices": [
                     {
                         "value": "supports",
                         "description": (
-                            "Directly confirms and matches all explicit conditions of the proposition "
-                            "(including equivalent paraphrases, affirming double negatives, or equivalent units "
-                            "like 1.5km vs 1,500m, 90min vs 1.5h, 장 vs 매)."
+                            "Directly confirms all conditions, including paraphrases, double negatives or equivalent "
+                            "values (1.5km = 1,500m, 90min = 1.5h, 장 = 매 for sheets)."
                         ),
                     },
                     {
                         "value": "contradicts",
                         "description": (
-                            "Explicitly conflicts with at least one requested condition (different person, role, "
-                            "title, year, weekday, time, place, figure, unit, action, opposite eligibility/negation, "
-                            "cancellation, or closure), or directly refutes the stated proposition."
+                            "Direct denial or incompatible answer for the same scope, including a different "
+                            "exact figure after unit conversion, opposite eligibility, closure or cancellation."
                         ),
                     },
                     {
                         "value": "inconclusive",
                         "description": (
-                            "Addresses the topic but leaves the requested answer unknown or unconfirmed "
-                            "(e.g. 미상, 미정, 미확인, 밝혀지지 않음), or omits a key requested condition."
+                            "Missing or uncertain condition or unit, another year, population or activity only, "
+                            "a range or approximation that leaves the value open, or an unknown answer (미상, 미정)."
                         ),
                     },
                     {
                         "value": "not_applicable",
                         "description": (
-                            "Only for broad topical searches or open lookups with no specific factual value, "
-                            "role, date, table row, or proposition to verify."
+                            "Broad search or open lookup without a factual proposition to check."
                         ),
                     },
                 ],
@@ -707,20 +709,36 @@ class DecisionReranker:
         if not answers:
             return {}
 
-        by_name = {ans.get("name"): ans for ans in answers if isinstance(ans.get("name"), str)}
+        by_name = {}
+        for answer in answers:
+            name = answer.get("name")
+            if not isinstance(name, str):
+                continue
+            if name in by_name:
+                # There is no defined winner between two answers to the
+                # same question. Retain independent questions and refusals.
+                trace.fallback_reasons.append("duplicate_answer")
+                if answer.get("type") == "refusal":
+                    by_name[name] = answer
+                elif by_name[name].get("type") != "refusal":
+                    by_name[name] = {}
+            else:
+                by_name[name] = answer
         req_dir_value: str | None = None
         req_dir_conf = 0.0
         req_ans = by_name.get("req_dir")
         if req_ans:
             if req_ans.get("type") == "refusal":
                 trace.refusals += 1
-            else:
+            elif req_ans.get("type") == "choice":
                 raw_req_dir = req_ans.get("choice")
                 if isinstance(raw_req_dir, str) and raw_req_dir in VALID_REQUEST_DIRECTIONS:
                     req_dir_value = raw_req_dir
-                    req_dir_conf = _safe_float(req_ans.get("confidence"), default=0.0, low=0.0, high=1.0)
+                    req_dir_conf = _confidence(req_ans)
         evaluated: dict[str, dict[str, Any]] = {}
-        for idx, page in enumerate(eligible_pages):
+        for doc in active_docs:
+            idx = doc["index"]
+            page = eligible_pages[idx]
             c_ans = by_name.get(f"doc_choice_{idx}")
             s_ans = by_name.get(f"doc_score_{idx}")
             stance_ans = by_name.get(f"doc_stance_{idx}")
@@ -733,7 +751,7 @@ class DecisionReranker:
                 trace.refusals += 1
             if st_refused:
                 trace.refusals += 1
-            if not c_ans or not s_ans or c_refused or s_refused:
+            if not c_ans or not s_ans or c_ans.get("type") != "choice" or s_ans.get("type") != "score":
                 continue
             choice = c_ans.get("choice")
             if not isinstance(choice, str) or choice not in VALID_DOC_CHOICES:
@@ -741,8 +759,8 @@ class DecisionReranker:
             score_val = _safe_float(s_ans.get("score"), default=-1.0, low=0.0, high=3.0)
             if score_val < 0.0:
                 continue
-            choice_conf = _safe_float(c_ans.get("confidence"), default=0.8, low=0.0, high=1.0)
-            score_conf = _safe_float(s_ans.get("confidence"), default=0.8, low=0.0, high=1.0)
+            choice_conf = _confidence(c_ans)
+            score_conf = _confidence(s_ans)
             prob_map: dict[str, float] = {}
             raw_probs = c_ans.get("probabilities")
             if isinstance(raw_probs, list):
@@ -780,13 +798,11 @@ class DecisionReranker:
             if req_dir_value is not None:
                 entry["request_direction"] = req_dir_value
                 entry["request_direction_confidence"] = req_dir_conf
-            if stance_ans and not st_refused:
+            if stance_ans and stance_ans.get("type") == "choice":
                 stance = stance_ans.get("choice")
                 if isinstance(stance, str) and stance in VALID_CLAIM_STANCES:
                     entry["claim_stance"] = stance
-                    entry["claim_stance_confidence"] = _safe_float(
-                        stance_ans.get("confidence"), default=0.0, low=0.0, high=1.0
-                    )
+                    entry["claim_stance_confidence"] = _confidence(stance_ans)
             evaluated[page["url"]] = entry
         return evaluated
 
@@ -822,13 +838,17 @@ class DecisionReranker:
         active_passages = data["passages"]
         if not active_passages:
             return {}
+        criterion = (
+            "directly address the requested claim or question, including relevant corrections, closures or "
+            "explicit unknowns for open questions?" if _needs_claim_stance(plan)
+            else "provide direct, relevant evidence for the user's query in the intended sense?"
+        )
         questions = [
             {
                 "type": "predicate",
                 "name": f"sec_{item['index']}",
                 "instructions": (
-                    f"Does the passage with ref_id='{item['ref_id']}' in input_json.passages "
-                    "provide direct, relevant evidence for the user's query in the intended sense?"
+                    f"Does the passage with ref_id='{item['ref_id']}' in input_json.passages {criterion}"
                 ),
             }
             for item in active_passages

@@ -288,4 +288,6 @@ def test_document_reranking_cannot_turn_the_wrong_row_into_a_strong_section():
             assert result == original and not result["eligible"]
         else:
             assert result["eligible"] and result["table_condition_unbound"] == "value"
+            assert result["level"] == "weak" and result["support_level"] == "weak_unverified"
+            assert result["reason"] == "table_condition_unbound"
             assert section_alignment(query, [], plan, result)["level"] == "weak"
