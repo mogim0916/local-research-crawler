@@ -89,9 +89,8 @@ def record_grid(table):
 
 def physical_record(table, row):
     """No row may borrow a key absent from its own excerpt."""
-    return any(not r.header and len(r.cells) == len(row)
-               and all(_norm_ws(c.text) == value for c, value in zip(r.cells, row, strict=True))
-               for r in table.rows)
+    return next((r for r in table.rows if not r.header and len(r.cells) == len(row)
+                 and all(_norm_ws(c.text) == value for c, value in zip(r.cells, row, strict=True))), None)
 
 
 class Measurement(NamedTuple):

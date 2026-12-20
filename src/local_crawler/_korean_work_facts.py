@@ -43,7 +43,7 @@ _PUBLISHER = re.compile(r"([가-힣A-Za-z0-9]{1,24}(?:출판사?|문고|서점|�
 _EDITION = re.compile(r"(?:[가-힣]{1,8}(?:어판|문판)|한글판|우리말판|원서|원판|국내판|번역판|개정판|초판|초역판|전자책|종이책)")
 _EDITION_TOPIC = re.compile(r"^(" + _EDITION.pattern + r")(?:[을를은는이가의])? *")
 _RELEASE = re.compile(r"(?:펴?냈|나왔|(?:출간|출판|발간|발행)(?:했|됐|되었|하였))")
-_FIRST = re.compile(r"(?:처음(?:으로)?|최초로) *" + _RELEASE.pattern)
+_FIRST = re.compile(r"(?:처음(?:으로)?|최초로|초판[을이은]?) *" + _RELEASE.pattern)
 _ISSUE_LABEL = re.compile(r"(?:첫|최초) *(?:출간|출판|발행|발간) *(?:연도|년도|시기|일)?[은는이가]?")
 _FIRST_YEAR = re.compile(r"처음 (?:펴낸|낸|(?:출간|출판|발행|발간)[한된]) (?:해|연도)[은는이가]?")
 _VENUE = r"([가-힣0-9A-Za-z]{1,30}(?:극장|홀|회관|공연장|예술관|센터|무대|강당|당))"
@@ -97,6 +97,11 @@ def contrast(sentence: str) -> tuple[str, str] | None:
     return None
 
 
+def edition_name(label: str) -> str:
+    """Normalize only an explicit language alias, never a country of publication."""
+    return "한국어판" if label == "우리말판" else label
+
+
 def _publication(before: str, after: str) -> _Fact | None:
     after = _EARLIER_ACTION.sub("", after)
     years = _YEAR.findall(before + " " + after)
@@ -113,7 +118,7 @@ def _publication(before: str, after: str) -> _Fact | None:
     if not (_FIRST.fullmatch(rest) or _ISSUE_LABEL.fullmatch(rest) or _FIRST_YEAR.fullmatch(rest)
             or edition and edition[1] == "초판" and _RELEASE.fullmatch(rest)):
         return None
-    return _Fact("first_publication", years[0], edition[1] if edition else "", issuer[1] if issuer else "")
+    return _Fact("first_publication", years[0], edition_name(edition[1]) if edition else "", issuer[1] if issuer else "")
 
 
 def _fact(before: str, after: str) -> _Fact | None:
@@ -194,7 +199,7 @@ def _possible_match(wanted: _Fact, before: str, after: str) -> bool:
     """Do not withhold solely because an adjunct or paraphrase was not parsed."""
     if wanted.field == "first_publication":
         return (_YEAR.findall(before + " " + after) == [wanted.value]
-                and (not wanted.scope or wanted.scope in after)
+                and (not wanted.scope or any(edition_name(e) == wanted.scope for e in _EDITION.findall(after)))
                 and (not wanted.issuer or wanted.issuer in before)
                 and bool(_FIRST.search(after) or _ISSUE_LABEL.search(after)))
     if wanted.value not in after:

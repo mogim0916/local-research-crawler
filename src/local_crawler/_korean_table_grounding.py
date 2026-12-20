@@ -70,6 +70,11 @@ _DIMENSION = re.compile(
 _PART_YEAR = re.compile(r"(?:상|하)반기|[1-4] *분기|(?:1[012]|[1-9]) *월|월간|월평균|분기별|일평균|하루|한 *달")
 _UNAVAILABLE = re.compile(r"미(?:집계|정|상|공개|산정|확정|발표)|집계 *전|자료 *없음|확인 *불가")
 _FOOTNOTE = re.compile(r"[※†‡]$")
+_NOTE_LABEL = re.compile(
+    rf"(?<!\w)([가-힣]{{1,24}}?(?: +수)?)(?: *\( *({_MEASURE}) *\))?"
+    r"(?:은|는|이|가|에서|(?= *[:：])|(?= +\d))(?=\W|$)"
+)
+_BEFORE_VALUE = re.compile(rf"[\s:：]*{_NUMBER}")
 _LABEL_CONDITION = re.compile(
     r"아니|아닌|아님|아닙|않|제외|미(?:집계|공개|확정)|한정|한함|"
     r"\d *(?:이상|이하|미만|초과)|"
@@ -266,6 +271,9 @@ class _Reading(NamedTuple):
     result: str | None
     column: int
     dimensions: tuple[int, ...]
+    field: str
+    heading: tuple[int, int] | None = None
+    unit_line: tuple[int, int] | None = None
 
 
 def _compare(claim, text, units):
@@ -305,6 +313,7 @@ def _compare(claim, text, units):
 
 def _label_text(text):
     """Only unwrap a complete emphasized cell for comparison, never the quoted row."""
+    text = normalize("NFC", text)
     if text.startswith(("**", "__")) and (m := _EMPHASIS.fullmatch(text)):
         return m[2].strip()
     return text
@@ -312,6 +321,7 @@ def _label_text(text):
 
 def _ambiguous_label(text):
     """Do not silently discard a negation, a period range or a competing figure."""
+    text = normalize("NFC", text)
     other = _CAPTION_YEAR.sub(" ", text)
     return bool(re.search(r"\d *년? *(?:\\?~|∼|～|–|-) *\d", text)
                 or _LABEL_CONDITION.search(other) or _WIDE_ALT_VAL_RE.search(other)
@@ -392,7 +402,19 @@ def _read_grid(claim, grid, caption="", unit_line=""):
         for col, (field, field_unit) in values.items():
             if _matches_subject(claim, year_kind, field, names, caption):
                 units = (field_unit, row[unit] if unit is not None else None, *shared_units)
-                yield _Reading(original, _compare(claim, row[col], units), col, dimensions)
+                yield _Reading(original, _compare(claim, row[col], units), col, dimensions, field)
+
+
+def _record_scope(claim, caption, heading):
+    """A generic caption can describe the report while its heading names the source."""
+    if not heading or not (claim.statement or claim.direction == "open"):
+        return caption
+    if not caption:
+        return heading
+    parts = (re.sub(r"\( *\)|\[ *\]|【 *】", "", s).strip() for s in _caption_parts(_label_text(caption)))
+    if all(not _REPORT_LABEL.sub("", part) for part in parts):
+        return heading + " · " + caption
+    return caption
 
 
 def _readings(claim, text, tables):
@@ -401,9 +423,11 @@ def _readings(claim, text, tables):
     labels = list(re.finditer(r"(?m)^ {0,3}#{1,6} +(.+)$", text))
     idx = 0
     heading = ""
+    heading_span = None
     for start, end, caption, grid in sorted(tables, key=lambda t: t[0]):
         while idx < len(labels) and labels[idx].end() <= start:
             heading = labels[idx][1].strip()
+            heading_span = labels[idx].start(), labels[idx].end() - int(labels[idx][0].endswith("\r"))
             idx += 1
         # A free-standing unit declaration must immediately precede this
         # table. Do not look through a paragraph or another table.
@@ -411,9 +435,9 @@ def _readings(claim, text, tables):
         if _ambiguous_label(heading) or ambiguous_table_context(text, start, end, caption, unit):
             continue
         unit_line = text[slice(*unit)] if unit else ""
-        scope = caption or (heading if claim.statement or claim.direction == "open" else "")
+        scope = _record_scope(claim, caption, heading)
         for reading in _read_grid(claim, grid, scope, unit_line):
-            yield start, end, reading
+            yield start, end, reading._replace(heading=heading_span if scope != caption else None, unit_line=unit)
 
 
 def _record_tables(text, tables=None):
@@ -438,9 +462,73 @@ def _record_key(row):
     return row_key("\n\x00\n".join(v for v in row if v))
 
 
-def contains_record(query, text, key):
+def _source_location(body, source, row, reading, plain, *, note=None, adjacent=None):
+    """Keep physical ownership separate from the normalized lexical row key."""
+    def digest(span):
+        return sha256(body[slice(*span)].encode()).hexdigest()
+
+    cell = row.cells[reading.column]
+    location = {
+        "table_index": sum(start < source.span[0] for start, *_ in plain),
+        "table_char_range": list(source.span), "table_text_sha256": digest(source.span),
+        "row_char_range": list(row.span), "row_text_sha256": digest(row.span),
+        "cell_char_range": list(cell.span), "cell_text_sha256": digest(cell.span),
+    }
+    if len(plain) > 1:
+        location["multiple_tables"] = True
+    for kind, span in (("heading", reading.heading), ("unit", reading.unit_line),
+                       ("footnote", note), ("adjacent_text", adjacent)):
+        if span:
+            location[kind] = {"char_range": list(span), "text_sha256": digest(span)}
+    return location
+
+
+def _at_source(text, span, evidence, source):
+    """An index string is never a substitute for the table, row or selected cell."""
+    if span is None:
+        return False
+    start, end = span
+    left, right = source["table_char_range"]
+    if not evidence:
+        # A literal passage must contain the complete original table. A
+        # multi-table section needs a local selection even if it fits whole.
+        if (source.get("multiple_tables") or not start <= left < right <= end
+                or sha256(text[left-start:right-start].encode()).hexdigest() != source["table_text_sha256"]):
+            return False
+    else:
+        cell = "cell_text_sha256" in evidence
+        if (evidence["table_char_range"] != [left, right]
+                or evidence.get("table_index") != source["table_index"]
+                or evidence.get("table_text_sha256") != source["table_text_sha256"]
+                or evidence["row_text_sha256"] != source["row_text_sha256"]
+                or (evidence.get("row_char_range") if cell else [start, end]) != source["row_char_range"]
+                or cell and ([start, end] != source["cell_char_range"]
+                             or evidence["cell_text_sha256"] != source["cell_text_sha256"])):
+            return False
+    for kind in ("heading", "unit", "footnote", "adjacent_text"):
+        if label := source.get(kind):
+            x, y = label["char_range"]
+            if evidence:
+                if not any(ref["kind"] == kind and ref["char_range"] == [x, y]
+                           and "text" in ref and ref["text_sha256"] == label["text_sha256"]
+                           and sha256(ref["text"].encode()).hexdigest() == label["text_sha256"]
+                           for ref in evidence["context"]):
+                    return False
+            elif not start <= x < y <= end or sha256(text[x-start:y-start].encode()).hexdigest() != label["text_sha256"]:
+                return False
+    return True
+
+
+def contains_record(query, text, key, *, source=None, span=None, evidence=None):
     """Recheck a selected excerpt, including the header of a whole table."""
+    if source:
+        if not _at_source(text, span, evidence, source):
+            return False
+        if not evidence:
+            return True
     if "\x00" in text:
+        if not source or not evidence:
+            return False
         if key.startswith("cell/"):
             # The reader appends heading and caption after the local labels.
             _, n, digest = key.split("/")
@@ -462,22 +550,43 @@ def may_select_record(plan):
             and not plan.scope_request.kinds - {"event_year"})
 
 
-def _record_note(claim, grid, record, note):
-    """One marker on the value cannot override a different year, item or population."""
+def _reported_units(text):
+    return {unit for pattern in (_FIGURE, _WIDE_ALT_VAL_RE) for m in pattern.finditer(text)
+            if m["unit"] and m["unit"] != "년" and (unit := _unit(m["unit"]))}
+
+
+def _compatible_subject(claim, grid, record, note):
+    """Check explicit field names even if the competing field is absent from this grid."""
     from ._table_focus import mentions_label
 
-    mark = _FOOTNOTE.search(_label_text(record.row[record.column]))
-    if (not mark or not note.startswith(mark[0])
-            or sum(cell.count(mark[0]) for row in grid for cell in row) != 1):
-        return False
-    note = normalize("NFC", note)
+    note = normalize("NFC", note).lstrip("※†‡ \t")
     if any(year != claim.year for year in _CAPTION_YEAR.findall(note)):
         return False
-    if field := _FIELD.fullmatch(_label_text(grid[0][record.column])):
+    # A year has its own scope check. It is not a replacement amount
+    # belonging to the word that precedes it.
+    note = _CAPTION_YEAR.sub(" ", note)
+    for label in _NOTE_LABEL.finditer(note):
+        word = label[1]
+        if label[2] and claim.unit and _unit(label[2]) != claim.unit:
+            return False
+        if _AGGREGATE.fullmatch(word):
+            continue
+        before_value = _BEFORE_VALUE.match(note, label.end())
+        if _METRIC_END.search(word) or before_value:
+            if not _GENERIC.fullmatch(word):
+                if word not in claim.subject and word not in record.field:
+                    return False
+                continue
+            # A generic "count" can be qualified by a different action.
+            prefix = note[:label.start()].rstrip().rpartition(" ")[2]
+            if (before_value and prefix.isalpha() and prefix not in claim.subject
+                    and not re.fullmatch(r"실제|최종|정정(?:된)?|수정(?:된)?|해당|전체|총", prefix)):
+                return False
+    if record.field:
         # A named subject immediately before the metric must itself be part
         # of the request, even when the other subject has no row in the grid.
-        if match := re.search(r"(?<!\w)" + re.escape(field[1]), note):
-            before = _CAPTION_YEAR.sub(" ", note[1:match.start()])
+        if match := re.search(r"(?<!\w)" + re.escape(record.field), note):
+            before = note[:match.start()]
             before = re.sub(r"^ *(?:단|다만|정정|수정|해당)(?=[ ,，:：])", "", before)
             subject = _norm_ws(before.strip(" ,，:："))
             if subject and subject not in claim.subject:
@@ -499,20 +608,84 @@ def _record_note(claim, grid, record, note):
     return True
 
 
-def bound_record(query, table, *, heading="", whole=False, note="", unit_line=""):
+def _record_note(claim, grid, record, note):
+    """Only a unique matching marker can attach a footnote to the value."""
+    mark = _FOOTNOTE.search(_label_text(record.row[record.column]))
+    return bool(mark and note.startswith(mark[0])
+                and sum(cell.count(mark[0]) for row in grid for cell in row) == 1
+                and (not claim.unit or _reported_units(normalize("NFC", note)) <= {claim.unit})
+                and _compatible_subject(claim, grid, record, note))
+
+
+def _outside_context(body, start, end, claim, grid, reading):
+    """A nearby condition or countervalue is context, not an inferred footnote."""
+    from ._section_notes import _CONDITION, _MEASUREMENT_NOTE, _NOTE, adjacent_measurement_text
+    from ._table_focus import mentions_label
+
+    selected = None
+    edge = reading.unit_line[0] if reading.unit_line else start
+    for prior, position in ((False, end), (True, edge)):
+        if not (candidate := adjacent_measurement_text(body, position, before=prior)):
+            continue
+        span, complete = candidate
+        text = normalize("NFC", body[slice(*span)])
+        marked = text.startswith(("※", "†", "‡"))
+        if marked and any(text[0] in value for row in grid for value in row):
+            continue
+        metric = reading.field and mentions_label(text, reading.field)
+        if prior and (not metric or claim.year not in _CAPTION_YEAR.findall(text) or marked):
+            continue
+        subject = any(mentions_label(text, _label_text(reading.row[i])) for i in reading.dimensions)
+        qualified = (not marked and (_NOTE.match(text) or metric)
+                     and (_CONDITION.search(text) or _MEASUREMENT_NOTE.search(text)))
+        units = _reported_units(text)
+        if not (qualified or units and (metric or subject or marked)):
+            continue
+        if not complete:
+            return False
+        if not _compatible_subject(claim, grid, reading, text):
+            continue
+        if selected or claim.unit and units - {claim.unit} or not (subject or metric or qualified):
+            return False
+        selected = span
+    return selected
+
+
+def _corrected_reading(claim, record, note):
+    """Keep both figures for review when an explicit revision reverses the numeric match."""
+    if (not note or record.result not in {"value", "matching_value"} or not claim.unit or not claim.number
+            or not re.search(r"정정|바로잡|수정", note) or claim.start or claim.margin or claim.bound):
+        return record
+    original = _label_text(record.row[record.column])
+    if not (old := _VALUE.fullmatch(_FOOTNOTE.sub("", original))):
+        return record
+    changes = [m for m in _FIGURE.finditer(note) if m["unit"] and _unit(m["unit"]) == claim.unit]
+    if len(changes) != 1:
+        return record
+    change, = changes
+    if change["start"] or change["margin"] or change["bound"]:
+        return record
+    value = _decimal(change["number"])
+    if value == _decimal(old["number"]) or (value == _decimal(claim.number)) != (claim.direction == "support"):
+        return record
+    return record._replace(result="footnote" if _FOOTNOTE.search(original) else None)
+
+
+def bound_record(query, table, *, heading="", whole=False, note="", unit_line="", nearby=False):
     """Locate a physical record, explicitly blocking a detached marked quantity."""
     if not (claim := _claim(query, table=True)) or not (grid := record_grid(table)):
         return None
     lookup = claim.statement or claim.direction == "open"
     if whole and (not lookup or _ROW.search(re.sub(r"줄 +수", " ", query)) or not table.caption):
         return None
-    scope = table.caption.text if table.caption else heading.lstrip("# ") if lookup else ""
+    scope = _record_scope(claim, table.caption.text if table.caption else "", heading.lstrip("# "))
     if _ambiguous_label(heading) or table.caption and not table.caption.quote_span:
         return None
     readings = list(_read_grid(claim, grid, scope, unit_line))
     if len(readings) != 1:
         return None
     record, = readings
+    record = _corrected_reading(claim, record, note)
     if record.result not in (None, "footnote") or not physical_record(table, record.row):
         return None
     if record.result == "footnote":
@@ -520,7 +693,7 @@ def bound_record(query, table, *, heading="", whole=False, note="", unit_line=""
             return None
         if not _record_note(claim, grid, record, note):
             return record._replace(result="missing_note")
-    elif note.startswith(("※", "†", "‡")) and not any(note[0] in v for row in grid for v in row):
+    elif not nearby and note.startswith(("※", "†", "‡")) and not any(note[0] in v for row in grid for v in row):
         return record._replace(result="missing_note")
     return record
 
@@ -551,7 +724,7 @@ def _possibly_table_only(claim, outside, plain):
             if (not line.lstrip().startswith(("#", "※", "†", "‡")) and not _CONTEXT_CHANGE.search(line)
                     and value.search(line) and any(key in line for key in keys)):
                 return False
-    return any(key in cell for _, _, _, grid in plain for row in grid for cell in row for key in keys)
+    return any(key in normalize("NFC", cell) for _, _, _, grid in plain for row in grid for cell in row for key in keys)
 
 
 def _single_package_measure(grid, target):
@@ -597,10 +770,12 @@ def _unreadable_lookup(claim, body, tables):
 def quantity_evidence(query, body, tables, title):
     """Do not turn an incomplete table match into a contradiction or a positive."""
     from ._section_notes import _pipe_source, adjacent_note, pipe_caption
-    from .query_intent import _mask_ranges
+    from .query_intent import _mask_ranges, _parsed_tables
 
     if not (claim := _claim(query, table=True)):
         return TableEvidence()
+    if tables is None:
+        tables = _parsed_tables(body)
     literal = _TABLE.search(query) or _ROW.search(query)
     plain, omitted = _record_tables(body, tables)
     if not plain:
@@ -616,28 +791,47 @@ def quantity_evidence(query, body, tables, title):
     if omitted:
         return TableEvidence(unresolved="context")
     readings = list(_readings(claim, body, plain))
+    other_units = False
+    if (claim.unit and len(readings) > 1 and len({a for a, _, _ in readings}) == len(readings)):
+        # Distinct tables can count the same items in different units.
+        # Retain only an unambiguous literal match as a lead, never assume
+        # that an unrequested scale converts to the same observation.
+        candidates = [r for r in readings if r[2].result not in {"unit", "packaging"}]
+        if len(candidates) == 1 and candidates[0][2].result in {None, "footnote"}:
+            readings = candidates
+            other_units = True
     if len(readings) != 1:
         return TableEvidence(unresolved="multiple" if readings else "scope")
     start, end, reading = readings[0]
     source = next((t for t in tables or () if t.span == (start, end)), None)
     grid = next(grid for a, b, _, grid in plain if (a, b) == (start, end))
-    if not source and any(len(v) > 400 for v in reading.row) and body[start:end].lstrip(" ").startswith("|"):
+    if not source and body[start:end].lstrip(" ").startswith("|"):
         lines = body[start:end].splitlines(keepends=True)
         source = _pipe_source(body, (start, end), lines, pipe_caption(lines))
         if record_grid(source) != grid:
             return TableEvidence(unresolved="structure")
-    if source and (not physical_record(source, reading.row) or source.caption and not source.caption.quote_span):
+    if (not source or not (row := physical_record(source, reading.row))
+            or source.caption and not source.caption.quote_span):
         return TableEvidence(unresolved="structure")
     note = adjacent_note(body, end, len(body))
-    cell = compact_measurement(source, reading) if source else None
+    adjacent = _outside_context(body, start, end, claim, grid, reading)
+    if adjacent is False:
+        return TableEvidence(unresolved="context")
+    if adjacent or note:
+        reading = _corrected_reading(claim, reading, normalize("NFC", body[slice(*(adjacent or note[0]))]))
+    cell = compact_measurement(source, reading)
     key = f"cell/{len(cell.labels)}/{_record_key(cell.labels)}" if cell else _record_key(reading.row)
     if reading.result == "footnote":
         if (note and note[1] and body[start:end].count(note[1]) == 1
                 and _record_note(claim, grid, reading, body[slice(*note[0])])):
             # A qualifying note must travel with its own marked record.
             # Keep the row as a lead without certifying the qualified value.
-            return TableEvidence(unresolved="footnote", row_key=key)
+            return TableEvidence(unresolved="footnote", row_key=key,
+                                 location=_source_location(body, source, row, reading, plain, note=note[0]))
         return TableEvidence(unresolved="footnote")
+    if adjacent and reading.result is None:
+        return TableEvidence(unresolved="context", row_key=key,
+                             location=_source_location(body, source, row, reading, plain, adjacent=adjacent))
     if note and note[1] and note[1] not in body[start:end]:
         return TableEvidence(unresolved="context")
     if _context_unclear(claim, labels, captions + "\n" + outside):
@@ -661,5 +855,6 @@ def quantity_evidence(query, body, tables, title):
     if reading.result:
         return TableEvidence(unresolved=reading.result)
     if cell or claim.statement or claim.direction == "open" or end - start > 500 or literal and (len(body) > 500 or len(plain) > 1):
-        return TableEvidence(row_key=key)
+        return TableEvidence(unresolved="multiple" if other_units else None, row_key=key,
+                             location=_source_location(body, source, row, reading, plain))
     return TableEvidence()

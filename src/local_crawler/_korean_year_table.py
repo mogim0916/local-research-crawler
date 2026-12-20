@@ -953,6 +953,7 @@ class TableEvidence(NamedTuple):
     conflict: str | None = None
     unresolved: str | None = None
     row_key: str | None = None
+    location: dict | None = None
 
 
 def year_table_evidence(query: str, body: str, *, tables=None, title="") -> TableEvidence:
@@ -961,11 +962,14 @@ def year_table_evidence(query: str, body: str, *, tables=None, title="") -> Tabl
     if len(body) > 64_000:
         # A long table can still supply a local reading. Keep the previous
         # bound on whole-document conflict checks, even for exact figures.
-        if tables and len(tables) == 1 and len(tables[0].rows) <= 1024 and "|" not in body:
+        if ((tables or "|" in body) and sum(len(t.rows) for t in tables or ()) <= 1024
+                and body.count("|") <= 4096):
             from ._korean_table_grounding import quantity_evidence
             record = quantity_evidence(query, body, tables, title)
             if record.row_key:
-                return TableEvidence(unresolved="long_document", row_key=record.row_key)
+                return record._replace(unresolved=record.unresolved or "long_document")
+            if record.unresolved:
+                return record
         return TableEvidence()
     has_table = "|" in body or "<" in body
     if not has_table and not _TABLE.search(query):

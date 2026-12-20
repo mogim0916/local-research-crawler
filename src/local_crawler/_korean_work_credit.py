@@ -7,7 +7,7 @@ import unicodedata
 from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, _OPEN, _REPORT, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_facts import (
-    DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, attribute_evidence, contrast, retracts,
+    DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, attribute_evidence, contrast, edition_name, retracts,
 )
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
@@ -123,6 +123,7 @@ _CREDIT_TITLE = re.compile(rf"({_WORK_MARK.pattern})(.{{1,120}}?)({_WORK_MARK.pa
 _ROLE = r"(?:작가|글쓴이|지은이|저자|그린이|화가|글|그림|삽화|촬영자|옮긴이|번역자|역자|소장자|기증자)"
 _CREDIT_REFERENCE = re.compile(_ROLE + r"|필자|귀속")
 _OPEN_ROLE = re.compile(rf"(?:의 )?({_ROLE})[은는이가을를] (?:누구|누군|알고 싶)")
+_ROLE_LABEL = re.compile(rf"(?<![가-힣])({_ROLE})[은는이가을를의도와과]?(?![가-힣])")
 _UNKNOWN_CREDIT = re.compile(rf"({_ROLE})[은는이가] *(?:미상|불명|확인되지 않|알 수 없|밝혀지지 않)")
 _CREDIT_EDITION = re.compile(rf"^(?:의 )?({_EDITION.pattern})(?:의)? +")
 _UNRELATED_ROLE = re.compile(r"편집|기증|소장|감수|서문|표지|해설")
@@ -233,7 +234,7 @@ def _assignments(sentence, *, request=False):
             kind = qualifier if qualifier in _KINDS else None
             edition = None
             if edition_label := _CREDIT_EDITION.match(after):
-                edition = edition_label[1]
+                edition = edition_name(edition_label[1])
                 after = after[edition_label.end():]
         elif title:  # Another explicitly labelled role for the same work.
             before, after = "", part
@@ -277,7 +278,7 @@ def _assignments(sentence, *, request=False):
         elif not request and (translated := _TRANSLATOR.fullmatch(after)) and COPULA.search(translated[2]):
             name, role = COPULA.sub("", translated[2]), "옮긴이"
             if translated[1]:
-                edition = "한국어판" if translated[1] == "우리말" else translated[1] + "판"
+                edition = edition_name(translated[1] + "판")
         elif request and after.startswith("의 "):
             prefix = before.removesuffix(" " + kind) if kind else before
             if not (subject := _subject(_SUBJECT, prefix, request)):
@@ -429,11 +430,17 @@ def work_conflict(query: str, body: str) -> str | None:
     return work_evidence(query, body).conflict
 
 
+def multiple_roles(query: str) -> bool:
+    """A second labelled credit need not repeat the interrogative."""
+    labels = _ROLE_LABEL.findall(_CREDIT_TITLE.sub(" ", query))
+    return len({_ROLE_NAMES.get(role, role) for role in labels}) > 1
+
+
 def _open_role_evidence(query: str, body: str) -> WorkEvidence:
     """Keep an unknown answer. Withhold only fully parsed, other-role credits."""
     if (len(body) > 64_000 or len(query) > 240 or not QUOTE.search(query)
             or len(_WORK_MARK.findall(query)) != 2 or not (work := _CREDIT_TITLE.search(query))
-            or _WORK_DELIMITERS.get(work[1]) != work[3]
+            or _WORK_DELIMITERS.get(work[1]) != work[3] or multiple_roles(query)
             or not (question := _OPEN_ROLE.match(query[work.end():].strip()))):
         return WorkEvidence()
     role = _ROLE_NAMES.get(question[1], question[1])

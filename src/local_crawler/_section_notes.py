@@ -53,8 +53,7 @@ def ambiguous_table_context(text, start, end, caption, unit):
     return bool(re.fullmatch(r"[^<>|\r\n]{0,40}(?:단위|units?)[ \t]*[:：][^<>|\r\n]*", preceding, re.I))
 
 
-def adjacent_note(text, position, limit):
-    """Read at most one plain paragraph, optionally after an explicit note heading."""
+def _note_start(text, position, limit):
     start = position
     while start < limit and text[start].isspace() and start - position < 32:
         start += 1
@@ -63,6 +62,42 @@ def adjacent_note(text, position, limit):
         start = title.end()
         while start < limit and text[start].isspace() and start - title.end() < 32:
             start += 1
+    return start, title
+
+
+def adjacent_measurement_text(text, position, *, before=False):
+    """Read one bounded plain continuation, keeping contiguous marked paragraphs intact."""
+    if before:
+        edge = max(0, position - 1032)
+        prior = text[edge:position].rstrip()
+        raw = prior.rpartition("\n")[2]
+        line = raw.strip()
+        if (not line or raw.startswith(("    ", "\t")) or line.startswith("#") or any(c in line for c in "<>[]|\x60")
+                or edge and "\n" not in prior):
+            return None
+        end = edge + len(prior)
+        return (end - len(line), end), True
+    limit = len(text)
+    start, _ = _note_start(text, position, limit)
+    if start >= limit or text[start] in "#<>\x60|" or text.endswith(("    ", "\t"), 0, start):
+        return None
+    stop = min(limit, start + 1000)
+    for boundary in _NOTE_END.finditer(text, start, stop):
+        # A second marked paragraph can change the meaning of the first.
+        if text[start] in "※†‡" and re.match(r"\s{1,32}[※†‡]", text[boundary.start():stop]):
+            continue
+        end = boundary.start()
+        break
+    else:
+        end = stop
+    raw = text[start:end].rstrip()
+    if raw and not any(c in raw for c in "<>[]|\x60"):
+        return (start, start + len(raw)), end < stop or stop == limit
+
+
+def adjacent_note(text, position, limit):
+    """Read at most one plain paragraph, optionally after an explicit note heading."""
+    start, title = _note_start(text, position, limit)
     stop = min(limit, start + 1000)
     boundary = _NOTE_END.search(text, start, stop)
     if not boundary and stop < limit:
@@ -261,14 +296,14 @@ def pipe_caption(lines):
         return None
     value = caption.split("|", 2)[1].strip()
     names = [name.strip() for name in heading.strip()[1:-1].split("|")]
-    if (not value or not re.search(r"[가-힣A-Za-z]", value)
-            or not all(names) or len(set(names)) != len(names)):
+    if (not value or not re.search(r"[가-힣A-Za-z]", normalize("NFC", value))
+            or not all(names) or len({normalize("NFC", n) for n in names}) != len(names)):
         return None
     left = caption.index(value)
     return left, left + len(value)
 
 
-def scoped_pipe_table(text, start, end, requested, terms, plan):
+def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False):
     """Adapt explicit, plain Markdown rows to the same source layout as HTML.
 
     Bind only tables that carry scope labels or named fields. A simple table and
@@ -284,7 +319,7 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
         return Table(span, withheld=(span,))
     lines = body.splitlines(keepends=True)
     title = pipe_caption(lines)
-    if (not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
+    if (not bound and not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
             and not (title and named_pipe_fields(lines[2:], terms, plan))):
         return None
     return _pipe_source(text, span, lines, title)

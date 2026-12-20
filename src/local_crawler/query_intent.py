@@ -446,6 +446,15 @@ class QueryPlan:
         return requests_navigation(self.raw_query, self._context_text)
 
     @cached_property
+    def comparison_requested(self):
+        return bool(_COMPARISON_RE.search(_normalized(self.raw_query)))
+
+    @cached_property
+    def _passage_cache(self):
+        # Per reading request only. Never serialize or globally cache source text.
+        return {}
+
+    @cached_property
     def scope_request(self):
         # Keep the complete validated context locally. Its token budget is for ranking only.
         return resolve_scope(self.raw_query, self._context_text, self.must_include,
@@ -786,9 +795,8 @@ def _weak_source_terms(text, terms, plan, source):
     return weak
 
 
-@lru_cache(maxsize=256)
 def _comparison_query(plan):
-    return bool(_COMPARISON_RE.search(_normalized(plan.raw_query)))
+    return plan.comparison_requested
 
 
 def requested_section_scope(plan):
@@ -1982,7 +1990,7 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
             and (focus := korean_passage(plan, text, alignment))):
         # A lexical preview must not undo subject selection. An elliptical
         # credit needs the separate title context supplied only by sections.
-        if (focus.title or focus.end - focus.start > 1200 or alignment.get("work_condition")
+        if (focus.title or focus.implicit_subject or focus.end - focus.start > 1200 or alignment.get("work_condition")
                 and not start <= focus.start < focus.end <= end):
             return None
         start, end = focus.start, focus.end
@@ -1992,7 +2000,8 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         return None
     if table_key := alignment.get("table_row_key"):
         from ._korean_table_grounding import contains_record
-        if not contains_record(plan.raw_query, text[start:end], table_key):
+        if not contains_record(plan.raw_query, text[start:end], table_key,
+                               source=alignment.get("table_record"), span=(start, end)):
             return None
     weak = bool(alignment.get("eligible"))
     excerpt = {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
@@ -2933,7 +2942,7 @@ def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_po
     return None
 
 
-def evaluate_document_alignment(page, plan):
+def evaluate_document_alignment(page, plan, *, expired=None):
     title, body = str(page.get("title") or ""), str(page.get("markdown") or "")
     markdown = page.get("content_kind") != "plain_text"
     tables = _parsed_tables(body) if markdown else ()
@@ -3227,7 +3236,7 @@ def evaluate_document_alignment(page, plan):
                         and not raw_body_view.authored_non_coverage_ranges and not mismatches)
     check_limit = (reason == "topical_denial_conflict" and len(raw_body_view.authored_non_coverage_ranges) == 1
                    and not (active or mismatches or plan.scope_request.kinds or raw_body_view.authored_sense_negation_ranges))
-    focus = (korean_passage(plan, indexed_body)
+    focus = (korean_passage(plan, indexed_body, expired=expired)
              if check_quote and (previewable or check_correction or check_limit) and not tables
              and not table.unresolved and not credit.bound else None)
     if focus and (check_correction and focus.local_match != "quantity_correction"
@@ -3277,7 +3286,8 @@ def evaluate_document_alignment(page, plan):
         **({"work_condition": True} if credit.bound else {}),
         **({"table_condition_unbound": table.unresolved} if table.unresolved and previewable else {}),
         **({"passage_condition_unbound": True} if focus and focus.unbound else {}),
-        **({"table_row_key": table.row_key} if eligible and table.row_key and may_select_record(plan) else {}),
+        **({"table_row_key": table.row_key, "table_record": table.location}
+           if eligible and table.row_key and may_select_record(plan) else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
@@ -3291,7 +3301,8 @@ def evaluate_document_alignment(page, plan):
         "semantic_truth_verified": False}
 
 
-def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None):
+def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None,
+                      source_span=None, table_evidence=None):
     # A literal or word question may require a visible Markdown index.
     if view is None or (view._markdown is None and (
             plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
@@ -3332,7 +3343,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         eligible = False
     if table_key := document_alignment.get("table_row_key"):
         from ._korean_table_grounding import contains_record
-        if not protected or not contains_record(plan.raw_query, text, table_key):
+        if not protected or not contains_record(plan.raw_query, text, table_key,
+                source=document_alignment.get("table_record"), span=source_span, evidence=table_evidence):
             eligible = False
     if plan.word_question and plan.word_question.word not in body_matched:
         eligible = False

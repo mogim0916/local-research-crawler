@@ -223,7 +223,7 @@ class TableFocus:
     caller on each selected cell and its own source labels.
     """
 
-    def __init__(self, layout, table, heading, lead, terms, plan, note_text, unit_line=""):
+    def __init__(self, layout, table, heading, lead, terms, plan, note_text, unit_line="", *, location=None):
         compare = _comparison_query(plan)
         self.plan = plan
         self.topics = {
@@ -337,10 +337,11 @@ class TableFocus:
         if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
             from ._korean_table_grounding import bound_record, may_select_record
             from ._korean_table_layout import compact_measurement
-            if may_select_record(plan) and (table.span[1] - table.span[0] > 500 or plan.scope_request.kinds
+            if may_select_record(plan) and (location or table.span[1] - table.span[0] > 500 or plan.scope_request.kinds
                                             or note_text or unit_line or any(
                                                 _MARK.search(c.text) for row in table.rows for c in row.cells)):
-                record = bound_record(plan.raw_query, table, heading=heading, note=note_text, unit_line=unit_line)
+                record = bound_record(plan.raw_query, table, heading=heading, note=note_text, unit_line=unit_line,
+                                      nearby=bool(location and "adjacent_text" in location))
                 if record:
                     if record.result == "missing_note":
                         self.missing_note = True
