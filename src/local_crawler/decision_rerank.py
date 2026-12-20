@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 import httpx
 
+from ._parser_workers import ParserSlot, run_parser
 from .config import Settings
 from .query_intent import (
     QUOTATION_CONFLICTS,
@@ -103,6 +104,16 @@ class DecisionTrace:
     estimated_cost_usd: float = 0.0
     refusals: int = 0
     fallback_reasons: list[str] = field(default_factory=list)
+
+    def record_usage(self, usage: Any) -> None:
+        # A response can carry billable usage without a usable decision.
+        if isinstance(usage, dict):
+            tokens = _usage_tokens(usage.get("input_tokens"))
+            details = usage.get("input_tokens_details")
+            cached = min(tokens, _usage_tokens(details.get("cached_tokens"))) if isinstance(details, dict) else 0
+            self.input_tokens += tokens
+            self.cached_tokens += cached
+            self.estimated_cost_usd += _estimate_cost_usd(tokens, cached)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -312,6 +323,8 @@ class DecisionReranker:
         else:
             self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._tls_slot = ParserSlot()
+        self._ssl_context = None
         self._cooldown_until: float = 0.0
 
     def __repr__(self) -> str:
@@ -332,17 +345,24 @@ class DecisionReranker:
                 "timeout": httpx.Timeout(self.timeout),
                 "follow_redirects": False,
                 "trust_env": False,
-                "verify": True,
+                "verify": self._ssl_context or True,
             }
             if self._transport is not None:
                 kwargs["transport"] = self._transport
             self._client = httpx.AsyncClient(**kwargs)
         return self._client
 
+    def _load_tls(self) -> None:
+        # A cancelled caller leaves only the local certificate load running.
+        # The worker retains its slot so a second caller can reuse the result.
+        if self._ssl_context is None:
+            self._ssl_context = httpx.create_ssl_context(trust_env=False)
+
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+            self._ssl_context = None
 
     async def _call_decisions(
         self,
@@ -390,16 +410,24 @@ class DecisionReranker:
         }
 
         started = time.monotonic()
+        client = None
         try:
-            client = self._get_client()
             expires = started + self.timeout
             if deadline is not None:
                 expires = min(expires, deadline)
-            remaining = expires - time.monotonic()
-            if remaining <= 0.05:
-                trace.fallback_reasons.append("deadline_exceeded")
-                return None
-            async with asyncio.timeout(remaining):
+            async with asyncio.timeout(expires - started):
+                # Synchronous trust-store I/O can otherwise block unrelated
+                # requests, including an already completed archive recheck.
+                if self._client is None and self._transport is None and self._ssl_context is None:
+                    await run_parser(self._tls_slot, self._load_tls)
+                    if self.cooling_down():
+                        trace.fallback_reasons.append("cooling_down")
+                        return None
+                client = self._get_client()
+                remaining = expires - time.monotonic()
+                if remaining <= 0.05:
+                    trace.fallback_reasons.append("deadline_exceeded")
+                    return None
                 async with client.stream("POST", endpoint, headers=headers, json=payload, timeout=remaining) as response:
                     status = response.status_code
                     if not response.is_success:
@@ -408,10 +436,11 @@ class DecisionReranker:
                         trace.fallback_reasons.append(f"http_{status}")
                         return None
                     body = await _read_decision_body(response)
+                    trace.record_usage(body.get("usage"))
             if time.monotonic() >= expires:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
-            trace.fallback_reasons.append("timeout")
+            trace.fallback_reasons.append("deadline_exceeded" if client is None else "timeout")
             return None
         except _InvalidResponse as error:
             trace.fallback_reasons.append(str(error))
@@ -437,15 +466,6 @@ class DecisionReranker:
         trace.calls += 1
         trace.stages.append(stage)
         trace.latency_ms += elapsed_ms
-
-        usage = body.get("usage")
-        if isinstance(usage, dict):
-            in_tok = _usage_tokens(usage.get("input_tokens"))
-            details = usage.get("input_tokens_details")
-            cached_tok = min(in_tok, _usage_tokens(details.get("cached_tokens"))) if isinstance(details, dict) else 0
-            trace.input_tokens += in_tok
-            trace.cached_tokens += cached_tok
-            trace.estimated_cost_usd += _estimate_cost_usd(in_tok, cached_tok)
 
         return [item for item in raw_answers if isinstance(item, dict)]
 

@@ -975,11 +975,14 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         root_url = _url(root_url)
     original_query, query = query, query.strip()
     started = time.monotonic()
-    deadline = started + TOTAL_SECONDS
+    request_deadline = started + TOTAL_SECONDS
     # Leave a small, disclosed part of the same budget for analyzing already
     # completed captures after a later target stalls. No extra time is added.
     analysis_reserve = min(2.0, TOTAL_SECONDS * .2)
-    read_deadline = deadline - analysis_reserve
+    read_deadline = request_deadline - analysis_reserve
+    # Keep the final archive read inside this request. With the default reserve
+    # the last half second is protected from selection and optional link work.
+    deadline = request_deadline - (analysis_reserve / 4 if save_to_archive else 0)
     # Keep part of the reserve for deterministic storage, selection and response
     # projection, even when an optional reranking stage stalls.
     analysis_decision_deadline = deadline - analysis_reserve / 2
@@ -1240,7 +1243,9 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 candidates, _ = rank_web_candidates(candidates, plan, use_provider_prior=(mode == "web_discovery"))
                 if (decisions_active and mode == "web_discovery"
                         and plan.clarity != "ambiguous_bare" and len(candidates) >= 2):
-                    decision_scores = await reranker.score_candidates(candidates, plan, trace=trace, deadline=deadline)
+                    # Leave time to read candidates if their ranking stalls.
+                    decision_scores = await reranker.score_candidates(
+                        candidates, plan, trace=trace, deadline=read_deadline - analysis_reserve)
                     if decision_scores:
                         has_high_decision = any(info["score"] >= 1.8 for info in decision_scores.values())
                         for row in candidates:
@@ -1853,8 +1858,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             if "decision_unassessed" not in reasons:
                 reasons.append("decision_unassessed")
     # Freeze citations and handoff first. An optional lead must never displace evidence.
-    if not link_sources and not pdf_sources:
-        return _bounded(response)
     seen = set(budget.responses) | {row["url"] for row in failed_urls}
     seen.update(row["url"] for row in candidates if row.get("read_attempted") or row.get("followup_blocked_reason"))
     seen.update(url for row in pages for url in (row["requested_url"], row["url"], row["final_url"]))
@@ -1915,4 +1918,4 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             seen.add(target)
             if len(items) == 4:
                 break
-    return result
+    return await service._revalidate_research_archive(result, deadline=request_deadline)

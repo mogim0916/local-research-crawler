@@ -689,6 +689,38 @@ class _SourceArchive(Archive):
     def get_stored(self, url, ttl_seconds):
         return super().get(url, ttl_seconds)
 
+    def research_link_issues(self, targets, deadline):
+        """Check the actual read_archive payload in one snapshot, regardless of cache TTL."""
+        issues = dict.fromkeys(targets, "missing")
+        slots = ",".join("?" for _ in targets)
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        with self._connect() as connection:
+            # Cancelling to_thread cannot interrupt SQLite's default 15s busy wait.
+            wait_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            connection.execute(f"PRAGMA busy_timeout = {wait_ms}")
+            rows = connection.execute(f"SELECT url, payload FROM archive_pages WHERE url IN ({slots})",
+                                      tuple(targets))
+            for url, payload in rows:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                try:
+                    stored = json.loads(payload)
+                    if stored["url"] != url or not isinstance(stored["markdown"], str):
+                        issues[url] = "corrupt"
+                    elif self.stale_html_contract(stored):
+                        issues[url] = "stale_html"
+                    elif hashlib.sha256(stored["markdown"].encode()).hexdigest() != targets[url]:
+                        issues[url] = "replaced"
+                    else:
+                        del issues[url]
+                except TimeoutError:
+                    issues[url] = "timeout"
+                except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    # One unreadable payload does not disqualify the other URLs.
+                    issues[url] = "corrupt"
+        return issues
+
     def get(self, url, ttl_seconds):
         page = self.get_stored(url, ttl_seconds)
         return self.current_html_source(page)
@@ -1578,15 +1610,18 @@ class CrawlerService:
         It cannot override hard constraints, verify claims or recover unread sources.
         Failures retain deterministic ranking. Check decision_api for actual use.
         """
-        from ._research_handoff import update_action
         from .universal_research import research_web
-        result = await research_web(
+        return await research_web(
             self, query, urls=urls, root_url=root_url, site=site, category=category,
             domains=domains, sources=sources, max_pages=max_pages, max_sections=max_sections,
             max_chars_per_section=max_chars_per_section, save_to_archive=save_to_archive,
             include_candidates=include_candidates, ttl_hours=ttl_hours, language=language,
             context=context, must_include=must_include, exclude_terms=exclude_terms, entity_type=entity_type,
             max_read_attempts=max_read_attempts)
+
+    async def _revalidate_research_archive(self, result, *, deadline):
+        from ._research_handoff import update_action
+
         projected_urls = {
             page["url"] for page in result["pages"]
             if page.get("quality", {}).get("cache_source_revalidation")
@@ -1603,31 +1638,23 @@ class CrawlerService:
         if continuation and continuation.get("reader") == "read_archive":
             targets[continuation["url"]] = handoff.get("continue_content_sha256")
 
-        def changed_extractions():
-            # One read snapshot, independent of the discovery cache TTL.
-            # Check the actual payload used by read_archive, not just its
-            # previously recorded digest. Missing rows remain unavailable.
-            changed = set(targets)
-            slots = ",".join("?" for _ in targets)
-            with self.archive._connect() as connection:
-                rows = connection.execute(f"SELECT url, payload FROM archive_pages WHERE url IN ({slots})",
-                                          tuple(targets))
-                for url, payload in rows:
-                    stored = json.loads(payload)
-                    if (not self.archive.stale_html_contract(stored)
-                            and hashlib.sha256(stored["markdown"].encode()).hexdigest() == targets[url]):
-                        changed.remove(url)
-            return changed
-
-        changed = set()
+        changed = {}
         if targets:
+            expires = min(deadline, time.monotonic() + 3)
             try:
-                async with asyncio.timeout(3):
-                    changed = await asyncio.to_thread(changed_extractions)
-            except (OSError, sqlite3.Error, TimeoutError):
+                remaining = expires - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
+                    changed = await asyncio.to_thread(self.archive.research_link_issues, targets, expires)
+                if time.monotonic() >= expires:
+                    raise TimeoutError
+            except TimeoutError:
+                changed = dict.fromkeys(targets, "timeout")
+            except (OSError, sqlite3.Error):
                 # A storage outage can outlast the failed write. Preserve the
                 # captures but withdraw any links we could not revalidate.
-                changed = set(targets)
+                changed = dict.fromkeys(targets, "storage_error")
         if changed:
             projected_urls.update(changed)
             result["warnings"].append("archive_link_unavailable")
@@ -1638,10 +1665,16 @@ class CrawlerService:
         for key in ("pages", "sections", "unverified_excerpts", "rejected_pages"):
             for row in result.get(key, ()):
                 if row["url"] in projected_urls:
+                    write_acknowledged = row.get("archive_saved") and not row.get("cached")
                     row["archive_saved"] = False
                     row.pop("read_archive_hint", None)
                     if key == "pages" and row["url"] in changed:
                         row["archive_issue"] = "archive_link_unavailable"
+                        row["archive_link_reason"] = changed[row["url"]]
+                        # A completed write is historical. archive_saved and the
+                        # read hints only advertise the currently reopenable copy.
+                        if write_acknowledged:
+                            row["archive_write_acknowledged"] = True
                         if row.get("embedded_images"):
                             row.update(embedded_images=[], embedded_images_omitted=row["embedded_image_count"],
                                        visual_status="visual_unavailable", visual_reason="current_archive_manifest_unavailable")
