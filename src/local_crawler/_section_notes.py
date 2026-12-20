@@ -34,6 +34,8 @@ _UNIT_LINE = re.compile(
     r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
 )
 _CAPTION_TAG = re.compile(r"<caption(?=[\s/>])", re.I)
+_LINK_LABEL = re.compile(r"\[([^\[\]<>*\x60\\\n]{1,180})\]\(https?://[^\s<>\"()@]{1,1024}\)", re.I)
+_BRACKET_LABEL = re.compile(r"(?:\*[^*<>\[\]]{1,32}\* *)?\[[가-힣A-Za-z0-9 ]{1,24}\]")
 _AXES = {"institution", "academic_year", "admission_round", "program", "version", "edition_year"}
 
 
@@ -303,7 +305,7 @@ def pipe_caption(lines):
     return left, left + len(value)
 
 
-def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False):
+def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False, lookup=False):
     """Adapt explicit, plain Markdown rows to the same source layout as HTML.
 
     Bind only tables that carry scope labels or named fields. A simple table and
@@ -322,17 +324,20 @@ def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False):
     if (not bound and not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
             and not (title and named_pipe_fields(lines[2:], terms, plan))):
         return None
-    return _pipe_source(text, span, lines, title)
+    return _pipe_source(text, span, lines, title, lookup=lookup)
 
 
-def _pipe_source(text, span, lines, title):
+def _pipe_source(text, span, lines, title, *, lookup=False):
     """Locate actual cell spans for both document and excerpt validation."""
     from ._table_source import Caption, Cell, Row, Table
 
     start, end = span
     body = text[start:end]
     # The HTML adapter escapes range tildes. Only mask for this syntax check.
-    if re.search(r"[\x60\\<>\[\]$]|https?://", body.replace(r"\~", "  ")):
+    simple = body.replace(r"\~", "  ")
+    if (re.search(r"[\x60\\<>$]", simple)
+            or not lookup and re.search(r"[\[\]]|https?://", simple, re.I)
+            or lookup and "[" in body and re.search(r"(?m)^ {0,3}\[[^\n\]]+\]:", text)):
         return Table(span, withheld=(span,))
     if len(lines) < 3 or not _DIVIDER.fullmatch(lines[1].rstrip("\r\n")):
         return Table(span, withheld=(span,))
@@ -340,6 +345,8 @@ def _pipe_source(text, span, lines, title):
     rows, cursor, caption = [], start, None
     if title:
         pos = start + title[0], start + title[1]
+        if lookup and re.search(r"[\[\]]|https?://", text[slice(*pos)], re.I):
+            return Table(span, withheld=(span,))
         caption = Caption(pos, pos, text[slice(*pos)])
         cursor += len(lines[0]) + len(lines[1])
         lines = lines[2:]
@@ -362,10 +369,21 @@ def _pipe_source(text, span, lines, title):
             value = match[0].strip()
             begin = left + match.start() + len(match[0]) - len(match[0].lstrip())
             cell = begin, begin + len(value)
+            plain = cell
+            if lookup and re.search(r"[\[\]]|https?://", value, re.I):
+                # Only an exact plain label may identify a row. Never emit
+                # the destination, use its tokens, or quote this row whole.
+                if header:
+                    return Table(span, withheld=(span,))
+                if link := _LINK_LABEL.fullmatch(value):
+                    plain = begin + link.start(1), begin + link.end(1)
+                    value = link[1]
+                elif not _BRACKET_LABEL.fullmatch(value):
+                    return Table(span, withheld=(span,))
             cells.append(
                 Cell(
                     span=cell,
-                    plain_span=cell,
+                    plain_span=plain,
                     text=value,
                     id="",
                     header=header,

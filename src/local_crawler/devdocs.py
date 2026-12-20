@@ -1063,7 +1063,7 @@ def _column_ranges(markdown, columns, limit):
 
 
 def _table_context(table, row, span, owners, headers, keys, markdown, heading, maximum,
-                   note=None, scope=None, unit=None, unit_line=None, columns=()):
+                   note=None, scope=None, unit=None, unit_line=None, columns=(), record=None):
     """Keep explanatory labels separately readable at their original coordinates."""
     cell_excerpt = span != row.span
     references = {}
@@ -1139,6 +1139,13 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
         if span[0] <= cell[0] < cell[1] <= span[1] and compatible_note(markdown, footnote, scope, labels):
             references[footnote] = kind[0] if kind else "footnote"
             readable.add(footnote)
+    for kind in ("column_note_label", "column_note"):
+        if record and kind in record:
+            ref = tuple(record[kind]["char_range"])
+            if not table.span[0] <= ref[0] < ref[1] <= table.span[1]:
+                return None
+            references[ref] = kind
+            readable.add(ref)
     if (len(references) > 8 or any(start >= end for start, end in references)
             or sum(end - start for start, end in references) > limit):
         return None
@@ -1311,7 +1318,7 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
 
 
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
-                   roles=None, *, record=None):
+                   roles=None, *, record=None, missing_note=False):
     """Score local visible rows while retaining separate original coordinates."""
     from ._korean_table_grounding import asks_for_annual_record
     from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
@@ -1352,7 +1359,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 continue
             for start, end in _blocks(markdown, section.start, section.end):
                 bound = record and start == record["table_char_range"][0]
-                if table := scoped_pipe_table(markdown, start, end, requested, terms, plan, bound=bound):
+                if table := scoped_pipe_table(markdown, start, end, requested, terms, plan, bound=bound,
+                                             lookup=bool(bound and record.get("lookup_columns"))):
                     pipe_tables.append(table)
         tables = [*tables, *pipe_tables]
     if not tables:
@@ -1368,11 +1376,13 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         left, right = record["table_char_range"]
         tables = [replace(t, span=(left, right)) if t.span[0] == left and t.span[1] >= right
                   and not markdown[right:t.span[1]].strip("\r\n") else t for t in tables]
-    local_record = record and (record.get("multiple_tables") or record.get("footnote") or record.get("adjacent_text")
+    local_record = record and (record.get("lookup_columns") or record.get("multiple_tables")
+                               or record.get("footnote") or record.get("adjacent_text")
                                or record.get("unit") or record.get("heading"))
     notes = {table.span: note for table in tables
              if (note := table_note(markdown, table, reserve_marked=annual))}
-    managed = {table.span for table in tables if (local_record or table.span[1] - table.span[0] > maximum
+    blocked = {t.span for t in tables if missing_note and re.search(r"\d[※†‡]", markdown[slice(*t.span)])}
+    managed = blocked | {table.span for table in tables if (local_record or table.span[1] - table.span[0] > maximum
                            or table.withheld or requested or plan.must_include or table.span in notes
                            or needs_binding(table, terms, plan))}
     if not managed:
@@ -1392,6 +1402,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             break
         if (table.span not in managed or requested and table.quoted
                 or any(a < table.span[1] and b > table.span[0] for a, b in ranges)):
+            continue
+        if table.span in blocked:
+            unavailable = unavailable or (table.span[0], "table_row_context_unavailable")
             continue
         if record and (list(table.span) != record["table_char_range"]
                        or _sha(markdown[slice(*table.span)]) != record["table_text_sha256"]):
@@ -1634,7 +1647,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                         view = PreparedText(labels + "\n\x00\n" + topic)
                     context = _table_context(table, row, slot.cell.span, (), context_headers, keys,
                                              markdown, heading, maximum, note, scope, unit, unit_line,
-                                             columns=focus.measurement.columns if focus.measurement else ())
+                                             columns=focus.measurement.columns if focus.measurement else (),
+                                             record=record)
                     if (context is None or not qualified_measurement(slot.cell.text, context["context"])
                             or focus.requires_note and not any(p["kind"] == "footnote" for p in context["context"])):
                         incomplete = True
@@ -1660,6 +1674,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         for candidate in candidates:
             candidate.table_evidence.update(table_index=record["table_index"],
                                             table_text_sha256=record["table_text_sha256"])
+            if value := record.get("value_char_range"):
+                candidate.table_evidence.update(value_char_range=value, value_text_sha256=record["value_text_sha256"])
     return candidates, managed, unavailable
 
 
@@ -2019,7 +2035,18 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
             return best_span
         return _leading_paragraph_span(text, *clean[0], maximum, clipped)
     blocks = pipe_atoms(text, _blocks(text, section.start, section.end), section.end)
-    eligible = (span for span in blocks if span[1] - span[0] <= maximum)
+    def fitting_blocks():
+        for a, b in blocks:
+            if b - a <= maximum:
+                yield a, b
+            elif b - a <= maximum + 2 and _HTML_TABLE_START_RE.match(text[a:b]):
+                # The line parser owns the EOL. A complete table can fit
+                # exactly when its line terminator lies outside the quote.
+                body = text[a:b].rstrip("\r\n")
+                if len(body) <= maximum and body.lower().endswith("</table>"):
+                    yield a, a + len(body)
+
+    eligible = fitting_blocks()
     # Short blocks precede equally good sentence windows, in source order.
     long_windows = (
         span for left, right in blocks if right - left > maximum
@@ -3064,10 +3091,12 @@ class DevDocs:
             if (page.get("content_kind") not in {"plain_text", "metadata_observation"}
                     and page.get("engine") != "pypdf" and (_HTML_TABLE.search(markdown) or pipe_tables)):
                 ranges = selection_ranges(markdown)
+                table_record = document_context[page["url"]].get("table_record")
+                missing_note = not table_record and document_context[page["url"]].get("table_condition_unbound") == "footnote"
                 table_rows, table_ranges, unavailable = _table_windows(
                     markdown, rows, ranges, scope, page, plan,
                     relevant_terms, auxiliary, max_chars_per_section, expired, roles,
-                    record=document_context[page["url"]].get("table_record"))
+                    record=table_record, missing_note=missing_note)
                 if table_ranges:
                     managed_tables[page["url"]] = table_ranges
                     if not scope:

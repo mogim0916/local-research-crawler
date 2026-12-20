@@ -492,12 +492,13 @@ def _at_source(text, span, evidence, source):
     if not evidence:
         # A literal passage must contain the complete original table. A
         # multi-table section needs a local selection even if it fits whole.
-        if (source.get("multiple_tables") or not start <= left < right <= end
+        if (source.get("multiple_tables") or source.get("lookup_columns") or not start <= left < right <= end
                 or sha256(text[left-start:right-start].encode()).hexdigest() != source["table_text_sha256"]):
             return False
     else:
         cell = "cell_text_sha256" in evidence
-        if (evidence["table_char_range"] != [left, right]
+        if (source.get("lookup_columns") and not cell
+                or evidence["table_char_range"] != [left, right]
                 or evidence.get("table_index") != source["table_index"]
                 or evidence.get("table_text_sha256") != source["table_text_sha256"]
                 or evidence["row_text_sha256"] != source["row_text_sha256"]
@@ -505,7 +506,11 @@ def _at_source(text, span, evidence, source):
                 or cell and ([start, end] != source["cell_char_range"]
                              or evidence["cell_text_sha256"] != source["cell_text_sha256"])):
             return False
-    for kind in ("heading", "unit", "footnote", "adjacent_text"):
+        if value := source.get("value_char_range"):
+            if (not start <= value[0] < value[1] <= end or evidence.get("value_char_range") != value
+                    or evidence.get("value_text_sha256") != source["value_text_sha256"]):
+                return False
+    for kind in ("heading", "unit", "footnote", "adjacent_text", "column_note", "column_note_label"):
         if label := source.get(kind):
             x, y = label["char_range"]
             if evidence:

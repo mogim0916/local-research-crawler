@@ -334,6 +334,14 @@ class TableFocus:
         self.measurement = None
         self.requires_note = False
         self.missing_note = False
+        if location and location.get("lookup_columns"):
+            from ._korean_table_lookup import lookup_measurement
+
+            self.measurement = lookup_measurement(layout, location)
+            self.active = True
+            self.key_header = self.year_header = None
+            self.missing_note = self.measurement is None
+            return
         if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
             from ._korean_table_grounding import bound_record, may_select_record
             from ._korean_table_layout import compact_measurement

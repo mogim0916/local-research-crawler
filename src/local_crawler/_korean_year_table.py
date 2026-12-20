@@ -978,7 +978,12 @@ def year_table_evidence(query: str, body: str, *, tables=None, title="") -> Tabl
         return TableEvidence(conflict=conflict)
     from ._korean_table_grounding import quantity_evidence
 
-    return quantity_evidence(query, body, tables, title)
+    record = quantity_evidence(query, body, tables, title)
+    if has_table and not record.row_key and not record.conflict:
+        from ._korean_table_lookup import table_lookup
+
+        return table_lookup(query, body, tables, record)
+    return record
 
 
 def year_table_conflict(query: str, body: str, *, tables=None) -> str | None:
