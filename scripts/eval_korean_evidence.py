@@ -9,9 +9,12 @@ Decisions API claim-stance readings separately.
 "summary" retains the historical lexical rules on complete reads. "audit"
 reports visible evidence, scope, corrections, direction and stance from the
 same responses. "decision_expected" is a legacy heuristic based on the final
-alignment. For live runs prefer execution.*_requests, measured at transport.
-Estimated cost is a soft limit checked between cases. It can be exceeded by
-one case, and missing or failed requests can leave actual cost unknown.
+alignment. "decision_stages" separates transport attempts, parsed replies,
+valid answers and known token counts. Saved responses cannot attest to the
+wire exchange (execution.api_execution_verified is null). A cost limit is
+checked between cases, so one case can exceed it. Missing usage stops the
+next budgeted case. An interrupted CLI run saves its partial report if an
+output path was supplied and still propagates the interruption.
 """
 from __future__ import annotations
 

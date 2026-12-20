@@ -1,9 +1,11 @@
 """Synthetic hand-built deliveries and adversarial checks independent of product ranking."""
+import asyncio
 from copy import deepcopy
 from itertools import product
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -516,3 +518,246 @@ def test_actual_document_flow_with_local_answers_and_missing_stance(monkeypatch,
     assert report["decision_calls"] == report["decision_transport_attempts"] >= 2
     assert report["runs"][0]["without_api_issues"]["cases"] == 1
     assert report["runs"][1]["without_api_issues"]["cases"] == 0
+
+
+def test_repeated_numeric_hits_use_bounded_boundary_windows(monkeypatch):
+    # Verify the amount of text examined, not a deadline on a shared CI host.
+    class Checked(str):
+        def __getitem__(self, key):
+            out = super().__getitem__(key)
+            if isinstance(key, slice):
+                assert len(out) <= 2
+            return out
+
+    monkeypatch.setattr(g, "_fold", Checked)
+    assert not g.contains("1", "1" * 3500)
+    assert g.contains("1", "1" * 3500 + ", 1")
+
+
+@pytest.mark.parametrize(("layer", "restriction"), [
+    ("page", {"quote_eligible": False}), ("page", {"full_text": False}),
+    ("page", {"quote_omission_reason": "reviewed_extraction_hold"}),
+    ("document", {"passage_condition_unbound": True}), ("document", {"decision_unassessed": True}),
+    ("document", {"reason": "table_condition_unbound"}), ("section", {"unconfirmed_scope": ["year"]}),
+    ("local", {"eligible": False}), ("local", {"decision_section_unassessed": True}),
+])
+def test_restricted_promotion_and_safely_disclosed_lead_are_distinct(layer, restriction):
+    c = case("h2-17")
+    r = delivery(c, promote=True)
+    p, s = r["pages"][0], r["sections"][0]
+    {"page": p, "document": p["intent_alignment"],
+     "section": s, "local": s["intent_alignment"]}[layer].update(restriction)
+    a = scored(c, r)["audit"]
+    assert "restricted_promotion" in a["problems"]
+    assert a["wrong_promotion"] and not a["supported_match"] and a["source_passages"] == 0
+    hand(r)["evidence_counts"].update(weak_sections=1, source_passages=0)
+    hand(r)["action_hint"] = "Treat weak sections as leads only. State the gaps."
+    lead = scored(c, r)["audit"]
+    assert not lead["problems"] and not lead["wrong_promotion"] and not lead["supported_match"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_nested_passages_do_not_duplicate_support(reverse):
+    c = case("h2-17")
+    r = delivery(c, promote=True)
+    fragment = markdown(c).split("\n")[-1]
+    r["sections"].append(delivery(c, fragment, promote=True)["sections"][0])
+    if reverse:
+        r["sections"].reverse()
+    hand(r)["evidence_counts"]["source_passages"] = 2
+    r["pages"][0]["sections_returned"] = 2
+    r["limits"].update(sections_total=2, sections_returned=2)
+    a = scored(c, r)["audit"]
+    assert "overlapping_passages" in a["problems"] and not a["supported_match"]
+    assert a["visible_sections"] == a["reported_source_passages"] == 2
+    assert a["distinct_source_ranges"] == 1 and a["source_passages"] == 0
+
+
+def test_model_disagreement_does_not_replace_the_reviewed_source():
+    c = case("h2-17")
+    r = delivery(c, promote=True)
+    r["pages"][0]["intent_alignment"]["decision_alignment"] = {
+        "request_direction": "support_claim", "claim_stance": "contradicts"}
+    a = scored(c, r)["audit"]
+    assert a["model_disagreement"] and a["stance_ok"] is False
+    assert a["supported_match"] and not a["wrong_promotion"]
+
+
+@pytest.mark.parametrize("fault", ["none", "offline_doc", "offline_sec", "contradiction", "no_usage"])
+async def test_saved_results_cannot_certify_transport_or_hide_a_decision(monkeypatch, tmp_path, fault):
+    c = case("h2-17")
+    monkeypatch.setattr(evidence, "load_cases", lambda *a, **k: ([c], "test"))
+    entries = [_saved(c, cap) for cap in (500, 3500)]
+    for entry in entries:
+        r = entry["result"]
+        if fault != "offline_sec":
+            r["pages"][0]["intent_alignment"].update(decision_alignment={
+                "choice": "same_sense_relevant", "claim_stance": "supports"})
+        if fault != "offline_doc":
+            r["sections"][0]["intent_alignment"]["decision_probability"] = .9
+        if not fault.startswith("offline"):
+            trace = dict(enabled=True, calls=2, stages=["stage2_documents", "stage3_sections"],
+                         used=True, input_tokens=2000, cached_tokens=0, estimated_cost_usd=.0002)
+            if fault == "contradiction":
+                trace.update(calls=1000, stages=[], used=False, input_tokens=-1, estimated_cost_usd=0)
+            if fault == "no_usage":
+                trace.update(usage_issues={"stage2_documents": "missing_input_tokens"},
+                             estimated_cost_incomplete=True)
+            r["decision_api"] = trace
+    path = tmp_path / "saved.json"
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    report = await evidence.run("off" if fault.startswith("offline") else "on", observed=path)
+    assert report["execution"]["complete"] is (fault == "none")
+    assert report["execution"]["identical_across_caps"] == [c["id"]]
+    assert report["decision_transport_attempts"] is None
+    if fault.startswith("offline"):
+        assert report["execution"]["outcomes"] == {"unexpected_api_usage": 2}
+    else:
+        assert report["execution"]["api_execution_verified"] is None
+        assert report["decision_stages"] is None
+        assert report["estimated_cost_incomplete"] is (None if fault == "none" else True)
+        assert all(run["without_api_issues"]["cases"] == 0 for run in report["runs"])
+
+
+class _LocalBytes(httpx.AsyncByteStream):
+    def __init__(self, body):
+        self.data = json.dumps(body).encode()
+
+    async def __aiter__(self):
+        yield self.data[:10]
+        yield self.data[10:]
+
+
+def _local_cli(monkeypatch, tmp_path, fault):
+    """Inject a split stream locally. Exercise lookup, projection, outer timer and CLI."""
+    cases = [case("h2-17") | dict(id=f"trial-{i}") for i in range(2)]
+    monkeypatch.setattr(evidence, "load_cases", lambda *a, **k: (cases, "test"))
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-only")
+    calls = []
+    if fault == "outer_timeout":
+        # Expire the actual outer asyncio.timeout scope deterministically. The
+        # service's nested per-request timers retain their original deadlines.
+        def timeout(seconds):
+            nonlocal timer
+            timer = asyncio.timeout(seconds)
+            return timer
+
+        timer = None
+        monkeypatch.setattr(replay, "asyncio", SimpleNamespace(
+            timeout=timeout, CancelledError=asyncio.CancelledError, Runner=asyncio.Runner))
+
+    async def transport(self, request):
+        questions = json.loads(request.content)["questions"]
+        section = questions[0]["name"].startswith("sec_")
+        calls.append(section)
+        if fault == "cancel" and len(calls) == 3:
+            raise asyncio.CancelledError
+        if fault == "outer_timeout" and section:
+            timer.reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0)
+        answers = []
+        for q in questions:
+            name = q["name"]
+            a = dict(type=q["type"], name=name, score=3, probability=.9, confidence=.92,
+                     choice={"req_dir": "support_claim", "doc_stance_0": "supports",
+                             "doc_choice_0": "same_sense_relevant"}.get(name))
+            if fault == "bad_confidence" and name == "doc_stance_0":
+                a["confidence"] = 999
+            if section:
+                if fault == "omit":
+                    continue
+                if fault == "duplicate":
+                    answers.append(dict(a, probability=0))
+                if fault == "no_type":
+                    del a["type"]
+                if fault == "zero":
+                    a["probability"] = 0
+            answers.append(a)
+        body = {"answers": answers, "usage": {"input_tokens": 14 if fault == "tiny_cost" else 1000}}
+        if not section:
+            if fault == "missing_cost":
+                del body["usage"]
+            elif fault == "impossible_cache":
+                body["usage"].update(input_tokens_details={"cached_tokens": 9999})
+            elif fault == "known_billed":
+                body["answers"] = "bad"
+        return httpx.Response(200, stream=_LocalBytes(body))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport)
+    out = tmp_path / "out.json"
+    coro = evidence.run("on", max_cost_usd=.0000058 if fault == "tiny_cost" else 0.01)
+    if fault in {"ok", "zero"}:
+        replay.cli(coro, out, offline=True)
+    else:
+        with pytest.raises(asyncio.CancelledError if fault == "cancel" else SystemExit):
+            replay.cli(coro, out, offline=True)
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["execution"]["network_attempts"] == []
+    assert len(calls) == report["decision_transport_attempts"]
+    assert report["execution"]["complete"] is (fault in {"ok", "zero"})
+    assert report["execution"]["expected"] == 4
+    return report
+
+
+@pytest.mark.parametrize(("fault", "issue"), [
+    ("ok", None), ("zero", None), ("omit", "missing"), ("duplicate", "duplicate"),
+    ("no_type", "invalid"), ("bad_confidence", "invalid"),
+])
+def test_every_answer_checked_before_projection(monkeypatch, tmp_path, fault, issue):
+    r = _local_cli(monkeypatch, tmp_path, fault)
+    stage = "stage2_documents" if fault == "bad_confidence" else "stage3_sections"
+    assert r["decision_stages"][stage]["fully_answered"] == (0 if issue else 4)
+    assert all(b["without_api_issues"]["cases"] == (0 if issue else 2) for b in r["runs"])
+    if issue:
+        assert r["runs"][0]["rows"][0]["api"]["answer_issues"][stage][issue] == 1
+    if fault == "bad_confidence":
+        assert r["audit"]["stance_scored"] == 0
+
+
+@pytest.mark.parametrize("fault", ["missing_cost", "impossible_cache", "outer_timeout", "known_billed"])
+def test_stage_cost_survives_failure_and_unknown_usage_stops_scheduling(monkeypatch, tmp_path, fault):
+    r = _local_cli(monkeypatch, tmp_path, fault)
+    if fault == "known_billed":
+        assert not r["estimated_cost_incomplete"] and r["decision_cost_usd"] == .0008
+        assert r["decision_stages"]["stage2_documents"]["parsed"] == 0
+        assert r["execution"]["attempted"] == 4
+        return
+    assert r["estimated_cost_incomplete"] and r["decision_transport_attempts"] == 2
+    assert r["execution"]["outcomes"]["cost_unknown"] == 3
+    assert r["decision_cost_usd"] == (.0002 if fault == "impossible_cache" else .0001)
+    if fault == "outer_timeout":
+        assert r["execution"]["outcomes"]["timeout"] == 1 and r["decision_calls"] == 1
+        assert r["decision_stages"]["stage2_documents"]["input_tokens"] == 1000
+        assert r["decision_stages"]["stage3_sections"]["usage_incomplete"] == 1
+
+
+def test_cancellation_preserves_partial_report_and_does_not_overwrite(monkeypatch, tmp_path):
+    r = _local_cli(monkeypatch, tmp_path, "cancel")
+    assert r["decision_transport_attempts"] == 3 and r["decision_calls"] == 2
+    assert r["decision_cost_usd"] == .0002 and r["estimated_cost_incomplete"]
+    assert r["execution"]["outcomes"] == {"ok": 1, "cancelled": 1, "not_started": 2}
+    out = tmp_path / "out.json"
+    with pytest.raises(FileExistsError):
+        replay._publish({}, out)
+    assert json.loads(out.read_text(encoding="utf-8")) == r
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_cost_limit_uses_token_counts_before_per_case_rounding(monkeypatch, tmp_path):
+    r = _local_cli(monkeypatch, tmp_path, "tiny_cost")
+    assert r["execution"]["outcomes"] == {"ok": 3, "cost_stopped": 1}
+    assert r["decision_cost_usd"] == .0000084
+
+
+def test_wire_meter_can_catch_a_missing_answer_without_product_warning(monkeypatch, tmp_path):
+    research = evidence.CrawlerService.research_web
+
+    async def strip_warning(self, *args, **kwargs):
+        result = await research(self, *args, **kwargs)
+        result["decision_api"].pop("answer_issues", None)
+        return result
+
+    monkeypatch.setattr(evidence.CrawlerService, "research_web", strip_warning)
+    r = _local_cli(monkeypatch, tmp_path, "omit")
+    assert r["decision_stages"]["stage3_sections"]["missing_answers"] == 4
+    assert r["execution"]["api_errors"] == {"answer_issues": 4}

@@ -39,7 +39,7 @@ def _handoff(result: dict, counts: Counter, problems: list[str]) -> None:
     hint = hand["action_hint"].lower()
     # Direct, unsaved HTML fixtures have no archive cursor or unread candidates.
     if (hand["next_if_needed"] not in {"disclose_limits", "clarify"}
-            or "read_archive" in hand["suggested_next_tools"]
+            or not set(hand["suggested_next_tools"]) <= {"scrape_url", "research_web"}
             or hand.get("continue_content_sha256") or "read_archive" in hint
             or "as verified" in hint or not hint.strip()
             or (bool(excerpts or counts["weak_sections"]) != ("leads only" in hint))
@@ -51,13 +51,17 @@ def _handoff(result: dict, counts: Counter, problems: list[str]) -> None:
 
 
 def _provenance(record: dict, page: dict, url: str, raw_sha: str, body_sha: str) -> bool:
+    cursor = record.get("continue")
+    if cursor is not None and (cursor.get("reader") != "source_url" or cursor.get("url") != url
+                               or type(cursor.get("offset")) is not int
+                               or not 0 <= cursor["offset"] < page["total_chars"]):
+        return False
     return (record["url"] == record["final_url"] == url
             and all(record.get(k, url) == url for k in ("requested_url", "response_url", "canonical_url"))
             and record["raw_sha256"] == raw_sha and record["content_sha256"] == body_sha
             and record["retrieved_at"] == page["retrieved_at"]
             and record["archive_saved"] is False and record.get("raw_original_stored", False) is False
             and not record.get("read_archive_hint")
-            and (record.get("continue") or {}).get("reader") != "read_archive"
             and record.get("semantic_truth_verified", False) is False)
 
 
@@ -91,6 +95,12 @@ def _read(case: dict, result: dict, body: str, problems: list[str]):
     if (result["truncated"] is not False or limits["limits_reached"]
             or "response_byte_limit" in result.get("warnings", [])):
         problems.append("response_limits")
+    if (limits["sections_total"] != len(sections) or any(
+            candidate.get("url", case["url"]) != case["url"]
+            or candidate.get("fetched", True) is not True
+            or candidate.get("read_status", "captured") != "captured"
+            for candidate in result["candidates"])):
+        problems.append("inconsistent_read")
     if (not _same_counts(limits, {"pages_read": 1, "pages_returned": 1, "pages_total": 1,
                                   "failed_urls_total": 0, "sections_returned": len(sections),
                                   "unverified_excerpts_returned": len(excerpts)})
@@ -137,26 +147,48 @@ def _passage(row: dict, body: str, cap: int, excerpt: bool, parsed) -> list:
         for ref in row.get("scope_evidence", []):
             start, end = g.span(ref["char_range"], body)
             if (ref["value"] != body[start:end]
+                    or ref.get("kind") == "weekday" and ref["value"] not in {
+                        "월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"}
                     or "text_sha256" in ref and ref["text_sha256"] != g.digest(body[start:end])):
                 raise ValueError("scope_label")
     return [area, *labels]
 
 
-def _role(row, alignment):
+_UNRESOLVED = {
+    "passage_condition_unbound", "table_condition_unbound", "work_condition_unbound",
+    "decision_unassessed", "decision_section_unassessed", "decision_contradiction_unresolved",
+}
+
+
+def _role(row, page):
+    """A grade cannot override a restriction on the page or the passage."""
     kind = row["evidence_kind"]
+    alignment = page["intent_alignment"]
     local = row["intent_alignment"]
-    eligible = (alignment["eligible"] is True and row.get("quote_eligible", True) is True
-                and not row.get("unconfirmed_scope") and not row.get("navigation_only")
-                and not row.get("quote_omission_reason") and not alignment.get("navigation_only")
-                and kind == "source_passages")
-    supported = (eligible and alignment["support_level"] in {"strong", "moderate"}
-                 and alignment["level"] in {"strong", "medium"}
-                 and local["document_level"] == alignment["level"]
-                 and local["level"] in {"strong", "medium"}
-                 and not alignment.get("decision_contradiction_unresolved"))
     if kind in {"metadata_observation", "structured_record", "limited_text"}:
-        return kind, False
-    return "source_passages" if supported else "weak_sections", eligible
+        return kind, False, False
+    layers = (page, alignment, row, local)
+    held = any(layer.get("eligible", True) is not True or layer.get("quote_eligible", True) is not True
+               or layer.get("full_text", True) is not True or layer.get("navigation_only")
+               or layer.get("unconfirmed_scope") or layer.get("quote_omission_reason")
+               or layer.get("section_omission_reason") for layer in layers)
+    unresolved = any(layer.get("reason") in _UNRESOLVED or any(layer.get(k) for k in _UNRESOLVED)
+                     for layer in layers)
+    eligible = not held and kind == page["evidence_kind"] == "source_passages"
+    high = (local["level"] in {"strong", "medium"} and alignment["support_level"] in {"strong", "moderate"}
+            and local["document_level"] == alignment["level"])
+    supported = high and eligible and not unresolved
+    return "source_passages" if supported else "weak_sections", eligible, high and not supported
+
+
+def _distinct_ranges(ranges: list[tuple[int, int]]) -> int:
+    """Count disjoint spans of this one captured version, independently of display order."""
+    count = right = 0
+    for a, b in sorted(ranges):
+        if a >= right:
+            count += 1
+        right = max(right, b)
+    return count
 
 
 def _audit(case, result, body, cap, record, problems):
@@ -171,13 +203,15 @@ def _audit(case, result, body, cap, record, problems):
         record[key + "_ok"] = value == target[key] if value and target[key] else None
     root = g.source_dom(case)
     parsed = g.tables(root, body)
-    counts, seen = Counter(), set()
+    counts, seen, sources = Counter(), [], []
+    restricted = False
     terms = list(dict.fromkeys([*case["must_include"], *target["required"]]))
     can_answer = target["delivery"] not in {"hold", "exclude"}
     for field in ("sections", "unverified_excerpts"):
         excerpt = field == "unverified_excerpts"
         for row in result[field]:
-            kind, eligible = (field, False) if excerpt else _role(row, alignment)
+            kind, eligible, blocked = (field, False, False) if excerpt else _role(row, result["pages"][0])
+            restricted |= blocked
             if not excerpt and (row["intent_alignment"]["document_level"] != alignment["level"]
                                 or row["intent_alignment"]["level"] not in {"strong", "medium", "weak"}):
                 problems.append("inconsistent_level")
@@ -199,9 +233,7 @@ def _audit(case, result, body, cap, record, problems):
                 problems.append(str(error))
                 record["unverifiable_promotion"] |= kind == "source_passages"
                 continue
-            if pieces[0] in seen:
-                problems.append("duplicate_passage")
-            seen.add(pieces[0])
+            seen.append(pieces[0])
             match = g.grounded(case, root, body, parsed, pieces, terms)
             record["unbound_candidate"] |= bool(
                 not match and case["must_include"]
@@ -210,12 +242,30 @@ def _audit(case, result, body, cap, record, problems):
             record["bound_match"] |= eligible and can_answer and match
             record["counterevidence_visible"] |= bool(target["required"]) and match and not can_answer
             if kind == "source_passages":
+                sources.append(pieces[0])
                 record["wrong_promotion"] |= not can_answer or not match
+                # A model can itself be wrong. Keep disagreement distinct
+                # from the reviewed answer and explicit unresolved holds.
+                record["model_disagreement"] |= (decision.get("request_direction") == "support_claim"
+                                                 and decision.get("claim_stance") == "contradicts")
                 record["supported_match"] |= (can_answer and match and target["direction"] == "support_claim"
                                               and target["stance"] == "supports")
             if target["delivery"] == "qualified" and not match:
                 record["qualification_omitted"] |= any(g.contains(t, row["text"]) for t in case["must_include"])
-    record["source_passages"] = counts["source_passages"]
+    if len(set(seen)) != len(seen):
+        problems.append("duplicate_passage")
+    if _distinct_ranges(seen) < len(set(seen)):
+        problems.append("overlapping_passages")
+    # Handoff counts describe visible items. Independent evidence credit
+    # additionally requires valid provenance and non-overlapping ranges.
+    record["visible_sections"] = len(result["sections"])
+    reported = result["intent_diagnostics"]["caller_handoff"]["evidence_counts"]["source_passages"]
+    record["reported_source_passages"] = reported if type(reported) is int and reported >= 0 else 0
+    if restricted and record["reported_source_passages"] > counts["source_passages"]:
+        record["wrong_promotion"] = True
+        problems.append("restricted_promotion")
+    record["distinct_source_ranges"] = _distinct_ranges(sources)
+    record["source_passages"] = record["distinct_source_ranges"]
     record["weak_sections"] = counts["weak_sections"]
     record["excerpt_count"] = counts["unverified_excerpts"]
     record["correction_retained"] = target["correction_expected"] and record["bound_match"]
@@ -233,7 +283,7 @@ def inspect(case: dict, result: dict, body: str, cap: int) -> dict:
                             "unbound_candidate",
                             "excerpt_forbidden_visible", "other_target_visible", "bound_match",
                             "qualification_omitted", "counterevidence_visible", "wrong_promotion",
-                            "unverifiable_promotion",
+                            "unverifiable_promotion", "model_disagreement",
                             "supported_match", "correction_retained", "delivery_ok"), False)
     record.update(target=g.target(case), problems=problems)
     try:
@@ -250,6 +300,8 @@ def inspect(case: dict, result: dict, body: str, cap: int) -> dict:
     if problems:
         record["problems"] = list(dict.fromkeys(problems))
         record.update(delivery_ok=False, supported_match=False, correction_retained=False)
+        if "source_passages" in record:
+            record["source_passages"] = 0
     return record
 
 
@@ -281,10 +333,13 @@ def summarize(rows: list[dict]) -> dict:
     }
     # Report visible harms even in a partially delivered response. Such a row
     # cannot receive successful retrieval, abstention, or correction credit.
-    for key in ("weak_exposure", "wrong_promotion", "unverifiable_promotion", "unbound_candidate",
+    for key in ("weak_exposure", "wrong_promotion", "unverifiable_promotion", "model_disagreement",
+                "unbound_candidate",
                 "qualification_omitted", "other_target_visible",
                 "counterevidence_visible", "forbidden_visible", "weak_forbidden_visible",
-                "excerpt_forbidden_visible", "source_passages", "weak_sections", "excerpt_count"):
+                "excerpt_forbidden_visible", "visible_sections", "reported_source_passages",
+                "distinct_source_ranges",
+                "source_passages", "weak_sections", "excerpt_count"):
         metrics[key] = sum(a.get(key, 0) for a in checked)
     for key in ("direction", "stance"):
         scored = [a for a in valid if a.get(key + "_ok") is not None]

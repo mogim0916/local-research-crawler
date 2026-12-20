@@ -78,17 +78,19 @@ def contains(term: str, text: str) -> bool:
     word, source = _fold(term), _fold(text)
     if not word:
         return False
+    with_unit = re.fullmatch(r"[\d,.]+(?:[가-힣a-zA-Z]+|%)", word)
     for match in re.finditer(re.escape(word), source):
-        before, after = source[:match.start()], source[match.end():]
+        # Every boundary rule needs at most two characters on either side.
+        # Repeated hits inside one long number must not rescan the whole prefix.
+        start, end = match.span()
+        before, after = source[max(0, start - 2):start], source[end:end + 2]
         if word[0].isdigit() and re.search(r"[\d+±−～~∼–—-]$|\d[.,:/]$|^\.$", before):
             continue
         if word[-1].isdigit() and re.match(r"\d|[.,:/]\d|[～~∼–—-]\d", after):
             continue
         if word.startswith("가능") and before.endswith("불"):
             continue
-        if re.fullmatch(r"[\d,.]+(?:[가-힣a-zA-Z]+|%)", word) and re.match(
-            r"(?:입(?!니)|짜리|[a-zA-Z])", after
-        ):
+        if with_unit and re.match(r"(?:입(?!니)|짜리|[a-zA-Z])", after):
             continue
         return True
     return False
