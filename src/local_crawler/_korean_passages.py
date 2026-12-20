@@ -20,7 +20,8 @@ from ._korean_activity import (
 from ._korean_claim import (
     EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_CLAUSE_COND,
     _ELIG_NEG_BODY_PAT, _ELIG_POS_BODY_PAT, _ELIG_SOURCE_LEAD, _ELIG_VENUE, _REPORT,
-    _eligibility_polarity, _separate_eligibility, event_quote_claim,
+    _TICKET_LEAD, _eligibility_polarity, _separate_eligibility, event_quote_claim, ticket_request,
+    ticket_rule,
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
@@ -429,6 +430,55 @@ def _eligibility(query, rows, expired):
         return _one(rows, direct)
 
 
+def _ticket_condition(query, body, scan, expired):
+    """Match one conditional permission, even beside unrelated lists and tables."""
+    direction = _only_request(query)
+    wanted = ticket_request(query, direction)
+    if not wanted or re.search(r"(?<!\\)</?[A-Za-z]|<!--(?![^\n]{0,256}-->)|^ {0,3}>", body, re.M):
+        return None
+    (subject, action, free), allowed = wanted
+    expected = not allowed if direction == "refute" else allowed
+    _, lead, local = subject.partition("에서 ")
+    local = _TICKET_LEAD.sub("", local)
+    rows = scan.sentences(body, expired)
+    selected = None
+    for idx, row in _checked(rows, expired):
+        if action not in row.text or not (rule := ticket_rule(row.text)):
+            continue
+        (topic, operation, waived), permitted = rule
+        if (action, free) != (operation, waived):
+            continue
+        # A title followed by 에서 may appear only in the request. The
+        # opposite local rule can be kept as a lead, but cannot verify it.
+        exact = subject == topic
+        if not exact and not (lead and local == topic):
+            continue
+        before = rows[idx - 1].text if idx else ""
+        context = row.heading + "\n" + before
+        after = rows[idx + 1].text.lstrip("※·•- ") if idx + 1 < len(rows) else ""
+        if (selected or row.protected or _MARKUP.search(row.text)
+                or re.search(r"(?: {4}|\t {0,3})$", body[max(0, row.start - 4):row.start])
+                or _EARLIER.search(context) or re.search(r"^(?:예전|예외|예시|앞선 |이전 )", context, re.M)
+                or _FOLLOWUP.search(after) or _REVISION.search(after)):
+            return None
+        start = row.start
+        if (not exact and row.text.lstrip("※ ").startswith("단,") and action in before
+                and re.sub(r" (?:이전|이후|전|후)$", "", topic) in before
+                and not rows[idx - 1].protected and not _MARKUP.search(before)):
+            start = rows[idx - 1].start
+        if permitted != expected:
+            selected = Passage(start, row.end, unbound=True, withhold=exact, ranked=True, scoped=True)
+        elif direction and _UNSET.search(row.text):
+            # '확정 전' may identify a stage. Keep the actual rule for
+            # checking without treating uncertain information as verified.
+            selected = Passage(start, row.end, unbound=True, ranked=True, scoped=True)
+        elif direction == "refute" and exact:
+            selected = Passage(start, row.end, ranked=True, scoped=True)
+        else:
+            return None
+    return selected
+
+
 def _rain(query, body, rows, fits, expired):
     source, request = _request_source(query, normalize("NFC", body))
     claim = event_quote_claim(request)
@@ -451,6 +501,11 @@ def _rain(query, body, rows, fits, expired):
 def _literal_passage(plan, body, alignment, maximum, scan, expired):
     """Use only a unique, complete notice. Work checks require the document result."""
     query = _norm(plan.raw_query)
+    if not plan.navigation_requested and re.search(r"환불|취소|입장", query):
+        if "ticket" not in scan.notices:
+            scan.notices["ticket"] = _ticket_condition(query, body, scan, expired)
+        if scan.notices["ticket"]:
+            return scan.notices["ticket"]
     fee = _FEE_QUESTION.search(query)
     work = _WORK_MARK.search(query)
     if work:

@@ -142,6 +142,54 @@ def event_quote_claim(query):
     return SOURCE_LEAD.sub("", report[1])
 
 
+# A fee modifier belongs to the operation that follows it. Neither a missing
+# fee nor the word 취소 on its own supplies the polarity of that operation.
+_TICKET_RULE = re.compile(
+    r"(?<!\w)(환불|취소|입장)(?:[이가은는]? *(불가능|불가|가능)(?:합니다|하다|해요|입니다|이다)?"
+    r"|[이가은는]? *안 *(?:됩니다|된다|돼요)"
+    r"|[을를]? *할 *수 *(있|없)(?:습니다|다|어요))$"
+)
+_ADVICE = re.compile(r"하오니 (?:[가-힣]{1,12}에 )?(?:주의|유의|참고)(?:해|하여) *주(?:시기 바랍니다|세요)$")
+_TICKET_LEAD = re.compile(r"^(?:[※·•-] *)?(?:단[,，] *)?")
+_FREE_ACTION = re.compile(r" (?:(?:(환불|취소) *)?수수료 *없이(?: 무료)?|무료)(?:로)?$")
+_TICKET_WHEN = re.compile(r" (이전|이후|전날|당일|전|후|뒤|시|경우|상태)(?:에서는?|에는?|[은는])?$")
+_DAMAGE = r"(?:분실|도난|파손|훼손)"
+_EITHER_DAMAGE = re.compile(rf"({_DAMAGE}) 또는 (?={_DAMAGE} (?:시|경우))")
+
+
+def ticket_rule(text):
+    """Read a complete local condition, operation, fee qualification and permission."""
+    if len(text) > 300 or not (rule := _TICKET_RULE.search(_ADVICE.sub("", text))):
+        return None
+    action, verdict, modal = rule.groups()
+    prefix = _TICKET_LEAD.sub("", text[:rule.start()].strip())
+    if action == "입장":
+        # In a shared predicate 재발급 및 입장 must not become 재입장.
+        prefix = re.sub(r" 재발[권급] *(?:및|과|[·,])$", "", prefix)
+        if not re.search(_DAMAGE, prefix):
+            return None
+    free = _FREE_ACTION.search(prefix)
+    if free:
+        if free[1] and free[1] != action:
+            return None
+        prefix = prefix[:free.start()]
+    when = _TICKET_WHEN.search(prefix)
+    if not when or when.start() < 2:
+        return None
+    condition = prefix[:when.end(1)]
+    return (condition, action, bool(free)), verdict == "가능" or modal == "있"
+
+
+def ticket_request(query, direction):
+    if not (report := _REPORT.fullmatch(query)):
+        return None
+    # A pair of triggering conditions can be part of one literal claim.
+    # Do not relax the general open-question guard for other alternatives.
+    if not direction and not event_quote_claim(_EITHER_DAMAGE.sub(r"\1 ", query)):
+        return None
+    return ticket_rule(report[1])
+
+
 _ELIG_ACTION = r"(?:참여|참가|입장|이용|관람|신청|출입)"
 _ELIG_POS_PAT = rf"{_ELIG_ACTION}(?:할 *수 *있다|[이가]? *(?:가능(?:하다)?|된다))"
 _ELIG_NEG_PAT = rf"{_ELIG_ACTION}(?:할 *수 *없다|[이가]? *(?:(?:불가능|불가)(?:하다)?|안 *된다)|하지 *못한다)"
