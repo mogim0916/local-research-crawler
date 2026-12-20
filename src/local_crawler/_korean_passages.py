@@ -7,6 +7,7 @@ The existing document and section checks still decide eligibility.
 
 import re
 from decimal import Decimal
+from itertools import pairwise
 from typing import NamedTuple
 from unicodedata import normalize
 
@@ -16,7 +17,7 @@ from ._korean_activity import (
     _local_source, _minutes, _notices, _rain_notice, _request_source, _separate_deadline, _time_field,
 )
 from ._korean_claim import (
-    EVENT_CHECK, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_SOURCE_LEAD, _ELIG_VENUE,
+    EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_SOURCE_LEAD, _ELIG_VENUE,
     _REPORT, _eligibility_polarity, _separate_eligibility, event_quote_claim,
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
@@ -52,6 +53,7 @@ _OPEN_DEADLINE = re.compile(
 _FOLLOWUP = re.compile(
     r"^(?:단[ ,，]|다만|예외|참고|주의|유의|하지만|그러나|※|정정|수정|변경|이[는 ]|위 |앞서 |해당 |"
     r"기존 |이전 |종전 |실제로? |잘못|바로잡|정확히|보호자|부모|선착순|사전 [등예]|"
+    r"(?:당초|현재|지금은) (?:주제|장소)|"
     r"(?:매주 )?(?:[월화수목금토일]요일|주말|평일|공휴일)(?:에만|에는|만) )"
     r"|에 한해|경우에는|정정합|연장합|철회합|무효입|사실과 다릅"
 )
@@ -438,6 +440,12 @@ _CHANGE = re.compile(r"아니라|아닌 |아니며|바로잡|정정|수정|철�
 _EXCEPTION = re.compile(
     r"^(?:단[,， ]|다만|그러나|하지만|※|예외|정정[:：]|"
     r"(?:이|위|기존|해당|종전|앞선) (?:공지|안내|내용|발표|일정|시간표|설명|기록))"
+)
+_FIELD_LIST = re.compile(
+    r"[ \t]*\r?\n\r?\n(?:- \*\*[^*\r\n]+\*\* [^\r\n]+\r?\n){2,}(?=\r?\n)"
+)
+_FIELD_REQUEST = re.compile(
+    r"[은는이가을를]?(?:[?？]$| (?:어디|언제|누구|어느|무엇|뭐|얼마|몇 |알려|보여|찾아|궁금))"
 )
 _WITHDRAWN = re.compile(
     r"(?:이|위|기존|해당|종전|앞선) (?:공지|안내|내용|발표|일정|시간표|설명|기록)[은는이가을를] "
@@ -833,6 +841,77 @@ def _work_limit(wanted, row, body):
                        title=(left.start(), right.end()), local_match="record_limit")
 
 
+def _record_lookup(wanted, body, rows, answer):
+    """Let the record reader keep the full named field ahead of a less specific lead."""
+    if wanted.direction or "- **" not in body or _CHANGE.search(wanted.text) or _CHANGE.search(answer.text):
+        return False
+    # An independent denial still answers the question. A qualification
+    # about only some objects must not displace the named field on its own.
+    lead = STATEMENTS.split(answer.text, maxsplit=1)[0]
+    if NEGATED.search(lead) or _UNSET.search(lead):
+        return False
+    for row in rows:
+        title = re.fullmatch(r"\*\*([가-힣]+(?: [가-힣]+)+)\*\*", row.text)
+        if not title or title[1] not in wanted.text:
+            continue
+        subject = re.match(rf"(?:(?:기록|목록|자료)에서 )?(?:(?:이|그|해당) )?{re.escape(title[1])}의? ",
+                           wanted.text)
+        if not subject or not (fields := _FIELD_LIST.match(body, row.end)):
+            continue
+        request = wanted.text[subject.end():]
+        for label in re.findall(r"(?m)^- \*\*([^*]+)\*\* ", fields[0]):
+            key = _norm(label)
+            if request.startswith(key) and key not in answer.text and _FIELD_REQUEST.match(request, len(key)):
+                return True
+    return False
+
+
+def _labelled_notice(query, body, rows, candidates, maximum):
+    """Keep parallel weekday labels only for a uniquely stated quotation target."""
+    if "요일" not in query or not (claim := event_quote_claim(query)):
+        return None
+    requested = _notices(claim, request=True)
+    if len(requested) != 1:
+        return None
+    target, = requested
+    if not target.day or target.field not in {"주제", "개최 장소", "집결 장소"}:
+        return None
+    answer = None
+    days = set()
+    labels = []
+    for hit in candidates:
+        row = rows[hit.position]
+        notices = _notices(row.text)
+        if (len(notices) != 1 or _UNSET.search(row.text) or _CHANGE.search(row.text)
+                or re.search(r"(?:준비|조율|선정|섭외) 중", row.text)):
+            return None
+        item, = notices
+        if item.event != target.event or item.field != target.field or item.group != target.group:
+            continue
+        # A repeated day may indicate a revision. Do not choose one of
+        # two values for the same slot on its wording alone.
+        if not item.day or item.day in days:
+            return None
+        days.add(item.day)
+        labels.append(row)
+        if item == target and not hit.mismatch:
+            answer = hit.position
+    if answer is None:
+        return None
+    row = rows[answer]
+    context = _one(rows, [answer])
+    if context.start < row.start or context.end > row.end:
+        # _prose_rows can skip markup. Do not reach through a heading or
+        # code example to attach an apparent correction from elsewhere.
+        if (not re.search(r"[\r\n#\x60]|~~", body[context.start:context.end])
+                and not _WEEKDAY.search(_norm(body[row.end:context.end]))):
+            return context._replace(ranked=True)
+    if (len(labels) == len(candidates) and labels[-1].end - labels[0].start <= maximum
+            and all(not body[a.end:b.start].strip(" \t") for a, b in pairwise(labels))):
+        return Passage(labels[0].start, labels[-1].end, ranked=True)
+    return Passage(row.start, row.end, ranked=True)
+
+
 def _contrast(plan, body, maximum):
     """Rank co-occurring subject and field ahead of an identical proposed answer."""
     wanted = _reading(plan)
@@ -848,10 +927,15 @@ def _contrast(plan, body, maximum):
         top = max(candidates)
         row = rows[top.position]
         return Passage(row.start, row.end, unbound=True, withhold=bool(wanted.direction) or top.malformed)
+    if len(candidates) > 1 and wanted.direction != "refute":
+        if notice := _labelled_notice(_norm(plan.raw_query), body, rows, candidates, maximum):
+            return notice
     top = possible[0]
     if len(possible) > 1 and top.score - possible[1].score < 2:
         return None
     row = rows[top.position]
+    if _record_lookup(wanted, body, rows, row):
+        return None
     if len(possible) == 1 and (limit := _work_limit(wanted, row, body)):
         return limit
     if (wanted.direction and len(possible) == 1 and row.end - row.start <= 2000
