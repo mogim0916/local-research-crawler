@@ -54,7 +54,10 @@ from ._korean_programs import has_program_notice, program_entry, program_request
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
 from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
-from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
+from ._section_notes import (
+    ambiguous_table_context, bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table,
+    table_note, table_unit_span,
+)
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
 from ._table_focus import (
     TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement, table_context_text,
@@ -86,10 +89,6 @@ _TABLE_LABEL = re.compile(
     r"\s*>[^<>]*</\1>", re.I,
 )
 _TABLE_HEADER_ROW = re.compile(r"<tr\s*>\s*(?:" + _TABLE_LABEL.pattern + r"\s*)+</tr>", re.I)
-_TABLE_UNIT_LINE = re.compile(
-    r"^ {0,3}(\(?(?:단위|units?)[ \t]*[:：][ \t]*[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}\)?)"
-    r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
-)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _NUMERIC_MILLION_RE = re.compile(r"(?i)\b1\s+million\b")
 _NUMERIC_1M_RE = re.compile(r"(?i)\b1m\b")
@@ -1044,8 +1043,27 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
                                  4 * link_support + .5 * min(track_support, 8))
 
 
+def _column_ranges(markdown, columns, limit):
+    """Read contiguous header fragments without crossing the omitted reference column."""
+    result = []
+    previous = None
+    for slot in columns:
+        cell = slot.cell
+        start, end = cell.span
+        pipe = cell.span == cell.plain_span
+        if not pipe and (end - start > limit or not _TABLE_LABEL.fullmatch(markdown[start:end])):
+            start, end = cell.quote_span
+        if (previous and previous.right == slot.left
+                and re.fullmatch(r"[ \t]*\|[ \t]*" if pipe else r"\s*", markdown[result[-1][1]:start])):
+            result[-1] = result[-1][0], end
+        else:
+            result.append((start, end))
+        previous = slot
+    return result
+
+
 def _table_context(table, row, span, owners, headers, keys, markdown, heading, maximum,
-                   note=None, scope=None, unit=None, unit_line=None):
+                   note=None, scope=None, unit=None, unit_line=None, columns=()):
     """Keep explanatory labels separately readable at their original coordinates."""
     cell_excerpt = span != row.span
     references = {}
@@ -1065,7 +1083,17 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
         references[ref] = kind
 
     attached = {slot.cell.span for slot in headers}
+    fragments = _column_ranges(markdown, columns, limit)
+    header_source = {}
+    if fragments:
+        header = columns[0].row.span
+        header_source = {"row_char_range": list(header), "row_text_sha256": _sha(markdown[slice(*header)])}
+    for ref in fragments:
+        references[ref] = "header_row"
+        readable.add(ref)
     for slot in headers:
+        if slot in columns:
+            continue
         if slot.row.span == row.span and not cell_excerpt:
             continue
         if slot.row.span in references:
@@ -1116,6 +1144,7 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
     evidence = {"table_char_range": list(table.span),
                 "row_text_sha256": _sha(markdown[slice(*row.span)]),
                 "context": [{"kind": kind, "char_range": list(ref), "text_sha256": _sha(markdown[slice(*ref)]),
+                             **(header_source if ref in fragments else {}),
                              **({"text": markdown[slice(*ref)]} if kind == "footnote" or ref in readable else {})}
                             for ref, kind in sorted(references.items())]}
     if cell_excerpt:
@@ -1283,6 +1312,7 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
                    roles=None):
     """Score local visible rows while retaining separate original coordinates."""
+    from ._korean_table_grounding import asks_for_annual_record
     from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
     from ._table_source import source_tables
     from .query_intent import (
@@ -1329,7 +1359,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         oversized = next(((left, right) for left, right, kind in _protected_blocks(markdown)[0]
                           if kind == "table" and right - left > maximum), None)
         return ((), {oversized}, (oversized[0], "oversized_protected_block")) if oversized else ((), (), None)
-    notes = {table.span: note for table in tables if (note := table_note(markdown, table))}
+    annual = asks_for_annual_record(plan.raw_query)
+    notes = {table.span: note for table in tables
+             if (note := table_note(markdown, table, reserve_marked=annual))}
     managed = {table.span for table in tables if (table.span[1] - table.span[0] > maximum
                            or table.withheld or requested or plan.must_include or table.span in notes
                            or needs_binding(table, terms, plan))}
@@ -1361,10 +1393,12 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             continue
         section, inherited = parent
         heading = _table_heading(markdown, section, ranges)
-        line = _TABLE_UNIT_LINE.search(markdown, max(section.start, table.span[0] - 96), table.span[0])
-        unit_line = line.span(1) if line and not any(
-            a < line.end(1) and b > line.start(1) for a, b in ranges
-        ) else None
+        unit_line = table_unit_span(markdown, table.span[0], section.start)
+        if unit_line and any(a < unit_line[1] and b > unit_line[0] for a, b in ranges):
+            unit_line = None
+        if annual and ambiguous_table_context(markdown, *table.span, table.caption, unit_line):
+            unavailable = unavailable or hint
+            continue
         topic = _table_topic(table, markdown, heading, topic_terms, plan, unit_line) if requested else ""
         note = notes.get(table.span)
         if note and not any(a < note[0][1] and b > note[0][0] for a, b in ranges):
@@ -1382,12 +1416,16 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         lead = markdown[max(heading[1], before - 1000):before].strip() if label else ""
         if lead and re.search(r"[\[\]<>|\x60]|https?://", lead):
             lead = "\x00"
-        focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "")
+        focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "",
+                           markdown[slice(*unit_line)] if unit_line else "")
         # Only an authored HTML row with its own label and a single value
         # can support this reading. Do not fall back to all sibling fields.
         history_table = table.span in history_tables
         if focus.active:
             note = focus.resolve_note(layout, note)
+        if focus.missing_note or focus.requires_note and not note:
+            unavailable = unavailable or hint
+            continue
         if version and "version" in requested and "version" not in base:
             base["version"] = {version[1]: {"kind": "version", "value": version[1],
                 "source": "captured_url", "url": page.get("final_url") or page["url"]}}
@@ -1395,6 +1433,8 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             if expired():
                 break
             if row.header:
+                continue
+            if focus.requires_note and not row.span[0] <= note[1][0] < note[1][1] <= row.span[1]:
                 continue
             row_view = PreparedText(_table_label_text(slot.cell for slot in actual))
             row_hits = terms.intersection(_matching_tokens(row_view.positive, terms, auxiliary, plan=plan)[0])
@@ -1452,9 +1492,21 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                     if row.span[1] - row.span[0] > maximum:
                         unavailable = unavailable or (table.span[0], "oversized_protected_block")
                         continue
-                    context = _table_context(table, row, row.span, owners, headers, (), markdown, heading, maximum,
-                                             note, scope, unit_line=unit_line)
+                    context = None
+                    # A leading row heading has its own column name. Display
+                    # that name only when it does not displace any other label.
+                    if (focus.keep_record and not owners and actual and actual[0].cell.header
+                            and actual[0].cell.colspan == 1):
+                        axis = layout.applicable(actual[0])
+                        if axis and all(h in layout.columns and h.cell.available and h.cell.quote_span
+                                        and h.left == 0 and h.right == 1 for h in axis):
+                            context = _table_context(table, row, row.span, owners, {**headers, **axis}, (),
+                                                     markdown, heading, maximum, note, scope, unit_line=unit_line)
                     if context is None:
+                        context = _table_context(table, row, row.span, owners, headers, (), markdown, heading,
+                                                 maximum, note, scope, unit_line=unit_line)
+                    if context is None or focus.requires_note and not any(
+                            part["kind"] == "footnote" for part in context["context"]):
                         incomplete = True
                         unavailable = unavailable or hint
                         continue
@@ -1560,8 +1612,10 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                             continue
                         view = PreparedText(labels + "\n\x00\n" + topic)
                     context = _table_context(table, row, slot.cell.span, (), context_headers, keys,
-                                             markdown, heading, maximum, note, scope, unit, unit_line)
-                    if context is None or not qualified_measurement(slot.cell.text, context["context"]):
+                                             markdown, heading, maximum, note, scope, unit, unit_line,
+                                             columns=focus.measurement.columns if focus.measurement else ())
+                    if (context is None or not qualified_measurement(slot.cell.text, context["context"])
+                            or focus.requires_note and not any(p["kind"] == "footnote" for p in context["context"])):
                         incomplete = True
                         unavailable = unavailable or hint
                         continue

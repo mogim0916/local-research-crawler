@@ -10,6 +10,10 @@ from ._table_source import Slot
 INDEX_LABEL = re.compile(r"(?:자료|참고|관리|고유|등록)? *(?:일련 *번호|번호|순번|코드)")
 
 
+def long_reference(text):
+    return bool(re.fullmatch(r"[0-9 ,.-]{400,}", text) and re.search(r"\d", text))
+
+
 def _heading(columns):
     """Use a leaf and its unique parent only when the parent supplies the measure."""
     if len(columns) == 1:
@@ -93,16 +97,26 @@ def physical_record(table, row):
 class Measurement(NamedTuple):
     value: Slot
     keys: tuple[Slot, ...]
-    labels: tuple[str, ...]
+    headers: tuple[Slot, ...]
+    columns: tuple[Slot, ...]
+    unit: Slot | None
+
+    @property
+    def labels(self):
+        return tuple(s.cell.text for s in (self.value, *self.headers, *self.keys, self.unit) if s)
 
 
 def compact_measurement(table, reading, layout=None):
     """Drop only a long reference number, never a condition or another value."""
-    if (reading.result or table.rows[0].cells[0].span == table.rows[0].cells[0].plain_span
-            or not any(len(v) > 400 for v in reading.row)):
+    if reading.result not in (None, "footnote") or not any(len(v) > 400 for v in reading.row):
         return None
     layout = layout or table.layout()
-    if not layout or len(layout.leading_headers) != 1:
+    if not layout or layout.leading_headers != {0}:
+        return None
+    columns = layout.rows[0][1]
+    if (len(columns) != len(reading.row)
+            or not all(h.cell.header and h.cell.quote_span and h.cell.colspan == h.cell.rowspan == 1
+                       for h in columns)):
         return None
     for row, slots, owners in layout.rows:
         if (row.header or owners or len(slots) != len(reading.row)
@@ -113,20 +127,27 @@ def compact_measurement(table, reading, layout=None):
         headers = layout.applicable(value)
         if not headers or value.cell.header or not all(h.cell.quote_span for h in headers):
             return None
-        keys = []
-        skipped = False
+        keys, skipped = [], set()
+        unit = None
         for s in slots:
-            if s == value or s in headers:
+            if s == value:
                 continue
-            label = table.rows[0].cells[s.left].text
-            if INDEX_LABEL.fullmatch(label) and re.fullmatch(r"[0-9 ,.-]{400,}", s.cell.text):
-                skipped = True
-            elif (s.cell.header or not s.cell.quote_span or len(s.cell.text) > 80 or label == "단위"
+            label = columns[s.left].cell.text
+            if INDEX_LABEL.fullmatch(label) and long_reference(s.cell.text):
+                skipped.add(s)
+            elif (not s.cell.quote_span or len(s.cell.text) > 80
                   or re.search(r"\d", s.cell.text) and not _YEAR_HEADER.fullmatch(label)):
                 return None
+            elif s in headers:
+                continue
+            elif s.cell.header:
+                return None
+            elif label == "단위":
+                unit = s
             else:
                 keys.append(s)
-        if skipped and len(keys) + len(headers) <= 6:
-            labels = tuple(s.cell.text for s in (value, *headers, *keys))
-            return Measurement(value, tuple(keys), labels)
+        kept = tuple(h for h in headers if h not in skipped)
+        if len(skipped) == 1 and len(keys) + len(kept) + bool(unit) <= 6:
+            keep = tuple(columns[s.left] for s in slots if s not in skipped)
+            return Measurement(value, tuple(keys), kept, keep, unit)
     return None

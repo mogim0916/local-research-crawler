@@ -223,7 +223,7 @@ class TableFocus:
     caller on each selected cell and its own source labels.
     """
 
-    def __init__(self, layout, table, heading, lead, terms, plan, note_text):
+    def __init__(self, layout, table, heading, lead, terms, plan, note_text, unit_line=""):
         compare = _comparison_query(plan)
         self.plan = plan
         self.topics = {
@@ -332,14 +332,22 @@ class TableFocus:
         self.active = bool(self.labels and (self.caption_terms or named))
         self.keep_record = False
         self.measurement = None
+        self.requires_note = False
+        self.missing_note = False
         if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
             from ._korean_table_grounding import bound_record, may_select_record
             from ._korean_table_layout import compact_measurement
-            if may_select_record(plan) and (table.span[1] - table.span[0] > 500 or plan.scope_request.kinds or note_text):
-                record = bound_record(plan.raw_query, table, heading=heading, note=note_text)
+            if may_select_record(plan) and (table.span[1] - table.span[0] > 500 or plan.scope_request.kinds
+                                            or note_text or unit_line or any(
+                                                _MARK.search(c.text) for row in table.rows for c in row.cells)):
+                record = bound_record(plan.raw_query, table, heading=heading, note=note_text, unit_line=unit_line)
                 if record:
+                    if record.result == "missing_note":
+                        self.missing_note = True
+                        return
                     self.measurement = compact_measurement(table, record, layout)
                     self.keep_record = self.measurement is None
+                    self.requires_note = record.result == "footnote"
                     self.active = True
                     if self.measurement:
                         self.key_header = None
@@ -392,6 +400,10 @@ class TableFocus:
 
     def context_labels(self, slot, headers, keys, units):
         """Reject a detached number if a required label cannot be quoted with it."""
+        if self.measurement:
+            assert slot is self.measurement.value
+            unit = self.measurement.unit
+            return self.measurement.headers, unit.cell if unit else None
         if not is_measurement(slot.cell.text):
             return headers, None
         if (
@@ -431,7 +443,7 @@ class TableFocus:
 
     def resolve_note(self, layout, note):
         """An unmarked or unmatched note needs one unambiguous named destination."""
-        if not note or not self.mentioned:
+        if self.requires_note or not note or not self.mentioned:
             return note
         owner = None
         for row, actual, _ in layout.rows:

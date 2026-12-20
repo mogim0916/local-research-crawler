@@ -24,7 +24,33 @@ _CONDITION = re.compile(
     r"\b(?:not|must|except|unless|required)\b",
     re.I,
 )
+_MEASUREMENT_NOTE = re.compile(
+    r"정정|바로잡|수정|무효|철회|미확정|잠정|아니|아닌|아님|아닙|"
+    r"이상|이하|미만|초과|기준|한정|한함|대상만|포함"
+)
+_UNIT_LINE = re.compile(
+    r"^ {0,3}((?P<open>[(\[【]?)(?:단위|units?)[ \t]*[:：][ \t]*"
+    r"[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}(?P<close>[)\]】]?))"
+    r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
+)
+_CAPTION_TAG = re.compile(r"<caption(?=[\s/>])", re.I)
 _AXES = {"institution", "academic_year", "admission_round", "program", "version", "edition_year"}
+
+
+def table_unit_span(text, position, lower=0):
+    """Only one complete unit line immediately before this table can qualify it."""
+    line = _UNIT_LINE.search(text, max(lower, position - 96), position)
+    if line and line["open"] + line["close"] in {"", "()", "[]", "【】"}:
+        return line.span(1)
+
+
+def ambiguous_table_context(text, start, end, caption, unit):
+    """An unbound caption or competing unit cannot disappear from a local quotation."""
+    if not caption and _CAPTION_TAG.search(text, start, end):
+        return True
+    edge = unit[0] if unit else start
+    preceding = text[max(0, edge - 128):edge].rstrip().rpartition("\n")[2]
+    return bool(re.fullmatch(r"[^<>|\r\n]{0,40}(?:단위|units?)[ \t]*[:：][^<>|\r\n]*", preceding, re.I))
 
 
 def adjacent_note(text, position, limit):
@@ -43,9 +69,14 @@ def adjacent_note(text, position, limit):
         return None
     body = text[start : boundary.start() if boundary else stop].rstrip()
     visible = normalize("NFC", body)
-    revision = re.match(r"[※†‡]", visible) and re.search(r"\d", visible) and re.search(r"정정|바로잡", visible)
+    marked = re.match(r"[※†‡]", visible) and _MEASUREMENT_NOTE.search(visible)
     if (not body or any(char in body for char in "<>[]|\x60")
-            or not (_CONDITION.search(visible) or revision)):
+            or not (_CONDITION.search(visible) or marked)):
+        return None
+    if (visible.startswith(("※", "†", "‡"))
+            and (re.search(r"[※†‡]", visible[1:])
+                 or re.match(r"\s{1,32}[※†‡]", text[start + len(body):min(limit, start + len(body) + 33)]))):
+        # A second note can amend the first. Never quote just the first one.
         return None
     match = _NOTE.match(visible)
     if match:
@@ -74,7 +105,7 @@ def compatible_note(text, span, scope, labels=()):
     )
 
 
-def table_note(text, table):
+def table_note(text, table, *, reserve_marked=False):
     """Ambiguous marks cannot establish which value the condition qualifies."""
     note = adjacent_note(text, table.span[1], len(text))
     if not note:
@@ -99,7 +130,7 @@ def table_note(text, table):
         body = normalize("NFC", text[slice(*span)])
         # Reserve this paragraph while the layout checks for a unique
         # applicable label. A table-wide span is never a cell quotation.
-        if any(
+        if (reserve_marked and mark) or any(
             (cell.header or cell is row.cells[0])
             and cell.plain_span
             and cell.available
@@ -243,7 +274,7 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
     Bind only tables that carry scope labels or named fields. A simple table and
     a note underneath a single scoped heading can remain one literal span.
     """
-    from ._table_source import Caption, Cell, Row, Table
+    from ._table_source import Table
 
     body = text[start:end]
     if not body.lstrip(" ").startswith("|") or not _DIVIDER.search(body):
@@ -256,6 +287,15 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
     if (not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
             and not (title and named_pipe_fields(lines[2:], terms, plan))):
         return None
+    return _pipe_source(text, span, lines, title)
+
+
+def _pipe_source(text, span, lines, title):
+    """Locate actual cell spans for both document and excerpt validation."""
+    from ._table_source import Caption, Cell, Row, Table
+
+    start, end = span
+    body = text[start:end]
     # The HTML adapter escapes range tildes. Only mask for this syntax check.
     if re.search(r"[\x60\\<>\[\]$]|https?://", body.replace(r"\~", "  ")):
         return Table(span, withheld=(span,))
