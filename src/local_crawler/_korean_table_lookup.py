@@ -4,6 +4,7 @@ Only the stored table can supply a value. Selection is scoped to one complete
 record and the exact field and label coordinates used to identify it.
 """
 
+from functools import lru_cache
 from hashlib import sha256
 import re
 from typing import NamedTuple
@@ -11,13 +12,13 @@ from unicodedata import normalize
 
 from ._korean_table_grounding import (
     _CAPTION_YEAR, _CHECK, _CONTEXT_CHANGE, _EMPHASIS, _FIGURE, _MARKS, _NOTE_BREAK, _NOTE_MODIFIER, _PART_YEAR, _REBUT,
-    _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _basis_note, _compatible_subject,
+    _ONLY_SUPPORT, _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _basis_note, _compatible_subject,
     _consume_label, _record_key, _record_note, _source_location, _unit,
 )
 from ._korean_table_layout import Measurement
-from ._korean_year_table import _NUMBER, TableEvidence, _decimal
+from ._korean_year_table import _NUMBER, _TABLE, TableEvidence, _decimal
 from ._section_notes import (
-    _pipe_source, adjacent_measurement_text, adjacent_note, ambiguous_table_context, pipe_caption,
+    _DIVIDER, _pipe_source, adjacent_measurement_text, adjacent_note, ambiguous_table_context, pipe_caption,
     table_unit_span,
 )
 
@@ -41,23 +42,48 @@ _PAIR = re.compile(
     rf"({_ROLE}) */ *({_ROLE}) *[:：] *({_PEOPLE}) */ *({_PEOPLE})"
 )
 _YEAR = re.compile(r"((?:19|20)[0-9]{2})(?: *년도?)?")
+_PERIOD = re.compile(
+    r"(?<!\w)([1-4] *분기|(?:1[0-2]|0?[1-9]) *월|[월화수목금토일]요일|(?:작년|지난해|올해|전년|금년)(?: [초말])?)"
+    r"(?:에는|에서|[에의은을])?(?!\w)"
+)
+_SEASONS = {"봄", "여름", "가을", "겨울"}
 _ADJACENT_YEARS = re.compile(
     r"(?<!\d)(?:19|20)\d{2}(?: *년도?)?\s*(?:\||</th>\s*<th\b[^>]{0,180}>)\s*(?:19|20)\d{2}(?!\d)", re.I,
 )
 _COUNT_SUFFIX = r"수량|건수|횟수|인원|권수|개수|장수|량|수"
-_MATRIX_TITLE = re.compile(r"([\w ·-]{2,140}?) *\( *(?:단위 *[:：] *)?([가-힣A-Za-zµ°℃%²³/]{1,12}) *\)")
+_MATRIX_TITLE = re.compile(
+    r"([\w ·-]{2,140}?) *\( *(?:단위 *[:：] *)?((?:[십백천만억조]{1,2} +)?[가-힣A-Za-zµ°℃%²³/㎡㎥]{1,12}) *\)"
+)
 _DIGITS = "영일이삼사오육칠팔구"
 _SPELLED_YEAR = re.compile(
     rf"(?<!\w)(일?천구백|이천)(?:([{_DIGITS[2:]}]?)십)?([{_DIGITS[1:]}]?) *년(?=[도에의은을이\s,.?!]|$)"
 )
 _REQUEST_END = re.compile(
-    r"(?:찾아|알려|보여|뽑아|뽑자|붙여|제시|인용|옮겨|발췌|입증|뒷받침|지지|반박|반증|확인|검증|정리|필요)"
-    r"(?:해|해줘|하는|할|하다|합니다|하세요|주세요|줘|줘요|해줘요|해주세요|줄래요?)?"
-    r"|줘|주세요|줄래요?|주실래요?|부탁(?:해|합니다)|싶어(?:요)?|맞는지|맞나요?|사실인지|얼마(?:인가요?|인지)?"
+    r"(?:찾아|알려|보여|뽑아|골라|뽑자|붙여|제시|인용|옮겨|발췌|입증|뒷받침|지지|반박|반증|확인|검증|정리|요약|필요)"
+    r"(?:해|해줘|하는|할|하다|하라|합니다|하세요|주세요|줘|줘요|해줘요|해주세요|줄래요?)?"
+    r"|줘|주세요|줄래요?|주실래요?|부탁(?:해|합니다)|싶어(?:요)?|사실인지|얼마(?:인가요?|인지)?"
+)
+_MATRIX_CHECK = re.compile(
+    r"(?:맞(?:는지|나요?|죠|지|습니까|을까)|같은가요?|일치합니까|확인(?:됩니까| *부탁(?:해|합니다))|"
+    r"될까요?|인가요?|입니까|(?:이었|였)나요?)(?!\w)"
+)
+_MATRIX_REFUTE = re.compile(r"(?<!\w)(?:반하는|어긋나는|충돌하는|반대되는)|[과와] 다른")
+_REQUEST_START = re.compile(
+    r"^(?:표 +)?(?:(?:근거|자료|원문)[을를] +)?(?:(?:인용|보고|조사|조회|확인|발췌|입증|제시|뒷받침)(?:할|하는)?|찾을) +"
+    r"(?:내용|내역|통계|항목|대상|값|수치|지표|정보)(?:은|는|이|가)?[ .:：]+"
 )
 _REQUEST_OBJECT = re.compile(
-    r"(?:이|그|해당|직접|정확한|그대로|정정|최종|원문|기록|내용|말|설명|진술|자료|데이터|표|값|수치|출처|부분|문장|구절|주장|근거|증거)"
-    r"(?:에서|으로|[은는이가의을를에로])?만?"
+    r"(?:이|그|해당|직접|정확한|그대로|정정|최종|원문|기록|내용|말|설명|진술|자료|데이터|표|값|수치|출처|부분|문장|구절|"
+    r"대목|주장|해석|근거|증거|행|요약|통계|보고|숫자|일부)(?:에서|으로|[은는이가의을를에로과와])?만?"
+)
+_REQUEST_LINK = re.compile(r"하는데|보면|보는|보이는|본|읽은|게|원해|써|줄|봐|맞는|반하는|어긋나는|충돌하는|반대되는")
+_REVISION = re.compile(r"정정|정오표|바로잡|수정|고칩|고쳤|고쳐")
+_COHORT = re.compile(r"(?<!\w)(\w{2,}) +(포함|제외)(?!\w)")
+_DIVISION = re.compile(r"(?<!\w)([가-힣0-9]{1,12}?(?:학년|회차|부|반))(?:[을를은는의이가에])?(?!\w)")
+_DECIMAL_UNITS = (
+    {"g": 0, "kg": 3, "톤": 6}, {"mm": -3, "cm": -2, "m": 0, "km": 3},
+    {"m²": 0, "㎡": 0, "제곱미터": 0, "ha": 4, "km²": 6},
+    {"원": 0, "천원": 3, "만원": 4, "백만원": 6, "억원": 8}, {"lx": 0, "럭스": 0},
 )
 _ACTION_YEAR = re.compile(r"([가-힣]{2,12}) *연도")
 _ACTION_COUNT = re.compile(rf"([가-힣]{{2,12}}?) *(?:{_COUNT_SUFFIX}) *\( *([가-힣A-Za-z%]{{1,12}}) *\)")
@@ -83,7 +109,7 @@ def _named(text, name):
     if not words or len(name) > 180 or len(words) > 16:
         return False
     pattern = r"[\s()·/‘’“”'\-]*".join(map(re.escape, words))
-    return bool(re.search(r"(?<!\w)" + pattern + r"(?:에서|에서는|에는|은|는|의|이|가|을|를|도|에)?(?!\w)", text, re.I))
+    return bool(re.search(r"(?<!\w)" + pattern + r"(?:에서|에서는|에는|에게|은|는|의|이|가|을|를|도|에)?(?!\w)", text, re.I))
 
 
 class _Choice(NamedTuple):
@@ -98,6 +124,7 @@ class _Choice(NamedTuple):
     guide: tuple[int, int] | None = None
     notes: tuple = ()
     assertion: str | None = None
+    axes: tuple[str, str] | None = None
 
 
 class _NoteClaim(NamedTuple):
@@ -201,41 +228,105 @@ def _written_year(match):
     return f"{base + 10 * tens + _DIGITS.index(match[3] or '영')}년"
 
 
-def _matrix_subject(query, unit):
-    """Separate the lookup instruction and asserted value without modifying the query plan."""
+@lru_cache(maxsize=64)
+def _matrix_amount(unit):
+    """Offsets apply only to exact numeric assertions. Never rescale an open request."""
     from ._table_focus import _UNIT_NAMES
 
-    words = _MARKS.sub(" ", query).strip(" .?!。？！").split()
-    if words and _REQUEST_END.fullmatch(words[-1]):
-        while words and (_REQUEST_END.fullmatch(words[-1]) or _REQUEST_OBJECT.fullmatch(words[-1])):
+    symbol = _UNIT_NAMES.get(unit, unit).replace(" ", "")
+    scales = next((group for group in _DECIMAL_UNITS if symbol in group), {symbol: 0})
+    offsets = {u: n - scales[symbol] for u, n in scales.items()}
+    offsets.update({name: offsets[key] for name, key in _UNIT_NAMES.items() if key in offsets})
+    units = "|".join(re.escape(u[:-1]) + " *원" if len(u) > 1 and u.endswith("원") else re.escape(u) for u in offsets)
+    return offsets, re.compile(
+        rf"(?<![\w.+−-])({_NUMBER}|몇) *({units})"
+        r"(?:이?다|입니다|(?:이었|였)(?:다[는고]?|습니다|나요?)|이?라(?:는데|[는고])|인가요?|입니까|인지|이야|예요|이에요|"
+        r"(?:일 때|인 경우에)만|임을|으?로|[인이은는을를나])?(?!\w)"
+    )
+
+
+def _matrix_subject(query, unit):
+    """Separate the lookup instruction and asserted value without modifying the query plan."""
+    text = _REQUEST_START.sub("", _MARKS.sub(" ", query)).strip(" .?!。？！")
+    if unit == "회":
+        text = re.sub(r"(?<!\w)몇 *번(?=인가|인지|입니까|\W|$)", "몇 회", text)
+    text = re.sub(r"(?<!\w)(?:지지|반박|입증|요약|인용|제시)할 수 있는(?!\w)", " ", text)
+    text = re.sub(r"(?<=[과와]) 다른(?= (?:표|자료|근거|수치))", "", text)
+    text = re.sub(r"(?<=\s)(?:인용|발췌|제시|표시|기록)할 것$", "인용", text)
+    text = re.sub(r"(?<!\w)의 +(?=근거)", "", text)
+    words = re.sub(r"[,，.。](?= )", " ", text).split()
+    if words and (_REQUEST_END.fullmatch(words[-1]) or _MATRIX_CHECK.fullmatch(words[-1]) or words[-1] == "원해"):
+        while words and (_REQUEST_END.fullmatch(words[-1]) or _MATRIX_CHECK.fullmatch(words[-1])
+                         or _REQUEST_OBJECT.fullmatch(words[-1]) or _REQUEST_LINK.fullmatch(words[-1])):
             words.pop()
     subject = re.sub(_CAPTION_YEAR.pattern + r"(?:에는|[에의은을])?", " ", " ".join(words))
-    symbol = _UNIT_NAMES.get(unit, unit)
-    units = "|".join(map(re.escape, [symbol, *(n for n, s in _UNIT_NAMES.items() if s == symbol and n != s)]))
-    amount = re.compile(
-        rf"(?<![\w.+−-])({_NUMBER}|몇) *(?:{units})"
-        r"(?:이?다|입니다|(?:이었|였)(?:다|습니다)|이?라[는고]|인가요?|입니까|인지|이야|예요|이에요|으?로|[이는은을를나])?(?!\w)"
-    )
+    subject = re.sub(rf"(?<![\d몇] )(?<!\w){re.escape(unit)} *(?:단위)?으?로 *$", "", subject)
+    offsets, amount = _matrix_amount(unit)
     figures = list(amount.finditer(subject))
     if len(figures) > 1:
         return None
     number = None
     if figures:
         m, = figures
-        number = None if m[1] == "몇" else m[1]
+        offset = offsets[m[2].replace(" ", "")]
+        if offset and m[1] == "몇":
+            return None
+        if m[1] != "몇":
+            number = m[1] + (f"e{offset}" if offset else "")
         prefix = re.sub(r"(?<!\w)(?:값|수치)(?:은|는|이|가)? *$", "", subject[:m.start()])
         subject = prefix + " " + subject[m.end():]
-    return _text(subject.strip(" .?!。？！")), number
+    return _text(re.sub(r"(?<=\w)입니다$", "", subject.strip(" .?!。？！"))), number
 
 
-def _matrix_owner(subject, title, field):
+def _axis_rest(subject, label, dimension):
+    """Consume a whole physical axis with its own grammatical particle."""
+    if not label or len(label) > 80 or label.replace(" ", "") not in subject.replace(" ", ""):
+        return None
+    if label in _SEASONS:
+        subject = re.sub(rf"(?<!\w){label}철(?=[에의은을]?\b)", label, subject)
+    marker = re.escape(label)
+    subject = re.sub(rf"(?<!\w)({marker})(?:에게|에서|에는|에| +구간[은는이가을를의에]?)(?!\w)", r"\1", subject)
+    if dimension and (rest := _consume_label(subject, label + " " + dimension)) is not None:
+        return rest
+    return _consume_label(subject, label)
+
+
+def _matrix_owner(subject, title, field, unit):
     """An axis-only question is possible. A named question needs its entire local subject."""
     if not subject:
         return True
+    # The action, observed group and denominator are all required.
+    if unit == "명" and title.endswith((" 순인원", " 연인원")):
+        action = title.split()[-2]
+        subject = re.sub(rf"(?<!\w){re.escape(action)}(?:객|자)(?= (?:순|연)인원)", action, subject)
+    if title.endswith(" 합계"):
+        subject = re.sub(r"(?<!\w)(?:총|모두)(?!\w)", "합계", subject)
+    if "신규" in title.split():
+        subject = re.sub(r"(?<!\w)새로(?!\w)", "신규", subject)
+    if field == "완료":
+        subject = re.sub(r"(?<!\w)끝냈(?:다[는고]?|습니다|어(?:요)?|나요?)(?!\w)", "완료", subject)
+    if unit in {"편", "점"} and field.endswith("작") and len(field) >= 3:
+        subject = re.sub(rf"(?<!\w){re.escape(field[:-1])}(?=했|한)", field, subject)
     # A verb can express the operation named by a quantity heading.
-    if field and re.search(rf"(?<!\w){re.escape(field)}(?:했|한|하|량)", subject):
-        subject = re.sub(rf"(?<!\w){re.escape(field)}(?:했[가-힣]{{0,6}}|한|하나요?|량[은는이가]?)", field, subject)
-        title = re.sub(rf"({re.escape(field)}) *(?:{_COUNT_SUFFIX})$", r"\1", title)
+    for word in dict.fromkeys(title.split()[1:] + [field]):
+        if len(word) >= 2:
+            verb = rf"(?<!\w){re.escape(word)}(?:했(?:다[는고]?|다는데|습니다|[어대나]요?)|(?:[을를] )?한|하나요?)(?!\w)"
+            subject = re.sub(verb, word, subject)
+    # Only the matching counter can stand in for a redundant quantity noun.
+    counter = {"건": "건수", "회": "횟수", "권": "권수", "개": "개수", "장": "장수"}.get(unit)
+    if counter and title.endswith(" 실적"):
+        title = title.removesuffix(" 실적")
+        subject = re.sub(r"(?<!\w)(?:실제로|실적[은는이가을를]?)(?!\w)", "", subject).strip()
+        if unit == "회":
+            # Counting occurrences does not add a second metric. Keep the
+            # full event name and all modifiers such as time and location.
+            subject = re.sub(r"(?<!\w)(?:연|열린|개최한|실시한|진행한)(?= [가-힣]{2})", "", subject)
+            subject = re.sub(r"(?<!\w)(?:열었|열렸|개최했|실시했|진행했)(?:다[는고]?|습니다|[어대나]요?)$", "", subject)
+    ending = rf"수량|수|량{('|' + counter) if counter else ''}"
+    if field and (counter or unit in {"부", "점", "편", "매", "세트", "묶음", "통", "자루"}):
+        subject = re.sub(rf"(?<!\w)({re.escape(field)}) *(?:{ending})(?:[을를은는이가])?(?!\w)", r"\1", subject)
+        subject = re.sub(rf"(?<!\w)(?:총 *)?(?:{ending})(?:[을를은는이가])?$", "", subject).strip()
+        title = re.sub(rf"({re.escape(field)}) *(?:{ending})$", r"\1", title)
     for word in sorted(title.split(), key=len, reverse=True):
         if (subject := _consume_label(subject, word)) is None:
             return False
@@ -260,41 +351,109 @@ def _matrix_title(body, table):
     return None
 
 
-def _year_matrix(query, body, table, head, year, metric):
-    dates = [m[1] for name in head[1:] if (m := _YEAR.fullmatch(name))]
-    if year not in dates or len(set(dates)) != len(dates):
-        return
+def _time_axes(head, rows):
+    """Require one named time dimension. Never infer a relative date from a year."""
+    if len(head) < 3:
+        return None
+    labels = tuple(_text(r.cells[0].text) for r in rows[1:])
+    for transposed, dates, axis in ((False, head[1:], labels), (True, labels, head[1:])):
+        if transposed and (len(dates) < 2 or head[0] not in {"연도", "년도", "기간", "분기", "월", "요일"}):
+            continue
+        times = tuple((m[1] if (m := _YEAR.fullmatch(d)) else d if _PERIOD.fullmatch(d) else "") for d in dates)
+        if all(times):
+            return times, axis, transposed
+
+
+def _restricted(query, title):
+    """A named division or an explicit exclusion must survive whole-table fallback."""
+    if _COHORT.search(title) or _COHORT.search(query):
+        return True
+    divisions = _DIVISION.findall(query)
+    if any(a[-1] == b[-1] and a != b for a in _DIVISION.findall(title) for b in divisions):
+        return True
+    return any(len(word) >= 3 and word.startswith("비") and _named(query, word[1:])
+               for word in title.split() if word not in query)
+
+
+def _asserted_table(query):
+    """A request for a table supporting a stated quantity needs a bound value."""
+    if _CHECK.search(query) or _MATRIX_CHECK.search(query) or _REBUT.search(query) or _MATRIX_REFUTE.search(query):
+        return False
+    return any(m["unit"] != "년" and (_TABLE.search(query, m.end()) or _ONLY_SUPPORT.search(query, m.end()))
+               for m in _FIGURE.finditer(query))
+
+
+def _period_matrix(query, body, table, head, period, metric, axes):
+    """The same two source axes apply when time runs across columns or down rows."""
+    rows = table.rows[1:]
+    dates, axis, transposed = axes
+    year = period if period.isdigit() else None
+    if year:
+        written = [_text(r.cells[0].text) for r in rows] if transposed else head[1:]
+        if any(h.isdigit() for h in written) and not re.search(r"연간|연도별", metric[0]):
+            return
+    else:
+        query = _PERIOD.sub(" ", query)
     name, unit = metric
-    if _ambiguous_label(name) or _PART_YEAR.search(name) or _CAUTION.search(name):
-        return
-    if any(h.isdigit() for h in head[1:]) and not re.search(r"연간|연도별", name):
+    if _ambiguous_label(_COHORT.sub("", name)) or _PART_YEAR.search(name) or _CAUTION.search(name):
         return
     if not (request := _matrix_subject(query, unit)):
         return
     subject, number = request
+    # "X를 제외한" and "X 제외" name the same restricted group. Bind the
+    # noun and condition together before allowing any word reordering.
+    for group, condition in _COHORT.findall(name):
+        predicate = r"제외[한된]?|뺀" if condition == "제외" else r"포함[한된]?"
+        bound = rf"(?<!\w){re.escape(group)}[을를]? +(?:{predicate})(?!\w)"
+        subject, count = re.subn(bound, " ", subject)
+        if count != 1:
+            return
+        name = name.replace(group + " " + condition, "").strip()
+        subject = _text(subject)
+    if not name:
+        return
     name = re.sub(r"(?<!\w)(?:연간|연도별) +", "", name)
+    if number and len(name.split()) > 2:
+        # The explicit measure can name its dimension. The operation
+        # and all its qualifiers still have to match the remaining words.
+        dimension = name.split()[-1]
+        if (dimension not in subject and (dimension == "길이" and unit in {"mm", "cm", "m", "km"}
+                                       or dimension == "면적" and unit in {"㎡", "m²", "ha", "km²"})):
+            name = name.rsplit(" ", 1)[0]
     field = re.sub(r"(?: +|(?<=[가-힣]{2}))(?:수량|건수|횟수|인원|권수|개수|장수|량)$", "", name).split()[-1]
     before = table.span[0]
     headings = list(_PLAIN_HEADING.finditer(body, max(0, before - 700), before))
     heading = headings[-1] if headings and not body[headings[-1].end():before].strip() else None
-    col = dates.index(year) + 1
-    for row in table.rows[1:]:
-        label = _text(row.cells[0].text)
-        remaining = _consume_label(subject, label)
+    index = dates.index(period)
+    for n, label in enumerate(axis):
+        row, col = (rows[index], n + 1) if transposed else (rows[n], index + 1)
+        remaining = _axis_rest(subject, label, "" if transposed else head[0])
         value = _text(row.cells[col].text)
         unavailable = not number and _UNAVAILABLE.fullmatch(value)
-        if len(label) < 2 or remaining is None or not (unavailable or _NUMBER_CELL.fullmatch(value)):
+        if (remaining is None or len(label) < 2 and not remaining
+                or not (unavailable or _NUMBER_CELL.fullmatch(value))):
             continue
         scope = None
         metric_only = len(name.split()) > 2 and _consume_label(remaining, " ".join(name.split()[-2:])) == ""
-        if not metric_only and not _matrix_owner(remaining, name, field):
-            if not heading or (remaining := _consume_label(remaining, _text(heading[1]))) is None:
+        if not metric_only and not _matrix_owner(remaining, name, field, unit):
+            if not heading:
                 continue
-            if not _matrix_owner(remaining, name, field):
+            local = _text(heading[1])
+            scoped = _consume_label(remaining, local)
+            # A category in the immediately enclosing heading can follow
+            # the axis name. Keep the heading itself in the evidence.
+            category = local.rpartition(" ")[2]
+            if scoped is None and len(category) > 1 and _named(subject, label + " " + category):
+                scoped = _consume_label(remaining, category)
+            if scoped is None or not _matrix_owner(scoped, name, field, unit):
                 continue
             scope = heading.start(), heading.end() - int(heading[0].endswith("\r"))
-        weak = "scope" if number or "몇" in query or _REBUT.search(query) or unavailable or metric_only else None
-        yield row, _Choice(col, (0,), field, year, unit, weak=weak, heading=scope, assertion=number)
+        # Keep the caller's normal lexical grade only for a literal match.
+        # A conversion or a different value is still a lead for inspection.
+        mismatch = number and ("e" in number or _decimal(number) != _decimal(_NUMBER_CELL.fullmatch(value)[1]))
+        weak = "scope" if mismatch or "몇" in query or _REBUT.search(query) or unavailable or metric_only else None
+        yield row, _Choice(col, (0,), field, year, unit, weak=weak, heading=scope, assertion=number,
+                           axes=(label, year + "년" if year else period))
 
 
 def _identity(text):
@@ -472,9 +631,11 @@ def _summary_column(query, body, table, head):
 
 
 def _same_measure(query, text, table, row, choice):
-    if choice.year:
-        return (set(_CAPTION_YEAR.findall(text)) == {choice.year}
-                and _named(text, row.cells[choice.keys[0]].text)
+    if choice.year or choice.axes:
+        label = choice.axes[0] if choice.axes else row.cells[choice.keys[0]].text
+        periods = _CAPTION_YEAR if choice.year else _PERIOD
+        return (set(periods.findall(text)) == {choice.year or choice.axes[1]}
+                and _named(text, label)
                 and bool(re.search(r"(?<!\w)" + re.escape(choice.field), text)))
     if choice.value:
         return (_identity(query) == _identity(text) and set(_COUNT_FIELD.findall(text)) == {choice.field}
@@ -500,14 +661,14 @@ def _compatible_units(text, expected):
     return True
 
 
-def _qualified_field(text, table, row, choice):
+def _qualified_field(text, table, choice):
     """Preserve a modifier between the last axis and the metric in a local annotation."""
     from ._preserved_table import _axis_label
 
-    if not choice.year or len(choice.keys) != 1 or not table.caption:
+    if not choice.axes or not table.caption:
         return choice.field
-    label = _axis_label(_text(row.cells[choice.keys[0]].text)).search(text)
-    year = _CAPTION_YEAR.search(text)
+    label = _axis_label(choice.axes[0]).search(text)
+    year = (_CAPTION_YEAR if choice.year else _PERIOD).search(text)
     if not (label and year):
         return choice.field
     tail = _NOTE_MODIFIER.sub("", text[max(label.end(), year.end()):])
@@ -516,6 +677,24 @@ def _qualified_field(text, table, row, choice):
         return choice.field
     name = _text(modifier + field)
     return name if name in _EMPHASIS.sub(r"\2", _text(table.caption.text)) else None
+
+
+def _matrix_revision(text, choice):
+    """A local erratum may say 'the value' instead of repeating the caption.
+
+    Both axes and the literal unit must be present. An extra subject, a
+    second number or a different metric cannot be elided from the note.
+    """
+    if not choice.axes or not _REVISION.search(text):
+        return False
+    subject = re.sub(r"^(?:표 *아래 *)?(?:주석|각주|덧붙임|정정문?|정오표|수정) *[.:：] *", "", text)
+    subject = re.sub(r"^(?:(?:이|위|해당) *)?표(?:의|에서)? +", "", subject)
+    for label in choice.axes:
+        if (subject := _consume_label(subject, label)) is None:
+            return False
+    return bool(re.fullmatch(
+        rf"(?:(?:최종|정정된|수정된) *)?(?:기록|값|수치|수량|금액)[은는이가을를만]? *[:：]? *{_NUMBER} *"
+        rf"{re.escape(choice.unit)}(?:입니다|이?다|으?로 *(?:바로잡|고칩|수정합|정정합)(?:습)?니다)[.。]?", subject))
 
 
 def _evidence(query, body, sources, table, row, choice, prior):
@@ -540,7 +719,7 @@ def _evidence(query, body, sources, table, row, choice, prior):
         claim = _NoteClaim(subject, choice.year, _unit(choice.unit) if choice.unit else None)
         grid = [[_text(c.text) for c in r.cells] for r in table.rows]
         text = _text(body[slice(*note[0])]) if note else ""
-        field = _qualified_field(text, table, row, choice)
+        field = _qualified_field(text, table, choice)
         if (not note or not field or not _compatible_units(text, choice.unit)
                 or not _record_note(claim, grid, reading._replace(field=field), text)):
             return TableEvidence(unresolved="footnote")
@@ -548,14 +727,14 @@ def _evidence(query, body, sources, table, row, choice, prior):
     elif following := adjacent_measurement_text(body, table.span[1]):
         span, complete = following
         text = _text(body[slice(*span)])
-        alternative = (choice.year and (choice.year in _CAPTION_YEAR.findall(text) or choice.field in text)
+        alternative = ((choice.year or choice.axes) and (choice.field in text or choice.axes and choice.axes[1] in text)
                        and re.search(rf"{_NUMBER} *{re.escape(choice.unit)}", text))
         if choice.year and not complete and text.startswith(("※", "†", "‡")) and choice.field in text:
             return TableEvidence(unresolved="context")
         basis = choice.year and _basis_note(text, reading)
         if basis or alternative and text.startswith(("※", "†", "‡")) and _NOTE_BREAK.search(text):
             claim = _NoteClaim(query, choice.year, _unit(choice.unit))
-            field = _qualified_field(text, table, row, choice)
+            field = _qualified_field(text, table, choice)
             if not field:
                 return TableEvidence(unresolved="context")
             grid = [[_text(c.text) for c in r.cells] for r in table.rows]
@@ -566,19 +745,29 @@ def _evidence(query, body, sources, table, row, choice, prior):
                 adjacent = span
             if not same and not basis:
                 return TableEvidence(unresolved="context")
-        if not basis and (_CONTEXT_CHANGE.search(text) or note or alternative):
-            if (complete and not adjacent and _qualified_field(text, table, row, choice)
+        if not basis and (_CONTEXT_CHANGE.search(text) or note or alternative or _REVISION.search(text)):
+            if complete and not adjacent and _matrix_revision(text, choice):
+                adjacent = span
+            elif (complete and not adjacent and _qualified_field(text, table, choice)
                     and _compatible_units(text, choice.unit)
                     and _same_measure(query, text, table, row, choice)):
                 adjacent = span
-            elif note or choice.field in text and not choice.value:
+            elif (note or choice.field in text and not choice.value
+                  or choice.axes and _REVISION.search(text) and any(label in text for label in choice.axes)):
                 return TableEvidence(unresolved="context")
-    if choice.assertion and not (_CHECK.search(query) or re.search(r"(?:인가요?|입니까)[?？.]?$", query)):
+    if choice.axes and (qualifier := adjacent or note_span):
+        # A second erratum cannot be represented by this single note span.
+        following = adjacent_measurement_text(body, qualifier[1])
+        if following:
+            text = _text(body[slice(*following[0])])
+            if _REVISION.search(text) and any(label in text for label in choice.axes):
+                return TableEvidence(unresolved="context")
+    if choice.assertion and not (_CHECK.search(query) or _MATRIX_CHECK.search(query.rstrip("?？."))):
         # A claimed answer cannot select a row, and a corrected source
         # number must not be presented as support for its older value.
         observed = _NUMBER_CELL.fullmatch(_text(target.text))[1]
         qualifier = adjacent or note_span
-        if qualifier and _CONTEXT_CHANGE.search(text := _text(body[slice(*qualifier)])):
+        if qualifier and (_CONTEXT_CHANGE.search(text := _text(body[slice(*qualifier)])) or _REVISION.search(text)):
             replacements = re.findall(rf"(?<![\w.,])({_NUMBER}) *{re.escape(choice.unit)}", text)
             if len(replacements) != 1:
                 return TableEvidence(unresolved="matrix_scope")
@@ -588,10 +777,11 @@ def _evidence(query, body, sources, table, row, choice, prior):
         # a stale number, an explicit assertion, or the other cells.
         table_search = (not qualifier and re.search(r"(?<!\w)표(?:를|가|에서)(?!\w)", query)
                         and not any(m["unit"] != "년" for m in _FIGURE.finditer(query))
-                        and not re.search(r"확정|최종|만(?!\w)|입증|지지", query))
-        if not table_search and (_decimal(choice.assertion) == _decimal(observed)) == bool(_REBUT.search(query)):
+                        and not re.search(r"확정|최종|만(?!\w)|입증|지지|다[.。]|[았었했]다는", query))
+        refute = bool(_REBUT.search(query) or _MATRIX_REFUTE.search(query))
+        if not table_search and (_decimal(choice.assertion) == _decimal(observed)) == refute:
             return TableEvidence(unresolved="matrix_scope")
-    if choice.year and re.search(r"(?<!\w)(?:최종|정정)(?!\w)", query) and not (note_span or adjacent):
+    if (choice.axes or choice.year) and re.search(r"(?<!\w)(?:최종|정정)(?!\w)", query) and not (note_span or adjacent):
         return TableEvidence(unresolved="matrix_scope")
     plain = [t.span for t in sources]
     location = _source_location(body, table, row, reading, plain, note=note_span, adjacent=adjacent)
@@ -626,6 +816,7 @@ def table_lookup(query, body, tables, prior):
     if len(body) > 64_000 or _MULTI.search(query):
         return prior
     years = _CAPTION_YEAR.findall(query)
+    periods = years or _PERIOD.findall(query)
     roles = _COUNT_FIELD.findall(query)
     course = _COURSE_ID.search(query)
     if _SESSION.search(query) and roles and ("명" in query or "인원" in query):
@@ -634,13 +825,22 @@ def table_lookup(query, body, tables, prior):
         kind = "summary"
     elif (course or "학점" in query) and re.search(r"몇|무엇|뭐|알려|어떻", query):
         kind = "course"
-    elif len(years) == 1:
-        kind = "annual"
+    elif len(periods) == 1:
+        kind = "annual" if years else "period"
     else:
         return prior
     if prior.row_key and (kind != "annual" or not _ADJACENT_YEARS.search(body)):
         return prior
     sources = _sources(body, tables)
+    assertion = kind in {"annual", "period"} and _asserted_table(query)
+    if assertion and not sources and "|" in body:
+        # A caption outside the grid can prevent structural parsing.
+        # Repeated date rows cannot then validate a numeral in the block.
+        date = re.escape(periods[0]) + (r" *년도?" if years else "")
+        rows = [s.strip() for s in body.splitlines() if s.lstrip().startswith("|")]
+        if (sum(bool(_DIVIDER.fullmatch(r)) for r in rows) > 1
+                and sum(bool(re.match(rf"\| *{date} *\|", r)) for r in rows) > 1):
+            return TableEvidence(unresolved="scope")
     relevant = matrix = False
     found = []
     for table in sources:
@@ -650,21 +850,36 @@ def table_lookup(query, body, tables, prior):
             if kind == "annual" and not table.quoted and _ADJACENT_YEARS.search(body, *table.span):
                 relevant = True
             continue
-        if kind == "annual":
-            actions = sum(bool(_ACTION_YEAR.fullmatch(h)) for h in head) >= 2
-            metric = None
-            if (len(head) >= 3 and not actions and all(_YEAR.fullmatch(h) for h in head[1:])
-                    and any(_named(query, _text(r.cells[0].text)) for r in table.rows[1:])):
+        if kind in {"annual", "period"}:
+            period = periods[0]
+            if axes := _time_axes(head, table.rows):
+                dates, axis, transposed = axes
+                compact = query.replace(" ", "")
+                named = any(x.replace(" ", "") in compact and (_named(query, x) or x in _SEASONS and _named(query, x + "철"))
+                            for x in axis)
                 metric = _matrix_title(body, table)
+                restricted = metric and (assertion or _restricted(query, metric[0]))
+                if not named and not (restricted and _named(query, metric[0].split()[0])):
+                    continue
+                if not metric:
+                    relevant |= bool(years and not transposed)
+                    continue
+                # An unspecified population, a different reporting period
+                # or duplicate axes must never release the whole grid.
+                matrix |= bool(years and not transposed or restricted)
+                relevant |= bool(_REBUT.search(query) or _MATRIX_REFUTE.search(query))
+                if (period not in dates or len(set(dates)) != len(dates) or len(set(axis)) != len(axis)
+                        or years and _PART_YEAR.search(query) or re.search(r"아닌|말고|대신", query)):
+                    matrix = True
+                    continue
+                matches = _period_matrix(query, body, table, head, period, metric, axes)
+            elif years and not prior.row_key and sum(bool(_ACTION_YEAR.fullmatch(h)) for h in head) >= 2:
                 relevant = True
-            if not metric and (not actions or prior.row_key):
+                if _PART_YEAR.search(query) or re.search(r"아닌|말고|대신|제외", query):
+                    continue
+                matches = _dated_actions(query, table, head, period)
+            else:
                 continue
-            matrix |= bool(metric)
-            relevant = True
-            if _PART_YEAR.search(query) or re.search(r"아닌|말고|대신|제외", query):
-                continue
-            matches = (_year_matrix(query, body, table, head, years[0], metric) if metric
-                       else _dated_actions(query, table, head, years[0]))
         elif kind == "course":
             if not any(_COURSE_ID.fullmatch(h) for h in head):
                 continue
@@ -681,6 +896,7 @@ def table_lookup(query, body, tables, prior):
             relevant = True
             matches = _session_rows(query, body, table, head, roles[0]) if len(roles) == 1 else ()
         for row, choice in matches:
+            matrix |= bool(choice.axes)
             if found:
                 return TableEvidence(unresolved="matrix_scope" if matrix else "multiple")
             found.append((table, row, choice))
@@ -691,7 +907,7 @@ def table_lookup(query, body, tables, prior):
             # Independent prose may state another subject's measurement.
             # It must survive as a lead without borrowing a table value.
             outside = _mask_ranges(body, [t.span for t in sources])
-            if any(years[0] in line and re.search(r"\d", _CAPTION_YEAR.sub("", line))
+            if any(periods[0] in line and re.search(r"\d", _PERIOD.sub("", _CAPTION_YEAR.sub("", line)))
                    for line in outside.splitlines() if not line.lstrip().startswith("#")):
                 return TableEvidence(unresolved="scope")
             return TableEvidence(unresolved="matrix_scope")

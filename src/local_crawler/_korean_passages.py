@@ -14,7 +14,7 @@ from unicodedata import normalize
 
 from ._korean_activity import (
     _CLOCK, _DEADLINE_BODY_RE, _DEADLINE_QUERY_RE, _DEADLINE_SOURCE_LEAD, _LABEL_DEADLINE_KIND,
-    _LABEL_DEADLINE_BODY_RE, _NAMED_DEADLINE, _NOTICE_LEAD, _RAIN, _VERB, _WEEKDAY, _is_org_name,
+    _HOURS, _LABEL_DEADLINE_BODY_RE, _NAMED_DEADLINE, _NOTICE_LEAD, _RAIN, _VERB, _WEEKDAY, _is_org_name,
     _local_source, _minutes, _notices, _rain_notice, _request_source, _separate_deadline, _time_field,
 )
 from ._korean_claim import (
@@ -54,6 +54,8 @@ class _Sentence(NamedTuple):
 
 _MARKUP = re.compile(r"[|\x00\[\]<>\x60]|^ {0,3}(?:~{3}|===|---)|^(?: {4}|\t)", re.M)
 _STRUCTURED = re.compile(r"\x00|(?<!\\)</?[a-zA-Z!][^\n>]{0,256}>|^(?: {4}|\t| {0,3}>)", re.M)
+_ESCAPED_LEAD = re.compile(r"^(?:\\[\\*_])*\\(?:>(?= )|<[가-힣][가-힣0-9 ]{0,100}\\?>)")
+_JOINT = re.compile(r"(?<!\w)([가-힣]{2,16})(?:[과와] | 및 )([가-힣]{2,16})[은는이가도만을를](?!\w)")
 _MULTI = re.compile(r"비교|대조|차이|각각|모두|둘 다|또는|말고|제외| 및 ")
 _CHECK_ONE = re.compile(r"(?:원문[과와]|기록[과와]|자료[과와]|맞는지|사실인지) (?:비교|대조)")
 _OPEN_DEADLINE = re.compile(
@@ -702,7 +704,10 @@ _TOTAL = re.compile(r"전체|모든|전원")
 _SUBSET = re.compile(r"일부|응답자|설문에|중 (?:성인|아동|남성|여성|학생)")
 _MEASURE_FIELD = {"g": re.compile(r"무게|중량"), "cm": re.compile(r"길이|거리"), "ml": re.compile(r"부피|용량")}
 _VOLUME = re.compile(r"(?<!\d)(?:제?(\d{1,3}) *권|([첫두세네]) *(?:번째 *)?권)")
-_ROUND = re.compile(r"(?<!\w)(?:(?:제 *)?(\d{1,3}) *(?:차시?|회차?|번째)|([첫두세네]) *번째)(?! *권)(?=[은는이가에의 ]|$)")
+_ROUND = re.compile(
+    r"(?<!\w)(?:(?:제 *)?(\d{1,3}) *(?:차시?|회차|번째)|제 *(\d{1,3}) *회|([첫두세네]) *번째)(?! *권)(?=[은는이가에의 ]|$)"
+)
+_REPETITIONS = re.compile(r"(?<!\w)(?<!제 )(\d{1,9}|[가-힣]{1,3}) *(?:차례|회)(?=[은는이가를의 ]|$)")
 _ORDINAL = {"첫": "1", "두": "2", "세": "3", "네": "4"}
 _NAMED_PAIR = re.compile(r"(?<!\w)((?:[가-힣]{2,16} )??[가-힣]{2,16}?)(?:에서는?|에는|[은는이가의])(?!\w)")
 _CLASS_NAME = re.compile(r"(?<!\w)(?:([가-힣]{2,12}) )?([가-힣]{2,12}) (?:교실|수업|강좌|강습|교육)(?=[은는이가의에을를 ]|$)")
@@ -721,8 +726,10 @@ def _words(text):
     return words
 
 
-def _subject_name(text):
+def _subject_name(text, *, after_title=False):
     for pair in _NAMED_PAIR.finditer(text):
+        if after_title and not pair[0].endswith(("이", "가", "에서", "에서는")):
+            continue
         first = pair[1].partition(" ")[0]
         if first not in _NOISE and not _CHECK.fullmatch(first) and len(name := pair[1].replace(" ", "")) >= 4:
             return name
@@ -757,7 +764,7 @@ def _dimensions(text, requested=None):
         result["status"] = {"최종" if x in {"최종", "확정"} else "잠정" for x in result["status"]}
     for key, pattern in (("volume", _VOLUME), ("round", _ROUND)):
         if requested is None or requested[key]:
-            result[key] = {str(int(number)) if number else _ORDINAL[ordinal] for number, ordinal in pattern.findall(text)}
+            result[key] = {str(int(v)) if v.isdigit() else _ORDINAL[v] for pair in pattern.findall(text) for v in pair if v}
     return result
 
 
@@ -781,6 +788,12 @@ def _amounts(text):
     for unit in _WH_UNIT.findall(text):
         unit = _UNITS.get(unit.lower(), unit.lower())
         amounts.setdefault(_SCALE.get(unit, (unit, 1))[0], set())
+    # 제3회 and 3회차 identify a session. Bare 3회 and 세 차례 count occurrences.
+    if "회" in text or "차례" in text:
+        for item in _REPETITIONS.findall(text):
+            number = int(item) if item.isdigit() else _HOURS.get(item)
+            if number is not None:
+                amounts.setdefault("회", set()).add(Decimal(number))
     if not amounts:
         for kind, pattern in _MEASURE_FIELD.items():
             if pattern.search(text):
@@ -1025,7 +1038,10 @@ def _reading(plan):
     if date_value or len(dimensions["월"]) == 1 and not dimensions["월일"] and re.search("마감일|발행|예약", question):
         dimensions["월"].clear()
         dimensions["월일"].clear()
-    subject = _subject_name(question) if (units or title) and not dimensions["institution"] else None
+    # A role following the title can be what the question asks for.
+    role = title and request.startswith(titles[0][0]) and re.search(r"누구|누가", question)
+    subject = (_subject_name(question, after_title=bool(role))
+               if (units or title) and not dimensions["institution"] else None)
     return _Reading(question, _only_request(query), title, words, nouns, fields, slots,
                     activities, dimensions, units, date_value, subject)
 
@@ -1076,9 +1092,11 @@ def _match_statement(wanted, idx, row):
         scope_gap = "different"
     shared = sum(len(v & observed[k]) for k, v in wanted.dimensions.items() if v)
     conflict = any(v and observed[k] and v.isdisjoint(observed[k]) for k, v in wanted.dimensions.items())
-    # Bind an explicitly modified subject even when its common noun is not
-    # in the institution vocabulary. A shared work title does not settle it.
-    if subject and wanted.subject != subject and wanted.subject[-2:] == subject[-2:]:
+    # A source may put a verb between a name and a role. Keep the match
+    # when both are present along with the requested scope and measure.
+    if (subject and wanted.subject != subject and wanted.subject[-2:] == subject[-2:]
+            and not (shared and unit_match and any(
+                wanted.subject.startswith(v) and wanted.subject[len(v):] in common for v in common))):
         conflict = True
         scope_gap = "different"
     months = wanted.dimensions["월"]
@@ -1154,7 +1172,13 @@ def _match_statement(wanted, idx, row):
     # Bridge a lexical gap only for a co-scoped field and a named subject.
     physical = bool(wanted.units.keys() & quantities.keys() & _MEASURE_FIELD.keys())
     status = wanted.dimensions["status"] and wanted.dimensions["status"] & observed["status"]
-    mismatch = conflict or malformed or row.protected or bool(_MARKUP.search(row.text))
+    # An escaped label can introduce a real denial. The predicate must
+    # occur outside the label and all other markup remains protected.
+    start = 0
+    if (wanted.direction == "refute" and (lead := _ESCAPED_LEAD.match(row.text))
+            and any(p.search(row.text, lead.end()) for p in local)):
+        start = lead.end()
+    mismatch = conflict or malformed or row.protected or bool(_MARKUP.search(row.text, start))
     relation = (_value_conflict(request, row.text, (wanted.units, quantities))
                 if (wanted.direction or unit_match and any(wanted.units.values())) and not (mismatch or scope_gap or row.update)
                 and row.end - row.start <= 2000 and (not wanted.title or _UNSET.search(row.text)) else None)
@@ -1321,6 +1345,13 @@ def _contrast(plan, body, maximum, scan, expired):
             return notice
     top = possible[0]
     row = rows[top.position]
+    # Both subjects may be named in a different part of the document than
+    # the requested date or session. Keep the wider context as a lead.
+    if len(candidates) > 1:
+        for a, b in _JOINT.findall(wanted.text):
+            if (a != b and (a not in row.text or b not in row.text)
+                    and any(a in r.text and b in r.text and not r.protected for _, r in _checked(rows, expired))):
+                return Passage(row.start, row.end, unbound=True)
     # Keep the subject-based ranking even if a competitor repeats the
     # proposed figure. A disagreement limits support, never changes topics.
     disputed = (len(possible) > 1 and wanted.direction == "support"
@@ -1386,6 +1417,8 @@ def _contrast(plan, body, maximum, scan, expired):
     if (relation == "unknown" or wanted.direction == "support" and relation == "different"
             or wanted.direction == "refute" and relation == "same"):
         return Passage(row.start, row.end, unbound=True, withhold=True)
+    if wanted.direction == "refute" and _ESCAPED_LEAD.match(row.text):
+        return Passage(start, row.end, unbound=True)
     if (wanted.direction != "support" and len(candidates) == 1 and len(body) > maximum
             and len(wanted.words & _words(row.text)) >= 2 and not _UNSET.search(row.text)
             and (top.relation == "different" or _WEEKDAY.search(wanted.text) and _NEGATED_EVENT.search(row.text)
@@ -1403,8 +1436,12 @@ def _contrast(plan, body, maximum, scan, expired):
     elif top.score >= 12 and _quantity_correction(wanted, row.text):
         linked = "quantity_correction"
     distinct = len(possible) == 1 and (scoped or len(candidates) > 1 and top.score >= 12)
-    if not linked and not distinct and (len(body) <= maximum or len(candidates) == 1 and not top.local_match):
-        return fallback
+    # Discarded table rows cannot justify narrowing to one incidental prose hit.
+    if not linked and not distinct:
+        if len(body) <= maximum or len(candidates) == 1 and not top.local_match:
+            return fallback
+        if len(possible) == 1 and wanted.units and any("|" in rows[c.position].text for c in candidates):
+            return fallback
     return Passage(start, row.end, unbound=disputed, ranked=True, local_match=linked, scoped=scoped,
                    implicit_subject=dependent)
 
