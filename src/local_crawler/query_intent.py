@@ -3236,9 +3236,10 @@ def evaluate_document_alignment(page, plan, *, expired=None):
                         and not raw_body_view.authored_non_coverage_ranges and not mismatches)
     check_limit = (reason == "topical_denial_conflict" and len(raw_body_view.authored_non_coverage_ranges) == 1
                    and not (active or mismatches or plan.scope_request.kinds or raw_body_view.authored_sense_negation_ranges))
+    # A bound pipe record has already checked its own notes, just like an HTML table.
     focus = (korean_passage(plan, indexed_body, expired=expired)
              if check_quote and (previewable or check_correction or check_limit) and not tables
-             and not table.unresolved and not credit.bound else None)
+             and not table.row_key and not table.unresolved and not credit.bound else None)
     if focus and (check_correction and focus.local_match != "quantity_correction"
                   or check_limit and focus.local_match != "record_limit"):
         focus = None

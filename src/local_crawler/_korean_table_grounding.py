@@ -75,6 +75,11 @@ _NOTE_LABEL = re.compile(
     r"(?:은|는|이|가|에서|(?= *[:：])|(?= +\d))(?=\W|$)"
 )
 _BEFORE_VALUE = re.compile(rf"[\s:：]*{_NUMBER}")
+_NOTE_YEAR = re.compile(_CAPTION_YEAR.pattern + r"(?:에는|[은는의에])?")
+_NOTE_BREAK = re.compile(r"(?<=[.。])\s+|\s+(?=[※†‡])")
+_NOTE_MODIFIER = re.compile(
+    r"(?<!\w)(?:실제(?:로는?)?|최종|확정|(?:발표|확인|공개|보고|집계|확정|수정|정정)된)(?!\w)"
+)
 _LABEL_CONDITION = re.compile(
     r"아니|아닌|아님|아닙|않|제외|미(?:집계|공개|확정)|한정|한함|"
     r"\d *(?:이상|이하|미만|초과)|"
@@ -560,26 +565,57 @@ def _reported_units(text):
             if m["unit"] and m["unit"] != "년" and (unit := _unit(m["unit"]))}
 
 
+def _note_subject(text):
+    """Compare nouns without changing the quoted year, qualifiers or source offsets."""
+    return _norm_ws(_NOTE_MODIFIER.sub(" ", _NOTE_YEAR.sub(" ", text.lstrip("※†‡ \t"))))
+
+
+def _basis_note(text, reading):
+    """A scale or partial reporting window may apply to the entire series."""
+    from ._section_notes import _BASIS, _GENERAL_MEASURE, _NOTE
+    from ._table_focus import mentions_label
+
+    if not _BASIS.search(text):
+        return False
+    words = _NOTE.sub("", _note_subject(text), count=1).strip()
+    if _BASIS.match(words) or _GENERAL_MEASURE.match(words) or mentions_label(words, reading.field):
+        return True
+    return any(re.match(re.escape(_label_text(reading.row[i])) + r"[은는이가] ", words)
+               for i in reading.dimensions)
+
+
 def _compatible_subject(claim, grid, record, note):
+    """One unrelated clause cannot cancel a qualification on the requested cell."""
+    note = normalize("NFC", note)
+    if not note.startswith(("※", "†", "‡")):
+        return _clause_subject(claim, grid, record, note)
+    clauses = _NOTE_BREAK.split(note, maxsplit=8)
+    if len(clauses) > 8:
+        return None
+    decisions = {_clause_subject(claim, grid, record, part) for part in clauses}
+    return decisions.pop() if len(decisions) == 1 else None
+
+
+def _clause_subject(claim, grid, record, note):
     """Check explicit field names even if the competing field is absent from this grid."""
     from ._table_focus import mentions_label
 
-    note = normalize("NFC", note).lstrip("※†‡ \t")
     if any(year != claim.year for year in _CAPTION_YEAR.findall(note)):
         return False
     # A year has its own scope check. It is not a replacement amount
     # belonging to the word that precedes it.
-    note = _CAPTION_YEAR.sub(" ", note)
+    note = _note_subject(note)
+    uncertain = False
     for label in _NOTE_LABEL.finditer(note):
         word = label[1]
         if label[2] and claim.unit and _unit(label[2]) != claim.unit:
             return False
-        if _AGGREGATE.fullmatch(word):
+        if _AGGREGATE.fullmatch(word) or word in {"단위", "배율", "기간"}:
             continue
         before_value = _BEFORE_VALUE.match(note, label.end())
         if _METRIC_END.search(word) or before_value:
             if not _GENERIC.fullmatch(word):
-                if word not in claim.subject and word not in record.field:
+                if word not in claim.subject and word not in record.field and word != record.field + "량":
                     return False
                 continue
             # A generic "count" can be qualified by a different action.
@@ -593,9 +629,11 @@ def _compatible_subject(claim, grid, record, note):
         if match := re.search(r"(?<!\w)" + re.escape(record.field), note):
             before = note[:match.start()]
             before = re.sub(r"^ *(?:단|다만|정정|수정|해당)(?=[ ,，:：])", "", before)
-            subject = _norm_ws(before.strip(" ,，:："))
+            subject = _norm_ws(before.strip(" ,，:：")).removesuffix("의")
             if subject and subject not in claim.subject:
-                return False
+                if not any(mentions_label(subject, _label_text(record.row[i])) for i in record.dimensions):
+                    return False
+                uncertain = True
     for col in record.dimensions:
         target = _label_text(record.row[col])
         for value in {_label_text(row[col]) for row in grid[1:]} - {target}:
@@ -610,7 +648,7 @@ def _compatible_subject(claim, grid, record, note):
             continue
         if (field := _FIELD.fullmatch(name)) and mentions_label(note, field[1]):
             return False
-    return True
+    return None if uncertain else True
 
 
 def _record_note(claim, grid, record, note):
@@ -641,28 +679,37 @@ def _outside_context(body, start, end, claim, grid, reading):
         if prior and (not metric or claim.year not in _CAPTION_YEAR.findall(text) or marked):
             continue
         subject = any(mentions_label(text, _label_text(reading.row[i])) for i in reading.dimensions)
-        qualified = (not marked and (_NOTE.match(text) or metric)
-                     and (_CONDITION.search(text) or _MEASUREMENT_NOTE.search(text)))
+        basis = _basis_note(text, reading)
+        qualified = basis or (not marked and (_NOTE.match(text) or metric)
+                              and (_CONDITION.search(text) or _MEASUREMENT_NOTE.search(text)))
         units = _reported_units(text)
-        if not (qualified or units and (metric or subject or marked)):
+        if not (qualified or units and (metric or subject or marked) or not complete and marked and metric):
             continue
         if not complete:
             return False
-        if not _compatible_subject(claim, grid, reading, text):
+        same_subject = _compatible_subject(claim, grid, reading, text)
+        if same_subject is False:
             continue
-        if selected or claim.unit and units - {claim.unit} or not (subject or metric or qualified):
+        if (same_subject is None or selected or not basis and claim.unit and units - {claim.unit}
+                or not (subject or metric or qualified)):
             return False
         selected = span
     return selected
 
 
-def _corrected_reading(claim, record, note):
+def _corrected_reading(claim, record, note, *, nearby=False):
     """Keep both figures for review when an explicit revision reverses the numeric match."""
-    if (not note or record.result not in {"value", "matching_value"} or not claim.unit or not claim.number
-            or not re.search(r"정정|바로잡|수정", note) or claim.start or claim.margin or claim.bound):
+    if (not note or record.result not in {"value", "matching_value"}
+            or claim.start or claim.margin or claim.bound):
         return record
     original = _label_text(record.row[record.column])
     if not (old := _VALUE.fullmatch(_FOOTNOTE.sub("", original))):
+        return record
+    # An adjacent countervalue or partial period can reverse either match.
+    # The quotation must retain both texts and a weak grade.
+    if nearby and not _FOOTNOTE.search(original):
+        return record._replace(result=None)
+    if not claim.unit or not claim.number or not re.search(r"정정|바로잡|수정", note):
         return record
     changes = [m for m in _FIGURE.finditer(note) if m["unit"] and _unit(m["unit"]) == claim.unit]
     if len(changes) != 1:
@@ -690,7 +737,7 @@ def bound_record(query, table, *, heading="", whole=False, note="", unit_line=""
     if len(readings) != 1:
         return None
     record, = readings
-    record = _corrected_reading(claim, record, note)
+    record = _corrected_reading(claim, record, note, nearby=nearby)
     if record.result not in (None, "footnote") or not physical_record(table, record.row):
         return None
     if record.result == "footnote":
@@ -818,12 +865,13 @@ def quantity_evidence(query, body, tables, title):
     if (not source or not (row := physical_record(source, reading.row))
             or source.caption and not source.caption.quote_span):
         return TableEvidence(unresolved="structure")
-    note = adjacent_note(body, end, len(body))
+    note = adjacent_note(body, end, len(body), measurement=reading.field if reading.result == "footnote" else "")
     adjacent = _outside_context(body, start, end, claim, grid, reading)
     if adjacent is False:
-        return TableEvidence(unresolved="context")
+        return TableEvidence(unresolved="matrix_scope")
     if adjacent or note:
-        reading = _corrected_reading(claim, reading, normalize("NFC", body[slice(*(adjacent or note[0]))]))
+        reading = _corrected_reading(claim, reading, normalize("NFC", body[slice(*(adjacent or note[0]))]),
+                                     nearby=bool(adjacent))
     cell = compact_measurement(source, reading)
     key = f"cell/{len(cell.labels)}/{_record_key(cell.labels)}" if cell else _record_key(reading.row)
     if reading.result == "footnote":

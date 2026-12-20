@@ -18,14 +18,14 @@ from ._korean_activity import (
     _local_source, _minutes, _notices, _rain_notice, _request_source, _separate_deadline, _time_field,
 )
 from ._korean_claim import (
-    EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_CLAUSE_COND,
+    COPULA, EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_CLAUSE_COND,
     _ELIG_NEG_BODY_PAT, _ELIG_POS_BODY_PAT, _ELIG_SOURCE_LEAD, _ELIG_VENUE, _REPORT,
     _TICKET_LEAD, _eligibility_polarity, _separate_eligibility, event_quote_claim, ticket_request,
     ticket_rule,
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
-    _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
+    _CREDIT_REFERENCE, _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
 )
 
 
@@ -53,6 +53,7 @@ class _Sentence(NamedTuple):
 
 
 _MARKUP = re.compile(r"[|\x00\[\]<>\x60]|^ {0,3}(?:~{3}|===|---)|^(?: {4}|\t)", re.M)
+_STRUCTURED = re.compile(r"\x00|(?<!\\)</?[a-zA-Z!][^\n>]{0,256}>|^(?: {4}|\t| {0,3}>)", re.M)
 _MULTI = re.compile(r"비교|대조|차이|각각|모두|둘 다|또는|말고|제외| 및 ")
 _CHECK_ONE = re.compile(r"(?:원문[과와]|기록[과와]|자료[과와]|맞는지|사실인지) (?:비교|대조)")
 _OPEN_DEADLINE = re.compile(
@@ -104,8 +105,9 @@ _TIME_LABEL = re.compile(r"(시작|종료|출발|집결|집합) 시[각간][은�
                          + _CLOCK.pattern + r")(?:입니다|이다)?")
 _END = re.compile(STATEMENTS.pattern + r"|\Z")
 _BOUNDARY = re.compile(r"\n[ \t\r]*\n")
-_DELIMITER = re.compile(r"""\\[^\n]|\x60+|~{2,}|[‘’“”«»"]|(?<![A-Za-z])'|'(?![A-Za-z])|\n[ \t\r]*\n""")
-_EXAMPLE = re.compile(r"^(?:예시|예문|작성 예|가상 사례|가정해|예를 들|예컨대|가령)")
+_DELIMITER = re.compile(r"""\\[^\n]|\x60+|~{2,}|[〈〉《》「」『』‘’“”«»"]|(?<![A-Za-z])'|'(?![A-Za-z])|\n[ \t\r]*\n""")
+_FORWARD = r"(?:[-*※•] |\*\*|__)?(?:다음|아래)(?:의)?(?: [가-힣]{1,10}){0,2}[은는이가] "
+_EXAMPLE = re.compile(r"^(" + _FORWARD + r"(?:[가-힣]{2,8} )?)?(?:예시|예문|작성 예|가상 사례|가정해|예를 들|예컨대|가령)")
 
 
 class _Expired(Exception):
@@ -142,7 +144,7 @@ def _protected_ranges(body, expired):
                 if code or STATEMENTS.search(body, start, token.start()):
                     yield start, token.end()
                 closing = ""
-        elif not mark.startswith("\n") and mark not in "’”»":
+        elif not mark.startswith("\n") and mark not in "〉》」』’”»":
             start = token.start()
             code = mark[0] in "\x60~"
             fence = code and len(mark) >= 3
@@ -159,7 +161,7 @@ def _sentences(body, expired=None):
     left, previous = 0, None
     heading = ""
     heading_start = None
-    example = False
+    example = next_example = False
     for _, split in _checked(_END.finditer(body), expired):
         if raw := body[left:split.start()].strip():
             start = body.index(raw, left, split.start())
@@ -175,7 +177,9 @@ def _sentences(body, expired=None):
             if is_heading:
                 heading = text.lstrip("# ") if len(text) <= 240 else ""
                 joined = False
-            example = (joined and example) or bool(_EXAMPLE.match(text))
+            label = _EXAMPLE.match(text)
+            example = (joined and example) or (not is_heading and next_example) or bool(label)
+            next_example = bool(label and label[1])
             guarded = protected or example or bool(_EXAMPLE.match(heading))
             row = _Sentence(start, end, text, heading, guarded, heading_start)
             if previous and not (is_heading or guarded or previous.protected or previous.text.startswith("#")):
@@ -189,7 +193,22 @@ def _sentences(body, expired=None):
 
 def _connection(a, b, prior_link, joined):
     """Link literal notices and ranked prose by the same original boundaries."""
+    a = a.rstrip("*_ .。!")
+    if joined and b.startswith(("|", "[")):
+        return "note"
+    b = b.removeprefix("- ").strip("*_")
     old = prior_link == "label" or _EARLIER.search(a)
+    historical = _EARLIER.search(b)
+    # A forward verdict cannot retract the preceding assertion.
+    if _FORWARD_DENIAL.match(b):
+        return None
+    if _FORWARD_DENIAL.match(a):
+        return "label"
+    # A correction or qualification can take the preceding value or name as its topic.
+    if b[:1].isdigit() or historical:
+        value = COPULA.sub("", a.rpartition(" ")[2])
+        if len(value) >= 2 and b.startswith(value) and re.match(r"(?:[은는이가]|이?라는) ", b[len(value):]):
+            return "update"
     if prior_link == "edit" and (joined or _DATE_FIELD.search(b) or _AMOUNT.search(b) or _CLOCK.search(b)):
         return "update"
     if _EDIT_LABEL.fullmatch(b):
@@ -203,31 +222,32 @@ def _connection(a, b, prior_link, joined):
     revision = edit or denial or _CHANGE.search(b)
     fee = _FEE.search(a) and _FEE.search(b) and (_LIMITED_FEE.search(a) or _LIMITED_FEE.search(b))
     exception = re.match(r"^(?:예외(?:로|는|[:,：])|다만|단[, ])", b)
-    if not (revision or fee or old or exception or _UNSET.search(b) or _EARLIER.search(b)):
+    if not (revision or fee or old or exception or _UNSET.search(b) or historical):
         return None
     reference = re.search(r"^(?:[이그](?: |날)|이는 |위 |앞의 |다만|단[, ]|그러나|(?:그렇|하)지만|이번|실제|정정[:：]|현재는|다시 확인)|(?<!\w)해당 ", b)
-    if not revision and _EARLIER.search(b) and not reference:
+    if not revision and historical and not reference:
         return None  # A historical quotation can also follow the current answer.
     left, right = _dimensions(a), _dimensions(b)
     if any(right[k] and not right[k].issubset(left[k]) for k in ("institution", "class", "district")):
         return None
-    if not (old and revision) and any(right[k] - left[k] for k in ("요일", "년", "period", "session")):
+    if not (old and revision) and any(right[k] - left[k] for k in ("요일", "년", "period", "session", "round")):
         return None
     la, lb = _SUBJECT.search(a), _SUBJECT.search(b)
     if (la and lb and la[2] != lb[2]) or _different_classes(a, b):
         return None
     if (sa := _slots(a)) and (sb := _slots(b)) and sa.isdisjoint(sb):
         return None
-    if (exception and not joined or joined and prior_link == "update" and denial
+    amount = _AMOUNT.search(a)
+    same_value_type = (amount and _AMOUNT.search(b) and _amounts(a).keys() & _amounts(b).keys()
+                       or _CLOCK.search(a) and _CLOCK.search(b))
+    if (exception and not joined or joined and prior_link == "update" and (
+            denial or old and not lb and (same_value_type or _CREDIT_REFERENCE.match(b)))
             or "잠정" in left["status"] and "최종" in right["status"]):
         return "update"
     if joined and fee and not revision:
         return "note"
-    amount = _AMOUNT.search(a)
-    same_value_type = (amount and _AMOUNT.search(b) and _amounts(a).keys() & _amounts(b).keys()
-                       or _CLOCK.search(a) and _CLOCK.search(b))
     if (_MONTH_DAY.search(a) and not (denial or same_value_type or _MONTH_DAY.search(b)
-                                     or _DATE_FIELD.search(b) or _EARLIER.search(b) or _UNSET.search(b))):
+                                     or _DATE_FIELD.search(b) or historical or _UNSET.search(b))):
         return None
     shared = _words(a) & _words(b)
     related = len(shared) >= 2 or (la and lb) or (denial and shared and not _INSTITUTION.search(b))
@@ -237,7 +257,7 @@ def _connection(a, b, prior_link, joined):
     if not (related or reference or edit and (same_value_type or joined and not amount) or old and _MONTH_DAY.search(b)
             or revision and (_DATE_FIELD.search(b) and _DATE_FIELD.search(a) or re.search(r"모든 일정|전면 취소", b))):
         return None
-    return "update" if revision or old or _EARLIER.search(b) else "note"
+    return "update" if revision or old or historical else "note"
 
 
 def _one(rows, hits, *, unbound=False, title=None, include_label=False, implicit_subject=False):
@@ -515,7 +535,7 @@ def _literal_passage(plan, body, alignment, maximum, scan, expired):
     elif not fee and "마감" not in query:
         if alignment is None or not (_RAIN.search(query) or re.search(r"요일|참여|입장", query)):
             return None
-    if plan.navigation_requested or _MULTI.search(query) or _MARKUP.search(body):
+    if plan.navigation_requested or _MULTI.search(query) or _STRUCTURED.search(body):
         return None
     fits = len(body) <= maximum
     # Only work credits depend on document-level findings. The other
@@ -541,6 +561,8 @@ def _literal_passage(plan, body, alignment, maximum, scan, expired):
     elif not fits or sum(row.text.count("요일") for row in rows) > 1:
         result = _weekday(query, body, rows, expired)
     else:
+        result = None
+    if result and _MARKUP.search(body, result.start, result.end):
         result = None
     scan.notices[key] = result
     return result
@@ -588,11 +610,13 @@ _WITHDRAWN = re.compile(
     r"(?:이|위|기존|해당|종전|앞선) (?:공지|안내|내용|발표|일정|시간표|설명|기록)[은는이가을를] "
     r"(?:취소|무효|폐기|철회)(?:됐|되었|했|합|됩|입)(?:습니다|니다|다)$"
 )
-_NEGATIVE_END = re.compile(
-    r"(?:아닙니다|아니다|아니었다|(?:하|되|리)지 않(?:습니다|는다)|"
+_VERDICT = (
+    r"(?:아닙니다|아님|아니다|아니었다|(?:하|되|리)지 않(?:습니다|는다)|"
     r"(?:거짓말?|허위|사실무근|오보)(?:이?다|입니다)|사실과 다(?:르다|릅니다)|"
-    r"(?:틀렸|잘못됐|잘못되었|맞지 않)(?:다|습니다))$"
+    r"(?:틀렸|잘못됐|잘못되었|맞지 않)(?:다|습니다))"
 )
+_NEGATIVE_END = re.compile(_VERDICT + "$")
+_FORWARD_DENIAL = re.compile(_FORWARD + r"(?:사실[이가] )?" + _VERDICT + r"(?!\w)")
 _REPORTED = re.compile(r"[라다]는 (?:주장|말|소문|보도|안내|기록|발표|정보|설명)[은는이가] (.+)$")
 _VERIFIED_END = re.compile(r"(?:사실|진실)(?:이다|입니다)|맞(?:습니다|다)")
 _PARTICLE = re.compile(r"(?:에서는|에서도|에게도|에게|에서|으로|에는|에도|부터|까지|보다|마다|[의은는이가을를에도만과와로])$")
@@ -605,13 +629,14 @@ _NOISE = frozenset("""
 _LABEL = re.compile(r"[가-힣]{2,40}")
 _CALENDAR = re.compile(r"(?<!\d)(?:[12]\d{3}년|(?:1[012]|0?[1-9])월)|[월화수목금토일]요일|평일|공?휴일|주말")
 _MONTH_DAY = re.compile(r"(?<!\d)(1[012]|0?[1-9]) *월 *(3[01]|[12]\d|0?[1-9]) *일")
+_SHORT_DATE = re.compile(r"(?<![\w.])(1[012]|0[1-9])[./](3[01]|[12]\d|0[1-9])(?= [가-힣])")
 _YEAR_ANSWER = re.compile(r"(.+[은는이가]) ([12]\d{3})년(?:이다|입니다)")
 _INSTITUTION = re.compile(
     r"(?<!\w)((?:[국시도군구사공]립 )?[가-힣]{2,20} ?(?:도서관|자료실|박물관|미술관|기록관|과학관|기념관|회관|"
     r"학교|교육[관원]|문고|센터|연구[소원]|문화원|학당|재단|공방))"
     r"(?:에서는|에서|에는|[은는이가의에도])?(?!\w)"
 )
-_NAMED_SCOPE = ("institution", "월일", "session")
+_NAMED_SCOPE = ("institution", "월일", "session", "round")
 _SCOPE = {
     "status": re.compile(r"최종|(?<!미)확정|잠정|임시|가집계|예비|추정|시범"),
     "language": re.compile(r"한국어|일본어|영어|중국어|독일어|프랑스어|원서"),
@@ -677,7 +702,9 @@ _TOTAL = re.compile(r"전체|모든|전원")
 _SUBSET = re.compile(r"일부|응답자|설문에|중 (?:성인|아동|남성|여성|학생)")
 _MEASURE_FIELD = {"g": re.compile(r"무게|중량"), "cm": re.compile(r"길이|거리"), "ml": re.compile(r"부피|용량")}
 _VOLUME = re.compile(r"(?<!\d)(?:제?(\d{1,3}) *권|([첫두세네]) *(?:번째 *)?권)")
+_ROUND = re.compile(r"(?<!\w)(?:(?:제 *)?(\d{1,3}) *(?:차시?|회차?|번째)|([첫두세네]) *번째)(?! *권)(?=[은는이가에의 ]|$)")
 _ORDINAL = {"첫": "1", "두": "2", "세": "3", "네": "4"}
+_NAMED_PAIR = re.compile(r"(?<!\w)((?:[가-힣]{2,16} )??[가-힣]{2,16}?)(?:에서는?|에는|[은는이가의])(?!\w)")
 _CLASS_NAME = re.compile(r"(?<!\w)(?:([가-힣]{2,12}) )?([가-힣]{2,12}) (?:교실|수업|강좌|강습|교육)(?=[은는이가의에을를 ]|$)")
 _FEE_SCOPE = re.compile(r"(무료|유료) ([가-힣]{2,12})")
 
@@ -694,6 +721,13 @@ def _words(text):
     return words
 
 
+def _subject_name(text):
+    for pair in _NAMED_PAIR.finditer(text):
+        first = pair[1].partition(" ")[0]
+        if first not in _NOISE and not _CHECK.fullmatch(first) and len(name := pair[1].replace(" ", "")) >= 4:
+            return name
+
+
 def _different_classes(a, b):
     left, right = _CLASS_NAME.search(a), _CLASS_NAME.search(b)
     if not left or not right or _CALENDAR.search(left[0] + " " + right[0]):
@@ -706,7 +740,7 @@ def _dimensions(text, requested=None):
     dates = _CALENDAR.findall(text)
     result = {end: {d.lstrip("0") for d in dates if d.endswith(end)} for end in ("년", "월", "요일")}
     if requested is None or requested["월일"]:
-        result["월일"] = {f"{int(m)}월{int(d)}일" for m, d in _MONTH_DAY.findall(text)}
+        result["월일"] = {f"{int(m)}월{int(d)}일" for p in (_MONTH_DAY, _SHORT_DATE) for m, d in p.findall(text)}
     if requested is None or requested["institution"]:
         result["institution"] = {name.replace(" ", "") for name in _INSTITUTION.findall(text)}
     result["holiday"] = {d for d in dates if d in {"평일", "주말", "휴일", "공휴일"}}
@@ -721,8 +755,9 @@ def _dimensions(text, requested=None):
         result["period"] = {"주간" if x in {"주간", "낮"} else "야간" for x in result["period"]}
     if "status" in result:
         result["status"] = {"최종" if x in {"최종", "확정"} else "잠정" for x in result["status"]}
-    if requested is None or requested["volume"]:
-        result["volume"] = {number or _ORDINAL[ordinal] for number, ordinal in _VOLUME.findall(text)}
+    for key, pattern in (("volume", _VOLUME), ("round", _ROUND)):
+        if requested is None or requested[key]:
+            result[key] = {str(int(number)) if number else _ORDINAL[ordinal] for number, ordinal in pattern.findall(text)}
     return result
 
 
@@ -927,6 +962,7 @@ class _Reading(NamedTuple):
     dimensions: dict[str, set[str]]
     units: dict[str, set]
     date_value: bool
+    subject: str | None
 
 
 class _Match(NamedTuple):
@@ -989,7 +1025,9 @@ def _reading(plan):
     if date_value or len(dimensions["월"]) == 1 and not dimensions["월일"] and re.search("마감일|발행|예약", question):
         dimensions["월"].clear()
         dimensions["월일"].clear()
-    return _Reading(question, _only_request(query), title, words, nouns, fields, slots, activities, dimensions, units, date_value)
+    subject = _subject_name(question) if (units or title) and not dimensions["institution"] else None
+    return _Reading(question, _only_request(query), title, words, nouns, fields, slots,
+                    activities, dimensions, units, date_value, subject)
 
 
 def _match_statement(wanted, idx, row):
@@ -1002,6 +1040,9 @@ def _match_statement(wanted, idx, row):
     request = wanted.text
     text = _SUBJECT.sub(" ", row.text)
     common = wanted.words & _words(text)
+    subject = _subject_name(text) if wanted.subject else None
+    if subject and wanted.subject == subject:
+        common.add(subject)
     named = wanted.dimensions["institution"]
     if not wanted.title and not common and not (named and wanted.units and _AMOUNT.search(text)):
         return None
@@ -1035,16 +1076,27 @@ def _match_statement(wanted, idx, row):
         scope_gap = "different"
     shared = sum(len(v & observed[k]) for k, v in wanted.dimensions.items() if v)
     conflict = any(v and observed[k] and v.isdisjoint(observed[k]) for k, v in wanted.dimensions.items())
+    # Bind an explicitly modified subject even when its common noun is not
+    # in the institution vocabulary. A shared work title does not settle it.
+    if subject and wanted.subject != subject and wanted.subject[-2:] == subject[-2:]:
+        conflict = True
+        scope_gap = "different"
     months = wanted.dimensions["월"]
     if len(months) > 1 and observed["월"] and not months.issubset(observed["월"]):
         conflict = True
-    events = set(_ALTERNATE_EVENT.findall(text))
-    same_kind = any(a[-1] == b[-1] for a in wanted.activities for b in events)
+    activities, events = wanted.activities, set(_ALTERNATE_EVENT.findall(text))
+    if subject and subject == wanted.subject:
+        # A troupe or team is not a second match for the event it attended.
+        activities = {v for v in activities if not subject.endswith(v)}
+        events = {v for v in events if not subject.endswith(v)}
+    same_kind = any(a[-1] == b[-1] for a in activities for b in events)
     if not wanted.title and len(common) < 2 and not (
             shared or unit_match or same_kind or local and conflict and any(len(w) >= 3 for w in common)):
         return None
-    if same_kind and wanted.activities.isdisjoint(events):
+    if same_kind and activities.isdisjoint(events):
         conflict = True
+        if subject and subject == wanted.subject:
+            scope_gap = "different"
     if wanted.units and quantities and not unit_match:
         conflict = True
     if (unit_match and (detached := _UNRELATED_FIELD.search(text)) and detached[1] in wanted.words
@@ -1102,7 +1154,7 @@ def _match_statement(wanted, idx, row):
     # Bridge a lexical gap only for a co-scoped field and a named subject.
     physical = bool(wanted.units.keys() & quantities.keys() & _MEASURE_FIELD.keys())
     status = wanted.dimensions["status"] and wanted.dimensions["status"] & observed["status"]
-    mismatch = conflict or malformed or row.protected
+    mismatch = conflict or malformed or row.protected or bool(_MARKUP.search(row.text))
     relation = (_value_conflict(request, row.text, (wanted.units, quantities))
                 if (wanted.direction or unit_match and any(wanted.units.values())) and not (mismatch or scope_gap or row.update)
                 and row.end - row.start <= 2000 and (not wanted.title or _UNSET.search(row.text)) else None)
@@ -1195,7 +1247,13 @@ class _Scan:
         if self.matches is None:
             rows = _prose_rows(body, self.sentences(body, expired), expired)
             matches, seen = [], {}
+            pipe_table = False
+            if "|" in body:
+                from ._section_notes import _DIVIDER
+                pipe_table = _DIVIDER.search(body)
             for idx, row in _checked(rows, expired):
+                if pipe_table and "|" in row.text:
+                    continue
                 # Repeated notices still occupy independent positions and may
                 # prevent a unique choice. Their lexical analysis is identical.
                 key = row.text, row.heading, row.protected, bool(row.update)
@@ -1237,7 +1295,7 @@ def _title_revision(wanted, body, rows, idx, maximum):
 def _contrast(plan, body, maximum, scan, expired):
     """Rank co-occurring subject and field ahead of an identical proposed answer."""
     wanted = _reading(plan)
-    if not wanted or re.search(r"[|\x00\[\]<>]|^(?: {4}|\t)", body, re.M):
+    if not wanted or _STRUCTURED.search(body):
         return None
     rows, candidates = scan.candidates(body, wanted, expired)
     if not candidates:
@@ -1245,6 +1303,13 @@ def _contrast(plan, body, maximum, scan, expired):
     possible = sorted((c for c in candidates if not c.mismatch and not c.scope_gap), reverse=True)
     if len(possible) > 1 and not _EARLIER.search(wanted.text):
         possible = [c for c in possible if rows[c.position].update or not _EARLIER.search(rows[c.position].text)] or possible
+    # In a formatted notice the name and the requested field can occupy
+    # different lines. Preserve the complete record if no self-contained
+    # answer was found. An explicit claim still needs its value checked.
+    if not wanted.direction and "|" in body and not any(wanted.units.values()) and (
+            not possible or wanted.units and not _AMOUNT.search(rows[possible[0].position].text)
+            and any(c.scope_gap == "missing" for c in candidates)):
+        return None
     if not possible:
         # A rival may be useful context. It cannot establish this claim.
         top = max(candidates)
@@ -1285,6 +1350,10 @@ def _contrast(plan, body, maximum, scan, expired):
                        title=title, ranked=True, local_match=kind)
     start = row.heading_start if top.from_heading and row.heading_start is not None else row.start
     dependent = top.from_heading and row.heading_start is None
+    denied_heading = row.heading_start is not None and _FORWARD_DENIAL.match(row.heading)
+    if not row.update and (denied_heading or _FORWARD_DENIAL.match(row.text)):
+        start = row.heading_start if denied_heading else start
+        return Passage(start, row.end, unbound=True, ranked=True, scoped=True, withhold=wanted.direction == "support")
     if not row.update and wanted.dimensions["status"] == {"최종"} and _UNSET.search(row.text):
         return Passage(start, row.end, unbound=True, ranked=True, withhold=bool(wanted.direction))
     if not row.update and _EARLIER.search(row.text) and not _EARLIER.search(wanted.text):
@@ -1324,6 +1393,7 @@ def _contrast(plan, body, maximum, scan, expired):
         scoped = True  # A heading or repeated background may otherwise displace the contrary statement.
     followup = STATEMENTS.search(row.text)
     if (relation == "uncertain" or row.end - row.start > 2000
+            or scoped and wanted.title and wanted.dimensions["edition"] and not _dimensions(row.text)["edition"]
             or followup and _REVISION.search(row.text[followup.end():])):
         return Passage(start, row.end, unbound=True, implicit_subject=dependent, ranked=True, scoped=scoped)
     linked = None
@@ -1342,9 +1412,13 @@ def _contrast(plan, body, maximum, scan, expired):
 def korean_passage(plan, body, alignment=None, *, maximum=1200, expired=None):
     if (not body or len(body) > 64_000 or len(plan.raw_query) > 240
             or plan.must_include or plan.exclude_terms or plan._context_text or plan.profile_aliases
-            or plan.entity_type != "any" or plan.scope_request.kinds - {"source_role"}):
+            or plan.entity_type != "any" or plan.scope_request.kinds - {"source_role", "event_edition", "event_session"}):
         return None
     query = _norm(plan.raw_query)
+    scope = plan.scope_request
+    if scope.kinds - {"source_role"} and (
+            scope.excluded or scope.pairs or scope.conflicts or len(scope.kinds) != 1 or len(_ROUND.findall(query)) != 1):
+        return None
     if (not re.search("[가-힣]", query) or plan.comparison_requested and not _CHECK_ONE.search(query)
             or _WORK_MARK.search(query) and multiple_roles(query)
             or len({_time_field(v) for v in re.findall(_VERB, _SUBJECT.sub(" ", query))}) > 1

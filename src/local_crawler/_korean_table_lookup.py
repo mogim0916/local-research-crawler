@@ -10,9 +10,9 @@ from typing import NamedTuple
 from unicodedata import normalize
 
 from ._korean_table_grounding import (
-    _CAPTION_YEAR, _CHECK, _CONTEXT_CHANGE, _EMPHASIS, _FIGURE, _MARKS, _PART_YEAR, _REBUT,
-    _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _consume_label, _record_key,
-    _record_note, _source_location, _unit,
+    _CAPTION_YEAR, _CHECK, _CONTEXT_CHANGE, _EMPHASIS, _FIGURE, _MARKS, _NOTE_BREAK, _NOTE_MODIFIER, _PART_YEAR, _REBUT,
+    _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _basis_note, _compatible_subject,
+    _consume_label, _record_key, _record_note, _source_location, _unit,
 )
 from ._korean_table_layout import Measurement
 from ._korean_year_table import _NUMBER, TableEvidence, _decimal
@@ -24,11 +24,18 @@ from ._section_notes import (
 
 _SESSION = re.compile(r"(?<!\d)(?:제 *)?([1-9]\d{0,2}) *(기|회(?:차)?|차)(?![가-힣]{3})")
 _DATE = re.compile(r"(?<!\d)(1[0-2]|0?[1-9]) *(?:월 *|[./-] *)(3[01]|[12]\d|0?[1-9]) *(?:일|(?!\d))")
+_NOTE_LIMIT = re.compile(
+    rf"(?:{_SESSION.pattern}|{_DATE.pattern}) *(?:[을를] *)?(?:포함|제외|이전|이후|부터|까지|기준)"
+)
 _OPERATING_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2}) *(?:년|[./-])")
 _ROLE = r"모집|정원|신청|접수|등록|대기|참석|참여|예약"
 _COUNT_FIELD = re.compile(rf"({_ROLE}) *(?:자 *수|인원|자|수|(?=은|는|이|가| *몇 *명))")
 _COUNT_HEADER = re.compile(rf"(?:실제 *)?({_ROLE}) *(?:자 *수|인원|자|수)? *(?:\( *명 *\))?")
+_NOTE_COLUMN = re.compile(
+    r"비고|조건|설명|적용 *기간|상태|개설 *여부|(?:유의|주의|참고) *사항|적용 *기준|정정 *(?:내용|사항)"
+)
 _PEOPLE = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+) *명"
+_NOTE_ROLE = re.compile(rf"({_ROLE}) *(?=자|수|(?:한|된)? *인원|[은는이가:：]|{_PEOPLE})")
 _PAIR = re.compile(
     rf"(?:(?:\*[^*]{{1,32}}\*|[가-힣]{{2,12}}현황) *)?"
     rf"({_ROLE}) */ *({_ROLE}) *[:：] *({_PEOPLE}) */ *({_PEOPLE})"
@@ -299,6 +306,21 @@ def _dates(text):
     return {(int(month), int(day)) for month, day in _DATE.findall(text)}
 
 
+def _count_note(text, role, value, heading):
+    """A repeated number alone cannot establish which count a note corrects."""
+    roles = set(_NOTE_ROLE.findall(text))
+    number = re.sub(r"\D", "", value)
+    repeated = any(number == re.sub(r"\D", "", amount) for amount in re.findall(_PEOPLE, text))
+    if not _NOTE_COLUMN.fullmatch(heading):
+        return repeated and role in roles and _CONTEXT_CHANGE.search(text) and not _COUNT_HEADER.fullmatch(heading)
+    if roles:
+        return role in roles
+    if re.fullmatch(r"(?:정정|수정|검토) *중|미확정|잠정치?", text):
+        return True
+    return (repeated or "집계" in text) and (
+        _CONTEXT_CHANGE.search(text) or re.search(r"아닌|잘못|제외|포함|한정|→", text))
+
+
 def _session_rows(query, body, table, head, role):
     wanted, days = _identity(query), _dates(query)
     years = set(_OPERATING_YEAR.findall(query))
@@ -306,6 +328,7 @@ def _session_rows(query, body, table, head, role):
         return
     name_cols = [i for i, h in enumerate(head) if re.search(r"(?:기수|회차|차수|강좌|과정|프로그램|구분)", h)]
     date_cols = [i for i, h in enumerate(head) if re.search(r"(?:운영|행사|개최|수업|교육|진행)(?:일|기간)|날짜", h)]
+    notes = [i for i, h in enumerate(head) if _NOTE_COLUMN.fullmatch(h)]
     if not name_cols:
         return
     for row in table.rows[1:]:
@@ -315,15 +338,15 @@ def _session_rows(query, body, table, head, role):
             continue
         schedule = " ".join(labels[i] for i in date_cols)
         dates = _dates(names) or _dates(schedule)
-        if (days and days != dates
-                or years and years != set(_OPERATING_YEAR.findall(names + " " + schedule))):
+        row_years = set(_OPERATING_YEAR.findall(names + " " + schedule))
+        if days and days != dates or years and years != row_years:
             continue
         plain = re.sub(r"\*[^*]+\*|(?:제 *)?\d+ *(?:기|회차?|차)", " ", names)
         topics = re.findall(r"[가-힣]{2,}", plain)
         if topics and not all(_named(query, word) for word in topics):
             continue
         for i, c in enumerate(row.cells):
-            if not c.plain_span or c.header:
+            if not c.plain_span or c.header or i in notes:
                 continue
             raw = body[slice(*c.plain_span)]
             if pair := _PAIR.fullmatch(raw.strip()):
@@ -337,8 +360,27 @@ def _session_rows(query, body, table, head, role):
             else:
                 continue
             offset = c.plain_span[0] + len(raw) - len(raw.lstrip())
-            yield row, _Choice(i, tuple(sorted(set(name_cols + date_cols) - {i})), role,
-                               unit="명", value=(x + offset, y + offset), weak="scope")
+            keys = set(name_cols + date_cols) - {i}
+            conditions = []
+            for j, note in enumerate(labels):
+                if j in keys or j == i or j not in notes and not _CONTEXT_CHANGE.search(note):
+                    continue
+                scope = _NOTE_LIMIT.sub("", note)
+                if (_identity(scope) - wanted or dates and _dates(scope) - dates
+                        or row_years and set(_OPERATING_YEAR.findall(note)) - row_years):
+                    continue
+                if _count_note(note, role, raw.strip()[x:y], head[j]):
+                    conditions.append(j)
+            # The correction may negate the old number. Keep its physical
+            # label and statement out of the affirmative matching index.
+            refs = ()
+            if conditions:
+                j, *rest = conditions
+                refs = (("column_note_label", table.rows[0].cells[j].quote_span),
+                        ("column_note", row.cells[j].quote_span))
+                keys.update(rest)
+            yield row, _Choice(i, tuple(sorted(keys)), role,
+                               unit="명", value=(x + offset, y + offset), weak="scope", notes=refs)
 
 
 def _full_subject(query, labels):
@@ -358,7 +400,7 @@ def _course_rows(query, table, head, field):
     codes = [i for i, h in enumerate(head) if _COURSE_ID.fullmatch(h)]
     labels = [i for i, h in enumerate(head) if _COURSE_NAME.search(h)]
     terms = [i for i, h in enumerate(head) if h in {"학년", "학기", "학년도", "개설학과", "학과", "소속학과"}]
-    notes = [i for i, h in enumerate(head) if h in {"비고", "조건", "적용기간", "상태", "개설여부"}]
+    notes = [i for i, h in enumerate(head) if _NOTE_COLUMN.fullmatch(h)]
     target = [i for i, h in enumerate(head) if h.replace(" ", "") == field]
     if len(target) != 1 or len(codes) != 1 or not labels:
         return
@@ -468,7 +510,7 @@ def _qualified_field(text, table, row, choice):
     year = _CAPTION_YEAR.search(text)
     if not (label and year):
         return choice.field
-    tail = text[max(label.end(), year.end()):]
+    tail = _NOTE_MODIFIER.sub("", text[max(label.end(), year.end()):])
     modifier, field, _ = tail.partition(choice.field)
     if not field or not modifier.strip():
         return choice.field
@@ -490,8 +532,8 @@ def _evidence(query, body, sources, table, row, choice, prior):
         return TableEvidence(unresolved="context")
     reading = _Reading([_text(c.text) for c in row.cells], None, column, choice.keys, choice.field,
                        choice.heading, unit)
-    note = adjacent_note(body, table.span[1], len(body))
     marked = re.search(r"[※†‡]$", target.text)
+    note = adjacent_note(body, table.span[1], len(body), measurement=choice.field if marked else "")
     note_span, adjacent = None, choice.guide
     if marked:
         subject = query + " " + _text(table.caption.text) if table.caption else query
@@ -506,9 +548,25 @@ def _evidence(query, body, sources, table, row, choice, prior):
     elif following := adjacent_measurement_text(body, table.span[1]):
         span, complete = following
         text = _text(body[slice(*span)])
-        alternative = (choice.year and choice.year in _CAPTION_YEAR.findall(text)
+        alternative = (choice.year and (choice.year in _CAPTION_YEAR.findall(text) or choice.field in text)
                        and re.search(rf"{_NUMBER} *{re.escape(choice.unit)}", text))
-        if _CONTEXT_CHANGE.search(text) or note or alternative:
+        if choice.year and not complete and text.startswith(("※", "†", "‡")) and choice.field in text:
+            return TableEvidence(unresolved="context")
+        basis = choice.year and _basis_note(text, reading)
+        if basis or alternative and text.startswith(("※", "†", "‡")) and _NOTE_BREAK.search(text):
+            claim = _NoteClaim(query, choice.year, _unit(choice.unit))
+            field = _qualified_field(text, table, row, choice)
+            if not field:
+                return TableEvidence(unresolved="context")
+            grid = [[_text(c.text) for c in r.cells] for r in table.rows]
+            same = _compatible_subject(claim, grid, reading._replace(field=field), text)
+            if same is None or not complete:
+                return TableEvidence(unresolved="context")
+            if same and basis:
+                adjacent = span
+            if not same and not basis:
+                return TableEvidence(unresolved="context")
+        if not basis and (_CONTEXT_CHANGE.search(text) or note or alternative):
             if (complete and not adjacent and _qualified_field(text, table, row, choice)
                     and _compatible_units(text, choice.unit)
                     and _same_measure(query, text, table, row, choice)):
@@ -539,6 +597,8 @@ def _evidence(query, body, sources, table, row, choice, prior):
     location = _source_location(body, table, row, reading, plain, note=note_span, adjacent=adjacent)
     location["lookup_columns"] = [column, *choice.keys]
     for kind, span in choice.notes:
+        if not span or span[0] >= span[1]:
+            return TableEvidence(unresolved="matrix_scope")
         location[kind] = {"char_range": list(span), "text_sha256": sha256(body[slice(*span)].encode()).hexdigest()}
     if choice.value:
         location["value_char_range"] = list(choice.value)

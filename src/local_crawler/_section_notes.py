@@ -28,6 +28,14 @@ _MEASUREMENT_NOTE = re.compile(
     r"정정|바로잡|수정|무효|철회|미확정|잠정|아니|아닌|아님|아닙|"
     r"이상|이하|미만|초과|기준|한정|한함|대상만|포함"
 )
+_BASIS = re.compile(
+    r"단위(?: *[:：]|는|로|입|이|$)|배율|(?:상|하)반기|[1-4] *분기|"
+    r"(?<!\d)(?:1[012]|0?[1-9]) *월(?: *\d{1,2} *일| *[초중말])? *(?:부터|까지|만|[~∼–])|"
+    r"집계 *기간|잠정치|추정치"
+)
+_GENERAL_MEASURE = re.compile(
+    r"(?:(?:위|이|해당) *)?(?:표|통계|수치|자료|수량|값|집계|합계|실적|결과|금액)(?=[은는이가의를로]|\W|$)"
+)
 _UNIT_LINE = re.compile(
     r"^ {0,3}((?P<open>[(\[【]?)(?:단위|units?)[ \t]*[:：][ \t]*"
     r"[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}(?P<close>[)\]】]?))"
@@ -97,7 +105,7 @@ def adjacent_measurement_text(text, position, *, before=False):
         return (start, start + len(raw)), end < stop or stop == limit
 
 
-def adjacent_note(text, position, limit):
+def adjacent_note(text, position, limit, *, measurement=""):
     """Read at most one plain paragraph, optionally after an explicit note heading."""
     start, title = _note_start(text, position, limit)
     stop = min(limit, start + 1000)
@@ -106,7 +114,9 @@ def adjacent_note(text, position, limit):
         return None
     body = text[start : boundary.start() if boundary else stop].rstrip()
     visible = normalize("NFC", body)
-    marked = re.match(r"[※†‡]", visible) and _MEASUREMENT_NOTE.search(visible)
+    quantity = measurement and (
+        _BASIS.search(visible) or mentions_label(visible, measurement) and re.search(r"\d(?!\d| *년)", visible))
+    marked = re.match(r"[※†‡]", visible) and (_MEASUREMENT_NOTE.search(visible) or quantity)
     if (not body or any(char in body for char in "<>[]|\x60")
             or not (_CONDITION.search(visible) or marked)):
         return None

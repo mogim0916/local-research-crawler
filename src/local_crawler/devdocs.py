@@ -1378,6 +1378,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                   and not markdown[right:t.span[1]].strip("\r\n") else t for t in tables]
     local_record = record and (record.get("lookup_columns") or record.get("multiple_tables")
                                or record.get("footnote") or record.get("adjacent_text")
+                               or markdown[right:right + 33].lstrip().startswith(("※", "†", "‡"))
                                or record.get("unit") or record.get("heading"))
     notes = {table.span: note for table in tables
              if (note := table_note(markdown, table, reserve_marked=annual))}
