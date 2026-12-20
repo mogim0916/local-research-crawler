@@ -23,6 +23,11 @@ HINTS = ("context", "must_include", "exclude_terms", "entity_type")
 OPTIONS = (*HINTS, "max_pages", "max_sections", "max_chars_per_section", "sources", "language")
 CONDITIONS = ("default", "host_hint")
 STAGES = decisions.STAGES
+_UNRESOLVED = {
+    "passage_condition_unbound", "table_condition_unbound", "work_condition_unbound",
+    "decision_contradiction_unresolved", "decision_unassessed", "decision_section_unassessed",
+}
+_ROLES = ("source_passages", "limited_text", "structured_record", "metadata_observation", "weak_sections")
 
 
 class InvalidFixture(ValueError):
@@ -306,6 +311,7 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                "hard_constraint": hard, "raw_sha256": raw, "content_sha256": digest,
                "page_status": pg.get("status"), "problems": problems,
                "page_level": alignment.get("level"), "page_reason": alignment.get("reason"),
+               "unverified_excerpt_count": len(exc[key]),
                "section_decisions": [
                    {"char_range": r.get("char_range"),
                     "decision_probability": r.get("intent_alignment", {}).get("decision_probability")}
@@ -332,12 +338,28 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
     return docs, errors
 
 
-def _handoff(result, handoff, failures):
+def _restricted(*layers):
+    # A hold may be attached to the page, the passage or either alignment.
+    return any(
+        layer.get("reason") in _UNRESOLVED or any(layer.get(k) for k in _UNRESOLVED)
+        or layer.get("eligible", True) is not True or layer.get("quote_eligible", True) is not True
+        or layer.get("full_text", True) is not True or layer.get("navigation_only")
+        or layer.get("unconfirmed_scope") or layer.get("quote_omission_reason")
+        or layer.get("section_omission_reason")
+        for layer in layers
+    )
+
+
+def _handoff(result, handoff, documents, failures):
     """Classify what the caller sees, without counting a strong page as a strong quote."""
     pages = {p["url"]: p for p in result["pages"]}
     grades = {"strong": "strong", "medium": "moderate", "weak": "weak_unverified",
               "mismatch": "mismatch"}
     expected = Counter()
+    observed = {d["normalized_url"]: d for d in documents}
+    for document in documents:
+        document["section_roles"] = []
+        document["restricted_sections"] = 0
     for pg in pages.values():
         a = pg["intent_alignment"]
         if (a.get("support_level") != grades.get(a.get("level"))
@@ -353,30 +375,44 @@ def _handoff(result, handoff, failures):
         doc = pg.get("intent_alignment", {})
         local = row.get("intent_alignment", {})
         kind = row.get("evidence_kind")
-        if kind not in {"structured_record", "metadata_observation"}:
-            if (kind not in {"source_passages", "limited_text"}
-                    or doc.get("support_level") not in {"strong", "moderate"}
-                    or local.get("level") not in {"medium", "strong"}
-                    or local.get("document_level") not in {"medium", "strong"}
-                    or doc.get("passage_condition_unbound") or doc.get("decision_unassessed")
-                    or local.get("eligible") is False or row.get("unconfirmed_scope")
-                    or not _eligible(row) or not _eligible(pg)):
-                kind = "weak_sections"
+        bound = observed.get(row["url"])
+        held = kind == "source_passages" and _restricted(pg, doc, row, local)
+        if not bound or bound["problems"] or kind != pg.get("evidence_kind"):
+            kind = "invalid_sections"
+        elif kind not in {"structured_record", "metadata_observation"} and (
+                kind not in {"source_passages", "limited_text"} or held
+                or doc.get("support_level") not in {"strong", "moderate"}
+                or local.get("level") not in {"medium", "strong"}
+                or local.get("document_level") not in {"medium", "strong"}
+                or not _eligible(row) or not _eligible(pg)):
+            kind = "weak_sections"
+        if bound is not None:
+            bound["section_roles"].append(kind)
+            bound["restricted_sections"] += int(held)
         expected[kind] += 1
+    if any(r.get("quote_eligible") or r.get("support_level") not in {
+        "unverified_lexical_gap", "weak_unverified",
+    } for r in result["unverified_excerpts"]):
+        failures.append("excerpt_grade")
     expected.update(unverified_excerpts=len(result["unverified_excerpts"]),
                     candidate_metadata=len(result["candidates"]),
                     unread_candidates=sum(not c.get("read_attempted") for c in result["candidates"]),
                     failed_urls=len(result["failed_urls"]))
     counts = handoff["evidence_counts"]
-    fields = ("source_passages", "limited_text", "structured_record", "metadata_observation",
-              "weak_sections", "unverified_excerpts", "candidate_metadata", "unread_candidates",
-              "failed_urls", "held_pages")
+    fields = (*_ROLES, "unverified_excerpts", "candidate_metadata", "unread_candidates", "failed_urls", "held_pages")
     if any(type(counts.get(k)) is not int or counts[k] != expected[k] for k in fields):
         failures.append("handoff_counts")
     hint = handoff.get("action_hint", "").lower()
     if (not hint.strip() or "as proven" in hint or "as verified" in hint
             or (expected["weak_sections"] or expected["unverified_excerpts"]) and "leads only" not in hint):
         failures.append("handoff_advice")
+    source_labels = Counter(d["label"] for d in documents if "source_passages" in d["section_roles"])
+    return {
+        "visible_sections": len(result["sections"]),
+        **{k: expected[k] for k in (*_ROLES, "invalid_sections", "unverified_excerpts")},
+        "restricted_sections": sum(d["restricted_sections"] for d in documents),
+        **{label + "_source_documents": source_labels[label] for label in LABELS},
+    }
 
 
 def check_response(query, args, result, documents, fetches):
@@ -427,7 +463,7 @@ def check_response(query, args, result, documents, fetches):
             or result.get("semantic_truth_verified", False) is not False
             or diagnostics.get("semantic_truth_verified", False) is not False):
         failures.append("verification_claim")
-    _handoff(result, handoff, failures)
+    evidence = _handoff(result, handoff, documents, failures)
     candidates = _indexed(result["candidates"])
     if set(candidates) != {d["normalized_url"] for d in documents} or any(len(v) != 1 for v in candidates.values()):
         failures.append("candidate_set")
@@ -446,7 +482,74 @@ def check_response(query, args, result, documents, fetches):
             failures.append("read_status")
     if any(d["problems"] for d in documents):
         failures.append("document_integrity")
-    return list(dict.fromkeys(failures))
+    return list(dict.fromkeys(failures)), evidence
+
+
+def evidence_matches(case):
+    """Verify passage counts separately from the distinct documents supplying them."""
+    docs, evidence = case["documents"], case["evidence"]
+    roles = Counter(role for doc in docs for role in doc["section_roles"])
+    if any(len(d["section_levels"]) != len(d["section_roles"]) for d in docs):
+        return False
+    measured = {
+        "visible_sections": roles.total(),
+        "unverified_excerpts": sum(d["unverified_excerpt_count"] for d in docs),
+        "restricted_sections": sum(d["restricted_sections"] for d in docs),
+        **{role: roles[role] for role in (*_ROLES, "invalid_sections")},
+        **{label + "_source_documents": sum(d["label"] == label and "source_passages" in d["section_roles"]
+                                           for d in docs) for label in LABELS},
+    }
+    return all(type(evidence.get(k)) is int and evidence[k] == v for k, v in measured.items())
+
+
+def receipt_counts(candidates, case, mode):
+    """Count distinct observed URLs against fixture labels, without using the score function."""
+    from local_crawler.network import normalize_url
+
+    key = normalize_url if mode == "normalized" else str
+    labels = {label: {key(c["url"]) for c in candidates if c["label"] == label} for label in LABELS}
+    invalid = {key(d["url"]) for d in case["documents"] if d["problems"]}
+    read = set(map(key, case["read_urls"]))
+    sections = set(map(key, case["section_urls"])) - invalid
+    excerpts = set(map(key, case["unverified_excerpt_urls"])) - invalid
+    stored = set(map(key, case["archived_urls"]))
+    for doc in case["documents"]:
+        url = key(doc["url"])
+        flags = doc[mode]
+        if (flags.get("read") is not (url in read) or flags.get("section") is not (url in sections)
+                or flags.get("unverified_excerpt") is not (url in excerpts)
+                or flags.get("archived") is not (url in stored)):
+            return None
+    multi = len(case["call_args"].get("sources", ["web"])) > 1
+    secondary = {key(c["url"]) for c in candidates if c.get("source_engine", "web") != "web"}
+    return {
+        "queries_evaluated": 1, "docs_total": len(candidates),
+        **{label + "_total": len(urls) for label, urls in labels.items()},
+        **{label + "_in_sections": len(urls & sections) for label, urls in labels.items()},
+        "relevant_read": len(labels["relevant"] & read),
+        "relevant_in_unverified_only": len(labels["relevant"] & (excerpts - sections)),
+        "irrelevant_in_unverified": len(labels["irrelevant"] & excerpts),
+        "irrelevant_auto_archived": len(labels["irrelevant"] & stored),
+        "ambiguous_auto_archived": len(labels["ambiguous"] & stored),
+        "multi_provider_queries": int(multi),
+        "multi_provider_secondary_read": int(multi and bool(secondary & read)),
+        **case["observed_errors"],
+    }
+
+
+def checked_rates(counts):
+    """Independently check the public aliases, including the historical empty denominator."""
+    result = dict(counts)
+    for label, alias in (("relevant", "section_recall"), ("irrelevant", "off_sense_intrusion_rate")):
+        name = label + "_doc_condition_section_presence"
+        hits, total = counts[label + "_in_sections"], counts[label + "_total"]
+        result[name] = hits
+        result[alias] = result[name + "_rate"] = round(hits / total, 4) if total else 0.0
+    multi = counts["multi_provider_queries"]
+    result["multi_provider_secondary_read_rate"] = (
+        round(counts["multi_provider_secondary_read"] / multi, 4) if multi else None
+    )
+    return result
 
 
 def number(value):

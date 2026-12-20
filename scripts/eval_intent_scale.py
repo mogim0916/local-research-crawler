@@ -493,18 +493,23 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
     checks = archives.check_links(service, result, captures) if service is not None else {}
     archive = archives.inspect(service, result, captures, docs, checks)
     errors["archive_truthfulness_errors"] += archive["additional_false_claims"] + archive["cursor_errors"]
-    problems = audit.check_response(query_spec["query"], call_args, result, docs, fetcher.calls)
+    problems, evidence = audit.check_response(query_spec["query"], call_args, result, docs, fetcher.calls)
     if archive["cursor_errors"]:
         problems.append("archive_cursor")
-    legacy_exact = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "legacy_exact"))
-    normalized = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "normalized"))
 
+    # Freeze the receipts before scoring. A scoring bug must not be able to
+    # validate its own answer by calling the same counting function twice.
+    invalid_reads = {d["normalized_url"] for d in docs if "missing_duplicate_or_invalid_read" in d["problems"]}
     observed_urls = {
         "section_urls": sorted({row["url"] for row in sections}),
         "unverified_excerpt_urls": sorted({row["url"] for row in excerpts}),
-        "read_urls": sorted(d["normalized_url"] for d in docs if d["normalized"]["read"]),
+        "read_urls": sorted({row["url"] for row in pages if row.get("status") in {"read", "record_read"}
+                             and normalize_url(row["url"]) not in invalid_reads}),
         "archived_urls": sorted(archived_urls),
     }
+    observed_errors = {k: errors[k] for k in ERROR_FIELDS}
+    legacy_exact = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "legacy_exact"))
+    normalized = finalize_bucket(_score_documents(candidates, call_args, docs, errors, "normalized"))
     out_case = {
         "id": query_spec["id"],
         "genre": query_spec["genre"],
@@ -514,6 +519,8 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
         "call_args": call_args,
         "input_sha256": audit.fingerprint([query_spec, condition, call_args]),
         "documents": docs,
+        "observed_errors": observed_errors,
+        "evidence": evidence,
         "archive_integrity": dict(archive),
         "problems": problems,
         "failed_urls": result.get("failed_urls", []),
@@ -545,6 +552,9 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
         out_case["url_identity_differences"] = differences
     if query_spec.get("v1_id"):
         out_case["v1_id"] = query_spec["v1_id"]
+    if "handoff_counts" in problems:
+        counts = result["intent_diagnostics"]["caller_handoff"]["evidence_counts"]
+        out_case["reported_evidence_counts"] = {k: v for k, v in counts.items() if type(v) is int}
     if result.get("warnings"):
         out_case["warnings"] = list(result["warnings"])
     archive_issues = {
@@ -646,6 +656,41 @@ def summarize_scores(cases: list[dict], mode: str) -> dict:
     }
 
 
+def _reconcile(bucket, observed, discrepancies, scope):
+    """Publish the recount on disagreement, preserve the rejected figures, and fail the run."""
+    checked = audit.checked_rates(observed)
+    differences = {
+        key: {"reported": bucket.get(key), "observed": value}
+        for key, value in checked.items()
+        if key not in bucket or type(bucket[key]) is not type(value) or bucket[key] != value
+    }
+    if differences:
+        discrepancies[scope] = differences
+        bucket.update(checked)
+
+
+def _checked_summary(cases, mode, discrepancies, scope):
+    # Sum verified integers independently of accumulate(), group routing and
+    # finalize_bucket(). Only the two main summaries expose nested groups.
+    groups = defaultdict(list)
+    groups[("overall",)] = cases
+    if scope == mode:
+        for case in cases:
+            for field in ("condition", "genre", "stratum"):
+                groups["by_" + field, case[field]].append(case)
+                if field != "condition":
+                    groups["by_condition_" + field, case["condition"], case[field]].append(case)
+    observed = {path: {key: sum(c[mode][key] for c in rows) for key in empty_bucket()}
+                for path, rows in groups.items()}
+    summary = summarize_scores(cases, mode)
+    for path, counts in observed.items():
+        bucket = summary
+        for part in path:
+            bucket = bucket.setdefault(part, {})
+        _reconcile(bucket, counts, discrepancies, ".".join((scope, *path)))
+    return summary
+
+
 def _expected_case(query, condition, args):
     labels = Counter(c["label"] for c in query["candidates"])
     return {
@@ -677,16 +722,27 @@ def _case_problems(query, expected, case):
                    or d["raw_sha256"] != fetcher.raw_hashes[d["normalized_url"]]
                    for d, c in zip(docs, candidates))):
         return ["wrong_document_set"]
+    if case.get("metrics") != case["normalized"]:
+        return ["inconsistent_alias"]
+    if not case["problems"] and not audit.evidence_matches(case):
+        return ["inconsistent_evidence_counts"]
+    discrepancies = {}
     for mode in ("normalized", "legacy_exact"):
         score = case[mode]
         if any(type(score[k]) is not int or score[k] < 0 for k in empty_bucket()):
             return ["invalid_counts"]
-        checked = _score_documents(candidates, case["call_args"], docs,
-                                   {k: score[k] for k in ERROR_FIELDS}, mode)
-        if score != finalize_bucket(checked):
+        if any(score[k] != expected[k] for k in (
+            "docs_total", "relevant_total", "irrelevant_total", "ambiguous_total",
+        )):
             return ["inconsistent_counts"]
-    if case.get("metrics") != case["normalized"]:
-        return ["inconsistent_alias"]
+        observed = audit.receipt_counts(candidates, case, mode)
+        if observed is None:
+            return ["inconsistent_document_presence"]
+        _reconcile(score, observed, discrepancies, mode)
+    if discrepancies:
+        case["count_discrepancies"] = discrepancies
+        case["problems"].append("inconsistent_counts")
+        case["metrics"] = case["normalized"]
     return []
 
 
@@ -1017,14 +1073,28 @@ async def run_evaluation(
     if decisions_api and not any(p.get("api", {}).get("trace", {}).get("calls") for p in plan):
         evaluation_errors.append("no_successful_decision_calls")
 
-    normalized = summarize_scores(case_records, "normalized")
+    discrepancies = {}
+    normalized = _checked_summary(case_records, "normalized", discrepancies, "normalized")
+    exact = _checked_summary(case_records, "legacy_exact", discrepancies, "legacy_exact")
+    by_mode = {
+        mode: _checked_summary([c for c in case_records if c["mode"] == mode], "normalized",
+                               discrepancies, "by_mode." + mode)["overall"]
+        for mode in sorted({c["mode"] for c in case_records})
+    }
+    clean = [case for case, p in zip(ordered, plan) if p["outcome"] == "ok"]
+    without_issues = _checked_summary(clean, "normalized", discrepancies, "without_issues")["overall"]
+    if discrepancies:
+        evaluation_errors.append("inconsistent_summary")
     overall = normalized["overall"]
     network_attempts = len(guard.attempts)
     archive_link_unavailable_cases = sum(bool(p.get("archive_link_unavailable")) for p in plan)
     execution = _execution(plan, case_records, evaluation_errors, declared, queries)
+    execution["summary_discrepancies"] = discrepancies
     archive = Counter()
+    evidence = Counter()
     for case in case_records:
         archive.update(case["archive_integrity"])
+        evidence.update(case["evidence"])
     execution["rates"] = {
         rate: overall[rate] if execution["complete"] and overall[denominator] else None
         for _, _, rate, denominator in SECTION_PRESENCE
@@ -1063,16 +1133,13 @@ async def run_evaluation(
         "invariants": invariants,
         "archive_link_unavailable_cases": archive_link_unavailable_cases,
         "archive_integrity": dict(archive),
+        "evidence": dict(evidence),
         "source_checks": dict(Counter(d["source_check"] for c in case_records for d in c["documents"])),
         **normalized,
-        "legacy_exact": summarize_scores(case_records, "legacy_exact"),
+        "legacy_exact": exact,
         "normalized": normalized,
-        "by_mode": {mode: summarize_scores([c for c in case_records if c["mode"] == mode],
-                                           "normalized")["overall"]
-                    for mode in sorted({c["mode"] for c in case_records})},
-        "without_issues": summarize_scores(
-            [case for case, p in zip(ordered, plan) if p["outcome"] == "ok"], "normalized",
-        )["overall"],
+        "by_mode": by_mode,
+        "without_issues": without_issues,
         "url_identity_differences": [row for case in case_records for row in case.get("url_identity_differences", [])],
         "metric_definitions": {
             "unit": "One labeled fixture document URL per evaluation condition.",
@@ -1081,6 +1148,14 @@ async def run_evaluation(
             "irrelevant_doc_condition_section_presence": "Irrelevant document-condition URLs with at least one section.",
             "irrelevant_doc_condition_section_presence_rate": "Irrelevant URLs with a section divided by irrelevant URLs.",
             "scope": "Document presence only. Does not score passage relevance, citation correctness, or precision.",
+            "evidence": (
+                "Count visible sections by audited role, restricted sections as a subset, and unverified excerpts "
+                "separately. Source documents count once per label and condition."
+            ),
+            "recount": (
+                "Disagreements fail execution. Counts use observed URLs and checked sums. "
+                "Rejected figures remain in count_discrepancies or summary_discrepancies."
+            ),
             "integrity": "Only traceable, nonempty, unique passages earn section or excerpt credit.",
             "archive": "A withdrawn link after a confirmed write fails availability, not truthfulness. The visible passage can still count.",
             "denominators": "Overall covers scored cases including fallbacks. See execution.planned for the full selection.",
@@ -1102,6 +1177,11 @@ async def run_evaluation(
     if decisions_api:
         report["decision_api"] = _decision_summary(plan, decisions_model, concurrency,
                                                    max_cost_usd, cost_breaker_tripped)
+    # Older standalone observers do not load the shared input validator.
+    inputs = getattr(audit.decisions, "inputs", None)
+    if inputs is not None:
+        path = Path(inputs.__file__)
+        report["evaluator_sha256"][path.name] = sha256_bytes(path.read_bytes())
     return report
 
 
@@ -1127,6 +1207,11 @@ def _print_summary(report: dict, *, quiet: bool = False) -> None:
         f"mp_secondary={ov['multi_provider_secondary_read']}/{ov['multi_provider_queries']}"
     )
     print(f"Invariants: {json.dumps(inv, ensure_ascii=False)}")
+    if report["evidence"]:
+        e = report["evidence"]
+        print(f"Visible sections={e['visible_sections']} source_passages={e['source_passages']} "
+              f"weak_sections={e['weak_sections']} restricted_sections={e['restricted_sections']} "
+              f"unverified_excerpts={e['unverified_excerpts']}")
     if "decision_api" in report:
         print(f"Decision API: {json.dumps(report['decision_api'], ensure_ascii=False)}")
     if quiet:

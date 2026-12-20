@@ -374,3 +374,134 @@ async def test_cancel_in_flight_stops_admission_and_restores_provider_guards(tmp
     assert report["decision_api"]["failed_dispatches"] == 2
     assert report["decision_api"]["estimated_cost_incomplete"]
     assert socket.getaddrinfo is original_getaddrinfo and DevDocs._page is original_page
+
+
+@pytest.mark.parametrize("fault", ["control", "case", "code", "totals", "group", "document", "grade_count"])
+def test_zero_passage_receipt_cannot_become_a_recalled_document(tmp_path, monkeypatch, fault):
+    path = _fixture(tmp_path)
+    run, evaluate = scale.run_evaluation, scale.evaluate_case
+    count, summarize = scale._score_documents, scale.summarize_scores
+
+    async def local(**kwargs):
+        return await run(**kwargs, decision_transport=_mock("zero"))
+
+    async def change_case(*args, **kwargs):
+        result = await evaluate(*args, **kwargs)
+        if fault == "case":
+            result["normalized"]["relevant_in_sections"] = 9
+        if fault == "document":
+            result["documents"][0]["normalized"]["section"] = True
+        if fault == "grade_count":
+            result["evidence"]["source_passages"] = 1
+        return result
+
+    def change_counter(*args, **kwargs):
+        result = count(*args, **kwargs)
+        if fault == "code":
+            result["relevant_in_sections"] = 1
+        return result
+
+    def change_summary(*args, **kwargs):
+        result = summarize(*args, **kwargs)
+        if fault == "totals":
+            result["overall"].update(relevant_in_sections=1, section_recall=1.0,
+                                     relevant_doc_condition_section_presence=1,
+                                     relevant_doc_condition_section_presence_rate=1.0)
+        elif fault == "group" and result["by_condition"]:
+            result["by_condition"]["default"]["relevant_total"] = 2
+        return result
+
+    monkeypatch.setattr(scale, "run_evaluation", local)
+    monkeypatch.setattr(scale, "evaluate_case", change_case)
+    monkeypatch.setattr(scale, "_score_documents", change_counter)
+    monkeypatch.setattr(scale, "summarize_scores", change_summary)
+    out = tmp_path / "counts.json"
+    code = scale.main(["--spec", str(path), "--out", str(out), "--decisions-api", "--quiet"])
+    report = scale.read_json(out)
+    state = report["execution"]
+    assert code == int(fault != "control")
+    assert state["complete"] is (fault == "control")
+    assert state["planned"]["relevant_total"] == 1
+    assert report["overall"]["relevant_in_sections"] == 0
+    assert state["rates"]["section_recall"] == (0.0 if fault == "control" else None)
+    if fault == "document":
+        assert "inconsistent_document_presence" in state["failures"][0]["problems"]
+        return
+    if fault == "grade_count":
+        assert "inconsistent_evidence_counts" in state["failures"][0]["problems"]
+        return
+    case, = report["cases"]
+    assert not case["section_urls"] and not case["documents"][0]["normalized"]["section"]
+    assert report["overall"]["relevant_total"] == 1
+    assert report["by_condition"]["default"]["relevant_total"] == 1
+    if fault in {"code", "case"}:
+        mismatch = case["count_discrepancies"]["normalized"]["relevant_in_sections"]
+        assert mismatch == {"reported": 1 if fault == "code" else 9, "observed": 0}
+        assert not state["valid"]
+    elif fault in {"totals", "group"}:
+        assert "inconsistent_summary" in state["errors"]
+        if fault == "group":
+            assert "normalized.by_condition.default" in state["summary_discrepancies"]
+        else:
+            assert "legacy_exact.overall" in state["summary_discrepancies"]
+            assert "without_issues.overall" in state["summary_discrepancies"]
+
+
+@pytest.mark.parametrize(("layer", "field"), [
+    ("page", "work_condition_unbound"), ("document", "table_condition_unbound"),
+    ("document", "decision_contradiction_unresolved"), ("local", "decision_section_unassessed"),
+    ("section", "decision_unassessed"), ("local", "reason"),
+])
+async def test_hold_blocks_source_credit_but_not_observed_text(tmp_path, monkeypatch, layer, field):
+    path = _fixture(tmp_path)
+    fixture = scale.read_json(path)
+    query = fixture["queries"][0]
+    query["query"] = "2024년 성인 방문객 수가 65명이라는 근거만"
+    query["candidates"][0]["markdown"] = "# 다온연구소 통계\n\n2024년 성인 방문객 수가 65명입니다."
+    scale.write_json_atomic(path, fixture)
+    original = CrawlerService.research_web
+
+    async def with_hold(self, *args, **kwargs):
+        result = await original(self, *args, **kwargs)
+        page, section = result["pages"][0], result["sections"][0]
+        assert result["intent_diagnostics"]["caller_handoff"]["evidence_counts"]["source_passages"] == 1
+        layers = {"page": page, "document": page["intent_alignment"],
+                  "section": section, "local": section["intent_alignment"]}
+        layers[layer][field] = "passage_condition_unbound" if field == "reason" else True
+        return result
+
+    monkeypatch.setattr(CrawlerService, "research_web", with_hold)
+    report = await scale.run_evaluation(spec_path=path)
+    assert not report["execution"]["complete"]
+    assert "handoff_counts" in report["cases"][0]["problems"]
+    assert report["cases"][0]["reported_evidence_counts"]["source_passages"] == 1
+    assert report["overall"]["relevant_in_sections"] == 1
+    evidence = report["evidence"]
+    assert evidence["visible_sections"] == evidence["weak_sections"] == evidence["restricted_sections"] == 1
+    assert evidence["source_passages"] == evidence["relevant_source_documents"] == 0
+    assert report["cases"][0]["documents"][0]["section_roles"] == ["weak_sections"]
+
+
+async def test_nonpromoted_hold_and_unrestricted_source_are_counted_separately(tmp_path, monkeypatch):
+    path = _fixture(tmp_path, cases=2)
+    fixture = scale.read_json(path)
+    fixture["queries"][0]["query"] = "2024년 성인 방문객 수가 65명이라는 근거만"
+    fixture["queries"][0]["candidates"][0]["markdown"] = "# 다온연구소 통계\n\n2024년 성인 방문객 수가 65명입니다."
+    scale.write_json_atomic(path, fixture)
+    original = CrawlerService.research_web
+
+    async def weak_hold(self, *args, **kwargs):
+        result = await original(self, *args, **kwargs)
+        if result["query"] == fixture["queries"][1]["query"]:
+            assert result["intent_diagnostics"]["caller_handoff"]["evidence_counts"]["weak_sections"] == 1
+            result["sections"][0]["intent_alignment"]["decision_section_unassessed"] = True
+        return result
+
+    monkeypatch.setattr(CrawlerService, "research_web", weak_hold)
+    report = await scale.run_evaluation(spec_path=path)
+    assert report["execution"]["complete"], report["execution"]["failures"]
+    assert report["overall"]["relevant_in_sections"] == 2
+    evidence = report["evidence"]
+    assert evidence["visible_sections"] == 2
+    assert evidence["source_passages"] == evidence["relevant_source_documents"] == 1
+    assert evidence["weak_sections"] == evidence["restricted_sections"] == 1
