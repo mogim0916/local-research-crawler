@@ -61,22 +61,9 @@ def _html_table(body, tables):
     caption = table.caption.text if table.caption else ""
     if _other_evidence("\n".join((body[:start], caption, body[end:]))):
         return None
-    # Only project a plain rectangular grid. Explicit header references and
-    # merged cells require their full layout, not positional interpretation.
-    width = len(table.rows[0].cells)
-    if not 2 <= width <= 5:
+    if len(table.rows[0].cells) > 5 or not (grid := _plain_grid(table, compact=False)):
         return None
-    rows = []
-    for i, row in enumerate(table.rows):
-        if len(row.cells) != width or row.header != (i == 0) or row.group[0] == "tfoot":
-            return None
-        for j, cell in enumerate(row.cells):
-            if (not cell.quote_span or cell.rowspan != 1 or cell.colspan != 1 or cell.headers is not None
-                    or (i and j and cell.header and cell.scope != "row")
-                    or cell.scope not in ("", "row" if i else "col")):
-                return None
-        rows.append([cell.text for cell in row.cells])
-    return rows[0], rows[1:], caption
+    return grid[0], grid[1:], caption
 
 
 def _single_table(body, tables):
@@ -604,6 +591,8 @@ def _classified_conflict(query, header, rows):
                 return None
         named.add(key)
         if date[1] == request.year:
+            if request.status is None and observed in {"잠정", "잠정치"}:
+                return None
             dated = True
             if applies:
                 matching.append((value["number"], scale_key))
@@ -664,7 +653,10 @@ _WIDE_VAL_RE = re.compile(rf"^\s*(?P<num>{_NUMBER})\s*(?P<unit>{_WIDE_UNITS})?\s
 _WIDE_PROSE_CHANGE_RE = re.compile(
     r"정정|수정|잠정|무효|변경|취소|철회|폐기|보류|미확정|미집계|오기|오류|예정|추정"
 )
-_WIDE_SUMMARY_HEAD_RE = re.compile(r"최다|최대|최소|순위|상위|대표|우승|수상|1위|선정")
+_WIDE_SUMMARY_HEAD_RE = re.compile(
+    r"최다|최대|최소|순위|상위|대표|우승|수상|1위|선정|(?:합계|소계|총계)(?![가-힣])"
+)
+_CONDITIONAL = re.compile(r"(?:승인|허가) *시|(?:승인|허가|선정) *조건|조건부|승인된 *경우")
 _WIDE_NON_METRIC_COL_RE = re.compile(r"비고|상태|구분|단계|지역|권역|지점|기관|분기|반기|월|항목|분류|유형")
 _WIDE_SIGN_WORD_RE = re.compile(r"증가|감소|상승|하락|플러스|마이너스")
 
@@ -752,38 +744,41 @@ def _has_alt_stem_value(text, stem_pat, qunit_family):
     return False
 
 
-def _iter_plain_tables(prose_body):
+def _plain_grid(table, *, compact=True):
+    """Require ordinary, visible one-to-one column associations."""
+    if table.withheld or table.quoted or len(table.rows) < 2:
+        return None
+    width = len(table.rows[0].cells)
+    if width < 2:
+        return None
+    grid = []
+    for i, row in enumerate(table.rows):
+        if (not row.available or len(row.cells) != width or row.header != (i == 0)
+                or row.group[0] == "tfoot"):
+            return None
+        for j, c in enumerate(row.cells):
+            if (not c.quote_span or c.rowspan != 1 or c.colspan != 1 or c.headers is not None
+                    or (i and j and c.header and c.scope != "row")
+                    or c.scope not in ("", "row" if i else "col")):
+                return None
+        grid.append([_norm_ws(c.text) if compact else c.text for c in row.cells])
+    return grid
+
+
+def _iter_plain_tables(prose_body, tables=None):
     from .query_intent import _parsed_tables
     from .scrape_fields import _pipe_tables
 
     out = []
-    html_tables = _parsed_tables(prose_body) or []
+    html_tables = (_parsed_tables(prose_body) if tables is None else tables) or []
     for t in html_tables:
-        if t.withheld or t.quoted or len(t.rows) < 2:
-            continue
-        width = len(t.rows[0].cells)
-        if width < 2:
-            continue
-        grid = []
-        bad = False
-        for i, row in enumerate(t.rows):
-            if len(row.cells) != width or row.header != (i == 0) or row.group[0] == "tfoot":
-                bad = True
-                break
-            for j, c in enumerate(row.cells):
-                if (not c.quote_span or c.rowspan != 1 or c.colspan != 1 or c.headers is not None
-                        or (i and j and c.header and c.scope != "row")
-                        or c.scope not in ("", "row" if i else "col")):
-                    bad = True
-                    break
-            if bad:
-                break
-            grid.append([_norm_ws(c.text) for c in row.cells])
-        if not bad:
+        if grid := _plain_grid(t):
             out.append((t.span[0], t.span[1], t.caption.text if t.caption else "", grid))
     omitted = []
     if prose_body.count("|") <= 4096 and not re.search(r"\r(?!\n)", prose_body):
-        for pt in _pipe_tables(prose_body, omitted):
+        # The HTML adapter escapes range tildes. Preserve offsets and re-read
+        # each actual value from the unmodified source below.
+        for pt in _pipe_tables(prose_body.replace(r"\~", " ~"), omitted):
             if len(pt["rows"]) < 2:
                 continue
             width = len(pt["rows"][0]["cells"])
@@ -914,16 +909,15 @@ def _wide_annual_conflict(query, body, tables):
     return "table_value_mismatch"
 
 
-def year_table_conflict(query: str, body: str, *, tables=None) -> str | None:
+def _literal_conflict(query: str, body: str, tables) -> str | None:
     """Do not interpret general searches, comparisons or conversion requests."""
-    if (len(query) > 500 or len(body) > 64_000 or not ("|" in body or "<" in body)
-            or not (_TABLE.search(query) or _ROW.search(query)) or not QUOTE.search(query)
-            or _CAUTION.search(query) or query.count("단위") > 1):
+    if (not (_TABLE.search(query) or _ROW.search(query)) or not QUOTE.search(query)
+            or _CAUTION.search(query) or query.count("단위") > 1 or _CONDITIONAL.search(body)):
         return None
     if table := _single_table(body, tables):
         header, rows, caption = table
         if reason := _classified_conflict(query, header, rows):
-            if reason == "table_row_mismatch":
+            if reason in {"table_row_mismatch", "table_unit_mismatch", "table_value_mismatch"}:
                 headings = " ".join(
                     line for line in body.splitlines() if line.lstrip().startswith("#")
                 )
@@ -946,3 +940,28 @@ def year_table_conflict(query: str, body: str, *, tables=None) -> str | None:
                     elif not rest:
                         return _row_conflict(request, header, row, field[2], claim)
     return _wide_annual_conflict(query, body, tables)
+
+
+class TableEvidence(NamedTuple):
+    """A quotation mismatch, an unresolved condition, or one bound source row."""
+
+    conflict: str | None = None
+    unresolved: str | None = None
+    row_key: str | None = None
+
+
+def year_table_evidence(query: str, body: str, *, tables=None, title="") -> TableEvidence:
+    if len(query) > 500 or len(body) > 64_000:
+        return TableEvidence()
+    has_table = "|" in body or "<" in body
+    if not has_table and not _TABLE.search(query):
+        return TableEvidence()
+    if has_table and (conflict := _literal_conflict(query, body, tables)):
+        return TableEvidence(conflict=conflict)
+    from ._korean_table_grounding import quantity_evidence
+
+    return quantity_evidence(query, body, tables, title)
+
+
+def year_table_conflict(query: str, body: str, *, tables=None) -> str | None:
+    return year_table_evidence(query, body, tables=tables).conflict

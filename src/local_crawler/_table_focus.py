@@ -119,6 +119,10 @@ def named_pipe_fields(lines, terms, plan):
     fields = lines[0].strip().strip("|").split("|")
     if len(lines) == 3 and len(fields) == 2 and _KEY.fullmatch(fields[0].strip()):
         return False
+    if 500 < sum(map(len, lines)) <= 64_000 and "연도" in lines[0]:
+        from ._korean_table_grounding import asks_for_annual_record
+        if asks_for_annual_record(plan.raw_query):
+            return True
     return bool(matched_query_terms(lines[0], plan, _label_terms(terms, plan)))
 
 
@@ -319,6 +323,12 @@ class TableFocus:
             )
         named = self.named.intersection(self.topics) or self.named and self.shared
         self.active = bool(self.labels and (self.caption_terms or named))
+        self.keep_record = False
+        if (500 < table.span[1] - table.span[0] <= 64_000 and not plan.scope_request.kinds
+                and not plan.must_include and not plan.exclude_terms):
+            from ._korean_table_grounding import has_bound_row
+            self.keep_record = has_bound_row(plan.raw_query, table)
+            self.active |= self.keep_record
 
     def _unique_axes(self):
         """Require separate, unambiguous names on both axes before relaxing a term."""
@@ -340,6 +350,10 @@ class TableFocus:
         return True
 
     def isolate(self, row_hits, multiple):
+        # An asserted quantity can require several sibling cells (date,
+        # subject and value). Keep their source row with its original headers.
+        if self.keep_record:
+            return False
         return self.active and bool(
             self.caption_terms
             or self.year_header

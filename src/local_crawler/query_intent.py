@@ -25,7 +25,7 @@ from ._korean_institution import (
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
 from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
-from ._korean_year_table import year_table_conflict
+from ._korean_year_table import TableEvidence, year_table_evidence
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
     _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
@@ -1976,6 +1976,10 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         return None
     if alignment.get("work_condition") and not work_evidence(plan.raw_query, text[start:end]).bound:
         return None
+    if table_key := alignment.get("table_row_key"):
+        from ._korean_table_grounding import contains_record
+        if not contains_record(plan.raw_query, text[start:end], table_key):
+            return None
     weak = bool(alignment.get("eligible"))
     excerpt = {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
         "final_url": page.get("final_url", page["url"]), "retrieved_at": page["devdocs"]["retrieved_at"],
@@ -2902,8 +2906,6 @@ QUOTATION_CONFLICTS = frozenset({
 def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_positive):
     """Check narrow literal requests only where the observed body can contradict them."""
     query = plan.raw_query
-    if markdown and (reason := year_table_conflict(query, body, tables=tables)):
-        return reason
     if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
         if reason := activity_conflict(query, body):
             return reason
@@ -3072,6 +3074,8 @@ def evaluate_document_alignment(page, plan):
         or refutation_missing_title
         or (not refutation_sense and _support_sense_negation_conflict(raw_body_view, plan, body_positive, denied))))
     eligible, level, reason = True, "medium", "positive_lexical_support"
+    table = (year_table_evidence(plan.raw_query, indexed_body, tables=tables, title=title)
+             if check_quote and markdown else TableEvidence())
     corroborated_three = (
         len(plan.core_terms) == 3 and len(matched) >= 2 and phrase
         and not denied and not weak_short and signal["match"] != "conflict"
@@ -3106,7 +3110,7 @@ def evaluate_document_alignment(page, plan):
         # A neighbouring title, role or edition does not answer this
         # quotation request. This is not a claim-stance contradiction.
         eligible, level, reason = False, "mismatch", "work_condition_unbound"
-    elif (check_quote and (conflict := credit.conflict or _quotation_conflict(
+    elif (check_quote and (conflict := credit.conflict or table.conflict or _quotation_conflict(
               plan, indexed_body, markdown=markdown, tables=tables,
               title_positive=title_positive, body_positive=body_positive))):
         eligible, level, reason = False, "mismatch", conflict
@@ -3196,6 +3200,10 @@ def evaluate_document_alignment(page, plan):
                 and (len(plan.core_terms) > 3 or coverage == 1 or corroborated_three)
             ):
                 level, reason = "weak", "refutation_sense_negation"
+    if eligible and table.unresolved:
+        # A figure in another year, column or population can be a useful
+        # lead. It cannot establish the requested claim, even on a phrase hit.
+        level, reason = "weak", "table_condition_unbound"
     if (eligible and markdown and not tables and len(body) > 500
             and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
         from ._prose_evidence import heading_lead
@@ -3219,6 +3227,9 @@ def evaluate_document_alignment(page, plan):
         **({"weekday_list": weekday} if weekday else {}),
         **({"work_credit": role_term} if role_term else {}),
         **({"work_condition": True} if credit.bound else {}),
+        **({"table_condition_unbound": table.unresolved} if eligible and table.unresolved else {}),
+        **({"table_row_key": table.row_key} if (eligible and table.row_key and not plan.must_include
+            and not plan.exclude_terms and not plan.scope_request.kinds) else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
@@ -3271,6 +3282,10 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         eligible = False
     if document_alignment.get("work_condition") and not credit.bound:
         eligible = False
+    if table_key := document_alignment.get("table_row_key"):
+        from ._korean_table_grounding import contains_record
+        if not protected or not contains_record(plan.raw_query, text, table_key):
+            eligible = False
     if plan.word_question and plan.word_question.word not in body_matched:
         eligible = False
     if (eligible and not protected and not plan.navigation_requested
@@ -3322,7 +3337,8 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
     level = "mismatch" if not eligible else "weak" if weak_short or refutation_sense else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
-    if eligible and (document_alignment.get("refutation_sense_negation")
+    if eligible and (document_alignment.get("table_condition_unbound")
+                     or document_alignment.get("refutation_sense_negation")
                      or document_alignment.get("reason") == "refutation_sense_negation"
                      or document_alignment.get("decision_contradiction_unresolved")) and level in {"strong", "medium"}:
         level = "weak"
