@@ -9,6 +9,7 @@ from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _W
 from ._korean_work_facts import (
     DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, attribute_evidence, contrast, edition_name, retracts,
 )
+from .query_polarity import denied_spans
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
 _PREFIX = re.compile(
@@ -428,6 +429,118 @@ def _declared_evidence(claim, body):
 def work_conflict(query: str, body: str) -> str | None:
     """Require one shared identifier and a directly conflicting second one."""
     return work_evidence(query, body).conflict
+
+
+_ASK_FIELD = re.compile(r"([가-힣0-9 ]{2,32})[은는이가] (?:어디|언제|누구|어느|무엇)")
+_NO_RECORD = re.compile(
+    r"([가-힣0-9 ]{2,32})[을를] (?:확인|입증)(?:해 줄|할(?: 수 있는)?) "
+    r"(?:기록|자료|문서|근거)[이가] 없(?:다|습니다)"
+)
+_PERSON_TASK = re.compile(
+    r"(?<![가-힣])(그림|일러스트|삽화|작화|글|글씨|문안|문구|글귀)[을를은는] ([가-힣]{2,6})[이가] "
+    r"(?=(?:(?:직접|혼자|단독으로) )?(?:완성|제작|맡|만들|그렸|썼|작성))"
+)
+
+
+def creator_relation(request, statement):
+    """One name cannot be transferred between two independently assigned tasks."""
+    wanted = _PERSON_TASK.findall(request)
+    if len(wanted) != 1:
+        return None
+    role, name = wanted[0]
+    artwork = {"그림", "삽화", "작화", "일러스트"}
+    observed = [who for task, who in _PERSON_TASK.findall(statement) if (task in artwork) == (role in artwork)]
+    if len(observed) == 1:
+        return "same" if name == observed[0] else "different"
+
+
+def missing_credit(asked, row, body):
+    """Distinguish a named missing record from general non-coverage."""
+    if (not (mark := _CREDIT_TITLE.match(row.text))
+            or len(_WORK_MARK.findall(row.text)) != 2):
+        return None
+    asked = asked.strip().removeprefix("의 ")
+    statement = row.text[mark.end():].strip().removeprefix("의 ")
+    role = _OPEN_ROLE.match(asked)
+    unknown = _UNKNOWN_CREDIT.match(statement)
+    if role and unknown and role[1] == unknown[1]:
+        return "named_role", None
+    field = _ASK_FIELD.match(asked)
+    missing = _NO_RECORD.fullmatch(statement)
+    if field and missing and field[1] == missing[1]:
+        # The explicit limit is useful on an open lookup. Only the original
+        # title is an index key. The missing value is never counted as given.
+        marks = list(_WORK_MARK.finditer(body, row.start, row.end))
+        if len(marks) != 2:
+            return None
+        left, right = marks
+        return "record_limit", (left.start(), right.end())
+
+
+def _previous_title(body, previous, row, target, role):
+    # The title identifies the subject. Do not quote an owner as the artist
+    # or splice a title into the next sentence.
+    if ("\n" in body[previous.end:row.start] or previous.text.startswith("#")
+            or len(previous.text) > 400 or role in {"소장자", "기증자"}):
+        return None
+    credits = _assignments(previous.text)
+    if len(credits) != 1 or credits[0][0] != target or credits[0][1].role not in {"소장자", "기증자"}:
+        return None
+    marks = list(_WORK_MARK.finditer(body, previous.start, previous.end))
+    if len(marks) == 2:
+        return marks[0].start(), marks[1].end()
+
+
+def credit_occurrence(query, body, entries, alignment, fits):
+    """Identify a unique title/role assignment and its original subject context."""
+    if (len(_WORK_MARK.findall(query)) != 2 or not (work := _CREDIT_TITLE.search(query))
+            or _WORK_DELIMITERS.get(work[1]) != work[3]):
+        return None
+    question = _OPEN_ROLE.match(query[work.end():].strip())
+    if len(_OPEN_ROLE.findall(query)) > 1:
+        return None
+    role = _ROLE_NAMES.get(question[1], question[1]) if question else None
+    target = work[2].replace(" ", "")
+    hits, context, previous = [], None, None
+    for idx, row in entries:
+        if len(hits) > 1:
+            return None
+        prior, previous = previous, row
+        if row.text.startswith("#") or len(row.text) > 400 or re.search(r"[?？]", row.text):
+            continue
+        if (question and (unknown := _UNKNOWN_CREDIT.match(row.text))
+                and _ROLE_NAMES.get(unknown[1], unknown[1]) == role):
+            if idx and (title := _previous_title(body, prior, row, target, role)):
+                context = title
+                hits.append((idx, prior, row))
+            continue
+        if (not (title := _CREDIT_TITLE.search(row.text)) or title[2].replace(" ", "") != target
+                or _WORK_DELIMITERS.get(title[1]) != title[3] or len(_WORK_MARK.findall(row.text)) != 2):
+            continue
+        if alignment.get("refutation_sense_negation"):
+            if any(kind == "sense_negation" for _, _, kind in denied_spans(row.text)):
+                hits.append((idx, prior, row))
+        elif question:
+            unknown = _UNKNOWN_CREDIT.match(row.text[title.end():].strip().removeprefix("의 "))
+            if (unknown and _ROLE_NAMES.get(unknown[1], unknown[1]) == role
+                    or any(t == target and c.role == role for t, c in _assignments(row.text))):
+                hits.append((idx, prior, row))
+        elif alignment.get("work_condition") and work_evidence(query, row.text).bound:
+            hits.append((idx, prior, row))
+    if len(hits) != 1 or not context and fits and len(_WORK_MARK.findall(body)) <= 2:
+        return None
+    # An additive role question ("작가도") may depend on two adjacent,
+    # explicitly labelled media of the same title. Keep that comparison
+    # together, without admitting a different work or a different role.
+    comparison = False
+    idx, prior, current = hits[0]
+    if prior and (alignment.get("work_credit") or "").endswith("도"):
+        if "\n" not in body[prior.end:current.start] and len(prior.text) <= 400:
+            a, b = _assignments(prior.text), _assignments(current.text)
+            if len(a) == len(b) == 1 and a[0][0] == b[0][0] == target:
+                left, right = a[0][1], b[0][1]
+                comparison = left.role == right.role and None not in (left.kind, right.kind) and left.kind != right.kind
+    return idx, context, comparison
 
 
 def multiple_roles(query: str) -> bool:
