@@ -19,7 +19,8 @@ from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
-from ._korean_claim import eligibility_conflict, marked_quote_conflict
+from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
+from ._korean_passages import korean_passage
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
@@ -1974,6 +1975,18 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
             end = min(end, left)
     if start >= end or not text[start:end].strip():
         return None
+    matched, missing = alignment["matched_terms"], alignment["missing_terms"]
+    if (not alignment.get("table_row_key")
+            and page.get("content_kind") not in {"metadata_observation", "collection_record"}
+            and (focus := korean_passage(plan, text, alignment))):
+        # A lexical preview must not undo subject selection. An elliptical
+        # credit needs the separate title context supplied only by sections.
+        if (focus.title or focus.end - focus.start > 1200 or alignment.get("work_condition")
+                and not start <= focus.start < focus.end <= end):
+            return None
+        start, end = focus.start, focus.end
+        matched = matched_query_terms(text[start:end], plan)
+        missing = [term for term in plan.core_terms if term not in matched]
     if alignment.get("work_condition") and not work_evidence(plan.raw_query, text[start:end]).bound:
         return None
     if table_key := alignment.get("table_row_key"):
@@ -1987,7 +2000,7 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         "raw_sha256": page["devdocs"].get("raw_sha256"), "reason": alignment["reason"],
         "support_level": "weak_unverified" if weak else "unverified_lexical_gap", "semantic_truth_verified": False,
         **({"omission_reason": omission_reason, "weak_short_terms": alignment.get("weak_short_terms", [])} if weak else {}),
-        "matched_terms": alignment["matched_terms"], "missing_terms": alignment["missing_terms"],
+        "matched_terms": matched, "missing_terms": missing,
         "archive_saved": archive_saved, "verification_warning": (
             "Weak lexical/structural support; omitted from selected sections. Read the source and verify the intended meaning before citing."
             if weak else "Not an aligned passage. Read the source and verify the intended meaning before citing."),
@@ -3204,6 +3217,20 @@ def evaluate_document_alignment(page, plan):
         # A figure in another year, column or population can be a useful
         # lead. It cannot establish the requested claim, even on a phrase hit.
         level, reason = "weak", "table_condition_unbound"
+    # An explicit fee or closing time on another programme is a lexical
+    # distractor. Keep the requested programme's own description as a lead.
+    previewable = eligible or reason in _GAP_EXCERPT_REASONS
+    focus = (korean_passage(plan, indexed_body)
+             if check_quote and previewable and not tables and not table.unresolved else None)
+    if eligible and focus and focus.unbound:
+        level, reason = "weak", "passage_condition_unbound"
+    elif (focus and raw_body_view.authored_sense_negation_ranges
+          and event_quote_claim(" ".join(_normalized(plan.raw_query).split()))):
+        # "Free" in an adjacent session can mask "not free" on the one
+        # requested. Apply the same support-only guard to the actual span.
+        local = PreparedText(indexed_body[focus.start:focus.end])
+        if _support_sense_negation_conflict(local, plan, *_support(local, plan.core_terms, plan)):
+            eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     if (eligible and markdown and not tables and len(body) > 500
             and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
         from ._prose_evidence import heading_lead
@@ -3227,7 +3254,8 @@ def evaluate_document_alignment(page, plan):
         **({"weekday_list": weekday} if weekday else {}),
         **({"work_credit": role_term} if role_term else {}),
         **({"work_condition": True} if credit.bound else {}),
-        **({"table_condition_unbound": table.unresolved} if eligible and table.unresolved else {}),
+        **({"table_condition_unbound": table.unresolved} if table.unresolved and previewable else {}),
+        **({"passage_condition_unbound": True} if focus and focus.unbound else {}),
         **({"table_row_key": table.row_key} if (eligible and table.row_key and not plan.must_include
             and not plan.exclude_terms and not plan.scope_request.kinds) else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
@@ -3338,6 +3366,7 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
     level = "mismatch" if not eligible else "weak" if weak_short or refutation_sense else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
     if eligible and (document_alignment.get("table_condition_unbound")
+                     or document_alignment.get("passage_condition_unbound")
                      or document_alignment.get("refutation_sense_negation")
                      or document_alignment.get("reason") == "refutation_sense_negation"
                      or document_alignment.get("decision_contradiction_unresolved")) and level in {"strong", "medium"}:

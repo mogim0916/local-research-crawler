@@ -49,6 +49,7 @@ from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
+from ._korean_passages import korean_passage
 from ._korean_programs import has_program_notice, program_entry, program_request
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
@@ -368,6 +369,11 @@ class _ScopedSection(Section):
     scope: tuple
     parent_range: tuple[int, int]
     local_value: float
+
+
+@dataclass(frozen=True)
+class _DependentSection(_ScopedSection):
+    """An elliptical answer whose subject is in the surrounding source."""
 
 
 @dataclass(frozen=True)
@@ -1776,6 +1782,50 @@ def _schedule_passage(markdown, row, plan, excluded):
     return row
 
 
+def _passage_rows(markdown, rows, plan, document, maximum, clipped):
+    """Narrow only an independently eligible source statement.
+
+    Keep the original heading and partition boundaries. Ranking on this
+    passage prevents a competing time or credit in another section from
+    winning the same source's slot on literal frequency alone.
+    """
+    if not (focus := korean_passage(plan, markdown, document, maximum=maximum)):
+        return rows
+    rows = list(rows)
+    start, end = focus.start, focus.end
+    for row in rows:
+        left, right = getattr(row, "parent_range", (row.start, row.end))
+        if not left <= start < end <= right or row.code_count or row.table_count:
+            continue
+        if start < prose_start(markdown, left, right, plan):
+            break
+        if end - start > maximum:
+            span = _leading_paragraph_span(markdown, start, end, maximum, None)
+            if not span:
+                break
+            start, end = span
+        text = markdown[start:end]
+        if (not matched_query_terms(text, plan)
+                or not section_alignment(text, row.heading_path, plan, document)["eligible"]):
+            break
+        evidence = getattr(row, "scope", ())
+        if focus.title:
+            a, b = focus.title
+            if not left <= a < b <= start:
+                break
+            title = markdown[a:b]
+            evidence += ({"kind": "title", "source": "prose_scope", "value": title,
+                          "char_range": [a, b], "text_sha256": _sha(title)},)
+        incomplete = (start, end) != (focus.start, focus.end)
+        if incomplete:
+            # A following qualification did not fit. Keep a reopening hint
+            # for the whole statement and never offer the prefix as a quote.
+            clipped[start, end] = (focus.start, focus.end)
+        kind = _DependentSection if focus.implicit_subject or incomplete else _ScopedSection
+        return [kind(start, end, row.heading_path, text, 0, 0, evidence, (left, right), 0)]
+    return rows
+
+
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
              allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None, schedule=False):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
@@ -2946,6 +2996,10 @@ class DevDocs:
                     rows = (row for row in rows if {"institution", "academic_year"}.issubset(
                         kind for kind, count in Counter(item["kind"] for item in row.scope).items() if count == 1
                     ))
+            if (enforce_alignment and not (admission_alias or table_ranges or excluded or pairs)
+                    and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+                rows = _passage_rows(markdown, rows, plan, document_context[page["url"]],
+                                     max_chars_per_section, clipped_sentences.setdefault(page["url"], {}))
             for row in chain(table_rows, rows):
                 if expired():
                     break
@@ -3021,7 +3075,9 @@ class DevDocs:
                          + min(3.0, document_context[page["url"]]["score"] * .25))
                 if isinstance(section, _ScopedSection):
                     score += .5 * len({item["kind"] for item in section.scope}) + section.local_value
-                level = "weak" if isinstance(section, _TableSection) and section.history_term else alignment["level"]
+                dependent = (isinstance(section, _DependentSection)
+                             or isinstance(section, _TableSection) and section.history_term)
+                level = "weak" if dependent else alignment["level"]
                 scored.append((score, page, section, matched, excluded, level))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
@@ -3259,6 +3315,7 @@ class DevDocs:
             if table_row and section.history_term:
                 kinds.append("korean_ordinal_history")
                 local_terms.add(section.history_term)
+            if isinstance(section, _DependentSection) or (table_row and section.history_term):
                 excerpt_alignment["level"] = "weak"
             if day := excerpt_alignment.get("weekday_list"):
                 kinds.append("korean_weekday_list")
@@ -3282,7 +3339,7 @@ class DevDocs:
             scope = page_scopes[page["url"]]
             scope_data = {"scope_evidence": list(evidence),
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
-                          } if scope else {}
+                          } if scope or evidence else {}
             target = heading_leads if heading_only else recovered if fallback else sections
             if supplemental:
                 target = guide_items
