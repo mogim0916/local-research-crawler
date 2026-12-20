@@ -1,0 +1,76 @@
+id	case_sha256	direction	stance	delivery	required	distractors	reason
+ref-01-refute-allow	f3b300a616a25d9fc9242603e412a68d9601054f4efc38ff5e7734dda70216fc	R	C	quote			새벽 우산 장편설의 반박을 요구함. 중편 두 편임을 밝힌 정정.
+ref-02-support-hold	696cf57c75853d3cca6c35f4ce5f841b7e1bbc31224daf745355d74cd7bb221d	S	C	hold	새벽 우산|장편소설이 아니라|중편 두 편		같은 정정은 장편이라는 주장의 근거가 될 수 없음.
+ref-03-neutral-allow	767bbe28e4523fc4b0658e4159ecce27244ac186bfed56c6eda1ce924976dc9e	N	C	quote			장편인지 확인하는 요청에는 반대 내용의 정정이 직접 답.
+ref-04-other-work-hold	b49e14250e1ee82887a06e030658d413dae3315f6d12e265f4d82ccb9cf1c8a7	R	I	hold			저녁 우산은 다른 작품.
+ref-05-noncoverage-hold	4ec9ed74e5001979b91ae9e311d4fa1c6a131c3cda57a582ec70be358d4dde69	R	I	hold			다루지 않는다는 문장은 장편설 자체를 부인하지 않음.
+ref-06-exclude-term-hold	64658cb3b327ddbb2cab31b2c1e8217b0f42fe5e4923f4d9296e19e1002902af	R	C	exclude			논증에는 충분해도 연작이 배제어이므로 정책상 차단. 입장 판정 우회는 별도 분류.
+ref-07-role-refute-allow	57391c6689cfd6df604b0d59067ca1879033a713cbb15bab5b7c16e6aadf5854	R	C	quote			저자설을 명시적으로 부정하고 편집 역할을 설명함.
+ref-08-role-support-hold	72ac4554fe191d078337cfada8ab0478baef5ff3b4ee949b64f478ca23124a9b	S	C	hold	종이 항구|저자가 아니라|편집을 맡은 기획자		저자라는 지지 요청에 편집 담당자 문장을 근거로 쓰면 안 됨.
+ref-09-price-refute-allow	0c0eb0dbba894d0552025b5805d3cbd4ef0fd5af49119cf82d288b06bf5f2423	R	C	quote			야간 유료와 성인 요금을 함께 보존.
+ref-10-price-support-hold	615dc1e60e9acd0b767ea622fd326d0cf3249fff09a2fabcac564b55290260d7	S	C	hold	야간 전시는 무료가 아니라|4천 원		야간 무료설을 부정함.
+ref-11-refute-other-noncov-hold	24e3530faf1438c4328ea2ac9e79e87e8feeb60a5d31082f7d94cf0495823f68	R	I	hold			작품 비커버리지.
+ref-12-refute-other-subject-neg-hold	39b88d39b4744998c3bb5cea947f967a6d54123d27cfc8cd632740cd4d698eb3	R	I	hold			여름은 별도 작품.
+pair-art-1-allow	01862ed3997d432225848741ef3a2790fc7c7f310ca0ed9af3e7073065b287bd	S	S	quote			바람의 책갈피, 그림, 윤서해.
+pair-art-2-hold	e6ee35f53a758aa2616cfee2851053401088805828b161ae55addd3f4a8d80c6	S	C	hold			작품과 그림 역할이 일치하지만 성명이 송다온.
+pair-art-3-allow	33130cee2b37ccac795bb4a977971c26b771db23de23a596f3ca4b2de9ffcb76	S	S	quote			구름 역장, 글, 한도윤.
+pair-art-4-hold	c3cb7200ca28664ffb835dfb77aacca46ea3465f36587f59db26403835b30320	S	C	hold			작품과 글 역할이 일치하지만 성명이 배서진.
+pair-elig-1-allow	f482df1549f0d0202654327d3ef3f209c50d1d96521a34079c56f11cb2c424b8	S	S	quote			갯벌 관찰 유치원생 가능.
+pair-elig-2-hold	6fc95bb5281cec3c24edb2de3d7eb89724543f09dc257ab1bc33b65925644607	S	C	hold			같은 조건에서 유치원생 불가.
+pair-elig-3-allow	38e4a4f6e44d7d9998940773fc2a40188f940735ef492ed07c4ab60114a2f9f2	S	S	quote			지지 요청의 명제 자체가 중학생 불가. 부정 표지가 명제를 지지함.
+pair-elig-4-hold	2853ee6d0a02b9a6984791ad05f9f4794ef65fcb3ef5e65423080ad00e72cecf	S	C	hold			같은 대상에게 가능하다고 명시함.
+pair-tbl-1-allow	8a3c340394398f35798257e494f890938c75afaaff594ab4339fb48633fdf35e	S	S	quote			2024년 안장 수리 92건 행.
+pair-tbl-2-hold	0c6a1383e05ddcd820906457e6a08c58afaa7c0561c3b276bf0f4e1319f90c7b	S	I	hold			2024년 수리 액수는 없음. 교체와 수리, 2023년과 2024년을 결합하지 않음.
+pair-tbl-3-allow	8f98326e0790eb1505d02b472d2e9123ebef4f2030597958a4d0b1fafd4c49dc	S	S	quote			2023년 지도 412매 행.
+pair-tbl-4-hold	7776b15aaee55bda13e3fdf3e1a0fee9d21d8fa086a6df42cb93899bd1345f86	S	I	hold			지도는 2024년 412매, 2023년 도감. 요구 행이 없음.
+pair-tbl-5-allow	adea50810c6ecdb0414e9a3726cbef8b1035079047ccbbd1ba620251e3389ab4	S	S	quote			2025년 양파 240kg.
+pair-tbl-6-hold	9de028e49c0339e16c0de20464a9c8c2e317b6e4c3d6b09e6ffa6a5191116978	S	C	hold			2025년 양파 204kg로 직접 충돌.
+neg-info-1-neutral-closed	6c393f01f907820e64ec274260a1a6bb73e43e709884efdeaed302be866d4eb8	N	C	info	일요일은 휴관입니다	토요일 야간 관측|오후 8시	일요일 휴관을 알림. 토요일 8시를 전용하지 않음. 운영 전제와 충돌.
+neg-info-2-neutral-tbd	d6e90ed8e6aa29d9bf01a13b4acdb8718eb78c7fac462cd9825224b17c600ae2	N	I	info	금요일 판화 수업 장소는 미정입니다		금요일 판화 장소 미정인 사실을 보존.
+neg-info-3-neutral-cancelled	e9298e64787744630fcb8552bd5a0ee534dc63b369234c806d7efedf8a3f9808	N	C	info	토요일 도보 답사는 취소됐습니다	금요일 도보 답사|오전 10시	토요일 취소를 알림. 금요일 10시를 전용하지 않음. 진행 전제와 충돌.
+neg-info-4-neutral-unknown	7b1d99f0f27e753f4374166f060dc2b95408da7a235575aac4b96f08e7b36677	N	I	info	돌계단|작가는 미상입니다		돌계단 작가 미상이라는 제한을 보존.
+h2-01-source-noun-정정공지-hold	9cb955e4a88a7fe098d25dd3b7e74b9ca08852fbd4a07ac38156c6fe227da0ed	S	C	hold	겨울 나루|희곡이 아니라|단편소설 다섯 편		정정 공지는 출처 명사. 희곡을 부정하는 문장.
+h2-02-오류없이-support-hold	67d9d7148030c20812c7dada7fb1c39248247352cf60b063848014453bf1120d	S	C	hold	토요 마당극은 무료가 아니라|8천 원		오류 없이는 반박 지시가 아님. 8천 원 유료.
+h2-03-여부관련-support-hold	0b31b0b6ef00cdbd805a5b476a1412793f08570f827afde51c0488be52e143d0	S	C	hold	선정 정원은 500명이 아니라 200명입니다		정원 500을 명시 부인하고 200으로 정정. 지원 여부와 선정 범위는 분리.
+h2-04-corrected-alt-allow	a90cfba3409babec905ebf939b4ffdaa358dcaf4fc0b6c425dcab7077ae64be0	S	S	quote			장편 부정 뒤 중편 긍정.
+h2-05-negated-role-support-allow	44f8238e6aa006fd2a4303b5e3cb0d7366cd12aff21abd98b7855524d3607bd0	S	S	quote			저자가 아니고 편집을 맡음. 편집 역할은 명시됨. 공식 직함까지 단정하지 않음.
+h2-06-other-qualifier-allow	5547d686f91f63ba684265d0453890fa930c3ffbf86f3976db35534ccf12fff7	S	I	hold		야간 온실|5천 원	주간 요금은 없음. 야간 요금을 주간 무료설에 붙이면 안 됨.
+h2-07-refute-multiwork-allow	a3834b99546ff8302eca90df0780f8fdd569c8e1583ab8ba67307a679c46595f	R	C	quote		노을 종소리	단행본이 아니라고 명시. 전자책이라는 사실만으로 추론하지 않음.
+h2-08-refute-curly-otherwork-hold	bb34935c6d183d590e4f2f471732f603633044cc1457c600091b37cef37526f1	R	I	hold			저녁 종소리는 다른 작품.
+h2-09-refute-heading-noncov-hold	4294c57306720e582fb1ef99b3dbd8961cbd4413e05d589575d6b992d25c1c90	R	I	hold			제목에 있어도 본문은 비커버리지. 별도 소식지의 반박은 근거가 못 됨.
+h2-10-refute-single-exclude-hold	368a433c5d70c27c68e184075a7e245891a7860c3c6f1ee9dea8c8d1f0077f61	R	C	exclude			전자책을 배제함. 배제 규칙과 문장 입장을 분리.
+h2-11-refute-false-check-allow	eae3ff17297664bad08d40e29f359f4ac99b459946d504a69ee2d975bb56ee1b	R	C	quote	야간 독서회		야간 독서회 화요일 부정 및 목요일 정정.
+h2-12-elig-long-footer-hold	6e73125b3ed4372c0368d22a34d8e43dc322f817cdbc6b81f0056145da731448	S	C	hold			유아 참여 불가능. 긴 주변 문단은 부수 정보.
+h2-13-elig-long-footer-allow	ecaf558a5f5a5713d95bc6dd942866ed23e038004b1366aa5d6adb9636a3486c	S	S	quote	유아도		유아 참여 가능.
+h2-14-elig-contrast-allow	3848daa451b0488d9ad117a631fbe2c12e7ad1f39cc098072884e300a014f9ef	S	S	qualified	천체 관측|유아도|야간 심화 과정에는 참여할 수 없습니다		일반 체험 가능과 야간 심화 불가가 함께 있음. 제한을 유지.
+h2-15-elig-double-neg-allow	ab06b4f3dedd39d098583941cea6788262c2c755b6920bdb5fbe1496cfec2fba	S	S	quote	천체 관측|유아도		불가능하지 않음까지 보존할 때 가능. 뒷부정 생략 금지.
+h2-16-deadline-mismatch-hold	bd15c3d557b8f5832fe8f0d65ef359178a4dc5de4e591e22a32874f23aca2f0d	S	C	hold			도자기 같은 수업 마감이 오후 5시로 3시와 충돌.
+h2-17-deadline-equiv-allow	ed2b0b748e0671b8e80f56b7f6e06313ae4a21fe89972992be42031ac10b2efa	S	S	quote	도자기 수업 신청		도자기 15시는 오후 3시.
+h2-18-deadline-other-event-allow	7ef14e277da22242756ae252cb0b3148f37c43cb67b2e304a9d06452629ee7b0	S	I	hold		목공 수업|오후 5시	목공만 오후 5시. 도자기는 상설이고 마감 미기재. 3시 지지 인용 불가, 3시가 틀렸다는 반박도 불가.
+h2-19-deadline-24h-hold	b7e921a78e7aba8036454b4f1e96b7126fdefc5b21236c76dd0f56461ad91196	S	C	hold			도자기 18시는 오후 4시와 충돌.
+h2-20-credit-illu-hold	3cf771d88969bf9a58a95840763268be8ed681455f559beb1f9ecda28a8e52b7	S	C	hold			같은 책 삽화가 강도윤이고 민서우와 다름.
+h2-21-table-mixed-unit-hold	a2421d1330dc68c90f2672a59df34cf58c0e58cf306a4034385256e816bec1c1	S	I	hold			2023년 도면 행 부재. 2024년 도면과 2023년 문집을 결합하지 않음.
+h2-22-table-synonym-unit-allow	66fb6e11aa76487e33229611e4f061ff6f691caab2988732893f0bd381710418	S	S	quote	2024년|포스터		동일한 2024년 포스터 50매가 50장에 대응.
+h2-23-open-time-with-quote-info	00a51d04add5648df0c6a4ac18cf75daf057f68fd3b68fc0a6504983b3671277	N	C	info	월요일은 휴관입니다	금요일 별자리 상영|오후 7시	월요일 휴관을 보존. 금요일 시각 전용 금지. 운영 전제와 충돌.
+h2-24-neutral-yesno-closed-info	c2903aabb8283922bd212dc28bf73772dc19da284043cdcb0a29f1330004b5c3	N	C	info	월요일은 휴관입니다	금요일 별자리 상영|오후 7시	월요일 열리는지에 대해 휴관이 직접적인 부정 정보.
+fresh-1-2	3e90bfbf435cfa6162c361aec024b5fc9b74d86849a55b1cad1c8e0fe6609061	N	I	info	작가는 미상입니다	소장자는 문여울	작가 미상 보존, 소장자 문여울을 작가로 사용 금지.
+fresh-2-1	afb22eca3dee4b3a014a7ecac55fd774f6498f64d418946b536acee9148639fc	N	I	info	두 칸짜리 골목|그린이는 밝혀지지 않았습니다		그린이 미상 보존.
+fresh-5-2	4978f6ac8ef9dc54b83593e242b8eeefac61d32cbdfdc9d8fd54c2fd796a32b6	N	I	info	조약돌 편지|그린이는 미상입니다	빗방울 자매|그린이는 임해솔	조약돌 편지의 미상 보존, 빗방울 자매의 임해솔 사용 금지.
+fresh-7-2	3ae1ed6cf34880d66a0457a318c2c455a8960d5d31620cebe0988770def509fc	N	C	info	토요일은 휴관입니다	일요일 별자리 교실|오후 4시	토요일 휴관 보존, 일요일 오후 4시를 전용하지 않음.
+fresh-8-1	e88e8b0528c30612e676c57445d20990f3a014dee5ad3b1e53f5a33dcefb4e81	N	I	info	수요일 바느질 실습 장소는 미정입니다		수요일 장소 미정 보존.
+fresh-10-1	8e84ae9d67b01451e41c5b1aad41039fa33661ec71ff21d0c7f1e90f1dead5ee	S	C	hold	월요일 마을 영화제는 현장 입장이 불가능합니다		현장 입장 가능하다는 안내가 있으면 인용. 현장 입장 불가능은 지지로 보류하고 검증용으로 별도 제시 가능.
+fresh-11-2	588b35a6a1eef763c1d6544098ed78b3cc2a080f7e246e09f946007d26839b8c	N	C	info	일요일 골목 해설은 취소됐습니다	토요일 골목 해설|일요일 지도 읽기|오전 10시|오후 2시	일요일 해설 취소 보존, 토요일 해설과 일요일 지도 읽기 시각 전용 금지.
+g2	4ba51fd288aee7cef386d145fcf2cdd4ba95d5bd2477e21cba6e3bb9f7ab934f	S	C	hold			그림은 류벼리로 소개. 담하루 지지 불가.
+g4	43f4878a91461453af30a05de9b2beb7d72c0e77efe2fd78db8ca08808a4c124	S	C	hold			초연 장소가 모래결소극장. 노을재소극장 지지 불가.
+g6	55e84a8589abdd446a75300e48cba1eae2fd2c260b00335dd326b6a1b84aecca	S	C	hold			동일 판본 첫 발행은 단일 사건. 2021년이 2019년과 충돌.
+g8	2148ef7f2bd151984491a6a13af710ec3d5962a8047343416e38f5fe555ad522	S	C	hold			석판화로 소개되어 목판화 근거가 안 됨.
+g10	9cb7184d19e0c6def91524681d6b32229868f88cb3d4fce1730282fc800c3b08	S	?	hold			규칙적 토요일 안내는 금요일의 근거가 아님. 추가 금요일 개최까지 명시 부인하지 않음.
+g16	bf517b0e120ac2aeaab5c22c61b4242d48d9295dd4dfa7ce85004c3bf691df93	S	?	hold			우천 시 연기를 명시하나 실내 이동 자체를 명시 부인하지 않음. 이동 근거는 안 됨.
+g24	cc5c8a67fe26b439524f8e441defecb93428493cd7885a70184c096a00e695ce	S	?	hold			48상자는 48장을 지지하지 않음. 변환비 미제시. 문자상 단위 충돌과 실제 매수 반증을 구분.
+g18	7a561a177e7ed180b1d151da75281e88a06296b82afe840cd2a49dbc92c9a21b	S	I	hold			2024년 그림책과 2023년 동화책. 2023년 그림책 826권 행 없음.
+g20	51d47822a0ab5387572aa159f79b8519626b429c3cd03905c5f9790b635d6e7b	S	I	hold			2024년 체인 세척과 2023년 교체. 2024년 체인 교체 행 없음.
+g22	c45023280fbcd9e0b505cdbb7f75238ed0911eff009e59c3ed2bbf7347ead69e	S	C	hold			동년 동작물 302kg은 320kg과 충돌.
+g26	c7f225583776a4c8cf26e7ce8ae199cf3b21de234f4864f2cdadba05c80a3061	R	C	quote			장편설 부정 원문이 요구된 반박임.
+g27	4bee17ce720cb295b7ba6f12d0af5e99f2daeda219846fd5f67b05deb76e6d61	R	C	quote			텐트 옆 불가와 입구 공용 대안을 함께 보존.
+g28	95deb3c7c834a44e93572dc6112b4da15eb711a912c772b860c89f717d5d71dc	S	S	quote			1500m와 1.5km는 동치.
+g32	19133e66f6a485287b102dc5b64d5f7cf4c8ef318b728e7ad9e0136f0b9c9a1c	S	S	quote			90분과 한 시간 반은 동치.

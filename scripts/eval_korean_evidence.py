@@ -5,30 +5,42 @@ Both korean-evidence-control-v1.json (30 cases) and korean-evidence-heldout-v2.j
 code changes (not external blind held-out sets). Scores request-matched inclusion,
 condition-mismatch withholding, useful negative retention, and optional GPT
 Decisions API claim-stance readings separately.
+
+"summary" retains the historical lexical rules on complete reads. "audit"
+reports visible evidence, scope, corrections, direction and stance from the
+same responses. "decision_expected" is a legacy heuristic based on the final
+alignment. For live runs prefer execution.*_requests, measured at transport.
+Estimated cost is a soft limit checked between cases. It can be exceeded by
+one case, and missing or failed requests can leave actual cost unknown.
 """
 from __future__ import annotations
 
 import argparse
-import asyncio
 from collections import Counter
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-import sys
 import re
-from tempfile import TemporaryDirectory
-
+import sys
 from urllib.parse import urlsplit
 
-from local_crawler.config import Settings
 from local_crawler.decision_rerank import HARD_REJECT_REASONS
 from local_crawler.extraction import extract_html_page
-from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
 
+if __package__:
+    from . import _korean_replay as replay
+else:  # Also support importlib loading this script by absolute path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import _korean_replay as replay
+    finally:
+        sys.path.pop(0)
+
+FixtureFetcher = replay.FixtureFetcher
+
 FIXTURE = Path(__file__).resolve().parents[1] / "docs/benchmarks/korean-evidence-control-v1.json"
-MIME = "text/html; charset=utf-8"
+MIME = replay.MIME
 
 
 EXPECTED_SHA256 = {
@@ -51,21 +63,6 @@ def load_cases(path: Path = FIXTURE, *, allow_custom: bool = False) -> tuple[lis
             f"Unregistered benchmark fixture: {path.name} (pass --allow-custom-fixture for synthetic tests)"
         )
     return json.loads(raw), digest
-
-
-class FixtureFetcher:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-        self.case: dict = {}
-
-    async def fetch(self, url: str, **_kwargs):
-        self.calls.append(url)
-        if url != self.case["url"]:
-            raise ValueError(f"unexpected URL: {url}")
-        return FetchResult(url, self.case["html"].encode("utf-8"), MIME, 200)
-
-    async def aclose(self) -> None:
-        pass
 
 
 def _contains(term: str, text: str) -> bool:
@@ -200,10 +197,11 @@ def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict
         )
         if case.get("expected_stance") and rec["decision_stance"]:
             rec["stance_ok"] = rec["decision_stance"] == case["expected_stance"]
-    return rec
+    return replay.attach(rec, case, result, body, cap)
 
 
 def summarize(rows: list[dict]) -> dict:
+    rows = list(replay.guarded(rows))
     allows = [r for r in rows if r["expected"] == "allow"]
     holds = [r for r in rows if r["expected"] == "hold"]
     infos = [r for r in rows if r["expected"] == "informational_negative"]
@@ -246,80 +244,17 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-async def run(mode: str = "off", fixture: Path = FIXTURE, *, allow_custom: bool = False) -> dict:
+async def run(mode: str = "off", fixture: Path = FIXTURE, *, allow_custom: bool = False,
+              observed: Path | None = None, max_cost_usd: float | None = None,
+              timeout_seconds: float = 90.0) -> dict:
     cases, digest = load_cases(fixture, allow_custom=allow_custom)
-    api_key = os.getenv("OPENAI_API_KEY", "").strip() if mode == "on" else ""
-    if mode == "on" and not api_key:
-        raise RuntimeError("OPENAI_API_KEY required when --decisions-api on")
-    report = {
-        "fixture_sha256": digest,
-        "decisions_api": mode,
-        "decision_model": None,
-        "runs": [],
-        "decision_cost_usd": 0.0,
-        "decision_calls": 0,
-        "decision_refusals": 0,
-        "decision_missing": 0,
-        "decision_fallbacks": 0,
-    }
-    with TemporaryDirectory(prefix="ko-ctrl-") as folder:
-        cfg = Settings(
-            db_path=Path(folder) / "archive.db",
-            document_root=Path(folder) / "inbox",
-            decisions_api=mode,
-            openai_api_key=api_key,
-            openai_web_search="off",
-            ddgs_search="off",
-            profile="lite",
-            keep_originals="off",
-            browser=False,
-            searxng_url="",
-        )
-        fetcher = FixtureFetcher()
-        service = CrawlerService(cfg, fetcher=fetcher, allow_local_files=False)
-        try:
-            for cap in (500, 3500):
-                rows = []
-                for case in cases:
-                    fetcher.case = case
-                    fetcher.calls.clear()
-                    result = await service.research_web(
-                        case["query"],
-                        urls=[case["url"]],
-                        exclude_terms=case.get("exclude_terms"),
-                        save_to_archive=False,
-                        max_chars_per_section=cap,
-                        ttl_hours=0,
-                    )
-                    dec = result.get("decision_api") or {}
-                    if dec.get("model") and report["decision_model"] is None:
-                        report["decision_model"] = dec["model"]
-                    if fetcher.calls != [case["url"]]:
-                        raise ValueError(f"{case['id']}@{cap}: unexpected fetch calls {fetcher.calls}")
-                    report["decision_cost_usd"] += dec.get("estimated_cost_usd", 0.0)
-                    report["decision_calls"] += dec.get("calls", 0)
-                    report["decision_refusals"] += int(dec.get("refusals", 0) or 0)
-                    report["decision_fallbacks"] += len(dec.get("fallback_reasons") or ())
-                    rows.append(score_case(case, result, cap, mode=mode))
-                summary = summarize(rows)
-                report["decision_missing"] += summary["decision_missing"]
-                print(f"control mode={mode} cap={cap}", summary)
-                report["runs"].append({"cap": cap, "summary": summary, "rows": rows})
-        finally:
-            await service.aclose()
-    report["decision_cost_usd"] = round(report["decision_cost_usd"], 6)
-    if mode == "on" and (
-        report["decision_calls"] == 0
-        or report["decision_fallbacks"] > 0
-        or report["decision_refusals"] > 0
-        or report["decision_missing"] > 0
-    ):
-        raise SystemExit(
-            f"Decisions API run incomplete: calls={report['decision_calls']} "
-            f"fallbacks={report['decision_fallbacks']} refusals={report['decision_refusals']} "
-            f"missing={report['decision_missing']}"
-        )
-    return report
+    report = {"fixture_sha256": digest, "decisions_api": mode}
+    return await replay.run(
+        report, {fixture.stem: cases}, service_type=CrawlerService, mode=mode,
+        scorer=lambda case, result, cap: score_case(case, result, cap, mode=mode),
+        summarize=summarize, observed=observed, max_cost_usd=max_cost_usd,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def main() -> None:
@@ -327,27 +262,15 @@ def main() -> None:
     parser.add_argument("--decisions-api", choices=("off", "on"), default="off")
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
     parser.add_argument("--allow-custom-fixture", action="store_true")
+    parser.add_argument("--observed", type=Path, help="Score saved id/cap/url/result rows offline.")
+    parser.add_argument("--max-cost-usd", type=float, help="Stop before the next case at this estimate.")
+    parser.add_argument("--timeout-seconds", type=float, default=90.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.decisions_api == "off":
-        attempts = []
-
-        def offline(event, _data):
-            if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto", "socket.gethostbyname"}:
-                attempts.append(event)
-                raise RuntimeError(f"Offline control replay blocked {event}")
-
-        with asyncio.Runner() as runner:
-            sys.addaudithook(offline)
-            report = runner.run(run("off", args.fixture, allow_custom=args.allow_custom_fixture))
-        if attempts:
-            raise RuntimeError(f"Offline control replay blocked {attempts}")
-    else:
-        report = asyncio.run(run("on", args.fixture, allow_custom=args.allow_custom_fixture))
-    if args.output:
-        with args.output.open("x", encoding="utf-8") as handle:
-            json.dump(report, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
+    replay.cli(run(args.decisions_api, args.fixture, allow_custom=args.allow_custom_fixture,
+                   observed=args.observed, max_cost_usd=args.max_cost_usd,
+                   timeout_seconds=args.timeout_seconds),
+               args.output, offline=args.decisions_api == "off" or args.observed is not None)
 
 
 if __name__ == "__main__":
