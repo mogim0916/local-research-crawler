@@ -3163,6 +3163,169 @@ def _density_row_table(source, markdown, render):
     return before + _recovered_html(copy.deepcopy(table)) + after, True
 
 
+_DENSITY_WRAPPERS = {"html", "body", "main", "article", "section", "div"}
+_DENSITY_PANEL = re.compile(
+    r"(?<![a-z])(?:blind|hide|hidden|invisible|screen[-_]?reader|offscreen|navigation|side(?:bar|nav)|"
+    r"header|footer|banner|gnb|lnb|snb|breadcrumbs?|toolbar|share|search|pagination|advert(?:isement)?|"
+    r"modal|popup|tooltip|login|private|restricted|paywall|spoiler|collapsed?)(?![a-z])", re.I,
+)
+_DENSITY_UNSAFE_TEXT = re.compile(r"LOCALCRAWLERPROTECTED|[\x60\\$@]|https?://", re.I)
+_CELL_BACKGROUND = re.compile(r"\s*background(?:-color)?\s*:\s*#(?:[a-f0-9]{3}){1,2}\s*;?\s*", re.I)
+
+
+def _density_panel(node):
+    names = node.get("class", "") + " " + node.get("id", "")
+    return _DENSITY_PANEL.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", names))
+
+
+def _density_public(node, parents=_DENSITY_WRAPPERS):
+    # Validate the original, attached DOM. Pruning a control or a hidden
+    # inline child first could change the meaning of an otherwise plain label.
+    if not _record_visible(node):
+        return False
+    for part in (node, *node.iterancestors()):
+        if part is not node and part.tag not in parents:
+            return False
+        if part.attrib and (_other_panel(part) or _density_panel(part)
+                            or (part.tag not in {"html", "body"} and "style" in part.attrib)):
+            return False
+    return True
+
+
+def _density_definition(table, markdown, render):
+    # The dt and its complete qualification must be the only siblings of
+    # this grid in one list item. A term from a preceding item cannot label it.
+    wrapper = table.getparent()
+    item = wrapper.getparent()
+    if (wrapper.tag != "div" or len(wrapper) != 1 or item is None or item.tag != "li"
+            or item.getparent() is None or item.getparent().tag != "ul" or not _density_public(item.getparent())
+            or len(item) != 2 or item[1] is not wrapper
+            or item[0].tag != "dl" or [part.tag for part in item[0]] != ["dt", "dd"]
+            or any((part.text or "").strip() for part in (wrapper, item, item[0]))
+            or any((part.tail or "").strip() for part in (table, wrapper, item[0], *item[0]))):
+        return None
+    label = item[0]
+    for part in label.iter():
+        if (set(part.attrib) - {"class"} or not _density_public(part, _DENSITY_WRAPPERS | {"dl", "ul", "li"})
+                or (part is not label and (len(part) or not _text(part) or _text(part) in markdown))):
+            return None
+    term, definition = map(_text, label)
+    value = term + " " + definition
+    if (len(value) > 500 or _ACCOUNT_FIELD.search(value) or _DENSITY_UNSAFE_TEXT.search(value)
+            or re.search(r"[*_\[\]<>~&#|]", value) or _HEADING_OTHER_BLOCK.match(definition)):
+        return None
+    # Keep the same plain dt/dd layout as the density renderer. In particular,
+    # do not turn this term into an ATX heading for the rest of the document.
+    projected = render(lxml_html.tostring(label, encoding="unicode", with_tail=False))
+    return projected if projected == f"- {term}\n  {definition}" else None
+
+
+def _density_column_projection(table, listed, markdown):
+    shape = [part.tag for part in table]
+    prefix = ["caption"] if listed else []
+    if shape not in (prefix + ["thead", "tbody"], prefix + ["colgroup", "thead", "tbody"]):
+        return None
+    if listed and len(table[0]):
+        return None
+    head = table.xpath("./thead/tr")
+    rows = table.xpath("./tbody/tr")
+    if (len(head) != 1 or len(table[-2]) != 1 or len(table[-1]) != len(rows)
+            or not 2 <= len(head[0]) <= 16 or not 2 <= len(rows) <= 100
+            or any(c.tag != "col" or len(c) for c in table.xpath("./colgroup/*"))
+            or any(c.tag != "th" or c.get("scope") != "col" or len(c) or not _text(c) for c in head[0])
+            or not _notice_table(table, bulletin=not listed)):
+        return None
+    # Only inert, unmerged text and unordered lists. No guesswork about
+    # inline boundaries, numbering, code, form controls or nested tables.
+    # Check every styled descendant once. A caption can label a table only
+    # when it is already present in the exact projection matched below.
+    allowed = {"table", "caption", "colgroup", "col", "thead", "tbody", "tr", "th", "td", "ul", "li"}
+    list_items = 0
+    for node in table.iter():
+        if (node.tag not in allowed or set(node.attrib) - {"class", "scope", "style"}
+                or ("style" in node.attrib and not (node.tag == "td" and _CELL_BACKGROUND.fullmatch(node.get("style"))))
+                or ("scope" in node.attrib and node.tag != "th")
+                or (node is not table and (node.tail or "").strip())
+                or (node.tag not in {"caption", "td", "th", "li"} and (node.text or "").strip())
+                or (node.attrib and (not _record_visible(node) or _other_panel(node)
+                                     or (node.tag != "caption" and _density_panel(node))))):
+            return None
+        if node.tag == "ul" and (not len(node) or any(child.tag != "li" for child in node)):
+            return None
+        if node.tag == "li":
+            list_items += 1
+            text = (node.text or "").strip()
+            if (list_items > 64 or not text or len(text) > 1000 or text in markdown
+                    or _DENSITY_UNSAFE_TEXT.search(text)
+                    or _ACCOUNT_FIELD.search(text) or any(child.tag != "ul" for child in node)):
+                return None
+    # Reconstruct the *old* projection, including the empty field. Never
+    # reassign a pipe value, or insert a missing list by matching its row alone.
+    width = len(head[0])
+    titles = [_text(c) for c in head[0]]
+    if len(set(titles)) != width:
+        return None
+    lines = []
+    separator = "|---" * width + "|"
+    if listed:
+        lines.extend(["| " + _text(table.find("caption")) + " | " + " | " * (width - 1), separator])
+    lines.extend(["| " + " | ".join(titles) + " | ", separator])
+    seen, list_column = set(), None
+    for row in rows:
+        if len(row) != width or any(c.tag != "td" for c in row):
+            return None
+        values = []
+        for i, cell in enumerate(row):
+            if len(cell):
+                if (len(cell) != 1 or cell[0].tag != "ul" or not len(cell[0]) or (cell.text or "").strip()
+                        or list_column not in {None, i}):
+                    return None
+                list_column = i
+                values.append("")
+            elif _text(cell):
+                values.append(_text(cell))
+            else:
+                return None
+        if listed != ("" in values) or tuple(values) in seen:
+            return None
+        seen.add(tuple(values))
+        lines.append("| " + " | ".join(values) + " | ")
+    # The renderer escapes a source tilde. Never strip a literal backslash
+    # from either side to make a match.
+    body = _text(table)
+    if "|" in body or _DENSITY_UNSAFE_TEXT.search(body):
+        return None
+    return "\n".join(lines).rstrip().replace("~", r"\~")
+
+
+def _density_column_table(source, markdown, render):
+    """Prove every existing pipe cell before rejoining lost lists or a definition."""
+    if "|---" not in markdown:
+        return markdown, None
+    tables = source.xpath(".//table[not(.//*[@colspan or @rowspan])]")
+    if len(tables) != 1:
+        return markdown, None
+    table = tables[0]
+    listed = table.find(".//ul") is not None
+    if listed != (table.find("caption") is not None):
+        return markdown, None
+    if not _density_public(table, _DENSITY_WRAPPERS if listed else _DENSITY_WRAPPERS | {"li", "ul"}):
+        return markdown, None
+    label = None if listed else _density_definition(table, markdown, render)
+    if not listed and not label:
+        return markdown, None
+    projected = _density_column_projection(table, listed, markdown)
+    if not projected or markdown.count(projected) != 1:
+        return markdown, None
+    before, _, after = markdown.partition(projected)
+    if ((before and not before.endswith("\n\n")) or re.search(r"[\x60<]|~~~|\$\$|\\\[", before)
+            or (after.strip() and not after.lstrip(" \t").startswith("\n\n"))):
+        return markdown, None
+    if listed:
+        return before + _recovered_html(copy.deepcopy(table)) + after, "lists"
+    return before + label + "\n\n" + projected + after, "definition"
+
+
 def _protect_density_disclosures(content, replacements, url):
     from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -3500,6 +3663,66 @@ def _dom_heading_edits(root, content, markdown: str) -> list[tuple[int, int, str
             if at != -1 and source_text.find(folded, at + len(folded)) == -1:
                 edits.append(edit)
     return sorted(edits)
+
+
+def _density_section_headings(source, markdown):
+    """Rejoin a plain section heading between two unique, intact paragraphs."""
+    if not markdown or any(token in markdown for token in ("\x60", "~~~", "$$", r"\[")):
+        return markdown
+    # A restored heading must not extend over a later unproven boundary.
+    # Consider only a final run of headings between direct sibling paragraphs.
+    candidates = []
+    for heading in source.iter(*_HEADING_LEVELS):
+        before, after = heading.getprevious(), heading.getnext()
+        if (heading.tag == "h1" or before is None or before.tag != "p"
+                or after is None or after.tag != "p"):
+            candidates.clear()
+        elif len(candidates) >= 32:
+            return markdown
+        else:
+            candidates.append((before, heading, after))
+    if not candidates:
+        return markdown
+    _, blocks = _heading_markdown_blocks(markdown)
+    source_text = _text(source)
+    site_names = {value.casefold() for _, value in _meta_values(
+        source.getroottree().getroot(), {"og:site_name", "application-name"},
+    )}
+
+    def anchor(node):
+        if set(node.attrib) - {"class"} or not _density_public(node):
+            return None
+        value = _text(node)
+        if len(value) < 30 or "\\" in value or source_text.count(value) != 1:
+            return None
+        # A protected superscript or subscript has a literal HTML boundary
+        # in the saved text. Never compare by stripping or moving that mark.
+        pieces = [node.text or ""]
+        for mark in node:
+            if (mark.tag not in {"sup", "sub"} or len(mark) or set(mark.attrib) - {"class"}
+                    or not _record_visible(mark)):
+                return None
+            pieces.extend((f"<{mark.tag}>{escape(mark.text or '', quote=False)}</{mark.tag}>", mark.tail or ""))
+        key = _SPACE.sub(" ", "".join(pieces)).strip().replace("~", r"\~")
+        hits = blocks.get(key, ())
+        return hits[0] if len(hits) == 1 else None
+
+    limit = len(markdown)
+    for before, heading, after in reversed(candidates):
+        value = _text(heading)
+        if (len(heading) or set(heading.attrib) - {"class"} or not _density_public(heading)
+                or not value or len(value) > 180 or value in markdown or source_text.count(value) != 1
+                or value.casefold() in site_names or _ACCOUNT_FIELD.search(value)
+                or _DENSITY_UNSAFE_TEXT.search(value) or re.search(r"[*_\[\]<>~&#|]", value)
+                or _HEADING_OTHER_BLOCK.match(value) or (heading.tail or "").strip() or (before.tail or "").strip()):
+            break
+        left, right = anchor(before), anchor(after)
+        if not left or not right or left[0] + 1 != right[0] or right[1] >= limit:
+            break
+        limit = right[1]
+        label = "#" * _HEADING_LEVELS[heading.tag] + " " + value + "\n\n"
+        markdown = markdown[:limit] + label + markdown[limit:]
+    return markdown
 
 
 def extract_html_page(raw: bytes, url: str, *, content_type: str = "") -> dict:
@@ -4017,9 +4240,23 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
         warnings.append("일부 수식·코드·표의 본문 위치를 유지하지 못해 원문을 끝에 덧붙였습니다.")
     markdown = markdown.strip()
     short = len(markdown) < 300
+    density_restored = False
     if adapter == "generic" and not authored_body and _heading_scope_visible(resource_root):
         for start, end, replacement in reversed(_dom_heading_edits(root, content, markdown)):
             markdown = markdown[:start] + replacement + markdown[end:]
+        if (pruned is None and not (scholarly_landing or research_square_adapter or navigation_only
+                                    or incomplete_body or disclosures or omissions or missing)):
+            markdown, restored = _density_column_table(resource_root, markdown, render)
+            if restored == "lists":
+                row_table_preserved = True
+                warnings.append("표의 빈 열에 해당하는 원문 목록을 같은 셀에 HTML로 보존했습니다.")
+            elif restored == "definition":
+                warnings.append("표와 같은 목록 항목에 있는 원문 용어와 설명을 표 앞에 보존했습니다.")
+            previous = markdown
+            markdown = _density_section_headings(resource_root, markdown)
+            if markdown != previous:
+                warnings.append("인접한 두 문단의 원문 위치를 대조해 누락된 중간 제목을 보존했습니다.")
+            density_restored = bool(restored) or markdown != previous
     if navigation_only:
         warnings.append("목차·링크·탐색 안내 외에 독립된 본문을 확인하지 못했습니다.")
     if short:
@@ -4093,7 +4330,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
         **({"inline_symbols": inline_symbols} if inline_symbols else {}),
         "images": images, "image_count": image_count, "images_truncated": image_count > MAX_IMAGES,
         "quality": {"method": "heuristic", "status": "needs_review" if scholarly_landing or short or math_count or image_count or preserved_tables
-                    or navigation_only
+                    or navigation_only or density_restored
                     or embedded_images
                     or source_dates["publication_date_ambiguous"] or source_dates["updated_date_ambiguous"]
                     or (federal_register and federal_register["warnings"])
