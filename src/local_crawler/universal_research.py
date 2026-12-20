@@ -644,51 +644,107 @@ _COHORT = re.compile(
 _BASE_FACTORS = {
     "mm": 1, "cm": 10, "m": 1000, "km": 1_000_000, "g": 1, "kg": 1000, "mL": 1, "L": 1000,
     "ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000,
+    None: 1, "십": 10, "백": 100, "천": 1000, "만": 10_000, "억": 100_000_000,
 }
 _HOURS = {word: i for i, word in enumerate("한 두 세 네 다섯 여섯 일곱 여덟 아홉 열".split(), 1)}
+_QUANTITY_DATE = re.compile(
+    r"(?<!\d)((?:19|20)\d{2}) *년도?(?: *(1[012]|0?[1-9]) *월(?: *(3[01]|[12]\d|0?[1-9]) *일)?)?"
+    r"(?:에는?|의|은)?"
+)
+_QUANTITY_SOURCE = re.compile(
+    r"^([가-힣]{2,30}(?:연구소|연구원|센터|학교|공단|공사|재단|자료실|도서실|공방|농장|"
+    r"박물관|미술관|문화원|과학관|기록관|도서관|천문대|동물원|식물원))(?:에서는?|의|[이가은는])?(?: +|$)"
+)
+_QUANTITY_END = re.compile(
+    r"(?:입니다|이?다|(?:이었|였)(?:다|습니다)|"
+    r"으?로 *(?:집계|기록|확인|발표|산정|조사|확정|보고)(?:됐|되었|했)(?:다|습니다))$"
+)
 
 
-def _single_quantity_statement(claim, body):
-    """Cross-check one literal measurement, without synthesizing a quotation."""
-    from ._korean_claim import prose
+def _quantity_value(claim, value):
     from ._korean_table_grounding import _unit
-    from ._korean_year_table import _CONDITIONAL, _VALUE, _decimal
+    from ._korean_year_table import _VALUE, _decimal
 
-    if (claim.bound or claim.start or claim.margin or claim.action or claim.status
-            or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
-        return None
-    statements = list(prose(body))
-    if len(statements) != 1:
-        return None
-    statement = statements[0]
-    if claim.year:
-        statement = re.sub(rf"^{claim.year} *년도?(?:에는?|의|은)? +", "", statement)
-    label = claim.subject[:-1]
-    if not label or not statement.startswith(label):
-        return None
-    tail = statement[len(label):]
-    if not (value := re.fullmatch(r"[은는이가] (.{1,48}?)(?:입니다|이다|다)", tail)):
-        return None
-    if _CONDITIONAL.search(value[1]):
+    if len(value) > 64:
         return "scope"
-    if amount := _VALUE.fullmatch(value[1]):
+    value = re.sub(r"^총 *(?=\d)", "", _QUANTITY_END.sub("", value).strip())
+    if amount := _VALUE.fullmatch(value):
         if len(amount["number"]) > 18:
-            return None
+            return "scope"
         unit = _unit(amount["unit"] or "")
         observed = _decimal(amount["number"])
-    elif (hours := re.fullmatch(r"([가-힣]{1,2}) *시간( *반)?", value[1])) and hours[1] in _HOURS:
+    elif (hours := re.fullmatch(r"([가-힣]{1,2}) *시간( *반)?", value)) and hours[1] in _HOURS:
         unit = _unit("분")
         observed = _HOURS[hours[1]] * 60 + (30 if hours[2] else 0)
     else:
-        return None
+        # An approval condition, approximation or correction is not an exact reading.
+        return "scope"
     expected = _decimal(claim.number)
     if unit != claim.unit:
-        if (not unit or unit[0] != claim.unit[0] or not isinstance(unit[0], tuple)
+        if (not unit or unit[0] != claim.unit[0]
                 or unit[1] not in _BASE_FACTORS or claim.unit[1] not in _BASE_FACTORS):
             return "scope"
         observed *= _BASE_FACTORS[unit[1]]
         expected *= _BASE_FACTORS[claim.unit[1]]
     return "match" if expected == observed else "different"
+
+
+def _quantity_dates(text):
+    return {tuple(int(n) for n in match if n) for match in _QUANTITY_DATE.findall(text)}
+
+
+def _single_quantity_statement(claim, body, *, query, title):
+    """Compare a measurement within its own subject and period, without quoting it."""
+    from ._korean_institution import conflicting_publisher
+    from ._korean_passages import _prose_rows
+    from ._korean_table_grounding import _EMPHASIS
+
+    if (claim.bound or claim.start or claim.margin or claim.action or claim.status or not claim.unit
+            or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
+        return None
+    label, source = claim.subject[:-1], claim.source
+    if not source and (org := _QUANTITY_SOURCE.match(label)):
+        source, label = org[1], label[org.end():]
+    metric = _COHORT.sub("", label).replace(" ", "")
+    label = label.replace(" ", "")
+    if len(label) < 2:
+        return None
+    # Match spacing variants in the subject only. Joining adjacent digits
+    # in the value would turn an ambiguous original into a different number.
+    subject = re.compile(" *".join(map(re.escape, label)) + r" *(?:[은는이가] *[:：]?|[:：]|(?=[+−\d-])) *")
+    dates = _quantity_dates(query) or ({(int(claim.year),)} if claim.year else set())
+    title_dates = _quantity_dates(title)
+    title_source = source and source in title and not conflicting_publisher(title, source)
+    readings = set()
+    seen = False
+    for row in _prose_rows(body):
+        text = _EMPHASIS.sub(r"\2", row.text)
+        if not (match := subject.search(text)):
+            # A mention of the requested population elsewhere on the page
+            # cannot supply the absent qualifier on this metric.
+            if len(metric) >= 2 and metric != label and metric in text.replace(" ", ""):
+                seen = True
+            continue
+        seen = True
+        if row.protected or row.end - row.start > 2000:
+            continue
+        prefix = text[:match.start()]
+        if dates and (_quantity_dates(prefix) or _quantity_dates(row.heading) or title_dates) != dates:
+            continue
+        prefix = _QUANTITY_DATE.sub("", prefix).strip()
+        if source and prefix.startswith(source):
+            prefix = re.sub(r"^(?:통계|자료|보고서)?(?:에서는?|의|[이가은는])?", "", prefix[len(source):].strip())
+        elif source and (conflicting_publisher(row.heading, source)
+                         or not (source in row.heading or title_source)):
+            continue
+        if prefix and (source or not _QUANTITY_SOURCE.fullmatch(prefix)):
+            # A different publisher, sub-period or population cannot prove
+            # a disagreement. A separately attributed statement still can.
+            continue
+        readings.add(_quantity_value(claim, text[match.end():]))
+    if len(readings) == 1:
+        return readings.pop()
+    return "scope" if seen else None
 
 
 def _quantity_preview_limit(query, page, *, check_match):
@@ -699,12 +755,15 @@ def _quantity_preview_limit(query, page, *, check_match):
     table = "|" in body or "<" in body
     if table and (not check_match or len(body) > 2000 or page.get("content_kind") == "plain_text"):
         return None
-    if not table and len(body) > 2000 and not (_YEAR_NUMBER.search(query) or _COHORT.search(query)):
-        return None
     from ._korean_table_grounding import _claim, _readings
     from ._korean_year_table import _iter_plain_tables
 
-    if not (claim := _claim(" ".join(query.split()))):
+    request = " ".join(query.split())
+    if not table:
+        # Preserve the full date for the local comparison. The common
+        # claim parser uses a year label to separate the subject and unit.
+        request = _QUANTITY_DATE.sub(r"\1년", request)
+    if not (claim := _claim(request)):
         return None
     if table:
         # Short tables need no section row key. Before rejecting one, check
@@ -716,15 +775,14 @@ def _quantity_preview_limit(query, page, *, check_match):
                 return "match"
         return None
     body = unicodedata.normalize("NFC", body)
-    text = unicodedata.normalize("NFC", page.get("title") or "") + "\n" + body
+    title = unicodedata.normalize("NFC", page.get("title") or "")
+    text = title + "\n" + body
     if claim.year and claim.year not in _YEAR_NUMBER.findall(text):
         return "scope"
     asked = set(_COHORT.findall(claim.subject))
     if asked and (observed := set(_COHORT.findall(text))) and not asked.issubset(observed):
         return "scope"
-    if len(body) <= 2000:
-        return _single_quantity_statement(claim, body)
-    return None
+    return _single_quantity_statement(claim, body, query=query, title=title)
 
 
 def _matching_deadline(query, page, plan, alignment):
@@ -761,8 +819,41 @@ def _unresolved_contradiction(alignment):
         alignment["decision_contradiction_unresolved"] = True
 
 
+def _local_alignment(page, plan):
+    """Apply the same source check to the first capture and a revised one."""
+    return _apply_document_decision(evaluate_document_alignment(page, plan), None, page, plan)
+
+
 def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan) -> dict:
-    if not dec or alignment["reason"] in HARD_REJECT_REASONS or page.get("content_kind") == "metadata_observation":
+    if alignment["reason"] in HARD_REJECT_REASONS or page.get("content_kind") == "metadata_observation":
+        return alignment
+    if not dec and not re.search(r"\d", plan.raw_query):
+        return alignment
+    raw_query = unicodedata.normalize("NFC", str(plan.raw_query or ""))
+    query_no_titles = _strip_marked_titles(raw_query)
+    refute_or_check = _refutation_or_check_query(plan)
+    lexical_support = bool(_SUPPORT_REQUEST_RE.search(query_no_titles))
+    claim_retrieval = lexical_support or bool(_EXPLICIT_CLAIM_RETRIEVAL_RE.search(query_no_titles))
+    open_q = bool(_OPEN_INTERROGATIVE_RE.search(_strip_query_titles_for_gate(raw_query)))
+    support_request = (
+        not refute_or_check and claim_retrieval and not open_q
+        and not _comparison_query(plan) and plan.clarity != "ambiguous_bare"
+    )
+    unbound = _condition_unbound(alignment)
+    bound = bool(alignment.get("table_row_key") or alignment.get("work_condition"))
+    limit = None
+    if support_request and not unbound and not bound:
+        limit = _quantity_preview_limit(
+            raw_query, page, check_match=bool(dec and dec.get("preview_complete") is True
+                                              and dec.get("claim_stance") == "contradicts"),
+        )
+        bound = limit == "match"
+        if limit == "scope" or (limit == "different" and not dec):
+            unbound = True
+            alignment["passage_condition_unbound"] = True
+            if alignment["eligible"]:
+                alignment.update(level="weak", support_level="weak_unverified", reason="passage_condition_unbound")
+    if not dec:
         return alignment
     choice = dec["choice"]
     conf = dec["choice_confidence"]
@@ -778,7 +869,7 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         "choice": choice,
         "choice_confidence": round(conf, 4),
         "score": round(dscore, 4),
-        "score_confidence": round(dec["score_confidence"], 4),
+        "score_confidence": round(dec["score_confidence"], 4) or dec["score_confidence"],
         "preview_complete": preview_complete,
         **({"p_negative": round(p_negative, 4)} if "p_negative" in dec else {}),
         **({"request_direction": req_dir, "request_direction_confidence": round(req_dir_conf, 4)}
@@ -787,21 +878,14 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
            if claim_stance else {}),
     }
     alignment["semantic_truth_verified"] = False
-    negative_block = (
+    negative_block = dec["score_confidence"] >= 0.55 and (
         (is_negative_choice and (conf >= 0.65 or p_negative >= 0.72) and dscore <= 1.25)
         or (p_negative >= 0.80 and dscore <= 1.0)
     )
     # Keep the raw decision for auditing. Relevance cannot settle an
     # unbound condition in either direction. Independent topic blocks still apply.
-    unbound = _condition_unbound(alignment)
     if unbound and (not alignment["eligible"] or not negative_block):
         return alignment
-    refute_or_check = _refutation_or_check_query(plan)
-    raw_query = unicodedata.normalize("NFC", str(plan.raw_query or ""))
-    query_no_titles = _strip_marked_titles(raw_query)
-    gate_query = _strip_query_titles_for_gate(raw_query)
-    lexical_support = bool(_SUPPORT_REQUEST_RE.search(query_no_titles))
-    claim_retrieval = lexical_support or bool(_EXPLICIT_CLAIM_RETRIEVAL_RE.search(query_no_titles))
     # A correction can also answer a neutral check. Require a locally
     # attributed denial of the proposition, not just a negative topic score.
     refuting_match = (
@@ -814,31 +898,12 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         and not alignment.get("denied_only_terms")
     )
     yes_no_check = _is_yes_no_or_check_query(raw_query)
-    open_q = bool(_OPEN_INTERROGATIVE_RE.search(gate_query))
     high_dir_contradiction = (
         req_dir_conf >= (0.80 if yes_no_check else 0.65) and stance_conf >= 0.70
     )
     high_stance_contradiction = (
         req_dir_conf >= 0.45 and stance_conf >= 0.85 and not yes_no_check
     )
-    support_request = (
-        not refute_or_check and claim_retrieval and not open_q
-        and not _comparison_query(plan) and plan.clarity != "ambiguous_bare"
-    )
-    bound = bool(alignment.get("table_row_key") or alignment.get("work_condition"))
-    if support_request and not unbound and not bound and claim_stance:
-        limit = _quantity_preview_limit(
-            raw_query, page, check_match=preview_complete and claim_stance == "contradicts",
-        )
-        if limit == "scope":
-            unbound = True
-            alignment["passage_condition_unbound"] = True
-            if alignment["eligible"]:
-                alignment.update(level="weak", support_level="weak_unverified", reason="passage_condition_unbound")
-        elif limit == "different" and claim_stance != "contradicts" and not negative_block:
-            _unresolved_contradiction(alignment)
-            return alignment
-        bound = limit == "match"
     if support_request and not unbound and req_dir == "support_claim" and claim_stance == "contradicts":
         strong = lexical_support and (high_dir_contradiction or high_stance_contradiction)
         if strong and preview_complete and not bound and not _matching_deadline(raw_query, page, plan, alignment):
@@ -852,6 +917,11 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         # warrants section-level caution without discarding the source.
         if stance_conf >= 0.70 or (req_dir_conf >= 0.50 and stance_conf >= 0.50):
             _unresolved_contradiction(alignment)
+    if limit == "different" and not negative_block:
+        # A valid reason to withhold even when direction or stance is
+        # missing, refused, uncertain or inconsistent with the request.
+        _unresolved_contradiction(alignment)
+        return alignment
     if negative_block and choice == "topical_denial_or_non_coverage":
         if refuting_match:
             return alignment
@@ -892,7 +962,7 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         or (_EXPLICIT_CORRECTION_RE.search(unnegated_query) and not _REFUTATION_SOURCE_RE.search(unnegated_query))
     )
     stance_needed = _needs_claim_stance(plan)
-    if stance_needed and (req_dir_conf < 0.55 or stance_conf < 0.55 or dec["score_confidence"] <= 0):
+    if dec["score_confidence"] < 0.55 or (stance_needed and (req_dir_conf < 0.55 or stance_conf < 0.55)):
         return alignment
     if effective_strong_refutation and req_dir != "refute_or_correct":
         return alignment
@@ -902,6 +972,7 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
         return alignment
     if (support_request and req_dir == "neutral_check_or_info"
             and (_ASSERTED_AFTER_TITLE_RE.search(query_no_titles)
+                 or re.search(r"근거|뒷받침|증거", query_no_titles)
                  or _EXPLICIT_CLAIM_RETRIEVAL_RE.search(query_no_titles))):
         return alignment
     if ((not refute_or_check and (lexical_support or stance_needed)
@@ -1247,7 +1318,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                     decision_scores = await reranker.score_candidates(
                         candidates, plan, trace=trace, deadline=read_deadline - analysis_reserve)
                     if decision_scores:
-                        has_high_decision = any(info["score"] >= 1.8 for info in decision_scores.values())
+                        has_high_decision = any(info["score"] >= 1.8 and info["confidence"] >= 0.55
+                                                for info in decision_scores.values())
                         for row in candidates:
                             info = decision_scores.get(row["url"])
                             if not info:
@@ -1255,7 +1327,9 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                             ds, dc = info["score"], info["confidence"]
                             align = row["intent_alignment"]
                             align["decision_score"] = round(ds, 4)
-                            align["decision_confidence"] = round(dc, 4)
+                            align["decision_confidence"] = round(dc, 4) or dc
+                            if dc < 0.55:
+                                continue
                             align["score"] = round(align["score"] + (ds - 1.0) * 1.6, 4)
                             if (ds >= 2.2 and dc >= 0.60
                                     and not align.get("denied_only_terms")
@@ -1368,16 +1442,17 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
 
     for record, captured_hash, alignment in record_items:
         page = record["page"]
-        if alignment is None:
-            try:
-                alignment = await cpu(evaluate_document_alignment, page, plan)
-            except TimeoutError:
-                budget.limits.append("total_timeout")
-                failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
-                break
         decision = doc_decisions.get(page["url"])
-        if decision:
-            alignment = _apply_document_decision(alignment, decision, page, plan)
+        try:
+            if alignment is None:
+                alignment = await cpu(_local_alignment, page, plan)
+            else:
+                # A source check can scan more than the model preview.
+                alignment = await cpu(_apply_document_decision, alignment, decision, page, plan)
+        except TimeoutError:
+            budget.limits.append("total_timeout")
+            failed.append({"url": record["requested_url"], "status": "total_timeout", "stage": "alignment"})
+            break
         should_save = save_to_archive and (not record["text_hold"] and alignment["eligible"]
             and alignment.get("support_level") in {"strong", "moderate"} or direct is not None)
         if should_save and time.monotonic() >= deadline:
@@ -1423,18 +1498,21 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if _sha(page["markdown"]) != captured_hash:
             try:
                 previous = alignment.get("decision_alignment")
-                alignment = await cpu(evaluate_document_alignment, page, plan)
+                alignment = await cpu(_local_alignment, page, plan)
                 # Previous decisions can still limit a merge, but must not
                 # confirm its passages or be reported against the new hash.
                 if previous and decision:
-                    blocked_check = _apply_document_decision(
-                        dict(alignment), {**decision, "preview_complete": False}, page, plan
+                    blocked_check = await cpu(
+                        _apply_document_decision, dict(alignment), {**decision, "preview_complete": False}, page, plan
                     )
                     if not blocked_check["eligible"] and blocked_check["reason"].startswith("decision_"):
                         alignment = blocked_check
                         alignment.pop("decision_alignment", None)
                     elif (not _condition_unbound(alignment) and not _refutation_or_check_query(plan)
-                          and decision.get("claim_stance") == "contradicts"):
+                          and (decision.get("claim_stance") == "contradicts"
+                               or alignment.get("support_level") == "weak_unverified")):
+                        # A new weak revision cannot inherit confirmation
+                        # from the previous text, even on a topical request.
                         _unresolved_contradiction(alignment)
                     alignment["previous_decision_alignment"] = {**previous, "content_sha256": captured_hash}
                     alignment["decision_unassessed"] = True
@@ -1625,6 +1703,12 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         sections = sections[:max_sections]
     for section in sections:
         page = by_url[section["url"]]
+        local = section["intent_alignment"]
+        if (page["intent_alignment"].get("reason") == "decision_semantic_alignment"
+                and not section.get("matched_terms") and "decision_probability" not in local):
+            # This passage entered the pool solely on a document-level
+            # decision. With no passage verdict it remains a lead.
+            local.update(level="weak", decision_section_unassessed=True)
         section.update(title=page["title"], final_url=page["final_url"], archive_saved=page["archive_saved"],
                        evidence_kind=page["evidence_kind"])
         add_read_hints(section, page["total_chars"])
@@ -1699,10 +1783,11 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     weak_observed = any(page["intent_alignment"].get("support_level") == "weak_unverified" for page in pages)
     if weak_observed:
         handoff["reasons"].append("weak_eligible_source")
-    if decisions_active:
-        for key in ("table_condition_unbound", "passage_condition_unbound", "decision_contradiction_unresolved"):
-            if key not in handoff["reasons"] and any(row.get(key) for row in alignments):
-                handoff["reasons"].append(key)
+    for key in ("table_condition_unbound", "passage_condition_unbound", "decision_contradiction_unresolved"):
+        if key not in handoff["reasons"] and any(row.get(key) for row in alignments):
+            handoff["reasons"].append(key)
+    if any(row["intent_alignment"].get("decision_section_unassessed") for row in sections):
+        handoff["reasons"].append("decision_section_unassessed")
     exhausted = bool(candidates and not followup and (unread or not pages))
     if exhausted:
         handoff["reasons"].append("no_eligible_unread_candidate")
@@ -1918,4 +2003,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
             seen.add(target)
             if len(items) == 4:
                 break
-    return await service._revalidate_research_archive(result, deadline=request_deadline)
+    result = await service._revalidate_research_archive(result, deadline=request_deadline)
+    result["limits"]["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    return result if _fits(result, _size(result)) else _bounded(result)

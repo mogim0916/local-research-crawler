@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import json
-import math
 import re
+from threading import Lock
 import time
 import unicodedata
 from typing import Any, Callable
@@ -104,16 +104,32 @@ class DecisionTrace:
     estimated_cost_usd: float = 0.0
     refusals: int = 0
     fallback_reasons: list[str] = field(default_factory=list)
+    answer_issues: dict[str, dict[str, int]] = field(default_factory=dict)
+    usage_issues: dict[str, str] = field(default_factory=dict)
 
-    def record_usage(self, usage: Any) -> None:
+    def answer_issue(self, stage: str, reason: str, count: int = 1) -> None:
+        issues = self.answer_issues.setdefault(stage, {})
+        issues[reason] = issues.get(reason, 0) + count
+
+    def record_usage(self, usage: Any, *, stage: str = "unknown") -> None:
         # A response can carry billable usage without a usable decision.
-        if isinstance(usage, dict):
-            tokens = _usage_tokens(usage.get("input_tokens"))
-            details = usage.get("input_tokens_details")
-            cached = min(tokens, _usage_tokens(details.get("cached_tokens"))) if isinstance(details, dict) else 0
-            self.input_tokens += tokens
-            self.cached_tokens += cached
-            self.estimated_cost_usd += _estimate_cost_usd(tokens, cached)
+        if not isinstance(usage, dict) or "input_tokens" not in usage:
+            self.usage_issues[stage] = "missing_input_tokens"
+            return
+        tokens = _usage_tokens(usage["input_tokens"])
+        if not tokens:
+            self.usage_issues[stage] = "invalid_input_tokens"
+            return
+        details = usage.get("input_tokens_details", {})
+        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else None
+        if type(cached) is not int or not 0 <= cached <= tokens:
+            # Keep the known input. An impossible cache count cannot confer
+            # a discount or be hidden by a second stage with valid usage.
+            self.usage_issues[stage] = "invalid_cached_tokens"
+            cached = 0
+        self.input_tokens += tokens
+        self.cached_tokens += cached
+        self.estimated_cost_usd += _estimate_cost_usd(tokens, cached)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -128,25 +144,79 @@ class DecisionTrace:
             "estimated_cost_usd": round(self.estimated_cost_usd, 6),
             "refusals": self.refusals,
             "fallback_reasons": list(dict.fromkeys(self.fallback_reasons)),
+            **({"answer_issues": {k: dict(v) for k, v in self.answer_issues.items()}}
+               if self.answer_issues else {}),
+            **({"usage_issues": dict(self.usage_issues), "estimated_cost_incomplete": True}
+               if self.usage_issues else {}),
         }
 
 
-def _safe_float(value: Any, *, default: float, low: float, high: float) -> float:
-    if type(value) is bool or not isinstance(value, (int, float)):
-        return default
-    try:
-        val = float(value)
-    except OverflowError:
-        return default
-    if not math.isfinite(val):
-        return default
-    return max(low, min(high, val))
+def _in_range(value: Any, maximum: int = 1) -> bool:
+    return type(value) in {int, float} and 0 <= value <= maximum
 
 
-def _confidence(answer: dict) -> float:
-    """Missing or invalid confidence must not authorize a promotion or rejection."""
-    value = answer.get("confidence")
-    return float(value) if type(value) in {int, float} and 0 <= value <= 1 else 0.0
+def _valid_answer(question: dict, answer: dict) -> bool:
+    """Validate what was asked before rounding or using a score in either direction."""
+    kind = question["type"]
+    if answer.get("type") != kind:
+        return False
+    if kind == "predicate":
+        return (_in_range(answer.get("probability"))
+                and ("confidence" not in answer or _in_range(answer["confidence"])))
+    if not _in_range(answer.get("confidence")):
+        return False
+    if kind == "score":
+        return _in_range(answer.get("score"), 3)
+    options = {item["value"] for item in question["choices"]}
+    choice = answer.get("choice")
+    if not isinstance(choice, str) or choice not in options:
+        return False
+    probabilities = answer.get("probabilities", [])
+    if not isinstance(probabilities, list):
+        return False
+    total = 0.0
+    for item in probabilities:
+        if (not isinstance(item, dict) or not isinstance(item.get("value"), str)
+                or item["value"] not in options or not _in_range(item.get("probability"))):
+            return False
+        options.remove(item["value"])
+        total += item["probability"]
+    return total <= 1.000001
+
+
+def _index_answers(questions, answers, trace, stage):
+    """No last-answer wins. Keep independent answers and count refusals per question."""
+    by_name = {q["name"]: [] for q in questions}
+    for answer in answers:
+        name = answer.get("name")
+        if isinstance(name, str) and name in by_name:
+            by_name[name].append(answer)
+        else:
+            trace.answer_issue(stage, "unexpected")
+    valid, rejected = {}, set()
+    for question in questions:
+        name = question["name"]
+        received = by_name[name]
+        if not received:
+            trace.answer_issue(stage, "missing")
+            continue
+        refused = any(a.get("type") == "refusal" for a in received)
+        if refused:
+            trace.refusals += 1
+        if len(received) > 1:
+            trace.fallback_reasons.append("duplicate_answer")
+            trace.answer_issue(stage, "duplicate")
+            # Duplicate answers carry no score. Still respect an explicit
+            # passage veto, including for the separate excerpt fallback.
+            if question["type"] == "predicate" and any(
+                    _valid_answer(question, a) and a["probability"] == 0 for a in received):
+                rejected.add(name)
+        elif not refused:
+            if _valid_answer(question, received[0]):
+                valid[name] = received[0]
+            else:
+                trace.answer_issue(stage, "invalid")
+    return valid, rejected
 
 
 def _estimate_cost_usd(input_tokens: int, cached_tokens: int) -> float:
@@ -324,7 +394,9 @@ class DecisionReranker:
             self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._tls_slot = ParserSlot()
+        self._tls_lock = Lock()
         self._ssl_context = None
+        self._closed = False
         self._cooldown_until: float = 0.0
 
     def __repr__(self) -> str:
@@ -340,6 +412,8 @@ class DecisionReranker:
         return time.monotonic() < self._cooldown_until
 
     def _get_client(self) -> httpx.AsyncClient:
+        if self._closed:
+            raise RuntimeError("Decision session is closed.")
         if self._client is None:
             kwargs: dict[str, Any] = {
                 "timeout": httpx.Timeout(self.timeout),
@@ -355,14 +429,22 @@ class DecisionReranker:
     def _load_tls(self) -> None:
         # A cancelled caller leaves only the local certificate load running.
         # The worker retains its slot so a second caller can reuse the result.
-        if self._ssl_context is None:
-            self._ssl_context = httpx.create_ssl_context(trust_env=False)
+        if self._closed or self._ssl_context is not None:
+            return
+        context = httpx.create_ssl_context(trust_env=False)
+        # Publish atomically with respect to shutdown, without holding a
+        # lock during filesystem I/O or delaying aclose on a cancelled load.
+        with self._tls_lock:
+            if not self._closed:
+                self._ssl_context = context
 
     async def aclose(self) -> None:
+        with self._tls_lock:
+            self._closed = True
+            self._ssl_context = None
         if self._client is not None:
             await self._client.aclose()
             self._client = None
-            self._ssl_context = None
 
     async def _call_decisions(
         self,
@@ -374,6 +456,9 @@ class DecisionReranker:
         deadline: float | None,
     ) -> list[dict[str, Any]] | None:
         if not self.enabled or not questions or len(questions) > 400:
+            return None
+        if self._closed:
+            trace.fallback_reasons.append("session_closed")
             return None
         if self.cooling_down():
             trace.fallback_reasons.append("cooling_down")
@@ -411,6 +496,7 @@ class DecisionReranker:
 
         started = time.monotonic()
         client = None
+        awaiting_usage = False
         try:
             expires = started + self.timeout
             if deadline is not None:
@@ -420,6 +506,9 @@ class DecisionReranker:
                 # requests, including an already completed archive recheck.
                 if self._client is None and self._transport is None and self._ssl_context is None:
                     await run_parser(self._tls_slot, self._load_tls)
+                    if self._closed:
+                        trace.fallback_reasons.append("session_closed")
+                        return None
                     if self.cooling_down():
                         trace.fallback_reasons.append("cooling_down")
                         return None
@@ -428,6 +517,7 @@ class DecisionReranker:
                 if remaining <= 0.05:
                     trace.fallback_reasons.append("deadline_exceeded")
                     return None
+                awaiting_usage = True
                 async with client.stream("POST", endpoint, headers=headers, json=payload, timeout=remaining) as response:
                     status = response.status_code
                     if not response.is_success:
@@ -436,7 +526,11 @@ class DecisionReranker:
                         trace.fallback_reasons.append(f"http_{status}")
                         return None
                     body = await _read_decision_body(response)
-                    trace.record_usage(body.get("usage"))
+                    trace.record_usage(body.get("usage"), stage=stage)
+                    awaiting_usage = False
+            if self._closed:
+                trace.fallback_reasons.append("session_closed")
+                return None
             if time.monotonic() >= expires:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
@@ -449,6 +543,11 @@ class DecisionReranker:
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
             trace.fallback_reasons.append("network_error")
             return None
+        finally:
+            if awaiting_usage:
+                # A failed or cancelled transport can leave billing unknown.
+                # Other stages may have already reported valid usage.
+                trace.usage_issues[stage] = "usage_unavailable"
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
         raw_answers = body.get("answers")
@@ -467,7 +566,10 @@ class DecisionReranker:
         trace.stages.append(stage)
         trace.latency_ms += elapsed_ms
 
-        return [item for item in raw_answers if isinstance(item, dict)]
+        answers = [item for item in raw_answers if isinstance(item, dict)]
+        if len(answers) != len(raw_answers):
+            trace.answer_issue(stage, "invalid", len(raw_answers) - len(answers))
+        return answers
 
     async def score_candidates(
         self,
@@ -523,23 +625,18 @@ class DecisionReranker:
             trace=trace,
             deadline=deadline,
         )
-        if not answers:
+        if answers is None:
             return {}
 
-        by_name = {ans.get("name"): ans for ans in answers if isinstance(ans.get("name"), str)}
+        by_name, _ = _index_answers(questions, answers, trace, "stage1_candidates")
         scored: dict[str, dict[str, float]] = {}
-        for idx, row in enumerate(items):
+        for item in active_items:
+            idx = item["index"]
             ans = by_name.get(f"cand_{idx}")
-            if not ans:
-                continue
-            if ans.get("type") == "refusal":
-                trace.refusals += 1
-                continue
-            score_val = _safe_float(ans.get("score"), default=-1.0, low=0.0, high=3.0)
-            if score_val < 0.0:
-                continue
-            conf_val = _safe_float(ans.get("confidence"), default=0.8, low=0.0, high=1.0)
-            scored[row["url"]] = {"score": score_val, "confidence": conf_val}
+            if ans:
+                scored[items[idx]["url"]] = {
+                    "score": float(ans["score"]), "confidence": float(ans["confidence"]),
+                }
         return scored
 
     async def evaluate_documents(
@@ -726,35 +823,11 @@ class DecisionReranker:
             trace=trace,
             deadline=deadline,
         )
-        if not answers:
+        if answers is None:
             return {}
 
-        by_name = {}
-        for answer in answers:
-            name = answer.get("name")
-            if not isinstance(name, str):
-                continue
-            if name in by_name:
-                # There is no defined winner between two answers to the
-                # same question. Retain independent questions and refusals.
-                trace.fallback_reasons.append("duplicate_answer")
-                if answer.get("type") == "refusal":
-                    by_name[name] = answer
-                elif by_name[name].get("type") != "refusal":
-                    by_name[name] = {}
-            else:
-                by_name[name] = answer
-        req_dir_value: str | None = None
-        req_dir_conf = 0.0
+        by_name, _ = _index_answers(questions, answers, trace, "stage2_documents")
         req_ans = by_name.get("req_dir")
-        if req_ans:
-            if req_ans.get("type") == "refusal":
-                trace.refusals += 1
-            elif req_ans.get("type") == "choice":
-                raw_req_dir = req_ans.get("choice")
-                if isinstance(raw_req_dir, str) and raw_req_dir in VALID_REQUEST_DIRECTIONS:
-                    req_dir_value = raw_req_dir
-                    req_dir_conf = _confidence(req_ans)
         evaluated: dict[str, dict[str, Any]] = {}
         for doc in active_docs:
             idx = doc["index"]
@@ -762,33 +835,13 @@ class DecisionReranker:
             c_ans = by_name.get(f"doc_choice_{idx}")
             s_ans = by_name.get(f"doc_score_{idx}")
             stance_ans = by_name.get(f"doc_stance_{idx}")
-            c_refused = bool(c_ans and c_ans.get("type") == "refusal")
-            s_refused = bool(s_ans and s_ans.get("type") == "refusal")
-            st_refused = bool(stance_ans and stance_ans.get("type") == "refusal")
-            if c_refused:
-                trace.refusals += 1
-            if s_refused:
-                trace.refusals += 1
-            if st_refused:
-                trace.refusals += 1
-            if not c_ans or not s_ans or c_ans.get("type") != "choice" or s_ans.get("type") != "score":
+            if not c_ans or not s_ans:
                 continue
-            choice = c_ans.get("choice")
-            if not isinstance(choice, str) or choice not in VALID_DOC_CHOICES:
-                continue
-            score_val = _safe_float(s_ans.get("score"), default=-1.0, low=0.0, high=3.0)
-            if score_val < 0.0:
-                continue
-            choice_conf = _confidence(c_ans)
-            score_conf = _confidence(s_ans)
-            prob_map: dict[str, float] = {}
-            raw_probs = c_ans.get("probabilities")
-            if isinstance(raw_probs, list):
-                for entry in raw_probs:
-                    if isinstance(entry, dict) and isinstance(entry.get("value"), str):
-                        p = _safe_float(entry.get("probability"), default=-1.0, low=0.0, high=1.0)
-                        if p >= 0.0:
-                            prob_map[entry["value"]] = p
+            choice = c_ans["choice"]
+            choice_conf = float(c_ans["confidence"])
+            score_conf = float(s_ans["confidence"])
+            score_val = float(s_ans["score"])
+            prob_map = {p["value"]: p["probability"] for p in c_ans.get("probabilities", [])}
             if prob_map:
                 p_relevant = prob_map.get("same_sense_relevant", 0.0)
                 p_negative = (
@@ -815,14 +868,12 @@ class DecisionReranker:
                 "p_ambiguous": round(p_ambiguous, 4),
                 "preview_complete": bool(preview_complete_by_idx.get(idx, False)),
             }
-            if req_dir_value is not None:
-                entry["request_direction"] = req_dir_value
-                entry["request_direction_confidence"] = req_dir_conf
-            if stance_ans and stance_ans.get("type") == "choice":
-                stance = stance_ans.get("choice")
-                if isinstance(stance, str) and stance in VALID_CLAIM_STANCES:
-                    entry["claim_stance"] = stance
-                    entry["claim_stance_confidence"] = _confidence(stance_ans)
+            if req_ans:
+                entry["request_direction"] = req_ans["choice"]
+                entry["request_direction_confidence"] = float(req_ans["confidence"])
+            if stance_ans:
+                entry["claim_stance"] = stance_ans["choice"]
+                entry["claim_stance_confidence"] = float(stance_ans["confidence"])
             evaluated[page["url"]] = entry
         return evaluated
 
@@ -880,21 +931,18 @@ class DecisionReranker:
             trace=trace,
             deadline=deadline,
         )
-        if not answers:
+        if answers is None:
             return {}
 
-        by_name = {ans.get("name"): ans for ans in answers if isinstance(ans.get("name"), str)}
+        by_name, rejected = _index_answers(questions, answers, trace, "stage3_sections")
         probs: dict[tuple[str, int, int], float] = {}
-        for idx, sec in enumerate(items):
-            ans = by_name.get(f"sec_{idx}")
-            if not ans:
+        for item in active_passages:
+            idx = item["index"]
+            name = f"sec_{idx}"
+            if name not in by_name and name not in rejected:
                 continue
-            if ans.get("type") == "refusal":
-                trace.refusals += 1
-                continue
-            prob = ans.get("probability")
-            if ans.get("type") != "predicate" or type(prob) not in {int, float} or not 0 <= prob <= 1:
-                continue
+            sec = items[idx]
+            prob = 0 if name in rejected else by_name[name]["probability"]
             char_range = sec.get("char_range") or [0, 0]
             probs[(sec["url"], int(char_range[0]), int(char_range[1]))] = float(prob)
         return probs
