@@ -18,8 +18,9 @@ from ._korean_activity import (
     _local_source, _minutes, _notices, _rain_notice, _request_source, _separate_deadline, _time_field,
 )
 from ._korean_claim import (
-    EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_SOURCE_LEAD, _ELIG_VENUE,
-    _REPORT, _eligibility_polarity, _separate_eligibility, event_quote_claim,
+    EVENT_CHECK, NEGATED, STATEMENTS, _ELIG_BODY_CLAIM, _ELIG_CLAIM, _ELIG_CLAUSE_COND,
+    _ELIG_NEG_BODY_PAT, _ELIG_POS_BODY_PAT, _ELIG_SOURCE_LEAD, _ELIG_VENUE, _REPORT,
+    _eligibility_polarity, _separate_eligibility, event_quote_claim,
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
@@ -66,13 +67,15 @@ _FOLLOWUP = re.compile(
 )
 _REVISION = re.compile(
     r"(?:정정|수정|변경|철회|취소|무효|폐기)(?:했|됐|되었|하였|합|됩|입|이다)|바뀌었|바로잡|"
-    r"^(?:변경 후|정정|수정|바뀐|최신|최종|실제|현재|지금|정확한|다시 확인|"
+    r"^(?:변경 후|정정|수정|바뀐|최신|최종|실제|현재|현행|지금|정확한|다시 확인|"
     r"새 (?:[가-힣]{2,10} )?(?:시각|시간|수치|인원|금액|요금|일정|날짜))"
 )
 _EARLIER = re.compile(
     r"(?:이전|기존|지난|초기|옛|당초|과거|종전) (?:공지|공고|자료|안내|게시|발표|표기|기록)|"
-    r"초안|이전 판|(?:변경|정정|수정|개정) 전|잘못[된 ]|착오|오류|오탈자|오표기|(?<![가-힣])(?:구판|오자|오보|오기)(?! 전)"
+    r"효력 (?:종료|상실|만료)|초안|이전 판|(?:변경|정정|수정|개정) 전|잘못[된 ]|착오|오류|오탈자|오표기|"
+    r"(?<![가-힣])(?:구판|오자|오보|오기)(?! 전)"
 )
+_CURRENT_LABEL = re.compile(r"(?:현재|현행|변경 후) (?:규정|기준|방침|조건)")
 _EDIT_LABEL = re.compile(r"(?:(?:[가-힣]{1,8} )?(?:내용|표기|기록|공지|안내)[을를]? )?(?:바로잡습니다|[정수]정합니다)")
 _NEGATED_EVENT = re.compile(
     rf"(?:열리?|(?:{_VERB}|운행|운영|개설|실시|마련|개장)[하되])지 않|"
@@ -164,6 +167,8 @@ def _sentences(body, expired=None):
             while span and span[1] <= start:
                 span = next(spans, None)
             protected = bool(span and span[0] < end)
+            if not protected and _CURRENT_LABEL.fullmatch(text) and "\n" not in split[0] and split.end() < len(body):
+                continue  # Read the new rule's own subject before linking to the older notice.
             joined = previous is not None and not _BOUNDARY.search(body, previous.end, start)
             is_heading = not protected and text.startswith("#")
             if is_heading:
@@ -196,7 +201,8 @@ def _connection(a, b, prior_link, joined):
     denial = _NEGATED_EVENT.search(b) or _NEGATIVE_END.search(b) or _UNAVAILABLE.search(b) or old and NEGATED.search(b)
     revision = edit or denial or _CHANGE.search(b)
     fee = _FEE.search(a) and _FEE.search(b) and (_LIMITED_FEE.search(a) or _LIMITED_FEE.search(b))
-    if not (revision or fee or old or _UNSET.search(b) or _EARLIER.search(b)):
+    exception = re.match(r"^(?:예외(?:로|는|[:,：])|다만|단[, ])", b)
+    if not (revision or fee or old or exception or _UNSET.search(b) or _EARLIER.search(b)):
         return None
     reference = re.search(r"^(?:[이그](?: |날)|이는 |위 |앞의 |다만|단[, ]|그러나|(?:그렇|하)지만|이번|실제|정정[:：]|현재는|다시 확인)|(?<!\w)해당 ", b)
     if not revision and _EARLIER.search(b) and not reference:
@@ -211,7 +217,7 @@ def _connection(a, b, prior_link, joined):
         return None
     if (sa := _slots(a)) and (sb := _slots(b)) and sa.isdisjoint(sb):
         return None
-    if (joined and prior_link == "update" and denial
+    if (exception and not joined or joined and prior_link == "update" and denial
             or "잠정" in left["status"] and "최종" in right["status"]):
         return "update"
     if joined and fee and not revision:
@@ -489,12 +495,19 @@ def _literal_passage(plan, body, alignment, maximum, scan, expired):
 # Keep the work title inside that statement, not the surrounding quotation.
 _ASSERTION = re.compile(r"""[‘“"«']([^‘’“”"«»'\n]{4,180}다)[’”"»']""")
 _SUBJECT = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,100})([〉》」』])")
+# Only an explicit request to deny a claim. 부정 is also a noun, and
+# 부정할 수 없는 근거 asks for supporting evidence.
+_DENIAL_REQUEST = (
+    r"(?:반박|(?<=[을를]\s)부[정인](?=해(?=\s*(?:주|줘|달|[.!?]|$))|하라|하는|할))"
+    r"(?!할\s*(?:수\s*없|필요)|하는\s*(?:게|[가-힣]{1,12}[이가])\s*아[니님])"
+    r"|틀렸음을\s*(?:보여|드러|알[리릴려]|입증|증명)"
+)
 _READING = re.compile(
-    r"[?？]|궁금|알고 싶|알려|근거|인용|발췌|확인|반박|정정|바로잡|주장|일치|뒷받침|지지하|"
+    _DENIAL_REQUEST + r"|[?？]|궁금|알고 싶|알려|근거|인용|발췌|확인|정정|바로잡|주장|일치|뒷받침|지지하|"
     r"원문|구절|문장|대목|자료|누구|몇 |어디|어떻게|언제|맞[을는춰]|골라|뽑아|보여|찾아|입증|증명|증거"
 )
 _AGAINST = re.compile(
-    r"반박|반례|바로잡|정정할|반대되는|오류를 입증|잘못됐다고|사실과 다(?:르다면|를 때|른 경우)|"
+    _DENIAL_REQUEST + r"|반례|바로잡|정정할|반대되는|오류를 입증|잘못됐다고|사실과 다(?:르다면|를 때|른 경우)|"
     r"어긋나|뒤집|틀렸다면|[과와] 다른 (?:근거|기록|자료|증거)"
 )
 _ONLY = re.compile(r"지지하|뒷받침|근거만|입증|증명|증거를|(?:구절|문장|기록|대목|곳|부분|원문)만|일치하는|한해서")
@@ -540,7 +553,7 @@ _MONTH_DAY = re.compile(r"(?<!\d)(1[012]|0?[1-9]) *월 *(3[01]|[12]\d|0?[1-9]) *
 _YEAR_ANSWER = re.compile(r"(.+[은는이가]) ([12]\d{3})년(?:이다|입니다)")
 _INSTITUTION = re.compile(
     r"(?<!\w)((?:[국시도군구사공]립 )?[가-힣]{2,20} ?(?:도서관|자료실|박물관|미술관|기록관|과학관|기념관|회관|"
-    r"학교|문고|센터|연구[소원]|문화원|학당|재단|공방))"
+    r"학교|교육[관원]|문고|센터|연구[소원]|문화원|학당|재단|공방))"
     r"(?:에서는|에서|에는|[은는이가의에도])?(?!\w)"
 )
 _NAMED_SCOPE = ("institution", "월일", "session")
@@ -568,7 +581,7 @@ _FIELDS = (
     r"개방|영업|문을 [열닫]|휴관|쉬[지는]", r"촬영|찍[은었]", r"기부|기증", r"이용자|방문객",
     r"관객|관람객", r"(?<![가-힣])정원|인원", r"후원", r"발송|보[냈낸]", r"참여|참가",
     r"예약", r"휴무|점심시간", r"운행|버스|셔틀", r"대회|경기", r"주민|거주지|주소|사는 곳|가입",
-    r"요금|무료|유료|비용|면제", r"기념식", r"어린이|유아|학생", r"온도|기온|수온",
+    r"요금|무료|유료|비용|면제|공짜", r"기념식", r"어린이|유아|학생", r"온도|기온|수온",
     r"복사|복제", r"등록|가입", r"출입구|출입문|입구", r"반입|가지고 들어", r"발급",
 )
 _CONCEPTS = tuple(re.compile(field) for field in _FIELDS)
@@ -592,6 +605,9 @@ _SCALE = {"톤": ("g", 1_000_000), "kg": ("g", 1000), "km": ("cm", 100_000),
           "m": ("cm", 100), "l": ("ml", 1000)}
 _RAW_TIME = re.compile(r"(?<!\d)(오[전후] *|밤 *|낮 *)?(\d{1,3})(?:시 *(\d{1,3})분|:(\d{2,3}))")
 _AGE_LIMIT = re.compile(r"(?<!\d)(\d{1,2}) *세(?:[를을])? *(이상|초과|미만|이하|부터)")
+_QUALIFIED_AMOUNT = re.compile(r"이상|미만|이내|초과|이하|내외|최[대소]|대략|약 |[~∼]")
+_PERMISSION = re.compile(rf"(?:{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})(?=는 |고 |$)")
+_PAST_ACTION = re.compile(r"(?<!\w)(?:열(?:었|렸|리?지 않았)|([가-힣]{2,12})(?:했|하지 않았))(?:다|습니다)(?=는 |고 |$)")
 _DECREASE = re.compile(r"하락|감소|내려[간갔]|낮[았은다습아]|줄[어었]|떨어[졌지]|영하")
 _DECREASE_LABEL = re.compile(r"(?:영하|(?:하락|감소)(?:폭|율|량|분)?[은는이가]?) *$")
 _DIRECTION = re.compile(_DECREASE.pattern + r"|상승|증가|높[았은다습아]|올랐|늘[어었]|(?<!\d)[+−-]\d")
@@ -686,7 +702,7 @@ def _only_request(query):
     """A refutation request may itself quote a positive proposition."""
     if re.search(r"반박(?:하지| 말고|할 필요|이 아니라)|지지하지|여부|모른다면|맞든|달라도", query):
         return None
-    if _AGAINST.search(query):
+    if _AGAINST.search(_SUBJECT.sub(" ", query)):
         return "refute"
     if _CHECK.search(query):
         return None
@@ -709,7 +725,35 @@ def _date_answer(text):
     return day.start() > action.start() or day.start() > 0 and text[day.end():].startswith("에 " + action[0])
 
 
-def _value_conflict(request, statement):
+def _age_relation(request, statement, ages, observed, claim):
+    """An age identifies an audience. Compare the action and polarity within that audience."""
+    rule = _PERMISSION.search(statement)
+    if (len(ages) != 1 or len(observed) != 1 or not rule or rule.end() != len(statement)
+            or _AGE_LIMIT.search(request) or _ELIG_CLAUSE_COND.search(request[:claim.end()] + " " + statement)
+            or STATEMENTS.search(statement) or NEGATED.search(statement[:rule.start()])):
+        return "uncertain"
+    action, allowed = _eligibility_polarity(claim[0])
+    other, permitted = _eligibility_polarity(rule[0])
+    if action != other:
+        return "unrelated"
+    if limit := _AGE_LIMIT.search(statement):
+        value, = ages
+        number = int(limit[1])
+        applies = {"이상": value >= number, "부터": value >= number, "초과": value > number,
+                   "미만": value < number, "이하": value <= number}[limit[2]]
+        if not applies:
+            # A ban outside this age group does not establish permission.
+            if not permitted:
+                return "uncertain"
+            permitted = False
+    elif ages != observed:
+        return "unrelated"
+    elif re.search(r"[가-힣]{2}만 ", statement[:rule.start()]):
+        return "uncertain"
+    return "same" if allowed == permitted else "different"
+
+
+def _value_conflict(request, statement, amounts=None):
     """Compare explicitly supplied values only after their subjects have been selected."""
     if _UNSET.search(statement):
         # A following note may be about a different field. Never discard an
@@ -720,6 +764,21 @@ def _value_conflict(request, statement):
             if not topic or topic[1] not in request and topic[1] not in parts[0]:
                 return "uncertain"
         return "unknown"
+    wanted, actual = amounts or (_amounts(request), _amounts(statement))
+    if (verdict := _REPORTED.search(request)) and NEGATED.search(verdict[1]):
+        return "uncertain"
+    if wanted.keys() == actual.keys() == {"세"} and (claim := _PERMISSION.search(request)):
+        return _age_relation(request, statement, wanted["세"], actual["세"], claim)
+    if (wanted == actual and (any(wanted.values()) or _WEEKDAY.search(request)) and not STATEMENTS.search(statement)
+            and (claim := _PAST_ACTION.search(request)) and (seen := _PAST_ACTION.search(statement))
+            and claim[1] == seen[1] and seen.end() == len(statement)
+            and _CALENDAR.findall(request) == _CALENDAR.findall(statement)
+            and not (_CLOCK.search(request) or _CHANGE.search(statement))):
+        if (sum(map(len, wanted.values())) > 1 or wanted and _QUALIFIED_AMOUNT.search(request + " " + statement)
+                or NEGATED.search(statement[:seen.start()])
+                or _ELIG_CLAUSE_COND.search(statement[:seen.start()])):
+            return "uncertain"
+        return "same" if ("않" in claim[0]) == ("않" in seen[0]) else "different"
     denied = bool(_NEGATIVE_END.search(statement))
 
     def compare(equal):
@@ -730,7 +789,8 @@ def _value_conflict(request, statement):
     if report := _REPORTED.search(statement):
         # The number may merely be a proposition under discussion. Do not
         # decide a double negation or an unclear verdict by numerical identity.
-        if not (_NEGATIVE_END.fullmatch(report[1]) or _VERIFIED_END.fullmatch(report[1])
+        if NEGATED.search(statement[:report.start()]) or not (
+                _NEGATIVE_END.fullmatch(report[1]) or _VERIFIED_END.fullmatch(report[1])
                 or report[1] in {"사실이 아니다", "사실이 아닙니다"}):
             return "uncertain"
     if (_CHANGE.search(statement) or re.search(r"다만|단[,，]|대신|제외|불가", statement)
@@ -739,8 +799,8 @@ def _value_conflict(request, statement):
         return None
     asked, seen = _CLOCK.findall(request), _CLOCK.findall(statement)
     if proposed := _YEAR_ANSWER.fullmatch(request):
-        actual = _YEAR_ANSWER.fullmatch(statement)
-        return compare(proposed[2] == actual[2]) if actual and proposed[1] == actual[1] else "uncertain"
+        year = _YEAR_ANSWER.fullmatch(statement)
+        return compare(proposed[2] == year[2]) if year and proposed[1] == year[1] else "uncertain"
     date_value = _date_answer(request)
     if (asked or date_value) and (("마감" in request and "시작" in statement)
                                   or ("시작" in request and "마감" in statement)):
@@ -753,7 +813,6 @@ def _value_conflict(request, statement):
             return "uncertain"
         if len(dates) == len(recorded) == 1:
             return compare(tuple(map(int, dates[0])) == tuple(map(int, recorded[0])))
-    wanted, actual = _amounts(request), _amounts(statement)
     if wanted.keys() != actual.keys() or len(wanted) != 1:
         return None
     unit, = wanted
@@ -763,16 +822,7 @@ def _value_conflict(request, statement):
         return None
     if bool(_DIRECTION.search(request)) != bool(_DIRECTION.search(statement)):
         return "uncertain"
-    value, = wanted[unit]
-    if unit == "세" and (limit := _AGE_LIMIT.search(statement)):
-        if (_AGE_LIMIT.search(request) or not re.search(r"신청|참[가여]|입장", request)
-                or re.search(r"불가|없|않|제외|금지", request + statement)):
-            return None
-        number = int(limit[1])
-        allowed = {"이상": value >= number, "부터": value >= number, "초과": value > number,
-                   "미만": value < number, "이하": value <= number}[limit[2]]
-        return "same" if allowed else "different"
-    if re.search(r"이상|미만|이내|초과|이하|최[대소]|대략|약 |[~∼]", request + statement):
+    if _QUALIFIED_AMOUNT.search(request + " " + statement):
         return None
     return compare(wanted == actual)
 
@@ -954,9 +1004,9 @@ def _match_statement(wanted, idx, row):
     if creator == "different" or wanted.slots & roles and slots & roles and not (wanted.slots & slots & roles):
         conflict = True
     if (wanted.direction == "support" and not row.update and not STATEMENTS.search(text)
-            and (_CLOCK.search(request) or _MONTH_DAY.search(request))
+            and (_CLOCK.search(request) or _MONTH_DAY.search(request) or _WEEKDAY.search(request))
             and (_NEGATED_EVENT.search(text) or _UNAVAILABLE.search(text) and not _UNSET.search(text))
-            and not (_CHANGE.search(request) or NEGATED.search(request))):
+            and not (_CHANGE.search(request) or NEGATED.search(request) or _REPORTED.search(text))):
         conflict = True
     if wanted.direction == "support" and _WITHDRAWN.search(text):
         conflict = True
@@ -968,7 +1018,8 @@ def _match_statement(wanted, idx, row):
     if re.search(r"초연|첫 공연", request) and re.search(r"낭독회|연습|발표회|기념공연", text) and "초연" not in text:
         conflict = True
     # Do not borrow an age or price from a similarly named activity.
-    if (wanted.dimensions["cohort"] or _DATE_FIELD.search(request)) and _different_classes(request, text):
+    if ((wanted.dimensions["cohort"] or "세" in wanted.units or _DATE_FIELD.search(request))
+            and _different_classes(request, text)):
         conflict = True
     if ((fee := _FEE_SCOPE.search(request)) and (other_fee := _FEE_SCOPE.search(text))
             and fee[1] != other_fee[1] and other_fee[2].startswith(fee[2])):
@@ -997,11 +1048,13 @@ def _match_statement(wanted, idx, row):
     physical = bool(wanted.units.keys() & quantities.keys() & _MEASURE_FIELD.keys())
     status = wanted.dimensions["status"] and wanted.dimensions["status"] & observed["status"]
     mismatch = conflict or malformed or row.protected
-    relation = (_value_conflict(request, row.text) if wanted.direction and not (mismatch or scope_gap or row.update)
+    relation = (_value_conflict(request, row.text, (wanted.units, quantities))
+                if (wanted.direction or unit_match and any(wanted.units.values())) and not (mismatch or scope_gap or row.update)
                 and row.end - row.start <= 2000 and (not wanted.title or _UNSET.search(row.text)) else None)
+    mismatch |= relation == "unrelated"
     linked = bool(len(common) >= 2 and (creator == "same" or rain and _RAIN_WORD.search(text)
                   or (wanted.dimensions["년"] & observed["년"] or physical or status) and unit_match
-                  and (relation if wanted.direction else _value_conflict(request, text)) == "same"))
+                  and relation == "same"))
     score = (3 * len(common) + 6 * len(wanted.nouns & common) + 4 * len(local) + 9 * shared
              + 4 * bool(_UNSET.search(text) or _CHANGE.search(text)) + 4 * physical - 8 * (ancillary or subset))
     return _Match(score, idx, mismatch, malformed, linked, scope_gap, from_heading, relation)
@@ -1202,13 +1255,18 @@ def _contrast(plan, body, maximum, scan, expired):
         if row.end - start > maximum >= row.end - row.update and independent:
             start = row.update
         return Passage(start, row.end, unbound=True, ranked=True, scoped=True)
-    relation = top.relation if len(possible) == 1 else None
+    relation = top.relation if len(possible) == 1 and wanted.direction else None
     if (relation == "unknown" and wanted.direction == "refute" and _NEGATED_EVENT.search(row.text)
             and not NEGATED.search(wanted.text)):
         relation = "uncertain"  # The event is denied even if no time can be supplied.
     if (relation == "unknown" or wanted.direction == "support" and relation == "different"
             or wanted.direction == "refute" and relation == "same"):
         return Passage(row.start, row.end, unbound=True, withhold=True)
+    if (wanted.direction != "support" and len(candidates) == 1 and len(body) > maximum
+            and len(wanted.words & _words(row.text)) >= 2 and not _UNSET.search(row.text)
+            and (top.relation == "different" or _WEEKDAY.search(wanted.text) and _NEGATED_EVENT.search(row.text)
+                 or "세" in wanted.units and _PERMISSION.search(row.text) and NEGATED.search(row.text))):
+        scoped = True  # A heading or repeated background may otherwise displace the contrary statement.
     followup = STATEMENTS.search(row.text)
     if (relation == "uncertain" or row.end - row.start > 2000
             or followup and _REVISION.search(row.text[followup.end():])):

@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlsplit
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
 from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
-from ._korean_passages import korean_passage
+from ._korean_passages import _DENIAL_REQUEST, korean_passage
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
@@ -2192,7 +2192,7 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
 
 
 _REFUTATION_QUERY_RE = re.compile(
-    r"반박|반론|반례|바로잡(?:아|는|을|기|으려|고|을\s*수)|틀렸(?:으면|는지)|잘못됐는지|"
+    _DENIAL_REQUEST + r"|반론|반례|바로잡(?:아|는|을|기|으려|고|을\s*수)|틀렸(?:으면|는지)|잘못됐는지|"
     r"정정(?:해|하(?:는|고|려)|\s*요청(?:해|하(?:려고|고|려|겠|는)|할)|할)|"
     r"오류(?:를|가|인지)?\s*(?:반박|정정|바로잡|지적|검증)"
 )
@@ -2208,7 +2208,7 @@ _NEGATED_REFUTATION_RE = re.compile(
     r"반박하는\s*(?:글|문서|내용|자료)(?:이|가)\s*아니|"
     r"반박하는\s*(?:게|것이)\s*아[니님]"
 )
-_STRONG_REFUTATION_RE = re.compile(r"반박|반론|반례|바로잡|틀렸(?:으면|는지)|잘못됐는지")
+_STRONG_REFUTATION_RE = re.compile(_DENIAL_REQUEST + r"|반론|반례|바로잡|틀렸(?:으면|는지)|잘못됐는지")
 _EXPLICIT_CORRECTION_RE = re.compile(r"정정(?:해|하(?:는|고|려)|\s*요청|할)")
 _REFUTATION_SOURCE_RE = re.compile(
     r"정정(?:해\s*둔\s*|\s*(?:요청\s*)?(?:접수\s*)?)"
