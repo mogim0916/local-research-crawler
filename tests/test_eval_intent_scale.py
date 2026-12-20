@@ -786,7 +786,22 @@ async def test_model_outcomes_are_separate_from_document_presence(tmp_path, monk
     elif kind in {"missing", "invalid", "duplicate"}:
         assert api["questions"][kind] == 1
         assert api["problems"]["incomplete_answers"] == 1
-        assert case["mode"] == "api_error" and not api["fallbacks"]
+        assert api["stage_outcomes"]["stage2_documents"] == {"incomplete": 1}
+        assert api["total_calls"] == len(events) and not api["failed_dispatches"]
+        assert execution["planned"]["relevant_total"] == report["overall"]["relevant_read"] == 2
+        assert report["without_issues"]["relevant_total"] == 0
+        if kind == "duplicate":
+            # The product discards both duplicate choices and records a fallback.
+            # The evaluator independently counts the malformed answer above.
+            assert case["mode"] == "fallback" and api["fallbacks"] == 1
+            assert api["fallback_reason_counts"] == {"duplicate_answer": 1}
+            assert api["problems"]["fallback"] == 1
+            assert report["by_mode"]["fallback"]["relevant_total"] == 2
+            affected, = (doc for doc in case["documents"] if "doc_choice_0" in doc["model_questions"])
+            assert affected["model_questions"]["doc_choice_0"] == "duplicate"
+            assert "decision" not in affected
+        else:
+            assert case["mode"] == "api_error" and not api["fallbacks"]
     elif kind == "refusal":
         assert api["refusals"] == api["refused_cases"] == 1
         assert case["mode"] == "refused" and not api["fallbacks"]
