@@ -24,11 +24,52 @@ _CONDITION = re.compile(
     r"\b(?:not|must|except|unless|required)\b",
     re.I,
 )
+_MEASUREMENT_NOTE = re.compile(
+    r"정정|바로잡|수정|무효|철회|미확정|잠정|아니|아닌|아님|아닙|"
+    r"이상|이하|미만|초과|기준|한정|한함|대상만|포함"
+)
+_BASIS = re.compile(
+    r"단위(?: *[:：]|는|로|입|이|$)|배율|(?:상|하)반기|[1-4] *분기|"
+    r"(?<!\d)(?:1[012]|0?[1-9]) *월(?: *\d{1,2} *일| *[초중말])? *(?:부터|까지|만|[~∼–])|"
+    r"집계 *기간|잠정치|추정치"
+)
+_GENERAL_MEASURE = re.compile(
+    r"(?:(?:위|이|해당) *)?(?:표|통계|수치|자료|수량|값|집계|합계|실적|결과|금액)(?=[은는이가의를로]|\W|$)"
+)
+# Only remove a release date from the scope comparison. A date followed
+# by 기준, 측정 or 집계 still identifies the observation being discussed.
+_PUBLICATION_DATE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2} *년(?: *\d{1,2} *월(?: *\d{1,2} *일)?)?(?:에는?)? *"
+    r"(?=(?:공표|발표|공개|게시|발간)(?:된|한|했|됐|되었|하였|일|\W|$))"
+)
+_UNIT_LINE = re.compile(
+    r"^ {0,3}((?P<open>[(\[【]?)(?:단위|units?)[ \t]*[:：][ \t]*"
+    r"[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}(?P<close>[)\]】]?))"
+    r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
+)
+_CAPTION_TAG = re.compile(r"<caption(?=[\s/>])", re.I)
+_LINK_LABEL = re.compile(r"\[([^\[\]<>*\x60\\\n]{1,180})\]\(https?://[^\s<>\"()@]{1,1024}\)", re.I)
+_BRACKET_LABEL = re.compile(r"(?:\*[^*<>\[\]]{1,32}\* *)?\[[가-힣A-Za-z0-9 ]{1,24}\]")
 _AXES = {"institution", "academic_year", "admission_round", "program", "version", "edition_year"}
 
 
-def adjacent_note(text, position, limit):
-    """Read at most one plain paragraph, optionally after an explicit note heading."""
+def table_unit_span(text, position, lower=0):
+    """Only one complete unit line immediately before this table can qualify it."""
+    line = _UNIT_LINE.search(text, max(lower, position - 96), position)
+    if line and line["open"] + line["close"] in {"", "()", "[]", "【】"}:
+        return line.span(1)
+
+
+def ambiguous_table_context(text, start, end, caption, unit):
+    """An unbound caption or competing unit cannot disappear from a local quotation."""
+    if not caption and _CAPTION_TAG.search(text, start, end):
+        return True
+    edge = unit[0] if unit else start
+    preceding = text[max(0, edge - 128):edge].rstrip().rpartition("\n")[2]
+    return bool(re.fullmatch(r"[^<>|\r\n]{0,40}(?:단위|units?)[ \t]*[:：][^<>|\r\n]*", preceding, re.I))
+
+
+def _note_start(text, position, limit):
     start = position
     while start < limit and text[start].isspace() and start - position < 32:
         start += 1
@@ -37,13 +78,59 @@ def adjacent_note(text, position, limit):
         start = title.end()
         while start < limit and text[start].isspace() and start - title.end() < 32:
             start += 1
+    return start, title
+
+
+def adjacent_measurement_text(text, position, *, before=False):
+    """Read one bounded plain continuation, keeping contiguous marked paragraphs intact."""
+    if before:
+        edge = max(0, position - 1032)
+        prior = text[edge:position].rstrip()
+        raw = prior.rpartition("\n")[2]
+        line = raw.strip()
+        if (not line or raw.startswith(("    ", "\t")) or line.startswith("#") or any(c in line for c in "<>[]|\x60")
+                or edge and "\n" not in prior):
+            return None
+        end = edge + len(prior)
+        return (end - len(line), end), True
+    limit = len(text)
+    start, _ = _note_start(text, position, limit)
+    if start >= limit or text[start] in "#<>\x60|" or text.endswith(("    ", "\t"), 0, start):
+        return None
+    stop = min(limit, start + 1000)
+    for boundary in _NOTE_END.finditer(text, start, stop):
+        # A second marked paragraph can change the meaning of the first.
+        if text[start] in "※†‡" and re.match(r"\s{1,32}[※†‡]", text[boundary.start():stop]):
+            continue
+        end = boundary.start()
+        break
+    else:
+        end = stop
+    raw = text[start:end].rstrip()
+    if raw and not any(c in raw for c in "<>[]|\x60"):
+        return (start, start + len(raw)), end < stop or stop == limit
+
+
+def adjacent_note(text, position, limit, *, measurement=""):
+    """Read at most one plain paragraph, optionally after an explicit note heading."""
+    start, title = _note_start(text, position, limit)
     stop = min(limit, start + 1000)
     boundary = _NOTE_END.search(text, start, stop)
     if not boundary and stop < limit:
         return None
     body = text[start : boundary.start() if boundary else stop].rstrip()
     visible = normalize("NFC", body)
-    if not body or any(char in body for char in "<>[]|\x60") or not _CONDITION.search(visible):
+    quantity = measurement and (
+        _BASIS.search(visible) or re.search(r"폐기|취소|오류|(?<![가-힣])오기", visible)
+        or mentions_label(visible, measurement) and re.search(r"\d(?!\d| *년)", visible))
+    marked = re.match(r"[※†‡]", visible) and (_MEASUREMENT_NOTE.search(visible) or quantity)
+    if (not body or any(char in body for char in "<>[]|\x60")
+            or not (_CONDITION.search(visible) or marked)):
+        return None
+    if (visible.startswith(("※", "†", "‡"))
+            and (re.search(r"[※†‡]", visible[1:])
+                 or re.match(r"\s{1,32}[※†‡]", text[start + len(body):min(limit, start + len(body) + 33)]))):
+        # A second note can amend the first. Never quote just the first one.
         return None
     match = _NOTE.match(visible)
     if match:
@@ -72,7 +159,7 @@ def compatible_note(text, span, scope, labels=()):
     )
 
 
-def table_note(text, table):
+def table_note(text, table, *, reserve_marked=False):
     """Ambiguous marks cannot establish which value the condition qualifies."""
     note = adjacent_note(text, table.span[1], len(text))
     if not note:
@@ -97,7 +184,7 @@ def table_note(text, table):
         body = normalize("NFC", text[slice(*span)])
         # Reserve this paragraph while the layout checks for a unique
         # applicable label. A table-wide span is never a cell quotation.
-        if any(
+        if (reserve_marked and mark) or any(
             (cell.header or cell is row.cells[0])
             and cell.plain_span
             and cell.available
@@ -212,13 +299,36 @@ def academic_pipe_tables(text, tokens, plan):
             yield table
 
 
-def scoped_pipe_table(text, start, end, requested, terms, plan):
+def pipe_caption(lines):
+    """A padded title cell and divider may precede the actual header.
+
+    Preserve the two positions separately. A second populated cell or an
+    incomplete column heading is not an unambiguous captioned grid.
+    """
+    if len(lines) < 5:
+        return None
+    caption, border, heading, divider = (s.rstrip("\r\n") for s in lines[:4])
+    if (not _DIVIDER.fullmatch(border) or not _DIVIDER.fullmatch(divider)
+            or any(line.count("|") != border.count("|") for line in (caption, heading, divider))
+            or not re.fullmatch(r" {0,3}\|[^|]+\|(?: *\|)+ *", caption)
+            or any(_DIVIDER.fullmatch(s.rstrip("\r\n")) for s in lines[4:])):
+        return None
+    value = caption.split("|", 2)[1].strip()
+    names = [name.strip() for name in heading.strip()[1:-1].split("|")]
+    if (not value or not re.search(r"[가-힣A-Za-z]", normalize("NFC", value))
+            or not all(names) or len({normalize("NFC", n) for n in names}) != len(names)):
+        return None
+    left = caption.index(value)
+    return left, left + len(value)
+
+
+def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False, lookup=False):
     """Adapt explicit, plain Markdown rows to the same source layout as HTML.
 
     Bind only tables that carry scope labels or named fields. A simple table and
     a note underneath a single scoped heading can remain one literal span.
     """
-    from ._table_source import Cell, Row, Table
+    from ._table_source import Table
 
     body = text[start:end]
     if not body.lstrip(" ").startswith("|") or not _DIVIDER.search(body):
@@ -227,15 +337,36 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
     if len(body) > 2 * 1024 * 1024 or body.count("|") > 8192:
         return Table(span, withheld=(span,))
     lines = body.splitlines(keepends=True)
-    if not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan):
+    title = pipe_caption(lines)
+    if (not bound and not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
+            and not (title and named_pipe_fields(lines[2:], terms, plan))):
         return None
+    return _pipe_source(text, span, lines, title, lookup=lookup)
+
+
+def _pipe_source(text, span, lines, title, *, lookup=False):
+    """Locate actual cell spans for both document and excerpt validation."""
+    from ._table_source import Caption, Cell, Row, Table
+
+    start, end = span
+    body = text[start:end]
     # The HTML adapter escapes range tildes. Only mask for this syntax check.
-    if re.search(r"[\x60\\<>\[\]$]|https?://", body.replace(r"\~", "  ")):
+    simple = body.replace(r"\~", "  ")
+    if (re.search(r"[\x60\\<>$]", simple)
+            or not lookup and re.search(r"[\[\]]|https?://", simple, re.I)
+            or lookup and "[" in body and re.search(r"(?m)^ {0,3}\[[^\n\]]+\]:", text)):
         return Table(span, withheld=(span,))
     if len(lines) < 3 or not _DIVIDER.fullmatch(lines[1].rstrip("\r\n")):
         return Table(span, withheld=(span,))
     width = lines[1].count("|")
-    rows, cursor = [], start
+    rows, cursor, caption = [], start, None
+    if title:
+        pos = start + title[0], start + title[1]
+        if lookup and re.search(r"[\[\]]|https?://", text[slice(*pos)], re.I):
+            return Table(span, withheld=(span,))
+        caption = Caption(pos, pos, text[slice(*pos)])
+        cursor += len(lines[0]) + len(lines[1])
+        lines = lines[2:]
     for number, line in enumerate(lines):
         left = cursor
         cursor += len(line)
@@ -255,10 +386,21 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
             value = match[0].strip()
             begin = left + match.start() + len(match[0]) - len(match[0].lstrip())
             cell = begin, begin + len(value)
+            plain = cell
+            if lookup and re.search(r"[\[\]]|https?://", value, re.I):
+                # Only an exact plain label may identify a row. Never emit
+                # the destination, use its tokens, or quote this row whole.
+                if header:
+                    return Table(span, withheld=(span,))
+                if link := _LINK_LABEL.fullmatch(value):
+                    plain = begin + link.start(1), begin + link.end(1)
+                    value = link[1]
+                elif not _BRACKET_LABEL.fullmatch(value):
+                    return Table(span, withheld=(span,))
             cells.append(
                 Cell(
                     span=cell,
-                    plain_span=cell,
+                    plain_span=plain,
                     text=value,
                     id="",
                     header=header,
@@ -270,4 +412,4 @@ def scoped_pipe_table(text, start, end, requested, terms, plan):
                 )
             )
         rows.append(Row((left, left + len(raw)), ("table", start), tuple(cells), header, True))
-    return Table(span, tuple(rows))
+    return Table(span, tuple(rows), caption=caption)

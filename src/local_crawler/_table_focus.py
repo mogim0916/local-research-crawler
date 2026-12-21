@@ -30,6 +30,16 @@ _QUANTITY = re.compile(
 _FIELD_UNIT = re.compile(r"\(([^()]+)\)\s*$|\[([^\[\]]+)\]\s*$")
 
 
+def table_context_text(text, table, headings, *, note=None, section_start=0):
+    """Keep two adjacent non-empty labels and the paragraph after a table or note."""
+    start, end = table.span
+    before = text[max(section_start, start - 1000):start].rpartition("</table>")[2]
+    labels = [line for line in before.splitlines() if line.strip()][-2:]
+    after = note[0][1] if note else end
+    following = text[after:after + 1000].lstrip().partition("\n\n")[0].partition("<table")[0]
+    return "\n".join((*headings, *labels, table.caption.text if table.caption else "", following))
+
+
 def _quantity_question(query):
     text = normalize("NFC", query)
     match = _QUANTITY.search(text)
@@ -85,6 +95,13 @@ def needs_binding(table, terms, plan):
     """A named field must not fall back to the whole undifferentiated HTML block."""
     if not table.rows:
         return False
+    if table.caption and not plan.scope_request.kinds and not plan.must_include and not plan.exclude_terms:
+        from ._korean_table_grounding import bound_record
+        from ._korean_table_layout import compact_measurement
+        # Preserve the complete matrix for a general assertion when it fits.
+        # Oversized tables and ones with attached notes are managed separately.
+        if (record := bound_record(plan.raw_query, table, whole=True)) and not compact_measurement(table, record):
+            return False
     terms = _label_terms(terms, plan)
     if table.caption and matched_query_terms(table.caption.text, plan, terms):
         return True
@@ -97,6 +114,16 @@ def needs_binding(table, terms, plan):
 
 def has_text_values(table):
     """Whether some data cell holds more than a bare number or a header label."""
+    # A plain data cell in the first column of a year matrix is a row
+    # label, just as it would be in an explicit TH. It cannot stand in
+    # for a missing value and release the full matrix as explanatory text.
+    if table.caption and table.rows and len(table.rows[0].cells) > 1:
+        head = table.rows[0].cells
+        if (all(re.fullmatch(r"(?:19|20)\d{2} *년도?", normalize("NFC", h.text)) for h in head[1:])
+                and all(len(row.cells) == len(head)
+                        and all(is_measurement(c.text) for c in row.cells[1:])
+                        for row in table.rows if not row.header)):
+            return False
     return any(
         not cell.header and cell.text.strip() and not _NUMBER.fullmatch(cell.text)
         for row in table.rows
@@ -109,6 +136,10 @@ def named_pipe_fields(lines, terms, plan):
     fields = lines[0].strip().strip("|").split("|")
     if len(lines) == 3 and len(fields) == 2 and _KEY.fullmatch(fields[0].strip()):
         return False
+    if 500 < sum(map(len, lines)) <= 64_000 and "연도" in lines[0]:
+        from ._korean_table_grounding import asks_for_annual_record
+        if asks_for_annual_record(plan.raw_query):
+            return True
     return bool(matched_query_terms(lines[0], plan, _label_terms(terms, plan)))
 
 
@@ -202,7 +233,7 @@ class TableFocus:
     caller on each selected cell and its own source labels.
     """
 
-    def __init__(self, layout, table, heading, lead, terms, plan, note_text):
+    def __init__(self, layout, table, heading, lead, terms, plan, note_text, unit_line="", *, location=None):
         compare = _comparison_query(plan)
         self.plan = plan
         self.topics = {
@@ -309,6 +340,36 @@ class TableFocus:
             )
         named = self.named.intersection(self.topics) or self.named and self.shared
         self.active = bool(self.labels and (self.caption_terms or named))
+        self.keep_record = False
+        self.measurement = None
+        self.requires_note = False
+        self.missing_note = False
+        if location and location.get("lookup_columns"):
+            from ._korean_table_lookup import lookup_measurement
+
+            self.measurement = lookup_measurement(layout, location)
+            self.active = True
+            self.key_header = self.year_header = None
+            self.missing_note = self.measurement is None
+            return
+        if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
+            from ._korean_table_grounding import bound_record, may_select_record
+            from ._korean_table_layout import compact_measurement
+            if may_select_record(plan) and (location or table.span[1] - table.span[0] > 500 or plan.scope_request.kinds
+                                            or note_text or unit_line or any(
+                                                _MARK.search(c.text) for row in table.rows for c in row.cells)):
+                record = bound_record(plan.raw_query, table, heading=heading, note=note_text, unit_line=unit_line,
+                                      nearby=bool(location and "adjacent_text" in location))
+                if record:
+                    if record.result == "missing_note":
+                        self.missing_note = True
+                        return
+                    self.measurement = compact_measurement(table, record, layout)
+                    self.keep_record = self.measurement is None
+                    self.requires_note = record.result == "footnote"
+                    self.active = True
+                    if self.measurement:
+                        self.key_header = None
 
     def _unique_axes(self):
         """Require separate, unambiguous names on both axes before relaxing a term."""
@@ -330,6 +391,12 @@ class TableFocus:
         return True
 
     def isolate(self, row_hits, multiple):
+        if self.measurement:
+            return True
+        # An asserted quantity can require several sibling cells (date,
+        # subject and value). Keep their source row with its original headers.
+        if self.keep_record:
+            return False
         return self.active and bool(
             self.caption_terms
             or self.year_header
@@ -340,6 +407,8 @@ class TableFocus:
         )
 
     def row_key(self, slot, attached):
+        if self.measurement:
+            return self.measurement.keys if slot == self.measurement.value else ()
         if self.year_header:
             # Real TH row labels are already bound by the source's header map.
             labels = [h for h in attached if not h.row.header and h.left == 0 and h.right == 1]
@@ -350,6 +419,10 @@ class TableFocus:
 
     def context_labels(self, slot, headers, keys, units):
         """Reject a detached number if a required label cannot be quoted with it."""
+        if self.measurement:
+            assert slot is self.measurement.value
+            unit = self.measurement.unit
+            return self.measurement.headers, unit.cell if unit else None
         if not is_measurement(slot.cell.text):
             return headers, None
         if (
@@ -389,7 +462,7 @@ class TableFocus:
 
     def resolve_note(self, layout, note):
         """An unmarked or unmatched note needs one unambiguous named destination."""
-        if not note or not self.mentioned:
+        if self.requires_note or not note or not self.mentioned:
             return note
         owner = None
         for row, actual, _ in layout.rows:
@@ -442,6 +515,8 @@ class TableFocus:
         return True
 
     def match(self, slot, attached, keys):
+        if self.measurement:
+            return slot == self.measurement.value
         if not self.matches_field(slot, attached, keys):
             return False
         missing = self.topics - self.named - self.shared

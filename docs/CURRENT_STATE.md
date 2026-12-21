@@ -1,6 +1,75 @@
 # 현재 상태
 
-**2026-12-16 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+**2026-12-21 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-21 PR #20 후속 개발과 배포 준비
+
+- [#19 이후 계획](plans/POST_PR19_20261220.md)에 따라 한국어 작품·행사·표의 조건과 정정 범위, 보관함 재열람과 모델 응답 검증을 보완했다. [평가기 감사](benchmarks/POST19_EVALUATOR_AUDIT.md)와 [공개 HTML 비교](benchmarks/POST19_CRAWL4AI.md)를 구분한다. 비교한 두 길이에서 추가 직접 인용이 없어 Crawl4AI는 설치판 의존성에 포함하지 않았다.
+- `506096c` 이후 숫자 범위가 있는 공개 저자 문장의 누락을 수정했다. 저장 HTML과 짧은 재구성본에서 동일한 구간을 약한 단서로 회복했고, 기존 공개 고정 자료 480회 판정은 유지됐다. 최신 관련 5파일 264건과 Ruff 통과. 과거 모델 실측·설치판 검사와 새 빌드 검증은 구분한다.
+- 인용부호가 있는 통계 항목·주장의 확인과 반박을 작품명으로 오인하던 문제를 수정했다. 가려진 구간이 모두 공개 표로 설명될 때만 작품명 검사에서 제외한다. 숨은 이웃 문장과 비공개 셀을 포함해 표·작품 관련 5파일 331건과 Ruff 통과. 설치판과 병합 검증 기록은 로컬 `tmp/post19/rollout/`에 둔다.
+- [사용 방법](WEB_SEARCH.md)에서 표의 단위와 각주, 원문 위치와 보류 사유를 확인한다. 최종 검토 기록은 로컬 `tmp/post19/signoff/SUMMARY.md`, 저자 회귀 대조는 `tmp/post19/signoff-fixes/work-range/`에 있다. 소스와 설치된 앱은 별개이며 기존 앱의 정상 종료 후 새 실행 파일을 사용한다.
+
+## 2026-12-20 PR #19 이후 개발 계획
+
+- [후속 계획과 Crawl4AI 비교 기준](plans/POST_PR19_20261220.md)을 작성했다. #19는 #18 브랜치에 병합됐고 조회 시점에 #18은 열려 있었다. 로컬 `1fba768`에서 관련 238건 통과, 두 Windows PR 검사의 대기시간 초과 값을 고정 시계로 별도 재현했다.
+- 오프라인 인용 v2는 500자·3,500자에서 각각 문구 회수 72/72, 보류 문구 미노출 40/54였다. 나머지 14건은 모두 약한 구간이었다. 대기시간 수정, 한국어 조건 대조, Crawl4AI 실험 순으로 제안했다. 제품·운영 환경은 변경하지 않았다.
+
+## 2026-12-20 R10 독립 검토 후속 수정·검증 (PR #18 후속, 브랜치 `feat/korean-evidence-r10-20261220`)
+
+- **변경(기준 PR #18 `4976e4d`, 최종 트리 `src_sha12=9fd7445d6b22` [LF+경로 해시], 8개 코드/테스트 파일 + 본 문서):** R9 독립 검토 잔여 P2/P3 반영(`c2e6f11becaa`) 뒤 수행한 3자 R10 독립 검토 수렴 사항을 모두 보완했다. `semantic_truth_verified: False`와 동결 벤치마크 2종(`control-v1`, `heldout-v2` LF SHA-256 일치)은 건드리지 않았다.
+  - ① `_korean_year_table.py`: 죽은 `_WIDE_UNIT_FAMILY_RE` 제거; `_html_table`/`_single_table`에서 대상 표 캡션을 직접 반환해 `O(N²)` `<caption>` 정규식 폴백 제거 및 HTML 엔티티 디코딩 일치; `_classified_conflict` 희소 추론 표에 `request.year not in years_seen` 보류 조건 추가(`h2-21` 유지); `_has_alt_stem_value`로 `col_stem` 주변 대체 수치 검사를 동일 단위 계열/쉼표·소수 수치로 정밀화(연도/표번호/쪽수 오보류 방지, `dropped_lines` 포함, 소수점 문장 분리 버그 `(?<!\d)\.(?!\d)|。` 수정); `_num_token_regex`의 0이 아닌 소수부 필수화.
+  - ② `_korean_activity.py`: `all_narrative_mentions` 탐색 창을 `{0,120}` lookahead(`(?=(?:은|는|이|가)?[^\n.。]{0,120}?마감)`)로 바꿔 같은 줄 중복 마감 탐욕 누락 방지; `before_kind`를 불릿/여는 괄호(`(`)/단순 HTML 태그 허용 목록으로 전환(`- (단체)`, `- 【단체】`, `- 단체:` 보류, `<li>발권 마감: 16:30</li>` 보존).
+  - ③ `query_intent.py`: `_mask_prose_markup_linear`에서 HTML5 비-void 규칙에 따라 중첩 `<template/>`를 계속 여는 태그로 계산(따옴표 내부 `/>` 누출 및 `oa + 256` 절단 제거)하고 `found_open`/`found_close` 단조 커서 캐싱으로 `O(N)` 보장; `is_known_decl`(`<!doctype`/`<?xml`) 이름 경계 검사; `allow_cross_para = tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl` 문단 경계 정책 단일화; `aborted_by_budget` 제거 후 모든 실패 경로에서 `_fail_on_budget` 시 `None` 반환.
+  - ④ `universal_research.py`: `eligible`일 때만 `decision_contradiction_unresolved=True` 설정 및 `contradiction_weak_cap_from` 기록; `negative_block` 하드 차단 시 두 플래그 제거; 병합 후 하향 경로(`1288-1291`)에도 `contradiction_weak_cap_from` 기록.
+  - ⑤ `scripts/eval_intent_scale.py` 및 테스트: `invariants` 5키 계약 유지 + 최상위 `report["archive_link_unavailable_cases"]` 추가; `test_r9_remaining_limits_regressions` 5개 분리 + Astra 부정 대조군 5건/중첩 `<template>` 스케일링(`perf_counter()`)/`tables=_parsed_tables(...)`/엔티티 캡션/아카이브 timeout 링크 철회 단정(`read_archive_hint`·`continue`·`suggested_next_tools`)/`archive_link_unavailable_cases` 단위 테스트 추가.
+- **검증(Windows Python 3.12, 해시별 구분):**
+  - **최종 수정본(`src_sha12=9fd7445d6b22`):** `ruff check src tests scripts/eval_korean_evidence.py scripts/eval_intent_scale.py` 통과; 관련 9개 pytest 파일 **`367 passed, 0 failed`**(`68.28s`); 오프라인 `v1 30/30·30/30`, `v2 D 18/18·11/18, E 12/12·12/12, F 18/18·12/12, G 24/24·5/12`, `control-v1 11/11·15/15·4/4`, `heldout-v2 11/11·11/11·2/2`(`failures: []`); `smoke_transports.py`(`stdio`/`http`, 26도구) 통과; `stress_public_reading.py --rounds 12`(`sqlite: ok`, `network_attempts: 0`, `5.922s`); 오프라인 593쪽 Wave-4 감지기(`ko_w4_r10_1_off`, 2,387건, `$0.00`, `invariants: {}`, `euckr_genuine_check: {"clean": 10}`): **`yrcol_mut_val 7/25`**, **`htable_mut_val 2/20`**, `yrcol_true 0/25`, `domtbl_true 0/118`, `htable_true 0/20`, `deadline_label_true 0/7` (**`9/9 = 100.0%`**, 오탐 `0`).
+  - **R10 수정 전 라이브 실행(`src_sha12=c2e6f11becaa`, `eval_intent_scale` `source_bundle_sha256=63df4fef159a…`):** `v2 D–G`(`$0.018166`, 170호출, 거부·폴백 `0`: `D 18/18·11/18, E 12/12·12/12, F 18/18·12/12, G 24/24·12/12`), Astra 경계 4건(`missing_year` `inconclusive` `0.92`, `equiv_unit` `supports` `0.92`, `wrong_pop` `contradicts` `0.41`, `diff_year` `contradicts` `0.52`), `control-v1`(`11/11·15/15·4/4`, `stance 15/15`), `heldout-v2`(`10/11·11/11·2/2`, `stance 10/12`, `h2-18`만 잔여), `scale-v2`(`465/508=0.9154`, `subtle_negation_and_contrast 57/64=0.8906`, `irr_doc_sec 1/292`, 5종 불변식 `0`, `archive_link_unavailable_cases: 0`, `$0.117232`, 757호출, `p50=4562ms`/`p95=7094ms`, 타임아웃 폴백 11건), **Wave-4 실웹 재감사**(`ko_w4_r10_on.summary.json`, 593쪽/392호스트, 2,387건, 4,208호출, `$0.468299`, 거부·폴백·불변식 `0`: 감지기 `9/9=100.0%`; 강화 `v11b`로 R9 `72dccc3155fb` 대비 `supports->contradicts 65→35`, `contradicts->supports 43→34`, `true_probe_contradictions_count 14→9`, 단 보수화 트레이드오프로 `contradicts->inconclusive 447→561`, `contradicts->not_applicable 50→67`, `num_clean_flip delivered:medium 69→97`).
+  - **PR #18(`4976e4d`) 원격 CI:** push run `50566309601`(ubuntu `6m6s`, windows `11m41s`) 및 PR run `50568616195`(ubuntu `5m50s`, windows `15m9s`) 양 OS 전부 통과.
+- **독립 검토(R10 3자 무맥락 읽기 전용, 대상 `c2e6f11becaa` diff):** GPT-6.3 Astra `high`(`28,983`토큰, `124.5s`: P0 `0`/P1 `4`/P2 `6`/P3 `4`, `No`), Gemini `research`(P0 `0`/P1 `2`/P2 `3`/P3 `5`, `No`), 로컬 Claude Opus 5.5 `xhigh`(40턴, `648.3s`, `$4.5738`: P0 `0`/P1 `1`/P2 `4`/P3 다수, `No`). 위 수렴 P1/P2/P3를 `9fd7445d6b22`에 모두 반영했다.
+- **남은 한계:** `9fd7445d6b22` 기준 전체 345파일 pytest(PR #19 원격 CI에서 확인 예정)·라이브 `gpt-6-luna` 스위트·Wave-4 라이브 재실행 및 R10.1 재검토 미실행; 강화 `v11b`의 `num_clean_flip` 보수화 트레이드오프; Astra 경계 `wrong_pop`/`diff_year`의 `contradicts` 과신(`0.41`/`0.52`); `_mask_prose_markup_linear`의 `4 * n` 상한은 실입력에서 거의 도달하지 않는 방어 상한; `heldout-v2` `h2-18`(동결 라벨 차이); 외부 `api.openai.com` 지연 급등 시 `scale-v2` 타임아웃 폴백; 운영 DB/설치판/터널 미검증.
+- **근거 위치(저장소 외부 스크래치, `...\.gemini\antigravity\brain\d65ee34e-69ad-43f2-b319-7f31522194aa\scratch\`):** `review-round10.diff`, `gpt-astra-review-r10.md`, `claude-review-r10.md`, `v2_dg_on_r10.json`, `ctrl_v1_on_r10.json`, `heldout_v2_on_r10.json`, `scale_v2_on_r10.json`, `ko_w4_r10_on.summary.json`, `ko_w4_r10_1_off.summary.json` (Gemini R10: 서브에이전트 `8eea31c7-2479-4859-bd67-b729391d8059`).
+
+## 2026-12-20 한국어 반박 회수·불일치 완화·입장 분리·Wave-4 실웹 검증 (PR #17 후속, 브랜치 `feat/korean-evidence-next-20261219`)
+
+- **변경:** PR #17(`7a54bbc`) 이후 합성 대조군 2종(`docs/benchmarks/korean-evidence-control-v1.json`, 30건, LF SHA-256 `0dee1c39123191a84d8cfa3927b85f6a3af1b7038f7bd140fc95590f20aab86e`; `docs/benchmarks/korean-evidence-heldout-v2.json`, 24건, LF SHA-256 `fa7d9d1756e291d007beeef6a8802826eacf60e1deebdeac0cd63959518c0601` — 작성자 합성, 외부 블라인드 아님)과 평가기(`scripts/eval_korean_evidence.py`, `tests/test_eval_korean_evidence.py`, `scripts/eval_intent_scale.py`의 `warnings`/`archive_issues` 기록 보강)를 추가했다. 제품 11개 파일(`_korean_activity.py`, `_korean_claim.py`, `_korean_work_credit.py`, `_korean_year_table.py`, `_research_handoff.py`, `decision_rerank.py`, `devdocs.py`, `query_intent.py`, `query_polarity.py`, `service.py`, `universal_research.py`)과 테스트(`tests/test_universal_research.py`, `tests/test_korean_refutation_and_stance.py`) 최종 트리는 `src_sha12=6b22e6c0b6d8`(`scale-v2` 실행 시 `source=313413f10da3`)이며 `semantic_truth_verified: False`와 기존 `v1`/`v2` 픽스처는 변경하지 않았다:
+  - ① `query_polarity._KO_WORK_TOPIC` 제목 화제 오염 해소, 반박·중립 확인 문장별 `sense_negation` 완화(`devdocs.py` 동기화, 공용 `_span_binds_to_req_titles`, `_authored_subset` 기존 `<` 계약 유지, 부정된 반박 마스킹 후 중립 확인 유지, `_REFUTATION_SOURCE_RE`).
+  - ② `eligibility_conflict`/`deadline_time_conflict`/`year_table_conflict`(`HARD_REJECT_REASONS`): `split_fenced_and_blockquotes` 경계·생략 예외·`무효` 검사·`안내` 오탐 제거; **`_declared_request()` `columns.inferred and not action`**(`h2-21` 오프라인 해소, 제목 `# ...`의 `최다`/`선정` 등 요약 표는 `table_row_mismatch` 보류); **`_wide_annual_conflict()`**(HTML+Markdown `_pipe_tables`를 `prose_body`에서 재파싱해 오프셋 일치, 경쟁/중복/변형/미확정 표 즉시 보류, 양방향 정정·대체 수치(`num_pat`)·`천`/공백 무시 단위·콤마/`2000만원` 처리·접두 기관·비수치 추가 열(`분기`)·부호 단독 불일치 보류); **`_label_deadline_conflict()`**(비중복 공백 분기로 백트래킹 제거, 인라인 인용/코드/파이프 셀/한정형(`단체`)/요일·계절·회차·날짜/중첩 괄호/서술형 중복 마감/기관 불일치 보류, `_DEADLINE_QUOTE` 요청형 어미 강화, `_LABEL_ABSTAIN` 센티넬); `service.py:1627`에 `TimeoutError` 포착 추가.
+  - ③ 단일 괄호 작품명 인용(`rp-0882` 계열): `_query_intent_payload`의 깨끗한 `core_terms` 전달, 오프라인 `partial_term_only` 국소 폴백의 `O(N)` 산문 마스킹(`_mask_prose_markup_linear` — HTML 태그 따옴표 속성 512자 상한 제거, `=` 직후·문단 내 따옴표 제한, `</pre   >` 공백 제한 제거, `<template>` 중첩 깊이 추적, 예산 소진 시 `None` fail-closed).
+  - ④ Decisions API(`gpt-6-luna`, `doc_stance` 강화 `v11b` — 동일 대상·기간·범위·조건·등가 단위·비근사치 기준 수치 일치/불일치 판정): `_needs_claim_stance` NFC·`옮겨` 강화, `_is_yes_no_or_check_query`, 모순 처리 단조화(하드 차단 `0.65/0.70`·`yes_no 0.80/0.70`·`0.45/0.85`; 미완료 장문 및 **`req>=0.50 & stance>=0.50`**·`stance>=0.70` 모순은 `weak`/`weak_unverified` + `decision_contradiction_unresolved=True`로 하향), 승격 가드(`stance_needed and claim_stance is None`, `정정`의 `supports`, `supports<0.55`, `refute_or_correct+not_applicable` 차단).
+  - ⑤ `tests/test_universal_research.py`: `test_timeout_retains_completed_page_and_cancels_remaining_fetch`의 Windows `0.2s` 타이머 완화(`1.0s` / `slow 10s`) 및 `started`/`cancelled` 이벤트 확인(단독 `5/5 PASS`).
+- **검증(Windows Python 3.12, 로컬):**
+  - **최종 트리(`src_sha12=6b22e6c0b6d8`):** `ruff` 통과, 관련 3개 테스트 파일 `118 passed`(직전 `2570c74c739c`의 8개 파일 중 `268 passed`·`test_r9_review_regressions` 링크 본문 단언 수정 후 재통과), 오프라인 `v1 30/30·30/30`, `v2 D 18/18·11/18, E 12/12·12/12, F 18/18·12/12, G 24/24·5/12`, `control-v1 11/11·15/15·4/4`, **`heldout-v2 11/11·11/11·2/2`**(`failures: []`, `h2-21` 해소). 라이브 **`v2 D–G`**(`$0.017553`, 165호출, 거부·폴백 0): `D 18/18·11/18`, **`E 12/12·12/12`**, **`F 18/18·12/12`**, **`G 24/24·12/12`**(`explained_holds: 12`, `misses: []`). 593쪽 실웹 감지기 재검증(`2570c74c739c`): **`yrcol_mut_val 7/25`**, **`htable_mut_val 2/20`**, `yrcol_true 0/25`, `domtbl_true 0/118`, `htable_true 0/20`, `deadline_label_true 0/7` (**`9/9 = 100.0%` 정밀도**, 오탐 `0`).
+  - **직전 R9 수정본(`src_sha12=2570c74c739c`, `source=313413f10da3` — `nf19` 제목 한정 전):** `smoke_transports.py`(`stdio`·`http`, 26도구) 통과, `stress_public_reading.py --rounds 12`(`sqlite: ok`, `network_attempts: 0`, `8.672s`), 라이브 **`control-v1`**(`11/11·15/15·4/4`, `stance 15/15`), **`heldout-v2`**(`10/11·11/11·2/2`, **`stance 10/12`**, `h2-18`만 잔여), **`scale-v2`**(`464/508=0.913`, `default 360/395`, `host_hint 104/113`, `subtle_negation_and_contrast 56/64=0.875`, `irr_doc_sec 1/292`, `irr_arch 6`, `mp_secondary 8/8`; 외부 API 지연 `p50=4359ms`/`p95=7048ms`로 타임아웃 폴백 24건, 그리고 `SCALE2-006`의 `archive_truthfulness_errors: 5`가 `warnings: ['archive_link_unavailable']`·`archive_issues: archive_link_unavailable` 안전 철회임을 직접 입증).
+  - **R9 검토 직전(`src_sha12=72dccc3155fb`, `source=cbb8de395338`):** 저장소 **전체 pytest 345개 파일** **`10,110 passed, 66 skipped, 0 failed`**(`1509.35s`), `smoke_transports.py`·`stress_public_reading.py` 통과, 유휴 `scale-v2`(`465/508=0.915`, `subtle_negation_and_contrast 57/64=0.8906`, 5종 불변식 전부 `0`, API 지연 타임아웃 폴백 29건), **Wave-4 실웹 재감사**(`ko_w4_r9_on.summary.json`, 593쪽/392호스트, 2,387건, `$0.453799`, 거부·폴백·불변식 `0`: `yrcol_mut_val 23/25 rejected`, `contradicts->not_applicable 121→50`, `contradicts->supports 49→43`, `num_clean_flip medium 109→69`, 이전 오라클 확인 실제 오류 226건 중 `50`건 해소, `*_true` 오차단 `0`).
+  - **미검수 731건 블라인드 `gpt-6.3-astra` 오라클 감사(`w4_unaudited_oracle_audit.json`, 285,522토큰, `150.7s`):** 생성기 아티팩트 408(55.8%), 생성기 라벨 오류(모델 정답) 64(8.8%), 실제 모델 오류 226(30.9%, 90%+가 `conf<=0.47`의 `inconclusive` 회피; `num_clean_flip/true` 최다). (`v10` vs `v11b` A/B에서 `w4_ora_num` `0/40→14/40`; open wh-question 포함 `v11`은 `v2 G 9/12` 회귀로 폐기.)
+- **독립 검토(R1–R9 누적, R5–R9 3자 무맥락 읽기 전용 병렬):** R9(`72dccc3155fb`; GPT-6.3 Astra `high`: P0 0/P1 3/P2 5/P3 2, Gemini `research`: P0 0/P1 3/P2 5, 로컬 Claude Opus 5.5 `xhigh`: P0 0/P1 1/P2 7)에서 수렴한 모든 P1/P2 결함을 `2570c74c739c`/`6b22e6c0b6d8`에 반영·재검증했고, `archive_truthfulness_errors` 일시 관찰이 저장 손상이 아니라 `service.py:1625-1641`의 `archive_link_unavailable` 안전 링크 철회임을 입증했다.
+- **남은 한계:** `6b22e6c0b6d8` 반영 후 345파일 전체 pytest·Wave-4 라이브 `on` 재실행 및 R10 재검토 미실행; 외부 `api.openai.com` 지연 급등 시 `scale-v2` 타임아웃 폴백 발생(`p50~4.4s`); `heldout-v2` `h2-18`(동결 라벨 차이) 및 미추적 고정 벤치마크의 Git 이력 부재; 실웹 `elig_nat_flip` 자연형 자격 감지는 여전히 Decisions API 의존; `v11b` A/B를 강화 문구 버전으로 미재실행; 원격 CI·운영 DB/설치판/터널 미검증.
+- **근거 위치(저장소 외부 스크래치, `...\.gemini\antigravity\brain\d65ee34e-69ad-43f2-b319-7f31522194aa\scratch\`):** `w4_unaudited_oracle_audit.json`, `ab_doc_stance_v11b.json`, `ko_w4_r9_on.summary.json`, `v2_dg_on_6b22.json`, `ctrl_v1_on_r9final.json`, `heldout_v2_on_r9final.json`, `scale_v2_on_r9final.json`, `scale_v2_on_r9_idle.json`, `gpt-astra-review-r9.md`, `claude-review-r9.md` (Gemini R9는 서브에이전트 `8437d9c5-32d4-45e3-877e-1436d4adaac8`).
+
+## 2026-12-18 한국어 인용 재현과 다음 개발
+
+- [인계 명세](plans/KOREAN_EVIDENCE_HANDOFF_20261218.md)에 #16 이후의 커밋 대조표, 실행 명령, 코드 위치와 다음 판정 기준을 모았다. 제품 소스는 12월 17일 기준과 같고, 합성 자료 D–G 126건과 `--suite v2` 재생을 추가했다.
+- Windows Python 3.12에서 관련 검사 396건, Node 57건, Ruff, 로컬 전송 26개 도구 목록·선별 호출과 격리 데스크톱 검사를 통과했다. 합성 스트레스 12회 후 SQLite 무결성은 `ok`였다.
+- 500자·3,500자에서 v1과 D–G의 기존 결과를 재현했다. G에서 필요한 구간은 23/24, 혼동 문구 보류는 1/12다. 다음에는 반박 요청 `g26`과 그림 작가 불일치 `g2`를 함께 점검한다. 실웹과 운영 환경은 이번 재현에 사용하지 않았다.
+
+## 2026-12-17 수집·보관 신뢰성과 한국어 인용 (기준 `54ae654`)
+
+- 제품 `4c3fb6a`에서 불완전한 응답을 거절하고, 늦은 저장과 동시 취소가 최신 보관본·파서 한도에 미치는 영향을 줄였다. 과거 HTML 재검사, 보류 판본의 자동 발췌 차단, 즉시 이동과 여러 본문 처리, 한국어 작품·행사·통계 인용 조건을 보완했다.
+- Windows Python 3.12 전체 10,100건 통과·51건 건너뜀·실패 0건. Node 57건과 Ruff, 소스·새 wheel 전송 및 데스크톱, 응답 100건 대조와 Windows 시험 빌드를 확인했다. [실험과 한계](benchmarks/CRAWLER_RELIABILITY.md)에 재현 방법을 남겼다.
+- 처음 본 한국어 36건에서 원하는 구간 23/24, 혼동 문구 보류 1/12였다. 약한 구간의 주장 검증과 반박 근거 회수가 남았다. 실제 여섯 질문의 지정 기관 구간은 첫 요청 4건, 두 주소 추가 후 재생 6건이며 직접 참고 가능한 구간은 3건이었다. 운영 설치판·터널·보관함은 그대로다.
+
+## 2026-12-16 한국어 기관 원문 읽기 (기준 `3935159`)
+
+- [기관을 지목한 질문](WEB_SEARCH.md#기관을-지목한-질문)에서 기관명과 주제에 맞는 후보를 먼저 검토한다. 소장품 제목·설명, 요일과 시간, 인용한 낱말, 단위와 표 라벨, 연혁 행을 원문과 대조한다. 추가 호출은 자동 실행하지 않는다.
+- 제품 `63c259f`의 Windows Python 3.12 전체 검사 8,569건 통과·51건 건너뜀·실패 0건. Node 57건, Ruff, 소스와 새 wheel의 로컬 전송·데스크톱 검사, 오프라인 응답 100건 대조, Windows 시험 빌드를 확인했다. [실측과 재현 범위](benchmarks/KOREAN_SOURCE_READING.md)에 첫 관찰과 재생을 구분했다.
+- 지정 URL 9개에서 질문의 핵심을 확인할 수 있는 구간이 5개에서 7개로 늘었다. 새 실웹 6문항에서는 지정 사이트 읽기 시도 5건·원문 확보 2건·구간 반환 1건이었다. 같은 자료로 연혁 표 개선 후 재생한 결과는 2건이며 모두 `weak`다. 접근 제한·지원하지 않는 페이지·주제를 알기 어려운 후보가 남았다. 운영 설치판·터널·보관함은 변경하지 않았다.
+
+## 2026-12-16 한국어 공개 웹 검색 (기준 #16 `8ef971e`)
+
+- [한국어 검색](WEB_SEARCH.md#한국어-자료-찾기)에 한글 자동 감지와 `language=ko`·`ko-KR`, DDGS 결과 형식 보완, 설정된 SearXNG 언어 전달을 추가했다. 조사·띄어쓰기·식별자·연도, 모바일 후보와 본문·참고문헌 선택을 보완했다.
+- 제품 `e78c2b4`에서 Windows Python 3.12 전체 7,860건 통과·51건 건너뜀·실패 0건, Node 57건, Ruff, 소스·새 wheel의 STDIO 및 인증 HTTP 26도구 목록과 선택 호출, REST·격리 Chrome·Windows 시험 빌드를 확인했다. [표본·재현·한계](benchmarks/KOREAN_SEARCH.md)에 실웹과 합성 검사를 구분했다.
+- 두 실웹 표본의 마지막 관찰에서 후보는 각각 10/10·8/8, 지정 사이트가 상위 5개에 있는 질문은 6/10·6/8이었다. 검색 응답 변동, 기관 사이트 본문 접근과 답변 근거 검증은 남아 있다. 운영 설치판·터널·보관함은 변경하지 않았다.
 
 ## 2026-12-16 공개 웹 읽기와 보관본 대조 (기준 #15 병합본 `03c09c7`)
 

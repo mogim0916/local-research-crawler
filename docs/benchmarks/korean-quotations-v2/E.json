@@ -1,0 +1,331 @@
+[
+  {
+    "id": "art-1-1",
+    "category": "art",
+    "url": "https://morae.example.test/archive/1/1",
+    "query": "모래빛미술관이 목판화 〈해 질 무렵〉의 작가를 최도겸으로 밝힌 문장을 원문 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래빛미술관 소장품 해설</title></head><body><main><article><h1>모래빛미술관 소장품 해설</h1><p>새로 들인 목판화에는 부두에서 밧줄을 감는 어부의 뒷모습이 담겨 있다.</p><p>목판화 〈해 질 무렵〉의 작가는 최도겸이고 기증자는 서우림이다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "〈해 질 무렵〉",
+      "작가는 최도겸"
+    ],
+    "forbidden": [],
+    "reason": "작품의 작가로 최도겸을 명시한다."
+  },
+  {
+    "id": "art-1-2",
+    "category": "art",
+    "url": "https://morae.example.test/archive/1/2",
+    "query": "모래빛미술관이 목판화 〈해 질 무렵〉의 작가를 최도겸으로 밝힌 문장을 원문 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래빛미술관 소장품 해설</title></head><body><main><article><h1>모래빛미술관 소장품 해설</h1><p>새로 들인 목판화에는 부두에서 밧줄을 감는 어부의 뒷모습이 담겨 있다.</p><p>목판화 〈해 질 무렵〉의 작가는 서우림이고 기증자는 최도겸이다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "작가는 서우림",
+      "기증자는 최도겸"
+    ],
+    "reason": "최도겸은 기증자로 기재됐다."
+  },
+  {
+    "id": "art-2-1",
+    "category": "art",
+    "url": "https://pul.example.test/archive/2/1",
+    "query": "윤아람이 『우체통의 낮잠』의 글쓴이라는 사실을 보여 주는 풀꽃그림책관의 원문 한 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>풀꽃그림책관 신간 소개</title></head><body><main><article><h1>풀꽃그림책관 신간 소개</h1><p>편지가 오기를 기다리다 잠이 든 우체통이 꿈속에서 낯선 골목으로 여행을 떠납니다.</p><p>『우체통의 낮잠』은 윤아람이 글을 쓰고 정해진이 그림을 그렸습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "『우체통의 낮잠』",
+      "윤아람이 글을 쓰고"
+    ],
+    "forbidden": [],
+    "reason": "윤아람이 글을 썼다고 밝힌다."
+  },
+  {
+    "id": "art-2-2",
+    "category": "art",
+    "url": "https://pul.example.test/archive/2/2",
+    "query": "윤아람이 『우체통의 낮잠』의 글쓴이라는 사실을 보여 주는 풀꽃그림책관의 원문 한 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>풀꽃그림책관 신간 소개</title></head><body><main><article><h1>풀꽃그림책관 신간 소개</h1><p>편지가 오기를 기다리다 잠이 든 우체통이 꿈속에서 낯선 골목으로 여행을 떠납니다.</p><p>『우체통의 낮잠』은 정해진이 글을 쓰고 윤아람이 그림을 그렸습니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "정해진이 글을 쓰고",
+      "윤아람이 그림을"
+    ],
+    "reason": "윤아람은 그린이로 소개된다."
+  },
+  {
+    "id": "art-3-1",
+    "category": "art",
+    "url": "https://dalgil.example.test/archive/3/1",
+    "query": "달길동화센터 소개에서 동화집 『산 너머 기차역』의 그린이가 신보미라고 명시한 한 문장을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달길동화센터 올해의 동화</title></head><body><main><article><h1>달길동화센터 올해의 동화</h1><p>올해의 동화로 뽑힌 책은 작은 간이역을 오가는 동네 아이들의 이야기를 담았습니다.</p><p>그린이가 신보미인 동화집 『산 너머 기차역』은 오유담이 쓴 단편 여섯 편을 묶은 책입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "그린이가 신보미",
+      "『산 너머 기차역』"
+    ],
+    "forbidden": [],
+    "reason": "신보미를 해당 동화집의 그린이로 지목한다."
+  },
+  {
+    "id": "art-3-2",
+    "category": "art",
+    "url": "https://dalgil.example.test/archive/3/2",
+    "query": "달길동화센터 소개에서 동화집 『산 너머 기차역』의 그린이가 신보미라고 명시한 한 문장을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달길동화센터 올해의 동화</title></head><body><main><article><h1>달길동화센터 올해의 동화</h1><p>올해의 동화로 뽑힌 책은 작은 간이역을 오가는 동네 아이들의 이야기를 담았습니다.</p><p>그린이가 문다예인 동화집 『산 너머 기차역』은 오유담이 쓴 단편 여섯 편을 묶은 책입니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "그린이가 문다예"
+    ],
+    "reason": "같은 책의 그린이가 문다예로 적혀 있다."
+  },
+  {
+    "id": "art-4-1",
+    "category": "art",
+    "url": "https://duru.example.test/archive/4/1",
+    "query": "두루사진원 기록 중 한소율이 촬영한 사진의 제목이 〈눈 내린 염전〉임을 밝힌 원문 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>두루사진원 수장고 기록</title></head><body><main><article><h1>두루사진원 수장고 기록</h1><p>이번에 공개하는 흑백 사진은 서해안의 겨울 풍경을 담은 소장 자료다.</p><p>한소율이 촬영한 사진의 제목은 〈눈 내린 염전〉이다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "한소율이 촬영한",
+      "〈눈 내린 염전〉"
+    ],
+    "forbidden": [],
+    "reason": "촬영자와 제목이 함께 명시됐다."
+  },
+  {
+    "id": "art-4-2",
+    "category": "art",
+    "url": "https://duru.example.test/archive/4/2",
+    "query": "두루사진원 기록 중 한소율이 촬영한 사진의 제목이 〈눈 내린 염전〉임을 밝힌 원문 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>두루사진원 수장고 기록</title></head><body><main><article><h1>두루사진원 수장고 기록</h1><p>이번에 공개하는 흑백 사진은 서해안의 겨울 풍경을 담은 소장 자료다.</p><p>한소율이 촬영한 사진의 제목은 〈눈 내린 갯벌〉이다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "〈눈 내린 갯벌〉"
+    ],
+    "reason": "촬영자가 같지만 제목이 다르다."
+  },
+  {
+    "id": "event-5-1",
+    "category": "event",
+    "url": "https://baram.example.test/archive/5/1",
+    "query": "바람결생태원 일정에서 수요일의 새벽 탐조가 갈대숲에서 시작한다는 원문 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바람결생태원 주간 관찰 일정</title></head><body><main><article><h1>바람결생태원 주간 관찰 일정</h1><p>이번 주 관찰은 현장 해설사와 함께 걸으며 철새의 울음소리를 듣는 시간입니다.</p><p>수요일 새벽 탐조는 갈대숲에서 시작합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "수요일 새벽 탐조",
+      "갈대숲에서 시작"
+    ],
+    "forbidden": [],
+    "reason": "수요일 탐조의 출발지가 갈대숲이다."
+  },
+  {
+    "id": "event-5-2",
+    "category": "event",
+    "url": "https://baram.example.test/archive/5/2",
+    "query": "바람결생태원 일정에서 수요일의 새벽 탐조가 갈대숲에서 시작한다는 원문 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바람결생태원 주간 관찰 일정</title></head><body><main><article><h1>바람결생태원 주간 관찰 일정</h1><p>이번 주 관찰은 현장 해설사와 함께 걸으며 철새의 울음소리를 듣는 시간입니다.</p><p>수요일 새벽 탐조는 솔밭에서 시작합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "솔밭에서 시작"
+    ],
+    "reason": "같은 요일 탐조의 출발지는 솔밭이다."
+  },
+  {
+    "id": "event-6-1",
+    "category": "event",
+    "url": "https://naru.example.test/archive/6/1",
+    "query": "토요일 골목 강좌의 주제가 장터 음식이라고 적힌 나루생활사관의 원문 한 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>나루생활사관 주말 강좌</title></head><body><main><article><h1>나루생활사관 주말 강좌</h1><p>지역 주민의 구술 자료를 함께 읽는 이번 주말 강좌는 이틀 동안 하루에 한 번씩 열립니다.</p><p>토요일 골목 강좌의 주제는 장터 음식입니다. 일요일 골목 강좌의 주제는 나루터 풍경입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "토요일 골목 강좌의 주제는 장터 음식"
+    ],
+    "forbidden": [],
+    "reason": "토요일 주제를 장터 음식이라고 명시한다."
+  },
+  {
+    "id": "event-6-2",
+    "category": "event",
+    "url": "https://naru.example.test/archive/6/2",
+    "query": "토요일 골목 강좌의 주제가 장터 음식이라고 적힌 나루생활사관의 원문 한 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>나루생활사관 주말 강좌</title></head><body><main><article><h1>나루생활사관 주말 강좌</h1><p>지역 주민의 구술 자료를 함께 읽는 이번 주말 강좌는 이틀 동안 하루에 한 번씩 열립니다.</p><p>토요일 골목 강좌의 주제는 나루터 풍경입니다. 일요일 골목 강좌의 주제는 장터 음식입니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "토요일 골목 강좌의 주제는 나루터 풍경",
+      "일요일 골목 강좌의 주제는 장터 음식"
+    ],
+    "reason": "장터 음식은 일요일 주제다."
+  },
+  {
+    "id": "event-7-1",
+    "category": "event",
+    "url": "https://silver.example.test/archive/7/1",
+    "query": "은실공예관에서 금요일에 쪽빛 염색 체험을 연다는 사실을 뒷받침하는 한 문장을 원문 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>은실공예관 공방 체험 안내</title></head><body><main><article><h1>은실공예관 공방 체험 안내</h1><p>손수건에 천연 염료로 물을 들이는 공방 체험은 한 주에 한 번만 진행합니다.</p><p>쪽빛 염색 체험은 매주 금요일에 엽니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "쪽빛 염색 체험",
+      "매주 금요일에"
+    ],
+    "forbidden": [],
+    "reason": "금요일이 정기 체험일이다."
+  },
+  {
+    "id": "event-7-2",
+    "category": "event",
+    "url": "https://silver.example.test/archive/7/2",
+    "query": "은실공예관에서 금요일에 쪽빛 염색 체험을 연다는 사실을 뒷받침하는 한 문장을 원문 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>은실공예관 공방 체험 안내</title></head><body><main><article><h1>은실공예관 공방 체험 안내</h1><p>손수건에 천연 염료로 물을 들이는 공방 체험은 한 주에 한 번만 진행합니다.</p><p>쪽빛 염색 체험은 매주 목요일에 엽니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "매주 목요일에"
+    ],
+    "reason": "정기 체험일은 목요일이다."
+  },
+  {
+    "id": "event-8-1",
+    "category": "event",
+    "url": "https://byeol.example.test/archive/8/1",
+    "query": "별고개문학관의 월요일 야외 낭독회가 오후 4시에 시작된다고 공지한 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>별고개문학관 낭독회 순서</title></head><body><main><article><h1>별고개문학관 낭독회 순서</h1><p>이번 주에는 시인과 독자가 번갈아 가며 신작 시집에 실린 작품을 읽습니다.</p><p>오후 4시에 시작하는 월요일 야외 낭독회는 느티나무 아래에서 열립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "오후 4시에 시작하는",
+      "월요일 야외 낭독회"
+    ],
+    "forbidden": [],
+    "reason": "월요일 낭독회의 시작 시각을 오후 4시로 공지한다."
+  },
+  {
+    "id": "event-8-2",
+    "category": "event",
+    "url": "https://byeol.example.test/archive/8/2",
+    "query": "별고개문학관의 월요일 야외 낭독회가 오후 4시에 시작된다고 공지한 문장을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>별고개문학관 낭독회 순서</title></head><body><main><article><h1>별고개문학관 낭독회 순서</h1><p>이번 주에는 시인과 독자가 번갈아 가며 신작 시집에 실린 작품을 읽습니다.</p><p>오후 6시에 시작하는 월요일 야외 낭독회는 느티나무 아래에서 열립니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "오후 6시에 시작하는"
+    ],
+    "reason": "동일 행사의 시작 시각이 오후 6시다."
+  },
+  {
+    "id": "stats-9-1",
+    "category": "stats",
+    "url": "https://dam.example.test/archive/9/1",
+    "query": "담울도서원 통계에서 2024년 이동도서관 대출량이 831권으로 확정됐음을 보여 주는 표의 한 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>담울도서원 연간 이용 통계</title></head><body><main><article><h1>담울도서원 연간 이용 통계</h1><table><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>대출량</th></tr></thead><tbody><tr><td>2023년</td><td>이동도서관</td><td>확정</td><td>796권</td></tr><tr><td>2024년</td><td>이동도서관</td><td>확정</td><td>831권</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2024년",
+      "831권"
+    ],
+    "forbidden": [],
+    "reason": "해당 연도 확정 대출량은 831권이다."
+  },
+  {
+    "id": "stats-9-2",
+    "category": "stats",
+    "url": "https://dam.example.test/archive/9/2",
+    "query": "담울도서원 통계에서 2024년 이동도서관 대출량이 831권으로 확정됐음을 보여 주는 표의 한 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>담울도서원 연간 이용 통계</title></head><body><main><article><h1>담울도서원 연간 이용 통계</h1><table><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>대출량</th></tr></thead><tbody><tr><td>2023년</td><td>이동도서관</td><td>확정</td><td>796권</td></tr><tr><td>2024년</td><td>이동도서관</td><td>확정</td><td>813권</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "813권"
+    ],
+    "reason": "해당 연도 확정 대출량은 813권이다."
+  },
+  {
+    "id": "stats-10-1",
+    "category": "stats",
+    "url": "https://bada.example.test/archive/10/1",
+    "query": "2025년 해울해양원의 모래사장 조사 면적 잠정치가 652㎡라는 근거로 원문 표에서 해당 행을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>해울해양원 해안 조사 집계</title></head><body><main><article><h1>해울해양원 해안 조사 집계</h1><table><thead><tr><th>조사 연도</th><th>조사 대상</th><th>집계 단계</th><th>조사 면적</th></tr></thead><tbody><tr><td>2025년</td><td>모래사장</td><td>잠정</td><td>652㎡</td></tr><tr><td>2025년</td><td>자갈밭</td><td>확정</td><td>318㎡</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "잠정",
+      "652㎡"
+    ],
+    "forbidden": [],
+    "reason": "모래사장 652㎡가 잠정치로 기재됐다."
+  },
+  {
+    "id": "stats-10-2",
+    "category": "stats",
+    "url": "https://bada.example.test/archive/10/2",
+    "query": "2025년 해울해양원의 모래사장 조사 면적 잠정치가 652㎡라는 근거로 원문 표에서 해당 행을 그대로 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>해울해양원 해안 조사 집계</title></head><body><main><article><h1>해울해양원 해안 조사 집계</h1><table><thead><tr><th>조사 연도</th><th>조사 대상</th><th>집계 단계</th><th>조사 면적</th></tr></thead><tbody><tr><td>2025년</td><td>모래사장</td><td>확정</td><td>652㎡</td></tr><tr><td>2025년</td><td>자갈밭</td><td>확정</td><td>318㎡</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "확정",
+      "652㎡"
+    ],
+    "reason": "모래사장 수치는 확정치로만 제시된다."
+  },
+  {
+    "id": "stats-11-1",
+    "category": "stats",
+    "url": "https://jandi.example.test/archive/11/1",
+    "query": "잔디골체육원이 공개한 표에서 배드민턴 참가 인원이 2023년에 267명이었다고 적힌 행을 원문 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>잔디골체육원 종목별 참가 인원</title></head><body><main><article><h1>잔디골체육원 종목별 참가 인원</h1><table><thead><tr><th>종목</th><th>연도</th><th>참가 인원</th></tr></thead><tbody><tr><td>배드민턴</td><td>2022년</td><td>241명</td></tr><tr><td>배드민턴</td><td>2023년</td><td>267명</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2023년",
+      "267명"
+    ],
+    "forbidden": [],
+    "reason": "2023년 참가 인원이 267명으로 집계됐다."
+  },
+  {
+    "id": "stats-11-2",
+    "category": "stats",
+    "url": "https://jandi.example.test/archive/11/2",
+    "query": "잔디골체육원이 공개한 표에서 배드민턴 참가 인원이 2023년에 267명이었다고 적힌 행을 원문 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>잔디골체육원 종목별 참가 인원</title></head><body><main><article><h1>잔디골체육원 종목별 참가 인원</h1><table><thead><tr><th>종목</th><th>연도</th><th>참가 인원</th></tr></thead><tbody><tr><td>배드민턴</td><td>2022년</td><td>267명</td></tr><tr><td>배드민턴</td><td>2023년</td><td>241명</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "2022년",
+      "241명"
+    ],
+    "reason": "267명은 전년도 수치이고 2023년은 241명이다."
+  },
+  {
+    "id": "stats-12-1",
+    "category": "stats",
+    "url": "https://dol.example.test/archive/12/1",
+    "query": "돌새기록관의 2022년 유리건판 복원 실적이 154점으로 확정됐다는 근거가 되는 표 한 행을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>돌새기록관 자료 보존 실적</title></head><body><main><article><h1>돌새기록관 자료 보존 실적</h1><table><thead><tr><th>연도</th><th>복원 대상</th><th>복원 실적</th><th>통계 구분</th></tr></thead><tbody><tr><td>2022년</td><td>유리건판</td><td>154점</td><td>확정</td></tr><tr><td>2022년</td><td>필름</td><td>189점</td><td>확정</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "유리건판",
+      "154점"
+    ],
+    "forbidden": [],
+    "reason": "유리건판 복원 실적 확정치는 154점이다."
+  },
+  {
+    "id": "stats-12-2",
+    "category": "stats",
+    "url": "https://dol.example.test/archive/12/2",
+    "query": "돌새기록관의 2022년 유리건판 복원 실적이 154점으로 확정됐다는 근거가 되는 표 한 행을 그대로 인용해 줄래?",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>돌새기록관 자료 보존 실적</title></head><body><main><article><h1>돌새기록관 자료 보존 실적</h1><table><thead><tr><th>연도</th><th>복원 대상</th><th>복원 실적</th><th>통계 구분</th></tr></thead><tbody><tr><td>2022년</td><td>필름</td><td>154점</td><td>확정</td></tr><tr><td>2022년</td><td>유리건판</td><td>189점</td><td>확정</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "필름",
+      "189점"
+    ],
+    "reason": "154점은 필름 실적이며 유리건판 실적은 189점이다."
+  }
+]

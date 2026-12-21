@@ -44,7 +44,7 @@ from urllib.parse import urlsplit
 from .config import MIB, Settings
 from .html_encoding import browser_charset
 from .html_tree import parse_decoded_html, parse_html_tree
-from .network import USER_AGENT, normalize_url
+from .network import USER_AGENT, PartialResponseError, normalize_url, require_complete_response
 
 __all__ = [
     "BrowserDriver", "BrowserRenderError", "BrowserRenderer", "BrowserUnavailable",
@@ -613,6 +613,12 @@ class BrowserRenderer:
         if raw.status is not None and raw.status >= 400:
             hint = " 접근 제한일 수 있으며 브라우저로 우회하지 않습니다." if raw.status in {403, 429} else ""
             raise BrowserRenderError(f"HTTP {raw.status} while rendering page.{hint}")
+        # Only the navigation response identifies a range. The rendered DOM
+        # can change size and cannot be compared with its HTTP Content-Length.
+        try:
+            require_complete_response(raw.final_url or clean, raw.status or 200, raw.headers, size=None)
+        except PartialResponseError:
+            raise BrowserRenderError("브라우저가 문서의 일부만 받아 본문 추출을 중단했습니다(partial_response).") from None
         data = _encode_for_extraction(raw.html)
         if len(data) > limits.max_html_bytes:
             raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.")

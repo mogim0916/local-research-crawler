@@ -10,6 +10,7 @@ import re
 import tempfile
 import time
 
+from ._capture_io import current_write
 from .fs_paths import path_for_io
 
 # ``bin`` retains opaque web/API response bytes. It grants no parser or browser
@@ -71,6 +72,8 @@ class OriginalStore:
                 os.fsync(handle.fileno())
             if hashlib.sha256(Path(temporary).read_bytes()).digest() != hashlib.sha256(content).digest():
                 raise OSError("Original write verification failed.")
+            if write := current_write.get():
+                write.publish()
             # Both operations publish exclusively. Windows rename avoids leaving
             # a second hard-link name behind if the process exits during publish.
             try:
@@ -92,6 +95,8 @@ class OriginalStore:
         reference = {"sha256": sha, "size": len(content), "stored": self.enabled, "ext": ext}
         if not self.enabled:
             return reference
+        if write := current_write.get():
+            write.remaining()
         self._publish(path, content)
         metadata = {"url": url, "final_url": final_url or url, "mime": mime,
                     "fetched_at": time.time() if fetched_at is None else fetched_at,

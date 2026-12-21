@@ -296,6 +296,22 @@ async def test_near_limit_retains_both_linked_sections_and_all_citation_fields(m
         check_reopen(service, result, row)
 
 
+async def test_matching_extractions_warn_only_while_both_urls_are_visible(make, monkeypatch):
+    spec = [(name, QUERY, SOCIAL) for name in ("first", "second")]
+    service = make(spec)
+    full = await service.research_web(QUERY, urls=[url(name) for name, _, _ in spec])
+    info = handoff(full)
+    assert info["evidence_counts"]["source_passages"] == 2
+    for row in full["sections"]:
+        check_reopen(service, full, row)
+    assert "independent sources" in info["action_hint"]
+    monkeypatch.setattr(research, "RESPONSE_BYTES", research._size(full) - 2500)
+    shorter = research._bounded(deepcopy(full))
+    assert research._size(shorter) <= research.RESPONSE_BYTES
+    assert len(shorter["sections"]) == 1
+    assert "independent sources" not in handoff(shorter)["action_hint"]
+
+
 @pytest.mark.parametrize("count,headroom", [(2, 0), (3, 0), (4, 50), (5, 150)])
 async def test_pinned_hints_share_the_budget_with_source_passages(make, monkeypatch, count, headroom):
     # Measure the same response with and without page-level pins. The input

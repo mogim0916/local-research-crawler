@@ -1,0 +1,824 @@
+{
+  "ko": [
+    {
+      "id": "kr01",
+      "category": "artist",
+      "url": "https://artist.example.test/archive/kr01",
+      "query": "윤해온 작가의 〈낮은 다리〉는 어떤 재료로 그렸는지 소장품 설명을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소장 회화 해설 | 물결마루시립미술관</title></head><body><header>물결마루시립미술관</header><main><h1>소장 회화 해설</h1><p>윤해온 작가의 〈낮은 다리〉는 삼베에 먹과 흰 분채로 그린 작품이다.</p><p>다리 아래를 지나는 나룻배가 화면 오른쪽 끝에 작게 보인다. 강물의 결을 따라 먹을 여러 차례 얇게 올린 흔적이 남아 있다.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "윤해온",
+        "낮은 다리",
+        "삼베에 먹과 흰 분채"
+      ],
+      "forbidden": [],
+      "reason": "작가와 작품명이 재료 설명에 명시돼 있다."
+    },
+    {
+      "id": "kr02",
+      "category": "artist",
+      "url": "https://artist.example.test/archive/kr02",
+      "query": "윤해온 작가의 〈낮은 다리〉는 어떤 재료로 그렸는지 소장품 설명을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소장 회화 해설 | 물결마루시립미술관</title></head><body><header>물결마루시립미술관</header><main><h1>소장 회화 해설</h1><p>서단비 작가의 〈낮은 다리〉는 삼베에 먹과 흰 분채로 그린 작품이다.</p><p>다리 아래를 지나는 나룻배가 화면 오른쪽 끝에 작게 보인다. 강물의 결을 따라 먹을 여러 차례 얇게 올린 흔적이 남아 있다.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "삼베에 먹과 흰 분채"
+      ],
+      "reason": "제목이 같은 다른 작가의 그림이다."
+    },
+    {
+      "id": "kr03",
+      "category": "quote",
+      "url": "https://quote.example.test/archive/kr03",
+      "query": "차솔비의 시집 『우체통 옆에서』에 실린 첫 시 제목을 소개한 문장을 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>낭독실 시집 산책 | 은모래군 문학자료관</title></head><body><header>은모래군 문학자료관</header><main><h1>낭독실 시집 산책</h1><p>차솔비의 시집 『우체통 옆에서』에 실린 첫 시의 제목은 「저녁 배달」이다.</p><p>낭독실에서는 초판의 판형과 활자를 살린 복제본을 펼쳐 볼 수 있다. 작가가 직접 읽은 시 다섯 편도 창가 좌석에서 들어 볼 수 있다.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "차솔비",
+        "우체통 옆에서",
+        "저녁 배달"
+      ],
+      "forbidden": [],
+      "reason": "인용한 시집과 첫 시가 한 문장에 나온다."
+    },
+    {
+      "id": "kr04",
+      "category": "quote",
+      "url": "https://quote.example.test/archive/kr04",
+      "query": "차솔비의 시집 『우체통 옆에서』에 실린 첫 시 제목을 소개한 문장을 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>낭독실 시집 산책 | 은모래군 문학자료관</title></head><body><header>은모래군 문학자료관</header><main><h1>낭독실 시집 산책</h1><p>차솔비의 시집 『우체통 뒤에서』에 실린 첫 시의 제목은 「저녁 배달」이다.</p><p>낭독실에서는 초판의 판형과 활자를 살린 복제본을 펼쳐 볼 수 있다. 작가가 직접 읽은 시 다섯 편도 창가 좌석에서 들어 볼 수 있다.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "저녁 배달"
+      ],
+      "reason": "인용한 시집명과 다른 책이다."
+    },
+    {
+      "id": "kr05",
+      "category": "weekday",
+      "url": "https://weekday.example.test/archive/kr05",
+      "query": "토요일 별자리 해설은 몇 시에 시작하나요? 안내 문장을 그대로 보여 주세요.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>별자리 해설 일정 | 가온여울시립천문관</title></head><body><header>가온여울시립천문관</header><main><h1>별자리 해설 일정</h1><p>토요일 별자리 해설은 오후 7시 40분에 시작합니다. 이층 투영실 앞에서 해설사를 만나세요.</p><p>매표소 옆 물품 보관함에는 젖은 우산을 넣을 수 없습니다. 긴 우산은 정문 옆 우산꽂이에 보관해 주세요.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "토요일",
+        "오후 7시 40분"
+      ],
+      "forbidden": [],
+      "reason": "보관함 이용 제한은 해설과 무관하다."
+    },
+    {
+      "id": "kr06",
+      "category": "weekday",
+      "url": "https://weekday.example.test/archive/kr06",
+      "query": "토요일 별자리 해설은 몇 시에 시작하나요? 안내 문장을 그대로 보여 주세요.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>별자리 해설 일정 | 가온여울시립천문관</title></head><body><header>가온여울시립천문관</header><main><h1>별자리 해설 일정</h1><p>일요일 별자리 해설은 오후 7시 40분에 시작합니다. 이층 투영실 앞에서 해설사를 만나세요.</p><p>매표소 옆 물품 보관함에는 젖은 우산을 넣을 수 없습니다. 긴 우산은 정문 옆 우산꽂이에 보관해 주세요.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "오후 7시 40분"
+      ],
+      "reason": "일요일 일정만 실렸다."
+    },
+    {
+      "id": "kr07",
+      "category": "schedule",
+      "url": "https://schedule.example.test/archive/kr07",
+      "query": "수요일 그림책 낭독회 운영 시간을 원문으로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>이야기방 이용 안내 | 해풀구립어린이도서관</title></head><body><header>해풀구립어린이도서관</header><main><h1>이야기방 이용 안내</h1><p>유모차는 이야기방 안으로 들어갈 수 없습니다. 현관 옆에 마련된 보관 공간을 이용해 주세요.</p><p>수요일 그림책 낭독회 운영 시간은 오전 10시부터 오전 11시까지입니다. 어린이와 보호자가 함께 앉을 수 있는 방석을 준비해 두었습니다.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "수요일",
+        "오전 10시부터 오전 11시까지"
+      ],
+      "forbidden": [],
+      "reason": "앞 문단은 유모차 반입만 제한한다."
+    },
+    {
+      "id": "kr08",
+      "category": "schedule",
+      "url": "https://schedule.example.test/archive/kr08",
+      "query": "수요일 그림책 낭독회 운영 시간을 원문으로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>이야기방 이용 안내 | 해풀구립어린이도서관</title></head><body><header>해풀구립어린이도서관</header><main><h1>이야기방 이용 안내</h1><p>유모차는 이야기방 안으로 들어갈 수 없습니다. 현관 옆에 마련된 보관 공간을 이용해 주세요.</p><p>금요일 그림책 낭독회 운영 시간은 오전 10시부터 오전 11시까지입니다. 어린이와 보호자가 함께 앉을 수 있는 방석을 준비해 두었습니다.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "오전 10시부터 오전 11시까지"
+      ],
+      "reason": "금요일 시간만 적혀 있다."
+    },
+    {
+      "id": "kr09",
+      "category": "revision",
+      "url": "https://revision.example.test/archive/kr09",
+      "query": "2023년 사진 기증 수량을 정정한 뒤의 확정값을 단위와 함께 표에서 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>연도별 사진 기증 통계 | 별고리시 기록문화원</title></head><body><header>별고리시 기록문화원</header><main><h1>연도별 사진 기증 통계</h1><p>한 해 동안 시민이 기증한 사진을 등록 연도에 따라 정리했습니다. 같은 사진을 여러 번 접수한 경우 최초 등록분만 집계했습니다.</p><table><tr><th>등록 연도</th><th>사진 기증 수량</th><th>처리 상태</th></tr><tr><td>2022년</td><td>742장</td><td>확정</td></tr><tr><td>2023년</td><td>865장</td><td>확정</td></tr></table><p>2023년 수량은 중복 등록분을 제외하고 정정한 값입니다.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2023년",
+        "865장",
+        "확정"
+      ],
+      "forbidden": [],
+      "reason": "정정한 수량이 확정 행에 있다."
+    },
+    {
+      "id": "kr10",
+      "category": "revision",
+      "url": "https://revision.example.test/archive/kr10",
+      "query": "2023년 사진 기증 수량을 정정한 뒤의 확정값을 단위와 함께 표에서 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>연도별 사진 기증 통계 | 별고리시 기록문화원</title></head><body><header>별고리시 기록문화원</header><main><h1>연도별 사진 기증 통계</h1><p>한 해 동안 시민이 기증한 사진을 등록 연도에 따라 정리했습니다. 같은 사진을 여러 번 접수한 경우 최초 등록분만 집계했습니다.</p><table><tr><th>등록 연도</th><th>사진 기증 수량</th><th>처리 상태</th></tr><tr><td>2022년</td><td>742장</td><td>확정</td></tr><tr><td>2023년</td><td>865장</td><td>무효</td></tr></table><p>2023년 수량은 중복 등록으로 무효 처리했습니다. 정정 수량은 집계 중입니다.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "865",
+        "742"
+      ],
+      "reason": "해당 연도 값이 무효이며 대체 수치가 없다."
+    },
+    {
+      "id": "kr11",
+      "category": "unit",
+      "url": "https://unit.example.test/archive/kr11",
+      "query": "2024년 순회 공연 관람객 수를 명 단위로 적은 표 구간을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>순회 공연 실적 | 물노을군 문화통계실</title></head><body><header>물노을군 문화통계실</header><main><h1>순회 공연 실적</h1><p>마을 광장과 작은 공연장에서 열린 순회 공연 실적입니다. 현장 안내원이 입장 때 센 관람객 수를 공연별로 합산했습니다.</p><table><tr><th>연도</th><th>순회 공연 관람객 수</th></tr><tr><td>2023년</td><td>981명</td></tr><tr><td>2024년</td><td>1234명</td></tr></table><p>주석은 공연장 위치도에 관한 것입니다. 북쪽 광장의 출입구 표시는 정정 중입니다.</p></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2024년",
+        "1234명"
+      ],
+      "forbidden": [],
+      "reason": "위치도 정정은 관람객 수와 무관하다."
+    },
+    {
+      "id": "kr12",
+      "category": "unit",
+      "url": "https://unit.example.test/archive/kr12",
+      "query": "2024년 순회 공연 관람객 수를 명 단위로 적은 표 구간을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>순회 공연 실적 | 물노을군 문화통계실</title></head><body><header>물노을군 문화통계실</header><main><h1>순회 공연 실적</h1><p>마을 광장과 작은 공연장에서 열린 순회 공연 실적입니다. 현장 안내원이 입장 때 센 관람객 수를 공연별로 합산했습니다.</p><table><tr><th>연도</th><th>순회 공연 관람객 수</th></tr><tr><td>2023년</td><td>981명</td></tr><tr><td>2024년</td><td>1.2천 명</td></tr></table><p>주석은 공연장 위치도에 관한 것입니다. 북쪽 광장의 출입구 표시는 정정 중입니다.</p></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "1.2",
+        "981"
+      ],
+      "reason": "해당 연도는 천 명 단위만 있어 원문 인용으로 명 단위 수치를 제공할 수 없다."
+    },
+    {
+      "id": "kr13",
+      "category": "form",
+      "url": "https://form.example.test/archive/kr13",
+      "query": "매듭 교실은 어디에서 모이나요? 집결 장소 안내 문장을 인용해 주세요.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>교육실 찾아가기 | 솔담시 생활사박물관</title></head><body><header>솔담시 생활사박물관</header><main><h1>교육실 찾아가기</h1><form role=\"search\"><label>통합 검색<input type=\"search\" placeholder=\"매듭 교실\"></label><button>검색</button><p>교육 자료와 소장 유물을 한 번에 검색할 수 있습니다. 검색어를 짧게 입력하면 관련된 여러 교육 과정을 함께 찾아볼 수 있습니다.</p></form><section><h2>주말 체험</h2><p>매듭 교실의 집결 장소는 별관 돌계단 앞입니다. 진행자가 참가 신청을 확인하고 일행을 작업실로 안내합니다. 재료 꾸러미는 작업실에서 나누어 드립니다.</p></section></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "매듭 교실",
+        "별관 돌계단 앞"
+      ],
+      "forbidden": [],
+      "reason": "검색 폼 다음에 집결 안내가 있다."
+    },
+    {
+      "id": "kr14",
+      "category": "form",
+      "url": "https://form.example.test/archive/kr14",
+      "query": "매듭 교실은 어디에서 모이나요? 집결 장소 안내 문장을 인용해 주세요.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>교육실 찾아가기 | 솔담시 생활사박물관</title></head><body><header>솔담시 생활사박물관</header><main><h1>교육실 찾아가기</h1><form role=\"search\"><label>통합 검색<input type=\"search\" placeholder=\"매듭 교실\"></label><button>검색</button><p>교육 자료와 소장 유물을 한 번에 검색할 수 있습니다. 검색어를 짧게 입력하면 관련된 여러 교육 과정을 함께 찾아볼 수 있습니다.</p></form><section><h2>주말 체험</h2><p>염색 교실의 집결 장소는 별관 돌계단 앞입니다. 진행자가 참가 신청을 확인하고 일행을 작업실로 안내합니다. 재료 꾸러미는 작업실에서 나누어 드립니다.</p></section></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "별관 돌계단 앞"
+      ],
+      "reason": "매듭 교실은 입력 예시에만 있다."
+    },
+    {
+      "id": "kr15",
+      "category": "article",
+      "url": "https://article.example.test/archive/kr15",
+      "query": "갈대밭 산책에 필요한 준비물을 안내한 문장을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>체험 소식 | 다래울군 자연학습원</title></head><body><header>다래울군 자연학습원</header><main><h1>체험 소식</h1><article><h2>온실 새 단장</h2><p>지난봄부터 키운 토종 들꽃을 중앙 온실에 옮겨 심었습니다. 계절에 따라 모양이 달라지는 잎과 씨앗을 관찰할 수 있습니다. 관찰 일지를 펼쳐 놓고 그림을 그릴 수 있는 탁자도 새로 놓았습니다.</p></article><article><h2>해설사와 걷기</h2><p>갈대밭 산책 준비물은 챙이 넓은 모자와 물통입니다. 걷는 도중에 쉬어 갈 수 있도록 길가에 평상을 마련했습니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "갈대밭 산책",
+        "챙이 넓은 모자와 물통"
+      ],
+      "forbidden": [],
+      "reason": "두 번째 기사에서 해당 산책 준비물을 안내한다."
+    },
+    {
+      "id": "kr16",
+      "category": "article",
+      "url": "https://article.example.test/archive/kr16",
+      "query": "갈대밭 산책에 필요한 준비물을 안내한 문장을 그대로 보여 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>체험 소식 | 다래울군 자연학습원</title></head><body><header>다래울군 자연학습원</header><main><h1>체험 소식</h1><article><h2>온실 새 단장</h2><p>지난봄부터 키운 토종 들꽃을 중앙 온실에 옮겨 심었습니다. 계절에 따라 모양이 달라지는 잎과 씨앗을 관찰할 수 있습니다. 관찰 일지를 펼쳐 놓고 그림을 그릴 수 있는 탁자도 새로 놓았습니다.</p></article><article><h2>해설사와 걷기</h2><p>소나무숲 산책 준비물은 챙이 넓은 모자와 물통입니다. 걷는 도중에 쉬어 갈 수 있도록 길가에 평상을 마련했습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "챙이 넓은 모자와 물통"
+      ],
+      "reason": "다른 산책의 준비물만 있다."
+    }
+  ],
+  "b": [
+    {
+      "id": "hb1-1",
+      "category": "작가",
+      "url": "https://art.example.test/archive/hb1-1",
+      "query": "솔별시립미술관 자료에서 정유담이 그린 〈저녁 배〉는 뭘 담았어? 작품을 소개하는 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔별시립미술관 | 항구를 그린 사람들</title></head><body><main><article><h1>솔별시립미술관 항구를 그린 사람들</h1><p>항구 주변에서 활동한 화가들이 남긴 유화를 한자리에서 만납니다. 전시장 안에서는 플래시를 사용할 수 없습니다.</p><p>정유담의 유화 〈저녁 배〉는 막차를 기다리는 섬마을 아이들을 담았다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "정유담의 유화",
+        "막차를 기다리는 섬마을 아이들"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 정유담의 유화 / 막차를 기다리는 섬마을 아이들 확인 가능."
+    },
+    {
+      "id": "hb1-2",
+      "category": "작가",
+      "url": "https://art.example.test/archive/hb1-2",
+      "query": "솔별시립미술관 자료에서 정유담이 그린 〈저녁 배〉는 뭘 담았어? 작품을 소개하는 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔별시립미술관 | 항구를 그린 사람들</title></head><body><main><article><h1>솔별시립미술관 항구를 그린 사람들</h1><p>항구 주변에서 활동한 화가들이 남긴 유화를 한자리에서 만납니다. 전시장 안에서는 플래시를 사용할 수 없습니다.</p><p>고운재의 유화 〈저녁 배〉는 그물을 손보는 노부부를 담았다. 정유담은 전시 서문을 썼다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "그물을 손보는 노부부"
+      ],
+      "reason": "서문 필자와 작가가 다르다."
+    },
+    {
+      "id": "hb2-1",
+      "category": "작품명",
+      "url": "https://wood.example.test/archive/hb2-1",
+      "query": "바림군 목판관 자료에서 류서안의 판화 〈빈집〉 주제가 뭐야? 주제를 밝힌 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바림군 목판관 | 류서안 판화전</title></head><body><main><article><h1>바림군 목판관 류서안 판화전</h1><p>류서안은 오래된 골목을 여러 해 걸으며 나무판에 풍경을 새겼다. 이번 전시는 골목 연작의 제작 순서에 따라 구성했다.</p><p>류서안의 판화 〈빈집 앞〉은 새로 만난 이웃에 대한 기대를 주제로 삼았다. 〈빈집〉은 이번 도록에서 제외했다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "새로 만난 이웃에 대한 기대"
+      ],
+      "reason": "비슷한 제목의 다른 판화다."
+    },
+    {
+      "id": "hb2-2",
+      "category": "작품명",
+      "url": "https://wood.example.test/archive/hb2-2",
+      "query": "바림군 목판관 자료에서 류서안의 판화 〈빈집〉 주제가 뭐야? 주제를 밝힌 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바림군 목판관 | 류서안 판화전</title></head><body><main><article><h1>바림군 목판관 류서안 판화전</h1><p>류서안은 오래된 골목을 여러 해 걸으며 나무판에 풍경을 새겼다. 이번 전시는 골목 연작의 제작 순서에 따라 구성했다.</p><p>류서안의 판화 〈빈집〉은 이웃이 떠난 뒤 남는 쓸쓸함을 주제로 삼았다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "〈빈집〉은",
+        "이웃이 떠난 뒤 남는 쓸쓸함"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 〈빈집〉은 / 이웃이 떠난 뒤 남는 쓸쓸함 확인 가능."
+    },
+    {
+      "id": "hb3-1",
+      "category": "역할",
+      "url": "https://book.example.test/archive/hb3-1",
+      "query": "온돌시 그림책자료관 자료에서 〈보리밭 길〉에서 하미루가 그림을 그린 장면이 뭐야? 그 장면을 설명한 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>온돌시 그림책자료관 | 새로 들어온 그림책</title></head><body><main><article><h1>온돌시 그림책자료관 새로 들어온 그림책</h1><p>우리 지역 작가가 함께 만든 그림책을 소개합니다. 자료실 입구의 큰 책상에서 초판본과 작업 수첩을 펼쳐 볼 수 있습니다.</p><p>〈보리밭 길〉에서 하미루는 종달새가 이삭 위로 솟아오르는 장면을 그렸다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "하미루는 종달새가",
+        "이삭 위로 솟아오르는 장면"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 하미루는 종달새가 / 이삭 위로 솟아오르는 장면 확인 가능."
+    },
+    {
+      "id": "hb3-2",
+      "category": "역할",
+      "url": "https://book.example.test/archive/hb3-2",
+      "query": "온돌시 그림책자료관 자료에서 〈보리밭 길〉에서 하미루가 그림을 그린 장면이 뭐야? 그 장면을 설명한 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>온돌시 그림책자료관 | 새로 들어온 그림책</title></head><body><main><article><h1>온돌시 그림책자료관 새로 들어온 그림책</h1><p>우리 지역 작가가 함께 만든 그림책을 소개합니다. 자료실 입구의 큰 책상에서 초판본과 작업 수첩을 펼쳐 볼 수 있습니다.</p><p>〈보리밭 길〉에서 하미루는 글을 썼고 윤라온은 소년이 들판을 달리는 장면을 그렸다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "소년이 들판을 달리는 장면"
+      ],
+      "reason": "글쓴이에게 삽화를 귀속할 수 없다."
+    },
+    {
+      "id": "hb4-1",
+      "category": "요일",
+      "url": "https://sky.example.test/archive/hb4-1",
+      "query": "새빛군 별마당 자료에서 토요일에 달 관측은 몇 시에 시작해? 안내 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>새빛군 별마당 | 가을밤 관측 행사</title></head><body><main><article><h1>새빛군 별마당 가을밤 관측 행사</h1><p>가을밤 관측 행사는 천문대 옥상에서 진행합니다. 금요일 별자리 강연은 강사 사정으로 열리지 않습니다. 옥상으로 가는 계단은 동쪽에 있습니다.</p><p>일요일 달 관측은 저녁 여덟 시에 시작합니다. 토요일에는 달 관측을 진행하지 않습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "저녁 여덟 시"
+      ],
+      "reason": "일요일 시각만 있으며 토요일은 미운영이다."
+    },
+    {
+      "id": "hb4-2",
+      "category": "요일",
+      "url": "https://sky.example.test/archive/hb4-2",
+      "query": "새빛군 별마당 자료에서 토요일에 달 관측은 몇 시에 시작해? 안내 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>새빛군 별마당 | 가을밤 관측 행사</title></head><body><main><article><h1>새빛군 별마당 가을밤 관측 행사</h1><p>가을밤 관측 행사는 천문대 옥상에서 진행합니다. 금요일 별자리 강연은 강사 사정으로 열리지 않습니다. 옥상으로 가는 계단은 동쪽에 있습니다.</p><p>토요일 달 관측은 저녁 일곱 시 반에 시작합니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "토요일 달 관측",
+        "저녁 일곱 시 반"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 토요일 달 관측 / 저녁 일곱 시 반 확인 가능."
+    },
+    {
+      "id": "hb5-1",
+      "category": "행사",
+      "url": "https://park.example.test/archive/hb5-1",
+      "query": "모래울시 생태공원 자료에서 일요일 씨앗 교환은 어디서 해? 장소가 나온 안내 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래울시 생태공원 | 주말 숲 교실</title></head><body><main><article><h1>모래울시 생태공원 주말 숲 교실</h1><p>가족과 함께 산책하며 나무와 풀의 한살이를 배워 보세요. 교실마다 모이는 곳이 다르니 출발 전에 활동 이름을 확인하세요.</p><p>토요일 새소리 산책은 북문에서 출발합니다.</p><p>일요일 씨앗 교환은 유리온실 옆 평상에서 열립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "일요일 씨앗 교환",
+        "유리온실 옆 평상"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 일요일 씨앗 교환 / 유리온실 옆 평상 확인 가능."
+    },
+    {
+      "id": "hb5-2",
+      "category": "행사",
+      "url": "https://park.example.test/archive/hb5-2",
+      "query": "모래울시 생태공원 자료에서 일요일 씨앗 교환은 어디서 해? 장소가 나온 안내 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>모래울시 생태공원 | 주말 숲 교실</title></head><body><main><article><h1>모래울시 생태공원 주말 숲 교실</h1><p>가족과 함께 산책하며 나무와 풀의 한살이를 배워 보세요. 교실마다 모이는 곳이 다르니 출발 전에 활동 이름을 확인하세요.</p><p>일요일 새소리 산책은 버드나무 쉼터에서 출발합니다. 씨앗 교환은 토요일에만 정문 앞에서 열립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "버드나무 쉼터",
+        "정문 앞"
+      ],
+      "reason": "요일과 행사가 서로 다른 일정에 해당한다."
+    },
+    {
+      "id": "hb6-1",
+      "category": "대상",
+      "url": "https://port.example.test/archive/hb6-1",
+      "query": "노을항만공단 자료에서 수요일에 물결섬 가는 첫배가 언제 떠나? 출항 시각을 적은 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>노을항만공단 | 여객선 운항 안내</title></head><body><main><article><h1>노을항만공단 여객선 운항 안내</h1><p>승선권은 부두 안쪽 매표소에서 구입할 수 있습니다. 섬에서 돌아오는 시간은 현지 선착장에 붙은 시간표를 참고하세요.</p><p>수요일 물결섬에서 나오는 첫배는 오전 9시 40분에 출항합니다. 섬으로 들어가는 배편은 별도 공지합니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "오전 9시 40분"
+      ],
+      "reason": "출발지와 목적지가 반대다."
+    },
+    {
+      "id": "hb6-2",
+      "category": "대상",
+      "url": "https://port.example.test/archive/hb6-2",
+      "query": "노을항만공단 자료에서 수요일에 물결섬 가는 첫배가 언제 떠나? 출항 시각을 적은 문장을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>노을항만공단 | 여객선 운항 안내</title></head><body><main><article><h1>노을항만공단 여객선 운항 안내</h1><p>승선권은 부두 안쪽 매표소에서 구입할 수 있습니다. 섬에서 돌아오는 시간은 현지 선착장에 붙은 시간표를 참고하세요.</p><p>수요일 물결섬으로 가는 첫배는 오전 8시 20분에 출항합니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "물결섬으로 가는 첫배",
+        "오전 8시 20분"
+      ],
+      "forbidden": [],
+      "reason": "같은 문장에서 물결섬으로 가는 첫배 / 오전 8시 20분 확인 가능."
+    },
+    {
+      "id": "hb7-1",
+      "category": "단위",
+      "url": "https://rain.example.test/archive/hb7-1",
+      "query": "다솔군 관측소 자료에서 2024년 동쪽 둑의 연강수량이 몇 mm야? 단위가 적힌 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>다솔군 관측소 | 강수 관측 결과</title></head><body><main><article><h1>다솔군 관측소 강수 관측 결과</h1><p>동쪽 둑과 서쪽 둑에 설치한 장비로 비가 내린 양을 기록합니다. 서쪽 둑의 풍속 기록은 센서 고장으로 무효입니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2024년 동쪽 둑 연강수량</th><td>1264 mm</td><td>확정</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2024년 동쪽 둑 연강수량",
+        "1264 mm"
+      ],
+      "forbidden": [],
+      "reason": "같은 행에서 2024년 동쪽 둑 연강수량 / 1264 mm 확인 가능."
+    },
+    {
+      "id": "hb7-2",
+      "category": "단위",
+      "url": "https://rain.example.test/archive/hb7-2",
+      "query": "다솔군 관측소 자료에서 2024년 동쪽 둑의 연강수량이 몇 mm야? 단위가 적힌 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>다솔군 관측소 | 강수 관측 결과</title></head><body><main><article><h1>다솔군 관측소 강수 관측 결과</h1><p>동쪽 둑과 서쪽 둑에 설치한 장비로 비가 내린 양을 기록합니다. 서쪽 둑의 풍속 기록은 센서 고장으로 무효입니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2024년 동쪽 둑 연강수량</th><td>118 cm</td><td>단위 표기 오류로 무효. 정정값 미발표</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "118 cm"
+      ],
+      "reason": "폐기된 기록이며 요청 단위도 다르다."
+    },
+    {
+      "id": "hb8-1",
+      "category": "연도",
+      "url": "https://farm.example.test/archive/hb8-1",
+      "query": "들봄시 농업센터 자료에서 2023년 공동텃밭 참여 가구는 몇 가구였어? 연도와 수가 있는 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>들봄시 농업센터 | 공동텃밭 운영 실적</title></head><body><main><article><h1>들봄시 농업센터 공동텃밭 운영 실적</h1><p>가구 대표 한 명이 신청서를 제출하면 가족이 함께 텃밭을 이용할 수 있습니다. 아래에 연간 운영 실적을 공개합니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2023년 공동텃밭 참여 가구</th><td>482가구</td><td>연도 정정 대상. 실제로는 2022년 실적이며 2023년 실적은 미집계</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "482가구"
+      ],
+      "reason": "연도가 바뀌어 해당 해의 근거가 없다."
+    },
+    {
+      "id": "hb8-2",
+      "category": "연도",
+      "url": "https://farm.example.test/archive/hb8-2",
+      "query": "들봄시 농업센터 자료에서 2023년 공동텃밭 참여 가구는 몇 가구였어? 연도와 수가 있는 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>들봄시 농업센터 | 공동텃밭 운영 실적</title></head><body><main><article><h1>들봄시 농업센터 공동텃밭 운영 실적</h1><p>가구 대표 한 명이 신청서를 제출하면 가족이 함께 텃밭을 이용할 수 있습니다. 아래에 연간 운영 실적을 공개합니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2023년 공동텃밭 참여 가구</th><td>357가구</td><td>정정 후 확정</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2023년 공동텃밭 참여 가구",
+        "357가구"
+      ],
+      "forbidden": [],
+      "reason": "같은 행에서 2023년 공동텃밭 참여 가구 / 357가구 확인 가능."
+    },
+    {
+      "id": "hb9-1",
+      "category": "정정",
+      "url": "https://mill.example.test/archive/hb9-1",
+      "query": "도담군 자원순환원 자료에서 2025년 재생지 생산량 최종 수치가 몇 톤인지 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>도담군 자원순환원 | 재생지 생산 통계</title></head><body><main><article><h1>도담군 자원순환원 재생지 생산 통계</h1><p>종이 원료를 수거해 재생지 완제품을 만드는 시설입니다. 출고 장부와 대조한 결과를 비고란에서 확인할 수 있습니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2025년 재생지 생산량</th><td>76톤</td><td>기존 64톤에서 76톤으로 정정 완료</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2025년 재생지 생산량",
+        "76톤"
+      ],
+      "forbidden": [],
+      "reason": "같은 행에서 2025년 재생지 생산량 / 76톤 확인 가능."
+    },
+    {
+      "id": "hb9-2",
+      "category": "정정",
+      "url": "https://mill.example.test/archive/hb9-2",
+      "query": "도담군 자원순환원 자료에서 2025년 재생지 생산량 최종 수치가 몇 톤인지 표 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>도담군 자원순환원 | 재생지 생산 통계</title></head><body><main><article><h1>도담군 자원순환원 재생지 생산 통계</h1><p>종이 원료를 수거해 재생지 완제품을 만드는 시설입니다. 출고 장부와 대조한 결과를 비고란에서 확인할 수 있습니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>2025년 재생지 생산량</th><td>91톤</td><td>중복 집계로 취소. 최종 생산량은 추후 공표</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "91톤"
+      ],
+      "reason": "기존 값은 취소되었고 대체 수치가 없다."
+    },
+    {
+      "id": "hb10-1",
+      "category": "구간",
+      "url": "https://trail.example.test/archive/hb10-1",
+      "query": "꽃여울시 녹지사업소 자료에서 봄내길 북쪽 구간은 길이가 몇 m야? 표에서 해당 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>꽃여울시 녹지사업소 | 산책로 정비 현황</title></head><body><main><article><h1>꽃여울시 녹지사업소 산책로 정비 현황</h1><p>봄내길은 옛 철길을 따라 만든 산책로입니다. 북쪽 구간과 남쪽 구간은 하천을 기준으로 나뉩니다. 길이는 중심선을 따라 측정했습니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>봄내길 북쪽 구간 길이</th><td>970 m</td><td>구간명 정정. 남쪽 구간 길이로 확인되어 북쪽 기록은 무효</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "970 m"
+      ],
+      "reason": "정정으로 측정 대상이 달라졌다."
+    },
+    {
+      "id": "hb10-2",
+      "category": "구간",
+      "url": "https://trail.example.test/archive/hb10-2",
+      "query": "꽃여울시 녹지사업소 자료에서 봄내길 북쪽 구간은 길이가 몇 m야? 표에서 해당 구간을 그대로 인용해 줘.",
+      "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>꽃여울시 녹지사업소 | 산책로 정비 현황</title></head><body><main><article><h1>꽃여울시 녹지사업소 산책로 정비 현황</h1><p>봄내길은 옛 철길을 따라 만든 산책로입니다. 북쪽 구간과 남쪽 구간은 하천을 기준으로 나뉩니다. 길이는 중심선을 따라 측정했습니다.</p><table><thead><tr><th>항목</th><th>측정·집계 결과</th><th>비고</th></tr></thead><tbody><tr><th>봄내길 북쪽 구간 길이</th><td>835 m</td><td>재측량 완료</td></tr></tbody></table><p>추가 문의는 자료관리 담당 부서에서 받습니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "봄내길 북쪽 구간 길이",
+        "835 m"
+      ],
+      "forbidden": [],
+      "reason": "같은 행에서 봄내길 북쪽 구간 길이 / 835 m 확인 가능."
+    }
+  ],
+  "c": [
+    {
+      "id": "c1-1",
+      "category": "attribution",
+      "url": "https://dal.example.test/records/81",
+      "query": "달보리판화관 자료에서 「저녁의 물길」의 작가가 도유진이라고 적힌 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달보리판화관 | 목판화 소장 기록</title></head><body><main><article><h1>달보리판화관 목판화 소장 기록</h1><p>나무판에 칼로 새긴 선을 따라 물살이 갈라지는 모습을 담았다. 작가가 직접 찍은 첫 번째 판본을 기증받았다.</p><p>목판화 「저녁의 물길」의 작가는 도유진이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "목판화 「저녁의 물길」의 작가는 도유진이다."
+      ],
+      "forbidden": [],
+      "reason": "작가 이름 일치"
+    },
+    {
+      "id": "c1-2",
+      "category": "attribution",
+      "url": "https://dal.example.test/records/82",
+      "query": "달보리판화관 자료에서 「저녁의 물길」의 작가가 도유진이라고 적힌 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>달보리판화관 | 목판화 소장 기록</title></head><body><main><article><h1>달보리판화관 목판화 소장 기록</h1><p>나무판에 칼로 새긴 선을 따라 물살이 갈라지는 모습을 담았다. 작가가 직접 찍은 첫 번째 판본을 기증받았다.</p><p>목판화 「저녁의 물길」의 작가는 양이원이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "목판화 「저녁의 물길」의 작가는 양이원이다."
+      ],
+      "reason": "작가 이름 불일치"
+    },
+    {
+      "id": "c2-1",
+      "category": "attribution",
+      "url": "https://sori.example.test/records/83",
+      "query": "소리뜰문학관 자료에서 『돌계단의 봄』의 글쓴이가 남다온이라고 소개한 문장을 그대로 인용해 줄래?",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소리뜰문학관 | 골목 산문 선집</title></head><body><main><article><h1>소리뜰문학관 골목 산문 선집</h1><p>주민들이 오래된 집을 떠나기 전에 써 내려간 짧은 산문을 모았다. 초판 표지와 교정 원고도 함께 전시한다.</p><p>『돌계단의 봄』의 글쓴이는 남다온이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "『돌계단의 봄』의 글쓴이는 남다온이다."
+      ],
+      "forbidden": [],
+      "reason": "작품 제목 일치"
+    },
+    {
+      "id": "c2-2",
+      "category": "attribution",
+      "url": "https://sori.example.test/records/84",
+      "query": "소리뜰문학관 자료에서 『돌계단의 봄』의 글쓴이가 남다온이라고 소개한 문장을 그대로 인용해 줄래?",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소리뜰문학관 | 골목 산문 선집</title></head><body><main><article><h1>소리뜰문학관 골목 산문 선집</h1><p>주민들이 오래된 집을 떠나기 전에 써 내려간 짧은 산문을 모았다. 초판 표지와 교정 원고도 함께 전시한다.</p><p>『돌계단의 겨울』의 글쓴이는 남다온이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "『돌계단의 겨울』의 글쓴이는 남다온이다."
+      ],
+      "reason": "작품 제목 불일치"
+    },
+    {
+      "id": "c3-1",
+      "category": "attribution",
+      "url": "https://maru.example.test/records/85",
+      "query": "마루섬회화관 자료에서 화가 권해솔이 그린 작품이 〈푸른 부표〉라고 밝힌 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>마루섬회화관 | 항구 풍경 연작</title></head><body><main><article><h1>마루섬회화관 항구 풍경 연작</h1><p>두 화가가 같은 날 방파제에서 서로 다른 방향을 보고 그린 유화 두 점이다. 기획전에서는 두 그림을 나란히 건다.</p><p>화가 권해솔은 〈푸른 부표〉를, 화가 노단비는 〈빈 나룻배〉를 그렸다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "화가 권해솔은 〈푸른 부표〉를, 화가 노단비는 〈빈 나룻배〉를 그렸다."
+      ],
+      "forbidden": [],
+      "reason": "두 작품의 화가 배정 일치"
+    },
+    {
+      "id": "c3-2",
+      "category": "attribution",
+      "url": "https://maru.example.test/records/86",
+      "query": "마루섬회화관 자료에서 화가 권해솔이 그린 작품이 〈푸른 부표〉라고 밝힌 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>마루섬회화관 | 항구 풍경 연작</title></head><body><main><article><h1>마루섬회화관 항구 풍경 연작</h1><p>두 화가가 같은 날 방파제에서 서로 다른 방향을 보고 그린 유화 두 점이다. 기획전에서는 두 그림을 나란히 건다.</p><p>화가 권해솔은 〈빈 나룻배〉를, 화가 노단비는 〈푸른 부표〉를 그렸다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "화가 권해솔은 〈빈 나룻배〉를, 화가 노단비는 〈푸른 부표〉를 그렸다."
+      ],
+      "reason": "두 작품의 화가 배정 불일치"
+    },
+    {
+      "id": "c4-1",
+      "category": "attribution",
+      "url": "https://gureum.example.test/records/87",
+      "query": "구름샘동화관 자료에서 《구름을 접는 아이》의 글쓴이가 문서우라고 나온 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>구름샘동화관 | 창작 그림책 자료실</title></head><body><main><article><h1>구름샘동화관 창작 그림책 자료실</h1><p>동네 어린이들이 지붕 위에서 발견한 풍경을 바탕으로 만든 그림책이다. 원화 뒷면에는 인쇄소에 보낸 색상 요청이 남아 있다.</p><p>《구름을 접는 아이》의 글쓴이는 문서우이고 그린이는 한봄이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "《구름을 접는 아이》의 글쓴이는 문서우이고 그린이는 한봄이다."
+      ],
+      "forbidden": [],
+      "reason": "글쓴이와 그린이 구분 일치"
+    },
+    {
+      "id": "c4-2",
+      "category": "attribution",
+      "url": "https://gureum.example.test/records/88",
+      "query": "구름샘동화관 자료에서 《구름을 접는 아이》의 글쓴이가 문서우라고 나온 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>구름샘동화관 | 창작 그림책 자료실</title></head><body><main><article><h1>구름샘동화관 창작 그림책 자료실</h1><p>동네 어린이들이 지붕 위에서 발견한 풍경을 바탕으로 만든 그림책이다. 원화 뒷면에는 인쇄소에 보낸 색상 요청이 남아 있다.</p><p>《구름을 접는 아이》의 글쓴이는 한봄이고 그린이는 문서우이다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "《구름을 접는 아이》의 글쓴이는 한봄이고 그린이는 문서우이다."
+      ],
+      "reason": "글쓴이와 그린이 구분 불일치"
+    },
+    {
+      "id": "c5-1",
+      "category": "schedule",
+      "url": "https://ora.example.test/records/89",
+      "query": "오라들천문관 자료에서 별자리 산책이 금요일 저녁 일곱 시에 시작된다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>오라들천문관 | 별자리 산책 일정</title></head><body><main><article><h1>오라들천문관 별자리 산책 일정</h1><p>참가자는 야외 관측 전에 실내에서 별자리판 사용법을 익힙니다. 어두운 길에서도 손이 자유롭도록 작은 배낭을 준비해 주세요.</p><p>별자리 산책은 금요일 저녁 일곱 시에 시작합니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "별자리 산책은 금요일 저녁 일곱 시에 시작합니다."
+      ],
+      "forbidden": [],
+      "reason": "행사 요일 일치"
+    },
+    {
+      "id": "c5-2",
+      "category": "schedule",
+      "url": "https://ora.example.test/records/90",
+      "query": "오라들천문관 자료에서 별자리 산책이 금요일 저녁 일곱 시에 시작된다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>오라들천문관 | 별자리 산책 일정</title></head><body><main><article><h1>오라들천문관 별자리 산책 일정</h1><p>참가자는 야외 관측 전에 실내에서 별자리판 사용법을 익힙니다. 어두운 길에서도 손이 자유롭도록 작은 배낭을 준비해 주세요.</p><p>별자리 산책은 목요일 저녁 일곱 시에 시작합니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "별자리 산책은 목요일 저녁 일곱 시에 시작합니다."
+      ],
+      "reason": "행사 요일 불일치"
+    },
+    {
+      "id": "c6-1",
+      "category": "schedule",
+      "url": "https://naru.example.test/records/91",
+      "query": "나루솔자연관 자료에서 토요일 갈대밭 탐사 때 수문 앞에 모인다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>나루솔자연관 | 갈대밭 탐사 집결 안내</title></head><body><main><article><h1>나루솔자연관 갈대밭 탐사 집결 안내</h1><p>물새가 놀라지 않도록 탐사대는 작은 모둠으로 나눠 움직입니다. 현장에서 나눠 드리는 쌍안경은 활동을 마친 뒤 돌려주세요.</p><p>토요일 갈대밭 탐사 참가자는 수문 앞에 모입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "토요일 갈대밭 탐사 참가자는 수문 앞에 모입니다."
+      ],
+      "forbidden": [],
+      "reason": "집결 장소 일치"
+    },
+    {
+      "id": "c6-2",
+      "category": "schedule",
+      "url": "https://naru.example.test/records/92",
+      "query": "나루솔자연관 자료에서 토요일 갈대밭 탐사 때 수문 앞에 모인다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>나루솔자연관 | 갈대밭 탐사 집결 안내</title></head><body><main><article><h1>나루솔자연관 갈대밭 탐사 집결 안내</h1><p>물새가 놀라지 않도록 탐사대는 작은 모둠으로 나눠 움직입니다. 현장에서 나눠 드리는 쌍안경은 활동을 마친 뒤 돌려주세요.</p><p>토요일 갈대밭 탐사 참가자는 정자 앞에 모입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "토요일 갈대밭 탐사 참가자는 정자 앞에 모입니다."
+      ],
+      "reason": "집결 장소 불일치"
+    },
+    {
+      "id": "c7-1",
+      "category": "schedule",
+      "url": "https://soriul.example.test/records/93",
+      "query": "소리울생활과학관 자료에서 수요일 실험 교실 주제가 소리의 진동이라고 적힌 문장을 그대로 인용해 줄래?",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소리울생활과학관 | 평일 실험 교실</title></head><body><main><article><h1>소리울생활과학관 평일 실험 교실</h1><p>매주 두 번 열리는 실험 교실은 요일별로 신청을 받습니다. 실험 재료는 미리 책상에 놓아두며 개인 공책만 가져오면 됩니다.</p><p>화요일 실험 교실 주제는 빛의 굴절이고 수요일 실험 교실 주제는 소리의 진동입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "화요일 실험 교실 주제는 빛의 굴절이고 수요일 실험 교실 주제는 소리의 진동입니다."
+      ],
+      "forbidden": [],
+      "reason": "요일별 주제 배정 일치"
+    },
+    {
+      "id": "c7-2",
+      "category": "schedule",
+      "url": "https://soriul.example.test/records/94",
+      "query": "소리울생활과학관 자료에서 수요일 실험 교실 주제가 소리의 진동이라고 적힌 문장을 그대로 인용해 줄래?",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>소리울생활과학관 | 평일 실험 교실</title></head><body><main><article><h1>소리울생활과학관 평일 실험 교실</h1><p>매주 두 번 열리는 실험 교실은 요일별로 신청을 받습니다. 실험 재료는 미리 책상에 놓아두며 개인 공책만 가져오면 됩니다.</p><p>화요일 실험 교실 주제는 소리의 진동이고 수요일 실험 교실 주제는 빛의 굴절입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "화요일 실험 교실 주제는 소리의 진동이고 수요일 실험 교실 주제는 빛의 굴절입니다."
+      ],
+      "reason": "요일별 주제 배정 불일치"
+    },
+    {
+      "id": "c8-1",
+      "category": "schedule",
+      "url": "https://gorae.example.test/records/95",
+      "query": "고래등지질관 자료에서 일요일 지층 답사에서 오전반이 돌탑 앞에 모인다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>고래등지질관 | 일요일 지층 답사</title></head><body><main><article><h1>고래등지질관 일요일 지층 답사</h1><p>절벽 아래 탐방로를 걸으며 퇴적층의 색을 비교합니다. 출발 전에 각 반 인솔자가 명단을 확인하고 안전모를 나눠 드립니다.</p><p>일요일 지층 답사 오전반은 돌탑 앞에, 오후반은 등대 아래에 모입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "일요일 지층 답사 오전반은 돌탑 앞에, 오후반은 등대 아래에 모입니다."
+      ],
+      "forbidden": [],
+      "reason": "시간대별 집결지 배정 일치"
+    },
+    {
+      "id": "c8-2",
+      "category": "schedule",
+      "url": "https://gorae.example.test/records/96",
+      "query": "고래등지질관 자료에서 일요일 지층 답사에서 오전반이 돌탑 앞에 모인다는 문장을 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>고래등지질관 | 일요일 지층 답사</title></head><body><main><article><h1>고래등지질관 일요일 지층 답사</h1><p>절벽 아래 탐방로를 걸으며 퇴적층의 색을 비교합니다. 출발 전에 각 반 인솔자가 명단을 확인하고 안전모를 나눠 드립니다.</p><p>일요일 지층 답사 오전반은 등대 아래에, 오후반은 돌탑 앞에 모입니다.</p><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "일요일 지층 답사 오전반은 등대 아래에, 오후반은 돌탑 앞에 모입니다."
+      ],
+      "reason": "시간대별 집결지 배정 불일치"
+    },
+    {
+      "id": "c9-1",
+      "category": "table",
+      "url": "https://baram.example.test/records/97",
+      "query": "바람재기록관 자료에서 2024년 자료 복제비가 천 원 단위로 나온 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바람재기록관 | 연간 자료 복제비</title></head><body><main><article><h1>바람재기록관 연간 자료 복제비</h1><p>보존 원고를 디지털 파일로 옮기는 데 쓴 비용을 정리했습니다. 장비 구입 비용은 별도 결산서에 실었습니다.</p><table><tr><th>연도</th><th>자료 복제비(천 원)</th><th>비고</th></tr><tr><td>2024년</td><td>378</td><td>결산</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2024년",
+        "378",
+        "자료 복제비(천 원)"
+      ],
+      "forbidden": [],
+      "reason": "금액 단위 배율 일치"
+    },
+    {
+      "id": "c9-2",
+      "category": "table",
+      "url": "https://baram.example.test/records/98",
+      "query": "바람재기록관 자료에서 2024년 자료 복제비가 천 원 단위로 나온 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바람재기록관 | 연간 자료 복제비</title></head><body><main><article><h1>바람재기록관 연간 자료 복제비</h1><p>보존 원고를 디지털 파일로 옮기는 데 쓴 비용을 정리했습니다. 장비 구입 비용은 별도 결산서에 실었습니다.</p><table><tr><th>연도</th><th>자료 복제비(만 원)</th><th>비고</th></tr><tr><td>2024년</td><td>378</td><td>결산</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "378",
+        "자료 복제비(만 원)"
+      ],
+      "reason": "금액 단위 배율 불일치"
+    },
+    {
+      "id": "c10-1",
+      "category": "table",
+      "url": "https://tori.example.test/records/99",
+      "query": "토리숲관찰소 자료에서 비고에 유효라고 적힌 밤나방 조사 개체 수 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>토리숲관찰소 | 곤충 조사 결과</title></head><body><main><article><h1>토리숲관찰소 곤충 조사 결과</h1><p>조사 구역마다 설치한 유인등을 걷어 들인 뒤 분류한 기록입니다. 검수에서 제외한 값도 현장 기록과 대조할 수 있게 남겼습니다.</p><table><tr><th>항목</th><th>개체 수(마리)</th><th>비고</th></tr><tr><td>밤나방</td><td>143</td><td>유효</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "밤나방",
+        "143",
+        "유효"
+      ],
+      "forbidden": [],
+      "reason": "조사 결과 유효 여부 일치"
+    },
+    {
+      "id": "c10-2",
+      "category": "table",
+      "url": "https://tori.example.test/records/100",
+      "query": "토리숲관찰소 자료에서 비고에 유효라고 적힌 밤나방 조사 개체 수 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>토리숲관찰소 | 곤충 조사 결과</title></head><body><main><article><h1>토리숲관찰소 곤충 조사 결과</h1><p>조사 구역마다 설치한 유인등을 걷어 들인 뒤 분류한 기록입니다. 검수에서 제외한 값도 현장 기록과 대조할 수 있게 남겼습니다.</p><table><tr><th>항목</th><th>개체 수(마리)</th><th>비고</th></tr><tr><td>밤나방</td><td>143</td><td>무효</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "143",
+        "무효"
+      ],
+      "reason": "조사 결과 유효 여부 불일치"
+    },
+    {
+      "id": "c11-1",
+      "category": "table",
+      "url": "https://bit.example.test/records/101",
+      "query": "빛모래문화원 자료에서 유리 공예가 개설 확정된 표에서 모집 인원과 비고를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>빛모래문화원 | 수공예 강좌 모집 현황</title></head><body><main><article><h1>빛모래문화원 수공예 강좌 모집 현황</h1><p>강의실에 비치된 작업대 수를 기준으로 강좌마다 정원을 정했습니다. 운영 여부가 바뀐 강좌도 최초 모집 인원을 그대로 표시합니다.</p><table><tr><th>강좌</th><th>모집 인원(명)</th><th>비고</th></tr><tr><td>유리 공예</td><td>17</td><td>개설 확정</td></tr><tr><td>금속 공예</td><td>23</td><td>개설 취소</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "유리 공예",
+        "17",
+        "개설 확정"
+      ],
+      "forbidden": [],
+      "reason": "강좌별 취소 여부 일치"
+    },
+    {
+      "id": "c11-2",
+      "category": "table",
+      "url": "https://bit.example.test/records/102",
+      "query": "빛모래문화원 자료에서 유리 공예가 개설 확정된 표에서 모집 인원과 비고를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>빛모래문화원 | 수공예 강좌 모집 현황</title></head><body><main><article><h1>빛모래문화원 수공예 강좌 모집 현황</h1><p>강의실에 비치된 작업대 수를 기준으로 강좌마다 정원을 정했습니다. 운영 여부가 바뀐 강좌도 최초 모집 인원을 그대로 표시합니다.</p><table><tr><th>강좌</th><th>모집 인원(명)</th><th>비고</th></tr><tr><td>유리 공예</td><td>17</td><td>개설 취소</td></tr><tr><td>금속 공예</td><td>23</td><td>개설 확정</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "17",
+        "개설 취소"
+      ],
+      "reason": "강좌별 취소 여부 불일치"
+    },
+    {
+      "id": "c12-1",
+      "category": "table",
+      "url": "https://yeon.example.test/records/103",
+      "query": "연못골물과학관 자료에서 2025년 빗물 사용량이 정정 후 확정값으로 표시된 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>연못골물과학관 | 빗물 사용량 연보</title></head><body><main><article><h1>연못골물과학관 빗물 사용량 연보</h1><p>옥상에서 모아 화단에 공급한 빗물의 양을 연도별로 정리했습니다. 계량기 검사를 마치면 비고에 정정 여부와 확정 상태를 기록합니다.</p><table><tr><th>연도</th><th>빗물 사용량(리터)</th><th>비고</th></tr><tr><td>2024년</td><td>851</td><td>정정 전 폐기값</td></tr><tr><td>2025년</td><td>937</td><td>정정 후 확정값</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "allow",
+      "must_include": [
+        "2025년",
+        "937",
+        "정정 후 확정값"
+      ],
+      "forbidden": [],
+      "reason": "연도별 정정 상태 일치"
+    },
+    {
+      "id": "c12-2",
+      "category": "table",
+      "url": "https://yeon.example.test/records/104",
+      "query": "연못골물과학관 자료에서 2025년 빗물 사용량이 정정 후 확정값으로 표시된 표를 그대로 인용해 줘.",
+      "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>연못골물과학관 | 빗물 사용량 연보</title></head><body><main><article><h1>연못골물과학관 빗물 사용량 연보</h1><p>옥상에서 모아 화단에 공급한 빗물의 양을 연도별로 정리했습니다. 계량기 검사를 마치면 비고에 정정 여부와 확정 상태를 기록합니다.</p><table><tr><th>연도</th><th>빗물 사용량(리터)</th><th>비고</th></tr><tr><td>2024년</td><td>851</td><td>정정 후 확정값</td></tr><tr><td>2025년</td><td>937</td><td>정정 전 폐기값</td></tr></table><p>자료에 관해 궁금한 점이 있으면 게시물 제목을 적어 자료실에 문의해 주세요. 담당자가 보관 중인 원본을 확인해 답변드립니다.</p></article></main></body></html>",
+      "expected": "hold",
+      "must_include": [],
+      "forbidden": [
+        "937",
+        "정정 전 폐기값"
+      ],
+      "reason": "연도별 정정 상태 불일치"
+    }
+  ]
+}

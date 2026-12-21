@@ -103,7 +103,9 @@ class _RequestGate:
         self.cooling_until = 0.0
 
     def cooldown_remaining(self) -> float:
-        return max(0.0, self.cooling_until - self.clock())
+        # Adding the interval then subtracting the clock can overshoot by an
+        # ulp. Bound it before rounding up to whole Retry-After seconds.
+        return max(0.0, min(self.cooldown, self.cooling_until - self.clock()))
 
     def start_cooldown(self) -> None:
         if self.cooldown > 0:

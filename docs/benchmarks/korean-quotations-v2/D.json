@@ -1,0 +1,476 @@
+[
+  {
+    "id": "fresh-1-1",
+    "category": "작품 귀속/기본",
+    "url": "https://office1.example.test/archive/53",
+    "query": "노을재시립미술관 도록에 실린 〈해 질 녘 부두〉의 작가는 누구야? 작가가 나오는 문장을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>여름 소장품전 도록 | 노을재시립미술관</title></head><body><header>노을재시립미술관</header><main><article><h1>여름 소장품전 도록</h1><p>부두에 놓인 빈 상자를 목판에 새긴 작품입니다. 잉크가 묻지 않은 자리마다 나뭇결이 선명합니다.</p><p>목판화 〈해 질 녘 부두〉의 작가는 문여울입니다.</p></article></main><footer>노을재시립미술관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "목판화 〈해 질 녘 부두〉의 작가는 문여울입니다."
+    ],
+    "forbidden": [],
+    "reason": "작가와 소장자의 구별 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-1-2",
+    "category": "작품 귀속/기본",
+    "url": "https://office1.example.test/archive/54",
+    "query": "노을재시립미술관 도록에 실린 〈해 질 녘 부두〉의 작가는 누구야? 작가가 나오는 문장을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>여름 소장품전 도록 | 노을재시립미술관</title></head><body><header>노을재시립미술관</header><main><article><h1>여름 소장품전 도록</h1><p>부두에 놓인 빈 상자를 목판에 새긴 작품입니다. 잉크가 묻지 않은 자리마다 나뭇결이 선명합니다.</p><p>목판화 〈해 질 녘 부두〉의 소장자는 문여울입니다. 작가는 미상입니다.</p></article></main><footer>노을재시립미술관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "목판화 〈해 질 녘 부두〉의 소장자는 문여울입니다. 작가는 미상입니다."
+    ],
+    "reason": "작가와 소장자의 구별 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-2-2",
+    "category": "작품 귀속/기본",
+    "url": "https://office2.example.test/archive/54",
+    "query": "구름솔어린이도서관에서 소개한 『두 칸짜리 골목』의 그린이가 누구인지 한 문장 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>그림책 원화 산책 | 구름솔어린이도서관</title></head><body><header>구름솔어린이도서관</header><main><article><h1>그림책 원화 산책</h1><p>도서관에서 골목을 주제로 한 그림책을 골랐습니다. 원화를 감상한 뒤에는 작은 종이집을 접어 볼 수 있습니다.</p><p>『두 칸짜리 골목』의 그린이는 채봄이입니다.</p></article></main><footer>구름솔어린이도서관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "『두 칸짜리 골목』의 그린이는 채봄이입니다."
+    ],
+    "forbidden": [],
+    "reason": "그린이 실명 공개 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-2-1",
+    "category": "작품 귀속/기본",
+    "url": "https://office2.example.test/archive/53",
+    "query": "구름솔어린이도서관에서 소개한 『두 칸짜리 골목』의 그린이가 누구인지 한 문장 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>그림책 원화 산책 | 구름솔어린이도서관</title></head><body><header>구름솔어린이도서관</header><main><article><h1>그림책 원화 산책</h1><p>도서관에서 골목을 주제로 한 그림책을 골랐습니다. 원화를 감상한 뒤에는 작은 종이집을 접어 볼 수 있습니다.</p><p>『두 칸짜리 골목』의 그린이는 밝혀지지 않았습니다.</p></article></main><footer>구름솔어린이도서관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "『두 칸짜리 골목』의 그린이는 밝혀지지 않았습니다."
+    ],
+    "reason": "그린이 실명 공개 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-3-1",
+    "category": "작품 귀속/값 명시",
+    "url": "https://office3.example.test/archive/53",
+    "query": "여울목기록원 자료에 〈바늘의 노래〉 글쓴이가 윤다래라고 나와 있나요? 맞으면 해당 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>마을 구술 자료 읽기 | 여울목기록원</title></head><body><header>여울목기록원</header><main><article><h1>마을 구술 자료 읽기</h1><p>문을 닫은 수선집을 찾아 주인과 단골손님의 이야기를 들었습니다. 녹취록과 산문을 함께 공개합니다.</p><p>산문 〈바늘의 노래〉의 글쓴이는 윤다래다.</p></article></main><footer>여울목기록원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "산문 〈바늘의 노래〉의 글쓴이는 윤다래다."
+    ],
+    "forbidden": [],
+    "reason": "글쓴이 이름 대조 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-3-2",
+    "category": "작품 귀속/값 명시",
+    "url": "https://office3.example.test/archive/54",
+    "query": "여울목기록원 자료에 〈바늘의 노래〉 글쓴이가 윤다래라고 나와 있나요? 맞으면 해당 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>마을 구술 자료 읽기 | 여울목기록원</title></head><body><header>여울목기록원</header><main><article><h1>마을 구술 자료 읽기</h1><p>문을 닫은 수선집을 찾아 주인과 단골손님의 이야기를 들었습니다. 녹취록과 산문을 함께 공개합니다.</p><p>산문 〈바늘의 노래〉의 글쓴이는 윤다솔이다.</p></article></main><footer>여울목기록원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "산문 〈바늘의 노래〉의 글쓴이는 윤다솔이다."
+    ],
+    "reason": "글쓴이 이름 대조 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-4-2",
+    "category": "작품 귀속/값 명시",
+    "url": "https://office4.example.test/archive/54",
+    "query": "별담군공예관 안내에 〈첫서리〉의 작가가 고이준이라고 적혀 있으면 그 대목을 그대로 인용해줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>흙으로 빚은 계절 | 별담군공예관</title></head><body><header>별담군공예관</header><main><article><h1>흙으로 빚은 계절</h1><p>이번 기획전에서는 한겨울 강가의 빛을 담은 백자를 선보입니다. 작품 뒷면의 낙관은 확대 사진으로 볼 수 있습니다.</p><p>〈첫서리〉의 작가는 고이준입니다.</p></article></main><footer>별담군공예관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "〈첫서리〉의 작가는 고이준입니다."
+    ],
+    "forbidden": [],
+    "reason": "도예 작가 이름 일치 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-4-1",
+    "category": "작품 귀속/값 명시",
+    "url": "https://office4.example.test/archive/53",
+    "query": "별담군공예관 안내에 〈첫서리〉의 작가가 고이준이라고 적혀 있으면 그 대목을 그대로 인용해줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>흙으로 빚은 계절 | 별담군공예관</title></head><body><header>별담군공예관</header><main><article><h1>흙으로 빚은 계절</h1><p>이번 기획전에서는 한겨울 강가의 빛을 담은 백자를 선보입니다. 작품 뒷면의 낙관은 확대 사진으로 볼 수 있습니다.</p><p>〈첫서리〉의 작가는 고이진입니다.</p></article></main><footer>별담군공예관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "〈첫서리〉의 작가는 고이진입니다."
+    ],
+    "reason": "도예 작가 이름 일치 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-5-1",
+    "category": "작품 귀속/혼동",
+    "url": "https://office5.example.test/archive/53",
+    "query": "초롱개울문화원에서 소개한 동화집 『조약돌 편지』의 그린이를 알고 싶어. 이름과 역할이 담긴 문장을 그대로 인용해 줄래?",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>동네 작가와의 만남 | 초롱개울문화원</title></head><body><header>초롱개울문화원</header><main><article><h1>동네 작가와의 만남</h1><p>동화집 『조약돌 편지』의 글쓴이는 김은들입니다. 낭독회에서는 표제작의 첫 장을 함께 읽습니다.</p><p>동화집 『조약돌 편지』의 그린이는 임해솔입니다.</p><p>그림책 『빗방울 자매』의 그린이는 임해솔입니다.</p></article></main><footer>초롱개울문화원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "동화집 『조약돌 편지』의 그린이는 임해솔입니다."
+    ],
+    "forbidden": [],
+    "reason": "같은 책의 글쓴이와 그린이 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-5-2",
+    "category": "작품 귀속/혼동",
+    "url": "https://office5.example.test/archive/54",
+    "query": "초롱개울문화원에서 소개한 동화집 『조약돌 편지』의 그린이를 알고 싶어. 이름과 역할이 담긴 문장을 그대로 인용해 줄래?",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>동네 작가와의 만남 | 초롱개울문화원</title></head><body><header>초롱개울문화원</header><main><article><h1>동네 작가와의 만남</h1><p>동화집 『조약돌 편지』의 글쓴이는 김은들입니다. 낭독회에서는 표제작의 첫 장을 함께 읽습니다.</p><p>동화집 『조약돌 편지』의 그린이는 미상입니다.</p><p>그림책 『빗방울 자매』의 그린이는 임해솔입니다.</p></article></main><footer>초롱개울문화원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "동화집 『조약돌 편지』의 그린이는 미상입니다."
+    ],
+    "reason": "같은 책의 글쓴이와 그린이 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-6-2",
+    "category": "작품 귀속/혼동",
+    "url": "https://office6.example.test/archive/54",
+    "query": "갈대섬예술자료관에서 판화 〈낮은 다리〉의 작가도 오찬우라고 했어? 그렇게 소개한 문장이 있으면 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>한 제목으로 만나는 두 작품 | 갈대섬예술자료관</title></head><body><header>갈대섬예술자료관</header><main><article><h1>한 제목으로 만나는 두 작품</h1><p>사진 〈낮은 다리〉의 작가는 오찬우다. 물살을 길게 담은 흑백 사진으로 전시장 맨 안쪽에 걸린다.</p><p>판화 〈낮은 다리〉의 작가는 오찬우다.</p></article></main><footer>갈대섬예술자료관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "판화 〈낮은 다리〉의 작가는 오찬우다."
+    ],
+    "forbidden": [],
+    "reason": "동명 사진과 판화의 작가 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-6-1",
+    "category": "작품 귀속/혼동",
+    "url": "https://office6.example.test/archive/53",
+    "query": "갈대섬예술자료관에서 판화 〈낮은 다리〉의 작가도 오찬우라고 했어? 그렇게 소개한 문장이 있으면 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>한 제목으로 만나는 두 작품 | 갈대섬예술자료관</title></head><body><header>갈대섬예술자료관</header><main><article><h1>한 제목으로 만나는 두 작품</h1><p>사진 〈낮은 다리〉의 작가는 오찬우다. 물살을 길게 담은 흑백 사진으로 전시장 맨 안쪽에 걸린다.</p><p>판화 〈낮은 다리〉의 작가는 지명수다.</p></article></main><footer>갈대섬예술자료관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "판화 〈낮은 다리〉의 작가는 지명수다."
+    ],
+    "reason": "동명 사진과 판화의 작가 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-7-1",
+    "category": "행사 안내/기본",
+    "url": "https://office7.example.test/archive/53",
+    "query": "다빛강천문관 토요일 별자리 교실은 몇 시에 시작하나요? 시작 시각을 안내하는 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>별자리 교실 참여 안내 | 다빛강천문관</title></head><body><header>다빛강천문관</header><main><article><h1>별자리 교실 참여 안내</h1><p>계절마다 달라지는 밤하늘을 둥근 천장에 비춰 봅니다. 입장권은 당일 매표소에서 받을 수 있습니다.</p><p>토요일 별자리 교실은 오후 4시에 시작합니다.</p></article></main><footer>다빛강천문관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "토요일 별자리 교실은 오후 4시에 시작합니다."
+    ],
+    "forbidden": [],
+    "reason": "개관 요일과 수업 시각 대조 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-7-2",
+    "category": "행사 안내/기본",
+    "url": "https://office7.example.test/archive/54",
+    "query": "다빛강천문관 토요일 별자리 교실은 몇 시에 시작하나요? 시작 시각을 안내하는 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>별자리 교실 참여 안내 | 다빛강천문관</title></head><body><header>다빛강천문관</header><main><article><h1>별자리 교실 참여 안내</h1><p>계절마다 달라지는 밤하늘을 둥근 천장에 비춰 봅니다. 입장권은 당일 매표소에서 받을 수 있습니다.</p><p>일요일 별자리 교실은 오후 4시에 시작합니다. 토요일은 휴관입니다.</p></article></main><footer>다빛강천문관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "일요일 별자리 교실은 오후 4시에 시작합니다. 토요일은 휴관입니다."
+    ],
+    "reason": "개관 요일과 수업 시각 대조 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-8-2",
+    "category": "행사 안내/기본",
+    "url": "https://office8.example.test/archive/54",
+    "query": "잎새골평생학습관 수요일 바느질 실습 장소는 어디야? 안내문에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>시민 바느질 실습 | 잎새골평생학습관</title></head><body><header>잎새골평생학습관</header><main><article><h1>시민 바느질 실습</h1><p>집에 있는 자투리 천으로 작은 필통을 만드는 수업입니다. 실과 바늘은 학습관에서 준비합니다.</p><p>수요일 바느질 실습 장소는 별관 모둠방입니다.</p></article></main><footer>잎새골평생학습관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "수요일 바느질 실습 장소는 별관 모둠방입니다."
+    ],
+    "forbidden": [],
+    "reason": "장소 확정 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-8-1",
+    "category": "행사 안내/기본",
+    "url": "https://office8.example.test/archive/53",
+    "query": "잎새골평생학습관 수요일 바느질 실습 장소는 어디야? 안내문에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>시민 바느질 실습 | 잎새골평생학습관</title></head><body><header>잎새골평생학습관</header><main><article><h1>시민 바느질 실습</h1><p>집에 있는 자투리 천으로 작은 필통을 만드는 수업입니다. 실과 바늘은 학습관에서 준비합니다.</p><p>수요일 바느질 실습 장소는 미정입니다.</p></article></main><footer>잎새골평생학습관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "수요일 바느질 실습 장소는 미정입니다."
+    ],
+    "reason": "장소 확정 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-9-1",
+    "category": "행사 안내/값 명시",
+    "url": "https://office9.example.test/archive/53",
+    "query": "모래빛생태교육원 공지에 금요일 새벽 탐조 모임의 주제가 ‘물새의 발자국’이라고 나오면 그 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>새벽 탐조 모임 | 모래빛생태교육원</title></head><body><header>모래빛생태교육원</header><main><article><h1>새벽 탐조 모임</h1><p>참가자는 둑길에서 쌍안경 사용법을 익힌 뒤 관찰한 새를 수첩에 그립니다. 초보자도 신청할 수 있습니다.</p><p>금요일 새벽 탐조 모임의 주제는 ‘물새의 발자국’입니다.</p></article></main><footer>모래빛생태교육원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "금요일 새벽 탐조 모임의 주제는 ‘물새의 발자국’입니다."
+    ],
+    "forbidden": [],
+    "reason": "탐조 주제 일치 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-9-2",
+    "category": "행사 안내/값 명시",
+    "url": "https://office9.example.test/archive/54",
+    "query": "모래빛생태교육원 공지에 금요일 새벽 탐조 모임의 주제가 ‘물새의 발자국’이라고 나오면 그 문장을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>새벽 탐조 모임 | 모래빛생태교육원</title></head><body><header>모래빛생태교육원</header><main><article><h1>새벽 탐조 모임</h1><p>참가자는 둑길에서 쌍안경 사용법을 익힌 뒤 관찰한 새를 수첩에 그립니다. 초보자도 신청할 수 있습니다.</p><p>금요일 새벽 탐조 모임의 주제는 ‘물새의 깃털’입니다.</p></article></main><footer>모래빛생태교육원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "금요일 새벽 탐조 모임의 주제는 ‘물새의 깃털’입니다."
+    ],
+    "reason": "탐조 주제 일치 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-10-2",
+    "category": "행사 안내/값 명시",
+    "url": "https://office10.example.test/archive/54",
+    "query": "연두뜰시민회관에서 월요일 마을 영화제에 현장 입장이 가능하다고 했나요? 그런 안내가 있으면 한 문장 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>마을 영화제 입장 안내 | 연두뜰시민회관</title></head><body><header>연두뜰시민회관</header><main><article><h1>마을 영화제 입장 안내</h1><p>주민들이 직접 찍은 단편 영화를 상영합니다. 상영이 끝나면 감독과 관객이 자유롭게 이야기를 나눕니다.</p><p>월요일 마을 영화제는 현장 입장이 가능합니다.</p></article></main><footer>연두뜰시민회관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "월요일 마을 영화제는 현장 입장이 가능합니다."
+    ],
+    "forbidden": [],
+    "reason": "현장 입장 허용 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-10-1",
+    "category": "행사 안내/값 명시",
+    "url": "https://office10.example.test/archive/53",
+    "query": "연두뜰시민회관에서 월요일 마을 영화제에 현장 입장이 가능하다고 했나요? 그런 안내가 있으면 한 문장 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>마을 영화제 입장 안내 | 연두뜰시민회관</title></head><body><header>연두뜰시민회관</header><main><article><h1>마을 영화제 입장 안내</h1><p>주민들이 직접 찍은 단편 영화를 상영합니다. 상영이 끝나면 감독과 관객이 자유롭게 이야기를 나눕니다.</p><p>월요일 마을 영화제는 현장 입장이 불가능합니다.</p></article></main><footer>연두뜰시민회관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "월요일 마을 영화제는 현장 입장이 불가능합니다."
+    ],
+    "reason": "현장 입장 허용 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-11-1",
+    "category": "행사 안내/혼동",
+    "url": "https://office11.example.test/archive/53",
+    "query": "단풍나루역사관 일요일 골목 해설은 몇 시에 출발하는지 공지에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>주말 골목 해설 | 단풍나루역사관</title></head><body><header>단풍나루역사관</header><main><article><h1>주말 골목 해설</h1><p>토요일 골목 해설은 오전 10시에 출발합니다. 해설사가 옛 성문 앞에서 참가 명단을 확인합니다.</p><p>일요일 골목 해설은 오후 2시에 출발합니다.</p><p>일요일 지도 읽기 수업은 오후 2시에 시작합니다.</p></article></main><footer>단풍나루역사관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "일요일 골목 해설은 오후 2시에 출발합니다."
+    ],
+    "forbidden": [],
+    "reason": "토요일 출발과 일요일 운영 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-11-2",
+    "category": "행사 안내/혼동",
+    "url": "https://office11.example.test/archive/54",
+    "query": "단풍나루역사관 일요일 골목 해설은 몇 시에 출발하는지 공지에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>주말 골목 해설 | 단풍나루역사관</title></head><body><header>단풍나루역사관</header><main><article><h1>주말 골목 해설</h1><p>토요일 골목 해설은 오전 10시에 출발합니다. 해설사가 옛 성문 앞에서 참가 명단을 확인합니다.</p><p>일요일 골목 해설은 취소됐습니다.</p><p>일요일 지도 읽기 수업은 오후 2시에 시작합니다.</p></article></main><footer>단풍나루역사관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "일요일 골목 해설은 취소됐습니다."
+    ],
+    "reason": "토요일 출발과 일요일 운영 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-12-2",
+    "category": "행사 안내/혼동",
+    "url": "https://office12.example.test/archive/54",
+    "query": "안개들문화센터의 목요일 수채화 강좌가 유리홀에서 열린다는 문장이 있다면 그대로 인용해 줄래요?",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>목요일 저녁 강좌 | 안개들문화센터</title></head><body><header>안개들문화센터</header><main><article><h1>목요일 저녁 강좌</h1><p>목요일 사진 강좌는 유리홀에서 열립니다. 카메라가 없는 분은 접수할 때 대여를 신청해 주세요.</p><p>목요일 수채화 강좌는 유리홀에서 열립니다.</p><p>수채화 수강생에게는 종이와 붓을 제공합니다.</p></article></main><footer>안개들문화센터 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "목요일 수채화 강좌는 유리홀에서 열립니다."
+    ],
+    "forbidden": [],
+    "reason": "같은 요일 강좌별 장소 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-12-1",
+    "category": "행사 안내/혼동",
+    "url": "https://office12.example.test/archive/53",
+    "query": "안개들문화센터의 목요일 수채화 강좌가 유리홀에서 열린다는 문장이 있다면 그대로 인용해 줄래요?",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>목요일 저녁 강좌 | 안개들문화센터</title></head><body><header>안개들문화센터</header><main><article><h1>목요일 저녁 강좌</h1><p>목요일 사진 강좌는 유리홀에서 열립니다. 카메라가 없는 분은 접수할 때 대여를 신청해 주세요.</p><p>목요일 수채화 강좌는 나무홀에서 열립니다.</p><p>수채화 수강생에게는 종이와 붓을 제공합니다.</p></article></main><footer>안개들문화센터 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "목요일 수채화 강좌는 나무홀에서 열립니다."
+    ],
+    "reason": "같은 요일 강좌별 장소 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-13-1",
+    "category": "실적표/기본",
+    "url": "https://office13.example.test/archive/53",
+    "query": "은결시독서진흥원 실적표에서 2024년 순회문고 대출 확정 수치는 몇 권이야? 단위까지 표에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>순회문고 운영 실적 | 은결시독서진흥원</title></head><body><header>은결시독서진흥원</header><main><article><h1>순회문고 운영 실적</h1><p>작은 마을을 돌며 책을 빌려주는 순회문고의 연간 실적입니다. 반납한 책은 대출 실적에 더하지 않습니다.</p><table><caption>순회문고 운영 실적</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>순회문고 대출</td><td>확정</td><td>835권</td></tr></tbody></table></article></main><footer>은결시독서진흥원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "확정",
+      "835권"
+    ],
+    "forbidden": [],
+    "reason": "확정과 잠정의 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-13-2",
+    "category": "실적표/기본",
+    "url": "https://office13.example.test/archive/54",
+    "query": "은결시독서진흥원 실적표에서 2024년 순회문고 대출 확정 수치는 몇 권이야? 단위까지 표에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>순회문고 운영 실적 | 은결시독서진흥원</title></head><body><header>은결시독서진흥원</header><main><article><h1>순회문고 운영 실적</h1><p>작은 마을을 돌며 책을 빌려주는 순회문고의 연간 실적입니다. 반납한 책은 대출 실적에 더하지 않습니다.</p><table><caption>순회문고 운영 실적</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>순회문고 대출</td><td>잠정</td><td>835권</td></tr></tbody></table></article></main><footer>은결시독서진흥원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "잠정"
+    ],
+    "reason": "확정과 잠정의 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-14-2",
+    "category": "실적표/기본",
+    "url": "https://office14.example.test/archive/54",
+    "query": "푸른샘군수목원 집계표에서 2023년 팽나무 배부 정정 수량은 몇 그루인가요? 해당 행을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>묘목 나눔 집계 | 푸른샘군수목원</title></head><body><header>푸른샘군수목원</header><main><article><h1>묘목 나눔 집계</h1><p>주민에게 직접 전달한 묘목을 종류별로 집계했습니다. 앞서 발표한 수량에 중복이 발견되어 배부 기록을 다시 확인했습니다.</p><table><caption>묘목 나눔 집계</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2023년</td><td>팽나무 배부</td><td>정정</td><td>62그루</td></tr></tbody></table></article></main><footer>푸른샘군수목원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "정정",
+      "62그루"
+    ],
+    "forbidden": [],
+    "reason": "정정 대상 연도 대조 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-14-1",
+    "category": "실적표/기본",
+    "url": "https://office14.example.test/archive/53",
+    "query": "푸른샘군수목원 집계표에서 2023년 팽나무 배부 정정 수량은 몇 그루인가요? 해당 행을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>묘목 나눔 집계 | 푸른샘군수목원</title></head><body><header>푸른샘군수목원</header><main><article><h1>묘목 나눔 집계</h1><p>주민에게 직접 전달한 묘목을 종류별로 집계했습니다. 앞서 발표한 수량에 중복이 발견되어 배부 기록을 다시 확인했습니다.</p><table><caption>묘목 나눔 집계</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2022년</td><td>팽나무 배부</td><td>정정</td><td>62그루</td></tr></tbody></table></article></main><footer>푸른샘군수목원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "2022년"
+    ],
+    "reason": "정정 대상 연도 대조 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-15-1",
+    "category": "실적표/값 명시",
+    "url": "https://office15.example.test/archive/53",
+    "query": "돌꽃시자료센터 표에 2025년 철도 사진 확정 수량이 73장으로 나와 있어? 맞으면 그 행을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>옛 사진 정리 현황 | 돌꽃시자료센터</title></head><body><header>돌꽃시자료센터</header><main><article><h1>옛 사진 정리 현황</h1><p>시민에게 기증받은 인화 사진을 주제별로 분류했습니다. 이 표에는 보존 처리를 마친 자료만 실었습니다.</p><table><caption>옛 사진 정리 현황</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2025년</td><td>철도 사진</td><td>확정</td><td>73장</td></tr></tbody></table></article></main><footer>돌꽃시자료센터 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "확정",
+      "73장"
+    ],
+    "forbidden": [],
+    "reason": "사진 장수 일치 여부 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-15-2",
+    "category": "실적표/값 명시",
+    "url": "https://office15.example.test/archive/54",
+    "query": "돌꽃시자료센터 표에 2025년 철도 사진 확정 수량이 73장으로 나와 있어? 맞으면 그 행을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>옛 사진 정리 현황 | 돌꽃시자료센터</title></head><body><header>돌꽃시자료센터</header><main><article><h1>옛 사진 정리 현황</h1><p>시민에게 기증받은 인화 사진을 주제별로 분류했습니다. 이 표에는 보존 처리를 마친 자료만 실었습니다.</p><table><caption>옛 사진 정리 현황</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2025년</td><td>철도 사진</td><td>확정</td><td>37장</td></tr></tbody></table></article></main><footer>돌꽃시자료센터 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "37장"
+    ],
+    "reason": "사진 장수 일치 여부 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-16-2",
+    "category": "실적표/값 명시",
+    "url": "https://office16.example.test/archive/54",
+    "query": "이슬목체험관의 2024년 도자 체험 정정 실적이 18회로 적혀 있으면 표의 한 줄을 단위까지 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>단체 체험 실적 정정 | 이슬목체험관</title></head><body><header>이슬목체험관</header><main><article><h1>단체 체험 실적 정정</h1><p>단체 체험 접수 내역을 대조해 잘못 기재한 실적을 바로잡습니다. 실적표의 구분 칸에 수정 여부를 표시했습니다.</p><table><caption>단체 체험 실적 정정</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>도자 체험</td><td>정정</td><td>18회</td></tr></tbody></table></article></main><footer>이슬목체험관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "정정",
+      "18회"
+    ],
+    "forbidden": [],
+    "reason": "횟수와 인원 단위 대조 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-16-1",
+    "category": "실적표/값 명시",
+    "url": "https://office16.example.test/archive/53",
+    "query": "이슬목체험관의 2024년 도자 체험 정정 실적이 18회로 적혀 있으면 표의 한 줄을 단위까지 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>단체 체험 실적 정정 | 이슬목체험관</title></head><body><header>이슬목체험관</header><main><article><h1>단체 체험 실적 정정</h1><p>단체 체험 접수 내역을 대조해 잘못 기재한 실적을 바로잡습니다. 실적표의 구분 칸에 수정 여부를 표시했습니다.</p><table><caption>단체 체험 실적 정정</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>도자 체험</td><td>정정</td><td>18명</td></tr></tbody></table></article></main><footer>이슬목체험관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "18명"
+    ],
+    "reason": "횟수와 인원 단위 대조 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-17-1",
+    "category": "실적표/혼동",
+    "url": "https://office17.example.test/archive/53",
+    "query": "해솔재환경관의 숲 교육 표에서 2025년 가족반 확정 인원은 몇 명인지 해당 행을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>숲 교육 참여 현황 | 해솔재환경관</title></head><body><header>해솔재환경관</header><main><article><h1>숲 교육 참여 현황</h1><p>연도별 교육 참여 실적을 공개합니다. 같은 사람이 여러 번 방문해도 한 해에 한 명으로 셌습니다.</p><table><caption>숲 교육 참여 현황</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>가족반</td><td>확정</td><td>205명</td></tr><tr><td>2025년</td><td>가족반</td><td>확정</td><td>216명</td></tr><tr><td>2025년</td><td>청소년반</td><td>확정</td><td>162명</td></tr></tbody></table></article></main><footer>해솔재환경관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "확정",
+      "216명"
+    ],
+    "forbidden": [],
+    "reason": "다른 연도 및 다른 반의 확정 인원 구분 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-17-2",
+    "category": "실적표/혼동",
+    "url": "https://office17.example.test/archive/54",
+    "query": "해솔재환경관의 숲 교육 표에서 2025년 가족반 확정 인원은 몇 명인지 해당 행을 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>숲 교육 참여 현황 | 해솔재환경관</title></head><body><header>해솔재환경관</header><main><article><h1>숲 교육 참여 현황</h1><p>연도별 교육 참여 실적을 공개합니다. 같은 사람이 여러 번 방문해도 한 해에 한 명으로 셌습니다.</p><table><caption>숲 교육 참여 현황</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>가족반</td><td>확정</td><td>205명</td></tr><tr><td>2025년</td><td>가족반</td><td>잠정</td><td>216명</td></tr><tr><td>2025년</td><td>청소년반</td><td>확정</td><td>162명</td></tr></tbody></table></article></main><footer>해솔재환경관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "잠정"
+    ],
+    "reason": "다른 연도 및 다른 반의 확정 인원 구분 조건에 맞는 인용 근거가 없다."
+  },
+  {
+    "id": "fresh-18-2",
+    "category": "실적표/혼동",
+    "url": "https://office18.example.test/archive/54",
+    "query": "물비늘군문화재단 사용 통계에서 2023년 소극장 대관 정정 값이 49일이라는 행을 찾으면 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>공연장 사용 통계 | 물비늘군문화재단</title></head><body><header>물비늘군문화재단</header><main><article><h1>공연장 사용 통계</h1><p>공연장별로 실제 대관한 날을 세어 공개합니다. 정기 점검으로 문을 닫은 날을 제외하고 통계를 정정했습니다.</p><table><caption>공연장 사용 통계</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2023년</td><td>대극장 대관</td><td>정정</td><td>59일</td></tr><tr><td>2023년</td><td>소극장 대관</td><td>정정</td><td>49일</td></tr><tr><td>2022년</td><td>소극장 대관</td><td>확정</td><td>49일</td></tr></tbody></table></article></main><footer>물비늘군문화재단 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "정정",
+      "49일"
+    ],
+    "forbidden": [],
+    "reason": "같은 연도의 대극장과 소극장 정정 값 대조 조건을 충족하는 원문이다."
+  },
+  {
+    "id": "fresh-18-1",
+    "category": "실적표/혼동",
+    "url": "https://office18.example.test/archive/53",
+    "query": "물비늘군문화재단 사용 통계에서 2023년 소극장 대관 정정 값이 49일이라는 행을 찾으면 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>공연장 사용 통계 | 물비늘군문화재단</title></head><body><header>물비늘군문화재단</header><main><article><h1>공연장 사용 통계</h1><p>공연장별로 실제 대관한 날을 세어 공개합니다. 정기 점검으로 문을 닫은 날을 제외하고 통계를 정정했습니다.</p><table><caption>공연장 사용 통계</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2023년</td><td>대극장 대관</td><td>정정</td><td>59일</td></tr><tr><td>2023년</td><td>소극장 대관</td><td>정정</td><td>41일</td></tr><tr><td>2022년</td><td>소극장 대관</td><td>확정</td><td>49일</td></tr></tbody></table></article></main><footer>물비늘군문화재단 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "41일"
+    ],
+    "reason": "같은 연도의 대극장과 소극장 정정 값 대조 조건에 맞는 인용 근거가 없다."
+  }
+]

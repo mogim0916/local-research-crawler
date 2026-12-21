@@ -747,11 +747,15 @@ function crawlView(target, data, args) {
 }
 function usageNotice(data, target) {
   const costs = [];
+  let korean = false;
   const amount = value => Number.isFinite(value) && value >= 0 ? "$" + value.toFixed(6) : "금액 미확인";
   for (const row of data.discovery?.attempts || data.attempts || []) {
+    if (row.backend === "korean_ordered" ||
+        (row.provider === "searxng" && row.provider_metadata?.configured_language === "ko")) korean = true;
     if (row.provider === "openai_web_search" && row.request_dispatched === true)
       costs.push("웹 검색 " + amount(row.estimated_cost_usd));
   }
+  if (korean) target.append(node("p","웹 검색 설정 · 한국어 우선", "small"));
   if (data.decision_api?.calls > 0) costs.push("의미 재순위 " +
     amount(data.decision_api.input_tokens > 0 ? data.decision_api.estimated_cost_usd : null));
   if (costs.length) target.append(node("p","API 비용 추정치 · " + costs.join(" · ") + " (실제 청구액과 다를 수 있어요)", "small"));
@@ -790,7 +794,9 @@ function discoveryFailure(data) {
   if (relative) reasons.push("출처를 정할 수 없는 상대주소 " + relative + "건을 제외했어요.");
   else if (attempts.some(row => row.outcome === "invalid_response"))
     reasons.push("검색 응답에서 사용할 수 있는 후보를 확인하지 못했어요.");
-  if (attempts.some(row => row.outcome === "ambiguous_empty_or_error"))
+  if (attempts.some(row => row.provider === "ddgs" && row.provider_metadata?.yahoo_temporary_error === true))
+    reasons.push("Yahoo에서 일시적인 검색 오류를 알렸어요.");
+  else if (attempts.some(row => row.outcome === "ambiguous_empty_or_error"))
     reasons.push("검색 서비스가 보낸 빈 결과와 오류를 구별할 수 없어요.");
   if (!reasons.length) reasons.push("검색을 완료하지 못했어요.");
   return reasons.join(" ") + " 이미 알고 있는 공개 주소가 있다면 그 페이지에서 직접 찾아보세요.";
@@ -976,6 +982,9 @@ function webSourceMode(){
   source.title=scoped?"주소나 사이트 범위를 입력하면 그 범위에서 읽어요. 자료 경로는 검색할 때만 선택합니다.":"검색할 자료 경로를 선택하세요.";
   source.setAttribute("aria-description",source.title);
   const kind = $("web-kind").value;
+  const web = kind === "research_web" || kind === "search_web";
+  $("web-language-control").hidden = !web;
+  $("web-language").disabled = !web || Boolean(status?.archive_sync && status.status !== "ready");
   const services = [];
   if (status?.openai_web_search && (kind === "search_web" ||
       (kind === "research_web" && !scoped && source.value === "web"))) services.push("웹 검색");
@@ -997,7 +1006,10 @@ $("web-form").addEventListener("submit",e=>{e.preventDefault();const op=$("web-k
     return;
   }
   if (raw) a.max_read_attempts = Number(raw);
-  a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value.trim());optional(a,"site",$("web-site").value.trim());if(!a.urls&&!a.root_url&&!a.site)a.sources=[$("web-sources").value];optional(a,"language",$("web-language").value);}else a.limit=number("web-limit");if(["research_web","search_web"].includes(op)){a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
+  a.max_sections=number("web-max-sections");a.max_chars_per_section=number("web-section-chars");a.ttl_hours=number("web-ttl");a.save_to_archive=$("web-archive").checked;a.include_candidates=$("web-candidates").checked;const urls=$("web-urls").value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);if(urls.length)a.urls=urls;optional(a,"root_url",$("web-root").value.trim());optional(a,"site",$("web-site").value.trim());if(!a.urls&&!a.root_url&&!a.site)a.sources=[$("web-sources").value];}else a.limit=number("web-limit");
+  if(["research_web","search_web"].includes(op)){
+    optional(a,"language",$("web-language").value.trim());
+    a.category=$("web-category").value;const domains=$("web-domains").value.split(",").map(v=>v.trim()).filter(Boolean);if(domains.length)a.domains=domains;}if(op==="search_news")a.fetch_body=false;run(op,a);});
 $("list-sources").addEventListener("click",()=>run("list_sources",{}));$("list-news").addEventListener("click",()=>run("list_news_outlets",{}));
 const readerModes = {batch_scrape:"reader-batch", scrape_url:"reader-fields", crawl_docs:"reader-crawl"};
 const fieldLabels = {metadata:"기본 정보", links:"본문 링크", tables:"표", markdown:"본문 Markdown"};

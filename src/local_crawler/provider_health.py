@@ -63,6 +63,7 @@ class _State:
     consecutive_failures: int = 0
     opens: int = 0
     open_until: float | None = None
+    cooldown_s: float = 0.0
     probing: bool = False
     generation: int = 0
 
@@ -92,7 +93,9 @@ class ProviderHealth:
             return "closed", None
         remaining = state.open_until - now
         if remaining > 0:
-            return "open", remaining
+            # Deadline arithmetic can round up. Cap at this opening's actual
+            # backoff, which can exceed the upstream Retry-After limit.
+            return "open", min(remaining, state.cooldown_s)
         return "half_open", None
 
     def snapshot(self) -> tuple[str, float | None]:
@@ -127,6 +130,7 @@ class ProviderHealth:
             if outcome in {"ok", "empty"}:
                 state.consecutive_failures = state.opens = 0
                 state.open_until = None
+                state.cooldown_s = 0.0
                 return self._snapshot(state, now)
             if outcome in _TRANSIENT:
                 state.consecutive_failures += 1
@@ -144,5 +148,6 @@ class ProviderHealth:
                     cooldown = max(cooldown, bounded_retry_after(retry_after_s) or 0)
                 state.opens += 1
                 state.open_until = now + cooldown
+                state.cooldown_s = float(cooldown)
                 state.generation += 1
             return self._snapshot(state, now)

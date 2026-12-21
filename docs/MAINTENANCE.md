@@ -44,8 +44,26 @@
 - fixture의 출처·변형은 [NOTICE](../tests/fixtures/NOTICE.md)에 남긴다. 원문 수치·수식·부정어를 임의 교정하지 않는다.
 - 도구 변경 시 `TOOL_NAMES`, CLI/REST, 입력 명세, 사용 안내와 도구 수를 가정한 검사를 함께 확인한다.
 - `scripts/smoke_transports.py`는 합성 보관함으로 실제 STDIO·루프백 HTTP를 검사한다. pytest 통과와 별개다.
+- `scripts/stress_public_reading.py --rounds 12`는 격리한 합성 응답으로 취소·부분 응답·저장 순서를 반복한다. `scripts/eval_korean_quotations.py`는 고정 한국어 인용 60건의 일치와 노출을 센다. [판정과 한계](benchmarks/CRAWLER_RELIABILITY.md)를 함께 확인한다.
 - `scripts/smoke_desktop.py`는 격리 프로젝트의 수명주기·포트·세션·인증 보호를 검사한다. 실제 아이콘 설치와 실제 브라우저 조작은 별도 근거로 남긴다. `scripts/e2e_web_ui.py`는 합성 브라우저 시나리오 준비 도구이며 실행만으로 화면 검사가 완료된 것은 아니다.
 - 결과에는 대상 코드·검사 범위·pass/skip을 적는다. 과거 CI는 새 변경의 검증이 아니며 원문 없는 clone의 skip도 품질 통과가 아니다.
+
+### 평가기와 응답을 함께 확인할 때
+
+저장소 루트에서 프로젝트 가상환경으로 아래 네 고정 자료와 검색 의도 평가를 오프라인으로 재생한다. 보고서는 실행마다 별도 폴더에 남긴다.
+
+```powershell
+$out = New-Item -ItemType Directory -Path ("tmp/eval-" + [guid]::NewGuid())
+python scripts/eval_korean_quotations.py --suite v1 --output "$out/quote-v1.json"
+python scripts/eval_korean_quotations.py --suite v2 --output "$out/quote-v2.json"
+python scripts/eval_korean_evidence.py --decisions-api off --output "$out/control-v1.json"
+python scripts/eval_korean_evidence.py --decisions-api off --fixture docs/benchmarks/korean-evidence-heldout-v2.json --output "$out/heldout-v2.json"
+python scripts/eval_intent_scale.py --spec docs/benchmarks/universal-intent-scale-v2/spec.json --emit-sections --out "$out/intent-scale.json"
+```
+
+앞 네 보고서의 `summary`는 문구 회수·미노출을 센다. `audit`에서 실제 전달 구간의 출처와 범위, 약한 단서와 정정을 따로 본다. 점수가 의심되면 같은 질문과 글자 한도로 원문과 응답을 직접 대조하고, 저장한 관측 행을 `--observed`로 다시 채점해 추출과 판정 중 어디서 달라졌는지 좁힌다. [평가기 감사](benchmarks/POST19_EVALUATOR_AUDIT.md)와 [같은 HTML의 세 방식 비교](benchmarks/POST19_CRAWL4AI.md)를 참고한다.
+
+`eval_intent_scale.py`는 먼저 `execution.complete`가 참이고 `invariants`에 위반이 없는지 확인한다. 재집계가 어긋나면 `execution.errors`와 해당 사례의 관측 URL·구간을 대조한다. `overall`의 문서 회수율로 인용 정확도를 판단하지 않는다. `evidence`에서 실제 노출된 구간과 미확인 발췌를, `archive_integrity`에서 보관본 연결 상태를 확인한다. 재현할 때는 `spec_sha256`, `source_bundle_sha256`, `evaluator_sha256`을 맞추고 필요하면 `--genre`와 `--stratum`으로 범위를 좁힌다.
 
 ### 범용 탐구의 읽기 복구
 
@@ -57,7 +75,8 @@ MCP·REST의 `research_web`는 기본적으로 `max_pages`만큼만 시도한다
 
 - 수집 원문·추출 결과·manifest·품질 검토·수정 근거를 보존한다. GitHub에는 전체 자료가 없으므로 clone이나 push를 자료 백업으로 취급하지 않는다.
 - `data/research-expansion/raw/`와 manifest가 참조하는 이전 replay의 page/text를 함께 보존한다. 오래된 폴더라는 이유로 통째 삭제하지 않는다.
-- 정적 HTML의 현재 공개 범위 판정 기준은 `quality.html_visibility_revision=static-html-v6`이다. `read_archive`가 `legacy_html_visibility_unverified`를 반환하면 과거 추출본은 검토용으로만 열고 원본과 대조한다. `expected_content_sha256`은 필드·쪽·장 선택과 관계없이 저장된 전체 Markdown의 UTF-8 해시다.
+- 정적 HTML의 현재 공개 범위 판정 기준은 `quality.html_visibility_revision=static-html-v7`이다. 이전 추출본은 확인 가능한 보관 원본에서 다시 읽는다. 원본이 없거나 해시가 다르거나 즉시 이동이 필요한 경우 자동 인용을 보류한다. 이때 캐시가 유효하면 재검사만을 위해 외부 요청을 추가하지 않는다. 캐시가 만료되거나 `ttl_hours=0`으로 새로 읽을 때 현행 정책이 적용된다.
+- `read_archive`가 `legacy_html_visibility_unverified`를 반환하면 과거 추출본은 검토용으로만 열고 원본과 대조한다. `expected_content_sha256`은 필드·쪽·장 선택과 관계없이 저장된 전체 Markdown의 UTF-8 해시다.
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.
 - 정리는 참조·실제 경로·사용 여부를 확인한 재생성 가능 항목에 한정하고, 계획과 실제 삭제를 구별한다.

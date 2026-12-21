@@ -1,5 +1,6 @@
 """Synthetic HTML and archive-only projection tests."""
 
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 
@@ -64,7 +65,13 @@ async def test_fields_archive_and_mcp(tmp_path):
         assert service.fetcher.calls == 1
         page = service.archive.get_stored(URL, 10**12)
         page["markdown"] += " changed"
-        service.archive.save_capture(page, fetched_at=1234567890)
+        stamp = datetime.fromisoformat(page["fetched_at"])
+        earlier, later = stamp - timedelta(seconds=1), stamp + timedelta(seconds=1)
+        service.archive.save_capture(page | {"fetched_at": earlier.isoformat()}, fetched_at=earlier.timestamp())
+        assert service.read_archive(**hint)["markdown"] == text
+        service.archive.save_capture(page | {"fetched_at": later.isoformat()}, fetched_at=later.timestamp(),
+                                     require_current=True)
+        assert service.read_archive(URL)["markdown"] == page["markdown"]
         with pytest.raises(ValueError, match="content_sha256"):
             service.read_archive(**hint)
     await service.aclose()

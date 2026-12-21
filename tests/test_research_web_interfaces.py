@@ -219,7 +219,10 @@ async def test_rest_and_mcp_forward_all_research_arguments_and_keep_legacy_tools
             result = await client.call_tool("research_web", args)
             assert result.data["query"] == FULL_ARGS["query"]
         assert calls == [args] * 2
-        assert set(server.WebInput.model_fields) == {"query", "limit", "domains", "category"}
+        assert set(server.WebInput.model_fields) == {"query", "limit", "domains", "category", "language"}
+        assert server.WebInput.model_fields["language"].default is None
+        assert tools["search_web"].inputSchema["required"] == ["query"]
+        assert set(tools["search_web"].inputSchema["properties"]) == set(server.WebInput.model_fields)
         assert server.WebInput.model_fields["limit"].default == 10
         assert _OPERATIONS["research_web"] == ("/api/web/research", "ResearchWebInput", 180)
         source_hint = get_type_hints(CrawlerService.research_web)["sources"]

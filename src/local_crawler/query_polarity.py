@@ -44,6 +44,10 @@ _KO_ABSENCE = re.compile(
 )
 _KO_PIVOT = re.compile(r"(?:이|가)\s*(?:아니라|아닌)|(?:과|와)\s*(?:달리|구별|구분)|말고")
 _KO_TOPIC = re.compile(r"(?<!\w)[가-힣a-z0-9_][가-힣a-z0-9_ ]{0,79}?(?:은|는)\s+")
+_KO_WORK_TOPIC = re.compile(
+    r"\s*([〈《「『])([^〈〉《》「」『』\n]{1,80})([〉》」』])(의|은|는|에서는|에서)\s+"
+)
+_KO_WORK_PAIR = {"〈": "〉", "《": "》", "「": "」", "『": "』"}
 _DOC_NOUN = r"(?:안내|글|문서|자료|설명|장|절|수업|페이지|보고서)"
 _KO_DOC_SUBJECT = re.compile(rf"^(?:이|본|해당|이번)?\s*{_DOC_NOUN}(?:은|는)\s*$")
 _KO_LOCATION = re.compile(
@@ -106,7 +110,7 @@ def _trim(text: str, start: int, end: int) -> tuple[int, int]:
     return start, end
 
 
-def _ko_object(text: str, end: int, *, sense: bool) -> tuple[int, int]:
+def _ko_object(text: str, end: int, *, sense: bool, after: str = "") -> tuple[int, int]:
     start = 0
     # A second comparison must not swallow the affirmative side of the first.
     for previous in _KO_PIVOT.finditer(text, 0, end):
@@ -118,6 +122,14 @@ def _ko_object(text: str, end: int, *, sense: bool) -> tuple[int, int]:
         if tail and (sense or _KO_DOC_SUBJECT.search(topic.group())
                      or re.search(r"[을를은는이가도]$", tail)):
             start += topic.end()
+    if sense and (work_topic := _KO_WORK_TOPIC.match(text, start, end)):
+        tail = text[work_topic.end():end].strip()
+        # Keep the title denied if brackets mismatch or if the exact noun repeats
+        # after the contrast across the same clause or following clauses in the paragraph.
+        trailing = text[end:] + after
+        if (tail and _KO_WORK_PAIR.get(work_topic[1]) == work_topic[3]
+                and tail not in trailing):
+            start = work_topic.end()
     location = _KO_LOCATION.search(text, start, end)
     if location:
         end = location.start()
@@ -162,6 +174,10 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
             continue
         text = _INLINE_CODE.sub(lambda match: " " * len(match.group()), original)
         local: set[tuple[int, int, str]] = set()
+        clause_end = offset + len(original)
+        para_break = normalized_text.find("\n\n", clause_end, min(len(normalized_text), clause_end + 400))
+        after_end = para_break if para_break != -1 else min(len(normalized_text), clause_end + 400)
+        after = normalized_text[clause_end:after_end]
         for pattern, kind in (
             (_KO_NON_COVERAGE, "non_coverage"),
             (_KO_MEANING, "sense_negation"),
@@ -169,20 +185,20 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
         ):
             for match in pattern.finditer(text):
                 if len(text) - match.end() <= 50:
-                    left, right = _ko_object(text, match.start(), sense=kind == "sense_negation")
+                    left, right = _ko_object(text, match.start(), sense=kind == "sense_negation", after=after)
                     if left < right:
                         local.add((left, right, kind))
         if match := KO_NOT_PUBLISHED.fullmatch(text):
             local.add((*match.span("ko"), "non_coverage"))
         for match in _KO_ABSENCE.finditer(text):
             if len(text) - match.end() <= 50:
-                left, right = _ko_object(text, match.end("noun"), sense=False)
+                left, right = _ko_object(text, match.end("noun"), sense=False, after=after)
                 if left < right:
                     local.add((left, right, "non_coverage"))
         for match in _KO_PIVOT.finditer(text):
             if match.group() == "말고" and text[:match.start()].rstrip().endswith("지"):
                 continue
-            left, right = _ko_object(text, match.start(), sense=True)
+            left, right = _ko_object(text, match.start(), sense=True, after=after)
             if left < right:
                 local.add((left, right, "sense_negation"))
         for pattern, kind, maximum in (
