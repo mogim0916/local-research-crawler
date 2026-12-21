@@ -549,6 +549,32 @@ def multiple_roles(query: str) -> bool:
     return len({_ROLE_NAMES.get(role, role) for role in labels}) > 1
 
 
+def author_lookup(query):
+    """An open author question can use a literary attribution as a lead."""
+    work = _CREDIT_TITLE.match(query)
+    if not work or not QUOTE.search(query):
+        return False
+    tail = query[work.end():].strip().removeprefix("의 ")
+    authors = {"저자", "작가", "글쓴이", "지은이"}
+    if not (role := _OPEN_ROLE.search(tail)) or role[1] not in authors:
+        return False
+    # Allow synonymous labels, not a different edition, medium or role.
+    prefix = re.sub(r"(?:나| 또는)$", "", tail[:role.start()].strip())
+    return (not prefix or prefix in authors) and set(_CREDIT_REFERENCE.findall(tail)) <= authors
+
+
+def literary_attribution(sentence):
+    """Read an initial possessive only when a genre identifies the relation."""
+    mark = _TITLE.search(sentence)
+    if (not mark or len(_WORK_MARK.findall(sentence)) != 2 or not _ENDING.search(sentence)
+            or _CAUTION.search(sentence) or _DISPUTED.search(sentence)):
+        return False
+    prefix = re.sub(r"[장중단]편소설 $", "소설 ", sentence[:mark.start()])
+    writer = _prefix(prefix)
+    return bool(writer and writer.role != "그림" and not _CREDIT_REFERENCE.fullmatch(writer.name)
+                and writer.kind in {"소설", "소설집", "시집", "수필집", "저서"})
+
+
 def _open_role_evidence(query: str, body: str) -> WorkEvidence:
     """Keep an unknown answer. Withhold only fully parsed, other-role credits."""
     if (len(body) > 64_000 or len(query) > 240 or not QUOTE.search(query)

@@ -25,7 +25,8 @@ from ._korean_claim import (
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
-    _CREDIT_REFERENCE, _CREDIT_TITLE, _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
+    _CREDIT_REFERENCE, _CREDIT_TITLE, _OPEN_ROLE, creator_relation, credit_occurrence, literary_attribution,
+    missing_credit, multiple_roles,
 )
 from ._korean_work_facts import REVISION_LEAD
 from .query_language import _QUOTE_PARTICLES
@@ -56,6 +57,7 @@ class _Sentence(NamedTuple):
 
 
 _MARKUP = re.compile(r"[|\x00\[\]<>\x60]|^ {0,3}(?:~{3}|===|---)|^(?: {4}|\t)", re.M)
+_NUMERIC_TILDE = re.compile(r"(?<=\d)[ \t]*\\?~[ \t]*(?=\d)")
 _STRUCTURED = re.compile(r"\x00|(?<!\\)</?[a-zA-Z!][^\n>]{0,256}>|^(?: {4}|\t| {0,3}>)", re.M)
 _ESCAPED_LEAD = re.compile(r"^(?:\\[\\*_])*\\(?:>(?= )|<[가-힣][가-힣0-9 ]{0,100}\\?>)")
 _JOINT = re.compile(r"(?<!\w)([가-힣]{2,16})(?:[과와] | 및 )([가-힣]{2,16})[은는이가도만을를](?!\w)")
@@ -1401,17 +1403,27 @@ class _Scan:
         return self.matches
 
 
-def visible_work_passage(body, prose, target, expired):
+def visible_work_passage(body, prose, target, expired, *, author=False):
     """Keep a sole visible attribution separate from a hidden namesake."""
     try:
         match = None
         for row in _prose_rows(prose, expired=expired):
+            if (author and match and not _WORK_MARK.search(row.text) and _CREDIT_REFERENCE.search(row.text)
+                    and not body[match.end:row.start].strip()):
+                return None  # A following credit may qualify the same work.
             if row.protected or not any(_WORK_DELIMITERS.get(mark[1]) == mark[3] and mark[2].replace(" ", "") == target
                                         for mark in _CREDIT_TITLE.finditer(row.text)):
                 continue
+            if author and not literary_attribution(row.text):
+                if _CREDIT_REFERENCE.search(row.text):
+                    return None
+                continue
             if match or prose[row.start:row.end] != body[row.start:row.end]:
                 return None
-            match = Passage(row.start, row.end, unbound=bool(row.update), ranked=True, scoped=True)
+            if author and (row.update or _EARLIER.search(row.text) or STATEMENTS.search(row.text)
+                           or not _NUMERIC_TILDE.search(row.text)):
+                return None
+            match = Passage(row.start, row.end, unbound=author or bool(row.update), ranked=True, scoped=True)
         return None if expired and expired() else match
     except _Expired:
         return None
@@ -1606,7 +1618,7 @@ def korean_passage(plan, body, alignment=None, *, maximum=1200, expired=None):
         return None
     cache = plan._passage_cache
     scan = cache.get(body) or _Scan()
-    if (alignment is not None and "<" in body and _WORK_MARK.search(query)
+    if (alignment is not None and ("<" in body or "~" in body) and _WORK_MARK.search(query)
             and (visible := plan._work_window(body, expired))):
         return visible
     try:

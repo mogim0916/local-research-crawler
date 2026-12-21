@@ -20,12 +20,14 @@ from urllib.parse import unquote, urlsplit
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
 from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
-from ._korean_passages import _ASSERTION, _DENIAL_REQUEST, _protected_ranges, korean_passage, visible_work_passage
+from ._korean_passages import (
+    _ASSERTION, _DENIAL_REQUEST, _NUMERIC_TILDE, _protected_ranges, korean_passage, visible_work_passage,
+)
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
-from ._korean_work_credit import WorkEvidence, marked_credits, protected_work_title, work_evidence
+from ._korean_work_credit import WorkEvidence, author_lookup, marked_credits, protected_work_title, work_evidence
 from ._korean_year_table import TableEvidence, year_table_evidence
 from ._korean_table_grounding import COMPARE_RECORD, may_select_record
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
@@ -2548,7 +2550,7 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
     return "".join(out)
 
 
-def _work_prose(body):
+def _work_prose(body, *, numeric_range=False):
     """Keep intact top-level prose blocks at their original source offsets."""
     if len(body) > 64_000 or (not _MARKUP.search(_HEADING_LINE_RE.sub("", body))
                               and not any(_protected_ranges(body, None, nested_titles=True))):
@@ -2583,7 +2585,10 @@ def _work_prose(body):
         if token.type == "heading_open":
             if not token.markup.startswith("#") or _MARKUP.search(block.lstrip(" #")):
                 continue
-        elif _MARKUP.search(block) or any(_protected_ranges(block, None, nested_titles=True)):
+        # A single numeric range is prose even when the extractor escaped
+        # its tilde. Check every other delimiter and keep the original bytes.
+        elif (_MARKUP.search(_NUMERIC_TILDE.sub(" ", block, count=1) if numeric_range and "~" in block else block)
+              or any(_protected_ranges(block, None, nested_titles=True))):
             continue
         hidden.append((cursor, starts[left]))
         cursor = starts[right]
@@ -2601,10 +2606,22 @@ def _work_reading(query, body, *, headings=(), markdown=True, plan=None, expired
     if prose is None:
         return WorkEvidence(bound=False)
     evidence = WorkEvidence() if checking else work_evidence(query, prose, headings=headings)
-    if prose is not body and (scope := protected_work_title(
-            _ASSERTION.sub(r"\1", unicodedata.normalize("NFC", query)), body, prose, checking)):
+    if prose is body:
+        return evidence
+    question = unicodedata.normalize("NFC", query)
+    if scope := protected_work_title(_ASSERTION.sub(r"\1", question), body, prose, checking):
         target, omitted = scope
         if omitted and not checking and not evidence.bound:
+            # Repeated mentions in links and quotes can coexist with one
+            # visible possessive credit. Only the latter may be a weak lead.
+            if (evidence == WorkEvidence() and _NUMERIC_TILDE.search(body) and author_lookup(" ".join(question.split()))
+                    and (expanded := _work_prose(body, numeric_range=True))
+                    and (lead := visible_work_passage(body, expanded, target, expired, author=True))):
+                if plan is not None:
+                    plan._work_windows[body] = lead
+                elif (lead.start, lead.end) != (0, len(body)):
+                    return WorkEvidence(bound=False)  # Never fall back to a larger, mixed section.
+                return WorkEvidence(bound=True)
             return WorkEvidence(bound=False)
         # A hidden block may name a different work or no work at all.
         if plan is not None and "<" in body and not evidence.conflict:
@@ -3341,6 +3358,8 @@ def evaluate_document_alignment(page, plan, *, expired=None):
     focus = (korean_passage(plan, indexed_body, expired=expired)
              if check_quote and (previewable or check_correction or check_limit) and not tables
              and not table.row_key and not table.unresolved and not credit.bound else None)
+    if credit.bound and "~" in indexed_body and _NUMERIC_TILDE.search(indexed_body):
+        focus = plan._work_windows.get(indexed_body)
     if focus and (check_correction and focus.local_match != "quantity_correction"
                   or check_limit and focus.local_match != "record_limit"):
         focus = None
