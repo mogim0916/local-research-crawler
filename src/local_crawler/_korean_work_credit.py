@@ -624,10 +624,17 @@ def protected_work_title(query, source, body, checking):
             return sum(compact.count(a + target + b) for a, b in _WORK_DELIMITERS.items())
 
         source_mentions = mentions(source)
-        # A request to check or refute can quote a field or an entire
-        # assertion. An unrelated HTML table does not turn it into a work.
-        if checking and not source_mentions and not (_CREDIT_REFERENCE.search(query) or _requested(query)):
-            return None
+        # A field or an assertion in a table need not be a work title.
+        # Allow that reading only when the visible tables account for all
+        # excluded non-whitespace. A hidden neighbour can also match the claim.
+        if checking and html and not source_mentions and not (_CREDIT_REFERENCE.search(query) or _requested(query)):
+            from .query_intent import _mask_ranges, _parsed_tables
+
+            tables = _parsed_tables(source)
+            if tables and all(t.rows and not t.withheld and not t.quoted for t in tables):
+                spans = sorted(t.span for t in tables)
+                if _mask_ranges(source, spans).split() == _mask_ranges(body, spans).split():
+                    return None
         omitted = source_mentions > mentions(body)
         if html or omitted:
             return target, omitted

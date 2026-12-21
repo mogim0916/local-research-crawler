@@ -29,6 +29,25 @@ def test_checking_a_quoted_statistic_does_not_require_a_visible_work_title(query
     table = "<table><tr><th>항목</th><th>수강 인원</th></tr><tr><td>수채화</td><td>23명</td></tr></table>"
     assert protected_work_title(query, table, _work_prose(table), checking=True) is None
     assert protected_work_title(REFUTE, table, _work_prose(table), checking=True) is not None
+    hidden = table.replace("<td>", "<td hidden>", 1)
+    assert protected_work_title(query, hidden, _work_prose(hidden), checking=True) is not None
+
+
+@pytest.mark.parametrize("tail", ["사실인지 확인해 줘.", "이 주장을 반박하는 근거를 찾아줘."])
+@pytest.mark.parametrize("where", ["alone", "before", "after", "around"])
+def test_hidden_claim_is_not_an_answer_even_next_to_a_visible_table(tail, where):
+    claim = "2017년 산내 자료실의 시집 구입량은 269권입니다."
+    query = f"‘{claim}’ {tail}"
+    table = "<table><tr><th>항목</th><th>권수</th></tr><tr><td>도감</td><td>23권</td></tr></table>"
+    hidden = f"<main hidden>\n\n{claim}\n\n</main>"
+    body = {"alone": hidden, "before": hidden + "\n\n" + table, "after": table + "\n\n" + hidden,
+            "around": hidden.replace("</main>", table + "\n\n</main>")}[where]
+    page = {"url": url("statistics"), "markdown": body}
+    plan = build_query_plan(query)
+    alignment = evaluate_document_alignment(page, plan)
+    assert not alignment["eligible"]
+    assert not pick(query, body)
+    assert build_unverified_excerpt(page, alignment, plan) is None
 
 
 @pytest.mark.parametrize("template", [
