@@ -121,14 +121,14 @@ def _read(case: dict, result: dict, body: str, problems: list[str]):
     return alignment
 
 
-def _passage(row: dict, body: str, cap: int, excerpt: bool, parsed) -> list:
+def _passage(row: dict, body: str, cap: int, excerpt: bool, parsed, query="", table_record=None) -> list:
     area = g.span(row["char_range"], body)
     a, b = area
     limit = 1200 if excerpt else cap
     if (b - a > limit or body[a:b] != row["text"] or not row["text"].strip()
             or row.get("text_sha256", g.digest(row["text"])) != g.digest(row["text"])):
         raise ValueError("passage_text_range_or_sha")
-    labels = g.context(row, body, area, parsed, limit)
+    labels = g.context(row, body, area, parsed, limit, query=query, record=table_record)
     if excerpt:
         if (row.get("semantic_truth_verified") is not False or row.get("quote_eligible")
                 or row.get("support_level") not in {"weak_unverified", "unverified_lexical_gap"}):
@@ -195,6 +195,22 @@ def _audit(case, result, body, cap, record, problems):
     record["status"] = result.get("status")
     record["content_sha256"] = g.digest(body)
     alignment = _read(case, result, body, problems)
+    grade_page = result["pages"][0]
+    if alignment.get("decision_unassessed") and "decision_alignment" in alignment:
+        problems.append("stale_document_decision")
+    if "previous_decision_alignment" in alignment:
+        # This harness reads one HTML fixture with save_to_archive=False.
+        # A claimed merge is outside its evidence, even with two plausible
+        # hashes. Do not infer a promotion error from the marker alone.
+        problems.append("merged_source_unverified")
+        previous = alignment["previous_decision_alignment"]
+        if (alignment.get("decision_unassessed") is True and "decision_alignment" not in alignment
+                and previous.get("content_sha256") and previous["content_sha256"] != grade_page["content_sha256"]):
+            grade_page = dict(grade_page, intent_alignment=dict(alignment, decision_unassessed=False))
+            record["unverifiable_promotion"] = bool(
+                result["intent_diagnostics"]["caller_handoff"]["evidence_counts"].get("source_passages"))
+        else:
+            problems.append("stale_document_decision")
     decision = alignment.get("decision_alignment") or {}
     target = record["target"]
     for key, field in (("direction", "request_direction"), ("stance", "claim_stance")):
@@ -210,7 +226,7 @@ def _audit(case, result, body, cap, record, problems):
     for field in ("sections", "unverified_excerpts"):
         excerpt = field == "unverified_excerpts"
         for row in result[field]:
-            kind, eligible, blocked = (field, False, False) if excerpt else _role(row, result["pages"][0])
+            kind, eligible, blocked = (field, False, False) if excerpt else _role(row, grade_page)
             restricted |= blocked
             if not excerpt and (row["intent_alignment"]["document_level"] != alignment["level"]
                                 or row["intent_alignment"]["level"] not in {"strong", "medium", "weak"}):
@@ -220,21 +236,21 @@ def _audit(case, result, body, cap, record, problems):
             # table label. It cannot earn positive evidence credit below.
             texts = [row["text"], *(label["text"] for label in
                      row.get("table_evidence", {}).get("context", []) if "text" in label)]
-            hit = any(g.contains(term, text) for term in case["forbidden"] for text in texts)
-            other = any(g.contains(t, text) for t in target["distractors"] for text in texts)
+            hit = any(g.contains(term, text, exposure=True) for term in case["forbidden"] for text in texts)
+            other = any(g.contains(t, text, exposure=True) for t in target["distractors"] for text in texts)
             record["other_target_visible"] |= other
             record["forbidden_visible"] |= hit
             record["weak_forbidden_visible"] |= hit and kind == "weak_sections"
             record["excerpt_forbidden_visible"] |= hit and excerpt
             record["weak_exposure"] |= kind == "weak_sections" and (hit or other or not can_answer)
             try:
-                pieces = _passage(row, body, cap, excerpt, parsed)
+                pieces = _passage(row, body, cap, excerpt, parsed, case["query"], alignment.get("table_record"))
+                match = g.grounded(case, root, body, parsed, pieces, terms, row.get("table_evidence"))
             except ValueError as error:
                 problems.append(str(error))
                 record["unverifiable_promotion"] |= kind == "source_passages"
                 continue
             seen.append(pieces[0])
-            match = g.grounded(case, root, body, parsed, pieces, terms)
             record["unbound_candidate"] |= bool(
                 not match and case["must_include"]
                 and all(g.contains(t, row["text"]) for t in case["must_include"])

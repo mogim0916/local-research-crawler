@@ -6,7 +6,9 @@ credentials, payload text, free-form responses or exception messages.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
+from hashlib import sha256
 import json
 
 if __package__:
@@ -105,6 +107,55 @@ def _target(item, index, stage, sources):
     return target
 
 
+def _expected_epub_merge(service, page, source):
+    """Freeze the prior and incoming chapter windows before either can be replaced."""
+    from local_crawler.documents import indexed_blocks
+
+    prior = service.archive.get_stored(page["url"], 10**12)
+    total = page["chapter_count"]
+
+    def blocks(version):
+        if version["engine"] != "epub" or version["chapter_count"] != total:
+            raise ValueError("unrelated edition")
+        text, index = version["markdown"], version["chapter_index"]
+        parts = {k: text[slice(*span)] for k, span in index.items()}
+        if indexed_blocks(parts, total, kind="Chapter") != (text, index):
+            raise ValueError("inconsistent chapter index")
+        return parts
+
+    if (not prior or prior["url"] != page["url"] or not source.raw_sha256
+            or prior["original"]["sha256"] != source.raw_sha256
+            or sha256(prior["markdown"].encode()).hexdigest() != prior["extraction_revision_sha256"]):
+        return None
+    merged, _ = indexed_blocks(blocks(prior) | blocks(page), total, kind="Chapter")
+    return sha256(merged.encode()).hexdigest()
+
+
+def _reopen_merge(service, url, source, expected):
+    """Authorize the independently predicted extraction, never a section's own text."""
+    page = service.archive.get_stored(url, 10**12)
+    if (not page or page["url"] != url or page["engine"] != "epub"
+            or page["devdocs"]["raw_sha256"] != source.raw_sha256
+            or page["original"]["sha256"] != source.raw_sha256
+            or sha256(service.originals.read(page["original"])).hexdigest() != source.raw_sha256
+            or page["devdocs"]["content_sha256"] != expected
+            or page["extraction_revision_sha256"] != expected
+            or sha256(page["markdown"].encode()).hexdigest() != expected):
+        return None
+    reopened = service.read_archive(url=url, expected_content_sha256=expected, max_chars=100)
+    if (reopened["url"] == url and reopened["content_sha256"] == expected
+            and reopened["markdown"] == page["markdown"][:100]):
+        return inputs.Source(page["markdown"], expected, source.raw_sha256)
+    return None
+
+
+def verified_revision(revision, previous_digest, current_digest, raw):
+    return bool(revision and revision.get("verified") is True and raw and previous_digest
+                and revision.get("raw_sha256") == raw
+                and revision.get("document_sha256") == previous_digest != current_digest
+                and revision.get("passage_sha256") == current_digest)
+
+
 class DecisionObserver:
     def __init__(self):
         self.stages = []
@@ -115,6 +166,7 @@ class DecisionObserver:
         self.sources = {}
         self.inputs = {}
         self.omitted_passages = []
+        self.revisions = {}
         self.attempts = 0
         self.on_usage = None
 
@@ -132,7 +184,7 @@ class DecisionObserver:
         self.planned[stage] = {name: None if i is None else targets[i]
                                for name, i in expected.questions().items()}
 
-    def attach(self, reranker):
+    def attach(self, reranker, *, service=None):
         from local_crawler import decision_rerank as dr
 
         candidates = reranker.score_candidates
@@ -140,6 +192,7 @@ class DecisionObserver:
         sections = reranker.rerank_sections
         get_client = reranker._get_client
         call = reranker._call_decisions
+        expected_merges = {}
 
         async def before_candidates(rows, plan, **kw):
             self._plan(STAGES[0], rows[:dr.MAX_CANDIDATES], plan)
@@ -147,10 +200,40 @@ class DecisionObserver:
 
         async def before_documents(pages, alignments, plan, **kw):
             eligible, self.sources = inputs.documents(pages, alignments)
+            # Ordinary Markdown, HTML and JSON fixtures cannot merge. PDF
+            # extractions are held before this stage. Only indexed EPUB reads
+            # may legitimately expand from the same archived bytes.
+            for page in pages:
+                if service and page.get("engine") == "epub" and page.get("chapter_index"):
+                    url = page["url"]
+                    try:
+                        expected_merges[url] = await asyncio.to_thread(
+                            _expected_epub_merge, service, page, self.sources[url])
+                    except Exception:
+                        expected_merges[url] = None
             self._plan(STAGES[1], eligible, plan)
             return await documents(pages, alignments, plan, **kw)
 
         async def before_sections(rows, plan, **kw):
+            for row in rows[:dr.MAX_SECTIONS]:
+                url, current = row["url"], row["content_sha256"]
+                source = self.sources.get(url)
+                if not source or current == source.content_sha256 or url in self.revisions:
+                    continue
+                verified = None
+                if current and expected_merges.get(url) == current:
+                    try:
+                        verified = await asyncio.to_thread(_reopen_merge, service, url, source, current)
+                    except Exception:
+                        pass  # The new version remains unverified.
+                self.revisions[url] = {
+                    "document_sha256": source.content_sha256, "passage_sha256": current,
+                    "raw_sha256": source.raw_sha256, "verified": verified is not None,
+                }
+                if verified:
+                    self.sources[url] = verified
+                else:
+                    self.problems.append("merged_source_unverified")
             self._plan(STAGES[2], rows[:dr.MAX_SECTIONS], plan)
             self.sources.clear()
             return await sections(rows, plan, **kw)
@@ -210,6 +293,8 @@ class DecisionObserver:
         if self.sent is not None:
             actual = inputs.wire_data(self.sent)
             input_issues = expected.check(actual) if expected else ["unplanned_decision_input"]
+            if expected and not expected.matches_questions(self.sent["questions"]):
+                input_issues.append("wrong_decision_questions")
             if (actual != data or self.sent["questions"] != questions
                     or self.sent.get("model") != self.trace.model):
                 input_issues.append("request_changed")
@@ -356,6 +441,7 @@ class DecisionObserver:
         return {
             "mode": mode, "problems": list(dict.fromkeys(problems)), "stages": self.stages,
             "stage_status": stage_status, "planned_questions": self.planned,
+            "revisions": self.revisions,
             "passages_omitted_by_byte_limit": self.omitted_passages,
             "expected_stages": expected, "answer_issues": answer_issues, "usage_issues": usage_issues,
             "estimated_cost_incomplete": bool(usage_issues), "known_estimated_cost_usd": known_cost,
@@ -385,9 +471,21 @@ def check_projections(documents, usage):
     clipped = {(p["url"], p["content_sha256"], tuple(p["char_range"]))
                for p in usage.get("passages_omitted_by_byte_limit", [])}
     for doc in documents:
-        asked = by_url[doc["normalized_url"]]
+        url = doc["normalized_url"]
+        asked = by_url[url]
         doc["model_questions"] = {q["name"]: q["state"] for q in asked}
-        if any(q.get("content_sha256", doc["content_sha256"]) != doc["content_sha256"]
+        current = doc.get("returned_content_sha256", doc["content_sha256"])
+        previous = doc.get("previous_decision", {})
+        revision = usage.get("revisions", {}).get(url)
+        original = revision["document_sha256"] if revision else previous.get("content_sha256", current)
+        if previous or revision:
+            if (not verified_revision(revision, original, current, doc["raw_sha256"])
+                    and "merged_source_unverified" not in problems):
+                problems.append("merged_source_unverified")
+            if ("decision" in doc or previous and (doc.get("decision_unassessed") is not True
+                    or original == current or previous.get("content_sha256") != original)):
+                problems.append("stale_document_decision")
+        if any(("content_sha256" in q and q["content_sha256"] != (current if "char_range" in q else original))
                or q.get("raw_sha256", doc["raw_sha256"]) != doc["raw_sha256"] for q in asked):
             problems.append("wrong_decision_version")
         valid = {q["name"].rsplit("_", 1)[0]: q for q in asked if q["state"] == "received"}
@@ -401,7 +499,7 @@ def check_projections(documents, usage):
                 problems.append("changed_candidate_score")
         elif "candidate_score" in doc:
             problems.append("unexpected_candidate_score")
-        decision = doc.get("decision", {})
+        decision = previous or doc.get("decision", {})
         choice, score = valid.get("doc_choice"), valid.get("doc_score")
         if choice and score:
             if not {"choice", "score"} <= decision.keys():
@@ -434,7 +532,7 @@ def check_projections(documents, usage):
                     problems.append("changed_section_probability")
             elif probability is not None:
                 problems.append("unexpected_section_probability")
-            elif not q and (doc["normalized_url"], doc["content_sha256"], tuple(row["char_range"])) not in clipped:
+            elif not q and (url, current, tuple(row["char_range"])) not in clipped:
                 problems.append("unplanned_section")
         if doc["normalized"]["unverified_excerpt"] and any(
             q.get("veto") or q.get("value") == 0 for q in passages.values()

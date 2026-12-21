@@ -318,12 +318,21 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                    for r in sec[key] if _range(r.get("char_range"), len(body))
                ],
                "section_levels": [r.get("intent_alignment", {}).get("level") for r in sec[key]]}
-        if "decision_alignment" in alignment:
-            decision = alignment["decision_alignment"]
-            doc["decision"] = {k: decision[k] for k in (
-                "choice", "score", "request_direction", "claim_stance", "choice_confidence",
-                "score_confidence", "request_direction_confidence", "claim_stance_confidence",
-            ) if k in decision}
+        if pg.get("content_sha256") and pg["content_sha256"] != digest:
+            # Do not replace the captured fixture, its labels or its archive
+            # checks with an unverified post-save body.
+            doc["returned_content_sha256"] = pg["content_sha256"]
+        if alignment.get("decision_unassessed"):
+            doc["decision_unassessed"] = True
+        for field, name in (("decision_alignment", "decision"),
+                            ("previous_decision_alignment", "previous_decision")):
+            if field in alignment:
+                decision = alignment[field]
+                doc[name] = {k: decision[k] for k in (
+                    "choice", "score", "request_direction", "claim_stance", "choice_confidence",
+                    "score_confidence", "request_direction_confidence", "claim_stance_confidence",
+                    "content_sha256",
+                ) if k in decision}
         for mode in ("normalized", "legacy_exact"):
             def present(rows):
                 return any(mode == "normalized" or r["url"] == candidate["url"] for r in rows)
@@ -356,6 +365,7 @@ def _handoff(result, handoff, documents, failures):
     grades = {"strong": "strong", "medium": "moderate", "weak": "weak_unverified",
               "mismatch": "mismatch"}
     expected = Counter()
+    displayed = Counter()
     observed = {d["normalized_url"]: d for d in documents}
     for document in documents:
         document["section_roles"] = []
@@ -365,7 +375,8 @@ def _handoff(result, handoff, documents, failures):
         if (a.get("support_level") != grades.get(a.get("level"))
                 or a.get("eligible") is not (a.get("level") in {"strong", "medium", "weak"})
                 or a.get("semantic_truth_verified") is not False
-                or a.get("decision_unassessed") and "decision_alignment" in a):
+                or a.get("decision_unassessed") and (
+                    "decision_alignment" in a or a.get("reason") == "decision_semantic_alignment")):
             failures.append("page_grade")
         if pg.get("evidence_kind") == "source_passages" and (
                 pg.get("full_text") is False or pg.get("content_kind") == "metadata_observation"):
@@ -376,8 +387,24 @@ def _handoff(result, handoff, documents, failures):
         local = row.get("intent_alignment", {})
         kind = row.get("evidence_kind")
         bound = observed.get(row["url"])
+        unverified_revision = False
+        if (bound and doc.get("decision_unassessed") is True and "decision_alignment" not in doc
+                and doc.get("reason") != "decision_semantic_alignment"):
+            prior = doc.get("previous_decision_alignment") or {}
+            if prior:
+                # Retire the previous verdict. Compare the visible handoff
+                # against local grades even if the revision cannot earn credit.
+                doc = dict(doc, decision_unassessed=False)
+                unverified_revision = not (
+                    pg.get("archive_saved") and "choice" in prior and "score" in prior
+                    and decisions.verified_revision(bound.get("revision"), prior.get("content_sha256"),
+                                                    pg["content_sha256"], pg["raw_sha256"]))
+                if unverified_revision:
+                    failures.append("merged_source_unverified")
+                if "decision_unassessed" not in handoff.get("reasons", []):
+                    failures.append("missing_revision_notice")
         held = kind == "source_passages" and _restricted(pg, doc, row, local)
-        if not bound or bound["problems"] or kind != pg.get("evidence_kind"):
+        if not bound or (bound["problems"] and not unverified_revision) or kind != pg.get("evidence_kind"):
             kind = "invalid_sections"
         elif kind not in {"structured_record", "metadata_observation"} and (
                 kind not in {"source_passages", "limited_text"} or held
@@ -386,6 +413,9 @@ def _handoff(result, handoff, documents, failures):
                 or local.get("document_level") not in {"medium", "strong"}
                 or not _eligible(row) or not _eligible(pg)):
             kind = "weak_sections"
+        displayed[kind] += 1
+        if unverified_revision:
+            kind = "invalid_sections"
         if bound is not None:
             bound["section_roles"].append(kind)
             bound["restricted_sections"] += int(held)
@@ -400,11 +430,12 @@ def _handoff(result, handoff, documents, failures):
                     failed_urls=len(result["failed_urls"]))
     counts = handoff["evidence_counts"]
     fields = (*_ROLES, "unverified_excerpts", "candidate_metadata", "unread_candidates", "failed_urls", "held_pages")
-    if any(type(counts.get(k)) is not int or counts[k] != expected[k] for k in fields):
+    if any(type(counts.get(k)) is not int or counts[k] != (displayed[k] if k in _ROLES else expected[k])
+           for k in fields):
         failures.append("handoff_counts")
     hint = handoff.get("action_hint", "").lower()
     if (not hint.strip() or "as proven" in hint or "as verified" in hint
-            or (expected["weak_sections"] or expected["unverified_excerpts"]) and "leads only" not in hint):
+            or (displayed["weak_sections"] or expected["unverified_excerpts"]) and "leads only" not in hint):
         failures.append("handoff_advice")
     source_labels = Counter(d["label"] for d in documents if "source_passages" in d["section_roles"])
     return {

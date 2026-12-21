@@ -19,6 +19,73 @@ _CLIPPABLE = {"candidates": ("title", "snippet"), "documents": ("title", "headin
 _MISMATCH = {"candidates": "wrong_candidate_preview", "documents": "wrong_document_preview",
              "passages": "wrong_passage_preview"}
 
+# Reviewed question contract, independent of the request builder. Changes to the
+# rubric need review even when every answer still has a valid name and type.
+_INSTRUCTIONS = {
+    "cand": ("Rate how directly the candidate with ref_id='{ref}' in input_json.candidates "
+             "matches the user's intended query sense and topic in input_json.query_intent."),
+    "req_dir": ("Use input_json.query_intent.query alone. Classify the requested answer. "
+                "A request to cite the answer can still be neutral. Distinguish a negative claim "
+                "from a negated request to refute."),
+    "doc_choice": ("Classify the document with ref_id='{ref}' in input_json.documents "
+                   "by its primary relevance and sense alignment with input_json.query_intent."),
+    "doc_score": ("Score the overall relevance and depth of evidence of the document with ref_id='{ref}' "
+                  "in input_json.documents for input_json.query_intent."),
+    "doc_stance": (
+        "Compare the claim in input_json.query_intent.query with the visible preview for "
+        "ref_id='{ref}' in input_json.documents. Preserve negation. Even if asked to refute X, "
+        "a correction denying X contradicts X. "
+        "Bind the answer to the same subject, work, edition, role, event, period, population, "
+        "metric, action and conditions. Never combine different table records. "
+        "Distinguish a missing scope from an incompatible answer within that scope. "
+        "Base confidence on visible evidence only. A truncated query or preview may omit exceptions."
+    ),
+    "sec": "Does the passage with ref_id='{ref}' in input_json.passages ",
+}
+_CHOICES = {
+    "req_dir": {
+        "support_claim": "Seeks evidence for a stated fact, value or rule, including a negative claim.",
+        "refute_or_correct": "Seeks to refute or correct a claim. A correction notice can also be a source name.",
+        "neutral_check_or_info": ("Asks who, where, when or how much, compares, searches a topic "
+                                  "or checks whether a claim is true."),
+    },
+    "doc_choice": {
+        "same_sense_relevant": ("Discusses the exact intended topic/entity in the right sense, "
+                                "including via synonyms, paraphrases, or another language."),
+        "off_sense_homonym": ("Uses overlapping words in a different domain, entity, or homonym sense "
+                              "(including partial concept overlap from the wrong topic)."),
+        "topical_denial_or_non_coverage": ("Explicitly states the page does not cover the topic, "
+                                           "only contrasts/dismisses it, or denies the target claim/coverage."),
+        "unrelated": "Unrelated to the user's query.",
+        "ambiguous_insufficient_context": ("Too brief, vague, or the query itself lacks sufficient "
+                                           "context to confirm the intended sense."),
+    },
+    "doc_stance": {
+        "supports": ("Directly confirms all conditions, including paraphrases, double negatives or equivalent "
+                     "values (1.5km = 1,500m, 90min = 1.5h, 장 = 매 for sheets)."),
+        "contradicts": ("Direct denial or incompatible answer for the same scope, including a different "
+                        "exact figure after unit conversion, opposite eligibility, closure or cancellation."),
+        "inconclusive": ("Missing or uncertain condition or unit, another year, population or activity only, "
+                         "a range or approximation that leaves the value open, or an unknown answer (미상, 미정)."),
+        "not_applicable": "Broad search or open lookup without a factual proposition to check.",
+    },
+}
+_LEVELS = {
+    "cand": (
+        ("0_off_sense_or_unrelated", "Off-sense homonym, wrong domain/entity, or unrelated."),
+        ("1_tangential_or_sparse", "Tangential mention, sparse/unclear lead, or partial overlap without clear fit."),
+        ("2_likely_relevant", "Likely relevant to the intended topic and sense."),
+        ("3_directly_relevant", "Directly and specifically addresses the user's intended topic and sense."),
+    ),
+    "doc_score": (
+        ("0_off_sense_or_unrelated", "Off-sense homonym, non-coverage denial, or unrelated."),
+        ("1_tangential_or_weak", "Brief peripheral mention or ambiguous without solid fit."),
+        ("2_relevant_moderate", "Substantively addresses the intended topic/sense "
+                                "(even if brief, paraphrased, or in another language)."),
+        ("3_directly_relevant_strong", "Directly and clearly answers the intended query in the right sense."),
+    ),
+}
+
 
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
@@ -78,13 +145,55 @@ class InputPlan:
     def questions(self):
         prefixes = ("doc_choice", "doc_score") if self.kind == "documents" else (_PREFIX[self.kind],)
         names = {}
-        if self.count and self.stance:
+        if self.count and self.kind == "documents" and self.stance:
             names["req_dir"] = None
             prefixes += ("doc_stance",)
         for index in range(self.count):
             for prefix in prefixes:
                 names[f"{prefix}_{index}"] = index
         return names
+
+    def _question(self, name, index):
+        """Derive the target from the original plan, never from a generated row."""
+        prefix = name if index is None else name.rsplit("_", 1)[0]
+        ref = None if index is None else f"{_PREFIX[self.kind]}_{chr(65 + index)}"
+        instructions = _INSTRUCTIONS[prefix].format(ref=ref)
+        if prefix == "doc_choice" and self.stance:
+            instructions += " A correction or useful negative answering a check counts as coverage."
+        if prefix == "sec":
+            instructions += (
+                "directly address the requested claim or question, including relevant corrections, "
+                "closures or explicit unknowns for open questions?" if self.stance else
+                "provide direct, relevant evidence for the user's query in the intended sense?"
+            )
+        fields = dict(name=name, instructions=instructions)
+        if prefix in _CHOICES:
+            choices = [dict(value=k, description=v) for k, v in sorted(_CHOICES[prefix].items())]
+            return dict(fields, type="choice", choices=choices)
+        if prefix in _LEVELS:
+            levels = [dict(label=k, description=v) for k, v in _LEVELS[prefix]]
+            return dict(fields, type="score", levels=levels)
+        return dict(fields, type="predicate")
+
+    def matches_questions(self, questions):
+        """Choice values are unordered. The position of each score level is significant."""
+        remaining = self.questions()
+        if not isinstance(questions, list) or len(questions) != len(remaining):
+            return False
+        try:
+            for question in questions:
+                name = question["name"]
+                expected = self._question(name, remaining.pop(name))
+                if "choices" in expected:
+                    options = question["choices"]
+                    if not isinstance(options, list) or len(options) != len(expected["choices"]):
+                        return False
+                    question = dict(question, choices=sorted(options, key=lambda item: item["value"]))
+                if question != expected:
+                    return False
+        except (KeyError, TypeError):
+            return False
+        return True
 
     def check(self, data):
         if not isinstance(data, dict) or set(data) != {"query_intent", self.kind}:
@@ -182,7 +291,7 @@ def prepare(kind, items, plan, sources):
     from local_crawler.query_intent import _marked_title_quote_terms, _refutation_or_check_query
 
     query = plan.raw_query
-    stance = kind == "documents" and bool(
+    stance = kind in {"documents", "passages"} and bool(
         _STANCE_QUERY_RE.search(unicodedata.normalize("NFC", query)) or _refutation_or_check_query(plan))
     intent = dict(query=query[:500], core_terms=(_marked_title_quote_terms(plan) or plan.core_terms)[:32],
                   context_terms=plan.context_terms[:8], must_include=plan.must_include[:6],

@@ -447,7 +447,7 @@ async def evaluate_case(
             }
             kwargs.update({opt: call_args[opt] for opt in audit.OPTIONS if opt in call_args})
             if observer is not None:
-                observer.attach(service.decision_reranker)
+                observer.attach(service.decision_reranker, service=service)
             result = await service.research_web(query_spec["query"], **kwargs)
 
             def score_open_archive():
@@ -456,7 +456,7 @@ async def evaluate_case(
                 return score_response(
                     query_spec, condition, call_args, result, captures, fetcher, archive_versions,
                     case_dir=folder if keep_case_dirs is not None else None, emit_sections=emit_sections,
-                    service=service,
+                    service=service, revisions=observer.revisions if observer else None,
                 )
 
             # Synchronous hint reads must not run down a different model
@@ -478,7 +478,7 @@ async def evaluate_case(
 
 
 def score_response(query_spec, condition, call_args, result, captures, fetcher, archive_versions,
-                   *, case_dir=None, emit_sections=False, service=None):
+                   *, case_dir=None, emit_sections=False, service=None, revisions=None):
     from local_crawler.network import normalize_url
 
     candidates = query_spec["candidates"]
@@ -492,6 +492,9 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
     )
     checks = archives.check_links(service, result, captures) if service is not None else {}
     archive = archives.inspect(service, result, captures, docs, checks)
+    for doc in docs:
+        if doc["normalized_url"] in (revisions or {}):
+            doc["revision"] = revisions[doc["normalized_url"]]
     errors["archive_truthfulness_errors"] += archive["additional_false_claims"] + archive["cursor_errors"]
     problems, evidence = audit.check_response(query_spec["query"], call_args, result, docs, fetcher.calls)
     if archive["cursor_errors"]:
@@ -1018,7 +1021,7 @@ async def run_evaluation(
                     json.dumps(case, allow_nan=False)
                     expected.update(outcome="received", problems=list(case["problems"]))
                     if not decisions_api and (case.get("decision_api") or any(
-                        "candidate_score" in doc or "decision" in doc
+                        "candidate_score" in doc or "decision" in doc or "previous_decision" in doc
                         or any(s["decision_probability"] is not None for s in doc["section_decisions"])
                         for doc in case["documents"]
                     )):

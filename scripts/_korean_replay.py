@@ -133,6 +133,9 @@ def _observe(receipt, data):
     for name, group in grouped.items():
         refused = any(a.get("type") == "refusal" for a in group)
         receipt["refusals"] += int(refused)
+        # A duplicate has no score, but a valid explicit veto in it survives.
+        if name in _SECTION_NAMES and any(_valid(name, a) and a["probability"] == 0 for a in group):
+            receipt.setdefault("vetoes", []).append(name)
         if len(group) != 1:
             status = "duplicate" if group else "missing"
         elif refused:
@@ -181,6 +184,7 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         self.plans = {}
         self.sources = {}
         self.input_issues = []
+        self.revision = None
         if case:
             self.query_sha = inputs.digest(case["query"])
             self.raw_sha = g.digest(case["html"])
@@ -202,6 +206,14 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
             return await documents(pages, alignments, plan, **kwargs)
 
         async def before_sections(rows, plan, **kwargs):
+            for row in rows[:MAX_SECTIONS]:
+                source = self.sources.get(row["url"])
+                if source and row["content_sha256"] != source.content_sha256:
+                    # No archive exists in this fixed HTML replay. Never
+                    # reconstruct the missing source from the proposed quote.
+                    self.revision = dict(document_sha256=source.content_sha256,
+                                         passage_sha256=row["content_sha256"], verified=False)
+                    self.input_issues.append("merged_source_unverified")
             self.plans[_SEC] = inputs.prepare("passages", rows[:MAX_SECTIONS], plan, self.sources)
             return await sections(rows, plan, **kwargs)
 
@@ -224,7 +236,8 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         if planned:
             receipt["input_issues"].extend(planned.check(actual))
             receipt["omitted_by_byte_limit"] = planned.omitted
-            if names != planned.questions().keys():
+            if not planned.matches_questions(questions):
+                receipt["invalid_questions"] = True
                 receipt["input_issues"].append("wrong_decision_questions")
             if receipt["model_sha256"] != self.model_sha:
                 receipt["input_issues"].append("wrong_decision_model")
@@ -414,7 +427,23 @@ def _usage(result, questions, row):
     return details
 
 
-def _reconcile(details, receipts, result):
+def _check_vetoes(receipt, result, problems):
+    """One URL per Korean case. Veto one passage and all fallback excerpts on that URL."""
+    names = set(receipt.get("vetoes", ()))
+    names.update(k for k, v in receipt["values"].items() if k in _SECTION_NAMES and v == 0)
+    if not names:
+        return
+    spans = {tuple(span) for k, span in receipt["ranges"].items() if k in names}
+    sections = result.get("sections")
+    if result.get("unverified_excerpts") or any(
+        isinstance(s, dict) and isinstance(s.get("char_range"), (tuple, list))
+        and all(type(i) is int for i in s["char_range"]) and tuple(s["char_range"]) in spans
+        for s in (sections if isinstance(sections, list) else [])
+    ):
+        problems.append("section_answer_not_applied")
+
+
+def _reconcile(details, receipts, result, *, projection_valid=True):
     """Recover known usage even if the client never returned a research result."""
     problems = details["problems"]
     tokens = cached = parsed = refused = 0
@@ -443,7 +472,9 @@ def _reconcile(details, receipts, result):
             details["answer_issues"].setdefault(stage, issues)
             if stage == _SEC or not any(p.startswith("missing_") for p in problems):
                 problems.append("answer_issues")
-        if not result:
+        if stage == _SEC:
+            _check_vetoes(receipt, result, problems)
+        if not result or not projection_valid:
             # The enclosing response was lost. Do not call a valid document
             # answer missing just because the product projection is unavailable.
             for key, name in _PROJECTED.items():
@@ -461,13 +492,31 @@ def _reconcile(details, receipts, result):
                 probability = scores.get(tuple(section.get("char_range", ())))
                 value = section.get("intent_alignment", {}).get("decision_probability")
                 expected = None if probability is None else round(probability, 4) or probability
-                if probability == 0 or expected != value:
+                if expected != value:
                     problems.append("section_answer_not_applied")
         elif len(result.get("pages", [])) == 1:
             applied = result["pages"][0].get("intent_alignment", {}).get("decision_alignment") or {}
+            # The product projects a document only when both mandatory answers
+            # are usable. A refusal is not a missing answer or a projection bug.
+            states = receipt["questions"]
+            pair = (states.get("doc_choice_0"), states.get("doc_score_0"))
+            for key, field in _PROJECTED.items():
+                status = states.get(key)
+                if field == "document" and "refusal" in pair:
+                    status = "refusal"
+                if status == "refusal" or status == "valid" and "refusal" in pair:
+                    details[field] = "refused" if status == "refusal" else "valid_without_projection"
+                    if "missing_" + field in problems:
+                        problems.remove("missing_" + field)
+                    if _FIELDS[key] in applied:
+                        problems.append("document_answer_not_applied")
+            if pair != ("valid", "valid"):
+                if "refusal" in pair and "decision_not_reached" in problems:
+                    problems.remove("decision_not_reached")
+                if applied:
+                    problems.append("document_answer_not_applied")
+                continue
             for name, value in receipt["values"].items():
-                if not applied and issues:
-                    break
                 if applied.get(_FIELDS[name]) != (round(value, 4) if name == "doc_score_0" else value):
                     problems.append("document_answer_not_applied")
                 confidence = receipt["confidences"][name]
@@ -535,6 +584,8 @@ def _charge(report, row, result, meter):
         usage["estimated_cost_incomplete"] = True
         result = {}
     if meter and (meter.receipts or not requests):
+        if meter.revision:
+            usage["revision"] = meter.revision
         expected = {stage: plan.questions() for stage, plan in meter.plans.items()}
         usage["planned_questions"] = {stage: list(names) for stage, names in expected.items()}
         usage["problems"].extend(meter.input_issues)
@@ -554,7 +605,7 @@ def _charge(report, row, result, meter):
         meter.sources.clear()
         # A malformed page cannot be used for projection checks. Its completed
         # HTTP traffic still counts toward the budget.
-        _reconcile(usage, meter.receipts, result if row["execution"] == "ok" else {})
+        _reconcile(usage, meter.receipts, result, projection_valid=row["execution"] == "ok")
     if usage["estimated_cost_incomplete"]:
         report["estimated_cost_incomplete"] = True
     row["api"] = usage
