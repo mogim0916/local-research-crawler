@@ -68,7 +68,7 @@ def _cost(tokens, cached):
 
 
 def _number(value, maximum=1):
-    return type(value) in (int, float) and 0 <= value <= maximum
+    return inputs.projected_number(value, maximum) is not None
 
 
 def _valid(name, answer):
@@ -496,7 +496,7 @@ def _reconcile(details, receipts, result, *, projection_valid=True):
                 probability = scores.get(tuple(section.get("char_range", ())))
                 value = section.get("intent_alignment", {}).get("decision_probability")
                 expected = None if probability is None else round(probability, 4) or probability
-                if expected != value:
+                if expected != value or value is not None and not _number(value):
                     problems.append("section_answer_not_applied")
         elif len(result.get("pages", [])) == 1:
             applied = result["pages"][0].get("intent_alignment", {}).get("decision_alignment") or {}

@@ -32,6 +32,15 @@ _UNRESOLVED = {
 _ROLES = ("source_passages", "limited_text", "structured_record", "metadata_observation", "weak_sections")
 
 
+def section_probability(row):
+    """Share the same projection with the optional per-section report."""
+    local = row.get("intent_alignment", {})
+    value = inputs.projected_number(local.get("decision_probability"))
+    if value is None and "decision_probability" in local:
+        return {"decision_probability": None, "invalid_probability": True}
+    return {"decision_probability": value}
+
+
 class InvalidFixture(ValueError):
     """Static diagnostic safe to include in the CLI report."""
 
@@ -315,8 +324,7 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                "page_level": alignment.get("level"), "page_reason": alignment.get("reason"),
                "unverified_excerpt_count": len(exc[key]),
                "section_decisions": [
-                   {"char_range": r.get("char_range"),
-                    "decision_probability": r.get("intent_alignment", {}).get("decision_probability")}
+                   {"char_range": r.get("char_range"), **section_probability(r)}
                    for r in sec[key] if _range(r.get("char_range"), len(body))
                ],
                "section_levels": [r.get("intent_alignment", {}).get("level") for r in sec[key]]}
@@ -330,11 +338,12 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                             ("previous_decision_alignment", "previous_decision")):
             if field in alignment:
                 decision = alignment[field]
-                doc[name] = inputs.projected_choices(decision) | {k: decision[k] for k in (
-                    "score", "choice_confidence",
-                    "score_confidence", "request_direction_confidence", "claim_stance_confidence",
-                    "content_sha256",
-                ) if k in decision}
+                doc[name] = inputs.projected_choices(decision) | {
+                    k: inputs.projected_number(decision[k], limit)
+                    for k, limit in inputs.DECISION_LIMITS.items() if k in decision
+                }
+                if "content_sha256" in decision:
+                    doc[name]["content_sha256"] = decision["content_sha256"]
         for mode in ("normalized", "legacy_exact"):
             def present(rows):
                 return any(mode == "normalized" or r["url"] == candidate["url"] for r in rows)
@@ -507,9 +516,10 @@ def check_response(query, args, result, documents, fetches):
         candidate = (candidates.get(doc["normalized_url"]) or [{}])[0]
         doc["read_status"] = candidate.get("read_status")
         doc["selection_reason"] = candidate.get("selection_reason")
-        if "decision_score" in candidate.get("intent_alignment", {}):
-            doc["candidate_score"] = candidate["intent_alignment"]["decision_score"]
-            doc["candidate_confidence"] = candidate["intent_alignment"].get("decision_confidence")
+        alignment = candidate.get("intent_alignment", {})
+        if "decision_score" in alignment:
+            doc["candidate_score"] = inputs.projected_number(alignment["decision_score"], 3)
+            doc["candidate_confidence"] = inputs.projected_number(alignment.get("decision_confidence"))
         if (candidate.get("fetched") is not doc["normalized"]["read"]
                 or doc["normalized"]["read"] and doc["read_status"] != "captured"):
             failures.append("read_status")

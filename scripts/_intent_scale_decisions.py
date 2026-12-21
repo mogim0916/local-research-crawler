@@ -23,7 +23,7 @@ _TYPES = {"cand": "score", "doc_choice": "choice", "doc_score": "score",
 
 
 def _valid_number(value, limit):
-    return type(value) in (int, float) and 0 <= value <= limit
+    return inputs.projected_number(value, limit) is not None
 
 
 def _answer(question, items):
@@ -480,7 +480,7 @@ def check_projections(documents, usage):
         current = doc.get("returned_content_sha256", doc["content_sha256"])
         previous = doc.get("previous_decision", {})
         for projection in (previous, doc.get("decision", {})):
-            for field in inputs.CHOICE_VALUES:
+            for field in (*inputs.CHOICE_VALUES, *inputs.DECISION_LIMITS):
                 if field in projection and projection[field] is None:
                     problems.append("invalid_" + field)
         revision = usage.get("revisions", {}).get(url)
@@ -497,6 +497,9 @@ def check_projections(documents, usage):
             problems.append("wrong_decision_version")
         valid = {q["name"].rsplit("_", 1)[0]: q for q in asked if q["state"] == "received"}
         candidate = valid.get("cand")
+        for field in ("candidate_score", "candidate_confidence"):
+            if field in doc and doc[field] is None:
+                problems.append("invalid_" + field)
         if candidate is not None:
             if "candidate_score" not in doc:
                 problems.append("missing_candidate_score")
@@ -532,12 +535,14 @@ def check_projections(documents, usage):
         for row in doc["section_decisions"]:
             q = passages.get(tuple(row["char_range"]))
             probability = row["decision_probability"]
+            if row.get("invalid_probability"):
+                problems.append("invalid_section_probability")
             if q and (q.get("veto") or q.get("value") == 0):
                 problems.append("section_veto_ignored")
             elif q and q["state"] == "received":
                 if not _projected_number(probability, q["value"], keep_nonzero=True):
                     problems.append("changed_section_probability")
-            elif probability is not None:
+            elif probability is not None or row.get("invalid_probability"):
                 problems.append("unexpected_section_probability")
             elif not q and (url, current, tuple(row["char_range"])) not in clipped:
                 problems.append("unplanned_section")

@@ -90,6 +90,14 @@ CHOICE_VALUES = {
     "request_direction": frozenset(_CHOICES["req_dir"]),
     "claim_stance": frozenset(_CHOICES["doc_stance"]),
 }
+DECISION_LIMITS = {
+    "score": 3, "score_confidence": 1, **{key + "_confidence": 1 for key in CHOICE_VALUES},
+}
+
+
+def projected_number(value, maximum=1):
+    """Keep finite numbers in range, including zero. Never coerce booleans or strings."""
+    return value if type(value) in (int, float) and 0 <= value <= maximum else None
 
 
 def projected_choices(decision):

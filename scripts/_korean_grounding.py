@@ -7,6 +7,7 @@ here. Unsupported markup and ambiguous table identities receive no row credit.
 from __future__ import annotations
 
 import csv
+from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
 from html import unescape
@@ -14,6 +15,7 @@ import json
 from pathlib import Path
 import re
 from typing import NamedTuple
+from unicodedata import normalize
 
 from lxml import html
 
@@ -182,9 +184,20 @@ _TR = re.compile(r"<tr\b[^>]*>.*?</tr>|^\|[^\n]*\|[ \t]*$", re.M | re.S | re.I)
 _CELL = re.compile(r"<t[dh]\b[^>]*>([^<>]*)</t[dh]>|(?<=\|)([^|\n]*)(?=\|)", re.I)
 _TITLE = re.compile(r"^#{1,6}[ \t]+(.+)$", re.M)
 _UNIT = re.compile(r"(?:단위|units?)\s*[:：]\s*([^\[\]()【】:\n]+)", re.I)
-_MEASURE = r"(?:천원|만원|묶음|상자|시간|명|건|원|장|매|점|권|개|일|kg|mg|g|km|cm|mm|m|%)"
+_UNIT_NAMES = {"매": "장", "킬로그램": "kg", "밀리그램": "mg", "그램": "g", "제곱미터": "m2",
+               "미터": "m", "킬로미터": "km", "퍼센트": "%", "h": "시간"}
+_MEASURE = (r"(?:천\s*원|만\s*원|묶음|상자|시간|개월|명|건|원|장|점|권|개|일|kg|mg|g|km|cm|mm|m2|m|%|"
+            + "|".join(_UNIT_NAMES) + ")")
 _PAREN_UNIT = re.compile(rf"\(({_MEASURE})\)")
-_ASKED_UNIT = re.compile(rf"몇({_MEASURE})")
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_ASKED_UNIT = re.compile(
+    rf"(몇|(?<![\d.,]){_NUMBER})\s*({_MEASURE})(?=$|\W|[이가은는의을를에으로나와과만씩도인입라임였뿐짜])"
+)
+_UNIT_HEADER = re.compile(r"단위|units?", re.I)
+_RELEASE_DATE = re.compile(
+    r"(?<!\d)\d{4}\s*년(?:\s*\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?)?\s*(?:에는?)?\s*"
+    r"(?=(?:공표|발표|공개|발간|게시)(?:된|한|했|되었|하였|일|\W|$))"
+)
 _NOTE_LABEL = re.compile(r"비고|참고|조건|유의사항|설명|주의사항|주석|각주")
 
 
@@ -339,8 +352,12 @@ def _exterior(body, table, data, column, visible, kind, ref):
     local = [_plain(body, c) for c in data.cells]
     if column is not None:
         local.append(_plain(body, table.header.cells[column]))
-    years = set(re.findall(r"(?<!\d)(\d{4})년?\b", " ".join(local)))
-    if years and set(re.findall(r"(?<!\d)(\d{4})\s*년", text)) - years:
+    years = set(re.findall(r"(?<!\d)(\d{4})\s*년", " ".join(local)))
+    years.update(v for v, header in zip(local, table.header.cells) if re.fullmatch(r"\d{4}", v)
+                 and re.search(r"연도|년도", _plain(body, header)))
+    # Only the date directly attached to a release verb is metadata. Keep
+    # observation years and the subject of the very same note in scope.
+    if years and set(re.findall(r"(?<!\d)(\d{4})\s*년", _RELEASE_DATE.sub("", text))) - years:
         return False
     for i, key in enumerate(local[:len(data.cells)]):
         if i == column or not re.fullmatch("[가-힣 ]{2,32}", key):
@@ -409,7 +426,7 @@ def context(row: dict, body: str, visible: Span, parsed: list[Table], limit: int
             index = data.column(ref)
             valid = cell and index is not None and index != column
             if valid and kind == "unit_cell":
-                valid = _fold(_plain(body, header.cells[index])).lower() in {"단위", "unit", "units"}
+                valid = _UNIT_HEADER.fullmatch(_fold(_plain(body, header.cells[index])))
             keys.add(index)
         elif kind == "header_cell":
             index = header.column(ref)
@@ -462,6 +479,52 @@ def context(row: dict, body: str, visible: Span, parsed: list[Table], limit: int
     return labels
 
 
+def _unit_key(text):
+    # Normalize only the comparison copy. Offsets, hashes and quoted text stay literal.
+    unit = _fold(normalize("NFKC", text).casefold())
+    return _UNIT_NAMES.get(unit, unit)
+
+
+def _units_match(table, row, body, shown, parts, values, selected, terms, query):
+    def units(ref):
+        return _PAREN_UNIT.findall(_unit_key(_plain(body, ref)))
+
+    observed = units(table.caption) if table.caption else []
+    if table.before and (unit := _UNIT.fullmatch(_plain(body, table.before).strip("()[]【】"))):
+        if not shown(table.before):
+            return False
+        observed.append(unit[1])
+    amounts = set()
+    requested = {_fold(t) for t in terms}
+    for i, header in enumerate(table.header.cells):
+        if _UNIT_HEADER.fullmatch(_fold(_plain(body, header))):
+            # Discover a unit from the original row even if a response drops
+            # both the unit and its heading, or downgrades it to a row key.
+            cell = row.cells[i]
+            if (not shown(header) or not shown(cell)
+                    or selected is not None and parts.get("unit_cell") not in {cell, row.outer[i]}):
+                return False
+            observed.append(_plain(body, cell))
+        if i not in values or not (i == selected or selected is None and _fold(values[i]) in requested):
+            continue
+        value = _unit_key(values[i])
+        if number := re.match(_NUMBER, value):
+            amounts.add(Decimal(number[0].replace(",", "")))
+            if match := _ASKED_UNIT.match(value):
+                observed.append(match[2])
+            if shown(header):
+                observed.extend(units(header))
+    if not observed and table.heading and shown(table.heading):
+        observed.extend(units(table.heading))
+    # A date or a count for a different field (e.g. 3 boxes containing
+    # 742 bundles) cannot override the unit of the selected amount.
+    query = re.sub(r"\d{1,2}\s*월\s*\d{1,2}\s*일", " ", normalize("NFKC", query).casefold())
+    wanted = {_unit_key(unit) for n, unit in _ASKED_UNIT.findall(query)
+              if n == "몇" or Decimal(n.replace(",", "")) in amounts}
+    actual = {_unit_key(unit) for unit in observed}
+    return len(actual) <= 1 and wanted <= actual
+
+
 def _row_match(table: Table, row: Row, body: str, visible: list[Span], terms: list[str], evidence, query) -> bool:
     def shown(cell):
         return any(covers(piece, cell) for piece in visible)
@@ -495,8 +558,6 @@ def _row_match(table: Table, row: Row, body: str, visible: list[Span], terms: li
             return False
     if table.caption and not shown(table.caption):
         return False
-    if table.before and _UNIT.fullmatch(_plain(body, table.before).strip("()[]【】")) and not shown(table.before):
-        return False
     if (table.after and not shown(table.after) and _plain(body, table.after).startswith(("※", "†", "‡"))
             and _exterior(body, table, row, selected, visible[0], "adjacent_text", table.after)):
         return False
@@ -504,20 +565,8 @@ def _row_match(table: Table, row: Row, body: str, visible: list[Span], terms: li
         if not table.after or not shown(table.after):
             return False
         values = {i: v.rstrip("※†‡") for i, v in values.items()}
-    # Compare only the requested value's unit, never a sibling measurement.
-    if evidence:
-        units = set(_ASKED_UNIT.findall(_fold(query)))
-        if table.caption:
-            units.update(_PAREN_UNIT.findall(_fold(_plain(body, table.caption))))
-        for i, value in values.items():
-            if i == selected or selected is None and value in terms:
-                units.update(_PAREN_UNIT.findall(_fold(_plain(body, headers[i]))))
-        if unit := parts.get("unit"):
-            units.add(_fold(_UNIT.search(_plain(body, unit))[1]))
-        if unit := parts.get("unit_cell"):
-            units.add(_fold(_plain(body, unit)))
-        if len(units) > 1 and units != {"장", "매"}:
-            return False
+    if not _units_match(table, row, body, shown, parts, values, selected, terms, query):
+        return False
     context = [_plain(body, ref) for k, ref in parts.items()
                if k in {"caption", "heading", "unit", "footnote", "adjacent_text",
                         "column_note", "column_note_label"}]

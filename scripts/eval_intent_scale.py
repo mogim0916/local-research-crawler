@@ -580,7 +580,7 @@ def score_response(query_spec, condition, call_args, result, captures, fetcher, 
                 "text_sha256": sha256_text(item["text"]) if isinstance(item.get("text"), str) else None,
                 "heading_path": item.get("heading_path", []),
                 "level": item.get("intent_alignment", {}).get("level"),
-                "decision_probability": item.get("intent_alignment", {}).get("decision_probability"),
+                **audit.section_probability(item),
             }
             for item in sections
         ]
@@ -1022,7 +1022,8 @@ async def run_evaluation(
                     expected.update(outcome="received", problems=list(case["problems"]))
                     if not decisions_api and (case.get("decision_api") or any(
                         "candidate_score" in doc or "decision" in doc or "previous_decision" in doc
-                        or any(s["decision_probability"] is not None for s in doc["section_decisions"])
+                        or any(s["decision_probability"] is not None or s.get("invalid_probability")
+                               for s in doc["section_decisions"])
                         for doc in case["documents"]
                     )):
                         expected["problems"].append("unexpected_api_usage")
