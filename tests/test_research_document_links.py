@@ -1,5 +1,6 @@
 """Synthetic, offline coverage for optional attachment leads."""
 import json
+from types import SimpleNamespace
 
 from pydantic_core import to_json
 import pytest
@@ -96,6 +97,9 @@ async def test_cache_requires_matching_original(make_service, monkeypatch, store
 
 
 async def test_links_use_only_spare_bytes(make_service, monkeypatch):
+    # Isolate the link's byte cost from growth of the elapsed-time field.
+    now = research.time.monotonic()
+    monkeypatch.setattr(research, "time", SimpleNamespace(monotonic=lambda: now))
     service = make_service({URL: notice(SCHEDULE)})
     original = research._bounded
     baseline = {}

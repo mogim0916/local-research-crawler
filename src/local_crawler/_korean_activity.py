@@ -5,8 +5,8 @@ from typing import NamedTuple
 import unicodedata
 
 from ._korean_claim import (
-    COORDINATE, COPULA, NEGATED as _NEGATED, QUOTE, SOURCE_LEAD, STATEMENTS as _STATEMENTS,
-    asserted_quote, prose, split_fenced_and_blockquotes,
+    COORDINATE, COPULA, EVENT_CHECK, EVENT_COPY, NEGATED as _NEGATED, QUOTE, SOURCE_LEAD,
+    STATEMENTS as _STATEMENTS, event_quote_claim, prose, split_fenced_and_blockquotes,
 )
 from ._korean_institution import _PUBLIC_BODY, _SOURCE, _WORK_DELIMITERS, _WORK_MARK, conflicting_publisher
 
@@ -20,6 +20,7 @@ _UNCERTAIN = re.compile(
     r"|철회|폐기|반박|반증|허위|거짓|사실과 *다|[0-9] *(?:년|월|일)|[0-9]{1,4}[./-][0-9]|다음 *주|지난 *주"
 )
 _THIS_WEEK = re.compile(r"이번 *주")
+_OTHER_PERIOD = re.compile(r"작년|지난해|지난달|내년|다음 *달")
 _REFERENCE = re.compile(r"(?:이|그|위|앞|기존|해당) *(?:내용|설명|공지|안내|문구|정보|일정|주장|문장|구절)")
 _EARLIER = re.compile(r"(?:이전|종전|당초|예전|기존) *(?:시각|시간|일정|안내|공지)")
 _ALTERNATE = re.compile(r"^(?:지금|현재|이제|실제|(?:첫|두|다른|추가|[0-9]+) *회)")
@@ -54,6 +55,7 @@ _MEET = re.compile(r"어디(?:에서|서|에)? (?:모이|만나|집결|집합)")
 _SUPPLIES = re.compile(r"(?:(?:필요한|챙길|가져갈|지참할|개인) )?(?:준비물|지참물|준비 *물품)")
 _FACILITY = re.compile(r"([가-힣]{2,20}(?:관|교육원|문화원|센터|학교))(?:에서는|에서|에|의|이|가|은|는)?")
 _NOTICE_LEAD = re.compile(r"^(?:공지문?|안내문?|자료|(?P<schedule>일정표?|시간표))에서? ")
+_NOTICE_VENUE = re.compile(r"([가-힣]{2,20}(?:마당|공방|극장|생태원|천문대|공원))(?:에서|의)? ")
 
 
 def _without_source(text):
@@ -63,6 +65,24 @@ def _without_source(text):
             and re.fullmatch("[가-힣]{2,20}", first) and "요일" not in first):
         return first.removesuffix("의"), rest
     return (source[1], rest) if source else (None, text)
+
+
+def _request_source(query, body):
+    publisher, request = _without_source(query)
+    # A leading place may be part of the event name. Strip it only if it also
+    # introduces the notice independently of the event in the prose.
+    if not publisher and (venue := _NOTICE_VENUE.match(query)):
+        if re.search(rf"^#{{1,6}} +{venue[1]}(?: |$)", body, re.M):
+            return venue[1], query[venue.end():]
+    return publisher, request
+
+
+def _local_source(sentence, source):
+    if source and sentence.startswith(source):
+        prefix = re.match(rf"{re.escape(source)}(?:에서는?|의)? ", sentence)
+        if prefix:
+            return source, sentence[prefix.end():]
+    return _without_source(sentence)
 
 
 def _one_statement(body, cue):
@@ -302,7 +322,9 @@ def _notice_value(part, shared, previous, request):
         return None
     if stem in {"진행", "개최"} and (day := _WEEKDAY.search(part)):
         # The weekday itself can be the only value, before or after the event.
-        # In particular, do not read a final "요일에" as a venue.
+        # Do not read a final "요일에" or "요일 저녁에" as a venue.
+        if re.fullmatch(r" (?:오전|오후|아침|저녁|새벽|밤|낮)에", part[day.end():]):
+            part = part[:day.end()]
         subject = _WEEKDAY.sub("", part).strip()
         if (not day.start() or day.end() == len(part)) and re.search("[은는이가을를]$", subject):
             return part, "개최 요일", day[1]
@@ -461,29 +483,39 @@ def _declared_conflict(claim, body, source):
     if len(requested) != 1:
         return None
     wanted = requested[0]
+    if wanted.field == "개최 요일":
+        # A scoped listing (e.g. a weekend programme) is not a full timetable.
+        for line in body.splitlines():
+            if line.lstrip().startswith("#") and (
+                _DAY_GROUP.search(line) or _THIS_WEEK.search(line)
+                or _OTHER_PERIOD.search(line) or wanted.day in line
+            ):
+                return None
     compact = "".join(body.split())
     reason = None
     for sentence in prose(body):
         mentions_event = wanted.event in sentence.replace(" ", "")
+        if wanted.field == "개최 요일" and mentions_event and _DAY_GROUP.search(sentence):
+            return None
         if _THIS_WEEK.search(sentence) and mentions_event and ("요일" in sentence or _CLOCK.search(sentence)):
             return None
         if (_ALTERNATE.match(sentence) and isinstance(wanted.value, set)
                 and any(wanted.value & _minutes(clock[0]) for clock in _CLOCK.finditer(sentence))):
             return None
-        publisher, statement = _without_source(sentence)
+        publisher, statement = _local_source(sentence, source)
         if source and publisher and publisher != source:
             return None
         observed = _notices(_NOTICE_LEAD.sub("", statement))
         if not observed:
             if (_REFERENCE.search(sentence) and _NEGATED.search(sentence)
-                    or wanted.field == "개최 요일" and wanted.day in sentence
+                    or wanted.field == "개최 요일" and (wanted.day in sentence or _DAY_GROUP.search(sentence))
                     or mentions_event and (not wanted.day or wanted.day in sentence or _NEGATED.search(sentence))):
                 return None
             continue
         for item in observed:
             if wanted.field == "개최 요일":
                 # A qualified listing can be a session of the requested event.
-                if not wanted.group and item.day == wanted.day and item.event.endswith(wanted.event):
+                if not wanted.group and item.day == wanted.day and wanted.event in item.event:
                     return None
                 if item.event != wanted.event or item.group != wanted.group:
                     continue
@@ -512,17 +544,79 @@ def _declared_conflict(claim, body, source):
     return reason
 
 
+_RAIN = re.compile(r"(?<!\S)(?:비가 (?:오면|내리면|올 (?:때|경우))|우천 *(?:시|때))(?:에는?|도)?(?=[ ,，]|$)")
+_RAIN_SUBJECT = re.compile(r"([가-힣0-9 ]{2,60}?)(?:에는?|[은는이가을를])")
+_INDOORS = re.compile(
+    r"(?<!\S)실내(?: [가-힣]{1,12})?(?:로|으로|에서) (?:자리를 |장소를 )?"
+    r"(?:옮긴다|옮깁니다|옮겨진다|옮겨집니다|(?:이동|진행|개최)(?:한다|합니다|됩니다)|열립니다|열린다)$"
+)
+_SUSPEND = re.compile(
+    r"(?<!\S)(?:(?:다음 주|다음 달|다음 날|추후)로 )?(연기|취소)(?:합니다|됩니다|한다|된다)$"
+)
+_RAIN_CAUTION = re.compile(
+    r"정정|수정|바로잡|취소선|철회|오류|무효|다만|(?<!\w)단[ ,，]|예외|변경|작년|지난해|이전|종전|예시|"
+    r"대신|오보|오기|잘못|사실이 *아|사실과 *다|[?？]"
+)
+
+
+def _rain_notice(sentence):
+    """Read a local contingency, with the rain condition before or after its subject."""
+    if len(sentence) > 200 or not (rain := _RAIN.search(sentence)):
+        return None
+    before = sentence[:rain.start()].strip()
+    after = sentence[rain.end():].lstrip(" ,，")
+    # Parse from the final action. The first apparent particle in a title
+    # such as 어린이 음악회 is not the end of the subject.
+    action = _INDOORS.search(after) or _SUSPEND.search(after)
+    if not action or before and action.start():
+        return None
+    subject = _RAIN_SUBJECT.fullmatch(before or after[:action.start()].strip())
+    if not subject or _MULTIPLE.search(subject[1]) or _UNCERTAIN.search(subject[1]):
+        return None
+    return subject[1].replace(" ", ""), "실내" if action.re is _INDOORS else action[1]
+
+
+def _rain_mismatch(claim, body, source):
+    """A postponement does not supply a move indoors, or establish its negation."""
+    if not (wanted := _rain_notice(_NOTICE_LEAD.sub("", claim))) or _RAIN_CAUTION.search(body):
+        return None
+    if any(line.lstrip().startswith("#") and wanted[1] in line for line in body.splitlines()):
+        return None
+    competing = False
+    for sentence in prose(body):
+        if (_NEGATED.search(sentence)
+                and (wanted[0] in sentence.replace(" ", "") or _REFERENCE.search(sentence))):
+            return None
+        if not (_RAIN.search(sentence) or wanted[1] in sentence):
+            continue
+        publisher, statement = _local_source(sentence, source)
+        if source and publisher and publisher != source:
+            return None
+        observed = _rain_notice(statement)
+        if not observed:
+            return None  # An omitted subject or a joint action may still apply.
+        if observed[0] == wanted[0]:
+            if observed[1] == wanted[1]:
+                return None
+            competing = True
+        elif observed[0] in wanted[0] or wanted[0] in observed[0]:
+            return None
+    return "activity_topic_mismatch" if competing else None
+
+
 def activity_conflict(query: str, body: str) -> str | None:
-    """Only a single quotation target and an explicit competing assertion qualify."""
+    """Withhold a competing quotation without deciding the truth of the requested fact."""
     if len(query) > 240 or len(body) > 64_000:
         return None
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if (not QUOTE.search(query) or _MULTIPLE.search(query) or _NEGATED.search(query)
-            or _COMPARISON.search(query) or _UNCERTAIN.search(query) or _THIS_WEEK.search(query)):
+    if (not (QUOTE.search(query) or EVENT_COPY.search(query))
+            or _MULTIPLE.search(query) or _NEGATED.search(query) or _COMPARISON.search(query)
+            or _THIS_WEEK.search(query) or EVENT_CHECK.search(query) and not _WHEN.search(query)):
         return None
-    source, query = _without_source(query)
-    claim = asserted_quote(query)
-    if not claim and not re.fullmatch(r"[가-힣 .?!。！？]+", query):
+    body = unicodedata.normalize("NFC", body)
+    source, query = _request_source(query, body)
+    claim = event_quote_claim(query)
+    if not claim and (not QUOTE.search(query) or not re.fullmatch(r"[가-힣 .?!。！？]+", query)):
         return None
     fields = [cue for cue in (_TIME, _PLACE, _SUPPLIES) if cue.search(query)]
     if "요일" in query and "언제" in query and _TIME not in fields:
@@ -531,9 +625,13 @@ def activity_conflict(query: str, body: str) -> str | None:
         fields.append(_PLACE)
     if not claim and len(fields) != 1:
         return None
-    body = re.sub(r"[ \t]+", " ", unicodedata.normalize("NFC", body))
-    if (_UNCERTAIN.search(body) or re.search(r"[|\x00\[\]<>\x60]", body)
+    if (re.search(r"[|\x00\[\]<>\x60]|^ {0,3}~{3}|^(?: {4}|\t)", body, re.M)
             or conflicting_publisher(body, source)):
+        return None
+    body = re.sub(r"[ \t]+", " ", body)
+    if claim and _RAIN.search(claim):
+        return _rain_mismatch(claim, body, source)
+    if _UNCERTAIN.search(query) or _UNCERTAIN.search(body):
         return None
     if claim:
         if query.count("요일") > 1 or _EARLIER.search(query) or _EARLIER.search(body):
@@ -556,7 +654,6 @@ def activity_conflict(query: str, body: str) -> str | None:
     return _topic_conflict(query, body, statement, field)
 
 
-_DEADLINE_QUOTE = re.compile(r"복사해|따\s*줘|옮겨\s*(?:줘|주세요|줄래요?|주실래요?|적어\s*줘|담아\s*줘)")
 _DEADLINE_DISPUTED = re.compile(
     r"확인|검증|비판|반[례론박]|부정|정정|수정|바로잡|틀[린렸]|잘못|변경|바뀌|취소|연기|중단|"
     r"미정|미확정|미확인|추후|예외|예시|만약|여부|맞는지|사실인지|비교|대조|또는|각각|"
@@ -582,14 +679,14 @@ _DEADLINE_CHANGE_OTHER = re.compile(
     r"기한|연장|변경|정정|조기|취소|예외|다만|단[ ,，]|앞당|늦추|늦춥|늦췄|늘리|늘렸|늘린|늘립|미루|미룹|미뤘|"
     r"무효|폐기|적용되지\s*않|적용\s*안\s*(?:됩|된|돼|되|됨|될|됐|함|합|하|해)|(?<!\w)안\s*(?:끝|닫)|유효하지\s*않|효력이?\s*없|더\s*이상\s*적용"
 )
+_DEADLINE_VALUE = rf"(?:(?P<month>[0-9]{{1,2}})월\s*(?P<day>[0-9]{{1,2}})일\s+)?(?P<clock>{_CLOCK.pattern})"
 _DEADLINE_QUERY_RE = re.compile(
     r"(?:^|\s)(?P<event>[가-힣0-9 ]{2,40}?)\s+마감(?:이|은|을|에| *시각이| *시간이)?\s+"
-    rf"(?:(?P<month>[0-9]{{1,2}})월\s*(?P<day>[0-9]{{1,2}})일\s+)?(?P<clock>{_CLOCK.pattern})"
+    + _DEADLINE_VALUE
 )
 _DEADLINE_BODY_RE = re.compile(
     r"(?:^|[\s,])(?P<event>[가-힣0-9 ]{2,40}?)(?:은|는|이|가)\s+"
-    rf"(?:(?P<month>[0-9]{{1,2}})월\s*(?P<day>[0-9]{{1,2}})일\s+)?(?P<clock>{_CLOCK.pattern})에?\s+"
-    r"마감(?:합니다|한다|돼요|됩니다|해요|함)?(?=$|[\s.!?。！？])"
+    + _DEADLINE_VALUE + r"에?\s+마감(?:합니다|한다|된다|돼요|됩니다|해요|함)?(?=$|[\s.!?。！？])"
 )
 _DEADLINE_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n+")
 
@@ -601,6 +698,10 @@ def _is_org_name(token: str) -> bool:
 
 
 _LABEL_DEADLINE_KIND = r"(?:입장|발권|접수|신청|예매|매표|관람|등록|제출)"
+_NAMED_DEADLINE = re.compile(
+    rf"(?P<event>[가-힣0-9 ]{{2,36}} {_LABEL_DEADLINE_KIND}) *마감(?: *시[각간])?"
+    rf"(?:[은는이가] | *[:：] *){_DEADLINE_VALUE}(?:입니다|이다)?"
+)
 _LABEL_DEADLINE_QUERY_RE = re.compile(rf"^(?:(?P<pub>\S+)\s+)?(?P<kind>{_LABEL_DEADLINE_KIND})$")
 # Disjoint horizontal-whitespace branches prevent quadratic backtracking on long whitespace before non-clock text.
 _LABEL_DEADLINE_BODY_RE = re.compile(
@@ -764,18 +865,33 @@ def _label_deadline_conflict(raw_event, expected_pub, wanted_date, wanted_minute
     return _LABEL_ABSTAIN
 
 
+def _separate_deadline(wanted, observed):
+    """A repeated clock on a fully named second class is not a second reading."""
+    kind = re.search(_LABEL_DEADLINE_KIND + "$", wanted)
+    if not kind or not observed.endswith(kind[0]):
+        return False
+    return _distinct_activities(
+        _COMPACT_ACTIVITY.fullmatch(wanted.removesuffix(kind[0])),
+        _COMPACT_ACTIVITY.fullmatch(observed.removesuffix(kind[0])),
+        wanted, observed,
+    )
+
+
 def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> str | None:
     """Detect direct clock-time mismatch for a single explicit Korean deadline request."""
-    if len(query) > 240 or len(body) > 64_000 or "마감" not in query or "마감" not in body:
+    if len(query) > 240 or len(body) > 64_000:
         return None
     query = " ".join(unicodedata.normalize("NFC", query).split())
-    if (_STATEMENTS.search(query) or re.search(r"[?？]", query)
-            or not (QUOTE.search(query) or _DEADLINE_QUOTE.search(query))
+    if "마감" not in query:
+        return None
+    claim = event_quote_claim(query)
+    if (EVENT_CHECK.search(query) or not claim and (_STATEMENTS.search(query) or re.search(r"[?？]", query))
+            or not (QUOTE.search(query) or EVENT_COPY.search(query))
             or _DEADLINE_DISPUTED.search(query) or _DEADLINE_CLAUSE_COND.search(query)):
         return None
     if len(list(_CLOCK.finditer(query))) != 1:
         return None
-    q_match = _DEADLINE_QUERY_RE.search(query)
+    q_match = _DEADLINE_QUERY_RE.search(query) or _DEADLINE_BODY_RE.fullmatch(claim or "")
     if not q_match:
         return None
     raw_event = q_match["event"].strip()
@@ -792,6 +908,8 @@ def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> s
     except (ValueError, KeyError):
         return None
     body_nfc = unicodedata.normalize("NFC", body)
+    if "마감" not in body_nfc:
+        return None
     if publisher and (publisher not in body_nfc or conflicting_publisher(body_nfc, publisher)):
         return None
     if _DEADLINE_GLOBAL_RETRACT.search(body_nfc):
@@ -820,6 +938,10 @@ def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> s
     for line in prose_body.splitlines():
         if line.lstrip().startswith("#"):
             if _DEADLINE_DISPUTED.search(line):
+                return None
+            if ((group := _GROUP.search(line)) and group[1] not in q_compact
+                    or (weekday := _WEEKDAY.search(line)) and weekday[1] not in q_compact
+                    or (period := _DAY_GROUP.search(line)) and period[0] not in q_compact):
                 return None
             if expected_pub:
                 for org in _DEADLINE_ORG_TOKEN.findall(line):
@@ -876,6 +998,8 @@ def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> s
             if _DEADLINE_CLAUSE_COND.search(sentence) or _DEADLINE_QUOTE_MARK.search(sentence):
                 return None
             b_matches = list(_DEADLINE_BODY_RE.finditer(sentence))
+            if not b_matches and (label := _NAMED_DEADLINE.fullmatch(sentence)):
+                b_matches.append(label)
             if not b_matches:
                 obs_compact = "".join(sentence.split())
                 if q_compact in obs_compact or (lead_rest_compact and lead_rest_compact in obs_compact):
@@ -891,17 +1015,22 @@ def deadline_time_conflict(query: str, body: str, *, markdown: bool = True) -> s
             if len(b_matches) != 1 or len(list(_CLOCK.finditer(sentence))) != 1:
                 return None
             bm = b_matches[0]
+            if not _LABEL_BULLET_PREFIX_RE.fullmatch(sentence[:bm.start("event")].strip()):
+                return None  # Do not ignore a qualifier before a comma or colon.
             obs_compact = "".join(bm["event"].split())
             exact_event = obs_compact == q_compact
             if not exact_event and lead_rest_compact and obs_compact == lead_rest_compact:
                 if lead_pub in body_nfc and not conflicting_publisher(body_nfc, lead_pub):
                     exact_event = True
             if not exact_event:
-                # Abstain on superset/subset event names (e.g. 주말 도자기 수업 vs 도자기 수업)
-                # or whenever another deadline sentence carries the requested clock time.
+                # A shorter title may still mean the same event. Only disregard
+                # a shared clock when it is attached to a distinct named class.
                 target_cmp = lead_rest_compact or q_compact
                 if obs_compact in q_compact or q_compact in obs_compact or obs_compact in target_cmp or target_cmp in obs_compact:
                     return None
+                if (bm.span() == (0, len(sentence)) and not _MULTIPLE.search(sentence)
+                        and _separate_deadline(target_cmp, obs_compact)):
+                    continue
                 try:
                     other_min = _minutes(bm["clock"])
                 except (ValueError, KeyError):

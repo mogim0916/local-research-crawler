@@ -260,7 +260,10 @@ async def test_short_budget_never_retries_and_already_elapsed_deadline_never_dis
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_opens_once_and_fallback_results_remain_partial(monkeypatch):
+@pytest.mark.parametrize("start", [None, 220.007])
+async def test_rate_limit_opens_once_and_fallback_results_remain_partial(monkeypatch, start):
+    if start is not None:
+        monkeypatch.setattr(module, "ProviderHealth", lambda key: ProviderHealth(key, clock=lambda: start))
     limited = ProviderResult(
         outcome="ratelimited", retry_after_s=60, metadata={"request_dispatched": True}
     )

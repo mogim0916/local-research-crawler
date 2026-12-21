@@ -1,6 +1,7 @@
 """Every suggested research tool must still have a delivered target."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,9 @@ def with_pdf(make, spec):
 @pytest.mark.parametrize("saved", [True, False])
 @pytest.mark.parametrize("lead", ["pdf", "unread", "weak"])
 async def test_cap_removes_tools_for_hidden_leads_but_keeps_limits_and_cursor(make, monkeypatch, lead, saved):
+    # Compare identical projection inputs before and after the final archive check.
+    now = research.time.monotonic()
+    monkeypatch.setattr(research, "time", SimpleNamespace(monotonic=lambda: now))
     spec = [(str(i), QUERY, f"# 사회 운동 {i}\n\n" + f"사회 운동에 참여했던 시민들은 매년 기록을 남겼다. {i} " * 300)
             for i in range(4)]
     if lead == "pdf":

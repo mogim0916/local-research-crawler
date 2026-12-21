@@ -1,20 +1,32 @@
-"""Replay published Korean development examples offline. Scores are not fresh blind results."""
+"""Replay published Korean development examples offline. Scores are not fresh blind results.
+
+"summary" uses historical lexical rules on complete reads. "audit" checks the
+same responses for source integrity, scope, exposure and actual delivery.
+A bound phrase is not a certification of semantic truth. Only cases with an
+independent label can receive positive support credit.
+"""
 
 import argparse
-import asyncio
-from collections import Counter
 from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from local_crawler.config import Settings
 from local_crawler.extraction import extract_html_page
-from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
+
+if __package__:
+    from . import _korean_replay as replay
+else:  # Also support importlib loading this script by absolute path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import _korean_replay as replay
+    finally:
+        sys.path.pop(0)
+
+FixtureFetcher = replay.FixtureFetcher
 
 FIXTURE = Path(__file__).resolve().parents[1] / "docs/benchmarks/korean-quotations-v1.json"
 SHA = "516e736ae05fe68cc10bff049aa62519589522c1ff0270096be30e3969809d12"
@@ -27,7 +39,7 @@ V2_SHA = {
 }
 # The original F.json ended with CRLF. Git stores every JSON file with LF.
 V2_LF_SHA = V2_SHA | {"F": "5d926ec602be73a2d34791c7d969092420136fb0142e3025cce166cd9f5bd480"}
-MIME = "text/html; charset=utf-8"
+MIME = replay.MIME
 
 
 def load_fixture(path, digest):
@@ -49,20 +61,6 @@ def load_cases(suite="v1"):
             raise ValueError(f"Non-fixture host in {name}")
         groups[name] = cases
     return groups
-
-
-class FixtureFetcher:
-    def __init__(self):
-        self.calls = []
-
-    async def fetch(self, url, **kwargs):
-        self.calls.append(url)
-        if url != self.case["url"]:
-            raise ValueError("unexpected URL")
-        return FetchResult(url, self.case["html"].encode(), MIME, 200)
-
-    async def aclose(self):
-        pass
 
 
 def score(case, result, cap, *, suite="v1"):
@@ -110,6 +108,7 @@ def score(case, result, cap, *, suite="v1"):
     excerpts = [passage(row, 1200) for row in weak]
     details = dict(id=case["id"], expected=case["expected"], cap=cap, **source,
                    sections=len(texts), excerpts=len(excerpts), alignment=page["intent_alignment"]["reason"])
+    details = replay.attach(details, case, result, body, cap)
     if suite == "v2":
         handoff = result["intent_diagnostics"]["caller_handoff"]
         details.update(counts=handoff["evidence_counts"], next_action=handoff["next_if_needed"])
@@ -130,6 +129,7 @@ def score(case, result, cap, *, suite="v1"):
 
 
 def summarize(rows):
+    rows = list(replay.guarded(rows))
     positives = [r for r in rows if r["expected"] == "allow"]
     negatives = [r for r in rows if r["expected"] == "hold"]
     return dict(allow=len(positives), matched=sum(r["matched"] for r in positives),
@@ -139,69 +139,29 @@ def summarize(rows):
                 explained_holds=sum(bool(r["withheld"] and r["hold_reason"]) for r in negatives))
 
 
-async def run(suite="v1"):
+async def run(suite="v1", *, observed=None, timeout_seconds=90.0):
     suites = load_cases(suite)
-    report = dict(fixture_sha256=SHA, evaluation="development_replay", runs=[])
-    settings, read_options = {}, {}
+    report = dict(fixture_sha256=SHA, evaluation="development_replay")
     if suite == "v2":
         report.update(fixture_sha256=V2_SHA, fixture_lf_sha256=V2_LF_SHA, evaluation="synthetic_replay")
-        settings = dict(profile="lite", keep_originals="off", browser=False, searxng_url="")
-        read_options = dict(ttl_hours=0)
-    with TemporaryDirectory(prefix="ko-quote-") as folder:
-        cfg = Settings(db_path=Path(folder) / "archive.db", document_root=Path(folder) / "inbox",
-                       decisions_api="off", openai_web_search="off", ddgs_search="off", **settings)
-        fetcher = FixtureFetcher()
-        service = CrawlerService(cfg, fetcher=fetcher, allow_local_files=False)
-        try:
-            for cap in (500, 3500):
-                for name, cases in suites.items():
-                    rows = []
-                    for case in cases:
-                        fetcher.case = case
-                        fetcher.calls.clear()
-                        result = await service.research_web(
-                            case["query"], urls=[case["url"]], save_to_archive=False,
-                            max_chars_per_section=cap, **read_options,
-                        )
-                        if fetcher.calls != [case["url"]]:
-                            raise ValueError(f"{case['id']}: unexpected fetch sequence")
-                        rows.append(score(case, result, cap, suite=suite))
-                    summary = summarize(rows)
-                    failures = [r["id"] for r in rows if not r.get("matched", r.get("withheld"))]
-                    entry = dict(suite=name, cap=cap, summary=summary, rows=rows)
-                    if suite == "v2":
-                        summary.update(weak_sections=sum(r["counts"]["weak_sections"] for r in rows),
-                                       source_passages=sum(r["counts"]["source_passages"] for r in rows),
-                                       next_actions=dict(Counter(r["next_action"] for r in rows)))
-                        entry["failures"] = failures
-                    print(name, cap, summary, "misses", failures)
-                    report["runs"].append(entry)
-        finally:
-            await service.aclose()
-    return report
+    return await replay.run(
+        report, suites, service_type=CrawlerService, quotes=suite,
+        scorer=lambda case, result, cap: score(case, result, cap, suite=suite),
+        summarize=summarize, observed=observed, timeout_seconds=timeout_seconds,
+    )
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("v1", "v2"), default="v1",
                         help="v1 uses exact matches (default). v2 replays D-G ignoring whitespace.")
+    parser.add_argument("--observed", type=Path, help="Score saved id/cap/url/result rows offline.")
+    parser.add_argument("--timeout-seconds", type=float, default=90.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    replay.cli(run(args.suite, observed=args.observed, timeout_seconds=args.timeout_seconds),
+               args.output, offline=True)
 
-    attempts = []
 
-    def offline(event, data):
-        if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto", "socket.gethostbyname"}:
-            attempts.append(event)
-            raise RuntimeError(f"Offline replay blocked {event}")
-
-    # Windows creates a socket pair while initializing the event loop.
-    with asyncio.Runner() as runner:
-        sys.addaudithook(offline)
-        report = runner.run(run(args.suite))
-    if attempts:
-        raise RuntimeError(f"Offline replay blocked {attempts}")
-    if args.output:
-        with args.output.open("x", encoding="utf-8") as out:
-            json.dump(report, out, indent=2, ensure_ascii=False)
-            out.write("\n")
+if __name__ == "__main__":
+    main()

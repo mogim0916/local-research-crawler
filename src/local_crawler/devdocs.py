@@ -49,11 +49,15 @@ from .docc import is_docc_url, parse_docc
 from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
+from ._korean_passages import korean_passage
 from ._korean_programs import has_program_notice, program_entry, program_request
 from ._section_scope import (comparison_pairs, mask_examples, matches_pair, requested_roles, sibling_roles,
                              source_labels)
 from ._prose_evidence import author_lead, author_query_title, heading_lead, prose_start
-from ._section_notes import bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table, table_note
+from ._section_notes import (
+    ambiguous_table_context, bind_note_headings, compatible_note, pipe_atoms, scoped_pipe_table,
+    table_note, table_unit_span,
+)
 from ._query_scope import academic_year_key, ambiguous_academic_lead, mask_scope_references
 from ._table_focus import (
     TableFocus, bare_number_row, has_text_values, needs_binding, qualified_measurement, table_context_text,
@@ -85,10 +89,6 @@ _TABLE_LABEL = re.compile(
     r"\s*>[^<>]*</\1>", re.I,
 )
 _TABLE_HEADER_ROW = re.compile(r"<tr\s*>\s*(?:" + _TABLE_LABEL.pattern + r"\s*)+</tr>", re.I)
-_TABLE_UNIT_LINE = re.compile(
-    r"^ {0,3}(\(?(?:단위|units?)[ \t]*[:：][ \t]*[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}\)?)"
-    r"[ \t]*\r?\n(?:[ \t]*\r?\n)? {0,3}\Z", re.I | re.M,
-)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _NUMERIC_MILLION_RE = re.compile(r"(?i)\b1\s+million\b")
 _NUMERIC_1M_RE = re.compile(r"(?i)\b1m\b")
@@ -124,6 +124,12 @@ _QUERY_GRAMMAR = frozenset("a an the and or of to for from with by on in at as i
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _retrieval_range(pages):
+    """Compare acquisition instants while retaining each citation's original offset."""
+    stamps = sorted((p["retrieved_at"] for p in pages if "retrieved_at" in p), key=datetime.fromisoformat)
+    return {"earliest": stamps[0] if stamps else None, "latest": stamps[-1] if stamps else None}
 
 
 def _sha(text: str) -> str:
@@ -368,6 +374,11 @@ class _ScopedSection(Section):
     scope: tuple
     parent_range: tuple[int, int]
     local_value: float
+
+
+@dataclass(frozen=True)
+class _DependentSection(_ScopedSection):
+    """An elliptical answer whose subject is in the surrounding source."""
 
 
 @dataclass(frozen=True)
@@ -1038,8 +1049,27 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
                                  4 * link_support + .5 * min(track_support, 8))
 
 
+def _column_ranges(markdown, columns, limit):
+    """Read contiguous header fragments without crossing the omitted reference column."""
+    result = []
+    previous = None
+    for slot in columns:
+        cell = slot.cell
+        start, end = cell.span
+        pipe = cell.span == cell.plain_span
+        if not pipe and (end - start > limit or not _TABLE_LABEL.fullmatch(markdown[start:end])):
+            start, end = cell.quote_span
+        if (previous and previous.right == slot.left
+                and re.fullmatch(r"[ \t]*\|[ \t]*" if pipe else r"\s*", markdown[result[-1][1]:start])):
+            result[-1] = result[-1][0], end
+        else:
+            result.append((start, end))
+        previous = slot
+    return result
+
+
 def _table_context(table, row, span, owners, headers, keys, markdown, heading, maximum,
-                   note=None, scope=None, unit=None, unit_line=None):
+                   note=None, scope=None, unit=None, unit_line=None, columns=(), record=None):
     """Keep explanatory labels separately readable at their original coordinates."""
     cell_excerpt = span != row.span
     references = {}
@@ -1059,7 +1089,17 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
         references[ref] = kind
 
     attached = {slot.cell.span for slot in headers}
+    fragments = _column_ranges(markdown, columns, limit)
+    header_source = {}
+    if fragments:
+        header = columns[0].row.span
+        header_source = {"row_char_range": list(header), "row_text_sha256": _sha(markdown[slice(*header)])}
+    for ref in fragments:
+        references[ref] = "header_row"
+        readable.add(ref)
     for slot in headers:
+        if slot in columns:
+            continue
         if slot.row.span == row.span and not cell_excerpt:
             continue
         if slot.row.span in references:
@@ -1095,7 +1135,7 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
         if not re.search(r"[\[\]<>|\x60]|https?://", markdown[slice(*heading)]):
             readable.add(heading)
     if note:
-        footnote, cell = note
+        footnote, cell, *kind = note
         labels = [table.caption, *(slot.cell for slot in (*headers, *keys))] if cell_excerpt else ()
         # A single row's unmarked condition is still in scope when the other
         # cells are all included as labels for its sole value.
@@ -1103,13 +1143,22 @@ def _table_context(table, row, span, owners, headers, keys, markdown, heading, m
                 and all(c.span == span or c is unit or c in labels for c in row.cells)):
             cell = span
         if span[0] <= cell[0] < cell[1] <= span[1] and compatible_note(markdown, footnote, scope, labels):
-            references[footnote] = "footnote"
+            references[footnote] = kind[0] if kind else "footnote"
+            readable.add(footnote)
+    for kind in ("column_note_label", "column_note"):
+        if record and kind in record:
+            ref = tuple(record[kind]["char_range"])
+            if not table.span[0] <= ref[0] < ref[1] <= table.span[1]:
+                return None
+            references[ref] = kind
+            readable.add(ref)
     if (len(references) > 8 or any(start >= end for start, end in references)
             or sum(end - start for start, end in references) > limit):
         return None
     evidence = {"table_char_range": list(table.span),
                 "row_text_sha256": _sha(markdown[slice(*row.span)]),
                 "context": [{"kind": kind, "char_range": list(ref), "text_sha256": _sha(markdown[slice(*ref)]),
+                             **(header_source if ref in fragments else {}),
                              **({"text": markdown[slice(*ref)]} if kind == "footnote" or ref in readable else {})}
                             for ref, kind in sorted(references.items())]}
     if cell_excerpt:
@@ -1275,12 +1324,13 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
 
 
 def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxiliary, maximum, expired,
-                   roles=None):
+                   roles=None, *, record=None, missing_note=False):
     """Score local visible rows while retaining separate original coordinates."""
+    from ._korean_table_grounding import asks_for_annual_record
     from ._preserved_table import MEASUREMENT_CUE, TABLE_NOTICE
     from ._table_source import source_tables
     from .query_intent import (
-        _PROTECTED_TEX, _literal_parser, _must_match_term, _required_evidence,
+        _PROTECTED_TEX, _exclusions, _literal_parser, _must_match_term, _required_evidence,
     )
 
     tables = source_tables(markdown, _literal_parser(), _PROTECTED_TEX) if _HTML_TABLE.search(markdown) else ()
@@ -1314,7 +1364,9 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             if not section.table_count:
                 continue
             for start, end in _blocks(markdown, section.start, section.end):
-                if table := scoped_pipe_table(markdown, start, end, requested, terms, plan):
+                bound = record and start == record["table_char_range"][0]
+                if table := scoped_pipe_table(markdown, start, end, requested, terms, plan, bound=bound,
+                                             lookup=bool(bound and record.get("lookup_columns"))):
                     pipe_tables.append(table)
         tables = [*tables, *pipe_tables]
     if not tables:
@@ -1323,8 +1375,21 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         oversized = next(((left, right) for left, right, kind in _protected_blocks(markdown)[0]
                           if kind == "table" and right - left > maximum), None)
         return ((), {oversized}, (oversized[0], "oversized_protected_block")) if oversized else ((), (), None)
-    notes = {table.span: note for table in tables if (note := table_note(markdown, table))}
-    managed = {table.span for table in tables if (table.span[1] - table.span[0] > maximum
+    annual = asks_for_annual_record(plan.raw_query)
+    if record:
+        # A Markdown block can include its terminal newline. Use precisely
+        # the span parsed by the document reader, never trim a cell.
+        left, right = record["table_char_range"]
+        tables = [replace(t, span=(left, right)) if t.span[0] == left and t.span[1] >= right
+                  and not markdown[right:t.span[1]].strip("\r\n") else t for t in tables]
+    local_record = record and (record.get("lookup_columns") or record.get("multiple_tables")
+                               or record.get("footnote") or record.get("adjacent_text")
+                               or markdown[right:right + 33].lstrip().startswith(("※", "†", "‡"))
+                               or record.get("unit") or record.get("heading"))
+    notes = {table.span: note for table in tables
+             if (note := table_note(markdown, table, reserve_marked=annual))}
+    blocked = {t.span for t in tables if missing_note and re.search(r"\d[※†‡]", markdown[slice(*t.span)])}
+    managed = blocked | {table.span for table in tables if (local_record or table.span[1] - table.span[0] > maximum
                            or table.withheld or requested or plan.must_include or table.span in notes
                            or needs_binding(table, terms, plan))}
     if not managed:
@@ -1345,6 +1410,12 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         if (table.span not in managed or requested and table.quoted
                 or any(a < table.span[1] and b > table.span[0] for a, b in ranges)):
             continue
+        if table.span in blocked:
+            unavailable = unavailable or (table.span[0], "table_row_context_unavailable")
+            continue
+        if record and (list(table.span) != record["table_char_range"]
+                       or _sha(markdown[slice(*table.span)]) != record["table_text_sha256"]):
+            continue
         parent = next(((section, scope) for section, scope in zip(indexed, headings, strict=True)
                        if section.start <= table.span[0] < table.span[1] <= section.end), None)
         layout = table.layout() if parent is not None and table.rows and table.withheld != (table.span,) else None
@@ -1355,12 +1426,18 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             continue
         section, inherited = parent
         heading = _table_heading(markdown, section, ranges)
-        line = _TABLE_UNIT_LINE.search(markdown, max(section.start, table.span[0] - 96), table.span[0])
-        unit_line = line.span(1) if line and not any(
-            a < line.end(1) and b > line.start(1) for a, b in ranges
-        ) else None
+        unit_line = table_unit_span(markdown, table.span[0], section.start)
+        if unit_line and any(a < unit_line[1] and b > unit_line[0] for a, b in ranges):
+            unit_line = None
+        if annual and ambiguous_table_context(markdown, *table.span, table.caption, unit_line):
+            unavailable = unavailable or hint
+            continue
         topic = _table_topic(table, markdown, heading, topic_terms, plan, unit_line) if requested else ""
         note = notes.get(table.span)
+        if record and "footnote" in record:
+            note = tuple(record["footnote"]["char_range"]), tuple(record["cell_char_range"])
+        elif record and "adjacent_text" in record:
+            note = tuple(record["adjacent_text"]["char_range"]), tuple(record["cell_char_range"]), "adjacent_text"
         if note and not any(a < note[0][1] and b > note[0][0] for a, b in ranges):
             managed.add(note[0])
         else:
@@ -1376,19 +1453,29 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         lead = markdown[max(heading[1], before - 1000):before].strip() if label else ""
         if lead and re.search(r"[\[\]<>|\x60]|https?://", lead):
             lead = "\x00"
-        focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "")
+        bound_note = record and "footnote" in record
+        nearby = record and "adjacent_text" in record
+        focus = TableFocus(layout, table, label, lead, topic_terms, plan, markdown[slice(*note[0])] if note else "",
+                           markdown[slice(*unit_line)] if unit_line else "", location=record)
         # Only an authored HTML row with its own label and a single value
         # can support this reading. Do not fall back to all sibling fields.
         history_table = table.span in history_tables
-        if focus.active:
+        if bound_note:
+            focus.requires_note = True
+        elif focus.active and not nearby:
             note = focus.resolve_note(layout, note)
+        if focus.missing_note or focus.requires_note and not note:
+            unavailable = unavailable or hint
+            continue
         if version and "version" in requested and "version" not in base:
             base["version"] = {version[1]: {"kind": "version", "value": version[1],
                 "source": "captured_url", "url": page.get("final_url") or page["url"]}}
         for row, actual, owners in layout.rows:
             if expired():
                 break
-            if row.header:
+            if row.header or record and list(row.span) != record["row_char_range"]:
+                continue
+            if focus.requires_note and not row.span[0] <= note[1][0] < note[1][1] <= row.span[1]:
                 continue
             row_view = PreparedText(_table_label_text(slot.cell for slot in actual))
             row_hits = terms.intersection(_matching_tokens(row_view.positive, terms, auxiliary, plan=plan)[0])
@@ -1446,9 +1533,21 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                     if row.span[1] - row.span[0] > maximum:
                         unavailable = unavailable or (table.span[0], "oversized_protected_block")
                         continue
-                    context = _table_context(table, row, row.span, owners, headers, (), markdown, heading, maximum,
-                                             note, scope, unit_line=unit_line)
+                    context = None
+                    # A leading row heading has its own column name. Display
+                    # that name only when it does not displace any other label.
+                    if (focus.keep_record and not owners and actual and actual[0].cell.header
+                            and actual[0].cell.colspan == 1):
+                        axis = layout.applicable(actual[0])
+                        if axis and all(h in layout.columns and h.cell.available and h.cell.quote_span
+                                        and h.left == 0 and h.right == 1 for h in axis):
+                            context = _table_context(table, row, row.span, owners, {**headers, **axis}, (),
+                                                     markdown, heading, maximum, note, scope, unit_line=unit_line)
                     if context is None:
+                        context = _table_context(table, row, row.span, owners, headers, (), markdown, heading,
+                                                 maximum, note, scope, unit_line=unit_line)
+                    if context is None or focus.requires_note and not any(
+                            part["kind"] == "footnote" for part in context["context"]):
                         incomplete = True
                         unavailable = unavailable or hint
                         continue
@@ -1554,10 +1653,17 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                             continue
                         view = PreparedText(labels + "\n\x00\n" + topic)
                     context = _table_context(table, row, slot.cell.span, (), context_headers, keys,
-                                             markdown, heading, maximum, note, scope, unit, unit_line)
-                    if context is None or not qualified_measurement(slot.cell.text, context["context"]):
+                                             markdown, heading, maximum, note, scope, unit, unit_line,
+                                             columns=focus.measurement.columns if focus.measurement else (),
+                                             record=record)
+                    if (context is None or not qualified_measurement(slot.cell.text, context["context"])
+                            or focus.requires_note and not any(p["kind"] == "footnote" for p in context["context"])):
                         incomplete = True
                         unavailable = unavailable or hint
+                        continue
+                    if plan.exclude_terms and _exclusions("\n".join([
+                            labels, *(p["text"] for p in context["context"] if "text" in p)]), plan)[0]:
+                        incomplete = True
                         continue
                     evidence = tuple(item for kind in requested for item in scope.get(kind, {}).values())
                     candidates.append(_TableSection(start, end, section.heading_path, view.positive,
@@ -1566,7 +1672,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if found or focused:
                     continue
             unavailable = unavailable or hint
-        if (not requested and not history_table and not incomplete and len(candidates) == first_candidate
+        if (not record and not requested and not history_table and not incomplete and len(candidates) == first_candidate
                 and not table.withheld and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
             # No cell could be bound on its own, e.g. the subject is named only
             # by the document heading. Without a requested scope to enforce,
@@ -1575,6 +1681,12 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
             managed.discard(table.span)
             if note_span is not None:
                 managed.discard(note_span)
+    if record:
+        for candidate in candidates:
+            candidate.table_evidence.update(table_index=record["table_index"],
+                                            table_text_sha256=record["table_text_sha256"])
+            if value := record.get("value_char_range"):
+                candidate.table_evidence.update(value_char_range=value, value_text_sha256=record["value_text_sha256"])
     return candidates, managed, unavailable
 
 
@@ -1776,6 +1888,66 @@ def _schedule_passage(markdown, row, plan, excluded):
     return row
 
 
+def _passage_rows(markdown, rows, plan, document, maximum, clipped, expired):
+    """Narrow only an independently eligible source statement.
+
+    Keep the original heading and partition boundaries. Ranking on this
+    passage prevents a competing time or credit in another section from
+    winning the same source's slot on literal frequency alone.
+    """
+    if not (focus := korean_passage(plan, markdown, document, maximum=maximum, expired=expired)):
+        return rows
+    rows = list(rows)
+    start, end = focus.start, focus.end
+    for row in rows:
+        left, right = getattr(row, "parent_range", (row.start, row.end))
+        if not left <= start < end <= right or row.code_count or row.table_count:
+            continue
+        if start < prose_start(markdown, left, right, plan):
+            break
+        if end - start > maximum:
+            span = _leading_paragraph_span(markdown, start, end, maximum, None)
+            if not span:
+                break
+            start, end = span
+        text = markdown[start:end]
+        record_limit = focus.local_match == "record_limit"
+        # For a named absence statement the denial can cover the title too.
+        # Rank on the explicit title span and return the full, weak notice.
+        index = markdown[slice(*focus.title)] if record_limit else text
+        local = section_alignment(index, row.heading_path, plan, document)
+        if not matched_query_terms(index, plan) or not local["eligible"]:
+            break
+        if focus.ranked and not focus.scoped and local["level"] == "weak" and document.get("level") == "strong":
+            # A shorter sentence can lose context that made a complete
+            # reading possible. Retain the ordinary window if it already
+            # covers the requested statement, without upgrading the snippet.
+            previous = (row.start, row.end) if isinstance(row, _ScopedSection) else _excerpt(
+                markdown, row, set(plan.core_terms), maximum, auxiliary_terms(plan.raw_query),
+                plan=plan, excluded_ranges=(), expired=expired)
+            if previous and previous[0] <= focus.start and focus.end <= previous[1]:
+                break
+        evidence = getattr(row, "scope", ())
+        if focus.title:
+            a, b = focus.title
+            if not (left <= a < b <= start or record_limit and start <= a < b <= end):
+                break
+            title = markdown[a:b]
+            evidence += ({"kind": "title", "source": "prose_scope", "value": title,
+                          "char_range": [a, b], "text_sha256": _sha(title)},)
+        incomplete = (start, end) != (focus.start, focus.end)
+        if incomplete:
+            # A following qualification did not fit. Keep a reopening hint
+            # for the whole statement and never offer the prefix as a quote.
+            clipped[start, end] = (focus.start, focus.end)
+        kind = _DependentSection if focus.implicit_subject or incomplete else _ScopedSection
+        # A locally matched condition can supply a weak lead despite few
+        # literal terms. Keep the existing threshold for competing pages.
+        local_value = .1 if focus.local_match and document.get("reason") == "partial_meaning_support" else 0
+        return [kind(start, end, row.heading_path, index, 0, 0, evidence, (left, right), local_value)]
+    return rows
+
+
 def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxiliary=(), *, plan=None,
              allow_unmatched: bool = False, excluded_ranges=None, clipped=None, expired=None, schedule=False):
     all_excluded = excluded_ranges if excluded_ranges is not None else _excluded_ranges(text)
@@ -1874,7 +2046,18 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
             return best_span
         return _leading_paragraph_span(text, *clean[0], maximum, clipped)
     blocks = pipe_atoms(text, _blocks(text, section.start, section.end), section.end)
-    eligible = (span for span in blocks if span[1] - span[0] <= maximum)
+    def fitting_blocks():
+        for a, b in blocks:
+            if b - a <= maximum:
+                yield a, b
+            elif b - a <= maximum + 2 and _HTML_TABLE_START_RE.match(text[a:b]):
+                # The line parser owns the EOL. A complete table can fit
+                # exactly when its line terminator lies outside the quote.
+                body = text[a:b].rstrip("\r\n")
+                if len(body) <= maximum and body.lower().endswith("</table>"):
+                    yield a, a + len(body)
+
+    eligible = fitting_blocks()
     # Short blocks precede equally good sentence windows, in source order.
     long_windows = (
         span for left, right in blocks if right - left > maximum
@@ -2839,7 +3022,12 @@ class DevDocs:
             if expired():
                 break
             cached = (precomputed_alignments or {}).get(page["url"], {})
-            alignment = copy.deepcopy(cached["alignment"]) if cached.get("content_sha256") == _sha(page["markdown"]) else evaluate_document_alignment(page, plan)
+            if cached.get("content_sha256") == _sha(page["markdown"]):
+                alignment = copy.deepcopy(cached["alignment"])
+            else:
+                alignment = evaluate_document_alignment(page, plan, expired=expired)
+                if expired():
+                    break
             alignments.append({"url": page["url"], **alignment})
             if enforce_alignment and not alignment["eligible"]:
                 rejected.append({"url": page["url"], "title": page.get("title", "")[:600],
@@ -2913,10 +3101,17 @@ class DevDocs:
             table_rows, table_ranges = (), ()
             if (page.get("content_kind") not in {"plain_text", "metadata_observation"}
                     and page.get("engine") != "pypdf" and (_HTML_TABLE.search(markdown) or pipe_tables)):
+                # An unresolved year/row intersection cannot be replaced by
+                # the whole grid or nearby prose scored on the table's terms.
+                if document_context[page["url"]].get("table_condition_unbound") == "matrix_scope":
+                    continue
                 ranges = selection_ranges(markdown)
+                table_record = document_context[page["url"]].get("table_record")
+                missing_note = not table_record and document_context[page["url"]].get("table_condition_unbound") == "footnote"
                 table_rows, table_ranges, unavailable = _table_windows(
                     markdown, rows, ranges, scope, page, plan,
-                    relevant_terms, auxiliary, max_chars_per_section, expired, roles)
+                    relevant_terms, auxiliary, max_chars_per_section, expired, roles,
+                    record=table_record, missing_note=missing_note)
                 if table_ranges:
                     managed_tables[page["url"]] = table_ranges
                     if not scope:
@@ -2946,6 +3141,10 @@ class DevDocs:
                     rows = (row for row in rows if {"institution", "academic_year"}.issubset(
                         kind for kind, count in Counter(item["kind"] for item in row.scope).items() if count == 1
                     ))
+            if (enforce_alignment and not (admission_alias or table_ranges or excluded or pairs)
+                    and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
+                rows = _passage_rows(markdown, rows, plan, document_context[page["url"]],
+                                     max_chars_per_section, clipped_sentences.setdefault(page["url"], {}), expired)
             for row in chain(table_rows, rows):
                 if expired():
                     break
@@ -3014,14 +3213,17 @@ class DevDocs:
             if matched:
                 alignment = section_alignment(section.index_text, section.heading_path, plan,
                     document_context[page["url"]], token_count=length,
-                    protected=bool(section.code_count or section.table_count), view=view)
+                    protected=bool(section.code_count or section.table_count), view=view,
+                    source_span=(section.start, section.end), table_evidence=getattr(section, "table_evidence", None))
                 if enforce_alignment and not alignment["eligible"]:
                     continue
                 score = (score * alignment["score_multiplier"] + alignment["score_bonus"]
                          + min(3.0, document_context[page["url"]]["score"] * .25))
                 if isinstance(section, _ScopedSection):
                     score += .5 * len({item["kind"] for item in section.scope}) + section.local_value
-                level = "weak" if isinstance(section, _TableSection) and section.history_term else alignment["level"]
+                dependent = (isinstance(section, _DependentSection)
+                             or isinstance(section, _TableSection) and section.history_term)
+                level = "weak" if dependent else alignment["level"]
                 scored.append((score, page, section, matched, excluded, level))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
@@ -3184,13 +3386,15 @@ class DevDocs:
                 continue
             _, codes, tables = _protected_blocks(text)
             table_row = isinstance(section, _TableSection)
-            evidence_text = section.index_text if table_row else text
+            use_local_index = table_row or isinstance(section, _DependentSection)
+            evidence_text = section.index_text if use_local_index else text
             if table_row:
                 tables = 1
             token_count = len(_TOKEN.findall(evidence_text))
             excerpt_alignment = section_alignment(evidence_text, section.heading_path, plan,
                 document_context[page["url"]], token_count=token_count,
-                protected=bool(codes or tables))
+                protected=bool(codes or tables), source_span=(start, end),
+                table_evidence=getattr(section, "table_evidence", None))
             if excerpt_alignment.get("weekday_list") and (
                     span in clipped or _incomplete_schedule(markdown, start, end, section)):
                 continue
@@ -3221,7 +3425,7 @@ class DevDocs:
                     continue
                 if admission_alias and not relevant_terms.intersection(_matching_tokens(evidence_text, relevant_terms, auxiliary, plan=plan)[0]):
                     continue
-                checked_text = evidence_text if table_row else _indexed_text(markdown, start, end, ranges)
+                checked_text = evidence_text if use_local_index else _indexed_text(markdown, start, end, ranges)
                 if not terms.intersection(_matching_tokens(checked_text,
                                                            terms, auxiliary, plan=plan)[0]):
                     continue
@@ -3259,6 +3463,7 @@ class DevDocs:
             if table_row and section.history_term:
                 kinds.append("korean_ordinal_history")
                 local_terms.add(section.history_term)
+            if isinstance(section, _DependentSection) or (table_row and section.history_term):
                 excerpt_alignment["level"] = "weak"
             if day := excerpt_alignment.get("weekday_list"):
                 kinds.append("korean_weekday_list")
@@ -3282,7 +3487,7 @@ class DevDocs:
             scope = page_scopes[page["url"]]
             scope_data = {"scope_evidence": list(evidence),
                           "unconfirmed_scope": sorted(kind for kind in scope if scope_counts[kind] != 1)
-                          } if scope else {}
+                          } if scope or evidence else {}
             target = heading_leads if heading_only else recovered if fallback else sections
             if supplemental:
                 target = guide_items
@@ -3469,7 +3674,6 @@ class DevDocs:
             status = "no_aligned_candidates"
         if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
             status = "blocked"
-        times = [row["retrieved_at"] for row in page_rows if "retrieved_at" in row]
         discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
             "sections": sections, "not_selected_candidates": [row for row in candidates
@@ -3477,7 +3681,7 @@ class DevDocs:
             "intent_diagnostics": intent_diagnostics(plan, candidates, selected["alignments"]),
             "rejected_pages": selected["rejected_pages"],
             **({"continue": continuation} if continuation else {}),
-            "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
+            "as_of": _retrieval_range(page_rows),
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
                                     "admissions_guide_alias": {"모집요강": ["모집안내", "모집 안내"]} if admission_alias else {},
                                     "hangul_infix": "NFC index-only; 2..32 Hangul syllables, at most 64 query terms; no stemming/translation",

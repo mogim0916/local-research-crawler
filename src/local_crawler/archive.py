@@ -308,12 +308,37 @@ class Archive:
         if ttl_seconds == 0:
             return None
         with self._connect() as connection:
+            connection.text_factory = self._archive_text
             row = connection.execute(
                 "SELECT payload, fetched_at FROM archive_pages WHERE url = ?", (url,)
             ).fetchone()
-        if row is None or time.time() - row["fetched_at"] >= ttl_seconds:
+        return self._page_from_row(row, ttl_seconds)
+
+    @staticmethod
+    def _archive_text(raw: bytes) -> str | None:
+        # SQLite normally aborts the entire cursor on invalid UTF-8. Reject
+        # malformed payloads or timestamps individually, including batch reads.
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
             return None
-        page = annotate_reviewed_page(json.loads(row["payload"]))
+
+    @staticmethod
+    def _page_from_row(row: sqlite3.Row | None, ttl_seconds: float) -> dict | None:
+        """Apply the same freshness check and review overlay to an existing snapshot."""
+        if row is None:
+            return None
+        stamp = row["fetched_at"]
+        if not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+            raise ValueError("Invalid archive timestamp.")
+        if time.time() - stamp >= ttl_seconds:
+            return None
+        if row["payload"] is None:
+            raise ValueError("Invalid archive payload.")
+        page = json.loads(row["payload"])
+        if not isinstance(page, dict) or not isinstance(page.get("markdown"), str):
+            raise ValueError("Invalid archived Markdown.")
+        page = annotate_reviewed_page(page)
         page["cached"] = True
         return page
 

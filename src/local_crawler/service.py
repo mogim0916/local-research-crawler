@@ -30,7 +30,7 @@ from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
                       annotate_rendered_page, js_shell_candidate)
-from .config import MIB, Settings
+from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
 from .documents import (
@@ -49,7 +49,10 @@ from .devdocs import MAX_SITEMAP_URLS, CachedHTMLScopeUnavailable, DevDocs, disc
 from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
-from .extraction import HTML_VISIBILITY_REVISION, extract_html_page as _html_page, html_source_contract
+from .extraction import (
+    HTML_VISIBILITY_REVISION, MAX_IMAGES, _EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_RASTER,
+    extract_html_page as _html_page, html_source_contract,
+)
 from .html_encoding import ambiguous_without_http, html_options, mark_encoding_limits
 from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, require_complete_result, url_in_scope
 from .news import NewsSearch
@@ -74,7 +77,8 @@ from .site_navigation import immediate_refresh
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
 from .response_projection import (
-    ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, project_archive_response, text_quote_hold,
+    ARCHIVE_RESPONSE_MAX_BYTES, ARCHIVE_SHA256_PATTERN, archive_body_metadata, project_archive_response,
+    text_quote_hold,
 )
 from .ranking import compact_result
 from .decision_rerank import DecisionReranker
@@ -678,6 +682,136 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
     return page
 
 
+_ARCHIVE_READ_TTL = 10**12
+_INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
+
+
+def _cached_digest(value):
+    return isinstance(value, str) and re.fullmatch(ARCHIVE_SHA256_PATTERN, value) is not None
+
+
+def _valid_cached_images(page):
+    # The extractor counts every embedded source, including unsupported or
+    # oversized images. Only retained rows are capped at MAX_IMAGES.
+    if not ("embedded_images" in page or "embedded_image_count" in page or "embedded_images_omitted" in page):
+        return True
+    rows = page.get("embedded_images", [])
+    total = page.get("embedded_image_count", 0)
+    omitted = page.get("embedded_images_omitted", 0)
+    # A decoded HTML page cannot have more image tags than input bytes.
+    # Use the supported maximum when an older capture has no byte count.
+    original = page.get("original")
+    size = original.get("size") if isinstance(original, dict) else None
+    bound = min(MAX_DOWNLOAD_MB * MIB, size) if type(size) is int else MAX_DOWNLOAD_MB * MIB
+    if (type(total) is not int or not 0 <= total <= bound
+            or type(omitted) is not int or omitted < 0
+            or not isinstance(rows, list) or len(rows) > MAX_IMAGES or total != len(rows) + omitted):
+        return False
+    if total and "embedded_images" not in page:
+        return False
+    ordinals = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("media_type"), str)
+                or row["media_type"] not in _EMBEDDED_RASTER or not _cached_digest(row.get("sha256"))
+                or type(row.get("size_bytes")) is not int or not 0 < row["size_bytes"] <= _EMBEDDED_IMAGE_MAX_BYTES):
+            return False
+        source = row.get("source")
+        if (not isinstance(source, dict) or type(source.get("img_ordinal")) is not int
+                or not 1 <= source["img_ordinal"] <= bound or source["img_ordinal"] in ordinals
+                or not isinstance(source.get("attribute"), str) or not _cached_digest(source.get("raw_sha256"))
+                or "line" not in source or source["line"] is not None and type(source["line"]) is not int):
+            return False
+        ordinals.add(source["img_ordinal"])
+    return True
+
+
+def _capture_time(value):
+    if not isinstance(value, str):
+        raise ValueError("Invalid capture time.")
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise ValueError("Missing capture time zone.")
+    return stamp
+
+
+def _current_doc_profile(page):
+    """Keep cache-only projections separate from the stored acquisition history."""
+    profile = page.get("devdocs")
+    if not profile:
+        if "fetched_at" in page:
+            _capture_time(page["fetched_at"])
+        return page  # The existing legacy adapter handles unprofiled captures.
+    retrieved = _capture_time(profile["retrieved_at"])
+    if "fetched_at" not in page:
+        return page  # Some older captures have only a profile clock.
+    fetched = _capture_time(page["fetched_at"])
+    if retrieved == fetched:
+        if profile["retrieved_at"] == page["fetched_at"]:
+            return page
+        # Equivalent offsets identify the same instant. Keep the spelling
+        # used by read_archive in this view without editing the original.
+        return page | {"devdocs": profile | {"retrieved_at": page["fetched_at"]}}
+
+    # A later parse_document of identical PDF/EPUB bytes can add units
+    # without supplying a new DevDocs profile. Only the current window's
+    # acquisition and merged body can be cited; never reuse older validators.
+    index, ext = {"pypdf": ("page_index", "pdf"), "epub": ("chapter_index", "epub")}.get(
+        page["engine"], (None, None))
+    final = page.get("final_url", page["url"])
+    raw = page.get("raw_sha256")
+    original = page.get("original", {})
+    if (retrieved > fetched or not index or not isinstance(page.get(index), dict) or not page[index]
+            or type(page.get("reprocessed_at")) not in (int, float) or original.get("ext") != ext
+            or not _cached_digest(page.get("capture_id")) or not _cached_digest(raw)
+            or raw != profile.get("raw_sha256") or raw != original.get("sha256")
+            or page.get("extraction_revision_sha256") != profile["content_sha256"]
+            or profile.get("response_url", final) != final
+            or profile.get("representation") != "document-extracted"):
+        raise ValueError("Cached document capture times disagree.")
+    return page | {
+        "devdocs": {"representation": "document-extracted", "retrieved_at": page["fetched_at"],
+                    "canonical_url": final, "response_url": final, "raw_sha256": raw,
+                    "content_sha256": page["extraction_revision_sha256"], "anchors": {},
+                    "version_label": {"kind": "unknown", "value": None}, "legacy_cache": True},
+        "warnings": [*page.get("warnings", []),
+                     "같은 원본의 여러 구간을 합쳤습니다. 시각은 현재 보관본을 수집한 때입니다."],
+    }
+
+
+def _valid_cached_profile(profile):
+    # Captures without a DevDocs profile use the legacy adapter. A partial
+    # profile must not invent a digest or overwrite a section's text or span
+    # when its provenance fields are expanded into the response.
+    if profile is None or profile == {}:
+        return True
+    if not isinstance(profile, dict) or profile.keys() - {
+        "representation", "retrieved_at", "response_url", "canonical_url", "http_last_modified",
+        "http_etag", "content_language", "content_sha256", "raw_sha256", "anchors",
+        "version_label", "attempted_urls", "legacy_cache",
+    }:
+        return False
+    anchors = profile.get("anchors", {})
+    return (_cached_digest(profile.get("content_sha256"))
+            and (profile.get("raw_sha256") is None or _cached_digest(profile["raw_sha256"]))
+            and isinstance(profile.get("retrieved_at"), str)
+            and isinstance(profile.get("version_label", {}), dict)
+            and all(isinstance(profile.get(key, ""), str) for key in ("response_url", "canonical_url", "representation"))
+            and isinstance(anchors, dict) and all(isinstance(v, str) for v in anchors.values()))
+
+
+def _valid_research_hint(row):
+    hint = row.get("read_archive_hint")
+    if not isinstance(hint, dict) or hint.keys() - {"url", "offset", "max_chars", "expected_content_sha256"}:
+        return False
+    span = row.get("char_range", (0, 0))
+    offset, maximum = hint.get("offset", 0), hint.get("max_chars", 12_000)
+    return (row.get("archive_saved") is True and hint.get("url") == row["url"]
+            and hint.get("expected_content_sha256") == row["content_sha256"]
+            and isinstance(span, (tuple, list)) and len(span) == 2
+            and type(offset) is int and offset >= 0 and offset == span[0]
+            and type(maximum) is int and 100 <= maximum <= 40_000)
+
+
 class _SourceArchive(Archive):
     """Return a current source projection for automated cache consumers."""
 
@@ -686,11 +820,92 @@ class _SourceArchive(Archive):
         self.originals = originals
         self.max_input_bytes = max_input_bytes
 
-    def get_stored(self, url, ttl_seconds):
-        return super().get(url, ttl_seconds)
+    def get_stored(self, url, ttl_seconds, *, inspect_text=False):
+        page = super().get(url, ttl_seconds)
+        # Visual projection takes a second snapshot. A damaged inventory may
+        # have appeared after the initial cache read. Keep manual text access.
+        if page and not inspect_text and not _valid_cached_images(page):
+            raise sqlite3.DataError("Invalid archived image inventory.")
+        return page
+
+    def get_for_cache(self, url, ttl_seconds):
+        try:
+            return self.get_stored(url, ttl_seconds)
+        except sqlite3.DataError:
+            raise ValueError("Invalid cached archive data.") from None
+
+    def get_for_docs(self, url, ttl_seconds):
+        page = self.get_for_cache(url, ttl_seconds)
+        if page:
+            # Catch damaged metadata inside the individual cache read, before
+            # it can break quote selection or serialization of the entire batch.
+            original = page.get("original", {})
+            quality = page.get("quality", {})
+            if (page.get("url") != url or not isinstance(quality, dict)
+                    or any(key in quality and (type(quality[key]) is not int or quality[key] != page.get(key, 0))
+                           for key in ("embedded_image_count", "embedded_images_omitted"))
+                    or not isinstance(page.get("title"), str) or not isinstance(page.get("engine"), str)
+                    or not isinstance(page.get("warnings", []), list)
+                    or not isinstance(page.get("content_kind", ""), str)
+                    or not isinstance(page.get("representation", ""), str)
+                    or not isinstance(page.get("final_url", url), str)
+                    or not isinstance(page.get("full_text", True), bool)
+                    or not isinstance(original, dict) or not isinstance(original.get("stored", False), bool)
+                    or original.get("sha256") is not None and not _cached_digest(original["sha256"])
+                    or not _valid_cached_profile(page.get("devdocs"))):
+                raise ValueError("Invalid cached archive metadata.")
+            archive_body_metadata(page)
+            # Research can expose fields the compact archive header abbreviated
+            # or omitted. Check their wire encoding without copying the body,
+            # previous captures, tables or the complete stored object.
+            for name in ("title", "devdocs", "embedded_images", "warnings", "quality", "encoding",
+                         "coverage", "admissions_context",
+                         "structured_metadata", "structured_record", "source_kind_hint"):
+                if name in page:
+                    json.dumps(page[name], ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return _current_doc_profile(page)
+        return page
+
+    def research_link_issues(self, targets, deadline):
+        """Check each advertised extraction once against the same read_archive snapshot."""
+        issues = dict.fromkeys(targets, "missing")
+        slots = ",".join("?" for _ in targets)
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        with self._connect() as connection:
+            # Cancelling to_thread cannot interrupt SQLite's default 15s busy wait.
+            wait_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            connection.execute(f"PRAGMA busy_timeout = {wait_ms}")
+            connection.text_factory = self._archive_text
+            rows = connection.execute(f"SELECT url, payload, fetched_at FROM archive_pages WHERE url IN ({slots})",
+                                      tuple(targets))
+            for row in rows:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                url = row["url"]
+                try:
+                    stored = self._page_from_row(row, _ARCHIVE_READ_TTL)
+                    if stored is None:
+                        issues[url] = "expired"
+                    elif stored.get("url") != url:
+                        issues[url] = "corrupt"
+                    elif self.stale_html_contract(stored):
+                        issues[url] = "stale_html"
+                    # The smallest body view exercises the real metadata and
+                    # UTF-8 projection and hashes the entire stored Markdown.
+                    elif project_archive_response(stored, max_chars=100)["content_sha256"] != targets[url]:
+                        issues[url] = "replaced"
+                    else:
+                        del issues[url]
+                except TimeoutError:
+                    issues[url] = "timeout"
+                except _INVALID_ARCHIVE_ROW:
+                    # One unreadable payload does not disqualify the other URLs.
+                    issues[url] = "corrupt"
+        return issues
 
     def get(self, url, ttl_seconds):
-        page = self.get_stored(url, ttl_seconds)
+        page = self.get_for_cache(url, ttl_seconds)
         return self.current_html_source(page)
 
     def current_html_source(self, page):
@@ -859,7 +1074,7 @@ class CrawlerService:
         # never queue behind a parser. Preserve other providers' derived views.
         reader = self.archive.get
         if getattr(reader, "__func__", None) is _SourceArchive.get:
-            reader = self.archive.get_stored
+            reader = self.archive.get_for_docs
         page = await asyncio.to_thread(reader, url, hours * 3600)
         if page and self.archive.stale_html_contract(page):
             return await run_parser(self._text_sem, self.archive.current_html_source, page)
@@ -1054,7 +1269,7 @@ class CrawlerService:
         if capture_only and (mode != "static" or fetch_override is not None or include_source_images):
             raise ValueError("Capture-only reads require static public fetching.")
         fetcher = capture_only_fetcher if capture_only else self.fetcher
-        cached = None if capture_only else self.archive.get_stored(clean, ttl_hours * 3600)
+        cached = None if capture_only else self.archive.get_for_cache(clean, ttl_hours * 3600)
         if cached and crawl_paths:
             crawl_paths.check_cache(cached)
         capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
@@ -1387,7 +1602,10 @@ class CrawlerService:
         if (self.originals.enabled and static_png_candidate(page)
                 and isinstance(page.get("original"), dict) and isinstance(page.get("devdocs"), dict)):
             inventory = image_inventory(page, self.originals, archive_saved=True)
-            current = self.archive.get_stored(page["url"], 10**12)
+            try:
+                current = self.archive.get_stored(page["url"], 10**12)
+            except sqlite3.DataError:
+                return {"visual_status": "visual_unavailable", "visual_reason": "current_archive_manifest_unavailable"}
             if current and all(current.get(key) == page.get(key) for key in (
                     "url", "final_url", "fetched_at", "original", "embedded_images", "embedded_image_count",
                     "devdocs", "rendering", "representation", "markdown", "quote_eligible")):
@@ -1578,15 +1796,18 @@ class CrawlerService:
         It cannot override hard constraints, verify claims or recover unread sources.
         Failures retain deterministic ranking. Check decision_api for actual use.
         """
-        from ._research_handoff import update_action
         from .universal_research import research_web
-        result = await research_web(
+        return await research_web(
             self, query, urls=urls, root_url=root_url, site=site, category=category,
             domains=domains, sources=sources, max_pages=max_pages, max_sections=max_sections,
             max_chars_per_section=max_chars_per_section, save_to_archive=save_to_archive,
             include_candidates=include_candidates, ttl_hours=ttl_hours, language=language,
             context=context, must_include=must_include, exclude_terms=exclude_terms, entity_type=entity_type,
             max_read_attempts=max_read_attempts)
+
+    async def _revalidate_research_archive(self, result, *, deadline):
+        from ._research_handoff import update_action
+
         projected_urls = {
             page["url"] for page in result["pages"]
             if page.get("quality", {}).get("cache_source_revalidation")
@@ -1597,37 +1818,37 @@ class CrawlerService:
         # selected. Check each exposed extraction once, including pages with
         # no passages and cursors whose pages were dropped. The read-time
         # hash guards later races.
-        targets = {row["url"]: row["content_sha256"]
-                   for key in ("pages", "sections", "unverified_excerpts") for row in result[key]
-                   if row.get("read_archive_hint")}
+        targets, invalid = {}, set()
+        for key in ("pages", "sections", "unverified_excerpts"):
+            for row in result[key]:
+                if row.get("archive_saved") or "read_archive_hint" in row:
+                    if not _valid_research_hint(row):
+                        invalid.add(row["url"])
+                    else:
+                        targets[row["url"]] = row["content_sha256"]
         if continuation and continuation.get("reader") == "read_archive":
             targets[continuation["url"]] = handoff.get("continue_content_sha256")
+        for url in invalid:
+            targets.pop(url, None)
 
-        def changed_extractions():
-            # One read snapshot, independent of the discovery cache TTL.
-            # Check the actual payload used by read_archive, not just its
-            # previously recorded digest. Missing rows remain unavailable.
-            changed = set(targets)
-            slots = ",".join("?" for _ in targets)
-            with self.archive._connect() as connection:
-                rows = connection.execute(f"SELECT url, payload FROM archive_pages WHERE url IN ({slots})",
-                                          tuple(targets))
-                for url, payload in rows:
-                    stored = json.loads(payload)
-                    if (not self.archive.stale_html_contract(stored)
-                            and hashlib.sha256(stored["markdown"].encode()).hexdigest() == targets[url]):
-                        changed.remove(url)
-            return changed
-
-        changed = set()
+        changed = {}
         if targets:
+            expires = min(deadline, time.monotonic() + 3)
             try:
-                async with asyncio.timeout(3):
-                    changed = await asyncio.to_thread(changed_extractions)
-            except (OSError, sqlite3.Error, TimeoutError):
+                remaining = expires - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
+                    changed = await asyncio.to_thread(self.archive.research_link_issues, targets, expires)
+                if time.monotonic() >= expires:
+                    raise TimeoutError
+            except TimeoutError:
+                changed = dict.fromkeys(targets, "timeout")
+            except (OSError, sqlite3.Error):
                 # A storage outage can outlast the failed write. Preserve the
                 # captures but withdraw any links we could not revalidate.
-                changed = set(targets)
+                changed = dict.fromkeys(targets, "storage_error")
+        changed.update(dict.fromkeys(invalid, "invalid_hint"))
         if changed:
             projected_urls.update(changed)
             result["warnings"].append("archive_link_unavailable")
@@ -1638,10 +1859,16 @@ class CrawlerService:
         for key in ("pages", "sections", "unverified_excerpts", "rejected_pages"):
             for row in result.get(key, ()):
                 if row["url"] in projected_urls:
+                    write_acknowledged = row.get("archive_saved") and not row.get("cached")
                     row["archive_saved"] = False
                     row.pop("read_archive_hint", None)
                     if key == "pages" and row["url"] in changed:
                         row["archive_issue"] = "archive_link_unavailable"
+                        row["archive_link_reason"] = changed[row["url"]]
+                        # A completed write is historical. archive_saved and the
+                        # read hints only advertise the currently reopenable copy.
+                        if write_acknowledged:
+                            row["archive_write_acknowledged"] = True
                         if row.get("embedded_images"):
                             row.update(embedded_images=[], embedded_images_omitted=row["embedded_image_count"],
                                        visual_status="visual_unavailable", visual_reason="current_archive_manifest_unavailable")
@@ -2300,7 +2527,7 @@ class CrawlerService:
 
         def archived(item):
             key = normalize_url(item) if urlsplit(item).scheme in {"http", "https"} else item
-            page = self.archive.get_stored(key, 10**12)
+            page = self.archive.get_stored(key, 10**12, inspect_text=True)
             if page is None:
                 return None
             record, status = self._bibliography_for_url(item)
@@ -2374,7 +2601,7 @@ class CrawlerService:
         if offset < 0 or not 100 <= max_chars <= 40000:
             raise ValueError("offset must be >=0; max_chars must be between 100 and 40000.")
         key = normalize_url(url) if urlsplit(url).scheme in {"http", "https"} else url
-        page = self.archive.get_stored(key, 10**12)
+        page = self.archive.get_stored(key, _ARCHIVE_READ_TTL, inspect_text=True)
         if not page:
             raise ValueError("이 URL은 보관함에 없습니다. 먼저 scrape_url 또는 parse_document로 저장하세요.")
         pdf_view = None
@@ -2423,7 +2650,10 @@ class CrawlerService:
             return unavailable(str(exc))
 
         def read():
-            page = self.archive.get_stored(key, 10**12)
+            try:
+                page = self.archive.get_stored(key, 10**12)
+            except sqlite3.DataError:
+                return unavailable("raw_or_manifest_unavailable")
             return read_source_image(page, self.originals, capture_sha256, asset_id, pixels=pixels)
 
         return await run_parser(self._text_sem, read)

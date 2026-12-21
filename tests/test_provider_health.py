@@ -51,6 +51,22 @@ def test_global_rate_limit_invalidates_stale_inflight_success(handles):
     assert first.snapshot() == ("half_open", None)
 
 
+def test_fractional_clock_preserves_retry_window_until_single_probe(handles):
+    first, second, clock = handles
+    clock.now = 220.007
+    assert settle(first, "ratelimited", 60) == ("open", 300)
+    assert second.begin().retry_after_s == 300
+    expiry = clock.now + 300
+    clock.now = expiry - 0.125
+    blocked = second.begin()
+    assert not blocked.allowed and blocked.retry_after_s == 0.125
+    clock.now = expiry
+    probe = first.begin()
+    assert probe.allowed and probe.before == "half_open"
+    assert not second.begin().allowed
+    assert first.finish(probe, "timeout") == ("open", 600)
+
+
 def test_consecutive_failures_and_local_admission_do_not_inflate_breaker(handles):
     first, second, _ = handles
     for outcome in (

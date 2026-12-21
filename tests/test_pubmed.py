@@ -864,21 +864,24 @@ async def test_cooldown_refuses_before_waiting_for_a_busy_gate():
 
 
 @pytest.mark.asyncio
-async def test_cooldown_expires_with_clock_and_requests_flow_again():
+@pytest.mark.parametrize("provider,seconds", [("europepmc", 60), ("pubmed", 30)])
+async def test_cooldown_expires_with_clock_and_requests_flow_again(provider, seconds):
     clock = FakeClock()
-    gate = _gate(clock=clock)
+    clock.now = 100.002
+    gate = _gate(seconds, clock)
     failing = FakeFetcher(lambda _: CrawlerNetworkError("down"))
     with pytest.raises(PubMedProviderError, match="network_error"):
-        await _request_once(failing, gate)
-    clock.now += 59.2
+        await _request_once(failing, gate, provider)
+    assert gate.cooldown_remaining() == seconds
+    clock.now += seconds - 0.8
     with pytest.raises(PubMedProviderError) as caught:
-        await _request_once(failing, gate)
+        await _request_once(failing, gate, provider)
     assert caught.value.code == "cooling_down"
     assert caught.value.retry_after_seconds == 1  # rounded up, never zero while cooling
     assert len(failing.calls) == 1
     clock.now += 1.0
     working = FakeFetcher(lambda _: {"ok": True})
-    assert json.loads(await _request_once(working, gate)) == {"ok": True}
+    assert json.loads(await _request_once(working, gate, provider)) == {"ok": True}
     assert len(working.calls) == 1
 
 
@@ -931,7 +934,11 @@ async def test_ncbi_and_europepmc_cooldowns_are_independent():
 
 
 @pytest.mark.asyncio
-async def test_pubmed_resolution_skips_epmc_enrichment_while_cooling_down():
+@pytest.mark.parametrize("start", [None, 100.002])
+async def test_pubmed_resolution_skips_epmc_enrichment_while_cooling_down(monkeypatch, start):
+    if start is not None:
+        monkeypatch.setattr(pubmed._EPMC_GATE, "clock", lambda: start)
+
     def handler(url):
         if "efetch.fcgi" in url:
             return pubmed_xml()
@@ -946,6 +953,8 @@ async def test_pubmed_resolution_skips_epmc_enrichment_while_cooling_down():
     assert second["errors"][0]["code"] == "cooling_down"
     retry_after = second["errors"][0]["retry_after_seconds"]
     assert isinstance(retry_after, int) and 1 <= retry_after <= 60
+    if start is not None:
+        assert pubmed._EPMC_GATE.cooldown_remaining() == retry_after == 60
     assert any("europepmc: cooling_down" in warning for warning in second["warnings"])
     epmc_calls = [url for url, _ in fetcher.calls if "europepmc" in url]
     assert len(epmc_calls) == 1

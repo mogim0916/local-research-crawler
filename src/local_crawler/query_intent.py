@@ -19,13 +19,17 @@ from urllib.parse import unquote, urlsplit
 
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
-from ._korean_claim import eligibility_conflict, marked_quote_conflict
+from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
+from ._korean_passages import (
+    _ASSERTION, _DENIAL_REQUEST, _NUMERIC_TILDE, _protected_ranges, korean_passage, visible_work_passage,
+)
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
-from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
-from ._korean_year_table import year_table_conflict
+from ._korean_work_credit import WorkEvidence, author_lookup, marked_credits, protected_work_title, work_evidence
+from ._korean_year_table import TableEvidence, year_table_evidence
+from ._korean_table_grounding import COMPARE_RECORD, may_select_record
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
     _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
@@ -444,6 +448,26 @@ class QueryPlan:
         return requests_navigation(self.raw_query, self._context_text)
 
     @cached_property
+    def comparison_requested(self):
+        return bool(_COMPARISON_RE.search(_normalized(self.raw_query)))
+
+    @cached_property
+    def _passage_cache(self):
+        # Per reading request only. Never serialize or globally cache source text.
+        return {}
+
+    @cached_property
+    def _work_windows(self):
+        # Keep required offsets even when the ordinary scan cache is full.
+        return {}
+
+    def _work_window(self, body, expired):
+        # A precomputed alignment can be reused with a new query plan.
+        if body not in self._work_windows:
+            _work_reading(self.raw_query, body, plan=self, expired=expired)
+        return self._work_windows.get(body)
+
+    @cached_property
     def scope_request(self):
         # Keep the complete validated context locally. Its token budget is for ranking only.
         return resolve_scope(self.raw_query, self._context_text, self.must_include,
@@ -784,9 +808,8 @@ def _weak_source_terms(text, terms, plan, source):
     return weak
 
 
-@lru_cache(maxsize=256)
 def _comparison_query(plan):
-    return bool(_COMPARISON_RE.search(_normalized(plan.raw_query)))
+    return plan.comparison_requested
 
 
 def requested_section_scope(plan):
@@ -1974,6 +1997,29 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
             end = min(end, left)
     if start >= end or not text[start:end].strip():
         return None
+    matched, missing = alignment["matched_terms"], alignment["missing_terms"]
+    if (not alignment.get("table_row_key")
+            and page.get("content_kind") not in {"metadata_observation", "collection_record"}
+            and (focus := korean_passage(plan, text, alignment))):
+        # A lexical preview must not undo subject selection. An elliptical
+        # credit needs the separate title context supplied only by sections.
+        if (focus.title or focus.implicit_subject or focus.end - focus.start > 1200 or alignment.get("work_condition")
+                and not start <= focus.start < focus.end <= end):
+            return None
+        start, end = focus.start, focus.end
+        matched = matched_query_terms(text[start:end], plan)
+        missing = [term for term in plan.core_terms if term not in matched]
+    if alignment.get("work_condition"):
+        # Mask the whole source before clipping. The start can be inside a
+        # fenced sample whose opening delimiter precedes the preview.
+        prose = text if page.get("content_kind") == "plain_text" else _work_prose(text)
+        if prose is None or not work_evidence(plan.raw_query, prose[start:end]).bound:
+            return None
+    if table_key := alignment.get("table_row_key"):
+        from ._korean_table_grounding import contains_record
+        if not contains_record(plan.raw_query, text[start:end], table_key,
+                               source=alignment.get("table_record"), span=(start, end)):
+            return None
     weak = bool(alignment.get("eligible"))
     excerpt = {"url": page["url"], "title": page.get("title", ""), "text": text[start:end],
         "final_url": page.get("final_url", page["url"]), "retrieved_at": page["devdocs"]["retrieved_at"],
@@ -1981,7 +2027,7 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         "raw_sha256": page["devdocs"].get("raw_sha256"), "reason": alignment["reason"],
         "support_level": "weak_unverified" if weak else "unverified_lexical_gap", "semantic_truth_verified": False,
         **({"omission_reason": omission_reason, "weak_short_terms": alignment.get("weak_short_terms", [])} if weak else {}),
-        "matched_terms": alignment["matched_terms"], "missing_terms": alignment["missing_terms"],
+        "matched_terms": matched, "missing_terms": missing,
         "archive_saved": archive_saved, "verification_warning": (
             "Weak lexical/structural support; omitted from selected sections. Read the source and verify the intended meaning before citing."
             if weak else "Not an aligned passage. Read the source and verify the intended meaning before citing."),
@@ -2163,7 +2209,7 @@ def _isolated_alternative(view, plan, alternatives, title, title_active):
 
 
 _REFUTATION_QUERY_RE = re.compile(
-    r"반박|반론|반례|바로잡(?:아|는|을|기|으려|고|을\s*수)|틀렸(?:으면|는지)|잘못됐는지|"
+    _DENIAL_REQUEST + r"|반론|반례|바로잡(?:아|는|을|기|으려|고|을\s*수)|틀렸(?:으면|는지)|잘못됐는지|"
     r"정정(?:해|하(?:는|고|려)|\s*요청(?:해|하(?:려고|고|려|겠|는)|할)|할)|"
     r"오류(?:를|가|인지)?\s*(?:반박|정정|바로잡|지적|검증)"
 )
@@ -2179,7 +2225,7 @@ _NEGATED_REFUTATION_RE = re.compile(
     r"반박하는\s*(?:글|문서|내용|자료)(?:이|가)\s*아니|"
     r"반박하는\s*(?:게|것이)\s*아[니님]"
 )
-_STRONG_REFUTATION_RE = re.compile(r"반박|반론|반례|바로잡|틀렸(?:으면|는지)|잘못됐는지")
+_STRONG_REFUTATION_RE = re.compile(_DENIAL_REQUEST + r"|반론|반례|바로잡|틀렸(?:으면|는지)|잘못됐는지")
 _EXPLICIT_CORRECTION_RE = re.compile(r"정정(?:해|하(?:는|고|려)|\s*요청|할)")
 _REFUTATION_SOURCE_RE = re.compile(
     r"정정(?:해\s*둔\s*|\s*(?:요청\s*)?(?:접수\s*)?)"
@@ -2240,9 +2286,11 @@ def _strip_marked_titles(text: str) -> str:
 
 
 _NESTABLE_RAW_HTML_TAGS = frozenset(("template",))
+_HTML_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 
 
-def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> str | None:
+def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
+                              _work: bool = False) -> str | None:
     """True O(N) masking of HTML comments/tags/blocks, backtick spans, image alt text, and MD link destinations."""
     n = len(text)
     if n == 0:
@@ -2278,6 +2326,8 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
         scan_i += 1
 
     mask_spans: list[tuple[int, int]] = []
+    outer = ""
+    outer_start = nesting = 0
     open_parens: list[tuple[int, bool]] = []
     bracket_depth = 0
     cur_para = 0
@@ -2326,7 +2376,7 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                                 if kw_end == n or text[kw_end] in " \t\r\n>":
                                     is_known_decl = True
                                     break
-                    allow_cross_para = tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl
+                    allow_cross_para = _work or tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl
                     while scan < n:
                         sc = text[scan]
                         if sc in ('"', "'") and (last_non_ws == "=" or is_known_decl):
@@ -2355,7 +2405,21 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                         scan += 1
                     if gt != -1:
                         self_closing = gt > i and text[gt - 1] == "/"
-                        if not is_close and not self_closing and tag_name in _RAW_HTML_BLOCK_TAGS:
+                        # An attribution requires ordinary Markdown prose. Any
+                        # paired HTML element can hide content across blocks.
+                        # Use parsed tags, never closing-tag text in an attribute.
+                        if (_work and tag_name and tag_name not in _HTML_VOID
+                                and tag_name not in {"script", "style", "textarea", "iframe"}):
+                            if not outer and not is_close:
+                                outer, outer_start = tag_name, i
+                            if tag_name == outer:
+                                nesting += -1 if is_close else 1
+                                if not nesting:
+                                    mask_spans.append((outer_start, gt + 1))
+                                    outer = ""
+                            i = gt + 1
+                            continue
+                        if not is_close and (_work or not self_closing) and tag_name in _RAW_HTML_BLOCK_TAGS:
                             close_needle = f"</{tag_name}"
                             open_needle = f"<{tag_name}"
                             nestable = tag_name in _NESTABLE_RAW_HTML_TAGS
@@ -2467,6 +2531,8 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
             continue
         i += 1
 
+    if outer:
+        mask_spans.append((outer_start, n))
     if not mask_spans:
         return text
     # Difference-array single pass: strictly O(N) even for deeply nested link destinations.
@@ -2482,6 +2548,87 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
         if depth > 0 and out[idx] not in "\r\n":
             out[idx] = " "
     return "".join(out)
+
+
+def _work_prose(body, *, numeric_range=False):
+    """Keep intact top-level prose blocks at their original source offsets."""
+    if len(body) > 64_000 or (not _MARKUP.search(_HEADING_LINE_RE.sub("", body))
+                              and not any(_protected_ranges(body, None, nested_titles=True))):
+        return body
+    # Block maps exclude list continuations, fenced code and lazy quotations.
+    # Raw HTML may span several blocks. Compare the original lines to the mask
+    # instead of turning text on opposite sides of a hidden span into a claim.
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    parser = _literal_parser()
+    blocks = []
+    parser.block.parse(text, parser, {}, blocks)
+    lines = safe = text.split("\n")
+    if "<" in text:
+        # An opening tag inside a Markdown example cannot hide later prose.
+        for token in blocks:
+            if not token.level and token.type in {"code_block", "fence", "blockquote_open"}:
+                left, right = token.map
+                lines[left:right] = [""] * (right - left)
+        visible = _mask_prose_markup_linear("\n".join(lines), _fail_on_budget=True, _work=True)
+        if visible is None:
+            return None
+        safe = visible.split("\n")
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", body)), len(body)]
+    hidden, cursor = [], 0
+    for token in blocks:
+        if token.level or token.type not in {"paragraph_open", "heading_open"}:
+            continue
+        left, right = token.map
+        if lines[left:right] != safe[left:right]:
+            continue
+        block = "\n".join(lines[left:right])
+        if token.type == "heading_open":
+            if not token.markup.startswith("#") or _MARKUP.search(block.lstrip(" #")):
+                continue
+        # A single numeric range is prose even when the extractor escaped
+        # its tilde. Check every other delimiter and keep the original bytes.
+        elif (_MARKUP.search(_NUMERIC_TILDE.sub(" ", block, count=1) if numeric_range and "~" in block else block)
+              or any(_protected_ranges(block, None, nested_titles=True))):
+            continue
+        hidden.append((cursor, starts[left]))
+        cursor = starts[right]
+    hidden.append((cursor, len(body)))
+    return _mask_ranges(body, hidden)
+
+
+def _work_reading(query, body, *, headings=(), markdown=True, plan=None, expired=None):
+    checking = plan is not None and _refutation_or_check_query(plan)
+    if checking and not (markdown and "<" in body):
+        return WorkEvidence()
+    if markdown and len(body) > 64_000 and _MARKUP.search(body):
+        return WorkEvidence()
+    prose = _work_prose(body) if markdown else body
+    if prose is None:
+        return WorkEvidence(bound=False)
+    evidence = WorkEvidence() if checking else work_evidence(query, prose, headings=headings)
+    if prose is body:
+        return evidence
+    question = unicodedata.normalize("NFC", query)
+    if scope := protected_work_title(_ASSERTION.sub(r"\1", question), body, prose, checking):
+        target, omitted = scope
+        if omitted and not checking and not evidence.bound:
+            # Repeated mentions in links and quotes can coexist with one
+            # visible possessive credit. Only the latter may be a weak lead.
+            if (evidence == WorkEvidence() and _NUMERIC_TILDE.search(body) and author_lookup(" ".join(question.split()))
+                    and (expanded := _work_prose(body, numeric_range=True))
+                    and (lead := visible_work_passage(body, expanded, target, expired, author=True))):
+                if plan is not None:
+                    plan._work_windows[body] = lead
+                elif (lead.start, lead.end) != (0, len(body)):
+                    return WorkEvidence(bound=False)  # Never fall back to a larger, mixed section.
+                return WorkEvidence(bound=True)
+            return WorkEvidence(bound=False)
+        # A hidden block may name a different work or no work at all.
+        if plan is not None and "<" in body and not evidence.conflict:
+            if not (visible := visible_work_passage(body, prose, target, expired)):
+                return WorkEvidence(bound=False)
+            plan._work_windows[body] = visible
+    return evidence
 
 
 def _prose_only_for_title_quote(body: str, tables, *, markdown: bool = True) -> str | None:
@@ -2900,8 +3047,6 @@ QUOTATION_CONFLICTS = frozenset({
 def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_positive):
     """Check narrow literal requests only where the observed body can contradict them."""
     query = plan.raw_query
-    if markdown and (reason := year_table_conflict(query, body, tables=tables)):
-        return reason
     if not plan._context_text and not plan.profile_aliases and not (set(title_positive) - set(body_positive)):
         if reason := activity_conflict(query, body):
             return reason
@@ -2915,7 +3060,7 @@ def _quotation_conflict(plan, body, *, markdown, tables, title_positive, body_po
     return None
 
 
-def evaluate_document_alignment(page, plan):
+def evaluate_document_alignment(page, plan, *, expired=None):
     title, body = str(page.get("title") or ""), str(page.get("markdown") or "")
     markdown = page.get("content_kind") != "plain_text"
     tables = _parsed_tables(body) if markdown else ()
@@ -2934,7 +3079,9 @@ def evaluate_document_alignment(page, plan):
     refutation_sense = False
     check_quote = (not comparison and body_view.complete and not protected
                    and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
-    credit = work_evidence(plan.raw_query, indexed_body) if check_quote else WorkEvidence()
+    check_work = check_quote and _WORK_MARK.search(plan.raw_query)
+    credit = (_work_reading(plan.raw_query, indexed_body, markdown=markdown, plan=plan, expired=expired)
+              if check_work else WorkEvidence())
     role_term = credit.role_term
     # Only an exact assignment in ordinary prose supports an inflected role.
     # Do not add particle variants to global term matching or to caller hints.
@@ -3053,13 +3200,24 @@ def evaluate_document_alignment(page, plan):
                         break
             if sense_other_title and not any(title in prose_compact for title in req_titles):
                 refutation_missing_title = True
+    # In "〈... 풀〉은 A가 아니라 B다" the negation window can start
+    # inside the title. Keep the actual denied value and any non-coverage
+    # checks, but do not count the title and its particle against B.
+    title_only = (credit.bound and denied and not denied_context and not body_view.authored_non_coverage_ranges
+                  and any(_WORK_MARK.search(body_view.normalized, start, end)
+                          for start, end in body_view.authored_sense_negation_ranges)
+                  and any(all(term in {"은", "는", "이", "가"} or term in name for term in denied)
+                          for name in _marked_work_titles(plan.raw_query)))
     denial_conflict = bool(not comparison and body_view["complete"] and (
-        _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
+        not title_only and _authored_denial_conflict(body_view, plan, matched, context, denied, denied_context)
         or not body_context and _author_disclaims_topic(body_view, denied, plan)
         or (_refutation_or_check_query(plan) and _non_coverage_hits_marked_title(raw_body_view, plan))
         or refutation_missing_title
         or (not refutation_sense and _support_sense_negation_conflict(raw_body_view, plan, body_positive, denied))))
     eligible, level, reason = True, "medium", "positive_lexical_support"
+    compare_record = comparison and body_view.complete and not protected and COMPARE_RECORD.search(plan.raw_query)
+    table = (year_table_evidence(plan.raw_query, indexed_body, tables=tables, title=title)
+             if (check_quote or compare_record) and markdown else TableEvidence())
     corroborated_three = (
         len(plan.core_terms) == 3 and len(matched) >= 2 and phrase
         and not denied and not weak_short and signal["match"] != "conflict"
@@ -3090,7 +3248,11 @@ def evaluate_document_alignment(page, plan):
         eligible, level, reason = False, "mismatch", "scope_mismatch"
     elif not comparison and (conflict := record_mismatch(plan.raw_query, page)):
         eligible, level, reason = False, "mismatch", conflict
-    elif (check_quote and (conflict := credit.conflict or _quotation_conflict(
+    elif credit.bound is False:
+        # A neighbouring title, role or edition does not answer this
+        # quotation request. This is not a claim-stance contradiction.
+        eligible, level, reason = False, "mismatch", "work_condition_unbound"
+    elif (check_quote and (conflict := credit.conflict or table.conflict or _quotation_conflict(
               plan, indexed_body, markdown=markdown, tables=tables,
               title_positive=title_positive, body_positive=body_positive))):
         eligible, level, reason = False, "mismatch", conflict
@@ -3180,6 +3342,46 @@ def evaluate_document_alignment(page, plan):
                 and (len(plan.core_terms) > 3 or coverage == 1 or corroborated_three)
             ):
                 level, reason = "weak", "refutation_sense_negation"
+    if eligible and table.unresolved:
+        # A figure in another year, column or population can be a useful
+        # lead. It cannot establish the requested claim, even on a phrase hit.
+        level, reason = "weak", "table_condition_unbound"
+    # An explicit fee or closing time on another programme is a lexical
+    # distractor. Keep the requested programme's own description as a lead.
+    previewable = eligible or reason in _GAP_EXCERPT_REASONS
+    check_correction = (reason == "topical_denial_conflict" and "몇" in plan.raw_query
+                        and raw_body_view.authored_sense_negation_ranges
+                        and not raw_body_view.authored_non_coverage_ranges and not mismatches)
+    check_limit = (reason == "topical_denial_conflict" and len(raw_body_view.authored_non_coverage_ranges) == 1
+                   and not (active or mismatches or plan.scope_request.kinds or raw_body_view.authored_sense_negation_ranges))
+    # A bound pipe record has already checked its own notes, just like an HTML table.
+    focus = (korean_passage(plan, indexed_body, expired=expired)
+             if check_quote and (previewable or check_correction or check_limit) and not tables
+             and not table.row_key and not table.unresolved and not credit.bound else None)
+    if credit.bound and "~" in indexed_body and _NUMERIC_TILDE.search(indexed_body):
+        focus = plan._work_windows.get(indexed_body)
+    if focus and (check_correction and focus.local_match != "quantity_correction"
+                  or check_limit and focus.local_match != "record_limit"):
+        focus = None
+    if focus and focus.withhold:
+        eligible, level, reason = False, "mismatch", "passage_condition_unbound"
+    elif focus and focus.local_match == "record_limit":
+        eligible, level, reason = True, "weak", "passage_condition_unbound"
+    elif eligible and focus and focus.unbound:
+        level, reason = "weak", "passage_condition_unbound"
+    elif (focus and focus.local_match and (check_correction or reason == "partial_term_only" and not denied)
+          and not (active or plan.scope_request.kinds)
+          and matched_query_terms(indexed_body[focus.start:focus.end], plan)):
+        # A single statement supplies the named subject and its condition.
+        # Retain it for checking without treating aliases as verified support.
+        eligible, level, reason = True, "weak", "partial_meaning_support"
+    elif (focus and not focus.ranked and raw_body_view.authored_sense_negation_ranges
+          and event_quote_claim(" ".join(_normalized(plan.raw_query).split()))):
+        # "Free" in an adjacent session can mask "not free" on the one
+        # requested. Apply the same support-only guard to the actual span.
+        local = PreparedText(indexed_body[focus.start:focus.end])
+        if _support_sense_negation_conflict(local, plan, *_support(local, plan.core_terms, plan)):
+            eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     if (eligible and markdown and not tables and len(body) > 500
             and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
         from ._prose_evidence import heading_lead
@@ -3202,6 +3404,11 @@ def evaluate_document_alignment(page, plan):
         **({"navigation_only": True} if navigation_only else {}),
         **({"weekday_list": weekday} if weekday else {}),
         **({"work_credit": role_term} if role_term else {}),
+        **({"work_condition": True} if credit.bound else {}),
+        **({"table_condition_unbound": table.unresolved} if table.unresolved and previewable else {}),
+        **({"passage_condition_unbound": True} if focus and focus.unbound else {}),
+        **({"table_row_key": table.row_key, "table_record": table.location}
+           if eligible and table.row_key and may_select_record(plan) else {}),
         **({"refutation_sense_negation": True} if refutation_sense else {}),
         "weak_short_terms": weak_short,
         "weak_context_terms": weak_context,
@@ -3215,7 +3422,8 @@ def evaluate_document_alignment(page, plan):
         "semantic_truth_verified": False}
 
 
-def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None):
+def section_alignment(text, heading_path, plan, document_alignment, *, token_count=0, protected=False, view=None,
+                      source_span=None, table_evidence=None):
     # A literal or word question may require a visible Markdown index.
     if view is None or (view._markdown is None and (
             plan.word_question or plan._symbol_phrases or any(_SYMBOL_LITERAL.search(term) for term in plan.exclude_terms))):
@@ -3231,8 +3439,16 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         refutation_sense = bool(allowed_section_spans)
         if refutation_sense:
             view = view.relax_sense_negation_spans(allowed_section_spans)
-    credit = (work_evidence(plan.raw_query, text) if not protected and document_alignment.get("work_credit")
+    check_work = document_alignment.get("work_credit") or document_alignment.get("work_condition")
+    # A section can contain both an unrelated table/fence and a complete
+    # paragraph. Only recheck an intact mixed block, never an isolated cell.
+    mixed = (check_work and protected and source_span and not table_evidence
+             and source_span[1] - source_span[0] == len(text)
+             and _MARKUP.search(_HEADING_LINE_RE.sub("", text)))
+    credit = (_work_reading(plan.raw_query, text, headings=tuple(heading_path)) if check_work and (not protected or mixed)
               else WorkEvidence())
+    if not document_alignment.get("work_credit") and credit.role_term:
+        credit = credit._replace(role_term=None)
     body_matched, denied, weekday = _reader_support(
         view, plan, protected=protected or not document_alignment.get("weekday_list"), role_term=credit.role_term)
     headings = _matched(" ".join(heading_path), plan.core_terms, plan)
@@ -3251,6 +3467,13 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     # An exact credit elsewhere cannot license a different role in this excerpt.
     if document_alignment.get("work_credit") and not credit.role_term:
         eligible = False
+    if document_alignment.get("work_condition") and not credit.bound:
+        eligible = False
+    if table_key := document_alignment.get("table_row_key"):
+        from ._korean_table_grounding import contains_record
+        if not protected or not contains_record(plan.raw_query, text, table_key,
+                source=document_alignment.get("table_record"), span=source_span, evidence=table_evidence):
+            eligible = False
     if plan.word_question and plan.word_question.word not in body_matched:
         eligible = False
     if (eligible and not protected and not plan.navigation_requested
@@ -3302,7 +3525,9 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
     level = "mismatch" if not eligible else "weak" if weak_short or refutation_sense else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
-    if eligible and (document_alignment.get("refutation_sense_negation")
+    if eligible and (mixed or document_alignment.get("table_condition_unbound")
+                     or document_alignment.get("passage_condition_unbound")
+                     or document_alignment.get("refutation_sense_negation")
                      or document_alignment.get("reason") == "refutation_sense_negation"
                      or document_alignment.get("decision_contradiction_unresolved")) and level in {"strong", "medium"}:
         level = "weak"
@@ -3367,7 +3592,7 @@ def intent_diagnostics(plan, candidates, alignments, *, candidate_terms=None):
                 *( ["scope_mismatch"] if any(row.get("scope_mismatches") for row in alignment_rows) else []),
                 *(row["reason"] for row in alignment_rows
                   if row.get("reason") in QUOTATION_CONFLICTS
-                  or row.get("reason") == "decision_claim_contradiction"),
+                  or row.get("reason") in {"decision_claim_contradiction", "work_condition_unbound"}),
                 *( ["navigation_only"] if any(row.get("navigation_only") for row in alignment_rows) else []),
                 *( ["partial_term_coverage"] if any(row.get("missing_terms") for row in alignment_rows) else []),
                 *( ["topical_denial_observed"] if any(row.get("denied_only_terms") or row.get("denied_only_context_terms")
