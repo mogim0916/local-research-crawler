@@ -25,7 +25,7 @@ from ._korean_claim import (
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
-    _CREDIT_REFERENCE, _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
+    _CREDIT_REFERENCE, _CREDIT_TITLE, _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
 )
 from ._korean_work_facts import REVISION_LEAD
 from .query_language import _QUOTE_PARTICLES
@@ -73,7 +73,12 @@ _FOLLOWUP = re.compile(
     r"|에 한해|경우에[는만]|연장합|사실과 다[르릅]"
 )
 _EXCEPTION = re.compile(r"^(?:예외(?:로|는|[:,：])|다만|단[,， ])")
-_TRANSITION = re.compile(r"^(?:(?:실제로?|현재|지금)는?|예외[로는]|다만)[,，]? +")
+_TRANSITION = re.compile(
+    r"^(?:(?:실제로?|현재|지금)는?|예외[로는]|다만|그러나|(?:그렇|하)지만|이번|기존|이전|종전|해당)[,，]? +"
+)
+_EVENT_REFERENCE = re.compile(
+    r"(?<!\w)(?:(?:이|그|해당|이번|본|모든|전체) )?(행사|일정|프로그램)[은는이가을를] "
+)
 _REVISION = re.compile(
     r"(?:정정|수정|변경|철회|취소|무효|폐기)(?:했|됐|되었|하였|합|됩|입|이다)|바뀌었|바로잡|"
     r"^(?:변경 후|정정|수정|바뀐|최신|최종|실제|현재|현행|지금|정확한|다시 확인|"
@@ -225,15 +230,17 @@ def _connection(a, b, prior_link, joined):
     if old and joined and not prior_link and len(a) <= 40 and not re.search(r"\d|[〈《「『]", a):
         return "label"
     edit = _REVISION.search(b)
-    if joined and _FOLLOWUP.search(b) and not edit:
+    event_denial = _NEGATED_EVENT.search(b) or _UNAVAILABLE.search(b)
+    denial = event_denial or _NEGATIVE_END.search(b) or old and NEGATED.search(b)
+    if joined and _FOLLOWUP.search(b) and not edit and (not denial or _EXCEPTION.match(b)):
         return "note"
-    denial = _NEGATED_EVENT.search(b) or _NEGATIVE_END.search(b) or _UNAVAILABLE.search(b) or old and NEGATED.search(b)
     revision = edit or denial or _CHANGE.search(b)
     fee = _FEE.search(a) and _FEE.search(b) and (_LIMITED_FEE.search(a) or _LIMITED_FEE.search(b))
     exception = _EXCEPTION.match(b)
     if not (revision or fee or old or exception or _UNSET.search(b) or historical):
         return None
-    reference = re.search(r"^(?:[이그](?: |날)|이는 |위 |앞의 |다만|단[, ]|그러나|(?:그렇|하)지만|이번|실제|정정[:：]|현재는|다시 확인)|(?<!\w)해당 ", b)
+    reference = _TRANSITION.match(b) or re.search(
+        r"^(?:[이그](?: |날)|이는 |위 |앞의 |단[, ]|실제|정정[:：]|다시 확인)|(?<!\w)해당 ", b)
     if not revision and historical and not reference:
         return None  # A historical quotation can also follow the current answer.
     # A discourse marker before a bare facility noun is not its name.
@@ -247,10 +254,16 @@ def _connection(a, b, prior_link, joined):
         return None
     if (sa := _slots(a)) and (sb := _slots(b)) and sa.isdisjoint(sb):
         return None
-    if denial and _CLOCK.search(a) and left["institution"] and left["institution"] == right["institution"]:
-        # Two named events can take place at the same facility.
+    if (event_denial and _CLOCK.search(a) and left["institution"] == right["institution"]
+            and not _WITHDRAWN.search(b)):
+        # A replacement event must be independently named. A reference to
+        # this event or to the entire programme still qualifies the schedule.
         earlier, later = _STATE_TOPIC.findall(a), _STATE_TOPIC.findall(b)
-        if earlier and later and earlier[-1] not in b and later[-1] not in a:
+        generic = _EVENT_REFERENCE.search(b)
+        if (generic and (not later or generic[1] == later[-1] or generic[0].endswith(("을 ", "를 ")))
+                and _words(_TRANSITION.sub("", b[:generic.start()])) <= _words(a)):
+            reference = True
+        elif earlier and later and earlier[-1] not in b and later[-1] not in a:
             return None
     amount = _AMOUNT.search(a)
     same_value_type = (amount and _AMOUNT.search(b) and _amounts(a).keys() & _amounts(b).keys()
@@ -698,27 +711,33 @@ _SLOT = re.compile(
     r"상영|강연|공연|해설|(?<![가-힣])회의|관람(?!객)|입장|신청|접수|발권|예매|출발|집결|대관|대출|발급|"
     r"작사|작곡|편곡|그림(?!책)|글쓴이|연출|무대 디자인|대본|촬영|설명회|발표회|편집"
 )
-_UNIT_WORD = (r"킬로그램|킬로미터|밀리리터|미터|리터|kg|km|ml|cm|%(?:포인트|p)?|톤|g|m|l|건|명|개|"
+_UNIT_WORD = (r"킬로그램|킬로미터|밀리리터|(?:세?제곱)?미터|리터|kg|km|ml|cm|%(?:포인트|p)?|[㎡㎥]|톤|g|m|l|건|명|개|"
               r"가구|곳|권|부|장|매|종|상자|통|그루|포기|점|등급|판|세|원")
 # Require the whole unit, followed at most by a particle or a predicate.
 # Unicode word characters include both Korean compounds and superscript digits.
 _UNIT_END = (
-    r"(?=(?:" + "|".join(sorted(_QUOTE_PARTICLES)) +
-    r"|당|씩|마다|뿐|가량|정도|이?나|이?다|입니다|인|임을?|이고|이며|이지만|이?라는데|"
-    r"(?:이었|였)(?:다[는고]?|습니다|고|으며|나요?)|인가요?|입니까|인지|이야|예요|이에요|"
+    r"(?=(?:뿐|쯤|가량|정도)?(?:" + "|".join(sorted(_QUOTE_PARTICLES)) +
+    r"|당|씩|마다|밖에|간|"
+    r"이?(?:나|다|라(?:서|면|는데)?)|입니다|인(?:데|가요?|지)?|임을?|이(?:고|며|면|므로|지만)|"
+    r"(?:이었|였)(?:다[는고]?|습니다|고|으며|나요?|으나|지만|는데|으면|으므로)|입니까|이야|예요|이에요|"
     r"(?:이상|이하|미만|초과|이내|내외)(?:[은는만]|이면)?)?(?![\w/^⁺⁻]))"
 )
 _AMOUNT_PREFIX = re.compile(
     r"(?<![a-z\d.,/^+−-])([+−-]?\d{1,12}(?:,\d{3}){0,2}(?:\.\d{1,8})?) *(" + _UNIT_WORD + r")", re.I
 )
 _AMOUNT = re.compile(_AMOUNT_PREFIX.pattern + _UNIT_END, re.I)
+_UNIT_BOUNDARY = re.compile(_UNIT_END)
+# A longer unit can be compared literally, without inheriting its prefix's
+# conversion factor. An unparsed predicate instead leaves the comparison open.
+_UNIT_EXTENSION = re.compile(r"(?:[²³]|\^[23]|/[a-z]{1,8}|(?![이인임일였라])[가-힣]{1,12}?)" + _UNIT_END, re.I)
+_UNREAD_UNIT = "?"
 _WH_UNIT = re.compile(r"몇 *(" + _UNIT_WORD + r")" + _UNIT_END, re.I)
 _UNITS = {"장": "매", "킬로그램": "kg", "미터": "m", "킬로미터": "km", "밀리리터": "ml", "리터": "l", "%포인트": "%p"}
 _SCALE = {"톤": ("g", 1_000_000), "kg": ("g", 1000), "km": ("cm", 100_000),
           "m": ("cm", 100), "l": ("ml", 1000)}
 _RAW_TIME = re.compile(r"(?<!\d)(오[전후] *|밤 *|낮 *)?(\d{1,3})(?:시 *(\d{1,3})분|:(\d{2,3}))")
 _AGE_LIMIT = re.compile(r"(?<!\d)(\d{1,2}) *세(?:[를을])? *(이상|초과|미만|이하|부터)")
-_QUALIFIED_AMOUNT = re.compile(r"이상|미만|이내|초과|이하|내외|최[대소]|대략|가량|정도|약 |[~∼]")
+_QUALIFIED_AMOUNT = re.compile(r"이상|미만|이내|초과|이하|내외|최[대소]|대략|가량|정도|쯤|밖에|이(?:라)?면|약 |[~∼]")
 _PERMISSION = re.compile(rf"(?:{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})(?=는 |고 |$)")
 _PAST_ACTION = re.compile(r"(?<!\w)(?:열(?:었|렸|리?지 않았)|([가-힣]{2,12})(?:했|하지 않았))(?:다|습니다)(?=는 |고 |$)")
 _DECREASE = re.compile(r"하락|감소|내려[간갔]|낮[았은다습아]|줄[어었]|떨어[졌지]|영하")
@@ -806,10 +825,23 @@ def _slots(text):
     return set(_SLOT.findall(normalized))
 
 
-def _amounts(text):
+def _spoken_unit(unit):
+    if unit in {"㎡", "㎥", "제곱미터", "세제곱미터"}:
+        from ._korean_year_table import _measure
+        return _measure(unit)[1]
+    return _UNITS.get(unit, unit)
+
+
+def _amounts(text, *, compounds=False):
     amounts = {}
-    for match in _AMOUNT.finditer(text):
-        unit = _UNITS.get(match[2].lower(), match[2].lower())
+    for match in (_AMOUNT_PREFIX if compounds else _AMOUNT).finditer(text):
+        unit = match[2].lower()
+        if compounds and not _UNIT_BOUNDARY.match(text, match.end()):
+            if not (tail := _UNIT_EXTENSION.match(text, match.end())):
+                amounts[_UNREAD_UNIT] = set()
+                continue
+            unit += tail[0].replace("^2", "²").replace("^3", "³")
+        unit = _spoken_unit(unit)
         kind, scale = _SCALE.get(unit, (unit, 1))
         value = Decimal(match[1].replace(",", "").replace("−", "-")) * scale
         if (match[1][0] not in "+−-" and (_DECREASE.search(text, match.end(), match.end() + 12)
@@ -817,7 +849,7 @@ def _amounts(text):
             value = -value
         amounts.setdefault(kind, set()).add(value)
     for unit in _WH_UNIT.findall(text):
-        unit = _UNITS.get(unit.lower(), unit.lower())
+        unit = _spoken_unit(unit.lower())
         amounts.setdefault(_SCALE.get(unit, (unit, 1))[0], set())
     # 제3회 and 3회차 identify a session. Bare 3회 and 세 차례 count occurrences.
     if "회" in text or "차례" in text:
@@ -908,7 +940,7 @@ def _state(text, *, request=False):
 
 def _value_conflict(request, statement, amounts=None):
     """Compare explicitly supplied values only after their subjects have been selected."""
-    wanted, actual = amounts or (_amounts(request), _amounts(statement))
+    wanted, actual = amounts or (_amounts(request, compounds=True), _amounts(statement, compounds=True))
     if proposed := _state(request, request=True):
         if STATEMENTS.search(statement):
             return "uncertain"
@@ -935,6 +967,8 @@ def _value_conflict(request, statement, amounts=None):
                 return "uncertain"
         return "unknown"
     if (verdict := _REPORTED.search(request)) and NEGATED.search(verdict[1]):
+        return "uncertain"
+    if wanted and (_UNREAD_UNIT in wanted or _UNREAD_UNIT in actual):
         return "uncertain"
     if wanted.keys() == actual.keys() == {"세"} and (claim := _PERMISSION.search(request)):
         return _age_relation(request, statement, wanted["세"], actual["세"], claim)
@@ -982,7 +1016,7 @@ def _value_conflict(request, statement, amounts=None):
             return "uncertain"
         if len(dates) == len(recorded) == 1:
             return compare(tuple(map(int, dates[0])) == tuple(map(int, recorded[0])))
-    if wanted.keys() != actual.keys() or len(wanted) != 1:
+    if len(wanted) != 1 or not wanted.keys() <= actual.keys():
         return None
     unit, = wanted
     if len(wanted[unit]) == 1 and len(actual[unit]) > 1:
@@ -992,8 +1026,8 @@ def _value_conflict(request, statement, amounts=None):
     if bool(_DIRECTION.search(request)) != bool(_DIRECTION.search(statement)):
         return "uncertain"
     if _QUALIFIED_AMOUNT.search(request + " " + statement):
-        return None
-    return compare(wanted == actual)
+        return "uncertain"
+    return compare(wanted[unit] == actual[unit])
 
 
 def _quantity_correction(wanted, text):
@@ -1086,7 +1120,7 @@ def _reading(plan):
     fields = {p for p in _CONCEPTS if p.search(question)}
     slots = _slots(question)
     activities = set(_ALTERNATE_EVENT.findall(question))
-    units = _amounts(question)
+    units = _amounts(question, compounds=True)
     # A source name or status alone supplies no local predicate.
     conditions = any(values for kind, values in dimensions.items() if kind not in {"institution", "status"})
     if not title and (len(words) < 2 or not (
@@ -1138,7 +1172,7 @@ def _match_statement(wanted, idx, row):
         return None
     observed = _dimensions(text, wanted.dimensions)
     local = {p for p in wanted.fields if p.search(text)}
-    quantities = _amounts(text)
+    quantities = _amounts(text, compounds=True)
     unit_match = bool(wanted.units.keys() & quantities.keys())
     from_heading = False
     # A heading can supply only a missing label for a local value.
@@ -1183,19 +1217,16 @@ def _match_statement(wanted, idx, row):
         events = {v for v in events if not subject.endswith(v)}
     same_kind = any(a[-1] == b[-1] for a in activities for b in events)
     if not wanted.title and len(common) < 2 and not (
-            shared or unit_match or same_kind or local and conflict and any(len(w) >= 3 for w in common)):
+            shared or unit_match or same_kind or local and conflict and any(len(w) >= 3 for w in common)
+            or scope_gap == "different" and named and _CLOCK.search(request)
+            and (_UNAVAILABLE.search(text) or _NEGATED_EVENT.search(text))):
         return None
     if same_kind and activities.isdisjoint(events):
         conflict = True
         if subject and subject == wanted.subject:
             scope_gap = "different"
-    if wanted.units and quantities and not unit_match:
-        conflict = True
-    if (wanted.direction and not wanted.title and (
-            any(wanted.units.values()) and not any(quantities.values()) and _AMOUNT_PREFIX.search(text)
-            or any(quantities.values()) and not any(wanted.units.values()) and _AMOUNT_PREFIX.search(request))):
-        # A longer word or a different dimension cannot supply the number,
-        # even when the surrounding nouns still match lexically.
+    if (wanted.units and quantities and not unit_match
+            and _UNREAD_UNIT not in wanted.units and _UNREAD_UNIT not in quantities):
         conflict = True
     if (unit_match and (detached := _UNRELATED_FIELD.search(text)) and detached[1] in wanted.words
             and not _UNRELATED_FIELD.search(request)):
@@ -1370,6 +1401,22 @@ class _Scan:
         return self.matches
 
 
+def visible_work_passage(body, prose, target, expired):
+    """Keep a sole visible attribution separate from a hidden namesake."""
+    try:
+        match = None
+        for row in _prose_rows(prose, expired=expired):
+            if row.protected or not any(_WORK_DELIMITERS.get(mark[1]) == mark[3] and mark[2].replace(" ", "") == target
+                                        for mark in _CREDIT_TITLE.finditer(row.text)):
+                continue
+            if match or prose[row.start:row.end] != body[row.start:row.end]:
+                return None
+            match = Passage(row.start, row.end, unbound=bool(row.update), ranked=True, scoped=True)
+        return None if expired and expired() else match
+    except _Expired:
+        return None
+
+
 def _title_revision(wanted, body, rows, idx, maximum):
     """A title assigned to a named subject can change. A title naming the subject cannot."""
     def assigned(text):
@@ -1448,7 +1495,7 @@ def _contrast(plan, body, maximum, scan, expired):
         return Passage(row.start, row.end, unbound=True, withhold=bool(wanted.direction))
     if len(possible) == 2 and wanted.units and any(wanted.dimensions[k] for k in _NAMED_SCOPE):
         earlier, later = sorted((rows[c.position] for c in possible), key=lambda r: r.start)
-        a, b = _amounts(earlier.text), _amounts(later.text)
+        a, b = _amounts(earlier.text, compounds=True), _amounts(later.text, compounds=True)
         if (not body[earlier.end:later.start].strip()
                 and any(a.get(k) and b.get(k) and a[k] != b[k] for k in wanted.units)):
             return Passage(earlier.start, later.end, unbound=True, ranked=True, scoped=True)
@@ -1559,6 +1606,8 @@ def korean_passage(plan, body, alignment=None, *, maximum=1200, expired=None):
         return None
     cache = plan._passage_cache
     scan = cache.get(body) or _Scan()
+    if alignment is not None and "<" in body and (visible := plan._work_windows.get(body)):
+        return visible
     try:
         literal = _literal_passage(plan, body, alignment, maximum, scan, expired)
         selected = literal

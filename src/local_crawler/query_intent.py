@@ -20,12 +20,12 @@ from urllib.parse import unquote, urlsplit
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
 from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
-from ._korean_passages import _DENIAL_REQUEST, _protected_ranges, korean_passage
+from ._korean_passages import _ASSERTION, _DENIAL_REQUEST, _protected_ranges, korean_passage, visible_work_passage
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
-from ._korean_work_credit import WorkEvidence, marked_credits, work_evidence
+from ._korean_work_credit import WorkEvidence, marked_credits, protected_work_title, work_evidence
 from ._korean_year_table import TableEvidence, year_table_evidence
 from ._korean_table_grounding import COMPARE_RECORD, may_select_record
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
@@ -452,6 +452,11 @@ class QueryPlan:
     @cached_property
     def _passage_cache(self):
         # Per reading request only. Never serialize or globally cache source text.
+        return {}
+
+    @cached_property
+    def _work_windows(self):
+        # Keep required offsets even when the ordinary scan cache is full.
         return {}
 
     @cached_property
@@ -2273,10 +2278,11 @@ def _strip_marked_titles(text: str) -> str:
 
 
 _NESTABLE_RAW_HTML_TAGS = frozenset(("template",))
+_HTML_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 
 
 def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
-                              _blocks=_RAW_HTML_BLOCK_TAGS) -> str | None:
+                              _work: bool = False) -> str | None:
     """True O(N) masking of HTML comments/tags/blocks, backtick spans, image alt text, and MD link destinations."""
     n = len(text)
     if n == 0:
@@ -2312,6 +2318,8 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
         scan_i += 1
 
     mask_spans: list[tuple[int, int]] = []
+    outer = ""
+    outer_start = nesting = 0
     open_parens: list[tuple[int, bool]] = []
     bracket_depth = 0
     cur_para = 0
@@ -2360,7 +2368,7 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
                                 if kw_end == n or text[kw_end] in " \t\r\n>":
                                     is_known_decl = True
                                     break
-                    allow_cross_para = tag_name in _blocks or is_known_decl
+                    allow_cross_para = _work or tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl
                     while scan < n:
                         sc = text[scan]
                         if sc in ('"', "'") and (last_non_ws == "=" or is_known_decl):
@@ -2389,10 +2397,24 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
                         scan += 1
                     if gt != -1:
                         self_closing = gt > i and text[gt - 1] == "/"
-                        if not is_close and not self_closing and tag_name in _blocks:
+                        # An attribution requires ordinary Markdown prose. Any
+                        # paired HTML element can hide content across blocks.
+                        # Use parsed tags, never closing-tag text in an attribute.
+                        if (_work and tag_name and tag_name not in _HTML_VOID
+                                and tag_name not in {"script", "style", "textarea", "iframe"}):
+                            if not outer and not is_close:
+                                outer, outer_start = tag_name, i
+                            if tag_name == outer:
+                                nesting += -1 if is_close else 1
+                                if not nesting:
+                                    mask_spans.append((outer_start, gt + 1))
+                                    outer = ""
+                            i = gt + 1
+                            continue
+                        if not is_close and (_work or not self_closing) and tag_name in _RAW_HTML_BLOCK_TAGS:
                             close_needle = f"</{tag_name}"
                             open_needle = f"<{tag_name}"
-                            nestable = tag_name in _NESTABLE_RAW_HTML_TAGS or tag_name not in _RAW_HTML_BLOCK_TAGS
+                            nestable = tag_name in _NESTABLE_RAW_HTML_TAGS
                             depth = 1
                             search_at = gt + 1
                             block_end = n
@@ -2501,6 +2523,8 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
             continue
         i += 1
 
+    if outer:
+        mask_spans.append((outer_start, n))
     if not mask_spans:
         return text
     # Difference-array single pass: strictly O(N) even for deeply nested link destinations.
@@ -2518,9 +2542,6 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
     return "".join(out)
 
 
-_WORK_BLOCKS = _RAW_HTML_BLOCK_TAGS | (_BLOCK_TAGS - {"br", "hr"}) | {"del", "s", "strike", "span", "a"}
-
-
 def _work_prose(body):
     """Keep intact top-level prose blocks at their original source offsets."""
     if len(body) > 64_000 or (not _MARKUP.search(_HEADING_LINE_RE.sub("", body))
@@ -2530,13 +2551,20 @@ def _work_prose(body):
     # Raw HTML may span several blocks. Compare the original lines to the mask
     # instead of turning text on opposite sides of a hidden span into a claim.
     text = body.replace("\r\n", "\n").replace("\r", "\n")
-    visible = _mask_prose_markup_linear(text, _fail_on_budget=True, _blocks=_WORK_BLOCKS) if "<" in text else text
-    if visible is None:
-        return None
     parser = _literal_parser()
     blocks = []
     parser.block.parse(text, parser, {}, blocks)
-    lines, safe = text.split("\n"), visible.split("\n")
+    lines = safe = text.split("\n")
+    if "<" in text:
+        # An opening tag inside a Markdown example cannot hide later prose.
+        for token in blocks:
+            if not token.level and token.type in {"code_block", "fence", "blockquote_open"}:
+                left, right = token.map
+                lines[left:right] = [""] * (right - left)
+        visible = _mask_prose_markup_linear("\n".join(lines), _fail_on_budget=True, _work=True)
+        if visible is None:
+            return None
+        safe = visible.split("\n")
     starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", body)), len(body)]
     hidden, cursor = [], 0
     for token in blocks:
@@ -2557,13 +2585,25 @@ def _work_prose(body):
     return _mask_ranges(body, hidden)
 
 
-def _work_reading(query, body, *, headings=(), markdown=True):
+def _work_reading(query, body, *, headings=(), markdown=True, plan=None, expired=None):
+    checking = plan is not None and _refutation_or_check_query(plan)
+    if checking and not (markdown and "<" in body):
+        return WorkEvidence()
     if markdown and len(body) > 64_000 and _MARKUP.search(body):
         return WorkEvidence()
     prose = _work_prose(body) if markdown else body
     if prose is None:
         return WorkEvidence(bound=False)
-    return work_evidence(query, prose, headings=headings, source=body if prose is not body else None)
+    evidence = WorkEvidence() if checking else work_evidence(query, prose, headings=headings)
+    if prose is not body and (target := protected_work_title(
+            _ASSERTION.sub(r"\1", unicodedata.normalize("NFC", query)), body, prose, checking)):
+        if not checking and not evidence.bound:
+            return WorkEvidence(bound=False)
+        if plan is not None and "<" in body:
+            if not (visible := visible_work_passage(body, prose, target, expired)):
+                return WorkEvidence(bound=False)
+            plan._work_windows[body] = visible
+    return evidence
 
 
 def _prose_only_for_title_quote(body: str, tables, *, markdown: bool = True) -> str | None:
@@ -3014,8 +3054,9 @@ def evaluate_document_alignment(page, plan, *, expired=None):
     refutation_sense = False
     check_quote = (not comparison and body_view.complete and not protected
                    and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
-    check_work = check_quote and _WORK_MARK.search(plan.raw_query) and not _refutation_or_check_query(plan)
-    credit = _work_reading(plan.raw_query, indexed_body, markdown=markdown) if check_work else WorkEvidence()
+    check_work = check_quote and _WORK_MARK.search(plan.raw_query)
+    credit = (_work_reading(plan.raw_query, indexed_body, markdown=markdown, plan=plan, expired=expired)
+              if check_work else WorkEvidence())
     role_term = credit.role_term
     # Only an exact assignment in ordinary prose supports an inflected role.
     # Do not add particle variants to global term matching or to caller hints.
