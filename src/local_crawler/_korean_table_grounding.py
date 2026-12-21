@@ -67,7 +67,7 @@ _REPORT_LABEL = re.compile(r"(?:^| +)(?:(?:연간|연도별|부문별|항목별)
 _DIMENSION = re.compile(
     r" +(?:부문|항목|구분|분야|분류|대상|종목|유형)(?:에서(?:는)?|[은는이가을를의에]|중)(?!\w)"
 )
-_PART_YEAR = re.compile(r"(?:상|하)반기|[1-4] *분기|(?:1[012]|[1-9]) *월|월간|월평균|분기별|일평균|하루|한 *달")
+_PART_YEAR = re.compile(r"[상하] *반기|[1-4] *분기|(?:1[012]|[1-9]) *월|월간|월평균|분기별|일평균|하루|한 *달")
 _UNAVAILABLE = re.compile(r"미(?:집계|정|상|공개|산정|확정|발표)|집계 *전|자료 *없음|확인 *불가")
 _FOOTNOTE = re.compile(r"[※†‡]$")
 _NOTE_LABEL = re.compile(
@@ -78,7 +78,7 @@ _BEFORE_VALUE = re.compile(rf"[\s:：]*{_NUMBER}")
 _NOTE_YEAR = re.compile(_CAPTION_YEAR.pattern + r"(?:에는|[은는의에])?")
 _NOTE_BREAK = re.compile(r"(?<=[.。])\s+|\s+(?=[※†‡])")
 _NOTE_MODIFIER = re.compile(
-    r"(?<!\w)(?:실제(?:로는?)?|최종|확정|(?:발표|확인|공개|보고|집계|확정|수정|정정)된)(?!\w)"
+    r"(?<!\w)(?:실제(?:로는?)?|최종|확정|(?:공표|발표|확인|공개|보고|집계|확정|수정|정정)된)(?!\w)"
 )
 _LABEL_CONDITION = re.compile(
     r"아니|아닌|아님|아닙|않|제외|미(?:집계|공개|확정)|한정|한함|"
@@ -334,7 +334,7 @@ def _ambiguous_label(text):
                 or len(re.findall(r"(?i:단위|units?) *[:：]", text)) != len(_UNIT_LABEL.findall(text)))
 
 
-def _read_grid(claim, grid, caption="", unit_line=""):
+def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
     """Resolve a date down a column or across a header, never in both places."""
     header = [_label_text(h) for h in grid[0]]
     rows = grid[1:]
@@ -380,7 +380,8 @@ def _read_grid(claim, grid, caption="", unit_line=""):
             if years[i][1] == claim.year:
                 values[i] = (metrics[0][1] if metrics else "", years[i][2])
         elif (_ITEM.fullmatch(title) or _SCOPE.fullmatch(title) or _STATUS.fullmatch(title)
-              or all(not re.search(r"\d", row[i]) and not _UNAVAILABLE.fullmatch(row[i]) for row in rows)):
+              or not (prose and "(" in title)
+              and all(not re.search(r"\d", row[i]) and not _UNAVAILABLE.fullmatch(row[i]) for row in rows)):
             labels.append(i)
         elif named := _FIELD.fullmatch(title):
             values[i] = (named[1], named[2])
@@ -397,17 +398,21 @@ def _read_grid(claim, grid, caption="", unit_line=""):
         statuses = [i for i in labels if _STATUS.fullmatch(header[i])
                     or re.search(r"(?:구분|단계|비고)$", header[i])
                     and row[i] in {"", "확정", "확정치", "유효", "잠정", "잠정치", "최종"}]
+        restricted = False
         if claim.status:
             if len(statuses) != 1 or row[statuses[0]].removesuffix("치") != claim.status:
                 continue
         elif any(row[i] not in {"", "확정", "확정치", "유효"} for i in statuses):
-            continue
+            if not prose:
+                continue
+            restricted = True
         dimensions = tuple(i for i in labels if i not in statuses)
         names = [row[i] for i in dimensions]
         for col, (field, field_unit) in values.items():
             if _matches_subject(claim, year_kind, field, names, caption):
                 units = (field_unit, row[unit] if unit is not None else None, *shared_units)
-                yield _Reading(original, _compare(claim, row[col], units), col, dimensions, field)
+                result = "condition" if restricted else _compare(claim, row[col], units)
+                yield _Reading(original, result, col, dimensions, field)
 
 
 def _record_scope(claim, caption, heading):
@@ -422,8 +427,8 @@ def _record_scope(claim, caption, heading):
     return caption
 
 
-def _readings(claim, text, tables):
-    from ._section_notes import ambiguous_table_context, table_unit_span
+def _readings(claim, text, tables, *, prose=False):
+    from ._section_notes import adjacent_note, ambiguous_table_context, table_unit_span
 
     labels = list(re.finditer(r"(?m)^ {0,3}#{1,6} +(.+)$", text))
     idx = 0
@@ -439,9 +444,18 @@ def _readings(claim, text, tables):
         unit = table_unit_span(text, start)
         if _ambiguous_label(heading) or ambiguous_table_context(text, start, end, caption, unit):
             continue
+        if prose and (conflicting_publisher(heading + "\n" + caption, claim.source)
+                      or claim.year and (_PART_YEAR.search(heading)
+                                         or set(_CAPTION_YEAR.findall(heading)) - {claim.year})):
+            continue
         unit_line = text[slice(*unit)] if unit else ""
         scope = _record_scope(claim, caption, heading)
-        for reading in _read_grid(claim, grid, scope, unit_line):
+        note = adjacent_note(text, end, len(text)) if prose else None
+        for reading in _read_grid(claim, grid, scope, unit_line, prose=prose):
+            if note and not reading.result:
+                if _compatible_subject(claim, grid, reading, text[slice(*note[0])]) is not False:
+                    reading = reading._replace(result="footnote")
+                note = None  # Check this table-wide qualifier once, including on repeated rows.
             yield start, end, reading._replace(heading=heading_span if scope != caption else None, unit_line=unit)
 
 
@@ -598,8 +612,10 @@ def _compatible_subject(claim, grid, record, note):
 
 def _clause_subject(claim, grid, record, note):
     """Check explicit field names even if the competing field is absent from this grid."""
+    from ._section_notes import _PUBLICATION_DATE
     from ._table_focus import mentions_label
 
+    note = _PUBLICATION_DATE.sub("", note)
     if any(year != claim.year for year in _CAPTION_YEAR.findall(note)):
         return False
     # A year has its own scope check. It is not a replacement amount
@@ -697,17 +713,60 @@ def _outside_context(body, start, end, claim, grid, reading):
     return selected
 
 
+_CORRECTED_TO = re.compile(
+    r"으?로 *(?:(?:정정|수정)(?:합니다|한다|됩니다| *완료|(?:했|됐|되었|하였)(?:다|습니다))?|"
+    r"바로잡(?:습니다|는다|았(?:습니다|다))|고칩니다|고쳤(?:다|습니다))[.。]?$"
+)
+_INVALIDATION = r"(?:오류|오기|무효(?: *처리)?|철회|취소|폐기|보류|미확정|잠정(?:치)?)"
+_DENIED_CHANGE = re.compile(
+    _INVALIDATION + r"(?:[이가]? *(?:아니다|아님|아닙니다|없습니다)|(?:하|되)지 *않(?:았)?(?:다|습니다))[.。]?$"
+)
+
+
+def _note_allows(text, unit, original, assertion, refute):
+    """Citing a withdrawn figure is relevant to a challenge, not a replacement."""
+    amounts = list(re.finditer(rf"(?<![\w.,+−±~-])({_NUMBER}) *{re.escape(unit)}", text))
+    suffix = text[amounts[-1].end():] if amounts else ""
+    labelled = re.match(r"^[※†‡ ]*(?:정정문?|수정|정오표) *[.:：]", text)
+    if amounts and (_CORRECTED_TO.fullmatch(suffix) or labelled and re.fullmatch(r"(?:입니다|이?다)[.。]?", suffix)):
+        new = amounts.pop()
+        if re.search(r"(?:약|이상|[~∼～±–]) *$", text[:new.start()]):
+            return False
+        observed = new[1]
+    elif _DENIED_CHANGE.search(text):
+        observed = original
+    elif re.search(_INVALIDATION, text):
+        observed = None
+    else:
+        return False
+    if len(amounts) > 1 or any(_decimal(m[1]) != _decimal(original) for m in amounts):
+        return False
+    if observed is None:
+        return refute and _decimal(assertion) == _decimal(original)
+    return (_decimal(assertion) == _decimal(observed)) != refute
+
+
 def _corrected_reading(claim, record, note, *, nearby=False):
     """Keep both figures for review when an explicit revision reverses the numeric match."""
-    if (not note or record.result not in {"value", "matching_value"}
+    if (not note or record.result not in {None, "footnote", "value", "matching_value"}
             or claim.start or claim.margin or claim.bound):
         return record
     original = _label_text(record.row[record.column])
     if not (old := _VALUE.fullmatch(_FOOTNOTE.sub("", original))):
         return record
-    # An adjacent countervalue or partial period can reverse either match.
-    # The quotation must retain both texts and a weak grade.
-    if nearby and not _FOOTNOTE.search(original):
+    marked = _FOOTNOTE.search(original)
+    if ((marked or nearby) and claim.unit and claim.number and claim.direction in {"support", "refute"}
+            and re.search(_INVALIDATION, note) and not _CORRECTED_TO.search(note)):
+        family, scale = claim.unit
+        symbol = scale if isinstance(family, tuple) else (scale or "") + family
+        if not _note_allows(note, symbol, old["number"], claim.number, claim.direction == "refute"):
+            return record._replace(result="matrix_scope")
+        return record._replace(result="footnote" if marked else None)
+    # A record with an explicit correction can still be inspected together
+    # with that correction. Retain the existing weak grade and both texts.
+    if record.result not in {"value", "matching_value"}:
+        return record
+    if nearby and not marked:
         return record._replace(result=None)
     if not claim.unit or not claim.number or not re.search(r"정정|바로잡|수정", note):
         return record
@@ -720,7 +779,7 @@ def _corrected_reading(claim, record, note, *, nearby=False):
     value = _decimal(change["number"])
     if value == _decimal(old["number"]) or (value == _decimal(claim.number)) != (claim.direction == "support"):
         return record
-    return record._replace(result="footnote" if _FOOTNOTE.search(original) else None)
+    return record._replace(result="footnote" if marked else None)
 
 
 def bound_record(query, table, *, heading="", whole=False, note="", unit_line="", nearby=False):
@@ -872,6 +931,8 @@ def quantity_evidence(query, body, tables, title):
     if adjacent or note:
         reading = _corrected_reading(claim, reading, normalize("NFC", body[slice(*(adjacent or note[0]))]),
                                      nearby=bool(adjacent))
+        if reading.result == "matrix_scope":
+            return TableEvidence(unresolved="matrix_scope")
     cell = compact_measurement(source, reading)
     key = f"cell/{len(cell.labels)}/{_record_key(cell.labels)}" if cell else _record_key(reading.row)
     if reading.result == "footnote":

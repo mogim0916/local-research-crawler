@@ -651,6 +651,8 @@ _QUANTITY_DATE = re.compile(
     r"(?<!\d)((?:19|20)\d{2}) *년도?(?: *(1[012]|0?[1-9]) *월(?: *(3[01]|[12]\d|0?[1-9]) *일)?)?"
     r"(?:에는?|의|은)?"
 )
+_QUANTITY_PERIOD = re.compile(r"(?<!\d)(?:제 *)?([상하] *반기|[1-4] *분기)(?:에는?|의|은)?")
+_ANNUAL = re.compile(r"(?<!\w)(?:연간|연도별)(?=\s|$)")
 _QUANTITY_SOURCE = re.compile(
     r"^([가-힣]{2,30}(?:연구소|연구원|센터|학교|공단|공사|재단|자료실|도서실|공방|농장|"
     r"박물관|미술관|문화원|과학관|기록관|도서관|천문대|동물원|식물원))(?:에서는?|의|[이가은는])?(?: +|$)"
@@ -693,20 +695,39 @@ def _quantity_dates(text):
     return {tuple(int(n) for n in match if n) for match in _QUANTITY_DATE.findall(text)}
 
 
+def _quantity_periods(text):
+    return {part.replace(" ", "") for part in _QUANTITY_PERIOD.findall(text)}
+
+
+def _quantity_sentences(body):
+    """Keep the parent period through child headings, but not across siblings."""
+    from ._korean_passages import _sentences
+
+    path = {}
+    heading = ""
+    for row in _sentences(body):
+        if not row.protected and (marker := re.match(r"^(#{1,6}) ", row.text)):
+            depth = len(marker[1])
+            path = {k: v for k, v in path.items() if k < depth}
+            path[depth] = row.heading
+            heading = " ".join(path.values())
+        yield row._replace(heading=heading) if heading else row
+
+
 def _single_quantity_statement(claim, body, *, query, title, matched_spans=None):
     """Compare a measurement within its own subject and period, without quoting it."""
     from ._korean_institution import conflicting_publisher
     from ._korean_passages import _FOLLOWUP, _MARKUP, _REVISION, _prose_rows
     from ._korean_table_grounding import _EMPHASIS, _GENERIC
-    from ._section_notes import adjacent_measurement_text, adjacent_note
+    from ._section_notes import _MEASUREMENT_NOTE, _PUBLICATION_DATE, adjacent_measurement_text, adjacent_note
     from .query_intent import _mask_prose_markup_linear
 
     if (claim.bound or claim.start or claim.margin or claim.action or claim.status or not claim.unit
             or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
         return None
     label, source = claim.subject[:-1], claim.source
-    if not source and (org := _QUANTITY_SOURCE.match(label)):
-        source, label = org[1], label[org.end():]
+    periods = _quantity_periods(query)
+    population = set(_COHORT.findall(label))
     metric = _COHORT.sub("", label).replace(" ", "")
     label = label.replace(" ", "")
     if len(label) < 2:
@@ -716,13 +737,15 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
     subject = re.compile(" *".join(map(re.escape, label)) + r" *(?:[은는이가] *[:：]?|[:：]|(?=[+−\d-])) *")
     dates = _quantity_dates(query) or ({(int(claim.year),)} if claim.year else set())
     title_dates = _quantity_dates(title)
+    title_periods = _quantity_periods(title)
     title_source = source and source in title and not conflicting_publisher(title, source)
     visible = _mask_prose_markup_linear(body, _fail_on_budget=True) if "<" in body else body
     if visible is None:
         return "scope"
     readings = set()
     seen = False
-    for row in _prose_rows(body):
+    sentences = _quantity_sentences(body) if periods or title_periods or _QUANTITY_PERIOD.search(body) else None
+    for row in _prose_rows(body, sentences):
         text = _EMPHASIS.sub(r"\2", row.text)
         if (row.protected or _MARKUP.search(text)
                 or visible is not body and visible[row.start:row.end] != body[row.start:row.end]):
@@ -743,7 +766,13 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
         prefix = text[:match.start()]
         if dates and (_quantity_dates(prefix) or _quantity_dates(row.heading) or title_dates) != dates:
             continue
-        prefix = _QUANTITY_DATE.sub("", prefix).strip()
+        if periods or dates and all(len(d) == 1 for d in dates):
+            local = _quantity_periods(prefix) or _quantity_periods(row.heading)
+            if not local and not _ANNUAL.search(row.heading):
+                local = title_periods
+            if local != periods:
+                continue
+        prefix = _ANNUAL.sub("", _QUANTITY_PERIOD.sub("", _QUANTITY_DATE.sub("", prefix))).strip()
         if source and prefix.startswith(source):
             prefix = re.sub(r"^(?:통계|자료|보고서)?(?:에서는?|의|[이가은는])?", "", prefix[len(source):].strip())
         elif source and (conflicting_publisher(row.heading, source)
@@ -759,11 +788,14 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
             # across a paragraph break without repeating its subject.
             following = unicodedata.normalize("NFC", visible[slice(*next_text[0])])
             if ((lead := _FOLLOWUP.match(following)) and _GENERIC.match(following, lead.end())
-                    and _REVISION.search(following)):
+                    and (_REVISION.search(following) or _MEASUREMENT_NOTE.search(following))):
                 note = next_text
         if note:
-            note_dates = _quantity_dates(visible[slice(*note[0])])
-            if not dates or not note_dates or not dates.isdisjoint(note_dates):
+            words = unicodedata.normalize("NFC", visible[slice(*note[0])]).lstrip("※†‡ \t")
+            note_dates = _quantity_dates(_PUBLICATION_DATE.sub("", words))
+            refers_back = (lead := _FOLLOWUP.match(words)) and _GENERIC.match(words, lead.end())
+            other = population and (cohorts := _COHORT.findall(words)) and population.isdisjoint(cohorts)
+            if refers_back or not other and (not dates or not note_dates or not dates.isdisjoint(note_dates)):
                 readings.add("scope")
                 continue
         reading = _quantity_value(claim, text[match.end():])
@@ -775,48 +807,83 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
     return "scope" if seen else None
 
 
+def _unread_quantity_table(claim, prose, html, tables, omitted):
+    """An unsupported grid can warrant a hold, never supply a value or a quotation."""
+    from .scrape_fields import _blocks
+
+    covered = {(start, end) for start, end, _, _ in tables}
+    metric = _COHORT.sub("", claim.subject[:-1]).replace(" ", "")
+    required = (metric, claim.year or "", *_COHORT.findall(claim.subject))
+
+    def relevant(labels):
+        compact = unicodedata.normalize("NFC", labels).replace(" ", "")
+        return len(metric) >= 2 and all(key in compact for key in required)
+
+    for table in html:
+        if not table.quoted and not table.withheld and table.span not in covered:
+            if relevant("|".join(c.text for r in table.rows if r.available for c in r.cells if c.available)):
+                return True
+    if omitted:
+        for start, end, _ in _blocks(prose):
+            block = prose[start:end].lstrip(" ")
+            if block.startswith("|") and "---" in block and relevant(block):
+                return True
+    return False
+
+
 def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
     """Recognize a missing scope or a competing exact reading, never infer support."""
     body = page.get("markdown") or ""
     if not body or len(body) > 64_000 or not re.search(r"\d", query):
         return None
-    from ._korean_table_grounding import _claim, _readings
-    from ._korean_year_table import _iter_plain_tables
+    from ._korean_table_grounding import _claim, _readings, _record_tables
     from .query_intent import _mask_ranges, _parsed_tables
 
     request = " ".join(query.split())
     # Keep the full date for prose. A year-only table cannot settle a
     # more specific request for a particular month or day.
     annual = _QUANTITY_DATE.sub(r"\1년", request)
+    if _QUANTITY_DATE.search(request):
+        annual = _ANNUAL.sub(" ", _QUANTITY_PERIOD.sub(" ", annual))
     if not (claim := _claim(annual)):
         return None
+    if not claim.source and (org := _QUANTITY_SOURCE.match(claim.subject)):
+        claim = claim._replace(source=org[1], subject=claim.subject[org.end():])
     title = unicodedata.normalize("NFC", page.get("title") or "")
     if page.get("content_kind") != "plain_text" and ("|" in body or "<" in body):
         html = _parsed_tables(body)
         if html is None:
             return "scope"
-        tables, omitted = _iter_plain_tables(body, html)
+        tables, omitted = _record_tables(body, html)
+        omitted = omitted or body.count("|") > 4096
         # Ignore only the actual structured records. A footer separator
         # or unrelated table must not disable an independent prose check.
         spans = {table.span for table in html} | {(start, end) for start, end, _, _ in tables}
-        if spans:
+        if spans or omitted:
             # Preserve source offsets. A date or population inside a table
             # cannot supply a missing condition to a separate paragraph.
             prose = _mask_ranges(body, sorted(spans))
             result = _single_quantity_statement(
                 claim, prose, query=query, title=title, matched_spans=matched_spans)
-            # A short table can independently express the same normalized
-            # quantity (including 장 and 매) without a selected row key.
-            if ((check_match and len(body) <= 2000 or result == "match")
-                    and not omitted and len(tables) == 1
-                    and not any(len(date) > 1 for date in _quantity_dates(request))):
-                matches = list(_readings(claim, body, tables))
-                if result == "match" and any(row.result in {"value", "footnote"} for _, _, row in matches):
+            if _QUANTITY_PERIOD.search(request) or any(len(d) > 1 for d in _quantity_dates(request)):
+                return result
+            if result in {"match", "different"}:
+                # An unrelated grid cannot hide a competing observation. A
+                # qualified or missing value cannot corroborate exact prose.
+                if (html or omitted) and _unread_quantity_table(claim, prose, html, tables, omitted):
                     return "scope"
+                expected = None if result == "match" else "value"
+                for start, end, row in _readings(claim, body, tables, prose=True):
+                    if row.result != expected:
+                        return "scope"
+                    if row.result is None and matched_spans is not None:
+                        matched_spans.append((start, end))
+            elif check_match and len(body) <= 2000 and not omitted and len(tables) == 1:
+                # A short table can independently express an equivalent
+                # quantity (including 장 and 매) without a selected row key.
+                matches = list(_readings(claim, body, tables))
                 if len(matches) == 1 and matches[0][2].result is None:
-                    if result == "match" and matched_spans is not None:
-                        matched_spans.append(matches[0][:2])
-                    return "match" if result in {None, "match"} else "scope"
+                    return "match" if result is None else "scope"
             return result
     text = title + "\n" + unicodedata.normalize("NFC", body)
     if claim.year and claim.year not in _YEAR_NUMBER.findall(text):
@@ -824,7 +891,7 @@ def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
     asked = set(_COHORT.findall(claim.subject))
     if asked and (observed := set(_COHORT.findall(text))) and not asked.issubset(observed):
         return "scope"
-    return _single_quantity_statement(claim, body, query=query, title=title)
+    return _single_quantity_statement(claim, body, query=query, title=title, matched_spans=matched_spans)
 
 
 def _matching_deadline(query, page, plan, alignment):
@@ -1753,12 +1820,15 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     for section in sections:
         page = by_url[section["url"]]
         local = section["intent_alignment"]
-        # Another section's matching sentence does not establish a table's
-        # period, population or value. Keep that table available as a lead.
-        if section.get("table_count") and (matches := quantity_spans.get(section["url"])):
+        # A different section cannot inherit this period or population.
+        if matches := quantity_spans.get(section["url"]):
             start, end = section["char_range"]
             if not any(start <= a and b <= end for a, b in matches):
-                local.update(level="weak", table_condition_unbound=True)
+                if section.get("table_count"):
+                    local.update(level="weak", table_condition_unbound=True)
+                elif (_QUANTITY_PERIOD.search(plan.raw_query)
+                      or _QUANTITY_PERIOD.search(" ".join([*section["heading_path"], section["text"]]))):
+                    local.update(level="weak", passage_condition_unbound=True)
         if (page["intent_alignment"].get("reason") == "decision_semantic_alignment"
                 and not section.get("matched_terms") and "decision_probability" not in local):
             # This passage entered the pool solely on a document-level

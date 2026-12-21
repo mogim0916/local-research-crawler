@@ -36,6 +36,12 @@ _BASIS = re.compile(
 _GENERAL_MEASURE = re.compile(
     r"(?:(?:위|이|해당) *)?(?:표|통계|수치|자료|수량|값|집계|합계|실적|결과|금액)(?=[은는이가의를로]|\W|$)"
 )
+# Only remove a release date from the scope comparison. A date followed
+# by 기준, 측정 or 집계 still identifies the observation being discussed.
+_PUBLICATION_DATE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2} *년(?: *\d{1,2} *월(?: *\d{1,2} *일)?)?(?:에는?)? *"
+    r"(?=(?:공표|발표|공개|게시|발간)(?:된|한|했|됐|되었|하였|일|\W|$))"
+)
 _UNIT_LINE = re.compile(
     r"^ {0,3}((?P<open>[(\[【]?)(?:단위|units?)[ \t]*[:：][ \t]*"
     r"[가-힣A-Za-z%‰°℃₩€$㎜㎝㎞㎡㎥㎏·/²³ -]{1,40}(?P<close>[)\]】]?))"
@@ -115,7 +121,8 @@ def adjacent_note(text, position, limit, *, measurement=""):
     body = text[start : boundary.start() if boundary else stop].rstrip()
     visible = normalize("NFC", body)
     quantity = measurement and (
-        _BASIS.search(visible) or mentions_label(visible, measurement) and re.search(r"\d(?!\d| *년)", visible))
+        _BASIS.search(visible) or re.search(r"폐기|취소|오류|(?<![가-힣])오기", visible)
+        or mentions_label(visible, measurement) and re.search(r"\d(?!\d| *년)", visible))
     marked = re.match(r"[※†‡]", visible) and (_MEASUREMENT_NOTE.search(visible) or quantity)
     if (not body or any(char in body for char in "<>[]|\x60")
             or not (_CONDITION.search(visible) or marked)):

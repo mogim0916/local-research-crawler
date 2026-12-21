@@ -13,7 +13,7 @@ from unicodedata import normalize
 from ._korean_table_grounding import (
     _CAPTION_YEAR, _CHECK, _CONTEXT_CHANGE, _EMPHASIS, _FIGURE, _MARKS, _NOTE_BREAK, _NOTE_MODIFIER, _PART_YEAR, _REBUT,
     _ONLY_SUPPORT, _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _basis_note, _compatible_subject,
-    _consume_label, _record_key, _record_note, _source_location, _unit,
+    _consume_label, _note_allows, _record_key, _record_note, _source_location, _unit,
 )
 from ._korean_table_layout import Measurement
 from ._korean_year_table import _NUMBER, _TABLE, TableEvidence, _decimal
@@ -335,8 +335,21 @@ def _matrix_owner(subject, title, field, unit):
     return not subject or len(product) >= 2 and any(w.startswith(product) for w in title.split()[:-1])
 
 
+def _matrix_heading(body, table):
+    before = table.span[0]
+    headings = list(_PLAIN_HEADING.finditer(body, max(0, before - 700), before))
+    if headings and not body[headings[-1].end():before].strip():
+        return headings[-1]
+
+
 def _matrix_title(body, table):
-    if not table.caption or len(table.caption.text) > 180:
+    if not table.caption:
+        # The heading itself must supply both the metric and its literal unit.
+        heading = _matrix_heading(body, table)
+        if heading and (metric := _MATRIX_TITLE.fullmatch(_text(heading[1]))):
+            return metric.groups()
+        return None
+    if len(table.caption.text) > 180:
         return None
     title = _EMPHASIS.sub(r"\2", _text(table.caption.text))
     unit = table_unit_span(body, table.span[0])
@@ -421,9 +434,7 @@ def _period_matrix(query, body, table, head, period, metric, axes):
                                        or dimension == "면적" and unit in {"㎡", "m²", "ha", "km²"})):
             name = name.rsplit(" ", 1)[0]
     field = re.sub(r"(?: +|(?<=[가-힣]{2}))(?:수량|건수|횟수|인원|권수|개수|장수|량)$", "", name).split()[-1]
-    before = table.span[0]
-    headings = list(_PLAIN_HEADING.finditer(body, max(0, before - 700), before))
-    heading = headings[-1] if headings and not body[headings[-1].end():before].strip() else None
+    heading = _matrix_heading(body, table)
     index = dates.index(period)
     for n, label in enumerate(axis):
         row, col = (rows[index], n + 1) if transposed else (rows[n], index + 1)
@@ -433,7 +444,7 @@ def _period_matrix(query, body, table, head, period, metric, axes):
         if (remaining is None or len(label) < 2 and not remaining
                 or not (unavailable or _NUMBER_CELL.fullmatch(value))):
             continue
-        scope = None
+        needs_heading = not table.caption
         metric_only = len(name.split()) > 2 and _consume_label(remaining, " ".join(name.split()[-2:])) == ""
         if not metric_only and not _matrix_owner(remaining, name, field, unit):
             if not heading:
@@ -447,7 +458,8 @@ def _period_matrix(query, body, table, head, period, metric, axes):
                 scoped = _consume_label(remaining, category)
             if scoped is None or not _matrix_owner(scoped, name, field, unit):
                 continue
-            scope = heading.start(), heading.end() - int(heading[0].endswith("\r"))
+            needs_heading = True
+        scope = (heading.start(), heading.end() - int(heading[0].endswith("\r"))) if needs_heading else None
         # Keep the caller's normal lexical grade only for a literal match.
         # A conversion or a different value is still a lead for inspection.
         mismatch = number and ("e" in number or _decimal(number) != _decimal(_NUMBER_CELL.fullmatch(value)[1]))
@@ -767,11 +779,6 @@ def _evidence(query, body, sources, table, row, choice, prior):
         # number must not be presented as support for its older value.
         observed = _NUMBER_CELL.fullmatch(_text(target.text))[1]
         qualifier = adjacent or note_span
-        if qualifier and (_CONTEXT_CHANGE.search(text := _text(body[slice(*qualifier)])) or _REVISION.search(text)):
-            replacements = re.findall(rf"(?<![\w.,])({_NUMBER}) *{re.escape(choice.unit)}", text)
-            if len(replacements) != 1:
-                return TableEvidence(unresolved="matrix_scope")
-            observed, = replacements
         # A request to read the table using a nominal search value may
         # return the actual countervalue as a weak lead. It never licenses
         # a stale number, an explicit assertion, or the other cells.
@@ -779,7 +786,10 @@ def _evidence(query, body, sources, table, row, choice, prior):
                         and not any(m["unit"] != "년" for m in _FIGURE.finditer(query))
                         and not re.search(r"확정|최종|만(?!\w)|입증|지지|다[.。]|[았었했]다는", query))
         refute = bool(_REBUT.search(query) or _MATRIX_REFUTE.search(query))
-        if not table_search and (_decimal(choice.assertion) == _decimal(observed)) == refute:
+        if qualifier and (_CONTEXT_CHANGE.search(text := _text(body[slice(*qualifier)])) or _REVISION.search(text)):
+            if not _note_allows(text, choice.unit, observed, choice.assertion, refute):
+                return TableEvidence(unresolved="matrix_scope")
+        elif not table_search and (_decimal(choice.assertion) == _decimal(observed)) == refute:
             return TableEvidence(unresolved="matrix_scope")
     if (choice.axes or choice.year) and re.search(r"(?<!\w)(?:최종|정정)(?!\w)", query) and not (note_span or adjacent):
         return TableEvidence(unresolved="matrix_scope")
