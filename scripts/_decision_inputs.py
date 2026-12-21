@@ -85,6 +85,43 @@ _LEVELS = {
         ("3_directly_relevant_strong", "Directly and clearly answers the intended query in the right sense."),
     ),
 }
+CHOICE_VALUES = {
+    "choice": frozenset(_CHOICES["doc_choice"]),
+    "request_direction": frozenset(_CHOICES["req_dir"]),
+    "claim_stance": frozenset(_CHOICES["doc_stance"]),
+}
+
+
+def projected_choices(decision):
+    """Retain absent vs invalid fields without copying arbitrary values into reports."""
+    projected = {}
+    for key, allowed in CHOICE_VALUES.items():
+        if key in decision:
+            value = decision[key]
+            projected[key] = value if isinstance(value, str) and value in allowed else None
+    return projected
+
+
+def approved_answer(answer):
+    """A faulty question cannot authorize a new choice or probability label."""
+    name = answer.get("name")
+    if not isinstance(name, str):
+        return False
+    allowed = _CHOICES.get(name if name == "req_dir" else name.rsplit("_", 1)[0], {})
+    value, scores = answer.get("choice"), answer.get("probabilities", [])
+    return (isinstance(value, str) and value in allowed and isinstance(scores, list)
+            and all(isinstance(s, dict) and isinstance(s.get("value"), str)
+                    and s["value"] in allowed for s in scores))
+
+
+def guard_choices(answers):
+    """Keep the original wire observation. Give ranking an invalid answer under the
+    same name so missing, duplicate, refusal and invalid counts stay distinct.
+    """
+    if answers is None:
+        return None
+    return [a if a.get("type") != "choice" or approved_answer(a) else {"name": a.get("name")}
+            for a in answers]
 
 
 def _encoded(value):

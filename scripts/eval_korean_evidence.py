@@ -32,10 +32,12 @@ from local_crawler.extraction import extract_html_page
 from local_crawler.service import CrawlerService
 
 if __package__:
+    from . import _decision_inputs as inputs
     from . import _korean_replay as replay
 else:  # Also support importlib loading this script by absolute path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
+        import _decision_inputs as inputs
         import _korean_replay as replay
     finally:
         sys.path.pop(0)
@@ -125,6 +127,7 @@ def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict
     handoff = result["intent_diagnostics"]["caller_handoff"]
     counts = handoff["evidence_counts"]
     dec_align = alignment.get("decision_alignment") or {}
+    choices = inputs.projected_choices(dec_align)
     archive_saved = bool(page.get("archive_saved")) or any(
         bool(row.get("archive_saved")) for row in (*result["sections"], *result["unverified_excerpts"])
     )
@@ -144,9 +147,9 @@ def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict
         "weak_sections": counts["weak_sections"],
         "next_action": handoff["next_if_needed"],
         "archive_saved": archive_saved,
-        "decision_choice": dec_align.get("choice"),
-        "decision_stance": dec_align.get("claim_stance"),
-        "decision_request_direction": dec_align.get("request_direction"),
+        "decision_choice": choices.get("choice"),
+        "decision_stance": choices.get("claim_stance"),
+        "decision_request_direction": choices.get("request_direction"),
         "decision_reached": bool(dec_align),
         "decision_expected": mode == "on" and page.get("content_kind") != "metadata_observation" and alignment.get("reason") not in HARD_REJECT_REASONS,
         "decision_refusals": int((result.get("decision_api") or {}).get("refusals", 0) or 0),

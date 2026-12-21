@@ -13,8 +13,10 @@ import math
 import re
 
 if __package__:
+    from . import _decision_inputs as inputs
     from . import _intent_scale_decisions as decisions
 else:
+    import _decision_inputs as inputs
     import _intent_scale_decisions as decisions
 
 DecisionObserver = decisions.DecisionObserver
@@ -328,8 +330,8 @@ def inspect_documents(candidates, condition, args, captures, sections, excerpts,
                             ("previous_decision_alignment", "previous_decision")):
             if field in alignment:
                 decision = alignment[field]
-                doc[name] = {k: decision[k] for k in (
-                    "choice", "score", "request_direction", "claim_stance", "choice_confidence",
+                doc[name] = inputs.projected_choices(decision) | {k: decision[k] for k in (
+                    "score", "choice_confidence",
                     "score_confidence", "request_direction_confidence", "claim_stance_confidence",
                     "content_sha256",
                 ) if k in decision}

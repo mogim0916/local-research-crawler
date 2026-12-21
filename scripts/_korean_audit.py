@@ -5,8 +5,10 @@ from collections import Counter
 from datetime import datetime
 
 if __package__:
+    from . import _decision_inputs as inputs
     from . import _korean_grounding as g
 else:
+    import _decision_inputs as inputs
     import _korean_grounding as g
 
 
@@ -211,7 +213,7 @@ def _audit(case, result, body, cap, record, problems):
                 result["intent_diagnostics"]["caller_handoff"]["evidence_counts"].get("source_passages"))
         else:
             problems.append("stale_document_decision")
-    decision = alignment.get("decision_alignment") or {}
+    decision = inputs.projected_choices(alignment.get("decision_alignment") or {})
     target = record["target"]
     for key, field in (("direction", "request_direction"), ("stance", "claim_stance")):
         value = decision.get(field)

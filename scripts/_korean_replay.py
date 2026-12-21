@@ -56,12 +56,7 @@ _SEC = "stage3_sections"
 _FIELDS = {"doc_choice_0": "choice", "doc_score_0": "score", "req_dir": "request_direction",
            "doc_stance_0": "claim_stance"}
 _PROJECTED = {"doc_choice_0": "document", "req_dir": "direction", "doc_stance_0": "stance"}
-_CHOICES = {
-    "choice": {"same_sense_relevant", "off_sense_homonym", "topical_denial_or_non_coverage",
-               "unrelated", "ambiguous_insufficient_context"},
-    "request_direction": set(g.DIRECTIONS.values()),
-    "claim_stance": {"supports", "contradicts", "inconclusive", "not_applicable"},
-}
+_CHOICES = inputs.CHOICE_VALUES
 _SECTION_NAMES = {f"sec_{i}" for i in range(MAX_SECTIONS)}
 _CLI_REPORT = ContextVar("korean_replay", default=None)
 
@@ -194,7 +189,11 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         """Observe each instance before construction of questions and previews."""
         documents = reranker.evaluate_documents
         sections = reranker.rerank_sections
+        call = reranker._call_decisions
         self.model_sha = inputs.digest(model)
+
+        async def checked_call(**kwargs):
+            return inputs.guard_choices(await call(**kwargs))
 
         async def before_documents(pages, alignments, plan, **kwargs):
             eligible, self.sources = inputs.documents(pages, alignments)
@@ -219,6 +218,7 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
 
         reranker.evaluate_documents = before_documents
         reranker.rerank_sections = before_sections
+        reranker._call_decisions = checked_call
 
     async def handle_async_request(self, request):
         payload = json.loads(request.content)
@@ -376,14 +376,16 @@ def _usage(result, questions, row):
     if len(result.get("pages", [])) == 1:
         decision = result["pages"][0].get("intent_alignment", {}).get("decision_alignment") or {}
     for field, allowed in _CHOICES.items():
-        if field in decision and decision[field] not in allowed:
+        if field in decision and (not isinstance(decision[field], str) or decision[field] not in allowed):
             problems.append("invalid_" + field)
     if any(not _number(v, 3 if k == "score" else 1) for k, v in decision.items()
            if k == "score" or k.endswith("_confidence")):
         problems.append("invalid_projection")
     for key, name in _PROJECTED.items():
         requested = None if questions is None else any(key in sent for sent in questions)
-        if decision.get(_FIELDS[key]):
+        if "invalid_" + _FIELDS[key] in problems:
+            details[name] = "invalid"
+        elif decision.get(_FIELDS[key]):
             details[name] = "received"
             if requested is False:
                 problems.append("unrequested_" + name)
@@ -472,6 +474,8 @@ def _reconcile(details, receipts, result, *, projection_valid=True):
             details["answer_issues"].setdefault(stage, issues)
             if stage == _SEC or not any(p.startswith("missing_") for p in problems):
                 problems.append("answer_issues")
+            problems.extend("invalid_" + _FIELDS[key] for key, state in receipt["questions"].items()
+                            if key in _FIELDS and state == "invalid")
         if stage == _SEC:
             _check_vetoes(receipt, result, problems)
         if not result or not projection_valid:
@@ -497,21 +501,21 @@ def _reconcile(details, receipts, result, *, projection_valid=True):
         elif len(result.get("pages", [])) == 1:
             applied = result["pages"][0].get("intent_alignment", {}).get("decision_alignment") or {}
             # The product projects a document only when both mandatory answers
-            # are usable. A refusal is not a missing answer or a projection bug.
+            # are usable. Keep invalid and refused replies distinct from absence.
             states = receipt["questions"]
             pair = (states.get("doc_choice_0"), states.get("doc_score_0"))
+            blocked = next((s for s in ("refusal", "invalid") if s in pair), None)
             for key, field in _PROJECTED.items():
-                status = states.get(key)
-                if field == "document" and "refusal" in pair:
-                    status = "refusal"
-                if status == "refusal" or status == "valid" and "refusal" in pair:
-                    details[field] = "refused" if status == "refusal" else "valid_without_projection"
+                status = blocked if field == "document" and blocked else states.get(key)
+                if status in ("refusal", "invalid") or status == "valid" and blocked:
+                    details[field] = {"refusal": "refused", "invalid": "invalid",
+                                      "valid": "valid_without_projection"}[status]
                     if "missing_" + field in problems:
                         problems.remove("missing_" + field)
                     if _FIELDS[key] in applied:
                         problems.append("document_answer_not_applied")
             if pair != ("valid", "valid"):
-                if "refusal" in pair and "decision_not_reached" in problems:
+                if blocked and "decision_not_reached" in problems:
                     problems.remove("decision_not_reached")
                 if applied:
                     problems.append("document_answer_not_applied")
@@ -610,6 +614,7 @@ def _charge(report, row, result, meter):
         report["estimated_cost_incomplete"] = True
     row["api"] = usage
     if set(usage["problems"]) & {"invalid_trace", "invalid_projection", "inconsistent_calls",
+                                "invalid_choice", "invalid_claim_stance", "invalid_request_direction",
                                 "inconsistent_stages", "document_answer_not_applied",
                                 "document_confidence_not_applied", "wrong_decision_model",
                                 "wrong_response_model", "wrong_reported_model", "wrong_decision_query",

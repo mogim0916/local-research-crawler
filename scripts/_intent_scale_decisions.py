@@ -44,7 +44,10 @@ def _answer(question, items):
         return invalid
     if kind == "choice":
         value = row.get("choice")
-        allowed = {v["value"] for v in question["choices"]}
+        if not inputs.approved_answer(row):
+            return invalid
+        allowed = {v["value"] for v in question.get("choices", [])
+                   if isinstance(v, dict) and isinstance(v.get("value"), str)}
         probs = row.get("probabilities", [])
         if not isinstance(value, str) or value not in allowed or not isinstance(probs, list):
             return invalid
@@ -252,7 +255,7 @@ class DecisionObserver:
             answers = None
             try:
                 answers = await call(stage=stage, data=data, questions=questions, trace=trace, deadline=deadline)
-                return answers
+                return inputs.guard_choices(answers)
             finally:
                 self._record(stage, data, questions, answers, self.attempts - before)
                 self.sent = self.body = None
@@ -476,6 +479,10 @@ def check_projections(documents, usage):
         doc["model_questions"] = {q["name"]: q["state"] for q in asked}
         current = doc.get("returned_content_sha256", doc["content_sha256"])
         previous = doc.get("previous_decision", {})
+        for projection in (previous, doc.get("decision", {})):
+            for field in inputs.CHOICE_VALUES:
+                if field in projection and projection[field] is None:
+                    problems.append("invalid_" + field)
         revision = usage.get("revisions", {}).get(url)
         original = revision["document_sha256"] if revision else previous.get("content_sha256", current)
         if previous or revision:
