@@ -68,6 +68,8 @@ _DIMENSION = re.compile(
     r" +(?:부문|항목|구분|분야|분류|대상|종목|유형)(?:에서(?:는)?|[은는이가을를의에]|중)(?!\w)"
 )
 _PART_YEAR = re.compile(r"[상하] *반기|[1-4] *분기|(?:1[012]|[1-9]) *월|월간|월평균|분기별|일평균|하루|한 *달")
+_QUANTITY_PERIOD = re.compile(r"(?<!\d)(?:제 *)?([상하] *반기|[1-4] *분기)(?:에는?|의|은)?")
+_ANNUAL = re.compile(r"(?<!\w)(?:연간|연도별)(?!\w)")
 _UNAVAILABLE = re.compile(r"미(?:집계|정|상|공개|산정|확정|발표)|집계 *전|자료 *없음|확인 *불가")
 _FOOTNOTE = re.compile(r"[※†‡]$")
 _NOTE_LABEL = re.compile(
@@ -140,7 +142,11 @@ def _claim(query, *, table=False):
         return None
     query = _norm_ws(normalize("NFC", query))
     amounts = [m for m in _FIGURE.finditer(query) if m["unit"] != "년"]
-    statement = len(amounts) == 1 and (amounts[0]["plain"] is not None or amounts[0]["literal"] is not None)
+    statement = len(amounts) == 1 and (
+        amounts[0]["plain"] is not None or amounts[0]["literal"] is not None
+        or table and amounts[0][0].endswith("라는")
+        and bool(re.match(r" *주장을? +반박(?:하는|할|해|한)", query[amounts[0].end():]))
+    )
     direction = "support"
     instruction = ""
     questions = []
@@ -334,7 +340,16 @@ def _ambiguous_label(text):
                 or len(re.findall(r"(?i:단위|units?) *[:：]", text)) != len(_UNIT_LABEL.findall(text)))
 
 
-def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
+def _quantity_periods(*contexts, default=frozenset()):
+    """A local annual declaration stops inheritance from a partial-period heading."""
+    for text in contexts:
+        parts = {part.replace(" ", "") for part in _QUANTITY_PERIOD.findall(text)}
+        if parts or _ANNUAL.search(text):
+            return parts
+    return default
+
+
+def _read_grid(claim, grid, caption="", unit_line="", *, prose=False, periods=frozenset(), headings=()):
     """Resolve a date down a column or across a header, never in both places."""
     header = [_label_text(h) for h in grid[0]]
     rows = grid[1:]
@@ -344,6 +359,9 @@ def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
         return
     if not rows or len(header) > 32 or len(set(header)) != len(header) or not all(header):
         return
+    if prose:
+        inherited = _quantity_periods(caption, *headings)
+        caption = _QUANTITY_PERIOD.sub(" ", caption)
     if (_ambiguous_label(caption) or _WIDE_SUMMARY_HEAD_RE.search(_AGGREGATE.sub(" ", caption))
             or any(m[0] not in claim.subject for m in _PART_YEAR.finditer(caption))):
         return
@@ -351,10 +369,13 @@ def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
              or re.fullmatch(r"[가-힣]{2,12} *연도", h)]
     years = {i: m for i, h in enumerate(header) if (m := _YEAR_FIELD.fullmatch(h))}
     caption_years = set(_CAPTION_YEAR.findall(caption))
+    if prose and claim.year and not caption_years:
+        caption_years = next((set(y) for h in headings if (y := _CAPTION_YEAR.findall(h))), set())
     if (len(dates) > 1 or (dates and years) or bool(claim.year) != bool(dates or years or caption_years)
             or caption_years and caption_years != {claim.year}):
         return
-    if dates and any(claim.year in r[dates[0]] and not _YEAR_CELL.fullmatch(_label_text(r[dates[0]])) for r in rows):
+    if dates and not prose and any(claim.year in r[dates[0]] and not _YEAR_CELL.fullmatch(_label_text(r[dates[0]]))
+                                  for r in rows):
         return
     year_kind = ""
     if dates and not _YEAR_HEADER.fullmatch(header[dates[0]]):
@@ -368,8 +389,11 @@ def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
                and m[2] and _unit(m[2])]
     if len(metrics) > 1:
         return
-    labels, values = [], {}
+    labels, values, column_periods = [], {}, {}
     for i, title in enumerate(header):
+        if prose and (period := _QUANTITY_PERIOD.match(title) or _ANNUAL.match(title)):
+            column_periods[i] = _quantity_periods(period[0])
+            title = title[period.end():].strip()
         if INDEX_LABEL.fullmatch(title):
             if any(len(r[i]) > 400 and not long_reference(r[i]) for r in rows):
                 return
@@ -391,8 +415,20 @@ def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
         return
     for original in rows:
         row = [_label_text(text) for text in original]
+        temporal = []
+        if prose:
+            # A separate period column or a qualified year overrides only
+            # its own table. Other dimension labels must still match.
+            temporal = [i for i in labels if _QUANTITY_PERIOD.fullmatch(row[i]) or _ANNUAL.fullmatch(row[i])]
+            stated = " ".join(row[i] for i in dates + temporal)
+            row_period = _quantity_periods(stated, default=None)
+            if row_period is not None and row_period != periods:
+                continue
         if dates:
-            year = _YEAR_CELL.fullmatch(row[dates[0]])
+            date = row[dates[0]]
+            if prose:
+                date = _ANNUAL.sub("", _QUANTITY_PERIOD.sub("", date)).strip()
+            year = _YEAR_CELL.fullmatch(date)
             if not year or year[1] != claim.year:
                 continue
         statuses = [i for i in labels if _STATUS.fullmatch(header[i])
@@ -407,8 +443,10 @@ def _read_grid(claim, grid, caption="", unit_line="", *, prose=False):
                 continue
             restricted = True
         dimensions = tuple(i for i in labels if i not in statuses)
-        names = [row[i] for i in dimensions]
+        names = [row[i] for i in dimensions if i not in temporal]
         for col, (field, field_unit) in values.items():
+            if prose and column_periods.get(col, inherited if row_period is None else row_period) != periods:
+                continue
             if _matches_subject(claim, year_kind, field, names, caption):
                 units = (field_unit, row[unit] if unit is not None else None, *shared_units)
                 result = "condition" if restricted else _compare(claim, row[col], units)
@@ -427,31 +465,37 @@ def _record_scope(claim, caption, heading):
     return caption
 
 
-def _readings(claim, text, tables, *, prose=False):
+def _readings(claim, text, tables, *, prose=False, periods=frozenset(), title=""):
     from ._section_notes import adjacent_note, ambiguous_table_context, table_unit_span
 
-    labels = list(re.finditer(r"(?m)^ {0,3}#{1,6} +(.+)$", text))
+    labels = list(re.finditer(r"(?m)^ {0,3}(#{1,6}) +(.+)$", text))
     idx = 0
+    path = {}
     heading = ""
     heading_span = None
     for start, end, caption, grid in sorted(tables, key=lambda t: t[0]):
         while idx < len(labels) and labels[idx].end() <= start:
-            heading = labels[idx][1].strip()
+            heading = labels[idx][2].strip()
+            depth = len(labels[idx][1])
+            path = {k: v for k, v in path.items() if k < depth}
+            path[depth] = heading
             heading_span = labels[idx].start(), labels[idx].end() - int(labels[idx][0].endswith("\r"))
             idx += 1
         # A free-standing unit declaration must immediately precede this
         # table. Do not look through a paragraph or another table.
         unit = table_unit_span(text, start)
-        if _ambiguous_label(heading) or ambiguous_table_context(text, start, end, caption, unit):
+        # The 분 in 3분기 is not a three-minute measurement.
+        label = _QUANTITY_PERIOD.sub(" ", heading) if prose else heading
+        if _ambiguous_label(label) or ambiguous_table_context(text, start, end, caption, unit):
             continue
         if prose and (conflicting_publisher(heading + "\n" + caption, claim.source)
-                      or claim.year and (_PART_YEAR.search(heading)
-                                         or set(_CAPTION_YEAR.findall(heading)) - {claim.year})):
+                      or claim.year and _PART_YEAR.search(label)):
             continue
         unit_line = text[slice(*unit)] if unit else ""
         scope = _record_scope(claim, caption, heading)
         note = adjacent_note(text, end, len(text)) if prose else None
-        for reading in _read_grid(claim, grid, scope, unit_line, prose=prose):
+        headings = (*reversed(path.values()), title) if prose else ()
+        for reading in _read_grid(claim, grid, scope, unit_line, prose=prose, periods=periods, headings=headings):
             if note and not reading.result:
                 if _compatible_subject(claim, grid, reading, text[slice(*note[0])]) is not False:
                     reading = reading._replace(result="footnote")
@@ -575,7 +619,11 @@ def may_select_record(plan):
 
 
 def _reported_units(text):
-    return {unit for pattern in (_FIGURE, _WIDE_ALT_VAL_RE) for m in pattern.finditer(text)
+    from ._section_notes import _PUBLICATION_DATE
+
+    text = _PUBLICATION_DATE.sub("", text)
+    return {unit for pattern in (_FIGURE, _WIDE_ALT_VAL_RE, _NOTE_VALUE) for m in pattern.finditer(text)
+            if text[m.end():m.end() + 1] not in ("²", "³", "^", "/")
             if m["unit"] and m["unit"] != "년" and (unit := _unit(m["unit"]))}
 
 
@@ -626,7 +674,8 @@ def _clause_subject(claim, grid, record, note):
         word = label[1]
         if label[2] and claim.unit and _unit(label[2]) != claim.unit:
             return False
-        if _AGGREGATE.fullmatch(word) or word in {"단위", "배율", "기간"}:
+        if (_AGGREGATE.fullmatch(word) or word in {"단위", "배율", "기간"}
+                or word == "아니라" and _CORRECTED_TO.search(note)):
             continue
         before_value = _BEFORE_VALUE.match(note, label.end())
         if _METRIC_END.search(word) or before_value:
@@ -719,24 +768,41 @@ _CORRECTED_TO = re.compile(
 )
 _INVALIDATION = r"(?:오류|오기|무효(?: *처리)?|철회|취소|폐기|보류|미확정|잠정(?:치)?)"
 _DENIED_CHANGE = re.compile(
-    _INVALIDATION + r"(?:[이가]? *(?:아니다|아님|아닙니다|없습니다)|(?:하|되)지 *않(?:았)?(?:다|습니다))[.。]?$"
+    _INVALIDATION + r"(?:[이가]? *(?:아니[다라며고]|아닌|아님|아닙니다|없습니다)|(?:하|되)지 *않(?:았)?(?:다|습니다))(?!\w)"
 )
+_NOTE_VALUE = re.compile(
+    rf"(?<![\w.,+−±~-])({_NUMBER}) *(?P<unit>(?:[십백천만억조]{{1,2}} +)?[가-힣A-Za-zµ°℃%²³/㎡㎥]{{1,12}}?)"
+    r"(?=(?:에서|으?로|입니다|이?다|[은는이가을를])?(?![\w^/]))"
+)
+_CORRECTION_LABEL = re.compile(r"^[※†‡ ]*(?:정정문?|수정|정오표) *[.:：]")
 
 
 def _note_allows(text, unit, original, assertion, refute):
     """Citing a withdrawn figure is relevant to a challenge, not a replacement."""
-    amounts = list(re.finditer(rf"(?<![\w.,+−±~-])({_NUMBER}) *{re.escape(unit)}", text))
+    from ._section_notes import _PUBLICATION_DATE
+
+    # Compare the written unit by the same key as the cell. Searching for
+    # the normalized spelling alone would miss a different count in 매 or ㎡.
+    expected = (_unit(unit) or unit) if isinstance(unit, str) else unit
+    amounts = []
+    text = _PUBLICATION_DATE.sub("", text)
+    for value in _NOTE_VALUE.finditer(text):
+        if (_unit(value["unit"]) or value["unit"]) == expected:
+            amounts.append(value)
+        elif value["unit"] not in {"년", "년도", "월", "일"}:
+            return False
     suffix = text[amounts[-1].end():] if amounts else ""
-    labelled = re.match(r"^[※†‡ ]*(?:정정문?|수정|정오표) *[.:：]", text)
+    labelled = _CORRECTION_LABEL.match(text)
+    remaining, denials = _DENIED_CHANGE.subn(" ", text)
     if amounts and (_CORRECTED_TO.fullmatch(suffix) or labelled and re.fullmatch(r"(?:입니다|이?다)[.。]?", suffix)):
         new = amounts.pop()
         if re.search(r"(?:약|이상|[~∼～±–]) *$", text[:new.start()]):
             return False
         observed = new[1]
-    elif _DENIED_CHANGE.search(text):
-        observed = original
-    elif re.search(_INVALIDATION, text):
+    elif re.search(_INVALIDATION, remaining):
         observed = None
+    elif denials:
+        observed = original
     else:
         return False
     if len(amounts) > 1 or any(_decimal(m[1]) != _decimal(original) for m in amounts):
@@ -756,10 +822,8 @@ def _corrected_reading(claim, record, note, *, nearby=False):
         return record
     marked = _FOOTNOTE.search(original)
     if ((marked or nearby) and claim.unit and claim.number and claim.direction in {"support", "refute"}
-            and re.search(_INVALIDATION, note) and not _CORRECTED_TO.search(note)):
-        family, scale = claim.unit
-        symbol = scale if isinstance(family, tuple) else (scale or "") + family
-        if not _note_allows(note, symbol, old["number"], claim.number, claim.direction == "refute"):
+            and (_CORRECTION_LABEL.match(note) or re.search(_INVALIDATION, note) and not _CORRECTED_TO.search(note))):
+        if not _note_allows(note, claim.unit, old["number"], claim.number, claim.direction == "refute"):
             return record._replace(result="matrix_scope")
         return record._replace(result="footnote" if marked else None)
     # A record with an explicit correction can still be inspected together

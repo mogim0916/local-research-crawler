@@ -738,6 +738,8 @@ def _current_doc_profile(page):
     """Keep cache-only projections separate from the stored acquisition history."""
     profile = page.get("devdocs")
     if not profile:
+        if "fetched_at" in page:
+            _capture_time(page["fetched_at"])
         return page  # The existing legacy adapter handles unprofiled captures.
     retrieved = _capture_time(profile["retrieved_at"])
     if "fetched_at" not in page:

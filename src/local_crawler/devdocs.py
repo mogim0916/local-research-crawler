@@ -126,6 +126,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _retrieval_range(pages):
+    """Compare acquisition instants while retaining each citation's original offset."""
+    stamps = sorted((p["retrieved_at"] for p in pages if "retrieved_at" in p), key=datetime.fromisoformat)
+    return {"earliest": stamps[0] if stamps else None, "latest": stamps[-1] if stamps else None}
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -3668,7 +3674,6 @@ class DevDocs:
             status = "no_aligned_candidates"
         if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
             status = "blocked"
-        times = [row["retrieved_at"] for row in page_rows if "retrieved_at" in row]
         discovery = mapped.get("discovery", {"requests": 0, "errors": [], "limits_reached": []})
         return _bounded({"status": status, "scope": scope, "discovery": discovery, "pages": page_rows,
             "sections": sections, "not_selected_candidates": [row for row in candidates
@@ -3676,7 +3681,7 @@ class DevDocs:
             "intent_diagnostics": intent_diagnostics(plan, candidates, selected["alignments"]),
             "rejected_pages": selected["rejected_pages"],
             **({"continue": continuation} if continuation else {}),
-            "as_of": {"earliest": min(times) if times else None, "latest": max(times) if times else None},
+            "as_of": _retrieval_range(page_rows),
             "query_normalization": {"tokens": sorted(terms), "numeric_equivalences": ["1M", "1000000", "1,000,000", "1 million"],
                                     "admissions_guide_alias": {"모집요강": ["모집안내", "모집 안내"]} if admission_alias else {},
                                     "hangul_infix": "NFC index-only; 2..32 Hangul syllables, at most 64 query terms; no stemming/translation",
