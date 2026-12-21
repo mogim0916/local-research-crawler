@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlsplit
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
 from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
-from ._korean_passages import _DENIAL_REQUEST, korean_passage
+from ._korean_passages import _DENIAL_REQUEST, _protected_ranges, korean_passage
 from ._korean_institution import (
     _WORK_MARK, conflicting_publisher, guide_source_title, mentions_word, named_source_index, parse_guide_question,
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
@@ -1996,8 +1996,12 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         start, end = focus.start, focus.end
         matched = matched_query_terms(text[start:end], plan)
         missing = [term for term in plan.core_terms if term not in matched]
-    if alignment.get("work_condition") and not work_evidence(plan.raw_query, text[start:end]).bound:
-        return None
+    if alignment.get("work_condition"):
+        # Mask the whole source before clipping. The start can be inside a
+        # fenced sample whose opening delimiter precedes the preview.
+        prose = text if page.get("content_kind") == "plain_text" else _work_prose(text)
+        if prose is None or not work_evidence(plan.raw_query, prose[start:end]).bound:
+            return None
     if table_key := alignment.get("table_row_key"):
         from ._korean_table_grounding import contains_record
         if not contains_record(plan.raw_query, text[start:end], table_key,
@@ -2271,7 +2275,8 @@ def _strip_marked_titles(text: str) -> str:
 _NESTABLE_RAW_HTML_TAGS = frozenset(("template",))
 
 
-def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> str | None:
+def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False,
+                              _blocks=_RAW_HTML_BLOCK_TAGS) -> str | None:
     """True O(N) masking of HTML comments/tags/blocks, backtick spans, image alt text, and MD link destinations."""
     n = len(text)
     if n == 0:
@@ -2355,7 +2360,7 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                                 if kw_end == n or text[kw_end] in " \t\r\n>":
                                     is_known_decl = True
                                     break
-                    allow_cross_para = tag_name in _RAW_HTML_BLOCK_TAGS or is_known_decl
+                    allow_cross_para = tag_name in _blocks or is_known_decl
                     while scan < n:
                         sc = text[scan]
                         if sc in ('"', "'") and (last_non_ws == "=" or is_known_decl):
@@ -2384,10 +2389,10 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
                         scan += 1
                     if gt != -1:
                         self_closing = gt > i and text[gt - 1] == "/"
-                        if not is_close and not self_closing and tag_name in _RAW_HTML_BLOCK_TAGS:
+                        if not is_close and not self_closing and tag_name in _blocks:
                             close_needle = f"</{tag_name}"
                             open_needle = f"<{tag_name}"
-                            nestable = tag_name in _NESTABLE_RAW_HTML_TAGS
+                            nestable = tag_name in _NESTABLE_RAW_HTML_TAGS or tag_name not in _RAW_HTML_BLOCK_TAGS
                             depth = 1
                             search_at = gt + 1
                             block_end = n
@@ -2511,6 +2516,54 @@ def _mask_prose_markup_linear(text: str, *, _fail_on_budget: bool = False) -> st
         if depth > 0 and out[idx] not in "\r\n":
             out[idx] = " "
     return "".join(out)
+
+
+_WORK_BLOCKS = _RAW_HTML_BLOCK_TAGS | (_BLOCK_TAGS - {"br", "hr"}) | {"del", "s", "strike", "span", "a"}
+
+
+def _work_prose(body):
+    """Keep intact top-level prose blocks at their original source offsets."""
+    if len(body) > 64_000 or (not _MARKUP.search(_HEADING_LINE_RE.sub("", body))
+                              and not any(_protected_ranges(body, None, nested_titles=True))):
+        return body
+    # Block maps exclude list continuations, fenced code and lazy quotations.
+    # Raw HTML may span several blocks. Compare the original lines to the mask
+    # instead of turning text on opposite sides of a hidden span into a claim.
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    visible = _mask_prose_markup_linear(text, _fail_on_budget=True, _blocks=_WORK_BLOCKS) if "<" in text else text
+    if visible is None:
+        return None
+    parser = _literal_parser()
+    blocks = []
+    parser.block.parse(text, parser, {}, blocks)
+    lines, safe = text.split("\n"), visible.split("\n")
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", body)), len(body)]
+    hidden, cursor = [], 0
+    for token in blocks:
+        if token.level or token.type not in {"paragraph_open", "heading_open"}:
+            continue
+        left, right = token.map
+        if lines[left:right] != safe[left:right]:
+            continue
+        block = "\n".join(lines[left:right])
+        if token.type == "heading_open":
+            if not token.markup.startswith("#") or _MARKUP.search(block.lstrip(" #")):
+                continue
+        elif _MARKUP.search(block) or any(_protected_ranges(block, None, nested_titles=True)):
+            continue
+        hidden.append((cursor, starts[left]))
+        cursor = starts[right]
+    hidden.append((cursor, len(body)))
+    return _mask_ranges(body, hidden)
+
+
+def _work_reading(query, body, *, headings=(), markdown=True):
+    if markdown and len(body) > 64_000 and _MARKUP.search(body):
+        return WorkEvidence()
+    prose = _work_prose(body) if markdown else body
+    if prose is None:
+        return WorkEvidence(bound=False)
+    return work_evidence(query, prose, headings=headings, source=body if prose is not body else None)
 
 
 def _prose_only_for_title_quote(body: str, tables, *, markdown: bool = True) -> str | None:
@@ -2961,9 +3014,8 @@ def evaluate_document_alignment(page, plan, *, expired=None):
     refutation_sense = False
     check_quote = (not comparison and body_view.complete and not protected
                    and _HAS_HANGUL_RE.search(_normalized(plan.raw_query)) is not None)
-    check_work = (check_quote and _WORK_MARK.search(plan.raw_query) and not _refutation_or_check_query(plan)
-                  and not (markdown and _MARKUP.search(_HEADING_LINE_RE.sub("", indexed_body))))
-    credit = work_evidence(plan.raw_query, indexed_body) if check_work else WorkEvidence()
+    check_work = check_quote and _WORK_MARK.search(plan.raw_query) and not _refutation_or_check_query(plan)
+    credit = _work_reading(plan.raw_query, indexed_body, markdown=markdown) if check_work else WorkEvidence()
     role_term = credit.role_term
     # Only an exact assignment in ordinary prose supports an inflected role.
     # Do not add particle variants to global term matching or to caller hints.
@@ -3320,8 +3372,15 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         if refutation_sense:
             view = view.relax_sense_negation_spans(allowed_section_spans)
     check_work = document_alignment.get("work_credit") or document_alignment.get("work_condition")
-    credit = (work_evidence(plan.raw_query, text, headings=tuple(heading_path)) if not protected and check_work
+    # A section can contain both an unrelated table/fence and a complete
+    # paragraph. Only recheck an intact mixed block, never an isolated cell.
+    mixed = (check_work and protected and source_span and not table_evidence
+             and source_span[1] - source_span[0] == len(text)
+             and _MARKUP.search(_HEADING_LINE_RE.sub("", text)))
+    credit = (_work_reading(plan.raw_query, text, headings=tuple(heading_path)) if check_work and (not protected or mixed)
               else WorkEvidence())
+    if not document_alignment.get("work_credit") and credit.role_term:
+        credit = credit._replace(role_term=None)
     body_matched, denied, weekday = _reader_support(
         view, plan, protected=protected or not document_alignment.get("weekday_list"), role_term=credit.role_term)
     headings = _matched(" ".join(heading_path), plan.core_terms, plan)
@@ -3398,7 +3457,7 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     signal = document_alignment.get("entity_signal", {}).get("match")
     bonus += .6 if signal in {"match", "mixed"} else -.2 if signal == "conflict" else 0
     level = "mismatch" if not eligible else "weak" if weak_short or refutation_sense else "strong" if coverage == 1 and not denied else "medium" if strong_document else "weak"
-    if eligible and (document_alignment.get("table_condition_unbound")
+    if eligible and (mixed or document_alignment.get("table_condition_unbound")
                      or document_alignment.get("passage_condition_unbound")
                      or document_alignment.get("refutation_sense_negation")
                      or document_alignment.get("reason") == "refutation_sense_negation"

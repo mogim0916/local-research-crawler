@@ -7,7 +7,7 @@ import unicodedata
 from ._korean_claim import COORDINATE, COPULA, NEGATED, QUOTE, STATEMENTS, _OPEN, _REPORT, asserted_quote, prose
 from ._korean_institution import _CAUTION, _UNKNOWN_ARTIST, _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_facts import (
-    DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, attribute_evidence, contrast, edition_name, retracts,
+    DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, _requested, attribute_evidence, contrast, edition_name, retracts,
 )
 from .query_polarity import denied_spans
 
@@ -584,10 +584,29 @@ def _open_role_evidence(query: str, body: str) -> WorkEvidence:
     return WorkEvidence(bound=answer if found else None)
 
 
-def work_evidence(query: str, body: str, *, headings: tuple[str, ...] = ()) -> WorkEvidence:
+def work_evidence(query: str, body: str, *, headings: tuple[str, ...] = (),
+                  source: str | None = None) -> WorkEvidence:
     query = " ".join(unicodedata.normalize("NFC", query).split())
     if not _WORK_MARK.search(query) or _CAUTION.search(query):
         return WorkEvidence()
+    evidence = _read_work(query, body, headings)
+    if (source is not None and not evidence.bound and len(query) <= 240 and len(_WORK_MARK.findall(query)) == 2
+            and (mark := _CREDIT_TITLE.search(query)) and _WORK_DELIMITERS.get(mark[1]) == mark[3]
+            and (QUOTE.search(query) and _CREDIT_REFERENCE.search(query) or _requested(query))):
+        # Protected occurrences cannot license a quotation, or turn a
+        # credit for another work into a contradiction.
+        target = mark[2].replace(" ", "")
+
+        def mentions(text):
+            compact = "".join(unicodedata.normalize("NFC", text).split())
+            return sum(compact.count(a + target + b) for a, b in _WORK_DELIMITERS.items())
+
+        if mentions(source) > mentions(body):
+            return WorkEvidence(bound=False)
+    return evidence
+
+
+def _read_work(query, body, headings):
     if _OPEN_ROLE.search(query):
         return _open_role_evidence(query, body)
     if _DISPUTED.search(query):

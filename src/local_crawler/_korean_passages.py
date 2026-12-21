@@ -27,6 +27,8 @@ from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
 from ._korean_work_credit import (
     _CREDIT_REFERENCE, _OPEN_ROLE, creator_relation, credit_occurrence, missing_credit, multiple_roles,
 )
+from ._korean_work_facts import REVISION_LEAD
+from .query_language import _QUOTE_PARTICLES
 
 
 class Passage(NamedTuple):
@@ -50,6 +52,7 @@ class _Sentence(NamedTuple):
     heading_start: int | None = None
     link: str | None = None
     update: int | None = None
+    update_end: int | None = None
 
 
 _MARKUP = re.compile(r"[|\x00\[\]<>\x60]|^ {0,3}(?:~{3}|===|---)|^(?: {4}|\t)", re.M)
@@ -69,6 +72,8 @@ _FOLLOWUP = re.compile(
     r"(?:매주 )?(?:[월화수목금토일]요일|주말|평일|공휴일)(?:에만|에는|만) )"
     r"|에 한해|경우에[는만]|연장합|사실과 다[르릅]"
 )
+_EXCEPTION = re.compile(r"^(?:예외(?:로|는|[:,：])|다만|단[,， ])")
+_TRANSITION = re.compile(r"^(?:(?:실제로?|현재|지금)는?|예외[로는]|다만)[,，]? +")
 _REVISION = re.compile(
     r"(?:정정|수정|변경|철회|취소|무효|폐기)(?:했|됐|되었|하였|합|됩|입|이다)|바뀌었|바로잡|"
     r"^(?:변경 후|정정|수정|바뀐|최신|최종|실제|현재|현행|지금|정확한|다시 확인|"
@@ -98,8 +103,9 @@ _DAY_QUESTION = re.compile(
     r"(몇 *시|언제|어디|열리(?:는지|나요|니|냐)|진행하(?:는지|나요))(?:에? (시작|종료|출발|집결|집합))?"
 )
 _CLOSED = re.compile(r"(?:정기 )?휴[관장무점](?:입니다|이다|합니다|한다)?$")
+_DISRUPTION = r"취소|연기|중단|휴[관장무]"
 _UNAVAILABLE = re.compile(
-    r"(?:취소|연기|중단|휴[관장무]|미정|미확정)(?:입니다|이다|[합됩]니다|(?:됐|되었|했)(?:습니다|다))?$"
+    rf"(?:{_DISRUPTION}|미정|미확정)(?:입니다|이?다|[합됩]니다|[한된]다|(?:됐|되었|했)(?:습니다|다))?$"
     r"|(?:열리지|진행하지) 않(?:습니다|는다)$"
 )
 _FEE_LABEL = re.compile(r"^(?:관람료|입장료|요금|이용료)[은는이가:： ]")
@@ -133,7 +139,7 @@ def _topic(subject):
     return re.compile(" ?".join(map(re.escape, subject)) + r"[은는이가도] ")
 
 
-def _protected_ranges(body, expired):
+def _protected_ranges(body, expired, *, nested_titles=False):
     """Track inline delimiters across sentences. Quoted titles remain ordinary text."""
     closing = ""
     start, code, fence = 0, False, False
@@ -143,7 +149,8 @@ def _protected_ranges(body, expired):
             continue
         if closing:
             if mark == closing or (fence and mark.startswith(closing)) or (mark.startswith("\n") and not fence):
-                if code or STATEMENTS.search(body, start, token.start()):
+                if (code or STATEMENTS.search(body, start, token.start())
+                        or nested_titles and _WORK_MARK.search(body, start + 1, token.start())):
                     yield start, token.end()
                 closing = ""
         elif not mark.startswith("\n") and mark not in "〉》」』’”»":
@@ -223,13 +230,14 @@ def _connection(a, b, prior_link, joined):
     denial = _NEGATED_EVENT.search(b) or _NEGATIVE_END.search(b) or _UNAVAILABLE.search(b) or old and NEGATED.search(b)
     revision = edit or denial or _CHANGE.search(b)
     fee = _FEE.search(a) and _FEE.search(b) and (_LIMITED_FEE.search(a) or _LIMITED_FEE.search(b))
-    exception = re.match(r"^(?:예외(?:로|는|[:,：])|다만|단[, ])", b)
+    exception = _EXCEPTION.match(b)
     if not (revision or fee or old or exception or _UNSET.search(b) or historical):
         return None
     reference = re.search(r"^(?:[이그](?: |날)|이는 |위 |앞의 |다만|단[, ]|그러나|(?:그렇|하)지만|이번|실제|정정[:：]|현재는|다시 확인)|(?<!\w)해당 ", b)
     if not revision and historical and not reference:
         return None  # A historical quotation can also follow the current answer.
-    left, right = _dimensions(a), _dimensions(b)
+    # A discourse marker before a bare facility noun is not its name.
+    left, right = _dimensions(_TRANSITION.sub("", a)), _dimensions(_TRANSITION.sub("", b))
     if any(right[k] and not right[k].issubset(left[k]) for k in ("institution", "class", "district")):
         return None
     if not (old and revision) and any(right[k] - left[k] for k in ("요일", "년", "period", "session", "round")):
@@ -239,6 +247,11 @@ def _connection(a, b, prior_link, joined):
         return None
     if (sa := _slots(a)) and (sb := _slots(b)) and sa.isdisjoint(sb):
         return None
+    if denial and _CLOCK.search(a) and left["institution"] and left["institution"] == right["institution"]:
+        # Two named events can take place at the same facility.
+        earlier, later = _STATE_TOPIC.findall(a), _STATE_TOPIC.findall(b)
+        if earlier and later and earlier[-1] not in b and later[-1] not in a:
+            return None
     amount = _AMOUNT.search(a)
     same_value_type = (amount and _AMOUNT.search(b) and _amounts(a).keys() & _amounts(b).keys()
                        or _CLOCK.search(a) and _CLOCK.search(b))
@@ -596,11 +609,19 @@ _CHECK = re.compile(
     r"누구|누가|언제|얼마|어디|어떻게|무엇|어느|몇|인가요|"
     r"(?:[가-힣]할|신청할|참여할|들어갈|빌릴) 수 (?:있|없)(?:나요|습니까)"
 )
+_PENDING = r"미정|미확정|미상|미집계|불명|확정 전|(?:논의|협의|조사|확인|조정|검토|측정) 중"
 _UNSET = re.compile(
-    r"미정|미확정|미상|미집계|불명|추후|아직.{0,25}(?:못|않|없|중)|(?:정하|확정하|집계하|확인되|알려지|밝혀지)지 않|"
-    r"(?:알|확인할|판단할|특정할) 수 없|모른다|모릅니다|자료가 없|기록(?:이 없|하지 못)|"
-    r"(?:논의|협의|조사|확인|조정|검토|측정) 중|(?:공개하|집계하|산출하)지 않았|정하지 못|알아내지 못|확정 전"
+    _PENDING + r"|추후|아직.{0,25}(?:못|않|없|중)|(?:정하|확정[하되]|집계[하되]|확인되|알려지|밝혀지)지 않|"
+    r"(?:알|확인할|판단할|특정할) 수 없|모른다|모릅니다|자료가? 없|기록(?:이? 없|하지 못)|"
+    r"(?:공개하|산출하)지 않았|정하지 못|알아내지 못"
 )
+_STATE = re.compile(
+    rf"(?<![가-힣])({_DISRUPTION}|{_PENDING}|확정|집계)(?: 상태)?"
+    r"(?:입니다|이?다|[합됩]니다|[한된]다|(?:됐|되었|했|이었|였)(?:습니다|다)|"
+    r"([이가] (?:아니(?:다|었다)?|아닙니다|아님)|[하되]지 않(?:습니다|는다|았(?:습니다|다))))?$"
+    r"|(자료|기록)[이가]? (없|있)(?:음|다|습니다)(?:이다|입니다)?$"
+)
+_STATE_TOPIC = re.compile(r"(?<![가-힣])([가-힣]{2,20})(?: 수)?[은는이가] ")
 _CHANGE = re.compile(r"아니라|아닌 |아니며|바로잡|정정|수정|철회|무효|변경|중단|취소|휴관|폐강|폐지")
 _FIELD_LIST = re.compile(
     r"[ \t]*\r?\n\r?\n(?:- \*\*[^*\r\n]+\*\* [^\r\n]+\r?\n){2,}(?=\r?\n)"
@@ -679,15 +700,25 @@ _SLOT = re.compile(
 )
 _UNIT_WORD = (r"킬로그램|킬로미터|밀리리터|미터|리터|kg|km|ml|cm|%(?:포인트|p)?|톤|g|m|l|건|명|개|"
               r"가구|곳|권|부|장|매|종|상자|통|그루|포기|점|등급|판|세|원")
-_AMOUNT = re.compile(r"(?<![\d.,])([+−-]?\d{1,12}(?:,\d{3}){0,2}(?:\.\d{1,8})?) *(" + _UNIT_WORD
-                     + r")(?![a-z\d/])", re.I)
-_WH_UNIT = re.compile(r"몇 *(" + _UNIT_WORD + r")(?=[이가을를에 ]|인가|인지|입니까|$)", re.I)
+# Require the whole unit, followed at most by a particle or a predicate.
+# Unicode word characters include both Korean compounds and superscript digits.
+_UNIT_END = (
+    r"(?=(?:" + "|".join(sorted(_QUOTE_PARTICLES)) +
+    r"|당|씩|마다|뿐|가량|정도|이?나|이?다|입니다|인|임을?|이고|이며|이지만|이?라는데|"
+    r"(?:이었|였)(?:다[는고]?|습니다|고|으며|나요?)|인가요?|입니까|인지|이야|예요|이에요|"
+    r"(?:이상|이하|미만|초과|이내|내외)(?:[은는만]|이면)?)?(?![\w/^⁺⁻]))"
+)
+_AMOUNT_PREFIX = re.compile(
+    r"(?<![a-z\d.,/^+−-])([+−-]?\d{1,12}(?:,\d{3}){0,2}(?:\.\d{1,8})?) *(" + _UNIT_WORD + r")", re.I
+)
+_AMOUNT = re.compile(_AMOUNT_PREFIX.pattern + _UNIT_END, re.I)
+_WH_UNIT = re.compile(r"몇 *(" + _UNIT_WORD + r")" + _UNIT_END, re.I)
 _UNITS = {"장": "매", "킬로그램": "kg", "미터": "m", "킬로미터": "km", "밀리리터": "ml", "리터": "l", "%포인트": "%p"}
 _SCALE = {"톤": ("g", 1_000_000), "kg": ("g", 1000), "km": ("cm", 100_000),
           "m": ("cm", 100), "l": ("ml", 1000)}
 _RAW_TIME = re.compile(r"(?<!\d)(오[전후] *|밤 *|낮 *)?(\d{1,3})(?:시 *(\d{1,3})분|:(\d{2,3}))")
 _AGE_LIMIT = re.compile(r"(?<!\d)(\d{1,2}) *세(?:[를을])? *(이상|초과|미만|이하|부터)")
-_QUALIFIED_AMOUNT = re.compile(r"이상|미만|이내|초과|이하|내외|최[대소]|대략|약 |[~∼]")
+_QUALIFIED_AMOUNT = re.compile(r"이상|미만|이내|초과|이하|내외|최[대소]|대략|가량|정도|약 |[~∼]")
 _PERMISSION = re.compile(rf"(?:{_ELIG_POS_BODY_PAT}|{_ELIG_NEG_BODY_PAT})(?=는 |고 |$)")
 _PAST_ACTION = re.compile(r"(?<!\w)(?:열(?:었|렸|리?지 않았)|([가-힣]{2,12})(?:했|하지 않았))(?:다|습니다)(?=는 |고 |$)")
 _DECREASE = re.compile(r"하락|감소|내려[간갔]|낮[았은다습아]|줄[어었]|떨어[졌지]|영하")
@@ -808,7 +839,9 @@ def _only_request(query):
     if _AGAINST.search(_SUBJECT.sub(" ", query)):
         return "refute"
     if _CHECK.search(query):
-        return None
+        # A statement that the result is unknown can itself be the claim.
+        if not _state(query, request=True) or _CHECK.search(re.sub("미정|미상", "", query)):
+            return None
     if _ONLY.search(_FORMAT_ONLY.sub("", query)):
         return "support"
     if re.search(r"\d", query) and (claim := event_quote_claim(query)):
@@ -856,8 +889,42 @@ def _age_relation(request, statement, ages, observed, claim):
     return "same" if allowed == permitted else "different"
 
 
+def _state(text, *, request=False):
+    """Read a state only when it is the asserted predicate, not a word in the subject."""
+    if request and (report := _ASSERTION.search(text) or _REPORT.fullmatch(text)):
+        text = report[1]
+    if state := _STATE.search(text):
+        topics = _STATE_TOPIC.findall(text, 0, state.start())
+        topic = next((t for t in reversed(topics) if not _CALENDAR.fullmatch(t.removesuffix("에"))), None)
+        if state[3]:
+            return state[3], state[4] == "없", topic
+        name, denied = state[1], bool(state[2])
+        if name in {"확정", "집계"}:
+            if request and not denied and (_AMOUNT.search(text) or _CLOCK.search(text)):
+                return None  # A confirmed count/time is still a numerical claim.
+            return "미" + name, not denied, topic
+        return "미확정" if name == "확정 전" else name, denied, topic
+
+
 def _value_conflict(request, statement, amounts=None):
     """Compare explicitly supplied values only after their subjects have been selected."""
+    wanted, actual = amounts or (_amounts(request), _amounts(statement))
+    if proposed := _state(request, request=True):
+        if STATEMENTS.search(statement):
+            return "uncertain"
+        if any(wanted.values()) and wanted != actual:
+            return "unknown"
+        if clocks := _CLOCK.findall(request):
+            times = _CLOCK.findall(statement)
+            if len(clocks) != 1 or len(times) != 1 or _minutes(clocks[0]).isdisjoint(_minutes(times[0])):
+                return "unknown"
+        if observed := _state(statement):
+            name, denied, topic = proposed
+            other, negative, subject = observed
+            if name != other or (topic and subject and not (topic.endswith(subject) or subject.endswith(topic))):
+                return "unrelated"
+            return "same" if denied == negative else "different"
+        return "unknown" if _UNSET.search(statement) else "uncertain"
     if _UNSET.search(statement):
         # A following note may be about a different field. Never discard an
         # explicit number because another named count has not been collected.
@@ -867,7 +934,6 @@ def _value_conflict(request, statement, amounts=None):
             if not topic or topic[1] not in request and topic[1] not in parts[0]:
                 return "uncertain"
         return "unknown"
-    wanted, actual = amounts or (_amounts(request), _amounts(statement))
     if (verdict := _REPORTED.search(request)) and NEGATED.search(verdict[1]):
         return "uncertain"
     if wanted.keys() == actual.keys() == {"세"} and (claim := _PERMISSION.search(request)):
@@ -951,8 +1017,15 @@ def _prose_rows(body, sentences=None, expired=None):
         if row.link and rows:
             if not extended or extended[-1] != len(rows) - 1:
                 extended.append(len(rows) - 1)
-            update = row.start if row.link == "update" else rows[-1].update
-            rows[-1] = rows[-1]._replace(end=row.end, update=update)
+            previous = rows[-1]
+            # Keep qualifications in the quote, but compare the actual revision.
+            # A later independent correction can still supersede that revision.
+            update, end = previous.update, previous.update_end
+            if update and _EXCEPTION.match(row.text.lstrip("- *_")):
+                end = end or previous.end
+            elif row.link == "update":
+                update, end = row.start, None
+            rows[-1] = previous._replace(end=row.end, update=update, update_end=end)
         else:
             rows.append(row)
     # Normalize each run once. Preserve the true end of even an oversized
@@ -1017,7 +1090,8 @@ def _reading(plan):
     # A source name or status alone supplies no local predicate.
     conditions = any(values for kind, values in dimensions.items() if kind not in {"institution", "status"})
     if not title and (len(words) < 2 or not (
-            fields or conditions or units or slots & {"그림", "글쓴이"} or _CLOCK.search(question) or _OBJECT.search(question))):
+            fields or conditions or units or slots & {"그림", "글쓴이"} or _CLOCK.search(question)
+            or _OBJECT.search(question) or _state(question, request=True))):
         return None
     # Publication years and event dates may themselves be disputed.
     if title:
@@ -1117,6 +1191,12 @@ def _match_statement(wanted, idx, row):
             scope_gap = "different"
     if wanted.units and quantities and not unit_match:
         conflict = True
+    if (wanted.direction and not wanted.title and (
+            any(wanted.units.values()) and not any(quantities.values()) and _AMOUNT_PREFIX.search(text)
+            or any(quantities.values()) and not any(wanted.units.values()) and _AMOUNT_PREFIX.search(request))):
+        # A longer word or a different dimension cannot supply the number,
+        # even when the surrounding nouns still match lexically.
+        conflict = True
     if (unit_match and (detached := _UNRELATED_FIELD.search(text)) and detached[1] in wanted.words
             and not _UNRELATED_FIELD.search(request)):
         conflict = True
@@ -1131,7 +1211,8 @@ def _match_statement(wanted, idx, row):
     if (wanted.direction == "support" and not row.update and not STATEMENTS.search(text)
             and (_CLOCK.search(request) or _MONTH_DAY.search(request) or _WEEKDAY.search(request))
             and (_NEGATED_EVENT.search(text) or _UNAVAILABLE.search(text) and not _UNSET.search(text))
-            and not (_CHANGE.search(request) or NEGATED.search(request) or _REPORTED.search(text))):
+            and not (_CHANGE.search(request) or NEGATED.search(request) or _REPORTED.search(text)
+                     or _state(request, request=True))):
         conflict = True
     if wanted.direction == "support" and _WITHDRAWN.search(text):
         conflict = True
@@ -1385,32 +1466,47 @@ def _contrast(plan, body, maximum, scan, expired):
     if not row.update and (denied_heading or _FORWARD_DENIAL.match(row.text)):
         start = row.heading_start if denied_heading else start
         return Passage(start, row.end, unbound=True, ranked=True, scoped=True, withhold=wanted.direction == "support")
-    if not row.update and wanted.dimensions["status"] == {"최종"} and _UNSET.search(row.text):
+    if (not row.update and wanted.dimensions["status"] == {"최종"} and _UNSET.search(row.text)
+            and not _state(wanted.text, request=True)):
         return Passage(start, row.end, unbound=True, ranked=True, withhold=bool(wanted.direction))
     if not row.update and _EARLIER.search(row.text) and not _EARLIER.search(wanted.text):
         if wanted.title and wanted.direction != "support":
             if replacement := _title_revision(wanted, body, rows, top.position, maximum):
                 return replacement
         return Passage(start, row.end, unbound=True, ranked=True, withhold=wanted.direction == "support")
-    if row.update and row.end - row.update <= 2000:
-        current = _norm(body[row.update:row.end]).rstrip(".。!")
+    if row.update and (row.update_end or row.end) - row.update <= 2000:
+        current = _norm(body[row.update:row.update_end or row.end]).rstrip(".。!")
+        if _EXCEPTION.match(current) and not _EARLIER.search(row.text):
+            return Passage(start, row.end, unbound=True, ranked=True, scoped=True)
         independent = not wanted.title and _REVISION.search(current) and len(wanted.words & _words(current)) >= 3
         if wanted.direction == "support" and not _EARLIER.search(wanted.text):
             old_date = (_MONTH_DAY.search(wanted.text) and _MONTH_DAY.search(current)
                         and _dimensions(wanted.text)["월일"].isdisjoint(_dimensions(current)["월일"]))
-            relation = _value_conflict(wanted.text, current)
+            relation = _value_conflict(wanted.text, REVISION_LEAD.sub("", current))
             obsolete = _EARLIER.search(row.text) and relation == "different"
-            denied = _NEGATED_EVENT.search(current) or re.search(
+            denied = _NEGATED_EVENT.search(current) or _WITHDRAWN.search(current) or re.search(
                 r"(?:사실이 (?:아니다|아닙니다)|(?:거짓|허위|사실무근)(?:이?다|입니다))$", current)
-            if (old_date or obsolete or denied and not NEGATED.search(wanted.text)
+            cancelled = (_UNAVAILABLE.search(current) and not _UNSET.search(current)
+                         and (_CLOCK.search(wanted.text) or _MONTH_DAY.search(wanted.text) or _WEEKDAY.search(wanted.text)))
+            if (old_date or obsolete or (denied or cancelled) and not (
+                    NEGATED.search(wanted.text) or _state(wanted.text, request=True))
                     or _UNSET.search(current) and _value_conflict(wanted.text, row.text) == "unknown"):
                 return Passage(start, row.end, unbound=True, withhold=True)
-            if independent and relation == "same":
+            if independent and relation == "same" and not row.update_end:
                 return Passage(row.update, row.end, ranked=True, scoped=True)
         if row.end - start > maximum >= row.end - row.update and independent:
             start = row.update
         return Passage(start, row.end, unbound=True, ranked=True, scoped=True)
     relation = top.relation if len(possible) == 1 and wanted.direction else None
+    if relation == "same" and wanted.direction == "support" and _UNSET.search(row.text):
+        # An explicit absence can cover the subject in the non-coverage
+        # index. Only an identical subject prefix may identify this weak lead.
+        state = _state(row.text)
+        if (state and state[0] in {"자료", "기록"} and state[1]
+                and (subject := re.fullmatch(r"(.+)\s+\S+\s+\S+", body[row.start:row.end]))
+                and len(_words(_norm(subject[1]))) >= 2 and wanted.text.startswith(_norm(subject[1]) + " ")):
+            return Passage(row.start, row.end, unbound=True, title=(row.start, row.start + subject.end(1)),
+                           implicit_subject=True, ranked=True, local_match="record_limit")
     if (relation == "unknown" and wanted.direction == "refute" and _NEGATED_EVENT.search(row.text)
             and not NEGATED.search(wanted.text)):
         relation = "uncertain"  # The event is denied even if no time can be supplied.
