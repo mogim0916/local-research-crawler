@@ -623,7 +623,12 @@ def protected_work_title(query, source, body, checking):
             compact = "".join(unicodedata.normalize("NFC", text).split())
             return sum(compact.count(a + target + b) for a, b in _WORK_DELIMITERS.items())
 
-        omitted = mentions(source) > mentions(body)
+        source_mentions = mentions(source)
+        # A request to check or refute can quote a field or an entire
+        # assertion. An unrelated HTML table does not turn it into a work.
+        if checking and not source_mentions and not (_CREDIT_REFERENCE.search(query) or _requested(query)):
+            return None
+        omitted = source_mentions > mentions(body)
         if html or omitted:
             return target, omitted
 

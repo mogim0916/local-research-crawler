@@ -5,6 +5,7 @@ from unicodedata import normalize
 
 import pytest
 
+from local_crawler._korean_work_credit import protected_work_title
 from local_crawler.devdocs import DevDocs
 from local_crawler.query_intent import (
     _work_prose, build_query_plan, build_unverified_excerpt, evaluate_document_alignment,
@@ -18,6 +19,16 @@ from test_research_intent import exact_sections, make as make, response, url
 REFUTE = "『고래와 자전거』의 글쓴이가 문하진이라는 주장을 반박하는 근거만 인용해 주세요."
 QUOTED = ask("『고래와 자전거』의 글쓴이는 문하진이다", "반박")
 CHECK = "『고래와 자전거』의 글쓴이가 문하진이라는 말이 맞는지 확인하고 원문을 보여 줘."
+
+
+@pytest.mark.parametrize("query", [
+    "2023년 ‘수채화’ 항목의 수강 인원이 32명이라는 주장을 반박해 주세요.",
+    "‘수강 인원은 32명입니다.’ 사실인지 확인해 주세요.",
+])
+def test_checking_a_quoted_statistic_does_not_require_a_visible_work_title(query):
+    table = "<table><tr><th>항목</th><th>수강 인원</th></tr><tr><td>수채화</td><td>23명</td></tr></table>"
+    assert protected_work_title(query, table, _work_prose(table), checking=True) is None
+    assert protected_work_title(REFUTE, table, _work_prose(table), checking=True) is not None
 
 
 @pytest.mark.parametrize("template", [
