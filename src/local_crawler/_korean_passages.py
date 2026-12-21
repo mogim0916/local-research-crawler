@@ -1606,7 +1606,8 @@ def korean_passage(plan, body, alignment=None, *, maximum=1200, expired=None):
         return None
     cache = plan._passage_cache
     scan = cache.get(body) or _Scan()
-    if alignment is not None and "<" in body and (visible := plan._work_windows.get(body)):
+    if (alignment is not None and "<" in body and _WORK_MARK.search(query)
+            and (visible := plan._work_window(body, expired))):
         return visible
     try:
         literal = _literal_passage(plan, body, alignment, maximum, scan, expired)

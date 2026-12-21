@@ -196,7 +196,7 @@ _ASKED_UNIT = re.compile(
 _UNIT_HEADER = re.compile(r"단위|units?", re.I)
 _RELEASE_DATE = re.compile(
     r"(?<!\d)\d{4}\s*년(?:\s*\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?)?\s*(?:에는?)?\s*"
-    r"(?=(?:공표|발표|공개|발간|게시)(?:된|한|했|되었|하였|일|\W|$))"
+    r"(?=(?:공표|발표|공개|발간|게시)(?:된|한|했|됐|되었|하였|일|\W|$))"
 )
 _NOTE_LABEL = re.compile(r"비고|참고|조건|유의사항|설명|주의사항|주석|각주")
 
@@ -331,6 +331,17 @@ def _note_pair(body, table, data, column, note, label):
     return False
 
 
+def _bare_column_year(body, table, column):
+    """Only the selected header of an explicitly annual table can supply a bare year."""
+    title = table.caption or table.heading
+    if column is None or not title:
+        return None
+    label = _plain(body, table.header.cells[column])
+    if re.fullmatch(r"(?:19|20)\d{2}", label) and re.search(r"연도별|연간", _fold(_plain(body, title))):
+        return label
+    return None
+
+
 def _exterior(body, table, data, column, visible, kind, ref):
     if kind == "heading":
         return ref == table.heading
@@ -355,6 +366,8 @@ def _exterior(body, table, data, column, visible, kind, ref):
     years = set(re.findall(r"(?<!\d)(\d{4})\s*년", " ".join(local)))
     years.update(v for v, header in zip(local, table.header.cells) if re.fullmatch(r"\d{4}", v)
                  and re.search(r"연도|년도", _plain(body, header)))
+    if year := _bare_column_year(body, table, column):
+        years = {year}
     # Only the date directly attached to a release verb is metadata. Keep
     # observation years and the subject of the very same note in scope.
     if years and set(re.findall(r"(?<!\d)(\d{4})\s*년", _RELEASE_DATE.sub("", text))) - years:
@@ -570,10 +583,15 @@ def _row_match(table: Table, row: Row, body: str, visible: list[Span], terms: li
     context = [_plain(body, ref) for k, ref in parts.items()
                if k in {"caption", "heading", "unit", "footnote", "adjacent_text",
                         "column_note", "column_note_label"}]
+    column_year = _bare_column_year(body, table, selected)
     for term in terms:
         # Literal table values and statuses must be whole cells. In particular
         # "확정" in "미확정" and "50매" in a correction note are not values.
         word = _fold(term)
+        if column_year and re.fullmatch(r"\d{4}년", word):
+            if word[:-1] != column_year or not shown(table.caption or table.heading):
+                return False
+            continue
         if any(word == _fold(value) for i, value in values.items() if (
             selected is None or i == selected or not re.fullmatch(r"[\d.,+−-]+(?:명|건|kg|장|매|권|원)?", word)
         )):

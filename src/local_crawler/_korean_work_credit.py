@@ -585,19 +585,21 @@ def _open_role_evidence(query: str, body: str) -> WorkEvidence:
 
 
 def protected_work_title(query, source, body, checking):
-    """Identify a requested title repeated inside an excluded block."""
+    """Separate the need for a visible quote from a missing title assignment."""
     query = " ".join(unicodedata.normalize("NFC", query).split())
+    html = re.search(r"(?<!\\)<[/!A-Za-z][^<>]*>", source)
     if (len(query) <= 240 and len(_WORK_MARK.findall(query)) == 2
             and (mark := _CREDIT_TITLE.search(query)) and _WORK_DELIMITERS.get(mark[1]) == mark[3]
-            and (checking or QUOTE.search(query) and _CREDIT_REFERENCE.search(query) or _requested(query))):
+            and (checking or (html or QUOTE.search(query)) and _CREDIT_REFERENCE.search(query) or _requested(query))):
         target = mark[2].replace(" ", "")
 
         def mentions(text):
             compact = "".join(unicodedata.normalize("NFC", text).split())
             return sum(compact.count(a + target + b) for a, b in _WORK_DELIMITERS.items())
 
-        if mentions(source) > mentions(body):
-            return target
+        omitted = mentions(source) > mentions(body)
+        if html or omitted:
+            return target, omitted
 
 
 def work_evidence(query: str, body: str, *, headings: tuple[str, ...] = ()) -> WorkEvidence:

@@ -6,7 +6,7 @@ import pytest
 
 from local_crawler.devdocs import DevDocs
 from test_eval_korean_audit import delivery, g, hand, markdown, scored
-from test_eval_korean_grounding import _example, _served
+from test_eval_korean_grounding import NOTE, _example, _served
 from test_korean_table_delivery import table
 
 
@@ -124,16 +124,20 @@ def _publication(note):
     c = _example("matrix") | dict(query="2024년 다온연구소의 성인 방문객 수는 몇 명인가요?",
                                   must_include=["2024년", "성인", "65"],
                                   html=f"{title}{raw}<p>{RELEASE}</p></article></body></html>")
+    return _rebind_note(c, RELEASE, note)
+
+
+def _rebind_note(c, original, note):
     body = markdown(c)
     page = dict(url=c["url"], markdown=body, devdocs={"content_sha256": g.digest(body)})
     read = DevDocs(None).select_sections([page], c["query"], max_chars_per_section=500)
     section, = read["sections"]
     item, = [i for i in section["table_evidence"]["context"] if i["kind"] == "footnote"]
-    assert item["text"] == RELEASE and section["intent_alignment"]["level"] == "weak"
+    assert item["text"] == original and section["intent_alignment"]["level"] == "weak"
     # Preserve the selected row and independently rebind only the final paragraph.
-    c["html"] = c["html"].replace(RELEASE, note)
+    c["html"] = c["html"].replace(original, note)
     changed = markdown(c)
-    assert changed == body.replace(RELEASE, note)
+    assert changed == body.replace(original, note)
     item.update(text=note, text_sha256=g.digest(note), char_range=[changed.index(note), changed.index(note) + len(note)])
     result = delivery(c, section["text"])
     result["sections"][0].update({k: section[k] for k in ("char_range", "table_structure", "table_evidence")})
@@ -142,6 +146,9 @@ def _publication(note):
 
 @pytest.mark.parametrize(("note", "ok"), [
     (RELEASE, True), ("※ 2025년 1월 5일에 발표된 2024년 성인 방문객 수입니다.", True),
+    ("※ 이 수치는 2025년 1월에 공표됐습니다.", True),
+    ("※ 이 수치는 2025년 1월에 측정됐습니다.", False),
+    ("※ 이 수치는 2025년 1월에 공표됐지만 2023년 기준입니다.", False),
     ("※ 2025년 공표된 2023년 조사 결과입니다.", False),
     ("※ 이 수치는 2025년 1월 측정된 잠정치입니다.", False),
     ("※ 이 수치는 2025년 1월 기준 잠정치입니다.", False),
@@ -153,3 +160,24 @@ def test_release_date_does_not_override_observation_year_or_subject(note, ok):
     assert a["bound_match"] is ok and a["delivery_ok"] is ok
     assert ("context_ownership" in a["problems"]) is not ok
     assert not a["source_passages"] and not a["supported_match"]
+
+
+@pytest.mark.parametrize("quantity", ["742", "2017"])
+@pytest.mark.parametrize("year", ["2016", "2017"])
+def test_bare_annual_column_owns_the_note_not_the_sibling_or_quantity(quantity, year):
+    c = _example("footnote")
+    c["html"] = c["html"].replace("인수 수량 (묶음)", "연도별 인수량 (묶음)").replace("년</th>", "</th>")
+    c["html"] = c["html"].replace("742※", quantity + "※")
+    c["must_include"] = ["지도", "2016년", quantity]
+    c, result = _rebind_note(c, NOTE, NOTE.replace("2016", year))
+    section, = result["sections"]
+    assert section["table_structure"] == "source_cell" and quantity + "※" in section["text"]
+    assert any(i["text"] in {"2016", "<th>2016</th>"} for i in section["table_evidence"]["context"])
+    a = scored(c, result)["audit"]
+    assert a["bound_match"] is (year == "2016")
+    assert a["problems"] == ([] if year == "2016" else ["context_ownership"])
+    assert not a["supported_match"]
+    if year == "2016":
+        _query(c, result, c["query"].replace("2016년", "2017년"))
+        c["must_include"] = ["지도", quantity]
+        assert not scored(c, result)["audit"]["bound_match"]

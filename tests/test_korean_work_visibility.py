@@ -1,10 +1,14 @@
 """Keep visible attributions separate from raw HTML examples in Markdown."""
 
+from hashlib import sha256
 from unicodedata import normalize
 
 import pytest
 
-from local_crawler.query_intent import _work_prose, build_query_plan, evaluate_document_alignment
+from local_crawler.devdocs import DevDocs
+from local_crawler.query_intent import (
+    _work_prose, build_query_plan, build_unverified_excerpt, evaluate_document_alignment,
+)
 from test_korean_prose_claim_boundaries import ask
 from test_korean_prose_followup import pick
 from test_korean_work_markup import BOOK, RIGHT, WRONG
@@ -13,6 +17,7 @@ from test_research_intent import exact_sections, make as make, response, url
 
 REFUTE = "『고래와 자전거』의 글쓴이가 문하진이라는 주장을 반박하는 근거만 인용해 주세요."
 QUOTED = ask("『고래와 자전거』의 글쓴이는 문하진이다", "반박")
+CHECK = "『고래와 자전거』의 글쓴이가 문하진이라는 말이 맞는지 확인하고 원문을 보여 줘."
 
 
 @pytest.mark.parametrize("template", [
@@ -47,6 +52,41 @@ def test_only_the_visible_credit_is_quoted_in_either_order(form, sep, first, que
     assert len(scope) == len(body) and normalize(form, hidden) not in scope
     row, = pick(normalize(form, query), body)
     assert row["text"] == normalize(form, visible)
+
+
+@pytest.mark.parametrize("query,visible,hidden", [
+    (BOOK, RIGHT, WRONG), (REFUTE, WRONG, RIGHT), (CHECK, RIGHT, WRONG),
+    ("『고래와 자전거』의 글쓴이는 누구인가요?", RIGHT, WRONG),
+])
+@pytest.mark.parametrize("title", ["『바다와 별』의 ", ""])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_hidden_neighbour_needs_no_title_to_be_excluded(query, visible, hidden, title, first):
+    excluded = "<main hidden>\n\n" + hidden.replace("『고래와 자전거』의 ", title) + "\n\n</main>"
+    body = "# 기획 자료\n\n## 작품 안내\n\n" + "\n\n".join(
+        [excluded, visible] if first else [visible, excluded])
+    page = {"url": url("works"), "markdown": body,
+            "devdocs": {"content_sha256": sha256(body.encode()).hexdigest(), "retrieved_at": "now"}}
+    plan = build_query_plan(query)
+    doc = evaluate_document_alignment(page, plan)
+    cached = {page["url"]: {"content_sha256": page["devdocs"]["content_sha256"], "alignment": doc}}
+    weak = dict(doc, level="weak", reason="partial_meaning_support", support_level="weak_unverified")
+    for reuse in (True, False):
+        result = DevDocs(None, registry=[]).select_sections(
+            [page], query, plan=plan if reuse else build_query_plan(query), max_chars_per_section=500,
+            precomputed_alignments=cached)
+        section, = result["sections"]
+        assert section["heading_path"] == ["기획 자료", "작품 안내"]
+        preview = build_unverified_excerpt(page, weak, plan if reuse else build_query_plan(query))
+        for row in (section, preview):
+            assert row["text"] == body[slice(*row["char_range"])] == visible
+            assert row["content_sha256"] == page["devdocs"]["content_sha256"]
+
+
+@pytest.mark.parametrize("other", ["문의는 9시~18시에 가능합니다.", "수치 비교 3 < 5", "조건 A<B 적용", "[자료 안내](/info)"])
+def test_an_ordinary_neighbour_does_not_force_a_shorter_quote(other):
+    body = RIGHT + "\n\n" + other
+    row, = pick(BOOK, body)
+    assert row["text"] == body
 
 
 @pytest.mark.parametrize("other", [

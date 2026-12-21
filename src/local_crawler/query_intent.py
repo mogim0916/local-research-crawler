@@ -459,6 +459,12 @@ class QueryPlan:
         # Keep required offsets even when the ordinary scan cache is full.
         return {}
 
+    def _work_window(self, body, expired):
+        # A precomputed alignment can be reused with a new query plan.
+        if body not in self._work_windows:
+            _work_reading(self.raw_query, body, plan=self, expired=expired)
+        return self._work_windows.get(body)
+
     @cached_property
     def scope_request(self):
         # Keep the complete validated context locally. Its token budget is for ranking only.
@@ -2595,11 +2601,13 @@ def _work_reading(query, body, *, headings=(), markdown=True, plan=None, expired
     if prose is None:
         return WorkEvidence(bound=False)
     evidence = WorkEvidence() if checking else work_evidence(query, prose, headings=headings)
-    if prose is not body and (target := protected_work_title(
+    if prose is not body and (scope := protected_work_title(
             _ASSERTION.sub(r"\1", unicodedata.normalize("NFC", query)), body, prose, checking)):
-        if not checking and not evidence.bound:
+        target, omitted = scope
+        if omitted and not checking and not evidence.bound:
             return WorkEvidence(bound=False)
-        if plan is not None and "<" in body:
+        # A hidden block may name a different work or no work at all.
+        if plan is not None and "<" in body and not evidence.conflict:
             if not (visible := visible_work_passage(body, prose, target, expired)):
                 return WorkEvidence(bound=False)
             plan._work_windows[body] = visible
