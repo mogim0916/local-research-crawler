@@ -6,6 +6,7 @@ page's requests would, so the safety rules are exercised exactly where the real 
 
 import asyncio
 import sys
+import time
 
 import httpx
 import pytest
@@ -14,11 +15,13 @@ from test_service import FakeFetcher
 from local_crawler import browser as browser_module
 from local_crawler.browser import (
     JS_SHELL_WARNING, BrowserRenderError, BrowserRenderer, BrowserUnavailable, PlaywrightDriver,
-    RawRender, RenderGate, RenderLimits, RequestInfo, _encode_for_extraction, browser_status,
-    detect_challenge, js_shell_signals,
+    RawRender, RenderGate, RenderLimits, RenderedPage, RequestInfo, _encode_for_extraction,
+    _is_poll_or_analytics_url, _skip_frame_reason, annotate_rendered_page, browser_status,
+    detect_challenge, discover_browser, js_shell_signals,
 )
 from local_crawler.config import Settings
 from local_crawler.network import CrawlerNetworkError, SafeFetcher
+from local_crawler.render_contract import CapturedFrame, RenderOptions, Screenshot
 from local_crawler.service import CrawlerService
 
 PUBLIC_IP = "93.184.216.34"
@@ -139,7 +142,7 @@ def test_browser_status_never_launches(tmp_path):
 async def test_dynamic_mode_when_disabled_explains_how_to_enable(tmp_path):
     driver = FakeDriver()
     service, fetcher, created = make_service(tmp_path, driver, browser=False)
-    with pytest.raises(BrowserUnavailable, match="CRAWLER_BROWSER=on") as caught:
+    with pytest.raises(BrowserUnavailable, match="CRAWLER_BROWSER=auto") as caught:
         await service.scrape_url(URL, mode="dynamic")
     assert "playwright install chromium" in str(caught.value)
     assert fetcher.calls == [] and fetcher.robots_calls == [] and created == []
@@ -368,14 +371,20 @@ async def test_wall_clock_cap_cancels_a_stuck_page():
     assert cancelled == [True]
 
 
-async def test_only_one_render_runs_at_a_time():
+async def test_default_concurrency_is_three_and_configurable():
     async def slow(url, gate, limits):
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
 
     driver = FakeDriver(slow)
     renderer, _ = renderer_for(RenderFetcher(), driver)
-    await asyncio.gather(*(renderer.render(f"https://app.example/{i}") for i in range(4)))
-    assert driver.renders == 4 and driver.max_active == 1
+    await asyncio.gather(*(renderer.render(f"https://host{i}.example/") for i in range(6)))
+    assert driver.renders == 6 and driver.max_active == 3
+
+    serial_driver = FakeDriver(slow)
+    serial = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                             driver_factory=lambda: serial_driver, concurrency=1)
+    await asyncio.gather(*(serial.render(f"https://host{i}.example/") for i in range(4)))
+    assert serial_driver.renders == 4 and serial_driver.max_active == 1
 
 
 async def test_driver_is_started_lazily_once_and_closed_by_aclose(tmp_path):
@@ -747,7 +756,405 @@ async def test_public_wrappers_refuse_after_close():
 
 def test_module_exposes_only_documented_limits():
     limits = RenderLimits()
-    assert limits.max_requests == 150 and limits.navigation_seconds == 20.0
-    assert limits.settle_seconds == 3.0 and limits.deadline == 28.0
+    assert limits.max_requests == 300 and limits.navigation_seconds == 20.0
+    assert limits.settle_seconds == 10.0 and limits.deadline == 35.0
     assert {"image", "media", "font"} <= limits.blocked_resource_types
     assert browser_module.USER_AGENT.startswith("LocalResearchCrawler/")
+
+
+# ---- G2: options, egress, frames, discovery, pacing, lifecycle -----------------------------
+
+class FakeEgressSession:
+    def __init__(self, max_total_bytes: int, *, server="http://127.0.0.1:44444",
+                 username="tok", password="secret-password", bytes_received=0, refused=None):
+        self.max_total_bytes = max_total_bytes
+        self.server = server
+        self.username = username
+        self.password = password
+        self._bytes_received = bytes_received
+        self._refused = dict(refused or {})
+        self.closed = False
+
+    @property
+    def bytes_received(self):
+        return self._bytes_received
+
+    @property
+    def refused(self):
+        return self._refused
+
+    async def aclose(self):
+        self.closed = True
+
+
+class FakeEgress:
+    def __init__(self, **session_kwargs):
+        self.session_kwargs = session_kwargs
+        self.sessions: list[FakeEgressSession] = []
+        self.closed = False
+
+    async def open_session(self, *, max_total_bytes: int):
+        session = FakeEgressSession(max_total_bytes, **self.session_kwargs)
+        self.sessions.append(session)
+        return session
+
+    async def aclose(self):
+        self.closed = True
+
+
+class ModernFakeDriver:
+    def __init__(self, handler=None):
+        self.handler = handler
+        self.calls: list[dict] = []
+        self.closed = False
+        self.reset_called = False
+
+    async def render(self, url, gate, limits, options=None, *, proxy=None):
+        self.calls.append({"url": url, "gate": gate, "limits": limits, "options": options, "proxy": proxy})
+        if self.handler is not None:
+            return await self.handler(url, gate, limits, options, proxy)
+        return RawRender(html=page_html(), final_url=url, status=200, settle_reason="quiet")
+
+    async def reset(self):
+        self.reset_called = True
+
+    async def close(self):
+        self.closed = True
+
+
+async def test_egress_session_proxy_lifecycle_and_refusal_merging():
+    egress = FakeEgress(bytes_received=2048, refused={"dns_rebinding": 1, "total_bytes": 1})
+    driver = ModernFakeDriver()
+    renderer = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                               driver_factory=lambda: driver, egress=egress)
+    page = await renderer.render(URL, RenderOptions(scroll=False, include_frames=False))
+    assert len(egress.sessions) == 1 and egress.sessions[0].closed is True
+    assert egress.closed is False  # caller retains ownership of Egress
+    assert driver.calls[0]["proxy"] == {
+        "server": "http://127.0.0.1:44444",
+        "username": "tok",
+        "password": "secret-password",
+        "bypass": "<-loopback>",
+    }
+    assert page.blocked["dns_rebinding"] == 1 and page.blocked["total_bytes"] == 1
+    assert "total_bytes" in page.limits_hit
+    assert page.bytes_received == 2048
+    assert page.settle_reason == "quiet" and page.scrolled is False
+
+
+async def test_egress_session_closes_on_every_failure_and_never_leaks_credentials():
+    # 1. Challenge failure
+    egress = FakeEgress(refused={"non_public": 2})
+
+    async def challenge(url, gate, limits, options, proxy):
+        return RawRender(html="<html><head><title>Just a moment...</title></head><body>wait</body></html>",
+                         final_url=url, status=403)
+
+    renderer = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                               driver_factory=lambda: ModernFakeDriver(challenge), egress=egress)
+    with pytest.raises(BrowserRenderError):
+        await renderer.render(URL)
+    assert egress.sessions[0].closed is True
+
+    # 2. Driver failure enriches refusal codes without leaking password
+    egress2 = FakeEgress(refused={"dns_rebinding": 1})
+
+    async def boom(url, gate, limits, options, proxy):
+        raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.")
+
+    renderer2 = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                                driver_factory=lambda: ModernFakeDriver(boom), egress=egress2)
+    with pytest.raises(BrowserRenderError) as caught:
+        await renderer2.render(URL)
+    assert egress2.sessions[0].closed is True
+    assert "dns_rebinding 1건" in str(caught.value)
+    assert "secret-password" not in str(caught.value)
+
+    # 3. Robots refusal never opens an egress session
+    fetcher = RenderFetcher()
+    fetcher.robots_refused.add(URL)
+    egress3 = FakeEgress()
+    renderer3 = BrowserRenderer(Settings(browser=True), fetcher,
+                                driver_factory=ModernFakeDriver, egress=egress3)
+    with pytest.raises(CrawlerNetworkError):
+        await renderer3.render(URL)
+    assert egress3.sessions == []
+
+    # 4. Invalid proxy server fails closed and closes the session
+    egress4 = FakeEgress(server="ftp://bad")
+    renderer4 = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                                driver_factory=ModernFakeDriver, egress=egress4)
+    with pytest.raises(BrowserRenderError, match="프록시 주소"):
+        await renderer4.render(URL)
+    assert egress4.sessions[0].closed is True
+
+    # 5. Legacy 3-arg driver fails closed when egress is configured
+    egress5 = FakeEgress()
+    renderer5 = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                                driver_factory=FakeDriver, egress=egress5)
+    with pytest.raises(BrowserRenderError, match="프록시 설정을 지원하지 않습니다"):
+        await renderer5.render(URL)
+    assert egress5.sessions[0].closed is True
+
+
+async def test_egress_session_closes_on_timeout_and_resets_driver():
+    async def hang(url, gate, limits, options, proxy):
+        await asyncio.sleep(30)
+
+    egress = FakeEgress()
+    driver = ModernFakeDriver(hang)
+    renderer = BrowserRenderer(
+        Settings(browser=True), RenderFetcher(), driver_factory=lambda: driver, egress=egress,
+        limits=RenderLimits(navigation_seconds=0.05, settle_seconds=0.02, grace_seconds=0.03),
+    )
+    with pytest.raises(BrowserRenderError, match="한도"):
+        await renderer.render(URL)
+    assert egress.sessions[0].closed is True and driver.reset_called is True
+
+
+async def test_screenshot_option_allows_images_and_fonts_for_that_render_only():
+    driver = ModernFakeDriver()
+    renderer = BrowserRenderer(Settings(browser=True), RenderFetcher(), driver_factory=lambda: driver)
+    await renderer.render(URL, RenderOptions(screenshot="viewport"))
+    await renderer.render(URL, RenderOptions(screenshot=None))
+    shot_blocked = driver.calls[0]["limits"].blocked_resource_types
+    plain_blocked = driver.calls[1]["limits"].blocked_resource_types
+    assert "image" not in shot_blocked and "font" not in shot_blocked and "media" in shot_blocked
+    assert "image" in plain_blocked and "font" in plain_blocked
+    assert "image" in renderer.limits.blocked_resource_types
+
+
+async def test_render_rejects_invalid_options_and_constructor_bounds():
+    renderer = BrowserRenderer(Settings(browser=True), RenderFetcher(), driver_factory=ModernFakeDriver)
+    with pytest.raises(TypeError):
+        await renderer.render(URL, options={"wait_ms": 100})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        BrowserRenderer(Settings(browser=True), RenderFetcher(), concurrency=0)
+    with pytest.raises(ValueError):
+        BrowserRenderer(Settings(browser=True), RenderFetcher(), concurrency=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        BrowserRenderer(Settings(browser=True), RenderFetcher(), max_renders_per_browser=0)
+
+
+async def test_frames_gate_allows_public_robots_ok_and_blocks_disallowed_popups_and_caps(real_fetcher):
+    robots_seen = []
+
+    async def robots(url):
+        robots_seen.append(url)
+        if "blocked-frame" in url:
+            raise CrawlerNetworkError("robots.txt disallows this URL.", url=url)
+
+    gate = RenderGate(URL, RenderLimits(max_frames=2, max_frame_depth=2),
+                      check_public=real_fetcher.assert_public_host, check_robots=robots, include_frames=True)
+    # Popup (is_subframe=False) stays refused
+    assert await gate.decide(RequestInfo("https://public.test/pop", "document", is_subframe=False)) == "subframe"
+    # Robots-refused subframe does not set main_block
+    assert await gate.decide(RequestInfo("https://public.test/blocked-frame", "document",
+                                         is_subframe=True, frame_depth=1)) == "frame_robots"
+    assert gate.main_block is None
+    # Non-public subframe refused
+    assert await gate.decide(RequestInfo("http://127.0.0.1/f", "document",
+                                         is_subframe=True, frame_depth=1)) == "non_public"
+    # Ad/consent/captcha/analytics subframes refused by general rules
+    assert await gate.decide(RequestInfo("https://public.test/ads/slot", "document",
+                                         is_subframe=True, frame_depth=1)) == "ad_frame"
+    assert await gate.decide(RequestInfo("https://public.test/consent-modal", "document",
+                                         is_subframe=True, frame_depth=1)) == "consent_frame"
+    # Depth cap
+    assert await gate.decide(RequestInfo("https://public.test/deep", "document",
+                                         is_subframe=True, frame_depth=3)) == "frame_depth"
+    # Allowed up to max_frames
+    assert await gate.decide(RequestInfo("https://public.test/f1", "document",
+                                         is_subframe=True, frame_depth=1)) is None
+    assert await gate.decide(RequestInfo("https://public.test/f2", "document",
+                                         is_subframe=True, frame_depth=2)) is None
+    assert await gate.decide(RequestInfo("https://public.test/f3", "document",
+                                         is_subframe=True, frame_depth=1)) == "frame_cap"
+    assert "frame_depth" in gate.limits_hit and "frame_cap" in gate.limits_hit
+    assert robots_seen == ["https://public.test/blocked-frame", "https://public.test/f1", "https://public.test/f2"]
+
+
+async def test_gate_caps_main_navigation_loops_and_checks_redirect_targets(real_fetcher):
+    async def robots(url):
+        if "private" in url:
+            raise CrawlerNetworkError("robots.txt disallows this URL.", url=url)
+
+    gate = RenderGate(URL, RenderLimits(max_main_navigations=2),
+                      check_public=real_fetcher.assert_public_host, check_robots=robots)
+    assert await gate.decide(RequestInfo(URL, "document", is_main_navigation=True)) is None
+    assert await gate.decide(RequestInfo("https://public.test/b", "document", is_main_navigation=True)) is None
+    assert await gate.decide(RequestInfo("https://public.test/c", "document",
+                                         is_main_navigation=True)) == "navigation_limit"
+    assert gate.main_block is not None and gate.stop_reason == "navigation_limit"
+
+    gate2 = RenderGate(URL, RenderLimits(), check_public=real_fetcher.assert_public_host, check_robots=robots)
+    assert await gate2.check_navigation_target("http://127.0.0.1/secret", is_main=True) == "non_public"
+    assert gate2.main_block is not None
+
+    gate3 = RenderGate(URL, RenderLimits(), check_public=real_fetcher.assert_public_host, check_robots=robots)
+    assert await gate3.check_navigation_target("https://public.test/private", is_main=True) == "navigation_refused"
+    assert "robots.txt" in gate3.main_block
+
+    gate4 = RenderGate(URL, RenderLimits(), check_public=real_fetcher.assert_public_host, check_robots=robots)
+    assert await gate4.check_navigation_target("javascript:alert(1)", is_main=True) == "scheme"
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://site.test/embed/article", None),
+    ("https://site.test/docs/address-book", None),
+    ("https://site.test/docs/header-guide", None),
+    ("https://site.test/collections/item-1", None),
+    ("https://ads.site.test/slot", "ad_frame"),
+    ("https://site.test/ad-banner", "ad_frame"),
+    ("https://site.test/g/collect?v=2", "analytics_frame"),
+    ("https://site.test/analytics/frame", "analytics_frame"),
+    ("https://site.test/recaptcha/anchor", "captcha_frame"),
+    ("https://site.test/cookie-banner", "consent_frame"),
+])
+def test_skip_frame_reason_general_rules(url, expected):
+    assert _skip_frame_reason(url) == expected
+    assert _skip_frame_reason("https://site.test/f", width=1, height=1) == "hidden_frame"
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://site.test/api/articles", False),
+    ("https://site.test/api/poll", True),
+    ("https://site.test/g/collect?tid=1", True),
+    ("https://site.test/heartbeat", True),
+    ("https://site.test/telemetry/event", True),
+    ("https://site.test/updates?longpoll=1", True),
+    ("https://site.test/events/stream", True),
+])
+def test_poll_or_analytics_url_detection(url, expected):
+    assert _is_poll_or_analytics_url(url) is expected
+
+
+def test_browser_discovery_priority(monkeypatch, tmp_path):
+    # 1. Explicit executable wins; missing explicit never falls back.
+    explicit = tmp_path / "custom-browser"
+    explicit.write_bytes(b"x")
+    assert discover_browser(str(explicit)) == {
+        "source": "configured", "executable": str(explicit), "channel": None, "found": True,
+    }
+    missing = discover_browser(str(tmp_path / "does-not-exist"))
+    assert missing["source"] == "configured" and missing["found"] is False
+
+    # 2. Playwright Chromium wins over system Chrome/Edge, newest revision and full over shell.
+    pw_dir = tmp_path / "pw"
+    old_exe = pw_dir / "chromium-1000" / ("chrome-win/chrome.exe" if sys.platform == "win32" else "chrome-linux/chrome")
+    new_exe = pw_dir / "chromium-1200" / ("chrome-win/chrome.exe" if sys.platform == "win32" else "chrome-linux/chrome")
+    shell_exe = pw_dir / "chromium_headless_shell-1300" / (
+        "chrome-headless-shell-win64/chrome-headless-shell.exe"
+        if sys.platform == "win32" else "chrome-headless-shell-linux64/chrome-headless-shell"
+    )
+    for exe in (old_exe, new_exe, shell_exe):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"x")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(pw_dir))
+    found = discover_browser()
+    assert found["source"] == "playwright_chromium" and found["executable"] == str(new_exe)
+
+    # 3. Chrome wins over Edge when Playwright cache is empty.
+    empty_pw = tmp_path / "empty-pw"
+    empty_pw.mkdir()
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(empty_pw))
+    chrome_exe = tmp_path / "chrome.exe"
+    edge_exe = tmp_path / "msedge.exe"
+    chrome_exe.write_bytes(b"x")
+    edge_exe.write_bytes(b"x")
+    monkeypatch.setattr(browser_module, "_system_browser_candidates",
+                        lambda kind: ([chrome_exe if kind == "chrome" else edge_exe], ()))
+    assert discover_browser()["source"] == "chrome"
+
+    # 4. Edge used when Chrome is absent.
+    monkeypatch.setattr(browser_module, "_system_browser_candidates",
+                        lambda kind: ([edge_exe] if kind == "msedge" else [], ()))
+    assert discover_browser()["source"] == "msedge"
+
+    # 5. None found when nothing exists.
+    monkeypatch.setattr(browser_module, "_system_browser_candidates", lambda kind: ([], ()))
+    assert discover_browser() == {"source": None, "executable": None, "channel": None, "found": False}
+
+
+async def test_per_host_politeness_spaces_same_host_renders():
+    starts: dict[str, list[float]] = {}
+
+    class TimedFetcher(RenderFetcher):
+        interval = 0.08
+
+    async def record(url, gate, limits, options, proxy):
+        host = httpx.URL(url).host
+        starts.setdefault(host, []).append(asyncio.get_running_loop().time())
+        return RawRender(html=page_html(), final_url=url, status=200)
+
+    renderer = BrowserRenderer(Settings(browser=True), TimedFetcher(),
+                               driver_factory=lambda: ModernFakeDriver(record), concurrency=3)
+    await asyncio.gather(
+        renderer.render("https://same.example/1"),
+        renderer.render("https://same.example/2"),
+        renderer.render("https://other.example/1"),
+    )
+    same_times = sorted(starts["same.example"])
+    assert same_times[1] - same_times[0] >= 0.06
+
+
+async def test_aclose_cancels_active_renders_and_closes_egress_sessions():
+    started = asyncio.Event()
+    cancelled = []
+
+    async def slow(url, gate, limits, options, proxy):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    egress = FakeEgress()
+    driver = ModernFakeDriver(slow)
+    renderer = BrowserRenderer(Settings(browser=True), RenderFetcher(),
+                               driver_factory=lambda: driver, egress=egress)
+    task = asyncio.create_task(renderer.render(URL))
+    await started.wait()
+    await asyncio.gather(renderer.aclose(), renderer.aclose())
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled == [True] and egress.sessions[0].closed is True and driver.closed is True
+    with pytest.raises(BrowserUnavailable):
+        await renderer.render(URL)
+
+
+def test_annotate_rendered_page_reports_new_fields():
+    rendered = RenderedPage(
+        html=b"<html></html>", final_url=URL, settled=False, seconds=1.23, requests=3, bytes_received=100,
+        blocked={"ad_frame": 1}, limits_hit=(),
+        frames=(CapturedFrame(0, "https://app.example/f", "<p>x</p>"),),
+        screenshot=Screenshot(png=b"\x89PNGdata", width=800, height=600, full_page=True, truncated=True),
+        settle_reason="selector_timeout", selector_found=False,
+        frames_omitted={"frame_robots": 1}, scrolled=True,
+    )
+    page = annotate_rendered_page({"engine": "html", "markdown": "ok", "warnings": [], "quality": {}}, rendered)
+    assert page["render"]["settle_reason"] == "selector_timeout"
+    assert page["render"]["selector_found"] is False
+    assert page["render"]["scrolled"] is True
+    assert page["render"]["frames"] == 1
+    assert page["render"]["frames_omitted"] == {"frame_robots": 1}
+    assert page["render"]["screenshot"]["truncated"] is True
+    assert page["quality"]["status"] == "needs_review"
+    assert any("선택자" in w for w in page["warnings"])
+    assert any("frame_robots 1건" in w for w in page["warnings"])
+    assert any("스크린샷용 이미지" in w and "JavaScript를 실행" in w for w in page["warnings"])
+
+
+@pytest.mark.parametrize("piece", ["<script", "<", "<title", "</script ", "<style>", "<noscript><"])
+def test_challenge_detection_stays_linear_on_unclosed_markup(piece):
+    started = time.perf_counter()
+    assert detect_challenge(piece * 150_000, 200, {}) is None
+    assert time.perf_counter() - started < 5   # the old expressions needed minutes
+
+
+@pytest.mark.parametrize("html,length", [
+    ("<p>ab  cd</p>", 5), ("a<script>hidden</script >b", 3), ("<script>open <b>x</b>", 6),
+    ("<STYLE>x</style>y<noscript>z</noscript>", 1), ("a < b", 5), ("<title>제목</title>본문", 5)])
+def test_visible_length_counts_only_text_outside_tags(html, length):
+    assert browser_module._visible_length(html) == length

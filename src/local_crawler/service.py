@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from functools import partial
 from itertools import zip_longest
 from datetime import datetime, timezone
@@ -28,8 +28,13 @@ from .scrape_fields import ScrapeField, select_fields, validate_fields
 from ._capture_io import Acquisition, capture_publication
 from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
-from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, JS_SHELL_WARNING, RenderedPage,
-                      annotate_rendered_page, js_shell_candidate)
+from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
+                      INSTALL_HINT, JS_SHELL_WARNING, RenderedPage, annotate_rendered_page,
+                      browser_status)
+from .render_contract import FlattenedHtml, RenderDecision, RenderOptions
+from .render_decision import decide_render
+from .render_egress import EgressProxy
+from .render_flatten import flatten_rendered_html
 from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
@@ -53,13 +58,14 @@ from .extraction import (
     HTML_VISIBILITY_REVISION, MAX_IMAGES, _EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_RASTER,
     extract_html_page as _html_page, html_source_contract,
 )
-from .html_encoding import ambiguous_without_http, html_options, mark_encoding_limits
+from .html_encoding import ambiguous_without_http, browser_charset, decode_html, html_options, mark_encoding_limits
 from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, require_complete_result, url_in_scope
 from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
 from .scholarly import ScholarlySearch, canonical_doi, normalize_identifier
-from .jats import detect_xml_feed_kind, extract_jats
+from .jats import detect_xml_feed_kind, extract_jats, is_article_xml
+from .source_text import parse_source_text, source_language
 from .discovery import WebDiscovery
 from .filings import SecFilings
 from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
@@ -684,6 +690,406 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
 
 _ARCHIVE_READ_TTL = 10**12
 _INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
+_DOCUMENT_URL_SUFFIXES = (".pdf", ".docx", ".epub", ".hwpx")
+_DOCUMENT_ENGINES = frozenset({"pypdf", "python-docx", "epub", "hwpx"})
+MAX_CAPTURE_PNG_BYTES = 2 * 1024 * 1024
+
+_COOKIE_WALL_PHRASES = (
+    "cookie policy", "cookie settings", "cookie preferences", "manage cookies", "manage consent",
+    "accept all cookies", "accept cookies", "reject all", "we use cookies", "before you continue",
+    "your privacy choices", "consent preferences", "privacy preference center",
+    "strictly necessary cookies", "essential cookies",
+    "쿠키 사용", "쿠키 설정", "쿠키 동의", "쿠키 정책", "모두 동의", "모두 거부",
+    "필수 쿠키", "선택 쿠키", "동의하고 계속",
+)
+_SOFT_ERROR_TITLE_RE = re.compile(
+    r"(?<!\d)(?:403|404|410|500|502|503)(?!\d)|page not found|not found|access denied|forbidden|"
+    r"service unavailable|temporarily unavailable|something went wrong|this page isn't available|"
+    r"cannot be found|페이지를 찾을 수 없|찾을 수 없는 페이지|존재하지 않는 페이지|접근이 거부|"
+    r"접근 권한|서비스를 이용할 수 없|일시적인 오류|오류가 발생|잘못된 접근",
+    re.I,
+)
+_SOFT_ERROR_BODY_RE = re.compile(
+    r"\b(?:404|403|500|502|503)\s+(?:error|not found|forbidden|internal server error|bad gateway|"
+    r"service unavailable)\b|page not found|this page (?:could not|cannot|isn't) (?:be )?(?:found|available)|"
+    r"페이지를 찾을 수 없|찾을 수 없는 페이지|존재하지 않는 페이지|접근이 거부되었|서비스를 이용할 수 없",
+    re.I,
+)
+_SHELL_BOILERPLATE_RE = re.compile(
+    r"(?:you\s+)?(?:need|must)\s+(?:to\s+)?enable\s+javascript[^.\n]{0,80}|"
+    r"javascript\s+(?:is\s+)?(?:disabled|required|must\s+be\s+enabled)[^.\n]{0,80}|"
+    r"please\s+enable\s+javascript[^.\n]{0,80}|"
+    r"자바\s?스크립트[^.\n]{0,60}(?:필요|활성화|켜)|loading(?:\.\.\.|…|\s+content)?|로딩\s*중",
+    re.I,
+)
+_CONTENT_TOKEN_RE = re.compile(r"[가-힣]{2,}|[\u3040-\u30ff\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", re.I)
+_NON_RETRYABLE_ERROR_MARKERS = (
+    "robots", "http 4", "http 5", "bot challenge", "access-denied", "human verification",
+    "recognized login", "saml login", "unblock page", "alert/navigation",
+    "unsupported content type", "document bytes cannot be decoded", "partial_response",
+)
+_AUTO_UNAVAILABLE_NOTE = (
+    "CRAWLER_BROWSER=auto로 설정되어 있으나 설치된 브라우저(Playwright/Chromium 또는 Chrome)를 "
+    "찾지 못해 정적 모드로 동작했습니다."
+)
+
+
+def inspect_browser_status(settings: Settings) -> dict:
+    """Report browser readiness honestly without launching a browser or using the network."""
+    status = dict(browser_status(settings))
+    status.pop("browser_executable", None)  # a local path; the source name is enough
+    mode = settings.browser_mode
+    playwright_installed = bool(status.get("playwright_installed"))
+    executable_configured = bool(status.get("executable_configured"))
+    executable_found = status.get("executable_found")
+    detected = bool(status.pop("browser_found"))
+    source = status.pop("browser_source") if detected else None
+
+    ready = playwright_installed and detected
+    if not playwright_installed:
+        missing_reason = "Playwright가 설치되어 있지 않습니다. " + INSTALL_HINT
+    elif executable_configured and not executable_found:
+        missing_reason = "CRAWLER_BROWSER_EXECUTABLE이 가리키는 브라우저 파일을 찾을 수 없습니다."
+    elif not detected:
+        missing_reason = "설치된 Chromium 또는 Chrome 브라우저를 찾을 수 없습니다. " + INSTALL_HINT
+    else:
+        missing_reason = None
+
+    if mode == "off":
+        effective_mode, enabled, available = "off", False, False if not ready else None
+        note = "CRAWLER_BROWSER=off로 비활성화되어 있습니다. 브라우저 실행은 확인하지 않았습니다."
+        reason = None
+    elif mode == "on":
+        effective_mode, enabled = "on", True
+        available = False if not ready else None
+        reason = missing_reason
+        note = (missing_reason if missing_reason else
+                "브라우저 파일을 감지했습니다. 실제 실행 여부는 호출 시 확인됩니다.")
+    else:  # auto
+        if ready:
+            effective_mode, enabled, available, reason = "auto", True, None, None
+            note = "CRAWLER_BROWSER=auto이며 브라우저를 감지했습니다. 실제 실행 여부는 호출 시 확인됩니다."
+        else:
+            effective_mode, enabled, available, reason = "off", False, False, missing_reason
+            note = _AUTO_UNAVAILABLE_NOTE + " " + (missing_reason or "")
+
+    status.update(
+        mode=mode,
+        effective_mode=effective_mode,
+        enabled=enabled,
+        concurrency=settings.browser_concurrency,
+        playwright_installed=playwright_installed,
+        browser_detected=detected,
+        detected_source=source,
+        launch_verified=False,
+        available=available,
+        note=note.strip(),
+    )
+    if reason is not None:
+        status["reason"] = reason
+    return status
+
+
+def _build_render_options(
+    wait_for_selector: str | None,
+    wait_ms: int | None,
+    scroll: bool | None,
+    include_frames: bool | None,
+    mobile: bool | None,
+) -> RenderOptions | None:
+    if all(value is None for value in (wait_for_selector, wait_ms, scroll, include_frames, mobile)):
+        return None
+    validated = RenderOptions(
+        wait_for_selector=wait_for_selector,
+        wait_ms=0 if wait_ms is None else wait_ms,
+        scroll=True if scroll is None else scroll,
+        include_frames=True if include_frames is None else include_frames,
+        mobile=False if mobile is None else mobile,
+    )
+    if validated.wait_for_selector is not None:
+        cleaned = validated.wait_for_selector.strip()
+        if cleaned != validated.wait_for_selector:
+            validated = RenderOptions(
+                wait_for_selector=cleaned, wait_ms=validated.wait_ms,
+                scroll=validated.scroll, include_frames=validated.include_frames,
+                mobile=validated.mobile,
+            )
+    return validated
+
+
+def _canonical_render_options(options: RenderOptions | None) -> dict:
+    opt = options or RenderOptions()
+    return {
+        "wait_for_selector": opt.wait_for_selector.strip() if opt.wait_for_selector is not None else None,
+        "wait_ms": opt.wait_ms,
+        "scroll": opt.scroll,
+        "include_frames": opt.include_frames,
+        "mobile": opt.mobile,
+    }
+
+
+def _render_options_match(cached: dict, options: RenderOptions | None, *, mode: str, explicit: bool) -> bool:
+    rendering = cached.get("rendering")
+    if explicit:
+        if rendering != "browser":
+            return False
+        stored_opts = (cached.get("render") or {}).get("options")
+        return isinstance(stored_opts, dict) and stored_opts == _canonical_render_options(options)
+    if rendering != "browser":
+        return mode != "dynamic"
+    stored_opts = (cached.get("render") or {}).get("options")
+    if stored_opts is None:
+        # Legacy browser captures predate render options; allow default requests to reuse them.
+        return True
+    return isinstance(stored_opts, dict) and stored_opts == _canonical_render_options(None)
+
+
+def _is_non_retryable_static_error(exc: BaseException) -> bool:
+    if getattr(exc, "status_code", None) is not None:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _NON_RETRYABLE_ERROR_MARKERS)
+
+
+def _content_tokens(text: str, *, strip_shell: bool = False) -> list[str]:
+    if strip_shell:
+        text = _SHELL_BOILERPLATE_RE.sub(" ", text)
+    return _CONTENT_TOKEN_RE.findall(text.lower())
+
+
+def _is_cookie_wall(page: dict) -> bool:
+    title = (page.get("title") or "")
+    markdown = (page.get("markdown") or "")
+    combined = re.sub(r"\s+", " ", f"{title}\n{markdown}").strip().lower()
+    if not combined or len(combined) > 4000:
+        return False
+    hits = sum(1 for phrase in _COOKIE_WALL_PHRASES if phrase in combined)
+    if hits >= 2:
+        return True
+    head = re.sub(r"\s+", " ", f"{title}\n{markdown[:300]}").strip().lower()
+    return hits == 1 and len(combined) <= 1200 and any(
+        term in head for term in ("cookie", "쿠키", "consent", "privacy choices", "동의")
+    )
+
+
+def _is_soft_error_page(page: dict) -> bool:
+    title = re.sub(r"\s+", " ", (page.get("title") or "")).strip()
+    markdown = re.sub(r"\s+", " ", (page.get("markdown") or "")).strip()
+    if _SOFT_ERROR_TITLE_RE.search(title) and len(markdown) < 2000:
+        return True
+    if len(markdown) < 600 and _SOFT_ERROR_BODY_RE.search(markdown):
+        return True
+    return False
+
+
+_PAGE_SCRIPT = re.compile(rb"<script\b(?![^>]{0,300}type\s*=\s*[\"']?application/(?:ld\+)?json)", re.I)
+_EMBEDDED_DOCUMENT = re.compile(
+    rb"<(?:iframe|frame|frameset|[a-z][a-z0-9]*-[a-z0-9-]+)\b|\bshadowroot(?:mode)?\s*=", re.I)
+_CONTENT_AFTER_BODY = re.compile(rb"</body\s*>.{0,2000}?<(?:body|main|article|section|div|p|table)\b", re.I | re.S)
+SHORT_PAGE_CHARS = 1500
+HEAVY_MARKUP_BYTES = 32_000
+
+
+def _worth_a_second_look(html: bytes, markdown: str, reasons=()) -> bool:
+    """A short text beside scripts, frames or custom elements may be only part of the page.
+
+    This costs one extra page load, so the longer majority of pages is left alone.
+    """
+    if len(markdown.strip()) >= SHORT_PAGE_CHARS or "login_or_challenge" in reasons:
+        return False
+    return bool(_PAGE_SCRIPT.search(html) or _EMBEDDED_DOCUMENT.search(html)
+                or _CONTENT_AFTER_BODY.search(html) or len(html) >= HEAVY_MARKUP_BYTES)
+
+
+def _compare_rendered_vs_static(static_page: dict, rendered_page: dict) -> tuple[bool, str, str]:
+    """Compare content, not only length, before letting a rendered page replace static text."""
+    static_md = (static_page.get("markdown") or "").strip()
+    rendered_md = (rendered_page.get("markdown") or "").strip()
+    if not rendered_md:
+        return False, "rendered_empty", "브라우저 렌더링 결과가 비어 있어 정적 추출을 유지했습니다."
+    if _is_cookie_wall(rendered_page) and not _is_cookie_wall(static_page):
+        return False, "rendered_cookie_wall", (
+            "브라우저 렌더링 결과가 쿠키/동의 안내 화면으로 보여 정적 추출을 유지했습니다."
+        )
+    if _is_soft_error_page(rendered_page) and not _is_soft_error_page(static_page):
+        return False, "rendered_error_page", (
+            "브라우저 렌더링 결과가 오류/접근 제한 화면으로 보여 정적 추출을 유지했습니다."
+        )
+    if ((rendered_page.get("quality") or {}).get("navigation_only")
+            and not (static_page.get("quality") or {}).get("navigation_only")):
+        return False, "rendered_navigation_only", (
+            "브라우저 렌더링 결과가 탐색 메뉴뿐이어서 정적 추출을 유지했습니다."
+        )
+
+    rendered_tokens = set(_content_tokens(rendered_md))
+    if len(rendered_md) >= 200 and len(rendered_tokens) < 4:
+        return False, "rendered_repetitive", (
+            "브라우저 렌더링 결과가 반복 문구 위주여서 정적 추출을 유지했습니다."
+        )
+
+    static_sub_text = _SHELL_BOILERPLATE_RE.sub(" ", static_md).strip()
+    static_sub_tokens = set(_content_tokens(static_sub_text))
+    rendered_sub_tokens = set(_content_tokens(rendered_md, strip_shell=True))
+    if len(static_sub_tokens) >= 15 and len(static_sub_text) >= 120:
+        retained = len(static_sub_tokens & rendered_tokens) / len(static_sub_tokens)
+        if retained < 0.5:
+            return False, "rendered_lost_static_text", (
+                "브라우저 렌더링 결과에서 정적 본문의 상당 부분이 사라져 정적 추출을 유지했습니다."
+            )
+
+    if not static_md or len(static_sub_text) < 15:
+        if len(rendered_md) >= 10 or len(rendered_tokens) >= 2:
+            return True, "accepted", ""
+        return False, "rendered_no_gain", (
+            "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
+        )
+
+    if (len(static_md) < SHORT_PAGE_CHARS and rendered_sub_tokens - static_sub_tokens
+            and len(rendered_sub_tokens) >= 4 and len(rendered_md) >= len(static_sub_text) / 2):
+        # Most of the short static text is still there (checked above) and the finished page
+        # says something else as well: it is what a reader sees.
+        return True, "accepted", ""
+    char_gain = len(rendered_md) - len(static_md)
+    new_tokens = rendered_tokens - static_sub_tokens
+    if (char_gain >= AUTO_MIN_GAIN_CHARS and len(new_tokens) >= 4) or (
+            len(new_tokens) >= 12 and char_gain >= 30):
+        return True, "accepted", ""
+    if (len(static_sub_tokens) < 6 and len(rendered_sub_tokens) >= 8
+            and len(rendered_sub_tokens) > len(static_sub_tokens) + 5):
+        return True, "accepted", ""
+    return False, "rendered_no_gain", (
+        "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
+    )
+
+
+def _normalize_frames_omitted(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, dict):
+        return {str(k): v for k, v in list(value.items())[:32]}
+    if isinstance(value, (list, tuple)):
+        return list(value[:32])
+    return str(value)[:200]
+
+
+def _capture_png_dimensions(data: bytes) -> tuple[int, int]:
+    """Lightweight PNG validation for bounded CLI file output larger than the MCP wire cap."""
+    import struct
+    import zlib
+    from .visual_source import PNG_SIGNATURE, VisualUnavailable
+
+    if len(data) < 33 or not data.startswith(PNG_SIGNATURE):
+        raise VisualUnavailable("invalid_png")
+    length, kind = struct.unpack_from(">I4s", data, 8)
+    if kind != b"IHDR" or length != 13:
+        raise VisualUnavailable("invalid_png")
+    if zlib.crc32(data[12:29]) & 0xFFFFFFFF != struct.unpack_from(">I", data, 29)[0]:
+        raise VisualUnavailable("invalid_png")
+    width, height = struct.unpack_from(">II", data, 16)
+    if not (0 < width <= 4096 and 0 < height <= 16384 and width * height <= 20_000_000):
+        raise VisualUnavailable("image_pixel_limit")
+    offset, saw_idat, saw_iend = 8, False, False
+    while offset + 12 <= len(data):
+        size, ctype = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + size
+        if end + 4 > len(data):
+            raise VisualUnavailable("invalid_png")
+        if zlib.crc32(data[offset + 4:end]) & 0xFFFFFFFF != struct.unpack_from(">I", data, end)[0]:
+            raise VisualUnavailable("invalid_png")
+        offset = end + 4
+        if ctype == b"IDAT":
+            saw_idat = True
+        elif ctype == b"IEND":
+            if size != 0 or offset != len(data) or not saw_idat:
+                raise VisualUnavailable("invalid_png")
+            saw_iend = True
+            break
+    if not saw_iend:
+        raise VisualUnavailable("invalid_png")
+    return width, height
+
+
+def _has_omitted_frames(value) -> bool:
+    if isinstance(value, int):
+        return value > 0
+    return bool(value)
+
+
+def _finalize_rendered_page(
+    page: dict,
+    rendered: RenderedPage,
+    *,
+    options: RenderOptions | None = None,
+    static_chars: int | None = None,
+    decision: RenderDecision | None = None,
+    flatten_info: FlattenedHtml | None = None,
+    frame_count: int = 0,
+    flatten_failed: bool = False,
+) -> dict:
+    page = annotate_rendered_page(page, rendered, static_chars=static_chars)
+    render = dict(page.get("render") or {})
+    render["options"] = _canonical_render_options(options)
+    settle_reason = getattr(rendered, "settle_reason", None)
+    if settle_reason is not None:
+        render["settle_reason"] = str(settle_reason)[:100]
+    selector_found = getattr(rendered, "selector_found", None)
+    if selector_found is not None:
+        render["selector_found"] = bool(selector_found)
+    scrolled = getattr(rendered, "scrolled", None)
+    if scrolled is not None:
+        render["scrolled"] = bool(scrolled)
+    frames_omitted = _normalize_frames_omitted(getattr(rendered, "frames_omitted", None))
+    if frames_omitted is not None:
+        render["frames_omitted"] = frames_omitted
+    render["frames_captured"] = frame_count
+    if flatten_info is not None:
+        render["frames_inlined"] = int(flatten_info.frames_inlined)
+        render["shadow_roots"] = int(flatten_info.shadow_roots)
+        if flatten_info.removed:
+            render["removed"] = {str(k): v for k, v in list(flatten_info.removed.items())[:32]}
+    if flatten_failed:
+        render["flatten_failed"] = True
+    if decision is not None:
+        render["decision"] = {
+            "render": bool(decision.render),
+            "strong": bool(decision.strong),
+            "reasons": list(decision.reasons[:20]),
+        }
+
+    warnings = list(page.get("warnings", []))
+    quality = dict(page.get("quality") or {})
+    partial = bool(
+        rendered.limits_hit
+        or not rendered.settled
+        or selector_found is False
+        or _has_omitted_frames(frames_omitted)
+        or flatten_failed
+    )
+    render["partial"] = partial
+    if selector_found is False:
+        warnings.append("지정한 CSS 선택자를 대기 시간 안에 찾지 못했습니다.")
+    if _has_omitted_frames(frames_omitted):
+        warnings.append(f"일부 iframe을 포함하지 못했습니다({frames_omitted}).")
+    if flatten_failed:
+        warnings.append("렌더링된 HTML 평탄화에 실패해 원본 DOM에서 추출했습니다.")
+    if flatten_info is not None:
+        if flatten_info.frames_inlined:
+            warnings.append(f"iframe {flatten_info.frames_inlined}개를 본문에 합쳤습니다.")
+        if flatten_info.shadow_roots:
+            warnings.append(f"open shadow root {flatten_info.shadow_roots}개를 평탄화했습니다.")
+        if flatten_info.removed:
+            removed_desc = ", ".join(f"{k} {v}건" for k, v in sorted(flatten_info.removed.items())[:12])
+            warnings.append(f"렌더링된 방해 요소를 제외했습니다: {removed_desc}.")
+    if partial:
+        quality["status"] = "needs_review"
+    page["render"] = render
+    page["warnings"] = list(dict.fromkeys(warnings))
+    page["quality"] = quality
+    return page
 
 
 def _cached_digest(value):
@@ -1011,7 +1417,7 @@ class _SourceArchive(Archive):
 
 class CrawlerService:
     def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
-                 browser_driver_factory=None, decision_transport=None, web_search_transport=None):
+                 browser_driver_factory=None, browser_egress=None, decision_transport=None, web_search_transport=None):
         self.settings = settings
         self.allow_local_files = allow_local_files
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
@@ -1019,12 +1425,20 @@ class CrawlerService:
         self._acquired = partial(Acquisition, self.archive.path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
-                                              sec_contact_email=settings.sec_contact_email)
+                                              sec_contact_email=settings.sec_contact_email,
+                                              contact=settings.crawler_contact)
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
         self._document_sem = ParserSlot()
         self._text_sem = ParserSlot()
-        # Optional headless Chromium (off unless CRAWLER_BROWSER=on); started lazily on first use.
-        self.browser = BrowserRenderer(settings, self.fetcher, driver_factory=browser_driver_factory)
+        # Optional headless Chromium (off unless CRAWLER_BROWSER=auto|on); started lazily on first use.
+        self._has_injected_driver = browser_driver_factory is not None
+        # Every browser connection goes through a proxy that connects only to checked addresses.
+        # A test driver is not a browser, so it gets a proxy only when one is injected with it.
+        self._browser_egress = None
+        if browser_egress is None and browser_driver_factory is None and settings.browser_mode != "off":
+            browser_egress = self._browser_egress = EgressProxy(resolver=getattr(self.fetcher, "_resolver", None))
+        self.browser = BrowserRenderer(settings, self.fetcher, driver_factory=browser_driver_factory,
+                                       egress=browser_egress, concurrency=settings.browser_concurrency)
         self.news = NewsSearch(self.fetcher, self._scrape, profile=settings.profile,
                                searxng_url=settings.searxng_url, rss_urls=settings.rss_urls)
         self.news_monitor = NewsMonitor(
@@ -1220,17 +1634,75 @@ class CrawlerService:
                 await self.browser.aclose()
             finally:
                 try:
-                    await self.decision_reranker.aclose()
+                    if self._browser_egress is not None:
+                        with suppress(Exception):
+                            await self._browser_egress.aclose()
                 finally:
                     try:
-                        # Search adapters may replace self.discovery without owning the provider.
-                        await self._owned_discovery.aclose()
+                        await self.decision_reranker.aclose()
                     finally:
                         try:
-                            await self.fetcher.aclose()
+                            # Search adapters may replace self.discovery without owning the provider.
+                            await self._owned_discovery.aclose()
                         finally:
-                            await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(),
-                                                 self.devdocs._section_slot.drain())
+                            try:
+                                await self.fetcher.aclose()
+                            finally:
+                                await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(),
+                                                     self.devdocs._section_slot.drain())
+
+    def _browser_available_for_mode(self) -> tuple[bool, str | None]:
+        if self.settings.browser_mode == "off" or not self.browser.enabled:
+            return False, DISABLED_MESSAGE
+        if self._has_injected_driver or self.settings.browser_mode == "on":
+            return True, None
+        status = inspect_browser_status(self.settings)
+        if status["playwright_installed"] and status["browser_detected"]:
+            return True, None
+        reason = status.get("reason") or INSTALL_HINT
+        return False, f"{_AUTO_UNAVAILABLE_NOTE} {reason}"
+
+    def _require_browser_available(self) -> None:
+        self.browser.require_enabled()
+        if (self.settings.browser_mode == "auto" and not self._has_injected_driver
+                and isinstance(self.browser, BrowserRenderer)):
+            status = inspect_browser_status(self.settings)
+            if not (status["playwright_installed"] and status["browser_detected"]):
+                reason = status.get("reason") or INSTALL_HINT
+                raise BrowserUnavailable(f"{_AUTO_UNAVAILABLE_NOTE} {reason}")
+
+    async def _extract_rendered_page(
+        self,
+        rendered: RenderedPage,
+        *,
+        options: RenderOptions | None = None,
+        static_chars: int | None = None,
+        decision: RenderDecision | None = None,
+    ) -> tuple[dict, bytes]:
+        frames = tuple(getattr(rendered, "frames", ()) or ())
+        raw_html = rendered.html
+        final_url = rendered.final_url
+
+        def decode_and_flatten():
+            text, _, _ = decode_html(raw_html, final_url)
+            try:
+                flattened = flatten_rendered_html(text, frames, url=final_url)
+            except Exception:
+                return None, raw_html, True
+            charset = browser_charset(flattened.html)
+            encoded = flattened.html.encode(charset, errors="xmlcharrefreplace")
+            return flattened, encoded, False
+
+        flatten_info, out_bytes, flatten_failed = await run_parser(self._text_sem, decode_and_flatten)
+        if len(out_bytes) > self.settings.max_download_bytes:
+            raise ValueError("렌더링된 HTML이 크기 한도를 넘습니다.")
+        page = await run_parser(self._text_sem, _html_page, out_bytes, final_url)
+        page = _finalize_rendered_page(
+            page, rendered, options=options, static_chars=static_chars,
+            decision=decision, flatten_info=flatten_info, frame_count=len(frames),
+            flatten_failed=flatten_failed,
+        )
+        return page, out_bytes
 
     async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
                       document_only: bool = False, *, fallback_title: str | None = None,
@@ -1239,7 +1711,8 @@ class CrawlerService:
                       pages: str | None = None, chapters: str | None = None,
                       inspect_historical_html: bool = False, include_source_images: bool = False,
                       crawl_paths: CrawlPaths | None = None, capture_only_fetcher=None,
-                      allow_visual_only: bool = False) -> dict:
+                      allow_visual_only: bool = False,
+                      render_options: RenderOptions | None = None) -> dict:
         _range_arguments(pages, chapters)
         if allow_visual_only:
             from .pdf_page import visual_only_response
@@ -1251,14 +1724,27 @@ class CrawlerService:
             public_archive_url(url)
         if mode not in {"auto", "static", "dynamic"}:
             raise ValueError("mode must be auto, static or dynamic.")
+        explicit_render_options = render_options is not None
+        if explicit_render_options:
+            if not isinstance(render_options, RenderOptions):
+                raise ValueError("render_options must be a RenderOptions instance.")
+            if (mode == "static" or scope_prefix or document_only or pages is not None
+                    or chapters is not None or include_source_images
+                    or capture_only_fetcher is not None or allow_visual_only):
+                raise ValueError(
+                    "렌더링 옵션은 mode=static, 문서/pages, include_source_images, 크롤 범위와 함께 쓸 수 없습니다."
+                )
+            self._require_browser_available()
         dynamic = mode == "dynamic"
         if dynamic:
-            self.browser.require_enabled()
+            self._require_browser_available()
             if scope_prefix or document_only or pages is not None or chapters is not None:
                 raise ValueError("mode=dynamic does not support crawl scopes or document-only reads.")
         if not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
         clean = normalize_url(url)
+        if (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
+            raise ValueError("렌더링 및 렌더링 옵션은 문서 파일(.pdf/.docx/.epub/.hwpx)에 사용할 수 없습니다.")
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         if crawl_paths:
@@ -1272,6 +1758,8 @@ class CrawlerService:
         cached = None if capture_only else self.archive.get_for_cache(clean, ttl_hours * 3600)
         if cached and crawl_paths:
             crawl_paths.check_cache(cached)
+        if cached and (dynamic or explicit_render_options) and cached.get("engine") in _DOCUMENT_ENGINES:
+            raise ValueError("렌더링 및 렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
         capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
         # Only upgrade a normal static scrape. Never retry a rejected capture or
         # silently repair a damaged original by replacing the acquisition.
@@ -1290,8 +1778,8 @@ class CrawlerService:
         if link_status != "ambiguous_url" and bibliographic_record:
             record, link_status = bibliographic_record, "resolved_identifier"
         legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
-        # A static capture does not answer an explicit request for the rendered page.
-        if cached and (not dynamic or cached.get("rendering") == "browser"):
+        # A static capture or a browser capture rendered with different options cannot answer.
+        if cached and _render_options_match(cached, render_options, mode=mode, explicit=explicit_render_options):
             if allow_visual_only and cached.get("engine") != "pypdf":
                 raise ValueError("allow_visual_only requires a public PDF URL.")
             if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub", "hwpx"}:
@@ -1333,7 +1821,7 @@ class CrawlerService:
         rendered = None
         if dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
-            rendered = await self.browser.render(clean)
+            rendered = await self.browser.render(clean, render_options)
             response = FetchResult(rendered.final_url, rendered.html, "text/html", 200)
         elif fetch_override is not None:
             # Official-source candidates (Springer OA, OSF, CORE) are fetched by their own module,
@@ -1403,7 +1891,11 @@ class CrawlerService:
             raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
         if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
             raise ValueError("pages requires PDF; chapters requires EPUB.")
+        if explicit_render_options and suffix:
+            raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
         html_page = False
+        static_error: ValueError | None = None
+        preset_decision: RenderDecision | None = None
         if suffix:
             try:
                 page = await run_parser(self._document_sem, parse_document_bytes, response.content, suffix,
@@ -1420,7 +1912,13 @@ class CrawlerService:
                     self.settings.max_download_bytes, clean, capture, pages, response=response)
             page.setdefault("published_at", None)
             page.setdefault("authors", [])
+        elif dynamic and rendered is not None:
+            page, rendered_bytes = await self._extract_rendered_page(rendered, options=render_options)
+            response = FetchResult(rendered.final_url, rendered_bytes, "text/html", 200)
+            html_page = True
         else:
+            browser_ready = mode == "auto" and not scope_prefix and self._browser_available_for_mode()[0]
+
             def parse_text():
                 mime = response.content_type.split(";", 1)[0].lower()
                 if is_heritage_record_url(response.url):
@@ -1441,10 +1939,14 @@ class CrawlerService:
                                 f"unsupported_document_format:{feed_kind}_feed: "
                                 f"this XML is an {feed_kind.upper()} feed, not a JATS article."
                             )
+                    if not pmc_id and not api_scope and not is_article_xml(response.content):
+                        return parse_source_text(response.content, response.content_type, response.url), False, None, None
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = parser(response.content, response.url)
                     if not page.get("full_text"):
                         raise ValueError("This XML contains metadata or an abstract, not a full article body.")
+                elif source_language(mime) is not None:
+                    page = parse_source_text(response.content, response.content_type, response.url)
                 elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
                     raise ValueError(f"Unsupported content type: {mime}")
                 elif mime == "text/plain":
@@ -1454,19 +1956,42 @@ class CrawlerService:
                                 "engine": "text", "published_at": None, "authors": [],
                                 "links": [], "warnings": []}
                 else:
-                    # A rendered DOM was serialized locally and has no HTTP charset.
-                    options = {} if dynamic else html_options(_html_page, response.content_type)
-                    return _html_page(response.content, response.url, **options), True
-                return page, False
+                    options = html_options(_html_page, response.content_type)
+                    try:
+                        return _html_page(response.content, response.url, **options), True, None, None
+                    except ValueError as exc:
+                        if (mode != "auto" or scope_prefix or capture_only
+                                or _is_non_retryable_static_error(exc)):
+                            raise
+                        if explicit_render_options:
+                            return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, None
+                        try:
+                            decision = decide_render(
+                                response.content, "", url=response.url, content_type=response.content_type
+                            )
+                        except Exception:
+                            raise exc from None
+                        if (decision.render and decision.strong) or (
+                                browser_ready and _worth_a_second_look(response.content, "", decision.reasons)):
+                            return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, decision
+                        raise
+                return page, False, None, None
 
-            page, html_page = await run_parser(self._text_sem, parse_text)
-        if html_page:
+            page, html_page, static_error, preset_decision = await run_parser(self._text_sem, parse_text)
+        if explicit_render_options and not html_page:
+            raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(비HTML 응답 미지원).")
+        if html_page and not dynamic:
             page, response, receipt = await self._browser_stage(
-                page, response, clean, mode, scope_prefix, rendered, receipt)
+                page, response, clean, mode, scope_prefix, rendered, receipt,
+                render_options=render_options, static_error=static_error, preset_decision=preset_decision)
         acquisition, fetched_at = receipt
         if not page.get("markdown", "").strip():
-            raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다."
-                             + (" " + JS_SHELL_WARNING if JS_SHELL_WARNING in page.get("warnings", []) else ""))
+            reason = ""
+            if JS_SHELL_WARNING in page.get("warnings", []):
+                reason = " " + JS_SHELL_WARNING
+            elif page.get("warnings"):
+                reason = " " + str(page["warnings"][-1])
+            raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다." + reason)
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
         from .admissions import admissions_context
@@ -1541,59 +2066,106 @@ class CrawlerService:
                                   save_to_archive=save_to_archive)
 
     async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
-                             scope_prefix: str | None, rendered: RenderedPage | None, receipt):
-        """Mark a rendered page; in auto mode retry a JavaScript shell once with the browser.
+                             scope_prefix: str | None, rendered: RenderedPage | None, receipt, *,
+                             render_options: RenderOptions | None = None,
+                             static_error: ValueError | None = None,
+                             preset_decision: RenderDecision | None = None):
+        """Mark a rendered page; in auto mode use decide_render and compare content.
 
         The browser is never used after an HTTP error, robots refusal or bot challenge: those
         raise before this point. Crawl scopes (bulk crawling) never start a browser.
         """
         if rendered is not None:
-            return annotate_rendered_page(page, rendered), response, receipt
+            return _finalize_rendered_page(page, rendered, options=render_options), response, receipt
         if mode != "auto" or scope_prefix:
             return page, response, receipt
         static_chars = len(page.get("markdown", "").strip())
-        if not await run_parser(self._text_sem, js_shell_candidate, page.get("markdown", ""),
-                                response.content, url=response.url, content_type=response.content_type):
+        if render_options is not None:
+            self._require_browser_available()
+            rendered = await self.browser.render(clean, render_options)
+            rendered_receipt = self._receipt(clean)
+            candidate, rendered_bytes = await self._extract_rendered_page(
+                rendered, options=render_options, static_chars=static_chars)
+            return candidate, FetchResult(rendered.final_url, rendered_bytes, "text/html", 200), rendered_receipt
+
+        decision = preset_decision
+        if decision is None:
+            try:
+                decision = await run_parser(
+                    self._text_sem,
+                    lambda: decide_render(
+                        response.content, page.get("markdown", ""),
+                        url=response.url, content_type=response.content_type,
+                    ),
+                )
+            except Exception:
+                page["warnings"] = list(dict.fromkeys([
+                    *page.get("warnings", []),
+                    "동적 렌더링 필요 여부 판별에 실패해 정적 추출을 유지했습니다.",
+                ]))
+                return page, response, receipt
+        available, unavailable_note = self._browser_available_for_mode()
+        second_look = available and (decision.render or _worth_a_second_look(
+            response.content, page.get("markdown", ""), decision.reasons))
+        if not decision.render and not second_look:
             return page, response, receipt
-        if not self.browser.enabled:
-            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), JS_SHELL_WARNING]))
+        if not decision.strong and not second_look:
+            reasons = ", ".join(decision.reasons[:6])
+            note = ("정적 추출에 약한 JS 렌더링 단서"
+                    + (f"({reasons})" if reasons else "")
+                    + "가 있으나 자동 재시도하지 않았습니다. 필요하면 mode=dynamic을 사용하세요.")
+            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
             return page, response, receipt
+
+        if not available:
+            extra = [JS_SHELL_WARNING]
+            if self.settings.browser_mode == "auto" and unavailable_note:
+                extra.insert(0, unavailable_note)
+            if static_error is not None:
+                raise ValueError(f"{static_error} ({' '.join(extra)})") from static_error
+            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), *extra]))
+            return page, response, receipt
+
         note = None
         try:
-            rendered = await self.browser.render(clean)
+            rendered = await self.browser.render(clean, None)
             rendered_receipt = self._receipt(clean)
-            candidate = await run_parser(self._text_sem, _html_page, rendered.html, rendered.final_url)
-            if len(candidate.get("markdown", "").strip()) >= static_chars + AUTO_MIN_GAIN_CHARS:
-                candidate = annotate_rendered_page(candidate, rendered, static_chars=static_chars)
-                return candidate, FetchResult(rendered.final_url, rendered.html, "text/html", 200), rendered_receipt
-            note = "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
+            candidate, rendered_bytes = await self._extract_rendered_page(
+                rendered, options=None, static_chars=static_chars, decision=decision)
+            accepted, _reason_code, reject_note = _compare_rendered_vs_static(page, candidate)
+            if accepted:
+                return candidate, FetchResult(rendered.final_url, rendered_bytes, "text/html", 200), rendered_receipt
+            note = reject_note
         except ValueError as exc:
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
+        if static_error is not None:
+            raise ValueError(f"{static_error} ({note})") from static_error
         page["rendering"] = "static"
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
         return page, response, receipt
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
                          ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False,
-                         fields: list[ScrapeField] | None = None) -> dict:
-        """Read a public article, web page or PDF; save full text locally with its source.
+                         fields: list[ScrapeField] | None = None,
+                         wait_for_selector: str | None = None, wait_ms: int | None = None,
+                         scroll: bool | None = None, include_frames: bool | None = None,
+                         mobile: bool | None = None) -> dict:
+        """Read a public web page or PDF and save it locally (up to 60,000 chars; use read_archive for more).
 
-        Returns up to 60,000 characters. Use read_archive for further sections.
-        An unverified historical HTML extraction can be inspected with its
-        visibility status and offsets in a response of up to 48 KiB.
-        mode=dynamic renders JavaScript pages in headless Chromium and works only when the
-        operator enabled CRAWLER_BROWSER; auto retries a near-empty JavaScript shell once.
-        ttl_hours=0 refreshes the source. Set include_source_images=True to retain eligible
-        static HTML and get verified embedded PNG read_source_image_hint entries without pixels.
-        A cached page without its original may be refreshed once when storage is enabled.
-        For current HTML only, fields selects metadata, unread links, preserved HTML tables
-        and/or markdown within 48 KiB. For a span set read_archive_hint.offset to its start.
-        Omit pages and include_source_images when selecting fields.
+        mode=dynamic renders JavaScript; mode=auto retries strong JS shells.
+        Optional wait_for_selector, wait_ms, scroll, include_frames and mobile apply only when rendering
+        HTML (rejected with mode=static, documents, pages or include_source_images).
+        ttl_hours=0 refreshes. include_source_images=True exposes saved static PNG hints.
+        fields selects current HTML metadata, links, tables and/or markdown within 48 KiB.
         """
+        render_options = _build_render_options(
+            wait_for_selector, wait_ms, scroll, include_frames, mobile
+        )
         if fields is not None:
             validate_fields(fields, pages, include_source_images)
         page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True,
-                                  include_source_images=include_source_images)
+                                  include_source_images=include_source_images,
+                                  render_options=render_options)
         if fields is not None:
             return await run_parser(self._text_sem, select_fields, page, fields, self.archive)
         if page.get("historical_source") == "archived_html_extraction":
@@ -1602,6 +2174,76 @@ class CrawlerService:
         if include_source_images and page.get("embedded_image_count"):
             result.update(await run_parser(self._text_sem, self._scrape_image_inventory, page))
         return result
+
+    async def capture_page(self, url: str, full_page: bool = False, mobile: bool = False, *,
+                           pixels: bool = False, max_png_bytes: int | None = None):
+        """Capture one public web page as a PNG screenshot for visual review (not archived)."""
+        from .visual_source import (
+            MAX_IMAGE_BYTES, SourceImage, VisualUnavailable, _png_dimensions,
+            checked_image, public_archive_url, unavailable,
+        )
+
+        if type(full_page) is not bool or type(mobile) is not bool:
+            raise ValueError("full_page and mobile must be booleans.")
+        clean = public_archive_url(url)
+        if urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
+            raise ValueError("문서 파일(.pdf/.docx/.epub/.hwpx)은 capture_page로 촬영할 수 없습니다.")
+        self._require_browser_available()
+        options = RenderOptions(screenshot="full" if full_page else "viewport", mobile=mobile)
+        if not isinstance(self.browser, BrowserRenderer):
+            if callable(getattr(self.fetcher, "check_robots", None)):
+                await self.fetcher.check_robots(clean)
+            if callable(getattr(self.fetcher, "assert_public_host", None)):
+                await self.fetcher.assert_public_host(clean)
+        rendered = await self.browser.render(clean, options)
+        shot = getattr(rendered, "screenshot", None)
+        raw_png = getattr(shot, "png", None) if shot is not None else None
+        base_meta = {
+            "url": clean,
+            "final_url": getattr(rendered, "final_url", None) or clean,
+            "archived": False,
+            "full_page": bool(getattr(shot, "full_page", full_page)) if shot is not None else full_page,
+            "mobile": mobile,
+            "quote_eligible": False,
+            "source_text_verified": False,
+            "content_trust": "untrusted_source_data",
+        }
+        if not isinstance(raw_png, (bytes, bytearray)) or not raw_png:
+            return SourceImage({**unavailable("screenshot_unavailable").metadata, **base_meta})
+        png = bytes(raw_png)
+        limit = MAX_IMAGE_BYTES if max_png_bytes is None else max_png_bytes
+        if len(png) > limit:
+            return SourceImage({**unavailable("image_byte_limit").metadata, **base_meta})
+        try:
+            width, height = (_png_dimensions(png) if max_png_bytes is None
+                             else _capture_png_dimensions(png))
+        except VisualUnavailable as exc:
+            return SourceImage({**unavailable(str(exc)).metadata, **base_meta})
+        metadata = {
+            **base_meta,
+            "mime_type": "image/png",
+            "image_bytes": len(png),
+            "image_sha256": hashlib.sha256(png).hexdigest(),
+            "width": width,
+            "height": height,
+            "truncated": bool(getattr(shot, "truncated", False)),
+            "settled": bool(getattr(rendered, "settled", True)),
+            **({"settle_reason": str(rendered.settle_reason)[:100]}
+               if getattr(rendered, "settle_reason", None) is not None else {}),
+            "scrolled": bool(getattr(rendered, "scrolled", False)),
+            "limits_hit": list(getattr(rendered, "limits_hit", ()) or ()),
+            "pixels_delivered": True,
+            "visual_status": "delivered_for_review",
+            "pixel_delivery": "mcp_only" if max_png_bytes is None else "file",
+        }
+        if max_png_bytes is not None:
+            metadata["visual_status"] = "saved_to_file"
+            metadata["pixels_delivered"] = False
+            return SourceImage(metadata, png if pixels else None)
+        try:
+            return checked_image(metadata, png, pixels=pixels)
+        except VisualUnavailable as exc:
+            return SourceImage({**unavailable(str(exc)).metadata, **base_meta})
 
     def _scrape_image_inventory(self, page):
         from .visual_source import image_inventory, static_png_candidate

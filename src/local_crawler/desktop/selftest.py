@@ -156,7 +156,7 @@ async def _research_configuration(require, folder):
         try:
             async with Client(build_mcp(service)) as client:
                 tools = {tool.name: tool for tool in await client.list_tools()}
-                require(set(tools) == set(TOOL_NAMES) and len(tools) == 26, "research_mcp_catalogue")
+                require(set(tools) == set(TOOL_NAMES), "research_mcp_catalogue")
                 require(tools["research_web"].inputSchema["required"] == ["query"], "research_web_optional_defaults")
                 # Omit every optional reading limit: packaged defaults must work.
                 result = (await client.call_tool("research_web", {"query": "Synthetic mythology", "urls": [url]})).data
@@ -215,7 +215,7 @@ def _run_self_test():
             require(bool(root.joinpath(name).read_bytes()), name)
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
-        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) == 26 and {
+        require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) and {
             "research_web", "read_source_image", "read_pdf_page", "batch_scrape",
         } <= set(TOOL_NAMES), "tool_catalogue")
         context = ssl.create_default_context(cafile=certifi.where())

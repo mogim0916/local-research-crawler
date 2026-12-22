@@ -244,8 +244,10 @@ def _static_hide_rules(tree, *, unconditional=False):
                 cursor = marker.end()
                 commenting = False
         if commenting:
-            raise VisualUnavailable("unverified_source_scope")
-        clean.append(css[cursor:])
+            if not unconditional:
+                raise VisualUnavailable("unverified_source_scope")
+        else:   # CSS ends an unclosed comment at the end of the sheet, so nothing follows it.
+            clean.append(css[cursor:])
         keyframe_depth = None
         for selector, declarations, depth in _style_blocks("".join(clean).split("{")):
             if keyframe_depth is not None and depth <= keyframe_depth:
@@ -258,7 +260,7 @@ def _static_hide_rules(tree, *, unconditional=False):
                 if (_CSS_HIDE.search(declarations) or _body_blurred(declarations)
                         or _CSS_ZERO_OPACITY.search(declarations)):
                     rules.extend(selector.split(","))
-                    if len(rules) > 512:
+                    if len(rules) > (8192 if unconditional else 512):
                         raise VisualUnavailable("unverified_source_scope")
     return rules
 
@@ -292,6 +294,9 @@ def _static_selector_path(selector):
     return None if path.endswith(("/", "::")) else path
 
 
+_SELECTOR_TERM = re.compile(r"[.#][\w-]+")
+
+
 def _static_hidden_html_nodes(tree, *, uncertain=None):
     """Locate supported unconditional hide selectors in the original tree.
 
@@ -300,9 +305,18 @@ def _static_hidden_html_nodes(tree, *, uncertain=None):
     style. Captured CSS animations provide no observation of a visible frame.
     """
     hidden = set()
+    present = None
     for selector in dict.fromkeys(_static_hide_rules(tree, unconditional=uncertain is None)):
         if path := _static_selector_path(selector):
-            hidden.update(tree.xpath(path))
+            # Most rules of a framework stylesheet name classes the page never uses.
+            if present is None:
+                present = set()
+                for node in tree.iter("*"):
+                    present.update("." + token for token in node.get("class", "").split())
+                    if "id" in node.attrib:
+                        present.add("#" + node.get("id"))
+            if all(term in present for term in _SELECTOR_TERM.findall(selector)):
+                hidden.update(tree.xpath(path))
         elif uncertain is not None:
             uncertain.append(selector)
     return hidden

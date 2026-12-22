@@ -241,6 +241,8 @@ def test_no_new_heading_when_the_source_is_not_plain_unique_prose(block):
 
 
 def test_nonmatching_markdown_and_fenced_decoys_are_left_alone(monkeypatch):
+    # The stand-in texts share nothing with the page, so the completeness check has to stay out of the way.
+    monkeypatch.setattr(extraction, "_recover_dropped_prose", lambda content, markdown, *a: (markdown, False))
     after = AFTER.replace("<sup>3</sup>", "³")
     section = SECTION.replace(AFTER, after)
     for block, rendered in [

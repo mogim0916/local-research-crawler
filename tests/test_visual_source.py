@@ -15,7 +15,7 @@ from fastmcp import Client
 from local_crawler.config import Settings
 from local_crawler.extraction import extract_html_page
 from local_crawler.network import FetchResult
-from local_crawler.server import build_mcp, create_http_app
+from local_crawler.server import TOOL_NAMES, build_mcp, create_http_app
 from local_crawler.service import CrawlerService
 from local_crawler.visual_source import MAX_IMAGE_BYTES, PNG_SIGNATURE, image_inventory
 
@@ -91,7 +91,7 @@ async def test_current_registered_png_is_exact_and_read_only(tmp_path):
     args = hint(page, service)
     async with Client(build_mcp(service)) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
-        assert len(tools) == 26
+        assert len(tools) == len(TOOL_NAMES)
         schema = tools["read_source_image"].inputSchema
         assert set(schema["properties"]) == set(schema["required"]) == set(args)
         reply = await client.call_tool("read_source_image", args)

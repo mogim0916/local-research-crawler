@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import itertools
 import json
 import re
 from collections import Counter
@@ -248,8 +249,7 @@ def _check_interstitial(root, url: str) -> None:
     normalized_title = title.replace("\u2019", "'")
     visible = _text(root)[:20_000]
     body = _first(root.xpath("//body"))
-    visible_body = _SPACE.sub(" ", " ".join(body.xpath(
-        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript)]'))).strip() if body is not None else ""
+    visible_body = _SPACE.sub(" ", " ".join(_text_outside(body, {"script", "style", "noscript"}))).strip()
     challenge = bool(root.xpath(
         '//*[@id="challenge-form" or starts-with(@id,"cf-chl-")'
         ' or @id="anubis_challenge" or @id="anubis_version"]'
@@ -283,7 +283,10 @@ def _check_interstitial(root, url: str) -> None:
     if (exact_check_title and explicit_check_body and len(visible_body) < 2000
             and not any(len(_text(node)) >= 300 for node in substantive)):
         raise ExtractionError("Recognized browser/human verification page; no article was extracted.")
-    if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive):
+    if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive) and sum(
+            _prose_size(node) for node in root.xpath("//body//*[self::p or self::td or self::li or self::dd]"
+                                                     "[not(ancestor::form) and not(.//input) and not(.//p|.//td|.//li|.//dd)]")
+            if _prose_size(node) >= 40) < 400:
         raise ExtractionError("Recognized login page; authenticated content is not available.")
     # A few institutional endpoints return HTTP 200 with only an alert and
     # history.back/location assignment. Recognize this narrow executable shape;
@@ -616,6 +619,124 @@ def _purdue_owl_lesson_body(root, url: str):
     return body
 
 
+_REGION_NOISE = {"a", "button", "footer", "nav", "noscript", "option", "script", "style", "template", "textarea"}
+_REGION_PROSE = 200
+_REGION_CANDIDATES = 200
+_LINK_TARGET = re.compile(r"\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
+
+
+def _prose_size(node, *, links: bool = False) -> int:
+    """Visible-looking characters outside controls and scripts, and outside links unless asked."""
+    size, stack = 0, [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current.tag, str) and (current.tag not in _REGION_NOISE or links and current.tag == "a"):
+            size += len((current.text or "").strip())
+            for child in current:
+                size += len((child.tail or "").strip())
+                stack.append(child)
+    return size
+
+
+def _generic_region(root):
+    """The first article, unless it is a nearly empty box or one card in a long list.
+
+    Many news templates use <article> for the logo, the byline and every related card as well.
+    Another region is taken only when it holds far more prose, so ordinary pages are unaffected.
+    """
+    articles = root.xpath("//article")[:_REGION_CANDIDATES]
+    if articles and sum(map(_prose_size, articles)) >= _REGION_PROSE:
+        # A comment, a dialog or a teaser in the page frame is an <article> in many templates too.
+        articles = [article for article in articles if not _side_article(article)]
+    main, body = _first(root.xpath("//main")), _first(root.xpath("//body"))
+    body = body if body is not None else root
+    first = articles[0] if articles else main if main is not None else body
+    if first is body:
+        return first
+    size = _prose_size(first)
+    if size >= 1500:
+        return first
+
+    def richer(other):
+        return other >= max(2 * _REGION_PROSE, 10 * size)
+
+    sizes = [_prose_size(article) for article in articles]
+    whole = body if main is None or richer(_prose_size(body)) and not richer(_prose_size(main)) else main
+    if size < _REGION_PROSE:
+        best = max(sizes, default=0)
+        if richer(best):
+            return articles[sizes.index(best)]
+        if richer(_prose_size(whole)):
+            return whole
+        # Front pages keep their words inside links; an empty first box is not the page either.
+        seen = _prose_size(first, links=True)
+        return whole if _prose_size(whole, links=True) >= max(600, 5 * seen) else first
+    siblings = [other for article, other in zip(articles, sizes, strict=True)
+                if article.getparent() is first.getparent() and size / 4 <= other < 4 * size]
+    # A listing repeats similar cards side by side; one of them is not the page.
+    if len(siblings) >= 5 and max(sizes) < 4 * size:
+        return whole
+    return whole if _prose_size(whole) >= max(1000, 3 * size) else first
+
+
+def _side_article(node) -> bool:
+    if node.get("itemprop", "").strip().lower() == "comment":
+        return True
+    for current in (node, *node.iterancestors()):
+        if current.tag in {"aside", "footer", "nav", "noscript", "template"} or current.get("role", "").lower() in {"dialog", "alertdialog"}:
+            return True
+        tokens = _body_identity_tokens(current) if current.tag not in {"body", "html"} else set()
+        if any(token.startswith(("comment", "modal", "popup", "loginmodal", "announcement-bar", "share-", "social")) for token in tokens):
+            return True
+    return False
+
+
+def _plain_size(markdown: str) -> int:
+    """Characters a reader sees, without link targets."""
+    return len(_LINK_TARGET.sub("]", markdown))
+
+
+def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False, arranged=False):
+    """Read the chosen region again when the article detector dropped most of its prose.
+
+    Front pages, listings and tiled layouts have no single article, so density scoring keeps one tile.
+    """
+    prose, kept = _prose_size(content), _plain_size(markdown)
+
+    def enough(size):
+        # A story of ordinary length explains a low share: the rest is comments, teasers and menus.
+        # A page laid out with tables has no markup that tells a story from the rest: expect nearly all of it.
+        return 5 * size >= 4 * prose if arranged else 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
+
+    # A front page or listing says most of what it says inside links. It has no story to protect:
+    # a real article, however short, has a few full paragraphs.
+    linked = _prose_size(content, links=True)
+    paragraphs = sum(len(line) for line in _LINK_TARGET.sub("]", markdown).splitlines() if len(line) >= 80)
+    front = _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None and linked >= max(600, 1.5 * kept)
+    listing = whole_page or front or kept < 1500 and linked >= max(300, 3 * kept) and (
+        paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
+    if not listing and (prose < (_REGION_PROSE / 2 if arranged else 2 * _REGION_PROSE) or enough(kept)):
+        return markdown, False
+    serialized = lxml_html.tostring(content, encoding="unicode")
+    wider = "" if listing else render(serialized, favor_recall=True)
+    if listing or not enough(_plain_size(wider)):
+        from ._html_markdown import _SourceMarkdownConverter
+
+        wider = _SourceMarkdownConverter(
+            heading_style="ATX", bullets="-", wrap=False, autolinks=False, strip=["img", "iframe"],
+            table_infer_header=False,
+        ).convert(serialized)
+        # Source indentation is not content, and four spaces would read as a code block.
+        # Real code is still a placeholder here; list nesting stays.
+        wider = re.sub(r"(?m)^[ \t\xa0]+(?![ \t\xa0]|[-*+] |\d+[.)] )", "", wider)
+        wider = re.sub(r"(?<=\S)[ \t\xa0]{2,}(?=\S)", " ", wider)
+        wider = re.sub(r"[ \t\xa0]+\n", "\n", wider)
+        wider = re.sub(r"\n{3,}", "\n\n", wider).strip()
+    if _plain_size(wider) < (1.2 * kept if arranged else max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept)):
+        return markdown, False
+    return wider, True
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -755,12 +876,8 @@ def _select_content(root, url: str):
             return container, "stanford-cs229-course", container
     # Generic news/blog pages keep Trafilatura's article selection. The main
     # candidate is also used for contextual figures, code and math provenance.
-    main = _first(root.xpath("//article"))
-    if main is None:
-        main = _first(root.xpath("//main"))
-    if main is None:
-        main = _first(root.xpath("//body"))
-    return copy.deepcopy(main if main is not None else root), "generic", main if main is not None else root
+    main = _generic_region(root)
+    return copy.deepcopy(main), "generic", main
 
 
 def _body_identity_tokens(node) -> set[str]:
@@ -804,11 +921,15 @@ def _body_blurred(style: str) -> bool:
 def _body_restricted(node, *, authored: bool) -> bool:
     if node.tag in {"noscript", "template"}:
         return True
-    if node.tag == "article" and any(
-            "articleBody" in parent.get("itemprop", "").split()
-            or _ARTICLE_BODY_CLASSES.intersection(parent.get("class", "").split())
-            for parent in node.iterancestors()):
-        return True  # A nested story is not part of its enclosing article body.
+    if node.tag == "article" and (bodies := [
+            parent for parent in node.iterancestors()
+            if "articleBody" in parent.get("itemprop", "").split()
+            or _ARTICLE_BODY_CLASSES.intersection(parent.get("class", "").split())]):
+        # A nested story is not part of its enclosing article body. Some templates instead put
+        # the story itself in an <article> inside that box; then it holds most of the prose.
+        size = _prose_size(node)
+        if size < _REGION_PROSE or 2 * size <= _prose_size(bodies[0]):
+            return True
     attrs = node.attrib
     if not attrs:
         return False
@@ -2045,6 +2166,49 @@ def _prune_generic_body(content, *, authored: bool, disclosures=None, in_disclos
     return access_limited
 
 
+_ICON_HOLDERS = ("a", "button", "label", "h1", "h2", "h3", "h4", "h5", "h6")
+_VALUE_START = re.compile(r"[\d.,+\-−±≤≥<>=~≈%‰°$€£¥₩(]")
+_VALUE_END = re.compile(r"[\d+\-−±≤≥<>=~≈%‰°$€£¥₩]$")
+
+
+def _svg_beside_value(svg) -> bool:
+    """Whether an amount is next to this picture, which could then be its sign, unit or operator."""
+    steps = 0
+    for forward in (True, False):
+        current = svg
+        text = (svg.tail or "").strip() if forward else ""
+        while not text:
+            steps += 1
+            if steps > 60:
+                return True   # Too deep to tell: keep withholding the unit.
+            sibling = current.getnext() if forward else current.getprevious()
+            if sibling is None:
+                parent = current.getparent()
+                if parent is None:
+                    break
+                if not forward:
+                    text = (parent.text or "").strip()
+                if text or parent.tag in _FLOW_BLOCKS:
+                    break
+                current = parent
+                if forward:
+                    text = (parent.tail or "").strip()
+                continue
+            if not forward and (text := (sibling.tail or "").strip()):
+                break
+            if sibling.tag in _FLOW_BLOCKS:
+                break
+            inside = [part.strip() for part in itertools.islice(sibling.itertext(), 40) if part.strip()]
+            if isinstance(sibling.tag, str) and sibling.tag != "svg" and inside:
+                text = inside[0] if forward else inside[-1]
+            elif forward:
+                text = (sibling.tail or "").strip()
+            current = sibling
+        if text and (_VALUE_START.match(text) if forward else _VALUE_END.search(text)):
+            return True
+    return False
+
+
 def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions, interrupted):
     # Walk only retained subtrees. A hidden or restricted ancestor cannot
     # contribute prose, tables, code, or fallback protection placeholders.
@@ -2083,8 +2247,17 @@ def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions
                    or any(parent.tag in _TEXT_UNITS for parent in node.iterancestors()))):
             # SVG text, paths and styles are not a reliable sequence of
             # characters. Never render a signless value in their place.
-            interrupted.append(node)
-            omissions.add("svg")
+            if authored or _svg_beside_value(node):
+                interrupted.append(node)
+                omissions.add("svg")
+            elif next(node.iterancestors(*_ICON_HOLDERS), None) is not None:
+                node.tail = " " + (node.tail or "")   # an ordinary menu, button or heading icon
+                _drop(node)
+            else:
+                # It may be a tick or a cross. Say that something was there instead of guessing.
+                node.tail = " ⟦icon⟧ " + (node.tail or "")
+                _drop(node)
+                omissions.add("icon")
         else:
             access_limited |= _prune_body_subtree(
                 node, authored, disclosures, in_disclosure, omissions, interrupted,
@@ -2460,10 +2633,30 @@ def _script_resource_diagnostics(root, navigation) -> tuple[list[dict], int, int
     return unresolved, script_links, post_forms
 
 
+_FORM_TEXT_SKIP = frozenset({"script", "style", "noscript", "nav", "footer", "select", "textarea", "button"})
+
+
+def _text_outside(node, skip):
+    """Yield text in document order. An XPath with ancestor tests takes quadratic time on long pages."""
+    if node is None or any(parent.tag in skip for parent in (node, *node.iterancestors())):
+        return
+    stack = [(node, False)]
+    while stack:
+        current, after = stack.pop()
+        if after:
+            if current.tail:
+                yield current.tail
+            continue
+        if current is not node:
+            stack.append((current, True))
+        if isinstance(current.tag, str) and current.tag not in skip:
+            if current.text:
+                yield current.text
+            stack.extend((child, False) for child in reversed(current))
+
+
 def _form_visible_text(node) -> str:
-    return _SPACE.sub(" ", " ".join(node.xpath(
-        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript or ancestor::nav'
-        ' or ancestor::footer or ancestor::select or ancestor::textarea or ancestor::button)]'))).strip()
+    return _SPACE.sub(" ", " ".join(_text_outside(node, _FORM_TEXT_SKIP))).strip()
 
 
 def _login_marker(node) -> bool:
@@ -2484,6 +2677,8 @@ def _search_or_login_form(node) -> bool:
 
 def _authored_form(node, total_text_length: int) -> bool:
     """Distinguish content wrappers from search/login controls before removal."""
+    if total_text_length >= 1000 and _prose_size(node) >= .6 * total_text_length:
+        return True  # One form around the whole page, as ASP.NET emits; its search box is only a part.
     if _search_or_login_form(node):
         return False
     if node.xpath(".//table|.//h1|.//h2|.//h3|.//h4"):
@@ -2859,6 +3054,74 @@ def _recovered_html(node):
     return re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", value)
 
 
+def _layout_table(table) -> bool:
+    """A table that only arranges the page: it holds other tables, or whole blocks and no labels."""
+    if table.get("role", "").strip().lower() in {"presentation", "none"}:
+        return True
+    if table.xpath(".//caption|.//th|.//thead"):
+        return False
+    if table.find(".//table") is not None:
+        return True
+    rows = table.xpath("./tr|./tbody/tr")
+    cells = table.xpath("./tr/td|./tbody/tr/td")
+    if not cells:
+        return False
+    if len(rows) == 1 or len(cells) == len(rows):
+        return True
+    blocks = sum(cell.find(".//h1") is not None or cell.find(".//h2") is not None or cell.find(".//h3") is not None
+                 or cell.find(".//ul") is not None or len(cell.findall(".//p")) > 2 for cell in cells)
+    return 3 * blocks >= len(cells)
+
+
+def _unwrap_layout_tables(content) -> int:
+    """Turn arrangement tables into plain blocks, so their text reads as text. Data tables stay."""
+    chosen = [table for table in content.iter("table")
+              if not table.xpath("ancestor::pre|ancestor::code") and _layout_table(table)]
+    for table in chosen:
+        for part in table.xpath("./tr|./tbody|./tbody/tr|./tfoot|./tfoot/tr|./tr/td|./tbody/tr/td|./tfoot/tr/td"):
+            part.tag = "div"
+            for name in ("rowspan", "colspan"):
+                part.attrib.pop(name, None)
+        for part in table.xpath("./colgroup|./col"):
+            _drop(part)
+        table.tag = "div"
+    return len(chosen)
+
+
+_TABLE_HTML_ATTRS = {"colspan", "rowspan", "scope", "headers", "href", "src", "alt", "id"}
+
+
+def _plain_table_html(table) -> str:
+    """The table's cells and spans without its styling."""
+    for node in table.iter():
+        if isinstance(node.tag, str):
+            for name in set(node.attrib) - _TABLE_HTML_ATTRS:
+                del node.attrib[name]
+            if node.tag not in {"pre", "code"} and not any(
+                    parent.tag in {"pre", "code"} for parent in node.iterancestors()):
+                node.text = re.sub(r"\s*[\r\n]\s*", "\n", node.text) if node.text else node.text
+                node.tail = re.sub(r"\s*[\r\n]\s*", "\n", node.tail) if node.tail and node is not table else node.tail
+    return etree.tostring(table, encoding="unicode", with_tail=False)
+
+
+def _missing_headline(root, title: str, markdown: str) -> str:
+    """The page's own headline when the text starts without it, checked against the document title."""
+    document_title = _SPACE.sub(" ", " ".join(root.xpath("/html/head/title/text()"))).strip()
+    if not document_title or not title:
+        return ""
+    sites = {value.casefold() for _, value in _meta_values(root, {"og:site_name", "application-name"})}
+    have = re.sub(r"\W+", "", _LINK_TARGET.sub("]", markdown)).casefold()
+    for heading in root.xpath("//body//h1|//body//h2|//body//h3")[:60]:
+        text = _text(heading)
+        plain = re.sub(r"\W+", "", text).casefold()
+        if (6 <= len(plain) and len(text) <= 300 and text.casefold() not in sites
+                and (document_title.startswith(text) or document_title.endswith(text))
+                and _heading_node_visible(heading) and all(map(_heading_node_visible, heading.iterancestors()))
+                and not any(_body_restricted(node, authored=False) for node in (heading, *heading.iterancestors()))):
+            return "" if plain in have else text
+    return ""
+
+
 def _protect_special_content(content, *, preserve_tables: bool = False, render_tables: bool = False,
                              inline_prose_marks=(), authored_tables: bool = False,
                              render_clause_lists: bool = False, recovered_tables: bool = False,
@@ -3050,7 +3313,9 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
             for attribute in list(element.attrib):
                 if attribute.lower().startswith("on") or attribute.lower() == "srcdoc":
                     del element.attrib[attribute]
-        table_html = etree.tostring(node, encoding="unicode", with_tail=False)
+        # A labelled table can be cited cell by cell: that check compares it with the source verbatim.
+        table_html = (_plain_table_html(node) if density_lists and node.find(".//*[@scope]") is None
+                      else etree.tostring(node, encoding="unicode", with_tail=False))
         table_html = re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", table_html)
         table_markers = re.findall(r"LOCALCRAWLERPROTECTED\d{6}TOKEN", table_html)
         disclosure_table = public_disclosures and node.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]')
@@ -3742,20 +4007,41 @@ def _density_section_headings(source, markdown):
 def extract_html_page(raw: bytes, url: str, *, content_type: str = "") -> dict:
     """Extract readable content while preserving educational links, math and provenance."""
     decoded, encoding_info, decoding_warnings = _decode_html(raw, url, content_type)
-    page = _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings)
+    page = _extract_decoded_page(raw, url, decoded, encoding_info.copy(), list(decoding_warnings))
+    whole_page = _nearly_empty(page) and _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None
+    if whole_page:
+        try:
+            wider = _extract_decoded_page(raw, url, decoded, encoding_info.copy(), list(decoding_warnings),
+                                          whole_page=True)
+        except ExtractionError:
+            wider = page
+        whole_page = (wider.get("full_text") is not False
+                      and _plain_size(wider["markdown"]) >= max(300, 3 * _plain_size(page["markdown"])))
+        if whole_page:
+            page = wider
     lost_reference = False
     if not encoding_info["uncertain"] and (probe := invalid_reference_probe(decoded)):
         # Apply exactly the same public-text selection to the diagnostic copy.
         # Never return the copy or substitute its text in the original page.
         try:
-            checked = _extract_decoded_page(raw, url, probe, encoding_info.copy(), [])
+            checked = _extract_decoded_page(raw, url, probe, encoding_info.copy(), [], whole_page=whole_page)
             lost_reference = "\ufffd" in checked["markdown"] or "\ufffd" in (checked.get("title") or "")
         except ExtractionError:
             lost_reference = True
     return mark_encoding_limits(page, raw=raw, lost_reference=lost_reference)
 
 
-def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
+# A site's front page has no article to protect. Elsewhere a doubtful region stays unread on purpose.
+_FRONT_PAGE = re.compile(r"/?(?:(?:[a-z]{2}|main|home)/)?(?:(?:index|main|home|default)(?:\.\w{2,5})?)?/?", re.I)
+
+
+def _nearly_empty(page: dict) -> bool:
+    """An ordinary page whose chosen region said almost nothing, for no reason we already reported."""
+    return (page["quality"].get("adapter") == "generic" and page.get("full_text") is not False
+            and _plain_size(page["markdown"]) < _REGION_PROSE)
+
+
+def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *, whole_page=False):
     from .html_tree import parse_decoded_html
     root = parse_decoded_html(decoded)
     if root is None:
@@ -3778,7 +4064,10 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     # Trafilatura supplies fallback titles and authors. Publication dates use
     # the source observations below, so the extensive date search is redundant.
     metadata_html = decoded if image_ordinals is None else lxml_html.tostring(root, encoding="unicode")
-    meta = trafilatura.extract_metadata(metadata_html, default_url=url, extensive=False)
+    try:
+        meta = trafilatura.extract_metadata(metadata_html, default_url=url, extensive=False)
+    except (ValueError, OverflowError):   # e.g. an impossible time zone in a date the page invented
+        meta = None
     titles = _meta_values(root, {"citation_title"})
     title = titles[0][1] if titles else (meta.title if meta and meta.title else url)
     source_contract = html_source_contract(url)
@@ -3887,12 +4176,14 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             title = public_web.title
     else:
         content, adapter, resource_root = _select_content(root, url)
+        if whole_page and adapter == "generic" and (body := _first(root.xpath("//body"))) is not None:
+            content, resource_root = copy.deepcopy(body), body
     omissions = set()
     authored_body = access_limited = False
     disclosures = None
     scope = recovery_mode = retained_image_source = record_title = None
     if adapter == "generic" and not (scholarly_landing or research_square_adapter):
-        blocks = _public_main_blocks(root, resource_root) if pruned is None else None
+        blocks = _public_main_blocks(root, resource_root) if pruned is None and not whole_page else None
         if blocks is not None:
             scope, parts = blocks
             # A page-wide guessed byline can belong to the excluded panel.
@@ -4127,6 +4418,9 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             link.text = "동영상 원문 링크 (영상 미다운로드)"
             link.tail = node.tail
             node.getparent().replace(node, link)
+    arranged = False
+    if adapter == "generic" and not authored_body:
+        arranged = bool(_unwrap_layout_tables(content))
     # Preserve the role of visible links even if density extraction later
     # flattens the whole index into a single paragraph.
     navigation_only = adapter == "generic" and not scholarly_landing and html_navigation_only(
@@ -4148,6 +4442,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
         warnings.append("일부 목록 항목이 제외되어 나머지 항목의 번호는 표시하지 않았습니다.")
     if "svg" in omissions:
         warnings.append("인라인 SVG의 기호를 확인할 수 없어 해당 문장·목록 항목·셀을 제외했습니다.")
+    if "icon" in omissions:
+        warnings.append("뜻을 확인하지 못한 아이콘 자리를 ⟦icon⟧으로 표시했습니다. 표시·미표시나 지원·미지원을 뜻할 수 있습니다.")
     incomplete_body = access_limited or "svg" in omissions
     if adapter == "html-mediawiki":
         warnings.extend(wiki_selection["warnings"])
@@ -4197,14 +4493,20 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     elif adapter == "generic":
         # Trafilatura's document pipeline needs body/html wrappers; passing a
         # bare <main> can silently discard its entire contents.
-        def render(fragment):
+        def render(fragment, **options):
             article_html = "<html><body>" + fragment + "</body></html>"
             return trafilatura.extract(article_html, url=url, output_format="markdown",
                                        include_links=True, include_tables=True,
                                        include_images=bool(uvu_figures),
-                                       include_comments=False) or ""
+                                       include_comments=False, **options) or ""
 
         markdown = render(serialized)
+        if not (scholarly_landing or research_square_adapter or access_limited or learning_adapter):
+            markdown, recovered_prose = _recover_dropped_prose(
+                content, markdown, render, url,
+                **({"whole_page": True} if whole_page else {}), **({"arranged": True} if arranged else {}))
+            if recovered_prose:
+                warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")
         if pruned is None and not (scholarly_landing or research_square_adapter):
             markdown, row_table_preserved = _density_row_table(resource_root, markdown, render)
             if row_table_preserved:
@@ -4271,6 +4573,9 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             if markdown != previous:
                 warnings.append("인접한 두 문단의 원문 위치를 대조해 누락된 중간 제목을 보존했습니다.")
             density_restored = bool(restored) or markdown != previous
+        if (markdown and not (scholarly_landing or research_square_adapter or navigation_only or incomplete_body)
+                and (headline := _missing_headline(root, title, markdown))):
+            markdown = f"# {headline}\n\n{markdown}"
     if navigation_only:
         warnings.append("목차·링크·탐색 안내 외에 독립된 본문을 확인하지 못했습니다.")
     if short:

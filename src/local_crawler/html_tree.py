@@ -1,8 +1,13 @@
 """Build HTML trees from the shared decoded source, without binary expansion."""
 
+import re
+
 from lxml import etree, html
 
 from .document_types import document_suffix, reject_unsupported_binary
+
+
+_MARKUP_START = re.compile(r"\s*<(?:!doctype\s+html|html|head|body)\b", re.I)
 
 
 def parse_decoded_html(decoded: str) -> html.HtmlElement | None:
@@ -12,8 +17,13 @@ def parse_decoded_html(decoded: str) -> html.HtmlElement | None:
     An XML encoding declaration therefore cannot trigger lxml's Unicode-input
     rejection or reinterpret an already decoded Korean literal URL.
     """
-    if not isinstance(decoded, str) or not decoded.strip() or "\x00" in decoded:
+    if not isinstance(decoded, str) or not decoded.strip():
         return None
+    if "\x00" in decoded:
+        # A few stray NULs in real markup are dropped, as browsers do. Binary data stays refused.
+        if decoded.count("\x00") > len(decoded) // 1000 or not _MARKUP_START.match(decoded):
+            return None
+        decoded = decoded.replace("\x00", "")
     try:
         parser = html.HTMLParser(encoding="utf-8", no_network=True, recover=True,
                                  remove_comments=True, huge_tree=False)

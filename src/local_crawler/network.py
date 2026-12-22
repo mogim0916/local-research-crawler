@@ -17,6 +17,7 @@ import posixpath
 import re
 import ssl
 import time
+import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -26,6 +27,8 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 import httpcore
 import httpx
 from protego import Protego
+
+from .tls_chain import complete_chain, missing_issuer, verified_context
 
 USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
@@ -66,6 +69,91 @@ def _caused_by_certificate_failure(exc: BaseException) -> bool:
 def proxy_environment_configured() -> bool:
     """Whether a proxy variable is set. Only presence is reported, never a value."""
     return any(os.environ.get(name, "").strip() for name in _PROXY_ENV_NAMES)
+
+
+class _ChainCookies:
+    """Cookies of one redirect chain, forgotten when it ends.
+
+    Many sites set a cookie and redirect to the same address before showing anything, robots.txt
+    included. Values are never stored, logged, or sent outside the host or its own parent domain.
+    """
+
+    _LIMIT, _BYTES = 30, 4096
+
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, bool, str], tuple[str, bool]] = {}
+
+    def header(self, url: str) -> str:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        pairs = {name: value for (domain, shared, name), (value, secure) in self._rows.items()
+                 if (host == domain or shared and host.endswith("." + domain))
+                 and (not secure or parts.scheme == "https")}
+        text = "; ".join(f"{name}={value}" for name, value in pairs.items())
+        return text if len(text) <= 2 * self._BYTES else ""
+
+    def store(self, url: str, values: Sequence[str]) -> None:
+        host = (urlsplit(url).hostname or "").lower()
+        for raw in values[:self._LIMIT]:
+            pair, *attributes = raw.split(";")
+            name, separator, value = pair.strip().partition("=")
+            if (not separator or not name or len(pair) > self._BYTES
+                    or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                    or not all(32 < ord(char) < 127 and char not in ",;\\" or char == " " for char in value)):
+                continue
+            options = {key.strip().lower(): item.strip() for key, _, item in (a.partition("=") for a in attributes)}
+            domain = options.get("domain", "").lstrip(".").lower()
+            shared = bool(domain) and (host == domain or host.endswith("." + domain)) and _own_domain(domain)
+            if domain and not shared and domain != host:
+                continue
+            key = (domain if shared else host, shared, name)
+            if options.get("max-age") == "0" or not value:
+                self._rows.pop(key, None)
+            elif key in self._rows or len(self._rows) < self._LIMIT:
+                self._rows[key] = (value, "secure" in options)
+
+
+def _own_domain(domain: str) -> bool:
+    """Refuse shared suffixes such as com, co.kr or go.kr as a cookie's domain."""
+    labels = domain.split(".")
+    if len(labels) < 2 or not all(labels):
+        return False
+    return len(labels) > 2 or not (len(labels[-1]) == 2 and len(labels[0]) <= 3)
+
+
+def _inflate_gzip(data: bytes | bytearray, limit: int, url: str, status_code: int | None) -> bytes:
+    """Inflate one complete gzip body without ever holding more than ``limit`` + 1 bytes of output."""
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        output = decoder.decompress(data, limit + 1)
+    except zlib.error:
+        raise CrawlerNetworkError("Compressed response is damaged.", url=url,
+                                  status_code=status_code, code="decode_error") from None
+    if len(output) > limit:
+        raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
+                                  status_code=status_code, code="too_large")
+    if not decoder.eof:
+        raise CrawlerNetworkError("Compressed response is incomplete.", url=url,
+                                  status_code=status_code, code="decode_error")
+    return output
+
+
+def contact_user_agent(contact: str) -> str:
+    """Name the operator's chosen contact, as sites such as Wikimedia ask of automated readers.
+
+    Nothing is inferred: without an explicit contact the identity stays as it was.
+    """
+    if not isinstance(contact, str):
+        raise ValueError("CRAWLER_CONTACT must be an email address or an http(s) URL.")
+    value = contact.strip()
+    if not value:
+        return USER_AGENT
+    parts = urlsplit(value)
+    website = parts.scheme in {"http", "https"} and bool(parts.hostname) and "@" not in parts.netloc
+    if (len(value) > 200 or not all(33 <= ord(char) <= 126 and char not in "()<>\"\\;," for char in value)
+            or not (website or _SEC_EMAIL_RE.fullmatch(value))):
+        raise ValueError("CRAWLER_CONTACT must be an email address or an http(s) URL.")
+    return f"{USER_AGENT.split(' ', 1)[0]} (bot; +personal-study-use; {value})"
 
 
 def sec_user_agent(contact_email: str) -> str:
@@ -386,7 +474,7 @@ async def _tcp_connect(address: str, port: int) -> None:
 
 def _tls_prober() -> Callable[[str, str, int], Awaitable[None]]:
     # Same context type SafeFetcher uses, so a certificate it rejects fails here too.
-    context = httpx.create_ssl_context(trust_env=False)
+    context = verified_context()
 
     async def probe(host: str, address: str, port: int) -> None:
         _, writer = await asyncio.open_connection(address, port, ssl=context, server_hostname=host)
@@ -515,6 +603,7 @@ class SafeFetcher:
         max_redirects: int = 5,
         sec_contact_email: str = "",
         max_pacing_wait: float = 30.0,
+        contact: str = "",
     ):
         if max_bytes < 1 or not 1 <= concurrency <= 64 or max_redirects < 0:
             raise ValueError("Invalid network resource limit.")
@@ -528,10 +617,13 @@ class SafeFetcher:
         self.max_pacing_wait = max_pacing_wait
         self.robots_ttl = robots_ttl
         self.max_redirects = max_redirects
+        self.user_agent = contact_user_agent(contact)
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
         self._resolver = resolver or _resolve
         self._transport = transport
-        self._ssl_context = httpx.create_ssl_context(trust_env=False) if transport is None else None
+        self._ssl_context = verified_context() if transport is None else None
+        # Hosts that omit an intermediate certificate, with the completed (still verified) context.
+        self._chains: OrderedDict[str, ssl.SSLContext | None] = OrderedDict()
         self._semaphore = asyncio.Semaphore(concurrency)
         self._hosts: OrderedDict[str, _HostState] = OrderedDict()
         self._robots: OrderedDict[tuple[str, str, int], _RobotsPolicy] = OrderedDict()
@@ -540,9 +632,9 @@ class SafeFetcher:
         self._owned_idle = asyncio.Event()
         self._owned_idle.set()
 
-    def _new_transport(self) -> httpx.AsyncHTTPTransport:
+    def _new_transport(self, context: ssl.SSLContext | None = None) -> httpx.AsyncHTTPTransport:
         return httpx.AsyncHTTPTransport(
-            verify=self._ssl_context,
+            verify=context or self._ssl_context,
             trust_env=False,
             http2=False,
             limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
@@ -556,7 +648,8 @@ class SafeFetcher:
         if self._transport is not None:
             yield self._transport
             return
-        owned = self._new_transport()
+        completed = self._chains.get(request.extensions.get("sni_hostname", ""))
+        owned = self._new_transport(completed) if completed else self._new_transport()
         self._owned_hops += 1
         self._owned_idle.clear()
         bootstrap_stream = None
@@ -628,15 +721,36 @@ class SafeFetcher:
         return next((address for address in addresses if ":" not in address), addresses[0])
 
     async def _request_once(
+        self, url: str, max_bytes: int, **options,
+    ) -> tuple[FetchResult, str | None]:
+        try:
+            return await self._request_attempt(url, max_bytes, **options)
+        except CrawlerNetworkError as exc:
+            if exc.code != "tls_error" or self._transport is not None or not missing_issuer(exc):
+                raise
+            _, host, port = _origin(url)
+            if host in self._chains:
+                raise
+            if len(self._chains) >= 256:
+                self._chains.popitem(last=False)
+            self._chains[host] = None
+            address = await self._public_ip(url)
+            self._chains[host] = await complete_chain(host, address, port, self._public_ip, self.user_agent)
+            if self._chains[host] is None:
+                raise
+        return await self._request_attempt(url, max_bytes, **options)
+
+    async def _request_attempt(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
-        download_state: _DownloadState | None = None,
+        download_state: _DownloadState | None = None, cookies: _ChainCookies | None = None,
     ) -> tuple[FetchResult, str | None]:
+        cookie = cookies.header(url) if cookies is not None else ""
         budget = _http_budget.get()
         if budget is not None and (reason := budget.stop_reason()):
             raise CrawlerNetworkError(reason, url=url)
         original = httpx.URL(url)
-        declared_agent = USER_AGENT
+        declared_agent = self.user_agent
         if original.host in _SEC_HOSTS:
             if original.scheme != "https" or original.port not in {None, 443}:
                 raise CrawlerNetworkError("SEC requests require the standard HTTPS origin.")
@@ -700,6 +814,7 @@ class SafeFetcher:
                             "Accept-Encoding": "identity",
                             "Accept": "text/html,application/pdf,application/xml,text/plain,*/*;q=0.8",
                             **({"Authorization": authorization} if authorization else {}),
+                            **({"Cookie": cookie} if cookie else {}),
                             **(extra_headers or {}),
                         },
                         extensions={
@@ -722,9 +837,13 @@ class SafeFetcher:
                                 # A refusal still applies if its body is oversized or unreadable.
                                 budget.last_status = response.status_code, url
                             response.request = request
-                            # Even an unsolicited compressed response is rejected before decoding.
+                            if cookies is not None and response.status_code in REDIRECT_CODES:
+                                cookies.store(url, response.headers.get_list("set-cookie"))
+                            # Some servers compress whatever the request says. Only gzip is accepted,
+                            # and it is inflated below under the same size limit as a plain body.
                             encoding = response.headers.get("content-encoding", "identity").strip().lower()
-                            if encoding not in {"", "identity"}:
+                            compressed = encoding in {"gzip", "x-gzip"}
+                            if not compressed and encoding not in {"", "identity"}:
                                 raise CrawlerNetworkError(
                                     "Server ignored identity encoding; compressed response rejected.",
                                     url=url, status_code=failure_status, code="decode_error")
@@ -740,7 +859,8 @@ class SafeFetcher:
                                 raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
                                                           status_code=failure_status, code="too_large")
                             content = bytearray()
-                            async for chunk in response.aiter_bytes():
+                            # Never let httpx inflate: its output per chunk is not bounded.
+                            async for chunk in (response.aiter_raw() if compressed else response.aiter_bytes()):
                                 if download_state is not None:
                                     # Count even the chunk that triggers rejection.
                                     download_state.received += len(chunk)
@@ -753,8 +873,10 @@ class SafeFetcher:
                                                               status_code=failure_status, code="too_large")
                                 content.extend(chunk)
                             # Check every GET before discarding range and length headers.
-                            # Only identity encoding reaches here, so byte counts are comparable.
+                            # These are the bytes on the wire, so the declared length is comparable.
                             require_complete_response(url, response.status_code, response.headers, len(content))
+                            if compressed and content:
+                                content = _inflate_gzip(content, max_bytes, url, failure_status)
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
@@ -782,7 +904,7 @@ class SafeFetcher:
             elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and proxy_environment_configured():
                 # Direct TCP is often blocked on proxy-only networks; say why this can't work.
                 message += _PROXY_UNSUPPORTED
-            if authorization or extra_headers or declared_agent != USER_AGENT:
+            if authorization or extra_headers or cookie or declared_agent != USER_AGENT:
                 # An upstream exception may retain the request, including headers.
                 # Raise outside this except block to avoid retaining it as context.
                 authenticated_failure = CrawlerNetworkError(message, url=url, status_code=failure_status, code=code)
@@ -797,14 +919,16 @@ class SafeFetcher:
         scope_prefix: str | None = None,
         download_state: _DownloadState | None = None,
     ) -> FetchResult:
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
+        cookies = _ChainCookies()
         current = normalize_url(url)
         scope = normalize_url(scope_prefix) if scope_prefix is not None else None
         for hop in range(self.max_redirects + 1):
             if scope is not None and not url_in_scope(current, scope):
                 raise CrawlerNetworkError("URL or redirect left the requested crawl scope.",
                                           url=current, code="redirect_out_of_scope")
-            if current in seen:
+            visit = current, cookies.header(current)
+            if visit in seen:
                 raise CrawlerNetworkError("Redirect loop detected.", url=current, code="redirect_error")
             if hop and (check := _redirect_guard.get()) is not None:
                 try:
@@ -816,7 +940,7 @@ class SafeFetcher:
                     # cannot establish that the page duplicates an earlier one.
                     raise CrawlerNetworkError("robots.txt redirect denied by policy.",
                                               url=url, code="robots_unavailable") from None
-            seen.add(current)
+            seen.add(visit)
             if respect_robots:
                 await self._check_robots(current)
             remaining = max_bytes
@@ -824,7 +948,8 @@ class SafeFetcher:
                 remaining = min(remaining, download_state.limit - download_state.charged)
                 if remaining <= 0:
                     raise CrawlerNetworkError("Response exceeds download size limit.", url=current, code="too_large")
-            result, location = await self._request_once(current, remaining, download_state=download_state)
+            result, location = await self._request_once(
+                current, remaining, download_state=download_state, cookies=cookies)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
