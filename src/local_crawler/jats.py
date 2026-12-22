@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import io
 import ipaddress
 import json
 import re
@@ -17,6 +18,8 @@ from html import escape
 from unicodedata import category
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
+from defusedxml import ElementTree as DefusedET
+from defusedxml.common import DefusedXmlException
 from lxml import etree
 
 from .network import normalize_url
@@ -25,6 +28,11 @@ MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_XML_NODES = 100_000
 MAX_XML_DEPTH = 128
 MAX_OUTPUT_CHARS = 2_000_000
+_FEED_HEADER_LIMIT = 262_144
+_RSS_1_0_NS = "http://purl.org/rss/1.0/"
+_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+_RSS_2_NAMESPACES = {"", "http://backend.userland.com/rss2", _RSS_1_0_NS}
+_ATOM_NAMESPACES = {"", "http://www.w3.org/2005/Atom", "http://purl.org/atom/ns#"}
 XLINK = "{http://www.w3.org/1999/xlink}href"
 XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 _SPACE = re.compile(r"\s+")
@@ -34,6 +42,48 @@ _CITATION_DOI_WITH_PERIOD = re.compile(r"\b10\.\d{4,9}/[^\s<>]+\.$")
 
 class JatsParseError(ValueError):
     """The source is not a safely parseable, bounded JATS article."""
+
+
+def detect_xml_feed_kind(content: bytes) -> str | None:
+    """Safely inspect the XML root element to identify RSS/Atom syndication feeds."""
+    if not isinstance(content, bytes) or not content or len(content) > MAX_INPUT_BYTES:
+        return None
+    header = content[:_FEED_HEADER_LIMIT]
+    # Cover UTF-16/32 spellings too; never let entity declarations enter feed sniffing.
+    if b"<!ENTITY" in header.replace(b"\x00", b"").upper():
+        return None
+    namespaces: set[str] = set()
+    try:
+        with io.BytesIO(header) as stream:
+            for event, item in DefusedET.iterparse(
+                stream,
+                events=("start", "start-ns"),
+                forbid_dtd=False,
+                forbid_entities=True,
+                forbid_external=True,
+            ):
+                if event == "start-ns":
+                    namespaces.add(item[1])
+                    if len(namespaces) > 128:
+                        return None
+                elif event == "start":
+                    tag = item.tag
+                    if not isinstance(tag, str):
+                        return None
+                    if tag.startswith("{") and "}" in tag:
+                        namespace, local = tag[1:].split("}", 1)
+                    else:
+                        namespace, local = "", tag
+                    if local == "rss" and namespace in _RSS_2_NAMESPACES:
+                        return "rss"
+                    if local == "feed" and namespace in _ATOM_NAMESPACES:
+                        return "atom"
+                    if namespace == _RDF_NS and local == "RDF" and _RSS_1_0_NS in namespaces:
+                        return "rss"
+                    return None
+    except (DefusedET.ParseError, DefusedXmlException, ValueError, OSError):
+        return None
+    return None
 
 
 def _tag(node) -> str:
