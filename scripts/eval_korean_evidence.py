@@ -51,6 +51,7 @@ MIME = replay.MIME
 EXPECTED_SHA256 = {
     "korean-evidence-control-v1.json": "0dee1c39123191a84d8cfa3927b85f6a3af1b7038f7bd140fc95590f20aab86e",
     "korean-evidence-heldout-v2.json": "fa7d9d1756e291d007beeef6a8802826eacf60e1deebdeac0cd63959518c0601",
+    "korean-evidence-contrast-v2.json": "409eaa9cd770161909867aa5e2a725bd96f43b770d88e35122baa8d3dfac4fbd",
 }
 
 
@@ -71,6 +72,10 @@ def load_cases(path: Path = FIXTURE, *, allow_custom: bool = False) -> tuple[lis
 
 
 def _contains(term: str, text: str) -> bool:
+    """Legacy whitespace-insensitive check kept for baseline.json comparability.
+
+    Strict numeric, unit, prefix, and negation checks live in _korean_grounding.contains().
+    """
     t = "".join(term.split())
     s = "".join(text.split())
     if t and t[0].isdigit():
@@ -78,7 +83,7 @@ def _contains(term: str, text: str) -> bool:
     return t in s
 
 
-def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict:
+def score_case(case: dict, result: dict, cap: int, *, mode: str = "off", rubric_path: Path | str | None = None) -> dict:
     url = case["url"]
     raw = case["html"].encode("utf-8")
     body = extract_html_page(raw, url, content_type=MIME)["markdown"]
@@ -133,7 +138,7 @@ def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict
     )
     rec = {
         "id": case["id"],
-        "group": case["group"],
+        "group": case.get("group") or case.get("category"),
         "request_direction": case["request_direction"],
         "expected_stance": case["expected_stance"],
         "expected": case["expected"],
@@ -203,7 +208,7 @@ def score_case(case: dict, result: dict, cap: int, *, mode: str = "off") -> dict
         )
         if case.get("expected_stance") and rec["decision_stance"]:
             rec["stance_ok"] = rec["decision_stance"] == case["expected_stance"]
-    return replay.attach(rec, case, result, body, cap)
+    return replay.attach(rec, case, result, body, cap, rubric_path=rubric_path)
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -215,8 +220,8 @@ def summarize(rows: list[dict]) -> dict:
     stance_expected_rows = [r for r in rows if r.get("expected_stance")]
     dec_rows = [r for r in rows if r.get("decision_reached") and r.get("expected_stance")]
     expected_dec = [r for r in rows if r.get("decision_expected")]
-    cond_cov = round(len(stance_rows) / max(1, len(dec_rows)), 4) if dec_rows else 0.0
-    e2e_cov = round(len(stance_rows) / max(1, len(stance_expected_rows)), 4) if stance_expected_rows else 0.0
+    cond_cov = round(len(stance_rows) / len(dec_rows), 4) if dec_rows else None
+    e2e_cov = round(len(stance_rows) / len(stance_expected_rows), 4) if stance_expected_rows else None
     return {
         "allow": len(allows),
         "allow_matched": sum(r["ok"] for r in allows),
@@ -241,7 +246,9 @@ def summarize(rows: list[dict]) -> dict:
         "stance_missing": max(0, len(dec_rows) - len(stance_rows)),
         "stance_coverage": cond_cov,
         "stance_coverage_conditional": cond_cov,
+        "stance_coverage_conditional_status": "measured" if dec_rows else "미측정",
         "stance_coverage_end_to_end": e2e_cov,
+        "stance_coverage_end_to_end_status": "measured" if stance_expected_rows else "미측정",
         "stance_correct": sum(r["stance_ok"] for r in stance_rows),
         "weak_sections": sum(r["weak_sections"] for r in rows),
         "source_passages": sum(r["source_passages"] for r in rows),
@@ -252,14 +259,19 @@ def summarize(rows: list[dict]) -> dict:
 
 async def run(mode: str = "off", fixture: Path = FIXTURE, *, allow_custom: bool = False,
               observed: Path | None = None, max_cost_usd: float | None = None,
-              timeout_seconds: float = 90.0) -> dict:
+              timeout_seconds: float = 90.0, rubric: Path | str | None = None,
+              strict_observed_sha: bool = False) -> dict:
     cases, digest = load_cases(fixture, allow_custom=allow_custom)
     report = {"fixture_sha256": digest, "decisions_api": mode}
     return await replay.run(
         report, {fixture.stem: cases}, service_type=CrawlerService, mode=mode,
-        scorer=lambda case, result, cap: score_case(case, result, cap, mode=mode),
+        scorer=lambda case, result, cap: (
+            score_case(case, result, cap, mode=mode)
+            if rubric is None or str(rubric) == "v1"
+            else score_case(case, result, cap, mode=mode, rubric_path=rubric)
+        ),
         summarize=summarize, observed=observed, max_cost_usd=max_cost_usd,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=timeout_seconds, rubric=rubric, strict_observed_sha=strict_observed_sha,
     )
 
 
@@ -268,6 +280,9 @@ def main() -> None:
     parser.add_argument("--decisions-api", choices=("off", "on"), default="off")
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
     parser.add_argument("--allow-custom-fixture", action="store_true")
+    parser.add_argument("--rubric", help="Rubric selector ('v1', 'v2', or TSV path). Defaults to v1.")
+    parser.add_argument("--strict-observed-sha", action="store_true",
+                        help="Require case_sha256 on every --observed entry.")
     parser.add_argument("--observed", type=Path, help="Score saved id/cap/url/result rows offline.")
     parser.add_argument("--max-cost-usd", type=float, help="Stop before the next case at this estimate.")
     parser.add_argument("--timeout-seconds", type=float, default=90.0)
@@ -275,7 +290,8 @@ def main() -> None:
     args = parser.parse_args()
     replay.cli(run(args.decisions_api, args.fixture, allow_custom=args.allow_custom_fixture,
                    observed=args.observed, max_cost_usd=args.max_cost_usd,
-                   timeout_seconds=args.timeout_seconds),
+                   timeout_seconds=args.timeout_seconds, rubric=args.rubric,
+                   strict_observed_sha=args.strict_observed_sha),
                args.output, offline=args.decisions_api == "off" or args.observed is not None)
 
 

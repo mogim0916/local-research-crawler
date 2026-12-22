@@ -274,8 +274,8 @@ class QuestionMeter(httpx.AsyncHTTPTransport):
         return response
 
 
-def attach(row, case, result, body, cap):
-    checked = audit.inspect(case, result, body, cap)
+def attach(row, case, result, body, cap, *, rubric_path=None):
+    checked = audit.inspect(case, result, body, cap, rubric_path=rubric_path)
     if checked["problems"] and "ok" in row:
         row = row | {"legacy_ok": row["ok"], "ok": False}
     return row | {"audit": checked, "execution": "invalid" if checked["problems"] else "ok"}
@@ -298,7 +298,7 @@ def guarded(rows):
             }
 
 
-def _validate(groups):
+def _validate(groups, *, rubric_path=None):
     seen = set()
     if not groups or not all(groups.values()):
         raise ValueError("empty_fixture")
@@ -316,7 +316,7 @@ def _validate(groups):
             terms = case["forbidden"] if case["expected"] == "hold" else case["must_include"]
             if not isinstance(terms, list) or not terms or not all(t.strip() for t in terms):
                 raise ValueError("empty_labels")
-            g.target(case)
+            g.target(case, rubric_path=rubric_path)
 
 
 def _saved(path: Path, report, expected):
@@ -542,16 +542,16 @@ def _reconcile(details, receipts, result, *, projection_valid=True):
                    problems=list(dict.fromkeys(problems)))
 
 
-def _placeholder(case, cap):
+def _placeholder(case, cap, *, rubric_path=None):
     return {
         "id": case["id"], "cap": cap, "expected": case["expected"], "url": case["url"],
         "case_sha256": g.fingerprint(case), "raw_sha256": g.digest(case["html"]),
         "expected_stance": case.get("expected_stance"), "execution": "not_started",
-        "audit": {"target": g.target(case), "problems": []},
+        "audit": {"target": g.target(case, rubric_path=rubric_path), "problems": []},
     }
 
 
-def _score(case, result, cap, scorer, row):
+def _score(case, result, cap, scorer, row, *, rubric_path=None):
     try:
         scored = scorer(case, result, cap)
         if (scored["id"], scored["cap"]) != (case["id"], cap):
@@ -562,12 +562,23 @@ def _score(case, result, cap, scorer, row):
         # The old scorer cannot score every malformed or byte-trimmed response.
         # Still inspect what the caller saw, including the post-trim handoff.
         body = extract_html_page(case["html"].encode(), case["url"], content_type=MIME)["markdown"]
-        row["audit"] = audit.inspect(case, result, body, cap)
+        row["audit"] = audit.inspect(case, result, body, cap, rubric_path=rubric_path)
         row["execution"] = "invalid"
         row["audit"]["problems"].append("legacy_rejected")
-    if result.get("status") == "partial":
+    problems = set((row.get("audit") or {}).get("problems", ()))
+    corrupt = bool(problems & {
+        "invalid_page", "invalid_alignment", "wrong_query_or_conditions",
+        "source_or_storage", "malformed_response", "malformed_handoff",
+    })
+    trimmed_partial = (
+        result.get("status") == "partial"
+        and "response_byte_limit" in (result.get("warnings") or [])
+        and not corrupt
+    )
+    hard_invalid = row["execution"] == "invalid" and not trimmed_partial
+    if result.get("status") == "partial" and not hard_invalid:
         row["execution"] = "partial"
-    elif result.get("failed_urls") or result.get("status") in {"error", "failed", "read_failed"}:
+    elif not hard_invalid and (result.get("failed_urls") or result.get("status") in {"error", "failed", "read_failed"}):
         row["execution"] = "read_failed"
     limits = (result.get("limits") or {}).get("limits_reached", [])
     if (result.get("status") in {"timeout", "timed_out"}
@@ -637,15 +648,17 @@ def _offline_decision(result):
     for field in ("pages", "sections", "unverified_excerpts", "candidates"):
         for item in result.get(field, []):
             alignment = item.get("intent_alignment") or {}
-            if any(k in alignment or k in item for k in (
+            if (any(k in alignment or k in item for k in (
                 "decision_alignment", "previous_decision_alignment", "decision_probability",
-                "decision_score", "decision_confidence", "decision_unassessed", "decision_section_unassessed",
-            )):
+                "decision_score", "decision_confidence", "decision_unassessed",
+                "decision_section_unassessed", "decision_contradiction_unresolved",
+            )) or alignment.get("reason") == "decision_claim_contradiction"):
                 return True
     return False
 
 
-async def _evaluate(case, cap, row, report, *, scorer, saved, service, fetcher, meter, timeout, options):
+async def _evaluate(case, cap, row, report, *, scorer, saved, service, fetcher, meter, timeout, options,
+                    rubric_path=None, strict_observed_sha=False):
     result, entry = None, None
     if meter:
         meter.begin_case(case)
@@ -659,9 +672,11 @@ async def _evaluate(case, cap, row, report, *, scorer, saved, service, fetcher, 
             row["execution"] = "duplicate"
             return
         previous = entry.get("legacy") or {}
+        sha_missing = "case_sha256" not in entry or not entry.get("case_sha256")
         if (not isinstance(previous, dict)
                 or (previous.get("id", case["id"]), previous.get("cap", cap)) != key
                 or entry.get("url") != case["url"]
+                or (strict_observed_sha and sha_missing)
                 or entry.get("case_sha256", row["case_sha256"]) != row["case_sha256"]):
             row["execution"] = "wrong_input"
             return
@@ -681,8 +696,8 @@ async def _evaluate(case, cap, row, report, *, scorer, saved, service, fetcher, 
             return
         if entry:
             row["response_sha256"] = g.fingerprint(result)
-        _score(case, result, cap, scorer, row)
-        if entry and "legacy" in entry:
+        _score(case, result, cap, scorer, row, rubric_path=rubric_path)
+        if entry and isinstance(entry.get("legacy"), dict) and entry["legacy"]:
             row["legacy_equal"] = all(row.get(k) == v for k, v in entry["legacy"].items())
         if saved is None and fetcher.calls != [case["url"]]:
             row["execution"] = "fetch_mismatch"
@@ -777,18 +792,26 @@ def _finish(report, rows):
 
 
 async def run(report, groups, *, service_type, scorer, summarize, mode="off", observed=None,
-              max_cost_usd=None, timeout_seconds=90.0, quotes=None):
+              max_cost_usd=None, timeout_seconds=90.0, quotes=None, rubric=None,
+              strict_observed_sha=False):
     expected = sum(len(cases) for cases in groups.values()) * len(CAPS)
     state = {"expected": expected, "complete": False, "errors": [], "attempted": 0}
     if (slot := _CLI_REPORT.get()) is not None:
         slot["report"] = report
-    report.update(execution=state, decisions_api=mode, rubric_sha256=g.RUBRIC_SHA, audit_version=2, runs=[],
+    rubric_path, _ = g.resolve_rubric(rubric)
+    options = {} if quotes == "v1" else dict(ttl_hours=0)
+    settings = {} if quotes == "v1" else dict(profile="lite", keep_originals="off", browser=False, searxng_url="")
+    report.update(execution=state, decisions_api=mode, audit_version=2, runs=[],
+                  replay_options={"quotes": quotes, "options": options, "settings": settings},
+                  strict_observed_sha=strict_observed_sha,
                   estimated_cost_incomplete=None if mode == "on" and observed else False,
                   decision_cost_usd=0.0, decision_calls=0, decision_model=None, decision_missing=0,
                   decision_refusals=0, decision_fallbacks=0, decision_fallback_cases=0,
                   decision_refused_cases=0, decision_transport_attempts=0 if mode == "on" and not observed else None)
     try:
-        _validate(groups)
+        rubric_id, rubric_sha = g.rubric_info(rubric_path)
+        report.update(rubric_id=rubric_id, rubric_sha256=rubric_sha)
+        _validate(groups, rubric_path=rubric_path)
         if (not math.isfinite(timeout_seconds) or timeout_seconds <= 0
                 or max_cost_usd is not None and (not math.isfinite(max_cost_usd) or max_cost_usd < 0)):
             raise ValueError("invalid_budget")
@@ -802,11 +825,9 @@ async def run(report, groups, *, service_type, scorer, summarize, mode="off", ob
         state["errors"].append(str(exc) if type(exc) is ValueError else type(exc).__name__)
         return report
 
-    options = {} if quotes == "v1" else dict(ttl_hours=0)
-    settings = {} if quotes == "v1" else dict(profile="lite", keep_originals="off", browser=False, searxng_url="")
     meter, service, fetcher = None, None, FixtureFetcher()
     stop = "cost_stopped" if saved is None and max_cost_usd == 0 else None
-    batches = [(name, cap, cases, [_placeholder(c, cap) for c in cases])
+    batches = [(name, cap, cases, [_placeholder(c, cap, rubric_path=rubric_path) for c in cases])
                for cap in CAPS for name, cases in groups.items()]
     try:
         with TemporaryDirectory(prefix="ko-eval-") as folder:
@@ -836,7 +857,8 @@ async def run(report, groups, *, service_type, scorer, summarize, mode="off", ob
                             continue
                         await _evaluate(case, cap, row, report, scorer=scorer, saved=saved,
                                         service=service, fetcher=fetcher, meter=meter,
-                                        timeout=timeout_seconds, options=options)
+                                        timeout=timeout_seconds, options=options,
+                                        rubric_path=rubric_path, strict_observed_sha=strict_observed_sha)
                         if saved is None and max_cost_usd is not None:
                             if report["estimated_cost_incomplete"]:
                                 stop = "cost_unknown"
