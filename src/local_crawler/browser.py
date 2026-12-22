@@ -1,6 +1,6 @@
 """Optional headless-Chromium rendering for pages whose text exists only after JavaScript runs.
 
-Off unless the operator sets CRAWLER_BROWSER=on and installs the `browser` extra (or has Chrome/Edge
+Off unless the operator sets CRAWLER_BROWSER=auto or on and installs the `browser` extra (or has Chrome/Edge
 installed). The rendered DOM goes through the same HTML extraction as a static page, so quality
 flags, interstitial detection and archive saving are identical; only the way the HTML was obtained
 differs.
@@ -26,14 +26,15 @@ Safety model (the same principles as the static fetcher, adapted to a real brows
 
 KNOWN LIMITATION (when no `Egress` proxy is configured): Chromium resolves DNS itself, so the
 connection is not pinned to the address validated in the request handler (DNS rebinding risk).
-Server-side 30x redirects are also checked in `on_response` because Playwright's `context.route`
-only intercepts the initial hop, but without an `Egress` proxy the browser may already start
-connecting before a bad redirect is aborted. Supplying an `Egress` closes both gaps.
+Playwright's `context.route` only intercepts the initial hop, so document redirects are paused and
+checked through CDP before they are followed. Redirects of subresources are not: without an `Egress`
+proxy they could reach a private address. `CrawlerService` always supplies one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import inspect
 import os
@@ -71,7 +72,7 @@ INSTALL_HINT = (
     "`python -m playwright install chromium` (Windows는 `windows/setup.ps1 -Browser`)."
 )
 DISABLED_MESSAGE = (
-    "동적 브라우저 렌더링이 꺼져 있습니다. 운영자가 .env에 CRAWLER_BROWSER=on을 설정하고 "
+    "동적 브라우저 렌더링이 꺼져 있습니다. 운영자가 .env에 CRAWLER_BROWSER=auto를 설정하고 "
     "브라우저를 설치해야 mode=dynamic을 쓸 수 있습니다. " + INSTALL_HINT
 )
 JS_SHELL_WARNING = (
@@ -110,6 +111,10 @@ class BrowserRenderError(ValueError):
     """The render was stopped or failed; the message is safe to show to the caller."""
 
 
+class BrowserDisconnected(BrowserRenderError):
+    """The browser process ended during this render, not necessarily because of this page."""
+
+
 @dataclass(frozen=True)
 class RenderLimits:
     navigation_seconds: float = 20.0
@@ -118,7 +123,7 @@ class RenderLimits:
     min_settle_seconds: float = 0.25
     quiet_seconds: float = 0.5
     long_poll_seconds: float = 4.0
-    scroll_seconds: float = 5.0
+    scroll_seconds: float = 8.0
     scroll_step_pause_seconds: float = 0.25
     screenshot_wait_seconds: float = 3.0
     max_requests: int = 150
@@ -127,7 +132,7 @@ class RenderLimits:
     max_response_bytes: int = 5 * MIB
     max_total_bytes: int = 25 * MIB
     max_html_bytes: int = 10 * MIB
-    max_scroll_steps: int = 8
+    max_scroll_steps: int = 12
     max_scroll_height: int = 20_000
     max_frames: int = 10
     max_frame_depth: int = 3
@@ -504,14 +509,41 @@ _CHALLENGE_TITLES = (
     "security verification", "are you a robot", "ddos protection",
 )
 _CAPTCHA_WIDGET = re.compile(r"hcaptcha|g-recaptcha|cf-turnstile|geetest|arkoselabs", re.I)
-_SCRIPT_OR_STYLE = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>", re.I | re.S)
-_TAG = re.compile(r"<[^>]+>")
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_HIDDEN_OPEN = re.compile(r"<(script|style|noscript)\b", re.I)
+_HIDDEN_CLOSE = {name: re.compile(rf"</{name}\s*>", re.I) for name in ("script", "style", "noscript")}
+_TITLE_OPEN, _TITLE_CLOSE = re.compile(r"<title", re.I), re.compile(r"</title>", re.I)
 
 
 def _visible_length(html: str) -> int:
-    text = _TAG.sub(" ", _SCRIPT_OR_STYLE.sub(" ", html))
-    return len(" ".join(text.split()))
+    """Length of the text outside tags, scripts and styles; one pass, also on unclosed markup."""
+    kept: list[str] = []
+    unclosed: set[str] = set()   # no later closing tag exists: do not search for it again
+    position = 0
+    while (start := html.find("<", position)) >= 0:
+        kept.append(html[position:start])
+        end = -1
+        hidden = _HIDDEN_OPEN.match(html, start)
+        if hidden and (name := hidden.group(1).lower()) not in unclosed:
+            close = _HIDDEN_CLOSE[name].search(html, hidden.end())
+            if close:
+                end = close.end()
+            else:
+                unclosed.add(name)
+        if end < 0:
+            end = html.find(">", start) + 1
+            if not end:   # no tag ends after this point; the rest is text
+                position = start
+                break
+        position = end
+    kept.append(html[position:])
+    return len(" ".join(" ".join(kept).split()))
+
+
+def _title_text(html: str) -> str:
+    opened = _TITLE_OPEN.search(html)
+    start = html.find(">", opened.end()) + 1 if opened else 0
+    close = _TITLE_CLOSE.search(html, start) if start else None
+    return " ".join(html[start:close.start()].split()) if close else ""
 
 
 def detect_challenge(html: str, status: int | None, headers: Mapping[str, str]) -> str | None:
@@ -519,8 +551,7 @@ def detect_challenge(html: str, status: int | None, headers: Mapping[str, str]) 
     lowered = {str(k).lower(): str(v) for k, v in headers.items()}
     if lowered.get("cf-mitigated", "").lower() == "challenge":
         return "Cloudflare challenge response header"
-    title_match = _TITLE.search(html[:50_000])
-    title = " ".join(title_match.group(1).split()).lower() if title_match else ""
+    title = _title_text(html[:50_000]).lower()
     visible = _visible_length(html)
     platform = bool(re.search(r"/cdn-cgi/challenge-platform/|id=[\"']challenge-form|cf-chl", html, re.I))
     if any(term in title for term in _CHALLENGE_TITLES) and (platform or visible < 2000):
@@ -827,6 +858,30 @@ _INIT_SCRIPT = f"""(() => {{
     }};
   }} catch (_) {{}}
 
+  // One-shot timers often draw or replace the text a moment after loading. Remember the few that
+  // the page starts early; chains and later timers are ignored, so polling cannot hold the reader.
+  try {{
+    const realSet = window.setTimeout, realClear = window.clearTimeout;
+    let generation = 0;
+    state.timers = new Map();
+    window.setTimeout = function(handler, delay, ...args) {{
+      if (typeof handler !== "function") return realSet.call(window, handler, delay, ...args);
+      const own = generation + 1, wait = Number(delay) || 0;
+      let id = 0;
+      const run = function() {{
+        state.timers.delete(id);
+        const previous = generation;
+        generation = own;
+        try {{ return handler.apply(this, arguments); }} finally {{ generation = previous; }}
+      }};
+      id = realSet.call(window, run, delay, ...args);
+      if (own <= 2 && wait >= 50 && wait <= 6500 && state.timers.size < 200
+          && performance.now() - state.startedAt < 3000) state.timers.set(id, wait);
+      return id;
+    }};
+    window.clearTimeout = function(id) {{ state.timers.delete(id); return realClear.call(window, id); }};
+  }} catch (_) {{}}
+
   const stripSpeculation = (root) => {{
     if (!root || !root.querySelectorAll) return;
     try {{
@@ -953,7 +1008,7 @@ _SETTLE_PROBE_JS = f"""(opts) => {{
   const DONE_RE = /(?:^|[^a-z])(loaded|done|complete|completed|finished|ready|inactive|hidden)(?:$|[^a-z])/i;
   const LOADER_TOKEN_RE = /(?:^|[^a-z])(skeleton|shimmer|spinner|loader|is[-_]?loading|loading[-_]?(?:spinner|indicator|overlay|placeholder|mask|screen|state)|placeholder[-_]?(?:line|card|block|glow|wave))(?:$|[^a-z])/i;
   const STATUS_LOADING_RE = /(loading|please wait|fetching|preparing|로딩|불러오는\\s*중|잠시만|준비\\s*중)/i;
-  const SHORT_LOADING_ONLY_RE = /^(loading|please wait|fetching|로딩(\\s*중)?|불러오는\\s*중|잠시만\\s*기다려\\s*주세요)[.\\s…!]*$/i;
+  const SHORT_LOADING_ONLY_RE = /^(loading|please wait|fetching|로딩|불러오는\\s*중|잠시만|기다려\\s*주세요|読み込み中|加载中|正在加载|載入中|chargement|cargando|wird geladen|загрузка)(?:[,.\\s…!]|content|data|page|please wait|중|입니다|기다려|주세요|です)*$/i;
 
   const findLoading = () => {{
     if (!body) return null;
@@ -1013,7 +1068,8 @@ _SETTLE_PROBE_JS = f"""(opts) => {{
         }}
       }}
     }}
-    if (textLen > 0 && textLen < 120 && SHORT_LOADING_ONLY_RE.test(rawText.trim())) {{
+    if (textLen > 0 && textLen < 1500
+        && rawText.split("\\n").some((line) => SHORT_LOADING_ONLY_RE.test(line.trim()))) {{
       return "loading_text";
     }}
     return null;
@@ -1026,6 +1082,8 @@ _SETTLE_PROBE_JS = f"""(opts) => {{
     popups: state.popups || 0,
     textLen,
     loadingReason: checkLoading ? findLoading() : null,
+    // A page that already shows a long text is held only for short timers.
+    timers: state.timers ? [...state.timers.values()].filter((ms) => ms <= (textLen < 1500 ? 6500 : 1500)).length : 0,
     url: location.href,
     hasBody,
     readyState: document.readyState,
@@ -1167,6 +1225,47 @@ _WAIT_MEDIA_JS = """async (opts) => {
     await waitWithCap(Promise.all(promises));
   }
   return true;
+}"""
+
+# Text that the page itself does not show on screen (print versions, duplicates, off-screen traps) is
+# marked `hidden`, which the extractor already leaves out. Panels a reader can open stay readable.
+_MARK_HIDDEN_JS = """() => {
+  const OPENABLE = /tab|accordion|collaps|panel|faq|answer|toggle|expand|more|fold|drop|slide|swiper|detail|content|답변|펼/i;
+  const deadline = performance.now() + 400;
+  const controlled = new Set();
+  const visit = (root, depth) => {
+    for (const el of root.querySelectorAll("[aria-controls],[data-target],[data-bs-target],a[href^='#']")) {
+      for (const name of ["aria-controls", "data-target", "data-bs-target", "href"]) {
+        for (const id of (el.getAttribute(name) || "").split(/\\s+/)) if (id) controlled.add(id.replace(/^#/, ""));
+      }
+    }
+    let marked = 0, seen = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let el = root === document ? document.body : walker.nextNode();
+    if (el && root === document) walker.currentNode = el;
+    while (el && seen < 60000) {
+      if (++seen % 500 === 0 && performance.now() > deadline) break;
+      if (el.shadowRoot && depth < 8) marked += visit(el.shadowRoot, depth + 1);
+      const tag = el.tagName, style = getComputedStyle(el);
+      let hide = style.display === "none";
+      if (!hide && (style.position === "absolute" || style.position === "fixed")) {
+        hide = parseFloat(style.left) <= -1000 || parseFloat(style.top) <= -1000;
+      }
+      if (hide && !/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|LINK|META|HEAD|TITLE|IFRAME|FRAME|SLOT)$/.test(tag)) {
+        const own = [el.id, typeof el.className === "string" ? el.className : "", el.getAttribute("role") || ""].join(" ");
+        const openable = OPENABLE.test(own) || (el.id && controlled.has(el.id)) || el.closest("details")
+          || el.hasAttribute("aria-labelledby") || /^(DD|TR|TD|TBODY)$/.test(tag);
+        if (!openable) { el.setAttribute("hidden", ""); marked++; }
+        let next = walker.nextSibling();   // nothing below a hidden element needs its own mark
+        while (!next && walker.parentNode()) next = walker.nextSibling();
+        el = next;
+        continue;
+      }
+      el = walker.nextNode();
+    }
+    return marked;
+  };
+  return visit(document, 0);
 }"""
 
 _SERIALIZE_DOM_JS = """(maxHtmlBytes) => {
@@ -1347,7 +1446,8 @@ class PlaywrightDriver:
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-features=SpeculationRules,SpeculationRulesPrefetchProxy,Prerender2,"
         "OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,"
-        "InterestFeedContentSuggestions,NetworkPrediction",
+        "InterestFeedContentSuggestions,NetworkPrediction,PreconnectToSearch,PreconnectToSearchNonGoogle,"
+        "HttpsUpgrades,PaintHolding,DestroyProfileOnBrowserClose",
     )
 
     def __init__(
@@ -1537,6 +1637,7 @@ class PlaywrightDriver:
 
         last_text_len: int | None = None
         last_mutations: int | None = None
+        last_timers = 0
         last_change_at = started
         last_url = ""
         last_loading: str | None = None
@@ -1590,13 +1691,18 @@ class PlaywrightDriver:
                 if snap.get("reinstalled") or (last_url and cur_url and not _same_doc_url(last_url, cur_url)):
                     last_change_at = now
                 last_url = cur_url
-                changed = (last_text_len is None or text_len != last_text_len or mutations != last_mutations)
+                timers = int(snap.get("timers", 0) or 0)
+                # A timer that just ran may have started a request that is not visible yet.
+                changed = (last_text_len is None or text_len != last_text_len or mutations != last_mutations
+                           or timers < last_timers)
+                last_timers = timers
                 if changed:
                     last_text_len = text_len
                     last_mutations = mutations
                     last_change_at = now
 
                 active_requests = _active_inflight_count(inflight, polling_endpoints, now, long_poll_age)
+                active_requests += timers
                 elapsed = now - started
                 quiet_for = now - last_change_at
                 if (elapsed >= min_wait and quiet_for >= quiet_needed
@@ -1788,6 +1894,9 @@ class PlaywrightDriver:
         remaining = soft_deadline - time.monotonic()
         if remaining <= 0.1:
             return None, False
+        with suppress(Exception):   # a page that blocks this is still read, only with more noise
+            await asyncio.wait_for(frame.evaluate(_MARK_HIDDEN_JS), timeout=min(1.0, remaining / 3))
+        remaining = max(0.1, soft_deadline - time.monotonic())
         result = await asyncio.wait_for(
             frame.evaluate(_SERIALIZE_DOM_JS, max_bytes),
             timeout=min(3.0, remaining),
@@ -2253,6 +2362,65 @@ class PlaywrightDriver:
                 sizes = await request.sizes()
                 gate.add_response_bytes(int(sizes.get("responseBodySize", 0) or 0))
 
+            # `on_response` sees a redirect only while the browser already follows it. Pausing the
+            # document at its response stage means a refused target is never requested at all.
+            cdp = await asyncio.wait_for(context.new_cdp_session(page), timeout=setup_timeout)
+            tree = await asyncio.wait_for(cdp.send("Page.getFrameTree"), timeout=setup_timeout)
+            main_frame_id = tree["frameTree"]["frame"]["id"]
+
+            async def undeclared_utf8(event) -> dict | None:
+                """The same response, labelled UTF-8, if its bytes are UTF-8 and nothing says so (Chromium misreads it)."""
+                headers = event.get("responseHeaders") or []
+                values = {h["name"].lower(): h["value"] for h in headers}
+                ctype, size = values.get("content-type", ""), values.get("content-length", "")
+                if (event.get("responseStatusCode") != 200 or "charset" in ctype.lower()
+                        or ctype.split(";")[0].strip().lower() not in {"text/html", ""}
+                        or not size.isdecimal() or int(size) > 2 * MIB):
+                    return None
+                raw = await cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
+                body = base64.b64decode(raw["body"]) if raw.get("base64Encoded") else raw["body"].encode()
+                if b"charset" in body[:4096].lower() or body[:2] in {b"\xff\xfe", b"\xfe\xff"} or body.isascii():
+                    return None
+                try:
+                    body.decode("utf-8")
+                except UnicodeDecodeError:
+                    return None
+                skip = {"content-type", "content-length", "content-encoding", "transfer-encoding"}
+                return {"responseHeaders": [h for h in headers if h["name"].lower() not in skip] + [
+                            {"name": "Content-Type", "value": "text/html; charset=utf-8"}],
+                        "body": base64.b64encode(body).decode()}
+
+            async def guard_redirect(event) -> None:
+                reason = None
+                if 300 <= int(event.get("responseStatusCode") or 0) < 400:
+                    location = next((h["value"] for h in event.get("responseHeaders", [])
+                                     if h["name"].lower() == "location"), "")
+                    if location:
+                        is_main = event.get("frameId") == main_frame_id
+                        reason = "invalid_url"   # stays set if the check itself fails
+                        with suppress(Exception):
+                            reason = await gate.check_navigation_target(
+                                urljoin(event["request"]["url"], location),
+                                is_main=is_main, is_subframe=not is_main)
+                corrected = None
+                if reason is None:
+                    with suppress(Exception):
+                        corrected = await undeclared_utf8(event)
+                with suppress(Exception):   # the page may be gone by now
+                    if reason:
+                        await cdp.send("Fetch.failRequest", {
+                            "requestId": event["requestId"], "errorReason": "BlockedByClient"})
+                    elif corrected:
+                        await cdp.send("Fetch.fulfillRequest", {
+                            "requestId": event["requestId"], "responseCode": 200, **corrected})
+                    else:
+                        await cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+
+            cdp.on("Fetch.requestPaused", lambda event: track_task(guard_redirect(event)))
+            await asyncio.wait_for(cdp.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}]}),
+                timeout=setup_timeout)
+
             context.on("request", on_request)
             context.on("response", on_response)
             context.on("requestfailed", clear_request)
@@ -2272,7 +2440,7 @@ class PlaywrightDriver:
                 done, _ = await asyncio.wait({goto_task, disc_task}, return_when=asyncio.FIRST_COMPLETED)
                 if disc_task in done and inst.disconnected:
                     goto_task.cancel()
-                    raise BrowserRenderError("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
+                    raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
                 response = goto_task.result()
             except PlaywrightTimeout:
                 goto_timed_out = True
@@ -2282,7 +2450,7 @@ class PlaywrightDriver:
                 if download_started or "download is starting" in str(exc).lower():
                     raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.") from exc
                 if inst.disconnected:
-                    raise BrowserRenderError("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from exc
+                    raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from exc
                 raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.") from exc
             finally:
                 disc_task.cancel()
@@ -2389,7 +2557,7 @@ class PlaywrightDriver:
                         done, _ = await asyncio.wait(
                             {stopper, disconnect, sleeper}, return_when=asyncio.FIRST_COMPLETED)
                         if disconnect in done and inst.disconnected:
-                            raise BrowserRenderError("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
+                            raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
                         if target_wait > left or stopper in done:
                             settled = False
                             settle_reason = "limit_stopped" if gate.stop_reason else "deadline"
@@ -2449,7 +2617,7 @@ class PlaywrightDriver:
         except Exception:
             if inst.disconnected:
                 broken = True
-                raise BrowserRenderError("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from None
+                raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from None
             raise
         finally:
             for task in list(accounting):
@@ -2605,7 +2773,11 @@ class BrowserRenderer:
         if task is not None:
             self._active_tasks.add(task)
         try:
-            return await self._render_one(clean, opts)
+            try:
+                return await self._render_one(clean, opts)
+            except BrowserDisconnected:
+                # Usually another page hung or crashed the shared browser. Read once more in a new one.
+                return await self._render_one(clean, opts)
         finally:
             if task is not None:
                 self._active_tasks.discard(task)

@@ -70,56 +70,35 @@ class LocalTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
-def _accepted(callable_, **candidates):
-    parameters = inspect.signature(callable_).parameters
-    return {name: value for name, value in candidates.items() if name in parameters}
-
-
 def build_service(directory: Path, site: Site, mode: str, *, channel: str = "chrome"):
-    """All renderer glue lives here. Returns (service, async cleanup).
-
-    The current driver lets Chromium resolve names, so a host rule maps the fixtures. A renderer
-    that routes through render_egress.EgressProxy gets the resolver and a local connector, if its
-    constructors accept them under those names.
-    """
+    """Returns (service, async cleanup). The real egress proxy runs; only its last hop is local."""
     from local_crawler.browser import PlaywrightDriver
+    from local_crawler.render_egress import EgressProxy
 
     transport = LocalTransport(site.ports.values())
     fetcher = SafeFetcher(interval=0.0, resolver=resolve_fixture, transport=transport)
-    ports = set(site.ports.values())
-    owned = []
+    ports = frozenset(site.ports.values())
 
     async def connect(address, port, *args, **kwargs):
-        if port not in ports:
-            raise OSError("Not a fixture port.")
+        if address != PLACEHOLDER_IP or port not in ports:
+            raise OSError("Not a fixture address.")
         return await asyncio.open_connection("127.0.0.1", port)
 
+    egress = EgressProxy(resolver=resolve_fixture, connector=connect, allowed_ports=ports)
+
     def driver_factory():
-        options = {"channel": channel, "args": [
-            *getattr(PlaywrightDriver, "_ARGS", ()), "--no-proxy-server",
-            "--host-resolver-rules=MAP *.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]}
-        extra = {}
-        try:
-            from local_crawler.render_egress import EgressProxy
-        except ImportError:
-            pass
-        else:
-            if "egress" in inspect.signature(PlaywrightDriver).parameters:
-                proxy = EgressProxy(**_accepted(EgressProxy, resolver=resolve_fixture, connector=connect))
-                owned.append(proxy)
-                extra["egress"] = proxy
-        return PlaywrightDriver(launch_options=options, **extra)
+        return PlaywrightDriver(launch_options={"channel": channel})
 
     settings = Settings(db_path=directory / "archive.db", document_root=directory / "inbox",
                         browser=mode != "static", decisions_api="off", ddgs_search="off")
-    service = CrawlerService(settings, fetcher=fetcher, browser_driver_factory=driver_factory)
+    service = CrawlerService(settings, fetcher=fetcher, browser_driver_factory=driver_factory,
+                             browser_egress=egress)
 
     async def cleanup():
         try:
             await service.aclose()
         finally:
-            for proxy in owned:
-                await proxy.aclose()
+            await egress.aclose()
             await transport.aclose()
 
     return service, cleanup
@@ -243,10 +222,15 @@ def main(argv=None) -> int:
     parser.add_argument("--concurrency", type=int, default=4, help="1..16")
     parser.add_argument("--channel", default="chrome", help="installed browser channel")
     parser.add_argument("--output", type=Path, help="also write every row to this JSON file")
+    parser.add_argument("--shard", default="1/1", help="i/n: every n-th case, to split a long run")
     args = parser.parse_args(argv)
     if not 1 <= args.concurrency <= 16:
         parser.error("--concurrency must be 1..16")
-    report = asyncio.run(run(select_cases(args.case), MODES if args.mode == "all" else (args.mode,),
+    index, _, count = args.shard.partition("/")
+    if not (index.isdecimal() and count.isdecimal() and 1 <= int(index) <= int(count)):
+        parser.error("--shard must look like 1/4")
+    cases = select_cases(args.case)[int(index) - 1::int(count)]
+    report = asyncio.run(run(cases, MODES if args.mode == "all" else (args.mode,),
                              concurrency=args.concurrency, channel=args.channel))
     if args.output:
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

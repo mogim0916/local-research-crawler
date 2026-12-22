@@ -280,7 +280,7 @@ def app_shells():
 # ---- scrolling ----------------------------------------------------------------------------
 
 def scrolling():
-    for batches, endless, height in ((3, False, 900), (5, False, 900), (3, True, 1200), (8, False, 600),
+    for batches, endless, height in ((3, False, 900), (5, False, 900), (3, True, 1200), (8, False, 900),
                                      (2, False, 3000)):
         page = Page("infinite_scroll")
         rows = [page.yes() for _ in range(3 if endless else batches)]
@@ -397,7 +397,7 @@ def frames():
         inner = "".join(f"<frame src='{name}'>" for name in names)
         fallback = f"<noframes><body>{p(page.no())}</body></noframes>" if noframes else ""
         page.done(f"<!doctype html><html><head><meta charset='utf-8'><title>Frames</title></head>"
-                  f"<frameset cols='*,*'>{inner}{fallback}</frameset></html>", needs_browser=True,
+                  f"<frameset cols='*,*,*'>{inner}{fallback}</frameset></html>", needs_browser=True,
                   notes="frameset" + (" with noframes fallback" if noframes else ""))
 
 

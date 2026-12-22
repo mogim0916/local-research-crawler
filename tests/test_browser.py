@@ -6,6 +6,7 @@ page's requests would, so the safety rules are exercised exactly where the real 
 
 import asyncio
 import sys
+import time
 
 import httpx
 import pytest
@@ -141,7 +142,7 @@ def test_browser_status_never_launches(tmp_path):
 async def test_dynamic_mode_when_disabled_explains_how_to_enable(tmp_path):
     driver = FakeDriver()
     service, fetcher, created = make_service(tmp_path, driver, browser=False)
-    with pytest.raises(BrowserUnavailable, match="CRAWLER_BROWSER=on") as caught:
+    with pytest.raises(BrowserUnavailable, match="CRAWLER_BROWSER=auto") as caught:
         await service.scrape_url(URL, mode="dynamic")
     assert "playwright install chromium" in str(caught.value)
     assert fetcher.calls == [] and fetcher.robots_calls == [] and created == []
@@ -1143,3 +1144,17 @@ def test_annotate_rendered_page_reports_new_fields():
     assert any("선택자" in w for w in page["warnings"])
     assert any("frame_robots 1건" in w for w in page["warnings"])
     assert any("스크린샷용 이미지" in w and "JavaScript를 실행" in w for w in page["warnings"])
+
+
+@pytest.mark.parametrize("piece", ["<script", "<", "<title", "</script ", "<style>", "<noscript><"])
+def test_challenge_detection_stays_linear_on_unclosed_markup(piece):
+    started = time.perf_counter()
+    assert detect_challenge(piece * 150_000, 200, {}) is None
+    assert time.perf_counter() - started < 5   # the old expressions needed minutes
+
+
+@pytest.mark.parametrize("html,length", [
+    ("<p>ab  cd</p>", 5), ("a<script>hidden</script >b", 3), ("<script>open <b>x</b>", 6),
+    ("<STYLE>x</style>y<noscript>z</noscript>", 1), ("a < b", 5), ("<title>제목</title>본문", 5)])
+def test_visible_length_counts_only_text_outside_tags(html, length):
+    assert browser_module._visible_length(html) == length

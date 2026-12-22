@@ -7,11 +7,8 @@ import copy
 import hashlib
 import heapq
 import importlib
-import inspect
 import json
-import os
 import re
-import shutil
 import sqlite3
 import time
 from contextlib import nullcontext, suppress
@@ -33,8 +30,11 @@ from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
                       INSTALL_HINT, JS_SHELL_WARNING, RenderedPage, annotate_rendered_page,
-                      browser_status, js_shell_candidate)
+                      browser_status)
 from .render_contract import FlattenedHtml, RenderDecision, RenderOptions
+from .render_decision import decide_render
+from .render_egress import EgressProxy
+from .render_flatten import flatten_rendered_html
 from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
@@ -733,152 +733,16 @@ _AUTO_UNAVAILABLE_NOTE = (
 )
 
 
-# stage1-integration: drop lazy fallbacks once render_decision, render_flatten,
-# render_egress and the updated browser.py land together.
-def _load_decide_render():
-    try:
-        return getattr(importlib.import_module(".render_decision", __package__), "decide_render")
-    except ImportError:
-        def _fallback(html: bytes, markdown: str, *, url: str = "", content_type: str = "") -> RenderDecision:
-            reasons = tuple(js_shell_candidate(markdown, html, url=url, content_type=content_type))
-            return RenderDecision(render=bool(reasons), reasons=reasons, strong=bool(reasons))
-
-        return _fallback
-
-
-def _load_flatten_rendered_html():
-    try:
-        return getattr(importlib.import_module(".render_flatten", __package__), "flatten_rendered_html")
-    except ImportError:
-        def _fallback(html: str, frames=(), *, url: str = "") -> FlattenedHtml:
-            return FlattenedHtml(html=html, frames_inlined=0, shadow_roots=0, removed={})
-
-        return _fallback
-
-
-def _load_egress_proxy(fetcher):
-    try:
-        egress_cls = getattr(importlib.import_module(".render_egress", __package__), "EgressProxy")
-    except ImportError:
-        return None
-    resolver = getattr(fetcher, "_resolver", None)
-    if callable(resolver):
-        return egress_cls(resolver=resolver)
-    return egress_cls()
-
-
-def _build_browser_renderer(settings: Settings, fetcher, driver_factory):
-    params = inspect.signature(BrowserRenderer.__init__).parameters
-    kwargs = {"driver_factory": driver_factory}
-    if "concurrency" in params:
-        kwargs["concurrency"] = settings.browser_concurrency
-    egress = None
-    if "egress" in params and driver_factory is None and settings.browser_mode != "off":
-        egress = _load_egress_proxy(fetcher)
-        if egress is not None:
-            kwargs["egress"] = egress
-    return BrowserRenderer(settings, fetcher, **kwargs), egress
-
-
-def _render_supports_options(renderer) -> bool:
-    try:
-        params = inspect.signature(renderer.render).parameters
-    except (ValueError, TypeError):
-        return False
-    return "options" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-
-async def _call_browser_render(renderer, url: str, options: RenderOptions | None):
-    if options is None:
-        return await renderer.render(url)
-    if not _render_supports_options(renderer):
-        raise BrowserUnavailable("현재 브라우저 렌더러 버전이 렌더링 옵션을 지원하지 않습니다.")
-    return await renderer.render(url, options=options)
-
-
-def _egress_proxy_available() -> bool:
-    try:
-        return hasattr(importlib.import_module(".render_egress", __package__), "EgressProxy")
-    except ImportError:
-        return False
-
-
-def _playwright_chromium_found() -> bool:
-    env_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    if env_path == "0":
-        return False
-    candidates: list[Path] = []
-    if env_path:
-        candidates.append(Path(env_path))
-    else:
-        local_app = os.environ.get("LOCALAPPDATA", "")
-        if local_app:
-            candidates.append(Path(local_app) / "ms-playwright")
-        home = Path.home()
-        candidates.extend((home / "Library/Caches/ms-playwright", home / ".cache/ms-playwright"))
-    binary_names = (
-        "chrome.exe", "chrome-headless-shell.exe", "chrome", "headless_shell",
-        "Chromium.app/Contents/MacOS/Chromium",
-    )
-    for root in candidates:
-        if not root.is_dir():
-            continue
-        try:
-            entries = sorted(root.iterdir())[:64]
-        except OSError:
-            continue
-        for entry in entries:
-            if not entry.is_dir() or not entry.name.startswith(("chromium-", "chromium_headless_shell-")):
-                continue
-            for sub in ("chrome-win", "chrome-linux", "chrome-mac", "chrome-headless-shell-win64",
-                        "chrome-headless-shell-linux64", "chrome-headless-shell-mac-arm64",
-                        "chrome-headless-shell-mac-x64", ""):
-                base = entry / sub if sub else entry
-                for name in binary_names:
-                    if (base / name).is_file():
-                        return True
-    return False
-
-
-def _system_chrome_found() -> bool:
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
-        found = shutil.which(name)
-        if found and Path(found).is_file():
-            return True
-    paths: list[Path] = [
-        Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-        Path("/usr/bin/google-chrome"),
-        Path("/usr/bin/google-chrome-stable"),
-        Path("/usr/bin/chromium"),
-        Path("/usr/bin/chromium-browser"),
-    ]
-    for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        base = os.environ.get(env_key, "")
-        if base:
-            paths.append(Path(base) / "Google/Chrome/Application/chrome.exe")
-    return any(path.is_file() for path in paths)
-
-
 def inspect_browser_status(settings: Settings) -> dict:
     """Report browser readiness honestly without launching a browser or using the network."""
     status = dict(browser_status(settings))
+    status.pop("browser_executable", None)  # a local path; the source name is enough
     mode = settings.browser_mode
     playwright_installed = bool(status.get("playwright_installed"))
     executable_configured = bool(status.get("executable_configured"))
     executable_found = status.get("executable_found")
-    if executable_configured:
-        detected = bool(executable_found)
-        source = "configured_executable" if detected else None
-    elif "browser_detected" in status:
-        detected = bool(status["browser_detected"])
-        source = status.get("detected_source")
-    elif _playwright_chromium_found():
-        detected, source = True, "playwright_chromium"
-    elif _system_chrome_found():
-        detected, source = True, "system_chrome"
-    else:
-        detected, source = False, None
+    detected = bool(status.pop("browser_found"))
+    source = status.pop("browser_source") if detected else None
 
     ready = playwright_installed and detected
     if not playwright_installed:
@@ -917,7 +781,6 @@ def inspect_browser_status(settings: Settings) -> dict:
         browser_detected=detected,
         detected_source=source,
         launch_verified=False,
-        egress_proxy_available=_egress_proxy_available(),
         available=available,
         note=note.strip(),
     )
@@ -1529,7 +1392,7 @@ class _SourceArchive(Archive):
 
 class CrawlerService:
     def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
-                 browser_driver_factory=None, decision_transport=None, web_search_transport=None):
+                 browser_driver_factory=None, browser_egress=None, decision_transport=None, web_search_transport=None):
         self.settings = settings
         self.allow_local_files = allow_local_files
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
@@ -1543,9 +1406,13 @@ class CrawlerService:
         self._text_sem = ParserSlot()
         # Optional headless Chromium (off unless CRAWLER_BROWSER=auto|on); started lazily on first use.
         self._has_injected_driver = browser_driver_factory is not None
-        self.browser, self._browser_egress = _build_browser_renderer(
-            settings, self.fetcher, browser_driver_factory
-        )
+        # Every browser connection goes through a proxy that connects only to checked addresses.
+        # A test driver is not a browser, so it gets a proxy only when one is injected with it.
+        self._browser_egress = None
+        if browser_egress is None and browser_driver_factory is None and settings.browser_mode != "off":
+            browser_egress = self._browser_egress = EgressProxy(resolver=getattr(self.fetcher, "_resolver", None))
+        self.browser = BrowserRenderer(settings, self.fetcher, driver_factory=browser_driver_factory,
+                                       egress=browser_egress, concurrency=settings.browser_concurrency)
         self.news = NewsSearch(self.fetcher, self._scrape, profile=settings.profile,
                                searxng_url=settings.searxng_url, rss_urls=settings.rss_urls)
         self.news_monitor = NewsMonitor(
@@ -1789,12 +1656,11 @@ class CrawlerService:
         frames = tuple(getattr(rendered, "frames", ()) or ())
         raw_html = rendered.html
         final_url = rendered.final_url
-        flatten_fn = _load_flatten_rendered_html()
 
         def decode_and_flatten():
             text, _, _ = decode_html(raw_html, final_url)
             try:
-                flattened = flatten_fn(text, frames, url=final_url)
+                flattened = flatten_rendered_html(text, frames, url=final_url)
             except Exception:
                 return None, raw_html, True
             charset = browser_charset(flattened.html)
@@ -1929,7 +1795,7 @@ class CrawlerService:
         rendered = None
         if dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
-            rendered = await _call_browser_render(self.browser, clean, render_options)
+            rendered = await self.browser.render(clean, render_options)
             response = FetchResult(rendered.final_url, rendered.html, "text/html", 200)
         elif fetch_override is not None:
             # Official-source candidates (Springer OA, OSF, CORE) are fetched by their own module,
@@ -2061,7 +1927,7 @@ class CrawlerService:
                         if explicit_render_options:
                             return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, None
                         try:
-                            decision = _load_decide_render()(
+                            decision = decide_render(
                                 response.content, "", url=response.url, content_type=response.content_type
                             )
                         except Exception:
@@ -2176,7 +2042,7 @@ class CrawlerService:
         static_chars = len(page.get("markdown", "").strip())
         if render_options is not None:
             self._require_browser_available()
-            rendered = await _call_browser_render(self.browser, clean, render_options)
+            rendered = await self.browser.render(clean, render_options)
             rendered_receipt = self._receipt(clean)
             candidate, rendered_bytes = await self._extract_rendered_page(
                 rendered, options=render_options, static_chars=static_chars)
@@ -2187,7 +2053,7 @@ class CrawlerService:
             try:
                 decision = await run_parser(
                     self._text_sem,
-                    lambda: _load_decide_render()(
+                    lambda: decide_render(
                         response.content, page.get("markdown", ""),
                         url=response.url, content_type=response.content_type,
                     ),
@@ -2220,7 +2086,7 @@ class CrawlerService:
 
         note = None
         try:
-            rendered = await _call_browser_render(self.browser, clean, None)
+            rendered = await self.browser.render(clean, None)
             rendered_receipt = self._receipt(clean)
             candidate, rendered_bytes = await self._extract_rendered_page(
                 rendered, options=None, static_chars=static_chars, decision=decision)
@@ -2287,7 +2153,7 @@ class CrawlerService:
                 await self.fetcher.check_robots(clean)
             if callable(getattr(self.fetcher, "assert_public_host", None)):
                 await self.fetcher.assert_public_host(clean)
-        rendered = await _call_browser_render(self.browser, clean, options)
+        rendered = await self.browser.render(clean, options)
         shot = getattr(rendered, "screenshot", None)
         raw_png = getattr(shot, "png", None) if shot is not None else None
         base_meta = {

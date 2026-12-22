@@ -10,16 +10,14 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
-import sys
-import types
 import zlib
 
 from fastapi.testclient import TestClient
 from fastmcp import Client
 import pytest
 
-from local_crawler import server, service as service_module
-from local_crawler.browser import BrowserUnavailable, JS_SHELL_WARNING, RenderedPage
+from local_crawler import browser as browser_module, server, service as service_module
+from local_crawler.browser import BrowserUnavailable, JS_SHELL_WARNING
 from local_crawler.config import Settings
 from local_crawler.extraction import ExtractionError
 from local_crawler.network import CrawlerNetworkError
@@ -65,7 +63,7 @@ class RichRenderedPage:
     screenshot: Screenshot | None = None
     settle_reason: str | None = "networkidle"
     selector_found: bool | None = None
-    frames_omitted: int | dict | list = 0
+    frames_omitted: dict = field(default_factory=dict)
     scrolled: bool = True
 
 
@@ -117,12 +115,9 @@ def make_service(tmp_path: Path, *, browser_mode: str = "on", fetcher=None, rend
     return service, fetcher
 
 
-def install_fake_module(monkeypatch, name: str, **attrs):
-    module = types.ModuleType(f"local_crawler.{name}")
-    for key, value in attrs.items():
-        setattr(module, key, value)
-    monkeypatch.setitem(sys.modules, f"local_crawler.{name}", module)
-    return module
+def replace_in_service(monkeypatch, **attrs):
+    for name, value in attrs.items():
+        monkeypatch.setattr(service_module, name, value)
 
 
 # ---- 1. Settings --------------------------------------------------------------------------
@@ -197,10 +192,8 @@ async def test_off_mode_never_renders_or_creates_egress(tmp_path, monkeypatch):
         def __init__(self, **kwargs):
             egress_created.append(kwargs)
 
-    install_fake_module(monkeypatch, "render_egress", EgressProxy=FakeEgress)
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("forced",), True),
+    replace_in_service(monkeypatch, EgressProxy=FakeEgress)
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("forced",), True),
     )
     service, fetcher = make_service(tmp_path, browser_mode="off")
     fetcher.add(URL, page_html(title="Static ok").encode("utf-8"))
@@ -217,11 +210,10 @@ async def test_off_mode_never_renders_or_creates_egress(tmp_path, monkeypatch):
 
 
 async def test_auto_mode_without_installed_browser_behaves_as_off_with_note(tmp_path, monkeypatch):
-    monkeypatch.setattr(service_module, "_playwright_chromium_found", lambda: False)
-    monkeypatch.setattr(service_module, "_system_chrome_found", lambda: False)
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("empty_root",), True),
+    monkeypatch.setattr(browser_module, "_find_playwright_chromium", lambda: None)
+    monkeypatch.setattr(browser_module, "_system_browser_candidates",
+                        lambda kind: ([], ()))
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("empty_root",), True),
     )
     service, fetcher = make_service(tmp_path, browser_mode="auto")
     fetcher.add(URL, page_html(title="Static fallback").encode("utf-8"))
@@ -242,8 +234,9 @@ async def test_auto_mode_without_installed_browser_behaves_as_off_with_note(tmp_
 def test_doctor_reports_browser_modes_honestly(tmp_path, monkeypatch, capsys):
     exe = tmp_path / "chrome-secret-path.exe"
     exe.write_bytes(b"bin")
-    monkeypatch.setattr(service_module, "_playwright_chromium_found", lambda: False)
-    monkeypatch.setattr(service_module, "_system_chrome_found", lambda: True)
+    monkeypatch.setattr(browser_module, "_find_playwright_chromium", lambda: None)
+    monkeypatch.setattr(browser_module, "_system_browser_candidates",
+                        lambda kind: ([exe] if kind == "chrome" else [], ()))
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
 
     monkeypatch.chdir(tmp_path)
@@ -255,7 +248,7 @@ def test_doctor_reports_browser_modes_honestly(tmp_path, monkeypatch, capsys):
     auto_ok = json.loads(capsys.readouterr().out)["browser"]
     assert auto_ok["mode"] == "auto" and auto_ok["effective_mode"] == "auto"
     assert auto_ok["enabled"] is True and auto_ok["concurrency"] == 4
-    assert auto_ok["detected_source"] == "system_chrome" and auto_ok["launch_verified"] is False
+    assert auto_ok["detected_source"] == "chrome" and auto_ok["launch_verified"] is False
 
     # Configured missing executable must NOT fall back silently to system Chrome.
     missing = tmp_path / "does-not-exist-secret.exe"
@@ -273,7 +266,7 @@ def test_doctor_reports_browser_modes_honestly(tmp_path, monkeypatch, capsys):
     server.main()
     on_found = json.loads(capsys.readouterr().out)["browser"]
     assert on_found["mode"] == "on" and on_found["enabled"] is True
-    assert on_found["detected_source"] == "configured_executable" and on_found["launch_verified"] is False
+    assert on_found["detected_source"] == "configured" and on_found["launch_verified"] is False
     assert "chrome-secret-path" not in json.dumps(on_found)
 
 
@@ -445,7 +438,7 @@ async def test_auto_mode_uses_decide_render_even_above_500_chars(tmp_path, monke
         calls.append((url, len(markdown)))
         return RenderDecision(render=True, reasons=("stale_ssr_hydration",), strong=True)
 
-    install_fake_module(monkeypatch, "render_decision", decide_render=fake_decide)
+    replace_in_service(monkeypatch, decide_render=fake_decide)
     rendered_html = long_static.replace(
         "</article>",
         "<section><h2>추가 댓글과 부록</h2><p>"
@@ -466,9 +459,7 @@ async def test_auto_mode_uses_decide_render_even_above_500_chars(tmp_path, monke
 
 
 async def test_auto_mode_weak_or_false_decision_does_not_render(tmp_path, monkeypatch):
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("minor_script",), strong=False),
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("minor_script",), strong=False),
     )
     renderer = FakeRenderer()
     service, fetcher = make_service(tmp_path, renderer=renderer)
@@ -477,10 +468,7 @@ async def test_auto_mode_weak_or_false_decision_does_not_render(tmp_path, monkey
     assert renderer.calls == [] and "rendering" not in page
     assert any("약한 JS 렌더링 단서" in w and "minor_script" in w for w in page["warnings"])
 
-    monkeypatch.setitem(
-        sys.modules, "local_crawler.render_decision",
-        types.SimpleNamespace(decide_render=lambda html, md, **kw: RenderDecision(False, ("prose",), False)),
-    )
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(False, ("prose",), False))
     page2 = await service.scrape_url(URL, mode="auto", ttl_hours=0)
     assert renderer.calls == [] and not any("JS 렌더링" in w for w in page2["warnings"])
     await service.aclose()
@@ -504,9 +492,7 @@ async def test_auto_mode_rejects_bad_rendered_replacements(tmp_path, monkeypatch
         "추가 관측 자료는 부록 표에 공개되어 있으며 원문 출처와 날짜를 대조할 수 있습니다.</p>",
         title="좋은 정적 기사",
     )
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("suspicious",), strong=True),
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("suspicious",), strong=True),
     )
     renderer = FakeRenderer(RichRenderedPage(html=bad_html.encode("utf-8"), final_url=URL))
     service, fetcher = make_service(tmp_path, renderer=renderer)
@@ -519,9 +505,7 @@ async def test_auto_mode_rejects_bad_rendered_replacements(tmp_path, monkeypatch
 
 
 async def test_auto_mode_empty_static_and_raised_static_error_still_try_browser(tmp_path, monkeypatch):
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("empty_dom",), strong=True),
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("empty_dom",), strong=True),
     )
     renderer = FakeRenderer(RichRenderedPage(html=page_html(title="From Browser").encode("utf-8"), final_url=URL))
     service, fetcher = make_service(tmp_path, renderer=renderer)
@@ -546,9 +530,7 @@ async def test_auto_mode_empty_static_and_raised_static_error_still_try_browser(
 
 
 async def test_auto_mode_never_renders_after_non_retryable_errors_or_challenges(tmp_path, monkeypatch):
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("always",), strong=True),
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("always",), strong=True),
     )
     renderer = FakeRenderer()
     service, fetcher = make_service(tmp_path, renderer=renderer)
@@ -575,7 +557,7 @@ async def test_auto_mode_decide_render_error_fails_soft(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("bad heuristic")
 
-    install_fake_module(monkeypatch, "render_decision", decide_render=boom)
+    replace_in_service(monkeypatch, decide_render=boom)
     renderer = FakeRenderer()
     service, fetcher = make_service(tmp_path, renderer=renderer)
     fetcher.add(URL, page_html(title="Kept static").encode("utf-8"))
@@ -611,7 +593,7 @@ async def test_rendered_html_flattens_frames_and_archives_truthfully(tmp_path, m
             html=inlined, frames_inlined=1, shadow_roots=2, removed={"cookie_banner": 1}
         )
 
-    install_fake_module(monkeypatch, "render_flatten", flatten_rendered_html=fake_flatten)
+    replace_in_service(monkeypatch, flatten_rendered_html=fake_flatten)
     raw = (
         '<html><head><title>Main</title></head><body><article><h1>Main</h1>'
         f'{ARTICLE}<iframe data-lrc-frame="0"></iframe></article></body></html>'
@@ -622,7 +604,7 @@ async def test_rendered_html_flattens_frames_and_archives_truthfully(tmp_path, m
         frames=(CapturedFrame(index=0, url="https://site.example/f", html="한국어 프레임 내용입니다."),),
         settle_reason="timeout_quiet",
         selector_found=False,
-        frames_omitted=2,
+        frames_omitted={"frame_cap": 2},
         scrolled=True,
     )
     service, _ = make_service(tmp_path, renderer=FakeRenderer(rendered))
@@ -632,7 +614,7 @@ async def test_rendered_html_flattens_frames_and_archives_truthfully(tmp_path, m
     meta = page["render"]
     assert meta["frames_inlined"] == 1 and meta["shadow_roots"] == 2
     assert meta["removed"] == {"cookie_banner": 1}
-    assert meta["frames_captured"] == 1 and meta["frames_omitted"] == 2
+    assert meta["frames_captured"] == 1 and meta["frames_omitted"] == {"frame_cap": 2}
     assert meta["settle_reason"] == "timeout_quiet" and meta["selector_found"] is False
     assert meta["scrolled"] is True and meta["partial"] is True
     assert page["quality"]["status"] == "needs_review"
@@ -650,7 +632,7 @@ async def test_flatten_error_fails_soft_and_oversize_fails_closed(tmp_path, monk
     def broken(html, frames=(), *, url=""):
         raise RuntimeError("malformed frame")
 
-    install_fake_module(monkeypatch, "render_flatten", flatten_rendered_html=broken)
+    replace_in_service(monkeypatch, flatten_rendered_html=broken)
     service, _ = make_service(tmp_path, renderer=FakeRenderer())
     page = await service.scrape_url(URL, mode="dynamic")
     assert page["render"]["flatten_failed"] is True and page["render"]["partial"] is True
@@ -659,7 +641,7 @@ async def test_flatten_error_fails_soft_and_oversize_fails_closed(tmp_path, monk
     def bomb(html, frames=(), *, url=""):
         return FlattenedHtml(html="<p>" + "A" * (service.settings.max_download_bytes + 100) + "</p>")
 
-    monkeypatch.setitem(sys.modules, "local_crawler.render_flatten", types.SimpleNamespace(flatten_rendered_html=bomb))
+    replace_in_service(monkeypatch, flatten_rendered_html=bomb)
     with pytest.raises(ValueError, match="크기 한도"):
         await service.scrape_url(URL, mode="dynamic", ttl_hours=0)
     await service.aclose()
@@ -688,7 +670,7 @@ async def test_service_wires_egress_and_concurrency_when_supported(tmp_path, mon
         async def aclose(self):
             pass
 
-    install_fake_module(monkeypatch, "render_egress", EgressProxy=FakeEgress)
+    replace_in_service(monkeypatch, EgressProxy=FakeEgress)
     monkeypatch.setattr(service_module, "BrowserRenderer", NewBrowserRenderer)
 
     async def resolver(host, port):
@@ -701,33 +683,6 @@ async def test_service_wires_egress_and_concurrency_when_supported(tmp_path, mon
     assert isinstance(created["egress"], FakeEgress)
     await service.aclose()
     assert created["closed"] is True
-
-
-async def test_old_browser_renderer_without_options_compat_shim(tmp_path):
-    class LegacyRenderer:
-        enabled = True
-        calls = 0
-
-        def require_enabled(self):
-            pass
-
-        async def render(self, url: str):
-            self.calls += 1
-            return RenderedPage(
-                html=page_html().encode("utf-8"), final_url=url, settled=True,
-                seconds=0.1, requests=1, bytes_received=100, blocked={}, limits_hit=(),
-            )
-
-        async def aclose(self):
-            pass
-
-    renderer = LegacyRenderer()
-    service, _ = make_service(tmp_path, renderer=renderer)
-    page = await service.scrape_url(URL, mode="dynamic")
-    assert page["rendering"] == "browser" and renderer.calls == 1
-    with pytest.raises(BrowserUnavailable, match="렌더링 옵션을 지원하지 않습니다"):
-        await service.scrape_url(URL, mode="dynamic", mobile=True, ttl_hours=0)
-    await service.aclose()
 
 
 # ---- 7. capture_page across MCP, REST, CLI ------------------------------------------------
@@ -880,9 +835,7 @@ async def test_capture_page_bounds_and_invalid_png(tmp_path):
 # ---- 8. batch_scrape and crawl_docs remain static ----------------------------------------
 
 async def test_batch_scrape_and_crawl_docs_never_use_browser(tmp_path, monkeypatch):
-    install_fake_module(
-        monkeypatch, "render_decision",
-        decide_render=lambda html, md, **kw: RenderDecision(True, ("shell",), True),
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("shell",), True),
     )
     renderer = FakeRenderer()
     service, fetcher = make_service(tmp_path, browser_mode="on", renderer=renderer)
