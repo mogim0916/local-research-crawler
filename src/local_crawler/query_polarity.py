@@ -59,12 +59,15 @@ _KO_PHRASE_BREAK = re.compile(r"[^가-힣a-z0-9_ ]")
 # "이름을 변경할 수 있는 조건": here -는/-은 joins a verb or adjective to the next noun and marks no topic.
 _KO_ADNOMINAL = re.compile(
     r"(?:하|되|있|없|않|받|쓰|시키|만드|다루|이루|나타나|일어나|생기|남기|즐기|느끼|미치|끼치|걸리|내리|올리|"
-    r"알리|열리|팔리|따르|모르|부르|오르|흐르|고르|맞추|낮추|갖추|바꾸|나누|배우|"
+    r"알리|열리|팔리|따르|모르|부르|오르|흐르|고르|맞추|낮추|갖추|바꾸|나누|"
     r"[가-힣][아어여려겨해]지|떨어지|이어지|나가|들어가|나오|들어오|[아어여려겨해]주|"
     r"맞|얻|읽|먹|죽|남|늘|줄|묻|듣|걷|찾|막|넣|놓|겪|돕|잡|믿|싶)는$|"
     r"^(?:보|가|오|주|지|내|사|파)는$|"
-    r"(?:같|많|높|낮|좋|작|적|짧|넓|좁|깊|얕|굵|얇|젊|늙|밝|옳|싶|않|받|맞|얻|읽|남|찾|막|넣|놓|겪|잡|묻)은$"
+    r"(?:같|많|높|낮|좋|짧|넓|좁|깊|얕|굵|얇|젊|늙|밝|옳|싶|않|받|맞|얻|읽|찾|넣|놓|겪|잡|묻)은$|"
+    r"^(?:작|적|남|살아남|막|가로막)은$"  # Whole words only: 전작은, 목적은, 전남은 and 사막은 are topics.
 )
+# Nouns that end like one of the verbs above.
+_KO_TOPIC_NOUN = re.compile(r"^(?:지하|이하|영하|낙하|신하|부하|산하|휘하|폐하|각하|귀하|여주)는$")
 _KO_WORK_TOPIC = re.compile(
     r"\s*([〈《「『])([^〈〉《》「」『』\n]{1,80})([〉》」』])(의|은|는|에서는|에서)\s+"
 )
@@ -162,7 +165,7 @@ def _ko_topic(text: str) -> tuple[str, int] | None:
         if len(word) < 2 or word[-1] not in "은는":
             has_object = has_object or (len(word) > 1 and word[-1] in "을를")
             continue
-        if has_object or _KO_ADNOMINAL.search(word):
+        if has_object or (_KO_ADNOMINAL.search(word) and not _KO_TOPIC_NOUN.search(word)):
             has_object = False
             continue
         start = max(0, match.end() - 82)

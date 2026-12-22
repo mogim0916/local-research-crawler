@@ -2,6 +2,7 @@
 
 import pytest
 
+from local_crawler import query_polarity
 from local_crawler.query_intent import _hidden_html_ranges, build_query_plan
 from local_crawler.query_polarity import denied_spans
 from local_crawler.universal_research import _apply_document_decision, evaluate_document_alignment
@@ -55,3 +56,14 @@ def test_a_rejection_of_the_whole_text_survives_a_merge(choice, whole, eligible)
 ])
 def test_masking_ends_where_the_hidden_element_ends(markdown, hidden):
     assert [markdown[start:end] for start, end in _hidden_html_ranges(markdown)] == hidden
+
+
+@pytest.mark.parametrize("topic", ["전작은", "이 사업의 목적은", "올해 실적은", "전남은", "사막은", "주연 배우는", "지하는", "여주는"])
+def test_a_noun_that_ends_like_an_adjective_or_verb_is_still_a_topic(topic):
+    phrase, end = query_polarity._ko_topic(f"{topic} 장편")
+    assert phrase.split()[-1] == topic.split()[-1] and end == len(topic) + 1
+
+
+@pytest.mark.parametrize("words", ["작은 도서관", "남은 자료", "정지하는 장치", "변경할 수 있는 조건", "외국어를 배우는 학생"])
+def test_a_modifier_is_not_a_topic(words):
+    assert query_polarity._ko_topic(f"{words} 안내") is None
