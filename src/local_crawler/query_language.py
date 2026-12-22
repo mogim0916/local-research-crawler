@@ -40,7 +40,7 @@ _MILLION_TOKEN = re.compile(r"1[ \t]*million|1m|1000000|1,000,000")
 _HANGUL_STEM = re.compile(r"[가-힣]{2,}")
 # Light-verb (하다/되다) endings on a noun of two or more syllables. The noun is
 # an added matching form only; the question's own form always stays first.
-_LIGHT_VERB_ENDINGS = ("하려면", "되려면", "합니다", "됩니다", "하지", "하는", "하면", "하여", "해야", "해서", "했던", "했다",
+_LIGHT_VERB_ENDINGS = ("하더라도", "하려면", "되려면", "합니다", "됩니다", "하지", "하는", "하면", "하여", "해야", "해서", "했던", "했다",
                        "되는", "되지", "되어", "한", "할", "된", "될")
 _LATIN_STEM = re.compile(r"[a-z_][a-z0-9_.:-]{1,}")
 _YEAR_SUFFIX = re.compile(r"(\d{3,4})(?:학년도|년도|년)")

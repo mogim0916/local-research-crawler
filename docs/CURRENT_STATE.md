@@ -1,6 +1,35 @@
 # 현재 상태
 
-**2026-12-21 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+**2026-12-22 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-22 Wave 1–4 자율 분할 개발 (A 완료 후 B·C·D1·D2·E2·W3 통합, 브랜치 `codex/archive-busy-guidance`, 기준 `e575e8a`)
+
+- **변경(미커밋 로컬 패치, 외부 푸시·병합·배포·운영 DB/터널 미접근):**
+  - **B(평가기·판정표 v2):** `korean-evidence-audit-v2.tsv`(158행, v1 75행 보존)·`korean-evidence-contrast-v2.json`(19건) 추가. `scripts/_korean_grounding.py`, `_korean_audit.py`, `_korean_replay.py`, `eval_korean_evidence.py`, `eval_korean_quotations.py`에 `NA` 스탠스, `closed_time`, 비숫자·접두 부정, 한정어·단위, `'년'` 없는 연도·다중 표 제목·`index+2`/`※` 예외, `premise`/`requested_time` 분리 채점, `harmful_weak_exposure`/발췌 방해어 분리, `invalid` 덮어쓰기 방지, `--rubric`/`--strict-observed-sha`, **분모 0 → `None` (`미측정`)** 반영. 기존 동결 픽스처·`audit-v1.tsv` 무수정.
+  - **C(블라인드 검토 후 비커버리지 오승격 수정):** `review-first.csv` 76행 단독 블라인드 판정과 `scale-index.csv` 조인 결과 라벨 불일치 `0/76`, 대상 `19/19` `무관/보류`. 반복 원인인 자기 부인·비커버리지 부정(`언급하지 않`, `전혀 관계가 없`, `무관`)을 `src/local_crawler/query_polarity.py`, `query_intent.py` 일반 규칙으로 보강(긍정 절 분리·이중부정 가드 포함).
+  - **D1·W3-3(`devdocs.py`·`query_language.py`):** 교차 언어 구제 문서(`decision_semantic_alignment`)의 빈 `_scope_windows()`에 `weak`/`unconfirmed_scope` 후보 폴백 추가(오프라인 무변경), `※` 각주 부착 미바인딩 표의 각주 분리 및 `exclude_terms` 각주 해제 차단, `_LIGHT_VERB_ENDINGS`에 `하더라도` 추가(조사 `나`는 보류).
+  - **D2·W3-1(`decision_rerank.py`·`_section_notes.py`·`scripts/_decision_inputs.py`·`query_intent.py`·`universal_research.py`):** Stage 3 `table_evidence` 전달, 표 구조 인식형 미리보기, 64 KiB 무절단 후미 드롭·`fallback_reasons` 명시, 키워드 없는 `※` 각주 보존/보류, 표 외부 숨김 HTML 블록(`hidden`/`display:none`/`aria-hidden`/`<template>` 등) `automatic_table_preview()` 마스킹, `preview_complete is False`일 때 `unrelated`/`off_sense_homonym` 하드 차단 대신 `weak`/`weak_unverified` 하향(`preview_complete=True` 하드 차단 유지).
+  - **W3-2(`extraction.py`·`jats.py`·`service.py`, E2 621 URL 실웹 수집 발견):** Anubis·브라우저 확인 봇 챌린지 우회 없이 `ExtractionError / challenge`로 거부, `text/xml`·`application/xml`의 `<rss>`/`<feed>`를 `defusedxml` 안전 헤더 검사로 `unsupported_document_format:{kind}_feed` 분기(오프라인 480개 원본 재파싱: `dblp.org`×2, `ncbi.nlm.nih.gov/books/`×3, `base-search.net`×1, `admission.yonsei.ac.kr/seoul/` meta-refresh 빈 셸×1 정탐 거부, RSS 10/10 분기, 남은 `JatsParseError` 0건, 실제 기사 오차단 0건).
+  - **신규 테스트:** `test_eval_korean_audit.py`/`grounding.py` 보강, `test_c_denial_promotion.py`, `test_cross_lingual_scope_fallback.py`, `test_decision_table_payload.py`, `test_wave3_hidden_and_truncated.py`, `test_wave3_note_and_inflections.py`, `test_live_crawl_edge_cases.py`, `test_korean_refutation_and_stance.py` 계약 갱신.
+- **검증(Linux Python 3.12.16 · Node v22.23.5, `/tmp/lrc-a-venv`):**
+  - `ruff check src tests scripts/_korean_*.py scripts/_decision_inputs.py scripts/eval_korean_*.py`: 통과.
+  - `node --check app.js` + Node 5파일: **58 passed, 0 failed**.
+  - `scripts/smoke_transports.py`(STDIO·HTTP 26도구) 및 `scripts/smoke_desktop.py`(26도구): 모두 통과.
+  - 관련 통합 `pytest` 스위트(아래 A 포함): 첫 실행 `1,923 passed, 8 skipped, 1 xfailed, 1 failed`(`test_korean_refutation_and_stance.py:1411` 단언 불일치 — `decision_claim_contradiction` 우선) → 단언 보완 후 `test_korean_refutation_and_stance.py` **`23 passed`** 및 Ruff 통과 확인(총 **`1,924 passed, 8 skipped, 1 xfailed, 0 failed`**).
+  - 오프라인 벤치마크 6종(`complete=True`, `errors=[]`, 불변식 5종 전부 `0`, `cap=500/3500` 동일): `quote-v1`(120/120, `hb4-1` 미보존을 `v2` 판정표가 `rev=8/7`로 정탐, `kr03` `sp=1`), `quote-v2`(252/252, `allow 72/72`, `hold 50/54`, `harmful_weak_exposure=0`), `control-v1`(60/60, `30/30`), `heldout-v2`(48/48, `24/24`), `contrast-v2`(38/38, `19/14`, `sp=0` → `미측정`), **`intent-scale` v2**: `relevant_doc_with_section` `348/508 → 352/508`, `unverified_only_rel` `120 → 118`, `irrelevant_doc_with_section` `63/292 → 59/292`, `irrelevant` 직접 근거 `19 → 15`(`relevant` `263` 무손실), `irr_archived` `78 → 74`.
+  - 실웹 대규모 수집(E2, 공개 URL만·`robots=True`·`OPENAI_API_KEY` 해제, 격리 스크래치): 저장소 기반 **621 URL / 310 호스트** 완주(`ok=419`, `robots_denied=72`, `http_error=47`, `parse_error=45`, `unsupported_type=16`, `network_other=10`, `pre_http_blocked=6`, `timeout=6`, 처리되지 않은 예외 `0`, `raw_sha256` 480/480, `content_sha256` 419/419, `archive.db integrity_check=ok`). 실웹 표 49페이지(`>900자` 38건) D2 모의 전송 감사(W3-4): 예외·64 KiB 초과·좌표/해시 불일치·무경고 100자 절단 모두 `0`.
+- **운영·자료:** 운영 보관함·`.env`·DB·터널 미접근. 모든 수집·벤치마크 증거는 대화 스크래치 `scratch/wave1~wave4_final/`에 보존했다.
+- **남은 일:** ① W3-4가 실웹에서 포착한 fenced HTML 표(10페이지, 중도 태그 절단 6페이지 — `s1-010`, `s4-006` `pricing` 등)의 표 전용 미리보기 편입, ② C 잔여 `15`건(4개념·동음이의 8, 짧은 한글 5, 교차 언어 표면 중복 2), ③ D1 잔여(`query_language.py` `이었나`/`였다는`·`_weak_source_terms`, `_COMPARISON_RE`/부정 역방향 침범, 조사 `나`는 `SCALE2-150` 회귀 확인 전 보류), ④ `devdocs.py` `sections` 출력 내 표 외부 숨김 HTML 마스킹 및 `evaluate_document_alignment` 연결, ⑤ `kmooc.kr` 강의계획서 표 추출 원인 정밀 확인, ⑥ 평가기 G-8① 단일 복문 절 교차 풀링(`xfail`)·`contrast-v2` 잔여 4건, ⑦ 실제 Decisions API 실호출·전체 pytest·Windows EXE/브라우저·원격 CI 미검증.
+
+## 2026-12-22 A · 공유 보관함 사용 중 안내 개선 (브랜치 `codex/archive-busy-guidance`, 기준 `e575e8a`)
+
+- **변경:** `archive.mjs` v2 점유 거절(`409 {"error":"in_use","automatic_takeover":false}`)에 `holder`가 빠져 모호하게 표시되던 문제를 클라이언트 측 보완으로 해결했다(`services/pc-lock-coordinator/` 서버 계약은 그대로 유지해 기존 서버와 호환).
+  - ① `src/local_crawler/desktop/ownership.py`: `claim()`이 `holder` 없는 `409 in_use`(`automatic_takeover` 미지정/거짓)를 받은 직후에만 기존 인증으로 읽기 전용 `GET /api/lock/status`를 3초 제한으로 1회 조회한다(`follow_redirects=False`, 16 KiB 상한, 중복 키/`NaN`/여분 필드·비정상 `generation`/`acquired_at` 거부). 허용된 `크롤러 PC-[0-9a-f]{4}` 형식만 표시하고 `acquired_at`은 노출하지 않으며, 이 PC와 이름이 같으면 중복·이전 기록 가능성을 구분해 안내한다. 조회 실패·시간 초과·확인 중 반납·비정상 응답은 일반 안내를 유지하며 상태 조회로 권한을 부여하거나 잠금을 풀지 않는다. `claim`/`status`의 HTTP `401`/`403`은 `OwnershipAuthenticationRejected`로 구별한다.
+  - ② `src/local_crawler/desktop/static/app.js`: `archive_error`와 오류 문구가 함께 있을 때 준비 중 문구·임시 파일 안내·진행률(`0 / 1`)을 숨기고, 상태 카드에 한국어 상태 라벨(`preparing`/`archive_error`/`archive_pending`)과 검증된 `이 PC 표시`를 추가했다.
+  - ③ `docs/WINDOWS_INSTALL.md`, `tests/test_archive_ownership.py`, `tests/test_archive_host.py`, `tests/desktop-archive.test.cjs`: 안내 절차 문서화와 모의 회귀 검사(정상 보유·동일 이름·비정상/누락 20케이스·시간 초과·확인 중 반납·인증 실패·두 기기 SQL/호스트 반납 후 재획득·로그 비노출·UI 배너/상태 카드)를 추가했다.
+- **검증(Linux Python 3.12.16 / Node v22.23.5, 임시 `/tmp/lrc-a-venv`, 합성 자료·네트워크 차단):** 변경 전 재현(`claim` 1회만 수행·기기명 누락)과 신규 검사 실패(`pytest 27 failed, 42 passed`, `desktop-archive.test.cjs 1 failed, 20 passed`)를 먼저 확인했다. 변경 후 관련 8개 pytest 파일 총 157건 통과(첫 실행 156건 통과·테스트 내 `.rotation` 디렉터리 읽기 1건 실패 → `is_file()` 필터 수정 후 `test_archive_host.py` 7건 통과), `node --check`와 Node 5파일 **58건 통과**, `ruff check src tests` 통과, `scripts/smoke_desktop.py` 통과(26도구·보안·종료·로그 마스킹).
+- **운영·자료:** 운영 보관함·계정·터널·`.env`·DB는 접근하거나 변경하지 않았다. 외부 푸시·병합·배포·서버 재시작은 수행하지 않았다.
+- **남은 일:** 실제 Windows 설치판·EXE·브라우저 체감, 원격 조정 서비스 실호출, 전체 pytest 및 Windows/Ubuntu CI는 미검증이다. `archive_error`에서 화면을 닫을 때 기존 fail-closed 절차(`host.py:491-496`)상 `archive_pending` 확인을 한 번 더 거친다. `status`의 `401`/`403`은 인증 거절로 승격하므로 GET만 차단하는 비표준 프록시가 있다면 복구 확인으로 이어질 수 있다. 다음 인계 범위는 B~D다.
 
 ## 2026-12-21 PR #20 후속 개발과 배포 준비
 

@@ -64,7 +64,7 @@ from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
 from .scholarly import ScholarlySearch, canonical_doi, normalize_identifier
-from .jats import extract_jats
+from .jats import detect_xml_feed_kind, extract_jats
 from .discovery import WebDiscovery
 from .filings import SecFilings
 from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
@@ -1931,6 +1931,13 @@ class CrawlerService:
                     page = parse_markdown_source(response.content, response.content_type, response.url)
                 elif (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
                         or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
+                    if not pmc_id:
+                        feed_kind = detect_xml_feed_kind(response.content)
+                        if feed_kind is not None:
+                            raise ValueError(
+                                f"unsupported_document_format:{feed_kind}_feed: "
+                                f"this XML is an {feed_kind.upper()} feed, not a JATS article."
+                            )
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = parser(response.content, response.url)
                     if not page.get("full_text"):

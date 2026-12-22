@@ -22,8 +22,15 @@ from lxml import html
 
 RUBRIC = Path(__file__).resolve().parents[1] / "docs/benchmarks/korean-evidence-audit-v1.tsv"
 RUBRIC_SHA = "597c12e0bd6c4d1eda95367f1eb24aabdfacbdda8dcf685446dd5ef998f636db"
+RUBRIC_V2 = Path(__file__).resolve().parents[1] / "docs/benchmarks/korean-evidence-audit-v2.tsv"
+RUBRIC_V2_SHA = "e831b34efc2815628e94ab73a6996ebdd72a7b884d5bb792c114221d072ec405"
+RUBRIC_SHAS = {
+    RUBRIC.name: RUBRIC_SHA,
+    RUBRIC_V2.name: RUBRIC_V2_SHA,
+}
 DIRECTIONS = {"S": "support_claim", "N": "neutral_check_or_info", "R": "refute_or_correct"}
-STANCES = {"S": "supports", "C": "contradicts", "I": "inconclusive", "?": None}
+STANCES = {"S": "supports", "C": "contradicts", "I": "inconclusive", "NA": "not_applicable", "?": None}
+_CLOSED_TIME_QUERY = re.compile(r"몇시|언제|시작시간|출발시각")
 Span = tuple[int, int]
 
 
@@ -35,18 +42,42 @@ def fingerprint(case: dict) -> str:
     return digest(json.dumps(case, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
-@lru_cache(maxsize=1)
-def rubric() -> dict:
-    text = RUBRIC.read_text(encoding="utf-8")
-    if digest(text) != RUBRIC_SHA:
+def resolve_rubric(spec: str | Path | None = None) -> tuple[Path, str]:
+    if spec is None or str(spec) == "v1":
+        return RUBRIC, "v1"
+    if str(spec) == "v2":
+        return RUBRIC_V2, "v2"
+    path = Path(spec).expanduser().resolve()
+    rubric_id = "v1" if path == RUBRIC.resolve() else "v2" if path == RUBRIC_V2.resolve() else path.name
+    return path, rubric_id
+
+
+@lru_cache(maxsize=8)
+def _load_rubric(resolved: str) -> tuple[dict[str, dict], str]:
+    path = Path(resolved)
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    sha = digest(text)
+    expected = RUBRIC_SHAS.get(path.name)
+    if expected is not None and sha != expected:
         raise ValueError("Supplementary Korean rubric changed")
-    return {r["case_sha256"]: r for r in csv.DictReader(text.splitlines(), delimiter="\t")}
+    return {r["case_sha256"]: r for r in csv.DictReader(text.splitlines(), delimiter="\t")}, sha
 
 
-def target(case: dict) -> dict:
+def rubric(path: str | Path | None = None) -> dict:
+    resolved, _ = resolve_rubric(path)
+    return _load_rubric(str(resolved.resolve()))[0]
+
+
+def rubric_info(path: str | Path | None = None) -> tuple[str, str]:
+    resolved, rubric_id = resolve_rubric(path)
+    _, sha = _load_rubric(str(resolved.resolve()))
+    return rubric_id, sha
+
+
+def target(case: dict, *, rubric_path: str | Path | None = None) -> dict:
     # Bind the review to the whole question, conditions, source and labels.
     # A changed synthetic input with the same ID cannot inherit the answer.
-    review = rubric().get(fingerprint(case), {})
+    review = rubric(rubric_path).get(fingerprint(case), {})
     role = review.get("delivery") or {
         "hold": "hold", "allow": "literal", "informational_negative": "info",
     }[case["expected"]]
@@ -54,18 +85,26 @@ def target(case: dict) -> dict:
     stance = STANCES.get(review.get("stance"))
     # A cancelled event defeats the premise of a start-time question. Its
     # actual start time remains unknown. A yes/no opening question differs.
-    closed_time = role == "info" and stance == "contradicts" and "몇시" in _fold(case["query"])
+    closed_time = (role == "info" and stance == "contradicts"
+                   and bool(_CLOSED_TIME_QUERY.search(_fold(case["query"]))))
+    premise_code = review.get("premise_stance") or ""
+    time_code = review.get("requested_time_stance") or ""
+    premise_stance = STANCES.get(premise_code) if premise_code else (stance if closed_time else None)
+    requested_time_stance = STANCES.get(time_code) if time_code else ("inconclusive" if closed_time else None)
     return {
         "reviewed": bool(review),
         "delivery": role,
         "direction": direction,
         "stance": stance,
-        "premise_stance": stance if closed_time else None,
-        "requested_time_stance": "inconclusive" if closed_time else None,
+        "premise_stance": premise_stance,
+        "requested_time_stance": requested_time_stance,
         "stance_deferred": review.get("stance") == "?",
         "correction_expected": role == "info" or role == "quote" and stance == "contradicts",
         "required": list(filter(None, review.get("required", "").split("|"))),
         "distractors": list(filter(None, review.get("distractors", "").split("|"))),
+        "hold_reason": review.get("hold_reason") or None,
+        "pair_group": review.get("pair_group") or None,
+        "mutation_axis": review.get("mutation_axis") or None,
     }
 
 
@@ -83,9 +122,33 @@ _RANGE_START = re.compile(r"(?:[~∼～–—-]|부터|[\d시분반명건]에서
 _RANGE_END = re.compile(r"(?:\\?[~∼～–—-]|부터|에서)(?:오[전후]|새벽|저녁|낮|밤)?(?:\d|" + _HOUR + ")")
 _QUALIFIED = re.compile(
     r"(?:정각)?(?:이상|이하|미만|초과|내외|가량|정도|전후|무렵|쯤|경(?:에|[.,]|$)|"
-    r"(?:이|가|은|는|도)?(?:아니|아닌|아님|아닙|아냐|아닐|오류|오기|잘못))"
+    r"(?:이|가|은|는|을|를|도)?(?:아니|아닌|아님|아닙|아냐|아닐|오류|오기|잘못|무효|취소|대신)|"
+    r"[\(（](?:잠정|추정|무효|취소|정정|변경전|오류|오기|예정)[\)）]|"
+    r"(?:을|를)[^.!?。\n]{0,20}(?:으로|로)(?:정정|수정|변경|바로잡))"
 )
-_APPROX = re.compile(r"(?:(?<![예계서절])약|대략|최[소대]|적어도|많아야|[<>≤≥≈])$")
+_APPROX = re.compile(r"(?:(?<![예계서절])약|대략|평균|추정|잠정|최[소대]|적어도|많아야|[<>≤≥≈])$")
+_NEG_PREFIXES = (
+    ("확정", "미"),
+    ("공개", "비"),
+    ("포함", "불"),
+    ("포함", "미"),
+    ("동의", "미"),
+    ("승인", "미"),
+    ("적격", "부"),
+    ("허용", "불"),
+    ("일치", "불"),
+)
+_NEG_TERM_CUE = re.compile(
+    r"아니|아닌|아님|아닙|아냐|아닐|없|않|불가|미정|미상|미확정|비공개|불포함|미포함|"
+    r"미동의|미승인|부적격|불허용|불일치|오류|오기|잘못|무효|취소|정정|대신|잠정|추정|변경전"
+)
+_NON_NUM_NEG = re.compile(
+    r"(?:[^\s이가은는을를에의도.,!?()]{0,2}(?:이|가|은|는|도)(?:아니|아닌|아님|아닙|아냐|아닐)|"
+    r"(?:아니|아닌|아님|아닙|아냐|아닐)|"
+    r"(?:이|가|은|는|을|를|도)?(?:오류|오기|잘못|무효|취소|대신)|"
+    r"[\(（](?:잠정|추정|무효|취소|정정|변경전|오류|오기|예정)[\)）]|"
+    r"(?:을|를)[^.!?。\n]{0,20}(?:으로|로)(?:정정|수정|변경|바로잡))"
+)
 
 
 def contains(term: str, text: str, *, exposure=False) -> bool:
@@ -96,6 +159,7 @@ def contains(term: str, text: str, *, exposure=False) -> bool:
     with_unit = re.fullmatch(r"[\d,.]+(?:[가-힣a-zA-Z]+|%)", word)
     clock = _CLOCK.search(word)
     number = clock or re.search(r"\d(?:[가-힣a-zA-Z%㎡]{0,4})$", word)
+    term_has_neg = bool(_NEG_TERM_CUE.search(word))
     for match in re.finditer(re.escape(word), source):
         # Anchor each lookaround to a bounded window, even on repeated digits.
         start, end = match.span()
@@ -105,6 +169,8 @@ def contains(term: str, text: str, *, exposure=False) -> bool:
         if word[-1].isdigit() and re.match(r"\d|[.,:/]\d|[～~∼–—-]\d", after):
             continue
         if word.startswith("가능") and before.endswith("불"):
+            continue
+        if not exposure and any(word.startswith(stem) and before.endswith(prefix) for stem, prefix in _NEG_PREFIXES):
             continue
         if with_unit and re.match(r"(?:입(?!니)|짜리|[a-zA-Z])", after):
             continue
@@ -116,13 +182,16 @@ def contains(term: str, text: str, *, exposure=False) -> bool:
             end = zero.end()
         if clock and _MORE_TIME.match(source, end):
             continue
-        if number and not exposure and (
-            _RANGE_START.search(source, max(0, start - 6), start)
-            or _RANGE_END.match(source, end)
-            or _APPROX.search(source, max(0, start - 4), start)
-            or _QUALIFIED.match(source, end)
-        ):
-            continue
+        if not exposure:
+            if number and (
+                _RANGE_START.search(source, max(0, start - 6), start)
+                or _RANGE_END.match(source, end)
+                or _APPROX.search(source, max(0, start - 4), start)
+                or _QUALIFIED.match(source, end)
+            ):
+                continue
+            if not number and not term_has_neg and _NON_NUM_NEG.match(source, end):
+                continue
         return True
     return False
 
@@ -186,7 +255,7 @@ _TITLE = re.compile(r"^#{1,6}[ \t]+(.+)$", re.M)
 _UNIT = re.compile(r"(?:단위|units?)\s*[:：]\s*([^\[\]()【】:\n]+)", re.I)
 _UNIT_NAMES = {"매": "장", "킬로그램": "kg", "밀리그램": "mg", "그램": "g", "제곱미터": "m2",
                "미터": "m", "킬로미터": "km", "퍼센트": "%", "h": "시간"}
-_MEASURE = (r"(?:천\s*원|만\s*원|묶음|상자|시간|개월|명|건|원|장|점|권|개|일|kg|mg|g|km|cm|mm|m2|m|%|"
+_MEASURE = (r"(?:천\s*원|만\s*원|묶음|상자|시간|개월|가구|그루|명|건|원|장|점|권|개|일|회|톤|편|kg|mg|g|km|cm|mm|m2|m|%|"
             + "|".join(_UNIT_NAMES) + ")")
 _PAREN_UNIT = re.compile(rf"\(({_MEASURE})\)")
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -615,6 +684,51 @@ def _row_match(table: Table, row: Row, body: str, visible: list[Span], terms: li
     return True
 
 
+_EXCEPTION_SENTENCE = re.compile(
+    r"\s*(?:※|†|‡|단[,，]|다만[,，\s]|예외[:：\s]|하지만[,，\s]|그러나[,，\s]|주의[:：\s]|유의[:：\s])"
+)
+_NOTE_MARK_START = re.compile(r"\s*(?:※|†|‡)")
+_BARE_YEAR = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})"
+    r"(?!\d|\s*년|\s*(?:원|명|권|건|매|장|회|개|점|상자|묶음|가구|그루|톤|편|kg|mg|g|km|cm|mm|m2|m|%))"
+)
+
+
+def _match_tables(parsed: list[Table], body: str, query_text: str) -> list[Table]:
+    # A named title on a different table is not a free source of keywords.
+    query = _fold(query_text)
+
+    def _titles(table: Table) -> list[str]:
+        out = []
+        for ref in (table.caption, table.heading):
+            if not ref:
+                continue
+            raw = _plain(body, ref).lstrip("# ").strip()
+            stripped = re.sub(r"\([^)]*\)$", "", raw).strip()
+            if stripped:
+                out.append(stripped)
+        return out
+
+    full_named = [t for t in parsed if any(_fold(title) in query for title in _titles(t))]
+    if full_named:
+        return full_named
+    scored = []
+    for t in parsed:
+        best = 0
+        for title in _titles(t):
+            tokens = title.split()
+            first2 = _fold(" ".join(tokens[:2]))
+            if first2 and first2 in query:
+                hit_count = sum(1 for tok in tokens if _fold(tok) and _fold(tok) in query)
+                best = max(best, hit_count)
+        if best:
+            scored.append((best, t))
+    if not scored:
+        return parsed
+    top = max(score for score, _ in scored)
+    return [t for score, t in scored if score == top]
+
+
 def grounded(case: dict, root, body: str, parsed: list[Table], visible: list[Span],
              terms: list[str], evidence=None) -> bool:
     """One complete source sentence or one complete row, never pooled snippets."""
@@ -625,16 +739,13 @@ def grounded(case: dict, root, body: str, parsed: list[Table], visible: list[Spa
             covers(t.area, _trim(body, visible[0])) for t in parsed
         )
     ):
-        terms = terms + re.findall(r"(?<!\d)\d{4}년", case["query"])
+        years = re.findall(r"(?<!\d)\d{4}년", case["query"])
+        bare_years = [f"{y}년" for y in _BARE_YEAR.findall(case["query"])]
+        terms = list(dict.fromkeys([*terms, *years, *bare_years]))
         if not parsed:
             raise ValueError("unsupported_table_layout")
         if len(parsed) > 1:
-            # A named title on a different table is not a free source of keywords.
-            query = _fold(case["query"])
-            named = [t for t in parsed if any(
-                _fold(" ".join(_plain(body, ref).lstrip("# ").split()[:2])) in query
-                for ref in (t.caption, t.heading) if ref)]
-            parsed = named or parsed
+            parsed = _match_tables(parsed, body, case["query"])
         return sum(_row_match(t, row, body, visible, terms, evidence, case["query"])
                    for t in parsed for row in t.data) == 1
     dom = _fold(root.text_content())
@@ -646,11 +757,22 @@ def grounded(case: dict, root, body: str, parsed: list[Table], visible: list[Spa
         sentence = body[a:b]
         if (not sentence.startswith(("#", "|", "<")) and _fold(sentence) in dom
                 and all(contains(word, sentence) for word in terms)):
-            if index + 1 < len(matches):
-                following = matches[index + 1]
-                if (re.match(r"\s*(?:단[,，]|다만[,，\s]|예외[:：])", following[0])
+            missing_exception = False
+            prev_end = b
+            for offset, following in enumerate(matches[index + 1:], start=1):
+                gap = body[prev_end:following.start()]
+                if "\n\n" in gap:
+                    if offset == 1 and _NOTE_MARK_START.match(following[0]) and "\n\n\n" not in gap:
+                        if not covers(visible[0], _trim(body, following.span())):
+                            missing_exception = True
+                    break
+                if (_EXCEPTION_SENTENCE.match(following[0])
                         and not covers(visible[0], _trim(body, following.span()))):
-                    continue
+                    missing_exception = True
+                    break
+                prev_end = following.end()
+            if missing_exception:
+                continue
             return True
     return False
 

@@ -63,7 +63,7 @@ def load_cases(suite="v1"):
     return groups
 
 
-def score(case, result, cap, *, suite="v1"):
+def score(case, result, cap, *, suite="v1", rubric_path=None):
     def require(condition, message):
         if not condition:
             raise ValueError(f"{case['id']} at {cap}: {message}")
@@ -108,7 +108,7 @@ def score(case, result, cap, *, suite="v1"):
     excerpts = [passage(row, 1200) for row in weak]
     details = dict(id=case["id"], expected=case["expected"], cap=cap, **source,
                    sections=len(texts), excerpts=len(excerpts), alignment=page["intent_alignment"]["reason"])
-    details = replay.attach(details, case, result, body, cap)
+    details = replay.attach(details, case, result, body, cap, rubric_path=rubric_path)
     if suite == "v2":
         handoff = result["intent_diagnostics"]["caller_handoff"]
         details.update(counts=handoff["evidence_counts"], next_action=handoff["next_if_needed"])
@@ -139,15 +139,21 @@ def summarize(rows):
                 explained_holds=sum(bool(r["withheld"] and r["hold_reason"]) for r in negatives))
 
 
-async def run(suite="v1", *, observed=None, timeout_seconds=90.0):
+async def run(suite="v1", *, observed=None, timeout_seconds=90.0, rubric=None, strict_observed_sha=False):
     suites = load_cases(suite)
+    rubric_path = None if rubric is None else rubric
     report = dict(fixture_sha256=SHA, evaluation="development_replay")
     if suite == "v2":
         report.update(fixture_sha256=V2_SHA, fixture_lf_sha256=V2_LF_SHA, evaluation="synthetic_replay")
     return await replay.run(
         report, suites, service_type=CrawlerService, quotes=suite,
-        scorer=lambda case, result, cap: score(case, result, cap, suite=suite),
+        scorer=lambda case, result, cap: (
+            score(case, result, cap, suite=suite)
+            if rubric_path is None or str(rubric_path) == "v1"
+            else score(case, result, cap, suite=suite, rubric_path=rubric_path)
+        ),
         summarize=summarize, observed=observed, timeout_seconds=timeout_seconds,
+        rubric=rubric_path, strict_observed_sha=strict_observed_sha,
     )
 
 
@@ -155,11 +161,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("v1", "v2"), default="v1",
                         help="v1 uses exact matches (default). v2 replays D-G ignoring whitespace.")
+    parser.add_argument("--rubric", help="Rubric selector ('v1', 'v2', or TSV path). Defaults to v1.")
+    parser.add_argument("--strict-observed-sha", action="store_true",
+                        help="Require case_sha256 on every --observed entry.")
     parser.add_argument("--observed", type=Path, help="Score saved id/cap/url/result rows offline.")
     parser.add_argument("--timeout-seconds", type=float, default=90.0)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    replay.cli(run(args.suite, observed=args.observed, timeout_seconds=args.timeout_seconds),
+    replay.cli(run(args.suite, observed=args.observed, timeout_seconds=args.timeout_seconds,
+                   rubric=args.rubric, strict_observed_sha=args.strict_observed_sha),
                args.output, offline=True)
 
 

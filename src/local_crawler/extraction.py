@@ -245,25 +245,41 @@ def _check_interstitial(root, url: str) -> None:
             "is blocked); no document was extracted. Try the govinfo.gov PDF listed in fulltext_urls "
             "or another network.")
     title = _SPACE.sub(" ", " ".join(root.xpath("//title/text()"))).strip().lower()
+    normalized_title = title.replace("\u2019", "'")
     visible = _text(root)[:20_000]
-    challenge = bool(root.xpath('//*[@id="challenge-form" or starts-with(@id,"cf-chl-")]'
-                               '|//script[contains(@src,"/cdn-cgi/challenge-platform/")]'))
-    challenge_title = any(term in title for term in ("just a moment", "checking your browser",
-                                                    "verify you are human", "security verification"))
+    body = _first(root.xpath("//body"))
+    visible_body = _SPACE.sub(" ", " ".join(_text_outside(body, {"script", "style", "noscript"}))).strip()
+    challenge = bool(root.xpath(
+        '//*[@id="challenge-form" or starts-with(@id,"cf-chl-")'
+        ' or @id="anubis_challenge" or @id="anubis_version"]'
+        '|//script[contains(@src,"/cdn-cgi/challenge-platform/")'
+        ' or contains(@src,"boq-recaptcha") or contains(@src,"RecaptchaChallengePageUi")]'
+        '|//head/base[contains(@href,"/recaptcha/challengepage")]'
+    ))
+    challenge_title = any(term in normalized_title for term in (
+        "just a moment", "checking your browser", "verify you are human",
+        "security verification", "making sure you're not a bot",
+    ))
     denied_title = title.strip(" .!…") in {"access denied", "attention required! | cloudflare"}
     if (challenge and challenge_title) or (denied_title and len(visible) < 2000):
         raise ExtractionError("Recognized bot challenge/access-denied page; no article was extracted.")
     has_password = bool(root.xpath('//input[translate(@type,"PASSWORD","password")="password"]'))
     login_title = any(term in title for term in ("sign in", "log in", "login", "로그인"))
     substantive = root.xpath("//article")
-    exact_check_title = title.strip(" .!…") in {
-        "just a moment", "checking your browser", "verify you are human", "security verification",
-    }
-    explicit_check_body = any(phrase in visible.lower() for phrase in (
+    stripped_title = normalized_title.strip(" .!…")
+    exact_check_title = bool(re.fullmatch(
+        r"(?:just a moment|checking your browser|verify you are human|security verification"
+        r"|making sure you're not a bot)"
+        r"(?:\s*[-–—|]\s*(?:recaptcha|hcaptcha|cloudflare|turnstile|anubis|ddos protection))?",
+        stripped_title,
+    ))
+    visible_body_lower = visible_body.lower().replace("\u2019", "'")
+    explicit_check_body = any(phrase in visible_body_lower for phrase in (
         "checking your browser", "verifying you are human", "verify you are human",
         "enable javascript and cookies", "enable cookies to continue",
+        "making sure you're not a bot", "ensure the security of your connection",
     ))
-    if (exact_check_title and explicit_check_body and len(visible) < 2000
+    if (exact_check_title and explicit_check_body and len(visible_body) < 2000
             and not any(len(_text(node)) >= 300 for node in substantive)):
         raise ExtractionError("Recognized browser/human verification page; no article was extracted.")
     if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive) and sum(
@@ -274,12 +290,6 @@ def _check_interstitial(root, url: str) -> None:
     # A few institutional endpoints return HTTP 200 with only an alert and
     # history.back/location assignment. Recognize this narrow executable shape;
     # prose/code examples and script strings are not navigation instructions.
-    body = _first(root.xpath("//body"))
-    visible_body = ""
-    for text in _text_outside(body, {"script", "style", "noscript"}):
-        visible_body = (visible_body + " " + text).strip()
-        if len(visible_body) >= 100:
-            break
     alert_navigation = re.compile(
         r'''^\s*(?:<!--\s*)?(?:window\.)?alert\s*\(\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'''
         r'''\s*\)\s*;?\s*(?:(?:window\.)?history\.(?:back|go)\s*\('''

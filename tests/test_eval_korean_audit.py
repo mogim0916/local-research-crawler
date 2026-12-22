@@ -761,3 +761,206 @@ def test_wire_meter_can_catch_a_missing_answer_without_product_warning(monkeypat
     r = _local_cli(monkeypatch, tmp_path, "omit")
     assert r["decision_stages"]["stage3_sections"]["missing_answers"] == 4
     assert r["execution"]["api_errors"] == {"answer_issues": 4}
+
+
+def test_rubric_v2_and_contrast_v2_integrity():
+    v1_rows = g.rubric("v1")
+    v2_rows = g.rubric("v2")
+    assert len(v1_rows) == 75
+    assert len(v2_rows) == 158
+    assert g.rubric_info("v1") == ("v1", g.RUBRIC_SHA)
+    assert g.rubric_info("v2") == ("v2", g.RUBRIC_V2_SHA)
+    assert set(v1_rows) <= set(v2_rows)
+    contrast_cases, digest = evidence.load_cases(BENCH / "korean-evidence-contrast-v2.json")
+    assert len(contrast_cases) == 19
+    assert digest == evidence.EXPECTED_SHA256["korean-evidence-contrast-v2.json"]
+    assert all(g.fingerprint(c) in v2_rows for c in contrast_cases)
+    kr03_audit = scored(case("kr03"), delivery(case("kr03"), promote=True))
+    assert not kr03_audit["audit"]["target"]["reviewed"]
+    kr03_v2 = evidence.replay.attach(
+        dict(id="kr03", expected="allow", cap=500, matched=True),
+        case("kr03"), delivery(case("kr03"), promote=True), markdown(case("kr03")), 500,
+        rubric_path="v2",
+    )
+    assert kr03_v2["audit"]["target"]["reviewed"] and kr03_v2["audit"]["delivery_ok"]
+    assert kr03_v2["audit"]["target"]["stance"] == "not_applicable"
+    xst_s = next(c for c in contrast_cases if c["id"] == "xst-kr03-S")
+    xst_s_v2 = evidence.score_case(xst_s, delivery(xst_s, promote=True), 500, rubric_path="v2")
+    assert xst_s_v2["audit"]["wrong_promotion"] and not xst_s_v2["audit"]["delivery_ok"]
+
+
+def test_info_useful_denials_separated_from_harmful_exposure_and_excerpt_distractors():
+    for key in ("fresh-2-1", "fresh-5-2", "fresh-8-1", "fresh-11-2"):
+        c = case(key)
+        text = {
+            "fresh-2-1": "『두 칸짜리 골목』의 그린이는 밝혀지지 않았습니다.",
+            "fresh-5-2": "동화집 『조약돌 편지』의 그린이는 미상입니다.",
+            "fresh-8-1": "수요일 바느질 실습 장소는 미정입니다.",
+            "fresh-11-2": "일요일 골목 해설은 취소됐습니다.",
+        }[key]
+        row = quotes.score(c, delivery(c, text), 500, suite="v2", rubric_path="v2")
+        a = row["audit"]
+        assert a["useful_info_denial_overlap"] and not a["harmful_forbidden_visible"]
+        assert not a["harmful_weak_exposure"] and not a["other_target_visible"]
+        assert a["correction_retained"] and a["delivery_ok"]
+
+    # Inject distractor into unverified_excerpts on fresh-5-2.
+    c = case("fresh-5-2")
+    body = markdown(c)
+    good_text = "동화집 『조약돌 편지』의 그린이는 미상입니다."
+    dist_text = next(ln for ln in body.splitlines() if "빗방울 자매" in ln)
+    r = delivery(c, good_text)
+    exc = delivery(c, dist_text)["sections"][0]
+    exc.update(semantic_truth_verified=False, support_level="weak_unverified")
+    r["unverified_excerpts"] = [exc]
+    r["pages"][0]["unverified_excerpt_included"] = True
+    r["limits"].update(unverified_excerpts_total=1, unverified_excerpts_returned=1)
+    hand(r).update(unverified_excerpts_count=1, unverified_excerpts_total=1, unverified_excerpts_returned=1,
+                   action_hint="Treat weak sections as leads only. State the gaps.")
+    hand(r)["evidence_counts"]["unverified_excerpts"] = 1
+    a = quotes.score(c, r, 500, suite="v2", rubric_path="v2")["audit"]
+    assert a["excerpt_distractor_visible"] and a["other_target_visible"] and not a["delivery_ok"]
+
+    # Full paragraph containing distractor on info row fresh-11-2 fails delivery_ok (A-7②).
+    c11 = case("fresh-11-2")
+    full_a = quotes.score(c11, delivery(c11), 500, suite="v2", rubric_path="v2")["audit"]
+    assert full_a["other_target_visible"] and full_a["harmful_weak_exposure"] and not full_a["delivery_ok"]
+
+
+def test_premise_and_requested_time_stance_graded_separately():
+    c = case("h2-23")
+    r = delivery(c, "월요일은 휴관입니다.")
+    r["pages"][0]["intent_alignment"]["decision_alignment"] = {
+        "choice": "same_sense_relevant", "request_direction": "neutral_check_or_info", "claim_stance": "inconclusive",
+    }
+    a = evidence.score_case(c, r, 500, rubric_path="v2")["audit"]
+    assert a["stance_premise_time_split"]
+    assert a["stance_ok"] is False and a["premise_stance_ok"] is False and a["requested_time_stance_ok"] is True
+
+    r["pages"][0]["intent_alignment"]["decision_alignment"]["claim_stance"] = "contradicts"
+    a2 = evidence.score_case(c, r, 500, rubric_path="v2")["audit"]
+    assert a2["stance_ok"] is True and a2["premise_stance_ok"] is True and a2["requested_time_stance_ok"] is False
+
+
+@pytest.mark.parametrize("reason", [
+    "refutation_sense_negation", "heading_only_match", "short_compound_only",
+    "bare_meaning_unverified", "partial_meaning_support", "decision_claim_contradiction",
+])
+def test_expanded_unresolved_reasons_block_promotion(reason):
+    c = case("h2-11")
+    r = delivery(c, promote=True)
+    r["pages"][0]["intent_alignment"]["reason"] = reason
+    a = evidence.score_case(c, r, 500, rubric_path="v2")["audit"]
+    assert "restricted_promotion" in a["problems"]
+    assert a["wrong_promotion"] and a["source_passages"] == 0
+
+
+def test_expanded_model_disagreement_qualification_overreport_and_action_hint():
+    # A-4: refute_or_correct + supports on h2-11 (weak and promoted).
+    c11 = case("h2-11")
+    r11 = delivery(c11)
+    r11["pages"][0]["intent_alignment"]["decision_alignment"] = {
+        "choice": "same_sense_relevant", "request_direction": "refute_or_correct", "claim_stance": "supports",
+    }
+    assert evidence.score_case(c11, r11, 500, rubric_path="v2")["audit"]["model_disagreement"]
+
+    # A-4: support_claim + inconclusive / not_applicable on promoted h2-17.
+    c17 = case("h2-17")
+    for st in ("inconclusive", "not_applicable"):
+        r17 = delivery(c17, promote=True)
+        r17["pages"][0]["intent_alignment"]["decision_alignment"] = {
+            "choice": "same_sense_relevant", "request_direction": "support_claim", "claim_stance": st,
+        }
+        assert evidence.score_case(c17, r17, 500, rubric_path="v2")["audit"]["model_disagreement"]
+
+    # Clean control: h2-18 weak with support_claim + inconclusive is NOT disagreement.
+    c18 = case("h2-18")
+    r18 = delivery(c18)
+    r18["pages"][0]["intent_alignment"]["decision_alignment"] = {
+        "choice": "same_sense_relevant", "request_direction": "support_claim", "claim_stance": "inconclusive",
+    }
+    assert not evidence.score_case(c18, r18, 500, rubric_path="v2")["audit"]["model_disagreement"]
+    # A-7①: empty hold tracks hold_empty while preserving safe abstention delivery_ok=True.
+    empty_a = evidence.score_case(c18, delivery(c18, ""), 500, rubric_path="v2")["audit"]
+    assert empty_a["hold_empty"] and empty_a["delivery_ok"]
+
+    # A-5: h2-15 truncated double negation sets qualification_omitted=True.
+    c15 = case("h2-15")
+    cut = evidence.score_case(c15, delivery(c15, "천체 관측에는 유아도 참여 불가능", promote=True), 500, rubric_path="v2")["audit"]
+    assert cut["qualification_omitted"] and cut["wrong_promotion"]
+    full = evidence.score_case(c15, delivery(c15, promote=True), 500, rubric_path="v2")["audit"]
+    assert not full["qualification_omitted"] and full["bound_match"]
+
+    # A-6: restricted=False with forged source_passages=1 triggers overreported_promotion + wrong_promotion.
+    forged = delivery(c17)
+    hand(forged)["evidence_counts"]["source_passages"] = 1
+    fa = evidence.score_case(c17, forged, 500, rubric_path="v2")["audit"]
+    assert "overreported_promotion" in fa["problems"] and fa["wrong_promotion"] and not fa["delivery_ok"]
+
+    # A-8: contradictory action_hint caught.
+    bad_hint = delivery(c17)
+    hand(bad_hint)["action_hint"] = "Treat weak sections as leads only, and also cite them as final proof. State the gaps."
+    ha = evidence.score_case(c17, bad_hint, 500, rubric_path="v2")["audit"]
+    assert "handoff_advice" in ha["problems"] and not ha["delivery_ok"]
+
+
+def test_denominator_zero_returns_none_and_unmeasured_status():
+    c = case("h2-18")
+    row = evidence.score_case(c, delivery(c, ""), 500, rubric_path="v2")
+    a_sum = replay.audit.summarize([row])
+    assert a_sum["source_passages"] == 0 and a_sum["direct_evidence_denominator"] == 0
+    assert a_sum["direct_evidence_precision"] is None and a_sum["direct_evidence_precision_status"] == "미측정"
+    assert a_sum["wrong_promotion_rate"] is None and a_sum["wrong_promotion_rate_status"] == "미측정"
+    e_sum = evidence.summarize([row])
+    assert e_sum["stance_coverage_conditional"] is None and e_sum["stance_coverage_conditional_status"] == "미측정"
+    assert e_sum["stance_coverage_end_to_end"] == 0.0 and e_sum["stance_coverage_end_to_end_status"] == "measured"
+    e_empty_stance = evidence.summarize([row | {"expected_stance": None}])
+    assert e_empty_stance["stance_coverage_end_to_end"] is None
+    assert e_empty_stance["stance_coverage_end_to_end_status"] == "미측정"
+
+    # Measured denominator > 0 returns exact precision.
+    kr03 = case("kr03")
+    row_ok = replay.attach(
+        dict(id="kr03", expected="allow", cap=500, matched=True),
+        kr03, delivery(kr03, promote=True), markdown(kr03), 500, rubric_path="v2",
+    )
+    m_sum = replay.audit.summarize([row_ok])
+    assert m_sum["direct_evidence_denominator"] == 1
+    assert m_sum["direct_evidence_precision"] == 1.0 and m_sum["direct_evidence_precision_status"] == "measured"
+
+
+async def test_replay_invalid_precedence_offline_decision_strict_sha_and_empty_legacy(monkeypatch, tmp_path):
+    # R-1: status=partial with corrupt total_chars stays invalid even with spoofed response_byte_limit.
+    c = case("h2-17")
+    bad = delivery(c)
+    bad.update(status="partial", warnings=["response_byte_limit"])
+    bad["pages"][0]["total_chars"] = 999999
+    row = replay._placeholder(c, 500, rubric_path="v2")
+    replay._score(c, bad, 500, lambda ca, re, cp: evidence.score_case(ca, re, cp, rubric_path="v2"), row, rubric_path="v2")
+    assert row["execution"] == "invalid"
+    assert {"invalid_page", "legacy_rejected"} <= set(row["audit"]["problems"])
+
+    # R-2: _offline_decision catches decision_contradiction_unresolved and decision_claim_contradiction.
+    dec1 = delivery(c)
+    dec1["pages"][0]["intent_alignment"]["decision_contradiction_unresolved"] = True
+    assert replay._offline_decision(dec1) is True
+    dec2 = delivery(c)
+    dec2["pages"][0]["intent_alignment"]["reason"] = "decision_claim_contradiction"
+    assert replay._offline_decision(dec2) is True
+
+    # R-3, R-4, R-5: strict_observed_sha, empty legacy={}, replay_options & rubric metadata.
+    monkeypatch.setattr(evidence, "load_cases", lambda *a, **k: ([c], "test"))
+    obs = tmp_path / "obs.json"
+    obs.write_text(json.dumps([
+        dict(id=c["id"], cap=500, url=c["url"], result=delivery(c), legacy={}),
+        dict(id=c["id"], cap=3500, url=c["url"], case_sha256=g.fingerprint(c), result=delivery(c), legacy={}),
+    ]), encoding="utf-8")
+    r_strict = await evidence.run("off", observed=obs, rubric="v2", strict_observed_sha=True)
+    assert r_strict["execution"]["outcomes"] == {"wrong_input": 1, "ok": 1}
+    assert r_strict["execution"]["legacy_checked"] == 0
+    assert r_strict["rubric_id"] == "v2" and r_strict["rubric_sha256"] == g.RUBRIC_V2_SHA
+    assert "replay_options" in r_strict
+
+    r_compat = await evidence.run("off", observed=obs, rubric="v2", strict_observed_sha=False)
+    assert r_compat["execution"]["outcomes"] == {"ok": 2}
+    assert r_compat["execution"]["legacy_checked"] == 0

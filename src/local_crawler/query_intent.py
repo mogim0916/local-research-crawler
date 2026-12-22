@@ -130,8 +130,17 @@ _DOCUMENT_NON_COVERAGE = re.compile(
     r"(?:this[ \t]+(?:article|document|guide|page|report|paper)[ \t]+"
     r"(?:does[ \t]+not|doesn['’]t|will[ \t]+not)[ \t]+"
     r"(?:cover|discuss|explain|address|include|describe|teach)\b[ \t]+(?P<en>[^\n.!?。]{1,160})|"
-    r"(?:이|본|해당)[ \t]*(?:글|문서|자료|안내|보고서|페이지)(?:에서는|은|는)[ \t]+"
-    r"(?P<ko>[^\n.!?。]{1,160}?)[ \t]+(?:다루지|설명하지|논하지|포함하지|제공하지)[ \t]+않)"
+    r"(?:이|본|해당)(?:(?:[ \t]+[가-힣a-z0-9_]{1,20}){1,2}[ \t]+|[ \t]*)"
+    r"(?:안내서?|글|문서|자료|설명|장|절|수업|페이지|보고서|기사|리뷰|가이드|포스트|블로그|칼럼|강의|영상|콘텐츠|해설)"
+    r"(?:에서는|은|는)[ \t]+(?P<ko>[^\n.!?。]{1,160}?)"
+    r"(?:[ \t]+(?:(?:전혀|일절|별로|그다지|따로|별도로|결코|아예)[ \t]+){0,2}"
+    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지|언급하지)[ \t]+않"
+    r"(?!(?:(?:는|았|었)?다고[ \t]+(?:볼|할|말할|단정할|보기|말하기)[ \t]*(?:수는?[ \t]*없|어렵|힘들)|"
+    r"(?:는|았|었)?다는[ \t]+(?:말|주장|지적|해석|판단)(?:은|는|이|가)[ \t]*(?:사실이[ \t]*아[니닙]|틀[리렸]|맞지[ \t]*않|어렵)|"
+    r"는[ \t]+(?:것|건|거)(?:은|는|이|가)?[ \t]*아[니닙]))|"
+    r"(?:과|와)(?:는|도)?[ \t]+(?:(?:전혀|아무런?|별|크게|직접적인?)[ \t]+){0,2}"
+    r"(?:(?:관계(?:가|는|도)?|관련(?:이|은|도)?)[ \t]*없(?:습니다|어요|아요|다|으며|으나|고|음)|"
+    r"무관(?:합니다|해요|하다|하며|하고|함))(?=$|[\s.,;!?。])))"
 )
 
 
@@ -1970,9 +1979,247 @@ def _mask_ranges(markdown, ranges):
     return "".join(parts)
 
 
+_HIDDEN_HTML_FAST_RE = re.compile(
+    r"<(?:template|noscript)\b|hidden\b|display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)"
+    r"|opacity\s*:\s*0(?:\.0+)?\s*(?:[;!'\">\s]|$)|content-visibility\s*:\s*hidden|\binert\b",
+    re.I,
+)
+_EXTRA_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:visibility\s*:\s*collapse|content-visibility\s*:\s*hidden"
+    r"|opacity\s*:\s*0(?:\.0+)?\s*(?:[;!]|$))\b",
+    re.I,
+)
+_ENDS_PARAGRAPH = frozenset((
+    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section",
+    "table", "ul"))
+_LITERAL_HTML_TAGS = frozenset(("code", "pre", "math", "textarea", "script", "style"))
+
+
+def _is_hidden_html_tag(tag, attrs):
+    if tag in {"template", "noscript"}:
+        return True
+    if not attrs:
+        return False
+    attr_map = {}
+    for name, value in attrs:
+        key = name.lower()
+        if key not in attr_map:
+            attr_map[key] = value or ""
+    if "hidden" in attr_map or "inert" in attr_map:
+        return True
+    if attr_map.get("aria-hidden", "").strip().lower() == "true":
+        return True
+    style = attr_map.get("style", "")
+    return bool(style and (_HIDDEN_STYLE.search(style) or _EXTRA_HIDDEN_STYLE.search(style)))
+
+
+def _blank_code_examples_for_scan(scan):
+    """Blank Markdown fenced/indented code blocks and inline backticks in a same-length scanner copy."""
+    lines = scan.splitlines(keepends=True)
+    if lines:
+        parser = _literal_parser()
+        blocks = []
+        parser.block.parse(scan, parser, {}, blocks)
+        blanked = False
+        for token in blocks:
+            if token.type in {"fence", "code_block"} and token.map:
+                left, right = token.map
+                for idx in range(max(0, left), min(len(lines), right)):
+                    lines[idx] = re.sub(r"[^\n]", " ", lines[idx])
+                    blanked = True
+        if blanked:
+            scan = "".join(lines)
+    # A Markdown escape shows the character itself: "\\<template>" is text about a tag, not a tag.
+    if "\\<" in scan:
+        scan = re.sub(r"(?<!\\)((?:\\\\)*)\\<", r"\1  ", scan)
+    if "`" not in scan:
+        return scan
+    n = len(scan)
+    para = [0] * n
+    p_idx = 0
+    pos = 0
+    while pos < n:
+        nl = scan.find("\n", pos)
+        end = n if nl == -1 else nl + 1
+        if not scan[pos:end].strip():
+            p_idx += 1
+        for k in range(pos, end):
+            para[k] = p_idx
+        pos = end
+    no_more_quote = {"'": n, '"': n}
+    runs = {}
+    i = 0
+    while i < n:
+        ch = scan[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "<" and i + 1 < n and ((scan[i + 1].isascii() and scan[i + 1].isalpha()) or scan[i + 1] == "/"):
+            j = i + 1
+            if scan[j] == "/":
+                j += 1
+            name_start = j
+            while j < n and scan[j].isascii() and (scan[j].isalnum() or scan[j] == "-"):
+                j += 1
+            if j > name_start and (j == n or scan[j] in " \t\n>/"):
+                gt = -1
+                last_non_ws = ""
+                cur_para = para[i]
+                k = j
+                while k < n and para[k] == cur_para:
+                    sc = scan[k]
+                    if sc in ('"', "'") and last_non_ws == "=":
+                        if k + 1 >= no_more_quote[sc]:
+                            break
+                        close_q = scan.find(sc, k + 1)
+                        if close_q == -1:
+                            no_more_quote[sc] = min(no_more_quote[sc], k + 1)
+                            break
+                        if para[close_q] != cur_para:
+                            break
+                        last_non_ws = sc
+                        k = close_q + 1
+                        continue
+                    if sc == ">":
+                        gt = k
+                        break
+                    if sc == "<":
+                        break
+                    if not sc.isspace():
+                        last_non_ws = sc
+                    k += 1
+                if gt != -1:
+                    i = gt + 1
+                    continue
+        if ch == "`":
+            r_end = i
+            while r_end < n and scan[r_end] == "`":
+                r_end += 1
+            runs.setdefault(r_end - i, []).append((i, para[i]))
+            i = r_end
+            continue
+        i += 1
+    out = list(scan)
+    for r_len, group in runs.items():
+        c = 0
+        while c + 1 < len(group):
+            start_pos, start_para = group[c]
+            end_pos, end_para = group[c + 1]
+            if start_para == end_para:
+                if out[start_pos] == "`":
+                    for k in range(start_pos, end_pos + r_len):
+                        if out[k] != "\n":
+                            out[k] = " "
+                c += 2
+            else:
+                c += 1
+    return "".join(out)
+
+
+def _hidden_html_ranges(markdown):
+    """Locate outer-table statically hidden HTML blocks while preserving literal code examples."""
+    if "<" not in markdown or not _HIDDEN_HTML_FAST_RE.search(markdown):
+        return ()
+    if len(markdown) > 2 * 1024 * 1024:
+        return ((0, len(markdown)),)
+    from html.parser import HTMLParser
+
+    # Replace CR with space so HTMLParser.getpos() aligns 1:1 with LF offsets;
+    # _mask_ranges still masks the original markdown and keeps all \r/\n intact.
+    scan = _blank_code_examples_for_scan(markdown.replace("\r\n", " \n").replace("\r", " "))
+    offsets = [0, *(m.end() for m in re.finditer(r"\n", scan))]
+
+    class _HiddenMarkup(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.ranges = []
+            self.hidden_stack = []
+            self.hidden_start = 0
+            self.literal_stack = []
+
+        def _offset(self):
+            line, column = self.getpos()
+            return offsets[line - 1] + column
+
+        def _close_paragraph(self, tag, start):
+            """An open <p> ends where the next block starts, even without </p>."""
+            if self.hidden_stack and self.hidden_stack[0] == "p" and tag in _ENDS_PARAGRAPH:
+                self.ranges.append((self.hidden_start, start))
+                self.hidden_stack.clear()
+
+        def handle_starttag(self, tag, attrs):
+            tag = tag.lower()
+            start = self._offset()
+            self._close_paragraph(tag, start)
+            raw_tag = self.get_starttag_text() or ""
+            if self.hidden_stack:
+                if tag not in _HTML_VOID:
+                    self.hidden_stack.append(tag)
+                return
+            if self.literal_stack:
+                if tag not in _HTML_VOID:
+                    self.literal_stack.append(tag)
+                return
+            if _is_hidden_html_tag(tag, attrs):
+                if tag in _HTML_VOID:
+                    self.ranges.append((start, start + len(raw_tag)))
+                else:
+                    self.hidden_stack.append(tag)
+                    self.hidden_start = start
+                return
+            if tag in _LITERAL_HTML_TAGS and tag not in _HTML_VOID:
+                self.literal_stack.append(tag)
+
+        def handle_startendtag(self, tag, attrs):
+            tag = tag.lower()
+            self._close_paragraph(tag, self._offset())
+            if self.hidden_stack or self.literal_stack:
+                return
+            if _is_hidden_html_tag(tag, attrs):
+                start = self._offset()
+                raw_tag = self.get_starttag_text() or ""
+                if tag in _HTML_VOID:
+                    self.ranges.append((start, start + len(raw_tag)))
+                else:
+                    # HTML5 non-void tags do not self-close on '/>'.
+                    self.hidden_stack.append(tag)
+                    self.hidden_start = start
+
+        def handle_endtag(self, tag):
+            tag = tag.lower()
+            if self.hidden_stack:
+                if tag in self.hidden_stack:
+                    while self.hidden_stack.pop() != tag:
+                        pass
+                    if not self.hidden_stack:
+                        start = self._offset()
+                        gt = scan.find(">", start)
+                        end = len(scan) if gt == -1 else gt + 1
+                        self.ranges.append((self.hidden_start, end))
+                return
+            if self.literal_stack and tag in self.literal_stack:
+                while self.literal_stack.pop() != tag:
+                    pass
+
+    parser = _HiddenMarkup()
+    parser.feed(scan)
+    parser.close()
+    if parser.hidden_stack:
+        end = len(scan)
+        if parser.hidden_stack[0] == "p" and (blank := re.compile(r"\n[ \t]*\n").search(scan, parser.hidden_start)):
+            end = blank.start()   # never closed: the next Markdown paragraph is a new <p>
+        parser.ranges.append((parser.hidden_start, end))
+    return tuple(parser.ranges)
+
+
 def automatic_table_preview(markdown):
-    """A same-length preview index with known restricted table ranges masked."""
-    return _mask_ranges(markdown, _restricted_table_ranges(markdown, _parsed_tables(markdown)))
+    """A same-length preview index with known restricted table and hidden HTML ranges masked."""
+    if "<" not in markdown:
+        return markdown
+    ranges = list(_restricted_table_ranges(markdown, _parsed_tables(markdown)))
+    ranges.extend(_hidden_html_ranges(markdown))
+    return _mask_ranges(markdown, sorted(ranges))
 
 
 def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omission_reason=None):

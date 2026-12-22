@@ -487,7 +487,8 @@ async def test_bot_challenge_page_is_never_read_and_ends_that_host(crawler):
     result = await crawler.read_paper("PMC12345")
     assert result["status"] == "unavailable"
     reasons = [a.get("reason") for a in result["attempts"]]
-    assert "bot_challenge_page" in reasons and "host_blocked_earlier" in reasons
+    # The extractor may already refuse the page; both labels stop at the challenge and end the host.
+    assert {"bot_challenge_page", "blocked"} & set(reasons) and "host_blocked_earlier" in reasons
     assert other not in crawler.fetcher.urls
 
 
