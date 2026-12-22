@@ -298,8 +298,16 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 26, "Expected twenty-six MCP tools")
+        require(len(names) == 27, "Expected twenty-seven MCP tools")
         for tool in listed["tools"]:
+            if tool["name"] == "scrape_url":
+                require({"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"}
+                        <= set(tool["inputSchema"]["properties"]),
+                        "STDIO scrape_url render options missing")
+            if tool["name"] == "capture_page":
+                require({"url", "full_page", "mobile"}
+                        <= set(tool["inputSchema"]["properties"]),
+                        "STDIO capture_page arguments missing")
             if tool["name"] == "research_web":
                 require({"query", "urls", "root_url", "site", "domains", "sources", "max_pages",
                          "save_to_archive"} <= set(tool["inputSchema"]["properties"]),
@@ -463,9 +471,14 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
             sources = await rest.post("/api/sources", headers=headers, json={"limit": 2})
             require(bool(sources.json()["sources"]), "REST source catalogue missing")
             for endpoint in ("/api/docs/map", "/api/docs/query", "/api/citations/export", "/api/citations/explore",
-                             "/api/web/research"):
+                             "/api/web/research", "/api/capture-page"):
                 require((await rest.post(endpoint, json={})).status_code == 401,
                         "New REST endpoint authentication was bypassed")
+            require((await rest.post("/api/capture-page", headers=headers | {"Origin": "https://untrusted.example"},
+                                     json={"url": FIXTURE_URL})).status_code == 403,
+                    "Capture REST accepted browser origin")
+            cap_denied = await rest.post("/api/capture-page", headers=headers, json={"url": FIXTURE_URL})
+            require(cap_denied.status_code == 400, "Disabled browser capture_page was accepted")
             mapped = await rest.post("/api/docs/map", headers=headers, json={})
             require(bool(mapped.json()["sites"]), "REST documentation registry missing")
             docs = await rest.post("/api/docs/query", headers=headers, json=DOCS_QUERY)

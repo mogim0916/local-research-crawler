@@ -248,19 +248,23 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## JavaScript 페이지 렌더링 (선택, 기본 꺼짐)
 
-본문이 JavaScript 실행 뒤에만 나타나는 페이지(빈 `<div id="root">` 앱 등)는 정적 수집에서 거의 비어 보입니다. 이때 헤드리스 Chromium으로 한 번 렌더링해 같은 HTML 추출·품질 표시·보관 경로에 넘길 수 있습니다. **운영자가 켜지 않으면 동작하지 않습니다.**
+본문이 JavaScript 실행 뒤에만 나타나는 페이지(빈 `<div id="root">` 앱 등)는 정적 수집에서 거의 비어 보입니다. 이때 헤드리스 Chromium으로 한 번 렌더링해 평탄화(`flatten_rendered_html`)한 뒤 같은 HTML 추출·품질 표시·보관 경로에 넘길 수 있습니다. **운영자가 켜지 않으면 동작하지 않습니다.**
 
 ```text
 windows\setup.ps1 -Browser            # playwright 설치 + python -m playwright install chromium
-CRAWLER_BROWSER=on                    # .env: 켜기 (기본 off)
+CRAWLER_BROWSER=off                   # .env: off (기본), auto (설치 시 사용, 없으면 off), on (필수)
 CRAWLER_BROWSER_EXECUTABLE=           # 선택: 직접 설치한 Chrome/Chromium 실행 파일 경로
-python -m local_crawler scrape https://example.org/app --mode dynamic
+CRAWLER_BROWSER_CONCURRENCY=3         # 선택: 동시 렌더링 상한 (1-6, 기본 3)
+python -m local_crawler scrape https://example.org/app --mode dynamic --wait-for-selector ".content"
+python -m local_crawler capture-page https://example.org/app --output page.png --full-page
 ```
 
-- `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 정적 추출이 500자 미만이고 JS 앱 표지(noscript의 “JavaScript를 켜라”, 빈 앱 루트, 스크립트만 있는 본문)가 있을 때만 **한 번** 다시 시도합니다. 꺼져 있으면 `auto`는 경고만 붙입니다. 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달 여부(`render`)와 “JS 렌더링 결과” 경고가 붙습니다. 렌더링해도 본문이 늘지 않으면 정적 결과를 유지하고 `rendering: "static"`으로 표시합니다.
-- robots.txt와 공개 주소 규칙은 정적 수집과 같습니다. 페이지 URL과 모든 최상위 이동(리다이렉트 포함)을 robots로 확인하고, 페이지가 보내는 **모든 요청**을 가로채 http/https이며 모든 주소가 공개 IP인 것만 허용합니다. 이미지·미디어·글꼴·iframe·팝업·WebSocket·다운로드는 막고, 요청 150개·응답 5 MiB(합계 25 MiB)·약 28초를 넘기면 중단하거나 일부만 읽었다고 표시합니다. 매 렌더링은 쿠키·저장소가 없는 새 컨텍스트이며 서비스 워커·권한·대화상자는 거부합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다(클라이언트 힌트에는 Chromium 버전이 보일 수 있음).
-- 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. HTTP 403·429나 robots 거부 뒤에 브라우저로 다시 시도하지 않습니다. 대량 수집(`crawl_docs`)에서는 브라우저를 쓰지 않습니다. 한 번에 한 페이지만 렌더링하며 브라우저는 처음 쓸 때 시작해 서버 종료 때 닫습니다.
-- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)하지만 Chromium은 DNS를 스스로 조회하므로, 요청 전 주소 검사와 실제 연결 사이에 악의적 DNS가 주소를 바꿀 수 있습니다(DNS 재바인딩). 그래서 기본 꺼짐이며, 신뢰할 수 있는 네트워크의 PC에서 읽을 이유가 있는 페이지에만 켜세요. 렌더링된 DOM은 서버가 보낸 원본 HTML과 다를 수 있고 접근성·스크롤·클릭 같은 상호작용 뒤의 내용은 읽지 않습니다.
+- `CRAWLER_BROWSER`는 `off`(기본), `auto`, `on`을 받습니다. `on`은 브라우저가 필수이며 없으면 `mode=dynamic`이 오류로 실패합니다. `auto`는 설치된 Playwright/Chromium 또는 시스템 Chrome이 감지되면 사용하고, 없으면 안내와 함께 `off`처럼 동작합니다. `doctor`는 브라우저를 실행하지 않고 감지 상태·실효 모드·동시성·이그레스 프록시 가능 여부를 정직하게 보고합니다.
+- `scrape_url`·`/api/scrape`·CLI `scrape`는 선택적 `wait_for_selector`, `wait_ms`(0–30,000), `scroll`, `include_frames`, `mobile` 옵션을 받습니다. HTML 렌더링에만 허용되며 `mode=static`, 문서(`.pdf`/`.docx`/`.epub`/`.hwpx`), `pages`, `include_source_images=true`와 함께 쓸 수 없습니다. 서로 다른 렌더링 옵션으로 저장된 캐시는 다른 옵션 요청에 재사용하지 않습니다.
+- `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 `decide_render`가 `strong` 판정을 낸 경우에만 브라우저로 한 번 다시 시도합니다. 렌더링 결과는 단순 길이가 아니라 내용으로 정적 추출과 비교하며, 쿠키/동의 화면·오류 페이지·탐색 메뉴뿐인 결과나 정적 본문 대부분을 잃은 결과는 버리고 사유와 함께 정적 추출을 유지합니다. 정적 추출이 빈 페이지 오류를 냈더라도 `strong` 판정이면 브라우저가 한 번 기회를 얻습니다. HTTP 오류·robots 거부·봇 확인 뒤에는 절대 브라우저를 쓰지 않습니다.
+- 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달·사용한 옵션·안정화 사유(`settle_reason`)·선택자 발견 여부(`selector_found`)·iframe 포함/생략·shadow root·제거 요소·`partial` 여부(`render`)와 경고가 기록됩니다. `batch_scrape`와 `crawl_docs`는 정적 계약을 유지하며 브라우저를 쓰지 않습니다.
+- `capture_page(url, full_page=False, mobile=False)`는 보관함이나 원본 저장소에 쓰지 않고 PNG 한 장을 촬영합니다. MCP는 PNG 이미지와 메타데이터(응답 256 KiB 상한)를 반환하고, REST `/api/capture-page`는 메타데이터만 반환하며, CLI `capture-page --output`은 기존 파일·심볼릭 링크를 절대 덮어쓰지 않고 새 파일에 저장합니다(2 MiB 상한). robots·공개 주소 규칙은 같습니다.
+- **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)합니다. 브라우저 렌더링의 이그레스 프록시(`render_egress.EgressProxy`)가 연결되면 브라우저 연결도 검증한 공개 IP로 고정되지만, 구형 `browser.py` 단독 경로에서는 Chromium 자체 DNS 조회로 인한 DNS 재바인딩 위험이 남습니다. 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다.
 
 ## 검증과 유지보수
 
