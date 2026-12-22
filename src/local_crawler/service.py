@@ -881,6 +881,25 @@ def _is_soft_error_page(page: dict) -> bool:
     return False
 
 
+_PAGE_SCRIPT = re.compile(rb"<script\b(?![^>]{0,300}type\s*=\s*[\"']?application/(?:ld\+)?json)", re.I)
+_EMBEDDED_DOCUMENT = re.compile(
+    rb"<(?:iframe|frame|frameset|[a-z][a-z0-9]*-[a-z0-9-]+)\b|\bshadowroot(?:mode)?\s*=", re.I)
+_CONTENT_AFTER_BODY = re.compile(rb"</body\s*>.{0,2000}?<(?:body|main|article|section|div|p|table)\b", re.I | re.S)
+SHORT_PAGE_CHARS = 1500
+HEAVY_MARKUP_BYTES = 32_000
+
+
+def _worth_a_second_look(html: bytes, markdown: str, reasons=()) -> bool:
+    """A short text beside scripts, frames or custom elements may be only part of the page.
+
+    This costs one extra page load, so the longer majority of pages is left alone.
+    """
+    if len(markdown.strip()) >= SHORT_PAGE_CHARS or "login_or_challenge" in reasons:
+        return False
+    return bool(_PAGE_SCRIPT.search(html) or _EMBEDDED_DOCUMENT.search(html)
+                or _CONTENT_AFTER_BODY.search(html) or len(html) >= HEAVY_MARKUP_BYTES)
+
+
 def _compare_rendered_vs_static(static_page: dict, rendered_page: dict) -> tuple[bool, str, str]:
     """Compare content, not only length, before letting a rendered page replace static text."""
     static_md = (static_page.get("markdown") or "").strip()
@@ -924,6 +943,11 @@ def _compare_rendered_vs_static(static_page: dict, rendered_page: dict) -> tuple
             "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
         )
 
+    if (len(static_md) < SHORT_PAGE_CHARS and rendered_sub_tokens - static_sub_tokens
+            and len(rendered_sub_tokens) >= 4 and len(rendered_md) >= len(static_sub_text) / 2):
+        # Most of the short static text is still there (checked above) and the finished page
+        # says something else as well: it is what a reader sees.
+        return True, "accepted", ""
     char_gain = len(rendered_md) - len(static_md)
     new_tokens = rendered_tokens - static_sub_tokens
     if (char_gain >= AUTO_MIN_GAIN_CHARS and len(new_tokens) >= 4) or (
@@ -1891,6 +1915,8 @@ class CrawlerService:
             response = FetchResult(rendered.final_url, rendered_bytes, "text/html", 200)
             html_page = True
         else:
+            browser_ready = mode == "auto" and not scope_prefix and self._browser_available_for_mode()[0]
+
             def parse_text():
                 mime = response.content_type.split(";", 1)[0].lower()
                 if is_heritage_record_url(response.url):
@@ -1932,7 +1958,8 @@ class CrawlerService:
                             )
                         except Exception:
                             raise exc from None
-                        if decision.render and decision.strong:
+                        if (decision.render and decision.strong) or (
+                                browser_ready and _worth_a_second_look(response.content, "", decision.reasons)):
                             return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, decision
                         raise
                 return page, False, None, None
@@ -2064,9 +2091,12 @@ class CrawlerService:
                     "동적 렌더링 필요 여부 판별에 실패해 정적 추출을 유지했습니다.",
                 ]))
                 return page, response, receipt
-        if not decision.render:
+        available, unavailable_note = self._browser_available_for_mode()
+        second_look = available and (decision.render or _worth_a_second_look(
+            response.content, page.get("markdown", ""), decision.reasons))
+        if not decision.render and not second_look:
             return page, response, receipt
-        if not decision.strong:
+        if not decision.strong and not second_look:
             reasons = ", ".join(decision.reasons[:6])
             note = ("정적 추출에 약한 JS 렌더링 단서"
                     + (f"({reasons})" if reasons else "")
@@ -2074,7 +2104,6 @@ class CrawlerService:
             page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
             return page, response, receipt
 
-        available, unavailable_note = self._browser_available_for_mode()
         if not available:
             extra = [JS_SHELL_WARNING]
             if self.settings.browser_mode == "auto" and unavailable_note:

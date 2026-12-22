@@ -132,7 +132,7 @@ class RenderLimits:
     max_response_bytes: int = 5 * MIB
     max_total_bytes: int = 25 * MIB
     max_html_bytes: int = 10 * MIB
-    max_scroll_steps: int = 12
+    max_scroll_steps: int = 20
     max_scroll_height: int = 20_000
     max_frames: int = 10
     max_frame_depth: int = 3

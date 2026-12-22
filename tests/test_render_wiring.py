@@ -458,20 +458,46 @@ async def test_auto_mode_uses_decide_render_even_above_500_chars(tmp_path, monke
     await service.aclose()
 
 
-async def test_auto_mode_weak_or_false_decision_does_not_render(tmp_path, monkeypatch):
-    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("minor_script",), strong=False),
-    )
+async def test_auto_mode_weak_decision_renders_and_a_plain_page_does_not(tmp_path, monkeypatch):
+    replace_in_service(
+        monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("minor_script",), strong=False))
     renderer = FakeRenderer()
     service, fetcher = make_service(tmp_path, renderer=renderer)
     fetcher.add(URL, page_html(title="Static").encode("utf-8"))
-    page = await service.scrape_url(URL, mode="auto")
-    assert renderer.calls == [] and "rendering" not in page
-    assert any("약한 JS 렌더링 단서" in w and "minor_script" in w for w in page["warnings"])
+    await service.scrape_url(URL, mode="auto")
+    assert len(renderer.calls) == 1
 
     replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(False, ("prose",), False))
-    page2 = await service.scrape_url(URL, mode="auto", ttl_hours=0)
-    assert renderer.calls == [] and not any("JS 렌더링" in w for w in page2["warnings"])
+    page = await service.scrape_url(URL, mode="auto", ttl_hours=0)
+    assert len(renderer.calls) == 1 and not any("JS 렌더링" in w for w in page["warnings"])
     await service.aclose()
+
+
+async def test_auto_mode_reports_a_weak_clue_when_no_browser_is_available(tmp_path, monkeypatch):
+    replace_in_service(
+        monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("minor_script",), strong=False))
+    service, fetcher = make_service(tmp_path, renderer=FakeRenderer())
+    monkeypatch.setattr(service, "_browser_available_for_mode", lambda: (False, "브라우저 없음"))
+    fetcher.add(URL, page_html(title="Static").encode("utf-8"))
+    page = await service.scrape_url(URL, mode="auto")
+    assert "rendering" not in page
+    assert any("약한 JS 렌더링 단서" in w and "minor_script" in w for w in page["warnings"])
+    await service.aclose()
+
+
+@pytest.mark.parametrize("html,markdown,reasons,expected", [
+    (b"<p>short</p><script>go()</script>", "short", (), True),
+    (b"<p>short</p><script type='application/ld+json'>{}</script>", "short", (), False),
+    (b"<p>short</p>", "short", (), False),
+    (b"<p>short</p><iframe src='/a'></iframe>", "short", (), True),
+    (b"<p>short</p><my-card></my-card>", "short", (), True),
+    (b"<div><template shadowrootmode='open'><p>x</p></template></div>", "short", (), True),
+    (b"<body><p>a</p></body></html><p>b</p>", "short", (), True),
+    (b"<p>long</p><script>go()</script>", "long " * 400, (), False),
+    (b"<p>sign in</p><script>go()</script>", "short", ("login_or_challenge",), False),
+])
+def test_second_look_is_limited_to_short_pages_that_may_be_incomplete(html, markdown, reasons, expected):
+    assert service_module._worth_a_second_look(html, markdown, reasons) is expected
 
 
 @pytest.mark.parametrize("bad_html,expected_note", [
