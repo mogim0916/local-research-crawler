@@ -2,6 +2,8 @@
 
 import pytest
 
+from local_crawler import extraction
+
 from local_crawler.extraction import _generic_region
 from local_crawler.html_tree import parse_decoded_html
 from local_crawler.service import _html_page
@@ -66,3 +68,39 @@ def test_hidden_text_is_not_brought_back_by_the_wider_reading():
     secret = "숨겨 둔 문장입니다. " * 200
     markdown = _read(f"<main><p>{SENTENCES[0]}</p><div hidden>{secret}</div><div style='display:none'>{secret}</div></main>")["markdown"]
     assert "숨겨 둔" not in markdown
+
+
+LINKS = "".join(f'<li><a href="/story/{n}">지역 소식 {n}번: 새 도서관이 다음 달에 문을 엽니다</a></li>' for n in range(40))
+
+
+def test_front_page_keeps_headlines_that_live_inside_links():
+    body = f'<article class="promo-box"></article><div class="list"><ul>{LINKS}</ul></div>'
+    page = extraction.extract_html_page(
+        f"<!doctype html><html><head><title>첫 화면</title></head><body>{body}</body></html>".encode(), "https://news.example.org/")
+    assert "지역 소식 0번" in page["markdown"] and "지역 소식 39번" in page["markdown"]
+
+
+def test_short_article_is_not_replaced_by_the_links_beside_it():
+    story = "<p>" + "시는 오늘 새 도서관의 개관 날짜를 발표하고 이용 시간을 안내했다. " * 5 + "</p>"
+    body = f"<article><h1>도서관 개관</h1>{story * 2}</article><div><ul>{LINKS}</ul></div>"
+    page = extraction.extract_html_page(
+        f"<!doctype html><html><head><title>도서관 개관</title></head><body>{body}</body></html>".encode(), "https://news.example.org/a")
+    assert "이용 시간을 안내했다" in page["markdown"] and "지역 소식" not in page["markdown"]
+
+
+def test_announcement_bar_is_not_the_article():
+    text = "<p>" + "The agency announced a new action against the group on Tuesday. " * 6 + "</p>"
+    body = f'<article class="announcement-bar">Try our new product today.</article><main><h1>News</h1>{text}</main>'
+    page = extraction.extract_html_page(
+        f"<!doctype html><html><head><title>News</title></head><body>{body}</body></html>".encode(), "https://news.example.org/b")
+    assert "announced a new action" in page["markdown"]
+
+
+def test_record_page_with_an_account_password_box_is_not_a_login_page():
+    text = "<p>" + "우리 학회 회원의 새 책을 아래와 같이 소개하니 많은 관심을 부탁드립니다. " * 4 + "</p>"
+    form = '<form action="/login"><input name="id"><input type="password" name="pw"></form>'
+    source = "<!doctype html><html><head><title>회원 로그인 | 학회 소식</title></head><body>{}</body></html>"
+    page = extraction.extract_html_page(source.format(form + text * 4).encode(), "https://society.example.org/view")
+    assert "새 책을" in page["markdown"]
+    with pytest.raises(extraction.ExtractionError):
+        extraction.extract_html_page(source.format(form + "<p>로그인해 주세요.</p>").encode(), "https://society.example.org/login")

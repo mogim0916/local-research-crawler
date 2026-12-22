@@ -266,7 +266,10 @@ def _check_interstitial(root, url: str) -> None:
     if (exact_check_title and explicit_check_body and len(visible) < 2000
             and not any(len(_text(node)) >= 300 for node in substantive)):
         raise ExtractionError("Recognized browser/human verification page; no article was extracted.")
-    if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive):
+    if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive) and sum(
+            _prose_size(node) for node in root.xpath("//body//*[self::p or self::td or self::li or self::dd]"
+                                                     "[not(ancestor::form) and not(.//input) and not(.//p|.//td|.//li|.//dd)]")
+            if _prose_size(node) >= 40) < 400:
         raise ExtractionError("Recognized login page; authenticated content is not available.")
     # A few institutional endpoints return HTTP 200 with only an alert and
     # history.back/location assignment. Recognize this narrow executable shape;
@@ -608,12 +611,12 @@ _REGION_CANDIDATES = 200
 _LINK_TARGET = re.compile(r"\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
 
 
-def _prose_size(node) -> int:
-    """Visible-looking characters outside links, controls and scripts."""
+def _prose_size(node, *, links: bool = False) -> int:
+    """Visible-looking characters outside controls and scripts, and outside links unless asked."""
     size, stack = 0, [node]
     while stack:
         current = stack.pop()
-        if isinstance(current.tag, str) and current.tag not in _REGION_NOISE:
+        if isinstance(current.tag, str) and (current.tag not in _REGION_NOISE or links and current.tag == "a"):
             size += len((current.text or "").strip())
             for child in current:
                 size += len((child.tail or "").strip())
@@ -649,7 +652,11 @@ def _generic_region(root):
         best = max(sizes, default=0)
         if richer(best):
             return articles[sizes.index(best)]
-        return whole if richer(_prose_size(whole)) else first
+        if richer(_prose_size(whole)):
+            return whole
+        # Front pages keep their words inside links; an empty first box is not the page either.
+        seen = _prose_size(first, links=True)
+        return whole if _prose_size(whole, links=True) >= max(600, 5 * seen) else first
     siblings = [other for article, other in zip(articles, sizes, strict=True)
                 if article.getparent() is first.getparent() and size / 4 <= other < 4 * size]
     # A listing repeats similar cards side by side; one of them is not the page.
@@ -665,7 +672,7 @@ def _side_article(node) -> bool:
         if current.tag in {"aside", "footer", "nav", "noscript", "template"} or current.get("role", "").lower() in {"dialog", "alertdialog"}:
             return True
         tokens = _body_identity_tokens(current) if current.tag not in {"body", "html"} else set()
-        if any(token.startswith(("comment", "modal", "popup", "loginmodal")) for token in tokens):
+        if any(token.startswith(("comment", "modal", "popup", "loginmodal", "announcement-bar", "share-", "social")) for token in tokens):
             return True
     return False
 
@@ -686,11 +693,17 @@ def _recover_dropped_prose(content, markdown, render, url):
         # A story of ordinary length explains a low share: the rest is comments, teasers and menus.
         return 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
 
-    if prose < 2 * _REGION_PROSE or enough(kept):
+    # A front page or listing says most of what it says inside links. It has no story to protect:
+    # a real article, however short, has a few full paragraphs.
+    linked = _prose_size(content, links=True)
+    paragraphs = sum(len(line) for line in _LINK_TARGET.sub("]", markdown).splitlines() if len(line) >= 80)
+    listing = kept < 1500 and linked >= max(300, 3 * kept) and (
+        paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
+    if not listing and (prose < 2 * _REGION_PROSE or enough(kept)):
         return markdown, False
     serialized = lxml_html.tostring(content, encoding="unicode")
-    wider = render(serialized, favor_recall=True)
-    if not enough(_plain_size(wider)):
+    wider = "" if listing else render(serialized, favor_recall=True)
+    if listing or not enough(_plain_size(wider)):
         from ._html_markdown import _SourceMarkdownConverter
 
         wider = _SourceMarkdownConverter(
@@ -699,7 +712,7 @@ def _recover_dropped_prose(content, markdown, render, url):
         ).convert(serialized)
         wider = re.sub(r"[ \t]+\n", "\n", wider)
         wider = re.sub(r"\n{3,}", "\n\n", wider).strip()
-    if _plain_size(wider) < max(2 * _REGION_PROSE, 1.5 * kept):
+    if _plain_size(wider) < max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept):
         return markdown, False
     return wider, True
 
@@ -4295,7 +4308,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
                                        include_comments=False, **options) or ""
 
         markdown = render(serialized)
-        if not (scholarly_landing or research_square_adapter or navigation_only or access_limited or learning_adapter):
+        if not (scholarly_landing or research_square_adapter or access_limited or learning_adapter):
             markdown, recovered_prose = _recover_dropped_prose(content, markdown, render, url)
             if recovered_prose:
                 warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")

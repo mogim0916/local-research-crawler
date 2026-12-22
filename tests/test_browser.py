@@ -756,7 +756,7 @@ async def test_public_wrappers_refuse_after_close():
 
 def test_module_exposes_only_documented_limits():
     limits = RenderLimits()
-    assert limits.max_requests == 150 and limits.navigation_seconds == 20.0
+    assert limits.max_requests == 300 and limits.navigation_seconds == 20.0
     assert limits.settle_seconds == 10.0 and limits.deadline == 35.0
     assert {"image", "media", "font"} <= limits.blocked_resource_types
     assert browser_module.USER_AGENT.startswith("LocalResearchCrawler/")

@@ -126,7 +126,7 @@ class RenderLimits:
     scroll_seconds: float = 8.0
     scroll_step_pause_seconds: float = 0.25
     screenshot_wait_seconds: float = 3.0
-    max_requests: int = 150
+    max_requests: int = 300
     max_decisions: int = 1000  # all intercepted requests, including refused ones
     max_main_navigations: int = 8  # caps meta-refresh / client-side redirect loops
     max_response_bytes: int = 5 * MIB
@@ -1268,6 +1268,20 @@ _MARK_HIDDEN_JS = """() => {
   return visit(document, 0);
 }"""
 
+# Script source and inlined media can exceed the size limit on their own; neither is page text.
+_SLIM_DOM_JS = """() => {
+  const slim = (root, depth) => {
+    for (const el of root.querySelectorAll("script:not([type*='json']):not([type*='math']), style, link")) el.remove();
+    for (const el of root.querySelectorAll("*")) {
+      for (const a of Array.from(el.attributes)) {
+        if (a.value.length > 2000 && (a.name === "style" || /^\\s*data:/i.test(a.value))) el.removeAttribute(a.name);
+      }
+      if (el.shadowRoot && depth < 8) slim(el.shadowRoot, depth + 1);
+    }
+  };
+  slim(document, 0);
+}"""
+
 _SERIALIZE_DOM_JS = """(maxHtmlBytes) => {
   const VOID = new Set([
     "AREA", "BASE", "BR", "COL", "EMBED", "HR", "IMG", "INPUT",
@@ -1888,6 +1902,19 @@ class PlaywrightDriver:
         return scrolled
 
     async def _serialize_frame_html(
+        self, frame, max_bytes: int, soft_deadline: float,
+    ) -> tuple[str | None, bool]:
+        """Serialize one frame; an oversized one is tried again without scripts and inlined media."""
+        html, too_large = await self._serialize_frame_once(frame, max_bytes, soft_deadline)
+        remaining = soft_deadline - time.monotonic()
+        if not too_large or remaining <= 0.5:
+            return html, too_large
+        with suppress(Exception):
+            await asyncio.wait_for(frame.evaluate(_SLIM_DOM_JS), timeout=min(2.0, remaining / 2))
+            return await self._serialize_frame_once(frame, max_bytes, soft_deadline)
+        return None, True
+
+    async def _serialize_frame_once(
         self, frame, max_bytes: int, soft_deadline: float,
     ) -> tuple[str | None, bool]:
         """Serialize one frame including open shadow roots; returns (html, too_large)."""
