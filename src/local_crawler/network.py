@@ -27,6 +27,8 @@ import httpcore
 import httpx
 from protego import Protego
 
+from .tls_chain import complete_chain, missing_issuer, verified_context
+
 USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
@@ -386,7 +388,7 @@ async def _tcp_connect(address: str, port: int) -> None:
 
 def _tls_prober() -> Callable[[str, str, int], Awaitable[None]]:
     # Same context type SafeFetcher uses, so a certificate it rejects fails here too.
-    context = httpx.create_ssl_context(trust_env=False)
+    context = verified_context()
 
     async def probe(host: str, address: str, port: int) -> None:
         _, writer = await asyncio.open_connection(address, port, ssl=context, server_hostname=host)
@@ -531,7 +533,9 @@ class SafeFetcher:
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
         self._resolver = resolver or _resolve
         self._transport = transport
-        self._ssl_context = httpx.create_ssl_context(trust_env=False) if transport is None else None
+        self._ssl_context = verified_context() if transport is None else None
+        # Hosts that omit an intermediate certificate, with the completed (still verified) context.
+        self._chains: OrderedDict[str, ssl.SSLContext | None] = OrderedDict()
         self._semaphore = asyncio.Semaphore(concurrency)
         self._hosts: OrderedDict[str, _HostState] = OrderedDict()
         self._robots: OrderedDict[tuple[str, str, int], _RobotsPolicy] = OrderedDict()
@@ -540,9 +544,9 @@ class SafeFetcher:
         self._owned_idle = asyncio.Event()
         self._owned_idle.set()
 
-    def _new_transport(self) -> httpx.AsyncHTTPTransport:
+    def _new_transport(self, context: ssl.SSLContext | None = None) -> httpx.AsyncHTTPTransport:
         return httpx.AsyncHTTPTransport(
-            verify=self._ssl_context,
+            verify=context or self._ssl_context,
             trust_env=False,
             http2=False,
             limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
@@ -556,7 +560,8 @@ class SafeFetcher:
         if self._transport is not None:
             yield self._transport
             return
-        owned = self._new_transport()
+        completed = self._chains.get(request.extensions.get("sni_hostname", ""))
+        owned = self._new_transport(completed) if completed else self._new_transport()
         self._owned_hops += 1
         self._owned_idle.clear()
         bootstrap_stream = None
@@ -628,6 +633,26 @@ class SafeFetcher:
         return next((address for address in addresses if ":" not in address), addresses[0])
 
     async def _request_once(
+        self, url: str, max_bytes: int, **options,
+    ) -> tuple[FetchResult, str | None]:
+        try:
+            return await self._request_attempt(url, max_bytes, **options)
+        except CrawlerNetworkError as exc:
+            if exc.code != "tls_error" or self._transport is not None or not missing_issuer(exc):
+                raise
+            _, host, port = _origin(url)
+            if host in self._chains:
+                raise
+            if len(self._chains) >= 256:
+                self._chains.popitem(last=False)
+            self._chains[host] = None
+            address = await self._public_ip(url)
+            self._chains[host] = await complete_chain(host, address, port, self._public_ip, USER_AGENT)
+            if self._chains[host] is None:
+                raise
+        return await self._request_attempt(url, max_bytes, **options)
+
+    async def _request_attempt(
         self, url: str, max_bytes: int, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
         download_state: _DownloadState | None = None,

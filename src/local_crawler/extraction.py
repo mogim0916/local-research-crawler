@@ -602,6 +602,108 @@ def _purdue_owl_lesson_body(root, url: str):
     return body
 
 
+_REGION_NOISE = {"a", "button", "footer", "nav", "noscript", "option", "script", "style", "template", "textarea"}
+_REGION_PROSE = 200
+_REGION_CANDIDATES = 200
+_LINK_TARGET = re.compile(r"\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
+
+
+def _prose_size(node) -> int:
+    """Visible-looking characters outside links, controls and scripts."""
+    size, stack = 0, [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current.tag, str) and current.tag not in _REGION_NOISE:
+            size += len((current.text or "").strip())
+            for child in current:
+                size += len((child.tail or "").strip())
+                stack.append(child)
+    return size
+
+
+def _generic_region(root):
+    """The first article, unless it is a nearly empty box or one card in a long list.
+
+    Many news templates use <article> for the logo, the byline and every related card as well.
+    Another region is taken only when it holds far more prose, so ordinary pages are unaffected.
+    """
+    articles = root.xpath("//article")[:_REGION_CANDIDATES]
+    if articles and sum(map(_prose_size, articles)) >= _REGION_PROSE:
+        # A comment, a dialog or a teaser in the page frame is an <article> in many templates too.
+        articles = [article for article in articles if not _side_article(article)]
+    main, body = _first(root.xpath("//main")), _first(root.xpath("//body"))
+    body = body if body is not None else root
+    first = articles[0] if articles else main if main is not None else body
+    if first is body:
+        return first
+    size = _prose_size(first)
+    if size >= 1500:
+        return first
+
+    def richer(other):
+        return other >= max(2 * _REGION_PROSE, 10 * size)
+
+    sizes = [_prose_size(article) for article in articles]
+    whole = body if main is None or richer(_prose_size(body)) and not richer(_prose_size(main)) else main
+    if size < _REGION_PROSE:
+        best = max(sizes, default=0)
+        if richer(best):
+            return articles[sizes.index(best)]
+        return whole if richer(_prose_size(whole)) else first
+    siblings = [other for article, other in zip(articles, sizes, strict=True)
+                if article.getparent() is first.getparent() and size / 4 <= other < 4 * size]
+    # A listing repeats similar cards side by side; one of them is not the page.
+    if len(siblings) >= 5 and max(sizes) < 4 * size:
+        return whole
+    return whole if _prose_size(whole) >= max(1000, 3 * size) else first
+
+
+def _side_article(node) -> bool:
+    if node.get("itemprop", "").strip().lower() == "comment":
+        return True
+    for current in (node, *node.iterancestors()):
+        if current.tag in {"aside", "footer", "nav", "noscript", "template"} or current.get("role", "").lower() in {"dialog", "alertdialog"}:
+            return True
+        tokens = _body_identity_tokens(current) if current.tag not in {"body", "html"} else set()
+        if any(token.startswith(("comment", "modal", "popup", "loginmodal")) for token in tokens):
+            return True
+    return False
+
+
+def _plain_size(markdown: str) -> int:
+    """Characters a reader sees, without link targets."""
+    return len(_LINK_TARGET.sub("]", markdown))
+
+
+def _recover_dropped_prose(content, markdown, render, url):
+    """Read the chosen region again when the article detector dropped most of its prose.
+
+    Front pages, listings and tiled layouts have no single article, so density scoring keeps one tile.
+    """
+    prose, kept = _prose_size(content), _plain_size(markdown)
+
+    def enough(size):
+        # A story of ordinary length explains a low share: the rest is comments, teasers and menus.
+        return 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
+
+    if prose < 2 * _REGION_PROSE or enough(kept):
+        return markdown, False
+    serialized = lxml_html.tostring(content, encoding="unicode")
+    wider = render(serialized, favor_recall=True)
+    if not enough(_plain_size(wider)):
+        from ._html_markdown import _SourceMarkdownConverter
+
+        wider = _SourceMarkdownConverter(
+            heading_style="ATX", bullets="-", wrap=False, autolinks=False, strip=["img", "iframe"],
+            table_infer_header=False,
+        ).convert(serialized)
+        wider = re.sub(r"[ \t]+\n", "\n", wider)
+        wider = re.sub(r"\n{3,}", "\n\n", wider).strip()
+    if _plain_size(wider) < max(2 * _REGION_PROSE, 1.5 * kept):
+        return markdown, False
+    return wider, True
+
+
 def _select_content(root, url: str):
     host = (urlsplit(url).hostname or "").lower()
     path = urlsplit(url).path
@@ -741,12 +843,8 @@ def _select_content(root, url: str):
             return container, "stanford-cs229-course", container
     # Generic news/blog pages keep Trafilatura's article selection. The main
     # candidate is also used for contextual figures, code and math provenance.
-    main = _first(root.xpath("//article"))
-    if main is None:
-        main = _first(root.xpath("//main"))
-    if main is None:
-        main = _first(root.xpath("//body"))
-    return copy.deepcopy(main if main is not None else root), "generic", main if main is not None else root
+    main = _generic_region(root)
+    return copy.deepcopy(main), "generic", main
 
 
 def _body_identity_tokens(node) -> set[str]:
@@ -790,11 +888,15 @@ def _body_blurred(style: str) -> bool:
 def _body_restricted(node, *, authored: bool) -> bool:
     if node.tag in {"noscript", "template"}:
         return True
-    if node.tag == "article" and any(
-            "articleBody" in parent.get("itemprop", "").split()
-            or _ARTICLE_BODY_CLASSES.intersection(parent.get("class", "").split())
-            for parent in node.iterancestors()):
-        return True  # A nested story is not part of its enclosing article body.
+    if node.tag == "article" and (bodies := [
+            parent for parent in node.iterancestors()
+            if "articleBody" in parent.get("itemprop", "").split()
+            or _ARTICLE_BODY_CLASSES.intersection(parent.get("class", "").split())]):
+        # A nested story is not part of its enclosing article body. Some templates instead put
+        # the story itself in an <article> inside that box; then it holds most of the prose.
+        size = _prose_size(node)
+        if size < _REGION_PROSE or 2 * size <= _prose_size(bodies[0]):
+            return True
     attrs = node.attrib
     if not attrs:
         return False
@@ -2470,6 +2572,8 @@ def _search_or_login_form(node) -> bool:
 
 def _authored_form(node, total_text_length: int) -> bool:
     """Distinguish content wrappers from search/login controls before removal."""
+    if total_text_length >= 1000 and _prose_size(node) >= .6 * total_text_length:
+        return True  # One form around the whole page, as ASP.NET emits; its search box is only a part.
     if _search_or_login_form(node):
         return False
     if node.xpath(".//table|.//h1|.//h2|.//h3|.//h4"):
@@ -4183,14 +4287,18 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     elif adapter == "generic":
         # Trafilatura's document pipeline needs body/html wrappers; passing a
         # bare <main> can silently discard its entire contents.
-        def render(fragment):
+        def render(fragment, **options):
             article_html = "<html><body>" + fragment + "</body></html>"
             return trafilatura.extract(article_html, url=url, output_format="markdown",
                                        include_links=True, include_tables=True,
                                        include_images=bool(uvu_figures),
-                                       include_comments=False) or ""
+                                       include_comments=False, **options) or ""
 
         markdown = render(serialized)
+        if not (scholarly_landing or research_square_adapter or navigation_only or access_limited or learning_adapter):
+            markdown, recovered_prose = _recover_dropped_prose(content, markdown, render, url)
+            if recovered_prose:
+                warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")
         if pruned is None and not (scholarly_landing or research_square_adapter):
             markdown, row_table_preserved = _density_row_table(resource_root, markdown, render)
             if row_table_preserved:
