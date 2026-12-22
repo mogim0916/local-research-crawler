@@ -305,3 +305,192 @@ async def test_archive_actions_keep_session_origin_and_strict_body_boundary(tmp_
         assert (await client.post("/ui/api/archive_cancel", json={}, headers={"X-LRC-Session": session})).status_code == 403
         assert (await client.post("/ui/api/archive_cancel", content=b"x" * 65537,
                                   headers=dict(headers, **{"Content-Type": "application/json"}))).status_code == 413
+
+
+async def test_busy_host_shows_holder_without_starting_services_then_succeeds_after_release(tmp_path):
+    import hashlib
+    import json
+    from pathlib import Path
+    import sqlite3
+    from local_crawler.desktop.managed import ManagedExecution
+    from local_crawler.desktop.ownership import OwnershipAuthenticationRejected, SharedOwnership
+    from local_crawler.desktop.profile import ClaimState
+
+    root = Path(__file__).resolve().parents[1] / "services/pc-lock-coordinator"
+    queries = json.loads((root / "queries.json").read_text(encoding="utf-8"))
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript((root / "schema.sql").read_text(encoding="utf-8"))
+    key_id = "d" * 64
+    head = {"key_id": key_id, "head_revision": 1, "head_object": "e" * 32, "head_kind": "seed",
+            "head_owner_id": "a" * 32, "head_generation": 1, "updated_at": "2026-12-22T00:00:00.000Z"}
+    db.execute(
+        "INSERT INTO archive_library (slot,key_id,head_revision,head_object,head_kind,"
+        "head_owner_id,head_generation,updated_at) VALUES ('crawler',?,?,?,?,?,?,?)",
+        [head["key_id"], head["head_revision"], head["head_object"], head["head_kind"],
+         head["head_owner_id"], head["head_generation"], head["updated_at"]])
+    db.commit()
+    creds = SimpleNamespace(coordinator_origin="https://coordinator.test",
+                            coordinator_service_token="S" * 40, coordinator_api_key="K" * 40)
+    http_calls = []
+    force_status_auth_error = False
+
+    def coordinator(request):
+        http_calls.append((request.method, request.url.path))
+        if request.url.path == "/api/lock/status":
+            if force_status_auth_error:
+                return httpx.Response(401, content=b"secret-status-auth")
+            row = db.execute(queries["status"]).fetchone()
+            return httpx.Response(200, json={
+                "active": bool(row), "holder": dict(row) if row else None,
+                "automatic_takeover": False})
+        body = json.loads(request.content)
+        ph = hashlib.sha256(body["proof"].encode()).hexdigest()
+        if request.url.path == "/api/v2/lock/claim":
+            row = db.execute(queries["claim_v2"], [body["owner_id"], ph, body["device_label"]]).fetchone()
+            db.commit()
+            if not row:
+                return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+            lib = db.execute(
+                "SELECT key_id,head_revision,head_object,head_kind,head_owner_id,head_generation,updated_at "
+                "FROM archive_library WHERE slot='crawler'").fetchone()
+            return httpx.Response(200, json={
+                "status": "owned", "generation": row["generation"],
+                "automatic_takeover": False, "library": dict(lib) if lib else None})
+        if request.url.path == "/api/lock/verify":
+            row = db.execute(queries["verify"], [body["owner_id"], ph, body["generation"]]).fetchone()
+            return (httpx.Response(200, json={"status": "owned", "generation": row["generation"],
+                                              "automatic_takeover": False})
+                    if row else httpx.Response(409, json={"error": "not_owned"}))
+        row = db.execute(queries["release_v2"], [
+            body["owner_id"], ph, body["generation"], body["key_id"], body["known_revision"]]).fetchone()
+        db.commit()
+        return (httpx.Response(200, json={"status": "released", "generation": row["generation"],
+                                          "automatic_takeover": False})
+                if row else httpx.Response(409, json={"error": "not_owned_or_conflict"}))
+
+    class DurableStore:
+        def __init__(self, owner_id, proof):
+            self.state = ClaimState(owner_id, proof)
+            self.events = []
+            self.cleared = False
+
+        def prepare_claim(self):
+            self.events.append("prepare_claim")
+            return self.state
+
+        def save_claim(self, state):
+            self.events.append("save_" + state.phase)
+            self.state = state
+
+        def clear_claim_after_release(self, **flags):
+            assert flags == {"quiesced": True, "released": True}
+            self.events.append("clear_claim")
+            self.cleared = True
+
+    class RecordingTunnel(Tunnel):
+        async def start(self, *args):
+            self.events.append("tunnel_start")
+            await super().start(*args)
+
+    def make_peer_host(name, owner_id, proof, events):
+        folder = tmp_path / name
+        folder.mkdir()
+        settings = Settings(db_path=folder / "configured.db")
+        logger, redactor = configure_logging(folder / "logs", settings)
+        store = DurableStore(owner_id, proof)
+        manager = ManagedExecution(
+            store, creds, "크롤러 PC", archive_mode=True,
+            ownership_factory=lambda *a, **kw: SharedOwnership(*a, client=client, **kw))
+        sync = Sync(folder / "active.db", events)
+        tunnel = RecordingTunnel(events)
+
+        def factory(active):
+            assert manager.confirmed and manager.library == head
+            events.append("service_start")
+            return CrawlerService(active, fetcher=NoNetwork())
+
+        host = DesktopHost(settings, folder, write_control_key(folder), logger, redactor,
+                           ui_port=0, backend_port=0, managed=manager, tunnel=tunnel,
+                           archive_sync=sync, service_factory=factory, open_mode="none")
+        return host, store, folder
+
+    async def dismiss_host(host, task):
+        host.shutdown()
+        async with asyncio.timeout(5):
+            while not task.done():
+                if host.state["state"] == "archive_pending":
+                    host.shutdown()
+                await asyncio.sleep(.01)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(coordinator), trust_env=False)
+    try:
+        async with client:
+            pc_a = SharedOwnership(creds.coordinator_origin, creds.coordinator_service_token,
+                                   creds.coordinator_api_key, "a" * 32, "A" * 43,
+                                   "크롤러 PC-aaaa", client=client, archive_mode=True)
+            assert (await pc_a.claim())["generation"] == 1
+
+            b_events = []
+            host_b, store_b, folder_b = make_peer_host("pc_b_busy", "b" * 32, "B" * 43, b_events)
+            task_b = asyncio.create_task(host_b.run())
+            try:
+                await wait_for(host_b, task_b, "archive_error")
+                status = host_b.status()
+                assert status["device_label"] == "크롤러 PC-bbbb"
+                assert "크롤러 PC-aaaa가 보관함 사용 권한을 갖고 있습니다." in status["archive_error"]
+                assert host_b.owned_service is None and not host_b.managed.confirmed
+                assert not any(ev in b_events for ev in (
+                    "prepare", "dirty", "service_start", "tunnel_start", "publish"))
+                assert store_b.events == ["prepare_claim"] and not store_b.cleared
+                assert http_calls == [
+                    ("POST", "/api/v2/lock/claim"),
+                    ("POST", "/api/v2/lock/claim"),
+                    ("GET", "/api/lock/status"),
+                ]
+                await dismiss_host(host_b, task_b)
+                assert store_b.events == ["prepare_claim"] and not store_b.cleared
+                assert not any(ev in b_events for ev in (
+                    "prepare", "dirty", "service_start", "tunnel_start", "publish"))
+                assert not any(path.endswith("/release") for _, path in http_calls)
+                log_files = [p for p in (folder_b / "logs").rglob("*") if p.is_file()]
+                assert log_files
+                logs_text = "\n".join(p.read_text(encoding="utf-8") for p in log_files)
+                assert "archive_host_failed type=OwnershipBusy" in logs_text
+                assert "크롤러 PC-aaaa" not in logs_text
+                assert creds.coordinator_api_key not in logs_text
+                assert creds.coordinator_service_token not in logs_text
+            finally:
+                if not task_b.done():
+                    await dismiss_host(host_b, task_b)
+
+            force_status_auth_error = True
+            auth_events = []
+            host_auth, store_auth, _ = make_peer_host("pc_b_auth", "b" * 32, "B" * 43, auth_events)
+            with pytest.raises(OwnershipAuthenticationRejected):
+                await asyncio.wait_for(host_auth.run(), 5)
+            assert not store_auth.cleared and host_auth.owned_service is None
+            assert not any(ev in auth_events for ev in (
+                "prepare", "dirty", "service_start", "tunnel_start", "publish"))
+            force_status_auth_error = False
+
+            pc_a.set_archive_release(key_id, 1)
+            assert await pc_a.release_after_stop(quiesced=True)
+
+            b_next_events = []
+            host_b2, store_b2, _ = make_peer_host("pc_b_ready", "b" * 32, "B" * 43, b_next_events)
+            task_b2 = asyncio.create_task(host_b2.run())
+            try:
+                await wait_for(host_b2, task_b2, "ready")
+                assert host_b2.managed.confirmed and host_b2.managed.library == head
+                assert host_b2.status()["tunnel_ready"] is True
+                assert store_b2.state.generation == 2
+                assert b_next_events.index("prepare") < b_next_events.index("dirty") < b_next_events.index("service_start")
+                assert "tunnel_start" in b_next_events
+                await dismiss_host(host_b2, task_b2)
+                assert store_b2.cleared or "publish" in b_next_events
+            finally:
+                if not task_b2.done():
+                    await dismiss_host(host_b2, task_b2)
+    finally:
+        db.close()
