@@ -122,13 +122,14 @@ async def run(args, *, service_factory=None) -> dict:
 
 def make_service(directory: Path, args, browser: bool):
     """A throwaway archive with originals off. Settings are built directly, so no .env is read."""
-    from local_crawler.config import Settings
+    from local_crawler.config import MAX_BROWSER_CONCURRENCY, Settings
     from local_crawler.network import SafeFetcher
     from local_crawler.service import CrawlerService
 
     settings = Settings(db_path=directory / "archive.db", document_root=directory / "inbox",
                         keep_originals="off", decisions_api="off", browser=browser,
-                        browser_executable=args.browser_executable)
+                        browser_executable=args.browser_executable,
+                        browser_concurrency=min(args.concurrency, MAX_BROWSER_CONCURRENCY))
     fetcher = SafeFetcher(max_bytes=settings.max_download_bytes, interval=args.interval)
     return CrawlerService(settings, fetcher=fetcher, allow_local_files=False)
 
@@ -137,9 +138,9 @@ def pace_renders(service, interval: float) -> None:
     """Keep the gap between auto's static request and its browser navigation to the same host."""
     render = service.browser.render
 
-    async def paced(url):
+    async def paced(url, *args, **kwargs):
         await asyncio.sleep(interval)
-        return await render(url)
+        return await render(url, *args, **kwargs)
 
     service.browser.render = paced
 

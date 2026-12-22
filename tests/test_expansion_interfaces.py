@@ -115,7 +115,7 @@ async def test_mcp_advertises_new_tools_and_window_arguments(settings):
     service = CrawlerService(settings)
     async with Client(server.build_mcp(service)) as client:
         listed = {tool.name: tool for tool in await client.list_tools()}
-        assert len(listed) == 26 and set(listed) == set(server.TOOL_NAMES)
+        assert set(listed) == set(server.TOOL_NAMES)
         for tool in NEW_TOOLS:
             assert listed[tool].description
         for tool in ("scrape_url", "read_paper", "parse_document", "read_archive"):

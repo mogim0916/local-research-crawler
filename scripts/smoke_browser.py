@@ -9,7 +9,7 @@ refusing loopback addresses.
     python scripts/smoke_browser.py --mode all --output result.json
     python scripts/smoke_browser.py --mode dynamic --case shadow_open --case timer-03
 
-The exit status is 0 when the run completed, whatever the score.
+The exit status is 0 when the run completed, whatever the score, unless --require-pass is given.
 """
 
 from __future__ import annotations
@@ -223,6 +223,7 @@ def main(argv=None) -> int:
     parser.add_argument("--channel", default="chrome", help="installed browser channel")
     parser.add_argument("--output", type=Path, help="also write every row to this JSON file")
     parser.add_argument("--shard", default="1/1", help="i/n: every n-th case, to split a long run")
+    parser.add_argument("--require-pass", type=float, default=0.0, help="exit 1 below this pass share, 0..1")
     args = parser.parse_args(argv)
     if not 1 <= args.concurrency <= 16:
         parser.error("--concurrency must be 1..16")
@@ -235,7 +236,11 @@ def main(argv=None) -> int:
     if args.output:
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report["modes"], ensure_ascii=False, indent=2))
-    return 0
+    for row in report["rows"]:
+        if row["outcome"] != "pass":
+            print(f"{row['outcome']}: {row['mode']} {row['id']}", file=sys.stderr)
+    share = sum(row["outcome"] == "pass" for row in report["rows"]) / max(1, len(report["rows"]))
+    return int(share < args.require_pass)
 
 
 if __name__ == "__main__":

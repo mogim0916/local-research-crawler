@@ -99,3 +99,33 @@ jobs:
           wheel = next(Path("dist").glob("local_crawler-*.whl")).resolve()
           subprocess.run([str(python), "-m", "pip", "install", str(wheel)], check=True)
           subprocess.run([str(python), "scripts/smoke_desktop.py"], check=True)
+
+  browser:
+    name: Real Chrome page reader (${{ matrix.shard }}/3)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project with the browser extra
+        run: python -m pip install -e ".[dev,browser]"
+      - name: Run the engine tests in the installed Chrome
+        if: matrix.shard == 1
+        run: python -m pytest -q tests/test_browser_engine.py
+      - name: Read the local test site in the installed Chrome
+        run: python scripts/smoke_browser.py --mode auto --shard ${{ matrix.shard }}/3 --concurrency 2 --require-pass 0.95

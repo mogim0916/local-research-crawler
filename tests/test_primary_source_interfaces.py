@@ -41,7 +41,7 @@ async def test_service_and_authenticated_rest_and_mcp_forward_filters(tmp_path):
             assert invalid.status_code == 422
         async with Client(server.build_mcp(service)) as client:
             tools = await client.list_tools()
-            assert len(tools) == 26
+            assert len(tools) == len(server.TOOL_NAMES)
             result = await client.call_tool("search_primary_sources", ARGS)
             assert result.data["full_text_read"] is False
         assert calls == [{**{k: v for k, v in ARGS.items() if k != "sources"}, "language": "korean"}] * 2
