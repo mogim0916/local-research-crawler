@@ -1043,6 +1043,13 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
     if negative_block and not (
         choice == "off_sense_homonym" and (_comparison_query(plan) or plan.clarity == "ambiguous_bare")
     ):
+        if (dec.get("preview_complete") is False and not dec.get("judged_whole_earlier_text")
+                and choice in {"unrelated", "off_sense_homonym"}):
+            # A truncated or masked preview cannot certify a document-level hard
+            # rejection for unrelated/off-sense choices; keep caution flags so
+            # section-level reading can verify.
+            _unresolved_contradiction(alignment)
+            return alignment
         alignment["eligible"] = False
         alignment["level"] = "mismatch"
         alignment["support_level"] = "mismatch"
@@ -1611,12 +1618,17 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 # Previous decisions can still limit a merge, but must not
                 # confirm its passages or be reported against the new hash.
                 if previous and decision:
-                    blocked_check = await cpu(
-                        _apply_document_decision, dict(alignment), {**decision, "preview_complete": False}, page, plan
-                    )
+                    # The new text was not judged, so it cannot be promoted. A rejection that covered
+                    # the whole earlier text still stands; one made on a partial preview stays a caution.
+                    carried = {**decision, "preview_complete": False,
+                               "judged_whole_earlier_text": decision.get("preview_complete") is not False}
+                    blocked_check = await cpu(_apply_document_decision, dict(alignment), carried, page, plan)
                     if not blocked_check["eligible"] and blocked_check["reason"].startswith("decision_"):
                         alignment = blocked_check
                         alignment.pop("decision_alignment", None)
+                    elif (decision.get("choice") in {"unrelated", "off_sense_homonym"}
+                          and blocked_check.get("decision_contradiction_unresolved")):
+                        _unresolved_contradiction(alignment)
                     elif (not _condition_unbound(alignment) and not _refutation_or_check_query(plan)
                           and (decision.get("claim_stance") == "contradicts"
                                or alignment.get("support_level") == "weak_unverified")):

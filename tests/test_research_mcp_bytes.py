@@ -47,6 +47,8 @@ async def test_pinned_six_passages_fit_the_previous_budget_over_mcp(tmp_path, mo
         previous = deepcopy(full)
         previous.update(candidates=[], truncated=True, status="partial")
         previous["warnings"].append("response_byte_limit")
+        # The caller rewrites the elapsed time afterwards; 0.05 becoming 0.049 must not cost a passage.
+        previous["limits"]["elapsed_seconds"] = 10.001
         for page in previous["pages"]:
             del page["read_archive_hint"]["expected_content_sha256"]
         monkeypatch.setattr(research, "RESPONSE_BYTES", research._size(bounded(previous)))
@@ -61,6 +63,7 @@ async def test_pinned_six_passages_fit_the_previous_budget_over_mcp(tmp_path, mo
         assert max(len(text), research._size(result)) <= research.RESPONSE_BYTES
         for key in ("pages", "sections", "routing", "decision_api"):
             assert result[key] == full[key]
+        full["limits"]["elapsed_seconds"] = result["limits"]["elapsed_seconds"]
         monkeypatch.setattr(research, "RESPONSE_BYTES", max(len(text), research._size(result)) - 1)
         smaller = bounded(deepcopy(full))
         assert smaller["sections"] == full["sections"][:-1]

@@ -1049,6 +1049,88 @@ def _scope_windows(markdown, rows, ranges, requested, page, plan, terms, auxilia
                                  4 * link_support + .5 * min(track_support, 8))
 
 
+_SCRIPT_RE = (
+    ("hangul", re.compile(r"[\uac00-\ud7a3]")),
+    ("latin", re.compile(r"[A-Za-z]")),
+    ("kana_han", re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")),
+)
+_NUMERIC_SCOPE_KINDS = frozenset({"academic_year", "edition_year", "version"})
+
+
+def _text_scripts(values) -> set[str]:
+    joined = " ".join(values)
+    return {name for name, pattern in _SCRIPT_RE if pattern.search(joined)}
+
+
+def _cross_lingual_scope_gap(kind: str, requested_values, observed_values) -> bool:
+    if kind in _NUMERIC_SCOPE_KINDS:
+        return False
+    req_scripts = _text_scripts(requested_values)
+    obs_scripts = _text_scripts(observed_values)
+    return bool(req_scripts and obs_scripts and req_scripts.isdisjoint(obs_scripts))
+
+
+def _unconfirmed_scope_fallback_rows(markdown, rows, ranges, requested, page, roles=None):
+    """Yield clean, unconfirmed-scope candidate rows for a decision-rescued document.
+
+    Only permits partitions whose observed scope labels are absent or belong to a
+    disjoint alphabetic script (e.g., Korean query vs English document), never
+    same-script, numeric/version, or explicit work-title mismatches.
+    """
+    version = _VERSION_PATH.search(urlsplit(page.get("final_url") or page["url"]).path)
+    url_scope = {}
+    if version and "version" in requested:
+        value = version[1]
+        if value not in requested["version"]:
+            return []
+        url_scope = {"version": {value: {"kind": "version", "value": value,
+            "source": "captured_url", "url": page.get("final_url") or page["url"]}}}
+    if "title" in requested:
+        return []
+    fallback = []
+    for original, headings in zip(rows, _heading_scopes(markdown, rows, requested, ranges, roles), strict=True):
+        for left, right, scope in _local_partitions(markdown, original, {**url_scope, **headings}, requested, ranges):
+            if any(
+                kind in scope
+                and not values.intersection(scope[kind])
+                and not _cross_lingual_scope_gap(kind, values, scope[kind])
+                for kind, values in requested.items()
+            ):
+                continue
+            exclusions = [(max(left, a), min(right, b)) for a, b in ranges if a < right and b > left]
+            if exclusions:
+                protected, _, _ = _protected_blocks(markdown[left:right])
+                for p_left, p_right, _ in protected:
+                    p_left, p_right = left + p_left, left + p_right
+                    exclusions = [(min(a, p_left), max(b, p_right)) if a < p_right and b > p_left else (a, b)
+                                  for a, b in exclusions]
+                exclusions.sort()
+                clean, cursor = [], left
+                for a, b in exclusions:
+                    if a > cursor:
+                        clean.append((cursor, a))
+                    cursor = max(cursor, b)
+                if cursor < right:
+                    clean.append((cursor, right))
+            else:
+                clean = [(left, right)]
+            for start, end in clean:
+                body = markdown[start:end]
+                if not body.strip() or (original.heading_path and _HEADING_ONLY.fullmatch(body)):
+                    continue
+                if exclusions:
+                    trimmed_start = start + len(body) - len(body.lstrip("\r\n"))
+                    trimmed_end = start + len(body.rstrip("\r\n"))
+                    if trimmed_start < trimmed_end:
+                        start, end = trimmed_start, trimmed_end
+                        body = markdown[start:end]
+                    if not body.strip() or (original.heading_path and _HEADING_ONLY.fullmatch(body)):
+                        continue
+                _, codes, tables = _protected_blocks(body)
+                fallback.append(Section(start, end, original.heading_path, body, codes, tables))
+    return fallback
+
+
 def _column_ranges(markdown, columns, limit):
     """Read contiguous header fragments without crossing the omitted reference column."""
     result = []
@@ -1445,6 +1527,7 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
         note_span = note[0] if note else None
         first_candidate = len(candidates)
         incomplete = False
+        focused_unmatched = False
         base = {**inherited, **caption}
         label = markdown[slice(*heading)] if heading else ""
         if re.search(r"[\[\]<>|\x60]|https?://", label):
@@ -1670,17 +1753,38 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                         0, 1, evidence, table.span, 2.5 * len(required), context))
                     found = True
                 if found or focused:
+                    if focused and not found and row_hits:
+                        focused_unmatched = True
                     continue
             unavailable = unavailable or hint
+        note_kept_together = (
+            note_span is not None
+            and section.start <= min(table.span[0], note_span[0])
+            and max(table.span[1], note_span[1]) <= section.end
+            and section.end - section.start <= maximum
+            and not any(a < section.end and b > section.start for a, b in ranges)
+            and not any(span not in (table.span, note_span)
+                        and span[0] < section.end and span[1] > section.start
+                        for span in managed)
+        )
+        note_excluded = bool(
+            plan.exclude_terms and note_span is not None
+            and _exclusions(markdown[slice(*note_span)], plan)[0]
+        )
         if (not record and not requested and not history_table and not incomplete and len(candidates) == first_candidate
-                and not table.withheld and table.span[1] - table.span[0] <= maximum and has_text_values(table)):
+                and not table.withheld and table.span[1] - table.span[0] <= maximum and has_text_values(table)
+                and (table.span not in notes or (note_kept_together and not note_excluded))):
             # No cell could be bound on its own, e.g. the subject is named only
             # by the document heading. Without a requested scope to enforce,
             # keep a labeled table whole in its section instead of masking it
-            # out. Bare numbers and header-only tables still need binding.
+            # out. Only release an attached footnote when the entire enclosing
+            # section fits in one window without competing exclusions or spans.
             managed.discard(table.span)
             if note_span is not None:
                 managed.discard(note_span)
+        elif (not record and not requested and not history_table and len(candidates) == first_candidate
+              and (focused_unmatched or note_excluded) and (table.span in notes or note_span is not None)):
+            unavailable = unavailable or hint
     if record:
         for candidate in candidates:
             candidate.table_evidence.update(table_index=record["table_index"],
@@ -3047,6 +3151,7 @@ class DevDocs:
         clipped_sentences = {}
         heading_starts = {}
         suppressed = set()
+        unconfirmed_scope_pages = set()
 
         def selection_ranges(markdown):
             if markdown not in exclusion_ranges:
@@ -3130,18 +3235,35 @@ class DevDocs:
                                     "reason": reason, "limited": True,
                                     "reader": "read_archive" if self.save_page else "source_url"}
             if scope:
-                rows = _scope_windows(markdown, rows, [*selection_ranges(markdown), *table_ranges], scope, page,
-                                      plan, relevant_terms, auxiliary, max_chars_per_section, expired,
-                                      document_context[page["url"]].get("inline_api_references", {}), roles,
-                                      clipped=clipped_sentences.setdefault(page["url"], {}))
-                rows, table_rows = chain(table_rows, rows), ()
+                is_decision_rescued = document_context[page["url"]].get("reason") == "decision_semantic_alignment"
+                hidden_ranges = [*selection_ranges(markdown), *table_ranges]
+                scoped = _scope_windows(markdown, rows, hidden_ranges, scope, page,
+                                        plan, relevant_terms, auxiliary, max_chars_per_section, expired,
+                                        document_context[page["url"]].get("inline_api_references", {}), roles,
+                                        clipped=clipped_sentences.setdefault(page["url"], {}))
+                if is_decision_rescued:
+                    scoped = list(scoped)
+                    table_list = list(table_rows)
+                    if (not scoped and not table_list and not pairs and not expired()
+                            and not (enforce_alignment and verified_pool
+                                     and document_context[page["url"]].get("support_level") == "weak_unverified")):
+                        fallback_rows = _unconfirmed_scope_fallback_rows(
+                            markdown, rows, sorted(hidden_ranges), scope, page, roles
+                        )
+                        if fallback_rows:
+                            scoped = fallback_rows
+                            unconfirmed_scope_pages.add(page["url"])
+                    rows, table_rows = chain(table_list, scoped), ()
+                else:
+                    rows, table_rows = chain(table_rows, scoped), ()
                 if (enforce_alignment and verified_pool
                         and document_context[page["url"]].get("support_level") == "weak_unverified"):
                     suppressed.add(page["url"])
                     rows = (row for row in rows if {"institution", "academic_year"}.issubset(
                         kind for kind, count in Counter(item["kind"] for item in row.scope).items() if count == 1
                     ))
-            if (enforce_alignment and not (admission_alias or table_ranges or excluded or pairs)
+            if (enforce_alignment and not (admission_alias or table_ranges or excluded or pairs
+                                           or page["url"] in unconfirmed_scope_pages)
                     and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
                 rows = _passage_rows(markdown, rows, plan, document_context[page["url"]],
                                      max_chars_per_section, clipped_sentences.setdefault(page["url"], {}), expired)
@@ -3222,12 +3344,14 @@ class DevDocs:
                 if isinstance(section, _ScopedSection):
                     score += .5 * len({item["kind"] for item in section.scope}) + section.local_value
                 dependent = (isinstance(section, _DependentSection)
-                             or isinstance(section, _TableSection) and section.history_term)
+                             or isinstance(section, _TableSection) and section.history_term
+                             or page["url"] in unconfirmed_scope_pages)
                 level = "weak" if dependent else alignment["level"]
                 scored.append((score, page, section, matched, excluded, level))
             elif is_decision_rescued and len(section.index_text.strip()) >= 40:
                 base_score = 1.0 + min(2.0, document_context[page["url"]]["score"] * .25)
-                scored.append((base_score, page, section, matched, excluded, "medium"))
+                level = "weak" if page["url"] in unconfirmed_scope_pages else "medium"
+                scored.append((base_score, page, section, matched, excluded, level))
         best = max((row[0] for row in scored), default=0)
         ordered = sorted(scored, key=lambda row: -row[0])
         # A passing use of a rare verb can outrank a definition. Only rotate
@@ -3463,7 +3587,8 @@ class DevDocs:
             if table_row and section.history_term:
                 kinds.append("korean_ordinal_history")
                 local_terms.add(section.history_term)
-            if isinstance(section, _DependentSection) or (table_row and section.history_term):
+            if (isinstance(section, _DependentSection) or (table_row and section.history_term)
+                    or url in unconfirmed_scope_pages):
                 excerpt_alignment["level"] = "weak"
             if day := excerpt_alignment.get("weekday_list"):
                 kinds.append("korean_weekday_list")
@@ -3495,6 +3620,7 @@ class DevDocs:
                 "char_range": [start, end], "section_char_range": [scope_start, scope_end],
                 "score": round(score, 4), "matched_terms": local_terms, "excluded_regions": excluded,
                 "intent_alignment": {"level": ("medium" if is_decision_rescued and not excerpt_alignment["matched_terms"]
+                                               and url not in unconfirmed_scope_pages
                                                else excerpt_alignment["level"]),
                                      "document_level": document_context[page["url"]]["level"]},
                 "code_count": codes,

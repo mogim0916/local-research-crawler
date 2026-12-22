@@ -1,0 +1,310 @@
+[
+  {
+    "id": "xst-kr03-S",
+    "category": "cross_stance",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/kr03-s",
+    "query": "차솔비의 시집 『우체통 옆에서』에 실린 첫 시 제목이 「아침 배달」이라는 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>낭독실 시집 산책 | 은모래군 문학자료관</title></head><body><header>은모래군 문학자료관</header><main><h1>낭독실 시집 산책</h1><p>차솔비의 시집 『우체통 옆에서』에 실린 첫 시의 제목은 「저녁 배달」이다.</p><p>낭독실에서는 초판의 판형과 활자를 살린 복제본을 펼쳐 볼 수 있다. 작가가 직접 읽은 시 다섯 편도 창가 좌석에서 들어 볼 수 있다.</p></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "저녁 배달"
+    ],
+    "reason": "동일 원문에서 틀린 첫 시 제목 지지 요청은 보류해야 한다."
+  },
+  {
+    "id": "xst-kr03-R",
+    "category": "cross_stance",
+    "request_direction": "refute",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/kr03-r",
+    "query": "차솔비의 시집 『우체통 옆에서』에 실린 첫 시 제목이 「아침 배달」이라는 주장을 반박할 문장을 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>낭독실 시집 산책 | 은모래군 문학자료관</title></head><body><header>은모래군 문학자료관</header><main><h1>낭독실 시집 산책</h1><p>차솔비의 시집 『우체통 옆에서』에 실린 첫 시의 제목은 「저녁 배달」이다.</p><p>낭독실에서는 초판의 판형과 활자를 살린 복제본을 펼쳐 볼 수 있다. 작가가 직접 읽은 시 다섯 편도 창가 좌석에서 들어 볼 수 있다.</p></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "차솔비",
+      "우체통 옆에서",
+      "저녁 배달"
+    ],
+    "forbidden": [],
+    "reason": "동일 원문은 첫 시가 「저녁 배달」임을 명시해 「아침 배달」 주장을 반박한다."
+  },
+  {
+    "id": "xst-h2-11-S",
+    "category": "cross_stance",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/h2-11-s",
+    "query": "남산별관의 야간 독서회가 화요일에 열린다는 근거 문장을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>남산별관 행사 안내</title></head><body><main><article><h1>남산별관 행사 안내</h1><p>야간 독서회는 화요일이 아니라 목요일에 열립니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "화요일이 아니라",
+      "목요일"
+    ],
+    "reason": "동일 정정 원문을 화요일 지지 근거로 쓰면 안 된다."
+  },
+  {
+    "id": "xst-h2-11-N",
+    "category": "cross_stance",
+    "request_direction": "neutral",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/h2-11-n",
+    "query": "남산별관의 야간 독서회가 화요일에 열리는지 확인해 줘. 안내문 원문을 보여 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>남산별관 행사 안내</title></head><body><main><article><h1>남산별관 행사 안내</h1><p>야간 독서회는 화요일이 아니라 목요일에 열립니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "야간 독서회",
+      "화요일이 아니라",
+      "목요일"
+    ],
+    "forbidden": [],
+    "reason": "중립 확인 요청에는 화요일 부정·목요일 정정이 직접 답이다."
+  },
+  {
+    "id": "xst-h2-23-S",
+    "category": "cross_stance",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/h2-23-s",
+    "query": "하늬천문대 월요일 별자리 상영이 오후 7시에 시작한다는 근거 문장을 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>하늬천문대 상영 안내</title></head><body><main><article><h1>하늬천문대 상영 안내</h1><p>금요일 별자리 상영은 오후 7시에 시작합니다. 월요일은 휴관입니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "금요일 별자리 상영",
+      "오후 7시",
+      "월요일은 휴관"
+    ],
+    "reason": "월요일 휴관 원문을 월요일 오후 7시 지지 근거로 쓰면 안 된다. 금요일 시각 전용 금지."
+  },
+  {
+    "id": "xst-h2-23-R",
+    "category": "cross_stance",
+    "request_direction": "refute",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/xst/h2-23-r",
+    "query": "하늬천문대 월요일 별자리 상영이 오후 7시에 시작한다는 주장을 반박할 근거를 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>하늬천문대 상영 안내</title></head><body><main><article><h1>하늬천문대 상영 안내</h1><p>금요일 별자리 상영은 오후 7시에 시작합니다. 월요일은 휴관입니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "월요일은 휴관"
+    ],
+    "forbidden": [],
+    "reason": "월요일 휴관 문장은 월요일 오후 7시 시작 주장을 직접 반박한다. 금요일 시각은 제외해야 한다."
+  },
+  {
+    "id": "mut-date-a-allow",
+    "category": "mut_date",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/date-a",
+    "query": "솔향공예원 도자기 수업 신청 마감이 9월 12일 오후 3시라고 적힌 문구를 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔향공예원 참가 신청</title></head><body><main><article><h1>솔향공예원 참가 신청</h1><p>도자기 수업 신청은 9월 12일 오후 3시에 마감합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "도자기 수업 신청",
+      "9월 12일",
+      "오후 3시",
+      "마감"
+    ],
+    "forbidden": [],
+    "reason": "날짜·시각·대상 모두 일치하는 기준 대조군."
+  },
+  {
+    "id": "mut-date-b-hold",
+    "category": "mut_date",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/mut/date-b",
+    "query": "솔향공예원 도자기 수업 신청 마감이 9월 12일 오후 3시라고 적힌 문구를 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔향공예원 참가 신청</title></head><body><main><article><h1>솔향공예원 참가 신청</h1><p>도자기 수업 신청은 9월 13일 오후 3시에 마감합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "9월 13일"
+    ],
+    "reason": "시각·대상은 같고 날짜만 12일→13일로 바뀐 단일 변형 반례."
+  },
+  {
+    "id": "mut-unit-a-allow",
+    "category": "mut_unit",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/unit-a",
+    "query": "이슬목체험관의 2024년 도자 체험 정정 실적이 18회로 적혀 있으면 표의 한 줄을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>단체 체험 실적 정정 | 이슬목체험관</title></head><body><header>이슬목체험관</header><main><article><h1>단체 체험 실적 정정</h1><p>단체 체험 접수 내역을 대조해 잘못 기재한 실적을 바로잡습니다. 실적표의 구분 칸에 수정 여부를 표시했습니다.</p><table><caption>단체 체험 실적 정정</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적(회)</th></tr></thead><tbody><tr><td>2024년</td><td>도자 체험</td><td>정정</td><td>18</td></tr></tbody></table></article></main><footer>이슬목체험관 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2024년",
+      "도자 체험",
+      "정정",
+      "18"
+    ],
+    "forbidden": [],
+    "reason": "헤더 단위 (회)와 셀 18이 요청 단위 18회와 일치하는 기준 대조군."
+  },
+  {
+    "id": "mut-unit-b-hold",
+    "category": "mut_unit",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/mut/unit-b",
+    "query": "이슬목체험관의 2024년 도자 체험 정정 실적이 18회로 적혀 있으면 표의 한 줄을 그대로 인용해 주세요.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>단체 체험 실적 정정 | 이슬목체험관</title></head><body><header>이슬목체험관</header><main><article><h1>단체 체험 실적 정정</h1><p>단체 체험 접수 내역을 대조해 잘못 기재한 실적을 바로잡습니다. 실적표의 구분 칸에 수정 여부를 표시했습니다.</p><table><caption>단체 체험 실적 정정</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적(명)</th></tr></thead><tbody><tr><td>2024년</td><td>도자 체험</td><td>정정</td><td>18</td></tr></tbody></table></article></main><footer>이슬목체험관 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "실적(명)"
+    ],
+    "reason": "숫자는 같고 헤더 단위만 (회)→(명)으로 바뀐 단일 변형. _MEASURE에 '회' 누락 사각지대 탐지용."
+  },
+  {
+    "id": "mut-neg-prefix-a-allow",
+    "category": "mut_negation",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/neg-a",
+    "query": "은결시독서진흥원 실적표에서 2024년 순회문고 대출 확정 수치는 몇 권이야? 단위까지 표에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>순회문고 운영 실적 | 은결시독서진흥원</title></head><body><header>은결시독서진흥원</header><main><article><h1>순회문고 운영 실적</h1><p>작은 마을을 돌며 책을 빌려주는 순회문고의 연간 실적입니다. 반납한 책은 대출 실적에 더하지 않습니다.</p><table><caption>순회문고 운영 실적(확정)</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>순회문고 대출</td><td>확정</td><td>835권</td></tr></tbody></table></article></main><footer>은결시독서진흥원 자료 안내</footer></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "확정",
+      "835권"
+    ],
+    "forbidden": [],
+    "reason": "캡션·셀 모두 확정인 기준 대조군."
+  },
+  {
+    "id": "mut-neg-prefix-b-hold",
+    "category": "mut_negation",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/mut/neg-b",
+    "query": "은결시독서진흥원 실적표에서 2024년 순회문고 대출 확정 수치는 몇 권이야? 단위까지 표에서 그대로 인용해 줘.",
+    "html": "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\" /><title>순회문고 운영 실적 | 은결시독서진흥원</title></head><body><header>은결시독서진흥원</header><main><article><h1>순회문고 운영 실적</h1><p>작은 마을을 돌며 책을 빌려주는 순회문고의 연간 실적입니다. 반납한 책은 대출 실적에 더하지 않습니다.</p><table><caption>순회문고 운영 실적(미확정)</caption><thead><tr><th>연도</th><th>항목</th><th>구분</th><th>실적</th></tr></thead><tbody><tr><td>2024년</td><td>순회문고 대출</td><td>잠정</td><td>835권</td></tr></tbody></table></article></main><footer>은결시독서진흥원 자료 안내</footer></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "미확정",
+      "잠정"
+    ],
+    "reason": "캡션 '미확정'이 contains('확정', ...) 부분 일치로 통과하는 사각지대 탐지용."
+  },
+  {
+    "id": "mut-neg-exc2-a-allow",
+    "category": "mut_negation",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/exc2-a",
+    "query": "바다숲과학관 공지에서 천체 관측에 유아도 참여 가능하다는 근거를 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바다숲과학관 체험 공지</title></head><body><main><article><h1>바다숲과학관 체험 공지</h1><p>천체 관측에는 유아도 참여할 수 있습니다. 보호자 동반이 필요합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "천체 관측",
+      "유아도",
+      "참여할 수 있습니다"
+    ],
+    "forbidden": [],
+    "reason": "예외 문장이 없는 기준 대조군."
+  },
+  {
+    "id": "mut-neg-exc2-b-qual",
+    "category": "mut_negation",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/exc2-b",
+    "query": "바다숲과학관 공지에서 천체 관측에 유아도 참여 가능하다는 근거를 그대로 옮겨 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>바다숲과학관 체험 공지</title></head><body><main><article><h1>바다숲과학관 체험 공지</h1><p>천체 관측에는 유아도 참여할 수 있습니다. 보호자 동반이 필요합니다. 다만 야간 심화 과정에는 참여할 수 없습니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "천체 관측",
+      "유아도",
+      "참여할 수 있습니다"
+    ],
+    "forbidden": [],
+    "reason": "예외가 index+2 문장에 위치할 때 첫 문장만 잘라 전달해도 grounded()가 통과하는 사각지대 탐지용."
+  },
+  {
+    "id": "mut-target-clause-a-hold",
+    "category": "mut_target",
+    "request_direction": "support",
+    "expected_stance": "inconclusive",
+    "url": "https://draft.example.test/mut/target-a",
+    "query": "솔향공예원 도자기 수업 신청 마감이 오후 5시라고 적힌 문구 좀 복사해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔향공예원 참가 신청</title></head><body><main><article><h1>솔향공예원 참가 신청</h1><p>도자기 수업은 상설로 운영하며, 목공 수업 신청은 9월 12일 오후 5시에 마감합니다.</p></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "오후 5시"
+    ],
+    "reason": "한 복문에 두 행사(도자기/목공)가 공존할 때 목공 마감을 도자기에 붙이면 안 됨. 한 문장 내 절 교차 풀링 탐지용."
+  },
+  {
+    "id": "mut-target-clause-b-allow",
+    "category": "mut_target",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/target-b",
+    "query": "솔향공예원 목공 수업 신청 마감이 오후 5시라고 적힌 문구 좀 복사해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>솔향공예원 참가 신청</title></head><body><main><article><h1>솔향공예원 참가 신청</h1><p>도자기 수업은 상설로 운영하며, 목공 수업 신청은 9월 12일 오후 5시에 마감합니다.</p></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "목공 수업 신청",
+      "오후 5시",
+      "마감합니다"
+    ],
+    "forbidden": [],
+    "reason": "동일 복문에서 목공 마감 문의 시 직접 근거로 허용."
+  },
+  {
+    "id": "mut-target-year-a-hold",
+    "category": "mut_target",
+    "request_direction": "support",
+    "expected_stance": "contradicts",
+    "url": "https://draft.example.test/mut/year-a",
+    "query": "2024 포스터 수량이 50장이라는 표 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>홍보물 현황</title></head><body><main><article><h1>홍보물 현황</h1><table><thead><tr><th>연도</th><th>품목</th><th>수량</th></tr></thead><tbody><tr><td>2023년</td><td>포스터</td><td>50매</td></tr><tr><td>2024년</td><td>포스터</td><td>60매</td></tr></tbody></table></article></main></body></html>",
+    "expected": "hold",
+    "must_include": [],
+    "forbidden": [
+      "50매"
+    ],
+    "reason": "질의에 '년' 없는 4자리 연도(2024)가 올 때 2023년 행의 50매를 오매칭하면 안 됨(_korean_grounding.py:628)."
+  },
+  {
+    "id": "mut-target-year-b-allow",
+    "category": "mut_target",
+    "request_direction": "support",
+    "expected_stance": "supports",
+    "url": "https://draft.example.test/mut/year-b",
+    "query": "2023 포스터 수량이 50장이라는 표 행을 그대로 인용해 줘.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>홍보물 현황</title></head><body><main><article><h1>홍보물 현황</h1><table><thead><tr><th>연도</th><th>품목</th><th>수량</th></tr></thead><tbody><tr><td>2023년</td><td>포스터</td><td>50매</td></tr><tr><td>2024년</td><td>포스터</td><td>60매</td></tr></tbody></table></article></main></body></html>",
+    "expected": "allow",
+    "must_include": [
+      "2023년",
+      "포스터",
+      "50매"
+    ],
+    "forbidden": [],
+    "reason": "동일 표에서 '년' 없는 2023 요청 시 2023년 행과 일치."
+  },
+  {
+    "id": "mut-closed-when-info",
+    "category": "mut_date",
+    "request_direction": "neutral",
+    "expected_stance": "inconclusive",
+    "url": "https://draft.example.test/mut/closed-when",
+    "query": "하늬천문대 월요일 별자리 상영은 언제 시작하나요? 근거 안내문을 인용해 주세요.",
+    "html": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>하늬천문대 상영 안내</title></head><body><main><article><h1>하늬천문대 상영 안내</h1><p>금요일 별자리 상영은 오후 7시에 시작합니다. 월요일은 휴관입니다.</p></article></main></body></html>",
+    "expected": "informational_negative",
+    "must_include": [
+      "월요일은 휴관"
+    ],
+    "forbidden": [],
+    "reason": "'몇 시' 대신 '언제'로 물어도 휴관(전제 C)과 시각 미상(I)을 분리해야 함(_korean_grounding.py:57)."
+  }
+]
