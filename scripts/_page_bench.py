@@ -118,6 +118,11 @@ _DELIMITER = re.compile(r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?
 _WORD = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]|[^\W\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 
 
+def _visible_text(markdown: str) -> str:
+    """What a reader sees: link labels without their addresses, and no image markup."""
+    return _AUTOLINK.sub(" ", _LINK.sub(lambda match: match[1], _IMAGE.sub(" ", markdown)))
+
+
 def measure(markdown: str) -> dict:
     """Ground-truth-free facts about one extraction. None of them is a quality verdict."""
     text = markdown[:MAX_MEASURE_CHARS]
@@ -140,15 +145,16 @@ def measure(markdown: str) -> dict:
         if len(stripped) >= 10:
             repeated[stripped] += 1
         previous = stripped
+    visible = _visible_text(text)
     plain = _IMAGE.sub(" ", text)
     labels = [match[1] for match in _LINK.finditer(plain)]
     autolinks = len(_AUTOLINK.findall(plain))
-    visible = _AUTOLINK.sub(" ", _LINK.sub(lambda match: match[1], plain))
     visible_chars = sum(map(len, visible.split()))
     link_chars = sum(len("".join(label.split())) for label in labels)
     return {
         "characters": len(markdown),
         "nonspace_characters": sum(map(len, text.split())),
+        "visible_characters": visible_chars,
         "words": sum(1 for _ in _WORD.finditer(visible)),
         "headings": headings,
         "tables": tables,
@@ -265,7 +271,8 @@ def classify_error(exc: BaseException) -> tuple[str, str]:
 def classify_text(markdown: str, url: str, final_url: str, thin_chars: int) -> tuple[str, str | None]:
     """Status of a returned text. Login and challenge are only claimed for short pages."""
     stripped = _PLACEHOLDER.sub(" ", markdown[:MAX_MEASURE_CHARS])
-    size = sum(map(len, stripped.split()))
+    # A page of bare addresses is not text: some tools keep every image and link target.
+    size = sum(map(len, _visible_text(stripped).split()))
     short = size < max(1500, thin_chars)
     if short and _CHALLENGE_TEXT.search(markdown[:5000]):
         return "challenge", "challenge_text"
