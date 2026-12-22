@@ -81,3 +81,8 @@ python scripts/bench_page_reading.py report --out tmp/page-bench --seed 1
 
 본문은 `<out>/pages/<sha256>.md`, 검토 본문은 `<out>/review/` 에 두며 두 폴더는 스스로 Git에서 제외됩니다.
 본문은 외부에서 온 신뢰할 수 없는 자료이며 저장소에 커밋하지 않습니다. 결과 행과 보고서에는 본문이 없습니다.
+
+## 결과
+
+판정과 수치는 [로드맵의 1단계](../ROADMAP.md#1단계)에 있습니다. 측정 코드는 `829ccbb`, 표본은 층화 1,000건, 측정일은 2026-12-23입니다.
+`ok`는 HTML 표시와 링크 주소를 뺀 보이는 글자 수로 두 도구에 똑같이 판정했습니다.
