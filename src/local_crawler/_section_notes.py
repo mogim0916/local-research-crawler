@@ -159,11 +159,53 @@ def compatible_note(text, span, scope, labels=()):
     )
 
 
+def _unmatched_marked_note(text, table):
+    """Reserve a marked trailing paragraph when cells in the table carry that mark.
+
+    A footnote starting with ※/†/‡ can qualify a marked value even without a
+    fixed keyword or when longer than adjacent_note's 1000-char limit. Never
+    attach a truncated, multi-note, markup-containing, or ambiguous footnote.
+    """
+    limit = len(text)
+    start, _ = _note_start(text, table.span[1], limit)
+    if start >= limit or text[start] not in "※†‡":
+        return None
+    mark = text[start]
+    cells = [
+        cell
+        for row in table.rows
+        if not row.header
+        for cell in row.cells
+        if not cell.header and mark in cell.text
+    ]
+    if not cells:
+        return None
+    stop = min(limit, start + 1000)
+    boundary = _NOTE_END.search(text, start, stop)
+    end = boundary.start() if boundary else stop
+    body = text[start:end].rstrip()
+    if not body:
+        return None
+    span = (start, start + len(body))
+    visible = normalize("NFC", body)
+    complete = bool(boundary or stop == limit)
+    if not complete:
+        return None
+    single_note = not (
+        re.search(r"[※†‡]", visible[1:])
+        or re.match(r"\s{1,32}[※†‡]", text[span[1]:min(limit, span[1] + 33)])
+    )
+    plain = not any(char in body for char in "<>[]|\x60")
+    if single_note and plain and len(cells) == 1 and cells[0].available:
+        return span, cells[0].span
+    return span, table.span
+
+
 def table_note(text, table, *, reserve_marked=False):
     """Ambiguous marks cannot establish which value the condition qualifies."""
     note = adjacent_note(text, table.span[1], len(text))
     if not note:
-        return None
+        return _unmatched_marked_note(text, table)
     span, mark = note
     cells = [
         cell

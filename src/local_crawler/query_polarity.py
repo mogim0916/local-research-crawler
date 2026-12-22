@@ -19,17 +19,23 @@ _BREAK = re.compile(
 _INLINE_CODE = re.compile(r"`[^`\n]{0,398}`")
 # Necessary triggers for every detailed construction below; this is deliberately
 # broader than a denial match. Ordinary clauses skip masking and detailed scans.
-_KOREAN_TRIGGERS = ("않", "아니", "아닌", "아닙", "없", "달리", "구별", "구분", "말고")
+_KOREAN_TRIGGERS = ("않", "아니", "아닌", "아닙", "없", "달리", "구별", "구분", "말고", "무관")
 _ENGLISH_TRIGGERS = ("not", "never", "unlike", "rather", "instead", "distinct", "opposed", "outside", "no")
 # Every detailed construction requires at least one of these literals.
-_TRIGGER_LITERALS = ("않", "없", "아니라", "아닌", "다루는", "달리", "구별", "구분", "말고",
+_TRIGGER_LITERALS = ("않", "없", "아니라", "아닌", "다루는", "달리", "구별", "구분", "말고", "무관",
                      *_ENGLISH_TRIGGERS, "n't", "n’t")
 _DENIAL_TRIGGER = re.compile(
     "|".join(_KOREAN_TRIGGERS) + r"|\b(?:" + "|".join(_ENGLISH_TRIGGERS) + r")\b|n['’]t\b"
 )
+_KO_ADV = r"(?:(?:전혀|일절|별로|그다지|따로|별도로|결코|아예)\s+){0,2}"
 _KO_NON_COVERAGE = re.compile(
-    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지)\s*않|"
-    r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않"
+    rf"{_KO_ADV}(?:(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지|언급하지)\s*않|"
+    r"(?:포함되어|포함돼|적혀|남아)\s*있지\s*않)"
+)
+_KO_DOUBLE_NEG_TAIL = re.compile(
+    r"^(?:(?:는|았|었)?다고\s+(?:볼|할|말할|단정할|보기|말하기)\s*(?:수는?\s*없|어렵|힘들)|"
+    r"(?:는|았|었)?다는\s+(?:말|주장|지적|해석|판단)(?:은|는|이|가)\s*(?:사실이\s*아[니닙]|틀[리렸]|맞지\s*않|어렵)|"
+    r"는\s+(?:것|건|거)(?:은|는|이|가)?\s*아[니닙])"
 )
 # "실려 있지 않다" can also describe cargo. Require the document location.
 KO_NOT_PUBLISHED = re.compile(
@@ -43,12 +49,36 @@ _KO_ABSENCE = re.compile(
     r"없(?:으며|습니다|다|고|어|는|음)"
 )
 _KO_PIVOT = re.compile(r"(?:이|가)\s*(?:아니라|아닌)|(?:과|와)\s*(?:달리|구별|구분)|말고")
+_KO_AFFIRMATIVE_CLAUSE = re.compile(
+    r"(?:[가-힣](?:으며|하며|이며|루며|되며|지만)|"
+    r"(?:설명|다루|소개|정리|안내|요약|제시|제공|분석|기록|수록|포함)하고|"
+    r"(?:할|될|일|룰|줄|볼|쓸|을)\s+뿐(?:이며|이고|이지만)?)\s+"
+)
 _KO_TOPIC = re.compile(r"(?<!\w)[가-힣a-z0-9_][가-힣a-z0-9_ ]{0,79}?(?:은|는)\s+")
 _KO_WORK_TOPIC = re.compile(
     r"\s*([〈《「『])([^〈〉《》「」『』\n]{1,80})([〉》」』])(의|은|는|에서는|에서)\s+"
 )
 _KO_WORK_PAIR = {"〈": "〉", "《": "》", "「": "」", "『": "』"}
 _DOC_NOUN = r"(?:안내|글|문서|자료|설명|장|절|수업|페이지|보고서)"
+_SELF_DOC_NOUN = (
+    r"(?:안내서?|글|문서|자료|설명|장|절|수업|페이지|보고서|"
+    r"기사|리뷰|가이드|포스트|블로그|칼럼|강의|영상|콘텐츠|해설)"
+)
+_KO_SELF_DOC_SUBJECT = re.compile(
+    rf"^\s*(?:이|본|해당|이번)(?:(?:\s+[가-힣a-z0-9_]{{1,20}}){{1,2}}\s+|\s*){_SELF_DOC_NOUN}(?:은|는)\s+"
+)
+_KO_IRRELEVANCE_ADV = r"(?:(?:전혀|아무런?|별|크게|직접적인?)\s+){0,2}"
+_KO_IRRELEVANCE_BODY = re.compile(
+    rf"(?:과|와)(?:는|도)?\s+{_KO_IRRELEVANCE_ADV}"
+    r"(?:(?:관계(?:가|는|도)?|관련(?:이|은|도)?)\s*없(?:습니다|어요|아요|다|으며|으나|고|음)|"
+    r"무관(?:합니다|해요|하다|하며|하고|함))"
+    r"(?=$|[\s.,;!?。])"
+)
+_KO_IRRELEVANCE_DOC_END = re.compile(
+    rf"(?:과|와)(?:는|도)?\s+{_KO_IRRELEVANCE_ADV}"
+    rf"(?:(?:관계(?:가|는|도)?|관련(?:이|은|도)?)\s*없는|무관한)\s+{_SELF_DOC_NOUN}"
+    r"(?:입니다|이다|이에요|예요|임)?(?=$|[\s.,;!?。])"
+)
 _KO_DOC_SUBJECT = re.compile(rf"^(?:이|본|해당|이번)?\s*{_DOC_NOUN}(?:은|는)\s*$")
 _KO_LOCATION = re.compile(
     rf"(?:이|본|해당|이번)?\s*{_DOC_NOUN}(?:안|내)?(?:에서는|에서|에는|에)\s*$"
@@ -115,6 +145,11 @@ def _ko_object(text: str, end: int, *, sense: bool, after: str = "") -> tuple[in
     # A second comparison must not swallow the affirmative side of the first.
     for previous in _KO_PIVOT.finditer(text, 0, end):
         start = previous.end()
+    if not sense:
+        for clause_end in _KO_AFFIRMATIVE_CLAUSE.finditer(text, start, end):
+            start = clause_end.end()
+        if (self_doc := _KO_SELF_DOC_SUBJECT.match(text, start, end)) and text[self_doc.end():end].strip():
+            start = self_doc.end()
     prefix = text[start:end]
     topic = _KO_TOPIC.search(prefix)
     if topic:
@@ -169,7 +204,14 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
     ):
         return []
     result: list[tuple[int, int, str]] = []
+    prev_end = 0
+    sentence_has_self_doc = False
     for offset, original in _clauses(normalized_text):
+        same_sentence = offset > prev_end and normalized_text[prev_end:offset].strip() == ","
+        prev_end = offset + len(original)
+        if not same_sentence:
+            sentence_has_self_doc = bool(_KO_SELF_DOC_SUBJECT.match(original))
+        clause_has_self_doc = bool(_KO_SELF_DOC_SUBJECT.match(original)) if same_sentence else sentence_has_self_doc
         if not _DENIAL_TRIGGER.search(original):
             continue
         text = _INLINE_CODE.sub(lambda match: " " * len(match.group()), original)
@@ -184,12 +226,27 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
             (_KO_NOT_DOCUMENT, "non_coverage"),
         ):
             for match in pattern.finditer(text):
+                if kind == "non_coverage" and pattern is _KO_NON_COVERAGE and _KO_DOUBLE_NEG_TAIL.match(text[match.end():]):
+                    continue
                 if len(text) - match.end() <= 50:
                     left, right = _ko_object(text, match.start(), sense=kind == "sense_negation", after=after)
                     if left < right:
                         local.add((left, right, kind))
         if match := KO_NOT_PUBLISHED.fullmatch(text):
             local.add((*match.span("ko"), "non_coverage"))
+        if clause_has_self_doc or sentence_has_self_doc:
+            for match in _KO_IRRELEVANCE_BODY.finditer(text):
+                if len(text) - match.end() <= 50:
+                    if not clause_has_self_doc and _KO_TOPIC.search(text[:match.start()]):
+                        continue
+                    left, right = _ko_object(text, match.start(), sense=False, after=after)
+                    if left < right:
+                        local.add((left, right, "non_coverage"))
+        for match in _KO_IRRELEVANCE_DOC_END.finditer(text):
+            if len(text) - match.end() <= 50:
+                left, right = _ko_object(text, match.start(), sense=False, after=after)
+                if left < right:
+                    local.add((left, right, "non_coverage"))
         for match in _KO_ABSENCE.finditer(text):
             if len(text) - match.end() <= 50:
                 left, right = _ko_object(text, match.end("noun"), sense=False, after=after)
