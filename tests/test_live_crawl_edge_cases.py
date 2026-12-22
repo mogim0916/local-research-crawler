@@ -195,6 +195,7 @@ def test_detect_xml_feed_kind_ignores_non_feeds(payload):
         '<!DOCTYPE rss [<!ENTITY boom "AAAAAAAA">]><rss><channel><title>&boom;</title></channel></rss>'.encode("utf-16"),
         b" " * (10 * 1024 * 1024 + 1) + b"<rss><channel/></rss>",
     ],
+    ids=["entity", "utf16-entity", "oversized"],   # the payload itself is too long for a Windows test name
 )
 def test_detect_xml_feed_kind_refuses_entities_and_oversized_input(payload):
     assert detect_xml_feed_kind(payload) is None

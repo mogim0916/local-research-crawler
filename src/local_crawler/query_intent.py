@@ -1989,6 +1989,10 @@ _EXTRA_HIDDEN_STYLE = re.compile(
     r"|opacity\s*:\s*0(?:\.0+)?\s*(?:[;!]|$))\b",
     re.I,
 )
+_ENDS_PARAGRAPH = frozenset((
+    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section",
+    "table", "ul"))
 _LITERAL_HTML_TAGS = frozenset(("code", "pre", "math", "textarea", "script", "style"))
 
 
@@ -2026,6 +2030,9 @@ def _blank_code_examples_for_scan(scan):
                     blanked = True
         if blanked:
             scan = "".join(lines)
+    # A Markdown escape shows the character itself: "\\<template>" is text about a tag, not a tag.
+    if "\\<" in scan:
+        scan = re.sub(r"(?<!\\)((?:\\\\)*)\\<", r"\1  ", scan)
     if "`" not in scan:
         return scan
     n = len(scan)
@@ -2135,9 +2142,16 @@ def _hidden_html_ranges(markdown):
             line, column = self.getpos()
             return offsets[line - 1] + column
 
+        def _close_paragraph(self, tag, start):
+            """An open <p> ends where the next block starts, even without </p>."""
+            if self.hidden_stack and self.hidden_stack[0] == "p" and tag in _ENDS_PARAGRAPH:
+                self.ranges.append((self.hidden_start, start))
+                self.hidden_stack.clear()
+
         def handle_starttag(self, tag, attrs):
             tag = tag.lower()
             start = self._offset()
+            self._close_paragraph(tag, start)
             raw_tag = self.get_starttag_text() or ""
             if self.hidden_stack:
                 if tag not in _HTML_VOID:
@@ -2159,6 +2173,7 @@ def _hidden_html_ranges(markdown):
 
         def handle_startendtag(self, tag, attrs):
             tag = tag.lower()
+            self._close_paragraph(tag, self._offset())
             if self.hidden_stack or self.literal_stack:
                 return
             if _is_hidden_html_tag(tag, attrs):
@@ -2191,7 +2206,10 @@ def _hidden_html_ranges(markdown):
     parser.feed(scan)
     parser.close()
     if parser.hidden_stack:
-        parser.ranges.append((parser.hidden_start, len(scan)))
+        end = len(scan)
+        if parser.hidden_stack[0] == "p" and (blank := re.compile(r"\n[ \t]*\n").search(scan, parser.hidden_start)):
+            end = blank.start()   # never closed: the next Markdown paragraph is a new <p>
+        parser.ranges.append((parser.hidden_start, end))
     return tuple(parser.ranges)
 
 
