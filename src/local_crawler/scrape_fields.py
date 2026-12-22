@@ -231,6 +231,17 @@ def select_fields(page, fields, archive):
         result["omissions"]["source"] = ["missing_or_filtered_url"]
     if saved:
         result["read_archive_hint"] = {"url": url, "expected_content_sha256": digest, "offset": 0}
+    if page.get("rendering") == "browser":
+        render = page.get("render")
+        summary = {}
+        if isinstance(render, dict):
+            for key in ("options", "settle_reason", "selector_found", "frames_inlined",
+                        "frames_omitted", "shadow_roots", "scrolled", "partial", "limits_hit"):
+                if key in render and _size(summary | {key: render[key]}) <= 1024:
+                    summary[key] = render[key]
+        result["rendering"] = "browser"
+        if summary:
+            result["render"] = summary
     if "metadata" in fields:
         missing = []
         result["metadata"] = _metadata(page, missing)

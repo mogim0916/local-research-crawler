@@ -21,6 +21,8 @@ DEFAULT_DECISIONS_TIMEOUT = 6.0
 DEFAULT_OPENAI_WEB_SEARCH_MODEL = "gpt-6-luna"
 DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP = 200
 DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT = 20.0
+DEFAULT_BROWSER_CONCURRENCY = 3
+MAX_BROWSER_CONCURRENCY = 6
 
 
 @dataclass(frozen=True)
@@ -40,9 +42,12 @@ class Settings:
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
-    # Optional headless Chromium rendering for JavaScript pages; off unless CRAWLER_BROWSER=on.
-    browser: bool = False
+    # Optional headless Chromium rendering: off (default), auto, or on.
+    # `browser` stays a bool after __post_init__ for existing callers and current browser.py.
+    browser: bool | str | None = None
+    browser_mode: str | None = None
     browser_executable: str = ""
+    browser_concurrency: int = DEFAULT_BROWSER_CONCURRENCY
     ui_port: int = 8766
     app_mcp: str = "auto"
     keep_originals: str = "documents"
@@ -64,6 +69,42 @@ class Settings:
         if (type(self.max_download_bytes) is not int
                 or not MIB <= self.max_download_bytes <= MAX_DOWNLOAD_MB * MIB):
             raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
+        if (type(self.browser_concurrency) is not int
+                or not 1 <= self.browser_concurrency <= MAX_BROWSER_CONCURRENCY):
+            raise ValueError(
+                f"CRAWLER_BROWSER_CONCURRENCY must be an integer from 1 to {MAX_BROWSER_CONCURRENCY}."
+            )
+        raw_browser, raw_mode = self.browser, self.browser_mode
+        if raw_mode is not None:
+            if type(raw_mode) is bool:
+                raw_mode = "on" if raw_mode else "off"
+            elif not isinstance(raw_mode, str) or raw_mode not in {"off", "auto", "on"}:
+                raise ValueError("CRAWLER_BROWSER must be off, auto, or on.")
+        if raw_browser is None:
+            mode = raw_mode if raw_mode is not None else "off"
+            enabled = mode != "off"
+        elif isinstance(raw_browser, str):
+            if raw_browser not in {"off", "auto", "on"}:
+                raise ValueError("CRAWLER_BROWSER must be off, auto, or on.")
+            if raw_mode is not None and raw_mode != raw_browser:
+                raise ValueError("browser and browser_mode conflict.")
+            mode, enabled = raw_browser, raw_browser != "off"
+        elif type(raw_browser) is bool:
+            if raw_mode is None:
+                mode = "on" if raw_browser else "off"
+            elif raw_browser and raw_mode == "off":
+                # Keep dataclasses.replace(settings, browser=True) working.
+                mode = "on"
+            elif not raw_browser and raw_mode != "off":
+                # Keep dataclasses.replace(settings, browser=False) working.
+                mode = "off"
+            else:
+                mode = raw_mode
+            enabled = raw_browser
+        else:
+            raise ValueError("CRAWLER_BROWSER must be off, auto, or on.")
+        object.__setattr__(self, "browser", enabled)
+        object.__setattr__(self, "browser_mode", mode)
         if type(self.ui_port) is not int or not 0 <= self.ui_port <= 65535:
             raise ValueError("CRAWLER_UI_PORT must be an integer from 0 to 65535.")
         if self.app_mcp not in {"auto", "off"}:
@@ -167,9 +208,33 @@ class Settings:
             return "off"
         raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
 
+    @staticmethod
+    def _browser_mode_from_env(raw: str) -> str:
+        value = raw.strip().lower()
+        if value in {"", "off", "0", "false", "no"}:
+            return "off"
+        if value == "auto":
+            return "auto"
+        if value in {"on", "1", "true", "yes"}:
+            return "on"
+        raise ValueError("CRAWLER_BROWSER must be off, auto, or on.")
+
     @classmethod
     def _browser_from_env(cls, raw: str) -> bool:
-        return cls._bool_from_env(raw, "CRAWLER_BROWSER")
+        return cls._browser_mode_from_env(raw) != "off"
+
+    @staticmethod
+    def _browser_concurrency_from_env(raw: str) -> int:
+        raw = raw.strip()
+        if not raw:
+            return DEFAULT_BROWSER_CONCURRENCY
+        if raw.isascii() and raw.isdecimal():
+            digits = raw.lstrip("0")
+            if len(digits) == 1 and 1 <= int(digits) <= MAX_BROWSER_CONCURRENCY:
+                return int(digits)
+        raise ValueError(
+            f"CRAWLER_BROWSER_CONCURRENCY must be an integer from 1 to {MAX_BROWSER_CONCURRENCY}."
+        )
 
     @staticmethod
     def _decisions_timeout_from_env(raw: str) -> float:
@@ -210,6 +275,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         # The explicit .env in the working directory avoids loading unrelated parent projects.
         load_dotenv(Path.cwd() / ".env", override=False)
+        browser_mode = cls._browser_mode_from_env(os.getenv("CRAWLER_BROWSER", ""))
         return cls(
             profile=os.getenv("CRAWLER_PROFILE", "lite").lower(),
             db_path=Path(os.getenv("CRAWLER_DB_PATH", "data/archive.db")).resolve(),
@@ -226,8 +292,12 @@ class Settings:
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
-            browser=cls._browser_from_env(os.getenv("CRAWLER_BROWSER", "")),
+            browser=(browser_mode != "off"),
+            browser_mode=browser_mode,
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),
+            browser_concurrency=cls._browser_concurrency_from_env(
+                os.getenv("CRAWLER_BROWSER_CONCURRENCY", "")
+            ),
             ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
             app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
             keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",

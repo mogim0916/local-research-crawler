@@ -7,7 +7,8 @@
 | 질문에 맞는 자료와 근거 찾기 | `research_web(query=…)` | `pages`, `sections`, `intent_diagnostics.caller_handoff` |
 | 이미 아는 URL들에서 질문의 답 찾기 | `research_web(query=…, urls=[…])` | 취득 실패, 인용 보류, 첨부 후보, 다음 구간 |
 | 질문 없이 1~5개 URL을 한 번에 읽기 | `batch_scrape(urls=[…])` | 입력 순서의 `pages`와 `limits` |
-| 한 URL의 본문 또는 HTML 항목 선택 | `scrape_url(url=…, fields=["links","tables"])` | `fields` 생략 시 기존 본문 읽기 |
+| 한 URL의 본문 또는 HTML 항목 선택 | `scrape_url(url=…, fields=["links","tables"])` | `fields` 생략 시 기존 본문 읽기, 렌더링 옵션은 HTML 전용 |
+| 한 URL의 렌더링 화면 촬영(미보관) | `capture_page(url=…, full_page=False, mobile=False)` | MCP만 PNG 전달, REST는 메타데이터, CLI는 새 파일 저장 |
 | 한 사이트의 일부 경로만 보관 | `crawl_docs(start_url=…, include_paths=["/docs"], exclude_paths=["/docs/old"])` | `path_filter`, `sitemap_discovery`, 개별 결과 |
 | 같은 판본 확인 | `read_archive`, `read_source_image`, `read_pdf_page` | 각 응답에 붙은 힌트를 그대로 이용 |
 
@@ -32,6 +33,8 @@
 ```text
 local-crawler batch-scrape https://example.org/a https://example.org/b --max-chars-per-page 2000 --no-archive
 local-crawler scrape https://example.org/guide --fields metadata links tables markdown
+local-crawler scrape https://example.org/app --mode dynamic --wait-for-selector ".article" --wait-ms 500 --mobile
+local-crawler capture-page https://example.org/app --output page.png --full-page
 local-crawler crawl https://example.org/docs --include-paths /docs --exclude-paths /docs/old --max-pages 5
 ```
 
@@ -40,7 +43,8 @@ local-crawler crawl https://example.org/docs --include-paths /docs --exclude-pat
 - 전체 시간 60초, HTTP 요청 24회, 응답 본문 24 MiB, 결과 48 KiB의 한도를 공유합니다. robots와 리디렉션도 HTTP 계수에 포함합니다. 마지막 수신 청크나 이미 시작한 동기 작업은 한도를 넘을 수 있습니다. `limits`에서 실제 수신량·예약량·중단 사유를 구분하세요.
 - 권한·접근 거절을 만나면 해당 호스트의 후속 읽기를 제한합니다. 불완전한 HTTP 본문은 전체 문서로 보관하지 않습니다. PDF와 문자 인코딩이 불확실한 추출문은 보류합니다. 저장한 페이지는 `read_archive_hint`로 다시 열고, 이어 읽을 때는 `offset`만 `next_offset`으로 바꾸세요.
 
-**HTML 항목 선택** · `/api/scrape`의 `fields`는 현재 HTML 추출본에서 `metadata`, `links`, `tables`, `markdown`을 고릅니다. 결과는 48 KiB 이내이며 `pages`나 `include_source_images=true`와 함께 쓸 수 없습니다. 쿼리 없는 단순 인라인 링크, 보존된 HTML 표와 단순 Markdown 표를 대상으로 합니다. 링크의 연결 가능 여부나 도착 페이지 내용은 검사하지 않습니다. 생략·잘림 이유와 추출문 범위를 확인하세요. 메타데이터는 본문 해시의 검증 범위 밖입니다.
+- **HTML 항목 선택** · `/api/scrape`의 `fields`는 현재 HTML 추출본에서 `metadata`, `links`, `tables`, `markdown`을 고릅니다. 결과는 48 KiB 이내이며 `pages`나 `include_source_images=true`와 함께 쓸 수 없습니다. 쿼리 없는 단순 인라인 링크, 보존된 HTML 표와 단순 Markdown 표를 대상으로 합니다. 링크의 연결 가능 여부나 도착 페이지 내용은 검사하지 않습니다. 생략·잘림 이유와 추출문 범위를 확인하세요. 메타데이터는 본문 해시의 검증 범위 밖입니다. 브라우저로 렌더링된 페이지라면 `rendering="browser"`와 요약 `render` 정보가 함께 표시될 수 있습니다.
+- **브라우저 렌더링 옵션과 촬영** · `scrape_url`·`/api/scrape`·CLI `scrape`는 선택적 `wait_for_selector`, `wait_ms`, `scroll`, `include_frames`, `mobile` 옵션을 받습니다. 렌더링이 가능한 HTML에만 허용하며 `mode=static`, 문서(`.pdf`/`.docx`/`.epub`/`.hwpx`), `pages`, `include_source_images=true`, 크롤 범위와 함께 쓸 수 없습니다. 서로 다른 렌더링 옵션으로 저장된 캐시는 다른 옵션의 요청에 재사용하지 않습니다. `capture_page`·`/api/capture-page`·CLI `capture-page`는 보관함이나 원본 저장소에 쓰지 않고 PNG 한 장을 촬영합니다. MCP는 PNG와 메타데이터(256 KiB 응답 상한)를 함께 반환하고, REST는 메타데이터만 반환하며, CLI는 `--output`의 새 파일에만 저장합니다(기존 파일과 심볼릭 링크 덮어쓰기 거부, 2 MiB 상한).
 
 **경로 수집** · `/api/crawl`은 같은 사이트의 `url_prefix` 안에서 동작하며 기본 범위는 `start_url`입니다. `max_pages`는 1~50, `max_depth`는 0~5입니다. 포함·제외 목록은 각각 1~16개이며 항목은 `/`로 시작하는 최대 512자의 경로입니다. 대소문자를 구분하며 해당 경로와 하위 경로에 적용합니다. 제외가 우선입니다. 예를 들어 `/docs`는 `/docs/api`를 포함하고 `/docs-old`를 포함하지 않습니다. URL 쿼리는 비교에서 뺍니다.
 
