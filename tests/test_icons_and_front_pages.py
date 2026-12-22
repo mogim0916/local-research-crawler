@@ -50,3 +50,9 @@ def test_only_a_front_page_is_read_whole(path, whole):
 def test_a_restricted_front_page_is_not_widened():
     page = _page("<article class='paywall'><p>구독자 전용 본문입니다.</p></article>" + "<p class='x'>요약</p>", "https://site.example/")
     assert "구독자 전용" not in page["markdown"]
+
+
+def test_a_front_page_keeps_its_sections_even_when_one_block_is_fairly_long():
+    tiles = "".join(f"<div><h3>프로그램 {n}</h3><span>누구나 참여할 수 있는 활동을 소개합니다 {n}</span></div>" for n in range(30))
+    body = f"<main><div>{tiles}</div><blockquote><p>{'이용자가 남긴 후기 문장입니다. ' * 30}</p></blockquote></main>"
+    assert "소개합니다 29" in _page(body, "https://site.example/")["markdown"]

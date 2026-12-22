@@ -711,7 +711,8 @@ def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
     # a real article, however short, has a few full paragraphs.
     linked = _prose_size(content, links=True)
     paragraphs = sum(len(line) for line in _LINK_TARGET.sub("]", markdown).splitlines() if len(line) >= 80)
-    listing = whole_page or kept < 1500 and linked >= max(300, 3 * kept) and (
+    front = _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None and linked >= max(600, 1.5 * kept)
+    listing = whole_page or front or kept < 1500 and linked >= max(300, 3 * kept) and (
         paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
     if not listing and (prose < 2 * _REGION_PROSE or enough(kept)):
         return markdown, False
