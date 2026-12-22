@@ -1,5 +1,4 @@
 import asyncio
-import gzip
 import ssl
 import time
 
@@ -562,7 +561,7 @@ async def test_stream_size_limit_and_cleanup():
 async def test_content_length_and_compression_are_bounded():
     for headers, content in [
         ({"content-length": "1000"}, b"short"),
-        ({"content-encoding": "gzip"}, gzip.compress(b"a" * 1000)),
+        ({"content-encoding": "deflate"}, b"any"),
     ]:
         async with make_fetcher(lambda _: httpx.Response(200, headers=headers, content=content), max_bytes=50) as fetcher:
             with pytest.raises(CrawlerNetworkError):

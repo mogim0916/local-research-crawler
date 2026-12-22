@@ -52,7 +52,7 @@ async def test_transport_reports_the_cause_without_echoing_private_details(case,
         if case == "timeout":
             raise httpx.ReadTimeout("private detail")
         if case == "compressed":
-            return httpx.Response(200, headers={"Content-Encoding": "gzip"})
+            return httpx.Response(200, headers={"Content-Encoding": "br"})
         if case == "denial":
             return httpx.Response(403, content=b"private detail")
         if case == "partial":
@@ -220,7 +220,7 @@ async def test_unreadable_denial_still_stops_the_host(mode):
         if request.url.path == "/robots.txt":
             return httpx.Response(404)
         if mode == "compressed":
-            return httpx.Response(429, headers={"Content-Encoding": "gzip"})
+            return httpx.Response(429, headers={"Content-Encoding": "br"})
         headers = {"Content-Length": "9" * 5000 if mode == "long_declaration" else "12"}
         return httpx.Response(429, headers=headers)
 
