@@ -104,3 +104,27 @@ def test_record_page_with_an_account_password_box_is_not_a_login_page():
     assert "새 책을" in page["markdown"]
     with pytest.raises(extraction.ExtractionError):
         extraction.extract_html_page(source.format(form + "<p>로그인해 주세요.</p>").encode(), "https://society.example.org/login")
+
+
+def test_an_impossible_date_in_the_metadata_does_not_lose_the_page(monkeypatch):
+    def broken(*_args, **_options):
+        raise ValueError("offset must be a timedelta strictly between -24 and 24 hours")
+
+    monkeypatch.setattr(extraction.trafilatura, "extract_metadata", broken)
+    assert "39번째 문단" in _read(f"<article><h1>도서관 소식</h1>{STORY}</article>")["markdown"]
+
+
+def test_unclosed_style_comment_and_a_large_stylesheet_still_hide_only_what_they_name():
+    rules = "".join(f".unused-{n}{{display:none}}" for n in range(3000))
+    page = _read(f"<style>{rules}.gone{{display:none}}#off .x{{display:none}}/* never closed .story{{display:none}}</style>"
+                 f'<article><h1>도서관 소식</h1><div class="story">{STORY}</div>'
+                 '<div class="gone"><p>숨긴 문장은 읽지 않습니다.</p></div>'
+                 '<div id="off"><p class="x">이 문장도 숨겨져 있습니다.</p></div></article>')
+    assert "39번째 문단" in page["markdown"] and "숨" not in page["markdown"]
+
+
+def test_deep_page_text_is_gathered_in_document_order_without_controls():
+    node = extraction.lxml_html.fragment_fromstring(
+        "<div>a<p>b<script>x</script>c<b>d</b>e</p><nav>menu</nav>f<!-- note -->g<select><option>o</option></select>h</div>")
+    assert extraction._form_visible_text(node) == "a b c d e f g h"
+    assert extraction._form_visible_text(node.find("nav")) == ""

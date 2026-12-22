@@ -275,8 +275,11 @@ def _check_interstitial(root, url: str) -> None:
     # history.back/location assignment. Recognize this narrow executable shape;
     # prose/code examples and script strings are not navigation instructions.
     body = _first(root.xpath("//body"))
-    visible_body = " ".join(body.xpath(
-        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript)]')).strip() if body is not None else ""
+    visible_body = ""
+    for text in _text_outside(body, {"script", "style", "noscript"}):
+        visible_body = (visible_body + " " + text).strip()
+        if len(visible_body) >= 100:
+            break
     alert_navigation = re.compile(
         r'''^\s*(?:<!--\s*)?(?:window\.)?alert\s*\(\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'''
         r'''\s*\)\s*;?\s*(?:(?:window\.)?history\.(?:back|go)\s*\('''
@@ -2561,10 +2564,30 @@ def _script_resource_diagnostics(root, navigation) -> tuple[list[dict], int, int
     return unresolved, script_links, post_forms
 
 
+_FORM_TEXT_SKIP = frozenset({"script", "style", "noscript", "nav", "footer", "select", "textarea", "button"})
+
+
+def _text_outside(node, skip):
+    """Yield text in document order. An XPath with ancestor tests takes quadratic time on long pages."""
+    if node is None or any(parent.tag in skip for parent in (node, *node.iterancestors())):
+        return
+    stack = [(node, False)]
+    while stack:
+        current, after = stack.pop()
+        if after:
+            if current.tail:
+                yield current.tail
+            continue
+        if current is not node:
+            stack.append((current, True))
+        if isinstance(current.tag, str) and current.tag not in skip:
+            if current.text:
+                yield current.text
+            stack.extend((child, False) for child in reversed(current))
+
+
 def _form_visible_text(node) -> str:
-    return _SPACE.sub(" ", " ".join(node.xpath(
-        './/text()[not(ancestor::script or ancestor::style or ancestor::noscript or ancestor::nav'
-        ' or ancestor::footer or ancestor::select or ancestor::textarea or ancestor::button)]'))).strip()
+    return _SPACE.sub(" ", " ".join(_text_outside(node, _FORM_TEXT_SKIP))).strip()
 
 
 def _login_marker(node) -> bool:
@@ -3881,7 +3904,10 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
     # Trafilatura supplies fallback titles and authors. Publication dates use
     # the source observations below, so the extensive date search is redundant.
     metadata_html = decoded if image_ordinals is None else lxml_html.tostring(root, encoding="unicode")
-    meta = trafilatura.extract_metadata(metadata_html, default_url=url, extensive=False)
+    try:
+        meta = trafilatura.extract_metadata(metadata_html, default_url=url, extensive=False)
+    except (ValueError, OverflowError):   # e.g. an impossible time zone in a date the page invented
+        meta = None
     titles = _meta_values(root, {"citation_title"})
     title = titles[0][1] if titles else (meta.title if meta and meta.title else url)
     source_contract = html_source_contract(url)

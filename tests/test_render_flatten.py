@@ -127,10 +127,17 @@ def test_main_stylesheet_does_not_leak_into_shadow_tree():
 
 
 def test_oversized_shadow_stylesheet_drops_that_tree_and_says_so():
-    rules = "".join(f".c{i}{{display:none}}" for i in range(600))
+    rules = "".join(f".c{i}{{display:none}}" for i in range(8200))
     result = flatten_rendered_html(doc("<p>keep</p>" + shadow(f"<style>{rules}</style><p>unknown</p>")))
     assert "unknown" not in result.html and "keep" in result.html
     assert result.removed["limit_style_unchecked"] == 1
+
+
+def test_large_shadow_stylesheet_within_the_limit_is_checked_rule_by_rule():
+    rules = "".join(f".c{i}{{display:none}}" for i in range(600))
+    result = flatten_rendered_html(doc(shadow(f'<style>{rules}</style><p>shown</p><p class="c599">secret</p>')))
+    assert "shown" in result.html and "secret" not in result.html
+    assert not result.removed.get("limit_style_unchecked")
 
 
 def test_shadow_scripts_are_removed_but_main_json_ld_stays():
