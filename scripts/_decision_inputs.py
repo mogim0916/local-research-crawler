@@ -42,6 +42,35 @@ _INSTRUCTIONS = {
     ),
     "sec": "Does the passage with ref_id='{ref}' in input_json.passages ",
 }
+_STAGE3_TABLE_INSTRUCTION = (
+    " Use both text and table_evidence (when present) and preserve units, periods, headers, and footnotes/corrections."
+)
+_ALLOWED_TABLE_CONTEXT_KINDS = frozenset({
+    "heading", "unit", "unit_cell", "caption", "header_row", "header_cell",
+    "row_label_cell", "rowspan_owner", "footnote", "adjacent_text",
+    "column_note_label", "column_note",
+})
+_MAX_TABLE_CONTEXT_ITEMS = 8
+_MAX_TABLE_EVIDENCE_CHARS = 1800
+_HTML_TABLE_TAG_RE = re.compile(r"<(/?)table\b[^>]*>", re.I)
+_HTML_SECTION_TAG_RE = re.compile(r"<(/?)(table|caption|thead|tbody|tfoot|tr)\b[^>]*>", re.I)
+_HTML_FRAGMENT_WRAP_RE = re.compile(r"^\s*<(?:tr|thead|tbody|tfoot|caption)\b", re.I)
+_HTML_P_OPEN_RE = re.compile(r"<p\b[^>]*>", re.I)
+_HTML_P_CLOSE_RE = re.compile(r"</p\s*>", re.I)
+_PIPE_LINE_RE = re.compile(r"^ {0,3}\|.*\| *\r?$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_PARA_BREAK_RE = re.compile(r"\r?\n(?:[ \t]*\r?\n| {0,3}#)")
+_NOTE_CUE_RE = re.compile(
+    r"^(?:※|†|‡|\*{1,2}(?=\s)|(?:단|다만)[ ,，]|예외|정정|수정|잠정|무효|철회|취소|오류|참고|"
+    r"주[ \t]*[:：]|합계\s*[/·]|(?:note|except|unless|however)\b)",
+    re.I,
+)
+_QUALIFYING_CONTENT_RE = re.compile(
+    r"정정|수정|무효|철회|취소|잠정|예외|포함하지\s*않|제외(?:하였|했|한|된|됨)"
+)
+_QUALIFYING_ROW_RE = re.compile(r"[※†‡]|정정|수정|잠정|무효|취소|철회|폐기")
+_NUM_TOKEN_RE = re.compile(r"\d[\d,.]*")
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _CHOICES = {
     "req_dir": {
         "support_claim": "Seeks evidence for a stated fact, value or rule, including a negative claim.",
@@ -186,6 +215,7 @@ class InputPlan:
     omitted: int
     stance: bool
     problems: tuple[str, ...]
+    table_indices: frozenset[int] = frozenset()
 
     def questions(self):
         prefixes = ("doc_choice", "doc_score") if self.kind == "documents" else (_PREFIX[self.kind],)
@@ -211,6 +241,8 @@ class InputPlan:
                 "closures or explicit unknowns for open questions?" if self.stance else
                 "provide direct, relevant evidence for the user's query in the intended sense?"
             )
+            if index in self.table_indices:
+                instructions += _STAGE3_TABLE_INSTRUCTION
         fields = dict(name=name, instructions=instructions)
         if prefix in _CHOICES:
             choices = [dict(value=k, description=v) for k, v in sorted(_CHOICES[prefix].items())]
@@ -269,12 +301,348 @@ def _window(text, plan, size, *, passage=False):
     return text[:lead] + "\n...\n" + text[start:start + tail]
 
 
+def _has_hidden_html_fragment(text):
+    from local_crawler.query_intent import automatic_table_preview
+
+    if "<" not in text:
+        return False
+    if re.search(r"<table\b", text, re.I):
+        return automatic_table_preview(text) != text
+    wrapped = f"<table>{text}</table>" if _HTML_FRAGMENT_WRAP_RE.search(text) else f"<table><tr>{text}</tr></table>"
+    return automatic_table_preview(wrapped) != wrapped
+
+
+def _fence_ranges(text):
+    ranges, pos, fence_char, fence_len, fence_start = [], 0, "", 0, 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if not fence_char:
+            match = _FENCE_OPEN_RE.match(stripped)
+            if match:
+                fence_char, fence_len, fence_start = match.group(1)[0], len(match.group(1)), pos
+        elif re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", stripped):
+            ranges.append((fence_start, pos + len(line)))
+            fence_char, fence_len = "", 0
+        pos += len(line)
+    if fence_char:
+        ranges.append((fence_start, len(text)))
+    return ranges
+
+
+def _inside_ranges(pos, ranges):
+    return any(a <= pos < b for a, b in ranges)
+
+
+def _find_html_tables(text, fences):
+    if "<table" not in text.lower():
+        return [], False
+    tables, depth, start = [], 0, 0
+    for match in _HTML_TABLE_TAG_RE.finditer(text):
+        if _inside_ranges(match.start(), fences):
+            continue
+        if not match.group(1):
+            if depth == 0:
+                start = match.start()
+            depth += 1
+        elif depth > 0:
+            depth -= 1
+            if depth == 0:
+                tables.append((start, match.end()))
+    return tables, depth > 0
+
+
+def _find_pipe_tables(text, fences, html_tables):
+    from local_crawler._section_notes import _DIVIDER
+
+    if "|" not in text:
+        return []
+    lines = text.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    tables, skip, i, total = [], fences + html_tables, 0, len(lines)
+    while i < total:
+        pos = offsets[i]
+        if _inside_ranges(pos, skip):
+            i += 1
+            continue
+        if _PIPE_LINE_RE.match(lines[i].rstrip("\r\n")) and i + 1 < total and _DIVIDER.fullmatch(lines[i + 1].rstrip("\r\n")):
+            start, j = pos, i + 2
+            if j + 1 < total and _PIPE_LINE_RE.match(lines[j].rstrip("\r\n")) and _DIVIDER.fullmatch(lines[j + 1].rstrip("\r\n")):
+                j += 2
+            while j < total and not _inside_ranges(offsets[j], skip) and _PIPE_LINE_RE.match(lines[j].rstrip("\r\n")):
+                j += 1
+            if j > i + 2:
+                end = offsets[j]
+                while end > start and text[end - 1] in "\r\n":
+                    end -= 1
+                tables.append((start, end))
+            i = j
+            continue
+        i += 1
+    return tables
+
+
+def _trailing_note(text, t_end):
+    limit, pos = len(text), t_end
+    while pos < limit and text[pos].isspace() and pos - t_end < 32:
+        pos += 1
+    if pos >= limit:
+        return None, True
+    p_open = _HTML_P_OPEN_RE.match(text, pos)
+    if p_open:
+        stop = min(limit, pos + 1000)
+        p_close = _HTML_P_CLOSE_RE.search(text, p_open.end(), stop)
+        raw_inner = text[p_open.end():p_close.start() if p_close else stop]
+        plain = unicodedata.normalize("NFC", _HTML_TAG_STRIP_RE.sub("", raw_inner)).strip()
+        if not plain or not (_NOTE_CUE_RE.match(plain) or _QUALIFYING_CONTENT_RE.search(plain)):
+            return None, True
+        if not p_close and stop < limit:
+            return (pos, stop), False
+        return (pos, p_close.end() if p_close else stop), True
+    stop, end = min(limit, pos + 1000), None
+    for boundary in _PARA_BREAK_RE.finditer(text, pos, stop):
+        if text[pos] in "※†‡" and re.match(r"\s{1,32}[※†‡]", text[boundary.start():stop]):
+            continue
+        end = boundary.start()
+        break
+    complete = end is not None or stop == limit
+    body = text[pos:end if end is not None else stop].rstrip()
+    plain = unicodedata.normalize("NFC", _HTML_TAG_STRIP_RE.sub("", body)).strip()
+    if not plain or not (_NOTE_CUE_RE.match(plain) or _QUALIFYING_CONTENT_RE.search(plain)):
+        return None, True
+    return (pos, pos + len(body)), complete
+
+
+def _query_tokens(plan):
+    terms = set()
+    for seq in (getattr(plan, "core_terms", ()), getattr(plan, "context_terms", ()), getattr(plan, "must_include", ())):
+        for term in seq or ():
+            cleaned = unicodedata.normalize("NFC", str(term or "")).strip().lower()
+            if cleaned:
+                terms.add(cleaned)
+    raw_q = unicodedata.normalize("NFC", str(getattr(plan, "raw_query", "") or ""))
+    nums = {m.group(0).replace(",", "").strip(".") for m in _NUM_TOKEN_RE.finditer(raw_q)}
+    nums = {n for n in nums if n and (len(n) >= 2 or n.isdigit())}
+    return terms, nums
+
+
+def _slice_score(raw_slice, norm_terms, norm_nums):
+    plain = unicodedata.normalize("NFC", _HTML_TAG_STRIP_RE.sub(" ", raw_slice)).lower()
+    plain_nocomma = re.sub(r"(?<=\d),(?=\d)", "", plain)
+    matched_terms = {t for t in norm_terms if t in plain}
+    row_nums = {m.group(0).replace(",", "").strip(".") for m in _NUM_TOKEN_RE.finditer(plain_nocomma)}
+    return matched_terms, norm_nums & row_nums, bool(_QUALIFYING_ROW_RE.search(plain))
+
+
+def _assemble(text, spans):
+    ordered = sorted((a, b) for a, b in spans if a < b)
+    if not ordered:
+        return ""
+    merged = [ordered[0]]
+    for a, b in ordered[1:]:
+        pa, pb = merged[-1]
+        if a <= pb or not text[pb:a].strip():
+            merged[-1] = (pa, max(pb, b))
+        else:
+            merged.append((a, b))
+    return "\n...\n".join(text[a:b] for a, b in merged)
+
+
+def _html_parts(text, t_start, t_end):
+    from local_crawler._section_notes import table_unit_span
+
+    open_match = _HTML_TABLE_TAG_RE.match(text, t_start, t_end)
+    open_span = (t_start, open_match.end()) if open_match else (t_start, t_start)
+    close_span = (t_end - len("</table>"), t_end) if text[t_start:t_end].lower().endswith("</table>") else None
+    mandatory = [open_span] + ([close_span] if close_span else [])
+    if unit_span := table_unit_span(text, t_start):
+        mandatory.append(unit_span)
+    caption_span, thead_spans, tfoot_spans, body_rows = None, [], [], []
+    depth, in_thead, in_tfoot = 0, False, False
+    cap_start = thead_start = tfoot_start = tr_start = None
+    scan_from = open_match.end() if open_match else t_start
+    scan_to = close_span[0] if close_span else t_end
+    for match in _HTML_SECTION_TAG_RE.finditer(text, scan_from, scan_to):
+        is_close, tag = bool(match.group(1)), match.group(2).lower()
+        if tag == "table":
+            depth += -1 if is_close else 1
+            continue
+        if depth != 0:
+            continue
+        if tag == "caption":
+            if not is_close and caption_span is None and cap_start is None:
+                cap_start = match.start()
+            elif is_close and cap_start is not None:
+                caption_span, cap_start = (cap_start, match.end()), None
+        elif tag == "thead":
+            if not is_close and thead_start is None:
+                in_thead, thead_start = True, match.start()
+            elif is_close and thead_start is not None:
+                thead_spans.append((thead_start, match.end()))
+                thead_start, in_thead = None, False
+        elif tag == "tfoot":
+            if not is_close and tfoot_start is None:
+                in_tfoot, tfoot_start = True, match.start()
+            elif is_close and tfoot_start is not None:
+                tfoot_spans.append((tfoot_start, match.end()))
+                tfoot_start, in_tfoot = None, False
+        elif tag == "tr" and not in_thead and not in_tfoot:
+            if not is_close and tr_start is None:
+                tr_start = match.start()
+            elif is_close and tr_start is not None:
+                body_rows.append((tr_start, match.end()))
+                tr_start = None
+    if caption_span:
+        mandatory.append(caption_span)
+    if thead_spans:
+        mandatory.extend(thead_spans)
+        data_rows = body_rows
+    else:
+        header_rows, data_rows, header_open = [], [], True
+        for r_span in body_rows:
+            snippet = text[r_span[0]:r_span[1]].lower()
+            if header_open and "<th" in snippet and "<td" not in snippet:
+                header_rows.append(r_span)
+            else:
+                header_open = False
+                data_rows.append(r_span)
+        mandatory.extend(header_rows)
+    mandatory.extend(tfoot_spans)
+    note_span, note_complete = _trailing_note(text, t_end)
+    if note_span:
+        mandatory.append(note_span)
+    return mandatory, data_rows, note_complete
+
+
+def _pipe_parts(text, t_start, t_end):
+    from local_crawler._section_notes import pipe_caption, table_unit_span
+
+    mandatory = []
+    if unit_span := table_unit_span(text, t_start):
+        mandatory.append(unit_span)
+    lines = text[t_start:t_end].splitlines(keepends=True)
+    header_count = 4 if pipe_caption(lines) is not None else 2
+    offsets = [t_start]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    header_end = offsets[min(header_count, len(lines))]
+    while header_end > t_start and text[header_end - 1] in "\r\n":
+        header_end -= 1
+    mandatory.append((t_start, header_end))
+    data_rows = []
+    for idx in range(header_count, len(lines)):
+        rs, re_ = offsets[idx], offsets[idx + 1]
+        while re_ > rs and text[re_ - 1] in "\r\n":
+            re_ -= 1
+        if re_ > rs:
+            data_rows.append((rs, re_))
+    note_span, note_complete = _trailing_note(text, t_end)
+    if note_span:
+        mandatory.append(note_span)
+    return mandatory, data_rows, note_complete
+
+
+def _has_dangling_table_mark(text, html_tables, pipe_tables):
+    for a, b in (*html_tables, *pipe_tables):
+        table_slice = text[a:b]
+        marks = {m.group(1) for m in re.finditer(r"\d([※†‡])", table_slice)}
+        if not marks or re.search(r"<tfoot\b", table_slice, re.I):
+            continue
+        outside = text[:a] + "\n" + text[b:]
+        if any(not re.search(rf"(?m)^[ \t]*(?:<p\b[^>]*>[ \t]*)?{re.escape(mark)}", outside) for mark in marks):
+            return True
+    return False
+
+
+def _table_window(text, plan, max_chars, *, original=None, include_intro=False):
+    from local_crawler._section_notes import table_unit_span
+
+    source_raw = text if original is None else original
+    was_masked = text != source_raw
+    fences = _fence_ranges(text)
+    html_tables, has_unclosed = _find_html_tables(text, fences)
+    pipe_tables = _find_pipe_tables(text, fences, html_tables)
+    if not html_tables and not pipe_tables and not has_unclosed:
+        return None
+    if has_unclosed:
+        return text[:max_chars], len(text) > max_chars or was_masked, False
+    if len(text) <= max_chars:
+        if not include_intro and _has_dangling_table_mark(text, html_tables, pipe_tables):
+            return text, was_masked, False
+        return text, was_masked, True
+    norm_terms, norm_nums = _query_tokens(plan)
+    candidates = [("html", a, b) for a, b in html_tables] + [("pipe", a, b) for a, b in pipe_tables]
+
+    def _rank(item):
+        _, a, b = item
+        unit = table_unit_span(text, a)
+        note, _ = _trailing_note(text, b)
+        region = (text[unit[0]:unit[1]] + "\n" if unit else "") + text[a:b] + ("\n" + text[note[0]:note[1]] if note else "")
+        m_terms, m_nums, qual = _slice_score(region, norm_terms, norm_nums)
+        return (len(m_terms) + len(m_nums), len(m_nums), int(qual))
+
+    kind, t_start, t_end = max(candidates, key=_rank)
+    mandatory, data_rows, note_complete = (_html_parts if kind == "html" else _pipe_parts)(text, t_start, t_end)
+    scored = []
+    for idx, r_span in enumerate(data_rows):
+        m_terms, m_nums, qual = _slice_score(text[r_span[0]:r_span[1]], norm_terms, norm_nums)
+        if m_terms or m_nums:
+            scored.append((r_span, m_terms, m_nums, m_terms | m_nums, qual, idx))
+    if not scored:
+        mandatory_rows, extra_rows = [], list(data_rows[:1])
+    else:
+        uncovered = set().union(*(entry[3] for entry in scored))
+        mandatory_rows, picked = [], set()
+        while uncovered:
+            best = max((e for e in scored if e[5] not in picked),
+                       key=lambda e: (len(e[3] & uncovered), len(e[2]), len(e[1]), int(e[4]), -e[5]), default=None)
+            if best is None or not (best[3] & uncovered):
+                break
+            mandatory_rows.append(best[0])
+            picked.add(best[5])
+            uncovered -= best[3]
+        extra_rows = [e[0] for e in sorted((e for e in scored if e[5] not in picked),
+                                           key=lambda e: (-len(e[2]), -len(e[1]), -int(e[4]), e[5]))]
+    mandatory.extend(mandatory_rows)
+    assembled = _assemble(text, mandatory)
+    dangling = (
+        not include_intro
+        and _has_dangling_table_mark(
+            text,
+            [(t_start, t_end)] if kind == "html" else [],
+            [(t_start, t_end)] if kind == "pipe" else [],
+        )
+    )
+    if (
+        not note_complete
+        or dangling
+        or len(assembled) > max_chars
+        or any(text[a:b] not in assembled for a, b in mandatory if a < b)
+    ):
+        return text[:max_chars], True, False
+    chosen = list(mandatory)
+    for r_span in extra_rows:
+        candidate = _assemble(text, [*chosen, r_span])
+        if len(candidate) <= max_chars:
+            chosen.append(r_span)
+            assembled = candidate
+    if include_intro and t_start > 0:
+        first_match = re.search(r"(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", text[:t_start])
+        if first_match and first_match.end() - first_match.start() <= 160:
+            candidate = _assemble(text, [*chosen, (first_match.start(), first_match.end())])
+            if len(candidate) <= max_chars:
+                chosen.append((first_match.start(), first_match.end()))
+                assembled = candidate
+    return assembled, assembled != text or was_masked, True
+
+
 def _document(page, plan, stance):
     from local_crawler.query_intent import automatic_table_preview
 
     original = page["markdown"]
     kind = page.get("content_kind") or "body"
-    body = original if kind == "plain_text" else automatic_table_preview(original)
+    body = automatic_table_preview(original)
     if body != original and (len(body) != len(original) or any(
         new != old and (new != " " or old in "\r\n") for old, new in zip(original, body)
     )):
@@ -283,23 +651,106 @@ def _document(page, plan, stance):
         r"(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", body[:12000]))
     title = page.get("title") or ""
     fields = {"title": title[:250], "headings": headings[:400], "content_kind": kind[:40]}
-    size = 1960 - len(fields["title"]) - len(fields["headings"])
-    fields["preview"] = _window(body, plan, size)
+    size = max(400, 1960 - len(fields["title"]) - len(fields["headings"]))
+    table_result = _table_window(body, plan, size, original=original, include_intro=True) if len(body) > size else None
+    if table_result is not None:
+        fields["preview"], body_truncated, _ = table_result
+    else:
+        fields["preview"] = _window(body, plan, size)
+        body_truncated = len(body) > size
     if stance:
-        fields["preview_truncated"] = (len(body) > size or len(title) > 250 or len(headings) > 400
-                                       or body != original or page.get("full_text") is False)
+        fields["preview_truncated"] = (body_truncated or len(title) > 250 or len(headings) > 400
+                                       or len(body) > 12000 or body != original or page.get("full_text") is False)
     return fields
 
 
+def _wire_table_evidence(row, source):
+    from local_crawler.query_intent import automatic_table_preview
+
+    ev = row.get("table_evidence")
+    raw_text = row["text"]
+    a, b = row["char_range"]
+    if not isinstance(ev, dict):
+        return None, False
+    context = ev.get("context")
+    if not isinstance(context, list) or not 1 <= len(context) <= _MAX_TABLE_CONTEXT_ITEMS:
+        return None, False
+    if len(raw_text) > 900 or _has_hidden_html_fragment(raw_text) or automatic_table_preview(raw_text) != raw_text:
+        return None, False
+    if "table_char_range" in ev:
+        ta, tb = ev["table_char_range"]
+        if type(ta) is not int or type(tb) is not int or not (0 <= ta <= a <= b <= tb <= len(source.body)):
+            raise ValueError("invalid table evidence source")
+    if "row_char_range" in ev:
+        ra, rb = ev["row_char_range"]
+        if (type(ra) is not int or type(rb) is not int or not (0 <= ra <= a <= b <= rb <= len(source.body))
+                or sha256(source.body[ra:rb].encode()).hexdigest() != ev.get("row_text_sha256")):
+            raise ValueError("invalid table evidence source")
+    wire_ctx, total_chars = [], 0
+    for item in context:
+        if not isinstance(item, dict):
+            return None, False
+        kind, cr, txt = item.get("kind"), item.get("char_range"), item.get("text")
+        if (not isinstance(kind, str) or kind not in _ALLOWED_TABLE_CONTEXT_KINDS
+                or not isinstance(cr, (list, tuple)) or len(cr) != 2
+                or type(cr[0]) is not int or type(cr[1]) is not int
+                or not (0 <= cr[0] < cr[1] <= len(source.body))):
+            raise ValueError("invalid table evidence source")
+        if sha256(source.body[cr[0]:cr[1]].encode()).hexdigest() != item.get("text_sha256"):
+            raise ValueError("invalid table evidence source")
+        if not isinstance(txt, str) or not txt or source.body[cr[0]:cr[1]] != txt or _has_hidden_html_fragment(txt):
+            return None, False
+        total_chars += len(txt)
+        if total_chars > _MAX_TABLE_EVIDENCE_CHARS:
+            return None, False
+        wire_ctx.append({"kind": kind, "char_range": [cr[0], cr[1]], "text": txt})
+    wire_ev = {"context": wire_ctx}
+    for range_key in ("table_char_range", "row_char_range"):
+        if range_key in ev:
+            wire_ev[range_key] = [ev[range_key][0], ev[range_key][1]]
+    return wire_ev, True
+
+
 def _passage(row, plan, source):
+    from local_crawler.query_intent import automatic_table_preview
+
     a, b = row["char_range"]
     if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(source.body)
             or row["content_sha256"] != source.content_sha256
             or row.get("raw_sha256", source.raw_sha256) != source.raw_sha256
             or row["text"] != source.body[a:b]):
         raise ValueError("invalid passage source")
-    fields = {"char_range": [a, b], "text": _window(row["text"], plan, 900, passage=True),
-              "heading_path": " > ".join(row.get("heading_path") or ())[:200]}
+    if row.get("table_evidence") is not None:
+        wire_ev, complete = _wire_table_evidence(row, source)
+        if not complete or wire_ev is None:
+            return None
+        fields = {
+            "char_range": [a, b],
+            "heading_path": " > ".join(row.get("heading_path") or ())[:200],
+            "text": row["text"],
+            "table_evidence": wire_ev,
+            "table_context_complete": True,
+        }
+    else:
+        masked = automatic_table_preview(row["text"])
+        table_result = _table_window(masked, plan, 900, original=row["text"])
+        if table_result is not None:
+            text_val, truncated, complete = table_result
+            if not complete:
+                return None
+            fields = {
+                "char_range": [a, b],
+                "heading_path": " > ".join(row.get("heading_path") or ())[:200],
+                "text": text_val,
+                "preview_truncated": truncated,
+                "table_context_complete": True,
+            }
+        else:
+            fields = {
+                "char_range": [a, b],
+                "text": _window(masked, plan, 900, passage=True),
+                "heading_path": " > ".join(row.get("heading_path") or ())[:200],
+            }
     if row.get("scope_evidence"):
         fields.update(scope_evidence=row["scope_evidence"], unconfirmed_scope=row["unconfirmed_scope"])
     return fields
@@ -316,15 +767,15 @@ def _bounded(rows, kind, intent, query_clipped):
         return tuple(len(row[k]) for k in _CLIPPABLE[kind])
 
     lengths = [sizes(r) for r in rows]
-    for limit in (1200, 700, 400, 200, 100):
-        if fits():
-            break
-        for row in rows:
-            for key in _CLIPPABLE[kind]:
-                row[key] = row[key][:limit]
-    else:
-        while rows and not fits():
-            rows.pop()
+    if kind != "passages":
+        for limit in (1200, 700, 400, 200, 100):
+            if fits():
+                break
+            for row in rows:
+                for key in _CLIPPABLE[kind]:
+                    row[key] = row[key][:limit]
+    while rows and not fits():
+        rows.pop()
     for row, length in zip(rows, lengths):
         if "preview_truncated" in row and (query_clipped or length != sizes(row)):
             row["preview_truncated"] = True
@@ -342,8 +793,9 @@ def prepare(kind, items, plan, sources):
                   context_terms=plan.context_terms[:8], must_include=plan.must_include[:6],
                   exclude_terms=plan.exclude_terms[:8], entity_type=plan.entity_type, clarity=plan.clarity)
     rows = []
+    table_indices = set()
     try:
-        for index, item in enumerate(items):
+        for item in items:
             if kind == "documents":
                 source = sources[item["url"]]
                 if (item["markdown"] != source.body
@@ -353,16 +805,22 @@ def prepare(kind, items, plan, sources):
                 fields = _document(item, plan, stance)
             elif kind == "passages":
                 fields = _passage(item, plan, sources[item["url"]])
+                if fields is None:
+                    continue
             else:
                 fields = dict(title=(item.get("title") or "")[:250],
                               snippet=(item.get("snippet") or item.get("description") or "")[:400],
                               source_engine=(item.get("source_engine") or "")[:40])
-            rows.append(dict(index=index, ref_id=f"{_PREFIX[kind]}_{chr(65 + index)}",
+            seq_idx = len(rows)
+            if kind == "passages" and ("table_evidence" in fields or "table_context_complete" in fields):
+                table_indices.add(seq_idx)
+            rows.append(dict(index=seq_idx, ref_id=f"{_PREFIX[kind]}_{chr(65 + seq_idx)}",
                              url=item["url"][:500], **fields))
         _bounded(rows, kind, intent, len(query) > 500)
+        table_indices &= {row["index"] for row in rows}
     except (KeyError, TypeError, ValueError, AttributeError):
         # Even under bad input, preserve the intended question denominator.
         return InputPlan(kind, digest(query), digest(intent), "", len(items), 0, stance,
                          ("decision_source_unverified",))
     return InputPlan(kind, digest(query), digest(intent), digest(rows), len(rows),
-                     len(items) - len(rows), stance, ())
+                     len(items) - len(rows), stance, (), frozenset(table_indices))

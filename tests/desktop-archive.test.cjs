@@ -497,3 +497,50 @@ test("a fetched candidate can reopen a pinned capture without silently re-fetchi
   assert.ok(!ui.button("인용 내보내기"));
   assert.match(ui.visible(),/검색 후보에서 연 추출문/);
 });
+
+test("archive_error hides stale preparing text and status card displays only a valid PC label", async () => {
+  const statusReply = {
+    status:"archive_error", version:"0.4.0", backend_connected:false, backend_mode:"starting",
+    ui_port:12345, backend_port:0, browser_rendering:false, shared_execution:true,
+    device_label:"크롤러 PC-cd34",
+    archive_sync:{phase:"preparing", message:"공유 보관함을 준비하고 있어요.", done:0, total:1, conflict:false},
+    archive_error:"크롤러 PC-ab12가 보관함 사용 권한을 갖고 있습니다. 그 PC에서 크롤러를 열고 ‘앱 종료’를 눌러 저장이 끝날 때까지 기다려 주세요.",
+    keys_configured:{},
+  };
+  let current = statusReply;
+  function element(tag) {
+    return {
+      tag, value:"", children:[], handlers:{}, textContent:"", hidden:false,
+      append(...children) { this.children.push(...children); },
+      replaceChildren() { this.children = []; },
+      addEventListener(name, fn) { this.handlers[name] = fn; },
+      focus() {}, scrollIntoView() {}, setAttribute() {}, querySelectorAll() { return []; },
+      set innerHTML(_) { assert.fail("untrusted HTML"); },
+    };
+  }
+  const ids = new Map();
+  const el = id => { if (!ids.has(id)) ids.set(id, element("div")); return ids.get(id); };
+  const context = vm.createContext({
+    document:{createElement:element, createTextNode:element, getElementById:el, querySelectorAll:() => []},
+    sessionStorage:{getItem:() => "synthetic-session"}, URL, location:{href:"http://localhost/"},
+    setTimeout:() => 0, clearTimeout() {},
+    fetch:async path => ({ok:true, json:async () => path === "/ui/api/status" ? current : {}}),
+  });
+  vm.runInContext(readFileSync(__dirname + "/../src/local_crawler/desktop/static/app.js","utf8"), context);
+  const textOf = item => [item.textContent || "", ...item.children.flatMap(textOf)].join("\n");
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  const bannerText = textOf(el("banners"));
+  assert.match(bannerText, /크롤러 PC-ab12가 보관함 사용 권한을 갖고 있습니다/);
+  assert.doesNotMatch(bannerText, /공유 보관함을 준비하고 있어요/);
+  const cardText = textOf(el("status-card"));
+  assert.match(cardText, /준비 확인 필요/);
+  assert.match(cardText, /이 PC 표시\n크롤러 PC-cd34/);
+  assert.equal(el("shutdown").textContent, "화면 닫고 복구 기록 보존");
+
+  current = {...statusReply, status:"preparing", archive_error:null, device_label:"bad\nsecret"};
+  await context.refreshStatus();
+  assert.match(textOf(el("banners")), /공유 보관함을 준비하고 있어요/);
+  assert.doesNotMatch(textOf(el("status-card")), /bad|secret|이 PC 표시/);
+  assert.match(textOf(el("status-card")), /보관함 준비 중/);
+});

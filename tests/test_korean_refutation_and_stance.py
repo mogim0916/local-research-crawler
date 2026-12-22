@@ -1362,7 +1362,8 @@ def test_wave3_rp0882_and_p2_and_high_conf_contradiction():
     assert obs_al["eligible"] is False and obs_al["reason"] == "partial_term_only"
 
     # 3. P2 long-doc weak cap (preview_complete=False): never hard-rejects, caps medium/strong to weak,
-    #    never promotes, and still lets negative_block reject when unrelated/off-sense.
+    #    never promotes, and caps unrelated/off-sense when preview_complete=False
+    #    while keeping negative_block hard rejection when preview_complete=True.
     p2_plan = build_query_plan("우리 그림책 수치가 1128명이라는 근거를 인용해 줘.")
     p2_base = {
         "eligible": True, "level": "medium", "support_level": "moderate",
@@ -1393,7 +1394,31 @@ def test_wave3_rp0882_and_p2_and_high_conf_contradiction():
         },
         _page("그림책 안내"), p2_plan,
     )
-    assert p2_neg["eligible"] is False and p2_neg["reason"] == "decision_unrelated"
+    assert p2_neg["eligible"] is True and p2_neg["level"] == "weak"
+    assert p2_neg["support_level"] == "weak_unverified"
+    assert p2_neg.get("decision_contradiction_unresolved") is True
+
+    p2_neg_complete = _apply_document_decision(
+        dict(p2_base),
+        {
+            "choice": "unrelated", "choice_confidence": 0.92, "score": 0.2, "score_confidence": 0.9,
+            "request_direction": "support_claim", "request_direction_confidence": 0.99,
+            "claim_stance": "contradicts", "claim_stance_confidence": 0.80,
+            "preview_complete": True,
+        },
+        _page("그림책 안내"), p2_plan,
+    )
+    assert p2_neg_complete["eligible"] is False and p2_neg_complete["reason"] == "decision_claim_contradiction"
+
+    p2_unrelated_complete = _apply_document_decision(
+        dict(p2_base),
+        {
+            "choice": "unrelated", "choice_confidence": 0.92, "score": 0.2, "score_confidence": 0.9,
+            "preview_complete": True,
+        },
+        _page("그림책 안내"), p2_plan,
+    )
+    assert p2_unrelated_complete["eligible"] is False and p2_unrelated_complete["reason"] == "decision_unrelated"
 
     # 4. High-confidence contradiction (req_dir=support_claim, dir_conf>=0.45, stance=contradicts>=0.85)
     #    catches wr-0238 / wr-0173 style severe contradictions without blocking dir_conf<0.45.

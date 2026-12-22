@@ -1043,6 +1043,12 @@ def _apply_document_decision(alignment: dict, dec: dict | None, page: dict, plan
     if negative_block and not (
         choice == "off_sense_homonym" and (_comparison_query(plan) or plan.clarity == "ambiguous_bare")
     ):
+        if dec.get("preview_complete") is False and choice in {"unrelated", "off_sense_homonym"}:
+            # A truncated or masked preview cannot certify a document-level hard
+            # rejection for unrelated/off-sense choices; keep caution flags so
+            # section-level reading can verify.
+            _unresolved_contradiction(alignment)
+            return alignment
         alignment["eligible"] = False
         alignment["level"] = "mismatch"
         alignment["support_level"] = "mismatch"

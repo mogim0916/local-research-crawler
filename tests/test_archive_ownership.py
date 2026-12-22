@@ -1,6 +1,10 @@
 """Versioned ownership fences using synthetic state and MockTransport only."""
+import asyncio
 import copy
+import hashlib
 import json
+from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -8,7 +12,7 @@ import pytest
 
 from local_crawler.desktop.managed import ManagedExecution
 from local_crawler.desktop.ownership import (
-    OwnershipAuthenticationRejected, OwnershipLost, OwnershipResponseUnclear,
+    OwnershipAuthenticationRejected, OwnershipBusy, OwnershipLost, OwnershipResponseUnclear,
     OwnershipUnavailable, SharedOwnership,
 )
 from local_crawler.desktop.profile import ClaimState
@@ -316,3 +320,213 @@ async def test_legacy_manager_factory_and_wire_shape_are_unchanged():
     assert [r.url.path for r in requests] == ["/api/lock/claim", "/api/lock/release"]
     assert set(json.loads(requests[-1].content)) == {"owner_id", "proof", "generation"}
     assert store.cleared
+
+
+def _status_payload(label="크롤러 PC-ab12", *, active=True, acquired_at="2026-12-22T00:00:00.000Z",
+                    generation=1, automatic_takeover=False):
+    holder = ({"device_label": label, "acquired_at": acquired_at, "generation": generation}
+              if active else None)
+    return {"active": active, "holder": holder, "automatic_takeover": automatic_takeover}
+
+
+async def test_v2_busy_queries_read_only_status_once_and_never_shows_acquired_at():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/api/v2/lock/claim":
+            return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+        assert request.method == "GET" and request.url.path == "/api/lock/status"
+        assert not request.content and not request.url.query and "origin" not in request.headers
+        assert request.headers["Authorization"] == "Bearer " + SETTINGS.coordinator_api_key
+        assert request.headers["OAI-Sites-Authorization"] == "Bearer " + SETTINGS.coordinator_service_token
+        return httpx.Response(200, json=_status_payload(acquired_at="2020-01-02T03:04:05.000Z"))
+
+    owner, client = controller(handler)
+    async with client:
+        with pytest.raises(OwnershipBusy) as captured:
+            await owner.claim()
+        assert not owner.owned and owner.library is None
+        message = str(captured.value)
+        assert "크롤러 PC-ab12가 보관함 사용 권한을 갖고 있습니다." in message
+        assert "앱 종료" in message and "이 창을 닫고 이 PC에서 크롤러를 다시 여세요" in message
+        assert "2020-01-02" not in message and "최근" not in message
+        assert SETTINGS.coordinator_api_key not in message
+        assert SETTINGS.coordinator_service_token not in message
+    assert seen == [("POST", "/api/v2/lock/claim"), ("GET", "/api/lock/status")]
+
+
+async def test_v2_busy_distinguishes_same_device_label_without_claiming_identity():
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: (
+        httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+        if request.url.path == "/api/v2/lock/claim"
+        else httpx.Response(200, json=_status_payload("크롤러 PC-aaaa")))))
+    owner = SharedOwnership(SETTINGS.coordinator_origin, SETTINGS.coordinator_service_token,
+                            SETTINGS.coordinator_api_key, OWNER, PROOF, "크롤러 PC-aaaa",
+                            client=client, archive_mode=True)
+    async with client:
+        with pytest.raises(OwnershipBusy) as captured:
+            await owner.claim()
+        message = str(captured.value)
+        assert not owner.owned
+        assert "이 PC와 같은 이름(크롤러 PC-aaaa)" in message
+        assert "복구 기록은 보존됩니다" in message
+
+
+@pytest.mark.parametrize("status_response", [
+    lambda r: httpx.Response(200, json=_status_payload(None)),
+    lambda r: httpx.Response(200, json=_status_payload("Synthetic PC A")),
+    lambda r: httpx.Response(200, json=_status_payload("크롤러 PC-AB12")),
+    lambda r: httpx.Response(200, json=_status_payload("크롤러 PC-ab12\nsecret-prose")),
+    lambda r: httpx.Response(200, json=_status_payload(SETTINGS.coordinator_api_key)),
+    lambda r: httpx.Response(200, json={**_status_payload(), "extra": "secret-prose"}),
+    lambda r: httpx.Response(200, json={
+        "active": True, "automatic_takeover": False,
+        "holder": {"device_label": "크롤러 PC-ab12", "acquired_at": "2026-12-22T00:00:00.000Z",
+                   "generation": 1, "owner_id": "secret-prose"}}),
+    lambda r: httpx.Response(200, json={"active": True, "automatic_takeover": False,
+                                        "holder": {"device_label": "크롤러 PC-ab12"}}),
+    lambda r: httpx.Response(200, json=_status_payload(acquired_at="   ")),
+    lambda r: httpx.Response(200, json=_status_payload(generation=True)),
+    lambda r: httpx.Response(200, json=_status_payload(automatic_takeover=True)),
+    lambda r: httpx.Response(200, json=_status_payload(active=False)),
+    lambda r: httpx.Response(200, json={"active": True, "holder": None, "automatic_takeover": False}),
+    lambda r: httpx.Response(200, content=b'{"active":true,"active":true,"holder":null,"automatic_takeover":false}'),
+    lambda r: httpx.Response(200, content=b"{" + b" " * 17000 + b"}"),
+    lambda r: httpx.Response(302, headers={"location": "https://outside.test/secret-prose"}),
+    lambda r: httpx.Response(404, content=b"secret-prose"),
+    lambda r: httpx.Response(409, json={"error": "not_owned", "detail": "secret-prose"}),
+    lambda r: httpx.Response(503, content=b"secret-prose"),
+    lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("secret-prose", request=r)),
+], ids=[
+    "missing_label", "non_public_label", "uppercase_hex", "newline_injection", "api_key_label",
+    "extra_top_key", "extra_holder_key", "incomplete_holder", "blank_acquired_at", "bool_generation",
+    "auto_takeover_true", "released_during_check", "active_without_holder", "duplicate_key",
+    "oversized", "redirect", "not_found", "conflict_on_status", "unavailable", "read_timeout",
+])
+async def test_v2_busy_falls_back_to_generic_guidance_on_uncertain_status(status_response):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v2/lock/claim":
+            return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+        assert request.url.host == "coordinator.test"
+        return status_response(request)
+
+    owner, client = controller(handler)
+    async with client:
+        with pytest.raises(OwnershipBusy) as captured:
+            await owner.claim()
+        message = str(captured.value)
+        assert not owner.owned and owner.library is None
+        assert "크롤러 PC-" not in message and "secret-prose" not in message
+        assert SETTINGS.coordinator_api_key not in message
+        assert "다른 PC가 보관함 사용 권한을 갖고 있을 수 있습니다." in message
+    assert seen == ["/api/v2/lock/claim", "/api/lock/status"]
+
+
+async def test_v2_busy_status_deadline_falls_back_without_retry(monkeypatch):
+    import local_crawler.desktop.ownership as ownership_module
+    monkeypatch.setattr(ownership_module, "_STATUS_TIMEOUT_SECONDS", 0.05)
+    seen = []
+
+    async def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v2/lock/claim":
+            return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json=_status_payload())
+
+    owner, client = controller(handler)
+    async with client:
+        with pytest.raises(OwnershipBusy) as captured:
+            await owner.claim()
+        assert not owner.owned and "크롤러 PC-" not in str(captured.value)
+    assert seen == ["/api/v2/lock/claim", "/api/lock/status"]
+
+
+@pytest.mark.parametrize("stage,code", [
+    ("claim", 401), ("claim", 403), ("status", 401), ("status", 403),
+])
+async def test_v2_auth_failure_is_distinguished_from_busy(stage, code):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v2/lock/claim":
+            if stage == "claim":
+                return httpx.Response(code, content=b"secret-auth-prose")
+            return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+        return httpx.Response(code, content=b"secret-auth-prose")
+
+    owner, client = controller(handler)
+    async with client:
+        with pytest.raises(OwnershipAuthenticationRejected) as captured:
+            await owner.claim()
+        assert not owner.owned
+        assert "secret-auth-prose" not in str(captured.value)
+    assert seen == (["/api/v2/lock/claim"] if stage == "claim"
+                    else ["/api/v2/lock/claim", "/api/lock/status"])
+
+
+async def test_v2_busy_sql_flow_releases_then_reacquires_with_library_head():
+    root = Path(__file__).resolve().parents[1] / "services/pc-lock-coordinator"
+    queries = json.loads((root / "queries.json").read_text(encoding="utf-8"))
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript((root / "schema.sql").read_text(encoding="utf-8"))
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/api/lock/status":
+            row = db.execute(queries["status"]).fetchone()
+            return httpx.Response(200, json={
+                "active": bool(row), "holder": dict(row) if row else None,
+                "automatic_takeover": False})
+        body = json.loads(request.content)
+        ph = hashlib.sha256(body["proof"].encode()).hexdigest()
+        if request.url.path == "/api/v2/lock/claim":
+            row = db.execute(queries["claim_v2"], [body["owner_id"], ph, body["device_label"]]).fetchone()
+            db.commit()
+            if not row:
+                return httpx.Response(409, json={"error": "in_use", "automatic_takeover": False})
+            return httpx.Response(200, json={
+                "status": "owned", "generation": row["generation"],
+                "automatic_takeover": False, "library": None})
+        row = db.execute(queries["release_v2"], [
+            body["owner_id"], ph, body["generation"], body["key_id"], body["known_revision"]]).fetchone()
+        db.commit()
+        return (httpx.Response(200, json={"status": "released", "generation": row["generation"],
+                                          "automatic_takeover": False})
+                if row else httpx.Response(409, json={"error": "not_owned_or_conflict"}))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False)
+    try:
+        async with client:
+            pc_a = SharedOwnership(SETTINGS.coordinator_origin, SETTINGS.coordinator_service_token,
+                                   SETTINGS.coordinator_api_key, "a" * 32, "A" * 43,
+                                   "크롤러 PC-aaaa", client=client, archive_mode=True)
+            pc_b = SharedOwnership(SETTINGS.coordinator_origin, SETTINGS.coordinator_service_token,
+                                   SETTINGS.coordinator_api_key, "b" * 32, "B" * 43,
+                                   "크롤러 PC-bbbb", client=client, archive_mode=True)
+            assert (await pc_a.claim())["generation"] == 1
+            with pytest.raises(OwnershipBusy) as captured:
+                await pc_b.claim()
+            assert "크롤러 PC-aaaa가 보관함 사용 권한을 갖고 있습니다." in str(captured.value)
+            assert not pc_b.owned
+            pc_a.set_archive_release(None, 0)
+            assert await pc_a.release_after_stop(quiesced=True)
+            result = await pc_b.claim()
+            assert result == {"generation": 2, "owned": True, "library": None}
+            assert pc_b.owned
+    finally:
+        db.close()
+    assert seen == [
+        ("POST", "/api/v2/lock/claim"),
+        ("POST", "/api/v2/lock/claim"),
+        ("GET", "/api/lock/status"),
+        ("POST", "/api/v2/lock/release"),
+        ("POST", "/api/v2/lock/claim"),
+    ]

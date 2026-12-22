@@ -35,8 +35,16 @@ def _unclear():
         "앱을 종료한 뒤 'repair-connection' 실행으로 연결 설정을 복구하세요.")
 
 
+_DEVICE_LABEL_RE = re.compile(r"크롤러 PC-[0-9a-f]{4}")
+_STATUS_TIMEOUT_SECONDS = 3.0
+
+
 def _credential(value):
     return isinstance(value, str) and 32 <= len(value) <= 4096 and all(33 <= ord(c) <= 126 for c in value)
+
+
+def _safe_device_label(value):
+    return value if type(value) is str and _DEVICE_LABEL_RE.fullmatch(value) else None
 
 
 def _archive_head(value):
@@ -148,18 +156,24 @@ class SharedOwnership:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _request(self, action, body):
+    async def _request(self, action, body=None, *, method="POST", path_prefix=None, timeout=7,
+                       allowed_statuses=(200, 409), strict_json=False):
         try:
-            async with asyncio.timeout(7):
-                prefix = "/api/v2/lock/" if self._archive_mode and action in {"claim", "release"} else "/api/lock/"
-                async with self._client.stream("POST", self._origin + prefix + action,
-                                               headers=self._headers, json=body,
-                                               follow_redirects=False) as response:
+            async with asyncio.timeout(timeout):
+                if path_prefix is None:
+                    prefix = "/api/v2/lock/" if self._archive_mode and action in {"claim", "release"} else "/api/lock/"
+                else:
+                    prefix = path_prefix
+                request_kwargs = {"headers": self._headers, "follow_redirects": False}
+                if method != "GET":
+                    request_kwargs["json"] = body
+                async with self._client.stream(method, self._origin + prefix + action,
+                                               **request_kwargs) as response:
                     if response.status_code in {401, 403}:
                         raise OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다. 연결 설정을 복구하세요.")
                     if 300 <= response.status_code < 400:
                         raise _unclear()
-                    if response.status_code not in {200, 409}:
+                    if response.status_code not in allowed_statuses:
                         raise OwnershipUnavailable("공유 잠금을 일시적으로 확인할 수 없습니다. 잠시 뒤 다시 시도하세요.")
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -167,7 +181,7 @@ class SharedOwnership:
                         if len(data) > 16384:
                             raise _unclear()
                     try:
-                        value = _archive_json(data) if self._archive_mode else json.loads(data)
+                        value = _archive_json(data) if (self._archive_mode or strict_json) else json.loads(data)
                     except (ValueError, UnicodeError, RecursionError):
                         raise _unclear() from None
                     if not isinstance(value, dict):
@@ -177,6 +191,50 @@ class SharedOwnership:
             raise
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError):
             raise OwnershipUnavailable("공유 잠금 서비스에 연결할 수 없습니다.") from None
+
+    async def _lookup_busy_label(self):
+        """Perform one bounded read-only status check; never grants ownership."""
+        try:
+            _, result = await self._request(
+                "status", method="GET", path_prefix="/api/lock/",
+                timeout=_STATUS_TIMEOUT_SECONDS, allowed_statuses=(200,), strict_json=True)
+        except OwnershipUnavailable:
+            return None
+        if (set(result) != {"active", "holder", "automatic_takeover"}
+                or result["active"] is not True or result["automatic_takeover"] is not False):
+            return None
+        holder = result["holder"]
+        if (type(holder) is not dict
+                or set(holder) != {"device_label", "acquired_at", "generation"}
+                or type(holder["generation"]) is not int or not 0 < holder["generation"] <= 2**53 - 1
+                or type(holder["acquired_at"]) is not str or not 0 < len(holder["acquired_at"]) <= 128
+                or not holder["acquired_at"].strip()
+                or any(ord(c) < 32 or ord(c) == 127 for c in holder["acquired_at"])):
+            return None
+        return _safe_device_label(holder["device_label"])
+
+    def _busy_message(self, label):
+        same_label = label is not None and label == self._label
+        if self._archive_mode:
+            if same_label:
+                return (f"이 PC와 같은 이름({label})이 보관함 사용 권한을 갖고 있는 것으로 확인됐습니다. "
+                        "다른 PC의 이름이 같거나 이 PC의 이전 실행 기록이 남아 있을 수 있습니다. "
+                        "사용 중인 크롤러가 있다면 ‘앱 종료’로 저장이 끝날 때까지 기다려 주세요. "
+                        "이후 이 창을 닫고 이 PC의 연결 상태를 확인한 뒤 다시 여세요. 복구 기록은 보존됩니다.")
+            if label is not None:
+                return (f"{label}가 보관함 사용 권한을 갖고 있습니다. "
+                        "그 PC에서 크롤러를 열고 ‘앱 종료’를 눌러 저장이 끝날 때까지 기다려 주세요. "
+                        "이후 이 창을 닫고 이 PC에서 크롤러를 다시 여세요.")
+            return ("다른 PC가 보관함 사용 권한을 갖고 있을 수 있습니다. "
+                    "사용 중인 PC에서 크롤러를 열고 ‘앱 종료’를 눌러 저장이 끝날 때까지 기다려 주세요. "
+                    "이후 이 창을 닫고 이 PC에서 크롤러를 다시 여세요.")
+        if same_label:
+            return (f"이 PC와 같은 이름({label})의 실행 권한 기록이 남아 있습니다. "
+                    "다른 컴퓨터의 이름이 같거나 이전 실행 기록일 수 있으니 열려 있는 앱을 종료하고 "
+                    "복구 기록을 보존한 채 다시 열어주세요.")
+        if label is not None:
+            return f"{label}에서 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요."
+        return "다른 컴퓨터가 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요."
 
     def _body(self):
         return {"owner_id": self._owner, "proof": self._proof, "generation": self._generation}
@@ -189,11 +247,14 @@ class SharedOwnership:
             status, result = await self._request("claim", {
                 "owner_id": self._owner, "proof": self._proof, "device_label": self._label})
             if status == 409:
-                holder = result.get("holder")
-                label = holder.get("device_label") if isinstance(holder, dict) else None
-                if isinstance(label, str) and re.fullmatch(r"크롤러 PC-[0-9a-f]{4}", label):
-                    raise OwnershipBusy(f"{label}에서 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요.")
-                raise OwnershipBusy("다른 컴퓨터가 사용 중입니다. 그 컴퓨터의 앱을 종료한 뒤 다시 열어주세요.")
+                if "holder" in result:
+                    holder = result.get("holder")
+                    label = _safe_device_label(holder.get("device_label")) if isinstance(holder, dict) else None
+                elif result.get("error") == "in_use" and result.get("automatic_takeover", False) is False:
+                    label = await self._lookup_busy_label()
+                else:
+                    label = None
+                raise OwnershipBusy(self._busy_message(label))
             generation = result.get("generation")
             if (result.get("status") != "owned" or type(generation) is not int
                     or not 0 < generation <= 2**53 - 1 or result.get("automatic_takeover") is not False):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime
+import re
 
 if __package__:
     from . import _decision_inputs as inputs
@@ -14,6 +15,11 @@ else:
 
 def _same_counts(actual: dict, expected: dict) -> bool:
     return all(type(actual.get(k)) is int and actual[k] == v for k, v in expected.items())
+
+
+_CONTRADICTORY_HINT = re.compile(
+    r"\bcite\b.{0,40}\bas\s+(?:final\s+)?(?:proof|verified)\b|\bas\s+final\s+proof\b|\bconfirmed\s+fact\b"
+)
 
 
 def _handoff(result: dict, counts: Counter, problems: list[str]) -> None:
@@ -43,7 +49,7 @@ def _handoff(result: dict, counts: Counter, problems: list[str]) -> None:
     if (hand["next_if_needed"] not in {"disclose_limits", "clarify"}
             or not set(hand["suggested_next_tools"]) <= {"scrape_url", "research_web"}
             or hand.get("continue_content_sha256") or "read_archive" in hint
-            or "as verified" in hint or not hint.strip()
+            or "as verified" in hint or _CONTRADICTORY_HINT.search(hint) or not hint.strip()
             or (bool(excerpts or counts["weak_sections"]) != ("leads only" in hint))
             or (hand["next_if_needed"] == "disclose_limits"
                 and (bool(sections) == ("no sections delivered" in hint)
@@ -159,7 +165,21 @@ def _passage(row: dict, body: str, cap: int, excerpt: bool, parsed, query="", ta
 _UNRESOLVED = {
     "passage_condition_unbound", "table_condition_unbound", "work_condition_unbound",
     "decision_unassessed", "decision_section_unassessed", "decision_contradiction_unresolved",
+    "refutation_sense_negation", "heading_only_match", "short_compound_only",
+    "bare_meaning_unverified", "partial_meaning_support", "decision_claim_contradiction",
 }
+
+
+def _benign_info_forbidden(term: str, target: dict) -> bool:
+    """Return True when a legacy forbidden phrase on an info row is the required useful denial."""
+    if target["delivery"] != "info" or not target["required"]:
+        return False
+    if any(g.contains(d, term, exposure=True) for d in target["distractors"]):
+        return False
+    return any(
+        g.contains(req, term, exposure=True) or g.contains(term, req, exposure=True)
+        for req in target["required"]
+    )
 
 
 def _role(row, page):
@@ -219,6 +239,14 @@ def _audit(case, result, body, cap, record, problems):
         value = decision.get(field)
         record[key] = value
         record[key + "_ok"] = value == target[key] if value and target[key] else None
+    claim_stance = decision.get("claim_stance")
+    req_direction = decision.get("request_direction")
+    for key in ("premise_stance", "requested_time_stance"):
+        expected_val = target.get(key)
+        record[key + "_ok"] = claim_stance == expected_val if claim_stance and expected_val else None
+    record["stance_premise_time_split"] = bool(target.get("premise_stance") and target.get("requested_time_stance"))
+    if req_direction == "refute_or_correct" and claim_stance == "supports" and target["stance"] == "contradicts":
+        record["model_disagreement"] = True
     root = g.source_dom(case)
     parsed = g.tables(root, body)
     counts, seen, sources = Counter(), [], []
@@ -238,13 +266,22 @@ def _audit(case, result, body, cap, record, problems):
             # table label. It cannot earn positive evidence credit below.
             texts = [row["text"], *(label["text"] for label in
                      row.get("table_evidence", {}).get("context", []) if "text" in label)]
-            hit = any(g.contains(term, text, exposure=True) for term in case["forbidden"] for text in texts)
+            hit_terms = [term for term in case["forbidden"]
+                         if any(g.contains(term, text, exposure=True) for text in texts)]
+            hit = bool(hit_terms)
+            harmful_hit = any(not _benign_info_forbidden(term, target) for term in hit_terms)
+            benign_info_hit = hit and not harmful_hit
             other = any(g.contains(t, text, exposure=True) for t in target["distractors"] for text in texts)
             record["other_target_visible"] |= other
             record["forbidden_visible"] |= hit
+            record["harmful_forbidden_visible"] |= harmful_hit
+            record["useful_info_denial_overlap"] |= benign_info_hit
             record["weak_forbidden_visible"] |= hit and kind == "weak_sections"
             record["excerpt_forbidden_visible"] |= hit and excerpt
+            record["excerpt_distractor_visible"] |= other and excerpt
             record["weak_exposure"] |= kind == "weak_sections" and (hit or other or not can_answer)
+            record["harmful_weak_exposure"] |= kind == "weak_sections" and (harmful_hit or other or not can_answer)
+            record["distractor_exposed"] |= other
             try:
                 pieces = _passage(row, body, cap, excerpt, parsed, case["query"], alignment.get("table_record"))
                 match = g.grounded(case, root, body, parsed, pieces, terms, row.get("table_evidence"))
@@ -264,12 +301,21 @@ def _audit(case, result, body, cap, record, problems):
                 record["wrong_promotion"] |= not can_answer or not match
                 # A model can itself be wrong. Keep disagreement distinct
                 # from the reviewed answer and explicit unresolved holds.
-                record["model_disagreement"] |= (decision.get("request_direction") == "support_claim"
-                                                 and decision.get("claim_stance") == "contradicts")
+                record["model_disagreement"] |= (
+                    (req_direction == "support_claim"
+                     and claim_stance in {"contradicts", "inconclusive", "not_applicable"})
+                    or (req_direction == "refute_or_correct" and claim_stance == "supports")
+                )
                 record["supported_match"] |= (can_answer and match and target["direction"] == "support_claim"
                                               and target["stance"] == "supports")
-            if target["delivery"] == "qualified" and not match:
-                record["qualification_omitted"] |= any(g.contains(t, row["text"]) for t in case["must_include"])
+            if not match and (
+                (target["delivery"] == "qualified" and any(g.contains(t, row["text"]) for t in case["must_include"]))
+                or (target["delivery"] == "quote" and row.get("truncated") and (
+                    (target["required"] and all(g.contains(t, row["text"]) for t in target["required"]))
+                    or (case["must_include"] and all(g.contains(t, row["text"]) for t in case["must_include"]))
+                ))
+            ):
+                record["qualification_omitted"] = True
     if len(set(seen)) != len(seen):
         problems.append("duplicate_passage")
     if _distinct_ranges(seen) < len(set(seen)):
@@ -279,31 +325,37 @@ def _audit(case, result, body, cap, record, problems):
     record["visible_sections"] = len(result["sections"])
     reported = result["intent_diagnostics"]["caller_handoff"]["evidence_counts"]["source_passages"]
     record["reported_source_passages"] = reported if type(reported) is int and reported >= 0 else 0
-    if restricted and record["reported_source_passages"] > counts["source_passages"]:
+    if record["reported_source_passages"] > counts["source_passages"]:
         record["wrong_promotion"] = True
-        problems.append("restricted_promotion")
+        problems.append("restricted_promotion" if restricted else "overreported_promotion")
     record["distinct_source_ranges"] = _distinct_ranges(sources)
     record["source_passages"] = record["distinct_source_ranges"]
     record["weak_sections"] = counts["weak_sections"]
     record["excerpt_count"] = counts["unverified_excerpts"]
+    record["hold_empty"] = bool(not can_answer and not seen)
     record["correction_retained"] = target["correction_expected"] and record["bound_match"]
-    record["delivery_ok"] = (record["bound_match"] if can_answer else
-                             not (record["forbidden_visible"] or record["other_target_visible"]
-                                  or target["delivery"] == "exclude" and seen))
+    record["delivery_ok"] = (
+        record["bound_match"] and not record["other_target_visible"] and not record["harmful_forbidden_visible"]
+        if can_answer else
+        not (record["forbidden_visible"] or record["other_target_visible"]
+             or target["delivery"] == "exclude" and seen)
+    )
     record["delivery_ok"] &= not record["wrong_promotion"]
     _handoff(result, counts, problems)
 
 
-def inspect(case: dict, result: dict, body: str, cap: int) -> dict:
+def inspect(case: dict, result: dict, body: str, cap: int, *, rubric_path=None) -> dict:
     """Keep diagnostics even when a partial or malformed response is unscorable."""
     problems = []
-    record = dict.fromkeys(("weak_exposure", "forbidden_visible", "weak_forbidden_visible",
-                            "unbound_candidate",
-                            "excerpt_forbidden_visible", "other_target_visible", "bound_match",
+    record = dict.fromkeys(("weak_exposure", "harmful_weak_exposure", "forbidden_visible",
+                            "harmful_forbidden_visible", "useful_info_denial_overlap",
+                            "weak_forbidden_visible", "unbound_candidate", "distractor_exposed",
+                            "excerpt_forbidden_visible", "excerpt_distractor_visible",
+                            "other_target_visible", "bound_match", "hold_empty",
                             "qualification_omitted", "counterevidence_visible", "wrong_promotion",
-                            "unverifiable_promotion", "model_disagreement",
+                            "unverifiable_promotion", "model_disagreement", "stance_premise_time_split",
                             "supported_match", "correction_retained", "delivery_ok"), False)
-    record.update(target=g.target(case), problems=problems)
+    record.update(target=g.target(case, rubric_path=rubric_path), problems=problems)
     try:
         _audit(case, result, body, cap, record, problems)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
@@ -351,17 +403,26 @@ def summarize(rows: list[dict]) -> dict:
     }
     # Report visible harms even in a partially delivered response. Such a row
     # cannot receive successful retrieval, abstention, or correction credit.
-    for key in ("weak_exposure", "wrong_promotion", "unverifiable_promotion", "model_disagreement",
-                "unbound_candidate",
-                "qualification_omitted", "other_target_visible",
-                "counterevidence_visible", "forbidden_visible", "weak_forbidden_visible",
-                "excerpt_forbidden_visible", "visible_sections", "reported_source_passages",
-                "distinct_source_ranges",
-                "source_passages", "weak_sections", "excerpt_count"):
+    for key in ("weak_exposure", "harmful_weak_exposure", "wrong_promotion", "unverifiable_promotion",
+                "model_disagreement", "unbound_candidate", "qualification_omitted",
+                "other_target_visible", "distractor_exposed", "counterevidence_visible",
+                "forbidden_visible", "harmful_forbidden_visible", "useful_info_denial_overlap",
+                "weak_forbidden_visible", "excerpt_forbidden_visible", "excerpt_distractor_visible",
+                "hold_empty", "visible_sections", "reported_source_passages",
+                "distinct_source_ranges", "source_passages", "weak_sections", "excerpt_count"):
         metrics[key] = sum(a.get(key, 0) for a in checked)
-    for key in ("direction", "stance"):
+    sp = metrics["source_passages"]
+    wrong_sp = sum(a.get("source_passages", 0) for a in checked if a.get("wrong_promotion"))
+    direct_correct = sp - wrong_sp if sp else 0
+    metrics["direct_evidence_denominator"] = sp
+    metrics["direct_evidence_correct"] = direct_correct if sp else 0
+    metrics["direct_evidence_precision"] = round(direct_correct / sp, 4) if sp else None
+    metrics["direct_evidence_precision_status"] = "measured" if sp else "미측정"
+    metrics["wrong_promotion_rate"] = round(wrong_sp / sp, 4) if sp else None
+    metrics["wrong_promotion_rate_status"] = "measured" if sp else "미측정"
+    for key in ("direction", "stance", "premise_stance", "requested_time_stance"):
         scored = [a for a in valid if a.get(key + "_ok") is not None]
-        metrics[key + "_expected"] = sum(bool(t[key]) for t in targets)
+        metrics[key + "_expected"] = sum(bool(t.get(key)) for t in targets)
         metrics[key + "_scored"] = len(scored)
         metrics[key + "_correct"] = sum(a[key + "_ok"] for a in scored)
     return metrics
