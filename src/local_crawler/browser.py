@@ -1461,7 +1461,8 @@ class PlaywrightDriver:
         "--disable-features=SpeculationRules,SpeculationRulesPrefetchProxy,Prerender2,"
         "OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,"
         "InterestFeedContentSuggestions,NetworkPrediction,PreconnectToSearch,PreconnectToSearchNonGoogle,"
-        "HttpsUpgrades,PaintHolding,DestroyProfileOnBrowserClose",
+        # Chrome would otherwise open an http page as https and stop at that host's broken certificate.
+        "HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,PaintHolding,DestroyProfileOnBrowserClose",
     )
 
     def __init__(
@@ -1683,7 +1684,11 @@ class PlaywrightDriver:
                     timeout=probe_timeout,
                 )
             except TimeoutError:
-                return False, "deadline" if time.monotonic() >= soft_deadline else "settle_timeout", popups_seen, last_url
+                # A busy page, or one moving to its next address. Ask again while time is left.
+                last_change_at = time.monotonic()
+                if last_change_at < min(settle_cap, soft_deadline):
+                    continue
+                return False, "deadline" if last_change_at >= soft_deadline else "settle_timeout", popups_seen, last_url
             except Exception as exc:
                 msg = str(exc).lower()
                 if "closed" in msg or "target" in msg and "destroy" not in msg:
@@ -2534,6 +2539,12 @@ class PlaywrightDriver:
             await await_nav_checks()
             if gate.main_block:
                 raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}")
+
+            # A scripted move may have just started the next document: do not save its empty shell.
+            if not settled and not gate.stop_reason and (left := soft_deadline - time.monotonic()) > 0.3:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        page.wait_for_load_state("domcontentloaded"), timeout=min(5.0, left - 0.2))
 
             # Optional bounded scrolling for lazy content, followed by a brief re-settle.
             scrolled = False

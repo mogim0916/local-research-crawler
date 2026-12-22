@@ -44,6 +44,25 @@ class JatsParseError(ValueError):
     """The source is not a safely parseable, bounded JATS article."""
 
 
+def is_article_xml(content: bytes) -> bool:
+    """False only when the root element is clearly something other than an article.
+
+    Such a file is shown as sent, never interpreted. Entity declarations, unreadable roots and article
+    collections stay with the strict article parser, which refuses them with its own explanation.
+    """
+    if not content or len(content) > MAX_INPUT_BYTES or b"<!ENTITY" in content.replace(b"\x00", b"").upper():
+        return True
+    try:
+        with io.BytesIO(content) as stream:
+            for _, item in DefusedET.iterparse(stream, events=("start",), forbid_dtd=False,
+                                               forbid_entities=True, forbid_external=True):
+                name = item.tag.rsplit("}", 1)[-1].lower() if isinstance(item.tag, str) else ""
+                return "article" in name or name in {"response", "error", "oai-pmh"}
+    except (DefusedET.ParseError, DefusedXmlException, ValueError, OSError):
+        return True
+    return True
+
+
 def detect_xml_feed_kind(content: bytes) -> str | None:
     """Safely inspect the XML root element to identify RSS/Atom syndication feeds."""
     if not isinstance(content, bytes) or not content or len(content) > MAX_INPUT_BYTES:

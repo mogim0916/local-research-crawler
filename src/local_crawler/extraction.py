@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import itertools
 import json
 import re
 from collections import Counter
@@ -695,7 +696,7 @@ def _plain_size(markdown: str) -> int:
     return len(_LINK_TARGET.sub("]", markdown))
 
 
-def _recover_dropped_prose(content, markdown, render, url):
+def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
     """Read the chosen region again when the article detector dropped most of its prose.
 
     Front pages, listings and tiled layouts have no single article, so density scoring keeps one tile.
@@ -710,7 +711,7 @@ def _recover_dropped_prose(content, markdown, render, url):
     # a real article, however short, has a few full paragraphs.
     linked = _prose_size(content, links=True)
     paragraphs = sum(len(line) for line in _LINK_TARGET.sub("]", markdown).splitlines() if len(line) >= 80)
-    listing = kept < 1500 and linked >= max(300, 3 * kept) and (
+    listing = whole_page or kept < 1500 and linked >= max(300, 3 * kept) and (
         paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
     if not listing and (prose < 2 * _REGION_PROSE or enough(kept)):
         return markdown, False
@@ -2159,6 +2160,49 @@ def _prune_generic_body(content, *, authored: bool, disclosures=None, in_disclos
     return access_limited
 
 
+_ICON_HOLDERS = ("a", "button", "label", "h1", "h2", "h3", "h4", "h5", "h6")
+_VALUE_START = re.compile(r"[\d.,+\-−±≤≥<>=~≈%‰°$€£¥₩(]")
+_VALUE_END = re.compile(r"[\d+\-−±≤≥<>=~≈%‰°$€£¥₩]$")
+
+
+def _svg_beside_value(svg) -> bool:
+    """Whether an amount is next to this picture, which could then be its sign, unit or operator."""
+    steps = 0
+    for forward in (True, False):
+        current = svg
+        text = (svg.tail or "").strip() if forward else ""
+        while not text:
+            steps += 1
+            if steps > 60:
+                return True   # Too deep to tell: keep withholding the unit.
+            sibling = current.getnext() if forward else current.getprevious()
+            if sibling is None:
+                parent = current.getparent()
+                if parent is None:
+                    break
+                if not forward:
+                    text = (parent.text or "").strip()
+                if text or parent.tag in _FLOW_BLOCKS:
+                    break
+                current = parent
+                if forward:
+                    text = (parent.tail or "").strip()
+                continue
+            if not forward and (text := (sibling.tail or "").strip()):
+                break
+            if sibling.tag in _FLOW_BLOCKS:
+                break
+            inside = [part.strip() for part in itertools.islice(sibling.itertext(), 40) if part.strip()]
+            if isinstance(sibling.tag, str) and sibling.tag != "svg" and inside:
+                text = inside[0] if forward else inside[-1]
+            elif forward:
+                text = (sibling.tail or "").strip()
+            current = sibling
+        if text and (_VALUE_START.match(text) if forward else _VALUE_END.search(text)):
+            return True
+    return False
+
+
 def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions, interrupted):
     # Walk only retained subtrees. A hidden or restricted ancestor cannot
     # contribute prose, tables, code, or fallback protection placeholders.
@@ -2197,8 +2241,17 @@ def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions
                    or any(parent.tag in _TEXT_UNITS for parent in node.iterancestors()))):
             # SVG text, paths and styles are not a reliable sequence of
             # characters. Never render a signless value in their place.
-            interrupted.append(node)
-            omissions.add("svg")
+            if authored or _svg_beside_value(node):
+                interrupted.append(node)
+                omissions.add("svg")
+            elif next(node.iterancestors(*_ICON_HOLDERS), None) is not None:
+                node.tail = " " + (node.tail or "")   # an ordinary menu, button or heading icon
+                _drop(node)
+            else:
+                # It may be a tick or a cross. Say that something was there instead of guessing.
+                node.tail = " ⟦icon⟧ " + (node.tail or "")
+                _drop(node)
+                omissions.add("icon")
         else:
             access_limited |= _prune_body_subtree(
                 node, authored, disclosures, in_disclosure, omissions, interrupted,
@@ -3878,20 +3931,41 @@ def _density_section_headings(source, markdown):
 def extract_html_page(raw: bytes, url: str, *, content_type: str = "") -> dict:
     """Extract readable content while preserving educational links, math and provenance."""
     decoded, encoding_info, decoding_warnings = _decode_html(raw, url, content_type)
-    page = _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings)
+    page = _extract_decoded_page(raw, url, decoded, encoding_info.copy(), list(decoding_warnings))
+    whole_page = _nearly_empty(page) and _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None
+    if whole_page:
+        try:
+            wider = _extract_decoded_page(raw, url, decoded, encoding_info.copy(), list(decoding_warnings),
+                                          whole_page=True)
+        except ExtractionError:
+            wider = page
+        whole_page = (wider.get("full_text") is not False
+                      and _plain_size(wider["markdown"]) >= max(300, 3 * _plain_size(page["markdown"])))
+        if whole_page:
+            page = wider
     lost_reference = False
     if not encoding_info["uncertain"] and (probe := invalid_reference_probe(decoded)):
         # Apply exactly the same public-text selection to the diagnostic copy.
         # Never return the copy or substitute its text in the original page.
         try:
-            checked = _extract_decoded_page(raw, url, probe, encoding_info.copy(), [])
+            checked = _extract_decoded_page(raw, url, probe, encoding_info.copy(), [], whole_page=whole_page)
             lost_reference = "\ufffd" in checked["markdown"] or "\ufffd" in (checked.get("title") or "")
         except ExtractionError:
             lost_reference = True
     return mark_encoding_limits(page, raw=raw, lost_reference=lost_reference)
 
 
-def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
+# A site's front page has no article to protect. Elsewhere a doubtful region stays unread on purpose.
+_FRONT_PAGE = re.compile(r"/?(?:(?:[a-z]{2}|main|home)/)?(?:(?:index|main|home|default)(?:\.\w{2,5})?)?/?", re.I)
+
+
+def _nearly_empty(page: dict) -> bool:
+    """An ordinary page whose chosen region said almost nothing, for no reason we already reported."""
+    return (page["quality"].get("adapter") == "generic" and page.get("full_text") is not False
+            and _plain_size(page["markdown"]) < _REGION_PROSE)
+
+
+def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *, whole_page=False):
     from .html_tree import parse_decoded_html
     root = parse_decoded_html(decoded)
     if root is None:
@@ -4026,12 +4100,14 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
             title = public_web.title
     else:
         content, adapter, resource_root = _select_content(root, url)
+        if whole_page and adapter == "generic" and (body := _first(root.xpath("//body"))) is not None:
+            content, resource_root = copy.deepcopy(body), body
     omissions = set()
     authored_body = access_limited = False
     disclosures = None
     scope = recovery_mode = retained_image_source = record_title = None
     if adapter == "generic" and not (scholarly_landing or research_square_adapter):
-        blocks = _public_main_blocks(root, resource_root) if pruned is None else None
+        blocks = _public_main_blocks(root, resource_root) if pruned is None and not whole_page else None
         if blocks is not None:
             scope, parts = blocks
             # A page-wide guessed byline can belong to the excluded panel.
@@ -4287,6 +4363,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
         warnings.append("일부 목록 항목이 제외되어 나머지 항목의 번호는 표시하지 않았습니다.")
     if "svg" in omissions:
         warnings.append("인라인 SVG의 기호를 확인할 수 없어 해당 문장·목록 항목·셀을 제외했습니다.")
+    if "icon" in omissions:
+        warnings.append("뜻을 확인하지 못한 아이콘 자리를 ⟦icon⟧으로 표시했습니다. 표시·미표시나 지원·미지원을 뜻할 수 있습니다.")
     incomplete_body = access_limited or "svg" in omissions
     if adapter == "html-mediawiki":
         warnings.extend(wiki_selection["warnings"])
@@ -4345,7 +4423,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings):
 
         markdown = render(serialized)
         if not (scholarly_landing or research_square_adapter or access_limited or learning_adapter):
-            markdown, recovered_prose = _recover_dropped_prose(content, markdown, render, url)
+            markdown, recovered_prose = _recover_dropped_prose(
+                content, markdown, render, url, **({"whole_page": True} if whole_page else {}))
             if recovered_prose:
                 warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")
         if pruned is None and not (scholarly_landing or research_square_adapter):

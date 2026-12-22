@@ -192,6 +192,9 @@ def _byte_format(content: bytes) -> str | None:
     return None
 
 
+_HTML_START = re.compile(br"\A(?:\xef\xbb\xbf)?\s*(?:<!--.{0,300}?-->\s*)?<(?:!doctype\s+html|html)[\s>]", re.I | re.S)
+
+
 def _hint_format(url: str, content_type: str, headers: Mapping[str, str] | None) -> str | None:
     mime = content_type.split(";", 1)[0].strip().lower()
     if mime in _MIME_FORMATS:
@@ -206,9 +209,17 @@ def _hint_format(url: str, content_type: str, headers: Mapping[str, str] | None)
     return suffix if suffix in _SUPPORTED | {"hwp", "doc", "xls", "xlsx", "ppt", "pptx", "gz", "zip"} else None
 
 
+def _served_as_page(content: bytes, content_type: str) -> bool:
+    """A document address that now answers with an ordinary web page, in both its header and its bytes."""
+    return (content_type.split(";", 1)[0].strip().lower() in {"text/html", "application/xhtml+xml"}
+            and _HTML_START.match(content[:1024]) is not None)
+
+
 def document_suffix(url: str, content_type: str, content: bytes,
                     headers: Mapping[str, str] | None = None) -> str | None:
     kind = _byte_format(content) or _hint_format(url, content_type, headers)
+    if kind in _SUPPORTED and _served_as_page(content, content_type):
+        return None
     return "." + kind if kind in _SUPPORTED else None
 
 

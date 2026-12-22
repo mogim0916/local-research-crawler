@@ -64,7 +64,8 @@ from .news import NewsSearch
 from .news_monitor import NewsMonitor
 from .research import ArxivSearch
 from .scholarly import ScholarlySearch, canonical_doi, normalize_identifier
-from .jats import detect_xml_feed_kind, extract_jats
+from .jats import detect_xml_feed_kind, extract_jats, is_article_xml
+from .source_text import parse_source_text, source_language
 from .discovery import WebDiscovery
 from .filings import SecFilings
 from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
@@ -1938,10 +1939,14 @@ class CrawlerService:
                                 f"unsupported_document_format:{feed_kind}_feed: "
                                 f"this XML is an {feed_kind.upper()} feed, not a JATS article."
                             )
+                    if not pmc_id and not api_scope and not is_article_xml(response.content):
+                        return parse_source_text(response.content, response.content_type, response.url), False, None, None
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = parser(response.content, response.url)
                     if not page.get("full_text"):
                         raise ValueError("This XML contains metadata or an abstract, not a full article body.")
+                elif source_language(mime) is not None:
+                    page = parse_source_text(response.content, response.content_type, response.url)
                 elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
                     raise ValueError(f"Unsupported content type: {mime}")
                 elif mime == "text/plain":
