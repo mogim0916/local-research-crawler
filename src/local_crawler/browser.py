@@ -1466,7 +1466,7 @@ class PlaywrightDriver:
 
     def __init__(
         self, *, executable_path: str | None = None, launch_options: dict | None = None,
-        max_renders_per_browser: int = 50,
+        max_renders_per_browser: int = 50, user_agent: str = USER_AGENT,
     ):
         if type(max_renders_per_browser) is not int or not (
                 _MIN_RENDERS_PER_BROWSER <= max_renders_per_browser <= _MAX_RENDERS_PER_BROWSER):
@@ -1474,6 +1474,7 @@ class PlaywrightDriver:
                 f"max_renders_per_browser must be an integer from "
                 f"{_MIN_RENDERS_PER_BROWSER} to {_MAX_RENDERS_PER_BROWSER}."
             )
+        self._user_agent = user_agent
         self._executable = executable_path or None
         self._launch_options = dict(launch_options or {})
         self._max_renders_per_browser = max_renders_per_browser
@@ -2211,7 +2212,7 @@ class PlaywrightDriver:
         width, height = limits.mobile_viewport if opts.mobile else limits.viewport
 
         context_kwargs: dict[str, Any] = {
-            "user_agent": USER_AGENT,
+            "user_agent": self._user_agent,
             "viewport": {"width": width, "height": height},
             "service_workers": "block",
             "accept_downloads": False,
@@ -2718,6 +2719,7 @@ class BrowserRenderer:
             lambda: PlaywrightDriver(
                 executable_path=settings.browser_executable or None,
                 max_renders_per_browser=max_renders_per_browser,
+                user_agent=getattr(fetcher, "user_agent", USER_AGENT),
             )
         )
         self._driver: BrowserDriver | None = None

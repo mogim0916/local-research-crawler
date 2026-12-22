@@ -247,11 +247,13 @@ def classify_error(exc: BaseException) -> tuple[str, str]:
             return "unsupported_type", "unsupported_content"
         if "time limit" in lowered or "timed out" in lowered or "한도를 넘겨" in message:
             return "timeout", "time_limit"
-        if type(exc).__name__.startswith("Browser") or "렌더" in message or "브라우저" in message:
+        if type(exc).__name__.startswith("Browser"):
             return "render_error", type(exc).__name__
         if "추출할 본문이 없습니다" in message or "추출할 텍스트가 없습니다" in message \
                 or type(exc).__name__ == "EmptyPDFTextError":
-            return "thin", "empty_extraction"
+            return "thin", "render_failed" if "재시도에 실패" in message else "empty_extraction"
+        if "렌더" in message or "브라우저" in message:
+            return "render_error", type(exc).__name__
         if "download limit" in lowered or "size limit" in lowered or "input limit" in lowered:
             return "refused", "size_limit"
         if type(exc).__name__ == "CrawlerNetworkError":

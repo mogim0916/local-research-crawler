@@ -41,6 +41,7 @@ class Settings:
     openai_api_key: str = field(default="", repr=False)
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
+    crawler_contact: str = field(default="", repr=False)
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
     # Optional headless Chromium rendering: off (default), auto, or on.
     # `browser` stays a bool after __post_init__ for existing callers and current browser.py.
@@ -291,6 +292,7 @@ class Settings:
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
+            crawler_contact=os.getenv("CRAWLER_CONTACT", "").strip(),
             max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
             browser=(browser_mode != "off"),
             browser_mode=browser_mode,

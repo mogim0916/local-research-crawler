@@ -70,6 +70,24 @@ def proxy_environment_configured() -> bool:
     return any(os.environ.get(name, "").strip() for name in _PROXY_ENV_NAMES)
 
 
+def contact_user_agent(contact: str) -> str:
+    """Name the operator's chosen contact, as sites such as Wikimedia ask of automated readers.
+
+    Nothing is inferred: without an explicit contact the identity stays as it was.
+    """
+    if not isinstance(contact, str):
+        raise ValueError("CRAWLER_CONTACT must be an email address or an http(s) URL.")
+    value = contact.strip()
+    if not value:
+        return USER_AGENT
+    parts = urlsplit(value)
+    website = parts.scheme in {"http", "https"} and bool(parts.hostname) and "@" not in parts.netloc
+    if (len(value) > 200 or not all(33 <= ord(char) <= 126 and char not in "()<>\"\\;," for char in value)
+            or not (website or _SEC_EMAIL_RE.fullmatch(value))):
+        raise ValueError("CRAWLER_CONTACT must be an email address or an http(s) URL.")
+    return f"{USER_AGENT.split(' ', 1)[0]} (bot; +personal-study-use; {value})"
+
+
 def sec_user_agent(contact_email: str) -> str:
     """Build a declared SEC bot identity from an operator-supplied contact."""
     if not isinstance(contact_email, str):
@@ -517,6 +535,7 @@ class SafeFetcher:
         max_redirects: int = 5,
         sec_contact_email: str = "",
         max_pacing_wait: float = 30.0,
+        contact: str = "",
     ):
         if max_bytes < 1 or not 1 <= concurrency <= 64 or max_redirects < 0:
             raise ValueError("Invalid network resource limit.")
@@ -530,6 +549,7 @@ class SafeFetcher:
         self.max_pacing_wait = max_pacing_wait
         self.robots_ttl = robots_ttl
         self.max_redirects = max_redirects
+        self.user_agent = contact_user_agent(contact)
         self._sec_user_agent = sec_user_agent(sec_contact_email) if sec_contact_email else None
         self._resolver = resolver or _resolve
         self._transport = transport
@@ -647,7 +667,7 @@ class SafeFetcher:
                 self._chains.popitem(last=False)
             self._chains[host] = None
             address = await self._public_ip(url)
-            self._chains[host] = await complete_chain(host, address, port, self._public_ip, USER_AGENT)
+            self._chains[host] = await complete_chain(host, address, port, self._public_ip, self.user_agent)
             if self._chains[host] is None:
                 raise
         return await self._request_attempt(url, max_bytes, **options)
@@ -661,7 +681,7 @@ class SafeFetcher:
         if budget is not None and (reason := budget.stop_reason()):
             raise CrawlerNetworkError(reason, url=url)
         original = httpx.URL(url)
-        declared_agent = USER_AGENT
+        declared_agent = self.user_agent
         if original.host in _SEC_HOSTS:
             if original.scheme != "https" or original.port not in {None, 443}:
                 raise CrawlerNetworkError("SEC requests require the standard HTTPS origin.")

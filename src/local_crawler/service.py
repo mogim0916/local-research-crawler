@@ -1424,7 +1424,8 @@ class CrawlerService:
         self._acquired = partial(Acquisition, self.archive.path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
-                                              sec_contact_email=settings.sec_contact_email)
+                                              sec_contact_email=settings.sec_contact_email,
+                                              contact=settings.crawler_contact)
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
         self._document_sem = ParserSlot()
         self._text_sem = ParserSlot()

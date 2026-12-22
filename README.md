@@ -234,7 +234,7 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## 설정과 자료 이동
 
-`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`로 운영자가 지정한 SearXNG를 연결할 수 있습니다. 일반 웹 발견의 공급자 순서와 선택형 OpenAI 웹 검색 설정은 [공개 웹 검색](docs/WEB_SEARCH.md)을 참고하세요. 수집과 `query_docs`는 모델 API 키 없이 작동합니다. `query_docs`는 재순위가 켜진 환경에서도 모델을 호출하지 않습니다.
+`.env.example`은 빈 설정 예시입니다. `SEC_CONTACT_EMAIL`은 SEC 요청을 식별할 운영자 연락처이며, 없으면 SEC 호출 전에 `configuration_required`를 반환합니다. `CRAWLER_CONTACT`에 이메일이나 웹 주소를 적으면 방문하는 모든 사이트가 User-Agent에서 그 값을 볼 수 있습니다. 비워 두면 보내지 않지만, 위키백과처럼 연락처 없는 자동 수집을 거절하는 사이트는 읽지 못할 수 있습니다. `OPENALEX_API_KEY`, `SCHOLARLY_CONTACT_EMAIL`, RSS와 SearXNG 설정 등은 사용하는 자료원에 맞게 로컬에서 입력합니다. `SEARXNG_URL`로 운영자가 지정한 SearXNG를 연결할 수 있습니다. 일반 웹 발견의 공급자 순서와 선택형 OpenAI 웹 검색 설정은 [공개 웹 검색](docs/WEB_SEARCH.md)을 참고하세요. 수집과 `query_docs`는 모델 API 키 없이 작동합니다. `query_docs`는 재순위가 켜진 환경에서도 모델을 호출하지 않습니다.
 
 `research_web`의 모델 재순위가 활성화되면 설정된 OpenAI Decisions 엔드포인트(`CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`)로 질문과 의도 단서, 후보 URL·제목·스니펫(최대 15개), 확보한 문서 미리보기(최대 5개, 각각 2,000자 이내)와 구간 발췌(최대 12개, 각각 900자 이내)를 단계별로 전송할 수 있습니다. 요청마다 `input_json`은 64 KiB 이내입니다. `CRAWLER_DECISIONS_API=off`이거나 키가 없으면 Decisions 요청을 보내지 않습니다. 재순위 요청이 실패하면 해당 단계는 결정론적 정렬을 유지하며, 활성 상태에서 `decision_api`로 실제 사용 여부와 폴백 사유를 확인할 수 있습니다.
 
