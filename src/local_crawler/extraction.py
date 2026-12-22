@@ -696,7 +696,7 @@ def _plain_size(markdown: str) -> int:
     return len(_LINK_TARGET.sub("]", markdown))
 
 
-def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
+def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False, arranged=False):
     """Read the chosen region again when the article detector dropped most of its prose.
 
     Front pages, listings and tiled layouts have no single article, so density scoring keeps one tile.
@@ -705,7 +705,8 @@ def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
 
     def enough(size):
         # A story of ordinary length explains a low share: the rest is comments, teasers and menus.
-        return 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
+        # A page laid out with tables has no markup that tells a story from the rest: expect nearly all of it.
+        return 5 * size >= 4 * prose if arranged else 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
 
     # A front page or listing says most of what it says inside links. It has no story to protect:
     # a real article, however short, has a few full paragraphs.
@@ -714,7 +715,7 @@ def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
     front = _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None and linked >= max(600, 1.5 * kept)
     listing = whole_page or front or kept < 1500 and linked >= max(300, 3 * kept) and (
         paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
-    if not listing and (prose < 2 * _REGION_PROSE or enough(kept)):
+    if not listing and (prose < (_REGION_PROSE / 2 if arranged else 2 * _REGION_PROSE) or enough(kept)):
         return markdown, False
     serialized = lxml_html.tostring(content, encoding="unicode")
     wider = "" if listing else render(serialized, favor_recall=True)
@@ -725,9 +726,13 @@ def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False):
             heading_style="ATX", bullets="-", wrap=False, autolinks=False, strip=["img", "iframe"],
             table_infer_header=False,
         ).convert(serialized)
-        wider = re.sub(r"[ \t]+\n", "\n", wider)
+        # Source indentation is not content, and four spaces would read as a code block.
+        # Real code is still a placeholder here; list nesting stays.
+        wider = re.sub(r"(?m)^[ \t\xa0]+(?![ \t\xa0]|[-*+] |\d+[.)] )", "", wider)
+        wider = re.sub(r"(?<=\S)[ \t\xa0]{2,}(?=\S)", " ", wider)
+        wider = re.sub(r"[ \t\xa0]+\n", "\n", wider)
         wider = re.sub(r"\n{3,}", "\n\n", wider).strip()
-    if _plain_size(wider) < max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept):
+    if _plain_size(wider) < (1.2 * kept if arranged else max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept)):
         return markdown, False
     return wider, True
 
@@ -3049,6 +3054,74 @@ def _recovered_html(node):
     return re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", value)
 
 
+def _layout_table(table) -> bool:
+    """A table that only arranges the page: it holds other tables, or whole blocks and no labels."""
+    if table.get("role", "").strip().lower() in {"presentation", "none"}:
+        return True
+    if table.xpath(".//caption|.//th|.//thead"):
+        return False
+    if table.find(".//table") is not None:
+        return True
+    rows = table.xpath("./tr|./tbody/tr")
+    cells = table.xpath("./tr/td|./tbody/tr/td")
+    if not cells:
+        return False
+    if len(rows) == 1 or len(cells) == len(rows):
+        return True
+    blocks = sum(cell.find(".//h1") is not None or cell.find(".//h2") is not None or cell.find(".//h3") is not None
+                 or cell.find(".//ul") is not None or len(cell.findall(".//p")) > 2 for cell in cells)
+    return 3 * blocks >= len(cells)
+
+
+def _unwrap_layout_tables(content) -> int:
+    """Turn arrangement tables into plain blocks, so their text reads as text. Data tables stay."""
+    chosen = [table for table in content.iter("table")
+              if not table.xpath("ancestor::pre|ancestor::code") and _layout_table(table)]
+    for table in chosen:
+        for part in table.xpath("./tr|./tbody|./tbody/tr|./tfoot|./tfoot/tr|./tr/td|./tbody/tr/td|./tfoot/tr/td"):
+            part.tag = "div"
+            for name in ("rowspan", "colspan"):
+                part.attrib.pop(name, None)
+        for part in table.xpath("./colgroup|./col"):
+            _drop(part)
+        table.tag = "div"
+    return len(chosen)
+
+
+_TABLE_HTML_ATTRS = {"colspan", "rowspan", "scope", "headers", "href", "src", "alt", "id"}
+
+
+def _plain_table_html(table) -> str:
+    """The table's cells and spans without its styling."""
+    for node in table.iter():
+        if isinstance(node.tag, str):
+            for name in set(node.attrib) - _TABLE_HTML_ATTRS:
+                del node.attrib[name]
+            if node.tag not in {"pre", "code"} and not any(
+                    parent.tag in {"pre", "code"} for parent in node.iterancestors()):
+                node.text = re.sub(r"\s*[\r\n]\s*", "\n", node.text) if node.text else node.text
+                node.tail = re.sub(r"\s*[\r\n]\s*", "\n", node.tail) if node.tail and node is not table else node.tail
+    return etree.tostring(table, encoding="unicode", with_tail=False)
+
+
+def _missing_headline(root, title: str, markdown: str) -> str:
+    """The page's own headline when the text starts without it, checked against the document title."""
+    document_title = _SPACE.sub(" ", " ".join(root.xpath("/html/head/title/text()"))).strip()
+    if not document_title or not title:
+        return ""
+    sites = {value.casefold() for _, value in _meta_values(root, {"og:site_name", "application-name"})}
+    have = re.sub(r"\W+", "", _LINK_TARGET.sub("]", markdown)).casefold()
+    for heading in root.xpath("//body//h1|//body//h2|//body//h3")[:60]:
+        text = _text(heading)
+        plain = re.sub(r"\W+", "", text).casefold()
+        if (6 <= len(plain) and len(text) <= 300 and text.casefold() not in sites
+                and (document_title.startswith(text) or document_title.endswith(text))
+                and _heading_node_visible(heading) and all(map(_heading_node_visible, heading.iterancestors()))
+                and not any(_body_restricted(node, authored=False) for node in (heading, *heading.iterancestors()))):
+            return "" if plain in have else text
+    return ""
+
+
 def _protect_special_content(content, *, preserve_tables: bool = False, render_tables: bool = False,
                              inline_prose_marks=(), authored_tables: bool = False,
                              render_clause_lists: bool = False, recovered_tables: bool = False,
@@ -3240,7 +3313,9 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
             for attribute in list(element.attrib):
                 if attribute.lower().startswith("on") or attribute.lower() == "srcdoc":
                     del element.attrib[attribute]
-        table_html = etree.tostring(node, encoding="unicode", with_tail=False)
+        # A labelled table can be cited cell by cell: that check compares it with the source verbatim.
+        table_html = (_plain_table_html(node) if density_lists and node.find(".//*[@scope]") is None
+                      else etree.tostring(node, encoding="unicode", with_tail=False))
         table_html = re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", table_html)
         table_markers = re.findall(r"LOCALCRAWLERPROTECTED\d{6}TOKEN", table_html)
         disclosure_table = public_disclosures and node.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]')
@@ -4343,6 +4418,9 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
             link.text = "동영상 원문 링크 (영상 미다운로드)"
             link.tail = node.tail
             node.getparent().replace(node, link)
+    arranged = False
+    if adapter == "generic" and not authored_body:
+        arranged = bool(_unwrap_layout_tables(content))
     # Preserve the role of visible links even if density extraction later
     # flattens the whole index into a single paragraph.
     navigation_only = adapter == "generic" and not scholarly_landing and html_navigation_only(
@@ -4425,7 +4503,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
         markdown = render(serialized)
         if not (scholarly_landing or research_square_adapter or access_limited or learning_adapter):
             markdown, recovered_prose = _recover_dropped_prose(
-                content, markdown, render, url, **({"whole_page": True} if whole_page else {}))
+                content, markdown, render, url,
+                **({"whole_page": True} if whole_page else {}), **({"arranged": True} if arranged else {}))
             if recovered_prose:
                 warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")
         if pruned is None and not (scholarly_landing or research_square_adapter):
@@ -4494,6 +4573,9 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
             if markdown != previous:
                 warnings.append("인접한 두 문단의 원문 위치를 대조해 누락된 중간 제목을 보존했습니다.")
             density_restored = bool(restored) or markdown != previous
+        if (markdown and not (scholarly_landing or research_square_adapter or navigation_only or incomplete_body)
+                and (headline := _missing_headline(root, title, markdown))):
+            markdown = f"# {headline}\n\n{markdown}"
     if navigation_only:
         warnings.append("목차·링크·탐색 안내 외에 독립된 본문을 확인하지 못했습니다.")
     if short:
