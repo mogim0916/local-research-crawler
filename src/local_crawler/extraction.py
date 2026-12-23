@@ -499,7 +499,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     if authored_body or chosen:
         options = RenderOptions(
             document_url=normalize_url(url), clause_lists=recovery_mode == "clauses",
-            recovered_tables=recovery_mode == "tables", prose_marks=sep_prose_marks,
+            recovered_tables=recovery_mode == "tables", declared_body=bool(authored_body), prose_marks=sep_prose_marks,
         )
         engine = "markdownify:generic-authored-body" if authored_body else "markdownify:generic"
     else:

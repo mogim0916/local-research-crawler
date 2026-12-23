@@ -66,13 +66,20 @@ def test_merged_cells_keep_their_columns_when_html_is_not_allowed():
 
 @pytest.mark.parametrize("wrapper", [
     '<div class="sideMenu">{}</div>', '<div role="navigation">{}</div>', '<blockquote>{}</blockquote>',
-    '<div onclick="open()">{}</div>', '<form>{}</form>',
+    '<div onclick="open()">{}</div>',
 ])
 def test_only_ordinary_public_surroundings_keep_source_html(wrapper):
     table = '<table><tr><td colspan="2">합계</td></tr><tr><td>가</td><td>1</td></tr></table>'
     assert "<table" in _md(table)
     result = _write(wrapper.format(table))
     assert "<table" not in result.markdown and "합계" in result.markdown
+
+
+def test_a_form_around_the_page_keeps_structure_but_never_cell_citations():
+    plain = '<form action="/board"><table><tr><td colspan="2">합계</td></tr><tr><td>가</td><td>1</td></tr></table></form>'
+    assert "<table" in _md(plain)
+    labelled = plain.replace('<td colspan="2">', '<th scope="col" colspan="2">').replace("합계</td>", "합계</th>")
+    assert "<table" not in _md(labelled)
 
 
 def test_a_page_cannot_mark_its_own_table_as_citable():

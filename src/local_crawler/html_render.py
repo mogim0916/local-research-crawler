@@ -211,10 +211,13 @@ def _data_table(table) -> bool:
 
 
 def _citable(table, visibility) -> bool:
-    if any(node.tag in _UNCITABLE_ANCESTORS or node.tag == "table" and _data_table(node)
+    # A read-only page may wrap everything in a form; cell citations (labelled tables) still refuse that.
+    refused_around = _UNCITABLE_ANCESTORS if _labelled(table) else _UNCITABLE_ANCESTORS - {"form"}
+    if any(node.tag in refused_around or node.tag == "table" and _data_table(node)
            for node in table.iterancestors()):
         return False
-    if any(_withheld(node, visibility) for node in (table, *table.iterancestors())):
+    if any(_withheld(node, visibility) for node in (table, *table.iterancestors())
+           if node.tag != "form" or _labelled(table)):
         return False
     refused = _UNCITABLE_CONTENT | (_UNQUOTABLE_CELL_CONTENT if _labelled(table) else frozenset())
     for node in table.iterdescendants():
@@ -260,6 +263,9 @@ def _source_attribute(node, attribute, list_attributes) -> bool:
 
 
 def _serialized(table) -> str:
+    for cell in table.iter(*_TABLE_ELEMENTS):
+        if cell.text is None and not len(cell):
+            cell.text = ""    # <th/> would leave the cell open in HTML and shift the labels that follow
     markup = etree.tostring(table, encoding="unicode", with_tail=False)
     # XML serialization escapes the CR of CRLF source lines; a blank line would end the HTML block.
     return re.sub(r"\n[ \t\r]*\n", "\n", markup.replace("&#13;\n", "\n"))
@@ -460,6 +466,7 @@ class RenderOptions:
     document_url: str = ""
     clause_lists: bool = False
     recovered_tables: bool = False
+    declared_body: bool = False   # publisher-marked body, restricted parts already cut: its tables may stay HTML
     prose_marks: tuple = ()
     semantic_inline_html: bool = False
     transcript_inline_boundaries: bool = False
@@ -524,7 +531,8 @@ class _Page:
         self._inline_code()
         self._math()
         for node in list(content.xpath(".//script|.//iframe")):
-            _drop(node)
+            if node not in self.atoms:      # a formula script already has its text
+                _drop(node)
         self._code_blocks()
         self._scripts()
         self._tables(citable)
@@ -710,7 +718,11 @@ class _Page:
         """A pipe table when that loses nothing, else clean source HTML for public tables, else text."""
         if table.find(".//table") is not None:
             return    # the walk writes the cells of nested tables as lines
-        if not _simple_markdown_table(table) and mark == _fingerprint(table):
+        written = [node for node in table.iterdescendants() if node in self.atoms and node.tag not in {"sup", "sub"}]
+        citable = self.options.declared_body or mark == _fingerprint(table) and not written
+        if not _simple_markdown_table(table) and citable:
+            for node in written:    # formulas and code read as their own text inside the HTML
+                _replace_with_text(node, self.atoms.pop(node).strip("`\n"))
             if self.options.recovered_tables:
                 markup = _exported_table_html(table)
             else:
