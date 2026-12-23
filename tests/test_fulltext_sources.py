@@ -362,7 +362,8 @@ OSF_CAND = {"url": WATERBUTLER, "format": "pdf", "provider": "osf_preprints",
 
 
 def scope_error(target):
-    return CrawlerNetworkError("URL or redirect left the requested crawl scope.", url=target)
+    return CrawlerNetworkError("URL or redirect left the requested crawl scope.", url=target,
+                               code="redirect_out_of_scope")
 
 
 def test_osf_download_follows_only_the_signed_storage_redirect_with_robots_respected():

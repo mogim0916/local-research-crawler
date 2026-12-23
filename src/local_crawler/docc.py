@@ -12,6 +12,8 @@ import json
 import re
 from urllib.parse import unquote, urljoin, urlsplit
 
+from .errors import CrawlerError
+
 MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_NODES = 100_000
 MAX_DEPTH = 64
@@ -47,7 +49,7 @@ def _unique_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("docc_duplicate_key")
+            raise CrawlerError(diagnostic="docc_duplicate_key", code="unsupported_format")
         result[key] = value
     return result
 
@@ -58,10 +60,10 @@ def _check_tree(root):
         value, depth = stack.pop()
         count += 1
         if count > MAX_NODES or depth > MAX_DEPTH:
-            raise ValueError("docc_structure_limit")
+            raise CrawlerError(diagnostic="docc_structure_limit", code="parser_limit")
         if isinstance(value, str):
             if "\x00" in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value):
-                raise ValueError("docc_invalid_text")
+                raise CrawlerError(diagnostic="docc_invalid_text", code="unsupported_format")
         elif isinstance(value, dict):
             stack.extend((v, depth + 1) for pair in value.items() for v in pair)
         elif isinstance(value, list):
@@ -93,7 +95,7 @@ class _Renderer:
         # Counts intermediate strings too, preventing repeated-reference output
         # amplification before the final serialized-result limit is checked.
         if self.generated_bytes > MAX_OUTPUT_BYTES * 4:
-            raise ValueError("docc_output_limit")
+            raise CrawlerError(diagnostic="docc_output_limit", code="parser_limit")
         return text
 
     def warn(self, message):
@@ -306,14 +308,15 @@ def parse_docc(content: bytes, url: str) -> dict:
     No claim about scientific accuracy, downloaded assets or linked pages.
     """
     if not is_docc_url(url):
-        raise ValueError("docc_url_out_of_scope")
+        raise CrawlerError(diagnostic="docc_url_out_of_scope", code="unsupported_format")
     if not isinstance(content, bytes) or len(content) > MAX_INPUT_BYTES:
-        raise ValueError("docc_input_limit")
+        raise CrawlerError(diagnostic="docc_input_limit", code="parser_limit")
     try:
         root = json.loads(content.decode("utf-8-sig"), object_pairs_hook=_unique_object,
-                          parse_constant=lambda _: (_ for _ in ()).throw(ValueError("docc_invalid_number")))
+                          parse_constant=lambda _: (_ for _ in ()).throw(
+                              CrawlerError(diagnostic="docc_invalid_number", code="unsupported_format")))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        raise ValueError("docc_invalid_json") from None
+        raise CrawlerError(diagnostic="docc_invalid_json", code="unsupported_format") from None
     _check_tree(root)
     if (not isinstance(root, dict) or not isinstance(root.get("metadata"), dict)
             or not isinstance(root["metadata"].get("title"), str) or not root["metadata"]["title"].strip()
@@ -326,7 +329,7 @@ def parse_docc(content: bytes, url: str) -> dict:
             or not isinstance(root.get("schemaVersion"), dict)
             or not any(isinstance(root.get(key), list) for key in ("sections", "primaryContentSections"))
             or not isinstance(root.get("references", {}), dict)):
-        raise ValueError("docc_invalid_render_node")
+        raise CrawlerError(diagnostic="docc_invalid_render_node", code="unsupported_format")
     renderer = _Renderer(root, url)
     version = root["schemaVersion"]
     if version.get("major") != 0 or version.get("minor") != 3:
@@ -363,7 +366,7 @@ def parse_docc(content: bytes, url: str) -> dict:
                     renderer.explicit_url(variant["url"], f"references/{identifier}/variants/{index}/url", resource=True, title=ref.get("alt", ""))
     markdown = "".join(chunks)
     if len(markdown.encode("utf-8")) > MAX_OUTPUT_BYTES:
-        raise ValueError("docc_output_limit")
+        raise CrawlerError(diagnostic="docc_output_limit", code="parser_limit")
     # A title/abstract-only render node is a preview, never a full text result.
     body_sections = root.get("primaryContentSections", []) + root.get("sections", []) if (
         isinstance(root.get("primaryContentSections", []), list)
@@ -381,5 +384,5 @@ def parse_docc(content: bytes, url: str) -> dict:
             "full_text": not limited, "source_identifier": root["identifier"]["url"],
             "interface_language": root["identifier"]["interfaceLanguage"]}
     if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > MAX_OUTPUT_BYTES:
-        raise ValueError("docc_output_limit")
+        raise CrawlerError(diagnostic="docc_output_limit", code="parser_limit")
     return result

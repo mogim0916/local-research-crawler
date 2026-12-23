@@ -5,33 +5,54 @@ from __future__ import annotations
 ERROR_CODES = frozenset({
     # reaching the host
     "dns_error", "non_public_destination", "tls_error", "timeout", "network_error", "partial_response",
+    "invalid_public_url",
     # what the host answered
     "http_error", "redirect_error", "redirect_out_of_scope", "decode_error", "too_large",
     # what we may not read
     "robots_disallowed", "robots_unavailable", "robots_pacing_limit", "challenge", "login_required", "access_denied",
-    "source_host_stopped",
+    "rejection_page", "source_host_stopped",
     # limits of the whole call, not of this page
     "download_byte_limit", "budget_exhausted",
     # what the content is
     "empty", "js_shell", "unsupported", "unsupported_format", "parser_limit", "encrypted_document",
     "pdf_no_extracted_text", "cached_html_source_scope_unavailable",
+    # the optional browser, and the archive
+    "browser_error", "browser_unavailable", "browser_disconnected", "navigation_refused", "newer_capture_preserved",
 })
+
+
+# The official-source adapters report failures in their own words.
+PROVIDER_ERROR_CODES = {
+    "network_error": "network_error", "not_found": "http_error", "request_rejected": "http_error",
+    "upstream_unavailable": "http_error", "forbidden": "access_denied", "unauthorized": "access_denied",
+    "rate_limited": "access_denied", "invalid_key": "access_denied",
+}
 
 
 class CrawlerError(ValueError):
     """A page, document or source that could not be read, with the reason as one of ERROR_CODES.
 
     It stays a ValueError: callers that only report the message need no change. A subclass may set a default `code`.
+    `diagnostic` is a parser's finer public token; it leads the message.
     """
 
     code: str = "unsupported"
+    diagnostic: str = ""
 
-    def __init__(self, message: str = "", *, code: str | None = None):
+    def __init__(self, message: str = "", *, code: str | None = None, diagnostic: str = ""):
+        if diagnostic:
+            self.diagnostic = diagnostic
+            message = f"{diagnostic}: {message}" if message else diagnostic
         super().__init__(message)
         if code is not None:
             if code not in ERROR_CODES:
                 raise AssertionError(f"unknown error code: {code}")
             self.code = code
+
+    @property
+    def error_code(self) -> str:
+        """`code` in this vocabulary; a class whose `code` speaks another one translates it here."""
+        return self.code
 
 
 class CrawlerNetworkError(CrawlerError):
@@ -47,6 +68,34 @@ class CrawlerNetworkError(CrawlerError):
         self.downloaded_bytes: int | None = None
         self.download_charge_bytes: int | None = None
 
+    @property
+    def error_code(self) -> str:
+        if self.code in ERROR_CODES:
+            return self.code
+        # until network.py sets every code
+        if isinstance(self.__cause__, TimeoutError):
+            return "timeout"
+        return "http_error" if self.status_code else "network_error"
+
 
 class PartialResponseError(CrawlerNetworkError):
     """A range or an incomplete body cannot establish the full representation."""
+
+    @property
+    def error_code(self) -> str:
+        return "partial_response"
+
+
+def error_code(exc: BaseException) -> str:
+    """The reason of any failure: the typed code, else what the exception's type alone says. Never its text."""
+    if isinstance(exc, CrawlerError):
+        return exc.error_code
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, UnicodeDecodeError):
+        return "decode_error"
+    from .network import network_error_code  # network imports this module; it knows httpx
+
+    if code := network_error_code(exc):
+        return code
+    return "unsupported" if isinstance(exc, ValueError) else "network_error"

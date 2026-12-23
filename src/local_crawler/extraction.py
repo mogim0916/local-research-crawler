@@ -99,7 +99,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     from .html_tree import parse_decoded_html
     root = parse_decoded_html(decoded)
     if root is None:
-        raise ExtractionError("HTML could not be parsed.")
+        raise ExtractionError("HTML could not be parsed.", code="empty")
     _check_interstitial(root, url)
     pruned = _prune_static_html(root, preserve_gaps=True)
     image_ordinals, script_indices = pruned if pruned is not None else (None, None)

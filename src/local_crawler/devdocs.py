@@ -27,19 +27,18 @@ from trafilatura.utils import decode_file
 
 from defusedxml import ElementTree as ET
 from ._parser_workers import ParserSlot, run_parser
-from .archive import NewerCapturePreserved
+from .errors import CrawlerError, error_code
 from .extraction import extract_html_page
 from .html_encoding import html_options
 from .response_projection import text_quote_hold
 from .review_registry import annotate_reviewed_page
 from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
 from .network import (
-    CrawlerNetworkError, download_receipt, guard_redirects, network_error_code, network_status_code, normalize_url,
+    CrawlerNetworkError, download_receipt, guard_redirects, network_status_code, normalize_url,
     require_complete_result, url_in_scope,
 )
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .documents import (
-    EmptyPDFTextError,
     PDF_QUOTE_HOLD,
     is_pdf_extraction,
     parse_document_bytes,
@@ -2208,15 +2207,15 @@ class _Budget:
         if discovery:
             if self.bytes >= MAX_DISCOVERY_BYTES:
                 self.reasons.append("discovery_byte_limit")
-                raise ValueError("discovery_byte_limit")
+                raise CrawlerError("discovery_byte_limit", code="budget_exhausted")
             if self.discovery_requests >= MAX_DISCOVERY_REQUESTS:
                 self.reasons.append("discovery_request_limit")
-                raise ValueError("discovery_request_limit")
+                raise CrawlerError("discovery_request_limit", code="budget_exhausted")
             self.discovery_requests += 1
         else:
             if self.page_requests >= self.max_pages:
                 self.reasons.append("page_request_limit")
-                raise ValueError("page_request_limit")
+                raise CrawlerError("page_request_limit", code="budget_exhausted")
             self.page_requests += 1
         request_limit = limit
         if discovery:
@@ -2240,7 +2239,7 @@ class _Budget:
         try:
             result = await self.fetcher.fetch(url, scope_prefix=scope, max_bytes=request_limit)
         except Exception as exc:
-            code = _error(exc)
+            code = error_code(exc)
             charge(exc, size_failure=code == "too_large")
             if not isinstance(exc, ValueError):
                 raise
@@ -2257,101 +2256,33 @@ class _Budget:
             if not discovery and limit is not None:
                 limit -= self.page_bytes - page_start
                 if limit <= 0:
-                    raise ValueError("too_large") from exc
+                    raise CrawlerError("too_large", code="too_large") from exc
             return await self.fetch(target, other, discovery=discovery, limit=limit,
                                     allowed_scopes=allowed_scopes, _seen=seen)
         charge(result, fallback=len(result.content))
         # Charge bytes even if the individual response is rejected below.
         if discovery and self.bytes > MAX_DISCOVERY_BYTES:
             self.reasons.append("discovery_byte_limit")
-            raise ValueError("discovery_byte_limit")
+            raise CrawlerError("discovery_byte_limit", code="budget_exhausted")
         if not url_in_scope(result.url, scope):
-            raise ValueError("redirect_out_of_scope")
+            raise CrawlerError("redirect_out_of_scope", code="redirect_out_of_scope")
         require_complete_result(result, request_limit)
         return result
 
 
-class CachedHTMLScopeUnavailable(ValueError):
+class CachedHTMLScopeUnavailable(CrawlerError):
     """A retained HTML extraction cannot support automated source selection."""
 
-
-def _error(exc) -> str:
-    if isinstance(exc, NewerCapturePreserved):
-        return exc.code
-    if code := network_error_code(exc):
-        return code
-    if isinstance(exc, UnicodeDecodeError):
-        return "decode_error"
-    message = str(exc).lower()
-    # A total budget can be exhausted even when the next document would fit
-    # its own cap. Older adapters signal these failures only by message.
-    if message.partition(":")[0] == "download_byte_limit":
-        return "download_byte_limit"
-    if message == "markdown_invalid_utf8":
-        return "decode_error"
-    if isinstance(exc, CrawlerNetworkError):
-        if message.startswith("hostname could not be resolved"):
-            return "dns_error"
-        if message.startswith("blocked non-public destination"):
-            return "non_public_destination"
-        if message.startswith(("redirect loop", "too many redirects", "redirect has no location",
-                               "redirect url is invalid")):
-            return "redirect_error"
-        if message.startswith(("server ignored identity encoding", "http request failed (decodingerror)")):
-            return "decode_error"
-        if "pacing allowance" in message:
-            return "robots_pacing_limit"
-    # Parser diagnostics describe the representation, never request budgets.
-    if isinstance(exc, CachedHTMLScopeUnavailable):
-        return "cached_html_source_scope_unavailable"
-    if isinstance(exc, EmptyPDFTextError):
-        return "pdf_no_extracted_text"
-    if "encrypted" in message:
-        return "encrypted_document"
-    if message.startswith("unsupported_document_format:"):
-        return "unsupported_format"
-    if message.startswith(("hwpx_", "docc_", "heritage_")):
-        return "parser_limit" if "limit" in message else "unsupported_format"
-    if "recognized bot challenge" in message or "recognized browser/human verification" in message:
-        return "challenge"
-    if "recognized login" in message:
-        return "login_required"
-    if "access-denied" in message:
-        return "access_denied"
-    if message.startswith("source_host_stopped"):
-        return "source_host_stopped"
-    if "robots" in message:
-        return "robots_disallowed" if "disallow" in message else "robots_unavailable"
-    if "scope" in message:
-        return "redirect_out_of_scope"
-    if "js_shell" in message:
-        return "js_shell"
-    if isinstance(exc, TimeoutError) or any(value in message for value in
-                                           ("timeout", "timed out", "time limit", "time_limit")):
-        return "timeout"
-    if message.startswith("http request failed ("):
-        return "network_error"
-    if ("size" in message or "too_large" in message or "too large" in message
-            or "download" in message and ("limit" in message or "exceed" in message)):
-        return "too_large"
-    if "limit" in message:
-        return "budget_exhausted"
-    if network_status_code(exc) or message.startswith(("http ", "http_")):
-        return "http_error"
-    if isinstance(exc, CrawlerNetworkError):
-        return "network_error"
-    return "unsupported" if isinstance(exc, (ValueError, UnicodeError)) else "network_error"
+    code = "cached_html_source_scope_unavailable"
 
 
 def _parser_error_details(exc) -> dict:
     """A transport message that resembles a parser diagnostic is still private."""
-    if not isinstance(exc, ValueError) or isinstance(exc, CrawlerNetworkError):
+    if not isinstance(exc, CrawlerError) or isinstance(exc, CrawlerNetworkError):
         return {}
-    message = str(exc)
-    token = message.partition(": ")[0]
-    if re.fullmatch(r"(?:unsupported_document_format:|hwpx_|docc_|heritage_)[a-z0-9_]{1,64}", token):
-        return {"error_code": token}
-    return {"error_code": "encrypted_document_unsupported"} if "encrypted" in message.lower() else {}
+    if exc.diagnostic:
+        return {"error_code": exc.diagnostic}
+    return {"error_code": "encrypted_document_unsupported"} if exc.error_code == "encrypted_document" else {}
 
 
 def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
@@ -2375,7 +2306,7 @@ def _index_links(response, title, source, root, scopes):
     """Return plain link data without handing a mutable DOM to the caller."""
     tree = navigation_tree(response.content, response.url, content_type=response.content_type)
     if tree is None:
-        raise ValueError("unsupported HTML index")
+        raise CrawlerError("unsupported HTML index", code="unsupported")
     titles = tree.xpath("//title/text()")
     page_title = titles[0].strip() if titles else ""
     if source == "seed_link":
@@ -2461,7 +2392,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                     break
                 add(urljoin(endpoint, match.group(2)), match.group(1), match.group(3) or "", "llms")
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "llms"})
+            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "llms"})
     if hints.get("robots_sitemap_hints"):
         cached_sitemaps = getattr(budget.fetcher, "cached_sitemaps", None)
         if callable(cached_sitemaps):
@@ -2487,9 +2418,9 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                 for item in xml.findall("{*}url"):
                     add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
             else:
-                raise ValueError("unsupported sitemap root")
+                raise CrawlerError("unsupported sitemap root", code="unsupported")
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
+            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
     for endpoint in dict.fromkeys(children):
         if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
             budget.reasons.append("sitemap_child_limit")
@@ -2505,11 +2436,11 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                 budget.reasons.append("sitemap_depth_limit")
                 continue
             if xml.tag.rsplit("}", 1)[-1] != "urlset":
-                raise ValueError("unsupported sitemap root")
+                raise CrawlerError("unsupported sitemap root", code="unsupported")
             for item in xml.findall("{*}url"):
                 add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": _error(exc), "stage": "sitemap"})
+            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
     if sitemap_only_filter is not None:
         # Filtered crawl_docs checks and fetches the seed through its own page queue.
         return entries
@@ -2523,7 +2454,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
             reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
             await add_index(response, hints.get("root_title"), "seed_link")
         except Exception as exc:
-            budget.errors.append({"url": root, "status": _error(exc), "stage": "seed"})
+            budget.errors.append({"url": root, "status": error_code(exc), "stage": "seed"})
     # Opt-in bounded link expansion for institutional indexes without a useful
     # sitemap. Query-specific maps get separate cache keys. Every read shares
     # the same eight-request/byte/time budget, scope checks and robots policy.
@@ -2552,7 +2483,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                 await add_index(response, row.get("title"), "index_link")
                 next_frontier.extend(entries[before:])
             except Exception as exc:
-                budget.errors.append({"url": target, "status": _error(exc), "stage": "index_link"})
+                budget.errors.append({"url": target, "status": error_code(exc), "stage": "index_link"})
             # Reserve part of the discovery budget for the next depth.
             if len(followed) >= 1 + 2 * (level + 1):
                 if any(item["url"] not in followed for item in ranked):
@@ -2570,7 +2501,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
     if not any(url_in_scope(root, scope) for scope in scopes):
-        raise ValueError("root_url is outside scopes")
+        raise CrawlerError("root_url is outside scopes", code="redirect_out_of_scope")
     budget = _Budget(fetcher)
     entries = []
     try:
@@ -2678,7 +2609,8 @@ def _html_fallback(extract_html, response, scopes):
     if not fallback.get("markdown", "").strip():
         from .browser import js_shell_candidate
         signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
-        raise ValueError("js_shell: empty HTML body" if signals else "empty HTML body")
+        raise CrawlerError("js_shell: empty HTML body" if signals else "empty HTML body",
+                           code="js_shell" if signals else "empty")
     fallback.setdefault("representation", "html-extracted")
     links = markdown_alternates(response.url, scopes, headers=response.headers,
                                 html_content=response.content, content_type=response.content_type)
@@ -2694,7 +2626,7 @@ def _html_anchors(page, response, scopes):
                 page["preserved_table_ranges"] = spans
         tree = navigation_tree(response.content, response.url, content_type=response.content_type)
         if tree is None:
-            raise ValueError("unsupported HTML anchors")
+            raise CrawlerError("unsupported HTML anchors", code="unsupported")
         if page.get("preserved_table_ranges"):
             from ._preserved_table import navigation_prefix
             introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
@@ -2869,18 +2801,19 @@ class DevDocs:
         from .universal_research import _policy
 
         if _policy(url, self.registry):
-            raise CrawlerNetworkError("HTML refresh left the permitted body scope.", url=url)
+            raise CrawlerNetworkError("HTML refresh left the permitted body scope.", code="redirect_out_of_scope",
+                url=url)
 
     async def _refresh_fetch(self, budget, target, scopes, remaining, seen):
         # The refresh must stay on its own origin even across HTTP redirects.
         # Do not retry in a second registered scope.
         scope = next((item for item in scopes if url_in_scope(target, item)), None)
         if scope is None:
-            raise ValueError("HTML refresh left the requested documentation scope.")
+            raise CrawlerError("HTML refresh left the requested documentation scope.", code="redirect_out_of_scope")
 
         def check(url):
             if url in seen:
-                raise CrawlerNetworkError("HTML refresh loop.", url=url)
+                raise CrawlerNetworkError("HTML refresh loop.", code="redirect_error", url=url)
             # Recovery checks each destination and reports the blocking profile.
             if not getattr(budget.fetcher, "read_recovery", False):
                 self._check_refresh_policy(url)
@@ -2914,9 +2847,9 @@ class DevDocs:
                 break
             navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
             if len(navigation) > 3:
-                raise ValueError("HTML refresh hop limit")
+                raise CrawlerError("HTML refresh hop limit", code="redirect_error")
             if remaining <= 0:
-                raise ValueError("HTML refresh aggregate download limit")
+                raise CrawlerError("HTML refresh aggregate download limit", code="too_large")
             attempts.append(target)
             response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
             seen.add(target)
@@ -2929,7 +2862,7 @@ class DevDocs:
         """
         scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
         if scope is None:
-            raise ValueError("URL is outside the requested documentation scope.")
+            raise CrawlerError("URL is outside the requested documentation scope.", code="redirect_out_of_scope")
         archive_page = None
         if ttl_hours and self.get_cached:
             if inspect.iscoroutinefunction(self.get_cached):
@@ -2944,7 +2877,8 @@ class DevDocs:
             locations = [final, *(step[key] for step in cached.get("navigation", []) for key in ("from", "to"))]
             for location in locations:
                 if not any(url_in_scope(location, allowed) for allowed in scopes):
-                    raise ValueError("Cached document is outside the requested documentation scope.")
+                    raise CrawlerError("Cached document is outside the requested documentation scope.",
+                        code="redirect_out_of_scope")
                 if cached.get("navigation"):
                     self._check_refresh_policy(location)
             canonical = (cached.get("devdocs") or {}).get("canonical_url")
@@ -3015,7 +2949,7 @@ class DevDocs:
                             "warnings": ["Plain text was decoded without inferring author, publication date or claim validity."]}
                     break
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
-                    raise ValueError("unsupported MIME")
+                    raise CrawlerError("unsupported MIME", code="unsupported")
                 # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
                 fallback, links = await run_parser(self.text_semaphore, _html_fallback, self.extract_html,
                                                    response, scopes)
@@ -3041,13 +2975,13 @@ class DevDocs:
                     except Exception as exc:
                         page = fallback
                         response = fallback_response
-                        page.setdefault("warnings", []).append("Markdown alternate rejected: " + _error(exc))
+                        page.setdefault("warnings", []).append("Markdown alternate rejected: " + error_code(exc))
                 break
             except Exception as exc:
                 # Never use alternate requests to bypass policy/HTTP denial.
                 if navigation:
                     raise
-                if (_error(exc) in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
+                if (error_code(exc) in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
                                     "redirect_out_of_scope", "too_large", "budget_exhausted", "download_byte_limit",
                                     "challenge", "login_required", "access_denied", "source_host_stopped"}
                         or network_status_code(exc) in {403, 429}):
@@ -3055,7 +2989,7 @@ class DevDocs:
                 if not requests:
                     raise
         if page is None or response is None:
-            raise ValueError("unsupported representation")
+            raise CrawlerError("unsupported representation", code="unsupported")
         acquisition, obtained = receipt
         from .admissions import admissions_context
         context = admissions_context(page, response.url)
@@ -3721,7 +3655,8 @@ class DevDocs:
                     for raw in urls:
                         clean = _clean_link(raw, root, scopes)
                         if clean is None:
-                            raise ValueError("Requested URL is outside the documentation scope.")
+                            raise CrawlerError("Requested URL is outside the documentation scope.",
+                                code="redirect_out_of_scope")
                         if clean not in [item["url"] for item in candidates]:
                             candidates.append({"url": clean, "title": "", "description": ""})
                 else:
@@ -3768,7 +3703,7 @@ class DevDocs:
                         else:
                             loaded.append(page)
                     except Exception as exc:
-                        page_rows.append({"url": url, "status": _error(exc), **_parser_error_details(exc)})
+                        page_rows.append({"url": url, "status": error_code(exc), **_parser_error_details(exc)})
                 if not candidates:
                     warnings.append("no_document_candidates")
                 if time.monotonic() >= deadline:

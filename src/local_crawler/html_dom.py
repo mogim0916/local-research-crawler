@@ -6,6 +6,7 @@ import re
 
 from lxml import html as lxml_html
 
+from .errors import CrawlerError
 from .urls import absolute_url
 
 MAX_RESOURCES = 200
@@ -25,7 +26,7 @@ _DISCLOSURE_START = "<!-- local-crawler: public HTML details; collapsed_by_defau
 _DISCLOSURE_END = "<!-- local-crawler: end public HTML details -->"
 
 
-class ExtractionError(ValueError):
+class ExtractionError(CrawlerError):
     """A recognized interstitial or unsupported HTML document."""
 
 

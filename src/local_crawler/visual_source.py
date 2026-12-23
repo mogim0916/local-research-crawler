@@ -15,6 +15,7 @@ import struct
 from urllib.parse import urlsplit
 import zlib
 
+from .errors import CrawlerError
 from .fs_paths import path_for_io
 from .network import _is_public, normalize_url
 from .originals import OriginalStore, _is_link
@@ -50,8 +51,10 @@ _RESTRICTED_HINTS = re.compile(
 )
 
 
-class VisualUnavailable(ValueError):
+class VisualUnavailable(CrawlerError):
     """A fixed client-facing reason without archive content or paths."""
+
+    code = "unsupported"
 
 
 @dataclass(frozen=True)

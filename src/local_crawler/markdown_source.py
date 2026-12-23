@@ -6,6 +6,7 @@ import re
 from urllib.parse import urljoin
 
 from .site_navigation import navigation_tree
+from .errors import CrawlerError
 from .network import normalize_url, url_in_scope
 
 MARKDOWN_MIMES = frozenset({"text/markdown", "text/x-markdown", "text/plain"})
@@ -18,15 +19,15 @@ def parse_markdown_source(content: bytes, content_type: str, url: str) -> dict:
     Markdown signal. This function alone is not a document-type classifier.
     """
     if content_type.split(";", 1)[0].strip().lower() not in MARKDOWN_MIMES:
-        raise ValueError("markdown_unsupported_mime")
+        raise CrawlerError("markdown_unsupported_mime", code="unsupported")
     try:
         text = content.decode("utf-8-sig", errors="strict")
     except UnicodeError:
-        raise ValueError("markdown_invalid_utf8") from None
+        raise CrawlerError("markdown_invalid_utf8", code="decode_error") from None
     if not text.strip() or "\x00" in text:
-        raise ValueError("markdown_empty_or_binary")
+        raise CrawlerError("markdown_empty_or_binary", code="unsupported")
     if re.search(r"(?is)^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)", text):
-        raise ValueError("markdown_is_html")
+        raise CrawlerError("markdown_is_html", code="unsupported")
     # A heading quoted only inside a code block is not a document heading.
     heading_text, fence = [], None
     match_fence = re.compile(r"^ {0,3}(`{3,}|~{3,})").match
@@ -46,7 +47,7 @@ def parse_markdown_source(content: bytes, content_type: str, url: str) -> dict:
     if title is None:
         title = re.search(r"(?m)^([^\r\n]+)\r?\n {0,3}(?:={3,}|-{3,})\s*$", heading_text)
     if title is None:
-        raise ValueError("markdown_heading_missing")
+        raise CrawlerError("markdown_heading_missing", code="unsupported")
     warnings = []
     if re.search(r"(?m)^\s*</?[A-Z][A-Za-z0-9.]*\b", text):
         warnings.append("MDX component tags retained literally; components were not executed.")

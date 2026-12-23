@@ -59,7 +59,7 @@ def _check_interstitial(root, url: str) -> None:
         raise ExtractionError(
             "The Federal Register redirected to its unblock page (automated access from this network "
             "is blocked); no document was extracted. Try the govinfo.gov PDF listed in fulltext_urls "
-            "or another network.")
+            "or another network.", code="challenge")
     title = _SPACE.sub(" ", " ".join(root.xpath("//title/text()"))).strip().lower()
     normalized_title = title.replace("\u2019", "'")
     visible = _text(root)[:20_000]
@@ -78,7 +78,8 @@ def _check_interstitial(root, url: str) -> None:
     ))
     denied_title = title.strip(" .!…") in {"access denied", "attention required! | cloudflare"}
     if (challenge and challenge_title) or (denied_title and len(visible) < 2000):
-        raise ExtractionError("Recognized bot challenge/access-denied page; no article was extracted.")
+        raise ExtractionError("Recognized bot challenge/access-denied page; no article was extracted.",
+            code="challenge")
     has_password = bool(root.xpath('//input[translate(@type,"PASSWORD","password")="password"]'))
     login_title = any(term in title for term in ("sign in", "log in", "login", "로그인"))
     substantive = root.xpath("//article")
@@ -97,12 +98,12 @@ def _check_interstitial(root, url: str) -> None:
     ))
     if (exact_check_title and explicit_check_body and len(visible_body) < 2000
             and not any(len(_text(node)) >= 300 for node in substantive)):
-        raise ExtractionError("Recognized browser/human verification page; no article was extracted.")
+        raise ExtractionError("Recognized browser/human verification page; no article was extracted.", code="challenge")
     if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive) and sum(
             _prose_size(node) for node in root.xpath("//body//*[self::p or self::td or self::li or self::dd]"
                                                      "[not(ancestor::form) and not(.//input) and not(.//p|.//td|.//li|.//dd)]")
             if _prose_size(node) >= 40) < 400:
-        raise ExtractionError("Recognized login page; authenticated content is not available.")
+        raise ExtractionError("Recognized login page; authenticated content is not available.", code="login_required")
     # A few institutional endpoints return HTTP 200 with only an alert and
     # history.back/location assignment. Recognize this narrow executable shape;
     # prose/code examples and script strings are not navigation instructions.
@@ -119,14 +120,15 @@ def _check_interstitial(root, url: str) -> None:
             source = script.text or ""
             if len(source) <= 4000 and alert_navigation.search(source):
                 raise ExtractionError(
-                    "Recognized alert/navigation rejection page; no document body is available.")
+                    "Recognized alert/navigation rejection page; no document body is available.", code="rejection_page")
     destination = urlsplit(url)
     saml_path = "/idp/profile/saml" in destination.path.lower() or "/sso" in destination.path.lower()
     identity_host = (destination.hostname or "").lower().startswith(("login.", "sso.", "idp."))
     if (title.startswith("web login service") and len(visible) < 3000
             and (saml_path or identity_host)
             and any(phrase in visible.lower() for phrase in ("log in", "stale request", "back button", "sign in"))):
-        raise ExtractionError("Recognized SAML login/error page; the requested document is unavailable.")
+        raise ExtractionError("Recognized SAML login/error page; the requested document is unavailable.",
+            code="login_required")
 
 
 def _body_identity_tokens(node) -> set[str]:
@@ -350,7 +352,8 @@ def _prune_static_html(root, *, preserve_gaps=False):
     try:
         hidden = _static_hidden_html_nodes(root)
     except VisualUnavailable:
-        raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.") from None
+        raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.",
+            code="parser_limit") from None
     if not hidden:
         return None
     # Match every selector before editing the tree. Keep original image

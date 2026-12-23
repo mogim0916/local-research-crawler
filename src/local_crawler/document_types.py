@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 from .document_formats import FORMATS, MIME_NAMES
+from .errors import CrawlerError
 
 # Formats that have no parser yet are named all the same, so that a reader learns what the file is.
 _MIME_FORMATS = {
@@ -225,4 +226,5 @@ def reject_unsupported_binary(content: bytes, mime: str, url: str = "",
     """Reject known unsupported downloads before generic HTML/text decoding."""
     kind = _byte_format(content) or _hint_format(url, mime, headers)
     if kind is not None and kind not in FORMATS:
-        raise ValueError(f"unsupported_document_format:{kind}: this download cannot be read as HTML or text.")
+        raise CrawlerError("this download cannot be read as HTML or text.", code="unsupported_format",
+                           diagnostic=f"unsupported_document_format:{kind}")

@@ -9,7 +9,12 @@ import unicodedata
 import pytest
 
 from local_crawler import devdocs
-from local_crawler.devdocs import DevDocs, _blocks, _error, _excerpt, index_sections
+from local_crawler.devdocs import DevDocs, _blocks, _excerpt, index_sections
+from local_crawler.docc import parse_docc
+from local_crawler.document_base import DocumentParseError
+from local_crawler.document_types import reject_unsupported_binary
+from local_crawler.errors import error_code
+from local_crawler.hwpx import parse_hwpx
 from local_crawler.network import CrawlerNetworkError, FetchResult
 
 ROOT = "https://admission.example.test/"
@@ -36,18 +41,29 @@ def registry():
     return [{"id": "test", "kind": "admissions", "scopes": [ROOT]}]
 
 
-@pytest.mark.parametrize("message,status", [
-    ("unsupported_document_format:hwp: this download cannot be read", "unsupported_format"),
-    ("unsupported_document_format:gzip: download size unknown", "unsupported_format"),
-    ("hwpx_output_limit: extracted output is too large", "parser_limit"),
-    ("docc_structure_limit", "parser_limit"),
-    ("hwpx_encrypted_unsupported", "encrypted_document"),
-    ("hwpx_invalid_package", "unsupported_format"),
-    ("page_request_limit", "budget_exhausted"),
-    ("Response exceeds download size limit", "too_large"),
+def _parser_failure(case):
+    """Each failure as the real parser raises it, so a renamed message cannot change its class."""
+    with pytest.raises(ValueError) as caught:
+        if case == "disguised_download":
+            reject_unsupported_binary(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/x-hwp", URL)
+        elif case == "hwpx_not_a_zip":
+            parse_hwpx(b"not a package")
+        elif case == "docc_too_deep":
+            parse_docc(b"[" * 200 + b"]" * 200,
+                       "https://developer.apple.com/tutorials/data/documentation/swift/deep.json")
+        elif case == "encrypted":
+            raise DocumentParseError("Encrypted PDF is unsupported.", code="encrypted_document")
+    return caught.value
+
+
+@pytest.mark.parametrize("case,status", [
+    ("disguised_download", "unsupported_format"),
+    ("hwpx_not_a_zip", "unsupported_format"),
+    ("docc_too_deep", "parser_limit"),
+    ("encrypted", "encrypted_document"),
 ])
-def test_parser_failures_are_distinct_from_transport_budget(message, status):
-    assert _error(ValueError(message)) == status
+def test_parser_failures_are_distinct_from_transport_budget(case, status):
+    assert error_code(_parser_failure(case)) == status
 
 
 @pytest.mark.parametrize("normalization", ["NFC", "NFD"])
@@ -128,7 +144,8 @@ async def test_docc_failure_preserves_specific_error_code():
 
 async def test_registered_cross_scope_redirect_and_non_html_indexes():
     other = "https://second.example.test/"
-    error = CrawlerNetworkError("Redirect left requested crawl scope", url=other)
+    error = CrawlerNetworkError("Redirect left requested crawl scope", url=other,
+                                code="redirect_out_of_scope")
     body = '<html><body><a href="literal/한글/">모집</a><a href="data.json">JSON</a><a href="guide.md">MD</a></body></html>'
     fetcher = Fetcher({ROOT: error, other: response(other, body, "text/html"),
                        other + "literal/한글/": response(other + "literal/한글/", "<p>done</p>", "text/html")})

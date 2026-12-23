@@ -24,13 +24,12 @@ from lxml import etree, html as lxml_html
 
 from ._parser_workers import run_parser
 from .archive import NewerCapturePreserved
-from .browser import BrowserDisconnected, BrowserRenderError, BrowserUnavailable
+from .browser import BrowserUnavailable
 from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, PageRead, ReadOptions,
                              ReadProblem, Validators)
 from .devdocs import CachedHTMLScopeUnavailable
-from .document_base import DocumentParseError, EmptyPDFTextError
 from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
-from .html_dom import ExtractionError
+from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
 from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
 from .render_contract import RenderOptions
@@ -85,6 +84,12 @@ def _transient_status(status: int | None) -> bool:
     return status is not None and (status in {408, 425, 429} or 500 <= status <= 599)
 
 
+def _pacing_wait(exc: CrawlerNetworkError) -> float | None:
+    # until network.py sets retry_after on a pacing refusal, its message is the only place that says the wait
+    wait = re.search(r"asks for a (\d{1,9})s wait", str(exc))
+    return parse_retry_after(wait.group(1)) if wait else None
+
+
 def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
     code, status = exc.code, exc.status_code
     after = parse_retry_after(getattr(exc, "retry_after", None))
@@ -103,8 +108,9 @@ def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
         return _problem("robots_denied", status=status, retryable=_transient_status(status), retry_after=after,
                         detail="robots.txt를 확인할 수 없었습니다.")
     if code == "robots_pacing_limit":
-        wait = re.search(r"asks for a (\d{1,9})s wait", str(exc))
-        return _problem("timeout", retryable=True, retry_after=parse_retry_after(wait.group(1)) if wait else None,
+        if after is None:
+            after = _pacing_wait(exc)
+        return _problem("timeout", retryable=True, retry_after=after,
                         detail="robots.txt의 요청 간격이 깁니다.")
     if code == "timeout":
         return _problem("timeout", retryable=True)
@@ -123,73 +129,63 @@ def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
     return _problem("internal")
 
 
-def _from_browser(exc: BrowserRenderError, text: str) -> ReadProblem:
-    if "봇 확인" in text:
-        return _problem("challenge")
-    if found := re.match(r"HTTP (\d{3}) while rendering", text):
-        status = int(found.group(1))
+_BROWSER_FAILED = "브라우저 렌더링에 실패했습니다."
+# What a failure that is not the network's own means for a page, by code: (reason, retryable, detail).
+# Every code that is not listed is "unsupported".
+_REASONS = {
+    "challenge": ("challenge", False, ""),
+    "login_required": ("login", False, ""),
+    "empty": ("empty", False, ""),
+    "pdf_no_extracted_text": ("empty", False, ""),
+    "rejection_page": ("empty", False, ""),
+    "too_large": ("too_large", False, ""),
+    "download_byte_limit": ("too_large", False, ""),
+    "redirect_out_of_scope": ("out_of_scope", False, ""),
+    "robots_disallowed": ("robots_denied", False, ""),
+    "robots_unavailable": ("robots_denied", False, ""),
+    "robots_pacing_limit": ("robots_denied", False, ""),
+    "non_public_destination": ("not_public", False, ""),
+    "timeout": ("timeout", True, ""),
+    "redirect_error": ("network", False, "HTML 새로고침이 반복됩니다."),
+    "browser_error": ("network", True, _BROWSER_FAILED),
+    "partial_response": ("network", True, _BROWSER_FAILED),
+    "navigation_refused": ("network", False, _BROWSER_FAILED),
+    "browser_disconnected": ("internal", True, "브라우저 연결이 끊어졌습니다."),
+    "browser_unavailable": ("unsupported", False, "브라우저를 사용할 수 없습니다."),
+    "newer_capture_preserved": ("internal", True, ""),
+}
+
+
+def _from_code(exc: CrawlerError) -> ReadProblem:
+    code = error_code(exc)
+    if code == "http_error" and (status := getattr(exc, "status_code", None)) is not None:
         if status in {401, 402, 407}:
             return _problem("login", status=status)
         return _problem("http_error", status=status, retryable=_transient_status(status))
-    if isinstance(exc, BrowserDisconnected):
-        return _problem("internal", retryable=True, detail="브라우저 연결이 끊어졌습니다.")
-    if "한도를 넘겨" in text:
-        return _problem("timeout", retryable=True)
-    if "크기 한도" in text:
-        return _problem("too_large")
-    if "robots" in text:
-        return _problem("robots_denied")
-    if "non-public" in text:
-        return _problem("not_public")
-    return _problem("network", retryable="이동이 거부" not in text, detail="브라우저 렌더링에 실패했습니다.")
+    reason, retryable, detail = _REASONS.get(code, ("unsupported", False, ""))
+    return _problem(reason, retryable=retryable, detail=detail)
 
 
 def _classify(exc: BaseException, refused: list[str]) -> ReadProblem:
-    """The stable code of a pipeline failure. Exception text is matched, never shown."""
-    if refused and "이동이 거부" in str(exc):
+    """The stable code of a pipeline failure. It is decided by type and code; exception text is never read."""
+    if refused and error_code(exc) == "navigation_refused":
         return _problem("out_of_scope")
     current: BaseException | None = exc
     for _ in range(6):
         if current is None:
             break
-        text = str(current)
         if isinstance(current, ReadProblem):
             return current
         if isinstance(current, CrawlerNetworkError):
             return _from_network(current)
-        if isinstance(current, ExtractionError):
-            lower = text.lower()
-            if "login" in lower:
-                return _problem("login")
-            if any(word in lower for word in ("challenge", "verification", "unblock")):
-                return _problem("challenge")
-            # lxml finds no document only where there is no markup at all.
-            return _problem("empty" if "rejection page" in lower or "could not be parsed" in lower else "unsupported")
-        if isinstance(current, EmptyPDFTextError):
-            return _problem("empty")
-        if isinstance(current, DocumentParseError):
-            return _problem("too_large" if re.search(r"size limit|too large|크기 한도", text, re.I) else "unsupported")
-        if isinstance(current, BrowserUnavailable):
-            return _problem("unsupported", detail="브라우저를 사용할 수 없습니다.")
-        if isinstance(current, BrowserRenderError):
-            return _from_browser(current, text)
+        if isinstance(current, CrawlerError):
+            return _from_code(current)
         if isinstance(current, TimeoutError):
             return _problem("timeout", retryable=True)
-        if isinstance(current, (NewerCapturePreserved, sqlite3.Error, OSError)):
+        if isinstance(current, (sqlite3.Error, OSError)):
             return _problem("internal", retryable=True)
         current = current.__cause__
-    if isinstance(exc, ValueError):
-        text = str(exc)
-        if "추출할 본문이 없습니다" in text or "metadata or an abstract" in text:
-            return _problem("empty")
-        if "aggregate download limit" in text or "크기 한도" in text:
-            return _problem("too_large")
-        if "crawl scope" in text:
-            return _problem("out_of_scope")
-        if "HTML refresh" in text:
-            return _problem("network", detail="HTML 새로고침이 반복됩니다.")
-        return _problem("unsupported")
-    return _problem("internal")
+    return _problem("unsupported" if isinstance(exc, ValueError) else "internal")
 
 
 # ---- What the final document declares ------------------------------------------------------

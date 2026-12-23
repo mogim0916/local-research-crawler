@@ -38,9 +38,10 @@ from ._korean_table_grounding import _ANNUAL, _QUANTITY_PERIOD, _quantity_period
 from ._parser_workers import run_parser
 from ._research_document_links import MAX_HTML_BYTES, document_links, has_document_link
 from .archive import NewerCapturePreserved
+from .errors import CrawlerError, error_code
 from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
 from .devdocs import (
-    DevDocs, _Budget as DocsBudget, _error, _metadata_projection, _parser_error_details, _retrieval_range, _sha,
+    DevDocs, _Budget as DocsBudget, _metadata_projection, _parser_error_details, _retrieval_range, _sha,
     ADMISSION_QUERY_ALIASES,
 )
 from .decision_rerank import HARD_REJECT_REASONS, _needs_claim_stance
@@ -133,12 +134,12 @@ def _extract_research_html(raw, url, *, content_type=""):
     decoded, encoding, warnings = decode_html(raw, url, content_type)
     tree = parse_decoded_html(decoded)
     if tree is None:
-        raise ValueError("No readable HTML body or metadata.")
+        raise CrawlerError("No readable HTML body or metadata.", code="empty")
     _check_interstitial(tree, url)
     pruned = _prune_static_html(tree)
     metadata = extract_structured_metadata(tree, script_indices=pruned[1] if pruned is not None else None)
     if not metadata or not (metadata["json_ld"] or metadata["open_graph"]):
-        raise ValueError("No readable HTML body or metadata.")
+        raise CrawlerError("No readable HTML body or metadata.", code="empty")
     title = next((row["properties"]["name"] for row in metadata["json_ld"]
                   if isinstance(row.get("properties", {}).get("name"), str)), None)
     title = title or next(iter(metadata["open_graph"].get("og:title", [])), url)
@@ -161,8 +162,11 @@ def _extract_research_html(raw, url, *, content_type=""):
 class _ReadStopped(CrawlerNetworkError):
     """A known refusal, including a redirect stopped before the next hop."""
 
+    code = "source_host_stopped"
+
     def __init__(self, url, reason):
-        super().__init__(reason["status"], url=url)
+        stopped = reason["status"] == "source_host_stopped"
+        super().__init__(reason["status"], url=url, code="source_host_stopped" if stopped else "network_error")
         self.reason = reason
 
 
@@ -233,9 +237,9 @@ class ResearchBudget:
             # second registered scope, or selects a Markdown alternate.
             self._check_destination(clean)
         elif _policy(clean, self.registry):
-            raise ValueError("metadata_only_policy: body reading is disabled for this profile.")
+            raise CrawlerError("metadata_only_policy: body reading is disabled for this profile.", code="unsupported")
         if host in self.stopped:
-            raise ValueError("source_host_stopped: a prior access denial is not retried.")
+            raise CrawlerError("source_host_stopped: a prior access denial is not retried.", code="source_host_stopped")
         # Preserve only the existing fixed official metadata-API exceptions.
         # Reading a returned item/file always uses normal robots protection.
         if not respect_robots and not any(
@@ -245,10 +249,10 @@ class ResearchBudget:
             raise ValueError("Only fixed primary-source metadata APIs may use that access policy.")
         if self.calls >= MAX_REQUESTS:
             self.limits.append("logical_request_limit")
-            raise ValueError("logical_request_limit")
+            raise CrawlerError("logical_request_limit", code="budget_exhausted")
         remaining = DOWNLOAD_BYTES - self.charged
         if remaining <= 0:
-            raise ValueError("download_byte_limit")
+            raise CrawlerError("download_byte_limit", code="download_byte_limit")
         cap = min(self.individual_limit, remaining, max_bytes if max_bytes is not None else self.individual_limit)
         self.calls += 1
         try:
@@ -260,7 +264,7 @@ class ResearchBudget:
             self._charge(exc)
             raise
         except Exception as exc:
-            code = _error(exc)
+            code = error_code(exc)
             status = network_status_code(exc)
             received, charged = self._charge(exc, reserve=cap if code == "too_large" else 0)
             # Only translate size rejection when the shared allowance was the
@@ -268,7 +272,7 @@ class ResearchBudget:
             total_limit = code == "too_large" and cap == remaining and charged >= remaining
             if total_limit:
                 code = "download_byte_limit"
-            if status in {403, 429} or "robots" in code or "challenge" in str(exc).lower():
+            if status in {403, 429} or code.startswith("robots") or code == "challenge":
                 self.stopped[host] = code
                 final_host = self.host_key(getattr(exc, "url", None) or clean)
                 self.stopped[final_host] = code
@@ -284,7 +288,7 @@ class ResearchBudget:
         raw = result.content
         self._charge(result, len(raw))
         if self.charged > DOWNLOAD_BYTES:
-            raise ValueError("download_byte_limit")
+            raise CrawlerError("download_byte_limit", code="download_byte_limit")
         normalized = FetchResult(result.url, raw, result.content_type, result.status_code,
                                  getattr(result, "headers", None) or {},
                                  getattr(result, "downloaded_bytes", None),
@@ -295,7 +299,7 @@ class ResearchBudget:
             # the already downloaded document against the page limit.
             final = normalize_url(normalized.url)
             if scope_prefix and not url_in_scope(final, scope_prefix):
-                raise ValueError("redirect_out_of_scope")
+                raise CrawlerError("redirect_out_of_scope", code="redirect_out_of_scope")
             if stop := self.read_stop(final):
                 raise _ReadStopped(final, {**stop, "capture_counted": True})
         self.last_response = self.calls, normalized.url
@@ -1306,7 +1310,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         except _ReadStopped as exc:
             return record_stop(row, exc.reason, exc.url)
         except Exception as exc:
-            code = _error(exc)
+            code = error_code(exc)
             last = budget.last_response
             observed = last[1] if last and calls_before < last[0] == budget.calls else None
             if code == "pdf_no_extracted_text":

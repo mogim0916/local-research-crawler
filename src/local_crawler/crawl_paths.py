@@ -102,7 +102,8 @@ class CrawlPaths:
 
     def require(self, url: str) -> None:
         if self._reason(url):
-            raise CrawlerNetworkError("Destination outside the requested crawl path scope.")
+            raise CrawlerNetworkError("Destination outside the requested crawl path scope.",
+                                      code="redirect_out_of_scope")
 
     def check_cache(self, page: dict) -> None:
         self.require(page.get("url"))

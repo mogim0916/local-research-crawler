@@ -196,8 +196,8 @@ async def test_unsupported_or_invalid_markdown_is_not_saved_by_scrape(settings, 
 
 
 @pytest.mark.parametrize("failure,expected", [
-    (CrawlerNetworkError("robots.txt disallows this URL.", url=URL), "robots_disallowed"),
-    (CrawlerNetworkError("URL or redirect left the requested crawl scope.", url="https://elsewhere.example.test/x"), "redirect_out_of_scope"),
+    (CrawlerNetworkError("robots.txt disallows this URL.", url=URL, code="robots_disallowed"), "robots_disallowed"),
+    (CrawlerNetworkError("URL or redirect left the requested crawl scope.", url="https://elsewhere.example.test/x", code="redirect_out_of_scope"), "redirect_out_of_scope"),
     (ValueError("unsupported MIME"), "unsupported"),
 ])
 async def test_service_query_keeps_denial_or_unsupported_distinct_from_read(settings, failure, expected):
