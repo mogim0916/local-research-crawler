@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
 import time
 from pathlib import Path
 
@@ -12,6 +13,8 @@ import pytest
 from httpcore._backends.base import AsyncNetworkBackend, AsyncNetworkStream
 
 from local_crawler import network
+from local_crawler.browser import BrowserRenderer, BrowserRenderError, RawRender
+from local_crawler.config import Settings
 from local_crawler.crawl_manager import SiteMaps
 from local_crawler.errors import ERROR_CODES, error_code
 from local_crawler.network import CrawlerNetworkError, HTTPBudget, SafeFetcher, crawl_pace, guard_pages
@@ -472,14 +475,31 @@ async def test_what_has_arrived_is_returned_when_the_time_is_up():
     assert any("시간 초과" in warning for warning in listing.warnings)
 
 
-async def test_check_robots_taken_under_a_page_guard_keeps_it_in_other_tasks():
-    """The browser renderer takes the method during the page read and calls it from its own tasks."""
-    def refuse(url):
-        raise CrawlerNetworkError("outside the crawl", url=url, code="redirect_out_of_scope")
+async def test_the_page_check_of_a_render_holds_in_the_browsers_own_tasks():
+    """The policy travels with `render`, not with the context: the browser calls the gate from tasks of its own."""
+    def inside(url):
+        if "/outside" in url:
+            raise CrawlerNetworkError("outside the crawl", url=url, code="redirect_out_of_scope")
 
+    class Driver:
+        async def render(self, url, gate, limits):
+            async def navigate(target):
+                return await asyncio.create_task(gate.check_navigation_target(target, is_main=True),
+                                                 context=contextvars.Context())
+            self.reasons = [await navigate(url), await navigate(url + "outside")]
+            if gate.main_block:
+                raise ValueError("stopped")
+            return RawRender(html="<p>x</p>", final_url=url, status=200, headers={})
+
+        async def close(self):
+            pass
+
+    driver = Driver()
     async with Site().fetcher() as fetcher:
-        with guard_pages(refuse):
-            check = fetcher.check_robots
-        with pytest.raises(CrawlerNetworkError, match="outside the crawl"):
-            await asyncio.create_task(check("https://a.example/"))
-        await fetcher.check_robots("https://a.example/")
+        browser = BrowserRenderer(Settings(browser_mode="on"), fetcher, driver_factory=lambda: driver)
+        with pytest.raises(BrowserRenderError):
+            await browser.render("https://a.example/", policy=RequestPolicy(check_page=inside))
+        assert driver.reasons == [None, "navigation_refused"]
+        await browser.render("https://a.example/")          # and it ends with that render
+        assert driver.reasons == [None, None]
+        await browser.aclose()

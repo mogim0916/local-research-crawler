@@ -31,7 +31,7 @@ def paper(**changes):
 
 @pytest.fixture
 def crawler(tmp_path, monkeypatch):
-    monkeypatch.setattr(module, "_fulltext_sources_module", lambda: None)
+    monkeypatch.setattr("local_crawler.service._fulltext_sources_module", lambda: None)
     instance = CrawlerService(Settings(db_path=tmp_path / "archive.db"), fetcher=Fetcher())
     instance.fetcher.responses[URL] = pdf(URL, long_pdf())
     return instance
