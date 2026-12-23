@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from local_crawler import service as module
+from local_crawler import bibliography as module
 from local_crawler.config import Settings
+from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
 
 from test_read_paper_candidates import Fetcher, article_html, html, long_pdf, pdf
@@ -224,7 +225,7 @@ async def test_new_unverified_fields_do_not_inherit_an_old_verification(crawler,
 
 async def test_public_plain_text_url_display_title_is_replaced_and_indexed(crawler):
     url = "https://public.example/report.txt"
-    crawler.fetcher.responses[url] = module.FetchResult(url, b"Public report text. " * 100,
+    crawler.fetcher.responses[url] = FetchResult(url, b"Public report text. " * 100,
                                                        "text/plain", 200)
     record = paper(fulltext_urls=[{"url": url}], authors=[], source_engine="worldbank")
     crawler.public_documents["worldbank"].search = AsyncMock(return_value={"results": [record]})

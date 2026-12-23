@@ -48,7 +48,7 @@ def test_one_decode_and_one_parse_for_a_whole_read(counts):
     result = extract_html_page(RAW, URL, content_type="text/html", page=page)
     assert immediate_refresh(RAW, URL, content_type="text/html", page=page) is None
     decide_render(RAW, result["markdown"], url=URL, content_type="text/html", page=page)
-    facts = _document_facts(RAW, URL, "text/html", page=page)
+    facts = _document_facts(page)
     assert facts["metadata"]["title"] == "도서관 소식"
     assert counts == {"decode": 1, "parse": 1}
 
@@ -61,10 +61,10 @@ def test_readers_never_change_the_shared_tree():
     result = extract_html_page(raw, URL, page=page)
     assert immediate_refresh(raw, URL, page=page) == "https://example.org/moved"
     decide_render(raw, result["markdown"], url=URL, page=page)
-    _document_facts(raw, URL, "", page=page)
-    assert "menu" in _clean_html(raw, URL, "", page=page)
+    _document_facts(page)
+    assert "menu" in _clean_html(page)
     assert etree.tostring(page.root) == before
-    assert "hid</p>" not in _clean_html(raw.replace(b"class='x'", b"hidden"), URL, "")
+    assert "hid</p>" not in _clean_html(ParsedPage(raw.replace(b"class='x'", b"hidden"), URL))
 
 
 def test_shared_page_gives_the_same_results_as_bytes():
@@ -72,7 +72,7 @@ def test_shared_page_gives_the_same_results_as_bytes():
     shared = extract_html_page(RAW, URL, content_type="text/html", page=page)
     assert shared == extract_html_page(RAW, URL, content_type="text/html")
     assert shared == extract_html_page(RAW, URL, content_type="text/html", page=page)
-    assert _document_facts(RAW, URL, "text/html", page=page) == _document_facts(RAW, URL, "text/html")
+    assert _document_facts(page) == _document_facts(ParsedPage(RAW, URL, "text/html"))
 
 
 def test_encoding_notes_of_one_reading_do_not_leak_into_the_page():
@@ -96,9 +96,9 @@ def test_unreadable_input_fails_as_it_always_did(raw):
     with pytest.raises(ValueError):     # ExtractionError is a ValueError
         extract_html_page(raw, URL, page=page)
     with pytest.raises((ValueError, etree.LxmlError)):
-        _document_facts(raw, URL, "")
+        _document_facts(ParsedPage(raw, URL))
     with pytest.raises((ValueError, etree.LxmlError)):
-        _clean_html(raw, URL, "")
+        _clean_html(ParsedPage(raw, URL))
 
 
 def test_empty_page_is_an_extraction_error():

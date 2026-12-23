@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 import hashlib
 import time
 from urllib.parse import urlsplit
@@ -10,9 +9,9 @@ from urllib.parse import urlsplit
 from . import universal_research as research
 from .archive import NewerCapturePreserved
 from .errors import CrawlerError, error_code
-from .browser import js_shell_candidate
-from .document_types import document_suffix
+from .browser import AUTO_SHELL_MAX_CHARS, js_shell_signals
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction
+from .page_scrape import ScrapeRequest, run_write, save_original
 from .response_projection import text_quote_hold
 from .network import (
     _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, SafeFetcher,
@@ -121,22 +120,16 @@ def _failure(exc, row, budget, calls_before):
     row.update(status="failed", reason=code)
 
 
-def _save(service, page, row, budget):
-    # Keep writes out of cancellable workers. As in research_web, check the
-    # deadline immediately before each synchronous persistence operation.
+async def _save(service, page, got, row, budget):
+    # As in research_web, check the deadline immediately before each write.
     try:
-        response = budget.responses[page["final_url"]]
-        suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
-        stamp = datetime.fromisoformat(page["fetched_at"]).timestamp()
-        if suffix and time.monotonic() < budget.deadline:
-            page["original"] = service.originals.save(
-                response.content, suffix, url=page["url"], final_url=response.url,
-                mime=response.content_type, fetched_at=stamp, headers=response.headers)
+        if got.suffix and time.monotonic() < budget.deadline:
+            await run_write(save_original, service.originals, page, got, got.suffix)
             row["raw_original_stored"] = bool(page["original"]["stored"])
         if time.monotonic() >= budget.deadline:
             row["archive_issue"] = "total_timeout"
             return page
-        saved = service._save_capture(page, fetched_at=stamp)
+        saved = await run_write(service._save_capture, page, fetched_at=got.receipt[1].timestamp())
         row["archive_saved"] = True
         if saved["markdown"] != page["markdown"]:
             row["merged_archive_text"] = True
@@ -153,7 +146,7 @@ def _digest(page):
     return hashlib.sha256(page["markdown"].encode("utf-8")).hexdigest()
 
 
-def _describe(row, page, response, max_chars):
+def _describe(row, page, got, max_chars):
     if page["final_url"] != row["url"]:
         row["final_url"] = page["final_url"]
     row.update(fetched_at=page["fetched_at"], total_chars=len(page["markdown"]),
@@ -174,8 +167,8 @@ def _describe(row, page, response, max_chars):
     if quality.get("status") == "needs_review":
         row["needs_review"] = True
     limited = None
-    if quality.get("short_content") and js_shell_candidate(
-            page["markdown"], response.content, url=response.url, content_type=response.content_type):
+    if (quality.get("short_content") and len(page["markdown"].strip()) < AUTO_SHELL_MAX_CHARS
+            and got.page.root is not None and js_shell_signals(got.page.root)):
         limited = "possible_js_shell"
     elif quality.get("navigation_only"):
         limited = "navigation_only"
@@ -296,15 +289,16 @@ async def batch_scrape(service, urls, *, max_chars_per_page, save_to_archive):
         timeout = asyncio.timeout(deadline - time.monotonic())
         try:
             async with timeout:
-                page = await service._scrape(url, "static", 0, capture_only_fetcher=budget)
+                page, got = await service._page_scrape(
+                    ScrapeRequest(url, "static", 0, capture_only_fetcher=budget)).capture()
                 await asyncio.sleep(0)  # cancellation checkpoint before any archive write
             final = page["final_url"]
             seen[final] = index
             budget.seen_responses[url] = url
             budget.seen_responses[final] = url
             if save_to_archive:
-                page = _save(service, page, row, budget)
-            _describe(row, page, budget.responses[final], max_chars_per_page)
+                page = await _save(service, page, got, row, budget)
+            await asyncio.to_thread(_describe, row, page, got, max_chars_per_page)
         except research._ReadStopped as exc:
             if exc.reason["status"] == "duplicate_response_url":
                 first = exc.reason["duplicate_of"]
@@ -322,7 +316,7 @@ async def batch_scrape(service, urls, *, max_chars_per_page, save_to_archive):
 
     for row in pages:
         if row["archive_saved"]:
-            _archive_hint(service, row)
+            await asyncio.to_thread(_archive_hint, service, row)
     if budget.stop_reason() == "total_timeout":
         budget.limits.append("total_timeout")
     truncated = any(row.get("total_chars", 0) > max_chars_per_page and row["status"] == "read"

@@ -210,7 +210,7 @@ async def test_html_mislabeled_binary_is_never_decoded_or_saved(tmp_path, monkey
     def forbidden(*args, **kwargs):
         raise AssertionError("Binary must not reach HTML or text decompression")
     monkeypatch.setattr("local_crawler.service._html_page", forbidden)
-    monkeypatch.setattr("local_crawler.service.decode_file", forbidden)
+    monkeypatch.setattr("local_crawler.acquire.decode_file", forbidden)
     try:
         with pytest.raises(ValueError, match="unsupported_document_format"):
             await service.scrape_url(url, mode="static")

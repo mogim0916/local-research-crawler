@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import heapq
 import importlib
@@ -12,49 +11,38 @@ import re
 import sqlite3
 import time
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass, field as dataclass_field
 from functools import partial
 from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
-from collections import OrderedDict
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from defusedxml import ElementTree
-from trafilatura.utils import decode_file
 from pydantic import Field
 
 from .scrape_fields import ScrapeField, select_fields, validate_fields
 from ._capture_io import Acquisition, capture_publication
 from ._parser_workers import ParserSlot, run_parser
-from .archive import Archive, _archive_values, _legacy_nature_cache
+from .archive import Archive
 from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
-from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
-                      INSTALL_HINT, JS_SHELL_WARNING, RenderedPage, annotate_rendered_page,
-                      browser_status)
-from .render_contract import FlattenedHtml, RenderDecision, RenderOptions
-from .render_decision import decide_render
+from .bibliography import CitationRegistry, bibliographic_snapshot
+from .browser import (BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
+                      INSTALL_HINT, browser_status)
+from .render_contract import RenderOptions
 from .render_egress import EgressProxy
-from .render_flatten import flatten_rendered_html
 from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
 from .document_formats import SUFFIX_TEXT, SUFFIXES as DOCUMENT_SUFFIXES
 from .documents import (
-    EmptyPDFTextError,
     PDF_EXTRACTED_UNVERIFIED,
     PDF_QUOTE_HOLD,
-    document_index,
     is_pdf_extraction,
     parse_document_bytes,
-    parse_range,
 )
-from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
-from .docc import is_docc_url, parse_docc
 from .originals import OriginalStore
 from .devdocs import MAX_SITEMAP_URLS, CachedHTMLScopeUnavailable, DevDocs, discover_docs
-from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
 from .extraction import extract_html_page as _html_page
@@ -62,14 +50,17 @@ from .html_dom import MAX_IMAGES
 from .html_images import _EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_RASTER
 from .html_sites import html_source_contract
 from .html_visibility import HTML_VISIBILITY_REVISION
-from .html_encoding import ambiguous_without_http, browser_charset, decode_html, html_options, mark_encoding_limits
-from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, require_complete_result, url_in_scope
+from .html_encoding import ambiguous_without_http, mark_encoding_limits
+from .network import SafeFetcher, guard_redirects, normalize_url, url_in_scope
 from .news import NewsSearch
+from .page_scrape import (CrawlCapture, NotModified, PageScrape, ScrapeRequest, check_ranges, extend_document,
+                          run_write)
+from .page_source import ParsedPage
 from .news_monitor import NewsMonitor
+from .request_policy import RequestPolicy
 from .research import ArxivSearch
-from .scholarly import ScholarlySearch, canonical_doi, normalize_identifier
-from .jats import detect_xml_feed_kind, extract_jats, is_article_xml
-from .source_text import parse_source_text, source_language
+from .scholarly import ScholarlySearch, normalize_identifier
+from .jats import extract_jats
 from .discovery import WebDiscovery
 from .filings import SecFilings
 from .pmc_fulltext import (pmc_fulltext_url, pmcid_from_fulltext_url,
@@ -80,9 +71,7 @@ from .scholarly_landing import assess_fulltext_body
 from .public_documents import WorldBankDocuments, FederalRegister
 from .primary_sources import LibraryOfCongress
 from .primary_archive import InternetArchive
-from .heritage_api import is_heritage_record_url, parse_heritage_record
 from .primary_filters import validate_primary_search
-from .source_public_text import extract_official_plain_text
 from .site_navigation import immediate_refresh
 from .sources import list_sources
 from .review_registry import annotate_reviewed_page
@@ -110,26 +99,9 @@ RESEARCH_SOURCE_DESCRIPTION = (
 )
 
 
-def _document_suffix(url: str, content_type: str, content: bytes) -> str | None:
-    return document_suffix(url, content_type, content)
-
-
-def _fetch_result(value) -> FetchResult:
-    """Keep the historical injected-fetcher protocol's optional fields optional."""
-    require_complete_result(value, None)  # Includes injected readers and HTML refresh destinations.
-    if isinstance(value, FetchResult):
-        return value
-    return FetchResult(value.url, value.content, value.content_type, value.status_code,
-                       getattr(value, "headers", None) or {}, getattr(value, "downloaded_bytes", None),
-                       getattr(value, "download_charge_bytes", None))
-
-
-def _range_arguments(pages=None, chapters=None):
-    if pages is not None and chapters is not None:
-        raise ValueError("Choose pages or chapters, not both.")
-    for value in (pages, chapters):
-        if value is not None:
-            parse_range(value, 3000)
+def _read_file(path: Path, limit: int) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(limit)
 
 
 def _document_response(page, *, pages=None, chapters=None, pdf_view=None):
@@ -244,10 +216,6 @@ def is_official_api_scope(url: str) -> str | None:
                 and url_in_scope(url, prefix)):
             return prefix
     return None
-
-
-def _official_jats_scope(url: str) -> str | None:  # kept for existing callers
-    return url if _EUROPE_PMC_FULLTEXT.fullmatch(url) else None
 
 
 def _fulltext_sources_module():
@@ -426,309 +394,10 @@ def _attempt_summary(attempts: list[dict]) -> str:
     return ", ".join(f"{count} {label}" for label, count in counts.items())
 
 
-_CITATION_TTL_SECONDS = 300
-_CITATION_MAX_URLS = 256
-_CITATION_MAX_BYTES = 64 * 1024
-_BIBLIOGRAPHIC_FIELDS = (
-    "id", "title", "authors", "authors_truncated", "year", "published_at", "date_precision",
-    "identifiers", "doi", "source_engine", "sources", "provenance", "issuing_agencies", "landing_url",
-    "authors_display",
-)
-
-
-def _bibliographic_snapshot(record: dict) -> dict:
-    snapshot = {key: copy.deepcopy(record[key]) for key in _BIBLIOGRAPHIC_FIELDS if key in record}
-    # Compact author display strings are not complete, structured author lists.
-    if isinstance(snapshot.get("authors"), str):
-        snapshot["authors_display"] = snapshot.pop("authors")
-    return snapshot
-
-
-def _bibliographic_fingerprint(record: dict) -> str:
-    return json.dumps({key: record.get(key) for key in
-                       ("id", "title", "authors", "authors_display", "authors_truncated", "year",
-                        "published_at", "identifiers", "doi")}, sort_keys=True, ensure_ascii=False)
-
-
-def _identity_claims(record: dict) -> dict[str, set]:
-    ids = {key: {str(value)} for key, value in (record.get("identifiers") or {}).items() if value}
-    dois = [record.get("doi"), (record.get("identifiers") or {}).get("doi")]
-    dois.extend(item.get("raw") for item in record.get("doi_observations") or []
-                if isinstance(item, dict))
-    identifier = record.get("id") or ""
-    if isinstance(identifier, str) and ":" in identifier:
-        kind, value = identifier.split(":", 1)
-        if kind == "doi":
-            dois.append(value)
-        elif kind in {"pmid", "pmcid", "arxiv"}:
-            ids.setdefault(kind, set()).add(value)
-    # Replace the raw DOI entry rather than considering equivalent resolver URLs
-    # and bare DOI strings conflicting claims. Other stable identifiers stay exact.
-    if any(isinstance(value, str) and value for value in dois):
-        normalized_dois = set()
-        for value in dois:
-            if isinstance(value, str) and value:
-                try:
-                    normalized_dois.add(canonical_doi(value))
-                except ValueError:
-                    normalized_dois.add(value)
-        ids["doi"] = normalized_dois
-    return ids
-
-
-def _identity_conflicts(left: dict, right: dict) -> bool:
-    a, b = _identity_claims(left), _identity_claims(right)
-    return (bool(left.get("doi_ambiguous") or right.get("doi_ambiguous"))
-            or any(len(values) > 1 for values in (*a.values(), *b.values()))
-            or any(a[key] != b[key] for key in a.keys() & b.keys()))
-
-
-_BIBLIOGRAPHIC_PROVENANCE = {
-    "title": "title_provenance", "authors": "author_provenance", "year": "year_provenance",
-    "identifiers": "identity_provenance", "published_at": "date_provenance",
-    "document_date": "date_provenance",
-}
-
-
-def _inject_bibliographic_field(page: dict, field: str, value, provenance) -> None:
-    """Remember exactly what was added and what it replaced, across sessions."""
-    provenance_field = _BIBLIOGRAPHIC_PROVENANCE[field]
-    tracked = [field, provenance_field]
-    if field == "authors":
-        tracked.append("authors_truncated")
-    elif field == "published_at":
-        tracked.append("date_precision")
-    page.setdefault("bibliographic_injections", {})[field] = {
-        "value": copy.deepcopy(value),
-        "previous": {key: {"present": key in page, "value": copy.deepcopy(page.get(key))}
-                     for key in tracked},
-    }
-    page[field] = copy.deepcopy(value)
-    page[provenance_field] = copy.deepcopy(provenance)
-
-
-def _withdraw_bibliographic_injections(page: dict) -> dict:
-    """Withdraw only unchanged injected values; intrinsic or edited values stay.
-
-    Older caches predate the marker. Their provenance and retained provider
-    claim must both agree before considering a field provider-injected.
-    """
-    page = copy.deepcopy(page)
-    markers = page.get("bibliographic_injections") or {}
-    prior = page.get("bibliographic_source") or {}
-    for field, provenance_field in _BIBLIOGRAPHIC_PROVENANCE.items():
-        marker = markers.get(field)
-        if marker:
-            if marker.get("withdrawn") or field not in page or page[field] != marker.get("value"):
-                continue
-            for key, previous in marker["previous"].items():
-                if previous["present"]:
-                    page[key] = copy.deepcopy(previous["value"])
-                else:
-                    page.pop(key, None)
-            marker["withdrawn"] = True
-        else:
-            provenance = page.get(provenance_field)
-            structured = (isinstance(provenance, dict)
-                          and provenance.get("basis") in {"exact_url", "resolved_identifier"})
-            legacy_title = (field == "title" and isinstance(provenance, str)
-                            and re.fullmatch(r"Resolved scholarly metadata(?: \([^\r\n)]{1,200}\))?", provenance))
-            if not structured and not legacy_title:
-                continue
-            claim = prior.get(field)
-            if field == "identifiers":
-                claim = dict(claim or {})
-                if prior.get("doi"):
-                    claim.setdefault("doi", prior["doi"])
-            elif field == "year" and not claim and re.fullmatch(r"\d{4}", str(prior.get("published_at"))):
-                claim = int(prior["published_at"])
-            elif field == "document_date":
-                claim = prior.get("published_at")
-            if claim in (None, [], {}, "") or page.get(field) != claim:
-                continue
-            if field in {"published_at", "document_date"}:
-                semantics = provenance.get("date_semantics") if structured else None
-                if (field == "document_date") != (semantics == "document_date"):
-                    continue
-            if field == "title":
-                page[field] = page.get("title_before_bibliographic_link")
-            elif field == "authors":
-                page[field] = []
-                if page.get("authors_truncated") == prior.get("authors_truncated"):
-                    page.pop("authors_truncated", None)
-            elif field == "published_at":
-                page[field] = None
-                if page.get("date_precision") == prior.get("date_precision"):
-                    page.pop("date_precision", None)
-            else:
-                page.pop(field, None)
-            page.pop(provenance_field, None)
-        if field == "title" and not page.get("title"):
-            final_url = page.get("final_url") or page.get("url") or ""
-            page["title"] = Path(urlsplit(final_url).path).name or final_url
-            page["title_provenance"] = "url_filename_fallback"
-    return page
-
-
-def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "exact_url") -> dict:
-    if not record:
-        if link_status in {"ambiguous_url", "identity_conflict"}:
-            return dict(_withdraw_bibliographic_injections(page),
-                        bibliographic_link={"status": link_status, "verified": False})
-        return page
-    page = copy.deepcopy(page)
-    snapshot = _bibliographic_snapshot(record)
-    prior = page.get("bibliographic_source")
-    # Intrinsic identity outranks a provider claim that this capture rejected.
-    # Reuse the marker/legacy withdrawal rules to exclude provider-injected IDs
-    # without discarding original DOI observations or explicit document IDs.
-    withdrawn = _withdraw_bibliographic_injections(page)
-    intrinsic = dict(withdrawn)
-    identity_source = page.get("identity_provenance")
-    if (isinstance(identity_source, dict)
-            and identity_source.get("basis") in {"exact_url", "resolved_identifier"}):
-        # Edited provider fields are preserved for display, but they are not
-        # promoted to intrinsic evidence merely because their value changed.
-        intrinsic.pop("identifiers", None)
-    intrinsic_conflict = _identity_conflicts(intrinsic, record)
-    intrinsic_match = (bool(_identity_claims(intrinsic).keys() & _identity_claims(record).keys())
-                       and not intrinsic_conflict)
-    provider_conflict = (_identity_conflicts(page, record)
-                         or bool(prior and _identity_conflicts(prior, record)))
-    identity_conflict = intrinsic_conflict or (provider_conflict and not intrinsic_match)
-    if intrinsic_match and provider_conflict:
-        # Keep old claims as evidence, but retire any unchanged injected values
-        # that disagree with the identity now explicitly established by the body.
-        page = withdrawn
-    if prior and _bibliographic_fingerprint(prior) != _bibliographic_fingerprint(snapshot):
-        page["bibliographic_link"] = {"status": "identity_conflict" if identity_conflict
-                                     else "conflicting_session_metadata", "verified": False}
-        conflict = {"field": "bibliographic_source", "document": prior, "provider": snapshot}
-        if conflict not in page.setdefault("bibliographic_conflicts", []):
-            page["bibliographic_conflicts"].append(conflict)
-        if identity_conflict:
-            page = _withdraw_bibliographic_injections(page)
-        return page
-    page["bibliographic_source"] = snapshot
-    page["bibliographic_link"] = {"status": link_status, "verified": False}
-    conflicts = list(page.get("bibliographic_conflicts") or [])
-    provenance = record.get("provenance") or []
-    provenance = [provenance] if isinstance(provenance, dict) else provenance
-    provenance = [item for item in provenance if isinstance(item, dict)]
-    date_semantics = next((item["date_semantics"] for item in provenance
-                           if item.get("date_semantics")), "publication_date")
-    source = {"source_engine": record.get("source_engine"), "sources": record.get("sources", []),
-              "basis": link_status, "verified": False}
-    ids = dict(record.get("identifiers") or {})
-    if record.get("doi"):
-        ids.setdefault("doi", record["doi"])
-    values = {"title": record.get("title"), "authors": snapshot.get("authors"),
-              "year": record.get("year"), "identifiers": ids}
-    published = record.get("published_at")
-    year_only = isinstance(published, str) and bool(re.fullmatch(r"\d{4}", published))
-    if year_only:
-        values["year"] = values["year"] or int(published)
-    elif date_semantics == "document_date":
-        values["document_date"] = record.get("published_at")
-    else:
-        values["published_at"] = record.get("published_at")
-    for field, value in values.items():
-        if value in (None, [], {}, ""):
-            continue
-        if field == "authors" and (not isinstance(value, list)
-                                    or not all(isinstance(name, str) for name in value)):
-            continue
-        claims = [item[field] for item in provenance if item.get(field) not in (None, [], {}, "")]
-        if any(claim != value for claim in claims):
-            conflict = {"field": field, "provider": value, "provider_claims": claims}
-            if conflict not in conflicts:
-                conflicts.append(conflict)
-            # Keep the resolver's selected claim, with all disagreeing provider claims.
-            # This does not equate or merge names (e.g. initials versus full names).
-        current = page.get(field)
-        if field == "title" and not identity_conflict:
-            final_url = page.get("final_url") or page.get("url") or ""
-            placeholder = (current in {page.get("url"), final_url}
-                           or page.get("title_provenance") in (
-                               "url_filename_fallback", "document_number_display_label")
-                           or (not page.get("title_provenance")
-                               and current == Path(urlsplit(final_url).path).name))
-            if current and placeholder:
-                page["title_before_bibliographic_link"] = current
-                current = None
-        if field == "year" and not current and isinstance(page.get("published_at"), str):
-            match = re.match(r"^(\d{4})(?:-|$)", page["published_at"])
-            if match and int(match[1]) != value:
-                current = int(match[1])
-        equivalent_ids = (field == "identifiers" and isinstance(current, dict)
-                          and _identity_claims({"identifiers": current})
-                          == _identity_claims({"identifiers": value}))
-        if current not in (None, [], {}, "") and current != value and not equivalent_ids:
-            conflict = {"field": field, "document": current, "provider": value}
-            if conflict not in conflicts:
-                conflicts.append(conflict)
-        elif not identity_conflict and current in (None, [], {}, ""):
-            _inject_bibliographic_field(page, field, value, source | ({"date_semantics": date_semantics,
-                                               "date_precision": "year" if field == "year" else
-                                               record.get("date_precision")}
-                                             if field in {"year", "published_at", "document_date"} else {}))
-            if field == "authors" and record.get("authors_truncated") is True:
-                page["authors_truncated"] = True
-            if field == "published_at" and record.get("date_precision"):
-                page["date_precision"] = record["date_precision"]
-    if identity_conflict:
-        page = _withdraw_bibliographic_injections(page)
-        page["bibliographic_link"]["status"] = "identity_conflict"
-    if conflicts:
-        page["bibliographic_conflicts"] = conflicts
-    # Provider metadata is a claim, never a manual verification of the capture.
-    if not isinstance(page.get("quality"), dict):
-        page["quality"] = {}
-    if page["quality"].get("bibliographic_metadata_verified") is True:
-        page["quality"]["bibliographic_metadata_verified_before_link"] = True
-    page["quality"]["bibliographic_metadata_verified"] = False
-    return page
-
-
 _ARCHIVE_READ_TTL = 10**12
 _INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
-_DOCUMENT_ENGINES = frozenset({"pypdf", "python-docx", "epub", "hwpx"})
 MAX_CAPTURE_PNG_BYTES = 2 * 1024 * 1024
 
-_COOKIE_WALL_PHRASES = (
-    "cookie policy", "cookie settings", "cookie preferences", "manage cookies", "manage consent",
-    "accept all cookies", "accept cookies", "reject all", "we use cookies", "before you continue",
-    "your privacy choices", "consent preferences", "privacy preference center",
-    "strictly necessary cookies", "essential cookies",
-    "쿠키 사용", "쿠키 설정", "쿠키 동의", "쿠키 정책", "모두 동의", "모두 거부",
-    "필수 쿠키", "선택 쿠키", "동의하고 계속",
-)
-_SOFT_ERROR_TITLE_RE = re.compile(
-    r"(?<!\d)(?:403|404|410|500|502|503)(?!\d)|page not found|not found|access denied|forbidden|"
-    r"service unavailable|temporarily unavailable|something went wrong|this page isn't available|"
-    r"cannot be found|페이지를 찾을 수 없|찾을 수 없는 페이지|존재하지 않는 페이지|접근이 거부|"
-    r"접근 권한|서비스를 이용할 수 없|일시적인 오류|오류가 발생|잘못된 접근",
-    re.I,
-)
-_SOFT_ERROR_BODY_RE = re.compile(
-    r"\b(?:404|403|500|502|503)\s+(?:error|not found|forbidden|internal server error|bad gateway|"
-    r"service unavailable)\b|page not found|this page (?:could not|cannot|isn't) (?:be )?(?:found|available)|"
-    r"페이지를 찾을 수 없|찾을 수 없는 페이지|존재하지 않는 페이지|접근이 거부되었|서비스를 이용할 수 없",
-    re.I,
-)
-_SHELL_BOILERPLATE_RE = re.compile(
-    r"(?:you\s+)?(?:need|must)\s+(?:to\s+)?enable\s+javascript[^.\n]{0,80}|"
-    r"javascript\s+(?:is\s+)?(?:disabled|required|must\s+be\s+enabled)[^.\n]{0,80}|"
-    r"please\s+enable\s+javascript[^.\n]{0,80}|"
-    r"자바\s?스크립트[^.\n]{0,60}(?:필요|활성화|켜)|loading(?:\.\.\.|…|\s+content)?|로딩\s*중",
-    re.I,
-)
-_CONTENT_TOKEN_RE = re.compile(r"[가-힣]{2,}|[\u3040-\u30ff\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", re.I)
-# A static read that failed for one of these reasons is not tried again in the browser.
-_NON_RETRYABLE_CODES = frozenset({
-    "robots_disallowed", "robots_unavailable", "robots_pacing_limit", "challenge", "login_required",
-    "access_denied", "rejection_page", "partial_response", "unsupported_format", "decode_error",
-})
 _AUTO_UNAVAILABLE_NOTE = (
     "CRAWLER_BROWSER=auto로 설정되어 있으나 설치된 브라우저(Playwright/Chromium 또는 Chrome)를 "
     "찾지 못해 정적 모드로 동작했습니다."
@@ -818,162 +487,6 @@ def _build_render_options(
     return validated
 
 
-def _canonical_render_options(options: RenderOptions | None) -> dict:
-    opt = options or RenderOptions()
-    return {
-        "wait_for_selector": opt.wait_for_selector.strip() if opt.wait_for_selector is not None else None,
-        "wait_ms": opt.wait_ms,
-        "scroll": opt.scroll,
-        "include_frames": opt.include_frames,
-        "mobile": opt.mobile,
-    }
-
-
-def _render_options_match(cached: dict, options: RenderOptions | None, *, mode: str, explicit: bool) -> bool:
-    rendering = cached.get("rendering")
-    if explicit:
-        if rendering != "browser":
-            return False
-        stored_opts = (cached.get("render") or {}).get("options")
-        return isinstance(stored_opts, dict) and stored_opts == _canonical_render_options(options)
-    if rendering != "browser":
-        return mode != "dynamic"
-    stored_opts = (cached.get("render") or {}).get("options")
-    if stored_opts is None:
-        # Legacy browser captures predate render options; allow default requests to reuse them.
-        return True
-    return isinstance(stored_opts, dict) and stored_opts == _canonical_render_options(None)
-
-
-def _is_non_retryable_static_error(exc: BaseException) -> bool:
-    return getattr(exc, "status_code", None) is not None or error_code(exc) in _NON_RETRYABLE_CODES
-
-
-def _content_tokens(text: str, *, strip_shell: bool = False) -> list[str]:
-    if strip_shell:
-        text = _SHELL_BOILERPLATE_RE.sub(" ", text)
-    return _CONTENT_TOKEN_RE.findall(text.lower())
-
-
-def _is_cookie_wall(page: dict) -> bool:
-    title = (page.get("title") or "")
-    markdown = (page.get("markdown") or "")
-    combined = re.sub(r"\s+", " ", f"{title}\n{markdown}").strip().lower()
-    if not combined or len(combined) > 4000:
-        return False
-    hits = sum(1 for phrase in _COOKIE_WALL_PHRASES if phrase in combined)
-    if hits >= 2:
-        return True
-    head = re.sub(r"\s+", " ", f"{title}\n{markdown[:300]}").strip().lower()
-    return hits == 1 and len(combined) <= 1200 and any(
-        term in head for term in ("cookie", "쿠키", "consent", "privacy choices", "동의")
-    )
-
-
-def _is_soft_error_page(page: dict) -> bool:
-    title = re.sub(r"\s+", " ", (page.get("title") or "")).strip()
-    markdown = re.sub(r"\s+", " ", (page.get("markdown") or "")).strip()
-    if _SOFT_ERROR_TITLE_RE.search(title) and len(markdown) < 2000:
-        return True
-    if len(markdown) < 600 and _SOFT_ERROR_BODY_RE.search(markdown):
-        return True
-    return False
-
-
-_PAGE_SCRIPT = re.compile(rb"<script\b(?![^>]{0,300}type\s*=\s*[\"']?application/(?:ld\+)?json)", re.I)
-_EMBEDDED_DOCUMENT = re.compile(
-    rb"<(?:iframe|frame|frameset|[a-z][a-z0-9]*-[a-z0-9-]+)\b|\bshadowroot(?:mode)?\s*=", re.I)
-_CONTENT_AFTER_BODY = re.compile(rb"</body\s*>.{0,2000}?<(?:body|main|article|section|div|p|table)\b", re.I | re.S)
-SHORT_PAGE_CHARS = 1500
-HEAVY_MARKUP_BYTES = 32_000
-
-
-def _worth_a_second_look(html: bytes, markdown: str, reasons=()) -> bool:
-    """A short text beside scripts, frames or custom elements may be only part of the page.
-
-    This costs one extra page load, so the longer majority of pages is left alone.
-    """
-    if len(markdown.strip()) >= SHORT_PAGE_CHARS or "login_or_challenge" in reasons:
-        return False
-    return bool(_PAGE_SCRIPT.search(html) or _EMBEDDED_DOCUMENT.search(html)
-                or _CONTENT_AFTER_BODY.search(html) or len(html) >= HEAVY_MARKUP_BYTES)
-
-
-def _compare_rendered_vs_static(static_page: dict, rendered_page: dict) -> tuple[bool, str, str]:
-    """Compare content, not only length, before letting a rendered page replace static text."""
-    static_md = (static_page.get("markdown") or "").strip()
-    rendered_md = (rendered_page.get("markdown") or "").strip()
-    if not rendered_md:
-        return False, "rendered_empty", "브라우저 렌더링 결과가 비어 있어 정적 추출을 유지했습니다."
-    if _is_cookie_wall(rendered_page) and not _is_cookie_wall(static_page):
-        return False, "rendered_cookie_wall", (
-            "브라우저 렌더링 결과가 쿠키/동의 안내 화면으로 보여 정적 추출을 유지했습니다."
-        )
-    if _is_soft_error_page(rendered_page) and not _is_soft_error_page(static_page):
-        return False, "rendered_error_page", (
-            "브라우저 렌더링 결과가 오류/접근 제한 화면으로 보여 정적 추출을 유지했습니다."
-        )
-    if ((rendered_page.get("quality") or {}).get("navigation_only")
-            and not (static_page.get("quality") or {}).get("navigation_only")):
-        return False, "rendered_navigation_only", (
-            "브라우저 렌더링 결과가 탐색 메뉴뿐이어서 정적 추출을 유지했습니다."
-        )
-
-    rendered_tokens = set(_content_tokens(rendered_md))
-    if len(rendered_md) >= 200 and len(rendered_tokens) < 4:
-        return False, "rendered_repetitive", (
-            "브라우저 렌더링 결과가 반복 문구 위주여서 정적 추출을 유지했습니다."
-        )
-
-    static_sub_text = _SHELL_BOILERPLATE_RE.sub(" ", static_md).strip()
-    static_sub_tokens = set(_content_tokens(static_sub_text))
-    rendered_sub_tokens = set(_content_tokens(rendered_md, strip_shell=True))
-    if len(static_sub_tokens) >= 15 and len(static_sub_text) >= 120:
-        retained = len(static_sub_tokens & rendered_tokens) / len(static_sub_tokens)
-        if retained < 0.5:
-            return False, "rendered_lost_static_text", (
-                "브라우저 렌더링 결과에서 정적 본문의 상당 부분이 사라져 정적 추출을 유지했습니다."
-            )
-
-    if not static_md or len(static_sub_text) < 15:
-        if len(rendered_md) >= 10 or len(rendered_tokens) >= 2:
-            return True, "accepted", ""
-        return False, "rendered_no_gain", (
-            "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
-        )
-
-    if (len(static_md) < SHORT_PAGE_CHARS and rendered_sub_tokens - static_sub_tokens
-            and len(rendered_sub_tokens) >= 4 and len(rendered_md) >= len(static_sub_text) / 2):
-        # Most of the short static text is still there (checked above) and the finished page
-        # says something else as well: it is what a reader sees.
-        return True, "accepted", ""
-    char_gain = len(rendered_md) - len(static_md)
-    new_tokens = rendered_tokens - static_sub_tokens
-    if (char_gain >= AUTO_MIN_GAIN_CHARS and len(new_tokens) >= 4) or (
-            len(new_tokens) >= 12 and char_gain >= 30):
-        return True, "accepted", ""
-    if (len(static_sub_tokens) < 6 and len(rendered_sub_tokens) >= 8
-            and len(rendered_sub_tokens) > len(static_sub_tokens) + 5):
-        return True, "accepted", ""
-    return False, "rendered_no_gain", (
-        "브라우저로 다시 렌더링했지만 본문이 늘지 않아 정적 추출을 유지했습니다."
-    )
-
-
-def _normalize_frames_omitted(value):
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return max(0, value)
-    if isinstance(value, dict):
-        return {str(k): v for k, v in list(value.items())[:32]}
-    if isinstance(value, (list, tuple)):
-        return list(value[:32])
-    return str(value)[:200]
-
-
 def _capture_png_dimensions(data: bytes) -> tuple[int, int]:
     """Lightweight PNG validation for bounded CLI file output larger than the MCP wire cap."""
     import struct
@@ -1009,85 +522,6 @@ def _capture_png_dimensions(data: bytes) -> tuple[int, int]:
     if not saw_iend:
         raise VisualUnavailable("invalid_png")
     return width, height
-
-
-def _has_omitted_frames(value) -> bool:
-    if isinstance(value, int):
-        return value > 0
-    return bool(value)
-
-
-def _finalize_rendered_page(
-    page: dict,
-    rendered: RenderedPage,
-    *,
-    options: RenderOptions | None = None,
-    static_chars: int | None = None,
-    decision: RenderDecision | None = None,
-    flatten_info: FlattenedHtml | None = None,
-    frame_count: int = 0,
-    flatten_failed: bool = False,
-) -> dict:
-    page = annotate_rendered_page(page, rendered, static_chars=static_chars)
-    render = dict(page.get("render") or {})
-    render["options"] = _canonical_render_options(options)
-    settle_reason = getattr(rendered, "settle_reason", None)
-    if settle_reason is not None:
-        render["settle_reason"] = str(settle_reason)[:100]
-    selector_found = getattr(rendered, "selector_found", None)
-    if selector_found is not None:
-        render["selector_found"] = bool(selector_found)
-    scrolled = getattr(rendered, "scrolled", None)
-    if scrolled is not None:
-        render["scrolled"] = bool(scrolled)
-    frames_omitted = _normalize_frames_omitted(getattr(rendered, "frames_omitted", None))
-    if frames_omitted is not None:
-        render["frames_omitted"] = frames_omitted
-    render["frames_captured"] = frame_count
-    if flatten_info is not None:
-        render["frames_inlined"] = int(flatten_info.frames_inlined)
-        render["shadow_roots"] = int(flatten_info.shadow_roots)
-        if flatten_info.removed:
-            render["removed"] = {str(k): v for k, v in list(flatten_info.removed.items())[:32]}
-    if flatten_failed:
-        render["flatten_failed"] = True
-    if decision is not None:
-        render["decision"] = {
-            "render": bool(decision.render),
-            "strong": bool(decision.strong),
-            "reasons": list(decision.reasons[:20]),
-        }
-
-    warnings = list(page.get("warnings", []))
-    quality = dict(page.get("quality") or {})
-    partial = bool(
-        rendered.limits_hit
-        or not rendered.settled
-        or selector_found is False
-        or _has_omitted_frames(frames_omitted)
-        or flatten_failed
-    )
-    render["partial"] = partial
-    if selector_found is False:
-        warnings.append("지정한 CSS 선택자를 대기 시간 안에 찾지 못했습니다.")
-    if _has_omitted_frames(frames_omitted):
-        warnings.append(f"일부 iframe을 포함하지 못했습니다({frames_omitted}).")
-    if flatten_failed:
-        warnings.append("렌더링된 HTML 평탄화에 실패해 원본 DOM에서 추출했습니다.")
-    if flatten_info is not None:
-        if flatten_info.frames_inlined:
-            warnings.append(f"iframe {flatten_info.frames_inlined}개를 본문에 합쳤습니다.")
-        if flatten_info.shadow_roots:
-            warnings.append(f"open shadow root {flatten_info.shadow_roots}개를 평탄화했습니다.")
-        if flatten_info.removed:
-            removed_desc = ", ".join(f"{k} {v}건" for k, v in sorted(flatten_info.removed.items())[:12])
-            warnings.append(f"렌더링된 방해 요소를 제외했습니다: {removed_desc}.")
-    if partial:
-        quality["status"] = "needs_review"
-    page["render"] = render
-    page["warnings"] = list(dict.fromkeys(warnings))
-    page["quality"] = quality
-    return page
 
 
 def _cached_digest(value):
@@ -1214,40 +648,6 @@ def _valid_research_hint(row):
             and isinstance(span, (tuple, list)) and len(span) == 2
             and type(offset) is int and offset >= 0 and offset == span[0]
             and type(maximum) is int and 100 <= maximum <= 40_000)
-
-
-@dataclass
-class CrawlCapture:
-    """What one crawl read saw, beside the ordinary page dictionary."""
-    conditional: dict = dataclass_field(default_factory=dict)     # etag / last_modified to ask the server about
-    finalize: object = None                             # async (page, capture), before the page is saved
-    page: dict | None = None
-    status_code: int = 200
-    headers: dict = dataclass_field(default_factory=dict)         # of the first page response
-    source_body: bytes | None = None                    # as the server sent it
-    body: bytes | None = None                           # the document the text came from
-    final_url: str = ""
-    bytes_downloaded: int = 0
-    navigated: bool = False                             # an HTML refresh led elsewhere
-    content_type: str = ""                              # of `body`
-    screenshot: object = None
-    not_modified: bool = False
-
-    async def fetch(self, fetcher, url: str):
-        options = {"validators": self.conditional} if self.conditional else {}
-        response = await fetcher.fetch(url, **options)
-        self.status_code, self.final_url = response.status_code, response.url
-        self.headers = dict(getattr(response, "headers", None) or {})
-        self.bytes_downloaded = getattr(response, "downloaded_bytes", None) or len(response.content)
-        if response.status_code == 304 and self.conditional:
-            self.not_modified = True
-            raise _NotModified
-        self.source_body = response.content
-        return response
-
-
-class _NotModified(Exception):
-    """A 304: nothing to parse or save."""
 
 
 class _SourceArchive(Archive):
@@ -1390,14 +790,15 @@ class _SourceArchive(Archive):
             mime = verified_html_mime(page, self.originals) if raw is not None else None
             # An immediate refresh requires the destination's own acquisition.
             # Keep cache replay offline and withhold the superseded body.
-            if raw is None or immediate_refresh(raw, response_url, content_type=mime or "") is not None:
+            source = ParsedPage(raw, response_url, mime or "") if raw is not None else None
+            if source is None or immediate_refresh(raw, response_url, page=source) is not None:
                 refreshed = {}
             elif page.get("engine") == "html-structured-metadata":
                 from .universal_research import _extract_research_html
 
                 refreshed = _extract_research_html(raw, response_url, content_type=mime or "")
             else:
-                refreshed = _html_page(raw, response_url, content_type=mime or "")
+                refreshed = _html_page(raw, response_url, content_type=mime or "", page=source)
         except (ValueError, OSError):
             raise CachedHTMLScopeUnavailable("보관한 HTML 원본의 현재 공개 범위를 확인하지 못했습니다.") from None
         if (not refreshed.get("markdown", "").strip()
@@ -1504,7 +905,7 @@ class CrawlerService:
         self.primary_sources = {"loc": LibraryOfCongress(self.fetcher),
                                 "internetarchive": InternetArchive(self.fetcher)}
         # Process-local handoff only: a bare URL in another service proves no bibliography.
-        self._citation_registry: OrderedDict[str, tuple[float, dict | None]] = OrderedDict()
+        self._citation_registry = CitationRegistry()
         self.devdocs = DevDocs(
             self.fetcher, get_cached=self._devdocs_cached, acquired=self._acquired,
             save_page=lambda page: self._save_capture(
@@ -1544,119 +945,6 @@ class CrawlerService:
         save = self.archive.merge_document_window if indexed else self.archive.save_capture
         with capture_publication(self.archive.path, page, fetched_at) as earlier:
             return save(page, fetched_at=fetched_at, require_current=True, earlier_on_tie=earlier)
-
-    async def _extend_cached_document(self, cached, *, pages=None, chapters=None):
-        """Return a stored window, extract from a verified original, or request refetch."""
-        if pages is None and chapters is None:
-            return cached
-        kind = "pages" if pages is not None else "chapters"
-        expected = "pypdf" if pages is not None else "epub"
-        if cached.get("engine") != expected:
-            raise ValueError("pages requires PDF; chapters requires EPUB.")
-        count_key = "page_count" if pages is not None else "chapter_count"
-        first, last, _, _ = parse_range(pages if pages is not None else chapters, cached[count_key])
-        index = document_index(cached, chapters=chapters is not None)
-        if all(str(number) in index for number in range(first, last + 1)):
-            return cached
-        try:
-            data = await asyncio.to_thread(self.originals.read, cached.get("original"))
-        except (ValueError, OSError):
-            data = None
-        if data is None:
-            return None
-        parsed = await run_parser(
-            self._document_sem, parse_document_bytes, data, ".pdf" if kind == "pages" else ".epub",
-            max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
-        page = copy.deepcopy(cached)
-        # Same bytes: preserve established bibliography when the parser has no
-        # intrinsic value, including its injection/withdrawal provenance.
-        keep = set()
-        for field, provenance in (("title", "title_provenance"), ("authors", "author_provenance"),
-                                  ("published_at", "date_provenance")):
-            if not parsed.get(field) and cached.get(field):
-                keep.update((field, provenance))
-        page.update({key: value for key, value in parsed.items() if key not in keep})
-        page.update(cached=True, reprocessed_at=datetime.now(timezone.utc).isoformat())
-        merged = annotate_reviewed_page(self.archive.merge_document_window(page))
-        merged["cached"] = True
-        return merged
-
-    def _remember_bibliography(self, results: list[dict]) -> None:
-        now = _monotonic()
-        for url, (expires, _) in list(self._citation_registry.items()):
-            if expires <= now:
-                del self._citation_registry[url]
-        for record in results:
-            if not isinstance(record, dict):
-                continue
-            snapshot = _bibliographic_snapshot(record)
-            if len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")) > _CITATION_MAX_BYTES:
-                continue
-            urls = [record.get("landing_url"), record.get("fulltext_url"), record.get("url")]
-            urls.extend(item.get("url") for item in record.get("fulltext_urls") or []
-                        if isinstance(item, dict))
-            for url in urls:
-                if not isinstance(url, str) or len(url) > 4096:
-                    continue
-                try:
-                    normalize_url(url)  # Validation only; registry matching remains exact.
-                except ValueError:
-                    continue
-                previous = self._citation_registry.get(url)
-                if previous and (previous[1] is None or _bibliographic_fingerprint(previous[1])
-                                 != _bibliographic_fingerprint(snapshot)):
-                    snapshot_for_url = None  # Ambiguous until expiry, never inferred across works.
-                else:
-                    snapshot_for_url = copy.deepcopy(snapshot)
-                self._citation_registry[url] = (now + _CITATION_TTL_SECONDS, snapshot_for_url)
-                self._citation_registry.move_to_end(url)
-                while len(self._citation_registry) > _CITATION_MAX_URLS:
-                    self._citation_registry.popitem(last=False)
-
-    def _bibliography_for_url(self, url: str) -> tuple[dict | None, str]:
-        entry = self._citation_registry.get(url)
-        if entry is None:
-            return None, "unlinked"
-        if entry[0] <= _monotonic():
-            del self._citation_registry[url]
-            return None, "unlinked"
-        return copy.deepcopy(entry[1]), "exact_url" if entry[1] is not None else "ambiguous_url"
-
-    def _with_capture_bibliography(self, page: dict, record: dict | None, status: str) -> dict:
-        final_url = page.get("final_url")
-        if final_url and final_url != page.get("url"):
-            final_record, final_status = self._bibliography_for_url(final_url)
-            requested_record = record or page.get("bibliographic_source")
-            conflict = requested_record and final_record and _identity_conflicts(requested_record, final_record)
-            if final_status == "ambiguous_url" or conflict:
-                status = "ambiguous_url" if final_status == "ambiguous_url" else "identity_conflict"
-                page = copy.deepcopy(page)
-                conflicts = page.setdefault("bibliographic_conflicts", [])
-                evidence = {"field": "redirect_identity", "final_url": final_url,
-                            "requested": _bibliographic_snapshot(requested_record) if requested_record else None,
-                            "final": final_record, "final_status": final_status}
-                if evidence not in conflicts:
-                    conflicts.append(evidence)
-                return _with_bibliography(page, None, link_status=status)
-        return _with_bibliography(page, record, link_status=status)
-
-    def _enrich_cached_bibliography(self, url: str, record: dict | None, status: str,
-                                    crawl_paths: CrawlPaths | None = None) -> dict:
-        # Read and update the latest payload under one writer lock; keep its actual DB timestamp.
-        # Archive's shared serializer/write path preserves its FTS and payload atomicity.
-        with self.archive._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
-                                     (url,)).fetchone()
-            page = json.loads(row["payload"])
-            if crawl_paths:
-                crawl_paths.check_cache(page)
-            enriched = self._with_capture_bibliography(page, record, status)
-            if enriched != page:
-                self.archive._save_values(connection, _archive_values(enriched, row["fetched_at"]),
-                                          False, None)
-        enriched["cached"] = True
-        return annotate_reviewed_page(enriched)
 
     async def aclose(self):
         try:
@@ -1703,395 +991,30 @@ class CrawlerService:
                 reason = status.get("reason") or INSTALL_HINT
                 raise BrowserUnavailable(f"{_AUTO_UNAVAILABLE_NOTE} {reason}")
 
-    async def _extract_rendered_page(
-        self,
-        rendered: RenderedPage,
-        *,
-        options: RenderOptions | None = None,
-        static_chars: int | None = None,
-        decision: RenderDecision | None = None,
-    ) -> tuple[dict, bytes]:
-        frames = tuple(getattr(rendered, "frames", ()) or ())
-        raw_html = rendered.html
-        final_url = rendered.final_url
+    def _remember_bibliography(self, results: list[dict]) -> None:
+        self._citation_registry.remember(results)
 
-        def decode_and_flatten():
-            text, _, _ = decode_html(raw_html, final_url)
-            try:
-                flattened = flatten_rendered_html(text, frames, url=final_url)
-            except Exception:
-                return None, raw_html, True
-            charset = browser_charset(flattened.html)
-            encoded = flattened.html.encode(charset, errors="xmlcharrefreplace")
-            return flattened, encoded, False
+    def _bibliography_for_url(self, url: str) -> tuple[dict | None, str]:
+        return self._citation_registry.find(url)
 
-        flatten_info, out_bytes, flatten_failed = await run_parser(self._text_sem, decode_and_flatten)
-        if len(out_bytes) > self.settings.max_download_bytes:
-            raise CrawlerError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
-        page = await run_parser(self._text_sem, _html_page, out_bytes, final_url)
-        page = _finalize_rendered_page(
-            page, rendered, options=options, static_chars=static_chars,
-            decision=decision, flatten_info=flatten_info, frame_count=len(frames),
-            flatten_failed=flatten_failed,
-        )
-        return page, out_bytes
-
-    async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
-                      document_only: bool = False, *, fallback_title: str | None = None,
-                      fallback_title_provenance: str | None = None, fetch_override=None,
-                      bibliographic_record: dict | None = None,
-                      pages: str | None = None, chapters: str | None = None,
-                      inspect_historical_html: bool = False, include_source_images: bool = False,
-                      crawl_paths: CrawlPaths | None = None, capture_only_fetcher=None,
-                      allow_visual_only: bool = False,
-                      render_options: RenderOptions | None = None,
-                      crawl: CrawlCapture | None = None) -> dict:
-        _range_arguments(pages, chapters)
-        if allow_visual_only:
-            from .pdf_page import visual_only_response
-            from .visual_source import public_archive_url
-
-            if (not document_only or mode != "static" or capture_only_fetcher is not None
-                    or fetch_override is not None or chapters is not None or not self.originals.enabled):
-                raise ValueError("allow_visual_only requires a public PDF URL and original retention.")
-            public_archive_url(url)
-        if mode not in {"auto", "static", "dynamic"}:
-            raise ValueError("mode must be auto, static or dynamic.")
-        explicit_render_options = render_options is not None
-        if explicit_render_options:
-            if not isinstance(render_options, RenderOptions):
-                raise ValueError("render_options must be a RenderOptions instance.")
-            if (mode == "static" or scope_prefix or document_only or pages is not None
-                    or chapters is not None or include_source_images
-                    or capture_only_fetcher is not None or allow_visual_only):
-                raise ValueError(
-                    "렌더링 옵션은 mode=static, 문서/pages, include_source_images, 크롤 범위와 함께 쓸 수 없습니다."
-                )
-            self._require_browser_available()
-        dynamic = mode == "dynamic"
-        if dynamic:
-            self._require_browser_available()
-            if scope_prefix or document_only or pages is not None or chapters is not None:
-                raise ValueError("mode=dynamic does not support crawl scopes or document-only reads.")
-        if not 0 <= ttl_hours <= 720:
-            raise ValueError("ttl_hours must be between 0 and 720.")
-        clean = normalize_url(url)
-        # A crawl meets documents among pages: render options then simply do not apply to them.
-        if not crawl and (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
-            raise ValueError(f"렌더링 및 렌더링 옵션은 문서 파일({SUFFIX_TEXT})에 사용할 수 없습니다.")
-        if scope_prefix and not url_in_scope(clean, scope_prefix):
-            raise CrawlerError("URL is outside the requested crawl scope.", code="redirect_out_of_scope")
-        if crawl_paths:
-            crawl_paths.require(clean)
-        # Batch reads use a request-local, metered public fetcher on every hop.
-        # Defer all persistence to the caller, including original documents.
-        capture_only = capture_only_fetcher is not None
-        if capture_only and (mode != "static" or fetch_override is not None or include_source_images):
-            raise ValueError("Capture-only reads require static public fetching.")
-        fetcher = capture_only_fetcher if capture_only else self.fetcher
-        cached = None if capture_only else self.archive.get_for_cache(clean, ttl_hours * 3600)
-        if cached and crawl_paths:
-            crawl_paths.check_cache(cached)
-        if not crawl and cached and (dynamic or explicit_render_options) and cached.get("engine") in _DOCUMENT_ENGINES:
-            raise ValueError("렌더링 및 렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
-        capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
-        # Only upgrade a normal static scrape. Never retry a rejected capture or
-        # silently repair a damaged original by replacing the acquisition.
-        if capture_images and cached and "original" not in cached and not cached.get("visual_status"):
-            from .visual_source import static_png_candidate
-
-            if static_png_candidate(cached) and not self.archive.stale_html_contract(cached):
-                cached = None
-        if pages is None and chapters is None and cached:
-            if (cached.get("engine") == "pypdf" and cached.get("page_count")
-                    and (cached.get("page_count", 0) > 300 or "page_index" in cached or cached.get("page_window"))):
-                pages = f"1-{min(300, cached['page_count'])}"
-            elif cached.get("engine") == "epub" and cached.get("chapter_count"):
-                chapters = f"1-{min(300, cached['chapter_count'])}"
-        record, link_status = self._bibliography_for_url(url)
-        if link_status != "ambiguous_url" and bibliographic_record:
-            record, link_status = bibliographic_record, "resolved_identifier"
-        legacy_cache = cached if cached and _legacy_nature_cache(cached) else None
-        # A static capture or a browser capture rendered with different options cannot answer.
-        if cached and _render_options_match(cached, render_options, mode=mode, explicit=explicit_render_options):
-            if allow_visual_only and cached.get("engine") != "pypdf":
-                raise ValueError("allow_visual_only requires a public PDF URL.")
-            if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub", "hwpx"}:
-                raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
-            if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
-                raise CrawlerError("Cached redirect is outside the requested crawl scope.",
-                    code="redirect_out_of_scope")
-            if not legacy_cache:
-                if self.archive.stale_html_contract(cached):
-                    try:
-                        refreshed = await run_parser(self._text_sem, self.archive.current_html_source, cached)
-                    except CachedHTMLScopeUnavailable:
-                        if inspect_historical_html:
-                            return _historical_html_response(cached, pages=pages, chapters=chapters)
-                        raise
-                    return self._with_capture_bibliography(refreshed, record, link_status)
-                if not allow_visual_only and (record or link_status == "ambiguous_url"
-                                              or cached.get("final_url") != clean):
-                    cached = self._enrich_cached_bibliography(clean, record, link_status, crawl_paths)
-                empty_window = False
-                try:
-                    extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
-                except EmptyPDFTextError as exc:
-                    if not allow_visual_only or exc.page_count != cached.get("page_count"):
-                        raise
-                    extended, empty_window = cached, True
-                if extended is not None:
-                    if allow_visual_only and pages and not empty_window:
-                        # An indexed empty page may have a generated Markdown heading.
-                        first, last, *_ = parse_range(pages, extended["page_count"])
-                        empty = (extended.get("quality") or {}).get("empty_text_pages", [])
-                        empty_window = all(number in empty for number in range(first, last + 1))
-                    if empty_window:
-                        return await run_parser(self._document_sem, visual_only_response, self.archive,
-                                                self.originals, self.settings.max_download_bytes,
-                                                clean, extended, pages)
-                    return extended
-        # A crawl reads websites under robots.txt; it is never rerouted to an official API.
-        api_scope = None if capture_only or crawl else is_official_api_scope(clean)
-        pmc_id = None if capture_only or crawl else pmcid_from_fulltext_url(clean)
-        rendered = None
-        if dynamic:
-            api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
-            if crawl and crawl.conditional:
-                await crawl.fetch(fetcher, clean)
-            rendered = await self.browser.render(clean, render_options)
-            response = FetchResult(rendered.final_url, rendered.html, "text/html", 200)
-        elif fetch_override is not None:
-            # Official-source candidates (Springer OA, OSF, CORE) are fetched by their own module,
-            # which adds keys and follows only its documented redirects. Parsing is unchanged.
-            response = await fetch_override()
-        elif pmc_id:
-            response = await fetch_pmc_fulltext(self.fetcher, clean)
-        elif api_scope:
+    def _official_text(self, url: str):
+        """How the documented full-text API at this address is asked, and the reader of its answer."""
+        if pmcid_from_fulltext_url(url):
+            return partial(fetch_pmc_fulltext, self.fetcher, url), extract_pmc_efetch
+        if scope := is_official_api_scope(url):
             # Official API access follows its API policy. A redirect cannot leave
             # this endpoint and inherit that exception on an ordinary website.
-            response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
-        elif crawl:
-            response = await crawl.fetch(fetcher, clean)
-        else:
-            response = await fetcher.fetch(clean, scope_prefix=scope_prefix)
-        receipt = self._receipt(clean)
-        response = _fetch_result(response)
-        if crawl_paths:
-            crawl_paths.require(response.url)
-        reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-        navigation = []
-        if not dynamic and fetch_override is None and not api_scope and not pmc_id:
-            seen = {clean, response.url}
-            navigation_bytes = response.download_charge_bytes or response.downloaded_bytes or len(response.content)
-            # HTML refresh is navigation, not executable JavaScript. Each hop is
-            # a fresh public request with robots/DNS/redirect/scope safeguards.
-            for _ in range(3):
-                if document_suffix(response.url, response.content_type, response.content, response.headers):
-                    break
-                if response.content_type.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
-                    break
-                target = await run_parser(self._text_sem, immediate_refresh, response.content,
-                                          response.url, content_type=response.content_type)
-                if target is None:
-                    break
-                if target in seen:
-                    raise CrawlerError("HTML refresh loop; no page was saved.", code="redirect_error")
-                if scope_prefix and not url_in_scope(target, scope_prefix):
-                    raise CrawlerError("HTML refresh left the requested crawl scope.", code="redirect_out_of_scope")
-                if crawl_paths:
-                    crawl_paths.require(target)
-                navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
-                seen.add(target)
-                remaining = self.settings.max_download_bytes - navigation_bytes
-                if remaining <= 0:
-                    raise CrawlerError("HTML refresh aggregate download limit; no page was saved.", code="too_large")
-                response = await fetcher.fetch(target, scope_prefix=scope_prefix, max_bytes=remaining)
-                receipt = self._receipt(clean)
-                response = _fetch_result(response)
-                if crawl_paths:
-                    crawl_paths.require(response.url)
-                reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-                if response.url != target and response.url in seen:
-                    raise CrawlerError("HTML refresh loop; no page was saved.", code="redirect_error")
-                seen.add(response.url)
-                navigation_bytes += response.download_charge_bytes or response.downloaded_bytes or len(response.content)
-                if navigation_bytes > self.settings.max_download_bytes:
-                    raise CrawlerError("HTML refresh aggregate download limit; no page was saved.", code="too_large")
-            else:
-                if (response.content_type.split(";", 1)[0].strip().lower() in {"text/html", "application/xhtml+xml"}
-                        and not document_suffix(response.url, response.content_type, response.content, response.headers)
-                        and await run_parser(self._text_sem, immediate_refresh, response.content,
-                                             response.url, content_type=response.content_type)):
-                    raise CrawlerError("HTML refresh hop limit; no page was saved.", code="redirect_error")
-        suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
-        if allow_visual_only and suffix != ".pdf":
-            raise ValueError("allow_visual_only requires a public PDF URL.")
-        if document_only and not suffix:
-            raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
-        if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
-            raise ValueError("pages requires PDF; chapters requires EPUB.")
-        if explicit_render_options and suffix and not crawl:
-            raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
-        html_page = False
-        static_error: ValueError | None = None
-        preset_decision: RenderDecision | None = None
-        if suffix:
-            try:
-                page = await run_parser(self._document_sem, parse_document_bytes, response.content, suffix,
-                                        max_input_bytes=self.settings.max_download_bytes,
-                                        pages=pages, chapters=chapters)
-            except EmptyPDFTextError as exc:
-                if not allow_visual_only:
-                    raise
-                _, fetched_at = receipt
-                capture = {"url": clean, "final_url": response.url, "fetched_at": fetched_at.isoformat(),
-                           "page_count": exc.page_count}
-                return await run_parser(
-                    self._document_sem, visual_only_response, self.archive, self.originals,
-                    self.settings.max_download_bytes, clean, capture, pages, response=response)
-            page.setdefault("published_at", None)
-            page.setdefault("authors", [])
-        elif dynamic and rendered is not None:
-            page, rendered_bytes = await self._extract_rendered_page(rendered, options=render_options)
-            response = FetchResult(rendered.final_url, rendered_bytes, "text/html", 200)
-            html_page = True
-        else:
-            browser_ready = mode == "auto" and not scope_prefix and self._browser_available_for_mode()[0]
+            return partial(self.fetcher.fetch, url, respect_robots=False, scope_prefix=scope), extract_jats
+        return None, None
 
-            def parse_text():
-                mime = response.content_type.split(";", 1)[0].lower()
-                if is_heritage_record_url(response.url):
-                    page = parse_heritage_record(response.content, response.url)
-                elif is_docc_url(response.url):
-                    page = parse_docc(response.content, response.url)
-                    page["source_links"] = page.get("links", [])
-                    page["links"] = [row["url"] for row in page.get("links", [])]
-                    page["representation"] = "docc-json-extracted"
-                elif mime in {"text/markdown", "text/x-markdown"}:
-                    page = parse_markdown_source(response.content, response.content_type, response.url)
-                elif (mime in {"application/xml", "text/xml", "application/jats+xml"} or pmc_id
-                        or (api_scope and mime not in {"text/html", "application/xhtml+xml", "text/plain"})):
-                    if not pmc_id:
-                        feed_kind = detect_xml_feed_kind(response.content)
-                        if feed_kind is not None:
-                            raise CrawlerError(f"this XML is an {feed_kind.upper()} feed, not a JATS article.",
-                                               code="unsupported_format",
-                                               diagnostic=f"unsupported_document_format:{feed_kind}_feed")
-                    if not pmc_id and not api_scope and not is_article_xml(response.content):
-                        return parse_source_text(response.content, response.content_type, response.url), False, None, None
-                    parser = extract_pmc_efetch if pmc_id else extract_jats
-                    page = parser(response.content, response.url)
-                    if not page.get("full_text"):
-                        raise CrawlerError("This XML contains metadata or an abstract, not a full article body.",
-                            code="empty")
-                elif source_language(mime) is not None:
-                    page = parse_source_text(response.content, response.content_type, response.url)
-                elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
-                    raise CrawlerError(f"Unsupported content type: {mime}", code="unsupported_format")
-                elif mime == "text/plain":
-                    page = extract_official_plain_text(response.content, response.url)
-                    if page is None:
-                        page = {"title": response.url, "markdown": decode_file(response.content),
-                                "engine": "text", "published_at": None, "authors": [],
-                                "links": [], "warnings": []}
-                else:
-                    options = html_options(_html_page, response.content_type)
-                    try:
-                        return _html_page(response.content, response.url, **options), True, None, None
-                    except ValueError as exc:
-                        if (mode != "auto" or scope_prefix or capture_only
-                                or _is_non_retryable_static_error(exc)):
-                            raise
-                        if explicit_render_options:
-                            return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, None
-                        try:
-                            decision = decide_render(
-                                response.content, "", url=response.url, content_type=response.content_type
-                            )
-                        except Exception:
-                            raise exc from None
-                        if (decision.render and decision.strong) or (
-                                browser_ready and _worth_a_second_look(response.content, "", decision.reasons)):
-                            return {"markdown": "", "warnings": [], "engine": "html"}, True, exc, decision
-                        raise
-                return page, False, None, None
+    def _page_scrape(self, request: ScrapeRequest) -> PageScrape:
+        return PageScrape(self, request, _html_page)
 
-            page, html_page, static_error, preset_decision = await run_parser(self._text_sem, parse_text)
-        if explicit_render_options and not html_page and not crawl:
-            raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(비HTML 응답 미지원).")
-        if html_page and not dynamic:
-            page, response, receipt = await self._browser_stage(
-                page, response, clean, mode, scope_prefix, rendered, receipt,
-                render_options=render_options, static_error=static_error, preset_decision=preset_decision,
-                crawl=crawl)
-        acquisition, fetched_at = receipt
-        if crawl:
-            crawl.body, crawl.final_url, crawl.navigated = response.content, response.url, bool(navigation)
-            crawl.content_type = response.content_type
-        if not page.get("markdown", "").strip():
-            reason = ""
-            if JS_SHELL_WARNING in page.get("warnings", []):
-                reason = " " + JS_SHELL_WARNING
-            elif page.get("warnings"):
-                reason = " " + str(page["warnings"][-1])
-            raise CrawlerError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다." + reason, code="empty")
-        page.update(url=clean, final_url=response.url, cached=False,
-                    fetched_at=fetched_at.isoformat())
-        from .admissions import admissions_context
-        context = admissions_context(page, response.url)
-        if context is not None:
-            page["admissions_context"] = context
-        if navigation:
-            page["navigation"] = navigation
-        if suffix and not capture_only:
-            page["original"] = await asyncio.to_thread(
-                self.originals.save, response.content, suffix, url=clean, final_url=response.url,
-                mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
-        elif capture_images and html_page and page.get("embedded_images"):
-            from .visual_source import supports_png_capture
-
-            supported = await run_parser(self._text_sem, supports_png_capture, page, response)
-            if supported:
-                try:
-                    page["original"] = await asyncio.to_thread(
-                        self.originals.save, response.content, ".bin", url=clean, final_url=response.url,
-                        mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
-                except OSError:
-                    raise CrawlerError("Could not preserve the HTML original for image verification.",
-                        code="unsupported") from None
-                page["representation"] = "html-extracted"
-                page["devdocs"] = {
-                    "representation": page["representation"], "retrieved_at": page["fetched_at"],
-                    "response_url": response.url, "canonical_url": response.url,
-                    "raw_sha256": page["original"]["sha256"],
-                    "content_sha256": hashlib.sha256(page["markdown"].encode()).hexdigest(),
-                    "anchors": {}, "version_label": {"kind": "unknown", "value": None},
-                }
-            else:
-                page["visual_status"] = "visual_unavailable"
-        title_before_link = page.get("title")
-        page = self._with_capture_bibliography(page, record, link_status)
-        if not title_before_link and page.get("title") == fallback_title and fallback_title:
-            # Keep the machine-readable source used for later withdrawal.
-            if isinstance(page.get("title_provenance"), dict):
-                page["title_provenance"]["description"] = fallback_title_provenance
-        if not page.get("title"):
-            if fallback_title and page.get("bibliographic_link", {}).get("status") not in {"identity_conflict", "ambiguous_url"}:
-                # Only when the document has no title of its own; never overrides one.
-                _inject_bibliographic_field(page, "title", fallback_title, fallback_title_provenance)
-            else:
-                attachment = attachment_filename(response.headers)
-                page["title"] = attachment or Path(urlsplit(response.url).path).name or response.url
-                page["title_provenance"] = "content_disposition_filename_hint" if attachment else "url_filename_fallback"
-        if crawl:
-            if dynamic:
-                crawl.screenshot = rendered.screenshot
-                crawl.source_body, crawl.bytes_downloaded = response.content, rendered.bytes_received
-            if crawl.finalize:
-                await crawl.finalize(page, crawl)
-        page = acquisition.bind(annotate_reviewed_page(page))
-        return page if capture_only else self._save_capture(page, fetched_at=fetched_at.timestamp())
+    async def _scrape(self, url: str, mode: str, ttl_hours: int, scope_prefix: str | None = None,
+                      document_only: bool = False, **options) -> dict:
+        """The page dictionary of one address, saved. `options` are the other fields of `ScrapeRequest`."""
+        return await self._page_scrape(
+            ScrapeRequest(url, mode, ttl_hours, scope_prefix, document_only, **options)).page()
 
     async def batch_scrape(self, urls: list[str], *, max_chars_per_page: int = 4000,
                            save_to_archive: bool = True) -> dict:
@@ -2116,105 +1039,21 @@ class CrawlerService:
         return await batch_scrape(self, urls, max_chars_per_page=max_chars_per_page,
                                   save_to_archive=save_to_archive)
 
-    async def _browser_stage(self, page: dict, response: FetchResult, clean: str, mode: str,
-                             scope_prefix: str | None, rendered: RenderedPage | None, receipt, *,
-                             render_options: RenderOptions | None = None,
-                             static_error: ValueError | None = None,
-                             preset_decision: RenderDecision | None = None,
-                             crawl: CrawlCapture | None = None):
-        """Mark a rendered page; in auto mode use decide_render and compare content.
-
-        The browser is never used after an HTTP error, robots refusal or bot challenge: those
-        raise before this point. Crawl scopes (bulk crawling) never start a browser.
-        """
-        if rendered is not None:
-            return _finalize_rendered_page(page, rendered, options=render_options), response, receipt
-        if mode != "auto" or scope_prefix:
-            return page, response, receipt
-        static_chars = len(page.get("markdown", "").strip())
-        if render_options is not None:
-            self._require_browser_available()
-            rendered = await self.browser.render(clean, render_options)
-            if crawl:
-                crawl.screenshot = rendered.screenshot
-                crawl.bytes_downloaded += rendered.bytes_received
-            rendered_receipt = self._receipt(clean)
-            candidate, rendered_bytes = await self._extract_rendered_page(
-                rendered, options=render_options, static_chars=static_chars)
-            return candidate, FetchResult(rendered.final_url, rendered_bytes, "text/html", 200), rendered_receipt
-
-        decision = preset_decision
-        if decision is None:
-            try:
-                decision = await run_parser(
-                    self._text_sem,
-                    lambda: decide_render(
-                        response.content, page.get("markdown", ""),
-                        url=response.url, content_type=response.content_type,
-                    ),
-                )
-            except Exception:
-                page["warnings"] = list(dict.fromkeys([
-                    *page.get("warnings", []),
-                    "동적 렌더링 필요 여부 판별에 실패해 정적 추출을 유지했습니다.",
-                ]))
-                return page, response, receipt
-        available, unavailable_note = self._browser_available_for_mode()
-        second_look = available and (decision.render or _worth_a_second_look(
-            response.content, page.get("markdown", ""), decision.reasons))
-        if not decision.render and not second_look:
-            return page, response, receipt
-        if not decision.strong and not second_look:
-            reasons = ", ".join(decision.reasons[:6])
-            note = ("정적 추출에 약한 JS 렌더링 단서"
-                    + (f"({reasons})" if reasons else "")
-                    + "가 있으나 자동 재시도하지 않았습니다. 필요하면 mode=dynamic을 사용하세요.")
-            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
-            return page, response, receipt
-
-        if not available:
-            extra = [JS_SHELL_WARNING]
-            if self.settings.browser_mode == "auto" and unavailable_note:
-                extra.insert(0, unavailable_note)
-            if static_error is not None:
-                raise CrawlerError(f"{static_error} ({' '.join(extra)})",
-                                   code=error_code(static_error)) from static_error
-            page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), *extra]))
-            return page, response, receipt
-
-        note = None
-        try:
-            rendered = await self.browser.render(clean, None)
-            if crawl:
-                crawl.bytes_downloaded += rendered.bytes_received
-            rendered_receipt = self._receipt(clean)
-            candidate, rendered_bytes = await self._extract_rendered_page(
-                rendered, options=None, static_chars=static_chars, decision=decision)
-            accepted, _reason_code, reject_note = _compare_rendered_vs_static(page, candidate)
-            if accepted:
-                return candidate, FetchResult(rendered.final_url, rendered_bytes, "text/html", 200), rendered_receipt
-            note = reject_note
-        except ValueError as exc:
-            note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
-        if static_error is not None:
-            raise CrawlerError(f"{static_error} ({note})", code=error_code(static_error)) from static_error
-        page["rendering"] = "static"
-        page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
-        return page, response, receipt
-
     async def capture_for_crawl(self, url: str, *, mode: str = "auto", max_age_seconds: int = 0,
                                 render_options: RenderOptions | None = None,
-                                conditional: dict | None = None, finalize=None) -> CrawlCapture:
+                                conditional: dict | None = None, finalize=None,
+                                policy: RequestPolicy | None = None) -> CrawlCapture:
         """The full page dictionary, raw response body and status of one URL, for a site crawl.
 
-        The same pipeline, robots rules and archive as `scrape_url`. Auto mode may render; scope is
-        the caller's `network.guard_pages`. A 304 answer to `conditional` sets not_modified.
+        The same pipeline, robots rules and archive as `scrape_url`. Auto mode may render; the
+        caller's `policy` holds the scope and the pace. A 304 answer to `conditional` sets not_modified.
         """
         capture = CrawlCapture(conditional=dict(conditional or {}), finalize=finalize)
         ttl_hours = 0 if capture.conditional else min(max(max_age_seconds, 0) / 3600, 720)
         try:
-            capture.page = await self._scrape(url, mode, ttl_hours, render_options=render_options, crawl=capture)
-        except _NotModified:
+            capture.page = await self._scrape(url, mode, ttl_hours, render_options=render_options,
+                                              crawl=capture, policy=policy)
+        except NotModified:
             pass
         except Exception as exc:
             exc.crawl_capture = capture     # what was received before the failure
@@ -2240,9 +1079,11 @@ class CrawlerService:
         )
         if fields is not None:
             validate_fields(fields, pages, include_source_images)
-        page = await self._scrape(url, mode, ttl_hours, pages=pages, inspect_historical_html=True,
-                                  include_source_images=include_source_images,
-                                  render_options=render_options)
+        try:
+            page = await self._scrape(url, mode, ttl_hours, pages=pages, include_source_images=include_source_images,
+                                      render_options=render_options)
+        except CachedHTMLScopeUnavailable as exc:
+            page = _historical_html_response(exc.cached, pages=pages)
         if fields is not None:
             return await run_parser(self._text_sem, select_fields, page, fields, self.archive)
         if page.get("historical_source") == "archived_html_extraction":
@@ -2353,7 +1194,7 @@ class CrawlerService:
         A visual_only result has no extracted body. No OCR is performed.
         HWPX extracts text/tables with limited coverage; legacy HWP is unsupported.
         """
-        _range_arguments(pages, chapters)
+        check_ranges(pages, chapters)
         if type(allow_visual_only) is not bool:
             raise ValueError("allow_visual_only must be a boolean.")
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
@@ -2375,16 +1216,15 @@ class CrawlerService:
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
         if path.suffix.lower() not in DOCUMENT_SUFFIXES:
             raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
-        with path.open("rb") as stream:
-            data = stream.read(self.settings.max_download_bytes + 1)
+        data = await asyncio.to_thread(_read_file, path, self.settings.max_download_bytes + 1)
         acquisition, fetched_at = self._receipt(path.as_uri())
         if len(data) > self.settings.max_download_bytes:
             raise CrawlerError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.",
                 code="too_large")
-        cached = self.archive.get_stored(path.as_uri(), 10**12)
+        cached = await asyncio.to_thread(self.archive.get_stored, path.as_uri(), 10**12)
         if cached and (pages is not None or chapters is not None):
             if (cached.get("original") or {}).get("sha256") == hashlib.sha256(data).hexdigest():
-                extended = await self._extend_cached_document(cached, pages=pages, chapters=chapters)
+                extended = await extend_document(self, cached, pages=pages, chapters=chapters)
                 if extended is not None:
                     return _document_response(extended, pages=pages, chapters=chapters)
         page = await run_parser(self._document_sem, parse_document_bytes, data, path.suffix.lower(),
@@ -2395,8 +1235,8 @@ class CrawlerService:
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
         page["original"] = await asyncio.to_thread(
             self.originals.save, data, path.suffix.lower(), url=path.as_uri(), fetched_at=fetched_at.timestamp())
-        page = annotate_reviewed_page(page)
-        page = self._save_capture(acquisition.bind(page), fetched_at=fetched_at.timestamp())
+        page = acquisition.bind(await asyncio.to_thread(annotate_reviewed_page, page))
+        page = await run_write(self._save_capture, page, fetched_at=fetched_at.timestamp())
         return _document_response(page, pages=pages, chapters=chapters)
 
     async def search_news(self, query: str, time_range: Literal["day", "week", "month"] = "day",
@@ -2837,7 +1677,7 @@ class CrawlerService:
         next_offset continues text within the selected range via read_archive. refresh
         bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
         """
-        _range_arguments(pages)
+        check_ranges(pages)
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 0 <= ttl_hours <= 720:
@@ -3022,7 +1862,7 @@ class CrawlerService:
             extra = {}
             if pages is not None:
                 extra["pages"] = pages
-            if paper and _bibliographic_snapshot(paper):
+            if paper and bibliographic_snapshot(paper):
                 extra["bibliographic_record"] = paper
             if isinstance(title := (paper or {}).get("title"), str) and title.strip():
                 # The archive's FTS weights titles, so a titleless PDF should carry the
