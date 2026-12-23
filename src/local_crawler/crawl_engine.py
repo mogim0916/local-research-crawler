@@ -49,7 +49,8 @@ from .crawl_contract import (
     UrlPolicy,
     Validators,
 )
-from .network import CONTROL_CHARACTER, _is_public, _own_domain
+from .network import _is_public, _own_domain
+from .urls import CONTROL_CHARACTER
 
 __all__ = ["CompiledScope", "CrawlEngine"]
 

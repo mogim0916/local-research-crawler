@@ -32,3 +32,21 @@ class CrawlerError(ValueError):
             if code not in ERROR_CODES:
                 raise AssertionError(f"unknown error code: {code}")
             self.code = code
+
+
+class CrawlerNetworkError(CrawlerError):
+    """An unsafe, unavailable, disallowed, or oversized resource."""
+
+    def __init__(self, message: str, *, url: str = "", status_code: int | None = None,
+                 code: str | None = None):
+        super().__init__(message)
+        self.url = url
+        self.status_code = status_code
+        self.code = code
+        # None means an older/injected fetcher did not report body accounting.
+        self.downloaded_bytes: int | None = None
+        self.download_charge_bytes: int | None = None
+
+
+class PartialResponseError(CrawlerNetworkError):
+    """A range or an incomplete body cannot establish the full representation."""

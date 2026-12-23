@@ -13,7 +13,6 @@ import contextvars
 import ipaddress
 import math
 import os
-import posixpath
 import re
 import ssl
 import time
@@ -22,19 +21,19 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from functools import lru_cache
-from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import httpcore
 import httpx
 from protego import Protego
 
+from .errors import CrawlerNetworkError, PartialResponseError
 from .tls_chain import complete_chain, missing_issuer, verified_context
+from .urls import normalize_url, origin as _origin, url_in_scope
 
 USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
-CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 # Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
@@ -166,24 +165,6 @@ def sec_user_agent(contact_email: str) -> str:
     if not 3 <= len(email) <= 254 or not _SEC_EMAIL_RE.fullmatch(email):
         raise CrawlerNetworkError("SEC requests require a valid SEC_CONTACT_EMAIL.")
     return f"{USER_AGENT} {email}"
-
-
-class CrawlerNetworkError(ValueError):
-    """An unsafe, unavailable, disallowed, or oversized resource."""
-
-    def __init__(self, message: str, *, url: str = "", status_code: int | None = None,
-                 code: str | None = None):
-        super().__init__(message)
-        self.url = url
-        self.status_code = status_code
-        self.code = code
-        # None means an older/injected fetcher did not report body accounting.
-        self.downloaded_bytes: int | None = None
-        self.download_charge_bytes: int | None = None
-
-
-class PartialResponseError(CrawlerNetworkError):
-    """A range or an incomplete body cannot establish the full representation."""
 
 
 _NETWORK_CODES = frozenset({
@@ -457,69 +438,6 @@ class _RobotsPolicy:
     parser: Protego
     expires: float
     delay: float = 0.0
-
-
-@lru_cache(maxsize=8192)       # a crawl asks for the same links again on every page; refusals are not kept
-def normalize_url(raw_url: str) -> str:
-    """Remove known tracking keys without rewriting meaningful query values."""
-    raw_url = raw_url.strip()
-    if not raw_url or len(raw_url) > 8192 or CONTROL_CHARACTER.search(raw_url):
-        raise CrawlerNetworkError("URL is empty or contains control characters.")
-    try:
-        parsed = urlsplit(raw_url)
-        if parsed.scheme.lower() not in {"http", "https"}:
-            raise CrawlerNetworkError("Only http and https URLs are permitted.")
-        if parsed.username is not None or parsed.password is not None:
-            raise CrawlerNetworkError("Credentials in URLs are not permitted.")
-        host = parsed.hostname
-        if not host or "\\" in parsed.netloc or "%" in host:
-            raise CrawlerNetworkError("URL must contain a valid hostname.")
-        # HTTPX looks up the default port before it lowercases the scheme.
-        # urlsplit already lowercased it, so pass that spelling with the original URL suffix.
-        checked = httpx.URL(parsed.scheme + raw_url[len(parsed.scheme):])
-        port = checked.port
-        if port is not None and not 1 <= port <= 65535:
-            raise CrawlerNetworkError("URL port is out of range.")
-        parts = urlsplit(str(checked))
-        query_parts = []
-        for item in parts.query.split("&"):
-            key = unquote(item.split("=", 1)[0]).lower()
-            if key.startswith("utm_") or key in {"fbclid", "gclid"}:
-                continue
-            query_parts.append(item)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", "&".join(query_parts), ""))
-    except (ValueError, httpx.InvalidURL) as exc:
-        if isinstance(exc, CrawlerNetworkError):
-            raise
-        raise CrawlerNetworkError("Invalid URL.") from exc
-
-
-def _origin(url: str) -> tuple[str, str, int]:
-    parsed = httpx.URL(url)
-    return parsed.scheme, parsed.host, parsed.port or (443 if parsed.scheme == "https" else 80)
-
-
-def url_in_scope(url: str, prefix: str) -> bool:
-    """A scope includes its path and descendants on exactly the same origin."""
-    try:
-        candidate = normalize_url(url)
-        root = normalize_url(prefix)
-        if _origin(candidate) != _origin(root):
-            return False
-        def scope_path(value: str) -> str:
-            path = urlsplit(value).path
-            for _ in range(5):
-                decoded = unquote(path)
-                if decoded == path:
-                    return posixpath.normpath(path.replace("\\", "/"))
-                path = decoded
-            raise CrawlerNetworkError("Path is excessively encoded.")
-
-        root_path = scope_path(root).rstrip("/")
-        path = scope_path(candidate)
-        return not root_path or path == root_path or path.startswith(root_path + "/")
-    except CrawlerNetworkError:
-        return False
 
 
 def _is_public(address: str) -> bool:
