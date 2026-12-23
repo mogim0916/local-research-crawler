@@ -1623,8 +1623,8 @@ class CrawlEngine:
         def enough(url: str) -> bool:
             if scope.reason(url) is None:
                 try:
-                    if policy.trap(url, 0) is None:
-                        keys.add(policy.key(url))
+                    if (key := policy.key(url)) not in keys and policy.trap(url, 0) is None:
+                        keys.add(key)
                 except Exception:
                     pass                             # discover() counts it as omitted
             return len(keys) > cap
