@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import os
 import re
 import sqlite3
 import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock, get_ident
 from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
@@ -57,6 +59,7 @@ _KOREAN_INFIX_EXPANSION_LIMIT = 256
 _KOREAN_INFIX_SECONDS = 0.35
 _KOREAN_INFIX_VM_STEPS = 2_000_000
 _KOREAN_INFIX_PROGRESS_INTERVAL = 1_000
+_IDLE_CONNECTIONS = 8
 
 
 def _allows_prefix(term: str) -> bool:
@@ -212,20 +215,28 @@ def _retain_document_history(previous: dict, current: dict, fetched_at: float) -
 
 
 class _ImportFtsRows:
-    """Keep actual FTS rowids from a snapshot acquired under the writer lock."""
+    """Keep actual FTS rowids from a snapshot acquired under the writer lock.
+
+    The FTS table has no index on the address: finding one row reads them all.
+    """
 
     def __init__(self):
-        self.version = None
+        self.forget()
+
+    def forget(self):
+        self.snapshot = None
         self.rows = {}
 
     def for_url(self, connection, url):
-        version = connection.execute("PRAGMA data_version").fetchone()[0]
-        if self.version != version:
+        # Only commits of other connections change the version, so a snapshot
+        # belongs to one connection whose own writes are entered into the map.
+        snapshot = connection, connection.execute("PRAGMA data_version").fetchone()[0]
+        if self.snapshot != snapshot:
             rows = {}
             for stored_url, rowid in connection.execute("SELECT url, rowid FROM archive_fts"):
                 rows.setdefault(stored_url, []).append(rowid)
             self.rows = rows
-            self.version = version
+            self.snapshot = snapshot
         return self.rows.get(url, ())
 
 
@@ -246,15 +257,26 @@ def _newer_capture(prior, stamp, earlier_on_tie):
 class Archive:
     """Persist extracted pages and keep their FTS index in the same transaction.
 
-    Connections are short-lived, so an Archive instance may be used by different
-    worker threads. The database should remain on one local filesystem; clients
-    on other machines should call the server rather than synchronize this file.
+    An instance may be used by any number of threads: each call has a connection
+    to itself, and a few stay open for the next calls. An open connection keeps
+    Windows from moving or deleting the file, so release them with close().
+    The database should remain on one local filesystem; clients on other
+    machines should call the server rather than synchronize this file.
     """
 
     def __init__(self, path: Path, *, fresh_stage: bool = False):
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fresh_stage = fresh_stage
+        self._writer = Lock()
+        self._pool = Lock()
+        self._writing = None  # the thread that has the writer lock
+        self._fts = _ImportFtsRows()
+        # The writing connection is lent to nobody else: its map must see every commit.
+        self._idle: dict[bool, list[sqlite3.Connection]] = {True: [], False: []}
+        self._file_state = None  # the file that the idle connections were opened on
+        # A stage is handed over as a file: nothing may hold it between calls.
+        self._keep = 0 if fresh_stage else _IDLE_CONNECTIONS
         if fresh_stage:
             # Reserve a new artifact without opening or changing any existing DB.
             with self.path.open("xb"):
@@ -286,21 +308,98 @@ class Archive:
                 """
             )
 
+    def close(self) -> None:
+        """Release the file. A running call closes its own connection when it ends.
+
+        A later call still works, but it leaves nothing open.
+        """
+        with self._pool:
+            self._keep = 0
+            idle = self._take_idle()
+        for connection in idle:
+            connection.close()
+
+    def _take_idle(self) -> list[sqlite3.Connection]:
+        taken = [connection for kept in self._idle.values() for connection in kept]
+        for kept in self._idle.values():
+            kept.clear()
+        return taken
+
+    def _stat(self) -> tuple | None:
+        # SQLite cannot see that the file under an open connection was replaced
+        # or overwritten by something else.
+        try:
+            stat = os.stat(self.path)
+        except OSError:
+            return None
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Lend one connection to one call, as a transaction if the call begins one."""
         write = current_write.get()
-        # Only interactive captures have a short busy wait. Imports and other
-        # callers keep their existing policy and never share this connection.
+        # Only interactive captures have a short busy wait for another process.
         timeout = min(0.25, write.remaining()) if write else 15.0
-        connection = sqlite3.connect(self.path, timeout=timeout)
-        connection.row_factory = sqlite3.Row
+        writing = self._writing == get_ident()
+        kept, state, stale = self._idle[writing], self._stat(), []
+        with self._pool:
+            if state != self._file_state:
+                stale, self._file_state = self._take_idle(), state
+            connection = kept.pop() if kept else None
+        for old in stale:
+            old.close()
+        connection = connection or sqlite3.connect(self.path, check_same_thread=False)
         try:
+            connection.row_factory, connection.text_factory = sqlite3.Row, str
+            connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
             with connection:
                 yield connection
                 if write and connection.in_transaction:
                     write.publish()  # raising here rolls back both page and FTS
+            # After any error the connection is closed instead: it may be damaged
+            # or have an unfinished cursor that pins an old snapshot.
+            with self._pool:
+                if writing:  # a commit may have moved the log into the file
+                    self._file_state = state = self._stat()
+                if state == self._file_state and len(kept) < self._keep:
+                    kept.append(connection)
+                    connection = None
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """One writing transaction at a time.
+
+        SQLite only polls for its writer lock, so among many threads one could
+        lose every try. They queue here, an interactive capture for as long as
+        it may take at all, and SQLite decides between processes only.
+        """
+        write = current_write.get()
+        if not self._writer.acquire(timeout=write.remaining() if write else 15.0):
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode, error.sqlite_errorname = sqlite3.SQLITE_BUSY, "SQLITE_BUSY"
+            raise error
+        try:
+            self._writing = get_ident()
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                yield connection
+        except BaseException:
+            self._fts.forget()  # it may hold rows that were rolled back
+            raise
+        finally:
+            self._writing = None
+            self._writer.release()
+
+    def _store(self, connection, values, preserve_newer, expected_previous_payload_sha256=None, **options) -> bool:
+        """Save inside _write(), which forgets the map if the commit fails."""
+        accepted, rowid = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256,
+                                            fts=self._fts, **options)
+        if rowid is not None:
+            self._fts.rows[values[0]] = [rowid]
+        return accepted
 
     def get(self, url: str, ttl_seconds: float) -> dict | None:
         """Return a fresh page; zero TTL explicitly bypasses the cache."""
@@ -347,8 +446,7 @@ class Archive:
         """Record a raw acquisition without creating or changing an extracted page."""
         stamp = _archive_fetched_at(fetched_at)
         payload = json.dumps(capture, ensure_ascii=False, allow_nan=False)
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._write() as connection:
             url = capture["url"]
             if connection.execute("SELECT 1 FROM archive_pages WHERE url=?", (url,)).fetchone():
                 raise ValueError("An archived extraction already exists for this URL.")
@@ -386,9 +484,8 @@ class Archive:
         the existing capture.
         """
         values = _archive_save_values(page, fetched_at, preserve_newer, expected_previous_payload_sha256)
-        with self._connect() as connection:
-            accepted, _ = self._save_values(connection, values, preserve_newer, expected_previous_payload_sha256)
-        return accepted
+        with self._write() as connection:
+            return self._store(connection, values, preserve_newer, expected_previous_payload_sha256)
 
     def save_capture(self, page: dict, *, fetched_at: float, require_current: bool = False,
                      earlier_on_tie: bool = False) -> dict:
@@ -400,9 +497,8 @@ class Archive:
         to avoid attributing a newer row to an older response.
         """
         values = _archive_save_values(page, fetched_at, True, None)
-        with self._connect() as connection:
-            accepted, _ = self._save_values(connection, values, True, None, revalidate_legacy=True,
-                                            earlier_on_tie=earlier_on_tie)
+        with self._write() as connection:
+            accepted = self._store(connection, values, True, revalidate_legacy=True, earlier_on_tie=earlier_on_tie)
             if not accepted and require_current:
                 raise NewerCapturePreserved()
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?",
@@ -449,8 +545,7 @@ class Archive:
             return blocks
 
         incoming = blocks_from(page)
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._write() as connection:
             prior = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
                                        (page.get("url"),)).fetchone()
             previous = json.loads(prior["payload"]) if prior else None
@@ -602,7 +697,7 @@ class Archive:
                 if fetched_at is None and "fetched_at" in previous:
                     merged["fetched_at"] = previous["fetched_at"]
             values = _archive_save_values(merged, timestamp, True, None)
-            self._save_values(connection, values, True, None, revalidate_legacy=True)
+            self._store(connection, values, True, revalidate_legacy=True)
             saved = connection.execute("SELECT payload FROM archive_pages WHERE url = ?", (page["url"],)).fetchone()
         # Commit any additive units first. The older acquisition still cannot
         # claim the current title, timestamp, redirect or archive hints.
@@ -633,8 +728,7 @@ class Archive:
                 except BaseException:
                     # A commit may already be durable even though Python did
                     # not publish its rowid. Own commits do not change data_version.
-                    fts.version = None
-                    fts.rows.clear()
+                    fts.forget()
                     raise
 
             yield save
@@ -667,12 +761,10 @@ class Archive:
                 current["cache_revalidation"] = history
             if current is not decoded_current or history:
                 values = values[:5] + (json.dumps(current, ensure_ascii=False, allow_nan=False), values[6])
-        rowids = None
+        rowids = None if fts is None else fts.for_url(connection, url)
         if preserve_newer:
             # Keep the equality decision and any repair under the same
             # writer lock as the freshness and compare-and-swap checks.
-            if fts is not None:
-                rowids = fts.for_url(connection, url)
             if prior is not None and tuple(prior) == values:
                 if rowids is None:
                     entries = connection.execute(
@@ -715,13 +807,13 @@ class Archive:
                 "DELETE FROM archive_fts WHERE rowid = ? AND url = ?", ((rowid, url) for rowid in rowids),
             )
             if deleted.rowcount != len(rowids):
-                raise RuntimeError("The import FTS map no longer matches the archive.")
+                raise RuntimeError("The FTS map no longer matches the archive.")
         inserted = connection.execute(_INSERT_FTS, values[:3])
         if fts is None:
             return True, None
         rowid = inserted.lastrowid
         if connection.execute("SELECT 1 FROM archive_fts WHERE rowid = ? AND url = ?", (rowid, url)).fetchone() is None:
-            raise RuntimeError("The import could not verify its new FTS row.")
+            raise RuntimeError("The archive could not verify its new FTS row.")
         return True, rowid
 
     def populate_empty(self, pages: Iterable[tuple[dict, float]]) -> int:
@@ -732,8 +824,7 @@ class Archive:
         A fresh stage retains DELETE journaling when this transaction finishes.
         """
         count = 0
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._write() as connection:
             if self._fresh_stage and connection.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 raise RuntimeError("Fresh stage journal mode changed before materialization.")
             if (connection.execute("SELECT 1 FROM archive_pages LIMIT 1").fetchone() is not None
