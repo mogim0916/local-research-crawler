@@ -180,7 +180,7 @@ async def run(root, rounds):
                 async with asyncio.timeout(30):
                     await exercise(service, wire, i)
     assert wire.requests["/wait"] == rounds and wire.requests["/article"] == 3 * rounds
-    assert wire._closed and wire._owned_idle.is_set()
+    assert wire._closed and wire._connections.quiet
     assert not asyncio.all_tasks() - {asyncio.current_task()}
     # The destination is shared, but each original belongs to its requested alias.
     expected = {

@@ -119,12 +119,6 @@ def b():
     assert {function for function, _ in _message_reads(ast.parse(source))} == {"a", "b"}
 
 
-def _caused_by_timeout():
-    error = CrawlerNetworkError("x")
-    error.__cause__ = TimeoutError()
-    return error
-
-
 @pytest.mark.parametrize(("exc", "code"), [
     (TimeoutError(), "timeout"),
     (httpx.ReadTimeout("robots"), "timeout"),
@@ -136,7 +130,6 @@ def _caused_by_timeout():
     (OSError("encrypted"), "network_error"),
     (CrawlerNetworkError("size limit, robots"), "network_error"),
     (CrawlerNetworkError("timed out", status_code=503), "http_error"),
-    (_caused_by_timeout(), "timeout"),
     (CrawlerNetworkError("x", code="not_a_public_code"), "network_error"),
     (CrawlerNetworkError("HTTP error", code="dns_error"), "dns_error"),
     (PartialResponseError("x"), "partial_response"),

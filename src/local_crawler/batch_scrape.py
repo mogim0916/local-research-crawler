@@ -99,11 +99,8 @@ def _failure(exc, row, budget, calls_before):
     # Never expose exception messages, paths, rejected URLs or HTTP headers.
     code = error_code(exc)
     stop = budget.stop_reason()
-    # until network.py sets every code: its own budget refusals carry none
-    refused_by_budget = isinstance(exc, CrawlerNetworkError) and exc.code is None and exc.status_code is None
     if stop and (code in {"budget_exhausted", "too_large", "download_byte_limit"}
-                 or code == "timeout" and stop == "total_timeout"
-                 or refused_by_budget and stop in {"http_request_limit", "http_body_byte_limit"}):
+                 or code == "timeout" and stop == "total_timeout"):
         code = stop
         budget.limits.append(stop)
     status = getattr(exc, "status_code", None)

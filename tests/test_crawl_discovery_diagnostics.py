@@ -45,7 +45,7 @@ async def test_crawl_sitemap_index_already_seeds_child_pages(crawler):
 async def test_crawl_reports_failed_child_discovery(crawler, error, status):
     instance, fetcher = crawler
     root, children = seed_index(fetcher)
-    fetcher.responses[children[0]] = CrawlerNetworkError(error, url=children[0])
+    fetcher.responses[children[0]] = CrawlerNetworkError(error, url=children[0], code=status)
     result = await instance.crawl_docs(root, max_depth=1)
     assert result["saved"] == 1
     assert any(status in warning for warning in result["warnings"])

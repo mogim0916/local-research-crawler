@@ -13,8 +13,7 @@ from httpcore._backends.base import AsyncNetworkBackend, AsyncNetworkStream
 
 from local_crawler import network
 from local_crawler.crawl_manager import SiteMaps
-from local_crawler.devdocs import _error
-from local_crawler.errors import ERROR_CODES
+from local_crawler.errors import ERROR_CODES, error_code
 from local_crawler.network import CrawlerNetworkError, HTTPBudget, SafeFetcher, crawl_pace, guard_pages
 from local_crawler.request_policy import RequestPolicy
 from local_crawler.site_map_reader import read_sitemaps
@@ -155,7 +154,7 @@ async def test_budget_counts_parallel_requests_robots_and_redirects():
         budget.max_requests = 8
         with pytest.raises(CrawlerNetworkError, match="http_request_limit") as error:
             await fetcher.fetch("https://a.example/more", policy=policy)
-    assert error.value.code == _error(error.value) == "budget_exhausted"
+    assert error.value.code == error_code(error.value) == "budget_exhausted"
 
 
 async def test_policy_checks_run_on_every_hop_and_combine_with_the_adapters():
@@ -360,22 +359,22 @@ def test_every_network_error_names_its_code():
                     assert given["code"].value in ERROR_CODES
 
 
-@pytest.mark.parametrize("call", [
-    lambda fetcher: fetcher.fetch("ftp://a.example/"),
-    lambda fetcher: fetcher.fetch("https://a.example/", max_bytes=0),
-    lambda fetcher: fetcher.fetch_api("https://a.example/works"),
-    lambda fetcher: fetcher.fetch_api("https://api.openalex.org/works/%5c"),
-    lambda fetcher: fetcher.fetch_api_keyed("https://a.example/", header_name="x-api-key", header_value="k",
-                                            scope_prefix="https://a.example/"),
-    lambda fetcher: fetcher.fetch_sec_api("https://a.example/", contact_email="a@b.example"),
-    lambda fetcher: fetcher.fetch("https://www.sec.gov/x", respect_robots=False),
+@pytest.mark.parametrize("call, code", [
+    (lambda fetcher: fetcher.fetch("ftp://a.example/"), "invalid_public_url"),
+    (lambda fetcher: fetcher.fetch("https://user:pass@a.example/"), "invalid_public_url"),
+    (lambda fetcher: fetcher.fetch("https://a.example/", max_bytes=0), "too_large"),
+    (lambda fetcher: fetcher.fetch_api("https://a.example/works"), "network_error"),
+    (lambda fetcher: fetcher.fetch_api("https://api.openalex.org/works/%5c"), "network_error"),
+    (lambda fetcher: fetcher.fetch_api_keyed("https://a.example/", header_name="x-api-key", header_value="k",
+                                             scope_prefix="https://a.example/"), "redirect_out_of_scope"),
+    (lambda fetcher: fetcher.fetch_sec_api("https://a.example/", contact_email="a@b.example"), "network_error"),
+    (lambda fetcher: fetcher.fetch("https://www.sec.gov/x", respect_robots=False), "network_error"),
 ])
-async def test_codes_are_the_ones_derived_from_the_messages(call):
+async def test_a_refused_request_names_its_reason(call, code):
     async with Site().fetcher() as fetcher:
         with pytest.raises(CrawlerNetworkError) as error:
             await call(fetcher)
-    code, error.value.code = error.value.code, None
-    assert code == _error(error.value)
+    assert error_code(error.value) == error.value.code == code
 
 
 # --- sitemaps ---

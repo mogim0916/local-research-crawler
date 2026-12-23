@@ -59,23 +59,20 @@ class CrawlerNetworkError(CrawlerError):
     """An unsafe, unavailable, disallowed, or oversized resource."""
 
     def __init__(self, message: str, *, url: str = "", status_code: int | None = None,
-                 code: str | None = None):
+                 code: str | None = None, retry_after: float | str | None = None):
         super().__init__(message)
         self.url = url
         self.status_code = status_code
         self.code = code
+        self.retry_after = retry_after      # seconds, or the server's Retry-After header as it was sent
         # None means an older/injected fetcher did not report body accounting.
         self.downloaded_bytes: int | None = None
         self.download_charge_bytes: int | None = None
 
     @property
     def error_code(self) -> str:
-        if self.code in ERROR_CODES:
-            return self.code
-        # until network.py sets every code
-        if isinstance(self.__cause__, TimeoutError):
-            return "timeout"
-        return "http_error" if self.status_code else "network_error"
+        # The fetcher sets a code on everything it raises; an injected one may know only the status.
+        return self.code if self.code in ERROR_CODES else "http_error" if self.status_code else "network_error"
 
 
 class PartialResponseError(CrawlerNetworkError):

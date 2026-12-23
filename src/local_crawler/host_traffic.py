@@ -141,6 +141,11 @@ class Connections:
         self._quiet = asyncio.Event()
         self._quiet.set()
 
+    @property
+    def quiet(self) -> bool:
+        """No request is in flight and no connection is kept."""
+        return self._quiet.is_set() and not self._idle
+
     @asynccontextmanager
     async def _working(self) -> AsyncIterator[None]:
         self._busy += 1

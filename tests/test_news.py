@@ -169,7 +169,7 @@ async def test_body_enrichment_is_bounded_and_partial_errors_reported(monkeypatc
     assert enriched["body_truncated"] is True
     assert enriched["cached"] is True
     assert enriched["source_engine"] == "ddgs"
-    assert enriched["extraction_engine"] == "markdownify:generic"
+    assert enriched["extraction_engine"] == "trafilatura"
     assert all(c == {"mode": "static", "ttl_hours": 1} for c in calls)
 
 

@@ -176,6 +176,7 @@ _NETWORK_CODES = frozenset({
     "dns_error", "non_public_destination", "redirect_error", "redirect_out_of_scope",
     "robots_pacing_limit", "robots_disallowed", "robots_unavailable", "decode_error",
     "timeout", "tls_error", "network_error", "http_error", "partial_response", "too_large", "download_byte_limit",
+    "invalid_public_url",
 })
 
 
@@ -571,7 +572,7 @@ class SafeFetcher:
                     f"robots.txt for {host} asks for a {wait:.0f}s wait before this "
                     f"request, longer than the {self.timeout:g}s request limit. "
                     "Retry after that delay; the request was not sent.",
-                    url=url, code="robots_pacing_limit",
+                    url=url, code="robots_pacing_limit", retry_after=wait,
                 )
             return
         if wait > call.pacing_left:
@@ -581,7 +582,7 @@ class SafeFetcher:
                 f"request, beyond the {max(call.pacing_left, 0.0):.0f}s left of this "
                 f"request's {self.max_pacing_wait:g}s pacing allowance. "
                 "Retry after that delay; the request was not sent.",
-                url=url, code="robots_pacing_limit",
+                url=url, code="robots_pacing_limit", retry_after=wait,
             )
         call.pacing_left -= wait
         call.deadline.reschedule(call.deadline.when() + wait)
@@ -665,6 +666,9 @@ class SafeFetcher:
                 )
                 retried = False
                 while True:
+                    # Again after the wait: another request of the same budget may have used it up meanwhile.
+                    if budget is not None and (reason := budget.stop_reason()):
+                        raise CrawlerNetworkError(reason, url=url, code="budget_exhausted")
                     response = None
                     try:
                         async with self._hop_transport(request) as transport:
@@ -741,8 +745,7 @@ class SafeFetcher:
                                 await response.aclose()
                     except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
                         # The server closed a kept connection before it answered: once more, on a new one.
-                        if (retried or response is not None or not request.extensions.get("reused_connection")
-                                or budget is not None and budget.stop_reason()):
+                        if retried or response is not None or not request.extensions.get("reused_connection"):
                             raise
                         retried = True
         except httpx.HTTPError as exc:
@@ -862,13 +865,11 @@ class SafeFetcher:
                     elif 200 <= result.status_code < 300:
                         parser = Protego.parse(result.content.decode("utf-8", errors="replace"))
                     else:
-                        failure = CrawlerNetworkError(
+                        raise CrawlerNetworkError(
                             f"robots.txt unavailable (HTTP {result.status_code}); request stopped.",
-                            url=url,
-                            status_code=result.status_code, code="robots_unavailable",
+                            url=url, status_code=result.status_code, code="robots_unavailable",
+                            retry_after=result.headers.get("retry-after"),
                         )
-                        failure.retry_after = result.headers.get("retry-after")
-                        raise failure
                     crawl_delay = parser.crawl_delay(ROBOT_AGENT) or 0
                     rate = parser.request_rate(ROBOT_AGENT)
                     delay = max(float(crawl_delay), rate.seconds / rate.requests if rate and rate.requests else 0.0)
@@ -968,13 +969,11 @@ class SafeFetcher:
                 )
                 # 304 is an answer only to a question this call asked.
                 if not (200 <= result.status_code < 300 or (result.status_code == 304 and conditional)):
-                    failure = CrawlerNetworkError(
+                    raise CrawlerNetworkError(
                         f"HTTP {result.status_code} while fetching resource.",
-                        url=result.url,
-                        status_code=result.status_code, code="http_error",
+                        url=result.url, status_code=result.status_code, code="http_error",
+                        retry_after=result.headers.get("retry-after"),
                     )
-                    failure.retry_after = result.headers.get("retry-after")
-                    raise failure
                 return FetchResult(result.url, result.content, result.content_type, result.status_code,
                                    result.headers, downloaded.received, downloaded.charged)
         except CrawlerNetworkError as exc:

@@ -87,21 +87,17 @@ def _transient_status(status: int | None) -> bool:
     return status is not None and (status in {408, 425, 429} or 500 <= status <= 599)
 
 
-def _pacing_wait(exc: CrawlerNetworkError) -> float | None:
-    # until network.py sets retry_after on a pacing refusal, its message is the only place that says the wait
-    wait = re.search(r"asks for a (\d{1,9})s wait", str(exc))
-    return parse_retry_after(wait.group(1)) if wait else None
-
-
 def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
     code, status = exc.code, exc.status_code
-    after = parse_retry_after(getattr(exc, "retry_after", None))
+    after = parse_retry_after(exc.retry_after)
     if code == "dns_error":
         # "Try again" from the resolver may pass; a name that does not exist will not.
         cause = exc.__cause__
         return _problem("dns", retryable=isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN)
     if code == "non_public_destination":
         return _problem("not_public")
+    if code == "invalid_public_url":
+        return _problem("unsupported", detail="올바른 http(s) 주소가 아닙니다.")
     if code == "redirect_out_of_scope":
         return _problem("out_of_scope")
     if code == "robots_disallowed":
@@ -111,8 +107,6 @@ def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
         return _problem("robots_denied", status=status, retryable=_transient_status(status), retry_after=after,
                         detail="robots.txt를 확인할 수 없었습니다.")
     if code == "robots_pacing_limit":
-        if after is None:
-            after = _pacing_wait(exc)
         return _problem("timeout", retryable=True, retry_after=after,
                         detail="robots.txt의 요청 간격이 깁니다.")
     if code == "timeout":

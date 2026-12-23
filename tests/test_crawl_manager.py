@@ -240,8 +240,8 @@ async def test_crawl_pace_overlaps_requests_but_keeps_crawl_delay():
     fetcher = SafeFetcher(interval=0.3, resolver=resolver, transport=httpx.MockTransport(handler))
     async with fetcher:
         assert await read_three("plain.example") >= 0.29 and peak == 1
-        with crawl_pace(0.02):
-            assert 0.019 <= await read_three("plain.example") < 0.14 and peak > 1
+        with crawl_pace(0.05):       # the Windows clock counts in steps of about 16 ms
+            assert 0.03 <= await read_three("plain.example") < 0.14 and peak > 1
             assert await read_three("slow.example") >= 0.19
         peak = 0
         assert await read_three("plain.example") >= 0.29 and peak == 1

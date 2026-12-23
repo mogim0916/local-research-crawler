@@ -38,7 +38,7 @@ def normalize_url(raw_url: str) -> str:
     """The one spelling of a public http(s) URL: no fragment, no tracking keys, no credentials, encoded as sent."""
     raw_url = raw_url.strip()
     if not raw_url or len(raw_url) > 8192 or CONTROL_CHARACTER.search(raw_url):
-        raise CrawlerNetworkError("URL is empty or contains control characters.", code="network_error")
+        raise CrawlerNetworkError("URL is empty or contains control characters.", code="invalid_public_url")
     plain = _PLAIN_URL.fullmatch(raw_url)
     if plain:
         scheme, host, path, query = plain.groups(default="")
@@ -54,24 +54,24 @@ def _parse_and_normalize(raw_url: str) -> str:
     try:
         parsed = urlsplit(raw_url)
         if parsed.scheme.lower() not in {"http", "https"}:
-            raise CrawlerNetworkError("Only http and https URLs are permitted.", code="network_error")
+            raise CrawlerNetworkError("Only http and https URLs are permitted.", code="invalid_public_url")
         if parsed.username is not None or parsed.password is not None:
-            raise CrawlerNetworkError("Credentials in URLs are not permitted.", code="network_error")
+            raise CrawlerNetworkError("Credentials in URLs are not permitted.", code="invalid_public_url")
         host = parsed.hostname
         if not host or "\\" in parsed.netloc or "%" in host:
-            raise CrawlerNetworkError("URL must contain a valid hostname.", code="network_error")
+            raise CrawlerNetworkError("URL must contain a valid hostname.", code="invalid_public_url")
         # HTTPX looks up the default port before it lowercases the scheme.
         # urlsplit already lowercased it, so pass that spelling with the original URL suffix.
         checked = httpx.URL(parsed.scheme + raw_url[len(parsed.scheme):])
         port = checked.port
         if port is not None and not 1 <= port <= 65535:
-            raise CrawlerNetworkError("URL port is out of range.", code="network_error")
+            raise CrawlerNetworkError("URL port is out of range.", code="invalid_public_url")
         parts = urlsplit(str(checked))
         return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", _without_tracking(parts.query), ""))
     except (ValueError, httpx.InvalidURL) as exc:
         if isinstance(exc, CrawlerNetworkError):
             raise
-        raise CrawlerNetworkError("Invalid URL.", code="network_error") from exc
+        raise CrawlerNetworkError("Invalid URL.", code="invalid_public_url") from exc
 
 
 def absolute_url(raw: str | None, base: str, *, keep_fragment: bool = False) -> str | None:
@@ -107,7 +107,7 @@ def url_in_scope(url: str, prefix: str) -> bool:
                 if decoded == path:
                     return posixpath.normpath(path.replace("\\", "/"))
                 path = decoded
-            raise CrawlerNetworkError("Path is excessively encoded.", code="network_error")
+            raise CrawlerNetworkError("Path is excessively encoded.", code="invalid_public_url")
 
         root_path = scope_path(root).rstrip("/")
         path = scope_path(candidate)
