@@ -7,8 +7,8 @@ from lxml import etree, html
 _MARKUP_START = re.compile(r"\s*<(?:!doctype\s+html|html|head|body)\b", re.I)
 
 
-def parse_decoded_html(decoded: str) -> html.HtmlElement | None:
-    """Return a bounded HTML tree or None for empty/invalid decoded input.
+def parse_decoded_html(decoded: str, *, comments: bool = False) -> html.HtmlElement | None:
+    """Return a bounded HTML tree or None for empty/invalid decoded input. Whole pages go through `parse_page`.
 
     The explicit UTF-8 parser consumes UTF-8 bytes rather than a Unicode string.
     An XML encoding declaration therefore cannot trigger lxml's Unicode-input
@@ -23,7 +23,7 @@ def parse_decoded_html(decoded: str) -> html.HtmlElement | None:
         decoded = decoded.replace("\x00", "")
     try:
         parser = html.HTMLParser(encoding="utf-8", no_network=True, recover=True,
-                                 remove_comments=True, huge_tree=False)
+                                 remove_comments=not comments, huge_tree=False)
         return html.document_fromstring(decoded.encode("utf-8"), parser=parser)
     except (etree.LxmlError, ValueError, TypeError):
         return None

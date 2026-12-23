@@ -41,6 +41,8 @@ def _generic_region(root):
         articles = [article for article in articles if not _side_article(article)]
     main, body = _first(root.xpath("//main")), _first(root.xpath("//body"))
     body = body if body is not None else root
+    if main is not None and main.getparent() is not None and 2 * _prose_beside(main) >= _prose_size(main):
+        main = main.getparent()     # only one section among equals carries the tag
     first = articles[0] if articles else main if main is not None else body
     if first is body:
         return first
@@ -68,6 +70,12 @@ def _generic_region(root):
     if len(siblings) >= 5 and max(sizes) < 4 * size:
         return whole
     return whole if _prose_size(whole) >= max(1000, 3 * size) else first
+
+
+def _prose_beside(region) -> int:
+    """Characters in the sections next to a region, without the frame of the page."""
+    return sum(_prose_size(node) for node in region.getparent()
+               if node is not region and node.tag in {"section", "article", "div"} and not _side_article(node))
 
 
 def _side_article(node) -> bool:

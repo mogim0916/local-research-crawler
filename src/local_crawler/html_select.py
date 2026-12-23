@@ -81,7 +81,8 @@ class _Run:
     after: object | None
     size: int = 0             # visible characters
     linked: int = 0           # of which inside links
-    chrome: bool = False
+    chrome: bool = False      # in a menu or a side box
+    menu: bool = False        # in what the site itself marks as its menu, header or footer
     keep: bool = False
 
 
@@ -203,8 +204,8 @@ def _site_chrome(content) -> set:
                 and minor and not any(_prose_size(p) >= 80 for p in node.findall(".//p"))
                 and (len(node.findall(".//a")) >= 4 or (size < 120 and linked >= 4 * max(1, size))))
             or (menu_role and size < 1500 and minor)
-            or (identity & _MENU_TOKENS and size < 120 and (total <= 0 or size < 0.25 * total)
-                and (linked > size or node.find(".//a") is not None))
+            or (identity & _MENU_TOKENS and size < 120
+                and (linked > 4 * size or (minor and (linked > size or node.find(".//a") is not None))))
         ):
             found.add(node)
     return found
@@ -234,8 +235,28 @@ def _mark_chrome(content, runs, totals) -> None:
             known[node] = node in chrome or bool(named) and totals.get(node, 0) < half or inside(node.getparent())
         return known[node]
 
+    menus = {}
+
+    def menu(node):
+        if node is None or node is content:
+            return False
+        if node not in menus:
+            menus[node] = node in chrome or menu(node.getparent())
+        return menus[node]
+
     for run in runs:
-        run.chrome = inside(run.node)
+        run.chrome, run.menu = inside(run.node), menu(run.node)
+
+
+def _link_lists(content, runs) -> set:
+    """Lists of nothing but links. They say little on a page that is not a listing itself."""
+    members = defaultdict(list)
+    for run in runs:
+        for node in _ancestry(run.node, content):
+            if node.tag in {"ul", "ol"}:
+                members[node].append(run)
+    return {node for node, inside in members.items()
+            if len(inside) >= 4 and all(10 * run.linked >= 9 * run.size for run in inside)}
 
 
 def _ancestry(node, content):
@@ -429,13 +450,16 @@ def select_text(content, url: str, *, root, title: str, whole_page: bool = False
             if not listing and enough(wider):
                 votes = wider
             else:
-                everything = {index for index, run in enumerate(runs) if not run.chrome}
+                lists = set() if listing else _link_lists(content, runs)
+                everything = {index for index, run in enumerate(runs)
+                              if not run.chrome and lists.isdisjoint(_ancestry(run.node, content))}
                 if sum(runs[index].size for index in everything) >= 1.2 * size:
                     votes = everything
             wide = True
     for index in votes:
         # A voted line of links in a menu or side box is still a menu, unless the page is a list of links itself.
-        runs[index].keep = listing or not (runs[index].chrome and 5 * runs[index].linked > 4 * runs[index].size)
+        run = runs[index]
+        run.keep = 5 * run.linked <= 4 * run.size or not (run.menu or run.chrome and not listing)
     _complete(content, runs)
     _settle_headings(content, runs)
     _prune(content, runs, blocks)

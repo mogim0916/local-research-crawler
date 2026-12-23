@@ -45,7 +45,7 @@ from .html_sites import (
     _select_generated_description, _select_github_blob, _sep_article_regions, _source_answer_markers,
     _uvu_handout_figures, html_source_contract,
 )
-from .html_tree import parse_decoded_html
+from .html_state import parse_page
 from .html_visibility import (
     HTML_VISIBILITY_REVISION, _body_access_limited, _body_restricted, _body_visible,
     _check_interstitial, _disclosure_access_limited, _prune_static_html, _public_disclosures, _recovery_restricted, _visible_body_nodes,
@@ -94,7 +94,7 @@ def extract_html_page(raw: bytes, url: str, *, content_type: str = "", page: Par
         # Apply exactly the same public-text selection to the diagnostic copy.
         # Never return the copy or substitute its text in the original page.
         try:
-            checked = read(parse_decoded_html(probe), whole_page=whole_page, warnings=[])
+            checked = read(parse_page(probe), whole_page=whole_page, warnings=[])
             lost_reference = "\ufffd" in checked["markdown"] or "\ufffd" in (checked.get("title") or "")
         except ExtractionError:
             lost_reference = True

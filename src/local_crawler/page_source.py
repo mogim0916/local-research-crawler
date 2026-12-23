@@ -11,12 +11,13 @@ from lxml import html
 
 from .document_types import document_suffix, reject_unsupported_binary
 from .html_encoding import decode_html
-from .html_tree import parse_decoded_html
+from .html_state import parse_page
 from .network import normalize_url
 
 
 class ParsedPage:
-    """Lazy and thread safe. `root` is shared and never changed: a reader that prunes takes `copy()`."""
+    """Lazy and thread safe. `root` shows the page as its visitor gets it. It is shared and never changed: a reader
+    that prunes takes `copy()`."""
 
     def __init__(self, raw: bytes, url: str, content_type: str = ""):
         self.raw, self.url, self.content_type = raw, url, content_type
@@ -53,7 +54,7 @@ class ParsedPage:
             reject_unsupported_binary(self.raw, "")
             if document_suffix("", "", self.raw) is not None:
                 return None
-            return parse_decoded_html(self.text)
+            return parse_page(self.text)
         except (ValueError, TypeError, LookupError):
             return None
 

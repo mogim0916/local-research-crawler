@@ -273,6 +273,7 @@ def _authored_body_copy(region, scope, title):
 def _prune_generic_body(content, *, authored: bool, disclosures=None, in_disclosure=False, omissions=None) -> bool:
     if omissions is None:
         omissions = set()
+    _drop_bullet_icons(content)
     interrupted = []
     access_limited = _prune_body_subtree(
         content, authored, disclosures, in_disclosure, omissions, interrupted,
@@ -327,6 +328,32 @@ def _svg_beside_value(svg) -> bool:
     return False
 
 
+def _drawing(svg) -> tuple:
+    return tuple((part.tag, *(part.get(name, "") for name in ("d", "points", "href", "{http://www.w3.org/1999/xlink}href",
+                                                              "xlink:href", "class", "cx", "x", "width")))
+                 for part in svg.iter() if isinstance(part.tag, str))
+
+
+def _first_picture(entry):
+    """The picture an entry of a list opens with, or None if words come first."""
+    while not (entry.text or "").strip() and len(entry):
+        entry = entry[0]
+        if entry.tag == "svg":
+            return entry
+    return None
+
+
+def _drop_bullet_icons(content) -> None:
+    """Remove the picture that every entry of a list opens with. One that differs between entries says something."""
+    for group in {svg_entry.getparent() for svg in content.iter("svg")
+                  if (svg_entry := next(svg.iterancestors("li"), None)) is not None and svg_entry is not content}:
+        pictures = [_first_picture(entry) for entry in group if entry.tag == "li"] if group is not None else []
+        if (len(pictures) >= 2 and None not in pictures and len(set(map(_drawing, pictures))) == 1
+                and not any(map(_svg_beside_value, pictures))):
+            for picture in pictures:
+                _drop(picture)
+
+
 def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions, interrupted):
     # Walk only retained subtrees. A hidden or restricted ancestor cannot
     # contribute prose, tables, code, or fallback protection placeholders.
@@ -365,7 +392,7 @@ def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions
                    or any(parent.tag in _TEXT_UNITS for parent in node.iterancestors()))):
             # SVG text, paths and styles are not a reliable sequence of
             # characters. Never render a signless value in their place.
-            if authored or _svg_beside_value(node):
+            if _svg_beside_value(node):
                 interrupted.append(node)
                 omissions.add("svg")
             elif next(node.iterancestors(*_ICON_HOLDERS), None) is not None:

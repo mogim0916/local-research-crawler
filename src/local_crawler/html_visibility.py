@@ -312,9 +312,9 @@ def _public_disclosures(content, source_scope, *, authored):
         )):
             continue
         lineage = (node, *node.iterancestors(), *outer)
-        if (not authored and not any(parent.tag in {"article", "main"} or parent.get("role") == "main"
-                                     for parent in lineage)):
-            continue
+        if (not authored and _prose_size(node, links=True) > _prose_size(node)
+                and not any(parent.tag in {"article", "main"} or parent.get("role") == "main" for parent in lineage)):
+            continue    # a menu of links
         if any((_body_restricted(parent, authored=True) or _disclosure_restricted(parent)
                 or (parent.tag not in {"html", "body"} and _body_chrome(parent))) for parent in lineage):
             continue
@@ -339,7 +339,7 @@ def _record_visible(node):
     ))
 
 
-HTML_VISIBILITY_REVISION = "static-html-v7"
+HTML_VISIBILITY_REVISION = "static-html-v8"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):

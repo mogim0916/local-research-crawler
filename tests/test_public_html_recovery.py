@@ -7,6 +7,7 @@ import pytest
 
 from local_crawler import extraction
 from local_crawler._table_source import source_tables
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.query_intent import _PROTECTED_TEX, _literal_parser
 
 
@@ -26,7 +27,7 @@ def _page(block, *, tag="main", outside="{}", prefix=""):
     before = sha256(raw).digest()
     page = extraction.extract_html_page(raw, "https://example.test/schedule")
     assert sha256(raw).digest() == before
-    assert page["quality"]["html_visibility_revision"] == "static-html-v7"
+    assert page["quality"]["html_visibility_revision"] == HTML_VISIBILITY_REVISION
     return page
 
 
