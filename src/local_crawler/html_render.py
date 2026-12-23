@@ -354,8 +354,10 @@ def _pipe_table(table, writer) -> str:
             head = bool(cells) and all(cell.tag == "th" for cell in cells)
         if any(line):
             grid.append(line)
+    caption = table.find("caption")
+    label = "" if caption is None else writer.write(caption, tags, children_only=True).strip()
     if not grid:
-        return ""
+        return label
     width = max(map(len, grid))
     lines = ["| " + " | ".join(line + [""] * (width - len(line))) + " |" for line in grid]
     divider = "| " + " | ".join(["---"] * width) + " |"
@@ -363,8 +365,7 @@ def _pipe_table(table, writer) -> str:
         lines.insert(1, divider)
     else:
         lines[:0] = ["| " + " | ".join([""] * width) + " |", divider]
-    caption = table.find("caption")
-    if caption is not None and (label := writer.write(caption, tags, children_only=True).strip()):
+    if label:
         lines[:0] = [label, ""]
     return "\n".join(lines)
 

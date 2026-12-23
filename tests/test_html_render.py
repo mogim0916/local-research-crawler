@@ -106,6 +106,11 @@ def test_inline_text_stays_joined_and_separate_boxes_stay_apart():
     assert card == "[기사 제목 짧은 요약](/story)"
 
 
+def test_a_card_link_keeps_its_headings_and_stays_usable():
+    md = _md('<a href="/card"><div><h3>첫 제목</h3><h3>둘째 제목</h3><p>설명</p></div></a>')
+    assert md == "### [첫 제목](/card)\n\n### 둘째 제목\n\n설명"
+
+
 @pytest.mark.parametrize("text", ["1. 첫째", "# 제목 아님", "* 별표", "- 빼기", "> 인용 아님", "a | b", "[x](y)", "<b>태그</b>"])
 def test_plain_text_is_never_read_as_markdown_structure(text):
     escaped = text.replace("&", "&amp;").replace("<", "&lt;")

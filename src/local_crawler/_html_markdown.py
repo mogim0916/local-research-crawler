@@ -546,6 +546,8 @@ class MarkdownWriter:
         if "_noformat" in parent_tags:
             return text
         if self.authored and "\n" in text:
+            if href and (card := self._headed_card(text, href)):
+                return card
             # A card wrapped in one link stays one usable link.
             text = re.sub(r"[ \t]*\n\s*", " ", text)
         prefix, suffix, text = _chomp(text)
@@ -556,6 +558,15 @@ class MarkdownWriter:
             return "<%s>" % href
         title_part = ' "%s"' % title.replace('"', r"\"") if title else ""
         return "%s[%s](%s%s)%s" % (prefix, text, href, title_part, suffix) if href else text
+
+    def _headed_card(self, text, href) -> str:
+        """A link cannot hold a heading: keep the card's blocks and link its first heading."""
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        for index, line in enumerate(lines):
+            if heading := re.fullmatch(r"(#{1,6}) ([^\[\]]+)", line):
+                lines[index] = "%s [%s](%s)" % (heading[1], heading[2], href)
+                return "\n\n" + "\n\n".join(lines) + "\n\n"
+        return ""
 
     def convert_img(self, el, text, parent_tags):
         alt = el.get("alt") or ""
