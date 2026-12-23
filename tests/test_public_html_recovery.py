@@ -188,6 +188,7 @@ def test_original_lineage_is_checked_before_rejoining_a_detached_article(outside
     (ITEM.replace("<dd>", "<dd hidden>"), "한해서만"),
     (ITEM.replace("<dt>", '<dt data-private="true">'), "측정 장비 목록"),
     (ITEM.replace("<dl>", "<dl hidden>"), "측정 장비 목록"),
+    (ITEM.replace("<dl>", '<dl role="navigation">'), "목록 항목에 있는 원문 용어"),
     (ITEM.replace("<li>", '<li class="sr-only" hidden>'), "측정 장비 목록"),
 ])
 def test_no_inferred_label_across_a_boundary_or_missing_controls(block, hidden):
