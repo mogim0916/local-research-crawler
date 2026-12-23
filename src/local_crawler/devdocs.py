@@ -25,7 +25,6 @@ import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from trafilatura.utils import decode_file
 
-from defusedxml import ElementTree as ET
 from ._parser_workers import ParserSlot, run_parser
 from .errors import CrawlerError, error_code
 from .extraction import extract_html_page
@@ -71,6 +70,8 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL,
                            _allowed_sense_negation_spans)
 from .urls import absolute_url
+from .crawl_paths import site_link
+from .site_map_reader import MAX_LLMS_BYTES, llms_links, read_sitemaps
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -78,10 +79,12 @@ QUERY_SECONDS = 90
 RESPONSE_BYTES = 48 * 1024
 MAX_DISCOVERY_REQUESTS = 8
 MAX_DISCOVERY_BYTES = 10 * 1024 * 1024
-MAX_LLMS_BYTES = 1024 * 1024
 MAX_LLMS_LINKS = 2000
 MAX_SITEMAP_URLS = 5000
 MAX_SITEMAP_CHILDREN = 5
+SITEMAP_SECONDS = 60                 # of the 90 for one discovery; the start page comes after the sitemaps
+_SITEMAP_LIMITS = {"addresses": "sitemap_url_limit", "children": "sitemap_child_limit", "files": "sitemap_child_limit",
+                   "depth": "sitemap_depth_limit", "bytes": "discovery_byte_limit", "time": "total_timeout"}
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+", re.UNICODE)
 _HTML_TABLE = re.compile(r"<table(?=[\s/>])", re.I)
 _TABLE_LABEL = re.compile(
@@ -113,7 +116,6 @@ _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(={3,}|-{3,})[ \t]*$")
 _DOC_LINK_EXT_RE = re.compile(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", re.I)
 _DOC_TITLE_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", re.I)
 _DOC_QUERY_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)$", re.I)
-_LLMS_LINK_RE = re.compile(r"(?m)^\s*[-*]?\s*\[([^\]]+)\]\(([^\s)]+)\)(?:\s*:\s*(.*))?")
 _ADMISSION_YEAR_RE = re.compile(r"(?:20\d{2}(?:학년도|년도|년)?|학년도|년도)")
 _ACADEMIC_YEAR_RE = re.compile(r"20\d{2}(?=\s*학년도)")
 # Conversational grammar is not a documentation topic. Negations and technical
@@ -2321,7 +2323,7 @@ def _index_links(response, title, source, root, scopes):
     links = []
 
     def collect(target, title, description, source):
-        if clean := _clean_link(target, root, scopes):
+        if clean := site_link(target, root, scopes):
             links.append((clean, title[:500], description[:1000], source))
 
     for node in tree.xpath("//a[@href]")[:5000]:
@@ -2339,28 +2341,53 @@ def _index_links(response, title, source, root, scopes):
     return links, None
 
 
-async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None,
+class _SitemapScope:
+    """Which sitemap entries discovery lists: the caller's own rule, else links into the scopes."""
+
+    def __init__(self, scopes, accept):
+        self.scopes, self.accept = scopes, accept
+
+    def reason(self, url):
+        wanted = self.accept(url) if self.accept else site_link(url, url, self.scopes) is not None
+        return None if wanted else "outside_scope"
+
+
+async def _discover_sitemaps(budget, sitemaps, root, origin, scopes, accept, *, llms):
+    """Read the named sitemaps and one level of index files within the discovery budget."""
+    async def fetch(url):
+        return await budget.fetch(url, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
+
+    def follow(child):
+        return (accept is None or accept(child, sitemap=True)) and url_in_scope(child, origin)
+
+    # One request stays for the start page.
+    room = MAX_DISCOVERY_REQUESTS - 1 - budget.discovery_requests
+    if room <= 0:
+        budget.reasons.append("discovery_request_limit")
+        return ()
+    listing = await read_sitemaps(
+        fetch, root, robots_sitemaps=sitemaps, scope=_SitemapScope(scopes, accept), limit=MAX_SITEMAP_URLS,
+        max_files=min(room, len(sitemaps) + MAX_SITEMAP_CHILDREN), max_total_bytes=MAX_DISCOVERY_BYTES,
+        concurrency=1, timeout_seconds=SITEMAP_SECONDS, max_depth=1, follow=follow, llms=llms)
+    budget.errors.extend({"url": url, "status": status, "stage": "sitemap"} for url, status in listing.failures)
+    budget.reasons.extend(_SITEMAP_LIMITS[limit] for limit in listing.limits)
+    return [(entry, "llms" if listing.from_llms else "sitemap") for entry in listing.entries]
+
+
+async def _discover(budget, root, scopes, hints, query="", *, entries, sitemaps_only=False, accept=None,
                     text_semaphore=None):
     text_semaphore = text_semaphore or ParserSlot()
-    entries = entries if entries is not None else []
     seen = set()
-    sitemap_count = 0
 
     def add_clean(clean, title, description, source, lastmod=None):
-        nonlocal sitemap_count
         if not clean or clean in seen or len(entries) >= MAX_SITEMAP_URLS + MAX_LLMS_LINKS + 5000:
             return
-        if source == "sitemap":
-            sitemap_count += 1
-            if sitemap_count > MAX_SITEMAP_URLS:
-                budget.reasons.append("sitemap_url_limit")
-                return
         seen.add(clean)
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
                         "source": source, "lastmod": lastmod})
 
     def add(raw, title="", description="", source="link", lastmod=None):
-        add_clean(_clean_link(raw, root, scopes), title, description, source, lastmod)
+        add_clean(site_link(raw, root, scopes), title, description, source, lastmod)
 
     async def add_index(response, title, source):
         links, error = await run_parser(text_semaphore, _index_links, response, title, source, root, scopes)
@@ -2388,14 +2415,11 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
             continue
         try:
             response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_LLMS_BYTES)
-            text = response.content.decode("utf-8-sig", errors="strict")
-            count = 0
-            for match in _LLMS_LINK_RE.finditer(text):
-                count += 1
-                if count > MAX_LLMS_LINKS:
-                    budget.reasons.append("llms_link_limit")
-                    break
-                add(urljoin(endpoint, match.group(2)), match.group(1), match.group(3) or "", "llms")
+            links = await run_parser(text_semaphore, lambda: list(llms_links(response.content, endpoint)))
+            if len(links) > MAX_LLMS_LINKS:
+                budget.reasons.append("llms_link_limit")
+            for url, title, description in links[:MAX_LLMS_LINKS]:
+                add(url, title, description, "llms")
         except Exception as exc:
             budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "llms"})
     if hints.get("robots_sitemap_hints"):
@@ -2405,50 +2429,12 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                 clean = _clean_link(target, root, scopes)
                 if clean and url_in_scope(clean, origin) and clean not in sitemaps:
                     sitemaps = [*sitemaps, clean]
-    children = []
-    for endpoint in dict.fromkeys(sitemaps):
-        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
-            budget.reasons.append("discovery_request_limit")
-            break
-        try:
-            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
-            xml = ET.fromstring(response.content)
-            name = xml.tag.rsplit("}", 1)[-1]
-            if name == "sitemapindex":
-                locations = [node.text for node in xml.findall("{*}sitemap/{*}loc") if node.text]
-                if len(locations) > MAX_SITEMAP_CHILDREN:
-                    budget.reasons.append("sitemap_child_limit")
-                children.extend(locations[:MAX_SITEMAP_CHILDREN])
-            elif name == "urlset":
-                for item in xml.findall("{*}url"):
-                    add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
-            else:
-                raise CrawlerError("unsupported sitemap root", code="unsupported")
-        except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
-    for endpoint in dict.fromkeys(children):
-        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
-            budget.reasons.append("sitemap_child_limit")
-            break
-        if sitemap_only_filter is not None and not sitemap_only_filter(endpoint):
-            continue
-        if not url_in_scope(endpoint, origin):
-            continue
-        try:
-            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
-            xml = ET.fromstring(response.content)
-            if xml.tag.rsplit("}", 1)[-1] == "sitemapindex":
-                budget.reasons.append("sitemap_depth_limit")
-                continue
-            if xml.tag.rsplit("}", 1)[-1] != "urlset":
-                raise CrawlerError("unsupported sitemap root", code="unsupported")
-            for item in xml.findall("{*}url"):
-                add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
-        except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
-    if sitemap_only_filter is not None:
-        # Filtered crawl_docs checks and fetches the seed through its own page queue.
-        return entries
+    if sitemaps := list(dict.fromkeys(sitemaps)):
+        for entry, source in await _discover_sitemaps(budget, sitemaps, root, origin, scopes, accept,
+                                                      llms=hints.get("llms_fallback", False)):
+            add(entry.url, entry.title, entry.description, source, entry.lastmod)
+    if sitemaps_only:
+        return
     # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
     followed = {root}
     if budget.discovery_requests < MAX_DISCOVERY_REQUESTS and not _document_link(root):
@@ -2497,12 +2483,15 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
         frontier = next_frontier
     if depth and frontier and budget.discovery_requests >= MAX_DISCOVERY_REQUESTS:
         budget.reasons.append("discovery_request_limit")
-    return entries
 
 
 async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, query="",
-                        sitemap_only_filter=None, text_semaphore=None) -> dict:
-    """Bounded discovery. A sitemap-only filter guards child maps and skips seed HTML."""
+                        sitemaps_only=False, accept=None, text_semaphore=None) -> dict:
+    """Bounded discovery of links into the scopes.
+
+    sitemaps_only leaves the start page to the caller. accept(url, sitemap=False) narrows what sitemaps list, and
+    with sitemap=True which files of an index are read.
+    """
     root = normalize_url(root_url)
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
     if not any(url_in_scope(root, scope) for scope in scopes):
@@ -2512,7 +2501,7 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     try:
         async with asyncio.timeout(90):
             await _discover(budget, root, scopes, discovery or {}, query, entries=entries,
-                            sitemap_only_filter=sitemap_only_filter, text_semaphore=text_semaphore)
+                            sitemaps_only=sitemaps_only, accept=accept, text_semaphore=text_semaphore)
     except TimeoutError:
         budget.reasons.append("total_timeout")
     return {"entries": entries, "truncated": bool(budget.reasons),

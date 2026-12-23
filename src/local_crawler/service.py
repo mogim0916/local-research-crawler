@@ -15,13 +15,13 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field as dataclass_field
 from functools import partial
 from itertools import zip_longest
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import OrderedDict
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from defusedxml import ElementTree
 from trafilatura.utils import decode_file
 from pydantic import Field
 
@@ -39,7 +39,8 @@ from .render_egress import EgressProxy
 from .render_flatten import flatten_rendered_html
 from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
-from .crawl_paths import CrawlPaths, PathPrefixes
+from .crawl_dedupe import PageUrlPolicy
+from .crawl_paths import CrawlPaths, PathPrefixes, site_link
 from .document_formats import SUFFIX_TEXT, SUFFIXES as DOCUMENT_SUFFIXES
 from .documents import (
     EmptyPDFTextError,
@@ -53,7 +54,7 @@ from .documents import (
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
 from .docc import is_docc_url, parse_docc
 from .originals import OriginalStore
-from .devdocs import MAX_SITEMAP_URLS, CachedHTMLScopeUnavailable, DevDocs, discover_docs
+from .devdocs import CachedHTMLScopeUnavailable, DevDocs, discover_docs
 from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
@@ -3393,7 +3394,8 @@ class CrawlerService:
         include_paths and exclude_paths narrow url_prefix (default start_url). Use 1-16
         literal, case-sensitive paths from the origin, e.g. /docs/api. Each matches
         that path and descendants, ignoring queries. Exclusions win. A filtered-out
-        start_url is skipped, leaving sitemap discovery only when max_depth > 0.
+        start_url is skipped, leaving sitemap discovery only when max_depth > 0. Without
+        filters, the links of /llms.txt stand in for a missing sitemap.
         Robots checks and the fixed /sitemap.xml (unless excluded) can run outside
         the path list. Child sitemaps and redirects must satisfy it.
         Full text stays in the local archive. Check results for per-page errors,
@@ -3412,8 +3414,9 @@ class CrawlerService:
         paths = (CrawlPaths(start_url, url_prefix, include_paths, exclude_paths)
                  if include_paths is not None or exclude_paths is not None else None)
         include_root = paths is None or paths.accept(root)
+        page_key = PageUrlPolicy().key      # which spellings are one page, as in the crawl engine
         queue = [(0, root)] if include_root else []
-        queued = {root: 0} if include_root else {}
+        queued = {page_key(root): 0} if include_root else {}
         limits = set()
         visited: set[str] = set()
         results: list[dict] = []
@@ -3430,7 +3433,7 @@ class CrawlerService:
                 if not paths.accept(candidate):
                     return
                 candidate = normalize_url(candidate)
-            elif not url_in_scope(candidate, prefix):
+            elif (candidate := site_link(candidate, root, [prefix])) is None:
                 return
             if depth is None:
                 # A sitemap seed costs at least one hop. Count segments independently
@@ -3440,17 +3443,16 @@ class CrawlerService:
                 else:
                     relative = urlsplit(candidate).path[len(urlsplit(prefix).path.rstrip("/")):]
                     depth = max(1, len([p for p in relative.split("/") if p]))
-            if candidate in queued and depth >= queued[candidate]:
+            key = page_key(candidate)
+            if key in queued and depth >= queued[key]:
                 return
             if depth > max_depth:
                 limits.add("max_depth")
             else:
                 heapq.heappush(queue, (depth, candidate))
-                queued[candidate] = depth
+                queued[key] = depth
 
         async def fetch_map(target, **kwargs):
-            if not paths:
-                return await self.fetcher.fetch(target, **kwargs)
             with guard_redirects(paths.require):
                 fetched = await self.fetcher.fetch(target, **kwargs)
             if fetched.url != target:
@@ -3461,57 +3463,23 @@ class CrawlerService:
             warnings.append("Sitemap skipped by path filters.")
         elif max_depth > 0:
             parts = urlsplit(root)
-            sitemap = urlunsplit((parts.scheme, parts.netloc, "/sitemap.xml", "", ""))
-            try:
-                response = await fetch_map(sitemap)
-                tree = ElementTree.fromstring(response.content)
-                if tree.tag.rsplit("}", 1)[-1] == "urlset":
-                    scanned = 0
-                    for loc in tree.iter():
-                        if loc.tag.rsplit("}", 1)[-1] != "loc" or not loc.text:
-                            continue
-                        # With narrow filters the accepted queue might never fill.
-                        scanned += 1
-                        if paths and scanned > MAX_SITEMAP_URLS:
-                            limits.add("sitemap_url_limit")
-                            break
-                        try:
-                            candidate = normalize_url(loc.text.strip())
-                        except ValueError:
-                            if paths:
-                                paths.omitted["invalid_url"] += 1
-                            continue
-                        enqueue(candidate)
-                        if len(queued) >= max_pages * 10:
-                            limits.add("queue_limit")
-                            break
-                elif tree.tag.rsplit("}", 1)[-1] == "sitemapindex":
-                    class SeededFetcher:
-                        async def fetch(self, target, **kwargs):
-                            return response if target == sitemap else await fetch_map(target, **kwargs)
-
-                    child_filter = partial(paths.accept, sitemap=True) if paths else None
-                    found = await discover_docs(SeededFetcher(), root, scopes=[prefix],
-                                                discovery={"llms_txt": [], "sitemap": [sitemap]},
-                                                sitemap_only_filter=child_filter, text_semaphore=self._text_sem)
-                    for entry in found.get("entries", []):
-                        enqueue(entry["url"])
-                    sitemap_discovery = {"truncated": bool(found.get("truncated")),
-                                         **found.get("discovery", {})}
-                    warnings.extend("Sitemap discovery: " + str(error.get("status", "unavailable"))
-                                    for error in sitemap_discovery.get("errors", []))
-                    if sitemap_discovery["truncated"]:
-                        warnings.append("Sitemap discovery truncated: " + ", ".join(
-                            sitemap_discovery.get("limits_reached", []) or ["discovery_limit"]))
-                else:
-                    warnings.append("Unsupported sitemap format; following page links instead.")
-            except Exception as exc:
-                warnings.append(f"Sitemap unavailable: {exc}")
+            found = await discover_docs(
+                SimpleNamespace(fetch=fetch_map) if paths else self.fetcher, root, scopes=[prefix],
+                discovery={"llms_txt": [], "sitemap": [f"{parts.scheme}://{parts.netloc}/sitemap.xml"],
+                           "llms_fallback": paths is None},     # path filters promise no other request outside them
+                sitemaps_only=True, accept=paths.accept if paths else None, text_semaphore=self._text_sem)
+            for entry in found["entries"]:
+                enqueue(entry["url"])
+            sitemap_discovery = {"truncated": found["truncated"], **found["discovery"]}
+            limits.update(sitemap_discovery["limits_reached"])
+            warnings.extend(f"Sitemap discovery: {error['status']}" for error in sitemap_discovery["errors"])
+            if found["truncated"]:
+                warnings.append("Sitemap discovery truncated: " + ", ".join(sitemap_discovery["limits_reached"]))
         while queue and len(visited) < max_pages:
             depth, current = heapq.heappop(queue)
-            if current in visited or depth != queued[current]:
+            if (key := page_key(current)) in visited or depth != queued[key]:
                 continue
-            visited.add(current)
+            visited.add(key)
             try:
                 with guard_redirects(paths.require) if paths else nullcontext():
                     page = await self._scrape(current, "auto", 24, scope_prefix=prefix, crawl_paths=paths)

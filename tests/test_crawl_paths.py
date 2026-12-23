@@ -293,7 +293,7 @@ async def test_limit_reporting_and_encoded_prefix_cannot_reduce_depth(site, monk
     service, routes, calls = site
     routes["/sitemap.xml"] = xml("/docs/a", "/docs/a/b", "/docs/z", "/docs/zz")
     routes["/docs/"] = routes["/docs/a"] = article_html()
-    monkeypatch.setattr("local_crawler.service.MAX_SITEMAP_URLS", 3)
+    monkeypatch.setattr("local_crawler.devdocs.MAX_SITEMAP_URLS", 3)
     result = await service.crawl_docs(ROOT, url_prefix=ORIGIN + "/%64%6f%63%73",
                                       include_paths=["/"], max_depth=1, max_pages=2)
     assert calls == ["/robots.txt", "/sitemap.xml", "/docs/", "/docs/a"]

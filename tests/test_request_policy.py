@@ -426,6 +426,24 @@ async def test_a_crawl_delay_is_kept_between_sitemap_files():
     assert len(entries) == 30 and site.peak == 1 and min(site.gaps()) >= 0.2 - SLACK
 
 
+async def test_a_slow_site_without_a_named_sitemap_is_not_searched():
+    site = Site(robots="User-agent: *\nCrawl-delay: 15\n", answer=sitemap_answer(3))
+    async with site.fetcher(interval=1.0) as fetcher:
+        started = time.monotonic()
+        entries, warnings = await SiteMaps(fetcher)("https://a.example/", timeout_seconds=51)
+    assert entries == [] and time.monotonic() - started < 5 and any("/sitemap.xml" in warning for warning in warnings)
+
+
+async def test_titles_of_llms_txt_reach_the_crawl_engine():
+    def answer(request):
+        found = request.url.path == "/llms.txt"
+        return httpx.Response(200, text="- [시작](/a.md): 설명") if found else httpx.Response(404)
+
+    async with Site(answer=answer).fetcher(interval=1.0) as fetcher:
+        entries, _ = await SiteMaps(fetcher)("https://a.example/", timeout_seconds=20)
+    assert entries == [{"url": "https://a.example/a.md", "title": "시작", "description": "설명"}]
+
+
 async def test_no_more_files_are_awaited_than_the_wanted_pages_need():
     asked, seen = [], []
 
