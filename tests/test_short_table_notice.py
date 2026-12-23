@@ -125,7 +125,7 @@ def test_explicit_row_headers_do_not_need_a_label_in_the_empty_corner(top):
 ])
 def test_non_content_tables_do_not_establish_an_article(attrs):
     page = _page(TABLE.replace("<table>", f"<table {attrs}>") + f"<p>{NOTE}</p>")
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     if attrs in {"hidden", "data-auth-required", 'class="paywall"', 'class="advertisement"'}:
         assert "8100" not in page["markdown"]
 
@@ -143,18 +143,18 @@ def test_non_content_tables_do_not_establish_an_article(attrs):
     f"<h1>별도 제목</h1>{TABLE}", TABLE + TABLE,
 ])
 def test_unverified_or_competing_grids_do_not_trigger_the_recovery(content):
-    assert _page(content)["engine"] == "trafilatura"
+    assert _page(content)["engine"] == "markdownify:generic"
 
 
 @pytest.mark.parametrize("attrs", ['class="story-summary"', 'class="pricing"', 'class="login"',
                                    'itemtype="https://schema.org/Product"'])
 def test_summary_and_offer_containers_are_not_table_notices(attrs):
-    assert _page(TABLE, attrs=attrs)["engine"] == "trafilatura"
+    assert _page(TABLE, attrs=attrs)["engine"] == "markdownify:generic"
 
 
 def test_a_missing_or_conflicting_title_is_not_filled_from_the_grid():
-    assert _page(TABLE, heading="")["engine"] == "trafilatura"
-    assert _page(TABLE, title="<title>별도 문서</title>")["engine"] == "trafilatura"
+    assert _page(TABLE, heading="")["engine"] == "markdownify:generic"
+    assert _page(TABLE, title="<title>별도 문서</title>")["engine"] == "markdownify:generic"
 
 
 @pytest.mark.parametrize("wrapper", ["", '<div class="article-body">{}</div>'])
@@ -162,7 +162,7 @@ def test_a_missing_or_conflicting_title_is_not_filled_from_the_grid():
 def test_matching_titles_and_prose_do_not_promote_a_layout_or_offer(wrapper, attrs):
     content = "<p>자료 화면</p>" + TABLE.replace("<table>", f"<table {attrs}>") + "<p>자료 끝</p>"
     page = _page(wrapper.format(content) if wrapper else content, title=f"<title>{TITLE}</title>")
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
 
 
 def test_do_not_expand_marked_body_to_an_unrelated_sibling():

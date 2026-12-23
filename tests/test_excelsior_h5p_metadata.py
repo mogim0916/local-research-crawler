@@ -30,7 +30,7 @@ def test_exact_published_non_grammar_embed_adds_metadata_and_blocks_complete_les
     page = extract_html_page(lesson(), URL)
     control = extract_html_page(lesson(embed=""), URL)
     assert page["markdown"] == control["markdown"]
-    assert page["engine"] == control["engine"] == "trafilatura"
+    assert page["engine"] == control["engine"] == "markdownify:generic"
     assert page["full_text"] is False and page["content_scope"] == "partial_static_lesson"
     assert page["quality"]["embedded_h5p_read"] is False
     payload, = page["embedded_h5p_sources"]

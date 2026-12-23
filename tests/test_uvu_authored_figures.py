@@ -31,7 +31,7 @@ def handout(*, figures=None, main_id="content-wrap"):
 def test_citation_logo_image_preserves_two_body_placements_and_one_inventory_url():
     page = extract_html_page(handout(), URL)
     assert page["images"] == [{"src": HOST + SOURCE, "alt": "NASA insignia logo", "caption": CAPTIONS[0]}]
-    assert page["image_count"] == 1 and page["engine"] == "trafilatura"
+    assert page["image_count"] == 1 and page["engine"] == "markdownify:generic"
     rendered = html.fragment_fromstring(MarkdownIt("commonmark").render(page["markdown"]), create_parent=True)
     images = rendered.xpath(".//img")
     assert [image.get("src") for image in images] == [HOST + SOURCE] * 2

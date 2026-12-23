@@ -119,7 +119,7 @@ def test_replacement_removes_stale_fts_terms_and_avoids_duplicate_results(archiv
     results = archive.search("Newword")
     assert len(results) == 1
     assert "[Newword]" in results[0]["excerpt"]
-    assert results[0]["engine"] == "trafilatura"
+    assert results[0]["engine"] == "markdownify:generic"
 
 
 def test_korean_and_literal_punctuation_queries(archive):

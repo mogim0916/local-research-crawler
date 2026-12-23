@@ -25,7 +25,7 @@ def test_heuristic_dates_do_not_become_source_dates_or_change_metadata_fallback(
     assert result["published_at"] is None
     assert result["date_provenance"] is None
     assert result["publication_date_observations"] == []
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
     assert "## Evidence" in result["markdown"]
     assert "did not reproduce the 5.0% claim." in result["markdown"]
     assert "`x = 0.05`" in result["markdown"]

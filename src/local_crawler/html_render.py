@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
+from dataclasses import dataclass
 from html import escape
+from typing import Literal
 
 from lxml import etree, html as lxml_html
 
@@ -488,3 +491,81 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
                 return token(match[0], "math")
             setattr(node, attribute, _TEX.sub(preserve, value))
     return replacements, math_count, code_count, warnings
+
+
+@dataclass(frozen=True, slots=True)
+class RenderOptions:
+    """How one kind of page is written. The defaults are those of an ordinary page."""
+    style: Literal["authored", "source", "springer"] = "authored"
+    tables: Literal["simple", "spans", "html", "source"] = "simple"
+    document_url: str = ""
+    clause_lists: bool = False
+    recovered_tables: bool = False
+    disclosures: bool = False
+    prose_marks: tuple = ()
+    semantic_inline_html: bool = False
+    transcript_inline_boundaries: bool = False
+    escape_literal_link_labels: bool = False
+    federal_register_prose: bool = False
+    autolinks: bool = False
+    inline_images: tuple[str, ...] = ("td", "p")
+
+
+@dataclass(slots=True)
+class Rendered:
+    markdown: str
+    warnings: list[str]
+    math_count: int = 0
+    code_count: int = 0
+    inline_code_count: int = 0
+    math_pre_count: int = 0
+    tables: int = 0
+    complex_tables: int = 0
+    withheld: bool = False        # something the page shows could not be written
+
+
+_MARKER = re.compile(r"LOCALCRAWLERPROTECTED\d{6}TOKEN")
+
+
+def render_markdown(content, options: RenderOptions) -> Rendered:
+    """Write `content` (changed in the process) as Markdown. Code, math and tables stay where they stand."""
+    from . import _html_markdown as writers  # markdownify is slow to import; a server that only searches never needs it
+
+    authored = options.style == "authored"
+    replacements, math_count, code_count, warnings = _protect_special_content(
+        content, preserve_tables=options.tables == "source", render_tables=options.tables in {"simple", "html"},
+        inline_prose_marks=options.prose_marks, authored_tables=options.tables == "simple",
+        render_clause_lists=options.clause_lists, recovered_tables=options.recovered_tables,
+        public_disclosures=options.disclosures,
+    )
+    settings = {"document_url": options.document_url, "clause_anchors": options.clause_lists} if authored else {
+        "semantic_inline_html": options.semantic_inline_html,
+        "transcript_inline_boundaries": options.transcript_inline_boundaries,
+        "escape_literal_link_labels": options.escape_literal_link_labels,
+        "federal_register_prose": options.federal_register_prose,
+    }
+    converter = {"authored": writers._AuthoredBodyMarkdownConverter, "source": writers._SourceMarkdownConverter,
+                 "springer": writers._SpringerMarkdownConverter}[options.style]
+    markdown = converter(
+        heading_style="ATX", bullets="-", wrap=False, autolinks=options.autolinks, table_infer_header=False,
+        keep_inline_images_in=list(options.inline_images), **settings,
+    ).convert(lxml_html.tostring(content, encoding="unicode", with_tail=False))
+    # A protected table may contain previously protected exponents/code. Expand
+    # inner markers first, then restore outer blocks without leaking sentinels.
+    contained = {inner for value, _ in replacements.values() for inner in _MARKER.findall(value)}
+    for marker, (value, kind) in list(replacements.items()):
+        replacements[marker] = (_MARKER.sub(lambda match: replacements.get(match[0], (match[0], ""))[0], value), kind)
+    present = set(_MARKER.findall(markdown))
+    markdown = _MARKER.sub(lambda match: replacements[match[0]][0] if match[0] in replacements else match[0], markdown)
+    lost = [value for marker, (value, _) in replacements.items()
+            if marker not in present and marker not in contained and value.strip()]
+    if lost:
+        warnings.append("일부 수식·코드·표의 원문 위치를 확인하지 못해 이 본문에서 제외했습니다.")
+    kinds = Counter(kind for _, kind in replacements.values())
+    return Rendered(
+        markdown.strip(), warnings, math_count, code_count,
+        kinds["inline_code"], kinds["math_pre"], kinds["table"],
+        sum(kind == "table" and re.search(r"\s(?:rowspan|colspan)=", value) is not None
+            for value, kind in replacements.values()),
+        bool(lost),
+    )

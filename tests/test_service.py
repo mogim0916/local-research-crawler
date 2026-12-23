@@ -96,7 +96,7 @@ async def test_real_korean_html_extraction_and_legacy_encoding(service, encoding
     assert "공부 자료를 수집하고" in result["markdown"]
     assert "재희" in result["authors"]
     assert "�" not in result["markdown"]
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
     assert result["cached"] is False
     assert result["final_url"] == url
     assert result["content_chars"] == len(result["markdown"])

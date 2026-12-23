@@ -199,7 +199,7 @@ def test_generic_renderer_recovers_title_only_div_before_the_authored_body(monke
         baseline.setattr(extraction, "_dom_heading_edits", lambda *args: [])
         before = extraction.extract_html_page(raw, url)
     after = extraction.extract_html_page(raw, url)
-    assert before["engine"] == after["engine"] == "trafilatura"
+    assert before["engine"] == after["engine"] == "markdownify:generic"
     old = before.pop("markdown")
     new = after.pop("markdown")
     assert title not in old

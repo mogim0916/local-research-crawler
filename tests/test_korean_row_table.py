@@ -42,7 +42,7 @@ def _page(grid=GRID, *, shell="article", outer="{}"):
 def test_public_row_table_keeps_caption_labels_and_exact_source_ranges(shell):
     page = _page(shell=shell)
     md = page["markdown"]
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     table, = source_tables(md, _literal_parser(), _PROTECTED_TEX)
     assert table.caption.text == "체험 > 실험실 | 관찰 방법"
     assert not table.withheld and len(table.rows) == 3

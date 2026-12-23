@@ -59,7 +59,7 @@ SECTION = f'<div><p>{INTRO}</p><h4>{TITLE}</h4><p>{AFTER}</p></div>'
 @pytest.mark.parametrize("tag", ["main", "article"])
 def test_lists_stay_inside_their_own_column_with_source_coordinates(tag):
     page = _page(GRID, tag=tag)
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     md = page["markdown"]
     table, = source_tables(md, _literal_parser(), _PROTECTED_TEX)
     assert table.caption.text == "체험별 시간과 안내" and not table.withheld
