@@ -218,7 +218,7 @@ def _style_blocks(fragments):
 
 
 def _static_hide_rules(tree, *, unconditional=False):
-    from .extraction import _body_blurred
+    from .html_visibility import _body_blurred
 
     retained = 0
     rules = []
@@ -483,7 +483,7 @@ def _style_can_hide(ancestry, selectors) -> bool:
 
 
 def _disclosure_image_eligible(ancestry) -> bool:
-    from .extraction import _disclosure_restricted
+    from .html_visibility import _disclosure_restricted
 
     return (
         not any(_disclosure_restricted(node) for node in ancestry)
@@ -493,7 +493,7 @@ def _disclosure_image_eligible(ancestry) -> bool:
 
 
 def _read_asset(tree, hidden, uncertain, row: dict) -> bytes:
-    from .extraction import _body_visible, _collapsed_disclosure
+    from .html_visibility import _body_visible, _collapsed_disclosure
 
     source = row["source"]
     ordinal = source["img_ordinal"]

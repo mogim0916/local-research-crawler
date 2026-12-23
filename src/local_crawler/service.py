@@ -55,10 +55,11 @@ from .devdocs import MAX_SITEMAP_URLS, CachedHTMLScopeUnavailable, DevDocs, disc
 from .markdown_source import parse_markdown_source
 from .citations_export import export_citations as _export_citations
 from .citation_graph import CitationGraphClient
-from .extraction import (
-    HTML_VISIBILITY_REVISION, MAX_IMAGES, _EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_RASTER,
-    extract_html_page as _html_page, html_source_contract,
-)
+from .extraction import extract_html_page as _html_page
+from .html_dom import MAX_IMAGES
+from .html_images import _EMBEDDED_IMAGE_MAX_BYTES, _EMBEDDED_RASTER
+from .html_sites import html_source_contract
+from .html_visibility import HTML_VISIBILITY_REVISION
 from .html_encoding import ambiguous_without_http, browser_charset, decode_html, html_options, mark_encoding_limits
 from .network import FetchResult, SafeFetcher, guard_redirects, normalize_url, require_complete_result, url_in_scope
 from .news import NewsSearch

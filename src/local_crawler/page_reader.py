@@ -30,7 +30,7 @@ from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, P
                              ReadProblem, Validators)
 from .devdocs import CachedHTMLScopeUnavailable
 from .documents import DocumentParseError, EmptyPDFTextError
-from .extraction import ExtractionError
+from .html_dom import ExtractionError
 from .html_encoding import decode_html
 from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
 from .render_contract import RenderOptions

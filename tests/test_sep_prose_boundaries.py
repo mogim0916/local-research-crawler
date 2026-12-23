@@ -2,7 +2,8 @@ from lxml import html
 from markdown_it import MarkdownIt
 import pytest
 
-from local_crawler.extraction import _prepare_sep_prose, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_sites import _prepare_sep_prose
 
 
 URL = "https://plato.stanford.edu/entries/novel-example/"

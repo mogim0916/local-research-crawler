@@ -19,7 +19,7 @@ import pytest
 from local_crawler import browser as browser_module, server, service as service_module
 from local_crawler.browser import BrowserUnavailable, JS_SHELL_WARNING
 from local_crawler.config import Settings
-from local_crawler.extraction import ExtractionError
+from local_crawler.html_dom import ExtractionError
 from local_crawler.network import CrawlerNetworkError
 from local_crawler.render_contract import (
     CapturedFrame, FlattenedHtml, RenderDecision, RenderOptions, Screenshot,

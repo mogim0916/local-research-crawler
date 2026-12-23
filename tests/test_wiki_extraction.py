@@ -153,7 +153,7 @@ def test_selected_clone_is_independent_even_after_caller_changes_it():
 
 def test_existing_table_protector_retains_merged_nested_tables_and_footnote_values():
     # This is the caller's existing HTML-table path, not a second wiki renderer.
-    from local_crawler.extraction import _protect_special_content
+    from local_crawler.html_render import _protect_special_content
 
     root = _root('''<div class="mw-parser-output"><p>앞</p><table class="wikitable">
       <caption>변화</caption><tr><th rowspan="2">수치</th><td>20%<sup>[1]</sup></td></tr>

@@ -6,7 +6,8 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.devdocs import _error, _parser_error_details
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.jats import JatsParseError, detect_xml_feed_kind, extract_jats
 from local_crawler.network import FetchResult, normalize_url
 from local_crawler.service import CrawlerService

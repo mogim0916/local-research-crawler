@@ -6,7 +6,8 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.devdocs import discover_docs
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.markdown_source import markdown_alternates
 from local_crawler.network import FetchResult, normalize_url
 from local_crawler.service import CrawlerService

@@ -73,7 +73,8 @@ from .crawl_contract import (
 )
 from .document_types import document_suffix, reject_unsupported_binary
 from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_document_bytes
-from .extraction import ExtractionError, extract_html_page
+from .extraction import extract_html_page
+from .html_dom import ExtractionError
 from .network import CrawlerNetworkError, _is_public, normalize_url
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
 from .webhooks import (

@@ -5,7 +5,7 @@ from itertools import islice
 import re
 from urllib.parse import unquote, urljoin, urlsplit
 
-from .extraction import _body_visible, _prune_static_html
+from .html_visibility import _body_visible, _prune_static_html
 from .html_encoding import decode_html
 from .html_tree import parse_decoded_html
 from .network import normalize_url

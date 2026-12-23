@@ -58,7 +58,9 @@ from ._research_handoff import add_read_hints, project_handoff, update_action
 from .discovery import KNOWN_SOURCE_ACTION
 from .discovery import CATEGORY_SOURCES, _MAX_RESPONSE as _MAX_DISCOVERY_RESPONSE, normalize_domains
 from .heritage_api import MetCollection
-from .extraction import HTML_VISIBILITY_REVISION, ExtractionError, _check_interstitial, _prune_static_html, extract_html_page
+from .extraction import extract_html_page
+from .html_dom import ExtractionError
+from .html_visibility import HTML_VISIBILITY_REVISION, _check_interstitial, _prune_static_html
 from .html_encoding import HTML_ENCODING_HOLD, decode_html, mark_encoding_limits
 from .html_tree import parse_decoded_html
 from .network import (

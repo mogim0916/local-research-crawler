@@ -8,13 +8,7 @@ from unicodedata import category
 
 from markdownify import MarkdownConverter
 
-from .extraction import (
-    _DISCLOSURE_ATTRIBUTE,
-    _DISCLOSURE_END,
-    _DISCLOSURE_START,
-    _HEADING_TAG,
-    _RECOVERY_ANCHOR,
-)
+from .html_dom import _DISCLOSURE_ATTRIBUTE, _DISCLOSURE_END, _DISCLOSURE_START, _HEADING_TAG, _RECOVERY_ANCHOR
 
 _LITERAL_LINK_LABEL = re.compile(r"(?<!\\)(\\*)\[([^\[\]\r\n]*)\](?=\()")
 _HTML_LITERAL_PUNCTUATION = re.compile(r'[\\<>&`\[\]|~]')

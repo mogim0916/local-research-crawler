@@ -10,7 +10,7 @@ def _navigation_restricted(node):
     """Public navigation may include a nav or header, never a restricted subtree."""
     if node.tag == "a" and len(node.attrib) == 1 and "href" in node.attrib:
         return False
-    from .extraction import _BODY_PROMOTIONS, _body_restricted, _recovery_restricted
+    from .html_visibility import _BODY_PROMOTIONS, _body_restricted, _recovery_restricted
 
     if node.tag in {"script", "style", "textarea"}:
         return True
@@ -86,7 +86,8 @@ def prune_navigation(tree):
 
 def navigation_tree(raw: bytes, base: str, *, content_type: str = ""):
     """Keep the raw tree intact for locators. Prune this navigation copy only."""
-    from .extraction import ExtractionError, _check_interstitial, _prune_static_html
+    from .html_dom import ExtractionError
+    from .html_visibility import _check_interstitial, _prune_static_html
 
     tree = parse_html_tree(raw, base, content_type=content_type)
     if tree is None:

@@ -10,7 +10,9 @@ import pytest
 from local_crawler.browser import _encode_for_extraction
 from local_crawler.config import Settings
 from local_crawler.devdocs import DevDocs
-from local_crawler.extraction import HTML_VISIBILITY_REVISION, _decode_html, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_encoding import decode_html as _decode_html
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.html_encoding import HTML_ENCODING_HOLD
 from local_crawler.html_tree import parse_html_tree
 from local_crawler.markdown_source import markdown_alternates

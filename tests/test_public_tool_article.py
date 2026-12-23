@@ -4,7 +4,8 @@ from hashlib import sha256
 
 import pytest
 
-from local_crawler.extraction import HTML_VISIBILITY_REVISION, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.network import FetchResult
 from test_research_intent import exact_sections, make as make
 

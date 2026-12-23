@@ -4,7 +4,7 @@ import pytest
 
 from local_crawler import extraction
 
-from local_crawler.extraction import _generic_region
+from local_crawler.html_regions import _generic_region
 from local_crawler.html_tree import parse_decoded_html
 from local_crawler.service import _html_page
 

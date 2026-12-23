@@ -5,7 +5,8 @@ from hashlib import sha256
 
 import pytest
 
-from local_crawler.extraction import HTML_VISIBILITY_REVISION, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.universal_research import _extract_research_html
 from test_devdocs_refresh import FINAL, QUERY, ROOT, START, html, refresh
 from test_public_main_selection import BULLETIN, CONTROLS, FIRST, HEADING, LEAD, SECOND, TITLE, _document

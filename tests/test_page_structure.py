@@ -5,7 +5,7 @@ from __future__ import annotations
 from lxml import html
 from markdown_it import MarkdownIt
 
-from local_crawler import extraction
+from local_crawler import extraction, html_render
 from local_crawler.extraction import extract_html_page
 from local_crawler.html_encoding import html_options
 from local_crawler.service import _html_page
@@ -334,7 +334,7 @@ def test_simple_markdown_table_rejects_malformed_spans_and_multiblock_cells():
         "<table><tr><th>A</th><td>1</td></tr><tr><th>B</th><td>2</td></tr></table>",
     ):
         node = html.fragment_fromstring(bad)
-        assert extraction._simple_markdown_table(node) is False
+        assert html_render._simple_markdown_table(node) is False
     # Verify Markdown-rendered simple table stays structurally faithful.
     rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(
         "| A | B |\n| --- | --- |\n| 1 | 2 |"

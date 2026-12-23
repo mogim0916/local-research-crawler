@@ -2,7 +2,8 @@ from lxml import html
 from markdown_it import MarkdownIt
 import pytest
 
-from local_crawler.extraction import _prepare_excelsior_lesson_paragraphs, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_sites import _prepare_excelsior_lesson_paragraphs
 
 
 URL = "https://owl.excelsior.edu/writing-process/supplemental-source-lesson/"

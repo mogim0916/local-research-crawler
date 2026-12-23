@@ -2,7 +2,8 @@ import re
 
 import pytest
 
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 
 
 MIT = "https://ocw.mit.edu/courses/sample-course/pages/unit-1/"

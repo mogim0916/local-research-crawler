@@ -3,7 +3,8 @@ from lxml import html
 from markdown_it import MarkdownIt
 
 from local_crawler import extraction
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.source_public_web_html import PageSelection
 
 

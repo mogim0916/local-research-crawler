@@ -44,7 +44,7 @@ def parse_html_tree(raw: bytes, url: str, *, content_type: str = "") -> html.Htm
         if document_suffix("", "", raw) is not None:
             return None
         # Lazy to keep extraction's shared parser helper free of import cycles.
-        from .extraction import _decode_html
+        from .html_encoding import decode_html as _decode_html
 
         decoded, _, _ = _decode_html(raw, url, content_type)
     except (ValueError, TypeError, LookupError):
