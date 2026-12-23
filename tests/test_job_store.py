@@ -1567,7 +1567,9 @@ def test_100k_rows_exclude_hosts_and_explain_query_plan(tmp_path: Path):
         assert not any("SCAN queue" in line for line in plan_plain), plan_plain
         assert any("COVERING INDEX idx_queue_ready" in line for line in plan_excl), plan_excl
         assert not any("SCAN queue" in line for line in plan_excl), plan_excl
-        assert any("BLOOM FILTER" in line for line in plan_excl), plan_excl
+        # The excluded hosts are read once into a list, not once for every row. (Some SQLite versions add a Bloom filter.)
+        assert any("LIST SUBQUERY" in line for line in plan_excl), plan_excl
+        assert not any("CORRELATED" in line for line in plan_excl), plan_excl
 
         # O(1) counts read.
         t0 = time.perf_counter()
