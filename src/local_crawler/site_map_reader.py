@@ -114,8 +114,9 @@ def _clean(raw: str, base: str) -> str | None:
 
 
 class _Collector:
-    def __init__(self, site: _Site, scope: CrawlScope | None, limit: int):
-        self.site, self.scope, self.limit = site, scope, limit
+    def __init__(self, site: _Site, scope: CrawlScope | None, limit: int,
+                 enough: Callable[[str], bool] | None = None):
+        self.site, self.scope, self.limit, self.enough = site, scope, limit, enough
         self.entries: dict[str, SitemapEntry] = {}
         self.warnings: list[str] = []
         self.dropped = 0
@@ -155,6 +156,9 @@ class _Collector:
                 others.append((language[:35], other))
         lastmod = (lastmod or "").strip()
         self.entries[url] = SitemapEntry(url, lastmod if 0 < len(lastmod) <= 64 else None, flags, tuple(others))
+        if self.enough is not None and self.enough(url):
+            self.full = self.truncated = True
+            raise _Stop
 
     def listing(self) -> SitemapListing:
         for count, text in ((self.foreign, "다른 사이트를 가리키는 주소"), (self.invalid, "올바르지 않은 주소")):
@@ -474,19 +478,20 @@ async def read_sitemaps(
     fetch: Callable[[str], Awaitable[Any]], start_url: str, *, robots_sitemaps: Sequence[str] = (),
     scope: CrawlScope | None = None, limit: int = 100_000, max_files: int = 200,
     max_bytes: int = MAX_FILE_BYTES, concurrency: int = 4, max_total_bytes: int = MAX_TOTAL_BYTES,
-    timeout_seconds: float = 300.0,
+    timeout_seconds: float = 300.0, enough: Callable[[str], bool] | None = None,
 ) -> SitemapListing:
     """Read robots-declared sitemaps, else the first usual location that works, following index files.
 
     fetch(url) returns an object with .url, .content and .content_type, or raises. The content type
-    is not trusted; the bytes decide. max_bytes bounds one file after decompression. Raises
+    is not trusted; the bytes decide. max_bytes bounds one file after decompression. enough(url) is
+    asked about every listed address; after it returns True, nothing more is read. Raises
     ValueError only for an unusable start_url; other problems become warnings.
     """
     start = _clean(start_url, start_url)
     if start is None:
         raise ValueError("시작 주소가 올바르지 않습니다.")
     site = _Site(start)
-    collector = _Collector(site, scope, max(0, limit))
+    collector = _Collector(site, scope, max(0, limit), enough)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     grace = min(3.0, timeout_seconds / 10)   # for parsing what has arrived: large files take seconds each
@@ -497,47 +502,60 @@ async def read_sitemaps(
         result = fetch(url)
         return await result if inspect.isawaitable(result) else result
 
+    def take(url: str, depth: int, task: asyncio.Future[Any], *, quiet: bool) -> tuple[bytes, str] | None:
+        """(body, final URL) of a finished or abandoned request; None after a warning."""
+        try:
+            if task.cancelled():
+                raise ValueError("시간 초과")
+            response = task.result()
+            content = response.content
+            if not isinstance(content, (bytes, bytearray)):
+                raise ValueError("본문이 없습니다")
+            if total >= max_total_bytes:
+                raise ValueError("전체 크기 상한")
+            return bytes(content), _clean(str(response.url), url) or url
+        except Exception as exc:
+            if not quiet or depth > 1:
+                collector.warn(f"{url}: 사이트맵을 읽지 못했습니다 ({_reason(exc)}).")
+            return None
+
     async def run(queue: deque[tuple[str, int]], *, quiet: bool) -> bool:
-        """Read a queue of (url, index depth) breadth first. True if any file was a sitemap."""
+        """Read a queue of (url, index depth) breadth first. True if any file was a sitemap.
+
+        Up to `concurrency` files are in flight; they are parsed in queue order, so the result does not depend
+        on which answer arrives first. Once the list is full, the rest is abandoned.
+        """
         nonlocal requests, total
         success = False
-        while queue and not collector.full:
-            if requests >= max_files or total >= max_total_bytes or loop.time() >= deadline:
-                what = "파일 수" if requests >= max_files else "전체 크기" if total >= max_total_bytes else "시간"
-                collector.warn(f"사이트맵 {what} 상한에 도달해 남은 파일은 읽지 않았습니다.")
-                queue.clear()
-                break
-            batch = [queue.popleft() for _ in range(min(len(queue), max(1, concurrency), max_files - requests))]
-            requests += len(batch)
-            tasks = [asyncio.ensure_future(get(url)) for url, _ in batch]
-            try:
-                await asyncio.wait(tasks, timeout=max(0.0, deadline - loop.time()))
-            finally:
-                for task in tasks:
-                    task.cancel()            # no effect on finished tasks
-                await asyncio.gather(*tasks, return_exceptions=True)
-            for index, (url, depth) in enumerate(batch):
-                task, tasks[index] = tasks[index], None       # free each body after parsing
-                if collector.full:
-                    collector.truncated = True
+        window: deque[tuple[str, int, asyncio.Future[Any]]] = deque()
+        try:
+            while not collector.full:
+                while (queue and len(window) < max(1, concurrency) and requests < max_files
+                       and total < max_total_bytes and loop.time() < deadline):
+                    url, depth = queue.popleft()
+                    requests += 1
+                    window.append((url, depth, asyncio.ensure_future(get(url))))
+                if not window:
                     break
-                if index and loop.time() >= deadline + grace:
+                url, depth, task = window[0]
+                if not task.done():
+                    await asyncio.wait([task], timeout=max(0.0, deadline - loop.time()))
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                window.popleft()
+                if success and loop.time() >= deadline + grace:
                     collector.warn("사이트맵 시간 상한에 도달해 남은 파일은 읽지 않았습니다.")
-                    collector.truncated = True
                     queue.clear()
                     break
+                answer = take(url, depth, task, quiet=quiet)
+                task = None                                  # free each body after parsing
+                if answer is None:
+                    continue
+                content, final = answer
                 try:
-                    if task.cancelled():
-                        raise ValueError("시간 초과")
-                    response = task.result()
-                    final = _clean(str(response.url), url) or url
-                    content = response.content
-                    if not isinstance(content, (bytes, bytearray)):
-                        raise ValueError("본문이 없습니다")
-                    room = min(max_bytes, max_total_bytes - total)
-                    if room <= 0:
-                        raise ValueError("전체 크기 상한")
-                    _, children, size = await asyncio.to_thread(_parse, bytes(content), final, collector, room)
+                    _, children, size = await asyncio.to_thread(
+                        _parse, content, final, collector, min(max_bytes, max_total_bytes - total))
                 except Exception as exc:
                     if not quiet or depth > 1:
                         collector.warn(f"{url}: 사이트맵을 읽지 못했습니다 ({_reason(exc)}).")
@@ -561,7 +579,15 @@ async def read_sitemaps(
                         break
                     visited.add(child)
                     queue.append((child, depth + 1))
-        if queue:
+        finally:
+            for _, _, pending in window:
+                pending.cancel()
+            await asyncio.gather(*(pending for _, _, pending in window), return_exceptions=True)
+        if queue and not collector.full:
+            what = "파일 수" if requests >= max_files else "전체 크기" if total >= max_total_bytes else "시간"
+            collector.warn(f"사이트맵 {what} 상한에 도달해 남은 파일은 읽지 않았습니다.")
+            queue.clear()
+        if queue or window:
             collector.truncated = True
         return success
 

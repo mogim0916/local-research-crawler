@@ -131,7 +131,7 @@ async def test_cancel_after_tls_closes_new_connection_and_next_host_succeeds(mon
     assert cancelled_stream.closed and not transports[0]._pool.connections
     result = await fetcher.fetch("https://next.example/", respect_robots=False)
     assert result.content == b"body" and success_stream.closed
-    assert [transport.close_calls for transport in transports] == [1, 1]
+    assert [transport.close_calls for transport in transports] == [1, 0]      # the second is kept for reuse
     assert [cancelled_stream.close_calls, success_stream.close_calls] == [1, 1]
     assert transports[1].backend.destinations == [("93.184.215.14", 443)]
     assert transports[1].request.headers["Host"] == "next.example"
@@ -140,6 +140,7 @@ async def test_cancel_after_tls_closes_new_connection_and_next_host_succeeds(mon
     assert success_stream.ssl_context.verify_mode == ssl.CERT_REQUIRED and success_stream.ssl_context.check_hostname
     await fetcher.aclose()
     await fetcher.aclose()
+    assert [transport.close_calls for transport in transports] == [1, 1]
 
 
 @pytest.mark.asyncio
@@ -244,9 +245,9 @@ async def test_repeated_native_cancel_keeps_permit_until_owned_close_finishes(mo
     with pytest.raises(asyncio.CancelledError):
         await cancelled
     assert (await next_task).content == b"body"
-    assert [transport.close_calls for transport in transports] == [1, 1]
     assert first.closed and next_stream.closed
     await fetcher.aclose()
+    assert [transport.close_calls for transport in transports] == [1, 1]
 
 
 @pytest.mark.asyncio
