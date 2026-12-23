@@ -471,3 +471,16 @@ async def test_what_has_arrived_is_returned_when_the_time_is_up():
     listing = await read_sitemaps(fetch, "https://a.example/", timeout_seconds=1.0)
     assert len(listing.entries) >= 30 and listing.truncated
     assert any("시간 초과" in warning for warning in listing.warnings)
+
+
+async def test_check_robots_taken_under_a_page_guard_keeps_it_in_other_tasks():
+    """The browser renderer takes the method during the page read and calls it from its own tasks."""
+    def refuse(url):
+        raise CrawlerNetworkError("outside the crawl", url=url, code="redirect_out_of_scope")
+
+    async with Site().fetcher() as fetcher:
+        with guard_pages(refuse):
+            check = fetcher.check_robots
+        with pytest.raises(CrawlerNetworkError, match="outside the crawl"):
+            await asyncio.create_task(check("https://a.example/"))
+        await fetcher.check_robots("https://a.example/")
