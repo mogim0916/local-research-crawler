@@ -10,7 +10,7 @@ from weakref import ref
 
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import acquire, devdocs
 from local_crawler.archive import NewerCapturePreserved
 from local_crawler.config import Settings
 from local_crawler.service import CrawlerService
@@ -84,15 +84,15 @@ async def test_response_order_precedes_parsing_and_only_commits_count(service, m
     service.archive.save({"url": A, "title": "Seed", "markdown": "Seed", "engine": "text"},
                          fetched_at=SECONDS)
     parsing, resume = asyncio.Event(), asyncio.Event()
-    run = devdocs.run_parser
+    run = acquire.run_parser
 
     async def delayed_parse(slot, function, *args, **kwargs):
-        if function is devdocs.parse_markdown_source and args[0] == EARLY.encode():
+        if isinstance(args[0], acquire.Acquired) and args[0].response.content == EARLY.encode():
             parsing.set()
             await resume.wait()
         return await run(slot, function, *args, **kwargs)
 
-    monkeypatch.setattr(devdocs, "run_parser", delayed_parse)
+    monkeypatch.setattr(acquire, "run_parser", delayed_parse)
     async with asyncio.TaskGroup() as group:
         early = group.create_task(service.research_web(QUERY, urls=[A], ttl_hours=0))
         await asyncio.wait_for(parsing.wait(), 5)

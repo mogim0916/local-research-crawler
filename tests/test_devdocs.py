@@ -11,6 +11,7 @@ import pytest
 
 from local_crawler.devdocs import DevDocs, RESPONSE_BYTES, discover_docs, index_sections, tokenize
 from local_crawler.markdown_source import markdown_alternates, parse_markdown_source
+from local_crawler.page_source import ParsedPage
 from local_crawler.network import CrawlerNetworkError, FetchResult, SafeFetcher
 
 ROOT = "https://docs.example.test/docs/"
@@ -72,7 +73,7 @@ def test_alternates_require_explicit_signal_and_same_scope():
     assert markdown_alternates(URL, [ROOT]) == []
     assert markdown_alternates(URL, [ROOT], rule="append_md") == [URL + ".md"]
     links = '<link rel="alternate" type="text/markdown" href="model-config.md">'
-    assert markdown_alternates(URL, [ROOT], html_content=links.encode()) == [URL + ".md"]
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(links.encode(), URL)) == [URL + ".md"]
     assert markdown_alternates(URL, [ROOT], headers={"link": '<https://evil.test/a.md>; rel="alternate"; type="text/markdown"'}) == []
 
 

@@ -23,30 +23,23 @@ import time
 from typing import NamedTuple
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
-from trafilatura.utils import decode_file
 
 from defusedxml import ElementTree as ET
 from ._parser_workers import ParserSlot, run_parser
+from ._preserved_table import navigation_prefix, preserved_table_ranges
+from .acquire import Acquired, acquire, kind_of, represent
+from .admissions import admissions_context
+from .browser import js_shell_signals
 from .errors import CrawlerError, error_code
 from .extraction import extract_html_page
-from .html_encoding import html_options
 from .response_projection import text_quote_hold
 from .review_registry import annotate_reviewed_page
-from .markdown_source import MARKDOWN_MIMES, markdown_alternates, parse_markdown_source
-from .network import (
-    CrawlerNetworkError, download_receipt, guard_redirects, network_status_code, normalize_url,
-    require_complete_result, url_in_scope,
-)
+from .markdown_source import markdown_alternates
+from .network import CrawlerNetworkError, guard_redirects, network_status_code, normalize_url, url_in_scope
 from .document_types import document_suffix, reject_unsupported_binary, attachment_filename
-from .documents import (
-    PDF_QUOTE_HOLD,
-    is_pdf_extraction,
-    parse_document_bytes,
-    pdf_quotation_limits,
-)
-from .docc import is_docc_url, parse_docc
-from .heritage_api import is_heritage_record_url, parse_heritage_record
-from .site_navigation import immediate_refresh, navigation_from_tree, embedded_from_tree, navigation_tree
+from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
+from .read_budget import ReadBudget, metadata_only_profile
+from .site_navigation import navigation_from_tree, embedded_from_tree, navigation_tree
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms, auxiliary_matches
 from ._korean_passages import korean_passage
 from ._korean_programs import has_program_notice, program_entry, program_request
@@ -2193,88 +2186,6 @@ def _excerpt(text: str, section: Section, terms: set[str], maximum: int, auxilia
     return winner
 
 
-class _Budget:
-    def __init__(self, fetcher, *, max_pages=0):
-        self.fetcher = fetcher
-        self.discovery_requests = 0
-        self.page_requests = 0
-        self.page_bytes = 0
-        self.max_pages = max_pages
-        self.bytes = 0
-        # bytes is the charged discovery budget, including conservative size
-        # failure reservations. Keep known receipt separate from estimates.
-        self.downloaded_bytes = 0
-        self.estimated_bytes = 0
-        self.reasons = []
-        self.errors = []
-
-    async def fetch(self, url, scope, *, discovery=False, limit=None, allowed_scopes=None, _seen=None):
-        if discovery:
-            if self.bytes >= MAX_DISCOVERY_BYTES:
-                self.reasons.append("discovery_byte_limit")
-                raise CrawlerError("discovery_byte_limit", code="budget_exhausted")
-            if self.discovery_requests >= MAX_DISCOVERY_REQUESTS:
-                self.reasons.append("discovery_request_limit")
-                raise CrawlerError("discovery_request_limit", code="budget_exhausted")
-            self.discovery_requests += 1
-        else:
-            if self.page_requests >= self.max_pages:
-                self.reasons.append("page_request_limit")
-                raise CrawlerError("page_request_limit", code="budget_exhausted")
-            self.page_requests += 1
-        request_limit = limit
-        if discovery:
-            remaining = MAX_DISCOVERY_BYTES - self.bytes
-            request_limit = remaining if limit is None else min(limit, remaining)
-
-        page_start = self.page_bytes
-
-        def charge(value, *, fallback=0, size_failure=False):
-            reserve = (request_limit or 0) if size_failure and discovery else 0
-            received, charged = download_receipt(value, fallback, reserve)
-            if not discovery:
-                self.page_bytes += charged
-                return
-            self.downloaded_bytes += received
-            self.estimated_bytes += charged - received
-            self.bytes += charged
-            if self.bytes >= MAX_DISCOVERY_BYTES and "discovery_byte_limit" not in self.reasons:
-                self.reasons.append("discovery_byte_limit")
-
-        try:
-            result = await self.fetcher.fetch(url, scope_prefix=scope, max_bytes=request_limit)
-        except Exception as exc:
-            code = error_code(exc)
-            charge(exc, size_failure=code == "too_large")
-            if not isinstance(exc, ValueError):
-                raise
-            # SafeFetcher rejects a redirect *before* requesting an out-of-scope
-            # target. Only a registry-declared second scope can be tried afresh,
-            # with its own robots check and the same public-address safeguards.
-            target = getattr(exc, "url", "")
-            seen = (_seen or set()) | {url}
-            other = next((item for item in (allowed_scopes or [])
-                          if target and item != scope and url_in_scope(target, item)), None)
-            if (code != "redirect_out_of_scope" or network_status_code(exc) in {403, 429}
-                    or not other or target in seen or len(seen) >= 5):
-                raise
-            if not discovery and limit is not None:
-                limit -= self.page_bytes - page_start
-                if limit <= 0:
-                    raise CrawlerError("too_large", code="too_large") from exc
-            return await self.fetch(target, other, discovery=discovery, limit=limit,
-                                    allowed_scopes=allowed_scopes, _seen=seen)
-        charge(result, fallback=len(result.content))
-        # Charge bytes even if the individual response is rejected below.
-        if discovery and self.bytes > MAX_DISCOVERY_BYTES:
-            self.reasons.append("discovery_byte_limit")
-            raise CrawlerError("discovery_byte_limit", code="budget_exhausted")
-        if not url_in_scope(result.url, scope):
-            raise CrawlerError("redirect_out_of_scope", code="redirect_out_of_scope")
-        require_complete_result(result, request_limit)
-        return result
-
-
 class CachedHTMLScopeUnavailable(CrawlerError):
     """A retained HTML extraction cannot support automated source selection."""
 
@@ -2339,7 +2250,7 @@ def _index_links(response, title, source, root, scopes):
     return links, None
 
 
-async def _discover(budget, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None,
+async def _discover(budget, errors, root, scopes, hints, query="", *, entries=None, sitemap_only_filter=None,
                     text_semaphore=None):
     text_semaphore = text_semaphore or ParserSlot()
     entries = entries if entries is not None else []
@@ -2353,7 +2264,7 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
         if source == "sitemap":
             sitemap_count += 1
             if sitemap_count > MAX_SITEMAP_URLS:
-                budget.reasons.append("sitemap_url_limit")
+                budget.limits.append("sitemap_url_limit")
                 return
         seen.add(clean)
         entries.append({"url": clean, "title": title[:500], "description": description[:1000],
@@ -2381,43 +2292,41 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
     llms = hints.get("llms_txt", [urljoin(root.rstrip("/") + "/", "llms.txt"), urljoin(origin, "llms.txt")])
     sitemaps = hints.get("sitemap", [urljoin(origin, "sitemap.xml")])
     for endpoint in dict.fromkeys(llms):
-        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
-            budget.reasons.append("discovery_request_limit")
+        if budget.calls >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.limits.append("discovery_request_limit")
             break
         if not url_in_scope(endpoint, origin):
             continue
         try:
-            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_LLMS_BYTES)
+            response = await budget.fetch(endpoint, scope_prefix=origin, max_bytes=MAX_LLMS_BYTES)
             text = response.content.decode("utf-8-sig", errors="strict")
             count = 0
             for match in _LLMS_LINK_RE.finditer(text):
                 count += 1
                 if count > MAX_LLMS_LINKS:
-                    budget.reasons.append("llms_link_limit")
+                    budget.limits.append("llms_link_limit")
                     break
                 add(urljoin(endpoint, match.group(2)), match.group(1), match.group(3) or "", "llms")
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "llms"})
+            errors.append({"url": endpoint, "status": error_code(exc), "stage": "llms"})
     if hints.get("robots_sitemap_hints"):
-        cached_sitemaps = getattr(budget.fetcher, "cached_sitemaps", None)
-        if callable(cached_sitemaps):
-            for target in cached_sitemaps(root)[:5]:
-                clean = _clean_link(target, root, scopes)
-                if clean and url_in_scope(clean, origin) and clean not in sitemaps:
-                    sitemaps = [*sitemaps, clean]
+        for target in budget.cached_sitemaps(root)[:5]:
+            clean = _clean_link(target, root, scopes)
+            if clean and url_in_scope(clean, origin) and clean not in sitemaps:
+                sitemaps = [*sitemaps, clean]
     children = []
     for endpoint in dict.fromkeys(sitemaps):
-        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
-            budget.reasons.append("discovery_request_limit")
+        if budget.calls >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.limits.append("discovery_request_limit")
             break
         try:
-            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
+            response = await budget.fetch(endpoint, scope_prefix=origin)
             xml = ET.fromstring(response.content)
             name = xml.tag.rsplit("}", 1)[-1]
             if name == "sitemapindex":
                 locations = [node.text for node in xml.findall("{*}sitemap/{*}loc") if node.text]
                 if len(locations) > MAX_SITEMAP_CHILDREN:
-                    budget.reasons.append("sitemap_child_limit")
+                    budget.limits.append("sitemap_child_limit")
                 children.extend(locations[:MAX_SITEMAP_CHILDREN])
             elif name == "urlset":
                 for item in xml.findall("{*}url"):
@@ -2425,41 +2334,40 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
             else:
                 raise CrawlerError("unsupported sitemap root", code="unsupported")
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
+            errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
     for endpoint in dict.fromkeys(children):
-        if budget.discovery_requests >= MAX_DISCOVERY_REQUESTS - 1:
-            budget.reasons.append("sitemap_child_limit")
+        if budget.calls >= MAX_DISCOVERY_REQUESTS - 1:
+            budget.limits.append("sitemap_child_limit")
             break
         if sitemap_only_filter is not None and not sitemap_only_filter(endpoint):
             continue
         if not url_in_scope(endpoint, origin):
             continue
         try:
-            response = await budget.fetch(endpoint, origin, discovery=True, limit=MAX_DISCOVERY_BYTES)
+            response = await budget.fetch(endpoint, scope_prefix=origin)
             xml = ET.fromstring(response.content)
             if xml.tag.rsplit("}", 1)[-1] == "sitemapindex":
-                budget.reasons.append("sitemap_depth_limit")
+                budget.limits.append("sitemap_depth_limit")
                 continue
             if xml.tag.rsplit("}", 1)[-1] != "urlset":
                 raise CrawlerError("unsupported sitemap root", code="unsupported")
             for item in xml.findall("{*}url"):
                 add(item.findtext("{*}loc", ""), source="sitemap", lastmod=item.findtext("{*}lastmod"))
         except Exception as exc:
-            budget.errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
+            errors.append({"url": endpoint, "status": error_code(exc), "stage": "sitemap"})
     if sitemap_only_filter is not None:
         # Filtered crawl_docs checks and fetches the seed through its own page queue.
         return entries
     # Seed links are a fallback and supplement, never unbounded breadth-first crawl.
     followed = {root}
-    if budget.discovery_requests < MAX_DISCOVERY_REQUESTS and not _document_link(root):
+    if budget.calls < MAX_DISCOVERY_REQUESTS and not _document_link(root):
         try:
-            response = await budget.fetch(root, next(scope for scope in scopes if url_in_scope(root, scope)),
-                                          discovery=True, limit=MAX_DISCOVERY_BYTES, allowed_scopes=scopes)
+            response = await budget.fetch_within(root, scopes)
             followed.add(response.url)
             reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
             await add_index(response, hints.get("root_title"), "seed_link")
         except Exception as exc:
-            budget.errors.append({"url": root, "status": error_code(exc), "stage": "seed"})
+            errors.append({"url": root, "status": error_code(exc), "stage": "seed"})
     # Opt-in bounded link expansion for institutional indexes without a useful
     # sitemap. Query-specific maps get separate cache keys. Every read shares
     # the same eight-request/byte/time budget, scope checks and robots policy.
@@ -2470,15 +2378,13 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
         ranked = rank_candidates(frontier, query) if query else frontier
         for row in ranked:
             target = row["url"]
-            if target in followed or budget.discovery_requests >= MAX_DISCOVERY_REQUESTS:
+            if target in followed or budget.calls >= MAX_DISCOVERY_REQUESTS:
                 continue
             if _document_link(target, row.get("title", "")):
                 continue
             followed.add(target)
-            scope = next(item for item in scopes if url_in_scope(target, item))
             try:
-                response = await budget.fetch(target, scope, discovery=True, limit=MAX_DISCOVERY_BYTES,
-                                              allowed_scopes=scopes)
+                response = await budget.fetch_within(target, scopes)
                 mime = response.content_type.split(";", 1)[0].strip().lower()
                 if mime not in {"text/html", "application/xhtml+xml", ""}:
                     continue
@@ -2488,15 +2394,15 @@ async def _discover(budget, root, scopes, hints, query="", *, entries=None, site
                 await add_index(response, row.get("title"), "index_link")
                 next_frontier.extend(entries[before:])
             except Exception as exc:
-                budget.errors.append({"url": target, "status": error_code(exc), "stage": "index_link"})
+                errors.append({"url": target, "status": error_code(exc), "stage": "index_link"})
             # Reserve part of the discovery budget for the next depth.
             if len(followed) >= 1 + 2 * (level + 1):
                 if any(item["url"] not in followed for item in ranked):
-                    budget.reasons.append("index_link_limit")
+                    budget.limits.append("index_link_limit")
                 break
         frontier = next_frontier
-    if depth and frontier and budget.discovery_requests >= MAX_DISCOVERY_REQUESTS:
-        budget.reasons.append("discovery_request_limit")
+    if depth and frontier and budget.calls >= MAX_DISCOVERY_REQUESTS:
+        budget.limits.append("discovery_request_limit")
     return entries
 
 
@@ -2507,18 +2413,19 @@ async def discover_docs(fetcher, root_url: str, *, scopes=None, discovery=None, 
     scopes = [normalize_url(scope) for scope in (scopes or [root])]
     if not any(url_in_scope(root, scope) for scope in scopes):
         raise CrawlerError("root_url is outside scopes", code="redirect_out_of_scope")
-    budget = _Budget(fetcher)
-    entries = []
+    budget = ReadBudget(fetcher, max_calls=MAX_DISCOVERY_REQUESTS, max_bytes=MAX_DISCOVERY_BYTES,
+                        call_limit="discovery_request_limit", byte_limit="discovery_byte_limit")
+    entries, errors = [], []
     try:
         async with asyncio.timeout(90):
-            await _discover(budget, root, scopes, discovery or {}, query, entries=entries,
+            await _discover(budget, errors, root, scopes, discovery or {}, query, entries=entries,
                             sitemap_only_filter=sitemap_only_filter, text_semaphore=text_semaphore)
     except TimeoutError:
-        budget.reasons.append("total_timeout")
-    return {"entries": entries, "truncated": bool(budget.reasons),
-            "discovery": {"requests": budget.discovery_requests, "bytes": budget.bytes,
-                          "downloaded_bytes": budget.downloaded_bytes, "estimated_bytes": budget.estimated_bytes,
-                          "errors": budget.errors, "limits_reached": list(dict.fromkeys(budget.reasons))}}
+        budget.limits.append("total_timeout")
+    return {"entries": entries, "truncated": bool(budget.limits),
+            "discovery": {"requests": budget.calls, "bytes": budget.charged,
+                          "downloaded_bytes": budget.received, "estimated_bytes": budget.charged - budget.received,
+                          "errors": errors, "limits_reached": list(dict.fromkeys(budget.limits))}}
 
 
 @lru_cache(maxsize=1)
@@ -2606,34 +2513,22 @@ class _SizedCache(OrderedDict):
 
 
 _ARCHIVE_NOT_LOADED = object()
+_DENIALS = frozenset((
+    "robots_disallowed", "robots_unavailable", "robots_pacing_limit", "redirect_out_of_scope", "too_large",
+    "budget_exhausted", "download_byte_limit", "challenge", "login_required", "access_denied", "source_host_stopped"))
 
 
-def _html_fallback(extract_html, response, scopes):
-    options = html_options(extract_html, response.content_type)
-    fallback = extract_html(response.content, response.url, **options)
-    if not fallback.get("markdown", "").strip():
-        from .browser import js_shell_candidate
-        signals = js_shell_candidate("", response.content, url=response.url, content_type=response.content_type)
-        raise CrawlerError("js_shell: empty HTML body" if signals else "empty HTML body",
-                           code="js_shell" if signals else "empty")
-    fallback.setdefault("representation", "html-extracted")
-    links = markdown_alternates(response.url, scopes, headers=response.headers,
-                                html_content=response.content, content_type=response.content_type)
-    return fallback, links
-
-
-def _html_anchors(page, response, scopes):
-    canonical, anchors = response.url, {}
+def _html_anchors(page, got, scopes):
+    """The canonical address and the heading anchors that the page itself declares."""
+    response, canonical, anchors = got.response, got.response.url, {}
     try:
         if page.get("quality", {}).get("complex_tables"):
-            from ._preserved_table import preserved_table_ranges
             if spans := preserved_table_ranges(page, response):
                 page["preserved_table_ranges"] = spans
-        tree = navigation_tree(response.content, response.url, content_type=response.content_type)
+        tree = navigation_tree(response.content, response.url, page=got.page)
         if tree is None:
             raise CrawlerError("unsupported HTML anchors", code="unsupported")
         if page.get("preserved_table_ranges"):
-            from ._preserved_table import navigation_prefix
             introduction = page["markdown"][:page["preserved_table_ranges"][0][0]]
             if prefix := navigation_prefix(tree, introduction):
                 page["table_navigation_end"] = prefix
@@ -2645,6 +2540,26 @@ def _html_anchors(page, response, scopes):
     except (ValueError, TypeError):
         pass
     return canonical, anchors
+
+
+def _denied(exc) -> bool:
+    """A refusal or a spent budget stands for the document, whichever of its representations was asked."""
+    return error_code(exc) in _DENIALS or network_status_code(exc) in {403, 429}
+
+
+def _on_origin(scopes, url):
+    origin = "/".join(url.split("/", 3)[:3]) + "/"
+    return [scope for scope in scopes if url_in_scope(scope, origin)]
+
+
+def _version_label(versioning, url):
+    label = {"kind": versioning.get("kind", "unknown"), "value": None, "alias": False}
+    if label["kind"] == "rolling_current":
+        label["value"] = "rolling_current"
+    elif label["kind"] == "path_segment":
+        if match := re.search(versioning.get("pattern", r"(?!)"), urlsplit(url).path):
+            label.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
+    return label
 
 
 class DevDocs:
@@ -2803,71 +2718,12 @@ class DevDocs:
         return None
 
     def _check_refresh_policy(self, url):
-        from .universal_research import _policy
-
-        if _policy(url, self.registry):
+        if metadata_only_profile(url, self.registry):
             raise CrawlerNetworkError("HTML refresh left the permitted body scope.", code="redirect_out_of_scope",
                 url=url)
 
-    async def _refresh_fetch(self, budget, target, scopes, remaining, seen):
-        # The refresh must stay on its own origin even across HTTP redirects.
-        # Do not retry in a second registered scope.
-        scope = next((item for item in scopes if url_in_scope(target, item)), None)
-        if scope is None:
-            raise CrawlerError("HTML refresh left the requested documentation scope.", code="redirect_out_of_scope")
-
-        def check(url):
-            if url in seen:
-                raise CrawlerNetworkError("HTML refresh loop.", code="redirect_error", url=url)
-            # Recovery checks each destination and reports the blocking profile.
-            if not getattr(budget.fetcher, "read_recovery", False):
-                self._check_refresh_policy(url)
-
-        check(target)
-        with guard_redirects(check):
-            response = await budget.fetch(target, scope, limit=remaining)
-        check(response.url)  # Also enforce the guard for injected fetchers.
-        return response
-
-    async def _page_response(self, url, target, scope, scopes, budget, attempts, navigation):
-        """Resolve immediate HTML navigation before admitting any body or alternate."""
-        # Include redirect bodies received during a registered scope migration.
-        byte_limit = budget.page_bytes + self.max_download_bytes
-        seen = set(attempts)
-        response = await budget.fetch(target, scope, limit=self.max_download_bytes, allowed_scopes=scopes)
-        while True:
-            # Timestamp the response before it can queue for parsing or wait
-            # for an alternate. A rejected alternate keeps the HTML receipt.
-            receipt = self.acquired(url), _now()
-            seen.add(response.url)
-            remaining = byte_limit - budget.page_bytes
-            mime = response.content_type.split(";", 1)[0].strip().lower()
-            reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
-            suffix = document_suffix(response.url, response.content_type, response.content, response.headers)
-            if suffix or mime not in {"text/html", "application/xhtml+xml"}:
-                break
-            target = await run_parser(self.text_semaphore, immediate_refresh, response.content,
-                                      response.url, content_type=response.content_type)
-            if target is None:
-                break
-            navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
-            if len(navigation) > 3:
-                raise CrawlerError("HTML refresh hop limit", code="redirect_error")
-            if remaining <= 0:
-                raise CrawlerError("HTML refresh aggregate download limit", code="too_large")
-            attempts.append(target)
-            response = await self._refresh_fetch(budget, target, scopes, remaining, seen)
-            seen.add(target)
-        return response, mime, suffix, remaining, receipt
-
-    async def _page(self, url, scopes, entry, ttl_hours, budget):
-        """Return the page, its state and the exact selected response for fresh reads.
-
-        The response stays separate from cacheable, serializable page data.
-        """
-        scope = next((scope for scope in scopes if url_in_scope(url, scope)), None)
-        if scope is None:
-            raise CrawlerError("URL is outside the requested documentation scope.", code="redirect_out_of_scope")
+    async def _stored_page(self, url, scopes, ttl_hours):
+        """The saved page, if every address on its way is one that this request may read."""
         archive_page = None
         if ttl_hours and self.get_cached:
             if inspect.iscoroutinefunction(self.get_cached):
@@ -2875,151 +2731,163 @@ class DevDocs:
             else:
                 archive_page = await asyncio.to_thread(self.get_cached, url, ttl_hours)
         cached = self._cache(url, ttl_hours, archive_page=archive_page)
-        if cached:
-            # A page acquired under a broader scope may have redirected or
-            # selected a canonical representation outside this request's scope.
-            final = cached.get("final_url") or url
-            locations = [final, *(step[key] for step in cached.get("navigation", []) for key in ("from", "to"))]
-            for location in locations:
-                if not any(url_in_scope(location, allowed) for allowed in scopes):
-                    raise CrawlerError("Cached document is outside the requested documentation scope.",
-                        code="redirect_out_of_scope")
-                if cached.get("navigation"):
-                    self._check_refresh_policy(location)
-            canonical = (cached.get("devdocs") or {}).get("canonical_url")
-            if canonical and not any(url_in_scope(canonical, allowed) for allowed in scopes):
-                # Like a fresh HTML read, cite the in-scope response rather
-                # than a broader canonical alias. Preserve the stored evidence.
-                cached = copy.deepcopy(cached)
-                cached["devdocs"]["canonical_url"] = final
-            return cached, "cached", None
-        alternate = (entry or {}).get("markdown_alternate", {})
-        candidates = markdown_alternates(url, scopes, rule=alternate.get("rule") if alternate.get("verified") else None)
-        attempts, response, page = [], None, None
-        # A URL ending .md is itself an explicit Markdown signal supplied by the caller/map.
-        requests = list(dict.fromkeys(candidates + [url]))
-        while requests:
-            target = requests.pop(0)
-            if target in attempts:
-                continue
-            attempts.append(target)
-            navigation = []
+        if not cached:
+            return None
+        # A page acquired under a broader scope may have redirected or
+        # selected a canonical representation outside this request's scope.
+        final = cached.get("final_url") or url
+        locations = [final, *(step[key] for step in cached.get("navigation", []) for key in ("from", "to"))]
+        for location in locations:
+            if not any(url_in_scope(location, allowed) for allowed in scopes):
+                raise CrawlerError("Cached document is outside the requested documentation scope.",
+                    code="redirect_out_of_scope")
+            if cached.get("navigation"):
+                self._check_refresh_policy(location)
+        canonical = (cached.get("devdocs") or {}).get("canonical_url")
+        if canonical and not any(url_in_scope(canonical, allowed) for allowed in scopes):
+            # Like a fresh HTML read, cite the in-scope response rather
+            # than a broader canonical alias. Preserve the stored evidence.
+            cached = copy.deepcopy(cached)
+            cached["devdocs"]["canonical_url"] = final
+        return cached
+
+    async def _acquire(self, url, target, scopes, budget, attempts, *, after=None) -> Acquired:
+        """One representation of `url`. `after` is the page that a refresh led to and that announced `target`.
+
+        What follows a refresh stays on its origin, never returns to an address it came from and never enters a
+        metadata-only profile, HTTP redirects included.
+        """
+        came_from = ({after.response.url, *(step[key] for step in after.navigation for key in ("from", "to"))}
+                     if after and after.navigation else set())
+        seen = {*attempts, *came_from}
+        visited = set(seen)
+        attempts.append(target)
+
+        def admit(address):
+            if address in visited:
+                raise CrawlerNetworkError("HTML refresh loop.", code="redirect_error", url=address)
+            # A budget that reports the blocking profile itself speaks first.
+            budget._check_destination(address)
+            self._check_refresh_policy(address)
+
+        async def get(address, limit):
+            if address == target and not came_from:
+                response = await budget.fetch_within(address, scopes, max_bytes=limit)
+            else:
+                if address != target:
+                    attempts.append(address)
+                admit(address)
+                with guard_redirects(admit):
+                    response = await budget.fetch(address, max_bytes=limit, scope_prefix=next(
+                        scope for scope in _on_origin(scopes, address) if url_in_scope(address, scope)))
+                admit(response.url)     # injected fetchers know no guard
+            visited.update((address, response.url))
+            return response
+
+        def in_scope(address):
+            if not any(url_in_scope(address, scope) for scope in scopes):
+                raise CrawlerError("HTML refresh left the requested documentation scope.", code="redirect_out_of_scope")
+
+        return await acquire(
+            target, get, max_bytes=after.remaining if came_from else self.max_download_bytes, slot=self.text_semaphore,
+            check=in_scope, received=lambda: (self.acquired(url), _now()), seen=seen)
+
+    async def _represent(self, got, target, url) -> dict:
+        """The page record of the response for `target`, a representation of `url`."""
+        response = got.response
+        # The refreshed page does not inherit the hints of the page it replaced.
+        alternate = target != url and not got.navigation
+        named = urlsplit(response.url if got.navigation else target).path.endswith(".md")
+        kind = kind_of(got, markdown_hint=alternate or named)
+        if alternate and kind == "html":
+            raise CrawlerError("The Markdown alternate is an HTML page.", code="unsupported")
+        page = await represent(got, kind, text_slot=self.text_semaphore, document_slot=self.document_semaphore,
+                               max_bytes=self.max_download_bytes, extract_html=self.extract_html)
+        if kind == "html":
+            if not page.get("markdown", "").strip():
+                shell = await run_parser(self.text_semaphore, js_shell_signals, response.content,
+                                         url=response.url, content_type=response.content_type)
+                raise CrawlerError("js_shell: empty HTML body" if shell else "empty HTML body",
+                                   code="js_shell" if shell else "empty")
+            page.setdefault("representation", "html-extracted")
+        elif kind == "document":
+            page["representation"] = "document-extracted"
+            filename = attachment_filename(response.headers)
+            if filename and not page.get("title"):
+                page.update(title=filename, title_provenance="content_disposition_filename_hint")
+        else:
+            page.setdefault("representation", page["engine"])
+            page["title"] = page.get("title") or response.url.rsplit("/", 1)[-1]
+        return page
+
+    async def _read_source(self, url, scopes, rule, budget):
+        """(response, page, addresses asked): a known Markdown alternate, else the page or the one it announces."""
+        attempts = []
+        for target in dict.fromkeys([*markdown_alternates(url, scopes, rule=rule), url]):
+            asked = len(attempts) + 1
             try:
-                response, mime, suffix, remaining, receipt = await self._page_response(
-                    url, target, scope, scopes, budget, attempts, navigation)
-                if navigation:
-                    # Do not retry a superseded URL or treat its Markdown hints
-                    # as evidence about the new page.
-                    requests.clear()
-                    origin = "/".join(response.url.split("/", 3)[:3]) + "/"
-                    scopes = [item for item in scopes if url_in_scope(item, origin)]
-                if is_heritage_record_url(response.url):
-                    page = await run_parser(self.document_semaphore, parse_heritage_record, response.content, response.url)
-                    break
-                if is_docc_url(response.url):
-                    page = await run_parser(self.document_semaphore, parse_docc, response.content, response.url)
-                    page["source_links"] = page.get("links", [])
-                    page["links"] = [row["url"] for row in page.get("links", [])]
-                    page["representation"] = "docc-json-extracted"
-                    break
-                if suffix:
-                    page = await run_parser(self.document_semaphore, parse_document_bytes, response.content,
-                                            suffix, max_input_bytes=self.max_download_bytes)
-                    page["representation"] = "document-extracted"
-                    filename = attachment_filename(response.headers)
-                    if filename and not page.get("title"):
-                        page.update(title=filename, title_provenance="content_disposition_filename_hint")
-                    if self.save_original:
-                        parameters = inspect.signature(self.save_original).parameters
-                        options = {"requested_url": url} if "requested_url" in parameters else {}
-                        if "fetched_at" in parameters:
-                            # The immutable sidecar and the archived row identify one acquisition.
-                            _, obtained = receipt
-                            options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
-                        page["original"] = await asyncio.to_thread(self.save_original, response, suffix, **options)
-                    break
-                markdown_hint = ((target != url and not navigation)
-                                 or urlsplit(response.url if navigation else target).path.endswith(".md"))
-                if mime in MARKDOWN_MIMES and (mime != "text/plain" or markdown_hint):
-                    page = await run_parser(self.text_semaphore, parse_markdown_source, response.content,
-                                            response.content_type, response.url)
-                    break
-                if mime == "text/plain":
-                    page = {"title": response.url.rsplit("/", 1)[-1], "authors": [], "published_at": None,
-                            "markdown": await run_parser(self.text_semaphore, decode_file, response.content),
-                            "engine": "plain-text",
-                            "representation": "text-original", "content_kind": "plain_text", "links": [],
-                            "quality": {"status": "extracted", "text_fidelity_verified": False,
-                                        "source_completeness_verified": False, "encoding_inferred": True},
-                            "warnings": ["Plain text was decoded without inferring author, publication date or claim validity."]}
-                    break
-                if mime not in {"text/html", "application/xhtml+xml", ""}:
-                    raise CrawlerError("unsupported MIME", code="unsupported")
-                # Keep a valid static HTML fallback if the signalled MD alternate is invalid.
-                fallback, links = await run_parser(self.text_semaphore, _html_fallback, self.extract_html,
-                                                   response, scopes)
-                for candidate in links:
-                    if candidate not in attempts and candidate not in requests:
-                        requests.insert(0, candidate)
-                page = fallback
-                if requests and budget.page_requests < budget.max_pages and (not navigation or remaining):
-                    fallback_response = response
-                    try:
-                        alternate_url = requests.pop(0)
-                        if navigation:
-                            seen = {*attempts, response.url, *(step["from"] for step in navigation)}
-                            other = await self._refresh_fetch(budget, alternate_url, scopes, remaining, seen)
-                        else:
-                            alternate_scope = next(item for item in scopes if url_in_scope(alternate_url, item))
-                            other = await budget.fetch(alternate_url, alternate_scope, limit=self.max_download_bytes,
-                                                       allowed_scopes=scopes)
-                        other_receipt = self.acquired(url), _now()
-                        page = await run_parser(self.text_semaphore, parse_markdown_source,
-                                                other.content, other.content_type, other.url)
-                        response, receipt = other, other_receipt
-                    except Exception as exc:
-                        page = fallback
-                        response = fallback_response
-                        page.setdefault("warnings", []).append("Markdown alternate rejected: " + error_code(exc))
+                got = await self._acquire(url, target, scopes, budget, attempts)
+                page = await self._represent(got, target, url)
                 break
             except Exception as exc:
-                # Never use alternate requests to bypass policy/HTTP denial.
-                if navigation:
+                # A followed refresh supersedes the address, so another representation of it is no way back.
+                if target == url or len(attempts) > asked or _denied(exc):
                     raise
-                if (error_code(exc) in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
-                                    "redirect_out_of_scope", "too_large", "budget_exhausted", "download_byte_limit",
-                                    "challenge", "login_required", "access_denied", "source_host_stopped"}
-                        or network_status_code(exc) in {403, 429}):
-                    raise
-                if not requests:
-                    raise
-        if page is None or response is None:
-            raise CrawlerError("unsupported representation", code="unsupported")
-        acquisition, obtained = receipt
-        from .admissions import admissions_context
+        if not got.is_html:
+            return got, page, attempts
+        response = got.response
+        near = _on_origin(scopes, response.url) if got.navigation else scopes
+        announced = await run_parser(self.text_semaphore, markdown_alternates, response.url, near,
+                                     headers=response.headers, page=got.page)
+        target = next((address for address in announced if address not in attempts), None)
+        if target is None or budget.stop_reason() or not got.remaining:
+            return got, page, attempts
+        try:
+            other = await self._acquire(url, target, near, budget, attempts, after=got)
+            markdown = await self._represent(other, target, url)
+            if markdown["representation"] != "markdown-source":
+                raise CrawlerError("The announced alternate is not Markdown.", code="unsupported")
+        except Exception as exc:
+            page.setdefault("warnings", []).append("Markdown alternate rejected: " + error_code(exc))
+            return got, page, attempts
+        other.navigation = got.navigation
+        return other, markdown, attempts
+
+    async def _page(self, url, scopes, entry, ttl_hours, budget):
+        """The page, its state and, for a fresh read, what was acquired, which is no part of the page data."""
+        if not any(url_in_scope(url, scope) for scope in scopes):
+            raise CrawlerError("URL is outside the requested documentation scope.", code="redirect_out_of_scope")
+        if cached := await self._stored_page(url, scopes, ttl_hours):
+            return cached, "cached", None
+        entry = entry or {}
+        alternate = entry.get("markdown_alternate", {})
+        got, page, attempts = await self._read_source(
+            url, scopes, alternate.get("rule") if alternate.get("verified") else None, budget)
+        response, headers = got.response, got.response.headers
+        acquisition, obtained = got.receipt
+        if got.suffix and self.save_original:
+            parameters = inspect.signature(self.save_original).parameters
+            options = {"requested_url": url} if "requested_url" in parameters else {}
+            if "fetched_at" in parameters:
+                # The immutable sidecar and the archived row identify one acquisition.
+                options["fetched_at"] = datetime.fromisoformat(obtained).timestamp()
+            page["original"] = await asyncio.to_thread(self.save_original, response, got.suffix, **options)
         context = admissions_context(page, response.url)
         if context is not None:
             page["admissions_context"] = context
-        headers = response.headers
         canonical, anchors = response.url, {}
-        if page.get("representation") in {"html-extracted", "html-mediawiki"}:
-            canonical, anchors = await run_parser(self.text_semaphore, _html_anchors, page, response, scopes)
-        versioning = (entry or {}).get("versioning", {})
-        version = {"kind": versioning.get("kind", "unknown"), "value": None, "alias": False}
-        if version["kind"] == "rolling_current":
-            version["value"] = "rolling_current"
-        elif version["kind"] == "path_segment":
-            match = re.search(versioning.get("pattern", r"(?!)"), urlsplit(response.url).path)
-            if match:
-                version.update(value=match.group(1), alias=match.group(1) in versioning.get("aliases", []))
+        if page["representation"] in {"html-extracted", "html-mediawiki"}:
+            near = _on_origin(scopes, response.url) if got.navigation else scopes
+            canonical, anchors = await run_parser(self.text_semaphore, _html_anchors, page, got, near)
         page.update(url=url, final_url=response.url, fetched_at=obtained, cached=False)
-        if navigation:
-            page["navigation"] = navigation
+        if got.navigation:
+            page["navigation"] = got.navigation
         page["devdocs"] = {"representation": page["representation"], "retrieved_at": obtained,
             "response_url": response.url,
             "http_last_modified": headers.get("last-modified"), "http_etag": headers.get("etag"),
             "content_language": headers.get("content-language"), "content_sha256": _sha(page["markdown"]),
-            "raw_sha256": hashlib.sha256(response.content).hexdigest(), "version_label": version,
+            "raw_sha256": hashlib.sha256(response.content).hexdigest(),
+            "version_label": _version_label(entry.get("versioning", {}), response.url),
             "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
         if self.save_page:
             pending = copy.deepcopy(page)
@@ -3031,7 +2899,7 @@ class DevDocs:
         if acquisition and not self.save_page:
             # research_web defers the write. Never put this receipt in the cache.
             page = acquisition.bind(page)
-        return page, "read", response
+        return page, "read", got
 
     def select_sections(self, loaded, query, *, max_sections=6, max_chars_per_section=4000,
                         plan=None, admission_alias=False, enforce_alignment=True, precomputed_alignments=None,
@@ -3650,7 +3518,8 @@ class DevDocs:
         admission_alias = bool((entry or {}).get("kind") == "admissions" and "모집요강" in terms)
         if admission_alias:
             terms.add("모집안내")
-        budget, mapped, page_rows, candidates = _Budget(self.fetcher, max_pages=max_pages), {}, [], []
+        budget, mapped, page_rows, candidates = (
+            ReadBudget(self.fetcher, max_calls=max_pages, call_limit="page_request_limit"), {}, [], [])
         loaded, warnings = [], []
         deadline = time.monotonic() + QUERY_SECONDS
         try:
@@ -3721,7 +3590,7 @@ class DevDocs:
             selected = {"sections": [], "continue": None, "warnings": ["total_timeout"],
                         "alignments": [], "rejected_pages": []}
         if "total_timeout" in selected["warnings"]:
-            budget.reasons.append("total_timeout")
+            budget.limits.append("total_timeout")
         sections, continuation = selected["sections"], selected["continue"]
         warnings.extend(selected["warnings"])
         requested_years = plan.scope_request.wanted.get("academic_year")
@@ -3731,10 +3600,10 @@ class DevDocs:
             warnings.append("academic_year_mismatch")
         failures = any(row["status"] not in {"read", "cached"} for row in page_rows)
         status = "ok" if sections else "no_relevant_sections"
-        if failures or warnings or budget.reasons or mapped.get("truncated"):
+        if failures or warnings or budget.limits or mapped.get("truncated"):
             status = ("partial" if loaded or any(row.get("section_omission_reason") for row in page_rows)
                       else "blocked" if any("robots" in row["status"] for row in page_rows) else "error")
-        if enforce and candidates and not sections and not failures and not budget.reasons and not warnings:
+        if enforce and candidates and not sections and not failures and not budget.limits and not warnings:
             status = "no_aligned_candidates"
         if not loaded and any("robots" in row["status"] for row in mapped.get("discovery", {}).get("errors", [])):
             status = "blocked"
@@ -3752,7 +3621,7 @@ class DevDocs:
                                     "auxiliary_matching": {"weight": AUXILIARY_WEIGHT, "max_terms": 64,
                                         "max_compact_chars": 32, "kinds": ["korean_spacefold", "letter_digit_boundary"]},
                                     "ranking_only": "conversational grammar excluded; exact identifiers plus lexical components"},
-            "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.page_requests,
+            "limits": {"discovery_requests": discovery["requests"], "page_requests": budget.calls,
                        "max_pages": max_pages, "max_sections": max_sections, "max_response_bytes": RESPONSE_BYTES},
-            "truncated": bool(budget.reasons or mapped.get("truncated")),
-            "warnings": list(dict.fromkeys(warnings + budget.reasons))})
+            "truncated": bool(budget.limits or mapped.get("truncated")),
+            "warnings": list(dict.fromkeys(warnings + budget.limits))})

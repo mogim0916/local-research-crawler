@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from local_crawler import devdocs, markdown_source, service as service_module, universal_research
+from local_crawler import acquire, devdocs, markdown_source, service as service_module, universal_research
 from local_crawler._parser_workers import ParserSlot, run_parser
 from test_service import article_html, make_pdf, service as service
 
@@ -44,7 +44,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
     started, release = asyncio.Event(), threading.Event()
     calls = []
     loop = asyncio.get_running_loop()
-    parse = devdocs.parse_document_bytes
+    parse = acquire.parse_document_bytes
 
     def tracked(*args, **kwargs):
         calls.append(args[1])
@@ -54,7 +54,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
         assert release.wait(10)
         raise ValueError("late parser failure")
 
-    monkeypatch.setattr(devdocs, "parse_document_bytes", tracked)
+    monkeypatch.setattr(acquire, "parse_document_bytes", tracked)
     monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
     if entry == "inbox":
         read = crawler.parse_document(local.name)
