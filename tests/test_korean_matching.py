@@ -5,7 +5,8 @@ import unicodedata
 
 import pytest
 
-from local_crawler.devdocs import DevDocs, rank_candidates
+from local_crawler.devdocs import DevDocs
+from local_crawler.doc_terms import rank_candidates
 from local_crawler.korean_match import auxiliary_matches, auxiliary_terms, AUXILIARY_WEIGHT
 from local_crawler.network import FetchResult
 

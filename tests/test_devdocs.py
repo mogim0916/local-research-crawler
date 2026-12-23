@@ -9,7 +9,9 @@ import time
 import httpx
 import pytest
 
-from local_crawler.devdocs import DevDocs, RESPONSE_BYTES, discover_docs, index_sections, tokenize
+from local_crawler.devdocs import DevDocs, RESPONSE_BYTES, discover_docs
+from local_crawler.doc_sections import index_sections
+from local_crawler.doc_terms import tokenize
 from local_crawler.markdown_source import markdown_alternates, parse_markdown_source
 from local_crawler.page_source import ParsedPage
 from local_crawler.network import CrawlerNetworkError, FetchResult, SafeFetcher

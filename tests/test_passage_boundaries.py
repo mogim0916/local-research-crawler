@@ -5,7 +5,7 @@ from unicodedata import normalize
 
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import devdocs, doc_passages, doc_sections, doc_selection
 from test_research_intent import archive_count, make as make, response, url
 
 
@@ -153,14 +153,14 @@ def test_expiring_during_a_long_sentence_does_not_start_a_second_term_scan(monke
     text = TOPIC + "는 " + FILL * 90 + ENDING
     page = {"url": url("walk"), "markdown": text, "title": "안내", "devdocs": {}}
     scans = []
-    locate = devdocs._term_position
+    locate = doc_sections._term_position
 
     def locate_once(body, *args, **kwargs):
         scans.append(len(body))
         return locate(body, *args, **kwargs)
 
-    monkeypatch.setattr(devdocs, "time", SimpleNamespace(monotonic=lambda: int(bool(scans))))
-    monkeypatch.setattr(devdocs, "_term_position", locate_once)
+    monkeypatch.setattr(doc_selection, "time", SimpleNamespace(monotonic=lambda: int(bool(scans))))
+    monkeypatch.setattr(doc_passages, "_term_position", locate_once)
     result = devdocs.DevDocs(None, registry=[]).select_sections(
         [page], TOPIC, max_chars_per_section=500, deadline=1
     )
@@ -208,8 +208,8 @@ async def test_clipped_start_reopens_even_when_there_is_no_forward_cursor(make, 
     ids=["sign-at-start", "decimal-at-end", "decomposed-hangul"],
 )
 def test_a_cut_in_unspaced_text_keeps_signed_numbers_and_hangul_syllables(body, terms, wanted):
-    (section,) = devdocs.index_sections(body)[0]
-    left, right = devdocs._excerpt(body, section, terms, 500)
+    (section,) = doc_sections.index_sections(body)[0]
+    left, right = doc_passages._excerpt(body, section, terms, 500)
     visible = normalize("NFC", body[left:right])
     assert wanted in visible and 0 < right - left <= 500
     assert "−" not in visible or "−12,345.67" in visible

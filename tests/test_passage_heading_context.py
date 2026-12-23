@@ -6,7 +6,7 @@ from unicodedata import normalize
 from pydantic_core import to_json
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import devdocs, doc_selection
 from test_research_intent import archive_count, make as make, url
 
 
@@ -234,9 +234,9 @@ def test_expiring_during_the_heading_walk_does_not_begin_ranking(monkeypatch):
     )
     page = {"url": url("guide"), "title": "게시판", "markdown": source, "devdocs": {}}
     ticks = iter(range(1000))
-    monkeypatch.setattr(devdocs, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(doc_selection, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     monkeypatch.setattr(
-        devdocs, "_matching_tokens", lambda *a, **k: pytest.fail("ranking after timeout")
+        doc_selection, "_matching_tokens", lambda *a, **k: pytest.fail("ranking after timeout")
     )
     result = devdocs.DevDocs(None, registry=[]).select_sections([page], "접수 기간", deadline=6)
     assert result["warnings"] == ["total_timeout"] and not result["sections"]

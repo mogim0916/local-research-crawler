@@ -32,26 +32,38 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_json
 
+from ._korean_claim import event_quote_claim
+from ._korean_institution import conflicting_publisher
+from ._korean_passages import (
+    _CLOSED, _FOLLOWUP, _MARKUP, _REVISION, _UNAVAILABLE, _prose_rows, _sentences, korean_passage,
+)
+from ._korean_work_credit import _UNKNOWN_CREDIT
+from ._korean_year_table import _VALUE, _decimal
+from ._section_notes import _MEASUREMENT_NOTE, _PUBLICATION_DATE, adjacent_measurement_text, adjacent_note
+from .scrape_fields import _blocks
+from .visual_source import image_inventory
 from ._capture_io import run_capture_write
-from ._korean_table_grounding import _ANNUAL, _QUANTITY_PERIOD, _quantity_periods
+from ._korean_table_grounding import (
+    _ANNUAL, _EMPHASIS, _GENERIC, _QUANTITY_PERIOD, _claim, _quantity_periods, _readings, _record_tables, _unit,
+)
 from ._parser_workers import run_parser
 from ._research_document_links import MAX_HTML_BYTES, document_links, has_document_link
 from .archive import NewerCapturePreserved
 from .errors import CrawlerError, error_code
 from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
-from .devdocs import (
-    DevDocs, _metadata_projection, _parser_error_details, _retrieval_range, _sha, ADMISSION_QUERY_ALIASES,
-)
+from .devdocs import DevDocs, _metadata_projection, _parser_error_details, _retrieval_range
 from .decision_rerank import HARD_REJECT_REASONS, _needs_claim_stance
+from .doc_sections import _sha
+from .doc_selection import ADMISSION_QUERY_ALIASES
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
-from .query_intent import (build_query_plan, rank_web_candidates,
-                           evaluate_document_alignment, intent_diagnostics,
-                           select_candidates_for_read, build_unverified_excerpt, can_excerpt_unverified,
-                           _comparison_query, _SUPPORT_REQUEST_RE, _STRONG_REFUTATION_RE, _YEAR_NUMBER,
-                           _EXPLICIT_CORRECTION_RE, _REFUTATION_SOURCE_RE,
-                           _NEGATED_REFUTATION_RE, _refutation_or_check_query, _strip_marked_titles,
-                           has_active_candidate_exclusion, requested_section_scope)
+from .query_intent import (
+    _EXPLICIT_CORRECTION_RE, _NEGATED_REFUTATION_RE, _REFUTATION_SOURCE_RE, _STRONG_REFUTATION_RE,
+    _SUPPORT_REQUEST_RE, _YEAR_NUMBER, _comparison_query, _mask_prose_markup_linear, _mask_ranges, _parsed_tables,
+    _refutation_or_check_query, _strip_marked_titles, build_query_plan, build_unverified_excerpt,
+    can_excerpt_unverified, evaluate_document_alignment, has_active_candidate_exclusion, intent_diagnostics,
+    rank_web_candidates, requested_section_scope, select_candidates_for_read,
+)
 from .query_formulation import formulate_provider_queries
 from ._research_handoff import add_read_hints, project_handoff, update_action
 from .discovery import KNOWN_SOURCE_ACTION
@@ -582,9 +594,6 @@ _QUANTITY_END = re.compile(
 
 
 def _quantity_value(claim, value):
-    from ._korean_table_grounding import _unit
-    from ._korean_year_table import _VALUE, _decimal
-
     if len(value) > 64:
         return "scope"
     value = re.sub(r"^총 *(?=\d)", "", _QUANTITY_END.sub("", value).strip())
@@ -615,8 +624,6 @@ def _quantity_dates(text):
 
 def _quantity_sentences(body):
     """Keep the parent period through child headings, but not across siblings."""
-    from ._korean_passages import _sentences
-
     path = {}
     heading = ""
     for row in _sentences(body):
@@ -630,12 +637,6 @@ def _quantity_sentences(body):
 
 def _single_quantity_statement(claim, body, *, query, title, matched_spans=None):
     """Compare a measurement within its own subject and period, without quoting it."""
-    from ._korean_institution import conflicting_publisher
-    from ._korean_passages import _FOLLOWUP, _MARKUP, _REVISION, _prose_rows
-    from ._korean_table_grounding import _EMPHASIS, _GENERIC
-    from ._section_notes import _MEASUREMENT_NOTE, _PUBLICATION_DATE, adjacent_measurement_text, adjacent_note
-    from .query_intent import _mask_prose_markup_linear
-
     if (claim.bound or claim.start or claim.margin or claim.action or claim.status or not claim.unit
             or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
         return None
@@ -721,8 +722,6 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
 
 def _unread_quantity_table(claim, prose, html, tables, omitted):
     """An unsupported grid can warrant a hold, never supply a value or a quotation."""
-    from .scrape_fields import _blocks
-
     covered = {(start, end) for start, end, _, _ in tables}
     metric = _COHORT.sub("", claim.subject[:-1]).replace(" ", "")
     required = (metric, claim.year or "", *_COHORT.findall(claim.subject))
@@ -748,9 +747,6 @@ def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
     body = page.get("markdown") or ""
     if not body or len(body) > 64_000 or not re.search(r"\d", query):
         return None
-    from ._korean_table_grounding import _claim, _readings, _record_tables
-    from .query_intent import _mask_ranges, _parsed_tables
-
     request = " ".join(query.split())
     # Keep the full date for prose. A year-only table cannot settle a
     # more specific request for a particular month or day.
@@ -810,9 +806,6 @@ def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
 def _matching_deadline(query, page, plan, alignment):
     if "마감" not in query:
         return False
-    from ._korean_claim import event_quote_claim
-    from ._korean_passages import korean_passage
-
     if not event_quote_claim(" ".join(query.split())):
         return False
     passage = korean_passage(plan, page.get("markdown") or "", alignment, maximum=0)
@@ -821,9 +814,6 @@ def _matching_deadline(query, page, plan, alignment):
 
 def _negative_answer(page, plan, alignment):
     """A locally attributed closure or unknown credit can answer an open lookup."""
-    from ._korean_passages import _CLOSED, _UNAVAILABLE, korean_passage
-    from ._korean_work_credit import _UNKNOWN_CREDIT
-
     body = page.get("markdown") or ""
     # Ask for explicit attribution even when the entire source would fit.
     passage = korean_passage(plan, body, alignment, maximum=0)
@@ -1133,8 +1123,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     # Capture first, then decide whether a discovered body belongs in the archive.
     # In particular a rejected PDF must not leave an original before validation.
     def project_images(page, saved):
-        from .visual_source import image_inventory
-
         if saved:
             try:
                 current = service.archive.get_stored(page["url"], 10**12)

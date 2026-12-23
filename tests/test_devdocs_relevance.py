@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from local_crawler.devdocs import DevDocs, rank_candidates
+from local_crawler.devdocs import DevDocs
+from local_crawler.doc_terms import rank_candidates
 from local_crawler.network import CrawlerNetworkError, FetchResult
 
 ROOT = "https://manual.example.test/guide/"

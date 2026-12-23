@@ -8,8 +8,10 @@ import unicodedata
 
 import pytest
 
-from local_crawler import devdocs
-from local_crawler.devdocs import DevDocs, _blocks, _excerpt, index_sections
+from local_crawler import devdocs, doc_sections
+from local_crawler.devdocs import DevDocs
+from local_crawler.doc_passages import _excerpt
+from local_crawler.doc_sections import _blocks, index_sections
 from local_crawler.docc import parse_docc
 from local_crawler.document_base import DocumentParseError
 from local_crawler.document_types import reject_unsupported_binary
@@ -252,7 +254,7 @@ async def test_table_literals_do_not_hide_later_markdown_sections(literal):
     assert section["heading_path"] == ["Element names", "Restrictions"]
     assert text[slice(*section["char_range"])] == section["text"]
     assert section["table_count"] == 0
-    assert not devdocs._protected_blocks(text)[0]
+    assert not doc_sections._protected_blocks(text)[0]
 
 
 async def test_inline_literal_before_real_nested_table_keeps_actual_structure():
@@ -262,7 +264,7 @@ async def test_inline_literal_before_real_nested_table_keeps_actual_structure():
     section = next(section for section in result["sections"] if section["table_count"])
     assert table in section["text"] and section["table_count"] == 2
     assert text[slice(*section["char_range"])] == section["text"]
-    protected = devdocs._protected_blocks(text)[0]
+    protected = doc_sections._protected_blocks(text)[0]
     assert protected == [(text.index("  <table>"), text.index("  </table>") + len("  </table>\n"), "table")]
 
 
