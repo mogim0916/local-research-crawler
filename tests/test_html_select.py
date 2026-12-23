@@ -1,9 +1,10 @@
 """Choosing a page's text on its tree: what the vote starts, and what the structure completes or withholds."""
 
-from lxml import html
+from lxml import etree, html
 import pytest
 
 from local_crawler import extraction, html_select
+from local_crawler.html_body import _prune_generic_body
 from local_crawler.html_select import select_text
 
 URL = "https://select.example/posts/one"
@@ -114,3 +115,10 @@ def test_a_very_long_page_is_chosen_without_losing_its_ends(unit):
 def test_private_use_and_rare_characters_already_on_the_page_do_not_collide_with_the_marks():
     selection = _select(f"<p>\U00020000\U00020001 {STORY}</p><p>{STORY}</p>")
     assert selection.voted <= selection.total and "\U00020000" in _words(selection)
+
+
+def test_a_processing_instruction_beside_a_picture_does_not_stop_the_reading():
+    content = html.fragment_fromstring(f"<div><p>{ENGLISH}<svg></svg></p></div>")
+    content[0].append(etree.ProcessingInstruction("php", "echo 1"))
+    _prune_generic_body(content, authored=False)
+    assert "⟦icon⟧" in content.text_content()

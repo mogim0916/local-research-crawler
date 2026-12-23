@@ -161,7 +161,7 @@ def _vote(content, runs, url, **options) -> set[int]:
     return {marks[char] for char in text if char in marks}
 
 
-def _is_cookie_banner(node, total_prose: int) -> bool:
+def _is_cookie_banner(node) -> bool:
     if node.tag not in {"div", "section", "aside", "form", "dialog"}:
         return False
     identity = f"{node.get('id', '')} {node.get('class', '')} {node.get('aria-label', '')}"
@@ -169,12 +169,11 @@ def _is_cookie_banner(node, total_prose: int) -> bool:
         return False
     if node.find(".//main") is not None or node.find(".//article") is not None:
         return False
-    size = _prose_size(node)
-    return size < 1500 and (total_prose <= 0 or size < 0.4 * total_prose)
+    return _prose_size(node) < 1500
 
 
 def _site_chrome(content) -> set:
-    """Site menus, skip links and cookie banners, told by their own markup rather than by the text around them."""
+    """Site menus and skip links, told by their own markup rather than by the text around them."""
     total, found = _prose_size(content), set()
     for node in content.iterdescendants():
         if not isinstance(node.tag, str):
@@ -193,16 +192,17 @@ def _site_chrome(content) -> set:
         if node.find(".//main") is not None or node.find(".//article") is not None:
             continue
         identity, role = _body_identity_tokens(node), node.get("role", "").strip().lower()
+        menu_role = role in {"navigation", "menu", "menubar", "contentinfo", "search", "dialog", "alertdialog"}
+        if tag != "header" and not menu_role and not identity & (_SKIP_CLASSES | _MENU_TOKENS):
+            continue        # measuring every box would cost more than the whole choice on a very large page
         size, linked = _prose_size(node), _prose_size(node, links=True)
         minor = total <= 0 or size < 0.4 * total
         if (
             (identity & _SKIP_CLASSES and size < 200 and linked < 400)
-            or _is_cookie_banner(node, total)
             or (tag == "header" and next(node.iterancestors("article"), None) is None
                 and minor and not any(_prose_size(p) >= 80 for p in node.findall(".//p"))
                 and (len(node.findall(".//a")) >= 4 or (size < 120 and linked >= 4 * max(1, size))))
-            or (role in {"navigation", "menu", "menubar", "contentinfo", "search", "dialog", "alertdialog"}
-                and size < 1500 and minor)
+            or (menu_role and size < 1500 and minor)
             or (identity & _MENU_TOKENS and size < 120 and (total <= 0 or size < 0.25 * total)
                 and (linked > size or node.find(".//a") is not None))
         ):
@@ -396,7 +396,7 @@ def select_text(content, url: str, *, root, title: str, whole_page: bool = False
                 settled: bool = False) -> Selection:
     """Prune `content` in place to the page's text. `settled` pages (landing records) are never widened."""
     for node in [node for node in content.iterdescendants() if isinstance(node.tag, str)]:
-        if _is_cookie_banner(node, 0):
+        if _is_cookie_banner(node):
             _drop(node)      # before the vote: a consent box is never the text, even when it is all there is
     blocks = _blocks(content)
     runs = _runs(content, blocks)
