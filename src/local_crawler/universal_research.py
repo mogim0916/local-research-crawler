@@ -72,6 +72,7 @@ from .primary_sources import LOC_API, LibraryOfCongress
 from .response_projection import text_quote_hold
 from .review_registry import annotate_reviewed_page
 from .structured_meta import extract_structured_metadata
+from .urls import bare_host, host_matches
 
 SUPPORTED_SOURCES = ("web", "primary_sources", "met")
 RESPONSE_BYTES = 48 * 1024
@@ -105,8 +106,8 @@ def _origin(url):
 
 
 def _host_allowed(url, domains):
-    host = (urlsplit(url).hostname or "").lower()
-    return not domains or any(host == item or host.endswith("." + item) for item in domains)
+    host = urlsplit(url).hostname or ""
+    return not domains or any(host_matches(host, item) for item in domains)
 
 
 def _policy(url, registry):
@@ -197,7 +198,7 @@ class ResearchBudget:
     def host_key(self, url):
         host = urlsplit(url).hostname
         # Treat known www variants as one host stop during extra read scheduling.
-        return host.rstrip(".").removeprefix("www.") if self.read_recovery and host else host
+        return bare_host(host.rstrip(".")) if self.read_recovery and host else host
 
     def read_stop(self, url, *, stopped=None):
         if self.host_key(url) in (self.stopped if stopped is None else stopped):

@@ -71,6 +71,7 @@ from .query_intent import (PreparedText, build_query_plan, rank_web_candidates,
                            _comparison_query, _visible_markdown, _QUOTED_PROSE,
                            _bounded_label, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL,
                            _allowed_sense_negation_spans)
+from .urls import absolute_url
 
 ADMISSION_QUERY_ALIASES = {"모집요강": ("모집안내", "모집 안내")}
 
@@ -2354,11 +2355,8 @@ def _parser_error_details(exc) -> dict:
 
 
 def _clean_link(raw: str, base: str, scopes: list[str]) -> str | None:
-    try:
-        clean = normalize_url(urljoin(base, raw))
-    except ValueError:
-        return None
-    return clean if any(url_in_scope(clean, scope) for scope in scopes) else None
+    clean = absolute_url(raw, base)
+    return clean if clean and any(url_in_scope(clean, scope) for scope in scopes) else None
 
 
 def _document_link(url: str, title="") -> bool:

@@ -13,15 +13,15 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 import inspect
-import ipaddress
 import re
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from xml.parsers import expat
 import zlib
 
 from .crawl_contract import CrawlScope
 from .network import normalize_url
+from .urls import absolute_url, ascii_host, host_relation, site_port
 
 __all__ = ["SitemapEntry", "SitemapListing", "read_sitemaps"]
 
@@ -70,46 +70,36 @@ class _Site:
 
     def __init__(self, start_url: str):
         parts = urlsplit(start_url)
-        self.scheme, self.host, self.port = parts.scheme, (parts.hostname or "").rstrip("."), parts.port
-        self.base = self.host.removeprefix("www.")
-        try:
-            ipaddress.ip_address(self.base)
-            self.is_ip = True
-        except ValueError:
-            self.is_ip = False
+        self.scheme, self.port = parts.scheme, site_port(parts.scheme, parts.port)
+        self.host = ascii_host(parts.hostname or "") or ""
 
     def flags(self, url: str) -> tuple[str, ...] | None:
         """How url differs from the start site, or None if it is another site."""
         parts = urlsplit(url)
-        host = (parts.hostname or "").rstrip(".")
-        default = {"http": 80, "https": 443}
-        if (parts.port not in (None, default[parts.scheme])
-                or self.port not in (None, default[self.scheme])) and parts.port != self.port:
+        host = ascii_host(parts.hostname or "")
+        if host is None or site_port(parts.scheme, parts.port) != self.port:
+            return None
+        relation = host_relation(host, self.host)
+        if relation == "external":
             return None
         flags = ["scheme"] if parts.scheme != self.scheme else []
         if host != self.host:
-            if host.removeprefix("www.") == self.base:
-                flags.append("www")
-            elif not self.is_ip and "." in self.base and host.endswith("." + self.base):
-                flags.append("subdomain")
-            else:
-                return None
+            flags.append("www" if relation == "same" else "subdomain")
         return tuple(flags)
 
 
 def _clean(raw: str, base: str) -> str | None:
+    """A sitemap entry: an absolute http(s) address or a root-relative path, nothing looser."""
     text = raw.strip()
     if not text or len(text) > _MAX_TEXT or _SPACE.search(text):
         return None
+    if text.startswith("/"):
+        return absolute_url(text, base)
+    if not text[:8].lower().startswith(("http://", "https://")):
+        return None
     try:
-        if text.startswith("/"):
-            text = urljoin(base, text)
-        if not text[:8].lower().startswith(("http://", "https://")):
-            return None
-        url = normalize_url(text)
-        urlsplit(url).port  # noqa: B018 - raises for a malformed port
-        return url
-    except (ValueError, UnicodeError):
+        return normalize_url(text)           # not absolute_url: joining would give "https:///x" the base's host
+    except ValueError:
         return None
 
 

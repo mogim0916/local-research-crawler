@@ -349,7 +349,7 @@ def _extract_host(url: str) -> str:
         hostname = urlsplit(url).hostname
     except ValueError:
         return ""
-    return hostname.lower() if hostname else ""
+    return hostname.lower().rstrip(".") if hostname else ""      # "a.com." is the host "a.com"
 
 
 def _normalize_exclude_hosts(exclude_hosts: Sequence[str]) -> list[str]:
@@ -359,7 +359,7 @@ def _normalize_exclude_hosts(exclude_hosts: Sequence[str]) -> list[str]:
     for item in exclude_hosts:
         if not isinstance(item, str):
             raise ValueError("Each entry in exclude_hosts must be a string.")
-        host = _clean_text(item).strip().lower()
+        host = _clean_text(item).strip().lower().rstrip(".")
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
         if host:

@@ -11,11 +11,12 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html as lxml_html
 
 from .render_contract import FRAME_ATTRIBUTE, CapturedFrame, FlattenedHtml
+from .urls import without_credentials
 
 __all__ = ["flatten_rendered_html"]
 
@@ -562,11 +563,7 @@ def _join(base: str, value: str) -> str:
 
 def _public_url(url: str) -> str:
     """The frame's address without any user name or password."""
-    try:
-        parts = urlsplit(url)
-        return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))[:4096]
-    except ValueError:
-        return ""
+    return without_credentials(url)[:4096]
 
 
 # ---- overlays ---------------------------------------------------------------------------------

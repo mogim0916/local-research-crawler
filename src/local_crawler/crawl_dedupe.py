@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 from .crawl_contract import MAX_DISCOVERY_DEPTH, MAX_JOB_PAGES, PageRead
 from .network import normalize_url
+from .urls import bare_host, site_port
 
 __all__ = ["PageUrlPolicy"]
 
@@ -150,13 +151,11 @@ def _split(url: str) -> _Parts:
     raw = url.strip()
     normal = normalize_url(raw)
     parts = urlsplit(normal)
-    host = (parts.hostname or "").rstrip(".")
-    if host.startswith("www.") and "." in host[4:]:
-        host = host[4:]
+    host = bare_host((parts.hostname or "").rstrip("."))
     if ":" in host:
         host = f"[{host}]"
-    if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
-        host = f"{host}:{parts.port}"
+    if (port := site_port(parts.scheme, parts.port)) is not None:
+        host = f"{host}:{port}"
     query = []
     for item in parts.query.split("&"):
         if not item:

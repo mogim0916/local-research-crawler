@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin, urlsplit
 
 from lxml import html as lxml_html
 
-from .network import normalize_url
+from .urls import absolute_url
 
 MAX_RESOURCES = 200
 MAX_IMAGES = 100
@@ -100,13 +99,7 @@ def _suppress_ordinals(ordered):
 
 
 def _absolute_url(raw: str, base: str, *, fragment: bool = False) -> str | None:
-    try:
-        joined = urljoin(base, raw.strip())
-        clean = normalize_url(joined)
-        suffix = urlsplit(joined).fragment
-        return clean + ("#" + suffix if fragment and suffix else "")
-    except (ValueError, TypeError):
-        return None
+    return absolute_url(raw, base, keep_fragment=fragment)
 
 
 _FORM_TEXT_SKIP = frozenset({"script", "style", "noscript", "nav", "footer", "select", "textarea", "button"})

@@ -11,7 +11,6 @@ import base64
 import hashlib
 import heapq
 import inspect
-import ipaddress
 import json
 import math
 import os
@@ -49,8 +48,7 @@ from .crawl_contract import (
     UrlPolicy,
     Validators,
 )
-from .network import _is_public, _own_domain
-from .urls import CONTROL_CHARACTER
+from .urls import CONTROL_CHARACTER, ascii_host, bare_host, host_relation, is_internal_host, site_port
 
 __all__ = ["CompiledScope", "CrawlEngine"]
 
@@ -79,94 +77,8 @@ _STATE_HEADER = struct.Struct("<Q")  # results already known to the snapshot tha
 _LEASE_POLL_INTERVAL = 0.5
 _CONNECT_FAILURE_CODES = frozenset({"network", "timeout", "dns", "tls"})
 _SPACE_RE = re.compile(r"\s")
-_HEX_RE = re.compile(r"^0[xX][0-9a-fA-F]+$")
-_OCT_RE = re.compile(r"^0[0-7]+$")
-_DEC_RE = re.compile(r"^[0-9]+$")
 _TOKEN_RE = re.compile(r"[0-9A-Za-z\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF]+")
 _UNICODE_FULL_RANGE = ((0, 0x10FFFF),)
-
-
-def _parse_noncanonical_ipv4(host: str) -> ipaddress.IPv4Address | None:
-    """Parse shorthand, decimal, hex, or octal IPv4 literals (e.g. 127.1, 0x7f000001)."""
-    stripped = host.rstrip(".")
-    if not stripped:
-        return None
-    parts = stripped.split(".")
-    if not 1 <= len(parts) <= 4:
-        return None
-    values: list[int] = []
-    for part in parts:
-        if not part:
-            return None
-        if _HEX_RE.fullmatch(part):
-            val = int(part, 16)
-        elif _OCT_RE.fullmatch(part):
-            val = int(part, 8)
-        elif _DEC_RE.fullmatch(part):
-            val = int(part, 10)
-        else:
-            return None
-        if val < 0:
-            return None
-        values.append(val)
-    for val in values[:-1]:
-        if val > 255:
-            return None
-    last_bits = 8 * (5 - len(values))
-    if values[-1] >= (1 << last_bits):
-        return None
-    addr = 0
-    for val in values[:-1]:
-        addr = (addr << 8) | val
-    addr = (addr << last_bits) | values[-1]
-    return ipaddress.IPv4Address(addr)
-
-
-@lru_cache(maxsize=2048)       # nearly all links of a site name the same few hosts
-def _is_disallowed_literal_host(host: str) -> bool:
-    """Return True for localhost names and non-public IP literals (including obfuscations)."""
-    clean = host.rstrip(".").lower()
-    if not clean:
-        return True
-    if clean == "localhost" or clean.endswith(".localhost"):
-        return True
-    try:
-        ip = ipaddress.ip_address(clean)
-    except ValueError:
-        ipv4 = _parse_noncanonical_ipv4(clean)
-        if ipv4 is None:
-            return False
-        return not _is_public(str(ipv4))
-    return not _is_public(str(ip))
-
-
-@lru_cache(maxsize=2048)
-def _canonical_ascii_host(raw_host: str) -> str:
-    """Lowercase and IDNA-normalize a hostname, rejecting empty or malformed labels."""
-    clean = raw_host.rstrip(".").lower()
-    if not clean:
-        raise ValueError("URL 호스트 이름이 비어 있습니다.")
-    try:
-        ipaddress.ip_address(clean)
-        return clean
-    except ValueError:
-        pass
-    try:
-        encoded = clean.encode("idna").decode("ascii").lower()
-    except UnicodeError as exc:
-        raise ValueError("올바르지 않은 국제화 도메인 이름입니다.") from exc
-    if not encoded or len(encoded) > 253 or any(not label for label in encoded.split(".")):
-        raise ValueError("올바르지 않은 호스트 이름입니다.")
-    return encoded
-
-
-def _apex_host(host: str) -> str:
-    """Strip a single leading 'www.' only when the remaining name is a real domain."""
-    if host.startswith("www."):
-        rest = host[4:]
-        if _own_domain(rest):
-            return rest
-    return host
 
 
 def _decode_path_safely(raw_path: str) -> tuple[str, bool]:
@@ -243,13 +155,12 @@ def _parse_url(raw_url: str) -> tuple[_ParsedUrl | None, str | None]:
         return None, "invalid_url"
     default_port = 443 if scheme == "https" else 80
     effective_port = port if port is not None else default_port
-    if _is_disallowed_literal_host(raw_host):
+    if is_internal_host(raw_host):
         return None, "non_public"
-    try:
-        host = _canonical_ascii_host(raw_host)
-    except ValueError:
+    host = ascii_host(raw_host)
+    if host is None:
         return None, "invalid_url"
-    if _is_disallowed_literal_host(host):
+    if is_internal_host(host):
         return None, "non_public"
     raw_path = parts.path or "/"
     decoded_path, ok = _decode_path_safely(raw_path)
@@ -264,7 +175,7 @@ def _parse_url(raw_url: str) -> tuple[_ParsedUrl | None, str | None]:
             normalized=normalized,
             scheme=scheme,
             host=host,
-            apex=_apex_host(host),
+            apex=bare_host(host),
             port=effective_port,
             is_default_port=effective_port == default_port,
             raw_path=raw_path,
@@ -726,30 +637,6 @@ def _validate_request(request: CrawlRequest) -> None:
         raise ValueError("read.timeout_seconds는 0보다 큰 유한한 숫자여야 합니다.")
 
 
-# Registered names whose subdomains belong to different people: there, one host is one site.
-_SHARED_DOMAINS = frozenset("""
-    github.io gitlab.io bitbucket.io pages.dev workers.dev vercel.app netlify.app netlify.com web.app firebaseapp.com
-    herokuapp.com onrender.com fly.dev render.com surge.sh glitch.me repl.co replit.app now.sh deno.dev azurewebsites.net
-    cloudfront.net amazonaws.com appspot.com run.app googleusercontent.com blogspot.com wordpress.com tumblr.com
-    tistory.com egloos.com blog.me modoo.at cafe24.com imweb.me weebly.com wixsite.com squarespace.com substack.com
-    medium.com hashnode.dev ghost.io notion.site readthedocs.io readthedocs.org gitbook.io github.dev sourceforge.net
-    sourceforge.io myshopify.com fandom.com livejournal.com dreamwidth.org neocities.org altervista.org
-""".split())
-
-
-def _site_domain(host: str) -> str:
-    """The registered domain of a host name (tech.example.co.kr: example.co.kr); the host itself when unsure."""
-    from courlan import extract_domain      # loaded with trafilatura anyway, but not needed to start a server
-
-    if ":" in host or host.rpartition(".")[2].isdigit():
-        return host
-    try:
-        domain = extract_domain("https://" + host) or host
-    except Exception:
-        return host
-    return domain if domain not in _SHARED_DOMAINS and (host == domain or host.endswith("." + domain)) else host
-
-
 class CompiledScope:
     """Validated Firecrawl v2 compatible crawl scope implementing CrawlScope."""
 
@@ -772,7 +659,6 @@ class CompiledScope:
 
         self._seeds = tuple(parsed_seeds)
         self._start = parsed_seeds[0]
-        self._site = _site_domain(self._start.apex)
         self.start_url = self._start.normalized
         self.start_origin = _format_origin(self._start)
         self.seed_urls = tuple(item.normalized for item in parsed_seeds)
@@ -798,19 +684,10 @@ class CompiledScope:
         return True
 
     def _port_ok(self, parsed: _ParsedUrl) -> bool:
-        # http and https of one host are one site: many servers behind a TLS gateway redirect to their own http://
-        # address. Such a crawl sends nothing secret, and a single read follows the same redirect.
-        if self._start.is_default_port or parsed.is_default_port:
-            return self._start.is_default_port and parsed.is_default_port
-        return parsed.port == self._start.port
+        return site_port(parsed.scheme, parsed.port) == site_port(self._start.scheme, self._start.port)
 
     def _host_relation(self, parsed: _ParsedUrl) -> str:
-        """Return 'same', 'subdomain' (another host of the same registered domain) or 'external'."""
-        if parsed.apex == self._start.apex:
-            return "same"
-        if parsed.host == self._site or parsed.host.endswith("." + self._site):
-            return "subdomain"
-        return "external"
+        return host_relation(parsed.host, self._start.host)
 
     def is_external(self, url: str) -> bool:
         """True when a valid URL belongs to a different host than the crawl start host."""

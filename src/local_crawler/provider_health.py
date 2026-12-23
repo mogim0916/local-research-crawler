@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import math
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Protocol
+
+from .urls import retry_after_seconds
 
 
 @dataclass(frozen=True)
@@ -53,9 +54,7 @@ _NEUTRAL = frozenset(
 
 
 def bounded_retry_after(value: float | None) -> float | None:
-    if type(value) in {int, float} and 0 <= value < math.inf:
-        return min(float(value), 300.0)
-    return None
+    return retry_after_seconds(value, cap=300.0) if type(value) in {int, float} else None
 
 
 @dataclass
