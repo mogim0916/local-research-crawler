@@ -11,11 +11,35 @@ from .html_dom import _SPACE, _text
 from .html_visibility import _record_visible
 from .scholarly import canonical_doi
 
+def meta_entries(nodes, attributes: tuple[str, ...]):
+    """(lowercase key, raw content) of meta elements; the first non-empty attribute names the key."""
+    for node in nodes:
+        key = next((value for name in attributes if (value := node.get(name))), "")
+        yield key.lower(), node.get("content", "")
+
+
+def collect_links(hrefs, resolve, *, limit: int, char_limit: int | None = None) -> tuple[list[str], bool]:
+    """Distinct resolved targets in page order, and whether a bound left some out."""
+    links: dict[str, None] = {}
+    chars, cut = 0, False
+    for href in hrefs:
+        target = resolve(href)
+        if not target or target in links:
+            continue
+        if len(links) >= limit or (char_limit is not None and chars + len(target) > char_limit):
+            cut = True
+            if char_limit is None:
+                break       # the count is full: nothing later can fit
+            continue        # a shorter link may still fit
+        links[target] = None
+        chars += len(target)
+    return list(links), cut
+
+
 def _meta_values(root, keys: set[str]) -> list[tuple[str, str]]:
     values = []
-    for node in root.xpath("//head/meta[@content]"):
-        key = (node.get("name") or node.get("property") or node.get("itemprop") or "").lower()
-        content = _SPACE.sub(" ", node.get("content", "")).strip()
+    for key, raw in meta_entries(root.xpath("//head/meta[@content]"), ("name", "property", "itemprop")):
+        content = _SPACE.sub(" ", raw).strip()
         if key in keys and content:
             values.append((key, content[:2000]))
     return values

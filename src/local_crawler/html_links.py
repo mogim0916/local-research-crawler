@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, urlsplit
 
 from .html_dom import MAX_LINKS, MAX_RESOURCES, _absolute_url, _first
+from .html_facts import collect_links
 from .scholarly_landing import classify_scholarly_landing
 from .site_navigation import prune_navigation
 from .source_kff_news import is_kff_documentcloud_embed
@@ -133,15 +134,8 @@ def _script_resource_diagnostics(root, navigation) -> tuple[list[dict], int, int
 
 
 def _links_and_resources(root, resource_root, url: str, adapter: str, navigation):
-    links = []
-    for anchor in root.xpath(".//a[@href]"):
-        if not navigation.allows(anchor):
-            continue
-        resolved = _absolute_url(anchor.get("href", ""), url)
-        if resolved and resolved not in links:
-            links.append(resolved)
-        if len(links) >= MAX_LINKS:
-            break
+    links, _ = collect_links((anchor.get("href", "") for anchor in root.xpath(".//a[@href]") if navigation.allows(anchor)),
+                             lambda href: _absolute_url(href, url), limit=MAX_LINKS)
     resources = []
     seen = set()
     row_labels = {}
