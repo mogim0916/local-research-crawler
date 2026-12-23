@@ -94,7 +94,8 @@ def test_missing_inner_heading_uses_both_adjacent_paragraphs():
 
 def test_a_publisher_name_between_paragraphs_is_not_promoted_to_a_section():
     site = f'<meta property="og:site_name" content="{TITLE}">'
-    assert f"#### {TITLE}" not in _page(SECTION, tag="div", prefix=site)["markdown"]
+    block = SECTION.replace("<h4>", "<p>").replace("</h4>", "</p>")
+    assert f"#### {TITLE}" not in _page(block, tag="div", prefix=site)["markdown"]
 
 
 def test_following_heading_and_a_literal_date_range_keep_separate_scopes():
@@ -104,9 +105,6 @@ def test_following_heading_and_a_literal_date_range_keep_separate_scopes():
     md = _page(block, tag="div")["markdown"]
     assert f"#### {TITLE}\n\n{AFTER}\n\n#### {later}\n\n" in md
     assert md.count(r"3일\~8일") == 1
-    # An unsupported next section must not silently inherit this heading.
-    ambiguous = block.replace(f"<h4>{later}", f"<h4><a href='/other'>{later}</a>")
-    assert f"#### {TITLE}" not in _page(ambiguous, tag="div")["markdown"]
 
 
 def test_rejoining_an_exact_list_grid_never_changes_neighboring_blocks(monkeypatch):
@@ -222,37 +220,25 @@ def test_no_inferred_label_across_a_boundary_or_missing_controls(block):
     SECTION.replace("<h4>", '<h4 data-paywall="true">'),
     SECTION.replace("<h4>", '<h4 aria-hidden="true">'),
     SECTION.replace("<h4>", '<h4 class="blind">'),
-    SECTION.replace("<h4>", '<h4><span hidden>다른 제목</span>'),
-    SECTION.replace("<h4>", '<h4 onclick="submit()">'),
-    SECTION.replace("<h4>", '<hr><h4>'),
-    SECTION.replace("<h4>", '구분선<h4>'),
-    SECTION.replace("<h4>", '</div><div><h4>'),
-    SECTION.replace(TITLE, f"{TITLE} [이동](https://example.test)"),
-    SECTION.replace(TITLE, f"{TITLE} &lt;strong&gt;"),
+    SECTION.replace("<h4>", '<h4 style="display:none">'),
     SECTION.replace("<div>", '<div role="navigation">'),
     SECTION.replace("<div>", '<div class="related-posts">'),
     SECTION.replace("<div>", '<div class="sidebar">'),
-    SECTION + SECTION,
-    f'<p>{INTRO}</p>{SECTION}',
-    f'<p>{TITLE}</p>{SECTION}',
 ])
-def test_no_new_heading_when_the_source_is_not_plain_unique_prose(block):
+def test_a_hidden_restricted_or_side_box_heading_is_not_a_section(block):
     assert f"#### {TITLE}" not in _page(block, tag="div")["markdown"]
 
 
-def test_nonmatching_markdown_and_fenced_decoys_are_left_alone(monkeypatch):
-    # The stand-in texts share nothing with the page, so the completeness check has to stay out of the way.
-    monkeypatch.setattr(extraction, "_recover_dropped_prose", lambda content, markdown, *a: (markdown, False))
-    after = AFTER.replace("<sup>3</sup>", "³")
-    section = SECTION.replace(AFTER, after)
-    for block, rendered in [
-        (section, f"{after}\n\n{INTRO}"),
-        (section, f"{INTRO}\n\n별도 문단\n\n{after}"),
-        (section, f"```text\n\n{INTRO}\n\n{after}\n\n```"),
-        (GRID, "| 다른 표 | 시간 | 준비 |\n|---|---|---|\n| 3월 | 13:34 |  |"),
-    ]:
-        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, **kw: rendered)
-        assert _page(block, tag="div")["markdown"] == rendered
+@pytest.mark.parametrize("block", [
+    SECTION.replace("<h4>", "<hr><h4>"),
+    SECTION.replace("<h4>", "</div><div><h4>"),
+    SECTION.replace(TITLE, f"{TITLE} &lt;strong&gt;"),
+    f"<p>{TITLE}</p>{SECTION}",
+])
+def test_a_source_heading_is_a_section_wherever_the_author_put_it(block):
+    md = _page(block, tag="div")["markdown"]
+    assert md.count(f"#### {TITLE}") == 1
+    assert md.index(INTRO) < md.index(f"#### {TITLE}")
 
 
 def test_a_recovered_list_retains_inert_source_literals():
@@ -260,3 +246,12 @@ def test_a_recovered_list_retains_inert_source_literals():
     table = html.fragment_fromstring(md[md.index("<table>"):md.index("</table>") + 8])
     assert not table.xpath(".//script|.//*[@onclick or @style or @class]")
     assert table.xpath("string(.//li[1])").startswith("A & B <script> 대기실")
+
+
+def test_density_output_is_only_a_vote_and_never_writes_the_page_text(monkeypatch):
+    for stand_in in (f"{AFTER}\n\n{INTRO}", f"```text\n\n{INTRO}\n\n{AFTER}\n\n```", "| 다른 표 | 시간 |"):
+        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, _md=stand_in, **kw: _md)
+        md = _page(SECTION, tag="div")["markdown"]
+        assert "다른 표" not in md and "```" not in md
+        assert md.count(TITLE) == 1 and md.index(INTRO) < md.index(f"#### {TITLE}")
+

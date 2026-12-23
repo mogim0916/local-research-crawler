@@ -314,8 +314,10 @@ def _svg_beside_value(svg) -> bool:
                 break
             if sibling.tag in _FLOW_BLOCKS:
                 break
-            inside = [part.strip() for part in itertools.islice(sibling.itertext(), 40) if part.strip()]
-            if isinstance(sibling.tag, str) and sibling.tag != "svg" and inside:
+            # A comment or processing instruction has no readable content, only its tail.
+            inside = [part.strip() for part in itertools.islice(sibling.itertext(), 40) if part.strip()] if (
+                isinstance(sibling.tag, str) and sibling.tag != "svg") else []
+            if inside:
                 text = inside[0] if forward else inside[-1]
             elif forward:
                 text = (sibling.tail or "").strip()

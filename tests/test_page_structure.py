@@ -305,23 +305,13 @@ def test_unknown_icon_beside_amount_still_withholds_text():
     assert page["full_text"] is False
 
 
-def test_div_container_headings_are_repaired_to_atx():
+def test_headings_in_a_plain_div_container_are_written_as_headings():
     body = (
         '<div id="content"><p>도입 문단입니다. 이 문단은 충분히 긴 본문 맥락을 제공합니다.</p>'
         "<h2>세부 측정 절차</h2>"
         "<p>두 번째 문단입니다. 첫 번째 절차와 이어지는 설명을 상세하게 기록합니다.</p></div>"
     )
-    root = html.document_fromstring(body)
-    content = root.xpath("//div[@id='content']")[0]
-    md = (
-        "도입 문단입니다. 이 문단은 충분히 긴 본문 맥락을 제공합니다.\n\n"
-        "세부 측정 절차\n\n"
-        "두 번째 문단입니다. 첫 번째 절차와 이어지는 설명을 상세하게 기록합니다."
-    )
-    edits = extraction._dom_heading_edits(root, content, md)
-    for start, end, rep in reversed(edits):
-        md = md[:start] + rep + md[end:]
-    assert "\n\n## 세부 측정 절차\n\n" in md
+    assert "\n\n## 세부 측정 절차\n\n" in _extract(body)["markdown"]
 
 
 def test_simple_markdown_table_rejects_malformed_spans_and_multiblock_cells():
