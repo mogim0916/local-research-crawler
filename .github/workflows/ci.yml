@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -12,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+  package:
+    name: Lint, transports and wheel on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -44,8 +45,6 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Lint
         run: python -m ruff check src tests
-      - name: Run tests
-        run: python -m pytest -q
       - name: Check coordinator SQL and desktop UI logic
         run: >-
           node --test services/pc-lock-coordinator/core.test.mjs services/pc-lock-coordinator/archive.test.mjs
@@ -99,6 +98,35 @@ jobs:
           wheel = next(Path("dist").glob("local_crawler-*.whl")).resolve()
           subprocess.run([str(python), "-m", "pip", "install", str(wheel)], check=True)
           subprocess.run([str(python), "scripts/smoke_desktop.py"], check=True)
+
+  test:
+    name: Tests on ${{ matrix.os }} (${{ matrix.part }}/3)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12"]
+        part: [1, 2, 3]
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and development dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run a third of the tests
+        run: python scripts/test_part.py ${{ matrix.part }}/3 -q
 
   browser:
     name: Real Chrome page reader (${{ matrix.shard }}/3)
