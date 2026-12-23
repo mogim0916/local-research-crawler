@@ -255,7 +255,7 @@ async def test_discovery_keeps_scoped_links_before_a_malformed_anchor(service, m
                       b'<a href="https://outside.test/">Other</a><a href="https://[bad">Bad</a></body></html>')
     loop_thread = threading.get_ident()
     observed = []
-    clean, fetch = devdocs._clean_link, fetcher.fetch
+    clean, fetch = devdocs.site_link, fetcher.fetch
 
     def track(*args):
         observed.append(threading.get_ident())
@@ -265,7 +265,7 @@ async def test_discovery_keeps_scoped_links_before_a_malformed_anchor(service, m
         assert loop_thread == threading.get_ident() and not crawler._text_sem.locked()
         return await fetch(*args, **kwargs)
 
-    monkeypatch.setattr(devdocs, "_clean_link", track)
+    monkeypatch.setattr(devdocs, "site_link", track)
     monkeypatch.setattr(fetcher, "fetch", on_loop)
     result = await crawler.map_docs(root_url=ROOT, ttl_hours=0)
     assert [row["url"] for row in result["entries"]] == [HTML]
