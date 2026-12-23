@@ -18,7 +18,6 @@ import time
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from itertools import zip_longest
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -26,6 +25,7 @@ from urllib.parse import unquote, urlsplit
 from . import ranking
 from .metadata_cache import MetadataCache
 from .research import ArxivSearch, _prepare_query
+from .urls import retry_after_seconds
 
 
 KNOWN_SOURCES = ("crossref", "openalex", "europepmc", "arxiv", "pubmed", "semanticscholar", "eric", "kci", "hal")
@@ -979,17 +979,8 @@ class ScholarlySearch:
     @staticmethod
     def _retry_seconds(value) -> float:
         """Honor exposed Retry-After; the fetcher may omit headers, then wait 60s."""
-        if isinstance(value, str):
-            try:
-                value = float(value)
-            except ValueError:
-                try:
-                    value = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-                except (ValueError, TypeError, OverflowError):
-                    value = None
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-            return max(1.0, float(value))
-        return 60.0
+        seconds = retry_after_seconds(value)
+        return 60.0 if seconds is None else max(1.0, seconds)
 
     async def _invoke_provider(self, source, method, query, options, status):
         async def invoke():

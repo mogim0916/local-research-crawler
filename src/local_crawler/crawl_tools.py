@@ -16,10 +16,10 @@ from collections import Counter
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from .crawl_contract import (ACTIVE, MAX_DISCOVERY_DEPTH, MAX_JOB_PAGES, CrawlManager, CrawlRequest, JobRecord,
                              ReadOptions)
+from .urls import normalize_url
 
 __all__ = ["CrawlTools", "build_manager", "export_job", "safe_name", "MAX_ANSWER_BYTES"]
 
@@ -161,13 +161,9 @@ def _url(value: Any, label: str) -> str:
     if not text or len(text) > MAX_URL_CHARS or any(ord(c) < 33 or 0xD800 <= ord(c) <= 0xDFFF for c in text):
         raise bad
     try:
-        parts = urlsplit(text)
-        _ = parts.port
+        normalize_url(text)          # refuse what could not be read; the job keeps the address as typed
     except ValueError:
         raise bad from None
-    if (parts.scheme.lower() not in {"http", "https"} or not parts.hostname
-            or parts.username is not None or parts.password is not None):
-        raise bad
     return text
 
 

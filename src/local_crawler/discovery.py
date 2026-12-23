@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from math import isfinite
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from itertools import islice
@@ -34,6 +34,7 @@ from ._korean_institution import named_source_index
 from .network import USER_AGENT, _is_public, normalize_url
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 from .query_formulation import _QUOTES
+from .urls import host_matches, retry_after_seconds
 
 KNOWN_SOURCE_ACTION = (
     "With an independently known public source in scope, call research_web once with the same "
@@ -194,8 +195,7 @@ def normalize_domains(domains) -> list[str]:
 
 
 def _matches_domain(host: str, domains: list[str]) -> bool:
-    host = host.lower().rstrip(".")
-    return any(host == domain or host.endswith("." + domain) for domain in domains)
+    return any(host_matches(host, domain) for domain in domains)
 
 
 def _publication(item: dict) -> tuple[str | None, str | None, str | None]:
@@ -305,17 +305,7 @@ def _candidate(item: dict, source: str, category: str) -> dict | None:
 
 
 def _retry_after(response: httpx.Response) -> float | None:
-    value = response.headers.get("retry-after", "")
-    if re.fullmatch(r"[0-9]{1,20}", value):
-        return bounded_retry_after(int(value))
-    if 1 <= len(value) <= 64:
-        try:
-            return bounded_retry_after(
-                max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
-            )
-        except (TypeError, ValueError, OverflowError):
-            pass
-    return None
+    return retry_after_seconds(response.headers.get("retry-after"), cap=300.0)
 
 
 def _legacy_failure(exc: Exception) -> ProviderResult:

@@ -17,9 +17,8 @@ import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import nullcontext
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from datetime import datetime
+from urllib.parse import urlsplit
 
 from lxml import etree, html as lxml_html
 
@@ -35,6 +34,7 @@ from .html_dom import ExtractionError
 from .html_encoding import decode_html
 from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
 from .render_contract import RenderOptions
+from .urls import absolute_url, retry_after_seconds
 
 MAX_TIMEOUT_SECONDS = 300.0
 MAX_RETRY_AFTER_SECONDS = 3600.0
@@ -78,19 +78,7 @@ def _problem(code: str, *, status: int | None = None, retryable: bool = False,
 
 
 def parse_retry_after(value: object, *, now: float | None = None) -> float | None:
-    """Seconds from either Retry-After form, between 0 and one hour; None if it says neither."""
-    if not isinstance(value, str) or not (text := value.strip()) or len(text) > 100:
-        return None
-    if text.isascii() and text.isdigit():
-        return float(min(int(text), MAX_RETRY_AFTER_SECONDS))
-    try:
-        when = parsedate_to_datetime(text)
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        seconds = when.timestamp() - (time.time() if now is None else now)
-    except (ValueError, TypeError, OverflowError, IndexError):
-        return None
-    return float(min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS))
+    return retry_after_seconds(value, now=now, cap=MAX_RETRY_AFTER_SECONDS)
 
 
 def _transient_status(status: int | None) -> bool:
@@ -212,13 +200,8 @@ def _clean_text(value: object, limit: int = MAX_VALUE_CHARS) -> str:
 
 
 def _absolute(raw: str, base: str) -> str | None:
-    raw = raw.strip()
-    if not raw or raw.startswith("#") or len(raw) > 8192:
-        return None
-    try:
-        return normalize_url(urljoin(base, raw))
-    except ValueError:
-        return None
+    raw = raw.strip()                             # an empty link or a bare fragment names no other page
+    return absolute_url(raw, base) if raw and not raw.startswith("#") else None
 
 
 def robots_directives(values: list[str], *, header: bool = False) -> set[str]:

@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import ipaddress
 import json
 import math
 import re
@@ -76,7 +75,7 @@ from .document_types import document_suffix, reject_unsupported_binary
 from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_document_bytes
 from .extraction import extract_html_page
 from .html_dom import ExtractionError
-from .network import CrawlerNetworkError, _is_public, normalize_url
+from .network import CrawlerNetworkError, normalize_url
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
 from .webhooks import (
     WebhookConfig,
@@ -84,6 +83,7 @@ from .webhooks import (
     validate_webhook_config,
     validate_webhook_destination,
 )
+from .urls import ascii_host, host_matches, is_internal_host
 
 DEFAULT_BODY_LIMIT = 65_536
 BATCH_BODY_LIMIT = 4 * MIB
@@ -645,16 +645,11 @@ def _validate_public_url(raw: Any, field_name: str = "url") -> str:
         clean = normalize_url(raw)
     except CrawlerNetworkError as exc:
         raise _V2APIError(400, f"'{field_name}'이(가) 올바르지 않습니다: {exc}", code="BAD_REQUEST") from None
-    host = (urlsplit(clean).hostname or "").lower()
+    host = (urlsplit(clean).hostname or "").rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         raise _V2APIError(400, f"'{field_name}'에 내부 주소는 허용되지 않습니다.", code="BAD_REQUEST")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if not _is_public(host):
-            raise _V2APIError(400, f"'{field_name}'에 비공인 IP 주소는 허용되지 않습니다.", code="BAD_REQUEST")
+    if is_internal_host(host):
+        raise _V2APIError(400, f"'{field_name}'에 비공인 IP 주소는 허용되지 않습니다.", code="BAD_REQUEST")
     return clean
 
 
@@ -671,11 +666,8 @@ def _validate_hostname_list(raw: Any, field_name: str, *, max_items: int) -> lis
             raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
         if host.startswith(".") or ".." in host:
             raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
-        try:
-            ascii_host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST") from None
-        if not all(_HOSTNAME_LABEL_RE.fullmatch(label) for label in ascii_host.split(".")):
+        encoded = ascii_host(host)
+        if encoded is None or not all(_HOSTNAME_LABEL_RE.fullmatch(label) for label in encoded.split(".")):
             raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
         if host not in result:
             result.append(host)
@@ -1937,10 +1929,6 @@ def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -
     return (start_url,), [], scrape_opts, scrape_source, raw_webhook
 
 
-def _host_matches(host: str, domain: str) -> bool:
-    return host == domain or host.endswith("." + domain)
-
-
 def build_v2_router(
     *,
     service: Any,
@@ -2395,7 +2383,7 @@ def build_v2_router(
             else:
                 clean_url = raw_url
             host = (urlsplit(clean_url).hostname or "").lower()
-            if exclude_domains and any(_host_matches(host, dom) for dom in exclude_domains):
+            if exclude_domains and any(host_matches(host, dom) for dom in exclude_domains):
                 continue
             row: dict[str, Any] = {
                 "url": clean_url,

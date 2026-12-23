@@ -306,7 +306,7 @@ def _url_variants(url: str) -> list[str]:
     clean = _canonical_http_url(url)
     parts = urlsplit(clean)
     if parts.scheme == "http" and (parts.hostname or "").lower() not in _DOI_HOSTS:
-        upgraded = urlunsplit(("https", parts.netloc.removesuffix(":80"), parts.path, parts.query, ""))
+        upgraded = urlunsplit(("https", parts.netloc, parts.path, parts.query, ""))
         return [normalize_url(upgraded), clean]
     return [clean]
 

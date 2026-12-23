@@ -59,6 +59,7 @@ from .network import USER_AGENT, PartialResponseError, normalize_url, require_co
 from .render_contract import (
     FRAME_ATTRIBUTE, CapturedFrame, Egress, EgressSession, RenderOptions, Screenshot,
 )
+from .urls import same_document
 
 __all__ = [
     "BrowserDriver", "BrowserRenderError", "BrowserRenderer", "BrowserUnavailable",
@@ -289,13 +290,6 @@ def _png_dimensions(png: bytes) -> tuple[int, int] | None:
         if width > 0 and height > 0:
             return width, height
     return None
-
-
-def _same_doc_url(first: str, second: str) -> bool:
-    """True when two URLs differ only by fragment."""
-    a, b = urlsplit(first), urlsplit(second)
-    return (a.scheme.lower(), a.netloc.lower(), a.path or "/", a.query) == (
-        b.scheme.lower(), b.netloc.lower(), b.path or "/", b.query)
 
 
 class RenderGate:
@@ -1708,7 +1702,7 @@ class PlaywrightDriver:
                 last_loading = snap.get("loadingReason")
                 now = time.monotonic()
 
-                if snap.get("reinstalled") or (last_url and cur_url and not _same_doc_url(last_url, cur_url)):
+                if snap.get("reinstalled") or (last_url and cur_url and not same_document(last_url, cur_url)):
                     last_change_at = now
                 last_url = cur_url
                 timers = int(snap.get("timers", 0) or 0)
@@ -1851,7 +1845,7 @@ class PlaywrightDriver:
                 )
             except Exception:
                 break
-            if start_url and pos.get("url") and not _same_doc_url(start_url, str(pos["url"])):
+            if start_url and pos.get("url") and not same_document(start_url, str(pos["url"])):
                 break
             new_y = int(pos["y"])
             if new_y > 0:
