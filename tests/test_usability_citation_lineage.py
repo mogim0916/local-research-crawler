@@ -223,16 +223,15 @@ async def test_new_unverified_fields_do_not_inherit_an_old_verification(crawler,
         assert result["quality"]["bibliographic_metadata_verified_before_link"] is True
 
 
-async def test_public_plain_text_url_display_title_is_replaced_and_indexed(crawler):
+async def test_public_plain_text_without_a_title_gets_the_linked_one_and_is_indexed(crawler):
     url = "https://public.example/report.txt"
-    crawler.fetcher.responses[url] = FetchResult(url, b"Public report text. " * 100,
-                                                       "text/plain", 200)
+    crawler.fetcher.responses[url] = FetchResult(url, b"Public report text. " * 100, "text/plain", 200)
     record = paper(fulltext_urls=[{"url": url}], authors=[], source_engine="worldbank")
     crawler.public_documents["worldbank"].search = AsyncMock(return_value={"results": [record]})
     await crawler.search_public_documents("report", sources=["worldbank"])
     result = await crawler.scrape_url(url)
     assert result["title"] == record["title"]
-    assert result["title_before_bibliographic_link"] == url
+    assert "title_before_bibliographic_link" not in result      # it had none; its address is not a title
     assert result["title_provenance"]["verified"] is False
     assert crawler.search_archive("bibliographic")[0]["title"] == record["title"]
 
