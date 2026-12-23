@@ -477,10 +477,6 @@ def _has_text(node) -> bool:
     return False
 
 
-def _escaped(match) -> str:
-    return "\\" + match[0]
-
-
 def mark_picture(image, address: str | None, label: str) -> None:
     """Have `image` written as a picture at its place. Without an `address` its label stands for it wherever the page
     would have shown the picture in its text."""
@@ -598,18 +594,19 @@ class _Page:
             shown = image is not None and image.tag == "img" and not mark.tail
             if shown:
                 _drop(image)
-            if not address and not (shown and label):
-                continue
             for _ in range(levels):
                 box = box.getparent() if box is not self.content else box
-            if (not address or _has_text(box)) and next(mark.iterancestors(*_PICTURELESS), None) is None:
+            wanted = _has_text(box) if address else shown and label
+            if wanted and next(mark.iterancestors(*_PICTURELESS), None) is None:
                 picture = lxml_html.Element("span", src=address or "", alt=label)
                 picture.tail, mark.tail = mark.tail, None
                 mark.getparent().replace(mark, picture)
                 self.pictures.add(picture)
-                words = _LABEL_MARKS.sub(_escaped, label)
-                target = (address or "").replace("(", "%28").replace(")", "%29")
-                self.atoms[picture] = f"![{words}]({target})" if address else words
+                self.atoms[picture] = "![%s](%s)" % (
+                    _LABEL_MARKS.sub(r"\\\g<0>", label), address.replace("(", "%28").replace(")", "%29"),
+                ) if address else self.writer.escape(label)
+            else:
+                _replace_with_text(mark, "")
 
     def _pictures_as_html(self, node):
         """For a part that is kept as HTML."""

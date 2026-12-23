@@ -17,7 +17,7 @@ from .extraction import extract_html_page
 from .html_body import _prune_generic_body
 from .html_dom import ExtractionError, _drop, _text
 from .html_render import RenderOptions, _separate_adjacent_links, _unwrap_layout_tables, mark_picture, mark_source_tables, render_markdown
-from .html_styles import _MAX_STEPS, _Index, _Matcher, _selector, _split
+from .html_styles import _MAX_STEPS, _Index, _Matcher, _selector, _split, hidden_elements
 from .html_visibility import _body_restricted, _check_interstitial, _prune_static_html, _public_disclosures
 from .network import normalize_url
 from .page_source import ParsedPage
@@ -102,10 +102,10 @@ def _sources(image):
     for name in _LAZY_SOURCES:
         yield image.get(name, "")
     yield image.get("src", "")
-    parent, following = image.getparent(), image.getnext()
-    if parent is not None and parent.tag == "picture":
-        for source in parent.iter("source"):
+    for box in image.iterancestors("picture"):
+        for source in box.iter("source"):
             yield _largest(source.get("srcset") or source.get("data-srcset") or "")
+    following = image.getnext()
     if following is not None and following.tag == "noscript" and not (image.tail or "").strip():
         for twin in following.iter("img"):
             yield twin.get("src", "")
@@ -136,10 +136,11 @@ def _ornament(image, address: str) -> bool:
 
 
 def _mark_pictures(root, base: str, options: PageOptions) -> None:
-    written = 0
+    written, hidden = 0, hidden_elements(root) if options.pictures and next(root.iter("style"), None) is not None else ()
     for image in list(root.iter("img")):
         address = _picture_address(image, base, options.embedded_pictures) if options.pictures else None
-        if address and (written >= MAX_PICTURES or _ornament(image, address)):
+        if address and (written >= MAX_PICTURES or _ornament(image, address) or image in hidden
+                        or _body_restricted(image, authored=True)):
             address = None
         written += address is not None
         mark_picture(image, address, " ".join(image.get("alt", "").split())[:MAX_ALT_CHARS] if options.pictures else "")

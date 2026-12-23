@@ -1340,7 +1340,8 @@ def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] 
         url=str(meta.get("sourceURL") or ""), final_url=str(meta.get("url") or meta.get("sourceURL") or ""),
         status_code=200, markdown=doc["markdown"], content_type=str(meta.get("contentType") or "text/html"),
         rendered=bool(local.get("rendered")), html=doc.get("html"), raw_html=doc.get("rawHtml"))
-    key = hashlib.blake2b("\0".join((page.final_url, page.markdown, page.raw_html or "", repr(raw_opts)))
+    key = hashlib.blake2b(repr((page.final_url, page.rendered, page.content_type, page.markdown, page.raw_html, page.html,
+                                doc.get("warning"), raw_opts))
                           .encode("utf-8", "replace")).digest()
     made = _job_formats.get(key, math.inf)
     if made is None:
