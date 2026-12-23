@@ -4,7 +4,8 @@ import unicodedata
 
 import pytest
 
-from local_crawler import devdocs as d
+from local_crawler import doc_terms as d
+from local_crawler.query_intent import build_query_plan
 
 
 def test_matching_scans_nfc_once_without_sharing_between_sources(monkeypatch):
@@ -39,6 +40,6 @@ def test_matching_scans_nfc_once_without_sharing_between_sources(monkeypatch):
     ],
 )
 def test_exact_weights_precede_identifier_expansion_and_grammar(term, source, weight):
-    plan = d.build_query_plan(term)
+    plan = build_query_plan(term)
     tokens, weights = d._matching_tokens(source, {term}, d.auxiliary_terms(term), plan=plan)
     assert term in tokens and weights.get(term, 1) == weight
