@@ -38,7 +38,6 @@ from .crawl_contract import (
     Task,
     TaskError,
 )
-from .urls import ascii_host
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -350,11 +349,7 @@ def _extract_host(url: str) -> str:
         hostname = urlsplit(url).hostname
     except ValueError:
         return ""
-    return _host_key(hostname) if hostname else ""
-
-
-def _host_key(host: str) -> str:
-    return ascii_host(host) or host.lower()
+    return hostname.lower().rstrip(".") if hostname else ""      # "a.com." is the host "a.com"
 
 
 def _normalize_exclude_hosts(exclude_hosts: Sequence[str]) -> list[str]:
@@ -364,10 +359,10 @@ def _normalize_exclude_hosts(exclude_hosts: Sequence[str]) -> list[str]:
     for item in exclude_hosts:
         if not isinstance(item, str):
             raise ValueError("Each entry in exclude_hosts must be a string.")
-        host = _clean_text(item).strip()
+        host = _clean_text(item).strip().lower().rstrip(".")
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
-        if host := _host_key(host):
+        if host:
             seen.add(host)
     return sorted(seen)
 
