@@ -177,8 +177,8 @@ async def test_text_plain_is_not_promoted_to_markdown_without_signal(settings):
         saved = instance.archive.get(plain_url, 3600)
     finally:
         await instance.aclose()
-    assert result["engine"] == "text"
-    assert saved["engine"] == "text" and saved.get("representation") != "markdown-source"
+    assert result["engine"] == "plain-text"
+    assert saved["engine"] == "plain-text" and saved.get("representation") != "markdown-source"
 
 
 @pytest.mark.parametrize("content,mime", [(b"# Broken\xff", "text/markdown"),
