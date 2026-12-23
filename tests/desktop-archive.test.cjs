@@ -39,6 +39,7 @@ function desktop() {
   const context = vm.createContext({
     document:{createElement:element, createTextNode:element, getElementById:el, querySelectorAll:() => []},
     sessionStorage:{getItem:() => "synthetic-session"}, URL, location:{href:"http://localhost/"},
+    setTimeout:() => 0, clearTimeout() {},
     async fetch(path, init) {
       if (path === "/ui/api/status") return {ok:true, json:async () => ({status:"ready"})};
       calls.push({path, args:JSON.parse(init.body)});

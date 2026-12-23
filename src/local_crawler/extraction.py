@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextvars
 import copy
 import itertools
 import json
@@ -696,6 +697,223 @@ def _plain_size(markdown: str) -> int:
     return len(_LINK_TARGET.sub("]", markdown))
 
 
+_RECOVERY_SKIP_CLASSES = {
+    "skip-link", "skip-links", "skip-nav", "skipnav", "skip-to-content", "skiplink", "skipmenu", "skip-menu",
+    "a11y-skip", "accessibility-skip",
+}
+_RECOVERY_SKIP_TEXT = re.compile(
+    r"^(?:(?:본문|메뉴|주\s*메뉴|대\s*메뉴|서브\s*메뉴|메인\s*메뉴|하단|카피라이트|컨텐츠|콘텐츠|메인|푸터)(?:\s*내용|\s*영역)?(?:으로|로)?\s*(?:바로\s*)?가기|바로\s*가기\s*메뉴"
+    r"|skip\s+to\s+(?:main\s+|the\s+|footer\s+)?(?:content|navigation|menu|footer)|skip\s+navigation|jump\s+to\s+content)$",
+    re.I,
+)
+_MD_LINK_TARGET = re.compile(r'\]\((?:[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:\s+"[^"]*")?\)')
+_RECOVERY_MENU_TOKENS = {
+    "gnb", "gnbwrap", "gnb-wrap", "gnb_wrap", "lnb", "snb", "mega-menu", "megamenu",
+    "site-menu", "sitemenu", "allmenu", "all-menu", "all_menu", "mobile-menu", "mobile_menu",
+    "sitemap", "breadcrumb", "breadcrumbs", "nav-menu", "top-menu", "main-menu", "main-nav",
+    "mainnav", "topbar", "top-bar", "site-nav", "sitenav", "site-header", "site-footer",
+}
+_RECOVERY_COOKIE_RE = re.compile(
+    r"(?:^|[-_\s])(?:cookie[-_]?(?:banner|notice|consent|bar|popup|modal|policy[-_]?banner|settings|preferences|dialog)"
+    r"|cookiebanner|cookienotice|cookieconsent|cookiebot|cybotcookiebotdialog"
+    r"|onetrust[-_]?(?:consent|banner|pc)|qc[-_]cmp2?|cc[-_](?:banner|window)"
+    r"|gdpr[-_]?(?:banner|consent|modal|notice|bar)|consent[-_]?(?:banner|modal|popup|bar)"
+    r"|privacy[-_]?(?:banner|consent|modal))(?:$|[-_\s])",
+    re.I,
+)
+_RECOVERY_BLOCK_TAGS = {"div", "section", "article", "main", "aside", "td", "th", "li", "blockquote"}
+_EMPTY_APPENDIX_FENCE = re.compile(r"^\s*(`{3,}|~{3,})[^\n]*\n[ \t]*\n?\1\s*$")
+_SIMPLE_TABLE_INLINE = {
+    "a", "abbr", "b", "cite", "code", "del", "em", "i", "img", "ins", "kbd", "mark",
+    "q", "s", "samp", "small", "span", "strong", "time", "var",
+}
+_ADJ_LINK_OPEN = frozenset("([{\"'“‘「『〈《【")
+_ADJ_LINK_CLOSE = frozenset(".,;:!?)]}\"'”’」』〉》】·|/—–-")
+
+
+def _has_protected_token(node) -> bool:
+    for part in node.itertext():
+        if "LOCALCRAWLERPROTECTED" in part:
+            return True
+    return False
+
+
+def _record_dropped_markers(node, dropped_markers: set[str] | None) -> None:
+    if dropped_markers is not None:
+        for part in node.itertext():
+            if "LOCALCRAWLERPROTECTED" in part:
+                dropped_markers.update(re.findall(r"LOCALCRAWLERPROTECTED\d{6}TOKEN", part))
+
+
+def _is_cookie_banner(node, total_prose: int) -> bool:
+    if node.tag not in {"div", "section", "aside", "form", "dialog"}:
+        return False
+    ident = f"{node.get('id', '')} {node.get('class', '')} {node.get('aria-label', '')}"
+    if not ident.strip() or not _RECOVERY_COOKIE_RE.search(ident):
+        return False
+    if node.find(".//main") is not None or node.find(".//article") is not None:
+        return False
+    size = _prose_size(node)
+    return size < 1500 and (total_prose <= 0 or size < 0.4 * total_prose)
+
+
+def _prune_recovery_chrome(root, *, dropped_markers: set[str] | None = None) -> None:
+    """Strip site menus, skip links and cookie banners from a recovery copy without dropping main prose."""
+    total_prose = _prose_size(root)
+    for node in list(root.iterdescendants()):
+        if node.getparent() is None or not isinstance(node.tag, str):
+            continue
+        tag = node.tag
+        if tag in {"nav", "footer", "script", "style", "noscript", "template"}:
+            _record_dropped_markers(node, dropped_markers)
+            _drop(node)
+            continue
+        if tag == "a":
+            href = node.get("href", "").strip()
+            txt = _text(node)
+            if (href == "#" and not txt) or ("#" in href and _RECOVERY_SKIP_TEXT.fullmatch(txt)):
+                _record_dropped_markers(node, dropped_markers)
+                _drop(node)
+            continue
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and not _text(node) and node.find(".//img") is None:
+            _drop(node)
+            continue
+        if tag not in {"header", "div", "section", "aside", "ul", "ol", "dl", "p", "dialog"}:
+            continue
+        if node.find(".//main") is not None or node.find(".//article") is not None:
+            continue
+        ident = _body_identity_tokens(node)
+        role = node.get("role", "").strip().lower()
+        size = _prose_size(node)
+        linked = _prose_size(node, links=True)
+        # Skip-link bars
+        if (ident & _RECOVERY_SKIP_CLASSES) and size < 200 and linked < 400:
+            _record_dropped_markers(node, dropped_markers)
+            _drop(node)
+            continue
+        if tag in {"div", "ul", "ol", "dl", "p"} and size < 40 and node.find(".//a") is not None:
+            anchors = node.findall(".//a")
+            if anchors and all(
+                "#" in a.get("href", "") and _RECOVERY_SKIP_TEXT.fullmatch(_text(a))
+                for a in anchors
+            ):
+                _record_dropped_markers(node, dropped_markers)
+                _drop(node)
+                continue
+        # Cookie / consent banners
+        if _is_cookie_banner(node, total_prose):
+            _record_dropped_markers(node, dropped_markers)
+            _drop(node)
+            continue
+        # Outer <header> chrome (never inside <article>)
+        if tag == "header" and next(node.iterancestors("article"), None) is None:
+            link_count = len(node.findall(".//a"))
+            long_p = any(_prose_size(p) >= 80 for p in node.findall(".//p"))
+            if not long_p and (link_count >= 4 or (size < 120 and linked >= 4 * max(1, size))):
+                _record_dropped_markers(node, dropped_markers)
+                _drop(node)
+                continue
+        # Non-content ARIA roles
+        if role in {"navigation", "menu", "menubar", "contentinfo", "search", "dialog", "alertdialog"}:
+            if size < 1500 and (total_prose <= 0 or size < 0.4 * total_prose):
+                _record_dropped_markers(node, dropped_markers)
+                _drop(node)
+                continue
+        # Link-heavy mega-menu / GNB / LNB / SNB wrappers
+        if (ident & _RECOVERY_MENU_TOKENS) and size < 120 and (total_prose <= 0 or size < 0.25 * total_prose):
+            if linked > size or node.find(".//a") is not None:
+                _record_dropped_markers(node, dropped_markers)
+                _drop(node)
+                continue
+
+
+def _links_stripped_by_renderer(content, markdown: str) -> bool:
+    """True when the density renderer emitted text for links in content while dropping their link URLs."""
+    md_links = len(_MD_LINK_TARGET.findall(markdown))
+    prose, kept = _prose_size(content), _plain_size(markdown)
+    linked = _prose_size(content, links=True)
+    long_chars = sum(len(ln.strip()) for ln in markdown.splitlines() if len(ln.strip()) >= 80)
+    if md_links == 0 and linked >= max(800, 3 * prose) and linked >= 0.5 * kept and long_chars < 0.4 * kept:
+        return True
+    if md_links > 0 and linked < max(300, 2 * prose):
+        return False
+    labels = []
+    seen = set()
+    for anchor in content.xpath(".//a[@href]"):
+        if len(labels) >= 80:
+            break
+        href = anchor.get("href", "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        if any(parent.tag in {"nav", "footer", "aside"}
+               or (parent.tag == "header" and next(parent.iterancestors("article"), None) is None)
+               for parent in anchor.iterancestors()):
+            continue
+        label = _SPACE.sub(" ", anchor.text_content()).strip()
+        if len(label) < 4 or label in seen or _RECOVERY_SKIP_TEXT.fullmatch(label):
+            continue
+        seen.add(label)
+        labels.append(label.casefold())
+    if len(labels) < 6:
+        return False
+    kept_labels = {
+        _SPACE.sub(" ", m).strip().casefold()
+        for m in re.findall(r"\[([^\[\]]+)\]\(", markdown)
+    }
+    plain_md = _SPACE.sub(" ", markdown).casefold()
+    text_only = sum(label not in kept_labels and label in plain_md for label in labels)
+    if md_links == 0:
+        return text_only >= 5
+    return text_only >= 15 and md_links < text_only / 3
+
+
+def _separate_adjacent_links(content) -> None:
+    """Keep a space between directly adjacent sibling links so their labels do not run together."""
+    for anchor in content.xpath(".//a[@href][not(ancestor::pre or ancestor::code)]"):
+        if anchor.tail:
+            continue
+        nxt = anchor.getnext()
+        if nxt is None or nxt.tag != "a" or "href" not in nxt.attrib:
+            continue
+        left = _SPACE.sub(" ", anchor.text_content()).strip()
+        right = _SPACE.sub(" ", nxt.text_content()).strip()
+        if not left or not right:
+            continue
+        if left[-1] in _ADJ_LINK_OPEN or right[0] in _ADJ_LINK_CLOSE:
+            continue
+        anchor.tail = " "
+
+
+def _preserve_figcaptions_for_density(content) -> None:
+    """Lift visible figcaptions out of <figure> so trafilatura keeps them when images are omitted."""
+    for figure in list(content.xpath(".//figure")):
+        if figure.getparent() is None:
+            continue
+        if any(parent.tag in {"pre", "code", "aside", "nav", "footer", "figure"}
+               or (parent.tag == "details" and _DISCLOSURE_ATTRIBUTE in parent.attrib)
+               for parent in figure.iterancestors()):
+            continue
+        captions = [cap for cap in figure.findall("figcaption") if _text(cap)]
+        if not captions:
+            continue
+        insert_after = figure
+        tail = figure.tail
+        figure.tail = None
+        parent = figure.getparent()
+        for cap in captions:
+            figure.remove(cap)
+            cap.tag = "p"
+            cap.tail = None
+            parent.insert(parent.index(insert_after) + 1, cap)
+            insert_after = cap
+        insert_after.tail = tail
+
+
+_DROPPED_CHROME_MARKERS: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+    "_DROPPED_CHROME_MARKERS", default=None,
+)
+
+
 def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False, arranged=False):
     """Read the chosen region again when the article detector dropped most of its prose.
 
@@ -713,27 +931,47 @@ def _recover_dropped_prose(content, markdown, render, url, *, whole_page=False, 
     linked = _prose_size(content, links=True)
     paragraphs = sum(len(line) for line in _LINK_TARGET.sub("]", markdown).splitlines() if len(line) >= 80)
     front = _FRONT_PAGE.fullmatch(urlsplit(url).path) is not None and linked >= max(600, 1.5 * kept)
-    listing = whole_page or front or kept < 1500 and linked >= max(300, 3 * kept) and (
+    links_stripped = _links_stripped_by_renderer(content, markdown)
+    base_listing = whole_page or front or kept < 1500 and linked >= max(300, 3 * kept) and (
         paragraphs < 300 or (content.tag == "body" and linked >= 30 * kept))   # one notice above a long index
+    listing = base_listing or links_stripped
     if not listing and (prose < (_REGION_PROSE / 2 if arranged else 2 * _REGION_PROSE) or enough(kept)):
         return markdown, False
     serialized = lxml_html.tostring(content, encoding="unicode")
     wider = "" if listing else render(serialized, favor_recall=True)
+    local_dropped: set[str] = set()
+    used_converter = False
     if listing or not enough(_plain_size(wider)):
         from ._html_markdown import _SourceMarkdownConverter
 
+        clean = copy.deepcopy(content)
+        _prune_recovery_chrome(clean, dropped_markers=local_dropped)
+        _separate_adjacent_links(clean)
+        clean_html = lxml_html.tostring(clean, encoding="unicode")
         wider = _SourceMarkdownConverter(
             heading_style="ATX", bullets="-", wrap=False, autolinks=False, strip=["img", "iframe"],
             table_infer_header=False,
-        ).convert(serialized)
+        ).convert(clean_html)
         # Source indentation is not content, and four spaces would read as a code block.
         # Real code is still a placeholder here; list nesting stays.
         wider = re.sub(r"(?m)^[ \t\xa0]+(?![ \t\xa0]|[-*+] |\d+[.)] )", "", wider)
         wider = re.sub(r"(?<=\S)[ \t\xa0]{2,}(?=\S)", " ", wider)
         wider = re.sub(r"[ \t\xa0]+\n", "\n", wider)
         wider = re.sub(r"\n{3,}", "\n\n", wider).strip()
-    if _plain_size(wider) < (1.2 * kept if arranged else max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept)):
+        used_converter = True
+    wider_plain = _plain_size(wider)
+    min_size = 1.2 * kept if arranged else max(200 if listing else 2 * _REGION_PROSE, 1.5 * kept)
+    if links_stripped and used_converter:
+        old_links = len(_MD_LINK_TARGET.findall(markdown))
+        new_links = len(_MD_LINK_TARGET.findall(wider))
+        links_ok = wider_plain >= max(200, 0.5 * kept) and new_links >= max(5, 2 * old_links)
+        if not links_ok and not (base_listing and wider_plain >= min_size):
+            return markdown, False
+    elif wider_plain < min_size:
         return markdown, False
+    dropped_markers = _DROPPED_CHROME_MARKERS.get()
+    if used_converter and dropped_markers is not None and local_dropped:
+        dropped_markers.update(local_dropped)
     return wider, True
 
 
@@ -3058,10 +3296,12 @@ def _layout_table(table) -> bool:
     """A table that only arranges the page: it holds other tables, or whole blocks and no labels."""
     if table.get("role", "").strip().lower() in {"presentation", "none"}:
         return True
-    if table.xpath(".//caption|.//th|.//thead"):
+    if table.xpath("./caption|./thead|./tr/th|./tbody/tr/th|./tfoot/tr/th"
+                   "|./tr/td[@scope]|./tbody/tr/td[@scope]|./tfoot/tr/td[@scope]"):
         return False
     if table.find(".//table") is not None:
-        return True
+        # Preserve an outer wrapper around a nested scope-labelled table so citations keep scope=.
+        return table.find(".//table//*[@scope]") is None
     rows = table.xpath("./tr|./tbody/tr")
     cells = table.xpath("./tr/td|./tbody/tr/td")
     if not cells:
@@ -3071,6 +3311,72 @@ def _layout_table(table) -> bool:
     blocks = sum(cell.find(".//h1") is not None or cell.find(".//h2") is not None or cell.find(".//h3") is not None
                  or cell.find(".//ul") is not None or len(cell.findall(".//p")) > 2 for cell in cells)
     return 3 * blocks >= len(cells)
+
+
+def _has_real_span(table) -> bool:
+    """True if any cell directly belonging to table spans more than one row or column (or is invalid/0)."""
+    for cell in table.xpath("./tr/*[@rowspan or @colspan]|./thead/tr/*[@rowspan or @colspan]"
+                            "|./tbody/tr/*[@rowspan or @colspan]|./tfoot/tr/*[@rowspan or @colspan]"):
+        for attr in ("rowspan", "colspan"):
+            raw = cell.get(attr)
+            if raw is None:
+                continue
+            val = raw.strip()
+            if val != "1":
+                return True
+    return False
+
+
+def _simple_markdown_table(table) -> bool:
+    """True when table can be rendered as a faithful GFM pipe table without losing spans, scope or structure."""
+    if (table.find("./caption") is not None or table.find(".//table") is not None
+            or table.find(".//*[@scope]") is not None or table.find(".//*[@headers]") is not None
+            or _has_real_span(table)):
+        return False
+    children = [child for child in table if isinstance(child.tag, str) and child.tag != "colgroup"]
+    tags = [child.tag for child in children]
+    if tags == ["thead", "tbody"]:
+        head_rows = children[0].findall("tr")
+        body_rows = children[1].findall("tr")
+        if len(head_rows) != 1 or not body_rows:
+            return False
+    elif tags == ["tbody"] or (tags and all(tag == "tr" for tag in tags)):
+        all_rows = children[0].findall("tr") if tags == ["tbody"] else children
+        if len(all_rows) < 2:
+            return False
+        head_rows, body_rows = [all_rows[0]], all_rows[1:]
+    else:
+        return False
+    head_cells = [cell for cell in head_rows[0] if isinstance(cell.tag, str)]
+    if not head_cells or any(cell.tag != "th" for cell in head_cells):
+        return False
+    width = len(head_cells)
+    for row in body_rows:
+        cells = [cell for cell in row if isinstance(cell.tag, str)]
+        if len(cells) != width or any(cell.tag != "td" for cell in cells):
+            return False
+    for row in (*head_rows, *body_rows):
+        for cell in row:
+            if not isinstance(cell.tag, str):
+                continue
+            if "LOCALCRAWLERPROTECTED" in (cell.text or ""):
+                return False
+            for desc in cell.iterdescendants():
+                if not isinstance(desc.tag, str):
+                    continue
+                if desc.tag in {"div", "p"}:
+                    # Allow a single inline-only badge/text wrapper directly inside a table cell.
+                    if (desc.getparent() is cell and len(cell) == 1
+                            and not (cell.text or "").strip() and not (desc.tail or "").strip()):
+                        continue
+                    return False
+                if desc.tag not in _SIMPLE_TABLE_INLINE:
+                    return False
+                if desc.tag == "code" and desc.get("data-tex"):
+                    return False
+                if "LOCALCRAWLERPROTECTED" in (desc.text or "") or "LOCALCRAWLERPROTECTED" in (desc.tail or ""):
+                    return False
+    return True
 
 
 def _unwrap_layout_tables(content) -> int:
@@ -3137,10 +3443,37 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         return key
 
     def replace_node(node, value: str, kind: str):
-        replacement = lxml_html.Element("p" if kind == "density_list" else "span")
+        parent = node.getparent()
+        lift_figure = (
+            density_lists and kind in {"code", "math_pre"}
+            and parent is not None and parent.tag == "figure" and parent.getparent() is not None
+            and parent.find(".//img") is None
+        )
+        block_tag = "p" if (
+            kind == "density_list"
+            or lift_figure
+            or (density_lists and kind in {"code", "math_pre", "table"}
+                and parent is not None and parent.tag in _RECOVERY_BLOCK_TAGS)
+            or (density_lists and kind == "inline_code"
+                and parent is not None and parent.tag in {"div", "section", "article", "main"}
+                and not (parent.text or "").strip() and not (node.tail or "").strip()
+                and (node.getprevious() is None or node.getprevious().tag in _RECOVERY_BLOCK_TAGS | {"h1", "h2", "h3", "h4", "h5", "h6", "p"})
+                and (node.getnext() is None or node.getnext().tag in _RECOVERY_BLOCK_TAGS | {"h1", "h2", "h3", "h4", "h5", "h6", "p"}))
+        ) else "span"
+        replacement = lxml_html.Element(block_tag)
         replacement.text = token(value, kind)
+        if lift_figure:
+            # Trafilatura discards <figure> when include_images=False; lift code out of image-free figures.
+            fig_parent = parent.getparent()
+            replacement.tail = parent.tail
+            parent.tail = None
+            fig_parent.insert(fig_parent.index(parent) + 1, replacement)
+            parent.remove(node)
+            if not _text(parent) and not len(parent):
+                fig_parent.remove(parent)
+            return
         replacement.tail = node.tail
-        node.getparent().replace(node, replacement)
+        parent.replace(node, replacement)
 
     # CommonMark counts consecutive list items. It cannot encode li[value],
     # reverse order or nondecimal markers. Keep the outer list as sanitized
@@ -3227,10 +3560,12 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
             continue
         if in_literal_list(node):
             continue  # Addressable clauses keep the source inline code tag.
-        if any(preserve_tables or render_tables or table.xpath('.//*[@rowspan or @colspan]')
+        if any(preserve_tables or render_tables
+               or (not density_lists and table.xpath('.//*[@rowspan or @colspan]'))
+               or (density_lists and _has_real_span(table))
                or (public_disclosures and table.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]'))
                for table in node.xpath('ancestor::table')):
-            continue  # These tables retain their original <code> HTML below.
+            continue  # Keep original <code> inside tables retained as HTML or rendered by markdownify.
         text = node.text_content().replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
         if not text:
             node.drop_tag()
@@ -3280,6 +3615,9 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
             code_count += 1
             continue  # Keep the literal preformatted block within the clause.
         code = node.text_content()
+        if density_lists and not code.strip():
+            _drop(node)
+            continue
         fence = "`" * max(3, max((len(run) + 1 for run in re.findall(r"`+", code)), default=3))
         replace_node(node, "\n\n" + fence + "\n" + code.rstrip("\n") + "\n" + fence + "\n\n", "code")
         code_count += 1
@@ -3304,6 +3642,19 @@ def _protect_special_content(content, *, preserve_tables: bool = False, render_t
         if node.getparent() is None or not any(parent is content for parent in node.iterancestors()):
             continue
         if in_literal_list(node):
+            continue
+        disclosure_table = public_disclosures and node.xpath(f'ancestor::details[@{_DISCLOSURE_ATTRIBUTE}]')
+        if ((render_tables and authored_tables)
+                or (disclosure_table and density_lists and not preserve_tables)) and _simple_markdown_table(node):
+            continue
+        if (density_lists and not (preserve_tables or render_tables or disclosure_table)
+                and node.find(".//table") is None
+                and not _has_real_span(node)
+                and node.find(".//*[@scope]") is None and node.find(".//*[@headers]") is None):
+            for cell in node.xpath("./tr/*[@rowspan or @colspan]|./thead/tr/*[@rowspan or @colspan]"
+                                   "|./tbody/tr/*[@rowspan or @colspan]|./tfoot/tr/*[@rowspan or @colspan]"):
+                cell.attrib.pop("rowspan", None)
+                cell.attrib.pop("colspan", None)
             continue
         for element in node.iter():
             # An authored empty corner is still a cell. XML's <th/> would
@@ -3847,7 +4198,7 @@ def _heading_missing_title_start(before, after, following):
 
 def _dom_heading_edits(root, content, markdown: str) -> list[tuple[int, int, str]]:
     """Find reversible ATX edits supported by a visible DOM heading and its neighbors."""
-    if content.tag not in {"main", "article"} or not markdown or not _heading_scope_visible(content):
+    if content.tag not in {"main", "article", "body", "div", "section"} or not markdown or not _heading_scope_visible(content):
         return []
     inside_article = content.tag == "article" or next(content.iterancestors("article"), None) is not None
     candidates = list(_heading_source_blocks(content, inside_article))
@@ -4421,6 +4772,8 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     arranged = False
     if adapter == "generic" and not authored_body:
         arranged = bool(_unwrap_layout_tables(content))
+    if adapter == "generic":
+        _separate_adjacent_links(content)
     # Preserve the role of visible links even if density extraction later
     # flattens the whole index into a single paragraph.
     navigation_only = adapter == "generic" and not scholarly_landing and html_navigation_only(
@@ -4479,8 +4832,11 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
                 image.attrib.pop("title", None)  # Trafilatura would append the title to the source alt text.
             else:
                 _drop(image)
+    elif adapter == "generic" and not authored_body:
+        _preserve_figcaptions_for_density(content)
     serialized = lxml_html.tostring(content, encoding="unicode", with_tail=not authored_body)
     row_table_preserved = False
+    dropped_chrome_markers: set[str] = set()
     if authored_body:
         from ._html_markdown import _AuthoredBodyMarkdownConverter
 
@@ -4502,9 +4858,13 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
 
         markdown = render(serialized)
         if not (scholarly_landing or research_square_adapter or access_limited or learning_adapter):
-            markdown, recovered_prose = _recover_dropped_prose(
-                content, markdown, render, url,
-                **({"whole_page": True} if whole_page else {}), **({"arranged": True} if arranged else {}))
+            cv_token = _DROPPED_CHROME_MARKERS.set(dropped_chrome_markers)
+            try:
+                markdown, recovered_prose = _recover_dropped_prose(
+                    content, markdown, render, url,
+                    **({"whole_page": True} if whole_page else {}), **({"arranged": True} if arranged else {}))
+            finally:
+                _DROPPED_CHROME_MARKERS.reset(cv_token)
             if recovered_prose:
                 warnings.append("본문 하나를 고르기 어려운 화면이라 선택한 영역의 글을 넓게 보존했습니다. 메뉴나 목록 문구가 섞일 수 있습니다.")
         if pruned is None and not (scholarly_landing or research_square_adapter):
@@ -4536,9 +4896,15 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     for marker, (value, kind) in list(replacements.items()):
         value = marker_pattern.sub(lambda match: replacements.get(match[0], (match[0], ""))[0], value)
         replacements[marker] = (value, kind)
+    present_markers = set(marker_pattern.findall(markdown))
+    if present_markers:
+        markdown = marker_pattern.sub(
+            lambda match: replacements[match[0]][0] if match[0] in replacements else match[0],
+            markdown,
+        )
     for marker, (value, kind) in replacements.items():
-        if marker in markdown:
-            markdown = markdown.replace(marker, value)
+        if marker in present_markers:
+            continue
         elif kind == "inline_prose_emphasis":
             warnings.append("원문의 인라인 강조를 추출된 위치에 유지하지 못했습니다.")
         elif kind == "public_disclosure":
@@ -4547,8 +4913,10 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
             if marker not in contained_markers:
                 warnings.append("번호 목록의 원문 위치를 확인하지 못해 본문에서 제외했습니다.")
                 incomplete_body = True
-        elif marker not in contained_markers:
-            missing.append(value)
+        elif marker not in contained_markers and marker not in dropped_chrome_markers:
+            stripped = value.strip()
+            if stripped and not _EMPTY_APPENDIX_FENCE.match(stripped):
+                missing.append(stripped)
     if missing and authored_body:
         warnings.append("일부 수식·코드·표의 원문 위치를 확인하지 못해 이 본문에서 제외했습니다.")
     elif missing:

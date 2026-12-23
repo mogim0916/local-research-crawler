@@ -22,6 +22,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
 import httpcore
@@ -33,6 +34,7 @@ from .tls_chain import complete_chain, missing_issuer, verified_context
 USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
+CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 # Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
@@ -370,6 +372,86 @@ def guard_redirects(check: Callable[[str], None]):
         _redirect_guard.reset(token)
 
 
+_page_guard: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "local_crawler_page_guard", default=None,
+)
+
+
+@contextmanager
+def guard_pages(check: Callable[[str], None]):
+    """Refuse page destinations of this task: every hop of `fetch`, and `check_robots`.
+
+    Unlike `guard_redirects` it also sees the first hop and never applies to robots.txt reads.
+    `check` raises CrawlerNetworkError. The browser renderer takes `check_robots` when it builds
+    its navigation gate, so the returned function keeps the check in the browser's own tasks.
+    """
+    token = _page_guard.set(check)
+    try:
+        yield
+    finally:
+        _page_guard.reset(token)
+
+
+_crawl_interval: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "local_crawler_crawl_interval", default=None,
+)
+
+
+@contextmanager
+def crawl_pace(interval: float):
+    """Requests of this task belong to a site crawl, whose scheduler bounds the requests per host.
+
+    They start at least `interval` seconds apart instead of the fetcher's ordinary interval, and one
+    may start while another is still being received. A robots.txt Crawl-delay is kept as always.
+    """
+    token = _crawl_interval.set(interval)
+    try:
+        yield
+    finally:
+        _crawl_interval.reset(token)
+
+
+class _HostTurn:
+    """The host's request lock, which a crawl gives back once its request has its start time."""
+
+    def __init__(self, lock: asyncio.Lock):
+        self._lock, self._held = lock, False
+
+    async def __aenter__(self):
+        await self._lock.acquire()
+        self._held = True
+        return self
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+    async def __aexit__(self, *_exc) -> None:
+        self.release()
+
+
+class _GuardedMethod:
+    """A method that binds the current task's page guard when it is looked up."""
+
+    def __init__(self, function):
+        self.function = function
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self.function
+        method = self.function.__get__(instance, owner)
+        check = _page_guard.get()
+        if check is None:
+            return method
+
+        async def guarded(url: str) -> None:
+            check(url)
+            await method(url)
+
+        return guarded
+
+
 @dataclass(frozen=True)
 class _RobotsPolicy:
     parser: Protego
@@ -377,10 +459,11 @@ class _RobotsPolicy:
     delay: float = 0.0
 
 
+@lru_cache(maxsize=8192)       # a crawl asks for the same links again on every page; refusals are not kept
 def normalize_url(raw_url: str) -> str:
     """Remove known tracking keys without rewriting meaningful query values."""
     raw_url = raw_url.strip()
-    if not raw_url or len(raw_url) > 8192 or any(ord(char) < 32 or ord(char) == 127 for char in raw_url):
+    if not raw_url or len(raw_url) > 8192 or CONTROL_CHARACTER.search(raw_url):
         raise CrawlerNetworkError("URL is empty or contains control characters.")
     try:
         parsed = urlsplit(raw_url)
@@ -455,6 +538,29 @@ def _is_public(address: str) -> bool:
     return True
 
 
+def connectable_addresses(answer: Sequence[str]) -> list[str]:
+    """The addresses of one DNS answer we may connect to: none as soon as one of them is not public.
+
+    A network with DNS64 adds a 64:ff9b::/96 spelling of every IPv4 address (RFC 6052). It says nothing about
+    the host, so it does not condemn the answer; it is never connected to, and one that hides an IPv4 address
+    that is not public condemns the answer like that address itself.
+    """
+    own = []
+    for address in answer:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return []
+        if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN:
+            if not _is_public(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))):
+                return []
+        elif _is_public(address):
+            own.append(address)
+        else:
+            return []
+    return own
+
+
 async def _resolve(host: str, port: int) -> Sequence[str]:
     import socket
 
@@ -519,12 +625,13 @@ async def diagnose_dns(
             if not addresses:
                 status = "unresolved"
             else:
-                status = "ok" if all(_is_public(address) for address in addresses) else "non_public"
+                usable = connectable_addresses(addresses)
+                status = "ok" if usable else "non_public"
         report = {"host": host, "status": status, "address_count": len(addresses)}
         if check_connect:
             report["tcp"] = report["tls"] = "skipped"
             if status == "ok":
-                address = next((item for item in addresses if ":" not in item), addresses[0])
+                address = next((item for item in usable if ":" not in item), usable[0])
                 try:
                     async with asyncio.timeout(timeout):
                         await connect(address, 443)
@@ -714,11 +821,12 @@ class SafeFetcher:
             if proxy_environment_configured():
                 message += _PROXY_UNSUPPORTED
             raise CrawlerNetworkError(message, url=url, code="dns_error") from exc
-        if not addresses or any(not _is_public(address) for address in addresses):
+        usable = connectable_addresses(addresses)
+        if not usable:
             raise CrawlerNetworkError("Blocked non-public destination.", url=url,
                                       code="non_public_destination" if addresses else "dns_error")
         # Prefer IPv4 because some Windows hosts advertise IPv6 without connectivity.
-        return next((address for address in addresses if ":" not in address), addresses[0])
+        return next((address for address in usable if ":" not in address), usable[0])
 
     async def _request_once(
         self, url: str, max_bytes: int, **options,
@@ -763,7 +871,7 @@ class SafeFetcher:
         authenticated_failure = None
         failure_status = None
         try:
-            async with state.request_lock:
+            async with _HostTurn(state.request_lock) as turn:
                 # Time queued on the lock above still counts against the network
                 # budget, so latency stays bounded; only the pacing sleep is excluded.
                 wait = max(0.0, state.next_request - time.monotonic())
@@ -802,8 +910,12 @@ class SafeFetcher:
                     await asyncio.sleep(0)
                 async with self._semaphore:
                     policy = self._robots.get(_origin(url))
-                    delay = max(self.interval, policy.delay if policy else 0.0)
+                    crawl_interval = _crawl_interval.get()
+                    interval = self.interval if crawl_interval is None else min(self.interval, crawl_interval)
+                    delay = max(interval, policy.delay if policy else 0.0)
                     state.next_request = time.monotonic() + delay
+                    if crawl_interval is not None:
+                        turn.release()
                     request = httpx.Request(
                         "GET",
                         original.copy_with(host=address),
@@ -848,7 +960,7 @@ class SafeFetcher:
                                     "Server ignored identity encoding; compressed response rejected.",
                                     url=url, status_code=failure_status, code="decode_error")
                             length = _declared_size(response.headers.get("content-length", ""), max_bytes)
-                            if length is not None and length > max_bytes:
+                            if length is not None and length > max_bytes and response.status_code != 304:
                                 if download_state is not None:
                                     # No body was read. Reserve the allowed size
                                     # conservatively rather than treating a rejected
@@ -880,6 +992,10 @@ class SafeFetcher:
                             kept_headers = {name: response.headers[name] for name in
                                             ("etag", "last-modified", "content-language", "link")
                                             if name in response.headers}
+                            if "x-robots-tag" in response.headers:
+                                kept_headers["x-robots-tag"] = response.headers["x-robots-tag"][:2000]
+                            if response.status_code >= 300 and "retry-after" in response.headers:
+                                kept_headers["retry-after"] = response.headers["retry-after"][:100]
                             disposition = response.headers.get("content-disposition")
                             if disposition is not None:
                                 from .document_types import safe_attachment_header
@@ -918,6 +1034,7 @@ class SafeFetcher:
         self, url: str, *, respect_robots: bool, max_bytes: int,
         scope_prefix: str | None = None,
         download_state: _DownloadState | None = None,
+        conditional: Mapping[str, str] | None = None,
     ) -> FetchResult:
         seen: set[tuple[str, str]] = set()
         cookies = _ChainCookies()
@@ -927,6 +1044,8 @@ class SafeFetcher:
             if scope is not None and not url_in_scope(current, scope):
                 raise CrawlerNetworkError("URL or redirect left the requested crawl scope.",
                                           url=current, code="redirect_out_of_scope")
+            if download_state is not None and (page_check := _page_guard.get()) is not None:
+                page_check(current)
             visit = current, cookies.header(current)
             if visit in seen:
                 raise CrawlerNetworkError("Redirect loop detected.", url=current, code="redirect_error")
@@ -948,8 +1067,15 @@ class SafeFetcher:
                 remaining = min(remaining, download_state.limit - download_state.charged)
                 if remaining <= 0:
                     raise CrawlerNetworkError("Response exceeds download size limit.", url=current, code="too_large")
+            options = {}
+            if conditional:
+                # A date says nothing about another resource, so it stays on the address that was asked.
+                headers = {name: value for name, value in conditional.items()
+                           if not hop or name != "If-Modified-Since"}
+                if headers:
+                    options["extra_headers"] = headers
             result, location = await self._request_once(
-                current, remaining, download_state=download_state, cookies=cookies)
+                current, remaining, download_state=download_state, cookies=cookies, **options)
             if result.status_code not in REDIRECT_CODES:
                 return result
             if not location:
@@ -966,6 +1092,11 @@ class SafeFetcher:
         raise AssertionError("Unreachable redirect state")
 
     async def _check_robots(self, url: str) -> None:
+        policy = await self._robots_policy(url)
+        if not policy.parser.can_fetch(url, ROBOT_AGENT):
+            raise CrawlerNetworkError("robots.txt disallows this URL.", url=url, code="robots_disallowed")
+
+    async def _robots_policy(self, url: str) -> _RobotsPolicy:
         key = _origin(url)
         # Validate before looking at the policy so cached robots never bypass DNS checks.
         await self._public_ip(url)
@@ -993,11 +1124,13 @@ class SafeFetcher:
                     elif 200 <= result.status_code < 300:
                         parser = Protego.parse(result.content.decode("utf-8", errors="replace"))
                     else:
-                        raise CrawlerNetworkError(
+                        failure = CrawlerNetworkError(
                             f"robots.txt unavailable (HTTP {result.status_code}); request stopped.",
                             url=url,
                             status_code=result.status_code, code="robots_unavailable",
                         )
+                        failure.retry_after = result.headers.get("retry-after")
+                        raise failure
                     crawl_delay = parser.crawl_delay(ROBOT_AGENT) or 0
                     rate = parser.request_rate(ROBOT_AGENT)
                     delay = max(float(crawl_delay), rate.seconds / rate.requests if rate and rate.requests else 0.0)
@@ -1008,8 +1141,7 @@ class SafeFetcher:
                     while len(self._robots) > 256:
                         self._robots.popitem(last=False)
                 self._robots.move_to_end(key)
-                if not policy.parser.can_fetch(url, ROBOT_AGENT):
-                    raise CrawlerNetworkError("robots.txt disallows this URL.", url=url, code="robots_disallowed")
+                return policy
         finally:
             state.users -= 1
 
@@ -1034,9 +1166,40 @@ class SafeFetcher:
                 result.append(target)
         return result
 
+    async def robots_rules(self, url: str) -> tuple[float | None, list[str]]:
+        """(Crawl-delay or request-rate in seconds, Sitemap lines) of the URL's origin.
+
+        Uses the policy cache of `fetch`, and reads robots.txt only when it has expired.
+        Sitemap lines are hints as written: the caller checks scope, robots and address.
+        """
+        if self._closed:
+            raise CrawlerNetworkError("Fetcher is closed.")
+        clean = normalize_url(url)
+        try:
+            async with asyncio.timeout(self.timeout) as timeout_cm:
+                token = _fetch_clock.set(_FetchClock(timeout_cm, self.max_pacing_wait))
+                try:
+                    policy = await self._robots_policy(clean)
+                finally:
+                    _fetch_clock.reset(token)
+        except TimeoutError as exc:
+            raise CrawlerNetworkError("Request exceeded its total time limit.", url=clean, code="timeout") from exc
+        sitemaps: list[str] = []
+        for raw in policy.parser.sitemaps:
+            if len(sitemaps) >= 50:
+                break
+            try:
+                target = normalize_url(raw)
+            except ValueError:
+                continue
+            if target not in sitemaps:
+                sitemaps.append(target)
+        return (policy.delay if policy.delay > 0 else None), sitemaps
+
     async def fetch(
         self, url: str, *, respect_robots: bool = True,
         scope_prefix: str | None = None, max_bytes: int | None = None,
+        validators: Mapping[str, str] | None = None,
     ) -> FetchResult:
         """Fetch a public resource; a call cap may only narrow the configured cap.
 
@@ -1046,6 +1209,11 @@ class SafeFetcher:
         """
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.")
+        conditional = {}
+        for name, header in (("etag", "If-None-Match"), ("last_modified", "If-Modified-Since")):
+            value = (validators or {}).get(name)
+            if value and len(value) <= 1024 and all(32 <= ord(char) < 127 for char in value):
+                conditional[header] = value
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
             raise CrawlerNetworkError("Per-call download limit must be a positive integer.")
         effective_limit = self.max_bytes if max_bytes is None else min(self.max_bytes, max_bytes)
@@ -1056,16 +1224,19 @@ class SafeFetcher:
                 try:
                     result = await self._chain(
                         url, respect_robots=respect_robots, max_bytes=effective_limit,
-                        scope_prefix=scope_prefix, download_state=downloaded,
+                        scope_prefix=scope_prefix, download_state=downloaded, conditional=conditional,
                     )
                 finally:
                     _fetch_clock.reset(token)
-                if not 200 <= result.status_code < 300:
-                    raise CrawlerNetworkError(
+                # 304 is an answer only to a question this call asked.
+                if not (200 <= result.status_code < 300 or (result.status_code == 304 and conditional)):
+                    failure = CrawlerNetworkError(
                         f"HTTP {result.status_code} while fetching resource.",
                         url=result.url,
                         status_code=result.status_code, code="http_error",
                     )
+                    failure.retry_after = result.headers.get("retry-after")
+                    raise failure
                 return FetchResult(result.url, result.content, result.content_type, result.status_code,
                                    result.headers, downloaded.received, downloaded.charged)
         except CrawlerNetworkError as exc:
@@ -1088,6 +1259,7 @@ class SafeFetcher:
             raise CrawlerNetworkError("Fetcher is closed.")
         await self._public_ip(url)
 
+    @_GuardedMethod
     async def check_robots(self, url: str) -> None:
         """Raise CrawlerNetworkError unless the host is public and robots.txt allows the URL.
 

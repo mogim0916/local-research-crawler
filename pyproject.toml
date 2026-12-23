@@ -10,6 +10,7 @@ dependencies = [
   "uvicorn>=0.30,<1",
   "httpx[http2]>=0.28,<0.29",
   "httpcore>=1.0,<2",
+  "sniffio>=1.3,<2",  # httpcore searches the disk for it on every request when it is missing
   "trafilatura>=2.0,<3",
   "markdownify>=1.2,<2",
   "markdown-it-py>=4.3,<5",

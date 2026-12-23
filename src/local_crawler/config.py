@@ -23,6 +23,11 @@ DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP = 200
 DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT = 20.0
 DEFAULT_BROWSER_CONCURRENCY = 3
 MAX_BROWSER_CONCURRENCY = 6
+# Crawl jobs: (default, maximum)
+CRAWL_CONCURRENCY = (8, 64)
+CRAWL_PER_HOST = (2, 8)
+CRAWL_TTL_HOURS = (24, 720)
+CRAWL_INTERVAL_MS = (250, 60_000)
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,7 @@ class Settings:
     scholarly_contact_email: str = field(default="", repr=False)
     sec_contact_email: str = field(default="", repr=False)
     crawler_contact: str = field(default="", repr=False)
+    webhook_secret: str = field(default="", repr=False)     # signs /v2 webhooks
     max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
     # Optional headless Chromium rendering: off (default), auto, or on.
     # `browser` stays a bool after __post_init__ for existing callers and current browser.py.
@@ -63,8 +69,28 @@ class Settings:
     openai_web_search_timeout_seconds: float = DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT
     web_search_policy: str = "fallback"
     ddgs_search: str = "on"
+    jobs_path: Path | None = None       # None: jobs.db beside the archive
+    max_concurrency: int = CRAWL_CONCURRENCY[0]
+    per_host_concurrency: int = CRAWL_PER_HOST[0]
+    job_ttl_hours: int = CRAWL_TTL_HOURS[0]
+    crawl_interval_ms: int = CRAWL_INTERVAL_MS[0]
+
+    @property
+    def crawl_jobs_path(self) -> Path:
+        # Resolved here, not stored, so replace(settings, db_path=...) moves the default along.
+        return self.jobs_path or self.db_path.with_name("jobs.db")
 
     def __post_init__(self):
+        for value, name, (_, maximum) in (
+            (self.max_concurrency, "CRAWLER_MAX_CONCURRENCY", CRAWL_CONCURRENCY),
+            (self.per_host_concurrency, "CRAWLER_PER_HOST_CONCURRENCY", CRAWL_PER_HOST),
+            (self.job_ttl_hours, "CRAWLER_JOB_TTL_HOURS", CRAWL_TTL_HOURS),
+            (self.crawl_interval_ms, "CRAWLER_CRAWL_INTERVAL_MS", CRAWL_INTERVAL_MS),
+        ):
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise ValueError(f"{name} must be an integer from 1 to {maximum}.")
+        if self.jobs_path is not None and Path(self.jobs_path).resolve() == Path(self.db_path).resolve():
+            raise ValueError("CRAWLER_JOBS_PATH must differ from CRAWLER_DB_PATH.")
         if self.profile not in {"lite", "full"}:
             raise ValueError("CRAWLER_PROFILE must be lite or full.")
         if (type(self.max_download_bytes) is not int
@@ -180,6 +206,15 @@ class Settings:
         if not (raw.isascii() and raw.isdecimal()) or not 1 <= int(raw) <= MAX_DOWNLOAD_MB:
             raise ValueError(f"CRAWLER_MAX_DOWNLOAD_MB must be an integer from 1 to {MAX_DOWNLOAD_MB}.")
         return int(raw) * MIB
+
+    @staticmethod
+    def _crawl_number_from_env(env_name: str, bounds: tuple[int, int]) -> int:
+        raw = os.getenv(env_name, "").strip()
+        if not raw:
+            return bounds[0]
+        if raw.isascii() and raw.isdecimal() and len(raw) <= 6 and 1 <= int(raw) <= bounds[1]:
+            return int(raw)
+        raise ValueError(f"{env_name} must be an integer from 1 to {bounds[1]}.")
 
     @staticmethod
     def _bool_from_env(raw: str, env_name: str) -> bool:
@@ -321,6 +356,12 @@ class Settings:
             ),
             web_search_policy=os.getenv("CRAWLER_WEB_SEARCH_POLICY", "").strip() or "fallback",
             ddgs_search=os.getenv("CRAWLER_DDGS_SEARCH", "").strip() or "on",
+            webhook_secret=os.getenv("CRAWLER_WEBHOOK_SECRET", "").strip(),
+            jobs_path=(Path(raw).resolve() if (raw := os.getenv("CRAWLER_JOBS_PATH", "").strip()) else None),
+            max_concurrency=cls._crawl_number_from_env("CRAWLER_MAX_CONCURRENCY", CRAWL_CONCURRENCY),
+            per_host_concurrency=cls._crawl_number_from_env("CRAWLER_PER_HOST_CONCURRENCY", CRAWL_PER_HOST),
+            job_ttl_hours=cls._crawl_number_from_env("CRAWLER_JOB_TTL_HOURS", CRAWL_TTL_HOURS),
+            crawl_interval_ms=cls._crawl_number_from_env("CRAWLER_CRAWL_INTERVAL_MS", CRAWL_INTERVAL_MS),
         )
 
     @staticmethod

@@ -298,7 +298,7 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 27, "Expected twenty-seven MCP tools")
+        require(len(names) == 31, "Expected thirty-one MCP tools")
         for tool in listed["tools"]:
             if tool["name"] == "scrape_url":
                 require({"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"}
