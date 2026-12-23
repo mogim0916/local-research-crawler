@@ -17,7 +17,7 @@ WIDTH, HEIGHT = 1280, 800
 MAX_CSS = 16 * 1024 * 1024
 # The most seen on 2,317 real pages was 1,394 rules and 36,124 comparisons of an element with a part of a selector.
 _MAX_RULES = 50_000
-_MAX_STEPS = 3_000_000
+_MAX_STEPS = 500_000
 _MAX_NESTING = 64
 
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)

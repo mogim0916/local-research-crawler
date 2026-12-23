@@ -105,3 +105,10 @@ def test_hostile_nesting_takes_bounded_time(markup):
     start = time.perf_counter()
     standard_nesting(markup)
     assert time.perf_counter() - start < 8
+
+
+def test_a_page_of_millions_of_tags_is_left_as_it_is():
+    page = "<nav><div></nav>" + "<p>a</p>" * 1_300_000
+    start = time.perf_counter()
+    assert standard_nesting(page) is page
+    assert time.perf_counter() - start < 1
