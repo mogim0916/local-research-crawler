@@ -33,7 +33,8 @@ from .html_regions import (
     _authored_form, _generic_body_scope, _public_main_blocks, _select_content, _source_structure_scope,
 )
 from .html_render import (
-    RenderOptions, _preserve_block_heading_links, _separate_adjacent_links, _unwrap_layout_tables, render_markdown,
+    RenderOptions, _preserve_block_heading_links, _separate_adjacent_links, _unwrap_layout_tables, mark_source_tables,
+    render_markdown,
 )
 from .html_select import FRONT_PAGE, select_text
 from .html_sites import (
@@ -101,6 +102,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     if root is None:
         raise ExtractionError("HTML could not be parsed.")
     _check_interstitial(root, url)
+    mark_source_tables(root)    # judged before anything is cut away
     pruned = _prune_static_html(root, preserve_gaps=True)
     image_ordinals, script_indices = pruned if pruned is not None else (None, None)
     doi_metadata = _document_doi_metadata(root)
@@ -497,7 +499,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
     if authored_body or chosen:
         options = RenderOptions(
             document_url=normalize_url(url), clause_lists=recovery_mode == "clauses",
-            recovered_tables=recovery_mode == "tables", disclosures=bool(disclosures), prose_marks=sep_prose_marks,
+            recovered_tables=recovery_mode == "tables", prose_marks=sep_prose_marks,
         )
         engine = "markdownify:generic-authored-body" if authored_body else "markdownify:generic"
     else:
@@ -527,7 +529,7 @@ def _extract_decoded_page(raw, url, decoded, encoding_info, decoding_warnings, *
         warnings.append("인라인 SVG의 기호를 확인할 수 없어 해당 문장·목록 항목·셀을 제외했습니다.")
     if "icon" in omissions:
         warnings.append("뜻을 확인하지 못한 아이콘 자리를 ⟦icon⟧으로 표시했습니다. 표시·미표시나 지원·미지원을 뜻할 수 있습니다.")
-    incomplete_body = access_limited or "svg" in omissions or rendered.withheld
+    incomplete_body = access_limited or "svg" in omissions
     if adapter == "html-mediawiki":
         warnings.extend(wiki_selection["warnings"])
     public_web_scope = public_web.limited_scope if public_web is not None else None

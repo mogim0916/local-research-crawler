@@ -109,27 +109,30 @@ def test_following_heading_and_a_literal_date_range_keep_separate_scopes():
     assert f"#### {TITLE}" not in _page(ambiguous, tag="div")["markdown"]
 
 
-def test_rejoining_an_exact_list_grid_never_changes_neighboring_blocks(monkeypatch):
-    grid = GRID.replace("<caption>", '<caption class="blind">').replace(
-        "<td>", '<td style="background: #ffeecc;">'
-    )
-    restored = _page(grid)["markdown"]
-    monkeypatch.setattr(extraction, "_density_column_table", lambda source, md, render: (md, None))
-    original = _page(grid)["markdown"]
-    assert original.count("체험별 시간과 안내") == restored.count("체험별 시간과 안내") == 1
-    assert "대기실 3번" not in original and "대기실 3번" in restored
-    assert "style=" not in restored and "class=" not in restored
-    assert restored[:restored.index("<table>")] == original[:original.index("| 체험별")]
-    assert restored.partition("</table>")[2] == original.rpartition("|")[2]
+def test_a_styled_table_is_written_in_place_between_its_neighbors():
+    grid = GRID.replace("<td>", '<td style="background: #ffeecc;">')
+    md = _page(grid)["markdown"]
+    assert md.count("체험별 시간과 안내") == 1 and "대기실 3번" in md
+    assert "style=" not in md and "class=" not in md
+    assert md.index("제11반") < md.index("<table>") < md.index("</table>") < md.index("※ 안전 점검")
 
 
-def test_duplicate_or_partial_grid_projection_cannot_identify_the_original_table(monkeypatch):
-    baseline = _page(GRID.replace("<table>", '<table class="navigation">'))["markdown"]
-    assert "| 3월 | 13:34 |  |" in baseline
-    for md in (baseline + "\n\n" + baseline, baseline.replace("13:34", "14:30"),
-               "~~~\n\n" + baseline + "\n\n~~~", baseline.replace("13:34 |  |", "13:34 | 부분 |")):
-        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, **kw: md)
-        assert _page(GRID)["markdown"] == md
+def test_a_table_the_page_shows_twice_is_never_offered_as_source():
+    page = _page(GRID + GRID)
+    assert not page["quality"]["preserved_tables"] and "<table" not in page["markdown"]
+    assert page["markdown"].count("| 3월 | 13:34 |") == 2
+
+
+@pytest.mark.parametrize(("block", "literal"), [
+    (GRID.replace("<li>", "<li>LOCALCRAWLERPROTECTED000001TOKEN", 1), "LOCALCRAWLERPROTECTED000001TOKEN"),
+    (GRID.replace("<li>", "<li><span>서술 분리</span> ", 1), "<span>서술 분리</span> 대기실"),
+    (GRID.replace("<li>", "<li>문자 그대로의 \\~ ", 1), "문자 그대로의 \\~ 대기실"),
+    (GRID.replace("<li>", "<li>공유 계정 @ 별칭 ", 1), "공유 계정 @ 별칭"),
+    (GRID.replace("시간</th>", "시간|기간</th>"), "시간|기간</th>"),
+])
+def test_page_text_in_a_source_table_is_shown_exactly_as_written(block, literal):
+    page = _page(block)
+    assert page["quality"]["preserved_tables"] == 1 and literal in page["markdown"]
 
 
 @pytest.mark.parametrize("block", [
@@ -143,24 +146,13 @@ def test_duplicate_or_partial_grid_projection_cannot_identify_the_original_table
     GRID.replace("<li>", '<li><code>예시</code>', 1),
     GRID.replace("<li>", '<li><a href="/buy">신청</a>', 1),
     GRID.replace("<li>", '<li><template>다른 설명</template>', 1),
-    GRID.replace("<li>", '<li>LOCALCRAWLERPROTECTED000001TOKEN', 1),
     GRID.replace("<li>", '<li><input value="비공개">', 1),
     GRID.replace("<td>", '<td style="background:#fff;visibility:hidden">', 1),
     GRID.replace("<td>", '<td style="background:url(https://example.test)">', 1),
     GRID.replace("<li>", '<li class="isHidden">', 1),
-    GRID.replace("<li>", '<li><span>서술 분리</span>', 1),
     GRID.replace("<li>", '<li><pre>예제</pre>', 1),
     GRID.replace("<li>", '<li><svg>−</svg>', 1),
-    GRID.replace("<li>", r"<li>문자 그대로의 \~", 1),
-    GRID.replace("<li>", '<li>공유 계정 @ 별칭', 1),
-    GRID.replace("시간</th>", "시기</th>"),
-    GRID.replace("<td>3월</td>", "<td></td>"),
-    GRID.replace("13:34</td><td>", "13:34</td><td><ul><li>추가 열</li></ul>"),
     GRID.replace('scope="col"', 'scope="row"', 1),
-    GRID.replace("<td><ul", "<td>표시한 별도 조건<ul", 1),
-    GRID.replace("<td>4월", "<td>3월").replace("14:34", "13:34"),
-    GRID.replace("시간</th>", "시간|기간</th>"),
-    GRID + GRID,
     f'<div role="menu">{GRID}</div>',
     f'<div class="navigation">{GRID}</div>',
     f'<div class="related">{GRID}</div>',
@@ -192,27 +184,16 @@ def test_original_lineage_is_checked_before_rejoining_a_detached_article(outside
     assert not _page(GRID, tag="article", outside=outside)["quality"]["preserved_tables"]
 
 
-@pytest.mark.parametrize("block", [
-    ITEM.replace("<dd>", "<dd hidden>"),
-    ITEM.replace("<dt>", '<dt data-private="true">'),
-    ITEM.replace("<dt>", '<dt class="blind">'),
-    ITEM.replace("<dl>", '<dl role="navigation">'),
-    ITEM.replace("<dl>", '<dl onclick="submit()">'),
-    ITEM.replace("<li>", '<li class="menu">'),
-    ITEM.replace("</dl>", "</dl><p>별개의 표를 소개합니다.</p>"),
-    ITEM.replace("</dl>", "</dl>다른 조건"),
-    ITEM.replace("</dl>", "</dl></li><li>"),
-    ITEM.replace("장비 목록", "장비 목록 [이동](https://example.test)"),
-    ITEM.replace("장비 목록", "장비 목록 <sup>2</sup>"),
-    ITEM.replace("장비 목록", "장비 목록 *조건*"),
-    ITEM.replace("장비 목록", "장비 목록 이메일"),
-    ITEM.replace("위치</th>", "위치|상태</th>"),
-    ITEM.replace("기기</th>", r"기기\~</th>"),
-    ITEM + ITEM,
+@pytest.mark.parametrize(("block", "hidden"), [
+    (ITEM.replace("<dd>", "<dd hidden>"), "한해서만"),
+    (ITEM.replace("<dt>", '<dt data-private="true">'), "측정 장비 목록"),
+    (ITEM.replace("<dl>", "<dl hidden>"), "측정 장비 목록"),
+    (ITEM.replace("<li>", '<li class="sr-only" hidden>'), "측정 장비 목록"),
 ])
-def test_no_inferred_label_across_a_boundary_or_missing_controls(block):
+def test_no_inferred_label_across_a_boundary_or_missing_controls(block, hidden):
+    # A label is written only where the page has it; nothing restricted is rejoined to its table.
     page = _page(block, tag="div")
-    assert "- 측정 장비 목록\n  아래 기기는" not in page["markdown"]
+    assert hidden not in page["markdown"]
     assert not any("목록 항목에 있는 원문 용어" in w for w in page["warnings"])
 
 

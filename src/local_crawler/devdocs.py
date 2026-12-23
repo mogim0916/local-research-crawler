@@ -1363,24 +1363,25 @@ def _preserved_window(page, indexed, ranges, requested, plan, maximum, expired):
     markdown, spans = page["markdown"], page["preserved_table_ranges"]
     managed = {tuple(span) for span in spans}
     unavailable = (), managed, (spans[0][0], "table_row_context_unavailable")
-    if requested or ranges or expired():
+    directory = page.get("table_navigation_end", 0)    # a flattened menu is not an instruction list
+    if requested or expired() or any(markdown[directory:end].strip() for _, end in ranges):
         return unavailable
     result = measurement_intersection(markdown, spans, plan, expired)
     if not result:
         return unavailable
-    visible, table, slot, headers, publisher = result
+    table, slot, headers, publisher = result
     start, end = slot.cell.span
     parent = next((s for s in indexed if s.start <= table.span[0] < table.span[1] <= s.end), None)
     if not parent or end - start > maximum:
         return unavailable
     heading = _table_heading(markdown, parent, ranges)
-    note = table_note(visible, table)
-    if adjacent_note(visible, table.span[1], len(visible)):
+    note = table_note(markdown, table)
+    if adjacent_note(markdown, table.span[1], len(markdown)):
         if not note or note[1] != slot.cell.span:
             return unavailable
         managed.add(note[0])
     headings = (page.get("title") or "", *parent.heading_path)
-    if unresolved_condition(visible, table, headers, note, headings, publisher):
+    if unresolved_condition(markdown, table, headers, note, headings, publisher):
         return unavailable
     context = _table_context(table, slot.row, slot.cell.span, (), headers, (), markdown,
                              heading, maximum - (end - start), note, {})
@@ -1430,11 +1431,11 @@ def _table_windows(markdown, indexed, ranges, requested, page, plan, terms, auxi
                 if any(c.header and field.fullmatch(unicodedata.normalize("NFC", c.text)) for c in row.cells):
                     history_rows.add(row.span)
                     history_tables.add(table.span)
-    if (not tables and page.get("quality", {}).get("complex_tables")
+    if (page.get("quality", {}).get("complex_tables")
             and MEASUREMENT_CUE.search(unicodedata.normalize("NFC", plan.raw_query))):
         if page.get("preserved_table_ranges") and page.get("representation") == "html-extracted":
             return _preserved_window(page, indexed, ranges, requested, plan, maximum, expired)
-        fences = {(a, b) for a, b, kind in _protected_blocks(markdown)[0]
+        fences = set() if tables else {(a, b) for a, b, kind in _protected_blocks(markdown)[0]
                   if kind == "code" and markdown[max(0, a - len(TABLE_NOTICE)):a] == TABLE_NOTICE}
         if fences:
             return (), fences, (min(fences)[0], "table_row_context_unavailable")

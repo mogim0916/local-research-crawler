@@ -1,10 +1,10 @@
 """Keep explicit row labels and paragraph boundaries in density-selected articles."""
 
 from hashlib import sha256
+import re
 
 import pytest
 
-from local_crawler import extraction
 from local_crawler._table_source import source_tables
 from local_crawler.devdocs import DevDocs
 from local_crawler.query_intent import _PROTECTED_TEX, _literal_parser, build_query_plan
@@ -103,11 +103,10 @@ def test_hidden_and_active_neighbors_are_never_recovered_with_a_public_table():
     assert "비공개" not in page["markdown"]
 
 
-def test_replacing_a_projected_table_does_not_change_neighboring_prose(monkeypatch):
+def test_a_source_table_does_not_change_neighboring_prose():
     grid = f'<div class="menu"><p>바로가기</p></div>{GRID}'
-    after = _page(grid)["markdown"]
-    monkeypatch.setattr(extraction, "_density_row_table", lambda _, md, render: (md, False))
-    before = _page(grid)["markdown"]
-    assert before.count("|---|---|") == 2
-    assert before[:before.index("| 체험")] == after[:after.index("<table>")]
-    assert before.partition("연구반 |")[2] == after.partition("</table>")[2]
+    md = _page(grid)["markdown"]
+    hidden = _page(grid.replace("<table>", "<table hidden>"))["markdown"]
+    before, table, after = re.split(r"(?s)(<table.*</table>)", md)
+    assert "관찰 절차" in table and "관찰 절차" not in hidden
+    assert before.strip() in hidden and after.strip() in hidden

@@ -1,11 +1,9 @@
-"""Read a named measurement from a table the HTML extractor had to fence."""
+"""Read a named measurement from a table the Markdown keeps as source HTML."""
 
 from collections import Counter
 from dataclasses import replace
 import re
 from unicodedata import normalize
-
-from lxml import etree
 
 from ._korean_institution import _CAUTION, _SOURCE, conflicting_publisher
 from ._table_focus import _UNIT_NAMES, mentions_label, table_context_text
@@ -13,13 +11,12 @@ from ._table_source import (
     MAX_TABLE_MARKDOWN_CHARS, TableVisibility, _MarkupLimit, _TableMarkup, source_tables,
 )
 from .html_encoding import decode_html
+from .html_render import labelled_table_html
 from .html_tree import parse_decoded_html
-from .query_intent import _PROTECTED_TEX, _literal_parser, _mask_ranges
+from .query_intent import _PROTECTED_TEX, _literal_parser
 
 
 TABLE_NOTICE = "[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n"
-_OPEN = TABLE_NOTICE + "```html\n"
-_CLOSE = "\n```"
 # Use the same spellings as ordinary HTML tables, restricted to named physical
 # units. Neither a year (calendar or elapsed) nor an inferred scale is safe here.
 _UNITS = {symbol: symbol for symbol in "일 h min s ms m cm mm km g kg L mL m/s km/s".split()}
@@ -29,7 +26,7 @@ _TOKEN = "|".join(map(re.escape, _UNITS))
 _HEADER_UNIT = re.compile(rf"\( *({_TOKEN}) *\)")
 _FIELD = re.compile(r"([가-힣 ]{2,80})" + _HEADER_UNIT.pattern)
 _ENDING = r"(?:인지|인가요|인가|이야|야|입니까|이죠|죠|이에요|예요)?"
-# A near miss still needs to withhold the entire fence. Only the exact,
+# A near miss still needs to withhold the entire table. Only the exact,
 # case-sensitive question and source header below can identify a cell.
 _WITHHOLD = "|".join(map(re.escape, sorted(set(_UNIT_NAMES) - set(_UNITS))))
 MEASUREMENT_CUE = re.compile(rf"며칠|몇\s*(?:일|년|(?:{_TOKEN}|{_WITHHOLD}|%|도){_ENDING}(?!\w))", re.I)
@@ -46,6 +43,21 @@ _QUALIFIER = re.compile(
 )
 
 
+# A line holding only links, written plain or as list items.
+_LINK_LINE = re.compile(r"(?:(?:[-*+]|\d+\.) )?(?:\[(?:\\.|[^\\\]])*\]\([^ )]*(?: \"[^\"]*\")?\) *)+")
+_LINK_LABEL = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(")
+
+
+def _directory_entries(text):
+    """(label, end of its line) for each link or line of a directory written as text."""
+    end = 0
+    for line in text.splitlines(keepends=True):
+        end += len(line)
+        if stripped := line.strip():
+            for label in _LINK_LABEL.findall(stripped) if _LINK_LINE.fullmatch(stripped) else [stripped]:
+                yield label, end
+
+
 def navigation_prefix(tree, introduction):
     """Locate a flattened directory starting with two in-page skip links.
 
@@ -55,12 +67,12 @@ def navigation_prefix(tree, introduction):
     """
     from ._navigation_evidence import _SUBSTANTIVE, protected_statement
 
-    lines = introduction.splitlines(keepends=True)
-    if (len(lines) < 2 or not re.fullmatch(r"본문 *바로 *가기", lines[0].strip())
-            or not re.fullmatch(r"(?:대|주|전체)?메뉴 *바로 *가기", lines[1].strip())):
+    entries = list(_directory_entries(introduction))
+    if (len(entries) < 2 or not re.fullmatch(r"본문 *바로 *가기", entries[0][0])
+            or not re.fullmatch(r"(?:대|주|전체)?메뉴 *바로 *가기", entries[1][0])):
         return 0
     links = Counter()
-    skip = {line.strip() for line in lines[:2]}
+    skip = {label for label, _ in entries[:2]}
     for node in tree.iter("a", "table"):
         if node.tag == "table":
             break
@@ -69,16 +81,14 @@ def navigation_prefix(tree, introduction):
             if label not in skip or href.startswith("#") and len(href) > 1:
                 links[label] += 1
 
-    end = repeated_end = 0
+    repeated_end = 0
     seen, repeated = set(), set()
-    for line in lines:
-        label = line.strip()
+    for label, end in entries:
         # Dots inside uppercase domain labels are not sentence boundaries.
         if (not label or not links[label] or len(label) > 40 or protected_statement(label)
                 or _QUALIFIER.search(label) or _SUBSTANTIVE.search(re.sub(r"(?<=[A-Z])\.(?=[A-Z])", "", label))):
             break
         links[label] -= 1
-        end += len(line)
         if label in seen and label not in skip:
             repeated.add(label)
             repeated_end = end
@@ -88,7 +98,7 @@ def navigation_prefix(tree, introduction):
 
 
 def preserved_table_ranges(page, response):
-    """Check the original DOM before trusting any code fence as a source table.
+    """Check the original DOM before trusting any table markup in the Markdown.
 
     Compare complete serialized elements in order. An example, a pruned label
     or even a single removed inline digit must not acquire cell coordinates.
@@ -98,7 +108,7 @@ def preserved_table_ranges(page, response):
     count = quality.get("complex_tables")
     if (not count or count != quality.get("preserved_tables") or quality.get("code_blocks")
             or max(len(text), len(response.content)) > MAX_TABLE_MARKDOWN_CHARS
-            or text.count(_OPEN) != count or text.count("```") != count * 2
+            or text.count("<table") != count or "```" in text
             or "scope=" not in text or not _HEADER_UNIT.search(text)):
         return ()
     decoded, encoding, _ = decode_html(response.content, response.url, response.content_type)
@@ -121,11 +131,11 @@ def preserved_table_ranges(page, response):
         if (len(spans) >= count or not visibility.complete(node)
                 or next(node.iterancestors("blockquote"), None) is not None):
             return ()
-        markup = etree.tostring(node, encoding="unicode", with_tail=False)
-        start = text.find(_OPEN + markup + _CLOSE, end)
+        markup = labelled_table_html(node)
+        start = text.find(markup, end)
         if start < 0:
             return ()
-        end = start + len(_OPEN) + len(markup) + len(_CLOSE)
+        end = start + len(markup)
         spans.append([start, end])
     return spans if len(spans) == count else ()
 
@@ -138,8 +148,8 @@ def _measurement_subject(plan, introduction):
         return None
     words = match[1].split()
     if source := _SOURCE.fullmatch(words[0]):
-        if (words[1:2] != ["자료에서"] or not re.search(
-                rf"(?m)^(?:[A-Z]{{2,12}} +)?{source[1]} *$", introduction)):
+        named = re.compile(rf"(?:[A-Z]{{2,12}} +)?{source[1]}")
+        if words[1:2] != ["자료에서"] or not any(named.fullmatch(label) for label, _ in _directory_entries(introduction)):
             return None
         words = words[2:]
     if len(words) >= 2:
@@ -189,12 +199,8 @@ def measurement_intersection(text, spans, plan, expired):
     if not subject:
         return None
     entity, field, unit, publisher = subject
-    bounds = [(left + len(_OPEN), right - len(_CLOSE)) for left, right in spans]
-    masks = [part for (left, right), (a, b) in zip(spans, bounds, strict=True)
-             for part in ((left, a), (b, right))]
-    visible = _mask_ranges(text, masks)
-    tables = source_tables(visible, _literal_parser(), _PROTECTED_TEX)
-    if not tables or [table.span for table in tables] != bounds:
+    tables = source_tables(text, _literal_parser(), _PROTECTED_TEX)
+    if not tables or [table.span for table in tables] != [tuple(span) for span in spans]:
         return None
     found = None
     for table in tables:
@@ -225,7 +231,7 @@ def measurement_intersection(text, spans, plan, expired):
         pair = _intersection(table, *headers, text)
         if pair is None:
             return None
-        found = (visible, table, *pair, publisher)
+        found = (table, *pair, publisher)
     return found
 
 
