@@ -1118,7 +1118,10 @@ def _clean_reason(value: Any, fallback: str) -> str:
 
 
 class _TimedFetch:
-    """A sitemap function that takes timeout_seconds and then returns what it has."""
+    """A sitemap function that takes timeout_seconds and then returns what it has.
+
+    It may also take `enough(url)`, asked about each listed address: after True it reads no further.
+    """
 
 
 class CrawlEngine:
@@ -1612,6 +1615,22 @@ class CrawlEngine:
         if self._locks is not None:
             self._locks.release(job_id)
 
+    def _more_pages_than(self, cap: int, request: CrawlRequest, scope: CompiledScope) -> Callable[[str], bool]:
+        """Whether the sitemap addresses seen name more than `cap` pages, counted as discover() counts them."""
+        policy = self._policy_factory(request)       # its own instance: trap() remembers what it has seen
+        keys: set[str] = set()
+
+        def enough(url: str) -> bool:
+            if scope.reason(url) is None:
+                try:
+                    if policy.trap(url, 0) is None:
+                        keys.add(policy.key(url))
+                except Exception:
+                    pass                             # discover() counts it as omitted
+            return len(keys) > cap
+
+        return enough
+
     async def discover(
         self, request: CrawlRequest, *, search: str | None = None
     ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1692,6 +1711,7 @@ class CrawlEngine:
                     existing["lastmod"] = lastmod.strip()
 
         timeout = min(60.0, request.read.timeout_seconds)
+        cap = min(request.limit, MAX_JOB_PAGES)
 
         async def read_sitemaps() -> Sequence[Any]:
             if request.sitemap == "skip":
@@ -1702,7 +1722,11 @@ class CrawlEngine:
                 return ()
             try:
                 # End a little earlier than our own limit, so that a large site gives a partial list.
-                partial = {"timeout_seconds": timeout * 0.85} if isinstance(self._sitemap_fetch, _TimedFetch) else {}
+                partial: dict[str, Any] = {}
+                if isinstance(self._sitemap_fetch, _TimedFetch):
+                    partial["timeout_seconds"] = timeout * 0.85
+                    if search is None:          # a search ranks every address; a plain map takes the first ones
+                        partial["enough"] = self._more_pages_than(cap, request, scope)
                 fetched = self._sitemap_fetch(scope.start_origin, **partial)
                 if inspect.isawaitable(fetched):
                     fetched = await asyncio.wait_for(fetched, timeout=timeout)
@@ -1753,7 +1777,6 @@ class CrawlEngine:
                 if scan_truncated:
                     break
                 record_candidate(link, depth=1)
-        cap = min(request.limit, MAX_JOB_PAGES)
 
         linked = {entry["url"] for entry in entries_by_key.values()}
 

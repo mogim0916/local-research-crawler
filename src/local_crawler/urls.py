@@ -19,22 +19,22 @@ def normalize_url(raw_url: str) -> str:
     """Remove known tracking keys without rewriting meaningful query values."""
     raw_url = raw_url.strip()
     if not raw_url or len(raw_url) > 8192 or CONTROL_CHARACTER.search(raw_url):
-        raise CrawlerNetworkError("URL is empty or contains control characters.")
+        raise CrawlerNetworkError("URL is empty or contains control characters.", code="network_error")
     try:
         parsed = urlsplit(raw_url)
         if parsed.scheme.lower() not in {"http", "https"}:
-            raise CrawlerNetworkError("Only http and https URLs are permitted.")
+            raise CrawlerNetworkError("Only http and https URLs are permitted.", code="network_error")
         if parsed.username is not None or parsed.password is not None:
-            raise CrawlerNetworkError("Credentials in URLs are not permitted.")
+            raise CrawlerNetworkError("Credentials in URLs are not permitted.", code="network_error")
         host = parsed.hostname
         if not host or "\\" in parsed.netloc or "%" in host:
-            raise CrawlerNetworkError("URL must contain a valid hostname.")
+            raise CrawlerNetworkError("URL must contain a valid hostname.", code="network_error")
         # HTTPX looks up the default port before it lowercases the scheme.
         # urlsplit already lowercased it, so pass that spelling with the original URL suffix.
         checked = httpx.URL(parsed.scheme + raw_url[len(parsed.scheme):])
         port = checked.port
         if port is not None and not 1 <= port <= 65535:
-            raise CrawlerNetworkError("URL port is out of range.")
+            raise CrawlerNetworkError("URL port is out of range.", code="network_error")
         parts = urlsplit(str(checked))
         query_parts = []
         for item in parts.query.split("&"):
@@ -46,7 +46,7 @@ def normalize_url(raw_url: str) -> str:
     except (ValueError, httpx.InvalidURL) as exc:
         if isinstance(exc, CrawlerNetworkError):
             raise
-        raise CrawlerNetworkError("Invalid URL.") from exc
+        raise CrawlerNetworkError("Invalid URL.", code="network_error") from exc
 
 
 def origin(url: str) -> tuple[str, str, int]:
@@ -68,7 +68,7 @@ def url_in_scope(url: str, prefix: str) -> bool:
                 if decoded == path:
                     return posixpath.normpath(path.replace("\\", "/"))
                 path = decoded
-            raise CrawlerNetworkError("Path is excessively encoded.")
+            raise CrawlerNetworkError("Path is excessively encoded.", code="network_error")
 
         root_path = scope_path(root).rstrip("/")
         path = scope_path(candidate)

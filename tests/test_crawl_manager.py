@@ -249,11 +249,11 @@ async def test_crawl_pace_overlaps_requests_but_keeps_crawl_delay():
 
 async def test_a_slow_robots_file_takes_its_time_from_the_sitemaps():
     class Fetcher:
-        async def robots_rules(self, origin):
+        async def robots_rules(self, origin, *, policy=None):
             await asyncio.sleep(0.5)
             return None, ["https://example.com/a.xml"]
 
-        async def fetch(self, url):
+        async def fetch(self, url, *, policy=None):
             await asyncio.sleep(30)
 
     started = time.monotonic()
