@@ -20,7 +20,7 @@ from zlib import error as ZlibError
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
-from .documents import DocumentParseError
+from .document_base import DocumentParseError
 from .zip_safety import UnsafeZipError, validate_zip
 
 MAX_INPUT_BYTES = 64 * 1024 * 1024

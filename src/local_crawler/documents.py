@@ -12,10 +12,18 @@ import re
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
+from .document_base import (
+    MAX_DOCUMENT_PAGES,
+    MAX_OUTPUT_CHARS,
+    DocumentParseError,
+    EmptyPDFTextError,
+    indexed_blocks,
+    parse_range,
+)
+from .document_formats import FORMATS
+
 MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 300
-MAX_DOCUMENT_PAGES = 3000
-MAX_DOCUMENT_CHARS = 6_000_000
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
 # pypdf's own safety defaults. Lower caps rejected common papers whose figures
@@ -28,7 +36,6 @@ MAX_PDF_FORM_PARSE_BYTES = 32 * 1024 * 1024
 MAX_DOCX_ENTRIES = 2000
 MAX_DOCX_ENTRY_BYTES = 8 * 1024 * 1024
 MAX_DOCX_EXPANDED_BYTES = 40 * 1024 * 1024
-MAX_OUTPUT_CHARS = 2_000_000
 _GLYPH_NAME_RUN = re.compile(r"(?:/[A-Z][A-Z0-9]{1,3}){3,}(?![A-Z0-9])")
 # A compact formula may have one capital operand attached to the glyph name.
 _PDF_MATH_GLYPH_END = r"(?=[A-Z]?(?:[^\w./\\-]|$))"
@@ -82,18 +89,6 @@ def _mib(size: int) -> str:
     return f"{mib:g} MiB" if mib >= 1 else f"{size} byte" + ("" if size == 1 else "s")
 
 
-class DocumentParseError(ValueError):
-    """The input cannot be safely converted by the lightweight parser."""
-
-
-class EmptyPDFTextError(DocumentParseError):
-    """No non-whitespace text was extracted from the requested PDF pages."""
-
-    def __init__(self, page_count: int):
-        super().__init__("PDF has no extractable text; it may be scanned and require OCR.")
-        self.page_count = page_count
-
-
 PDF_QUOTE_HOLD = "pdf_visual_fidelity_unverified"
 PDF_EXTRACTED_UNVERIFIED = "pdf_text_layer_unverified"
 
@@ -112,7 +107,8 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
-    if suffix not in {".pdf", ".docx", ".epub", ".hwpx"}:
+    kind = FORMATS.get(suffix.lstrip("."))
+    if kind is None:
         raise DocumentParseError("Only .pdf, .docx, .epub and .hwpx documents are supported in Lite mode; legacy .hwp is unsupported.")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.")
@@ -123,14 +119,10 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
             raise DocumentParseError("pages is supported only for PDF documents.")
         if chapters is not None and suffix != ".epub":
             raise DocumentParseError("chapters is supported only for EPUB documents.")
-        if suffix == ".hwpx":
-            from .hwpx import parse_hwpx
-            result = parse_hwpx(content)
-        elif suffix == ".epub":
-            from .epub import parse_epub
-            result = parse_epub(content, chapters=chapters)
-        else:
-            result = _parse_pdf(content, max_input_bytes, pages=pages) if suffix == ".pdf" else _parse_docx(content)
+        selection = {name: value for name, value in (("pages", pages), ("chapters", chapters)) if name == kind.select}
+        if kind.name == "pdf":
+            selection["max_input_bytes"] = max_input_bytes
+        result = kind.load()(content, **selection)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
@@ -144,20 +136,6 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
         raise
     except Exception as exc:
         raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
-
-
-def parse_range(value: str, total: int, *, window_limit: int = 300) -> tuple[int, int, str, bool]:
-    """Validate a single 1-based inclusive range, clipping the last unit only."""
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}(?:-[0-9]{1,4})?", value.strip()):
-        raise DocumentParseError("invalid_range: use N or A-B.")
-    fields = value.strip().split("-")
-    first, requested_last = int(fields[0]), int(fields[-1])
-    if not 1 <= first <= requested_last <= MAX_DOCUMENT_PAGES or requested_last - first + 1 > window_limit:
-        raise DocumentParseError(f"invalid_range: range must be within 1-3000 and at most {window_limit} units.")
-    if first > total:
-        raise DocumentParseError("invalid_range: first unit exceeds document length.")
-    last = min(requested_last, total)
-    return first, last, str(first) if first == last else f"{first}-{last}", last != requested_last
 
 
 def extract_pdf_window(content: bytes, first: int, last: int, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
@@ -558,28 +536,6 @@ def pdf_section_source_limits(page: dict, char_range: list[int], text: str) -> d
         "pdf_pages_overlapping": overlap[:16] if overlap_known else None,
         "pdf_pages_overlapping_omitted_count": max(0, len(overlap) - 16) if overlap_known else None,
     }
-
-
-def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") -> tuple[str, dict]:
-    """Construct exact block offsets with explicit gaps, without parsing generated headings."""
-    pieces, index, position, previous = [], {}, 0, 0
-    for number in sorted(map(int, blocks)):
-        if number > previous + 1:
-            gap = f"[{kind}s {previous + 1}-{number - 1} not extracted]"
-            pieces.append(gap)
-            position += len(gap) + 2
-        text = blocks[str(number)]
-        index[str(number)] = [position, position + len(text)]
-        pieces.append(text)
-        position += len(text) + 2
-        previous = number
-    if previous < total:
-        pieces.append(f"[{kind}s {previous + 1}-{total} not extracted]")
-    markdown = "\n\n".join(pieces)
-    if len(markdown) > MAX_DOCUMENT_CHARS:
-        raise DocumentParseError("document_output_limit: merged document exceeds 6,000,000 characters.")
-    return markdown, index
-
 
 
 def _pdf_text_metrics(text: str) -> dict:

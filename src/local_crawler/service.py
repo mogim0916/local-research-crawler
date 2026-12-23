@@ -39,6 +39,7 @@ from .render_flatten import flatten_rendered_html
 from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_paths import CrawlPaths, PathPrefixes
+from .document_formats import SUFFIX_TEXT, SUFFIXES as DOCUMENT_SUFFIXES
 from .documents import (
     EmptyPDFTextError,
     PDF_EXTRACTED_UNVERIFIED,
@@ -692,7 +693,6 @@ def _with_bibliography(page: dict, record: dict | None, *, link_status: str = "e
 
 _ARCHIVE_READ_TTL = 10**12
 _INVALID_ARCHIVE_ROW = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError)
-_DOCUMENT_URL_SUFFIXES = (".pdf", ".docx", ".epub", ".hwpx")
 _DOCUMENT_ENGINES = frozenset({"pypdf", "python-docx", "epub", "hwpx"})
 MAX_CAPTURE_PNG_BYTES = 2 * 1024 * 1024
 
@@ -1781,8 +1781,8 @@ class CrawlerService:
             raise ValueError("ttl_hours must be between 0 and 720.")
         clean = normalize_url(url)
         # A crawl meets documents among pages: render options then simply do not apply to them.
-        if not crawl and (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
-            raise ValueError("렌더링 및 렌더링 옵션은 문서 파일(.pdf/.docx/.epub/.hwpx)에 사용할 수 없습니다.")
+        if not crawl and (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
+            raise ValueError(f"렌더링 및 렌더링 옵션은 문서 파일({SUFFIX_TEXT})에 사용할 수 없습니다.")
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
         if crawl_paths:
@@ -2264,8 +2264,8 @@ class CrawlerService:
         if type(full_page) is not bool or type(mobile) is not bool:
             raise ValueError("full_page and mobile must be booleans.")
         clean = public_archive_url(url)
-        if urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
-            raise ValueError("문서 파일(.pdf/.docx/.epub/.hwpx)은 capture_page로 촬영할 수 없습니다.")
+        if urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
+            raise ValueError(f"문서 파일({SUFFIX_TEXT})은 capture_page로 촬영할 수 없습니다.")
         self._require_browser_available()
         options = RenderOptions(screenshot="full" if full_page else "viewport", mobile=mobile)
         if not isinstance(self.browser, BrowserRenderer):
@@ -2374,7 +2374,7 @@ class CrawlerService:
         path = candidate.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
-        if path.suffix.lower() not in {".pdf", ".docx", ".epub", ".hwpx"}:
+        if path.suffix.lower() not in DOCUMENT_SUFFIXES:
             raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
         with path.open("rb") as stream:
             data = stream.read(self.settings.max_download_bytes + 1)

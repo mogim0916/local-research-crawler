@@ -71,6 +71,7 @@ from .crawl_contract import (
     ReadOptions,
     ReadProblem,
 )
+from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
 from .document_types import document_suffix, reject_unsupported_binary
 from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_document_bytes
 from .extraction import extract_html_page
@@ -112,8 +113,8 @@ MAX_MAP_LIMIT = 100_000
 MAX_JSON_DEPTH = 20
 MAX_HINT_CHARS = 128
 
-_SUPPORTED_PARSE_EXTENSIONS = frozenset({".pdf", ".docx", ".epub", ".hwpx", ".html"})
-_PARSE_FORMATS_NOTE = "지원 형식: .pdf, .docx, .epub, .hwpx, .html"
+_SUPPORTED_PARSE_EXTENSIONS = frozenset({*DOCUMENT_SUFFIXES, ".html"})
+_PARSE_FORMATS_NOTE = "지원 형식: " + ", ".join((*DOCUMENT_SUFFIXES, ".html"))
 _HTML_UPLOAD_EXTENSIONS = frozenset({".html", ".htm", ".xhtml"})
 _HTML_UPLOAD_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _UPLOAD_BASE = "https://upload.invalid/"        # an uploaded page has no address; its relative links stay relative

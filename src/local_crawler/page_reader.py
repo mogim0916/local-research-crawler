@@ -29,7 +29,8 @@ from .browser import BrowserDisconnected, BrowserRenderError, BrowserUnavailable
 from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, PageRead, ReadOptions,
                              ReadProblem, Validators)
 from .devdocs import CachedHTMLScopeUnavailable
-from .documents import DocumentParseError, EmptyPDFTextError
+from .document_base import DocumentParseError, EmptyPDFTextError
+from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
 from .html_dom import ExtractionError
 from .html_encoding import decode_html
 from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
@@ -49,7 +50,6 @@ _DOCUMENT_TYPES = {
     "epub": "application/epub+zip",
     "hwpx": "application/hwp+zip",
 }
-_DOCUMENT_SUFFIXES = (".pdf", ".docx", ".epub", ".hwpx")
 _DIRECTIVE = re.compile(r"[a-z][a-z_-]{0,39}")
 _VALUED_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
 
@@ -432,7 +432,7 @@ class ServicePageReader:
         service, warnings = self.service, []
         mode, max_age = options.mode, max(int(options.max_age_seconds), 0)
         render = None
-        is_document = urlsplit(url).path.lower().endswith(_DOCUMENT_SUFFIXES)
+        is_document = urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES)
         if is_document and mode == "dynamic":
             mode = "auto"
         if options.wait_for_selector is not None or options.wait_ms or options.mobile or options.screenshot:

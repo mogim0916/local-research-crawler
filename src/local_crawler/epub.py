@@ -12,7 +12,7 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from bs4 import BeautifulSoup
 
-from .documents import DocumentParseError, MAX_DOCUMENT_CHARS, indexed_blocks, parse_range
+from .document_base import MAX_DOCUMENT_CHARS, DocumentParseError, indexed_blocks, parse_range
 from ._html_markdown import _SourceMarkdownConverter
 from .zip_safety import UnsafeZipError, validate_zip
 
