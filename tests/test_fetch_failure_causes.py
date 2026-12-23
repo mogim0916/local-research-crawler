@@ -8,6 +8,7 @@ import pytest
 
 from local_crawler import devdocs, universal_research as research
 from local_crawler.config import Settings
+from local_crawler.errors import CrawlerError, error_code
 from local_crawler.network import CrawlerNetworkError, FetchResult, PartialResponseError, SafeFetcher
 from local_crawler.service import CrawlerService
 
@@ -64,7 +65,7 @@ async def test_transport_reports_the_cause_without_echoing_private_details(case,
         budget = research.ResearchBudget(fetcher, [], 128)
         with pytest.raises(CrawlerNetworkError) as caught:
             await budget.fetch(URL)
-    assert devdocs._error(caught.value) == code
+    assert error_code(caught.value) == code
     failure, = budget.failures
     assert "private detail" not in str(failure) + str(caught.value)
     if case in {"partial", "denial"}:
@@ -85,16 +86,17 @@ async def test_transport_reports_the_cause_without_echoing_private_details(case,
     (CrawlerNetworkError("HTTP request failed (ConnectError)."), "network_error"),
     (CrawlerNetworkError("opaque", code="not_a_public_code"), "network_error"),
     (CrawlerNetworkError("HTTP error, size limit", code="dns_error"), "dns_error"),
-    (CrawlerNetworkError("Response exceeds download size limit."), "too_large"),
+    (CrawlerNetworkError("Response exceeds download size limit.", code="too_large"), "too_large"),
     (CrawlerNetworkError("unclassified failure"), "network_error"),
     (CrawlerNetworkError("Could not download https://library.example.test/"), "network_error"),
-    (ValueError("markdown_invalid_utf8"), "decode_error"),
+    (CrawlerError("markdown_invalid_utf8", code="decode_error"), "decode_error"),
     (ValueError("unsupported MIME"), "unsupported"),
-    (ValueError("download_byte_limit"), "download_byte_limit"),
-    (ValueError("page_request_limit"), "budget_exhausted"),
+    (ValueError("download_byte_limit"), "unsupported"),
+    (CrawlerError("download_byte_limit", code="download_byte_limit"), "download_byte_limit"),
+    (CrawlerError("page_request_limit", code="budget_exhausted"), "budget_exhausted"),
 ])
-def test_unwrapped_and_legacy_errors_keep_transport_and_parser_codes_distinct(exc, code):
-    assert devdocs._error(exc) == code
+def test_unwrapped_and_typed_errors_keep_transport_and_parser_codes_distinct(exc, code):
+    assert error_code(exc) == code
 
 
 @pytest.mark.parametrize(("case", "code"), [
@@ -118,7 +120,7 @@ async def test_policy_failure_never_reserves_document_bytes_and_stops_host(case,
         budget = research.ResearchBudget(fetcher, [], 5, read_recovery=True)
         with pytest.raises(CrawlerNetworkError) as caught:
             await budget.fetch(URL)
-        assert devdocs._error(caught.value) == code
+        assert error_code(caught.value) == code
         with pytest.raises(ValueError, match="source_host_stopped"):
             await budget.fetch("https://www.library.example.test/second")
     assert paths == ["/robots.txt"] and budget.calls == 1
@@ -141,15 +143,15 @@ async def test_redirect_reservation_uses_remaining_budget_and_preserves_item_lim
         budget = research.ResearchBudget(fetcher, [], 6)
         with pytest.raises(CrawlerNetworkError) as initial:
             await budget.fetch(URL)
-        assert devdocs._error(initial.value) == "too_large"
+        assert error_code(initial.value) == "too_large"
         assert (budget.received, budget.charged, budget.limits) == (0, 6, [])
         with pytest.raises(CrawlerNetworkError) as remaining:
             await budget.fetch(ROOT + "start")
-        assert devdocs._error(remaining.value) == "download_byte_limit"
+        assert error_code(remaining.value) == "download_byte_limit"
         assert (remaining.value.downloaded_bytes, remaining.value.download_charge_bytes) == (2, 3)
         with pytest.raises(ValueError, match="download_byte_limit") as exhausted:
             await budget.fetch(ROOT + "unread")
-        assert devdocs._error(exhausted.value) == "download_byte_limit"
+        assert error_code(exhausted.value) == "download_byte_limit"
     assert (budget.received, budget.charged, budget.calls) == (2, 9, 2)
     assert [row["status"] for row in budget.failures] == ["too_large", "download_byte_limit"]
     assert paths == ["/record.md", "/start", "/target"]
@@ -184,7 +186,7 @@ async def test_foreign_size_error_reserves_only_unknown_costs(mode, expected):
     class Fetcher:
         async def fetch(self, url, **kwargs):
             if mode == "unknown_size":
-                raise CrawlerNetworkError("Response exceeds download size limit.")
+                raise CrawlerNetworkError("Response exceeds download size limit.", code="too_large")
             if mode == "redirect_cost":
                 return FetchResult(URL, b"abc", "text/plain", 200, {}, 6, 7)
             return FetchResult(URL, b"abcdef", "text/plain", 200)
@@ -192,7 +194,7 @@ async def test_foreign_size_error_reserves_only_unknown_costs(mode, expected):
     budget = research.ResearchBudget(Fetcher(), [], 5)
     with pytest.raises(ValueError) as caught:
         await budget.fetch(URL)
-    assert devdocs._error(caught.value) == "too_large"
+    assert error_code(caught.value) == "too_large"
     assert (budget.received, budget.charged) == expected
     assert not budget.limits and not budget.responses
 

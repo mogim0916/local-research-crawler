@@ -27,21 +27,24 @@ class DocumentParseError(CrawlerError):
 class EmptyPDFTextError(DocumentParseError):
     """No non-whitespace text was extracted from the requested PDF pages."""
 
+    code = "pdf_no_extracted_text"
+
     def __init__(self, page_count: int):
-        super().__init__("PDF has no extractable text; it may be scanned and require OCR.", code="pdf_no_extracted_text")
+        super().__init__("PDF has no extractable text; it may be scanned and require OCR.")
         self.page_count = page_count
 
 
 def parse_range(value: str, total: int, *, window_limit: int = 300) -> tuple[int, int, str, bool]:
     """Validate a single 1-based inclusive range, clipping the last unit only."""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}(?:-[0-9]{1,4})?", value.strip()):
-        raise DocumentParseError("invalid_range: use N or A-B.")
+        raise DocumentParseError("invalid_range: use N or A-B.", code="unsupported")
     fields = value.strip().split("-")
     first, requested_last = int(fields[0]), int(fields[-1])
     if not 1 <= first <= requested_last <= MAX_DOCUMENT_PAGES or requested_last - first + 1 > window_limit:
-        raise DocumentParseError(f"invalid_range: range must be within 1-3000 and at most {window_limit} units.")
+        raise DocumentParseError(f"invalid_range: range must be within 1-3000 and at most {window_limit} units.",
+            code="unsupported")
     if first > total:
-        raise DocumentParseError("invalid_range: first unit exceeds document length.")
+        raise DocumentParseError("invalid_range: first unit exceeds document length.", code="unsupported")
     last = min(requested_last, total)
     return first, last, str(first) if first == last else f"{first}-{last}", last != requested_last
 
@@ -63,7 +66,8 @@ def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") ->
         pieces.append(f"[{kind}s {previous + 1}-{total} not extracted]")
     markdown = "\n\n".join(pieces)
     if len(markdown) > MAX_DOCUMENT_CHARS:
-        raise DocumentParseError("document_output_limit: merged document exceeds 6,000,000 characters.")
+        raise DocumentParseError("document_output_limit: merged document exceeds 6,000,000 characters.",
+            code="parser_limit")
     return markdown, index
 
 
@@ -79,7 +83,7 @@ class Output:
             return
         self.size += len(block) + (2 if self.blocks else 0)
         if self.size > self.limit:
-            raise DocumentParseError(f"Extracted text exceeds the {self.limit:,}-character limit.")
+            raise DocumentParseError(f"Extracted text exceeds the {self.limit:,}-character limit.", code="parser_limit")
         self.blocks.append(block)
 
     def text(self) -> str:
@@ -107,7 +111,7 @@ def table_markdown(rows: Sequence[Sequence[Cell | str]], *, header: bool = False
     for row in table:
         for cell in row:
             if not (1 <= cell.rowspan <= MAX_SPAN and 1 <= cell.colspan <= MAX_SPAN):
-                raise DocumentParseError("invalid_table: invalid cell span.")
+                raise DocumentParseError("invalid_table: invalid cell span.", code="unsupported")
     if any(cell.rowspan > 1 or cell.colspan > 1 for row in table for cell in row):
         lines = ["<table>"]
         for row in table:

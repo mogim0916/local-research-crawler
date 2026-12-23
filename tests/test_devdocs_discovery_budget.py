@@ -103,7 +103,7 @@ async def test_unknown_size_failure_is_charged_and_stops_next_request(monkeypatc
 
         async def fetch(self, url, **kwargs):
             self.calls += 1
-            raise CrawlerNetworkError('Response exceeds download size limit.')
+            raise CrawlerNetworkError('Response exceeds download size limit.', code='too_large')
 
     fetcher = Fetcher()
     budget = devdocs._Budget(fetcher)

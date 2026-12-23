@@ -126,9 +126,9 @@ async def test_narrowed_scope_keeps_valid_cached_redirect_without_network(cold):
 
 
 @pytest.mark.parametrize("failure", [
-    CrawlerNetworkError("Request exceeded its total time limit."),
-    CrawlerNetworkError("HTTP request failed (ReadTimeout)."),
-    ValueError("Request timed out while waiting for the response."),
+    CrawlerNetworkError("Request exceeded its total time limit.", code="timeout"),
+    CrawlerNetworkError("HTTP request failed (ReadTimeout).", code="timeout"),
+    CrawlerNetworkError("Request timed out while waiting for the response.", code="timeout"),
     TimeoutError("download time limit"),
 ])
 async def test_request_timeout_is_not_mislabeled_as_document_budget(failure):

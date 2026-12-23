@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from charset_normalizer import from_bytes
 from lxml import etree, html
 
+from .errors import CrawlerError
 from .document_types import document_suffix, reject_unsupported_binary
 
 HTML_ENCODING_HOLD = "html_encoding_unverified"
@@ -151,7 +152,7 @@ def _legacy_preview(raw: bytes) -> tuple[str, str]:
 def decode_html(raw: bytes, url: str, content_type: str = "") -> tuple[str, dict, list[str]]:
     reject_unsupported_binary(raw, "")
     if document_suffix("", "", raw) is not None:
-        raise ValueError("Document bytes cannot be decoded as HTML.")
+        raise CrawlerError("Document bytes cannot be decoded as HTML.", code="decode_error")
     bom = next(((mark, name) for mark, name in _BOMS if raw.startswith(mark)), None)
     declared = {}
     issues, warnings = [], []

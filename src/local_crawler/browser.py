@@ -53,6 +53,7 @@ from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from .config import MIB, Settings
+from .errors import CrawlerError, error_code
 from .html_encoding import browser_charset
 from .html_tree import parse_decoded_html, parse_html_tree
 from .network import USER_AGENT, PartialResponseError, normalize_url, require_complete_response
@@ -103,16 +104,49 @@ AUTO_SHELL_MAX_CHARS = 500
 AUTO_MIN_GAIN_CHARS = 100
 
 
-class BrowserUnavailable(ValueError):
+class BrowserUnavailable(CrawlerError):
     """Rendering is disabled, or Playwright/Chromium is not installed or cannot start."""
 
+    code = "browser_unavailable"
 
-class BrowserRenderError(ValueError):
+
+class BrowserRenderError(CrawlerError):
     """The render was stopped or failed; the message is safe to show to the caller."""
+
+    def __init__(self, message: str, *, code: str | None = None, status_code: int | None = None):
+        super().__init__(message, code=code)
+        self.status_code = status_code  # what the server answered, if that is the reason
 
 
 class BrowserDisconnected(BrowserRenderError):
     """The browser process ended during this render, not necessarily because of this page."""
+
+    code = "browser_disconnected"
+
+
+# Why a navigation was refused decides what the caller is told; every other reason is just a refusal.
+_REFUSAL_CODES = frozenset({"robots_disallowed", "robots_unavailable", "robots_pacing_limit",
+                            "non_public_destination"})
+
+
+def _refusal_code(exc: BaseException) -> str:
+    code = error_code(exc)
+    return code if code in _REFUSAL_CODES else "navigation_refused"
+
+
+def _refused_navigation(gate: "RenderGate", reason: str | None = None) -> BrowserRenderError:
+    return BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block or reason}",
+                              code=gate.main_block_code)
+
+
+# Playwright raises one Error class for unrelated events; only its wording tells them apart.
+def _is_download_start(exc: BaseException) -> bool:
+    return "download is starting" in str(exc).lower()
+
+
+def _page_is_gone(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "closed" in message or "target" in message and "destroy" not in message
 
 
 @dataclass(frozen=True)
@@ -325,6 +359,11 @@ class RenderGate:
         self.stopped = asyncio.Event()
         # Message for a refused main-frame navigation (robots, non-public redirect, or loop).
         self.main_block: str | None = None
+        self.main_block_code = "navigation_refused"
+
+    def _block(self, message: str, code: str = "navigation_refused") -> None:
+        """Why the main navigation was refused: what to tell the caller, and the reason as a code."""
+        self.main_block, self.main_block_code = message, code
 
     def _stop(self, reason: str) -> None:
         self.limits_hit.add(reason)
@@ -374,7 +413,7 @@ class RenderGate:
         if info.is_main_navigation:
             self.main_navigations += 1
             if self.main_navigations > self.limits.max_main_navigations:
-                self.main_block = "Too many navigations."
+                self._block("Too many navigations.")
                 self._stop("navigation_limit")
                 return "navigation_limit"
         if info.resource_type in self.limits.blocked_resource_types and not info.is_main_navigation:
@@ -403,13 +442,14 @@ class RenderGate:
         clean = _safe_normalize(info.url)
         if info.is_main_navigation:
             if clean is None:
-                self.main_block = "Invalid navigation URL."
+                self._block("Invalid navigation URL.")
                 return "invalid_url"
             if clean != self.start_url:
                 try:
                     await self._check_robots(info.url)
                 except Exception as exc:
-                    self.main_block = str(exc) if isinstance(exc, ValueError) else "Navigation was refused."
+                    self._block(
+                        str(exc) if isinstance(exc, ValueError) else "Navigation was refused.", _refusal_code(exc))
                     return "navigation_refused"
             self.approved_urls.add(clean)
         elif info.resource_type == "document" and info.is_subframe:
@@ -441,14 +481,14 @@ class RenderGate:
         if reason is not None:
             self.blocked[reason] += 1
             if is_main:
-                self.main_block = "Navigation target was refused."
+                self._block("Navigation target was refused.")
                 self._stop("navigation_refused")
             return reason
         clean = _safe_normalize(url)
         if clean is None:
             self.blocked["invalid_url"] += 1
             if is_main:
-                self.main_block = "Invalid navigation URL."
+                self._block("Invalid navigation URL.")
                 self._stop("navigation_refused")
             return "invalid_url"
         if clean in self.approved_urls:
@@ -461,7 +501,7 @@ class RenderGate:
             self.blocked["non_public"] += 1
             if is_main:
                 if self.main_block is None:
-                    self.main_block = "Blocked non-public destination."
+                    self._block("Blocked non-public destination.", "non_public_destination")
                 self._stop("navigation_refused")
             return "non_public"
         if is_main and clean != self.start_url:
@@ -469,7 +509,7 @@ class RenderGate:
                 await self._check_robots(url)
             except Exception as exc:
                 self.blocked["navigation_refused"] += 1
-                self.main_block = str(exc) if isinstance(exc, ValueError) else "Navigation was refused."
+                self._block(str(exc) if isinstance(exc, ValueError) else "Navigation was refused.", _refusal_code(exc))
                 self._stop("navigation_refused")
                 return "navigation_refused"
             self.approved_urls.add(clean)
@@ -495,7 +535,7 @@ class RenderGate:
             await self._check_public(url)
         except Exception:
             if self.main_block is None and _safe_normalize(url) == self.start_url:
-                self.main_block = "Blocked non-public destination."
+                self._block("Blocked non-public destination.", "non_public_destination")
             return False
         return True
 
@@ -1690,8 +1730,7 @@ class PlaywrightDriver:
                     continue
                 return False, "deadline" if last_change_at >= soft_deadline else "settle_timeout", popups_seen, last_url
             except Exception as exc:
-                msg = str(exc).lower()
-                if "closed" in msg or "target" in msg and "destroy" not in msg:
+                if _page_is_gone(exc):
                     raise
                 # Navigation or document.write destroyed the execution context; wait briefly and retry.
                 with suppress(Exception):
@@ -1957,9 +1996,9 @@ class PlaywrightDriver:
             main_html, too_large = await self._serialize_frame_html(
                 page.main_frame, limits.max_html_bytes, soft_deadline)
             if too_large:
-                raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.")
+                raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
             if main_html is None:
-                raise BrowserRenderError("렌더링된 DOM을 읽지 못했습니다.")
+                raise BrowserRenderError("렌더링된 DOM을 읽지 못했습니다.", code="browser_error")
             return main_html, (), {}
 
         # Pass 1 (BFS): discover eligible frames, assign unique indices, set FRAME_ATTRIBUTE.
@@ -2118,9 +2157,9 @@ class PlaywrightDriver:
         main_html, too_large = await self._serialize_frame_html(
             page.main_frame, limits.max_html_bytes, soft_deadline)
         if too_large:
-            raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.")
+            raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
         if main_html is None:
-            raise BrowserRenderError("렌더링된 DOM을 읽지 못했습니다.")
+            raise BrowserRenderError("렌더링된 DOM을 읽지 못했습니다.", code="browser_error")
 
         frames = tuple(captured_by_idx[idx] for idx in sorted(captured_by_idx))
         return main_html, frames, dict(omitted)
@@ -2479,12 +2518,12 @@ class PlaywrightDriver:
                 goto_timed_out = True
             except PlaywrightError as exc:
                 if gate.main_block:
-                    raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}") from exc
-                if download_started or "download is starting" in str(exc).lower():
-                    raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.") from exc
+                    raise _refused_navigation(gate) from exc
+                if download_started or _is_download_start(exc):
+                    raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error") from exc
                 if inst.disconnected:
                     raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from exc
-                raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.") from exc
+                raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.", code="browser_error") from exc
             finally:
                 disc_task.cancel()
                 if not goto_task.done():
@@ -2493,9 +2532,9 @@ class PlaywrightDriver:
             dom_loaded = True
             await await_nav_checks()
             if gate.main_block:
-                raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}")
+                raise _refused_navigation(gate)
             if download_started:
-                raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.")
+                raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error")
 
             status = latest_main_status if latest_main_status is not None else (
                 response.status if response is not None else None)
@@ -2516,7 +2555,7 @@ class PlaywrightDriver:
                         usable = int(text_len or 0) > 0
                 if not usable:
                     raise BrowserRenderError(
-                        f"페이지가 {limits.navigation_seconds:g}초 안에 열리지 않았습니다.")
+                        f"페이지가 {limits.navigation_seconds:g}초 안에 열리지 않았습니다.", code="timeout")
                 gate.limits_hit.add("deadline")
                 html, frames, frames_omitted = await self._capture_frames_and_main(
                     page, gate, limits, opts, tainted_frames, soft_deadline + max(0.1, serialize_reserve))
@@ -2538,7 +2577,7 @@ class PlaywrightDriver:
 
             await await_nav_checks()
             if gate.main_block:
-                raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}")
+                raise _refused_navigation(gate)
 
             # A scripted move may have just started the next document: do not save its empty shell.
             if not settled and not gate.stop_reason and (left := soft_deadline - time.monotonic()) > 0.3:
@@ -2611,12 +2650,11 @@ class PlaywrightDriver:
             if final_url.startswith(("http://", "https://")):
                 reason = await gate.check_navigation_target(final_url, is_main=True)
                 if reason or gate.main_block:
-                    raise BrowserRenderError(
-                        f"브라우저 이동이 거부되었습니다: {gate.main_block or reason}")
+                    raise _refused_navigation(gate, reason)
             elif gate.main_block:
-                raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}")
+                raise _refused_navigation(gate)
             else:
-                raise BrowserRenderError("브라우저가 유효한 웹 페이지에 머물지 않았습니다.")
+                raise BrowserRenderError("브라우저가 유효한 웹 페이지에 머물지 않았습니다.", code="browser_error")
 
             if latest_main_status is not None:
                 status = latest_main_status
@@ -2649,8 +2687,8 @@ class PlaywrightDriver:
             elapsed = time.monotonic() - started
             if elapsed >= limits.deadline - 0.5:
                 raise BrowserRenderError(
-                    f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.") from None
-            raise BrowserRenderError("브라우저 작업이 제한 시간 안에 끝나지 않았습니다.") from None
+                    f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.", code="timeout") from None
+            raise BrowserRenderError("브라우저 작업이 제한 시간 안에 끝나지 않았습니다.", code="timeout") from None
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2783,11 +2821,11 @@ class BrowserRenderer:
             session = await self._egress.open_session(max_total_bytes=max_total_bytes)
         except Exception as exc:
             raise BrowserRenderError(
-                f"브라우저 프록시 세션을 열지 못했습니다({type(exc).__name__}).") from None
+                f"브라우저 프록시 세션을 열지 못했습니다({type(exc).__name__}).", code="browser_error") from None
         server = getattr(session, "server", "")
         if not isinstance(server, str) or not server.startswith(("http://", "https://")):
             await _run_cleanup(session.aclose(), timeout=5.0)
-            raise BrowserRenderError("브라우저 프록시 주소가 올바르지 않습니다.")
+            raise BrowserRenderError("브라우저 프록시 주소가 올바르지 않습니다.", code="browser_error")
         proxy = {
             "server": server,
             "username": str(getattr(session, "username", "")),
@@ -2848,7 +2886,7 @@ class BrowserRenderer:
                 driver = self._get_driver()
                 accepts_options, accepts_proxy = _driver_accepts_kwargs(driver)
                 if proxy is not None and not accepts_proxy:
-                    raise BrowserRenderError("이 브라우저 드라이버는 프록시 설정을 지원하지 않습니다.")
+                    raise BrowserRenderError("이 브라우저 드라이버는 프록시 설정을 지원하지 않습니다.", code="browser_error")
                 gate = RenderGate(
                     clean, limits,
                     check_public=self.fetcher.assert_public_host,
@@ -2869,17 +2907,16 @@ class BrowserRenderer:
                     if callable(reset):
                         await _run_cleanup(reset(), timeout=5.0)
                     raise BrowserRenderError(
-                        f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.") from None
+                        f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.", code="timeout") from None
                 except ValueError as exc:
                     if gate.main_block:
-                        raise BrowserRenderError(
-                            f"브라우저 이동이 거부되었습니다: {gate.main_block}") from exc
+                        raise _refused_navigation(gate) from exc
                     raise
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     raise BrowserRenderError(
-                        f"브라우저 렌더링에 실패했습니다({type(exc).__name__}).") from None
+                        f"브라우저 렌더링에 실패했습니다({type(exc).__name__}).", code="browser_error") from None
                 seconds = time.monotonic() - started
             except BaseException as exc:
                 render_exc = exc
@@ -2899,23 +2936,25 @@ class BrowserRenderer:
                     render_exc.args = (f"{render_exc.args[0]} (프록시 차단: {codes})",)
 
         if gate.main_block:
-            raise BrowserRenderError(f"브라우저 이동이 거부되었습니다: {gate.main_block}")
+            raise _refused_navigation(gate)
         reason = detect_challenge(raw.html, raw.status, raw.headers)
         if reason:
             raise BrowserRenderError(
-                f"봇 확인/차단 페이지로 보여 중단했습니다({reason}). 확인 절차를 풀거나 우회하지 않습니다.")
+                f"봇 확인/차단 페이지로 보여 중단했습니다({reason}). 확인 절차를 풀거나 우회하지 않습니다.", code="challenge")
         if raw.status is not None and raw.status >= 400:
             hint = " 접근 제한일 수 있으며 브라우저로 우회하지 않습니다." if raw.status in {403, 429} else ""
-            raise BrowserRenderError(f"HTTP {raw.status} while rendering page.{hint}")
+            raise BrowserRenderError(f"HTTP {raw.status} while rendering page.{hint}", code="http_error",
+                status_code=raw.status)
         # Only the navigation response identifies a range. The rendered DOM
         # can change size and cannot be compared with its HTTP Content-Length.
         try:
             require_complete_response(raw.final_url or clean, raw.status or 200, raw.headers, size=None)
         except PartialResponseError:
-            raise BrowserRenderError("브라우저가 문서의 일부만 받아 본문 추출을 중단했습니다(partial_response).") from None
+            raise BrowserRenderError("브라우저가 문서의 일부만 받아 본문 추출을 중단했습니다(partial_response).",
+                code="partial_response") from None
         data = _encode_for_extraction(raw.html)
         if len(data) > limits.max_html_bytes:
-            raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.")
+            raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
 
         summary = gate.summary()
         blocked = Counter(summary["blocked"])

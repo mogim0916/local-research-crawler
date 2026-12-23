@@ -22,6 +22,7 @@ from defusedxml import ElementTree as DefusedET
 from defusedxml.common import DefusedXmlException
 from lxml import etree
 
+from .errors import CrawlerError
 from .network import normalize_url
 
 MAX_INPUT_BYTES = 10 * 1024 * 1024
@@ -40,7 +41,7 @@ _EMPHASIS_TAGS = {"bold": "strong", "italic": "em"}
 _CITATION_DOI_WITH_PERIOD = re.compile(r"\b10\.\d{4,9}/[^\s<>]+\.$")
 
 
-class JatsParseError(ValueError):
+class JatsParseError(CrawlerError):
     """The source is not a safely parseable, bounded JATS article."""
 
 
@@ -336,13 +337,13 @@ def _inline_literal(value: str) -> str:
 
 def _safe_tree(content: bytes):
     if not isinstance(content, bytes) or not content:
-        raise JatsParseError("JATS input must be a nonempty byte string.")
+        raise JatsParseError("JATS input must be a nonempty byte string.", code="unsupported")
     if len(content) > MAX_INPUT_BYTES:
-        raise JatsParseError("JATS input exceeds the 10 MiB limit.")
+        raise JatsParseError("JATS input exceeds the 10 MiB limit.", code="parser_limit")
     # UTF-16/32 spellings are covered too. Standard external JATS DOCTYPE
     # declarations are accepted but never loaded; custom entities are not.
     if b"<!ENTITY" in content.replace(b"\x00", b"").upper():
-        raise JatsParseError("JATS entity declarations are not permitted.")
+        raise JatsParseError("JATS entity declarations are not permitted.", code="unsupported")
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True,
                              dtd_validation=False, attribute_defaults=False,
                              remove_comments=True, remove_pis=True, recover=False,
@@ -350,18 +351,19 @@ def _safe_tree(content: bytes):
     try:
         root = etree.fromstring(content, parser=parser)
     except (etree.XMLSyntaxError, ValueError) as exc:
-        raise JatsParseError("Invalid or excessive-depth JATS XML.") from exc
+        raise JatsParseError("Invalid or excessive-depth JATS XML.", code="unsupported") from exc
     if _tag(root) != "article":
-        raise JatsParseError("Expected one JATS article root, not a response or article collection.")
+        raise JatsParseError("Expected one JATS article root, not a response or article collection.",
+            code="unsupported")
     count = 0
     pending = [(root, 1)]
     while pending:
         node, depth = pending.pop()
         count += 1
         if isinstance(node, etree._Entity):
-            raise JatsParseError("JATS entity references are not permitted.")
+            raise JatsParseError("JATS entity references are not permitted.", code="unsupported")
         if count > MAX_XML_NODES or depth > MAX_XML_DEPTH:
-            raise JatsParseError("JATS XML node/depth limit exceeded.")
+            raise JatsParseError("JATS XML node/depth limit exceeded.", code="parser_limit")
         pending.extend((child, depth + 1) for child in node)
     return root
 
@@ -935,7 +937,8 @@ def extract_jats(content: bytes, url: str) -> dict:
     markdown += renderer.blocks(_child(root, "floats-group"), 2)
     markdown = markdown.strip()
     if len(markdown) > MAX_OUTPUT_CHARS:
-        raise JatsParseError("JATS extracted output exceeds the 2,000,000-character limit; no partial article returned.")
+        raise JatsParseError(
+            "JATS extracted output exceeds the 2,000,000-character limit; no partial article returned.", code="parser_limit")
     warnings = renderer.warnings
     if not full_text:
         warnings.append("No primary full-text body prose was found; this record must not be counted as a collected full-text article.")

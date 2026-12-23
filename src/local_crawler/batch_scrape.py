@@ -9,13 +9,13 @@ from urllib.parse import urlsplit
 
 from . import universal_research as research
 from .archive import NewerCapturePreserved
+from .errors import CrawlerError, error_code
 from .browser import js_shell_candidate
-from .devdocs import _error
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction
 from .response_projection import text_quote_hold
 from .network import (
-    _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, PartialResponseError, SafeFetcher,
+    _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, SafeFetcher,
     require_complete_response,
 )
 from .visual_source import public_archive_url
@@ -44,7 +44,10 @@ def _public_url(value):
         SafeFetcher._reject_secret_query(urlsplit(url), _SECRET_KEYS, "Credentials are not supported.")
         return url
     except ValueError:
-        raise _InvalidURL("invalid_public_url") from None
+        raise _InvalidURL("invalid_public_url", code="invalid_public_url") from None
+
+
+_STOP_CODES = {"total_timeout": "timeout", "download_byte_limit": "download_byte_limit"}
 
 
 class _BatchBudget(research.ResearchBudget):
@@ -75,7 +78,7 @@ class _BatchBudget(research.ResearchBudget):
     async def fetch(self, url, *, scope_prefix=None, max_bytes=None):
         if reason := self.stop_reason():
             self.limits.append(reason)
-            raise ValueError(reason)
+            raise CrawlerError(reason, code=_STOP_CODES.get(reason, "budget_exhausted"))
         try:
             with self.http.active():
                 result = await super().fetch(url, scope_prefix=scope_prefix, max_bytes=max_bytes)
@@ -85,19 +88,22 @@ class _BatchBudget(research.ResearchBudget):
             raise
         # Also enforce destination and HTTP status for injected fetchers.
         if _public_url(result.url) != result.url:
-            raise _InvalidURL("invalid_public_url")
+            raise _InvalidURL("invalid_public_url", code="invalid_public_url")
         if not 200 <= result.status_code < 300:
-            raise CrawlerNetworkError("http_error", url=result.url, status_code=result.status_code)
+            raise CrawlerNetworkError("http_error", code="http_error", url=result.url, status_code=result.status_code)
         require_complete_response(result.url, result.status_code, result.headers, len(result.content))
         return result
 
 
 def _failure(exc, row, budget, calls_before):
     # Never expose exception messages, paths, rejected URLs or HTTP headers.
-    code = ("invalid_public_url" if isinstance(exc, _InvalidURL) else
-            "partial_response" if isinstance(exc, PartialResponseError) else _error(exc))
+    code = error_code(exc)
     stop = budget.stop_reason()
-    if stop and (code in {"budget_exhausted", "too_large"} or code == "timeout" and stop == "total_timeout"):
+    # until network.py sets every code: its own budget refusals carry none
+    refused_by_budget = isinstance(exc, CrawlerNetworkError) and exc.code is None and exc.status_code is None
+    if stop and (code in {"budget_exhausted", "too_large", "download_byte_limit"}
+                 or code == "timeout" and stop == "total_timeout"
+                 or refused_by_budget and stop in {"http_request_limit", "http_body_byte_limit"}):
         code = stop
         budget.limits.append(stop)
     status = getattr(exc, "status_code", None)

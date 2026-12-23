@@ -16,6 +16,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from .errors import CrawlerError
+
 __all__ = ["ACTIVE", "CrawlManager", "CrawlRequest", "CrawlScope", "JobCounts", "JobKind", "JobRecord", "JobStatus", "JobStore",
            "PageRead", "PageReader", "ReadOptions", "ReadProblem", "ResultPage", "Task", "TaskError",
            "UrlPolicy", "Validators"]
@@ -80,7 +82,16 @@ class PageRead:
     bytes_downloaded: int = 0
 
 
-class ReadProblem(ValueError):
+# A page problem's codes, in the vocabulary of errors.ERROR_CODES.
+_ERROR_CODES = {
+    "robots_denied": "robots_disallowed", "not_public": "non_public_destination", "dns": "dns_error",
+    "tls": "tls_error", "timeout": "timeout", "network": "network_error", "http_error": "http_error",
+    "too_large": "too_large", "login": "login_required", "challenge": "challenge", "empty": "empty",
+    "out_of_scope": "redirect_out_of_scope",
+}
+
+
+class ReadProblem(CrawlerError):
     """A page that could not be read. The message is safe to show; codes are stable.
 
     Codes: robots_denied, not_public, dns, tls, timeout, network, http_error, too_large, unsupported,
@@ -95,6 +106,10 @@ class ReadProblem(ValueError):
         self.links, self.final_url, self.robots_directives = tuple(links), final_url, robots_directives
         self.code, self.status_code = code, status_code
         self.retryable, self.retry_after = retryable, retry_after
+
+    @property
+    def error_code(self) -> str:
+        return _ERROR_CODES.get(self.code, "unsupported")
 
 
 @dataclass(frozen=True)

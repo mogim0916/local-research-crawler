@@ -63,50 +63,61 @@ def _zip_metadata(content: bytes) -> bytes:
     """
     end = content.rfind(b"PK\x05\x06", max(0, len(content) - 65557))
     if end < 0 or end + 22 > len(content):
-        raise DocumentParseError("hwpx_invalid_package: missing or truncated ZIP end record.")
+        raise DocumentParseError("missing or truncated ZIP end record.", code="unsupported_format",
+            diagnostic="hwpx_invalid_package")
     _, disk, start_disk, disk_count, count, size, offset, comment = struct.unpack_from("<4s4H2IH", content, end)
     if end + 22 + comment != len(content) or disk or start_disk or disk_count != count:
-        raise DocumentParseError("hwpx_zip_metadata: invalid or multi-disk ZIP end record.")
+        raise DocumentParseError("invalid or multi-disk ZIP end record.", code="unsupported_format",
+            diagnostic="hwpx_zip_metadata")
     central_end = end
     extension = None
     locator = end - 20
     if locator >= 0 and content[locator:locator + 4] == b"PK\x06\x07":
         _, zip64_disk, location, disks = struct.unpack_from("<4sIQI", content, locator)
         if zip64_disk or disks != 1:
-            raise DocumentParseError("hwpx_zip_metadata: multi-disk ZIP64 is unsupported.")
+            raise DocumentParseError("multi-disk ZIP64 is unsupported.", code="unsupported_format",
+                diagnostic="hwpx_zip_metadata")
         # Match CPython's prepended-data fallback without allocating a record.
         if location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
             location = locator - 56
         if location < 0 or location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
-            raise DocumentParseError("hwpx_zip_metadata: invalid ZIP64 end record.")
+            raise DocumentParseError("invalid ZIP64 end record.", code="unsupported_format",
+                diagnostic="hwpx_zip_metadata")
         (_, record_size, _, _, disk, start_disk, disk_count, count, size, offset) = struct.unpack_from(
             "<4sQ2H2I4Q", content, location)
         if (record_size < 44 or location + 12 + record_size != locator or disk or start_disk
                 or disk_count != count):
-            raise DocumentParseError("hwpx_zip_metadata: invalid ZIP64 bounds.")
+            raise DocumentParseError("invalid ZIP64 bounds.", code="unsupported_format", diagnostic="hwpx_zip_metadata")
         central_end = location
         if record_size > 44:
             extension = location, locator
     elif count == 65535 or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:
-        raise DocumentParseError("hwpx_zip_metadata: ZIP64 end record is required.")
+        raise DocumentParseError("ZIP64 end record is required.", code="unsupported_format",
+            diagnostic="hwpx_zip_metadata")
     if count > MAX_ENTRIES or size > MAX_CENTRAL_DIRECTORY_BYTES:
-        raise DocumentParseError("hwpx_zip_metadata_limit: too many entries or oversized central directory.")
+        raise DocumentParseError("too many entries or oversized central directory.", code="parser_limit",
+            diagnostic="hwpx_zip_metadata_limit")
     start = central_end - size
     if start < 0 or offset > start:
-        raise DocumentParseError("hwpx_zip_metadata: invalid central directory bounds.")
+        raise DocumentParseError("invalid central directory bounds.", code="unsupported_format",
+            diagnostic="hwpx_zip_metadata")
     position, actual_count = start, 0
     while position < central_end:
         if position + 46 > central_end or content[position:position + 4] != b"PK\x01\x02":
-            raise DocumentParseError("hwpx_zip_metadata: malformed central directory record.")
+            raise DocumentParseError("malformed central directory record.", code="unsupported_format",
+                diagnostic="hwpx_zip_metadata")
         name, extra, annotation = struct.unpack_from("<3H", content, position + 28)
         position += 46 + name + extra + annotation
         actual_count += 1
         if actual_count > MAX_ENTRIES:
-            raise DocumentParseError("hwpx_zip_metadata_limit: too many actual central directory entries.")
+            raise DocumentParseError("too many actual central directory entries.", code="parser_limit",
+                diagnostic="hwpx_zip_metadata_limit")
         if position > central_end:
-            raise DocumentParseError("hwpx_zip_metadata: central directory record exceeds its bounds.")
+            raise DocumentParseError("central directory record exceeds its bounds.", code="unsupported_format",
+                diagnostic="hwpx_zip_metadata")
     if actual_count != count:
-        raise DocumentParseError("hwpx_zip_metadata: central directory entry count disagrees with EOCD.")
+        raise DocumentParseError("central directory entry count disagrees with EOCD.", code="unsupported_format",
+            diagnostic="hwpx_zip_metadata")
     if extension is None:
         return content
     # The complete directory and ZIP64 bounds have passed all limits. Make
@@ -134,14 +145,16 @@ class _BoundedInflater:
 
     def decompress(self, data, max_length=0):
         if max_length <= 0:
-            raise DocumentParseError("hwpx_zip_limit: an unbounded inflate was refused.")
+            raise DocumentParseError("an unbounded inflate was refused.", code="parser_limit",
+                diagnostic="hwpx_zip_limit")
         limit = min(max_length, self.expected - self.produced + 1,
                     MAX_EXPANDED_BYTES - self.reader.charged_bytes + 1)
         result = self.decoder.decompress(data, max(1, limit))
         self.produced += len(result)
         self.reader.charge(len(result))
         if self.produced > self.expected:
-            raise DocumentParseError("hwpx_zip_size_mismatch: inflated member exceeds declared size.")
+            raise DocumentParseError("inflated member exceeds declared size.", code="unsupported_format",
+                diagnostic="hwpx_zip_size_mismatch")
         return result
 
     def flush(self):
@@ -149,7 +162,8 @@ class _BoundedInflater:
         # At a real DEFLATE end-of-stream, all output has already been returned
         # by bounded decompress(); otherwise reject without calling flush().
         if not self.decoder.eof:
-            raise DocumentParseError("hwpx_zip_size_mismatch: truncated DEFLATE stream.")
+            raise DocumentParseError("truncated DEFLATE stream.", code="unsupported_format",
+                diagnostic="hwpx_zip_size_mismatch")
         return b""
 
 
@@ -185,12 +199,14 @@ def _path(value: str, *, base: str = "", names: set[str] | None = None) -> str:
     try:
         parts = urlsplit(value)
     except ValueError as exc:
-        raise DocumentParseError("hwpx_invalid_path: malformed package reference.") from exc
+        raise DocumentParseError("malformed package reference.", code="unsupported_format",
+            diagnostic="hwpx_invalid_path") from exc
     path = unquote(parts.path)
     if (parts.scheme or parts.netloc or parts.query or parts.fragment or not path
             or path.startswith("/") or "\\" in path or "\x00" in path or ":" in path
             or ".." in path.split("/")):
-        raise DocumentParseError("hwpx_invalid_path: external or escaping package reference.")
+        raise DocumentParseError("external or escaping package reference.", code="unsupported_format",
+            diagnostic="hwpx_invalid_path")
     path = posixpath.normpath(path)
     # Hancom's writer uses package-root paths in Contents/content.hpf. Accept
     # unambiguous relative resources too, without ever reading outside the ZIP.
@@ -211,47 +227,56 @@ class _Reader:
     def charge(self, count: int) -> None:
         self.charged_bytes += count
         if self.charged_bytes > MAX_EXPANDED_BYTES:
-            raise DocumentParseError("hwpx_zip_limit: cumulative expanded/read budget exceeded.")
+            raise DocumentParseError("cumulative expanded/read budget exceeded.", code="parser_limit",
+                diagnostic="hwpx_zip_limit")
 
     def read(self, name: str, *, prefix: int | None = None, cap: int = MAX_ENTRY_BYTES) -> bytes:
         """Read a bounded member, with actual inflation and repeated reads charged."""
         info = self.archive.getinfo(name)
         if (info.file_size > MAX_ENTRY_BYTES or info.file_size < 0 or info.compress_size < 0
                 or (prefix is None and info.file_size > cap)):
-            raise DocumentParseError("hwpx_zip_limit: ZIP member exceeds the read limit.")
+            raise DocumentParseError("ZIP member exceeds the read limit.", code="parser_limit",
+                diagnostic="hwpx_zip_limit")
         if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
-            raise DocumentParseError("hwpx_zip_compression_unsupported: only stored/DEFLATE HWPX is supported.")
+            raise DocumentParseError("only stored/DEFLATE HWPX is supported.", code="unsupported_format",
+                diagnostic="hwpx_zip_compression_unsupported")
         if info.flag_bits & 1:
-            raise DocumentParseError("hwpx_encrypted_unsupported: encrypted ZIP member.")
+            raise DocumentParseError("encrypted ZIP member.", code="encrypted_document",
+                diagnostic="hwpx_encrypted_unsupported")
         if info.file_size / max(info.compress_size, 1) > 200:
-            raise DocumentParseError("hwpx_zip_limit: ZIP member compression ratio exceeds the limit.")
+            raise DocumentParseError("ZIP member compression ratio exceeds the limit.", code="parser_limit",
+                diagnostic="hwpx_zip_limit")
         remaining = MAX_EXPANDED_BYTES - self.charged_bytes
         requested = min(info.file_size + 1, MAX_ENTRY_BYTES + 1, remaining + 1,
                         prefix if prefix is not None else cap + 1)
         if requested <= 0:
-            raise DocumentParseError("hwpx_zip_limit: ZIP read budget exhausted.")
+            raise DocumentParseError("ZIP read budget exhausted.", code="parser_limit", diagnostic="hwpx_zip_limit")
         with self.archive.open(info) as member:
             if info.compress_type == ZIP_DEFLATED:
                 # CPython ZipExtFile exposes the decoder before the first read.
                 # Reject unknown runtimes instead of silently losing the bound.
                 decoder = getattr(member, "_decompressor", None)
                 if decoder is None:
-                    raise DocumentParseError("hwpx_zip_runtime_unsupported: bounded decoder unavailable.")
+                    raise DocumentParseError("bounded decoder unavailable.", code="unsupported_format",
+                        diagnostic="hwpx_zip_runtime_unsupported")
                 member._decompressor = _BoundedInflater(decoder, self, info.file_size)
             else:
                 if info.compress_size != info.file_size:
-                    raise DocumentParseError("hwpx_zip_size_mismatch: stored ZIP sizes disagree.")
+                    raise DocumentParseError("stored ZIP sizes disagree.", code="unsupported_format",
+                        diagnostic="hwpx_zip_size_mismatch")
                 # Stored reads can prefetch ZipExtFile.MIN_READ_SIZE bytes.
                 self.charge(min(info.file_size, max(requested, member.MIN_READ_SIZE)))
             data = member.read(requested)
             self.returned_bytes += len(data)
             if len(data) > MAX_ENTRY_BYTES or (prefix is None and (len(data) > cap or len(data) != info.file_size)):
-                raise DocumentParseError("hwpx_zip_size_mismatch: ZIP member length disagrees with metadata.")
+                raise DocumentParseError("ZIP member length disagrees with metadata.", code="unsupported_format",
+                    diagnostic="hwpx_zip_size_mismatch")
             if prefix is None and info.compress_type == ZIP_DEFLATED:
                 decoder = member._decompressor
                 if (not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
                         or getattr(member, "_compress_left", -1) != 0):
-                    raise DocumentParseError("hwpx_zip_size_mismatch: DEFLATE stream/size is inconsistent.")
+                    raise DocumentParseError("DEFLATE stream/size is inconsistent.", code="unsupported_format",
+                        diagnostic="hwpx_zip_size_mismatch")
             return data
 
     def xml(self, name: str):
@@ -265,20 +290,24 @@ class _Reader:
                     depth += 1
                     self.nodes += 1
                     if depth > MAX_XML_DEPTH or self.nodes > MAX_XML_NODES:
-                        raise DocumentParseError("hwpx_xml_limit: XML depth or node budget exceeded.")
+                        raise DocumentParseError("XML depth or node budget exceeded.", code="parser_limit",
+                            diagnostic="hwpx_xml_limit")
                 else:
                     self.chars += len(node.text or "") + len(node.tail or "")
                     depth -= 1
                     if self.chars > MAX_XML_CHARS:
-                        raise DocumentParseError("hwpx_xml_limit: XML character budget exceeded.")
+                        raise DocumentParseError("XML character budget exceeded.", code="parser_limit",
+                            diagnostic="hwpx_xml_limit")
             return parser.root
         except (KeyError, ET.ParseError, DefusedXmlException) as exc:
-            raise DocumentParseError("hwpx_invalid_xml: missing, malformed or unsafe XML.") from exc
+            raise DocumentParseError("missing, malformed or unsafe XML.", code="unsupported_format",
+                diagnostic="hwpx_invalid_xml") from exc
 
     def emit(self, text: str) -> str:
         self.output += len(text)
         if self.output > MAX_OUTPUT_CHARS:
-            raise DocumentParseError("hwpx_output_limit: extracted output is too large.")
+            raise DocumentParseError("extracted output is too large.", code="parser_limit",
+                diagnostic="hwpx_output_limit")
         return text
 
     def render(self, node, *, html: bool = False) -> str:
@@ -317,7 +346,8 @@ class _Reader:
                 for source, target in (("rowSpan", "rowspan"), ("colSpan", "colspan")):
                     value = span.get(source, "1")
                     if not re.fullmatch(r"[0-9]{1,4}", value) or not 1 <= int(value) <= 1000:
-                        raise DocumentParseError("hwpx_invalid_table: invalid cell span.")
+                        raise DocumentParseError("invalid cell span.", code="unsupported_format",
+                            diagnostic="hwpx_invalid_table")
                     if int(value) > 1:
                         attributes += f' {target}="{int(value)}"'
             return (self.emit(f"<td{attributes}>")
@@ -348,11 +378,12 @@ class _Reader:
 def parse_hwpx(content: bytes) -> dict:
     """Read declared body sections in spine order, keeping raw table structure."""
     if not isinstance(content, bytes) or not content:
-        raise DocumentParseError("hwpx_invalid_input: expected nonempty bytes.")
+        raise DocumentParseError("expected nonempty bytes.", code="unsupported_format", diagnostic="hwpx_invalid_input")
     if content.startswith(_OLE):
-        raise DocumentParseError("legacy_hwp_unsupported: provide HWPX or PDF instead of binary HWP.")
+        raise DocumentParseError("legacy_hwp_unsupported: provide HWPX or PDF instead of binary HWP.",
+            code="unsupported")
     if len(content) > MAX_INPUT_BYTES:
-        raise DocumentParseError("hwpx_input_limit: HWPX exceeds the input limit.")
+        raise DocumentParseError("HWPX exceeds the input limit.", code="parser_limit", diagnostic="hwpx_input_limit")
     try:
         content = _zip_metadata(content)
         with ZipFile(BytesIO(content)) as archive:
@@ -360,46 +391,55 @@ def parse_hwpx(content: bytes) -> dict:
                                  max_expanded_bytes=MAX_EXPANDED_BYTES, max_ratio=200)
             reader = _Reader(archive)
             if "mimetype" not in names or reader.read("mimetype", cap=len(_MIME)) != _MIME:
-                raise DocumentParseError("hwpx_invalid_package: HWPX mimetype is missing or invalid.")
+                raise DocumentParseError("HWPX mimetype is missing or invalid.", code="unsupported_format",
+                    diagnostic="hwpx_invalid_package")
             for name in names:
                 # Reject disguised nested packages too. No member is unpacked.
                 if reader.read(name, prefix=4) in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}:
-                    raise DocumentParseError("hwpx_nested_package: nested ZIP content is unsupported.")
+                    raise DocumentParseError("nested ZIP content is unsupported.", code="unsupported_format",
+                        diagnostic="hwpx_nested_package")
                 if "encrypt" in name.lower():
-                    raise DocumentParseError("hwpx_encrypted_unsupported: encrypted HWPX is unsupported.")
+                    raise DocumentParseError("encrypted HWPX is unsupported.", code="encrypted_document",
+                        diagnostic="hwpx_encrypted_unsupported")
             if "META-INF/manifest.xml" in names:
                 manifest_xml = reader.xml("META-INF/manifest.xml")
                 if any("encrypt" in _tag(n).lower() for n in manifest_xml.iter()):
-                    raise DocumentParseError("hwpx_encrypted_unsupported: encrypted HWPX is unsupported.")
+                    raise DocumentParseError("encrypted HWPX is unsupported.", code="encrypted_document",
+                        diagnostic="hwpx_encrypted_unsupported")
             package_path = "Contents/content.hpf"
             if "META-INF/container.xml" in names:
                 container = reader.xml("META-INF/container.xml")
                 roots = [n for n in container.iter() if _tag(n) == "rootfile"
                          and n.get("media-type") == "application/hwpml-package+xml"]
                 if len(roots) != 1:
-                    raise DocumentParseError("hwpx_invalid_package: expected one package rootfile.")
+                    raise DocumentParseError("expected one package rootfile.", code="unsupported_format",
+                        diagnostic="hwpx_invalid_package")
                 package_path = _path(roots[0].get("full-path", ""))
             package = reader.xml(package_path)
             opf = next((namespace for namespace in _OPF_VARIANTS
                         if package.tag == f"{{{namespace}}}package"), None)
             if (opf is None or len(package.findall(f"{{{opf}}}manifest")) != 1
                     or len(package.findall(f"{{{opf}}}spine")) != 1):
-                raise DocumentParseError("hwpx_invalid_package: expected one OPF manifest and spine.")
+                raise DocumentParseError("expected one OPF manifest and spine.", code="unsupported_format",
+                    diagnostic="hwpx_invalid_package")
             manifest = {}
             for node in package.findall(f"{{{opf}}}manifest/{{{opf}}}item"):
                 identity = node.get("id")
                 path = _path(node.get("href", ""), base=package_path, names=names)
                 if not identity or identity in manifest or path not in names:
-                    raise DocumentParseError("hwpx_invalid_manifest: missing resource or duplicate item id.")
+                    raise DocumentParseError("missing resource or duplicate item id.", code="unsupported_format",
+                        diagnostic="hwpx_invalid_manifest")
                 manifest[identity] = path
             spine = package.findall(f"{{{opf}}}spine/{{{opf}}}itemref")
             if not spine or len(spine) > MAX_SECTIONS + 1:
-                raise DocumentParseError("hwpx_invalid_spine: missing or excessive section references.")
+                raise DocumentParseError("missing or excessive section references.", code="unsupported_format",
+                    diagnostic="hwpx_invalid_spine")
             sections, seen, header_counts = [], set(), []
             for ref in spine:
                 path = manifest.get(ref.get("idref"))
                 if path is None or path in seen:
-                    raise DocumentParseError("hwpx_invalid_spine: missing or repeated spine resource.")
+                    raise DocumentParseError("missing or repeated spine resource.", code="unsupported_format",
+                        diagnostic="hwpx_invalid_spine")
                 seen.add(path)
                 section = reader.xml(path)
                 if section.tag == f"{{{_HS}}}sec":
@@ -407,18 +447,23 @@ def parse_hwpx(content: bytes) -> dict:
                 elif section.tag == f"{{{_HH}}}head":
                     header_counts.append(section.get("secCnt"))
                 else:
-                    raise DocumentParseError("hwpx_invalid_spine: unsupported non-section resource.")
+                    raise DocumentParseError("unsupported non-section resource.", code="unsupported_format",
+                        diagnostic="hwpx_invalid_spine")
             declared = {path for identity, path in manifest.items()
                         if re.fullmatch(r"section[0-9]+", identity) or re.search(r"/section[0-9]+\.xml$", path)}
             if not sections or len(sections) > MAX_SECTIONS or declared - {path for path, _ in sections}:
-                raise DocumentParseError("hwpx_missing_section: declared body sections are missing from spine.")
+                raise DocumentParseError("declared body sections are missing from spine.", code="unsupported_format",
+                    diagnostic="hwpx_missing_section")
             if any(count is not None and count != str(len(sections)) for count in header_counts):
-                raise DocumentParseError("hwpx_missing_section: header section count disagrees with spine.")
+                raise DocumentParseError("header section count disagrees with spine.", code="unsupported_format",
+                    diagnostic="hwpx_missing_section")
             text = "\n\n".join(reader.render(section).strip() for _, section in sections).strip()
             if len(text) > MAX_OUTPUT_CHARS:
-                raise DocumentParseError("hwpx_output_limit: extracted output is too large.")
+                raise DocumentParseError("extracted output is too large.", code="parser_limit",
+                diagnostic="hwpx_output_limit")
             if not reader.text_chars or not text:
-                raise DocumentParseError("hwpx_no_text: no supported body text; OCR and graphics are unsupported.")
+                raise DocumentParseError("no supported body text; OCR and graphics are unsupported.", code="empty",
+                    diagnostic="hwpx_no_text")
             title = next(("".join(n.itertext()).strip() for n in package.iter()
                           if _tag(n) == "title"), "")
             ignored_scripts = sum("script" in n.lower() or n.lower().endswith((".js", ".vbs")) for n in names)
@@ -445,6 +490,8 @@ def parse_hwpx(content: bytes) -> dict:
     except DocumentParseError:
         raise
     except UnsafeZipError as exc:
-        raise DocumentParseError(f"hwpx_unsafe_package: {exc}") from exc
+        raise DocumentParseError(f"{exc}", code="unsupported_format" if exc.code == "unsupported" else exc.code,
+                                 diagnostic="hwpx_unsafe_package") from exc
     except (BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError, ValueError, ZlibError) as exc:
-        raise DocumentParseError("hwpx_invalid_package: malformed, encrypted or unsupported package.") from exc
+        raise DocumentParseError("malformed, encrypted or unsupported package.", code="unsupported_format",
+            diagnostic="hwpx_invalid_package") from exc

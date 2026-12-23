@@ -137,6 +137,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from lxml import etree
 
+from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
 from .network import FetchResult, normalize_url, url_in_scope
 
 # Exact prefixes of documented full-text endpoints that candidates may carry as api_scope.
@@ -214,13 +215,17 @@ _clock = time.monotonic
 _sleep = asyncio.sleep
 
 
-class OfficialSourceError(ValueError):
+class OfficialSourceError(CrawlerError):
     """Sanitized failure of an official-source fetch; never carries URLs or keys."""
 
     def __init__(self, code: str, status_code: int | None = None):
         super().__init__(code)
         self.code = code
         self.status_code = status_code
+
+    @property
+    def error_code(self) -> str:
+        return PROVIDER_ERROR_CODES.get(self.code, "unsupported")
 
 
 class _Unavailable(Exception):
@@ -785,7 +790,7 @@ async def _fetch_osf_file(fetcher, url: str, scope: str) -> FetchResult:
         status = _status_code(exc)
         target = getattr(exc, "url", "")
         storage = (_osf_storage_scope(target)
-                   if status is None and "left the requested crawl scope" in str(exc) else None)
+                   if status is None and error_code(exc) == "redirect_out_of_scope" else None)
         if storage is None:
             raise OfficialSourceError(_fail_code(status, keyed=False) if status else "download_redirect_unsupported",
                                       status) from None

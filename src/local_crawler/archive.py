@@ -15,6 +15,7 @@ from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
 from ._capture_io import current_write
+from .errors import CrawlerError
 from .review_registry import annotate_reviewed_page, may_have_review_hold
 
 
@@ -228,7 +229,7 @@ class _ImportFtsRows:
         return self.rows.get(url, ())
 
 
-class NewerCapturePreserved(ValueError):
+class NewerCapturePreserved(CrawlerError):
     """The requested acquisition did not become the current archive record."""
 
     code = "newer_capture_preserved"
@@ -455,14 +456,16 @@ class Archive:
             previous = json.loads(prior["payload"]) if prior else None
             same = bool(previous and (previous.get("original") or {}).get("sha256") == digest)
             if previous and not same and fetched_at is None:
-                raise DocumentParseError("original_capture_changed: cached extraction cannot replace a newer original; retry the read.")
+                raise DocumentParseError(
+                    "original_capture_changed: cached extraction cannot replace a newer original; retry the read.", code="unsupported")
             timestamp = _archive_fetched_at(prior["fetched_at"] if same and fetched_at is None else fetched_at)
             delayed = prior is not None and _newer_capture(prior, timestamp, earlier_on_tie)
             revisions = list(previous.get("page_revisions", [])) if same else []
             blocks = {}
             if same:
                 if previous.get(count_key) != total:
-                    raise DocumentParseError("original_structure_conflict: same original has a changed unit count.")
+                    raise DocumentParseError("original_structure_conflict: same original has a changed unit count.",
+                        code="unsupported")
                 blocks = blocks_from(previous)
             if delayed:
                 incoming = {key: value for key, value in incoming.items() if key not in blocks}

@@ -29,6 +29,7 @@ from .scrape_fields import ScrapeField, select_fields, validate_fields
 from ._capture_io import Acquisition, capture_publication
 from ._parser_workers import ParserSlot, run_parser
 from .archive import Archive, _archive_values, _legacy_nature_cache
+from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
 from .browser import (AUTO_MIN_GAIN_CHARS, BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
                       INSTALL_HINT, JS_SHELL_WARNING, RenderedPage, annotate_rendered_page,
                       browser_status)
@@ -385,12 +386,16 @@ def _pmc_routes(pmcid: str, paper=None) -> list[dict]:
     return [item for item in found if item]
 
 
-class _OfficialFetchError(ValueError):
+class _OfficialFetchError(CrawlerError):
     """Sanitized failure of an official-source fetch (no URL, key or upstream text)."""
 
     def __init__(self, code: str, status_code: int | None = None):
         super().__init__(f"Official source request failed ({code}).")
         self.code, self.status_code, self.url = code, status_code, ""
+
+    @property
+    def error_code(self) -> str:
+        return PROVIDER_ERROR_CODES.get(self.code, "unsupported")
 
 
 _OFFICIAL_BLOCK_CODES = {"forbidden", "unauthorized", "rate_limited", "invalid_key"}
@@ -399,20 +404,14 @@ _OFFICIAL_BLOCK_CODES = {"forbidden", "unauthorized", "rate_limited", "invalid_k
 def _failure_reason(exc: BaseException) -> str:
     if isinstance(exc, _OfficialFetchError):
         return "blocked" if exc.code in _OFFICIAL_BLOCK_CODES else exc.code
-    text = str(exc).lower()
-    code = getattr(exc, "status_code", None)
-    if "robots" in text and code is None:
-        return "robots_disallowed" if "disallow" in text else "robots_unavailable"
-    if code in _BLOCKED_STATUSES or re.search(r"http (401|403|429)\b", text) \
-            or "bot challenge" in text or "access-denied" in text or "verification page" in text:
+    status, code = getattr(exc, "status_code", None), error_code(exc)
+    if status is None and code in {"robots_disallowed", "robots_unavailable", "robots_pacing_limit"}:
+        return "robots_disallowed" if code == "robots_disallowed" else "robots_unavailable"
+    if status in _BLOCKED_STATUSES or code == "challenge":
         return "blocked"
-    if code in {404, 410} or re.search(r"http (404|410)\b", text):
+    if status in {404, 410}:
         return "not_found"
-    if "time limit" in text or "timed out" in text or "pacing" in text:
-        return "timeout"
-    if "metadata or an abstract" in text or "no full article body" in text:
-        return "no_body_in_source"
-    return "unavailable"
+    return {"timeout": "timeout", "empty": "no_body_in_source"}.get(code, "unavailable")
 
 
 def _monotonic() -> float:
@@ -725,11 +724,11 @@ _SHELL_BOILERPLATE_RE = re.compile(
     re.I,
 )
 _CONTENT_TOKEN_RE = re.compile(r"[가-힣]{2,}|[\u3040-\u30ff\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", re.I)
-_NON_RETRYABLE_ERROR_MARKERS = (
-    "robots", "http 4", "http 5", "bot challenge", "access-denied", "human verification",
-    "recognized login", "saml login", "unblock page", "alert/navigation",
-    "unsupported content type", "document bytes cannot be decoded", "partial_response",
-)
+# A static read that failed for one of these reasons is not tried again in the browser.
+_NON_RETRYABLE_CODES = frozenset({
+    "robots_disallowed", "robots_unavailable", "robots_pacing_limit", "challenge", "login_required",
+    "access_denied", "rejection_page", "partial_response", "unsupported_format", "decode_error",
+})
 _AUTO_UNAVAILABLE_NOTE = (
     "CRAWLER_BROWSER=auto로 설정되어 있으나 설치된 브라우저(Playwright/Chromium 또는 Chrome)를 "
     "찾지 못해 정적 모드로 동작했습니다."
@@ -847,10 +846,7 @@ def _render_options_match(cached: dict, options: RenderOptions | None, *, mode: 
 
 
 def _is_non_retryable_static_error(exc: BaseException) -> bool:
-    if getattr(exc, "status_code", None) is not None:
-        return True
-    text = str(exc).lower()
-    return any(marker in text for marker in _NON_RETRYABLE_ERROR_MARKERS)
+    return getattr(exc, "status_code", None) is not None or error_code(exc) in _NON_RETRYABLE_CODES
 
 
 def _content_tokens(text: str, *, strip_shell: bool = False) -> list[str]:
@@ -1731,7 +1727,7 @@ class CrawlerService:
 
         flatten_info, out_bytes, flatten_failed = await run_parser(self._text_sem, decode_and_flatten)
         if len(out_bytes) > self.settings.max_download_bytes:
-            raise ValueError("렌더링된 HTML이 크기 한도를 넘습니다.")
+            raise CrawlerError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
         page = await run_parser(self._text_sem, _html_page, out_bytes, final_url)
         page = _finalize_rendered_page(
             page, rendered, options=options, static_chars=static_chars,
@@ -1784,7 +1780,7 @@ class CrawlerService:
         if not crawl and (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
             raise ValueError(f"렌더링 및 렌더링 옵션은 문서 파일({SUFFIX_TEXT})에 사용할 수 없습니다.")
         if scope_prefix and not url_in_scope(clean, scope_prefix):
-            raise ValueError("URL is outside the requested crawl scope.")
+            raise CrawlerError("URL is outside the requested crawl scope.", code="redirect_out_of_scope")
         if crawl_paths:
             crawl_paths.require(clean)
         # Batch reads use a request-local, metered public fetcher on every hop.
@@ -1823,7 +1819,8 @@ class CrawlerService:
             if document_only and cached.get("engine") not in {"pypdf", "python-docx", "epub", "hwpx"}:
                 raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
             if scope_prefix and not url_in_scope(cached.get("final_url", clean), scope_prefix):
-                raise ValueError("Cached redirect is outside the requested crawl scope.")
+                raise CrawlerError("Cached redirect is outside the requested crawl scope.",
+                    code="redirect_out_of_scope")
             if not legacy_cache:
                 if self.archive.stale_html_contract(cached):
                     try:
@@ -1899,16 +1896,16 @@ class CrawlerService:
                 if target is None:
                     break
                 if target in seen:
-                    raise ValueError("HTML refresh loop; no page was saved.")
+                    raise CrawlerError("HTML refresh loop; no page was saved.", code="redirect_error")
                 if scope_prefix and not url_in_scope(target, scope_prefix):
-                    raise ValueError("HTML refresh left the requested crawl scope.")
+                    raise CrawlerError("HTML refresh left the requested crawl scope.", code="redirect_out_of_scope")
                 if crawl_paths:
                     crawl_paths.require(target)
                 navigation.append({"from": response.url, "to": target, "source": "meta_refresh"})
                 seen.add(target)
                 remaining = self.settings.max_download_bytes - navigation_bytes
                 if remaining <= 0:
-                    raise ValueError("HTML refresh aggregate download limit; no page was saved.")
+                    raise CrawlerError("HTML refresh aggregate download limit; no page was saved.", code="too_large")
                 response = await fetcher.fetch(target, scope_prefix=scope_prefix, max_bytes=remaining)
                 receipt = self._receipt(clean)
                 response = _fetch_result(response)
@@ -1916,17 +1913,17 @@ class CrawlerService:
                     crawl_paths.require(response.url)
                 reject_unsupported_binary(response.content, response.content_type, response.url, response.headers)
                 if response.url != target and response.url in seen:
-                    raise ValueError("HTML refresh loop; no page was saved.")
+                    raise CrawlerError("HTML refresh loop; no page was saved.", code="redirect_error")
                 seen.add(response.url)
                 navigation_bytes += response.download_charge_bytes or response.downloaded_bytes or len(response.content)
                 if navigation_bytes > self.settings.max_download_bytes:
-                    raise ValueError("HTML refresh aggregate download limit; no page was saved.")
+                    raise CrawlerError("HTML refresh aggregate download limit; no page was saved.", code="too_large")
             else:
                 if (response.content_type.split(";", 1)[0].strip().lower() in {"text/html", "application/xhtml+xml"}
                         and not document_suffix(response.url, response.content_type, response.content, response.headers)
                         and await run_parser(self._text_sem, immediate_refresh, response.content,
                                              response.url, content_type=response.content_type)):
-                    raise ValueError("HTML refresh hop limit; no page was saved.")
+                    raise CrawlerError("HTML refresh hop limit; no page was saved.", code="redirect_error")
         suffix = None if dynamic else document_suffix(response.url, response.content_type, response.content, response.headers)
         if allow_visual_only and suffix != ".pdf":
             raise ValueError("allow_visual_only requires a public PDF URL.")
@@ -1978,20 +1975,20 @@ class CrawlerService:
                     if not pmc_id:
                         feed_kind = detect_xml_feed_kind(response.content)
                         if feed_kind is not None:
-                            raise ValueError(
-                                f"unsupported_document_format:{feed_kind}_feed: "
-                                f"this XML is an {feed_kind.upper()} feed, not a JATS article."
-                            )
+                            raise CrawlerError(f"this XML is an {feed_kind.upper()} feed, not a JATS article.",
+                                               code="unsupported_format",
+                                               diagnostic=f"unsupported_document_format:{feed_kind}_feed")
                     if not pmc_id and not api_scope and not is_article_xml(response.content):
                         return parse_source_text(response.content, response.content_type, response.url), False, None, None
                     parser = extract_pmc_efetch if pmc_id else extract_jats
                     page = parser(response.content, response.url)
                     if not page.get("full_text"):
-                        raise ValueError("This XML contains metadata or an abstract, not a full article body.")
+                        raise CrawlerError("This XML contains metadata or an abstract, not a full article body.",
+                            code="empty")
                 elif source_language(mime) is not None:
                     page = parse_source_text(response.content, response.content_type, response.url)
                 elif mime and mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
-                    raise ValueError(f"Unsupported content type: {mime}")
+                    raise CrawlerError(f"Unsupported content type: {mime}", code="unsupported_format")
                 elif mime == "text/plain":
                     page = extract_official_plain_text(response.content, response.url)
                     if page is None:
@@ -2038,7 +2035,7 @@ class CrawlerService:
                 reason = " " + JS_SHELL_WARNING
             elif page.get("warnings"):
                 reason = " " + str(page["warnings"][-1])
-            raise ValueError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다." + reason)
+            raise CrawlerError("추출할 본문이 없습니다. 빈 문서는 저장하지 않았습니다." + reason, code="empty")
         page.update(url=clean, final_url=response.url, cached=False,
                     fetched_at=fetched_at.isoformat())
         from .admissions import admissions_context
@@ -2061,7 +2058,8 @@ class CrawlerService:
                         self.originals.save, response.content, ".bin", url=clean, final_url=response.url,
                         mime=response.content_type, fetched_at=fetched_at.timestamp(), headers=response.headers)
                 except OSError:
-                    raise ValueError("Could not preserve the HTML original for image verification.") from None
+                    raise CrawlerError("Could not preserve the HTML original for image verification.",
+                        code="unsupported") from None
                 page["representation"] = "html-extracted"
                 page["devdocs"] = {
                     "representation": page["representation"], "retrieved_at": page["fetched_at"],
@@ -2179,7 +2177,8 @@ class CrawlerService:
             if self.settings.browser_mode == "auto" and unavailable_note:
                 extra.insert(0, unavailable_note)
             if static_error is not None:
-                raise ValueError(f"{static_error} ({' '.join(extra)})") from static_error
+                raise CrawlerError(f"{static_error} ({' '.join(extra)})",
+                                   code=error_code(static_error)) from static_error
             page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), *extra]))
             return page, response, receipt
 
@@ -2198,7 +2197,7 @@ class CrawlerService:
         except ValueError as exc:
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
         if static_error is not None:
-            raise ValueError(f"{static_error} ({note})") from static_error
+            raise CrawlerError(f"{static_error} ({note})", code=error_code(static_error)) from static_error
         page["rendering"] = "static"
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
         return page, response, receipt
@@ -2380,7 +2379,8 @@ class CrawlerService:
             data = stream.read(self.settings.max_download_bytes + 1)
         acquisition, fetched_at = self._receipt(path.as_uri())
         if len(data) > self.settings.max_download_bytes:
-            raise ValueError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.")
+            raise CrawlerError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.",
+                code="too_large")
         cached = self.archive.get_stored(path.as_uri(), 10**12)
         if cached and (pages is not None or chapters is not None):
             if (cached.get("original") or {}).get("sha256") == hashlib.sha256(data).hexdigest():
@@ -2390,7 +2390,7 @@ class CrawlerService:
         page = await run_parser(self._document_sem, parse_document_bytes, data, path.suffix.lower(),
                                 max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
         if not page.get("markdown", "").strip():
-            raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.")
+            raise CrawlerError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.", code="empty")
         page.update(url=path.as_uri(), title=page.get("title") or path.name,
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
         page["original"] = await asyncio.to_thread(

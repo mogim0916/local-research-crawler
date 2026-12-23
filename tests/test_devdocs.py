@@ -174,9 +174,9 @@ async def test_html_signalled_bad_md_keeps_original_http_validators():
 
 
 @pytest.mark.parametrize("failure,status", [
-    (CrawlerNetworkError("robots.txt disallows this URL."), "robots_disallowed"),
-    (CrawlerNetworkError("Redirect left requested crawl scope."), "redirect_out_of_scope"),
-    (CrawlerNetworkError("Response exceeds download size limit."), "too_large"),
+    (CrawlerNetworkError("robots.txt disallows this URL.", code="robots_disallowed"), "robots_disallowed"),
+    (CrawlerNetworkError("Redirect left requested crawl scope.", code="redirect_out_of_scope"), "redirect_out_of_scope"),
+    (CrawlerNetworkError("Response exceeds download size limit.", code="too_large"), "too_large"),
 ])
 async def test_denied_md_is_not_used_to_bypass_guards(failure, status):
     fetcher = Fetcher({URL + ".md": failure, URL: response(URL)})
@@ -203,7 +203,7 @@ async def test_bad_redirect_from_fake_fetcher_is_rejected():
 async def test_registered_scope_migration_rechecks_new_target_without_widening_scope():
     new_root = "https://newdocs.example.test/manual/"
     new_url = new_root + "model.md"
-    fetcher = Fetcher({URL + ".md": CrawlerNetworkError("Redirect left requested scope.", url=new_url),
+    fetcher = Fetcher({URL + ".md": CrawlerNetworkError("Redirect left requested scope.", code="redirect_out_of_scope", url=new_url),
                        new_url: response(new_url)})
     docs = DevDocs(fetcher, registry=registry(scopes=[ROOT, new_root]))
     result = await docs.query_docs("--model", site="synthetic", urls=[URL])
@@ -253,7 +253,7 @@ async def test_sections_do_not_cut_fences_or_tables_when_limited():
 
 async def test_html_alternate_denial_never_counts_as_markdown_success():
     raw = b'<html><link rel="alternate" type="text/markdown" href="model.md"><h1>Config</h1></html>'
-    fetcher = Fetcher({URL: response(URL, raw, "text/html"), ROOT + "model.md": CrawlerNetworkError("robots.txt disallows this URL.")})
+    fetcher = Fetcher({URL: response(URL, raw, "text/html"), ROOT + "model.md": CrawlerNetworkError("robots.txt disallows this URL.", code="robots_disallowed")})
     docs = DevDocs(fetcher, extract_html=lambda raw, url: {"markdown": "# Configuration\nUse --model.\n"})
     result = await docs.query_docs("--model", root_url=ROOT, urls=[URL])
     assert result["sections"][0]["representation"] == "html-extracted"
