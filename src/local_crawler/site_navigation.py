@@ -2,8 +2,11 @@
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from .html_tree import parse_html_tree
 from .network import normalize_url, url_in_scope
+from .page_source import ParsedPage, own_tree
+
+
+_REFRESH = '//meta[translate(@http-equiv,"REFSH","refsh")="refresh"]'
 
 
 def _navigation_restricted(node):
@@ -84,12 +87,12 @@ def prune_navigation(tree):
     return tree
 
 
-def navigation_tree(raw: bytes, base: str, *, content_type: str = ""):
+def navigation_tree(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None):
     """Keep the raw tree intact for locators. Prune this navigation copy only."""
     from .html_dom import ExtractionError
     from .html_visibility import _check_interstitial, _prune_static_html
 
-    tree = parse_html_tree(raw, base, content_type=content_type)
+    tree = own_tree(page, raw, base, content_type)
     if tree is None:
         return None
     try:
@@ -101,15 +104,19 @@ def navigation_tree(raw: bytes, base: str, *, content_type: str = ""):
     return prune_navigation(tree)
 
 
-def navigation_links(raw: bytes, base: str, *, content_type: str = "") -> list[dict]:
-    return navigation_from_tree(navigation_tree(raw, base, content_type=content_type), base)
+def navigation_links(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> list[dict]:
+    page = page or ParsedPage(raw, base, content_type)
+    # Pruning only removes nodes: a page without any hop needs no pruned copy.
+    if page.root is None or not (page.root.xpath(_REFRESH) or page.root.xpath("//frame[@src]")):
+        return []
+    return navigation_from_tree(navigation_tree(raw, base, page=page), base)
 
 
 def navigation_from_tree(tree, base: str) -> list[dict]:
     if tree is None:
         return []
     links = []
-    for node in tree.xpath('//meta[translate(@http-equiv,"REFSH","refsh")="refresh"]')[:5]:
+    for node in tree.xpath(_REFRESH)[:5]:
         match = re.fullmatch(r"\s*([01](?:\.0+)?)\s*;\s*url\s*=\s*(.+?)\s*", node.get("content", ""), re.I)
         if match:
             target = match.group(2).strip("\"'")
@@ -127,17 +134,18 @@ def navigation_from_tree(tree, base: str) -> list[dict]:
     return found
 
 
-def immediate_refresh(raw: bytes, base: str, *, content_type: str = "") -> str | None:
+def immediate_refresh(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> str | None:
     """Only a unique same-origin immediate refresh is an automatic read hop."""
-    candidates = [row["url"] for row in navigation_links(raw, base, content_type=content_type)
+    candidates = [row["url"] for row in navigation_links(raw, base, content_type=content_type, page=page)
                   if row["source"] == "meta_refresh"]
     origin = base.split("/", 3)[:3]
     return candidates[0] if len(candidates) == 1 and url_in_scope(candidates[0], "/".join(origin) + "/") else None
 
 
-def embedded_documents(raw: bytes, base: str, *, content_type: str = "") -> list[dict]:
+def embedded_documents(raw: bytes, base: str, *, content_type: str = "",
+                       page: ParsedPage | None = None) -> list[dict]:
     """Literal PDF embeds/PDF.js file values only; no script evaluation or fetch."""
-    return embedded_from_tree(navigation_tree(raw, base, content_type=content_type), base)
+    return embedded_from_tree(navigation_tree(raw, base, content_type=content_type, page=page), base)
 
 
 def embedded_from_tree(tree, base: str) -> list[dict]:

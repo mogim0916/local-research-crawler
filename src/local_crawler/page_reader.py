@@ -8,6 +8,7 @@ declared robots rules, validators for a cheap later check, and failures with sta
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import math
@@ -33,7 +34,9 @@ from .document_base import DocumentParseError, EmptyPDFTextError
 from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
 from .html_dom import ExtractionError
 from .html_encoding import decode_html
+from .html_facts import collect_links, meta_entries
 from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
+from .page_source import ParsedPage
 from .render_contract import RenderOptions
 
 MAX_TIMEOUT_SECONDS = 300.0
@@ -240,35 +243,27 @@ def robots_directives(values: list[str], *, header: bool = False) -> set[str]:
     return found
 
 
-def _parse_html(text: str):
-    parser = lxml_html.HTMLParser(encoding="utf-8")
-    return lxml_html.document_fromstring(text.encode("utf-8", "replace"), parser=parser)
+def _parse_html(page: ParsedPage):
+    """The page's shared tree, failing loudly where nothing can be read."""
+    page.text       # binary and document bytes raise their own ValueError
+    if page.root is None:
+        raise etree.ParserError("Document is empty")
+    return page.root
 
 
-def _document_facts(body: bytes, url: str, content_type: str) -> dict:
+def _document_facts(body: bytes, url: str, content_type: str, *, page: ParsedPage | None = None) -> dict:
     """Links, images, canonical, meta robots and metadata of one whole HTML document."""
-    text = decode_html(body, url, content_type)[0]
-    root = _parse_html(text)
-    base = url
-    for node in root.iter("base"):
-        if node.get("href"):
-            base = _absolute(node.get("href"), url) or url
-            break
-    links: dict[str, None] = {}
+    page = page or ParsedPage(body, url, content_type)
+    root = _parse_html(page)
+    base = page.base_url
+    links, links_cut = collect_links((node.get("href", "") for node in root.iter("a", "area")),
+                                     lambda href: _absolute(href, base),
+                                     limit=MAX_LINKS_PER_PAGE, char_limit=MAX_LINK_CHARS)
     images: dict[str, None] = {}
-    link_chars, links_cut = 0, False
     canonical, robots, favicon = None, [], None
     metadata: dict = {}
-    for node in root.iter("a", "area", "img", "meta", "link", "title"):
-        if node.tag in {"a", "area"}:
-            target = _absolute(node.get("href", ""), base)
-            if target and target not in links:
-                if len(links) >= MAX_LINKS_PER_PAGE or link_chars + len(target) > MAX_LINK_CHARS:
-                    links_cut = True
-                    continue
-                links[target] = None
-                link_chars += len(target)
-        elif node.tag == "img":
+    for node in root.iter("img", "meta", "link", "title"):
+        if node.tag == "img":
             source = node.get("src", "")
             if not source or source.startswith("data:"):
                 source = node.get("data-src") or node.get("data-original") or ""
@@ -283,8 +278,8 @@ def _document_facts(body: bytes, url: str, content_type: str) -> dict:
             if "icon" in rel and favicon is None:
                 favicon = target
         elif node.tag == "meta":
-            key = (node.get("name") or node.get("property") or "").strip().lower()
-            value = _clean_text(node.get("content"))
+            key, content = next(meta_entries((node,), ("name", "property")))
+            key, value = key.strip(), _clean_text(content)
             if not value or len(key) > 100:
                 continue
             if key in {"robots", ROBOT_AGENT.lower()}:
@@ -305,15 +300,16 @@ def _document_facts(body: bytes, url: str, content_type: str) -> dict:
         metadata["favicon"] = favicon
     while len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > MAX_METADATA_BYTES:
         metadata.popitem()
-    return {"links": list(links), "links_truncated": links_cut, "images": list(images),
+    return {"links": links, "links_truncated": links_cut, "images": list(images),
             "canonical_url": canonical, "robots": sorted(robots_directives(robots)), "metadata": metadata}
 
 
-def _clean_html(body: bytes, url: str, content_type: str) -> str:
+def _clean_html(body: bytes, url: str, content_type: str, *, page: ParsedPage | None = None) -> str:
     """The body without scripts, hidden blocks and handlers, with absolute addresses."""
-    root = _parse_html(decode_html(body, url, content_type)[0])
+    page = page or ParsedPage(body, url, content_type)
+    root = copy.deepcopy(_parse_html(page))
     drop = root.xpath("//script|//style|//noscript|//template|//iframe|//object|//embed|//meta|//link|//base"
-                      "|//*[@hidden]|//*[contains(translate(@style,' ',''),'display:none')]|//comment()")
+                      "|//*[@hidden]|//*[contains(translate(@style,' ',''),'display:none')]")
     for node in drop:
         if node.getparent() is not None:
             node.drop_tree()

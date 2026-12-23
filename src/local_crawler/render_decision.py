@@ -14,7 +14,7 @@ import re
 from lxml import etree
 
 from .browser import _JS_REQUIRED, detect_challenge, js_shell_signals
-from .html_tree import parse_html_tree
+from .page_source import ParsedPage
 from .render_contract import RenderDecision
 
 __all__ = ["decide_render"]
@@ -379,12 +379,15 @@ def _is_challenge(data: bytes, title: str, visible: str) -> bool:
                             f"<p>{visible[:3000].translate(plain)}</p>", None, {}) is not None
 
 
-def _decide(data: bytes, markdown: str, url: str, content_type: str) -> RenderDecision:
+def _decide(data: bytes, markdown: str, url: str, content_type: str, source: ParsedPage | None) -> RenderDecision:
     if not data.strip():
         return RenderDecision(False, ("empty_response",))
     if _not_html(data, content_type):
         return RenderDecision(False, ("not_html",))
-    root = parse_html_tree(data, url, content_type=content_type)
+    # A shared page is read only if it holds exactly the bytes examined here.
+    if source is None or len(source.raw) > MAX_HTML_BYTES:
+        source = ParsedPage(data, url, content_type)
+    root = source.root
     if root is None:
         return RenderDecision(False, ("unparseable_html",))
     page = _walk(root)
@@ -402,7 +405,7 @@ def _decide(data: bytes, markdown: str, url: str, content_type: str) -> RenderDe
     base: list[str] = []
     # Its cost grows with nesting times text, so very large pages (never "shells") skip it.
     if page.total < 200_000 and not page.truncated:
-        base = js_shell_signals(data, url=url, content_type=content_type)
+        base = js_shell_signals(root)
 
     reasons: list[str] = []
     strong = False
@@ -485,13 +488,14 @@ def _decide(data: bytes, markdown: str, url: str, content_type: str) -> RenderDe
     return RenderDecision(render, tuple(reasons), strong and render)
 
 
-def decide_render(html: bytes, markdown: str, *, url: str = "", content_type: str = "") -> RenderDecision:
+def decide_render(html: bytes, markdown: str, *, url: str = "", content_type: str = "",
+                  page: ParsedPage | None = None) -> RenderDecision:
     """Whether the static HTML is evidently missing content a browser would draw.
 
     Never raises. Input past 10 MiB is not examined. `reasons` are stable codes.
     """
     try:
         data = bytes(html[:MAX_HTML_BYTES])
-        return _decide(data, markdown or "", url, content_type or "")
+        return _decide(data, markdown or "", url, content_type or "", page)
     except Exception:  # fail soft: the static extraction is still returned to the caller
         return RenderDecision(False, ("analysis_failed",))

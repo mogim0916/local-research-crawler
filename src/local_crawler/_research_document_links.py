@@ -6,9 +6,8 @@ import re
 from urllib.parse import unquote, urljoin, urlsplit
 
 from .html_visibility import _body_visible, _prune_static_html
-from .html_encoding import decode_html
-from .html_tree import parse_decoded_html
 from .network import normalize_url
+from .page_source import ParsedPage
 from .site_navigation import NavigationScope
 
 MAX_HTML_BYTES = 2 * 1024 * 1024
@@ -41,7 +40,7 @@ def _document_url(base, href):
     return target
 
 
-def document_links(page, raw, content_type):
+def document_links(page, raw, content_type, *, parsed: ParsedPage | None = None):
     """Recheck authored anchors. Resource labels can include unrelated table cells."""
     base = page["final_url"]
     host = urlsplit(base).hostname or ""
@@ -49,12 +48,12 @@ def document_links(page, raw, content_type):
             or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host)
             or _PRIVATE.search(unquote(urlsplit(base).path)) or host.endswith((".localhost", ".local", ".internal", ".lan", ".home", ".arpa"))):
         return []
-    decoded, encoding, _ = decode_html(raw, base, content_type)
-    if encoding.get("name") != page.get("encoding", {}).get("name"):
+    source = parsed or ParsedPage(raw, base, content_type)
+    if source.encoding.get("name") != page.get("encoding", {}).get("name"):
         return []
-    tree = parse_decoded_html(decoded)
-    if tree is None or tree.find(".//base[@href]") is not None:
+    if source.root is None or source.root.find(".//base[@href]") is not None:
         return []
+    tree = source.copy() if parsed else source.root
     _prune_static_html(tree)
     body = tree.find(".//main")
     if body is None:

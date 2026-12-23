@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
+from lxml.html import HtmlElement
+
 from .config import MIB, Settings
 from .html_encoding import browser_charset
 from .html_tree import parse_decoded_html, parse_html_tree
@@ -571,10 +573,13 @@ _JS_REQUIRED = re.compile(
 _APP_ROOT_IDS = {"root", "app", "__next", "__nuxt", "react-root", "q-app", "svelte"}
 
 
-def js_shell_signals(html: bytes | str, *, url: str = "", content_type: str = "") -> list[str]:
+def js_shell_signals(html: bytes | str | HtmlElement, *, url: str = "", content_type: str = "") -> list[str]:
     """Observable markup that suggests the text is drawn by JavaScript (not proof)."""
-    root = (parse_html_tree(html, url, content_type=content_type)
-            if isinstance(html, bytes) else parse_decoded_html(html))
+    if isinstance(html, HtmlElement):
+        root = html      # already parsed by the caller; only read here
+    else:
+        root = (parse_html_tree(html, url, content_type=content_type)
+                if isinstance(html, bytes) else parse_decoded_html(html))
     if root is None:
         return []
     signals: list[str] = []
