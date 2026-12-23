@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import gc
 import os
 from pathlib import Path
 import shutil
@@ -259,6 +260,16 @@ def test_a_file_moved_away_after_close_is_missed_at_the_next_call(tmp_path):
     archive.path.rename(tmp_path / "there.db")
     with pytest.raises(sqlite3.OperationalError, match="no such table"):
         archive.get(page("a")["url"], 10**12)
+
+
+def test_an_archive_that_nobody_uses_any_more_frees_its_file_at_once(tmp_path):
+    path = tmp_path / "temporary.db"
+    gc.disable()  # a later collection must not be what closes it
+    try:
+        assert Archive(path).save(page("a"), fetched_at=1)
+        path.rename(tmp_path / "moved.db")
+    finally:
+        gc.enable()
 
 
 def test_a_fresh_stage_is_never_held_open(tmp_path):

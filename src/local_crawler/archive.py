@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
+from weakref import finalize
 
 from ._capture_io import current_write
 from .errors import CrawlerError
@@ -254,6 +255,18 @@ def _newer_capture(prior, stamp, earlier_on_tie):
     return prior["fetched_at"] > stamp or (earlier_on_tie and prior["fetched_at"] == stamp)
 
 
+def _take_idle(idle: dict[bool, list[sqlite3.Connection]]) -> list[sqlite3.Connection]:
+    taken = [connection for kept in idle.values() for connection in kept]
+    for kept in idle.values():
+        kept.clear()
+    return taken
+
+
+def _close_idle(idle):
+    for connection in _take_idle(idle):
+        connection.close()
+
+
 class Archive:
     """Persist extracted pages and keep their FTS index in the same transaction.
 
@@ -274,6 +287,8 @@ class Archive:
         self._fts = _ImportFtsRows()
         # The writing connection is lent to nobody else: its map must see every commit.
         self._idle: dict[bool, list[sqlite3.Connection]] = {True: [], False: []}
+        # A connection refers to itself, so without this it would outlive the archive.
+        finalize(self, _close_idle, self._idle)
         self._file_state = None  # the file that the idle connections were opened on
         # A stage is handed over as a file: nothing may hold it between calls.
         self._keep = 0 if fresh_stage else _IDLE_CONNECTIONS
@@ -315,15 +330,7 @@ class Archive:
         """
         with self._pool:
             self._keep = 0
-            idle = self._take_idle()
-        for connection in idle:
-            connection.close()
-
-    def _take_idle(self) -> list[sqlite3.Connection]:
-        taken = [connection for kept in self._idle.values() for connection in kept]
-        for kept in self._idle.values():
-            kept.clear()
-        return taken
+            _close_idle(self._idle)
 
     def _stat(self) -> tuple | None:
         # SQLite cannot see that the file under an open connection was replaced
@@ -344,7 +351,7 @@ class Archive:
         kept, state, stale = self._idle[writing], self._stat(), []
         with self._pool:
             if state != self._file_state:
-                stale, self._file_state = self._take_idle(), state
+                stale, self._file_state = _take_idle(self._idle), state
             connection = kept.pop() if kept else None
         for old in stale:
             old.close()
