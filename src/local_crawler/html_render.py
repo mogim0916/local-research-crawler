@@ -7,7 +7,9 @@ marks become (code, formulas, tables and source-numbered lists) and hands the wa
 from __future__ import annotations
 
 import copy
+import json
 import re
+import secrets
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
@@ -452,6 +454,46 @@ def _numbered_code(table) -> str | None:
     return _fenced("\n".join(lines), _language(blocks[0] if blocks else rows[0][1]))
 
 
+# -- pictures -------------------------------------------------------------------
+
+# A picture waits beside its <img> as a processing instruction. Nothing that weighs or compares text sees one, so the
+# choice of text is the same with and without pictures. The name is new in every process: no page can write it.
+_PICTURE = "picture-" + secrets.token_hex(8)
+_NO_TEXT = frozenset(("script", "style", "noscript", "template"))
+_PICTURELESS = ("pre", "code", "sup", "sub", "svg", "math")
+_LABEL_MARKS = re.compile(r"[\\\[\]]")
+
+
+def _has_text(node) -> bool:
+    walk = etree.iterwalk(node, events=("start", "end"))
+    for event, item in walk:
+        skipped = item.tag in _NO_TEXT or not isinstance(item.tag, str)
+        if event == "start" and skipped:
+            walk.skip_subtree()
+        elif event == "start" and item.text and item.text.strip():
+            return True
+        elif event == "end" and item is not node and item.tail and item.tail.strip():
+            return True
+    return False
+
+
+def _escaped(match) -> str:
+    return "\\" + match[0]
+
+
+def mark_picture(image, address: str | None, label: str) -> None:
+    """Have `image` written as a picture at its place. Without an `address` its label stands for it wherever the page
+    would have shown the picture in its text."""
+    levels = 1      # up to the box whose text it belongs to: it goes when that text goes
+    if address:
+        for box in image.iterancestors():
+            if _has_text(box):
+                break
+            levels += 1
+    note = json.dumps([address, label, levels]).replace(">", "\\u003e")
+    image.addprevious(etree.ProcessingInstruction(_PICTURE, note))
+
+
 # -- what the walk does not write by itself --------------------------------------
 
 _MATH_NODES = ('.//script[starts-with(translate(@type,"MATH/TEX","math/tex"),"math/tex")]'
@@ -509,6 +551,7 @@ class _Page:
         self.content, self.options = content, options
         self.authored = options.style == "authored"
         self.atoms: dict = {}
+        self.pictures: set = set()
         self.result = Rendered("")
         self.writer = MarkdownWriter(
             style=options.style, atoms=self.atoms, document_url=options.document_url,
@@ -525,6 +568,7 @@ class _Page:
         for table in content.iter("table"):
             if mark := table.attrib.pop(_CITABLE, None):
                 citable[table] = mark
+        self._place_pictures()
         self.literal_lists = self._literal_lists()
         self._numbered_code_tables()    # before their <pre> and <code> parts are written on their own
         self._prose_marks()
@@ -539,10 +583,43 @@ class _Page:
         self._tables(citable)
         for node in self.literal_lists:
             if self._inside(node):
+                self._pictures_as_html(node)
                 self.atoms[node] = "\n\n" + _recovered_html(node) + "\n\n"
         result.markdown = self.writer.convert(content).strip()
         result.math_count += self.writer.math_count
         return result
+
+    def _place_pictures(self):
+        for mark in list(self.content.iter(etree.ProcessingInstruction)):
+            if mark.target != _PICTURE:
+                continue
+            address, label, levels = json.loads(mark.text)
+            image, box = mark.getnext(), mark
+            shown = image is not None and image.tag == "img" and not mark.tail
+            if shown:
+                _drop(image)
+            if not address and not (shown and label):
+                continue
+            for _ in range(levels):
+                box = box.getparent() if box is not self.content else box
+            if (not address or _has_text(box)) and next(mark.iterancestors(*_PICTURELESS), None) is None:
+                picture = lxml_html.Element("span", src=address or "", alt=label)
+                picture.tail, mark.tail = mark.tail, None
+                mark.getparent().replace(mark, picture)
+                self.pictures.add(picture)
+                words = _LABEL_MARKS.sub(_escaped, label)
+                target = (address or "").replace("(", "%28").replace(")", "%29")
+                self.atoms[picture] = f"![{words}]({target})" if address else words
+
+    def _pictures_as_html(self, node):
+        """For a part that is kept as HTML."""
+        for picture in [item for item in node.iter("span") if item in self.pictures]:
+            del self.atoms[picture]
+            self.pictures.remove(picture)
+            if picture.get("src"):
+                picture.tag = "img"
+            else:
+                picture.text = picture.get("alt")
 
     def _inside(self, node) -> bool:
         """Still part of the tree and not within something that is already written."""
@@ -719,9 +796,11 @@ class _Page:
         """A pipe table when that loses nothing, else clean source HTML for public tables, else text."""
         if table.find(".//table") is not None:
             return    # the walk writes the cells of nested tables as lines
-        written = [node for node in table.iterdescendants() if node in self.atoms and node.tag not in {"sup", "sub"}]
+        written = [node for node in table.iterdescendants()
+                   if node in self.atoms and node not in self.pictures and node.tag not in {"sup", "sub"}]
         citable = self.options.declared_body or mark == _fingerprint(table) and not written
         if not _simple_markdown_table(table) and citable:
+            self._pictures_as_html(table)
             for node in written:    # formulas and code read as their own text inside the HTML
                 _replace_with_text(node, self.atoms.pop(node).strip("`\n"))
             if self.options.recovered_tables:
@@ -735,6 +814,7 @@ class _Page:
     def _source_table(self, table):
         """The adapters' tables: clickable HTML, or fenced HTML where the page must not render it."""
         render = self.options.tables == "html"
+        self._pictures_as_html(table)
         written = [node for node in table.iterdescendants() if node in self.atoms]
         for node in written:
             if node.tag in {"sup", "sub"}:
