@@ -31,7 +31,9 @@ MAX_ALT_CHARS = 1000
 _LAZY_SOURCES = ("data-src", "data-original", "data-lazy-src", "data-original-src")
 _CANDIDATE = re.compile(r"[\s,]*(\S*[^\s,])(?:\s+([\d.]{1,12})[wxh])*\s*(?:,|$)")
 _LENGTH = re.compile(r"\s*(\d{1,5})(?:\.\d*)?\s*(?:px)?\s*$", re.I)
-_ORNAMENT = re.compile(r"(?<![a-z])(?:icons?|ico|spacer|blank|(?:tracking)?pixel|1x1|transparent|sprite|bullet|emoji)(?![a-z])", re.I)
+# The last group are words of real pictures too (google-pixel-9.jpg): they count only as the whole name of a file.
+_ORNAMENT = re.compile(r"(?<![a-z])(?:icons?|ico|spacer|trackingpixel|1x1|sprite|emoji)(?![a-z])"
+                       r"| (?:blank|pixel|transparent|bullet)[\W\d_]*(?:\.[a-z]+)?$", re.I)
 _ICON_SIZE = 32
 _CONTROLS = ("script", "style", "noscript", "template", "input", "select", "textarea", "button", "iframe", "frame", "object", "embed",
              "link", "meta", "base")

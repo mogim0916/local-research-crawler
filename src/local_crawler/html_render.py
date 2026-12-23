@@ -459,7 +459,7 @@ def _numbered_code(table) -> str | None:
 # A picture waits beside its <img> as a processing instruction. Nothing that weighs or compares text sees one, so the
 # choice of text is the same with and without pictures. The name is new in every process: no page can write it.
 _PICTURE = "picture-" + secrets.token_hex(8)
-_NO_TEXT = frozenset(("script", "style", "noscript", "template"))
+_NO_TEXT = frozenset(("script", "style", "noscript", "template", "button"))
 _PICTURELESS = ("pre", "code", "sup", "sub", "svg", "math")
 _LABEL_MARKS = re.compile(r"[\\\[\]]")
 

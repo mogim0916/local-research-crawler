@@ -47,7 +47,7 @@ def test_a_picture_stands_at_its_place_with_its_best_address(image, expected):
 
 
 @pytest.mark.parametrize("image", [
-    "<img src=/x.gif width=1 height=1>", "<img src=/x.gif style='width:1px;height:1px'>", "<img src=/spacer.gif>",
+    "<img src=/x.gif width=1 height=1>", "<img src=/x.gif style='width:1px;height:1px'>", "<img src=/img/blank_2.gif>", "<img src=/spacer.gif>",
     "<img src=/x.png width=16 height=16>", "<img class='share-icon' src=/x.png>", "<img src='data:image/png;base64,QUJD'>",
     "<img src='javascript:alert(1)'>", "<img>", "<img src=/x.png hidden>",
 ])
@@ -94,6 +94,12 @@ def test_a_table_kept_as_html_shows_no_mark_of_a_left_out_picture():
 def test_pictures_of_a_side_box_go_with_its_text():
     side = "<aside class=related><h3>다른 소식</h3><div><img src=/side.jpg alt=s></div><p><a href=/x>더 보기</a></p></aside>"
     assert "side.jpg" not in markdown(article("") + side)
+
+
+def test_a_gallery_with_only_a_button_keeps_its_pictures():
+    gallery = "<div class=gallery><button>닫기</button><div><img src=/google-pixel-9.jpg alt=휴대폰></div></div>"
+    for body in (article(gallery), article(gallery).replace("<article>", "<article itemprop=articleBody>")):
+        assert "![휴대폰](https://example.com/google-pixel-9.jpg)" in markdown(body)
 
 
 def test_a_page_cannot_write_a_mark():
@@ -172,12 +178,12 @@ def test_an_unreadable_selector_is_refused(text):
 
 def test_five_thousand_selectors_are_bounded():
     body = "".join(f"<div class='c{n}'><p>글{n}</p></div>" for n in range(3000))
-    started = time.perf_counter()
+    started = time.process_time()       # the work is bounded; a busy computer is not its fault
     text = markdown(body, only_main=False, exclude=tuple(f"#n{n}, .c{n}" for n in range(1, 5001)))
     assert text == "글0"
     with pytest.raises(ValueError):
         markdown(body, only_main=False, exclude=("* * * * p",) * 5000)
-    assert time.perf_counter() - started < 30
+    assert time.process_time() - started < 30
 
 
 def test_attributes_and_link_texts():
