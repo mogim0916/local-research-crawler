@@ -1,0 +1,391 @@
+{
+ "about": "Names from Firecrawl's public v2 API description, and what plain calls of the official Python SDK 4.63.0 send.",
+ "options": {
+  "scrape": [
+   "actions",
+   "alexandria",
+   "auditMetadata",
+   "blockAds",
+   "checkPromptInjection",
+   "colorScheme",
+   "dismissCookies",
+   "dismissPopups",
+   "domainTools",
+   "excludeTags",
+   "formats",
+   "headers",
+   "includeFrames",
+   "includeTags",
+   "location",
+   "lockdown",
+   "maxAge",
+   "minAge",
+   "mobile",
+   "onlyCleanContent",
+   "onlyMainContent",
+   "parsers",
+   "profile",
+   "proxy",
+   "redactPII",
+   "removeBase64Images",
+   "skipTlsVerification",
+   "storeInCache",
+   "threatProtection",
+   "timeout",
+   "timeoutBehavior",
+   "toolDetail",
+   "url",
+   "viewport",
+   "waitFor",
+   "webBotAuth",
+   "zeroDataRetention"
+  ],
+  "crawl": [
+   "allowExternalLinks",
+   "allowSubdomains",
+   "crawlEntireDomain",
+   "delay",
+   "excludePaths",
+   "ignoreQueryParameters",
+   "ignoreRobotsTxt",
+   "includePaths",
+   "limit",
+   "maxConcurrency",
+   "maxDiscoveryDepth",
+   "prompt",
+   "regexOnFullURL",
+   "robotsUserAgent",
+   "scrapeOptions",
+   "sitemap",
+   "url",
+   "webhook",
+   "zeroDataRetention"
+  ],
+  "batch": [
+   "actions",
+   "auditMetadata",
+   "blockAds",
+   "checkPromptInjection",
+   "colorScheme",
+   "dismissCookies",
+   "dismissPopups",
+   "excludeTags",
+   "formats",
+   "headers",
+   "ignoreInvalidURLs",
+   "includeFrames",
+   "includeTags",
+   "location",
+   "lockdown",
+   "maxAge",
+   "maxConcurrency",
+   "minAge",
+   "mobile",
+   "onlyCleanContent",
+   "onlyMainContent",
+   "parsers",
+   "profile",
+   "proxy",
+   "redactPII",
+   "removeBase64Images",
+   "skipTlsVerification",
+   "storeInCache",
+   "threatProtection",
+   "timeout",
+   "timeoutBehavior",
+   "urls",
+   "viewport",
+   "waitFor",
+   "webBotAuth",
+   "webhook",
+   "zeroDataRetention"
+  ],
+  "map": [
+   "auditMetadata",
+   "ignoreCache",
+   "ignoreQueryParameters",
+   "includeSubdomains",
+   "limit",
+   "location",
+   "search",
+   "sitemap",
+   "threatProtection",
+   "timeout",
+   "url"
+  ],
+  "search": [
+   "categories",
+   "country",
+   "date",
+   "domainTools",
+   "enterprise",
+   "excludeDomains",
+   "highlights",
+   "ignoreInvalidURLs",
+   "includeDomains",
+   "lane",
+   "limit",
+   "location",
+   "query",
+   "safe",
+   "scrapeOptions",
+   "sources",
+   "tbs",
+   "threatProtection",
+   "timeout",
+   "toolDetail"
+  ],
+  "parse": [
+   "auditMetadata",
+   "blockAds",
+   "checkPromptInjection",
+   "excludeTags",
+   "formats",
+   "headers",
+   "includeTags",
+   "integration",
+   "onlyMainContent",
+   "origin",
+   "parsers",
+   "proxy",
+   "redactPII",
+   "removeBase64Images",
+   "skipTlsVerification",
+   "timeout",
+   "zeroDataRetention"
+  ]
+ },
+ "operations": [
+  "DELETE /agent/{jobId}",
+  "DELETE /batch/scrape/{id}",
+  "DELETE /crawl/{id}",
+  "DELETE /interact/{sessionId}",
+  "DELETE /monitor/{monitorId}",
+  "DELETE /scrape/{jobId}/interact",
+  "DELETE /team/web-bot-auth",
+  "GET /agent",
+  "GET /agent/{jobId}",
+  "GET /agent/{jobId}/snapshots/{snapshotId}",
+  "GET /agent/{jobId}/trace",
+  "GET /batch/scrape/{id}",
+  "GET /batch/scrape/{id}/errors",
+  "GET /browser/profiles",
+  "GET /crawl/active",
+  "GET /crawl/{id}",
+  "GET /crawl/{id}/errors",
+  "GET /extract/{id}",
+  "GET /interact",
+  "GET /monitor",
+  "GET /monitor/{monitorId}",
+  "GET /monitor/{monitorId}/checks",
+  "GET /monitor/{monitorId}/checks/{checkId}",
+  "GET /parse/formats",
+  "GET /scrape/{jobId}",
+  "GET /search/developer",
+  "GET /search/gov",
+  "GET /search/research/papers",
+  "GET /search/research/papers/{id}",
+  "GET /search/research/papers/{id}/similar",
+  "GET /search/research/proteins",
+  "GET /team/activity",
+  "GET /team/credit-usage",
+  "GET /team/credit-usage/historical",
+  "GET /team/queue-status",
+  "GET /team/threat-protection",
+  "GET /team/token-usage",
+  "GET /team/token-usage/historical",
+  "GET /team/web-bot-auth",
+  "PATCH /monitor/{monitorId}",
+  "POST /agent",
+  "POST /batch/scrape",
+  "POST /crawl",
+  "POST /crawl/params-preview",
+  "POST /extract",
+  "POST /feedback",
+  "POST /interact",
+  "POST /interact/{sessionId}/execute",
+  "POST /map",
+  "POST /monitor",
+  "POST /monitor/{monitorId}/run",
+  "POST /parse",
+  "POST /scrape",
+  "POST /scrape/{jobId}/interact",
+  "POST /search",
+  "POST /search/developer",
+  "POST /search/gov",
+  "POST /search/{jobId}/feedback",
+  "POST /support/ask",
+  "POST /team/web-bot-auth/verify",
+  "PUT /team/threat-protection",
+  "PUT /team/web-bot-auth"
+ ],
+ "sdk_calls": {
+  "scrape": {
+   "path": "/v2/scrape",
+   "body": {
+    "url": "https://example.com/"
+   }
+  },
+  "scrape formats": {
+   "path": "/v2/scrape",
+   "body": {
+    "url": "https://example.com/",
+    "onlyMainContent": true,
+    "removeBase64Images": true,
+    "fastMode": false,
+    "blockAds": true,
+    "storeInCache": true,
+    "maxAge": 14400000,
+    "formats": [
+     "markdown",
+     "links",
+     "html"
+    ],
+    "mobile": false
+   }
+  },
+  "scrape only one option": {
+   "path": "/v2/scrape",
+   "body": {
+    "url": "https://example.com/",
+    "onlyMainContent": false,
+    "removeBase64Images": true,
+    "fastMode": false,
+    "blockAds": true,
+    "storeInCache": true,
+    "maxAge": 14400000,
+    "mobile": false
+   }
+  },
+  "crawl": {
+   "path": "/v2/crawl",
+   "body": {
+    "url": "https://example.com/",
+    "ignoreQueryParameters": false,
+    "deduplicateSimilarURLs": true,
+    "crawlEntireDomain": false,
+    "allowExternalLinks": false,
+    "allowSubdomains": false,
+    "ignoreRobotsTxt": false,
+    "regexOnFullURL": false,
+    "zeroDataRetention": false,
+    "limit": 5
+   }
+  },
+  "crawl scrape options": {
+   "path": "/v2/crawl",
+   "body": {
+    "url": "https://example.com/",
+    "scrapeOptions": {
+     "onlyMainContent": true,
+     "removeBase64Images": true,
+     "fastMode": false,
+     "blockAds": true,
+     "storeInCache": true,
+     "maxAge": 14400000,
+     "formats": [
+      "markdown"
+     ],
+     "mobile": false
+    },
+    "ignoreQueryParameters": false,
+    "deduplicateSimilarURLs": true,
+    "crawlEntireDomain": false,
+    "allowExternalLinks": false,
+    "allowSubdomains": false,
+    "ignoreRobotsTxt": false,
+    "regexOnFullURL": false,
+    "zeroDataRetention": false,
+    "limit": 5
+   }
+  },
+  "crawl formats": {
+   "path": "/v2/crawl",
+   "body": {
+    "url": "https://example.com/",
+    "ignoreQueryParameters": false,
+    "deduplicateSimilarURLs": true,
+    "crawlEntireDomain": false,
+    "allowExternalLinks": false,
+    "allowSubdomains": false,
+    "ignoreRobotsTxt": false,
+    "regexOnFullURL": false,
+    "zeroDataRetention": false,
+    "limit": 5
+   }
+  },
+  "map": {
+   "path": "/v2/map",
+   "body": {
+    "url": "https://example.com/"
+   }
+  },
+  "batch": {
+   "path": "/v2/batch/scrape",
+   "body": {
+    "urls": [
+     "https://example.com/"
+    ],
+    "onlyMainContent": true,
+    "removeBase64Images": true,
+    "fastMode": false,
+    "blockAds": true,
+    "storeInCache": true,
+    "maxAge": 14400000,
+    "formats": [
+     "markdown"
+    ],
+    "mobile": false
+   }
+  },
+  "search": {
+   "path": "/v2/search",
+   "body": {
+    "query": "query"
+   }
+  },
+  "search scrape": {
+   "path": "/v2/search",
+   "body": {
+    "query": "query",
+    "limit": 2,
+    "scrapeOptions": {
+     "onlyMainContent": true,
+     "removeBase64Images": true,
+     "fastMode": false,
+     "blockAds": true,
+     "storeInCache": true,
+     "maxAge": 14400000,
+     "formats": [
+      "markdown"
+     ],
+     "mobile": false
+    }
+   }
+  },
+  "parse": {
+   "path": "/v2/parse",
+   "body": {
+    "options": {
+     "origin": "python-sdk@4.63.0"
+    }
+   }
+  },
+  "parse options": {
+   "path": "/v2/parse",
+   "body": {
+    "options": {
+     "onlyMainContent": true,
+     "removeBase64Images": true,
+     "fastMode": false,
+     "blockAds": true,
+     "formats": [
+      "markdown"
+     ],
+     "mobile": false,
+     "origin": "python-sdk@4.63.0"
+    }
+   }
+  }
+ }
+}

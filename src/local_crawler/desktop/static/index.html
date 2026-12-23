@@ -15,6 +15,7 @@
       <button data-pane="web" class="selected">웹 탐구</button>
       <button data-pane="reader">주소로 읽기</button>
       <button data-pane="research">학술 탐색</button>
+      <button data-pane="crawl">사이트 수집</button>
       <button data-pane="docs">개발 문서</button>
       <button data-pane="documents">문서 읽기</button>
       <button data-pane="archive">내 보관함</button>
@@ -105,6 +106,39 @@
           <p id="reader-error" class="warning" role="alert" hidden></p>
           <button id="reader-submit" type="submit" aria-describedby="reader-cost">주소 읽기</button>
         </form>
+      </section>
+      <section id="pane-crawl" class="pane" hidden>
+        <p class="eyebrow">CRAWL A WHOLE SITE</p><h1>사이트를 통째로 모아 두기</h1>
+        <p class="intro">시작 주소를 넣으면 뒤에서 차례로 읽어요. robots.txt를 지키며, 로그인이나 자동 접근 확인 화면은 우회하지 않고 알려 드려요. 끝났다고 해도 사이트 전체를 읽었다는 뜻은 아니에요.</p>
+        <form id="jobs-form" class="subcard">
+          <label for="jobs-urls">시작 주소 · 여러 줄이면 그 주소들만 읽어요</label>
+          <textarea id="jobs-urls" rows="2" required spellcheck="false" autocomplete="off" placeholder="https://example.org/docs/"></textarea>
+          <div class="row"><label>최대 페이지 수<input id="jobs-limit" type="number" min="1" max="100000" value="100" required></label></div>
+          <details><summary>자세히</summary>
+            <p>아래 조건은 시작 주소가 하나일 때만 쓸 수 있어요. 경로 조건은 정규식이며 한 줄에 하나씩 적어요. 제외가 우선해요.</p>
+            <div class="row"><label class="grow">포함할 경로<textarea id="jobs-include" rows="2" spellcheck="false" placeholder="^/docs/"></textarea></label><label class="grow">제외할 경로<textarea id="jobs-exclude" rows="2" spellcheck="false" placeholder="^/docs/old/"></textarea></label></div>
+            <div class="row"><label>발견 깊이 (비우면 제한 없음)<input id="jobs-depth" type="number" min="0" max="100"></label><label>사이트맵<select id="jobs-sitemap"><option value="include">함께 사용</option><option value="skip">사용 안 함</option><option value="only">사이트맵만</option></select></label><label>읽기 방식<select id="jobs-mode"><option value="auto">자동</option><option value="static">정적</option><option value="dynamic">브라우저 렌더링</option></select></label></div>
+            <div class="row"><label>요청 간격(초)<input id="jobs-delay" type="number" min="0" max="60" step="0.1"></label><label>동시 읽기 수<input id="jobs-concurrency" type="number" min="1" max="64"></label></div>
+            <div class="checks"><label><input id="jobs-domain" type="checkbox">시작 경로 밖의 같은 사이트도</label><label><input id="jobs-subdomains" type="checkbox">하위 도메인 포함</label><label><input id="jobs-external" type="checkbox">외부 링크 페이지도 읽기</label><label><input id="jobs-query" type="checkbox">주소의 ? 뒤 값 무시</label><label><input id="jobs-incremental" type="checkbox">바뀌지 않은 페이지 건너뛰기</label><label><input id="jobs-regex-url" type="checkbox">정규식을 전체 주소에 적용</label></div>
+          </details>
+          <button type="submit" id="jobs-submit">수집 시작</button>
+        </form>
+        <h2>작업 목록</h2>
+        <p class="small">진행 중인 작업과 이 앱이 최근 다룬 작업만 보여요.</p>
+        <div class="row"><button type="button" id="jobs-refresh" class="secondary">목록 새로고침</button></div>
+        <ul id="jobs-list" class="job-list"></ul>
+        <section id="job-detail" class="subcard" aria-labelledby="job-title" hidden>
+          <h2 id="job-title" tabindex="-1">작업</h2>
+          <p id="job-message" role="status"></p>
+          <progress id="job-progress" max="1" value="0" aria-label="수집 진행률"></progress>
+          <div class="actions"><button type="button" id="job-cancel" class="secondary">수집 취소</button><button type="button" id="job-export-md" class="secondary">Markdown으로 내보내기</button><button type="button" id="job-export-jsonl" class="secondary">JSONL로 내보내기</button></div>
+          <p id="job-export-note" class="small" role="status"></p>
+          <div id="job-notes"></div>
+          <div id="job-failures"></div>
+          <h3>읽은 페이지</h3>
+          <div id="job-rows"></div>
+          <div class="actions"><button type="button" id="job-prev" class="quiet">이전 결과</button><button type="button" id="job-next" class="quiet">다음 결과</button></div>
+        </section>
       </section>
       <section id="pane-docs" class="pane" hidden>
         <p class="eyebrow">OFFICIAL DOCUMENTATION</p><h1>설정의 근거를 짧고 정확하게</h1><p class="intro">문서 지도를 만들고 질문과 관련된 원문 구간을 찾습니다. 버전·수집 시각·부분 탐색 여부를 함께 확인하세요.</p>

@@ -42,6 +42,7 @@ function switchPane(name) {
   });
   clear(results);
   $("error").hidden = true;
+  if (name === "crawl") crawlJobsOpen(); else crawlJobsStop();
 }
 function button(text, action, cls="secondary") { const e = node("button", text, cls); e.type = "button"; e.addEventListener("click", action); return e; }
 function external(parent, raw, label) {
@@ -55,15 +56,16 @@ function external(parent, raw, label) {
 }
 function details(parent, label, value) { if (value === undefined || value === null) return; const d = node("details"); d.append(node("summary", label), node("pre", JSON.stringify(value, null, 2))); parent.append(d); }
 function warning(parent, values) { if (!values) return; for (const text of (Array.isArray(values) ? values : [values]).slice(0,12)) parent.append(node("p", typeof text === "string" ? text : JSON.stringify(text), "warning")); }
-async function api(op, args={}) {
+async function api(op, args={}, quiet=false) {
   if (!token) throw new Error("앱 아이콘을 다시 눌러 연구실을 여세요.");
-  pending++; $("activity").textContent = "자료를 확인하고 있습니다…"; $("error").hidden = true;
+  // Polling must not flash the activity line or dismiss an error the user is still reading.
+  if (!quiet) { pending++; $("activity").textContent = "자료를 확인하고 있습니다…"; $("error").hidden = true; }
   try {
     let r;try{r=await fetch("/ui/api/" + encodeURIComponent(op), {method:"POST", headers:{"Content-Type":"application/json","X-LRC-Session":token}, body:JSON.stringify(args), credentials:"omit"});}catch(_){if(!appStopped)$("connection").textContent="연결 끊김";throw new Error("앱 서버에 연결할 수 없어요. 종료된 화면이라면 바탕화면·시작 메뉴의 앱 아이콘으로 다시 열어 주세요.");}
     const data = await r.json();
     if (!r.ok) { if (r.status === 401) { token = null; sessionStorage.removeItem(sessionKey); } throw new Error(data.error || "작업을 완료하지 못했습니다."); }
     return data;
-  } finally { pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
+  } finally { if (!quiet) pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
 }
 async function run(op, args, selection) { const seq = ++renderSeq; try { const data = await api(op,args); if(!appStopped && seq === renderSeq)render(data,op,args,selection); } catch (e) { if(!appStopped && seq === renderSeq)error(e.message); } }
 function optional(obj, key, value) { if (value !== "" && value !== null && value !== undefined) obj[key] = value; return obj; }
@@ -1151,4 +1153,216 @@ $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEv
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
 function showShutdown(){appStopped=true;readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
 $("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
+// Site crawl jobs. Every title, address and message below is untrusted text and only reaches textContent.
+const jobsKey = "lrc-crawl-job";
+const activeJob = new Set(["scraping","paused"]);
+let jobId = sessionStorage.getItem(jobsKey);
+let jobAfter = 0;
+let jobHistory = [];
+let jobNext = null;
+let jobTimer = null;
+let jobSeq = 0;
+let jobBusy = false;
+const jobShown = {};
+function jobsChanged(key, value) {
+  // Rebuild a region only when it differs, so polling does not steal keyboard focus.
+  const text = JSON.stringify(value ?? null);
+  if (jobShown[key] === text) return false;
+  jobShown[key] = text;
+  return true;
+}
+function jobsReplace(id, items) {
+  const target = $(id);
+  const focused = document.activeElement?.dataset?.key;
+  clear(target);
+  if (items.length) target.append(...items);
+  if (focused) [...target.querySelectorAll("button")].find(b => b.dataset.key === focused)?.focus({preventScroll:true});
+}
+function crawlJobsStop() { clearTimeout(jobTimer); jobTimer = null; jobSeq++; }
+async function crawlJobsOpen() {
+  crawlJobsStop();
+  await refreshJobs(false);
+  if (jobId) await pollJob();
+}
+async function refreshJobs(quiet=true) {
+  try {
+    const data = await api("list_crawl_jobs",{limit:30},quiet);
+    if (appStopped || !jobsChanged("list",[data.jobs,jobId])) return;
+    const items = (data.jobs || []).map(job => {
+      const li = node("li");
+      const open = button(job.status_label + " · " + job.counts.completed + "건 · " + job.start_url +
+        (job.url_count > 1 ? " 외 " + (job.url_count - 1) + "개" : ""), () => selectJob(job.job_id, true));
+      open.dataset.key = job.job_id;
+      open.setAttribute("aria-current", job.job_id === jobId ? "true" : "false");
+      li.append(open);
+      return li;
+    });
+    if (!items.length) items.push(node("li","표시할 작업이 없어요.","small"));
+    jobsReplace("jobs-list", items);
+  } catch (e) { if (!appStopped && activePane === "crawl") error(e.message); }
+}
+async function selectJob(id, focus) {
+  jobId = id;
+  sessionStorage.setItem(jobsKey, id);
+  jobAfter = 0; jobHistory = []; jobNext = null;
+  for (const key of Object.keys(jobShown)) if (key !== "list") delete jobShown[key];
+  for (const part of ["job-notes","job-failures","job-rows"]) clear($(part));
+  $("job-export-note").textContent = "";
+  clear(results);
+  crawlJobsStop();
+  await refreshJobs();
+  await pollJob();
+  if (focus && !$("job-detail").hidden) $("job-title").focus();
+}
+async function pollJob() {
+  clearTimeout(jobTimer);
+  if (!jobId || activePane !== "crawl" || appStopped) return;
+  const seq = ++jobSeq, asked = jobId;
+  let delay = 2000, data;
+  try {
+    data = await api("crawl_status",{job_id:asked,after:jobAfter,limit:20},true);
+  } catch (e) {
+    if (seq !== jobSeq || appStopped) return;
+    if (e.message.startsWith("작업을 찾을 수 없습니다")) {
+      jobId = null; sessionStorage.removeItem(jobsKey); $("job-detail").hidden = true;
+      await refreshJobs();
+      return;
+    }
+    $("job-message").textContent = "진행 상황을 확인하지 못했어요. 잠시 뒤 다시 확인합니다. " + e.message;
+    jobTimer = setTimeout(pollJob, 5000);
+    return;
+  }
+  if (seq !== jobSeq || asked !== jobId || appStopped) return;
+  showJob(data);
+  if (jobsChanged("status",[data.status,data.counts.completed])) await refreshJobs();
+  if (seq === jobSeq && activeJob.has(data.status)) jobTimer = setTimeout(pollJob, delay);
+}
+function showJob(data) {
+  const c = data.counts, done = c.completed + c.failed + c.skipped;
+  $("job-detail").hidden = false;
+  $("job-title").textContent = (data.start_url || "작업") + (data.url_count > 1 ? " 외 " + (data.url_count - 1) + "개" : "");
+  const message = data.status_label + " · 읽음 " + c.completed + "건 · 실패 " + c.failed + "건 · 건너뜀 " + c.skipped +
+    "건 · 발견 " + c.total + "건" + (data.job_error ? " · " + data.job_error : "");
+  if ($("job-message").textContent !== message) $("job-message").textContent = message;
+  $("job-progress").max = Math.max(1, c.total);
+  $("job-progress").value = activeJob.has(data.status) ? Math.min(done, c.total) : done;
+  $("job-cancel").hidden = !activeJob.has(data.status);
+  if (jobsChanged("notes",data.notes)) jobsReplace("job-notes", (data.notes || []).map(n => node("p", n.label + " · " + n.count + "건", "small")));
+  if (jobsChanged("failures",data.failures)) {
+    const items = [];
+    if (data.failures?.length) items.push(node("h3","읽지 못한 이유"));
+    for (const group of data.failures || []) {
+      const box = node("details");
+      box.append(node("summary", group.label + " · " + group.count + "건"));
+      for (const example of group.examples) box.append(node("p", example.url + (example.status_code ? " · HTTP " + example.status_code : "") + " · " + example.message, "small"));
+      items.push(box);
+    }
+    jobsReplace("job-failures", items);
+  }
+  jobNext = data.next_after ?? null;
+  $("job-next").hidden = jobNext === null;
+  $("job-prev").hidden = !jobHistory.length;
+  if (jobsChanged("rows",[data.after,data.results])) {
+    const after = data.after, id = data.job_id;
+    const items = (data.results || []).map((row,index) => {
+      const item = node("article",undefined,"reader-item");
+      item.append(node("h4",row.title || row.url || "제목 없음"), node("p",row.url,"reader-address"),
+        node("p",row.chars + "자","small"));
+      if (row.excerpt) item.append(node("p",row.excerpt,"small"));
+      const open = button("저장된 본문 열기", () => openJobPage({job_id:id,after,index,url:row.url,offset:0}));
+      open.dataset.key = after + ":" + index;
+      open.setAttribute("aria-label","저장된 본문 열기 · " + (row.title || row.url));
+      item.append(open);
+      external(item,row.url,"원문 사이트");
+      return item;
+    });
+    if (!items.length) items.push(node("p", activeJob.has(data.status) ? "아직 읽은 페이지가 없어요." : "표시할 페이지가 없어요.", "empty"));
+    jobsReplace("job-rows", items);
+  }
+}
+async function openJobPage(request) {
+  const seq = ++renderSeq;
+  try {
+    const data = await api("crawl_page", request);
+    if (appStopped || seq !== renderSeq) return;
+    clear(results);
+    readingList = null;
+    documentView(results, {title:data.title || "저장된 페이지", url:data.url, markdown:data.markdown}, null, "crawl_page", {}, undefined);
+    const actions = node("div",undefined,"actions");
+    actions.append(node("span","문자 " + data.offset + "–" + (data.offset + [...data.markdown].length) + " / " + data.total_chars,"small"));
+    if (data.offset > 0) actions.append(button("앞 구간", () => openJobPage({...request,offset:Math.max(0,data.offset - 40000)})));
+    if (data.next !== null) actions.append(button("다음 구간", () => openJobPage({...request,offset:data.next})));
+    results.append(actions);
+    results.tabIndex = -1;
+    results.focus?.({preventScroll:true});
+    results.scrollIntoView?.({block:"start"});
+  } catch (e) { if (!appStopped && seq === renderSeq) error(e.message); }
+}
+// The browser holds the whole download, so it is capped; the CLI streams larger jobs to disk.
+const exportPageCap = 2000, exportCharCap = 40000000;
+async function exportJob(format) {
+  if (!jobId || jobBusy) return;
+  jobBusy = true;
+  const id = jobId, note = $("job-export-note");
+  $("job-export-md").disabled = $("job-export-jsonl").disabled = true;
+  try {
+    const parts = [];
+    let after = 0, pages = 0, chars = 0, capped = false, state = "";
+    for (;;) {
+      const data = await api("crawl_documents",{job_id:id,after,limit:50},true);
+      if (appStopped || id !== jobId) return;
+      state = data.status;
+      for (const doc of data.documents) {
+        if (pages >= exportPageCap || chars >= exportCharCap) { capped = true; break; }
+        const text = format === "jsonl" ? JSON.stringify(doc) + "\n" :
+          "# " + (doc.title || doc.url).replace(/\s+/g," ") + "\n\n출처: " + doc.url + "\n\n" + doc.markdown + "\n\n---\n\n";
+        parts.push(text); pages++; chars += text.length;
+      }
+      note.textContent = "내보낼 페이지를 모으는 중 · " + pages + "건";
+      if (capped || data.next_after === null || data.next_after <= after) break;
+      after = data.next_after;
+    }
+    if (!pages) { note.textContent = "내보낼 페이지가 없어요."; return; }
+    const url = URL.createObjectURL(new Blob(parts,{type:format === "jsonl" ? "application/x-ndjson" : "text/markdown"}));
+    const a = node("a"); a.href = url; a.download = "crawl-" + id.slice(0,8) + (format === "jsonl" ? ".jsonl" : ".md");
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    note.textContent = pages + "건을 내보냈어요." + (capped ? " 화면에서 내보낼 수 있는 한도에 닿아 일부만 담았어요. 전체는 crawl export 명령을 사용하세요." : "") +
+      (state === "completed" ? "" : " 작업이 완료 상태가 아니어서 지금까지의 결과만 담겨 있어요.");
+  } catch (e) { if (!appStopped) { note.textContent = "내보내지 못했어요."; error(e.message); } }
+  finally { jobBusy = false; $("job-export-md").disabled = $("job-export-jsonl").disabled = false; }
+}
+function jobArgs() {
+  const lines = id => $(id).value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+  const urls = lines("jobs-urls"), args = {limit:number("jobs-limit"), mode:$("jobs-mode").value};
+  if (urls.length === 1) args.url = urls[0]; else args.urls = urls;
+  for (const [key,id] of [["include_paths","jobs-include"],["exclude_paths","jobs-exclude"]]) if (lines(id).length) args[key] = lines(id);
+  optional(args,"max_discovery_depth",number("jobs-depth"));
+  optional(args,"delay_seconds",number("jobs-delay"));
+  optional(args,"max_concurrency",number("jobs-concurrency"));
+  if ($("jobs-sitemap").value !== "include") args.sitemap = $("jobs-sitemap").value;
+  for (const [key,id] of [["crawl_entire_domain","jobs-domain"],["allow_subdomains","jobs-subdomains"],["allow_external_links","jobs-external"],["ignore_query_parameters","jobs-query"],["incremental","jobs-incremental"],["regex_on_full_url","jobs-regex-url"]]) if ($(id).checked) args[key] = true;
+  return args;
+}
+$("jobs-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (appStopped || $("jobs-submit").disabled) return;
+  const args = jobArgs();
+  if (!args.url && !args.urls?.length) { error("시작 주소를 입력하세요."); return; }
+  $("jobs-submit").disabled = true;
+  try {
+    const job = await api("start_crawl", args);
+    if (!appStopped) await selectJob(job.job_id, activePane === "crawl");
+  } catch (e) { if (!appStopped) error(e.message); }
+  finally { $("jobs-submit").disabled = false; }
+});
+$("jobs-refresh").addEventListener("click", () => { delete jobShown.list; refreshJobs(false); pollJob(); });
+$("job-cancel").addEventListener("click", async () => {
+  if (!jobId || !confirm("이 수집을 취소할까요? 지금까지 읽은 페이지는 남아요.")) return;
+  try { await api("cancel_crawl",{job_id:jobId}); await pollJob(); $("job-title").focus(); }
+  catch (e) { error(e.message); }
+});
+$("job-next").addEventListener("click", () => { if (jobNext === null) return; jobHistory.push(jobAfter); jobAfter = jobNext; pollJob(); });
+$("job-prev").addEventListener("click", () => { if (!jobHistory.length) return; jobAfter = jobHistory.pop(); pollJob(); });
+$("job-export-md").addEventListener("click", () => exportJob("markdown"));
+$("job-export-jsonl").addEventListener("click", () => exportJob("jsonl"));
 (async()=>{try{const url=new URL(location.href);const code=url.searchParams.get("b");if(code){url.searchParams.delete("b");history.replaceState(null,"",url.pathname+url.search);const r=await fetch("/ui/api/session",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",body:JSON.stringify({code})});const d=await r.json();if(!r.ok)throw new Error(d.error||"앱 시작 코드를 확인하세요.");token=d.session;sessionStorage.setItem(sessionKey,token);}await refreshStatus();}catch(e){$("connection").textContent="앱 아이콘으로 열기";error(e.message);}})();

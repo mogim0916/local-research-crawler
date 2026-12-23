@@ -1,0 +1,2627 @@
+"""Firecrawl v2 compatible FastAPI router backed by the local crawler.
+
+Documented contract comes from Firecrawl's public v2 OpenAPI specification only.
+No Firecrawl source code is referenced or copied.
+
+Intentional default differences from Firecrawl Cloud:
+- ``blockAds``: Firecrawl defaults to ``True`` with network-level ad/cookie
+  blocking. Locally ``True`` is accepted because extraction/flattening strips
+  known ad, chrome and cookie-banner markup (not EasyList network filtering);
+  ``blockAds: False`` is refused because cleaning cannot be disabled per request.
+- ``parsers``: Firecrawl defaults to ``["pdf", "image"]``. Locally only
+  text-based PDF parsing (``pypdf``, no OCR) is available; image OCR is not.
+  The exact documented default ``["pdf", "image"]`` is accepted (with a warning
+  that OCR is unavailable), whereas explicitly asking for ``["image"]`` or PDF
+  ``mode: "ocr"`` returns HTTP 400.
+- ``waitFor``: Firecrawl allows 0..60,000 ms; local rendering caps waits at
+  ``render_contract.MAX_WAIT_MS`` (30,000 ms).
+- ``maxAge``: Defaults to 172,800,000 ms (2 days), silently capped at 7 days
+  (604,800,000 ms) to match Firecrawl's documented soft limit. Positive values
+  below 1000 ms round up to 1 second so they do not silently bypass cache.
+- ``storeInCache: False`` and ``includeFrames: False``: refused with HTTP 400
+  because ``crawl_contract.ReadOptions`` does not yet carry those flags.
+- ``creditsUsed`` is always ``0``; ``/team/credit-usage`` and
+  ``/team/token-usage`` report honest local zeros.
+- ``highlights`` on ``/search``: default ``True`` is accepted using provider
+  snippets as ``description`` (no LLM rewrite); object overrides return 400.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import math
+import re
+import tempfile
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from html import unescape
+from pathlib import PurePosixPath
+from typing import Any, Literal
+from urllib.parse import urljoin, urlsplit
+
+import markdownify
+import soupsieve
+from bs4 import BeautifulSoup, Tag
+from fastapi import APIRouter, Request
+from fastapi.exceptions import HTTPException, RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import MultipartParser, parse_options_header
+
+from .config import DEFAULT_DOWNLOAD_MB, MAX_DOWNLOAD_MB, MIB, Settings
+from .crawl_contract import (
+    ACTIVE,
+    MAX_DISCOVERY_DEPTH,
+    MAX_JOB_PAGES,
+    MAX_RESULT_BYTES,
+    CrawlManager,
+    CrawlRequest,
+    JobKind,
+    JobRecord,
+    PageRead,
+    PageReader,
+    ReadOptions,
+    ReadProblem,
+)
+from .document_types import document_suffix, reject_unsupported_binary
+from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_document_bytes
+from .extraction import ExtractionError, extract_html_page
+from .network import CrawlerNetworkError, _is_public, normalize_url
+from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
+from .webhooks import (
+    WebhookConfig,
+    WebhookDispatcher,
+    validate_webhook_config,
+    validate_webhook_destination,
+)
+
+DEFAULT_BODY_LIMIT = 65_536
+BATCH_BODY_LIMIT = 4 * MIB
+MULTIPART_OVERHEAD_BYTES = MIB
+MAX_PARSE_OPTIONS_BYTES = 64 * 1024
+MAX_PARSE_PARTS = 10
+MAX_URL_CHARS = 4096
+MAX_BATCH_URLS = 10_000
+MAX_PAGE_RESPONSE_BYTES = 10 * MIB
+MAX_DEFAULT_AGE_MS = 172_800_000  # 2 days
+MAX_AGE_CAP_MS = 7 * 24 * 3600 * 1000  # 7 days
+MAX_TIMEOUT_MS = 300_000
+MIN_TIMEOUT_MS = 1000
+MAX_PATTERNS = 64
+MAX_PATTERN_CHARS = 500
+MAX_TAG_SELECTORS = 50
+MAX_TAG_SELECTOR_CHARS = 200
+MAX_ATTR_SELECTORS = 50
+MAX_SEARCH_LIMIT = 100
+LOCAL_SEARCH_MAX_LIMIT = 20
+MAX_SEARCH_DOMAINS = 10
+MAX_EXCLUDE_DOMAINS = 50
+MAX_SEARCH_SCRAPE_CONCURRENCY = 3
+MAX_WEBHOOK_OBSERVERS = 64
+MAX_SKIP = 10_000_000
+MAX_MAP_LIMIT = 100_000
+MAX_JSON_DEPTH = 20
+MAX_HINT_CHARS = 128
+
+_SUPPORTED_PARSE_EXTENSIONS = frozenset({".pdf", ".docx", ".epub", ".hwpx", ".html"})
+_PARSE_FORMATS_NOTE = "지원 형식: .pdf, .docx, .epub, .hwpx, .html"
+_HTML_UPLOAD_EXTENSIONS = frozenset({".html", ".htm", ".xhtml"})
+_HTML_UPLOAD_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_UPLOAD_BASE = "https://upload.invalid/"        # an uploaded page has no address; its relative links stay relative
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_ATTR_NAME_RE = re.compile(r"^[A-Za-z_:][A-Za-z0-9_.:-]{0,127}$")
+# Linear-time patterns for Markdown post-processing (no nested quantifiers).
+_BASE64_IMG_RE = re.compile(
+    r"!\[([^\]]{0,500})\]\(\s*data:image/[a-z0-9.+-]{1,40};base64,[A-Za-z0-9+/=_\s-]+\)",
+    re.IGNORECASE,
+)
+_MD_IMG_RE = re.compile(r"!\[[^\]]{0,500}\]\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
+_MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]{0,1000})\]\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
+_UNSAFE_URL_PATH_CHARS = ("%", "..", "\\")
+
+
+def _parse_file_limit(settings: Settings | None) -> int:
+    if settings is None:
+        return DEFAULT_DOWNLOAD_MB * MIB
+    raw = getattr(settings, "parse_max_bytes", None)
+    if type(raw) is int and raw > 0:
+        return min(raw, MAX_DOWNLOAD_MB * MIB)
+    return int(settings.max_download_bytes)
+
+
+def body_limit(path: str, *, settings: Settings | None = None) -> int:
+    """Return the maximum HTTP request body size (bytes) for a v2 route.
+
+    Integrators should pass the incoming request path to this helper before
+    applying the default 64 KiB middleware cap so ``/v2/batch/scrape`` and
+    ``/v2/parse`` can accept larger payloads while keeping every route bounded.
+    """
+    if not isinstance(path, str) or any(tok in path for tok in _UNSAFE_URL_PATH_CHARS):
+        return DEFAULT_BODY_LIMIT
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in path):
+        return DEFAULT_BODY_LIMIT
+    clean = path.rstrip("/") if path != "/" else "/"
+    if clean == "/v2/parse":
+        return _parse_file_limit(settings) + MULTIPART_OVERHEAD_BYTES
+    if clean == "/v2/batch/scrape":
+        return BATCH_BODY_LIMIT
+    return DEFAULT_BODY_LIMIT
+
+
+# ---------------------------------------------------------------------------
+# Errors & custom APIRoute (turns FastAPI 422 responses into Firecrawl 400)
+# ---------------------------------------------------------------------------
+
+class _V2APIError(Exception):
+    def __init__(self, status_code: int, message: str, *, code: str | None = None,
+                 headers: dict[str, str] | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.code = code
+        self.headers = headers
+
+
+def _error_response(status_code: int, message: str, *, code: str | None = None,
+                    headers: dict[str, str] | None = None) -> JSONResponse:
+    body: dict[str, Any] = {"success": False, "error": message}
+    if code is not None:
+        body["code"] = code
+    return JSONResponse(body, status_code=status_code, headers=headers)
+
+
+def _read_problem_response(exc: ReadProblem) -> JSONResponse:
+    headers: dict[str, str] | None = None
+    if exc.retry_after is not None and math.isfinite(exc.retry_after) and exc.retry_after > 0:
+        headers = {"Retry-After": str(max(1, math.ceil(exc.retry_after)))}
+    message = str(exc) or "페이지를 읽지 못했습니다."
+    mapping: dict[str, tuple[int, str]] = {
+        "timeout": (408, "SCRAPE_TIMEOUT"),
+        "too_large": (413, "PAYLOAD_TOO_LARGE"),
+        "robots_denied": (403, "ROBOTS_DENIED"),
+        "not_public": (403, "URL_NOT_ALLOWED"),
+        "login": (401, "AUTH_REQUIRED"),
+        "challenge": (403, "BOT_CHALLENGE"),
+        "out_of_scope": (400, "BAD_REQUEST"),
+        "unsupported": (400, "UNSUPPORTED_CONTENT_TYPE"),
+    }
+    if exc.code == "http_error" and exc.status_code in {401, 403, 404, 408, 413, 429}:
+        code_map = {
+            401: "AUTH_REQUIRED",
+            403: "ACCESS_DENIED",
+            404: "NOT_FOUND",
+            408: "SCRAPE_TIMEOUT",
+            413: "PAYLOAD_TOO_LARGE",
+            429: "RATE_LIMITED",
+        }
+        return _error_response(exc.status_code, message, code=code_map[exc.status_code], headers=headers)
+    status_code, err_code = mapping.get(exc.code, (500, "SCRAPE_FAILED"))
+    return _error_response(status_code, message, code=err_code, headers=headers)
+
+
+class _V2Route(APIRoute):
+    """Wrap every v2 endpoint so errors follow Firecrawl's JSON contract (no 422)."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await original(request)
+            except _V2APIError as exc:
+                return _error_response(exc.status_code, exc.message, code=exc.code, headers=exc.headers)
+            except RequestValidationError as exc:
+                first = exc.errors()[0] if exc.errors() else {}
+                loc = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+                msg = first.get("msg", "Invalid request.")
+                detail = f"잘못된 요청입니다 ({loc}): {msg}" if loc else f"잘못된 요청입니다: {msg}"
+                return _error_response(400, detail, code="BAD_REQUEST")
+            except HTTPException as exc:
+                status = 400 if exc.status_code == 422 else exc.status_code
+                detail = exc.detail if isinstance(exc.detail, str) else "요청을 처리하지 못했습니다."
+                code = {400: "BAD_REQUEST", 401: "UNAUTHORIZED", 404: "NOT_FOUND",
+                        408: "TIMEOUT", 413: "PAYLOAD_TOO_LARGE", 429: "RATE_LIMITED"}.get(status)
+                return _error_response(status, detail, code=code, headers=exc.headers)
+            except ReadProblem as exc:
+                return _read_problem_response(exc)
+            except (TimeoutError, asyncio.TimeoutError):
+                return _error_response(408, "요청 제한 시간을 초과했습니다.", code="SCRAPE_TIMEOUT")
+            except ValueError as exc:
+                return _error_response(400, str(exc), code="BAD_REQUEST")
+            except Exception:
+                return _error_response(500, "서버 내부 오류가 발생했습니다.", code="UNKNOWN_ERROR")
+
+        return handler
+
+
+# ---------------------------------------------------------------------------
+# Declarative option compatibility tables (single place to extend later)
+# ---------------------------------------------------------------------------
+
+OptionStatus = Literal["supported", "default_only", "hint", "unsupported"]
+
+
+@dataclass(frozen=True)
+class _OptionRule:
+    status: OptionStatus
+    default: Any = None
+    has_default: bool = False
+    note: str = ""
+
+
+def _supported() -> _OptionRule:
+    return _OptionRule("supported")
+
+
+def _hint() -> _OptionRule:
+    return _OptionRule("hint")
+
+
+def _default_only(default: Any, note: str) -> _OptionRule:
+    return _OptionRule("default_only", default=default, has_default=True, note=note)
+
+
+def _unsupported(note: str, *, default: Any = None, has_default: bool = False) -> _OptionRule:
+    return _OptionRule("unsupported", default=default, has_default=has_default, note=note)
+
+
+_COMMON_HINTS: dict[str, _OptionRule] = {
+    "origin": _hint(),
+    "integration": _hint(),
+    "auditMetadata": _hint(),
+}
+
+# Sent by the official SDKs with every call, though the public description of the API leaves them out.
+_SDK_SCRAPE_FIELDS: dict[str, _OptionRule] = {
+    "fastMode": _hint(),        # asks for speed; a read here is never cut short for it
+    "useMock": _unsupported("시험용 응답(useMock)은 지원하지 않습니다."),
+}
+
+SCRAPE_OPTION_RULES: dict[str, _OptionRule] = {
+    # Supported locally
+    "formats": _supported(),
+    "onlyMainContent": _supported(),
+    "includeTags": _supported(),
+    "excludeTags": _supported(),
+    "maxAge": _supported(),
+    "minAge": _supported(),
+    "waitFor": _supported(),
+    "mobile": _supported(),
+    "includeFrames": _supported(),
+    "timeout": _supported(),
+    "parsers": _supported(),
+    "removeBase64Images": _supported(),
+    "blockAds": _supported(),
+    "storeInCache": _supported(),
+    # Accepted only when equal to the documented safe default
+    "onlyCleanContent": _default_only(False, "LLM 기반 본문 정제(onlyCleanContent)는 지원하지 않습니다."),
+    "skipTlsVerification": _default_only(False, "TLS 인증서 검증 생략(skipTlsVerification)은 보안상 허용되지 않습니다."),
+    "timeoutBehavior": _default_only("fail", "return-partial timeoutBehavior는 아직 지원하지 않습니다."),
+    "proxy": _default_only(("auto", "basic"), "enhanced 프록시 모드는 지원하지 않습니다."),
+    "lockdown": _default_only(False, "lockdown 모드는 지원하지 않습니다."),
+    "webBotAuth": _default_only(False, "Web Bot Auth 서명은 지원하지 않습니다."),
+    "checkPromptInjection": _default_only(False, "프롬프트 인젝션 검사는 지원하지 않습니다."),
+    "redactPII": _default_only(False, "PII 가림 처리는 지원하지 않습니다."),
+    "zeroDataRetention": _default_only(False, "zeroDataRetention 모드는 지원하지 않습니다."),
+    "dismissCookies": _default_only(False, "쿠키 배너 동작 제어(dismissCookies)는 지원하지 않습니다."),
+    "dismissPopups": _default_only(False, "팝업 닫기 동작 제어(dismissPopups)는 지원하지 않습니다."),
+    # Unsupported (accepted only when None/empty)
+    "headers": _unsupported("임의 요청 헤더(headers) 전송은 보안상 지원하지 않습니다."),
+    "viewport": _unsupported("사용자 지정 viewport 설정은 아직 지원하지 않습니다."),
+    "colorScheme": _unsupported("colorScheme 에뮬레이션은 아직 지원하지 않습니다."),
+    "actions": _unsupported("브라우저 actions 자동화는 지원하지 않습니다."),
+    "location": _unsupported("프록시 location 지정은 지원하지 않습니다."),
+    "profile": _unsupported("영구 브라우저 profile은 지원하지 않습니다."),
+    "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
+    **_SDK_SCRAPE_FIELDS,
+    **_COMMON_HINTS,
+}
+
+SCRAPE_ENDPOINT_RULES: dict[str, _OptionRule] = {
+    "url": _supported(),
+    **SCRAPE_OPTION_RULES,
+    "alexandria": _unsupported("Alexandria 외부 도구 호출은 지원하지 않습니다."),
+    "domainTools": _default_only(False, "domainTools 매칭은 지원하지 않습니다."),
+    "toolDetail": _default_only(None, "toolDetail은 domainTools 미지원으로 사용할 수 없습니다."),
+}
+
+CRAWL_OPTION_RULES: dict[str, _OptionRule] = {
+    "url": _supported(),
+    "prompt": _unsupported("자연어 prompt 기반 옵션 생성은 지원하지 않습니다. 명시적 옵션을 지정하세요."),
+    "excludePaths": _supported(),
+    "includePaths": _supported(),
+    "maxDiscoveryDepth": _supported(),
+    "sitemap": _supported(),
+    "ignoreQueryParameters": _supported(),
+    "deduplicateSimilarURLs": _supported(),
+    "regexOnFullURL": _supported(),
+    "limit": _supported(),
+    "crawlEntireDomain": _supported(),
+    "allowExternalLinks": _supported(),
+    "allowSubdomains": _supported(),
+    "ignoreRobotsTxt": _default_only(False, "robots.txt 무시(ignoreRobotsTxt)는 허용되지 않습니다."),
+    "robotsUserAgent": _unsupported("robots.txt User-Agent 변경은 허용되지 않습니다."),
+    "delay": _supported(),
+    "maxConcurrency": _supported(),
+    "webhook": _supported(),
+    "scrapeOptions": _supported(),
+    "zeroDataRetention": _default_only(False, "zeroDataRetention 모드는 지원하지 않습니다."),
+    **_COMMON_HINTS,
+}
+
+BATCH_OPTION_RULES: dict[str, _OptionRule] = {
+    "urls": _supported(),
+    "webhook": _supported(),
+    "maxConcurrency": _supported(),
+    "ignoreInvalidURLs": _supported(),
+    **SCRAPE_OPTION_RULES,
+}
+
+MAP_OPTION_RULES: dict[str, _OptionRule] = {
+    "url": _supported(),
+    "search": _supported(),
+    "sitemap": _supported(),
+    "includeSubdomains": _supported(),
+    "ignoreQueryParameters": _supported(),
+    "ignoreCache": _supported(),
+    "limit": _supported(),
+    "timeout": _supported(),
+    "location": _unsupported("프록시 location 지정은 지원하지 않습니다."),
+    "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
+    **_COMMON_HINTS,
+}
+
+SEARCH_OPTION_RULES: dict[str, _OptionRule] = {
+    "query": _supported(),
+    "limit": _supported(),
+    "sources": _supported(),
+    "lane": _default_only("instant", "ultra 검색 레인은 지원하지 않습니다."),
+    "domainTools": _default_only(False, "domainTools 매칭은 지원하지 않습니다."),
+    "toolDetail": _default_only("compact", "toolDetail 변경은 지원하지 않습니다."),
+    "categories": _unsupported("categories 필터는 아직 지원하지 않습니다."),
+    "includeDomains": _supported(),
+    "excludeDomains": _supported(),
+    "date": _unsupported("date 범위 필터는 아직 지원하지 않습니다."),
+    "tbs": _unsupported("tbs 시간 필터는 아직 지원하지 않습니다."),
+    "location": _unsupported("location 지역 지정은 아직 지원하지 않습니다."),
+    "country": _default_only("US", "country 지역 지정은 기본값('US') 외에 아직 지원하지 않습니다."),
+    "safe": _unsupported("safe 검색 필터는 아직 지원하지 않습니다."),
+    "timeout": _supported(),
+    "ignoreInvalidURLs": _supported(),
+    "highlights": _supported(),
+    "enterprise": _unsupported("enterprise(ZDR) 옵션은 지원하지 않습니다."),
+    "enrichment": _unsupported("검색 결과 보강(enrichment)은 지원하지 않습니다."),
+    "scrapeOptions": _supported(),
+    "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
+    **_COMMON_HINTS,
+}
+
+PARSE_OPTION_RULES: dict[str, _OptionRule] = {
+    "formats": _supported(),
+    "onlyMainContent": _default_only(True, "문서 파싱에서는 onlyMainContent=false를 지원하지 않습니다."),
+    "includeTags": _unsupported("문서 파싱에서는 includeTags를 지원하지 않습니다."),
+    "excludeTags": _unsupported("문서 파싱에서는 excludeTags를 지원하지 않습니다."),
+    "headers": _unsupported("임의 요청 헤더(headers)는 지원하지 않습니다."),
+    "timeout": _supported(),
+    "parsers": _supported(),
+    "skipTlsVerification": _default_only(False, "skipTlsVerification=true는 허용되지 않습니다."),
+    "removeBase64Images": _supported(),
+    "blockAds": _default_only(True, "blockAds=false는 지원하지 않습니다."),
+    "checkPromptInjection": _default_only(False, "프롬프트 인젝션 검사는 지원하지 않습니다."),
+    "redactPII": _default_only(False, "PII 가림 처리는 지원하지 않습니다."),
+    "proxy": _default_only(("auto", "basic"), "proxy 옵션 변경은 지원하지 않습니다."),
+    "zeroDataRetention": _default_only(False, "zeroDataRetention 모드는 지원하지 않습니다."),
+    # An uploaded file is not opened in a browser. The SDK still sends the defaults of a scrape.
+    "mobile": _default_only(False, "문서 파싱에서는 mobile 렌더링을 지원하지 않습니다."),
+    "waitFor": _default_only(0, "문서 파싱에서는 waitFor를 지원하지 않습니다."),
+    "dismissCookies": _default_only(False, "문서 파싱에서는 dismissCookies를 지원하지 않습니다."),
+    "dismissPopups": _default_only(False, "문서 파싱에서는 dismissPopups를 지원하지 않습니다."),
+    **{name: _unsupported(f"문서 파싱에서는 {name}를 지원하지 않습니다.") for name in (
+        "actions", "location", "viewport", "colorScheme", "includeFrames", "profile", "threatProtection")},
+    **_SDK_SCRAPE_FIELDS,
+    **_COMMON_HINTS,
+}
+
+OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
+    "scrape": SCRAPE_ENDPOINT_RULES,
+    "scrapeOptions": SCRAPE_OPTION_RULES,
+    "crawl": CRAWL_OPTION_RULES,
+    "batch": BATCH_OPTION_RULES,
+    "map": MAP_OPTION_RULES,
+    "search": SEARCH_OPTION_RULES,
+    "parse": PARSE_OPTION_RULES,
+}
+
+# Every documented v2 (method, path) pair from the public OpenAPI spec that is
+# not yet implemented locally; registered explicitly so each responds with 501.
+DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
+    ("POST", "/crawl/params-preview",
+     "자연어 prompt 기반 크롤 옵션 미리보기는 로컬 LLM 미지원으로 제공하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
+    ("GET", "/parse/formats", "NOT_SUPPORTED_YET"),
+    ("GET", "/scrape/{jobId}", "NOT_SUPPORTED_YET"),
+    ("POST", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
+    ("DELETE", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
+    ("POST", "/extract", "NOT_SUPPORTED_YET"),
+    ("GET", "/extract/{id}", "NOT_SUPPORTED_YET"),
+    ("GET", "/agent", "NOT_SUPPORTED_YET"),
+    ("POST", "/agent", "NOT_SUPPORTED_YET"),
+    ("GET", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
+    ("DELETE", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
+    ("GET", "/agent/{jobId}/trace", "NOT_SUPPORTED_YET"),
+    ("GET", "/agent/{jobId}/snapshots/{snapshotId}", "NOT_SUPPORTED_YET"),
+    ("GET", "/monitor", "NOT_SUPPORTED_YET"),
+    ("POST", "/monitor", "NOT_SUPPORTED_YET"),
+    ("GET", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
+    ("PATCH", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
+    ("DELETE", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
+    ("POST", "/monitor/{monitorId}/run", "NOT_SUPPORTED_YET"),
+    ("GET", "/monitor/{monitorId}/checks", "NOT_SUPPORTED_YET"),
+    ("GET", "/monitor/{monitorId}/checks/{checkId}", "NOT_SUPPORTED_YET"),
+    ("GET", "/interact", "NOT_SUPPORTED_YET"),
+    ("POST", "/interact", "NOT_SUPPORTED_YET"),
+    ("POST", "/interact/{sessionId}/execute", "NOT_SUPPORTED_YET"),
+    ("DELETE", "/interact/{sessionId}", "NOT_SUPPORTED_YET"),
+    ("GET", "/browser/profiles", "NOT_SUPPORTED_YET"),
+    ("POST", "/search/{jobId}/feedback", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/developer", "NOT_SUPPORTED_YET"),
+    ("POST", "/search/developer", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/gov", "NOT_SUPPORTED_YET"),
+    ("POST", "/search/gov", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/research/papers", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/research/papers/{id}", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/research/papers/{id}/similar", "NOT_SUPPORTED_YET"),
+    ("GET", "/search/research/proteins", "NOT_SUPPORTED_YET"),
+    ("POST", "/support/ask", "NOT_SUPPORTED_YET"),
+    ("POST", "/feedback", "NOT_SUPPORTED_YET"),
+    ("GET", "/team/activity", "NOT_SUPPORTED_YET"),
+    ("GET", "/team/credit-usage/historical", "NOT_SUPPORTED_YET"),
+    ("GET", "/team/token-usage/historical", "NOT_SUPPORTED_YET"),
+    ("GET", "/team/threat-protection", "NOT_SUPPORTED_YET"),
+    ("PUT", "/team/threat-protection", "NOT_SUPPORTED_YET"),
+    ("GET", "/team/web-bot-auth", "NOT_SUPPORTED_YET"),
+    ("PUT", "/team/web-bot-auth", "NOT_SUPPORTED_YET"),
+    ("DELETE", "/team/web-bot-auth", "NOT_SUPPORTED_YET"),
+    ("POST", "/team/web-bot-auth/verify", "NOT_SUPPORTED_YET"),
+)
+
+_SUPPORTED_FORMATS = frozenset({"markdown", "html", "rawHtml", "links", "images", "screenshot", "attributes"})
+_PARSE_SUPPORTED_FORMATS = frozenset({"markdown"})
+
+
+# ---------------------------------------------------------------------------
+# Strict JSON / primitive validation helpers
+# ---------------------------------------------------------------------------
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_bool(value: Any) -> bool:
+    return type(value) is bool
+
+
+def _check_json_depth(value: Any, depth: int = 0) -> None:
+    if depth > MAX_JSON_DEPTH:
+        raise _V2APIError(400, "JSON 중첩 깊이가 허용 범위를 초과했습니다.", code="BAD_REQUEST")
+    if isinstance(value, dict):
+        for item in value.values():
+            _check_json_depth(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_depth(item, depth + 1)
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        obj[key] = val
+    return obj
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Invalid JSON constant: {token}")
+
+
+def _decode_json_object(raw: bytes, *, context: str = "request") -> dict[str, Any]:
+    if not raw or not raw.strip():
+        raise _V2APIError(400, f"빈 {context} 본문입니다.", code="BAD_REQUEST")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _V2APIError(400, "요청 본문은 올바른 UTF-8이어야 합니다.", code="BAD_REQUEST") from None
+    try:
+        data = json.loads(
+            text,
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
+    except (ValueError, RecursionError) as exc:
+        raise _V2APIError(400, f"올바르지 않은 JSON입니다: {exc}", code="BAD_REQUEST") from None
+    if not isinstance(data, dict):
+        raise _V2APIError(400, "요청 JSON 최상위 값은 객체여야 합니다.", code="BAD_REQUEST")
+    _check_json_depth(data)
+    return data
+
+
+async def _read_json_body(request: Request, *, max_bytes: int) -> dict[str, Any]:
+    content_type = request.headers.get("content-type", "")
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type and media_type != "application/json" and not media_type.endswith("+json"):
+        raise _V2APIError(400, "Content-Type은 application/json이어야 합니다.", code="BAD_REQUEST")
+    declared = request.headers.get("content-length", "").strip()
+    if declared.isascii() and declared.isdecimal():
+        digits = declared.lstrip("0") or "0"
+        if len(digits) > len(str(max_bytes)) or int(digits) > max_bytes:
+            raise _V2APIError(413, "요청 본문이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+    buf = bytearray()
+    async for chunk in request.stream():
+        if len(buf) + len(chunk) > max_bytes:
+            raise _V2APIError(413, "요청 본문이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+        buf.extend(chunk)
+    return _decode_json_object(bytes(buf))
+
+
+def _validate_uuid(value: str) -> str:
+    if not isinstance(value, str) or len(value) > 64:
+        raise _V2APIError(400, "유효한 UUID 작업 ID가 필요합니다.", code="BAD_REQUEST")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        raise _V2APIError(400, "유효한 UUID 작업 ID가 필요합니다.", code="BAD_REQUEST") from None
+    if str(parsed) != value.lower():
+        raise _V2APIError(400, "유효한 UUID 작업 ID가 필요합니다.", code="BAD_REQUEST")
+    return str(parsed)
+
+
+def _validate_hint(name: str, value: Any) -> None:
+    if value is None:
+        return
+    if name in {"origin", "integration"}:
+        if not isinstance(value, str) or len(value) > MAX_HINT_CHARS or any(ord(c) < 32 for c in value):
+            raise _V2APIError(400, f"'{name}' 값은 {MAX_HINT_CHARS}자 이하 문자열이어야 합니다.", code="BAD_REQUEST")
+    elif name == "fastMode":
+        if not _is_bool(value):
+            raise _V2APIError(400, "'fastMode'는 boolean이어야 합니다.", code="BAD_REQUEST")
+    elif name == "auditMetadata":
+        if not isinstance(value, dict):
+            raise _V2APIError(400, "'auditMetadata'는 객체여야 합니다.", code="BAD_REQUEST")
+        extra = set(value.keys()) - {"username"}
+        if extra:
+            raise _V2APIError(400, f"'auditMetadata'에 알 수 없는 필드가 있습니다: {', '.join(sorted(extra))}",
+                              code="BAD_REQUEST")
+        username = value.get("username")
+        if not isinstance(username, str) or not username or len(username) > 1024:
+            raise _V2APIError(400, "'auditMetadata.username'은 1..1024자 문자열이어야 합니다.", code="BAD_REQUEST")
+
+
+def _exact_match(value: Any, allowed: Any) -> bool:
+    if isinstance(allowed, tuple):
+        return any(_exact_match(value, item) for item in allowed)
+    # Distinguish bool from int (True == 1 in Python).
+    if type(value) is not type(allowed):
+        return False
+    return value == allowed
+
+
+def _validate_against_rules(body: Mapping[str, Any], rules: Mapping[str, _OptionRule], *, prefix: str = "") -> None:
+    for key, value in body.items():
+        full_name = f"{prefix}{key}"
+        rule = rules.get(key)
+        if rule is None:
+            raise _V2APIError(400, f"지원하지 않거나 알 수 없는 필드입니다: '{full_name}'.", code="BAD_REQUEST")
+        if rule.status == "supported":
+            continue
+        if rule.status == "hint":
+            _validate_hint(key, value)
+            continue
+        if rule.status == "default_only":
+            if value is None:
+                continue
+            if not _exact_match(value, rule.default):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{full_name}'): {rule.note}", code="BAD_REQUEST")
+            continue
+        # unsupported
+        if value is None or value == [] or value == {}:
+            continue
+        raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{full_name}'): {rule.note}", code="BAD_REQUEST")
+
+
+def _validate_public_url(raw: Any, field_name: str = "url") -> str:
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > MAX_URL_CHARS:
+        raise _V2APIError(400, f"'{field_name}'은 유효한 http(s) URL이어야 합니다.", code="BAD_REQUEST")
+    try:
+        clean = normalize_url(raw)
+    except CrawlerNetworkError as exc:
+        raise _V2APIError(400, f"'{field_name}'이(가) 올바르지 않습니다: {exc}", code="BAD_REQUEST") from None
+    host = (urlsplit(clean).hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise _V2APIError(400, f"'{field_name}'에 내부 주소는 허용되지 않습니다.", code="BAD_REQUEST")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if not _is_public(host):
+            raise _V2APIError(400, f"'{field_name}'에 비공인 IP 주소는 허용되지 않습니다.", code="BAD_REQUEST")
+    return clean
+
+
+def _validate_hostname_list(raw: Any, field_name: str, *, max_items: int) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > max_items:
+        raise _V2APIError(400, f"'{field_name}'은 최대 {max_items}개의 호스트명 배열이어야 합니다.", code="BAD_REQUEST")
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise _V2APIError(400, f"'{field_name}' 항목은 문자열이어야 합니다.", code="BAD_REQUEST")
+        host = item.strip().lower().rstrip(".")
+        if (not host or len(host) > 253 or "://" in host or "/" in host or "@" in host or ":" in host
+                or any(c.isspace() for c in host)):
+            raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
+        if host.startswith(".") or ".." in host:
+            raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
+        try:
+            ascii_host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST") from None
+        if not all(_HOSTNAME_LABEL_RE.fullmatch(label) for label in ascii_host.split(".")):
+            raise _V2APIError(400, f"'{field_name}'에 올바르지 않은 호스트명이 있습니다.", code="BAD_REQUEST")
+        if host not in result:
+            result.append(host)
+    return result
+
+
+def _validate_regex_list(raw: Any, field_name: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or len(raw) > MAX_PATTERNS:
+        raise _V2APIError(400, f"'{field_name}'은 최대 {MAX_PATTERNS}개의 정규식 배열이어야 합니다.", code="BAD_REQUEST")
+    patterns: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item or len(item) > MAX_PATTERN_CHARS:
+            raise _V2APIError(400, f"'{field_name}' 항목은 1..{MAX_PATTERN_CHARS}자 문자열이어야 합니다.", code="BAD_REQUEST")
+        try:
+            re.compile(item)
+        except re.error as exc:
+            raise _V2APIError(400, f"'{field_name}' 정규식이 올바르지 않습니다: {exc}", code="BAD_REQUEST") from None
+        patterns.append(item)
+    return tuple(patterns)
+
+
+def _validate_tag_selectors(raw: Any, field_name: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or len(raw) > MAX_TAG_SELECTORS:
+        raise _V2APIError(400, f"'{field_name}'은 최대 {MAX_TAG_SELECTORS}개의 선택자 배열이어야 합니다.", code="BAD_REQUEST")
+    selectors: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip() or len(item) > MAX_TAG_SELECTOR_CHARS:
+            raise _V2APIError(400, f"'{field_name}' 항목은 1..{MAX_TAG_SELECTOR_CHARS}자 선택자여야 합니다.",
+                              code="BAD_REQUEST")
+        sel = item.strip()
+        try:
+            soupsieve.compile(sel)
+        except soupsieve.SelectorSyntaxError as exc:
+            raise _V2APIError(400, f"'{field_name}' CSS 선택자가 올바르지 않습니다: {exc}", code="BAD_REQUEST") from None
+        selectors.append(sel)
+    return tuple(selectors)
+
+
+def _ms_to_seconds_ceil(ms: int) -> int:
+    if ms <= 0:
+        return 0
+    return max(1, (ms + 999) // 1000)
+
+
+def _absolute_url(request: Request, *, path: str | None = None, query: str = "") -> str:
+    """Build an absolute URL strictly from the request's accepted origin (never X-Forwarded-*)."""
+    url = request.url.replace(query=query, fragment="")
+    if path is not None:
+        url = url.replace(path=path)
+    text = str(url)
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        raise _V2APIError(400, "유효하지 않은 요청 URL입니다.", code="BAD_REQUEST")
+    return text
+
+
+def _iso_utc(ts: float | None) -> str | None:
+    if ts is None or not math.isfinite(ts):
+        return None
+    dt = datetime.fromtimestamp(ts, tz=UTC)
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# ---------------------------------------------------------------------------
+# Parsed option specs
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class _FormatSpec:
+    names: tuple[str, ...]
+    include_links: bool = True
+    include_images: bool = True
+    links_with_text: bool = False
+    screenshot_mode: Literal["viewport", "full"] | None = None
+    attributes: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class _ParserSpec:
+    pdf_pages: bool = False
+    pdf_page_markers: bool = False
+    pdf_max_pages: int | None = None
+    default_image_ocr_warning: bool = False
+
+
+@dataclass(frozen=True)
+class _ParsedScrapeOptions:
+    formats: _FormatSpec
+    parsers: _ParserSpec
+    only_main_content: bool
+    include_tags: tuple[str, ...]
+    exclude_tags: tuple[str, ...]
+    max_age_ms: int
+    max_age_explicit: bool
+    min_age_ms: int | None
+    wait_ms: int
+    wait_for_selector: str | None
+    mobile: bool
+    timeout_seconds: float
+    remove_base64_images: bool
+    read: ReadOptions
+
+
+def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats") -> _FormatSpec:
+    if raw is None:
+        return _FormatSpec(names=("markdown",))
+    if not isinstance(raw, list) or not raw:
+        raise _V2APIError(400, f"'{prefix}'는 비어 있지 않은 배열이어야 합니다.", code="BAD_REQUEST")
+    if len(raw) > 16:
+        raise _V2APIError(400, f"'{prefix}' 항목이 너무 많습니다.", code="BAD_REQUEST")
+
+    names: list[str] = []
+    seen: set[str] = set()
+    include_links = True
+    include_images = True
+    links_with_text = False
+    screenshot_mode: Literal["viewport", "full"] | None = None
+    attributes: list[tuple[str, str]] = []
+
+    for entry in raw:
+        if isinstance(entry, str):
+            fmt_type = entry
+            opts: Mapping[str, Any] = {}
+        elif isinstance(entry, dict):
+            fmt_type = entry.get("type")
+            if not isinstance(fmt_type, str):
+                raise _V2APIError(400, f"'{prefix}' 객체 항목에 문자열 'type'이 필요합니다.", code="BAD_REQUEST")
+            opts = entry
+        else:
+            raise _V2APIError(400, f"'{prefix}' 항목은 문자열 또는 객체여야 합니다.", code="BAD_REQUEST")
+
+        if fmt_type not in allowed:
+            raise _V2APIError(400, f"지원하지 않는 format입니다 ('{prefix}.{fmt_type}').", code="BAD_REQUEST")
+        if fmt_type in seen:
+            raise _V2APIError(400, f"'{prefix}'에 중복 format '{fmt_type}'이(가) 있습니다.", code="BAD_REQUEST")
+        seen.add(fmt_type)
+        names.append(fmt_type)
+
+        if fmt_type == "markdown":
+            extra = set(opts.keys()) - {"type", "includeLinks", "includeImages", "sourcePreference"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.markdown'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            if "includeLinks" in opts:
+                if not _is_bool(opts["includeLinks"]):
+                    raise _V2APIError(400, f"'{prefix}.markdown.includeLinks'는 boolean이어야 합니다.", code="BAD_REQUEST")
+                include_links = opts["includeLinks"]
+            if "includeImages" in opts:
+                if not _is_bool(opts["includeImages"]):
+                    raise _V2APIError(400, f"'{prefix}.markdown.includeImages'는 boolean이어야 합니다.", code="BAD_REQUEST")
+                include_images = opts["includeImages"]
+            if "sourcePreference" in opts and opts["sourcePreference"] is not None:
+                pref = opts["sourcePreference"]
+                if pref != ["html-conversion"]:
+                    raise _V2APIError(
+                        400,
+                        f"지원하지 않는 옵션입니다 ('{prefix}.markdown.sourcePreference'): html-conversion만 지원합니다.",
+                        code="BAD_REQUEST",
+                    )
+        elif fmt_type in {"html", "rawHtml"}:
+            extra = set(opts.keys()) - {"type"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.{fmt_type}'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+        elif fmt_type == "links":
+            extra = set(opts.keys()) - {"type", "includeText"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.links'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            if "includeText" in opts:
+                if not _is_bool(opts["includeText"]):
+                    raise _V2APIError(400, f"'{prefix}.links.includeText'는 boolean이어야 합니다.", code="BAD_REQUEST")
+                links_with_text = opts["includeText"]
+        elif fmt_type == "images":
+            extra = set(opts.keys()) - {"type", "detailed", "enrich", "dedupe"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.images'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            if opts.get("detailed") not in (None, False):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.images.detailed').", code="BAD_REQUEST")
+            if opts.get("enrich") not in (None, []):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.images.enrich').", code="BAD_REQUEST")
+            if opts.get("dedupe") not in (None, "none"):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.images.dedupe').", code="BAD_REQUEST")
+        elif fmt_type == "screenshot":
+            extra = set(opts.keys()) - {"type", "fullPage", "quality", "viewport", "selector",
+                                        "clip", "format", "settleAnimations"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.screenshot'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            full_page = opts.get("fullPage", False)
+            if not _is_bool(full_page):
+                raise _V2APIError(400, f"'{prefix}.screenshot.fullPage'는 boolean이어야 합니다.", code="BAD_REQUEST")
+            for unsupported_key in ("quality", "viewport", "selector", "clip"):
+                if opts.get(unsupported_key) is not None:
+                    raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.screenshot.{unsupported_key}').",
+                                      code="BAD_REQUEST")
+            if opts.get("format") not in (None, "png"):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.screenshot.format'): png만 지원합니다.",
+                                  code="BAD_REQUEST")
+            if opts.get("settleAnimations") not in (None, True):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.screenshot.settleAnimations').",
+                                  code="BAD_REQUEST")
+            screenshot_mode = "full" if full_page else "viewport"
+        elif fmt_type == "attributes":
+            extra = set(opts.keys()) - {"type", "selectors"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.attributes'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            raw_sels = opts.get("selectors")
+            if not isinstance(raw_sels, list) or not raw_sels or len(raw_sels) > MAX_ATTR_SELECTORS:
+                raise _V2APIError(400, f"'{prefix}.attributes.selectors'는 1..{MAX_ATTR_SELECTORS}개 배열이어야 합니다.",
+                                  code="BAD_REQUEST")
+            for item in raw_sels:
+                if not isinstance(item, dict) or set(item.keys()) != {"selector", "attribute"}:
+                    raise _V2APIError(400, f"'{prefix}.attributes.selectors' 항목은 selector와 attribute만 가져야 합니다.",
+                                      code="BAD_REQUEST")
+                sel, attr = item["selector"], item["attribute"]
+                if not isinstance(sel, str) or not sel.strip() or len(sel) > MAX_TAG_SELECTOR_CHARS:
+                    raise _V2APIError(400, f"'{prefix}.attributes.selectors.selector'가 올바르지 않습니다.",
+                                      code="BAD_REQUEST")
+                if not isinstance(attr, str) or not _ATTR_NAME_RE.fullmatch(attr):
+                    raise _V2APIError(400, f"'{prefix}.attributes.selectors.attribute'가 올바르지 않습니다.",
+                                      code="BAD_REQUEST")
+                try:
+                    soupsieve.compile(sel.strip())
+                except soupsieve.SelectorSyntaxError as exc:
+                    raise _V2APIError(400, f"'{prefix}.attributes' CSS 선택자가 올바르지 않습니다: {exc}",
+                                      code="BAD_REQUEST") from None
+                attributes.append((sel.strip(), attr))
+
+    return _FormatSpec(
+        names=tuple(names),
+        include_links=include_links,
+        include_images=include_images,
+        links_with_text=links_with_text,
+        screenshot_mode=screenshot_mode,
+        attributes=tuple(attributes),
+    )
+
+
+def _parse_parsers(raw: Any, *, allow_pdf_extras: bool, prefix: str = "parsers") -> _ParserSpec:
+    if raw is None:
+        return _ParserSpec()
+    if not isinstance(raw, list) or not raw:
+        raise _V2APIError(400, f"'{prefix}'는 비어 있지 않은 배열이어야 합니다.", code="BAD_REQUEST")
+    if len(raw) > 4:
+        raise _V2APIError(400, f"'{prefix}' 항목이 너무 많습니다.", code="BAD_REQUEST")
+
+    # Documented Firecrawl default is ["pdf", "image"]; accept the exact default
+    # while declining explicit image-only OCR requests.
+    saw_pdf = False
+    saw_image = False
+    pdf_pages = False
+    pdf_page_markers = False
+    pdf_max_pages: int | None = None
+    is_exact_default = (
+        len(raw) == 2
+        and all(isinstance(item, str) for item in raw)
+        and set(raw) == {"pdf", "image"}
+    )
+
+    for entry in raw:
+        if isinstance(entry, str):
+            p_type = entry
+            opts: Mapping[str, Any] = {}
+        elif isinstance(entry, dict):
+            p_type = entry.get("type")
+            if not isinstance(p_type, str):
+                raise _V2APIError(400, f"'{prefix}' 객체 항목에 문자열 'type'이 필요합니다.", code="BAD_REQUEST")
+            opts = entry
+        else:
+            raise _V2APIError(400, f"'{prefix}' 항목은 문자열 또는 객체여야 합니다.", code="BAD_REQUEST")
+
+        if p_type == "image":
+            extra = set(opts.keys()) - {"type"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.image'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            saw_image = True
+            if not is_exact_default:
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.image'): 이미지 OCR은 지원하지 않습니다.",
+                                  code="BAD_REQUEST")
+        elif p_type == "pdf":
+            saw_pdf = True
+            extra = set(opts.keys()) - {"type", "mode", "maxPages", "pages", "blocks", "pageMarkers"}
+            if extra:
+                raise _V2APIError(400, f"'{prefix}.pdf'에 알 수 없는 필드: {', '.join(sorted(extra))}",
+                                  code="BAD_REQUEST")
+            mode = opts.get("mode", "auto")
+            if mode not in {"fast", "auto"}:
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.mode'): OCR 모드는 지원하지 않습니다.",
+                                  code="BAD_REQUEST")
+            if opts.get("blocks") not in (None, False):
+                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.blocks').", code="BAD_REQUEST")
+            if "pages" in opts:
+                if not _is_bool(opts["pages"]):
+                    raise _V2APIError(400, f"'{prefix}.pdf.pages'는 boolean이어야 합니다.", code="BAD_REQUEST")
+                if opts["pages"] and not allow_pdf_extras:
+                    raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.pages'): /v2/parse에서만 지원합니다.",
+                                      code="BAD_REQUEST")
+                pdf_pages = opts["pages"]
+            if "pageMarkers" in opts:
+                if not _is_bool(opts["pageMarkers"]):
+                    raise _V2APIError(400, f"'{prefix}.pdf.pageMarkers'는 boolean이어야 합니다.", code="BAD_REQUEST")
+                if opts["pageMarkers"] and not allow_pdf_extras:
+                    raise _V2APIError(
+                        400,
+                        f"지원하지 않는 옵션입니다 ('{prefix}.pdf.pageMarkers'): /v2/parse에서만 지원합니다.",
+                        code="BAD_REQUEST",
+                    )
+                pdf_page_markers = opts["pageMarkers"]
+            if opts.get("maxPages") is not None:
+                mp = opts["maxPages"]
+                if not _is_int(mp) or not 1 <= mp <= 10_000:
+                    raise _V2APIError(400, f"'{prefix}.pdf.maxPages'는 1..10000 정수여야 합니다.", code="BAD_REQUEST")
+                if not allow_pdf_extras:
+                    raise _V2APIError(
+                        400,
+                        f"지원하지 않는 옵션입니다 ('{prefix}.pdf.maxPages'): /v2/parse에서만 지원합니다.",
+                        code="BAD_REQUEST",
+                    )
+                pdf_max_pages = mp
+        else:
+            raise _V2APIError(400, f"지원하지 않는 parser입니다 ('{prefix}.{p_type}').", code="BAD_REQUEST")
+
+    if not saw_pdf and not is_exact_default:
+        raise _V2APIError(400, f"'{prefix}'는 최소 'pdf'를 포함해야 합니다.", code="BAD_REQUEST")
+
+    return _ParserSpec(
+        pdf_pages=pdf_pages,
+        pdf_page_markers=pdf_page_markers,
+        pdf_max_pages=pdf_max_pages,
+        default_image_ocr_warning=saw_image and is_exact_default,
+    )
+
+
+def _parse_scrape_options(
+    body: Mapping[str, Any],
+    *,
+    rules: Mapping[str, _OptionRule],
+    allow_min_age: bool,
+    prefix: str = "",
+) -> _ParsedScrapeOptions:
+    _validate_against_rules(body, rules, prefix=prefix)
+
+    formats = _parse_formats(body.get("formats"), allowed=_SUPPORTED_FORMATS, prefix=f"{prefix}formats")
+    parsers = _parse_parsers(body.get("parsers"), allow_pdf_extras=False, prefix=f"{prefix}parsers")
+
+    only_main = body.get("onlyMainContent", True)
+    if not _is_bool(only_main):
+        raise _V2APIError(400, f"'{prefix}onlyMainContent'는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+    include_tags = _validate_tag_selectors(body.get("includeTags"), f"{prefix}includeTags")
+    exclude_tags = _validate_tag_selectors(body.get("excludeTags"), f"{prefix}excludeTags")
+
+    max_age_explicit = "maxAge" in body and body["maxAge"] is not None
+    raw_max_age = body.get("maxAge", MAX_DEFAULT_AGE_MS)
+    if raw_max_age is None:
+        raw_max_age = MAX_DEFAULT_AGE_MS
+    if not _is_int(raw_max_age) or raw_max_age < 0:
+        raise _V2APIError(400, f"'{prefix}maxAge'는 0 이상 정수(ms)여야 합니다.", code="BAD_REQUEST")
+    max_age_ms = min(raw_max_age, MAX_AGE_CAP_MS)
+
+    min_age_ms: int | None = None
+    if "minAge" in body and body["minAge"] is not None:
+        raw_min_age = body["minAge"]
+        if not _is_int(raw_min_age) or raw_min_age < 0:
+            raise _V2APIError(400, f"'{prefix}minAge'는 0 이상 정수(ms)여야 합니다.", code="BAD_REQUEST")
+        if not allow_min_age:
+            raise _V2APIError(
+                400,
+                f"지원하지 않는 옵션입니다 ('{prefix}minAge'): 캐시 전용 조회는 /v2/scrape 및 /v2/search에서만 지원합니다.",
+                code="BAD_REQUEST",
+            )
+        min_age_ms = raw_min_age
+
+    raw_wait = body.get("waitFor", 0)
+    wait_ms = 0
+    wait_for_selector: str | None = None
+    if raw_wait is None:
+        pass
+    elif _is_int(raw_wait):
+        if not 0 <= raw_wait <= MAX_WAIT_MS:
+            raise _V2APIError(
+                400,
+                f"'{prefix}waitFor' 대기 시간은 0..{MAX_WAIT_MS}ms 범위여야 합니다.",
+                code="BAD_REQUEST",
+            )
+        wait_ms = raw_wait
+    elif isinstance(raw_wait, str):
+        sel = raw_wait.strip()
+        if not sel or len(sel) > MAX_SELECTOR_CHARS:
+            raise _V2APIError(
+                400,
+                f"'{prefix}waitFor' CSS 선택자는 1..{MAX_SELECTOR_CHARS}자여야 합니다.",
+                code="BAD_REQUEST",
+            )
+        wait_for_selector = sel
+    else:
+        raise _V2APIError(400, f"'{prefix}waitFor'는 정수(ms) 또는 CSS 선택자 문자열이어야 합니다.", code="BAD_REQUEST")
+
+    mobile = body.get("mobile", False)
+    if not _is_bool(mobile):
+        raise _V2APIError(400, f"'{prefix}mobile'는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+    raw_frames = body.get("includeFrames")
+    if raw_frames is not None and raw_frames not in (True, "auto"):
+        if raw_frames is False:
+            raise _V2APIError(
+                400,
+                f"지원하지 않는 옵션입니다 ('{prefix}includeFrames'): false는 ReadOptions에서 제어할 수 없습니다.",
+                code="BAD_REQUEST",
+            )
+        raise _V2APIError(400, f"'{prefix}includeFrames'는 'auto' 또는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+    raw_timeout = body.get("timeout", 60_000)
+    if raw_timeout is None:
+        raw_timeout = 60_000
+    if not _is_int(raw_timeout) or not MIN_TIMEOUT_MS <= raw_timeout <= MAX_TIMEOUT_MS:
+        raise _V2APIError(400, f"'{prefix}timeout'은 {MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}ms 정수여야 합니다.",
+                          code="BAD_REQUEST")
+    timeout_seconds = raw_timeout / 1000.0
+
+    remove_b64 = body.get("removeBase64Images", True)
+    if not _is_bool(remove_b64):
+        raise _V2APIError(400, f"'{prefix}removeBase64Images'는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+    block_ads = body.get("blockAds", True)
+    if not _is_bool(block_ads):
+        raise _V2APIError(400, f"'{prefix}blockAds'는 boolean이어야 합니다.", code="BAD_REQUEST")
+    if not block_ads:
+        raise _V2APIError(
+            400,
+            f"지원하지 않는 옵션입니다 ('{prefix}blockAds'): 로컬 정제 파이프라인에서 광고·배너 제거는 끌 수 없습니다.",
+            code="BAD_REQUEST",
+        )
+
+    store_in_cache = body.get("storeInCache", True)
+    if not _is_bool(store_in_cache):
+        raise _V2APIError(400, f"'{prefix}storeInCache'는 boolean이어야 합니다.", code="BAD_REQUEST")
+    if not store_in_cache:
+        raise _V2APIError(
+            400,
+            f"지원하지 않는 옵션입니다 ('{prefix}storeInCache'): ReadOptions가 캐시 저장 비활성화를 아직 지원하지 않습니다.",
+            code="BAD_REQUEST",
+        )
+
+    need_raw_html = (
+        "rawHtml" in formats.names
+        or not only_main
+        or bool(include_tags)
+        or bool(exclude_tags)
+        or bool(formats.attributes)
+        or formats.links_with_text
+    )
+    need_html = "html" in formats.names or bool(include_tags) or bool(exclude_tags) or bool(formats.attributes)
+    read = ReadOptions(
+        mode="dynamic" if (wait_ms > 0 or wait_for_selector or formats.screenshot_mode or mobile) else "auto",
+        max_age_seconds=_ms_to_seconds_ceil(max_age_ms),
+        wait_for_selector=wait_for_selector,
+        wait_ms=wait_ms,
+        mobile=mobile,
+        screenshot=formats.screenshot_mode,
+        raw_html=need_raw_html,
+        html=need_html,
+        timeout_seconds=timeout_seconds,
+    )
+    return _ParsedScrapeOptions(
+        formats=formats,
+        parsers=parsers,
+        only_main_content=only_main,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
+        max_age_ms=max_age_ms,
+        max_age_explicit=max_age_explicit,
+        min_age_ms=min_age_ms,
+        wait_ms=wait_ms,
+        wait_for_selector=wait_for_selector,
+        mobile=mobile,
+        timeout_seconds=timeout_seconds,
+        remove_base64_images=remove_b64,
+        read=read,
+    )
+
+
+# ---------------------------------------------------------------------------
+# HTML filtering & Firecrawl document formatting
+# ---------------------------------------------------------------------------
+
+def _apply_html_filters(
+    source_html: str,
+    *,
+    include_tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
+) -> tuple[str, str]:
+    """Filter HTML via CSS selectors before extraction. Returns (filtered_doc_html, fragment_html)."""
+    soup = BeautifulSoup(source_html, "lxml")
+
+    if include_tags:
+        matched: list[Tag] = []
+        matched_ids: set[int] = set()
+        for sel in include_tags:
+            for el in soup.select(sel):
+                if isinstance(el, Tag) and id(el) not in matched_ids:
+                    matched_ids.add(id(el))
+                    matched.append(el)
+        # Keep document order and drop elements whose ancestor is already included.
+        selected_set = set(matched_ids)
+        top_level: list[Tag] = []
+        for el in soup.find_all(True):
+            if id(el) not in selected_set:
+                continue
+            if any(id(parent) in selected_set for parent in el.parents):
+                continue
+            top_level.append(el)
+        container = BeautifulSoup("<html><body></body></html>", "lxml")
+        body = container.body
+        assert body is not None
+        for el in top_level:
+            if el.name == "body":
+                for child in list(el.contents):
+                    body.append(child.extract())
+            else:
+                body.append(el.extract())
+        soup = container
+
+    if exclude_tags:
+        for sel in exclude_tags:
+            for el in list(soup.select(sel)):
+                if isinstance(el, Tag):
+                    el.decompose()
+
+    doc_html = str(soup)
+    body = soup.body
+    fragment = body.decode_contents() if body is not None else doc_html
+    return doc_html, fragment
+
+
+def _html_fragment_to_markdown(fragment: str) -> str:
+    soup = BeautifulSoup(fragment, "lxml")
+    for tag in list(soup.find_all(["script", "style", "noscript", "template"])):
+        tag.decompose()
+    body = soup.body
+    cleaned = body.decode_contents() if body is not None else str(soup)
+    return markdownify.markdownify(cleaned, heading_style="ATX").strip()
+
+
+def _extract_attributes(source_html: str, selectors: tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(source_html, "lxml")
+    out: list[dict[str, Any]] = []
+    for selector, attribute in selectors:
+        values: list[str] = []
+        for el in soup.select(selector):
+            if not isinstance(el, Tag):
+                continue
+            raw_val = el.get(attribute)
+            if raw_val is None:
+                continue
+            if isinstance(raw_val, list):
+                values.append(" ".join(str(part) for part in raw_val))
+            else:
+                values.append(str(raw_val))
+        out.append({"selector": selector, "attribute": attribute, "values": values})
+    return out
+
+
+def _extract_links_with_text(source_html: str, base_url: str) -> list[dict[str, str]]:
+    soup = BeautifulSoup(source_html, "lxml")
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for anchor in soup.find_all("a", href=True):
+        href = str(anchor.get("href", "")).strip()
+        if not href:
+            continue
+        resolved = urljoin(base_url, href)
+        parts = urlsplit(resolved)
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        label = " ".join(unescape(anchor.get_text(" ")).split())
+        items.append({"url": resolved, "text": label})
+        if len(items) >= 2000:
+            break
+    return items
+
+
+def _postprocess_markdown(
+    text: str,
+    *,
+    remove_base64_images: bool,
+    include_links: bool,
+    include_images: bool,
+) -> str:
+    if not text:
+        return text
+    if not include_images:
+        text = _MD_IMG_RE.sub("", text)
+    elif remove_base64_images:
+        text = _BASE64_IMG_RE.sub(lambda m: f"![{m.group(1)}](<base64 image removed>)", text)
+    if not include_links:
+        text = _MD_LINK_RE.sub(lambda m: m.group(1), text)
+    return text
+
+
+def _build_metadata(page: PageRead) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    if isinstance(page.metadata, Mapping):
+        for key, value in page.metadata.items():
+            if isinstance(key, str) and value is not None:
+                meta[key] = value
+    meta["title"] = page.title or meta.get("title", "")
+    meta["sourceURL"] = page.url
+    meta["url"] = page.final_url
+    meta["statusCode"] = page.status_code
+    meta["contentType"] = page.content_type
+    if page.canonical_url:
+        meta["canonicalUrl"] = page.canonical_url
+    if page.validators.etag:
+        meta["etag"] = page.validators.etag
+    return meta
+
+
+def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions, *, extra_warnings: Sequence[str] = ()) -> dict[str, Any]:
+    spec = opts.formats
+    warnings = list(page.warnings) + list(extra_warnings)
+    if opts.parsers.default_image_ocr_warning and page.content_type.lower().startswith("image/"):
+        warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
+
+    source_html = page.raw_html if page.raw_html is not None else page.html
+    needs_html_transform = (not opts.only_main_content) or bool(opts.include_tags) or bool(opts.exclude_tags)
+    filtered_doc_html: str | None = None
+    filtered_md: str | None = None
+
+    if needs_html_transform:
+        if source_html is None:
+            warnings.append("원본 HTML을 얻지 못해 includeTags/excludeTags/onlyMainContent 옵션을 적용하지 못했습니다.")
+        elif len(source_html.encode("utf-8", errors="ignore")) > MAX_RESULT_BYTES:
+            warnings.append("HTML이 8 MiB를 초과하여 선택자 필터링을 생략했습니다.")
+        else:
+            filtered_doc_html, fragment = _apply_html_filters(
+                source_html,
+                include_tags=opts.include_tags,
+                exclude_tags=opts.exclude_tags,
+            )
+            if opts.only_main_content and not opts.include_tags:
+                try:
+                    extracted = extract_html_page(
+                        filtered_doc_html.encode("utf-8"),
+                        page.final_url,
+                        content_type="text/html; charset=utf-8",
+                    )
+                    filtered_md = extracted.get("markdown", "")
+                except ExtractionError:
+                    filtered_md = _html_fragment_to_markdown(fragment)
+                    warnings.append("본문 추출기가 결과를 만들지 못해 필터링된 HTML을 직접 Markdown으로 변환했습니다.")
+            else:
+                filtered_md = _html_fragment_to_markdown(fragment)
+
+    data: dict[str, Any] = {}
+    if "markdown" in spec.names:
+        md = filtered_md if filtered_md is not None else page.markdown
+        data["markdown"] = _postprocess_markdown(
+            md,
+            remove_base64_images=opts.remove_base64_images,
+            include_links=spec.include_links,
+            include_images=spec.include_images,
+        )
+    if "html" in spec.names:
+        if filtered_doc_html is not None:
+            data["html"] = filtered_doc_html
+        elif page.html is not None:
+            data["html"] = page.html
+        elif page.raw_html is not None:
+            data["html"] = page.raw_html
+        else:
+            data["html"] = ""
+    if "rawHtml" in spec.names:
+        data["rawHtml"] = page.raw_html if page.raw_html is not None else (page.html or "")
+    if "links" in spec.names:
+        data["links"] = list(page.links)
+        if spec.links_with_text:
+            if source_html is not None and len(source_html.encode("utf-8", errors="ignore")) <= MAX_RESULT_BYTES:
+                data["linksWithText"] = _extract_links_with_text(source_html, page.final_url)
+            else:
+                data["linksWithText"] = []
+                warnings.append("원본 HTML이 없어 linksWithText를 비워 두었습니다.")
+    if "images" in spec.names:
+        data["images"] = list(page.images)
+    if "screenshot" in spec.names:
+        if page.screenshot_png is not None:
+            data["screenshot"] = "data:image/png;base64," + base64.b64encode(page.screenshot_png).decode("ascii")
+        else:
+            data["screenshot"] = None
+            warnings.append("스크린샷을 캡처하지 못했습니다(브라우저 비활성 또는 캡처 미제공).")
+    if "attributes" in spec.names:
+        if source_html is not None and len(source_html.encode("utf-8", errors="ignore")) <= MAX_RESULT_BYTES:
+            data["attributes"] = _extract_attributes(source_html, spec.attributes)
+        else:
+            data["attributes"] = [{"selector": sel, "attribute": attr, "values": []} for sel, attr in spec.attributes]
+            warnings.append("원본 HTML이 없어 attributes를 추출하지 못했습니다.")
+
+    data["metadata"] = _build_metadata(page)
+    if warnings:
+        data["warning"] = "; ".join(dict.fromkeys(w for w in warnings if w))
+    return data
+
+
+def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Normalize a JobStore document into Firecrawl ScrapeData shape."""
+    # Already Firecrawl-shaped (e.g., saved directly by CrawlEngine or tests).
+    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
+    if "final_url" not in doc and ("sourceURL" in meta or "statusCode" in meta):
+        result = dict(doc)
+        if raw_opts and raw_opts.get("removeBase64Images", True) and isinstance(result.get("markdown"), str):
+            result["markdown"] = _postprocess_markdown(
+                result["markdown"],
+                remove_base64_images=True,
+                include_links=True,
+                include_images=True,
+            )
+        return result
+
+    requested = raw_opts.get("formats") if isinstance(raw_opts, Mapping) else None
+    names = ["markdown"]
+    if isinstance(requested, list) and requested:
+        names = [item if isinstance(item, str) else item.get("type") for item in requested if item]
+    out: dict[str, Any] = {}
+    if "markdown" in names:
+        out["markdown"] = str(doc.get("markdown", ""))
+    if "html" in names and doc.get("html") is not None:
+        out["html"] = str(doc["html"])
+    if "rawHtml" in names and doc.get("raw_html") is not None:
+        out["rawHtml"] = str(doc["raw_html"])
+    if "links" in names:
+        out["links"] = list(doc.get("links") or ())
+    if "images" in names:
+        out["images"] = list(doc.get("images") or ())
+    out_meta = dict(meta)
+    out_meta.setdefault("title", doc.get("title", ""))
+    if "url" in doc:
+        out_meta.setdefault("sourceURL", doc["url"])
+    if "final_url" in doc:
+        out_meta.setdefault("url", doc["final_url"])
+    if "status_code" in doc:
+        out_meta.setdefault("statusCode", doc["status_code"])
+    if "content_type" in doc:
+        out_meta.setdefault("contentType", doc["content_type"])
+    out["metadata"] = out_meta
+    warnings = doc.get("warnings")
+    if isinstance(warnings, (list, tuple)) and warnings:
+        out["warning"] = "; ".join(str(w) for w in warnings if w)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Cache-only archive lookup for minAge
+# ---------------------------------------------------------------------------
+
+def _lookup_archive_cache(service: Any, url: str, *, min_age_ms: int, max_age_ms: int,
+                          max_age_explicit: bool) -> dict[str, Any] | None:
+    archive = getattr(service, "archive", None)
+    if archive is None:
+        return None
+    # Firecrawl documents minAge=1 as "accept any cached data regardless of age".
+    if min_age_ms <= 1:
+        ttl = float(_ms_to_seconds_ceil(max_age_ms)) if max_age_explicit else 10.0**12
+        getter = getattr(archive, "get", None)
+        if getter is None:
+            return None
+        return getter(url, ttl)
+
+    # For minAge > 1: Firecrawl specifies the cached entry must be at least minAge ms old.
+    # Use _connect() when available to inspect fetched_at without triggering a network call.
+    ttl = float(_ms_to_seconds_ceil(max_age_ms)) if max_age_explicit else 10.0**12
+    getter = getattr(archive, "get", None)
+    if getter is None:
+        return None
+    cached = getter(url, ttl)
+    if cached is None:
+        return None
+    fetched_raw = cached.get("fetched_at")
+    fetched_ts: float | None = None
+    if isinstance(fetched_raw, (int, float)) and not isinstance(fetched_raw, bool) and math.isfinite(fetched_raw):
+        fetched_ts = float(fetched_raw)
+    elif isinstance(fetched_raw, str):
+        try:
+            fetched_ts = datetime.fromisoformat(fetched_raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            fetched_ts = None
+    if fetched_ts is not None and (time.time() - fetched_ts) * 1000.0 < min_age_ms:
+        return None
+    return cached
+
+
+def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any]) -> PageRead:
+    markdown = str(cached.get("markdown", ""))
+    meta = cached.get("metadata") if isinstance(cached.get("metadata"), Mapping) else {}
+    return PageRead(
+        url=url,
+        final_url=str(cached.get("final_url") or cached.get("url") or url),
+        status_code=int(cached.get("status_code") or cached.get("http_status_code") or 200),
+        title=str(cached.get("title") or ""),
+        markdown=markdown,
+        links=tuple(cached.get("links") or ()),
+        images=tuple(cached.get("images") or ()),
+        metadata=meta,
+        content_type=str(cached.get("content_type") or "text/html"),
+        html=cached.get("html"),
+        raw_html=cached.get("raw_html"),
+        warnings=tuple(cached.get("warnings") or ()),
+        content_sha256=hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Streaming bounded multipart reader for POST /v2/parse
+# ---------------------------------------------------------------------------
+
+def _parse_html_upload(content: bytes, filename: str) -> dict[str, Any]:
+    reject_unsupported_binary(content, "text/html", filename)
+    page = extract_html_page(content, _UPLOAD_BASE)
+    page["markdown"] = page["markdown"].replace(_UPLOAD_BASE, "/")
+    if page.get("title") == _UPLOAD_BASE:
+        page["title"] = None
+    return page
+
+
+def _sanitize_upload_filename(raw_name: bytes | None) -> str:
+    """Return a safe display basename hint; never used as a filesystem path."""
+    if not raw_name:
+        return "document"
+    try:
+        decoded = raw_name.decode("utf-8", errors="replace")
+    except Exception:
+        return "document"
+    # Strip directory components from both POSIX and Windows spellings.
+    cleaned = decoded.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(ch for ch in cleaned if ord(ch) >= 32 and ord(ch) != 127).strip()
+    if not cleaned or cleaned in {".", ".."}:
+        return "document"
+    return cleaned[:255]
+
+
+async def _parse_multipart_upload(
+    request: Request,
+    *,
+    max_total_bytes: int,
+    max_file_bytes: int,
+) -> tuple[tempfile.TemporaryFile[bytes], str, str, dict[str, Any]]:
+    """Stream multipart/form-data to a bounded temp file. Caller closes the file."""
+    content_type = request.headers.get("content-type", "")
+    media_type, ct_params = parse_options_header(content_type)
+    if media_type.lower() != b"multipart/form-data":
+        raise _V2APIError(400, "Content-Type은 multipart/form-data여야 합니다.", code="BAD_REQUEST")
+    boundary = ct_params.get(b"boundary", b"")
+    if not boundary or len(boundary) > 200:
+        raise _V2APIError(400, "multipart boundary가 없거나 올바르지 않습니다.", code="BAD_REQUEST")
+
+    declared = request.headers.get("content-length", "").strip()
+    if declared.isascii() and declared.isdecimal():
+        digits = declared.lstrip("0") or "0"
+        if len(digits) > len(str(max_total_bytes)) or int(digits) > max_total_bytes:
+            raise _V2APIError(413, "업로드 요청이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+
+    temp_file: tempfile.TemporaryFile[bytes] | None = tempfile.TemporaryFile()
+    file_seen = False
+    file_bytes = 0
+    file_name = "document"
+    file_content_type = "application/octet-stream"
+    options_seen = False
+    options_buf = bytearray()
+    parts_count = 0
+
+    current_name = ""
+    current_filename: bytes | None = None
+    current_content_type = ""
+    header_field = bytearray()
+    header_value = bytearray()
+    part_headers: dict[bytes, bytes] = {}
+    finished = False
+    error_to_raise: _V2APIError | None = None
+
+    def flush_header() -> None:
+        nonlocal header_field, header_value
+        if header_field:
+            key = bytes(header_field).strip().lower()
+            part_headers[key] = bytes(header_value).strip()
+            header_field = bytearray()
+            header_value = bytearray()
+
+    def on_part_begin() -> None:
+        nonlocal parts_count, current_name, current_filename, current_content_type, part_headers, error_to_raise
+        parts_count += 1
+        if parts_count > MAX_PARSE_PARTS:
+            error_to_raise = _V2APIError(400, "multipart 파트가 너무 많습니다.", code="BAD_REQUEST")
+        current_name = ""
+        current_filename = None
+        current_content_type = ""
+        part_headers = {}
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        header_field.extend(data[start:end])
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        header_value.extend(data[start:end])
+
+    def on_header_end() -> None:
+        flush_header()
+
+    def on_headers_finished() -> None:
+        nonlocal current_name, current_filename, current_content_type
+        nonlocal file_seen, options_seen, file_name, file_content_type, error_to_raise
+        flush_header()
+        disp_raw = part_headers.get(b"content-disposition", b"")
+        disp_type, disp_params = parse_options_header(disp_raw)
+        if disp_type.lower() != b"form-data":
+            error_to_raise = _V2APIError(400, "유효하지 않은 Content-Disposition 헤더입니다.", code="BAD_REQUEST")
+            return
+        raw_field = disp_params.get(b"name", b"")
+        try:
+            current_name = raw_field.decode("utf-8")
+        except UnicodeDecodeError:
+            error_to_raise = _V2APIError(400, "올바르지 않은 multipart 필드명입니다.", code="BAD_REQUEST")
+            return
+        if current_name == "file":
+            if file_seen:
+                error_to_raise = _V2APIError(400, "'file' 파트는 하나만 허용됩니다.", code="BAD_REQUEST")
+                return
+            file_seen = True
+            current_filename = disp_params.get(b"filename")
+            file_name = _sanitize_upload_filename(current_filename)
+            raw_ct = part_headers.get(b"content-type", b"application/octet-stream")
+            file_content_type = raw_ct.decode("latin-1").split(";", 1)[0].strip().lower()
+            current_content_type = file_content_type
+        elif current_name == "options":
+            if options_seen:
+                error_to_raise = _V2APIError(400, "'options' 파트는 하나만 허용됩니다.", code="BAD_REQUEST")
+                return
+            options_seen = True
+        else:
+            error_to_raise = _V2APIError(400, f"알 수 없는 multipart 필드입니다: '{current_name}'.", code="BAD_REQUEST")
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        nonlocal file_bytes, error_to_raise
+        if error_to_raise is not None or temp_file is None:
+            return
+        chunk = data[start:end]
+        if current_name == "file":
+            file_bytes += len(chunk)
+            if file_bytes > max_file_bytes:
+                error_to_raise = _V2APIError(413, "업로드 파일이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+                return
+            temp_file.write(chunk)
+        elif current_name == "options":
+            if len(options_buf) + len(chunk) > MAX_PARSE_OPTIONS_BYTES:
+                error_to_raise = _V2APIError(413, "'options' 필드가 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+                return
+            options_buf.extend(chunk)
+
+    def on_end() -> None:
+        nonlocal finished
+        finished = True
+
+    callbacks = {
+        "on_part_begin": on_part_begin,
+        "on_header_field": on_header_field,
+        "on_header_value": on_header_value,
+        "on_header_end": on_header_end,
+        "on_headers_finished": on_headers_finished,
+        "on_part_data": on_part_data,
+        "on_end": on_end,
+    }
+    parser = MultipartParser(boundary, callbacks=callbacks, max_size=max_total_bytes)
+    total_read = 0
+    try:
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_total_bytes:
+                raise _V2APIError(413, "업로드 요청이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+            try:
+                parser.write(chunk)
+            except MultipartParseError:
+                raise _V2APIError(400, "올바르지 않은 multipart/form-data 요청입니다.", code="BAD_REQUEST") from None
+            if error_to_raise is not None:
+                raise error_to_raise
+        try:
+            parser.finalize()
+        except MultipartParseError:
+            raise _V2APIError(400, "올바르지 않은 multipart/form-data 요청입니다.", code="BAD_REQUEST") from None
+        if error_to_raise is not None:
+            raise error_to_raise
+        if not finished:
+            raise _V2APIError(400, "multipart/form-data 본문이 불완전합니다.", code="BAD_REQUEST")
+        if not file_seen or file_bytes == 0:
+            raise _V2APIError(400, "비어 있지 않은 'file' 파트가 필요합니다.", code="BAD_REQUEST")
+
+        parsed_options: dict[str, Any] = {}
+        if options_seen and bytes(options_buf).strip():
+            parsed_options = _decode_json_object(bytes(options_buf), context="options")
+        temp_file.seek(0)
+        result = temp_file
+        temp_file = None
+        return result, file_name, file_content_type, parsed_options
+    finally:
+        if temp_file is not None:
+            temp_file.close()
+
+
+# ---------------------------------------------------------------------------
+# Background webhook observer (bridges CrawlManager polling -> WebhookDispatcher)
+# ---------------------------------------------------------------------------
+
+class _WebhookHub:
+    """Bounded set of polling tasks translating CrawlManager progress into webhooks."""
+
+    def __init__(self, dispatcher: WebhookDispatcher, *, poll_interval: float = 0.25):
+        self.dispatcher = dispatcher
+        self.poll_interval = poll_interval
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def watch(self, manager: CrawlManager, job: JobRecord, config: WebhookConfig) -> bool:
+        if len(self._tasks) >= MAX_WEBHOOK_OBSERVERS:
+            return False
+        self.dispatcher.enqueue(
+            kind=job.kind,
+            event="started",
+            job_id=job.id,
+            config=config,
+            success=True,
+        )
+        task = asyncio.create_task(self._observe(manager, job.id, job.kind, config),
+                                   name=f"webhook-watch-{job.id[:8]}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def _observe(self, manager: CrawlManager, job_id: str, kind: JobKind, config: WebhookConfig) -> None:
+        cursor = 0
+        seen_docs: set[bytes] = set()
+        seen_errors: set[tuple[str, str, float]] = set()
+        raw_scrape_opts: Mapping[str, Any] | None = None
+        try:
+            while True:
+                record = await manager.status(job_id)
+                if record is None:
+                    self.dispatcher.enqueue(
+                        kind=kind, event="failed", job_id=job_id, config=config,
+                        success=False, error="Job record disappeared.",
+                    )
+                    return
+                if raw_scrape_opts is None:
+                    extra = record.request.get("extra") if isinstance(record.request, Mapping) else None
+                    if isinstance(extra, Mapping) and isinstance(extra.get("scrapeOptions"), Mapping):
+                        raw_scrape_opts = extra["scrapeOptions"]
+
+                while True:
+                    page = await manager.results(job_id, after=cursor, limit=50)
+                    for doc in page.documents:
+                        formatted = _format_stored_document(doc, raw_scrape_opts)
+                        digest = hashlib.blake2b(
+                            json.dumps(formatted, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                            digest_size=16,
+                        ).digest()
+                        if digest in seen_docs:
+                            continue
+                        if len(seen_docs) < MAX_JOB_PAGES:
+                            seen_docs.add(digest)
+                        self.dispatcher.enqueue(
+                            kind=kind, event="page", job_id=job_id, config=config,
+                            success=True, data=(formatted,),
+                        )
+                    if page.next_after is None or page.next_after == cursor:
+                        break
+                    cursor = page.next_after
+
+                for err in await manager.errors(job_id):
+                    sig = (err.url, err.code, err.at)
+                    if sig in seen_errors:
+                        continue
+                    seen_errors.add(sig)
+                    self.dispatcher.enqueue(
+                        kind=kind, event="page", job_id=job_id, config=config,
+                        success=False,
+                        data=({"metadata": {"sourceURL": err.url, "error": err.message}},),
+                        error=err.message,
+                    )
+
+                if record.status not in ACTIVE:
+                    if record.status == "completed":
+                        self.dispatcher.enqueue(
+                            kind=kind, event="completed", job_id=job_id, config=config, success=True,
+                        )
+                    else:
+                        msg = record.error or ("Job cancelled." if record.status == "cancelled" else "Job failed.")
+                        self.dispatcher.enqueue(
+                            kind=kind, event="failed", job_id=job_id, config=config,
+                            success=False, error=msg,
+                        )
+                    return
+
+                await asyncio.sleep(self.poll_interval)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.dispatcher.enqueue(
+                kind=kind, event="failed", job_id=job_id, config=config,
+                success=False, error="Webhook observer encountered an internal error.",
+            )
+
+    async def aclose(self) -> None:
+        tasks = list(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# Router factory
+# ---------------------------------------------------------------------------
+
+def _parse_skip(request: Request) -> int:
+    values = request.query_params.getlist("skip")
+    if not values:
+        return 0
+    if len(values) > 1:
+        raise _V2APIError(400, "'skip' 쿼리 파라미터가 중복되었습니다.", code="BAD_REQUEST")
+    raw = values[0]
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 8:
+        raise _V2APIError(400, "'skip'은 0 이상 정수여야 합니다.", code="BAD_REQUEST")
+    value = int(raw)
+    if value > MAX_SKIP:
+        raise _V2APIError(400, f"'skip'은 {MAX_SKIP} 이하여야 합니다.", code="BAD_REQUEST")
+    return value
+
+
+def _map_status(status: str) -> str:
+    # Expose paused jobs as "scraping" so standard SDK polling keeps waiting.
+    if status == "paused":
+        return "scraping"
+    return status
+
+
+def _job_status_payload(
+    request: Request,
+    job: JobRecord,
+    *,
+    docs: list[dict[str, Any]],
+    next_cursor: int | None,
+) -> dict[str, Any]:
+    now = time.time()
+    terminal = job.status not in ACTIVE
+    completed_at = job.updated_at if terminal else None
+    duration = max(0.0, (completed_at if completed_at is not None else now) - job.created_at)
+    payload: dict[str, Any] = {
+        "success": True,
+        "id": job.id,
+        "status": _map_status(job.status),
+        "total": job.counts.total,
+        "completed": job.counts.completed,
+        "creditsUsed": 0,
+        "createdAt": _iso_utc(job.created_at),
+        "expiresAt": _iso_utc(job.expires_at),
+        "duration": round(duration, 3),
+        "data": docs,
+    }
+    if terminal and completed_at is not None:
+        payload["completedAt"] = _iso_utc(completed_at)
+    if next_cursor is not None:
+        payload["next"] = _absolute_url(request, query=f"skip={next_cursor}")
+    if job.status == "paused":
+        payload["warning"] = "작업이 일시 중지되어 재개를 기다리고 있습니다."
+    elif job.error:
+        payload["warning"] = job.error
+    return payload
+
+
+async def _collect_result_page(
+    manager: CrawlManager,
+    job: JobRecord,
+    *,
+    skip: int,
+) -> tuple[list[dict[str, Any]], int | None]:
+    extra = job.request.get("extra") if isinstance(job.request, Mapping) else None
+    raw_scrape_opts = extra.get("scrapeOptions") if isinstance(extra, Mapping) else None
+    result_page = await manager.results(job.id, after=skip, limit=100)
+    raw_docs = result_page.documents
+    if not raw_docs:
+        return [], result_page.next_after
+
+    docs: list[dict[str, Any]] = []
+    byte_total = 0
+    for idx, doc in enumerate(raw_docs):
+        formatted = _format_stored_document(doc, raw_scrape_opts if isinstance(raw_scrape_opts, Mapping) else None)
+        encoded_len = len(json.dumps(formatted, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        # Always include at least one document so a single large page still advances.
+        if docs and byte_total + encoded_len + 1 > MAX_PAGE_RESPONSE_BYTES:
+            # Handle both contiguous offsets and gap-bearing SQLite seq cursors.
+            if result_page.next_after == skip + len(raw_docs):
+                return docs, skip + idx
+            exact = await manager.results(job.id, after=skip, limit=idx)
+            return docs, exact.next_after
+        docs.append(formatted)
+        byte_total += encoded_len + 1
+
+    return docs, result_page.next_after
+
+
+def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -> tuple[
+    tuple[str, ...], list[str], _ParsedScrapeOptions, dict[str, Any], dict[str, Any] | None
+]:
+    if is_batch:
+        _validate_against_rules(body, BATCH_OPTION_RULES)
+        ignore_invalid = body.get("ignoreInvalidURLs", False)
+        if not _is_bool(ignore_invalid):
+            raise _V2APIError(400, "'ignoreInvalidURLs'는 boolean이어야 합니다.", code="BAD_REQUEST")
+        raw_urls = body.get("urls")
+        if not isinstance(raw_urls, list) or not raw_urls:
+            raise _V2APIError(400, "'urls'는 비어 있지 않은 URL 배열이어야 합니다.", code="BAD_REQUEST")
+        if len(raw_urls) > MAX_BATCH_URLS:
+            raise _V2APIError(400, f"'urls'는 최대 {MAX_BATCH_URLS}개까지 허용됩니다.", code="BAD_REQUEST")
+        valid_urls: list[str] = []
+        invalid_urls: list[str] = []
+        for idx, item in enumerate(raw_urls):
+            try:
+                valid_urls.append(_validate_public_url(item, field_name=f"urls[{idx}]"))
+            except _V2APIError:
+                if not ignore_invalid:
+                    raise
+                invalid_urls.append(str(item)[:512])
+        if not valid_urls:
+            raise _V2APIError(400, "'urls'에 유효한 공개 URL이 없습니다.", code="BAD_REQUEST")
+        scrape_source = {k: v for k, v in body.items() if k in SCRAPE_OPTION_RULES}
+        scrape_opts = _parse_scrape_options(scrape_source, rules=SCRAPE_OPTION_RULES, allow_min_age=False)
+        raw_webhook = body.get("webhook")
+        return tuple(valid_urls), invalid_urls, scrape_opts, scrape_source, raw_webhook
+
+    _validate_against_rules(body, CRAWL_OPTION_RULES)
+    start_url = _validate_public_url(body.get("url"), field_name="url")
+    raw_so = body.get("scrapeOptions")
+    if raw_so is None:
+        scrape_source = {}
+    elif isinstance(raw_so, dict):
+        scrape_source = raw_so
+    else:
+        raise _V2APIError(400, "'scrapeOptions'는 객체여야 합니다.", code="BAD_REQUEST")
+    scrape_opts = _parse_scrape_options(
+        scrape_source,
+        rules=SCRAPE_OPTION_RULES,
+        allow_min_age=False,
+        prefix="scrapeOptions.",
+    )
+    raw_webhook = body.get("webhook")
+    return (start_url,), [], scrape_opts, scrape_source, raw_webhook
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def build_v2_router(
+    *,
+    service: Any,
+    manager: CrawlManager,
+    reader: PageReader,
+    settings: Settings,
+    webhook_dispatcher: WebhookDispatcher | None = None,
+) -> APIRouter:
+    """Build the Firecrawl v2 compatible FastAPI router with prefix ``/v2``."""
+    router = APIRouter(prefix="/v2", route_class=_V2Route)
+    secret = str(getattr(settings, "webhook_secret", "") or "")
+    fetcher_resolver = getattr(getattr(service, "fetcher", None), "_resolver", None)
+    dispatcher = webhook_dispatcher or WebhookDispatcher(secret=secret, resolver=fetcher_resolver)
+    hub = _WebhookHub(dispatcher)
+
+    # Expose cleanup handle for host application shutdown without changing CrawlManager.
+    router.webhook_dispatcher = dispatcher  # type: ignore[attr-defined]
+    router.webhook_hub = hub  # type: ignore[attr-defined]
+
+    async def prepare_webhook(raw_webhook: Any) -> WebhookConfig | None:
+        if raw_webhook is None:
+            return None
+        try:
+            config = validate_webhook_config(raw_webhook)
+        except ValueError as exc:
+            raise _V2APIError(400, f"잘못된 webhook 설정입니다: {exc}", code="BAD_REQUEST") from None
+        try:
+            await validate_webhook_destination(config.url, resolver=dispatcher._resolver)
+        except CrawlerNetworkError as exc:
+            raise _V2APIError(400, f"webhook 대상 주소가 차단되었습니다: {exc}", code="BAD_REQUEST") from None
+        return config
+
+    async def scrape_one(url: str, opts: _ParsedScrapeOptions) -> dict[str, Any]:
+        if opts.min_age_ms is not None:
+            cached = await asyncio.to_thread(
+                _lookup_archive_cache,
+                service,
+                url,
+                min_age_ms=opts.min_age_ms,
+                max_age_ms=opts.max_age_ms,
+                max_age_explicit=opts.max_age_explicit,
+            )
+            if cached is None:
+                raise _V2APIError(404, "조건에 맞는 캐시 데이터가 없습니다.", code="SCRAPE_NO_CACHED_DATA")
+            return _format_page_read(_archive_dict_to_page_read(url, cached), opts)
+
+        async with asyncio.timeout(opts.timeout_seconds):
+            page = await reader.read(url, opts.read)
+        return _format_page_read(page, opts)
+
+    # ------------------------------------------------------------------
+    # POST /v2/scrape
+    # ------------------------------------------------------------------
+    @router.post("/scrape")
+    async def scrape(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/scrape", settings=settings))
+        opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, allow_min_age=True)
+        url = _validate_public_url(body.get("url"), field_name="url")
+        data = await scrape_one(url, opts)
+        return JSONResponse({"success": True, "data": data})
+
+    # ------------------------------------------------------------------
+    # Crawl routes (static paths MUST precede /crawl/{id})
+    # ------------------------------------------------------------------
+    @router.post("/crawl")
+    async def start_crawl(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/crawl", settings=settings))
+        urls, _, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=False)
+
+        include_paths = _validate_regex_list(body.get("includePaths"), "includePaths") if body.get("includePaths") is not None else ()
+        exclude_paths = _validate_regex_list(body.get("excludePaths"), "excludePaths") if body.get("excludePaths") is not None else ()
+
+        max_depth = body.get("maxDiscoveryDepth")
+        if max_depth is not None and (not _is_int(max_depth) or not 0 <= max_depth <= MAX_DISCOVERY_DEPTH):
+            raise _V2APIError(400, f"'maxDiscoveryDepth'는 0..{MAX_DISCOVERY_DEPTH} 정수여야 합니다.", code="BAD_REQUEST")
+
+        sitemap = body.get("sitemap", "include")
+        if sitemap not in {"skip", "include", "only"}:
+            raise _V2APIError(400, "'sitemap'은 skip, include, only 중 하나여야 합니다.", code="BAD_REQUEST")
+
+        ignore_query = body.get("ignoreQueryParameters", False)
+        deduplicate = body.get("deduplicateSimilarURLs", True)
+        regex_full = body.get("regexOnFullURL", False)
+        entire_domain = body.get("crawlEntireDomain", False)
+        allow_external = body.get("allowExternalLinks", False)
+        allow_subdomains = body.get("allowSubdomains", False)
+        for name, val in (
+            ("ignoreQueryParameters", ignore_query),
+            ("deduplicateSimilarURLs", deduplicate),
+            ("regexOnFullURL", regex_full),
+            ("crawlEntireDomain", entire_domain),
+            ("allowExternalLinks", allow_external),
+            ("allowSubdomains", allow_subdomains),
+        ):
+            if not _is_bool(val):
+                raise _V2APIError(400, f"'{name}'는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+        limit = body.get("limit", 10_000)
+        if not _is_int(limit) or not 1 <= limit <= MAX_JOB_PAGES:
+            raise _V2APIError(400, f"'limit'은 1..{MAX_JOB_PAGES} 정수여야 합니다.", code="BAD_REQUEST")
+
+        delay = body.get("delay")
+        delay_seconds: float | None = None
+        if delay is not None:
+            if _is_bool(delay) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or not 0 <= delay <= 300:
+                raise _V2APIError(400, "'delay'는 0..300초 사이의 유한한 숫자여야 합니다.", code="BAD_REQUEST")
+            delay_seconds = float(delay)
+
+        max_conc = body.get("maxConcurrency")
+        if max_conc is not None and (not _is_int(max_conc) or not 1 <= max_conc <= 64):
+            raise _V2APIError(400, "'maxConcurrency'는 1..64 정수여야 합니다.", code="BAD_REQUEST")
+
+        webhook_cfg = await prepare_webhook(raw_webhook)
+        extra: dict[str, Any] = {"scrapeOptions": scrape_source}
+        for hint_key in ("origin", "integration", "auditMetadata"):
+            if hint_key in body:
+                extra[hint_key] = body[hint_key]
+        if webhook_cfg is not None:
+            extra["webhook"] = webhook_cfg.safe_summary()
+
+        crawl_req = CrawlRequest(
+            kind="crawl",
+            urls=urls,
+            include_paths=include_paths,
+            exclude_paths=exclude_paths,
+            regex_on_full_url=regex_full,
+            limit=limit,
+            max_discovery_depth=max_depth,
+            crawl_entire_domain=entire_domain,
+            allow_subdomains=allow_subdomains,
+            allow_external_links=allow_external,
+            ignore_query_parameters=ignore_query,
+            deduplicate_similar=deduplicate,
+            sitemap=sitemap,
+            delay_seconds=delay_seconds,
+            max_concurrency=max_conc,
+            read=scrape_opts.read,
+            extra=extra,
+        )
+        job = await manager.start(crawl_req)
+        if webhook_cfg is not None:
+            hub.watch(manager, job, webhook_cfg)
+        status_url = _absolute_url(request, path=f"/v2/crawl/{job.id}")
+        return JSONResponse({"success": True, "id": job.id, "url": status_url})
+
+    @router.get("/crawl/active")
+    async def active_crawls() -> JSONResponse:
+        jobs = await manager.active()
+        crawls = []
+        for job in jobs:
+            if job.kind != "crawl":
+                continue
+            urls = job.request.get("urls") if isinstance(job.request, Mapping) else ()
+            start_url = urls[0] if isinstance(urls, (list, tuple)) and urls else ""
+            extra = job.request.get("extra") if isinstance(job.request, Mapping) else {}
+            scrape_opts = extra.get("scrapeOptions") if isinstance(extra, Mapping) else {}
+            crawls.append({
+                "id": job.id,
+                "teamId": "local",
+                "url": start_url,
+                "options": {"scrapeOptions": scrape_opts if isinstance(scrape_opts, Mapping) else {}},
+            })
+        return JSONResponse({"success": True, "crawls": crawls})
+
+    @router.get("/crawl/{id}")
+    async def get_crawl(id: str, request: Request) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        skip = _parse_skip(request)
+        job = await manager.status(job_id)
+        if job is None or job.kind != "crawl":
+            raise _V2APIError(404, "해당 크롤 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        docs, next_cursor = await _collect_result_page(manager, job, skip=skip)
+        return JSONResponse(_job_status_payload(request, job, docs=docs, next_cursor=next_cursor))
+
+    @router.delete("/crawl/{id}")
+    async def delete_crawl(id: str) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        existing = await manager.status(job_id)
+        if existing is None or existing.kind != "crawl":
+            raise _V2APIError(404, "해당 크롤 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        cancelled = await manager.cancel(job_id)
+        if cancelled is None:
+            raise _V2APIError(404, "해당 크롤 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        return JSONResponse({"status": "cancelled"})
+
+    @router.get("/crawl/{id}/errors")
+    async def get_crawl_errors(id: str) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        job = await manager.status(job_id)
+        if job is None or job.kind != "crawl":
+            raise _V2APIError(404, "해당 크롤 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        errs = await manager.errors(job_id)
+        return JSONResponse({
+            "success": True,
+            "errors": [
+                {"id": f"{job_id}:{idx}", "timestamp": _iso_utc(err.at), "url": err.url, "error": err.message}
+                for idx, err in enumerate(errs)
+            ],
+            "robotsBlocked": list(dict.fromkeys(err.url for err in errs if err.code == "robots_denied")),
+        })
+
+    # ------------------------------------------------------------------
+    # Batch scrape routes
+    # ------------------------------------------------------------------
+    @router.post("/batch/scrape")
+    async def start_batch_scrape(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/batch/scrape", settings=settings))
+        urls, invalid_urls, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=True)
+
+        max_conc = body.get("maxConcurrency")
+        if max_conc is not None and (not _is_int(max_conc) or not 1 <= max_conc <= 64):
+            raise _V2APIError(400, "'maxConcurrency'는 1..64 정수여야 합니다.", code="BAD_REQUEST")
+
+        webhook_cfg = await prepare_webhook(raw_webhook)
+        extra: dict[str, Any] = {"scrapeOptions": scrape_source}
+        for hint_key in ("origin", "integration", "auditMetadata"):
+            if hint_key in body:
+                extra[hint_key] = body[hint_key]
+        if webhook_cfg is not None:
+            extra["webhook"] = webhook_cfg.safe_summary()
+
+        batch_req = CrawlRequest(
+            kind="batch",
+            urls=urls,
+            limit=len(urls),
+            max_concurrency=max_conc,
+            read=scrape_opts.read,
+            extra=extra,
+        )
+        job = await manager.start(batch_req)
+        if webhook_cfg is not None:
+            hub.watch(manager, job, webhook_cfg)
+        status_url = _absolute_url(request, path=f"/v2/batch/scrape/{job.id}")
+        payload: dict[str, Any] = {"success": True, "id": job.id, "url": status_url}
+        if invalid_urls:
+            payload["invalidURLs"] = invalid_urls
+        return JSONResponse(payload)
+
+    @router.get("/batch/scrape/{id}")
+    async def get_batch_scrape(id: str, request: Request) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        skip = _parse_skip(request)
+        job = await manager.status(job_id)
+        if job is None or job.kind != "batch":
+            raise _V2APIError(404, "해당 배치 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        docs, next_cursor = await _collect_result_page(manager, job, skip=skip)
+        return JSONResponse(_job_status_payload(request, job, docs=docs, next_cursor=next_cursor))
+
+    @router.delete("/batch/scrape/{id}")
+    async def delete_batch_scrape(id: str) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        existing = await manager.status(job_id)
+        if existing is None or existing.kind != "batch":
+            raise _V2APIError(404, "해당 배치 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        cancelled = await manager.cancel(job_id)
+        if cancelled is None:
+            raise _V2APIError(404, "해당 배치 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        return JSONResponse({"status": "cancelled"})
+
+    @router.get("/batch/scrape/{id}/errors")
+    async def get_batch_errors(id: str) -> JSONResponse:
+        job_id = _validate_uuid(id)
+        job = await manager.status(job_id)
+        if job is None or job.kind != "batch":
+            raise _V2APIError(404, "해당 배치 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        errs = await manager.errors(job_id)
+        return JSONResponse({
+            "success": True,
+            "errors": [
+                {"id": f"{job_id}:{idx}", "timestamp": _iso_utc(err.at), "url": err.url, "error": err.message}
+                for idx, err in enumerate(errs)
+            ],
+            "robotsBlocked": list(dict.fromkeys(err.url for err in errs if err.code == "robots_denied")),
+        })
+
+    # ------------------------------------------------------------------
+    # POST /v2/map
+    # ------------------------------------------------------------------
+    @router.post("/map")
+    async def map_site(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/map", settings=settings))
+        _validate_against_rules(body, MAP_OPTION_RULES)
+        url = _validate_public_url(body.get("url"), field_name="url")
+        search = body.get("search")
+        if search is not None and (not isinstance(search, str) or len(search) > 500):
+            raise _V2APIError(400, "'search'는 500자 이하 문자열이어야 합니다.", code="BAD_REQUEST")
+        sitemap = body.get("sitemap", "include")
+        if sitemap not in {"skip", "include", "only"}:
+            raise _V2APIError(400, "'sitemap'은 skip, include, only 중 하나여야 합니다.", code="BAD_REQUEST")
+        include_subdomains = body.get("includeSubdomains", True)
+        ignore_query = body.get("ignoreQueryParameters", True)
+        ignore_cache = body.get("ignoreCache", False)
+        for name, val in (
+            ("includeSubdomains", include_subdomains),
+            ("ignoreQueryParameters", ignore_query),
+            ("ignoreCache", ignore_cache),
+        ):
+            if not _is_bool(val):
+                raise _V2APIError(400, f"'{name}'는 boolean이어야 합니다.", code="BAD_REQUEST")
+        limit = body.get("limit", 5000)
+        if not _is_int(limit) or not 1 <= limit <= MAX_MAP_LIMIT:
+            raise _V2APIError(400, f"'limit'은 1..{MAX_MAP_LIMIT} 정수여야 합니다.", code="BAD_REQUEST")
+        raw_timeout = body.get("timeout")
+        timeout_seconds: float | None = None
+        if raw_timeout is not None:
+            if not _is_int(raw_timeout) or not MIN_TIMEOUT_MS <= raw_timeout <= MAX_TIMEOUT_MS:
+                raise _V2APIError(400, f"'timeout'은 {MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}ms 정수여야 합니다.",
+                                  code="BAD_REQUEST")
+            timeout_seconds = raw_timeout / 1000.0
+
+        map_req = CrawlRequest(
+            kind="crawl",
+            urls=(url,),
+            limit=min(limit, MAX_JOB_PAGES),
+            sitemap=sitemap,
+            crawl_entire_domain=True,
+            allow_subdomains=include_subdomains,
+            ignore_query_parameters=ignore_query,
+            read=ReadOptions(max_age_seconds=0 if ignore_cache else MAX_DEFAULT_AGE_MS // 1000),
+        )
+        if timeout_seconds is not None:
+            async with asyncio.timeout(timeout_seconds):
+                links, warnings = await manager.discover(map_req, search=search)
+        else:
+            links, warnings = await manager.discover(map_req, search=search)
+
+        clean_links: list[dict[str, Any]] = []
+        for item in links[:limit]:
+            if not isinstance(item, Mapping) or not isinstance(item.get("url"), str):
+                continue
+            row: dict[str, Any] = {"url": item["url"]}
+            if isinstance(item.get("title"), str) and item["title"]:
+                row["title"] = item["title"]
+            if isinstance(item.get("description"), str) and item["description"]:
+                row["description"] = item["description"]
+            clean_links.append(row)
+
+        response: dict[str, Any] = {"success": True, "links": clean_links}
+        if warnings:
+            response["warning"] = "; ".join(str(w) for w in warnings if w)
+        return JSONResponse(response)
+
+    # ------------------------------------------------------------------
+    # POST /v2/search
+    # ------------------------------------------------------------------
+    @router.post("/search")
+    async def search(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/search", settings=settings))
+        _validate_against_rules(body, SEARCH_OPTION_RULES)
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise _V2APIError(400, "'query'는 1..500자의 비어 있지 않은 문자열이어야 합니다.", code="BAD_REQUEST")
+
+        limit = body.get("limit", 10)
+        if not _is_int(limit) or not 1 <= limit <= MAX_SEARCH_LIMIT:
+            raise _V2APIError(400, f"'limit'은 1..{MAX_SEARCH_LIMIT} 정수여야 합니다.", code="BAD_REQUEST")
+
+        raw_sources = body.get("sources")
+        if raw_sources is not None:
+            if not isinstance(raw_sources, list) or not raw_sources:
+                raise _V2APIError(400, "'sources'는 비어 있지 않은 배열이어야 합니다.", code="BAD_REQUEST")
+            for src in raw_sources:
+                if src == "web":
+                    continue
+                if isinstance(src, dict) and src.get("type") == "web":
+                    extra = set(src.keys()) - {"type"}
+                    if extra:
+                        raise _V2APIError(
+                            400,
+                            f"지원하지 않는 옵션입니다 ('sources.web.{', '.join(sorted(extra))}').",
+                            code="BAD_REQUEST",
+                        )
+                    continue
+                raise _V2APIError(400, "지원하지 않는 옵션입니다 ('sources'): 현재 'web' 검색만 지원합니다.",
+                                  code="BAD_REQUEST")
+
+        highlights = body.get("highlights", True)
+        if not _is_bool(highlights):
+            raise _V2APIError(
+                400,
+                "지원하지 않는 옵션입니다 ('highlights'): 객체 옵션은 지원하지 않습니다.",
+                code="BAD_REQUEST",
+            )
+
+        include_domains: list[str] | None = None
+        if body.get("includeDomains") is not None:
+            include_domains = _validate_hostname_list(body["includeDomains"], "includeDomains",
+                                                      max_items=MAX_SEARCH_DOMAINS)
+        exclude_domains: list[str] = []
+        if body.get("excludeDomains") is not None:
+            exclude_domains = _validate_hostname_list(body["excludeDomains"], "excludeDomains",
+                                                      max_items=MAX_EXCLUDE_DOMAINS)
+
+        ignore_invalid = body.get("ignoreInvalidURLs", False)
+        if not _is_bool(ignore_invalid):
+            raise _V2APIError(400, "'ignoreInvalidURLs'는 boolean이어야 합니다.", code="BAD_REQUEST")
+
+        raw_timeout = body.get("timeout", 60_000)
+        if raw_timeout is None:
+            raw_timeout = 60_000
+        if not _is_int(raw_timeout) or not MIN_TIMEOUT_MS <= raw_timeout <= MAX_TIMEOUT_MS:
+            raise _V2APIError(400, f"'timeout'은 {MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}ms 정수여야 합니다.",
+                              code="BAD_REQUEST")
+        timeout_seconds = raw_timeout / 1000.0
+
+        scrape_opts: _ParsedScrapeOptions | None = None
+        raw_so = body.get("scrapeOptions")
+        if raw_so is not None:
+            if not isinstance(raw_so, dict):
+                raise _V2APIError(400, "'scrapeOptions'는 객체여야 합니다.", code="BAD_REQUEST")
+            if raw_so:
+                scrape_opts = _parse_scrape_options(
+                    raw_so,
+                    rules=SCRAPE_OPTION_RULES,
+                    allow_min_age=True,
+                    prefix="scrapeOptions.",
+                )
+
+        warnings: list[str] = []
+        effective_limit = min(limit, LOCAL_SEARCH_MAX_LIMIT)
+        if limit > LOCAL_SEARCH_MAX_LIMIT:
+            warnings.append(f"로컬 검색은 최대 {LOCAL_SEARCH_MAX_LIMIT}건까지 반환합니다(요청: {limit}건).")
+
+        deadline = time.monotonic() + timeout_seconds
+        async with asyncio.timeout(timeout_seconds):
+            raw_result = await service.search_web(
+                query=query,
+                limit=effective_limit,
+                domains=include_domains or None,
+            )
+
+        results = raw_result.get("results") if isinstance(raw_result, Mapping) else None
+        status = raw_result.get("status") if isinstance(raw_result, Mapping) else "error"
+        if isinstance(raw_result, Mapping) and isinstance(raw_result.get("warnings"), list):
+            warnings.extend(str(w) for w in raw_result["warnings"] if w)
+        if status in {"error", "unconfigured"} and not results:
+            err_msg = "; ".join(warnings) if warnings else "웹 검색을 수행하지 못했습니다."
+            raise _V2APIError(500, err_msg, code="SEARCH_FAILED")
+
+        web_items: list[dict[str, Any]] = []
+        for item in results or ():
+            if not isinstance(item, Mapping):
+                continue
+            raw_url = item.get("url")
+            if not isinstance(raw_url, str):
+                continue
+            if ignore_invalid:
+                try:
+                    clean_url = _validate_public_url(raw_url)
+                except _V2APIError:
+                    continue
+            else:
+                clean_url = raw_url
+            host = (urlsplit(clean_url).hostname or "").lower()
+            if exclude_domains and any(_host_matches(host, dom) for dom in exclude_domains):
+                continue
+            row: dict[str, Any] = {
+                "url": clean_url,
+                "title": str(item.get("title") or ""),
+                "description": str(item.get("snippet") or item.get("description") or ""),
+            }
+            web_items.append(row)
+
+        if scrape_opts is not None and web_items:
+            sem = asyncio.Semaphore(MAX_SEARCH_SCRAPE_CONCURRENCY)
+
+            async def enrich(row: dict[str, Any]) -> None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    warnings.append(f"시간 초과로 본문 읽기를 생략했습니다: {row['url']}")
+                    return
+                async with sem:
+                    try:
+                        checked = _validate_public_url(row["url"])
+                        async with asyncio.timeout(min(remaining, scrape_opts.timeout_seconds)):
+                            scraped = await scrape_one(checked, scrape_opts)
+                        for key, val in scraped.items():
+                            if key != "warning":
+                                row[key] = val
+                        if scraped.get("warning"):
+                            warnings.append(str(scraped["warning"]))
+                    except (_V2APIError, ReadProblem, TimeoutError, asyncio.TimeoutError) as exc:
+                        warnings.append(f"결과 페이지 읽기 실패({row['url']}): {exc}")
+
+            await asyncio.gather(*(enrich(row) for row in web_items))
+
+        response: dict[str, Any] = {
+            "success": True,
+            "id": str(uuid.uuid4()),
+            "creditsUsed": 0,
+            "data": {"web": web_items},
+        }
+        if warnings:
+            response["warning"] = "; ".join(dict.fromkeys(warnings))
+        return JSONResponse(response)
+
+    # ------------------------------------------------------------------
+    # POST /v2/parse (multipart streamed to a bounded temp file)
+    # ------------------------------------------------------------------
+    @router.post("/parse")
+    async def parse_file(request: Request) -> JSONResponse:
+        file_limit = _parse_file_limit(settings)
+        total_limit = body_limit("/v2/parse", settings=settings)
+        temp_file, filename, content_type, raw_options = await _parse_multipart_upload(
+            request,
+            max_total_bytes=total_limit,
+            max_file_bytes=file_limit,
+        )
+        try:
+            _validate_against_rules(raw_options, PARSE_OPTION_RULES)
+            _parse_formats(raw_options.get("formats"), allowed=_PARSE_SUPPORTED_FORMATS, prefix="formats")
+            parsers = _parse_parsers(raw_options.get("parsers"), allow_pdf_extras=True, prefix="parsers")
+            remove_b64 = raw_options.get("removeBase64Images", True)
+            if not _is_bool(remove_b64):
+                raise _V2APIError(400, "'removeBase64Images'는 boolean이어야 합니다.", code="BAD_REQUEST")
+            raw_timeout = raw_options.get("timeout", 30_000)
+            if raw_timeout is None:
+                raw_timeout = 30_000
+            if not _is_int(raw_timeout) or not MIN_TIMEOUT_MS <= raw_timeout <= MAX_TIMEOUT_MS:
+                raise _V2APIError(400, f"'timeout'은 {MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}ms 정수여야 합니다.",
+                                  code="BAD_REQUEST")
+            timeout_seconds = raw_timeout / 1000.0
+
+            content = temp_file.read(file_limit + 1)
+            if len(content) > file_limit:
+                raise _V2APIError(413, "업로드 파일이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+
+            detected = document_suffix(filename, content_type, content)
+            if detected is None and (PurePosixPath(filename).suffix.lower() in _HTML_UPLOAD_EXTENSIONS
+                                     or content_type.split(";", 1)[0].strip().lower() in _HTML_UPLOAD_TYPES):
+                detected = ".html"
+            if detected is None:
+                ext = PurePosixPath(filename).suffix.lower() or "(없음)"
+                raise _V2APIError(
+                    400,
+                    f"지원하지 않는 파일 형식입니다 ({ext}). {_PARSE_FORMATS_NOTE}",
+                    code="UNSUPPORTED_FILE_TYPE",
+                )
+            if detected not in _SUPPORTED_PARSE_EXTENSIONS:
+                raise _V2APIError(
+                    400,
+                    f"지원하지 않는 파일 형식입니다 ({detected}). {_PARSE_FORMATS_NOTE}",
+                    code="UNSUPPORTED_FILE_TYPE",
+                )
+
+            if detected == ".pdf" and parsers.pdf_max_pages is not None and parsers.pdf_max_pages > MAX_PDF_PAGES:
+                raise _V2APIError(
+                    400,
+                    f"'parsers.pdf.maxPages'는 로컬에서 최대 {MAX_PDF_PAGES}쪽까지 지원합니다.",
+                    code="BAD_REQUEST",
+                )
+            pages_arg = f"1-{parsers.pdf_max_pages}" if (detected == ".pdf" and parsers.pdf_max_pages) else None
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    parsed = await (asyncio.to_thread(_parse_html_upload, content, filename) if detected == ".html"
+                                    else asyncio.to_thread(parse_document_bytes, content, detected,
+                                                           max_input_bytes=file_limit, pages=pages_arg))
+            except EmptyPDFTextError:
+                raise _V2APIError(
+                    400,
+                    "PDF에서 추출할 텍스트가 없습니다. 스캔본에는 OCR이 필요하며 로컬에서는 지원하지 않습니다.",
+                    code="EMPTY_DOCUMENT",
+                ) from None
+            except ValueError as exc:       # unreadable document or page; the messages name formats, never content
+                raise _V2APIError(400, str(exc), code="PARSE_ERROR") from None
+
+            raw_markdown = str(parsed.get("markdown", ""))
+            markdown = raw_markdown
+            warnings = list(parsed.get("warnings") or ())
+            if detected == ".pdf":
+                warnings.append("PDF 텍스트는 시각적 원문 대조 전 추출본입니다.")
+            if parsers.default_image_ocr_warning:
+                warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
+
+            pdf_pages_list: list[dict[str, Any]] = []
+            if detected == ".pdf" and (parsers.pdf_page_markers or parsers.pdf_pages):
+                page_index = document_index(parsed)
+                if page_index:
+                    ordered = sorted(
+                        ((int(k), span) for k, span in page_index.items()
+                         if str(k).isdigit() and isinstance(span, (list, tuple)) and len(span) == 2),
+                        key=lambda pair: pair[0],
+                    )
+                    for page_num, (start, end) in ordered:
+                        if 0 <= start <= end <= len(raw_markdown):
+                            pdf_pages_list.append({"pageNumber": page_num, "markdown": raw_markdown[start:end]})
+                if parsers.pdf_page_markers and pdf_pages_list:
+                    parts = [pdf_pages_list[0]["markdown"]]
+                    for entry in pdf_pages_list[1:]:
+                        parts.append(f"\n\n---\n\n<!-- page {entry['pageNumber']} -->\n\n{entry['markdown']}")
+                    markdown = "".join(parts)
+
+            if remove_b64:
+                markdown = _postprocess_markdown(
+                    markdown,
+                    remove_base64_images=True,
+                    include_links=True,
+                    include_images=True,
+                )
+
+            meta: dict[str, Any] = {
+                "title": str(parsed.get("title") or filename),
+                "sourceFile": filename,
+                "contentType": content_type,
+            }
+            coverage = parsed.get("coverage")
+            if isinstance(coverage, Mapping) and isinstance(coverage.get("extracted"), int):
+                meta["numPages"] = coverage["extracted"]
+            elif isinstance(parsed.get("page_count"), int):
+                meta["numPages"] = parsed["page_count"]
+            if isinstance(parsed.get("page_count"), int):
+                meta["totalPages"] = parsed["page_count"]
+
+            data: dict[str, Any] = {"markdown": markdown, "metadata": meta}
+            if detected == ".pdf" and parsers.pdf_pages:
+                data["pages"] = pdf_pages_list
+            if warnings:
+                data["warning"] = "; ".join(dict.fromkeys(str(w) for w in warnings if w))
+            return JSONResponse({"success": True, "data": data})
+        finally:
+            temp_file.close()
+
+    # ------------------------------------------------------------------
+    # Team status routes (honest local values)
+    # ------------------------------------------------------------------
+    @router.get("/team/credit-usage")
+    async def credit_usage() -> JSONResponse:
+        return JSONResponse({
+            "success": True,
+            "data": {
+                "remainingCredits": 0,
+                "planCredits": 0,
+                "billingPeriodStart": None,
+                "billingPeriodEnd": None,
+            },
+        })
+
+    @router.get("/team/token-usage")
+    async def token_usage() -> JSONResponse:
+        return JSONResponse({
+            "success": True,
+            "data": {
+                "remainingTokens": 0,
+                "planTokens": 0,
+                "billingPeriodStart": None,
+                "billingPeriodEnd": None,
+            },
+        })
+
+    @router.get("/team/queue-status")
+    async def queue_status() -> JSONResponse:
+        active_jobs = await manager.active()
+        running = sum(1 for job in active_jobs if job.status == "scraping")
+        waiting = sum(1 for job in active_jobs if job.status == "paused")
+        profile = getattr(settings, "profile", "lite")
+        return JSONResponse({
+            "success": True,
+            "jobsInQueue": len(active_jobs),
+            "activeJobsInQueue": running,
+            "waitingJobsInQueue": waiting,
+            "maxConcurrency": 6 if profile == "lite" else 12,
+            "mostRecentSuccess": None,
+        })
+
+    # ------------------------------------------------------------------
+    # Register every other documented v2 route as HTTP 501
+    # ------------------------------------------------------------------
+    def _make_stub(route_method: str, route_path: str, reason: str) -> Callable[[], Awaitable[JSONResponse]]:
+        async def not_supported() -> JSONResponse:
+            message = (
+                reason
+                if reason != "NOT_SUPPORTED_YET"
+                else f"'{route_method} /v2{route_path}' 엔드포인트는 아직 지원하지 않습니다."
+            )
+            return _error_response(501, message, code="NOT_SUPPORTED_YET")
+        return not_supported
+
+    for method, path, reason in DOCUMENTED_UNIMPLEMENTED_ROUTES:
+        router.add_api_route(
+            path,
+            _make_stub(method, path, reason),
+            methods=[method],
+            name=f"unsupported_{method.lower()}_{path.strip('/').replace('/', '_').replace('{', '').replace('}', '')}",
+        )
+
+    return router

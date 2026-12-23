@@ -141,7 +141,8 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | LoC·Internet Archive 원전 후보 검색 | `search_primary_sources` |
 | 공개 URL·HTML 항목 선택·문서 읽기 | `scrape_url`, `parse_document` |
 | 질문 없이 지정 URL 1~5개 읽기 | `batch_scrape` |
-| 같은 사이트 경로 포함·제외 수집 | `crawl_docs` |
+| 같은 사이트 경로 포함·제외 수집(50쪽까지, 바로 응답) | `crawl_docs` |
+| 사이트 전체·긴 URL 목록 수집 작업(이어 하기 가능) | `start_crawl`, `crawl_status`, `cancel_crawl`, `list_crawl_jobs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 보관된 공개 HTML의 내장 PNG·PDF 한 쪽 검토 | `read_source_image`, `read_pdf_page` |
 | 자료원 후보·강의 자료 링크 | `list_sources`, `discover_resources` |
@@ -245,6 +246,33 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
 인증값, `data/`, `inbox/`, `.tools/`, 대량 연구 산출물은 Git에서 제외합니다. 원래 개발 PC의 상세 연구 기록은 로컬에 남겨 두었습니다. 패키지의 자료원 카탈로그와 검토 판정 JSON은 프로그램에 포함됩니다. 여기에 있는 과거 증거 경로는 참고 기록이며 새 PC에서 같은 원문 파일이 존재한다는 뜻은 아닙니다.
+
+## 사이트 전체 크롤과 Firecrawl 호환 API
+
+사이트 하나나 긴 URL 목록은 뒤에서 도는 작업으로 읽습니다. 상태는 보관함 옆 `jobs.db`에 저장하므로 프로그램이 꺼져도 남은 쪽부터 이어 합니다.
+
+```text
+python -m local_crawler crawl start https://example.org/docs/ --limit 500 --include "^/docs/"
+python -m local_crawler crawl start --urls-file urls.txt
+python -m local_crawler crawl status 작업ID
+python -m local_crawler crawl export 작업ID --output result.md
+```
+
+- 웹 앱의 **사이트 수집** 화면과 MCP 도구 `start_crawl`·`crawl_status`·`cancel_crawl`·`list_crawl_jobs`도 같은 작업을 다룹니다.
+- 처음 준 주소의 아래 경로만 읽습니다. 사이트 전체는 `--entire-domain`, 같은 도메인의 다른 호스트는 `--subdomains`, 바깥 링크 한 단계는 `--external`로 넓힙니다. 쪽수를 정하지 않으면 100쪽에서 멈춥니다.
+- `--incremental`은 지난 작업 뒤 바뀌지 않은 쪽을 다시 받지 않습니다.
+- robots.txt와 `Crawl-delay`를 지키고, 로그인·봇 확인·유료벽은 알리기만 합니다. 동시 요청 수와 간격은 `.env.example`의 `CRAWLER_MAX_CONCURRENCY`, `CRAWLER_PER_HOST_CONCURRENCY`, `CRAWLER_CRAWL_INTERVAL_MS`로 정합니다.
+
+HTTP 서버(`--transport http`)는 Firecrawl v2와 같은 모양의 주소도 제공합니다. 공식 SDK에서 주소와 키만 바꾸면 됩니다. 키 자리에는 이 서버의 `MCP_BEARER_TOKEN`을 넣습니다.
+
+```python
+from firecrawl import Firecrawl
+client = Firecrawl(api_key="MCP_BEARER_TOKEN 값", api_url="http://127.0.0.1:8765")
+client.crawl("https://example.org/docs/", limit=50)
+```
+
+- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `parse`(PDF·DOCX·EPUB·HWPX·HTML), 웹훅.
+- 아직 안 되는 것: `extract`·`json` 형식, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, `storeInCache=false`, `includeFrames=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
 
 ## JavaScript 페이지 렌더링 (선택, 기본 꺼짐)
 

@@ -185,6 +185,7 @@ class DesktopHost:
         self.stop_event.set()
 
     async def _start_backend(self):
+        from ..crawl_tools import build_manager
         from ..server import TOOL_NAMES, create_http_app
         from ..service import CrawlerService
         if self.managed:
@@ -229,7 +230,10 @@ class DesktopHost:
         service = (self.service_factory(active) if self.service_factory
                    else CrawlerService(active, allow_local_files=False))
         self.owned_service = service
-        app = create_http_app(active, service, admission=self.managed.gate if self.managed else None)
+        # Background jobs would keep working outside the shared-execution gate, so managed mode has none.
+        manager = None if self.managed else build_manager(active, service)
+        app = create_http_app(active, service, admission=self.managed.gate if self.managed else None,
+                              manager=manager)
         self._serve(app, listener)
         return active
 

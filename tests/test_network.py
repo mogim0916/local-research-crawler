@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from local_crawler.network import (
-    CrawlerNetworkError, SafeFetcher, diagnose_dns, normalize_url, proxy_environment_configured, url_in_scope,
+    CrawlerNetworkError, SafeFetcher, connectable_addresses, diagnose_dns, normalize_url,
+    proxy_environment_configured, url_in_scope,
 )
 
 
@@ -93,6 +94,37 @@ async def test_private_or_mixed_dns_is_blocked_before_request(addresses):
         with pytest.raises(CrawlerNetworkError, match="non-public"):
             await fetcher.fetch("http://unsafe.example/a")
     assert requests == []
+
+
+@pytest.mark.parametrize("answer, usable", [
+    ([PUBLIC_IP], [PUBLIC_IP]),
+    # DNS64 adds a translated spelling of every IPv4 address: harmless, but never connected to.
+    ([PUBLIC_IP, "64:ff9b::5db8:d822"], [PUBLIC_IP]),
+    (["64:ff9b::808:808", PUBLIC_IP], [PUBLIC_IP]),
+    (["64:ff9b::5db8:d822"], []),
+    # A private address stays private in that spelling, and only the well-known prefix is recognised.
+    ([PUBLIC_IP, "64:ff9b::7f00:1"], []), ([PUBLIC_IP, "64:ff9b::a00:1"], []), ([PUBLIC_IP, "64:ff9b::a9fe:a9fe"], []),
+    ([PUBLIC_IP, "64:ff9b:1::5db8:d822"], []), ([PUBLIC_IP, "::ffff:93.184.216.34"], []), ([PUBLIC_IP, "2002:5db8:d822::1"], []),
+    ([PUBLIC_IP, "10.0.0.1"], []), ([PUBLIC_IP, "not an address"], []), ([], []),
+])
+def test_connectable_addresses_of_one_dns_answer(answer, usable):
+    assert connectable_addresses(answer) == usable
+
+
+@pytest.mark.asyncio
+async def test_a_dns64_network_does_not_hide_ipv4_only_sites():
+    requests = []
+
+    async def resolver(host, port):
+        return [PUBLIC_IP, "64:ff9b::5db8:d822"]
+
+    def handler(request):
+        requests.append(request.url.host)
+        return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"body")
+
+    async with make_fetcher(handler, resolver=resolver) as fetcher:
+        assert (await fetcher.fetch("https://example.com/a", respect_robots=False)).content == b"body"
+    assert requests == [PUBLIC_IP]
 
 
 @pytest.mark.asyncio

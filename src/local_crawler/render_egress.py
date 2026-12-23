@@ -2,7 +2,7 @@
 
 Every browser connection (HTTPS/WebSocket via CONNECT, plain HTTP via absolute-form
 requests) goes through this localhost-only proxy. Each destination is resolved once,
-refused unless every returned address is globally public (`network._is_public`), and
+refused unless every returned address is globally public (`network.connectable_addresses`), and
 connected strictly to one of those already-checked addresses (IPv4 preferred, with
 fallback only to other addresses from the same resolution). There is no second DNS
 lookup between check and connect.
@@ -38,7 +38,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
 
-from .network import Resolver, _is_public, _resolve
+from .network import Resolver, _is_public, _resolve, connectable_addresses
 
 __all__ = ["DEFAULT_ALLOWED_PORTS", "EgressProxy", "EgressSessionHandle"]
 
@@ -897,11 +897,12 @@ class EgressProxy:
             if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.scope_id is not None:
                 raise _Refusal("non_public", 403, b"Forbidden")
             canonical = str(parsed_ip)
-            if not _is_public(canonical):
-                raise _Refusal("non_public", 403, b"Forbidden")
             if canonical not in seen:
                 seen.add(canonical)
                 checked.append(canonical)
+        checked = connectable_addresses(checked)
+        if not checked:
+            raise _Refusal("non_public", 403, b"Forbidden")
 
         # Prefer IPv4 as in network.py; fallback uses only other addresses checked above.
         ordered = [addr for addr in checked if ":" not in addr] + [addr for addr in checked if ":" in addr]

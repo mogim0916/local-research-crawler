@@ -12,6 +12,7 @@ import re
 import sqlite3
 import time
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass, field as dataclass_field
 from functools import partial
 from itertools import zip_longest
 from datetime import datetime, timezone
@@ -202,7 +203,7 @@ def _historical_html_response(page, offset=0, max_chars=40000, *, field=None, pa
 
 
 def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
-    result = {k: v for k, v in page.items() if k != "links"}
+    result = {k: v for k, v in page.items() if k not in {"links", "crawl_read"}}
     for field in ("document_captures", "document_revisions", "page_revisions"):
         if field in result:
             history = result.pop(field)
@@ -1218,6 +1219,40 @@ def _valid_research_hint(row):
             and type(maximum) is int and 100 <= maximum <= 40_000)
 
 
+@dataclass
+class CrawlCapture:
+    """What one crawl read saw, beside the ordinary page dictionary."""
+    conditional: dict = dataclass_field(default_factory=dict)     # etag / last_modified to ask the server about
+    finalize: object = None                             # async (page, capture), before the page is saved
+    page: dict | None = None
+    status_code: int = 200
+    headers: dict = dataclass_field(default_factory=dict)         # of the first page response
+    source_body: bytes | None = None                    # as the server sent it
+    body: bytes | None = None                           # the document the text came from
+    final_url: str = ""
+    bytes_downloaded: int = 0
+    navigated: bool = False                             # an HTML refresh led elsewhere
+    content_type: str = ""                              # of `body`
+    screenshot: object = None
+    not_modified: bool = False
+
+    async def fetch(self, fetcher, url: str):
+        options = {"validators": self.conditional} if self.conditional else {}
+        response = await fetcher.fetch(url, **options)
+        self.status_code, self.final_url = response.status_code, response.url
+        self.headers = dict(getattr(response, "headers", None) or {})
+        self.bytes_downloaded = getattr(response, "downloaded_bytes", None) or len(response.content)
+        if response.status_code == 304 and self.conditional:
+            self.not_modified = True
+            raise _NotModified
+        self.source_body = response.content
+        return response
+
+
+class _NotModified(Exception):
+    """A 304: nothing to parse or save."""
+
+
 class _SourceArchive(Archive):
     """Return a current source projection for automated cache consumers."""
 
@@ -1712,7 +1747,8 @@ class CrawlerService:
                       inspect_historical_html: bool = False, include_source_images: bool = False,
                       crawl_paths: CrawlPaths | None = None, capture_only_fetcher=None,
                       allow_visual_only: bool = False,
-                      render_options: RenderOptions | None = None) -> dict:
+                      render_options: RenderOptions | None = None,
+                      crawl: CrawlCapture | None = None) -> dict:
         _range_arguments(pages, chapters)
         if allow_visual_only:
             from .pdf_page import visual_only_response
@@ -1743,7 +1779,8 @@ class CrawlerService:
         if not 0 <= ttl_hours <= 720:
             raise ValueError("ttl_hours must be between 0 and 720.")
         clean = normalize_url(url)
-        if (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
+        # A crawl meets documents among pages: render options then simply do not apply to them.
+        if not crawl and (dynamic or explicit_render_options) and urlsplit(clean).path.lower().endswith(_DOCUMENT_URL_SUFFIXES):
             raise ValueError("렌더링 및 렌더링 옵션은 문서 파일(.pdf/.docx/.epub/.hwpx)에 사용할 수 없습니다.")
         if scope_prefix and not url_in_scope(clean, scope_prefix):
             raise ValueError("URL is outside the requested crawl scope.")
@@ -1758,7 +1795,7 @@ class CrawlerService:
         cached = None if capture_only else self.archive.get_for_cache(clean, ttl_hours * 3600)
         if cached and crawl_paths:
             crawl_paths.check_cache(cached)
-        if cached and (dynamic or explicit_render_options) and cached.get("engine") in _DOCUMENT_ENGINES:
+        if not crawl and cached and (dynamic or explicit_render_options) and cached.get("engine") in _DOCUMENT_ENGINES:
             raise ValueError("렌더링 및 렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
         capture_images = include_source_images and self.originals.enabled and not dynamic and pages is None
         # Only upgrade a normal static scrape. Never retry a rejected capture or
@@ -1816,11 +1853,14 @@ class CrawlerService:
                                                 self.originals, self.settings.max_download_bytes,
                                                 clean, extended, pages)
                     return extended
-        api_scope = None if capture_only else is_official_api_scope(clean)
-        pmc_id = None if capture_only else pmcid_from_fulltext_url(clean)
+        # A crawl reads websites under robots.txt; it is never rerouted to an official API.
+        api_scope = None if capture_only or crawl else is_official_api_scope(clean)
+        pmc_id = None if capture_only or crawl else pmcid_from_fulltext_url(clean)
         rendered = None
         if dynamic:
             api_scope = pmc_id = None  # official XML routes are API reads, never browser renders
+            if crawl and crawl.conditional:
+                await crawl.fetch(fetcher, clean)
             rendered = await self.browser.render(clean, render_options)
             response = FetchResult(rendered.final_url, rendered.html, "text/html", 200)
         elif fetch_override is not None:
@@ -1833,6 +1873,8 @@ class CrawlerService:
             # Official API access follows its API policy. A redirect cannot leave
             # this endpoint and inherit that exception on an ordinary website.
             response = await self.fetcher.fetch(clean, respect_robots=False, scope_prefix=api_scope)
+        elif crawl:
+            response = await crawl.fetch(fetcher, clean)
         else:
             response = await fetcher.fetch(clean, scope_prefix=scope_prefix)
         receipt = self._receipt(clean)
@@ -1891,7 +1933,7 @@ class CrawlerService:
             raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
         if (pages is not None and suffix != ".pdf") or (chapters is not None and suffix != ".epub"):
             raise ValueError("pages requires PDF; chapters requires EPUB.")
-        if explicit_render_options and suffix:
+        if explicit_render_options and suffix and not crawl:
             raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
         html_page = False
         static_error: ValueError | None = None
@@ -1978,13 +2020,17 @@ class CrawlerService:
                 return page, False, None, None
 
             page, html_page, static_error, preset_decision = await run_parser(self._text_sem, parse_text)
-        if explicit_render_options and not html_page:
+        if explicit_render_options and not html_page and not crawl:
             raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(비HTML 응답 미지원).")
         if html_page and not dynamic:
             page, response, receipt = await self._browser_stage(
                 page, response, clean, mode, scope_prefix, rendered, receipt,
-                render_options=render_options, static_error=static_error, preset_decision=preset_decision)
+                render_options=render_options, static_error=static_error, preset_decision=preset_decision,
+                crawl=crawl)
         acquisition, fetched_at = receipt
+        if crawl:
+            crawl.body, crawl.final_url, crawl.navigated = response.content, response.url, bool(navigation)
+            crawl.content_type = response.content_type
         if not page.get("markdown", "").strip():
             reason = ""
             if JS_SHELL_WARNING in page.get("warnings", []):
@@ -2039,6 +2085,12 @@ class CrawlerService:
                 attachment = attachment_filename(response.headers)
                 page["title"] = attachment or Path(urlsplit(response.url).path).name or response.url
                 page["title_provenance"] = "content_disposition_filename_hint" if attachment else "url_filename_fallback"
+        if crawl:
+            if dynamic:
+                crawl.screenshot = rendered.screenshot
+                crawl.source_body, crawl.bytes_downloaded = response.content, rendered.bytes_received
+            if crawl.finalize:
+                await crawl.finalize(page, crawl)
         page = acquisition.bind(annotate_reviewed_page(page))
         return page if capture_only else self._save_capture(page, fetched_at=fetched_at.timestamp())
 
@@ -2069,7 +2121,8 @@ class CrawlerService:
                              scope_prefix: str | None, rendered: RenderedPage | None, receipt, *,
                              render_options: RenderOptions | None = None,
                              static_error: ValueError | None = None,
-                             preset_decision: RenderDecision | None = None):
+                             preset_decision: RenderDecision | None = None,
+                             crawl: CrawlCapture | None = None):
         """Mark a rendered page; in auto mode use decide_render and compare content.
 
         The browser is never used after an HTTP error, robots refusal or bot challenge: those
@@ -2083,6 +2136,9 @@ class CrawlerService:
         if render_options is not None:
             self._require_browser_available()
             rendered = await self.browser.render(clean, render_options)
+            if crawl:
+                crawl.screenshot = rendered.screenshot
+                crawl.bytes_downloaded += rendered.bytes_received
             rendered_receipt = self._receipt(clean)
             candidate, rendered_bytes = await self._extract_rendered_page(
                 rendered, options=render_options, static_chars=static_chars)
@@ -2129,6 +2185,8 @@ class CrawlerService:
         note = None
         try:
             rendered = await self.browser.render(clean, None)
+            if crawl:
+                crawl.bytes_downloaded += rendered.bytes_received
             rendered_receipt = self._receipt(clean)
             candidate, rendered_bytes = await self._extract_rendered_page(
                 rendered, options=None, static_chars=static_chars, decision=decision)
@@ -2143,6 +2201,25 @@ class CrawlerService:
         page["rendering"] = "static"
         page["warnings"] = list(dict.fromkeys([*page.get("warnings", []), note]))
         return page, response, receipt
+
+    async def capture_for_crawl(self, url: str, *, mode: str = "auto", max_age_seconds: int = 0,
+                                render_options: RenderOptions | None = None,
+                                conditional: dict | None = None, finalize=None) -> CrawlCapture:
+        """The full page dictionary, raw response body and status of one URL, for a site crawl.
+
+        The same pipeline, robots rules and archive as `scrape_url`. Auto mode may render; scope is
+        the caller's `network.guard_pages`. A 304 answer to `conditional` sets not_modified.
+        """
+        capture = CrawlCapture(conditional=dict(conditional or {}), finalize=finalize)
+        ttl_hours = 0 if capture.conditional else min(max(max_age_seconds, 0) / 3600, 720)
+        try:
+            capture.page = await self._scrape(url, mode, ttl_hours, render_options=render_options, crawl=capture)
+        except _NotModified:
+            pass
+        except Exception as exc:
+            exc.crawl_capture = capture     # what was received before the failure
+            raise
+        return capture
 
     async def scrape_url(self, url: str, mode: Literal["auto", "static", "dynamic"] = "auto",
                          ttl_hours: int = 24, pages: str | None = None, include_source_images: bool = False,

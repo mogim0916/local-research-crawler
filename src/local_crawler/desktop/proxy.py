@@ -66,6 +66,12 @@ _OPERATIONS = {
     "query_docs": ("/api/docs/query", "DocsQueryInput", 120),
     "export_citations": ("/api/citations/export", "CitationExportInput", 120),
     "explore_citations": ("/api/citations/explore", "CitationExploreInput", 120),
+    "start_crawl": ("/api/crawl-jobs/start", "StartCrawlInput", 60),
+    "crawl_status": ("/api/crawl-jobs/status", "CrawlStatusInput", 30),
+    "cancel_crawl": ("/api/crawl-jobs/cancel", "CancelCrawlInput", 30),
+    "list_crawl_jobs": ("/api/crawl-jobs/list", "ListCrawlJobsInput", 15),
+    "crawl_documents": ("/api/crawl-jobs/documents", "CrawlDocumentsInput", 60),
+    "crawl_page": ("/api/crawl-jobs/page", "CrawlPageInput", 30),
 }
 
 
@@ -96,7 +102,7 @@ class OperationProxy:
     async def call(self, operation: str, params: dict) -> tuple[object, int]:
         server = _server_module()
         spec = _OPERATIONS.get(operation)
-        if spec is None or operation not in server.TOOL_NAMES:
+        if spec is None or operation not in (*server.TOOL_NAMES, *server.APP_OPERATIONS):
             raise ProxyError("지원하지 않는 작업입니다.", 404)
         path, model_name, seconds = spec
         model = getattr(server, model_name)

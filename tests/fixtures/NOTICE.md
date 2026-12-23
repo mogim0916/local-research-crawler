@@ -99,3 +99,9 @@ OSF 다운로드 경로, Springer Nature 이용 조건(OA 콘텐츠는 해당 �
 
 - `test_wiki_extraction.py`, `test_structured_metadata.py`, `test_heritage_api.py`, `test_korean_matching.py`, `test_devdocs_generic_depth.py`, `test_robot_sitemap_hints.py`, `test_universal_research.py`, `test_research_web_interfaces.py`, `test_web_originals.py`는 직접 작성한 HTML·JSON·텍스트·가짜 HTTP/DOM·임시 보관함을 사용한다. 실제 계정·운영 보관함·게임/영화 전체 원문은 fixture에 포함하지 않는다.
 - 실제 위키·게임 패치·작품 설명·공개 원기록·역사 텍스트와403/429/robots 실패는 `tmp/universal-crawler-20261208/`에 보존한다. 고정 평가 명세의 짧은 원문 구절·필드/셀 관찰과 전체 원본은 구별한다. 새 clone의 합성 통과를 외부 자료원 전체의 의미 품질 통과로 확대하지 않는다.
+
+## Firecrawl v2 호환 표면 (`firecrawl_v2_surface.json`, 2026-12-23)
+
+공개된 Firecrawl v2 API 설명과 공식 Python SDK `firecrawl-py` 4.63.0(MIT)이 실제로 보내는 요청에서 옵션 이름,
+주소와 메서드 목록, SDK 요청 본문의 모양만 옮긴 자료다. 설명 문장, 예시 응답, 서버 코드는 넣지 않았다.
+`test_api_v2.py`가 모든 옵션이 "적용·힌트·미지원" 중 하나로 분류되고 모든 주소가 응답하는지 확인할 때 쓴다.
