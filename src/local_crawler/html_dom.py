@@ -185,8 +185,7 @@ def _recovered_html(node):
     value = lxml_html.tostring(node, encoding="unicode", with_tail=False)
     # A blank physical line ends an HTML block in CommonMark. The equivalent
     # character references preserve newlines in preformatted source examples.
-    value = re.sub(r"\r?\n[ \t]*\r?\n", "&#10;&#10;", value)
-    return re.sub(r"<span>(LOCALCRAWLERPROTECTED\d{6}TOKEN)</span>", r"\1", value)
+    return re.sub(r"\r?\n[ \t]*\r?\n", "&#10;&#10;", value)
 
 
 _HEADING_LEVELS = {f"h{level}": level for level in range(1, 7)}

@@ -34,7 +34,8 @@ from .html_regions import (
     _authored_form, _generic_body_scope, _public_main_blocks, _select_content, _source_structure_scope,
 )
 from .html_render import (
-    RenderOptions, _preserve_block_heading_links, _separate_adjacent_links, _unwrap_layout_tables, render_markdown,
+    RenderOptions, _preserve_block_heading_links, _separate_adjacent_links, _unwrap_layout_tables, mark_source_tables,
+    render_markdown,
 )
 from .html_select import FRONT_PAGE, select_text
 from .html_sites import (
@@ -201,6 +202,7 @@ def _extract_tree(raw, url, root, encoding, decoding_warnings, *, whole_page=Fal
 def _screen(reading: _Reading) -> None:
     """Refuse interstitials, then remove what a reader of the page would not see."""
     _check_interstitial(reading.root, reading.url)
+    mark_source_tables(reading.root)    # judged before anything is cut away
     reading.pruned = _prune_static_html(reading.root, preserve_gaps=True)
     if reading.pruned is not None:
         reading.image_ordinals, reading.script_indices = reading.pruned
@@ -763,7 +765,7 @@ def _write_markdown(reading: _Reading, uvu_figures, sep_prose_marks, sep_figures
     if authored or chosen:
         options = RenderOptions(
             document_url=normalize_url(url), clause_lists=reading.recovery_mode == "clauses",
-            recovered_tables=reading.recovery_mode == "tables", disclosures=bool(reading.disclosures),
+            recovered_tables=reading.recovery_mode == "tables", declared_body=bool(authored),
             prose_marks=sep_prose_marks,
         )
         reading.engine = "markdownify:generic-authored-body" if authored else "markdownify:generic"
@@ -806,7 +808,7 @@ def _is_short(reading: _Reading) -> bool:
 
 
 def _incomplete_body(reading: _Reading) -> bool:
-    return reading.access_limited or "svg" in reading.omissions or reading.rendered.withheld
+    return reading.access_limited or "svg" in reading.omissions
 
 
 def _warnings(reading: _Reading, answer_markers: list, resource_count: int) -> list[str]:

@@ -13,7 +13,7 @@ from defusedxml.common import DefusedXmlException
 from bs4 import BeautifulSoup
 
 from .document_base import MAX_DOCUMENT_CHARS, DocumentParseError, indexed_blocks, parse_range
-from ._html_markdown import _SourceMarkdownConverter
+from ._html_markdown import MarkdownWriter
 from .zip_safety import UnsafeZipError, validate_zip
 
 _EPUB = "http://www.idpf.org/2007/ops"
@@ -60,7 +60,7 @@ def _text(node) -> str:
     return "".join(node.itertext()).strip()
 
 
-class _EpubConverter(_SourceMarkdownConverter):
+class _EpubConverter(MarkdownWriter):
     def convert_ruby(self, el, text, parent_tags):
         return str(el)
 
@@ -109,7 +109,7 @@ def _chapter(root, path: str) -> tuple[str, str]:
         if note.get("id"):
             anchor = soup.new_tag("a", id=note["id"])
             note.insert(0, anchor)
-    markdown = _EpubConverter(heading_style="ATX", bullets="-", escape_underscores=False).convert(str(body)).strip()
+    markdown = _EpubConverter(escape_underscores=False).convert(body).strip()
     return title, markdown
 
 

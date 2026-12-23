@@ -494,10 +494,9 @@ def _select_generated_description(root):
 def _file_wrapper_page(title, adapter, encoding_info, warnings, *, scope, markdown="", metadata=None, quality=None):
     limited = not markdown
     if limited:
-        from ._html_markdown import _AuthoredBodyMarkdownConverter
+        from ._html_markdown import MarkdownWriter
 
-        converter = _AuthoredBodyMarkdownConverter()
-        identity = converter.escape(_SPACE.sub(" ", title).strip(), set())
+        identity = MarkdownWriter(style="authored").escape(_SPACE.sub(" ", title).strip())
         markdown = "## Document identity metadata (authored body unavailable)\n\n" + identity
     return {
         "title": title, "authors": [], "published_at": None, "encoding": encoding_info,

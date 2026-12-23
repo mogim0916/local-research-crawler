@@ -70,7 +70,7 @@ html = (b'<main><div id="main-content"><div data-book-content="true" data-type="
 page = extract_html_page(html, "https://openstax.org/books/example/pages/1-introduction")
 assert page["engine"] == "markdownify:openstax-textbook"
 assert "Faithful authored paragraph." in page["markdown"]
-assert "markdownify" in sys.modules
+assert "local_crawler._html_markdown" in sys.modules and "markdownify" not in sys.modules
 """)
 
 
