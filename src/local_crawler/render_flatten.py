@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html as lxml_html
 
+from .html_styles import hidden_elements
 from .render_contract import FRAME_ATTRIBUTE, CapturedFrame, FlattenedHtml
 from .urls import without_credentials
 
@@ -282,13 +283,11 @@ class _Flattener:
     # ---- stylesheet visibility ------------------------------------------------------------
     def apply_styles(self, scope) -> bool:
         """Blank what this scope's own stylesheet hides; False when that cannot be decided."""
-        from .visual_source import VisualUnavailable, _static_hidden_html_nodes
-
         if next(scope.iter("style"), None) is None:
             return True
         try:
-            hidden = _static_hidden_html_nodes(scope)
-        except (VisualUnavailable, etree.LxmlError, ValueError):
+            hidden = hidden_elements(scope)
+        except (etree.LxmlError, ValueError):
             return False
         stack = [scope]
         while stack:

@@ -9,6 +9,7 @@ from .html_dom import (
     ExtractionError, _ARTICLE_BODY_CLASSES, _DISCLOSURE_ATTRIBUTE, _FLOW_BLOCKS, _REGION_PROSE, _SPACE,
     _TABLE_ELEMENTS, _TABLE_PARTS, _drop, _empty_table_part, _first, _prose_size, _text, _text_outside,
 )
+from .html_styles import hidden_elements
 
 _HEADING_HIDDEN_STYLE = re.compile(
     r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b", re.I,
@@ -188,7 +189,7 @@ def _body_restricted(node, *, authored: bool) -> bool:
     return (
         "hidden" in attrs or "inert" in attrs
         or ((authored or node.tag in _TABLE_ELEMENTS or node.tag in {"div", "section", "li", "span", "p"})
-            and ({"hidden", "is-hidden", "d-none", "visually-hidden"} & _body_identity_tokens(node)
+            and ({"hidden", "is-hidden", "d-none", "display-none", "display_none", "visually-hidden"} & _body_identity_tokens(node)
                  or (node.tag != "details" and attrs.get("data-state", "").strip().lower()
                      in {"hidden", "closed", "collapsed"})))
         # Use exact class tokens. Substrings and IDs can name ordinary prose.
@@ -339,7 +340,7 @@ def _record_visible(node):
     ))
 
 
-HTML_VISIBILITY_REVISION = "static-html-v8"
+HTML_VISIBILITY_REVISION = "static-html-v9"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):
@@ -347,11 +348,9 @@ def _prune_static_html(root, *, preserve_gaps=False):
     # for ordinary pages with no embedded stylesheet.
     if next(root.iter("style"), None) is None:
         return None
-    from .visual_source import VisualUnavailable, _static_hidden_html_nodes
-
     try:
-        hidden = _static_hidden_html_nodes(root)
-    except VisualUnavailable:
+        hidden = hidden_elements(root)
+    except ValueError:
         raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.",
             code="parser_limit") from None
     if not hidden:

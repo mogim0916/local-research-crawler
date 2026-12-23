@@ -392,7 +392,9 @@ def _prune_body_subtree(content, authored, disclosures, in_disclosure, omissions
                    or any(parent.tag in _TEXT_UNITS for parent in node.iterancestors()))):
             # SVG text, paths and styles are not a reliable sequence of
             # characters. Never render a signless value in their place.
-            if _svg_beside_value(node):
+            if next(node.iterancestors("pre"), None) is not None:
+                _drop(node)     # the icon of a language or a copy button; code has no pictures
+            elif _svg_beside_value(node):
                 interrupted.append(node)
                 omissions.add("svg")
             elif next(node.iterancestors(*_ICON_HOLDERS), None) is not None:

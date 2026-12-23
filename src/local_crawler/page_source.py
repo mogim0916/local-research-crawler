@@ -54,7 +54,7 @@ class ParsedPage:
             reject_unsupported_binary(self.raw, "")
             if document_suffix("", "", self.raw) is not None:
                 return None
-            return parse_page(self.text)
+            return parse_page(self.text, xhtml="xhtml+xml" in self.content_type.lower())
         except (ValueError, TypeError, LookupError):
             return None
 

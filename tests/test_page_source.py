@@ -34,7 +34,7 @@ def counts(monkeypatch):
     def counted_parse(source, *args, **kwargs):
         # Renderers parse fragments; only whole documents are the page. It declares no charset in its
         # markup, so the charset sniffer has nothing to parse.
-        if isinstance(source, bytes) and source.rstrip().endswith(b"</html>"):
+        if isinstance(source, bytes) and b"<html" in source[:200]:
             seen["parse"] += 1
         return parse(source, *args, **kwargs)
 

@@ -104,6 +104,7 @@ _EXCLUDED_PATTERNS = (
     re.compile(r"[A-Za-z0-9+/=]{2048,}"),
     re.compile(r"(?m)(?:^\s*(?:[-*+]\s+)?\[[^\]\n]+\]\([^\n]+\)\s*\n){5,}"),
 )
+_SENTENCE_AFTER_LIST = re.compile(r"(?m)^[ \t]*[-*+][ \t][^\n]*\n\s*(\[[^\]\n]+[.。!?]\]\([^\n]+\)\s*)\Z")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)")
 _HTML_TABLE_START_RE = re.compile(r"^ {0,3}<table(?=[\s/>])", re.I)
 _HTML_TABLE_TAG_RE = re.compile(r"<(/?)table(?=[\s/>])[^>]*>", re.I)
@@ -337,7 +338,10 @@ def _excluded_ranges(text: str) -> list[tuple[int, int]]:
     """Index-only noise exclusions. The stored Markdown is never rewritten."""
     excluded = []
     for pattern in _EXCLUDED_PATTERNS:
-        excluded.extend((m.start(), m.end()) for m in pattern.finditer(text))
+        for found in pattern.finditer(text):
+            # A linked sentence below a list of links is a statement of its own.
+            sentence = _SENTENCE_AFTER_LIST.search(text, *found.span())
+            excluded.append((found.start(), sentence.start(1) if sentence else found.end()))
     return sorted(excluded)
 
 

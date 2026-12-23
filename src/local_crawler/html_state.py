@@ -15,22 +15,25 @@ from html.entities import html5, name2codepoint
 
 from lxml import etree, html
 
-from .html_dom import _drop, _prose_size
+from .html_dom import MOTION_MARKS, OPENED, _drop, _prose_size
+from .html_nesting import standard_nesting
 from .html_tree import parse_decoded_html
 
-_HIDDEN_CLASSES = frozenset(("hidden", "is-hidden", "d-none"))
+_HIDDEN_CLASSES = frozenset(("hidden", "is-hidden", "d-none", "display-none", "display_none"))
 _HIDDEN_STYLE = re.compile(r"(?:^|(?<=;))\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)"
                            r"|content-visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)", re.I)
 _FADED_STYLE = re.compile(r"(?:^|(?<=;))\s*opacity\s*:\s*0(?:\.0+)?\s*(?:!\s*important\s*)?(?:;|$)", re.I)
 _CLOSED = frozenset(("closed", "collapsed", "hidden", "inactive"))
 
 
-def parse_page(decoded: str) -> html.HtmlElement | None:
-    """The tree of one decoded page as its visitor gets it, or None for empty or invalid input."""
+def parse_page(decoded: str, *, xhtml: bool = False) -> html.HtmlElement | None:
+    """The tree of one decoded page as its visitor gets it, or None for empty or invalid input.
+
+    `xhtml` is for a page served as XML, where every element ends exactly where it says."""
     if not isinstance(decoded, str):
         return None
     streamed = _STREAM_CALL.search(decoded) is not None
-    root = parse_decoded_html(_spell_out(decoded), comments=streamed)
+    root = parse_decoded_html(_spell_out(decoded if xhtml else standard_nesting(decoded)), comments=streamed)
     if root is None:
         return None
     if streamed:
@@ -39,10 +42,14 @@ def parse_page(decoded: str) -> html.HtmlElement | None:
     if "shadowrootmode" in decoded:
         _open_shadow_roots(root)
     _drop_player_fallbacks(root)
+    if "isAccessibleForFree" in decoded:
+        _trust_free_access(root)
     _show_frame(root)
     _apply_screen_width(root)
     if "opacity" in decoded:
         _finish_entrances(root)
+    if OPENED in decoded:
+        etree.strip_attributes(root, OPENED)
     if "aria-" in decoded or "data-state" in decoded:
         _open_panels(root)
     return root
@@ -191,6 +198,24 @@ def _show_frame(root) -> None:
             _uncover(node)
 
 
+_FREE = re.compile(r"""["']isAccessibleForFree["']\s*:\s*["']?(\w+)""")
+_PAYWALL_CLASSES = frozenset(("paywall", "paywall-content", "subscriber-only", "subscription-only", "restricted"))
+
+
+def _trust_free_access(root) -> None:
+    """Where the publisher declares the whole page free, a class named after the paywall is only a leftover."""
+    answers = [answer.lower() for script in root.iter("script")
+               if "ld+json" in script.get("type", "").lower() for answer in _FREE.findall(script.text or "")]
+    if not answers or set(answers) != {"true"}:
+        return
+    for node in root.xpath("//*[@data-paywall or contains(@class,'paywall') or contains(@class,'subscri')"
+                           " or contains(@class,'restricted')]"):
+        node.attrib.pop("data-paywall", None)
+        classes = node.get("class", "").split()
+        if not _PAYWALL_CLASSES.isdisjoint(map(str.lower, classes)):
+            node.set("class", " ".join(name for name in classes if name.lower() not in _PAYWALL_CLASSES))
+
+
 # The display that Tailwind and Bootstrap utilities give in a window 1280 px wide, by the steps it has reached.
 _STEPS = {"": 0, "sm": 1, "md": 2, "tablet": 2, "lg": 3, "laptop": 3, "desktop": 3, "xl": 4}
 _SHOWN = r"block|inline(?:-block|-flex|-grid|-table)?|flex|grid|table(?:-[a-z]+)*|contents|flow-root|list-item"
@@ -221,8 +246,6 @@ def _apply_screen_width(root) -> None:
 _MOTION = re.compile(r"(?:^|;)\s*(?:-webkit-)?(?:transform|translate|scale|rotate|transition|animation|will-change)"
                      r"[\w-]*\s*:", re.I)
 _OVERLAY = re.compile(r"(?:^|;)\s*(?:position\s*:\s*(?:absolute|fixed)|pointer-events\s*:\s*none)", re.I)
-_MOTION_MARKS = ("data-aos", "data-w-id", "data-framer-appear-id", "data-animate", "data-animation", "data-sal",
-                 "data-reveal", "data-motion")
 _BLUR_STYLE = re.compile(r"(?:^|(?<=;))\s*(?:-webkit-)?filter\s*:\s*blur\([^)]*\)\s*(?:;|$)", re.I)
 
 
@@ -231,7 +254,7 @@ def _finish_entrances(root) -> None:
     for node in root.xpath("//*[contains(@style,'opacity')]"):
         style = node.get("style")
         if (_FADED_STYLE.search(style) and not _OVERLAY.search(style)
-                and (_MOTION.search(style) or any(name in node.attrib for name in _MOTION_MARKS))):
+                and (_MOTION.search(style) or any(name in node.attrib for name in MOTION_MARKS))):
             node.set("style", _BLUR_STYLE.sub("", _FADED_STYLE.sub("", style)))
 
 
@@ -240,6 +263,7 @@ def _finish_entrances(root) -> None:
 _CONTROL_TAGS = frozenset(("a", "button", "summary"))
 _POPUP_ROLES = frozenset(("dialog", "alertdialog", "menu", "menubar", "listbox", "tooltip", "tree", "navigation"))
 _FRAME_TAGS = frozenset(("nav", "footer", "aside", "dialog", "form"))
+_HEADING_TAGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6", "dt"))
 _ITEM_TAGS = frozenset(("div", "section", "article", "li", "dl", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6"))
 
 
@@ -276,13 +300,22 @@ def _open_panels(root) -> None:
         panels = [named.get(name) for name in control.get("aria-controls", "").split()]
         for owner in (control, control.getparent()):    # an accordion may name the heading around its button
             panels.extend(labelled.get(owner.get("id"), ()) if owner is not None else ())
+        if not panels and "aria-expanded" in control.attrib:
+            box = control.getparent()
+            owner = box if box is not None and box.tag in _HEADING_TAGS and control.getnext() is None else control
+            panels.append(next(owner.itersiblings("*"), None))
         for panel in panels:
-            if panel is not None and _hidden_by_itself(panel) and _is_panel(panel):
-                _uncover(panel)
+            if panel is not None and _is_panel(panel):
+                _open(panel)
     if seen_tab:
         for panel in root.xpath("//*[@role='tabpanel']"):
-            if _hidden_by_itself(panel):
-                _uncover(panel)
+            _open(panel)
+
+
+def _open(panel) -> None:
+    if _hidden_by_itself(panel):
+        _uncover(panel)
+    panel.set(OPENED, "")
 
 
 def _offered(control) -> bool:

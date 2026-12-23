@@ -115,13 +115,19 @@ PANEL = "<p>Bring the ticket and a photo card to the desk.</p>"
     '<div role="tablist"><button role="tab">A</button></div><div role="tabpanel" aria-hidden="true">{}</div>',
     '<nav role="tablist"><a role="tab" href="#p1" aria-controls="p1">A</a></nav><div id="p1" class="hidden">{}</div>',
     '<button aria-controls="a">Q</button><div id="a" hidden><button aria-controls="b">R</button><div id="b" hidden>{}</div></div>',
+    '<button aria-expanded="false">Q</button><div hidden>{}</div>',
+    '<h3><button aria-expanded="false">Q</button></h3><div class="hidden">{}</div>',
+    '<style>.shut {{visibility:hidden}}</style><button aria-expanded="false">Q</button><div><div class="shut">{}</div></div>',
+    '<style>.tab {{display:none}}</style><button role="tab" id="t">A</button><div aria-labelledby="t" class="tab">{}</div>',
 ])
 def test_what_a_visible_button_opens_belongs_to_the_page(markup):
     assert "Bring the ticket" in _markdown(f"<main><h1>Guide</h1>{STORY}{markup.format(PANEL)}{STORY}</main>")
 
 
 @pytest.mark.parametrize("markup", [
-    "<div hidden>{}</div>", '<button aria-expanded="false">Q</button><div hidden>{}</div>',
+    "<div hidden>{}</div>", '<button aria-expanded="false" aria-haspopup="true">Q</button><div hidden>{}</div>',
+    '<button aria-expanded="false">Q</button><p>A</p><div hidden>{}</div>',
+    '<style>.shut {{display:none}}</style><div class="shut" data-local-crawler-opened>{}</div>',
     '<div hidden><button aria-controls="p1">Q</button></div><div id="p1" hidden>{}</div>',
     '<button aria-controls="p1" aria-haspopup="dialog">Q</button><div id="p1" hidden>{}</div>',
     '<button aria-controls="p1">Q</button><div id="p1" role="dialog" hidden>{}</div>',
@@ -146,6 +152,16 @@ def test_the_state_of_a_trigger_is_about_what_it_opens():
 
 
 # ---- Differences from the HTML 4 parser ----
+
+@pytest.mark.parametrize(("declared", "shown"), [
+    ("true", True), ('"True"', True), ("false", False), ('"False"', False),
+    ('true,"hasPart":{"isAccessibleForFree":false,"cssSelector":".paywall"}', False), ("", False),
+])
+def test_a_paywall_class_is_a_leftover_only_where_the_page_is_declared_free(declared, shown):
+    script = f'<script type="application/ld+json">{{"isAccessibleForFree":{declared}}}</script>' if declared else ""
+    markdown = _markdown(f'{script}<main><h1>Guide</h1><p>Lead.</p><div class="paywall box">{STORY}</div></main>')
+    assert ("The museum opens at ten" in markdown) is shown
+
 
 def test_character_names_of_html5_are_read_outside_scripts():
     root = parse_page("<html><body><p>&lbrace;bank&rbrace; &lt;b&gt; &LT;i&GT; &nbsp;&apos;x&apos; &unknown;</p>"

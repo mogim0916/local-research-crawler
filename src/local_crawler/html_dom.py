@@ -47,6 +47,12 @@ _REGION_PROSE = 200
 _LINK_TARGET = re.compile(r"\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
 
 
+# Set by html_state on what a visible control opens; a stylesheet that hides it does not count.
+OPENED = "data-local-crawler-opened"
+MOTION_MARKS = ("data-aos", "data-w-id", "data-framer-appear-id", "data-animate", "data-animation", "data-sal",
+                "data-reveal", "data-motion")
+
+
 def _prose_size(node, *, links: bool = False) -> int:
     """Visible-looking characters outside controls and scripts, and outside links unless asked."""
     size, stack = 0, [node]

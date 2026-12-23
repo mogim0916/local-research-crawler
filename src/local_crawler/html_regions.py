@@ -46,6 +46,9 @@ def _generic_region(root):
     first = articles[0] if articles else main if main is not None else body
     if first is body:
         return first
+    if articles and _one_of_many(first, articles):
+        box, around = first.getparent(), main if main is not None else body
+        return box if 2 * _prose_size(box) >= _prose_size(around) else around   # else they are cards on a wider page
     size = _prose_size(first)
     if size >= 1500:
         return first
@@ -70,6 +73,26 @@ def _generic_region(root):
     if len(siblings) >= 5 and max(sizes) < 4 * size:
         return whole
     return whole if _prose_size(whole) >= max(1000, 3 * size) else first
+
+
+def _one_of_many(first, articles) -> bool:
+    """Whether the page is made of articles side by side: the posts of a blog, or the parts of one long text.
+
+    Below a story, some sites load the next stories in full. There the title of the page is the first story's.
+    """
+    size = _prose_size(first)
+    beside = [_prose_size(article) for article in articles if article is not first
+              and article.getparent() is first.getparent()]
+    if sum(beside) < max(size, 2 * _REGION_PROSE) or sum(4 * other >= size for other in beside) < 2:
+        return False
+    title = _letters(first.getroottree().getroot().findtext(".//title") or "")
+    heading = _first(first.xpath("(.//h1|.//h2|.//h3)[1]"))
+    heading = _letters(heading.text_content()) if heading is not None else ""
+    return not (len(heading) >= 4 and (heading in title or len(title) >= 4 and title in heading))
+
+
+def _letters(text: str) -> str:
+    return "".join(filter(str.isalnum, text)).casefold()
 
 
 def _prose_beside(region) -> int:
