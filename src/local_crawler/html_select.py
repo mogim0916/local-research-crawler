@@ -199,7 +199,7 @@ def _site_chrome(content) -> set:
             (identity & _SKIP_CLASSES and size < 200 and linked < 400)
             or _is_cookie_banner(node, total)
             or (tag == "header" and next(node.iterancestors("article"), None) is None
-                and not any(_prose_size(p) >= 80 for p in node.findall(".//p"))
+                and minor and not any(_prose_size(p) >= 80 for p in node.findall(".//p"))
                 and (len(node.findall(".//a")) >= 4 or (size < 120 and linked >= 4 * max(1, size))))
             or (role in {"navigation", "menu", "menubar", "contentinfo", "search", "dialog", "alertdialog"}
                 and size < 1500 and minor)
@@ -326,16 +326,23 @@ def _complete(content, runs) -> None:
             below[6] = True
 
 
+def _unseen(node, content) -> bool:
+    """Marked as something a sighted reader does not get. A responsive "hidden md:block" is shown on some screens."""
+    classes = set(node.get("class", "").split())
+    if not any(":" in name for name in classes) and (_UNSEEN_CLASSES & classes or _recovery_restricted(node)):
+        return True
+    return any(part.get("aria-hidden", "").strip().lower() == "true"
+               or _HEADING_CHROME_ROLES.intersection(part.get("role", "").lower().split())
+               for part in _ancestry(node, content) if part.tag != "body")
+
+
 def _settle_headings(content, runs) -> None:
     """A declared heading gets its tag. One in a menu, a side box or a part the reader does not see is plain text."""
     for run in runs:
         node = run.node
         if not run.keep or not (level := _heading_level(node, node.tag)):
             continue
-        side = run.chrome or any(
-            _recovery_restricted(part) or _UNSEEN_CLASSES.intersection(part.get("class", "").split())
-            or _HEADING_CHROME_ROLES.intersection(part.get("role", "").lower().split())
-            for part in _ancestry(node, content) if part.tag != "body")
+        side = run.chrome or _unseen(node, content)
         if side or node.tag not in _HEADINGS:
             node.tag = "p" if side else f"h{level}"
             node.attrib.pop("role", None)
@@ -406,7 +413,7 @@ def select_text(content, url: str, *, root, title: str, whole_page: bool = False
         return 5 * size >= 4 * prose if arranged else 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
 
     votes = _vote(content, runs, url)
-    wide = False
+    wide = listing = False
     if not settled:
         size = sum(runs[index].size for index in votes)
         linked = _prose_size(content, links=True)
@@ -427,8 +434,8 @@ def select_text(content, url: str, *, root, title: str, whole_page: bool = False
                     votes = everything
             wide = True
     for index in votes:
-        # A voted line of links in a menu or side box is still a menu.
-        runs[index].keep = not (runs[index].chrome and 5 * runs[index].linked > 4 * runs[index].size)
+        # A voted line of links in a menu or side box is still a menu, unless the page is a list of links itself.
+        runs[index].keep = listing or not (runs[index].chrome and 5 * runs[index].linked > 4 * runs[index].size)
     _complete(content, runs)
     _settle_headings(content, runs)
     _prune(content, runs, blocks)
