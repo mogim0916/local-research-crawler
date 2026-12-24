@@ -18,8 +18,11 @@ Intentional default differences from Firecrawl Cloud:
 - ``maxAge``: Defaults to 172,800,000 ms (2 days), silently capped at 7 days
   (604,800,000 ms) to match Firecrawl's documented soft limit. Positive values
   below 1000 ms round up to 1 second so they do not silently bypass cache.
-- ``storeInCache: False`` and ``includeFrames: False``: refused with HTTP 400
-  because ``crawl_contract.ReadOptions`` does not yet carry those flags.
+  A saved copy keeps only Markdown, so pages read with their HTML are remembered in memory for ``maxAge``.
+- ``storeInCache: False``: honoured by ``/scrape`` and ``/search``; a crawl or batch refuses it, because its
+  results are kept by design.
+- Selectors (``includeTags``, ``excludeTags``, ``attributes``) are tags, ``.classes``, ``#ids`` and
+  ``[attributes]`` with their combinators and commas; pseudo-classes return HTTP 400.
 - ``creditsUsed`` is always ``0``; ``/team/credit-usage`` and
   ``/team/token-usage`` report honest local zeros.
 - ``highlights`` on ``/search``: default ``True`` is accepted using provider
@@ -30,24 +33,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import json
 import math
 import re
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections import Counter, OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from html import unescape
 from pathlib import PurePosixPath
 from typing import Any, Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-import markdownify
-import soupsieve
-from bs4 import BeautifulSoup, Tag
 from fastapi import APIRouter, Request
 from fastapi.exceptions import HTTPException, RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -76,6 +78,8 @@ from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_d
 from .extraction import extract_html_page
 from .html_dom import ExtractionError
 from .network import CrawlerNetworkError, normalize_url
+from .page_formats import PageOptions, link_texts, parse_selector, read_attributes, write_page
+from .page_source import ParsedPage
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
 from .webhooks import (
     WebhookConfig,
@@ -102,6 +106,7 @@ MAX_PATTERN_CHARS = 500
 MAX_TAG_SELECTORS = 50
 MAX_TAG_SELECTOR_CHARS = 200
 MAX_ATTR_SELECTORS = 50
+MAX_REMEMBERED_CHARS = 64 * MIB
 MAX_SEARCH_LIMIT = 100
 LOCAL_SEARCH_MAX_LIMIT = 20
 MAX_SEARCH_DOMAINS = 10
@@ -125,8 +130,11 @@ _BASE64_IMG_RE = re.compile(
     r"!\[([^\]]{0,500})\]\(\s*data:image/[a-z0-9.+-]{1,40};base64,[A-Za-z0-9+/=_\s-]+\)",
     re.IGNORECASE,
 )
-_MD_IMG_RE = re.compile(r"!\[[^\]]{0,500}\]\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
-_MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]{0,1000})\]\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
+_MD_IMG_RE = re.compile(r"!\[((?:[^\]\\]|\\.){0,1000})\]\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
+_MD_LINK_RE = re.compile(r"(?<![!\\])\[((?:[^\[\]\\]|\\.|!\[(?:[^\[\]\\]|\\.){0,1000}\]\([^)\s]{1,4096}\)){0,1000})\]"
+                         r"\([^)\s]{1,4096}(?:\s+\"[^\"]{0,500}\")?\)")
+_HTML_IMG_RE = re.compile(r"<img\b[^<>]{0,8192}>")
+_WORD_RE = re.compile(r"\w+")
 _UNSAFE_URL_PATH_CHARS = ("%", "..", "\\")
 
 
@@ -701,8 +709,8 @@ def _validate_tag_selectors(raw: Any, field_name: str) -> tuple[str, ...]:
                               code="BAD_REQUEST")
         sel = item.strip()
         try:
-            soupsieve.compile(sel)
-        except soupsieve.SelectorSyntaxError as exc:
+            parse_selector(sel)
+        except ValueError as exc:
             raise _V2APIError(400, f"'{field_name}' CSS 선택자가 올바르지 않습니다: {exc}", code="BAD_REQUEST") from None
         selectors.append(sel)
     return tuple(selectors)
@@ -758,18 +766,19 @@ class _ParserSpec:
 class _ParsedScrapeOptions:
     formats: _FormatSpec
     parsers: _ParserSpec
-    only_main_content: bool
-    include_tags: tuple[str, ...]
-    exclude_tags: tuple[str, ...]
+    page: PageOptions
     max_age_ms: int
     max_age_explicit: bool
     min_age_ms: int | None
-    wait_ms: int
-    wait_for_selector: str | None
-    mobile: bool
     timeout_seconds: float
     remove_base64_images: bool
+    store: bool
     read: ReadOptions
+
+    @property
+    def needs_document(self) -> bool:
+        """Whether the answer is made from the page's tree and not from the reader's own text."""
+        return self.page.narrows or bool(self.formats.attributes) or self.formats.links_with_text
 
 
 def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats") -> _FormatSpec:
@@ -894,8 +903,8 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
                     raise _V2APIError(400, f"'{prefix}.attributes.selectors.attribute'가 올바르지 않습니다.",
                                       code="BAD_REQUEST")
                 try:
-                    soupsieve.compile(sel.strip())
-                except soupsieve.SelectorSyntaxError as exc:
+                    parse_selector(sel)
+                except ValueError as exc:
                     raise _V2APIError(400, f"'{prefix}.attributes' CSS 선택자가 올바르지 않습니다: {exc}",
                                       code="BAD_REQUEST") from None
                 attributes.append((sel.strip(), attr))
@@ -1010,7 +1019,7 @@ def _parse_scrape_options(
     body: Mapping[str, Any],
     *,
     rules: Mapping[str, _OptionRule],
-    allow_min_age: bool,
+    for_job: bool,
     prefix: str = "",
 ) -> _ParsedScrapeOptions:
     _validate_against_rules(body, rules, prefix=prefix)
@@ -1038,7 +1047,7 @@ def _parse_scrape_options(
         raw_min_age = body["minAge"]
         if not _is_int(raw_min_age) or raw_min_age < 0:
             raise _V2APIError(400, f"'{prefix}minAge'는 0 이상 정수(ms)여야 합니다.", code="BAD_REQUEST")
-        if not allow_min_age:
+        if for_job:
             raise _V2APIError(
                 400,
                 f"지원하지 않는 옵션입니다 ('{prefix}minAge'): 캐시 전용 조회는 /v2/scrape 및 /v2/search에서만 지원합니다.",
@@ -1075,14 +1084,8 @@ def _parse_scrape_options(
     if not _is_bool(mobile):
         raise _V2APIError(400, f"'{prefix}mobile'는 boolean이어야 합니다.", code="BAD_REQUEST")
 
-    raw_frames = body.get("includeFrames")
-    if raw_frames is not None and raw_frames not in (True, "auto"):
-        if raw_frames is False:
-            raise _V2APIError(
-                400,
-                f"지원하지 않는 옵션입니다 ('{prefix}includeFrames'): false는 ReadOptions에서 제어할 수 없습니다.",
-                code="BAD_REQUEST",
-            )
+    frames = body.get("includeFrames")
+    if not (frames is None or frames == "auto" or _is_bool(frames)):
         raise _V2APIError(400, f"'{prefix}includeFrames'는 'auto' 또는 boolean이어야 합니다.", code="BAD_REQUEST")
 
     raw_timeout = body.get("timeout", 60_000)
@@ -1110,22 +1113,18 @@ def _parse_scrape_options(
     store_in_cache = body.get("storeInCache", True)
     if not _is_bool(store_in_cache):
         raise _V2APIError(400, f"'{prefix}storeInCache'는 boolean이어야 합니다.", code="BAD_REQUEST")
-    if not store_in_cache:
+    if not store_in_cache and for_job:
         raise _V2APIError(
             400,
-            f"지원하지 않는 옵션입니다 ('{prefix}storeInCache'): ReadOptions가 캐시 저장 비활성화를 아직 지원하지 않습니다.",
+            f"지원하지 않는 옵션입니다 ('{prefix}storeInCache'): 크롤·일괄 작업은 결과를 저장합니다. /v2/scrape에서 사용하세요.",
             code="BAD_REQUEST",
         )
 
-    need_raw_html = (
-        "rawHtml" in formats.names
-        or not only_main
-        or bool(include_tags)
-        or bool(exclude_tags)
-        or bool(formats.attributes)
-        or formats.links_with_text
-    )
-    need_html = "html" in formats.names or bool(include_tags) or bool(exclude_tags) or bool(formats.attributes)
+    page = PageOptions(only_main=only_main, include=include_tags, exclude=exclude_tags, frames=frames is not False,
+                       pictures=formats.include_images, embedded_pictures=not remove_b64)
+    need_tree = page.narrows or bool(formats.attributes) or formats.links_with_text
+    # A job keeps the reader's text: writing the pictures of every page would triple what it stores.
+    need_pictures = "markdown" in formats.names and formats.include_images and not for_job
     read = ReadOptions(
         mode="dynamic" if (wait_ms > 0 or wait_for_selector or formats.screenshot_mode or mobile) else "auto",
         max_age_seconds=_ms_to_seconds_ceil(max_age_ms),
@@ -1133,130 +1132,27 @@ def _parse_scrape_options(
         wait_ms=wait_ms,
         mobile=mobile,
         screenshot=formats.screenshot_mode,
-        raw_html=need_raw_html,
-        html=need_html,
+        raw_html="rawHtml" in formats.names or need_tree or need_pictures,
+        html="html" in formats.names or need_pictures,
         timeout_seconds=timeout_seconds,
     )
     return _ParsedScrapeOptions(
         formats=formats,
         parsers=parsers,
-        only_main_content=only_main,
-        include_tags=include_tags,
-        exclude_tags=exclude_tags,
+        page=page,
         max_age_ms=max_age_ms,
         max_age_explicit=max_age_explicit,
         min_age_ms=min_age_ms,
-        wait_ms=wait_ms,
-        wait_for_selector=wait_for_selector,
-        mobile=mobile,
         timeout_seconds=timeout_seconds,
         remove_base64_images=remove_b64,
+        store=store_in_cache,
         read=read,
     )
 
 
 # ---------------------------------------------------------------------------
-# HTML filtering & Firecrawl document formatting
+# Firecrawl document formatting
 # ---------------------------------------------------------------------------
-
-def _apply_html_filters(
-    source_html: str,
-    *,
-    include_tags: tuple[str, ...],
-    exclude_tags: tuple[str, ...],
-) -> tuple[str, str]:
-    """Filter HTML via CSS selectors before extraction. Returns (filtered_doc_html, fragment_html)."""
-    soup = BeautifulSoup(source_html, "lxml")
-
-    if include_tags:
-        matched: list[Tag] = []
-        matched_ids: set[int] = set()
-        for sel in include_tags:
-            for el in soup.select(sel):
-                if isinstance(el, Tag) and id(el) not in matched_ids:
-                    matched_ids.add(id(el))
-                    matched.append(el)
-        # Keep document order and drop elements whose ancestor is already included.
-        selected_set = set(matched_ids)
-        top_level: list[Tag] = []
-        for el in soup.find_all(True):
-            if id(el) not in selected_set:
-                continue
-            if any(id(parent) in selected_set for parent in el.parents):
-                continue
-            top_level.append(el)
-        container = BeautifulSoup("<html><body></body></html>", "lxml")
-        body = container.body
-        assert body is not None
-        for el in top_level:
-            if el.name == "body":
-                for child in list(el.contents):
-                    body.append(child.extract())
-            else:
-                body.append(el.extract())
-        soup = container
-
-    if exclude_tags:
-        for sel in exclude_tags:
-            for el in list(soup.select(sel)):
-                if isinstance(el, Tag):
-                    el.decompose()
-
-    doc_html = str(soup)
-    body = soup.body
-    fragment = body.decode_contents() if body is not None else doc_html
-    return doc_html, fragment
-
-
-def _html_fragment_to_markdown(fragment: str) -> str:
-    soup = BeautifulSoup(fragment, "lxml")
-    for tag in list(soup.find_all(["script", "style", "noscript", "template"])):
-        tag.decompose()
-    body = soup.body
-    cleaned = body.decode_contents() if body is not None else str(soup)
-    return markdownify.markdownify(cleaned, heading_style="ATX").strip()
-
-
-def _extract_attributes(source_html: str, selectors: tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
-    soup = BeautifulSoup(source_html, "lxml")
-    out: list[dict[str, Any]] = []
-    for selector, attribute in selectors:
-        values: list[str] = []
-        for el in soup.select(selector):
-            if not isinstance(el, Tag):
-                continue
-            raw_val = el.get(attribute)
-            if raw_val is None:
-                continue
-            if isinstance(raw_val, list):
-                values.append(" ".join(str(part) for part in raw_val))
-            else:
-                values.append(str(raw_val))
-        out.append({"selector": selector, "attribute": attribute, "values": values})
-    return out
-
-
-def _extract_links_with_text(source_html: str, base_url: str) -> list[dict[str, str]]:
-    soup = BeautifulSoup(source_html, "lxml")
-    items: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for anchor in soup.find_all("a", href=True):
-        href = str(anchor.get("href", "")).strip()
-        if not href:
-            continue
-        resolved = urljoin(base_url, href)
-        parts = urlsplit(resolved)
-        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
-            continue
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        label = " ".join(unescape(anchor.get_text(" ")).split())
-        items.append({"url": resolved, "text": label})
-        if len(items) >= 2000:
-            break
-    return items
-
 
 def _postprocess_markdown(
     text: str,
@@ -1294,70 +1190,92 @@ def _build_metadata(page: PageRead) -> dict[str, Any]:
     return meta
 
 
-def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions, *, extra_warnings: Sequence[str] = ()) -> dict[str, Any]:
+def _document_of(page: PageRead, *, shell: bool, choose: bool) -> ParsedPage | None:
+    """The document that the visitor's browser showed, as far as this read holds it.
+
+    `shell`: the raw HTML is what the server sent before a browser filled it. The clean HTML has lost the inline styles
+    that hide text: it may place pictures in a known text, but nobody may `choose` text from it."""
+    if page.content_type.partition(";")[0].strip().lower() not in {"", *_HTML_UPLOAD_TYPES}:
+        return None
+    source = page.raw_html if not shell else None if choose else page.html
+    raw = (source or "").encode("utf-8", "replace")
+    if not raw or len(raw) > MAX_RESULT_BYTES:
+        return None
+    return ParsedPage(raw, page.final_url, "text/html; charset=utf-8" if "xhtml" not in page.content_type else
+                      "application/xhtml+xml; charset=utf-8")
+
+
+def _same_text(written: str, known: str) -> bool:
+    """Whether two Markdown texts say the same apart from pictures."""
+    def words(text):
+        return Counter(_WORD_RE.findall(_HTML_IMG_RE.sub("", _MD_IMG_RE.sub("", text))))
+
+    ours, theirs = words(written), words(known)
+    def labels(text):           # one text may name a picture where the other shows it
+        return Counter(_WORD_RE.findall(" ".join(_MD_IMG_RE.findall(text))))
+
+    return not ours - theirs - labels(known) and not theirs - ours - labels(written)
+
+
+def _write_formats(data: dict[str, Any], page: PageRead, opts: _ParsedScrapeOptions, warnings: list[str], *,
+                   shell: bool) -> None:
+    """Fill in every format that is made from the page's text or tree."""
     spec = opts.formats
-    warnings = list(page.warnings) + list(extra_warnings)
-    if opts.parsers.default_image_ocr_warning and page.content_type.lower().startswith("image/"):
-        warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
-
-    source_html = page.raw_html if page.raw_html is not None else page.html
-    needs_html_transform = (not opts.only_main_content) or bool(opts.include_tags) or bool(opts.exclude_tags)
-    filtered_doc_html: str | None = None
-    filtered_md: str | None = None
-
-    if needs_html_transform:
-        if source_html is None:
-            warnings.append("원본 HTML을 얻지 못해 includeTags/excludeTags/onlyMainContent 옵션을 적용하지 못했습니다.")
-        elif len(source_html.encode("utf-8", errors="ignore")) > MAX_RESULT_BYTES:
-            warnings.append("HTML이 8 MiB를 초과하여 선택자 필터링을 생략했습니다.")
-        else:
-            filtered_doc_html, fragment = _apply_html_filters(
-                source_html,
-                include_tags=opts.include_tags,
-                exclude_tags=opts.exclude_tags,
-            )
-            if opts.only_main_content and not opts.include_tags:
-                try:
-                    extracted = extract_html_page(
-                        filtered_doc_html.encode("utf-8"),
-                        page.final_url,
-                        content_type="text/html; charset=utf-8",
-                    )
-                    filtered_md = extracted.get("markdown", "")
-                except ExtractionError:
-                    filtered_md = _html_fragment_to_markdown(fragment)
-                    warnings.append("본문 추출기가 결과를 만들지 못해 필터링된 HTML을 직접 Markdown으로 변환했습니다.")
-            else:
-                filtered_md = _html_fragment_to_markdown(fragment)
-
-    data: dict[str, Any] = {}
+    markdown, html = page.markdown, page.html if page.html is not None else page.raw_html or ""
+    wants_text = "markdown" in spec.names or "html" in spec.names
+    pictures = "markdown" in spec.names and spec.include_images and page.raw_html is not None
+    document = _document_of(page, shell=shell, choose=opts.needs_document) if opts.needs_document or pictures else None
+    if spec.links_with_text:
+        data["linksWithText"] = []
+    if spec.attributes:
+        data["attributes"] = [{"selector": sel, "attribute": attr, "values": []} for sel, attr in spec.attributes]
+    if document is None and opts.needs_document:
+        warnings.append("화면에 보인 HTML을 얻지 못해 선택자·화면 범위·링크 문구·속성 옵션을 적용하지 못했습니다.")
+    try:
+        if document is not None and wants_text and (opts.page.narrows or pictures):
+            written = write_page(document, opts.page, markup="html" in spec.names and opts.page.narrows)
+            if opts.page.narrows:
+                markdown, html = written["markdown"], written.get("html", html)
+                warnings.extend(written["warnings"])
+            elif _same_text(written["markdown"], markdown):
+                markdown = written["markdown"]
+            elif _MD_IMG_RE.search(written["markdown"]):
+                warnings.append("그림의 자리를 본문과 맞추지 못해 Markdown에 그림을 넣지 않았습니다.")
+        if spec.links_with_text and document is not None:
+            data["linksWithText"] = link_texts(document)
+        if spec.attributes and document is not None:
+            data["attributes"] = read_attributes(document, spec.attributes)
+    except ExtractionError as exc:
+        if opts.page.narrows:
+            markdown = html = ""
+        warnings.append(f"페이지의 HTML에서 공개된 내용을 고르지 못했습니다: {exc}")
+    except ValueError:
+        raise _V2APIError(400, "CSS 선택자가 이 페이지에서 너무 많은 비교를 요구합니다. 더 단순한 선택자를 사용하세요.",
+                          code="BAD_REQUEST") from None
     if "markdown" in spec.names:
-        md = filtered_md if filtered_md is not None else page.markdown
         data["markdown"] = _postprocess_markdown(
-            md,
+            markdown,
             remove_base64_images=opts.remove_base64_images,
             include_links=spec.include_links,
             include_images=spec.include_images,
         )
     if "html" in spec.names:
-        if filtered_doc_html is not None:
-            data["html"] = filtered_doc_html
-        elif page.html is not None:
-            data["html"] = page.html
-        elif page.raw_html is not None:
-            data["html"] = page.raw_html
-        else:
-            data["html"] = ""
-    if "rawHtml" in spec.names:
-        data["rawHtml"] = page.raw_html if page.raw_html is not None else (page.html or "")
+        data["html"] = html
+
+
+def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions) -> dict[str, Any]:
+    spec = opts.formats
+    warnings = list(page.warnings)
+    if opts.parsers.default_image_ocr_warning and page.content_type.lower().startswith("image/"):
+        warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
+    data: dict[str, Any] = {}
     if "links" in spec.names:
         data["links"] = list(page.links)
-        if spec.links_with_text:
-            if source_html is not None and len(source_html.encode("utf-8", errors="ignore")) <= MAX_RESULT_BYTES:
-                data["linksWithText"] = _extract_links_with_text(source_html, page.final_url)
-            else:
-                data["linksWithText"] = []
-                warnings.append("원본 HTML이 없어 linksWithText를 비워 두었습니다.")
+    # A read for a document was repeated in the browser if it had to be: see read_page.
+    _write_formats(data, page, opts, warnings,
+                   shell=page.rendered and opts.read.mode != "dynamic" and not opts.needs_document)
+    if "rawHtml" in spec.names:
+        data["rawHtml"] = page.raw_html if page.raw_html is not None else (page.html or "")
     if "images" in spec.names:
         data["images"] = list(page.images)
     if "screenshot" in spec.names:
@@ -1366,12 +1284,6 @@ def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions, *, extra_warni
         else:
             data["screenshot"] = None
             warnings.append("스크린샷을 캡처하지 못했습니다(브라우저 비활성 또는 캡처 미제공).")
-    if "attributes" in spec.names:
-        if source_html is not None and len(source_html.encode("utf-8", errors="ignore")) <= MAX_RESULT_BYTES:
-            data["attributes"] = _extract_attributes(source_html, spec.attributes)
-        else:
-            data["attributes"] = [{"selector": sel, "attribute": attr, "values": []} for sel, attr in spec.attributes]
-            warnings.append("원본 HTML이 없어 attributes를 추출하지 못했습니다.")
 
     data["metadata"] = _build_metadata(page)
     if warnings:
@@ -1379,51 +1291,69 @@ def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions, *, extra_warni
     return data
 
 
-def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Normalize a JobStore document into Firecrawl ScrapeData shape."""
-    # Already Firecrawl-shaped (e.g., saved directly by CrawlEngine or tests).
-    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
-    if "final_url" not in doc and ("sourceURL" in meta or "statusCode" in meta):
-        result = dict(doc)
-        if raw_opts and raw_opts.get("removeBase64Images", True) and isinstance(result.get("markdown"), str):
-            result["markdown"] = _postprocess_markdown(
-                result["markdown"],
-                remove_base64_images=True,
-                include_links=True,
-                include_images=True,
-            )
-        return result
+class _Remembered:
+    """The latest values that fit into a bounded number of characters. Safe from several threads."""
 
-    requested = raw_opts.get("formats") if isinstance(raw_opts, Mapping) else None
-    names = ["markdown"]
-    if isinstance(requested, list) and requested:
-        names = [item if isinstance(item, str) else item.get("type") for item in requested if item]
-    out: dict[str, Any] = {}
-    if "markdown" in names:
-        out["markdown"] = str(doc.get("markdown", ""))
-    if "html" in names and doc.get("html") is not None:
-        out["html"] = str(doc["html"])
-    if "rawHtml" in names and doc.get("raw_html") is not None:
-        out["rawHtml"] = str(doc["raw_html"])
-    if "links" in names:
-        out["links"] = list(doc.get("links") or ())
-    if "images" in names:
-        out["images"] = list(doc.get("images") or ())
-    out_meta = dict(meta)
-    out_meta.setdefault("title", doc.get("title", ""))
-    if "url" in doc:
-        out_meta.setdefault("sourceURL", doc["url"])
-    if "final_url" in doc:
-        out_meta.setdefault("url", doc["final_url"])
-    if "status_code" in doc:
-        out_meta.setdefault("statusCode", doc["status_code"])
-    if "content_type" in doc:
-        out_meta.setdefault("contentType", doc["content_type"])
-    out["metadata"] = out_meta
-    warnings = doc.get("warnings")
-    if isinstance(warnings, (list, tuple)) and warnings:
-        out["warning"] = "; ".join(str(w) for w in warnings if w)
-    return out
+    def __init__(self, limit: int):
+        self._limit, self._size, self._lock = limit, 0, threading.Lock()
+        self._items: OrderedDict[Any, tuple[float, int, Any]] = OrderedDict()
+
+    def get(self, key: Any, max_age_seconds: float) -> Any:
+        with self._lock:
+            at, _, value = self._items.get(key, (-math.inf, 0, None))
+            if time.monotonic() - at >= max_age_seconds:
+                return None
+            self._items.move_to_end(key)
+            return value
+
+    def put(self, key: Any, value: Any, size: int) -> None:
+        with self._lock:
+            self._size += size - self._items.pop(key, (0.0, 0, None))[1]
+            self._items[key] = (time.monotonic(), size, value)
+            while self._size > self._limit:
+                self._size -= self._items.popitem(last=False)[1][1]
+
+
+# A client asks for the results of a running job again and again: each page is written once.
+_job_formats = _Remembered(MAX_REMEMBERED_CHARS // 2)
+
+
+def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] | None) -> dict[str, Any]:
+    """One stored result of a job, already in Firecrawl's shape, with the formats that its options ask for."""
+    result = dict(doc)
+    try:
+        opts = _parse_scrape_options(raw_opts or {}, rules=SCRAPE_OPTION_RULES, for_job=True)
+    except _V2APIError:         # a job of an older version
+        return result
+    spec = opts.formats
+    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
+    local = meta.get("localCrawler") if isinstance(meta.get("localCrawler"), Mapping) else {}
+    if "rawHtml" not in spec.names:
+        result.pop("rawHtml", None)     # kept for the choices below only
+    if not isinstance(doc.get("markdown"), str):
+        return result
+    if not opts.needs_document:
+        result["markdown"] = _postprocess_markdown(doc["markdown"], remove_base64_images=opts.remove_base64_images,
+                                                   include_links=spec.include_links, include_images=spec.include_images)
+        return result
+    page = PageRead(
+        url=str(meta.get("sourceURL") or ""), final_url=str(meta.get("url") or meta.get("sourceURL") or ""),
+        status_code=200, markdown=doc["markdown"], content_type=str(meta.get("contentType") or "text/html"),
+        rendered=bool(local.get("rendered")), html=doc.get("html"), raw_html=doc.get("rawHtml"))
+    key = hashlib.blake2b(repr((page.final_url, page.rendered, page.content_type, page.markdown, page.raw_html, page.html,
+                                doc.get("warning"), raw_opts))
+                          .encode("utf-8", "replace")).digest()
+    made = _job_formats.get(key, math.inf)
+    if made is None:
+        made, warnings = {}, []
+        try:
+            _write_formats(made, page, opts, warnings, shell=page.rendered and opts.read.mode != "dynamic")
+        except _V2APIError as exc:
+            warnings.append(exc.message)
+        if warnings:
+            made["warning"] = "; ".join(dict.fromkeys(filter(None, (doc.get("warning"), *warnings))))
+        _job_formats.put(key, made, len(json.dumps(made, ensure_ascii=False)))
+    return {**result, **made}
 
 
 # ---------------------------------------------------------------------------
@@ -1730,7 +1660,7 @@ class _WebhookHub:
                 while True:
                     page = await manager.results(job_id, after=cursor, limit=50)
                     for doc in page.documents:
-                        formatted = _format_stored_document(doc, raw_scrape_opts)
+                        formatted = await asyncio.to_thread(_format_stored_document, doc, raw_scrape_opts)
                         digest = hashlib.blake2b(
                             json.dumps(formatted, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
                             digest_size=16,
@@ -1866,7 +1796,8 @@ async def _collect_result_page(
     docs: list[dict[str, Any]] = []
     byte_total = 0
     for idx, doc in enumerate(raw_docs):
-        formatted = _format_stored_document(doc, raw_scrape_opts if isinstance(raw_scrape_opts, Mapping) else None)
+        formatted = await asyncio.to_thread(
+            _format_stored_document, doc, raw_scrape_opts if isinstance(raw_scrape_opts, Mapping) else None)
         encoded_len = len(json.dumps(formatted, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         # Always include at least one document so a single large page still advances.
         if docs and byte_total + encoded_len + 1 > MAX_PAGE_RESPONSE_BYTES:
@@ -1906,7 +1837,7 @@ def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -
         if not valid_urls:
             raise _V2APIError(400, "'urls'에 유효한 공개 URL이 없습니다.", code="BAD_REQUEST")
         scrape_source = {k: v for k, v in body.items() if k in SCRAPE_OPTION_RULES}
-        scrape_opts = _parse_scrape_options(scrape_source, rules=SCRAPE_OPTION_RULES, allow_min_age=False)
+        scrape_opts = _parse_scrape_options(scrape_source, rules=SCRAPE_OPTION_RULES, for_job=True)
         raw_webhook = body.get("webhook")
         return tuple(valid_urls), invalid_urls, scrape_opts, scrape_source, raw_webhook
 
@@ -1922,11 +1853,23 @@ def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -
     scrape_opts = _parse_scrape_options(
         scrape_source,
         rules=SCRAPE_OPTION_RULES,
-        allow_min_age=False,
+        for_job=True,
         prefix="scrapeOptions.",
     )
     raw_webhook = body.get("webhook")
     return (start_url,), [], scrape_opts, scrape_source, raw_webhook
+
+
+def _without_saving(reader: Any, service: Any) -> Any:
+    """The same reader on a view of the service that leaves no page and no original file behind."""
+    view = copy.copy(service)
+    view._save_capture = lambda page, **_: page
+    if (originals := getattr(service, "originals", None)) is not None:
+        view.originals = copy.copy(originals)
+        view.originals.enabled = False
+    quiet = copy.copy(reader)
+    quiet.service = view
+    return quiet
 
 
 def build_v2_router(
@@ -1961,6 +1904,27 @@ def build_v2_router(
             raise _V2APIError(400, f"webhook 대상 주소가 차단되었습니다: {exc}", code="BAD_REQUEST") from None
         return config
 
+    recent = _Remembered(MAX_REMEMBERED_CHARS)
+
+    async def read_page(url: str, opts: _ParsedScrapeOptions) -> PageRead:
+        read = opts.read
+        if not read.screenshot and urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES):
+            read = replace(read, raw_html="rawHtml" in opts.formats.names, html="html" in opts.formats.names)
+        # The archive keeps no HTML, so the reader fetches a page anew whenever a format needs it.
+        key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0), opts.needs_document)
+        in_memory = read.raw_html or read.html
+        if in_memory and (page := recent.get(key, read.max_age_seconds)) is not None:
+            return page
+        source = reader if opts.store else _without_saving(reader, service)
+        page = await source.read(url, read)
+        if opts.needs_document and page.rendered and read.mode != "dynamic":
+            # Only a dynamic read hands over the document as the browser showed it.
+            page = await source.read(url, replace(read, mode="dynamic"))
+        if in_memory and opts.store:
+            recent.put(key, page, sum(len(part or "") for part in (
+                page.markdown, page.html, page.raw_html, page.screenshot_png)) + sum(map(len, page.links)))
+        return page
+
     async def scrape_one(url: str, opts: _ParsedScrapeOptions) -> dict[str, Any]:
         if opts.min_age_ms is not None:
             cached = await asyncio.to_thread(
@@ -1973,11 +1937,11 @@ def build_v2_router(
             )
             if cached is None:
                 raise _V2APIError(404, "조건에 맞는 캐시 데이터가 없습니다.", code="SCRAPE_NO_CACHED_DATA")
-            return _format_page_read(_archive_dict_to_page_read(url, cached), opts)
+            return await asyncio.to_thread(_format_page_read, _archive_dict_to_page_read(url, cached), opts)
 
         async with asyncio.timeout(opts.timeout_seconds):
-            page = await reader.read(url, opts.read)
-        return _format_page_read(page, opts)
+            page = await read_page(url, opts)
+            return await asyncio.to_thread(_format_page_read, page, opts)
 
     # ------------------------------------------------------------------
     # POST /v2/scrape
@@ -1985,7 +1949,7 @@ def build_v2_router(
     @router.post("/scrape")
     async def scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/scrape", settings=settings))
-        opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, allow_min_age=True)
+        opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, for_job=False)
         url = _validate_public_url(body.get("url"), field_name="url")
         data = await scrape_one(url, opts)
         return JSONResponse({"success": True, "data": data})
@@ -2343,7 +2307,7 @@ def build_v2_router(
                 scrape_opts = _parse_scrape_options(
                     raw_so,
                     rules=SCRAPE_OPTION_RULES,
-                    allow_min_age=True,
+                    for_job=False,
                     prefix="scrapeOptions.",
                 )
 

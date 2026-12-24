@@ -483,8 +483,10 @@ _SHARED_APP, _, _, _, _ = _build_app()
     ("/v2/scrape", {"url": "https://example.com", "webBotAuth": True}, "webBotAuth"),
     ("/v2/scrape", {"url": "https://example.com", "checkPromptInjection": True}, "checkPromptInjection"),
     ("/v2/scrape", {"url": "https://example.com", "redactPII": True}, "redactPII"),
-    ("/v2/scrape", {"url": "https://example.com", "storeInCache": False}, "storeInCache"),
-    ("/v2/scrape", {"url": "https://example.com", "includeFrames": False}, "includeFrames"),
+    ("/v2/scrape", {"url": "https://example.com", "storeInCache": "no"}, "storeInCache"),
+    ("/v2/crawl", {"url": "https://example.com", "scrapeOptions": {"storeInCache": False}}, "storeInCache"),
+    ("/v2/batch/scrape", {"urls": ["https://example.com"], "storeInCache": False}, "storeInCache"),
+    ("/v2/scrape", {"url": "https://example.com", "includeFrames": "all"}, "includeFrames"),
     ("/v2/scrape", {"url": "https://example.com", "blockAds": False}, "blockAds"),
     ("/v2/scrape", {"url": "https://example.com", "dismissCookies": True}, "dismissCookies"),
     ("/v2/scrape", {"url": "https://example.com", "dismissPopups": True}, "dismissPopups"),
@@ -1032,3 +1034,119 @@ def test_v2_route_converts_fastapi_422_to_400_and_excludes_with_main_content():
     md = resp.json()["data"]["markdown"]
     assert "본문 문단" in md
     assert "사이드바" not in md
+
+
+# ---------------------------------------------------------------------------
+# Formats made from the page's tree
+# ---------------------------------------------------------------------------
+
+_STORY = "도서관은 평일 아홉 시에 문을 열고 저녁 여섯 시에 닫습니다. 열람실은 1층과 2층에 있습니다. " * 6
+_PAGE = (f"<html><head><title>안내</title></head><body><nav><a href=/m>차림표</a></nav><article><h1>안내</h1><p>{_STORY}</p>"
+         f"<p><img src=/p.jpg alt='열람실'></p><div class='덧붙임'>덧붙이는 글</div><p>{_STORY}</p></article></body></html>")
+
+
+def _story(url: str = "https://example.com/story", **changes) -> PageRead:
+    from local_crawler.extraction import extract_html_page
+
+    known = extract_html_page(_PAGE.encode(), url)
+    return PageRead(**{"url": url, "final_url": url, "status_code": 200, "title": "안내", "markdown": known["markdown"],
+                       "raw_html": _PAGE, **changes})
+
+
+def _scrape(app, **options) -> dict:
+    resp = _request(app, "POST", "/v2/scrape", json={"url": "https://example.com/story", **options})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]
+
+
+def test_scrape_writes_pictures_unless_told_otherwise():
+    app, _, _, rdr, _ = _build_app()
+    rdr.pages["https://example.com/story"] = _story()
+    assert "![열람실](https://example.com/p.jpg)" in _scrape(app)["markdown"]
+    without = _scrape(app, formats=[{"type": "markdown", "includeImages": False}])["markdown"]
+    assert "![" not in without and rdr.calls[-1][1].raw_html is False
+
+
+def test_pictures_never_change_what_the_reader_said():
+    """Reviewed text, and text that only the browser's styles hide, is decided by the reader."""
+    app, _, _, rdr, _ = _build_app()
+    rdr.pages["https://example.com/story"] = _story(
+        rendered=True, raw_html="<div id=root></div>", html=_PAGE.replace("덧붙이는 글", "흐리게 가린 유료 글"))
+    data = _scrape(app)
+    assert "유료" not in data["markdown"] and "![" not in data["markdown"] and "그림" in data["warning"]
+
+
+def test_filters_on_a_rendered_page_read_the_document_of_the_browser():
+    app, _, _, rdr, _ = _build_app()
+    rdr.pages["https://example.com/story"] = _story(rendered=True)
+    assert _scrape(app, includeTags=[".덧붙임"])["markdown"] == "덧붙이는 글"
+    assert [options.mode for _, options in rdr.calls] == ["auto", "dynamic"]
+
+
+def test_links_can_be_left_out_around_pictures():
+    app, _, _, rdr, _ = _build_app()
+    raw = _PAGE.replace("<img", "<a href=/big><img").replace("'열람실'>", "'열람실'></a> <a href=/t>더 [보기]</a>")
+    rdr.pages["https://example.com/story"] = _story(raw_html=raw)
+    markdown = _scrape(app, formats=[{"type": "markdown", "includeLinks": False}], includeTags=["article"])["markdown"]
+    assert "\n![열람실](https://example.com/p.jpg) 더 \\[보기\\]\n" in markdown
+
+
+def test_a_page_with_html_is_remembered_for_max_age():
+    app, _, _, rdr, _ = _build_app()
+    rdr.pages["https://example.com/story"] = _story()
+    first = _scrape(app)
+    assert _scrape(app) == first and len(rdr.calls) == 1
+    _scrape(app, maxAge=0)
+    assert len(rdr.calls) == 2
+    _scrape(app, storeInCache=False, maxAge=0, formats=["html"])
+    _scrape(app, formats=["html"])
+    assert len(rdr.calls) == 4      # what must not be kept is not remembered either
+
+
+def test_store_in_cache_false_leaves_nothing_behind(tmp_path):
+    from local_crawler.network import FetchResult
+    from local_crawler.page_reader import ServicePageReader
+    from local_crawler.service import CrawlerService
+
+    service = CrawlerService(Settings(db_path=tmp_path / "a.db", document_root=tmp_path / "inbox"))
+    pdf = _make_pdf_bytes(["A page of text in a file. " * 3])
+
+    async def fetch(url, **_):
+        return FetchResult(url, pdf, "application/pdf", 200) if url.endswith(".pdf") else FetchResult(
+            url, _PAGE.encode(), "text/html; charset=utf-8", 200)
+
+    service.fetcher.fetch = fetch
+    app, *_ = _build_app(service=service, reader=ServicePageReader(service))
+    file = "https://example.com/file.pdf"
+    assert "![열람실]" in _scrape(app, storeInCache=False)["markdown"]
+    assert "text in a file" in _scrape(app, url=file, storeInCache=False)["markdown"]
+    assert service.archive.get("https://example.com/story", 1e9) is None and service.archive.get(file, 1e9) is None
+    assert not list((tmp_path / "originals").rglob("*.pdf"))
+    _scrape(app)
+    _scrape(app, url=file)
+    saved = service.archive.get("https://example.com/story", 1e9)
+    assert "![" not in saved["markdown"] and service.archive.get(file, 1e9)
+    assert list((tmp_path / "originals").rglob("*.pdf"))
+
+
+def test_a_selector_that_takes_too_long_is_a_clear_400():
+    app, _, _, rdr, _ = _build_app()
+    rdr.pages["https://example.com/story"] = _story(raw_html="<body>" + "<p>글</p>" * 20_000)
+    resp = _request(app, "POST", "/v2/scrape", json={
+        "url": "https://example.com/story", "excludeTags": [",".join(["i~p"] * 50)] * 50})
+    assert resp.status_code == 400 and "선택자" in resp.json()["error"]
+
+
+def test_job_results_follow_the_choices_of_the_job():
+    app, _, mgr, *_ = _build_app()
+    job = _request(app, "POST", "/v2/crawl", json={"url": "https://example.com", "scrapeOptions": {
+        "includeTags": [".덧붙임"], "formats": ["markdown", "html"]}}).json()["id"]
+    page = _story()
+    doc = {"markdown": page.markdown, "rawHtml": page.raw_html, "html": _PAGE,
+           "metadata": {"sourceURL": page.url, "url": page.url, "contentType": "text/html", "statusCode": 200}}
+    mgr.append_doc(job, doc)
+    mgr.append_doc(job, {**doc, "metadata": {**doc["metadata"], "localCrawler": {"rendered": True}}})
+    for _ in range(2):
+        chosen, rendered = _request(app, "GET", f"/v2/crawl/{job}").json()["data"]
+        assert chosen["markdown"] == "덧붙이는 글" and chosen["html"].count("<div") == 1 and "rawHtml" not in chosen
+        assert rendered["markdown"] == page.markdown and "선택자" in rendered["warning"]
