@@ -4,7 +4,7 @@ import pytest
 
 from local_crawler import extraction
 
-from local_crawler.extraction import _generic_region
+from local_crawler.html_regions import _generic_region
 from local_crawler.html_tree import parse_decoded_html
 from local_crawler.service import _html_page
 
@@ -51,6 +51,29 @@ def test_a_list_of_similar_cards_is_read_as_a_whole():
     cards = "".join(f"<article><h2>소식 {n}</h2><p>{SENTENCES[n] * 6}</p></article>" for n in range(8))
     markdown = _read(f"<main>{cards}</main>")["markdown"]
     assert all(f"소식 {n}" in markdown for n in range(8))
+
+
+def _posts(*headings, times=1):
+    parts = [f"<article><h2>{heading}</h2>" + "".join(f"<p>{line * times}</p>" for line in SENTENCES[9 * n:9 * n + 9]) + "</article>"
+             for n, heading in enumerate(headings)]
+    return "<div class=wrap><div class=list>" + "".join(parts) + "</div></div>"
+
+
+def test_articles_of_the_same_size_side_by_side_are_read_together():
+    markdown = _read(_posts("여름 전시", "가을 강연", "겨울 휴관", "봄 행사"))["markdown"]
+    assert all(line in markdown for line in SENTENCES[:36])
+
+
+def test_stories_loaded_below_the_story_of_the_page_are_left_out():
+    page = f"<html><head><title>여름 전시 안내 - 신문</title></head><body>{_posts('여름 전시 안내', '가을 강연', '겨울 휴관', '봄 행사', times=5)}"
+    markdown = _html_page(page.replace("<head>", "<head><meta charset=utf-8>").encode(), URL)["markdown"]
+    assert all(line in markdown for line in SENTENCES[:9]) and SENTENCES[10] not in markdown
+
+
+def test_cards_on_a_wider_page_do_not_replace_the_page():
+    cards = "<div class=cards>" + "".join(f"<article><h3>카드 {n}</h3><p>{SENTENCES[30 + n] * 3}</p></article>" for n in range(4)) + "</div>"
+    markdown = _read(f"<main><div>{cards}</div><section><h2>본문</h2>{''.join(f'<p>{line}</p>' for line in SENTENCES[:30])}</section></main>")
+    assert all(line in markdown["markdown"] for line in SENTENCES[:34])
 
 
 def test_one_form_around_the_whole_page_is_not_a_control():

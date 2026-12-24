@@ -5,7 +5,7 @@ from unicodedata import normalize
 
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import devdocs, doc_passages, doc_sections, doc_terms
 from local_crawler.config import Settings
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
@@ -53,16 +53,16 @@ def test_exceeding_the_cap_by_a_character_cannot_hide_an_independent_body(headin
 def test_a_heading_merged_with_its_prose_keeps_priority_and_never_rescores(monkeypatch):
     intro = PROSE + "\n\n"
     text = HEAD + intro + PROSE * 50
-    (section,) = devdocs.index_sections(text)[0]
+    (section,) = doc_sections.index_sections(text)[0]
     calls = []
-    original = devdocs._matching_tokens
+    original = doc_terms._matching_tokens
 
     def count(source, *args, **kwargs):
         calls.append(source)
         return original(source, *args, **kwargs)
 
-    monkeypatch.setattr(devdocs, "_matching_tokens", count)
-    assert devdocs._excerpt(text, section, {"도시", "공원"}, 500) == (0, len(HEAD + intro))
+    monkeypatch.setattr(doc_passages, "_matching_tokens", count)
+    assert doc_passages._excerpt(text, section, {"도시", "공원"}, 500) == (0, len(HEAD + intro))
     assert calls == [HEAD]
 
 

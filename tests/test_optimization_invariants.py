@@ -19,7 +19,8 @@ from local_crawler.desktop.logs import Redactor
 from local_crawler.desktop.proxy import OperationProxy, ProxyError
 from local_crawler.desktop.session import Sessions
 from local_crawler.desktop.ui_app import create_ui_app
-from local_crawler.devdocs import DevDocs, _SizedCache
+from local_crawler.devdocs import DevDocs
+from local_crawler.doc_cache import SizedCache
 from local_crawler.query_intent import (
     PreparedText,
     build_query_plan,
@@ -137,7 +138,7 @@ def test_review_registry_indexed_lookup_and_monkeypatch_compatibility(monkeypatc
 
 
 def test_devdocs_sized_cache_tracks_bytes_and_evicts_correctly():
-    cache = _SizedCache()
+    cache = SizedCache()
     cache["a"] = "x" * 100
     assert cache.total_bytes > 100
     cache["a"] = "y" * 200
@@ -153,7 +154,7 @@ def test_devdocs_sized_cache_tracks_bytes_and_evicts_correctly():
     docs = DevDocs(None, registry=[])
     chunk = "A" * 5000
     for i in range(10):
-        docs._put(docs._pages, f"u{i}", (float(i), {"markdown": chunk}), maximum=5, bytes_limit=12_000)
+        docs._pages.put(f"u{i}", (float(i), {"markdown": chunk}), maximum=5, bytes_limit=12_000)
     assert len(docs._pages) <= 5
     assert docs._pages.total_bytes <= 12_000
     docs._pages.clear()

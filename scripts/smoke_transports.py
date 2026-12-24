@@ -432,7 +432,7 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
                         ready = await rest.get("/health", headers=headers)
                         if ready.status_code == 200:
                             break
-                    except httpx.ConnectError:
+                    except (httpx.ConnectError, httpx.ReadTimeout):  # a busy computer answers the first call late
                         pass
                     await asyncio.sleep(0.2)
             require(sorted(ready.json()["tools"]) == sorted(TOOL_NAMES), "HTTP health tool catalogue mismatch")

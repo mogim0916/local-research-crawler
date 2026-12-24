@@ -8,6 +8,7 @@ declared robots rules, validators for a cheap later check, and failures with sta
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import math
@@ -16,24 +17,26 @@ import socket
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from datetime import datetime
+from urllib.parse import urlsplit
 
 from lxml import etree, html as lxml_html
 
 from ._parser_workers import run_parser
 from .archive import NewerCapturePreserved
-from .browser import BrowserDisconnected, BrowserRenderError, BrowserUnavailable
+from .browser import BrowserUnavailable
 from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, PageRead, ReadOptions,
                              ReadProblem, Validators)
 from .devdocs import CachedHTMLScopeUnavailable
-from .documents import DocumentParseError, EmptyPDFTextError
-from .extraction import ExtractionError
+from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
+from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
-from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
+from .html_facts import collect_links, meta_entries
+from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
+from .page_source import ParsedPage
 from .render_contract import RenderOptions
+from .request_policy import CRAWL_PARALLEL, RequestPolicy
+from .urls import absolute_url, retry_after_seconds
 
 MAX_TIMEOUT_SECONDS = 300.0
 MAX_RETRY_AFTER_SECONDS = 3600.0
@@ -49,7 +52,6 @@ _DOCUMENT_TYPES = {
     "epub": "application/epub+zip",
     "hwpx": "application/hwp+zip",
 }
-_DOCUMENT_SUFFIXES = (".pdf", ".docx", ".epub", ".hwpx")
 _DIRECTIVE = re.compile(r"[a-z][a-z_-]{0,39}")
 _VALUED_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
 
@@ -78,19 +80,7 @@ def _problem(code: str, *, status: int | None = None, retryable: bool = False,
 
 
 def parse_retry_after(value: object, *, now: float | None = None) -> float | None:
-    """Seconds from either Retry-After form, between 0 and one hour; None if it says neither."""
-    if not isinstance(value, str) or not (text := value.strip()) or len(text) > 100:
-        return None
-    if text.isascii() and text.isdigit():
-        return float(min(int(text), MAX_RETRY_AFTER_SECONDS))
-    try:
-        when = parsedate_to_datetime(text)
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        seconds = when.timestamp() - (time.time() if now is None else now)
-    except (ValueError, TypeError, OverflowError, IndexError):
-        return None
-    return float(min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS))
+    return retry_after_seconds(value, now=now, cap=MAX_RETRY_AFTER_SECONDS)
 
 
 def _transient_status(status: int | None) -> bool:
@@ -99,13 +89,15 @@ def _transient_status(status: int | None) -> bool:
 
 def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
     code, status = exc.code, exc.status_code
-    after = parse_retry_after(getattr(exc, "retry_after", None))
+    after = parse_retry_after(exc.retry_after)
     if code == "dns_error":
         # "Try again" from the resolver may pass; a name that does not exist will not.
         cause = exc.__cause__
         return _problem("dns", retryable=isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN)
     if code == "non_public_destination":
         return _problem("not_public")
+    if code == "invalid_public_url":
+        return _problem("unsupported", detail="올바른 http(s) 주소가 아닙니다.")
     if code == "redirect_out_of_scope":
         return _problem("out_of_scope")
     if code == "robots_disallowed":
@@ -115,8 +107,7 @@ def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
         return _problem("robots_denied", status=status, retryable=_transient_status(status), retry_after=after,
                         detail="robots.txt를 확인할 수 없었습니다.")
     if code == "robots_pacing_limit":
-        wait = re.search(r"asks for a (\d{1,9})s wait", str(exc))
-        return _problem("timeout", retryable=True, retry_after=parse_retry_after(wait.group(1)) if wait else None,
+        return _problem("timeout", retryable=True, retry_after=after,
                         detail="robots.txt의 요청 간격이 깁니다.")
     if code == "timeout":
         return _problem("timeout", retryable=True)
@@ -135,73 +126,63 @@ def _from_network(exc: CrawlerNetworkError) -> ReadProblem:
     return _problem("internal")
 
 
-def _from_browser(exc: BrowserRenderError, text: str) -> ReadProblem:
-    if "봇 확인" in text:
-        return _problem("challenge")
-    if found := re.match(r"HTTP (\d{3}) while rendering", text):
-        status = int(found.group(1))
+_BROWSER_FAILED = "브라우저 렌더링에 실패했습니다."
+# What a failure that is not the network's own means for a page, by code: (reason, retryable, detail).
+# Every code that is not listed is "unsupported".
+_REASONS = {
+    "challenge": ("challenge", False, ""),
+    "login_required": ("login", False, ""),
+    "empty": ("empty", False, ""),
+    "pdf_no_extracted_text": ("empty", False, ""),
+    "rejection_page": ("empty", False, ""),
+    "too_large": ("too_large", False, ""),
+    "download_byte_limit": ("too_large", False, ""),
+    "redirect_out_of_scope": ("out_of_scope", False, ""),
+    "robots_disallowed": ("robots_denied", False, ""),
+    "robots_unavailable": ("robots_denied", False, ""),
+    "robots_pacing_limit": ("robots_denied", False, ""),
+    "non_public_destination": ("not_public", False, ""),
+    "timeout": ("timeout", True, ""),
+    "redirect_error": ("network", False, "HTML 새로고침이 반복됩니다."),
+    "browser_error": ("network", True, _BROWSER_FAILED),
+    "partial_response": ("network", True, _BROWSER_FAILED),
+    "navigation_refused": ("network", False, _BROWSER_FAILED),
+    "browser_disconnected": ("internal", True, "브라우저 연결이 끊어졌습니다."),
+    "browser_unavailable": ("unsupported", False, "브라우저를 사용할 수 없습니다."),
+    "newer_capture_preserved": ("internal", True, ""),
+}
+
+
+def _from_code(exc: CrawlerError) -> ReadProblem:
+    code = error_code(exc)
+    if code == "http_error" and (status := getattr(exc, "status_code", None)) is not None:
         if status in {401, 402, 407}:
             return _problem("login", status=status)
         return _problem("http_error", status=status, retryable=_transient_status(status))
-    if isinstance(exc, BrowserDisconnected):
-        return _problem("internal", retryable=True, detail="브라우저 연결이 끊어졌습니다.")
-    if "한도를 넘겨" in text:
-        return _problem("timeout", retryable=True)
-    if "크기 한도" in text:
-        return _problem("too_large")
-    if "robots" in text:
-        return _problem("robots_denied")
-    if "non-public" in text:
-        return _problem("not_public")
-    return _problem("network", retryable="이동이 거부" not in text, detail="브라우저 렌더링에 실패했습니다.")
+    reason, retryable, detail = _REASONS.get(code, ("unsupported", False, ""))
+    return _problem(reason, retryable=retryable, detail=detail)
 
 
 def _classify(exc: BaseException, refused: list[str]) -> ReadProblem:
-    """The stable code of a pipeline failure. Exception text is matched, never shown."""
-    if refused and "이동이 거부" in str(exc):
+    """The stable code of a pipeline failure. It is decided by type and code; exception text is never read."""
+    if refused and error_code(exc) == "navigation_refused":
         return _problem("out_of_scope")
     current: BaseException | None = exc
     for _ in range(6):
         if current is None:
             break
-        text = str(current)
         if isinstance(current, ReadProblem):
             return current
         if isinstance(current, CrawlerNetworkError):
             return _from_network(current)
-        if isinstance(current, ExtractionError):
-            lower = text.lower()
-            if "login" in lower:
-                return _problem("login")
-            if any(word in lower for word in ("challenge", "verification", "unblock")):
-                return _problem("challenge")
-            # lxml finds no document only where there is no markup at all.
-            return _problem("empty" if "rejection page" in lower or "could not be parsed" in lower else "unsupported")
-        if isinstance(current, EmptyPDFTextError):
-            return _problem("empty")
-        if isinstance(current, DocumentParseError):
-            return _problem("too_large" if re.search(r"size limit|too large|크기 한도", text, re.I) else "unsupported")
-        if isinstance(current, BrowserUnavailable):
-            return _problem("unsupported", detail="브라우저를 사용할 수 없습니다.")
-        if isinstance(current, BrowserRenderError):
-            return _from_browser(current, text)
+        if isinstance(current, CrawlerError):
+            return _from_code(current)
         if isinstance(current, TimeoutError):
             return _problem("timeout", retryable=True)
-        if isinstance(current, (NewerCapturePreserved, sqlite3.Error, OSError)):
+        if isinstance(current, (sqlite3.Error, OSError)):
             return _problem("internal", retryable=True)
         current = current.__cause__
-    if isinstance(exc, ValueError):
-        text = str(exc)
-        if "추출할 본문이 없습니다" in text or "metadata or an abstract" in text:
-            return _problem("empty")
-        if "aggregate download limit" in text or "크기 한도" in text:
-            return _problem("too_large")
-        if "crawl scope" in text:
-            return _problem("out_of_scope")
-        if "HTML refresh" in text:
-            return _problem("network", detail="HTML 새로고침이 반복됩니다.")
-        return _problem("unsupported")
-    return _problem("internal")
+    return _problem("unsupported" if isinstance(exc, ValueError) else "internal")
 
 
 # ---- What the final document declares ------------------------------------------------------
@@ -212,13 +193,8 @@ def _clean_text(value: object, limit: int = MAX_VALUE_CHARS) -> str:
 
 
 def _absolute(raw: str, base: str) -> str | None:
-    raw = raw.strip()
-    if not raw or raw.startswith("#") or len(raw) > 8192:
-        return None
-    try:
-        return normalize_url(urljoin(base, raw))
-    except ValueError:
-        return None
+    raw = raw.strip()                             # an empty link or a bare fragment names no other page
+    return absolute_url(raw, base) if raw and not raw.startswith("#") else None
 
 
 def robots_directives(values: list[str], *, header: bool = False) -> set[str]:
@@ -240,35 +216,26 @@ def robots_directives(values: list[str], *, header: bool = False) -> set[str]:
     return found
 
 
-def _parse_html(text: str):
-    parser = lxml_html.HTMLParser(encoding="utf-8")
-    return lxml_html.document_fromstring(text.encode("utf-8", "replace"), parser=parser)
+def _parsed(page: ParsedPage):
+    """The page's shared tree, failing loudly where nothing can be read."""
+    page.text       # binary and document bytes raise their own ValueError
+    if page.root is None:
+        raise etree.ParserError("Document is empty")
+    return page.root
 
 
-def _document_facts(body: bytes, url: str, content_type: str) -> dict:
+def _document_facts(page: ParsedPage) -> dict:
     """Links, images, canonical, meta robots and metadata of one whole HTML document."""
-    text = decode_html(body, url, content_type)[0]
-    root = _parse_html(text)
-    base = url
-    for node in root.iter("base"):
-        if node.get("href"):
-            base = _absolute(node.get("href"), url) or url
-            break
-    links: dict[str, None] = {}
+    root = _parsed(page)
+    base = page.base_url
+    links, links_cut = collect_links((node.get("href", "") for node in root.iter("a", "area")),
+                                     lambda href: _absolute(href, base),
+                                     limit=MAX_LINKS_PER_PAGE, char_limit=MAX_LINK_CHARS)
     images: dict[str, None] = {}
-    link_chars, links_cut = 0, False
     canonical, robots, favicon = None, [], None
     metadata: dict = {}
-    for node in root.iter("a", "area", "img", "meta", "link", "title"):
-        if node.tag in {"a", "area"}:
-            target = _absolute(node.get("href", ""), base)
-            if target and target not in links:
-                if len(links) >= MAX_LINKS_PER_PAGE or link_chars + len(target) > MAX_LINK_CHARS:
-                    links_cut = True
-                    continue
-                links[target] = None
-                link_chars += len(target)
-        elif node.tag == "img":
+    for node in root.iter("img", "meta", "link", "title"):
+        if node.tag == "img":
             source = node.get("src", "")
             if not source or source.startswith("data:"):
                 source = node.get("data-src") or node.get("data-original") or ""
@@ -283,8 +250,8 @@ def _document_facts(body: bytes, url: str, content_type: str) -> dict:
             if "icon" in rel and favicon is None:
                 favicon = target
         elif node.tag == "meta":
-            key = (node.get("name") or node.get("property") or "").strip().lower()
-            value = _clean_text(node.get("content"))
+            key, content = next(meta_entries((node,), ("name", "property")))
+            key, value = key.strip(), _clean_text(content)
             if not value or len(key) > 100:
                 continue
             if key in {"robots", ROBOT_AGENT.lower()}:
@@ -305,15 +272,15 @@ def _document_facts(body: bytes, url: str, content_type: str) -> dict:
         metadata["favicon"] = favicon
     while len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > MAX_METADATA_BYTES:
         metadata.popitem()
-    return {"links": list(links), "links_truncated": links_cut, "images": list(images),
+    return {"links": links, "links_truncated": links_cut, "images": list(images),
             "canonical_url": canonical, "robots": sorted(robots_directives(robots)), "metadata": metadata}
 
 
-def _clean_html(body: bytes, url: str, content_type: str) -> str:
+def _clean_html(page: ParsedPage) -> str:
     """The body without scripts, hidden blocks and handlers, with absolute addresses."""
-    root = _parse_html(decode_html(body, url, content_type)[0])
+    root = copy.deepcopy(_parsed(page))
     drop = root.xpath("//script|//style|//noscript|//template|//iframe|//object|//embed|//meta|//link|//base"
-                      "|//*[@hidden]|//*[contains(translate(@style,' ',''),'display:none')]|//comment()")
+                      "|//*[@hidden]|//*[contains(translate(@style,' ',''),'display:none')]")
     for node in drop:
         if node.getparent() is not None:
             node.drop_tree()
@@ -323,7 +290,7 @@ def _clean_html(body: bytes, url: str, content_type: str) -> str:
                 del node.attrib[name]
         for name in ("href", "src"):
             if (value := node.get(name)) is not None:
-                target = _absolute(value, url)
+                target = _absolute(value, page.url)
                 if target:
                     node.set(name, target)
                 elif not value.startswith("#"):
@@ -332,9 +299,9 @@ def _clean_html(body: bytes, url: str, content_type: str) -> str:
     return lxml_html.tostring(content if content is not None else root, encoding="unicode")
 
 
-def _page_facts(body: bytes, url: str, content_type: str) -> dict:
+def _page_facts(page: ParsedPage) -> dict:
     try:
-        return _document_facts(body, url, content_type)
+        return _document_facts(page)
     except (ValueError, etree.LxmlError, RecursionError):
         return {"failed": True}
 
@@ -359,7 +326,9 @@ class ServicePageReader:
 
     def __init__(self, service, *, crawl_interval: float | None = None):
         # Seconds between requests to one host when the reads belong to a crawl; None: the ordinary pace.
-        self.service, self.crawl_interval = service, crawl_interval
+        # The scheduler of the crawl bounds the requests per host then.
+        self.service = service
+        self.pace = {} if crawl_interval is None else {"interval": crawl_interval, "parallel": CRAWL_PARALLEL}
 
     async def crawl_delay(self, url: str) -> float | None:
         rules = getattr(self.service.fetcher, "robots_rules", None)
@@ -397,9 +366,8 @@ class ServicePageReader:
             except ValueError:
                 raise _problem("unsupported", detail="주소 형식이 올바르지 않습니다.") from None
             check(clean)
-            with guard_pages(check), (nullcontext() if self.crawl_interval is None else crawl_pace(self.crawl_interval)):
-                async with asyncio.timeout(seconds) as deadline:
-                    return await self._read(clean, options, validators, check)
+            async with asyncio.timeout(seconds) as deadline:
+                return await self._read(clean, options, validators, check)
         except ReadProblem:
             raise
         except Exception as exc:        # CancelledError is not an Exception and passes through
@@ -412,16 +380,15 @@ class ServicePageReader:
 
     async def _add_links(self, problem: ReadProblem, capture, check) -> None:
         """A menu, frameset or image page has no text to keep, but its links still lead on."""
-        body = getattr(capture, "body", None) or getattr(capture, "source_body", None)
-        if not body or not capture.final_url:
+        document = getattr(capture, "document", None)
+        if document is None:
             return
         mime = capture.content_type.split(";", 1)[0].strip().lower()
-        if mime and mime not in _HTML_TYPES:
-            return
         try:
             check(capture.final_url)
-            facts = await run_parser(self.service._text_sem, _page_facts, body, capture.final_url,
-                                     capture.content_type)
+            facts = {}
+            if not mime or mime in _HTML_TYPES:
+                facts = await run_parser(self.service._text_sem, _page_facts, document)
         except Exception:
             return
         header = {str(key).lower(): value for key, value in capture.headers.items()}.get("x-robots-tag", "")
@@ -432,7 +399,7 @@ class ServicePageReader:
         service, warnings = self.service, []
         mode, max_age = options.mode, max(int(options.max_age_seconds), 0)
         render = None
-        is_document = urlsplit(url).path.lower().endswith(_DOCUMENT_SUFFIXES)
+        is_document = urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES)
         if is_document and mode == "dynamic":
             mode = "auto"
         if options.wait_for_selector is not None or options.wait_ms or options.mobile or options.screenshot:
@@ -466,8 +433,7 @@ class ServicePageReader:
             mime = capture.content_type.split(";", 1)[0].strip().lower()
             document = page.get("engine") in _DOCUMENT_TYPES
             is_html = not document and (rendered or mime in _HTML_TYPES)
-            facts = await run_parser(service._text_sem, _page_facts, capture.body, capture.final_url,
-                                     capture.content_type) if is_html else {}
+            facts = await run_parser(service._text_sem, _page_facts, capture.document) if is_html else {}
             if not is_html or facts.get("failed"):
                 if facts.get("failed"):
                     extra["warning"] = "HTML 구조를 다시 읽지 못해 링크 목록이 불완전할 수 있습니다."
@@ -489,16 +455,17 @@ class ServicePageReader:
                 facts["sitemap_lastmod"] = _clean_text(validators.sitemap_lastmod, 64)
             page["crawl_read"] = facts
             if not document:
-                source = capture.source_body if capture.source_body is not None else capture.body
                 if options.raw_html:
-                    extra["raw_html"] = decode_html(source, capture.final_url)[0]
+                    source = capture.source_body if capture.source_body is not None else capture.document.raw
+                    extra["raw_html"] = (await asyncio.to_thread(decode_html, source, capture.final_url))[0]
                 if options.html and is_html:
-                    extra["html"] = await run_parser(service._text_sem, _clean_html, capture.body,
-                                                     capture.final_url, capture.content_type)
+                    extra["html"] = await run_parser(service._text_sem, _clean_html, capture.document)
 
         async def capture_once(age: int):
             return await service.capture_for_crawl(url, mode=mode, max_age_seconds=age, render_options=render,
-                                                   conditional=conditional, finalize=finalize)
+                                                   conditional=conditional, finalize=finalize,
+                                                   policy=RequestPolicy(check_page=check, **self.pace),
+                                                   store=options.store)
 
         try:
             capture = await capture_once(max_age)
@@ -525,12 +492,12 @@ class ServicePageReader:
                                       content_sha256=validators.content_sha256, fetched_at=time.time()),
                 content_sha256=validators.content_sha256 or "", bytes_downloaded=capture.bytes_downloaded,
                 warnings=tuple(warnings))
-        return self._page_read(url, options, capture, check, extra, warnings)
+        check(page.get("final_url") or url)     # a saved copy may have been redirected elsewhere
+        return await asyncio.to_thread(self._page_read, url, options, capture, extra, warnings)
 
-    def _page_read(self, url, options, capture, check, extra, warnings) -> PageRead:
+    def _page_read(self, url, options, capture, extra, warnings) -> PageRead:
         page = capture.page
         final_url = page.get("final_url") or url
-        check(final_url)                    # a saved copy may have been redirected elsewhere
         facts = page.get("crawl_read") if isinstance(page.get("crawl_read"), dict) else {}
         warnings += [_clean_text(item) for item in (page.get("warnings") or [])[:20]]
         if "warning" in extra:

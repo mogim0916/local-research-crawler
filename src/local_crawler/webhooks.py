@@ -36,6 +36,7 @@ import httpx
 from .crawl_contract import JobKind
 from .network import CrawlerNetworkError, REDIRECT_CODES, USER_AGENT, Resolver, _origin, _resolve, connectable_addresses, normalize_url
 from .tls_chain import verified_context
+from .urls import retry_after_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -307,15 +308,6 @@ def build_webhook_payload(
         payload["warning"] = "Webhook payload exceeded the size limit; fetch the full result via the job status API."
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     return event_type, body
-
-
-def _parse_retry_after(value: str | None, cap: float) -> float | None:
-    if not value:
-        return None
-    stripped = value.strip()
-    if stripped.isascii() and stripped.isdecimal():
-        return min(float(int(stripped)), cap)
-    return None
 
 
 class _WebhookOutbox:
@@ -699,7 +691,7 @@ class WebhookDispatcher:
                     response = await self._transport.handle_async_request(request)
                     try:
                         status = response.status_code
-                        retry_after = _parse_retry_after(response.headers.get("retry-after"), self._max_retry_after)
+                        retry_after = retry_after_seconds(response.headers.get("retry-after"), cap=self._max_retry_after)
                     finally:
                         await response.aclose()
                 else:
@@ -714,7 +706,7 @@ class WebhookDispatcher:
                         response = await owned.handle_async_request(request)
                         try:
                             status = response.status_code
-                            retry_after = _parse_retry_after(response.headers.get("retry-after"), self._max_retry_after)
+                            retry_after = retry_after_seconds(response.headers.get("retry-after"), cap=self._max_retry_after)
                         finally:
                             await response.aclose()
                     finally:

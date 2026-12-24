@@ -277,7 +277,7 @@ async def test_robots_and_403_move_on_and_blocked_hosts_are_not_hammered(crawler
 
 async def test_final_warnings_summarize_failure_reasons_without_raw_secrets(crawler):
     crawler.fetcher.responses["https://a.example/x.pdf"] = CrawlerNetworkError(
-        "robots.txt disallows this URL.", url="https://a.example/x.pdf")
+        "robots.txt disallows this URL.", url="https://a.example/x.pdf", code="robots_disallowed")
     crawler.fetcher.responses["https://b.example/x.pdf"] = http_error(403, "https://b.example/x.pdf")
     serve(crawler, {"title": "T", "fulltext_urls": [
         {"url": "https://a.example/x.pdf", "format": "pdf"},

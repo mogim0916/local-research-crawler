@@ -17,8 +17,9 @@ from local_crawler.crawl_dedupe import PageUrlPolicy
 from local_crawler.crawl_engine import CrawlEngine
 from local_crawler.crawl_manager import JobLocks, SavedCopies, SiteMaps, create_manager
 from local_crawler.job_store import SQLiteJobStore
-from local_crawler.network import SafeFetcher, crawl_pace
+from local_crawler.network import SafeFetcher
 from local_crawler.page_reader import ServicePageReader
+from local_crawler.request_policy import CRAWL_PARALLEL, RequestPolicy
 from local_crawler.service import CrawlerService
 from test_crawl_engine import FakeJobStore, FakePolicy, FakeReader, SimClock, _page
 
@@ -231,29 +232,29 @@ async def test_crawl_pace_overlaps_requests_but_keeps_crawl_delay():
     async def resolver(host, port):
         return ["93.184.216.34"]
 
-    async def read_three(host):
+    async def read_three(host, policy=None):
         starts.clear()
-        await asyncio.gather(*(fetcher.fetch(f"https://{host}/{i}") for i in range(3)))
+        await asyncio.gather(*(fetcher.fetch(f"https://{host}/{i}", policy=policy) for i in range(3)))
         times = [at for _, at in starts]
         return min(b - a for a, b in zip(times, times[1:]))
 
     fetcher = SafeFetcher(interval=0.3, resolver=resolver, transport=httpx.MockTransport(handler))
     async with fetcher:
         assert await read_three("plain.example") >= 0.29 and peak == 1
-        with crawl_pace(0.02):
-            assert 0.019 <= await read_three("plain.example") < 0.14 and peak > 1
-            assert await read_three("slow.example") >= 0.19
+        crawl = RequestPolicy(interval=0.05, parallel=CRAWL_PARALLEL)       # the Windows clock counts in steps of about 16 ms
+        assert 0.03 <= await read_three("plain.example", crawl) < 0.14 and peak > 1
+        assert await read_three("slow.example", crawl) >= 0.19
         peak = 0
         assert await read_three("plain.example") >= 0.29 and peak == 1
 
 
 async def test_a_slow_robots_file_takes_its_time_from_the_sitemaps():
     class Fetcher:
-        async def robots_rules(self, origin):
+        async def robots_rules(self, origin, *, policy=None):
             await asyncio.sleep(0.5)
             return None, ["https://example.com/a.xml"]
 
-        async def fetch(self, url):
+        async def fetch(self, url, *, policy=None):
             await asyncio.sleep(30)
 
     started = time.monotonic()

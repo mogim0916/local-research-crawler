@@ -176,7 +176,7 @@ def test_paid_blocks_promotions_and_unrelated_articles_never_enter_the_new_scope
 def test_generic_density_fallback_does_not_retain_promotional_or_subscription_text():
     page, _ = _page(f'<article><p>{LEAD}</p><div class="subscribe"><p>Purchase prompt</p></div>'
                     f'<div class="subscription-only"><p>Members schedule</p></div><p>{TAIL}</p></article>')
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     assert "Purchase prompt" not in page["markdown"] and "Members schedule" not in page["markdown"]
     assert page["full_text"] is False
 
@@ -189,7 +189,7 @@ def test_generic_density_fallback_does_not_retain_promotional_or_subscription_te
 ])
 def test_new_scope_requires_unambiguous_identity_and_actual_prose(article):
     page, _ = _page(article)
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
 
 
 @pytest.mark.parametrize("attrs", [BODY, MARKED])
@@ -209,7 +209,7 @@ def test_recovery_excludes_nested_article_and_inactive_controls_but_keeps_source
 
 def test_weak_article_scope_does_not_discard_sibling_prose():
     page, _ = _page(f"<article>{H1}<p>Separate visible qualification</p>{_body(LIST)}</article>")
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     assert "Separate visible qualification" in page["markdown"]
 
 

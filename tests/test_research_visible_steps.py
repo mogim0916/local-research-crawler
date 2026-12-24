@@ -63,8 +63,9 @@ async def test_clipped_only_uses_valid_pinned_window_even_with_an_omission(make,
 
 
 async def test_http_error_with_specific_diagnosis_is_one_failure(make_service):
-    service = make_service({URL: CrawlerNetworkError("access-denied", url=URL, status_code=403)})
+    service = make_service({URL: CrawlerNetworkError("robots.txt unavailable (HTTP 403).", url=URL, status_code=403,
+                                                       code="robots_unavailable")})
     result = await service.research_web(QUERY, urls=[URL])
     failure, = result["failed_urls"]
-    assert failure["status"] == "http_403" and failure["error_code"] == "access_denied"
+    assert failure["status"] == "http_403" and failure["error_code"] == "robots_unavailable"
     assert handoff(result)["evidence_counts"]["failed_urls"] == 1

@@ -1,15 +1,16 @@
-"""Literal path restrictions for one crawl_docs call. Never widen the URL scope."""
+"""Which addresses a documentation crawl may take: its URL prefix, and literal path restrictions within it."""
 
 from __future__ import annotations
 
 from collections import Counter
 from typing import Annotated
 from unicodedata import normalize
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from pydantic import Field
 
 from .network import CrawlerNetworkError, normalize_url, url_in_scope
+from .urls import absolute_url, ascii_host, host_relation, site_port
 
 _MAX_PATHS = 16
 _MAX_LENGTH = 512
@@ -17,6 +18,27 @@ PathPrefixes = Annotated[
     list[Annotated[str, Field(strict=True, min_length=1, max_length=_MAX_LENGTH)]],
     Field(strict=True, min_length=1, max_length=_MAX_PATHS),
 ]
+
+
+def site_link(raw: str, base: str, scopes: list[str]) -> str | None:
+    """A link into one of the scopes, spelled with the origin of that scope; None if it leads elsewhere.
+
+    With and without "www.", and http of an https site, are one site here as in the crawl engine. The caller only
+    ever requests the origin it was given, so that is the spelling the link gets (never https turned into http).
+    """
+    clean = absolute_url(raw, base)
+    if clean is None or any(url_in_scope(clean, scope) for scope in scopes):
+        return clean
+    link = urlsplit(clean)
+    for scope in scopes:
+        home = urlsplit(scope)
+        hosts = ascii_host(link.hostname or ""), ascii_host(home.hostname or "")
+        if (all(hosts) and host_relation(*hosts) == "same" and (link.scheme, home.scheme) != ("https", "http")
+                and site_port(link.scheme, link.port) == site_port(home.scheme, home.port)):
+            spelled = urlunsplit((home.scheme, home.netloc, link.path, link.query, ""))
+            if url_in_scope(spelled, scope):
+                return spelled
+    return None
 
 
 def _path(value: str) -> str:
@@ -102,7 +124,8 @@ class CrawlPaths:
 
     def require(self, url: str) -> None:
         if self._reason(url):
-            raise CrawlerNetworkError("Destination outside the requested crawl path scope.")
+            raise CrawlerNetworkError("Destination outside the requested crawl path scope.",
+                                      code="redirect_out_of_scope")
 
     def check_cache(self, page: dict) -> None:
         self.require(page.get("url"))

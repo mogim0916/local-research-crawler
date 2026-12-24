@@ -6,7 +6,8 @@ import json
 import pytest
 
 from local_crawler.config import Settings
-from local_crawler.extraction import HTML_VISIBILITY_REVISION, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
 from local_crawler.universal_research import _extract_research_html

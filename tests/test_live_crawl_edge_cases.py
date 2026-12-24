@@ -5,8 +5,10 @@ from __future__ import annotations
 import pytest
 
 from local_crawler.config import Settings
-from local_crawler.devdocs import _error, _parser_error_details
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.devdocs import _parser_error_details
+from local_crawler.errors import error_code
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.jats import JatsParseError, detect_xml_feed_kind, extract_jats
 from local_crawler.network import FetchResult, normalize_url
 from local_crawler.service import CrawlerService
@@ -68,7 +70,7 @@ def test_anubis_challenge_interstitial_is_rejected():
     )
     with pytest.raises(ExtractionError, match="bot challenge") as excinfo:
         extract_html_page(raw, "https://example.org/doc")
-    assert _error(excinfo.value) == "challenge"
+    assert error_code(excinfo.value) == "challenge"
 
 
 def test_anubis_title_without_markers_is_rejected_on_short_page():
@@ -79,7 +81,7 @@ def test_anubis_title_without_markers_is_rejected_on_short_page():
     )
     with pytest.raises(ExtractionError, match="verification") as excinfo:
         extract_html_page(raw, "https://example.org/doc")
-    assert _error(excinfo.value) == "challenge"
+    assert error_code(excinfo.value) == "challenge"
 
 
 def test_recaptcha_challenge_page_with_heavy_inline_script_is_rejected():
@@ -98,7 +100,7 @@ def test_recaptcha_challenge_page_with_heavy_inline_script_is_rejected():
     )
     with pytest.raises(ExtractionError, match="bot challenge") as excinfo:
         extract_html_page(raw, "https://example.org/book/")
-    assert _error(excinfo.value) == "challenge"
+    assert error_code(excinfo.value) == "challenge"
 
 
 def test_vendor_suffixed_browser_check_without_script_marker_is_rejected():
@@ -110,7 +112,7 @@ def test_vendor_suffixed_browser_check_without_script_marker_is_rejected():
     )
     with pytest.raises(ExtractionError, match="verification") as excinfo:
         extract_html_page(raw, "https://example.org/book/")
-    assert _error(excinfo.value) == "challenge"
+    assert error_code(excinfo.value) == "challenge"
 
 
 @pytest.mark.parametrize(
@@ -232,7 +234,7 @@ async def test_service_rejects_xml_feeds_as_unsupported_not_jats_error(service, 
     with pytest.raises(ValueError, match=expected_code) as excinfo:
         await crawler.scrape_url(url)
     assert not isinstance(excinfo.value, JatsParseError)
-    assert _error(excinfo.value) == "unsupported_format"
+    assert error_code(excinfo.value) == "unsupported_format"
     assert _parser_error_details(excinfo.value) == {"error_code": expected_code}
     assert crawler.archive.search("News") == []
 

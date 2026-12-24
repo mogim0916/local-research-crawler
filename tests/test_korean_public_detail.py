@@ -6,7 +6,8 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.decision_rerank import HARD_REJECT_REASONS
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.network import FetchResult
 from local_crawler.query_intent import build_query_plan, can_excerpt_unverified, evaluate_document_alignment
 from local_crawler.service import CrawlerService

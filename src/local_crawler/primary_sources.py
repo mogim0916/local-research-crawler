@@ -146,7 +146,7 @@ async def _json(fetcher, params, result):
                            remaining=_LOC_GATE.cooldown_remaining())
                     return None
                 if not 200 <= status < 300:
-                    raise CrawlerNetworkError("Metadata API HTTP error", status_code=status)
+                    raise CrawlerNetworkError("Metadata API HTTP error", status_code=status, code="http_error")
                 if not isinstance(content, bytes) or not 1 <= len(content) <= _MAX_JSON_BYTES:
                     raise ValueError("Invalid metadata response size")
                 payload = json.loads(content)

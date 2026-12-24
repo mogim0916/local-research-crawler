@@ -2,12 +2,14 @@
 
 import asyncio
 from functools import wraps
+import random
 import threading
+import time
 
 import pytest
 
-from local_crawler import devdocs, markdown_source, service as service_module, universal_research
-from local_crawler._parser_workers import ParserSlot, run_parser
+from local_crawler import acquire, devdocs, markdown_source, service as service_module, universal_research
+from local_crawler._parser_workers import ParserSlot, default_permits, run_parser
 from test_service import article_html, make_pdf, service as service
 
 ROOT = "https://example.test/"
@@ -25,9 +27,9 @@ def observe_queue(monkeypatch, slot):
     attempted = asyncio.Event()
     acquire = slot.acquire
 
-    async def tracked():
+    async def tracked(*size):
         attempted.set()
-        return await acquire()
+        return await acquire(*size)
 
     monkeypatch.setattr(slot, "acquire", tracked)
     return attempted
@@ -44,7 +46,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
     started, release = asyncio.Event(), threading.Event()
     calls = []
     loop = asyncio.get_running_loop()
-    parse = devdocs.parse_document_bytes
+    parse = acquire.parse_document_bytes
 
     def tracked(*args, **kwargs):
         calls.append(args[1])
@@ -54,7 +56,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
         assert release.wait(10)
         raise ValueError("late parser failure")
 
-    monkeypatch.setattr(devdocs, "parse_document_bytes", tracked)
+    monkeypatch.setattr(acquire, "parse_document_bytes", tracked)
     monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
     if entry == "inbox":
         read = crawler.parse_document(local.name)
@@ -255,7 +257,7 @@ async def test_discovery_keeps_scoped_links_before_a_malformed_anchor(service, m
                       b'<a href="https://outside.test/">Other</a><a href="https://[bad">Bad</a></body></html>')
     loop_thread = threading.get_ident()
     observed = []
-    clean, fetch = devdocs._clean_link, fetcher.fetch
+    clean, fetch = devdocs.site_link, fetcher.fetch
 
     def track(*args):
         observed.append(threading.get_ident())
@@ -265,7 +267,7 @@ async def test_discovery_keeps_scoped_links_before_a_malformed_anchor(service, m
         assert loop_thread == threading.get_ident() and not crawler._text_sem.locked()
         return await fetch(*args, **kwargs)
 
-    monkeypatch.setattr(devdocs, "_clean_link", track)
+    monkeypatch.setattr(devdocs, "site_link", track)
     monkeypatch.setattr(fetcher, "fetch", on_loop)
     result = await crawler.map_docs(root_url=ROOT, ttl_hours=0)
     assert [row["url"] for row in result["entries"]] == [HTML]
@@ -293,3 +295,153 @@ async def test_injected_asyncio_slot_survives_cancellation_and_propagates_worker
     with pytest.raises(ValueError):
         await asyncio.wait_for(run_parser(slot, int, "invalid"), 3)
     assert not slot.locked()
+
+
+class Gate:
+    """Parsers that report their start and end only when they are told to."""
+
+    def __init__(self, slot):
+        self.slot, self.started, self.release = slot, [], {}
+        self.loop, self.changed = asyncio.get_running_loop(), asyncio.Event()
+
+    def begin(self, name, size=0):
+        gate = self.release[name] = threading.Event()
+
+        def work():
+            self.loop.call_soon_threadsafe(self.note, name)
+            assert gate.wait(10)
+            return name
+
+        return asyncio.create_task(run_parser(self.slot, work, size=size))
+
+    def note(self, name):
+        self.started.append(name)
+        self.changed.set()
+
+    async def until(self, count):
+        while len(self.started) < count:
+            self.changed.clear()
+            await asyncio.wait_for(self.changed.wait(), 3)
+        await asyncio.sleep(0.05)  # Anything admitted too early shows itself now.
+        return self.started
+
+    def open(self):
+        for gate in self.release.values():
+            gate.set()
+
+
+async def test_permits_and_sizes_admit_in_order_of_arrival():
+    slot = ParserSlot(3, max_bytes=100)
+    gate = Gate(slot)
+    try:
+        first = [gate.begin("a", 60), gate.begin("b", 40)]
+        assert sorted(await gate.until(2)) == ["a", "b"] and not slot.locked()
+        # "c" does not fit yet; the small "d" and "e" behind it must not pass it.
+        rest = [gate.begin("c", 50), gate.begin("d", 10), gate.begin("e", 10)]
+        assert len(await gate.until(2)) == 2 and slot.locked()
+        gate.release["b"].set()
+        assert len(await gate.until(2)) == 2  # 60 + 50 is still too much
+        gate.release["a"].set()
+        assert sorted((await gate.until(5))[2:]) == ["c", "d", "e"]
+        assert slot.locked()  # all three permits
+    finally:
+        gate.open()
+    assert await asyncio.wait_for(asyncio.gather(*first, *rest), 3) == list("abcde")
+    assert not slot.locked() and (slot._running, slot._bytes) == (0, 0)
+
+
+async def test_an_oversized_call_runs_alone_and_is_not_starved():
+    slot = ParserSlot(4, max_bytes=100)
+    gate = Gate(slot)
+    try:
+        tasks = [gate.begin("small", 10), gate.begin("huge", 10_000), gate.begin("later", 0), gate.begin("last", 5)]
+        assert await gate.until(1) == ["small"]
+        gate.release["small"].set()
+        assert await gate.until(2) == ["small", "huge"]
+        gate.release["huge"].set()
+        assert sorted((await gate.until(4))[2:]) == ["last", "later"]
+    finally:
+        gate.open()
+    await asyncio.wait_for(asyncio.gather(*tasks), 3)
+    assert not slot.locked()
+
+
+async def test_cancelling_a_large_waiting_call_lets_the_smaller_ones_in():
+    slot = ParserSlot(2, max_bytes=100)
+    gate = Gate(slot)
+    try:
+        running = gate.begin("running", 50)
+        await gate.until(1)
+        large, small = gate.begin("large", 80), gate.begin("small", 50)
+        assert await gate.until(1) == ["running"]
+        await cancel_promptly(large)
+        assert await gate.until(2) == ["running", "small"]
+        # A running call that is cancelled keeps its permit and its bytes.
+        await cancel_promptly(running)
+        next_one = gate.begin("next", 50)
+        assert await gate.until(2) == ["running", "small"]
+        gate.release["running"].set()
+        assert await gate.until(3) == ["running", "small", "next"]
+    finally:
+        gate.open()
+    await asyncio.wait_for(asyncio.gather(small, next_one), 3)
+    assert (slot._running, slot._bytes) == (0, 0)
+
+
+async def test_drain_waits_for_every_running_call_and_blocks_nobody_afterwards():
+    slot = ParserSlot(3, max_bytes=100)
+    gate = Gate(slot)
+    try:
+        tasks = [gate.begin("a", 10), gate.begin("b")]
+        await gate.until(2)
+        drained = asyncio.create_task(slot.drain())
+        gate.release["a"].set()
+        await asyncio.wait({drained}, timeout=0.1)
+        assert not drained.done()
+        gate.release["b"].set()
+        await asyncio.wait_for(drained, 3)
+    finally:
+        gate.open()
+    await asyncio.gather(*tasks)
+    assert not slot.locked()
+
+
+async def test_random_cancellation_never_leaks_a_permit_or_exceeds_the_bound():
+    slot, lock = ParserSlot(4, max_bytes=100), threading.Lock()
+    active, seen, order = [], [], random.Random(7)
+
+    def work(size):
+        with lock:
+            active.append(size)
+            seen.append((len(active), sum(active)))
+        time.sleep(0.001)
+        with lock:
+            active.remove(size)
+
+    tasks = []
+    for _ in range(400):
+        size = order.choice([0, 5, 30, 60, 100, 500])
+        tasks.append(asyncio.create_task(run_parser(slot, work, size, size=size)))
+        if order.random() < 0.4:
+            order.choice(tasks).cancel()
+        if order.random() < 0.3:
+            await asyncio.sleep(0.001)
+    results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 20)
+    assert all(r is None or isinstance(r, asyncio.CancelledError) for r in results)
+    await asyncio.wait_for(slot.drain(), 3)
+    assert (slot._running, slot._bytes, len(slot._waiters)) == (0, 0, 0)
+    assert all(count <= 4 and (total <= 100 or count == 1) for count, total in seen)
+    assert max(count for count, _ in seen) > 1
+
+
+async def test_a_size_is_ignored_by_an_injected_semaphore():
+    slot = asyncio.BoundedSemaphore(1)
+    assert await run_parser(slot, str.upper, "ready", size=10**12) == "READY"
+    await asyncio.sleep(0)
+    assert not slot.locked()
+
+
+@pytest.mark.parametrize("cores,text", [(None, 1), (1, 1), (4, 2), (8, 4), (64, 4)])
+def test_default_permits_follow_the_processor(monkeypatch, cores, text):
+    monkeypatch.setattr("os.cpu_count", lambda: cores)
+    assert default_permits() == text and default_permits(documents=True) == 2

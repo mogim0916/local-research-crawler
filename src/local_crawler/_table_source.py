@@ -9,7 +9,7 @@ from html.parser import HTMLParser
 from itertools import groupby
 import re
 
-from .extraction import _body_chrome, _body_restricted, _disclosure_restricted
+from .html_visibility import _body_chrome, _body_restricted, _disclosure_restricted
 from .html_tree import parse_decoded_html
 from .visual_source import VisualUnavailable, _static_hide_rules, _style_can_hide
 

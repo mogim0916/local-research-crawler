@@ -2,7 +2,8 @@ import re
 
 import pytest
 
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 
 
 MIT = "https://ocw.mit.edu/courses/sample-course/pages/unit-1/"
@@ -24,7 +25,7 @@ def test_generic_article_retains_main_wrappers_and_korean_authors():
     result = extract_html_page(raw, "https://example.com/article")
     assert "연구 자료를 읽을 때에는" in result["markdown"]
     assert result["authors"] == ["재희"]
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
 
 
 def test_citation_authors_are_preferred_and_unique_without_loss():
@@ -124,7 +125,7 @@ def test_mit_home_uses_expanded_description_once_and_course_metadata():
 def test_site_adapter_is_not_selected_by_lookalike_domain():
     raw = document(f'<main id="course-content-section"><p>{ARTICLE}</p></main>')
     result = extract_html_page(raw, "https://ocw.mit.edu.example.com/courses/sample/")
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
 
 
 def test_stanford_see_preserves_downloads_and_lecture_transcripts():

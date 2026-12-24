@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from hashlib import sha256
 import json
 import math
@@ -21,6 +20,7 @@ import httpx
 
 from .network import normalize_url
 from .provider_health import ProviderResult
+from .urls import retry_after_seconds
 
 _ENDPOINT = "https://api.openai.com/v1/responses"
 _BACKEND = "openai_responses"
@@ -157,18 +157,7 @@ def _billing(payload: dict, requested_model: str, observed: int) -> tuple[dict, 
 
 
 def _retry_after(value: str | None) -> float | None:
-    if not value or len(value) > 128:
-        return None
-    value = value.strip()
-    if value.isascii() and value.isdecimal():
-        return float(min(300, int(value)))
-    try:
-        expires = parsedate_to_datetime(value)
-        if expires.tzinfo is None:
-            return None
-        return min(300.0, max(0.0, (expires - _utc_now()).total_seconds()))
-    except (TypeError, ValueError, OverflowError):
-        return None
+    return retry_after_seconds(value, now=_utc_now().timestamp(), cap=300.0)
 
 
 def _error_hash(value) -> str | None:

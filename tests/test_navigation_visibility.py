@@ -6,8 +6,10 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.devdocs import discover_docs
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 from local_crawler.markdown_source import markdown_alternates
+from local_crawler.page_source import ParsedPage
 from local_crawler.network import FetchResult, normalize_url
 from local_crawler.service import CrawlerService
 from local_crawler.site_navigation import embedded_documents, immediate_refresh, navigation_links
@@ -48,7 +50,7 @@ def public_observations(raw):
 def test_excluded_ancestors_cannot_supply_navigation_media_or_script_observations(attrs):
     raw = source(f'<div {attrs}><div>{PRIVATE}</div></div><a href="public.pdf">공개 요금표</a>')
     assert immediate_refresh(raw, URL) is None
-    assert markdown_alternates(URL, [ROOT], html_content=raw) == []
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL)) == []
     assert embedded_documents(raw, URL) == []
     result = public_observations(raw)
     assert result == {"links": [ROOT + "public.pdf"],
@@ -66,7 +68,7 @@ def test_direct_exclusions_and_nested_labels_do_not_supply_attachment_hints(attr
                  f'<a href="file?id=2">신청<span {attrs}>PRIVATE.pdf</span></a>'
                  f'<button onclick="downloadFile(8)">첨부<span {attrs}>PRIVATE</span> 파일</button>')
     assert immediate_refresh(raw, URL) is None
-    assert markdown_alternates(URL, [ROOT], html_content=raw) == []
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL)) == []
     result = public_observations(raw)
     assert "PRIVATE" not in json.dumps(result)
     assert result["links"] == [ROOT + "public.pdf", ROOT + "file?id=2"]
@@ -98,7 +100,7 @@ def test_hidden_and_public_declarations_do_not_change_scope_or_unique_destinatio
                       '<link rel="alternate" type="text/markdown" href="/other/guide.md">'
                       '<meta http-equiv="refresh" content="0;url=public">')
     assert immediate_refresh(raw, URL) == ROOT + "public"
-    assert markdown_alternates(URL, [ROOT], html_content=raw,
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL),
                                headers={"link": '<guide.md>; rel="alternate"; type="text/markdown"'}) == [ROOT + "guide.md"]
     assert immediate_refresh(source(REFRESH, head='<meta http-equiv="refresh" content="0;url=other">'), URL) is None
 
@@ -111,7 +113,7 @@ def test_hidden_and_public_declarations_do_not_change_scope_or_unique_destinatio
 def test_interstitial_cannot_redirect_before_extraction_rejects_it(body, title):
     raw = source(PRIVATE, title=title, body=body)
     assert not navigation_links(raw, URL) and not embedded_documents(raw, URL)
-    assert markdown_alternates(URL, [ROOT], html_content=raw) == []
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL)) == []
     with pytest.raises(ExtractionError):
         extract_html_page(raw, URL)
 
@@ -120,7 +122,7 @@ def test_inline_login_form_does_not_supply_document_links():
     raw = source('<form><input type="password">' + PRIVATE + '</form>'
                  '<form name="board"><a href="notice.pdf">공개 요금표</a></form>')
     assert immediate_refresh(raw, URL) is None
-    assert markdown_alternates(URL, [ROOT], html_content=raw) == []
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL)) == []
     assert public_observations(raw)["links"] == [ROOT + "notice.pdf"]
 
 

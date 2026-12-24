@@ -47,7 +47,7 @@ async def test_expired_section_deadline_does_not_begin_document_analysis(make, m
     def unexpected(*args):
         raise AssertionError("Expired selection must not evaluate a document")
 
-    monkeypatch.setattr("local_crawler.devdocs.evaluate_document_alignment", unexpected)
+    monkeypatch.setattr("local_crawler.doc_selection.evaluate_document_alignment", unexpected)
     result = service.devdocs.select_sections([{"url": "https://source.example.test/doc"}], "사회 운동",
         plan=build_query_plan("사회 운동"), deadline=time.monotonic() - 1)
     assert not result["sections"] and result["warnings"] == ["total_timeout"]

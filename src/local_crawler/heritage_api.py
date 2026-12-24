@@ -13,6 +13,7 @@ import math
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from .errors import CrawlerError
 from .network import CrawlerNetworkError
 
 MET_ORIGIN = "https://collectionapi.metmuseum.org"
@@ -48,7 +49,7 @@ _LIMITATIONS = [
 ]
 
 
-class HeritageRecordError(ValueError):
+class HeritageRecordError(CrawlerError):
     """Unrecognized, ambiguous or unsafe public-record input (reason code only)."""
 
 
@@ -71,13 +72,13 @@ def _unique_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise HeritageRecordError("heritage_duplicate_key")
+            raise HeritageRecordError(diagnostic="heritage_duplicate_key", code="unsupported_format")
         result[key] = value
     return result
 
 
 def _reject_constant(value):
-    raise HeritageRecordError("heritage_nonfinite_number")
+    raise HeritageRecordError(diagnostic="heritage_nonfinite_number", code="unsupported_format")
 
 
 def _check_tree(value):
@@ -93,14 +94,14 @@ def _check_tree(value):
             continue
         count += 1
         if count > MAX_NODES or depth > MAX_DEPTH:
-            raise HeritageRecordError("heritage_structure_limit")
+            raise HeritageRecordError(diagnostic="heritage_structure_limit", code="parser_limit")
         if isinstance(current, str):
             try:
                 current.encode("utf-8")
             except UnicodeEncodeError as exc:
-                raise HeritageRecordError("heritage_invalid_unicode") from exc
+                raise HeritageRecordError(diagnostic="heritage_invalid_unicode", code="unsupported_format") from exc
         elif isinstance(current, float) and not math.isfinite(current):
-            raise HeritageRecordError("heritage_nonfinite_number")
+            raise HeritageRecordError(diagnostic="heritage_nonfinite_number", code="unsupported_format")
         elif isinstance(current, dict):
             frames.append((iter(item for pair in current.items() for item in pair), depth + 1))
         elif isinstance(current, list):
@@ -109,14 +110,14 @@ def _check_tree(value):
 
 def _decode(content, limit):
     if not isinstance(content, bytes) or not 1 <= len(content) <= limit:
-        raise HeritageRecordError("heritage_input_limit")
+        raise HeritageRecordError(diagnostic="heritage_input_limit", code="parser_limit")
     try:
         value = json.loads(content.decode("utf-8-sig"), object_pairs_hook=_unique_object,
                            parse_constant=_reject_constant)
     except HeritageRecordError:
         raise
     except (ValueError, UnicodeError, RecursionError, OverflowError) as exc:
-        raise HeritageRecordError("heritage_invalid_json") from exc
+        raise HeritageRecordError(diagnostic="heritage_invalid_json", code="unsupported_format") from exc
     _check_tree(value)
     return value
 
@@ -129,17 +130,17 @@ def parse_heritage_record(content: bytes, url: str) -> dict:
     meaning, attribution, completeness, image rights or fidelity of the record.
     """
     if not is_heritage_record_url(url):
-        raise HeritageRecordError("heritage_unsupported_url")
+        raise HeritageRecordError(diagnostic="heritage_unsupported_url", code="unsupported_format")
     root = _decode(content, MAX_INPUT_BYTES)
     if not isinstance(root, dict):
-        raise HeritageRecordError("heritage_invalid_record_schema")
+        raise HeritageRecordError(diagnostic="heritage_invalid_record_schema", code="unsupported_format")
     object_id = root.get("objectID")
     if type(object_id) is not int or object_id != int(urlsplit(url).path.rsplit("/", 1)[1]):
-        raise HeritageRecordError("heritage_object_id_mismatch")
+        raise HeritageRecordError(diagnostic="heritage_object_id_mismatch", code="unsupported_format")
     title = root.get("title")
     if (not isinstance(title, str) or not title.strip()
             or sum(isinstance(root.get(field), str) for field in _SCHEMA_FIELDS) < 2):
-        raise HeritageRecordError("heritage_invalid_record_schema")
+        raise HeritageRecordError(diagnostic="heritage_invalid_record_schema", code="unsupported_format")
     fields = {}
     for key, value in root.items():
         if key not in _FIELDS:
@@ -149,7 +150,7 @@ def parse_heritage_record(content: bytes, url: str) -> dict:
                  type(value) is bool if key in _BOOLEANS else
                  value is None or isinstance(value, list))
         if not valid:
-            raise HeritageRecordError("heritage_invalid_field_type")
+            raise HeritageRecordError(diagnostic="heritage_invalid_field_type", code="unsupported_format")
         fields[key] = value
     literal = json.dumps(fields, ensure_ascii=False, allow_nan=False, indent=2)
     fence = "`" * max(3, max((len(match) for match in re.findall(r"`+", literal)), default=0) + 1)
@@ -171,7 +172,7 @@ def parse_heritage_record(content: bytes, url: str) -> dict:
         },
     }
     if len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")) > MAX_OUTPUT_BYTES:
-        raise HeritageRecordError("heritage_output_limit")
+        raise HeritageRecordError(diagnostic="heritage_output_limit", code="parser_limit")
     return result
 
 
@@ -215,24 +216,24 @@ class MetCollection:
                                                 scope_prefix=MET_SEARCH_URL, max_bytes=MAX_SEARCH_BYTES)
             status = getattr(response, "status_code", None)
             if type(status) is not int:
-                raise HeritageRecordError("heritage_invalid_http_status")
+                raise HeritageRecordError(diagnostic="heritage_invalid_http_status", code="unsupported_format")
             if not 200 <= status < 300:
-                raise CrawlerNetworkError("Met API HTTP error", status_code=status)
+                raise CrawlerNetworkError("Met API HTTP error", code="http_error", status_code=status)
             if not _search_response_url_matches(response.url, request_url):
-                raise HeritageRecordError("heritage_unexpected_response_url")
+                raise HeritageRecordError(diagnostic="heritage_unexpected_response_url", code="unsupported_format")
             mime = response.content_type.split(";", 1)[0].strip().lower()
             if mime != "application/json":
-                raise HeritageRecordError("heritage_invalid_content_type")
+                raise HeritageRecordError(diagnostic="heritage_invalid_content_type", code="unsupported_format")
             payload = _decode(response.content, MAX_SEARCH_BYTES)
             if not isinstance(payload, dict) or "error" in payload:
-                raise HeritageRecordError("heritage_invalid_search_schema")
+                raise HeritageRecordError(diagnostic="heritage_invalid_search_schema", code="unsupported_format")
             total, ids = payload.get("total"), payload.get("objectIDs")
             if (type(total) is not int or total < 0 or not isinstance(ids, list)
                     or len(ids) > limit or len(ids) > total or total > 0 and not ids
                     or any(type(item) is not int or item <= 0 for item in ids)
                     or len(set(ids)) != len(ids)
                     or any(not is_heritage_record_url(MET_OBJECT_PREFIX + str(item)) for item in ids)):
-                raise HeritageRecordError("heritage_invalid_search_schema")
+                raise HeritageRecordError(diagnostic="heritage_invalid_search_schema", code="unsupported_format")
             result["total"] = total
             result["results"] = [
                 {"url": MET_OBJECT_PREFIX + str(item), "title": f"Met object {item}",

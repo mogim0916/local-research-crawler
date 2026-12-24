@@ -177,8 +177,8 @@ async def test_text_plain_is_not_promoted_to_markdown_without_signal(settings):
         saved = instance.archive.get(plain_url, 3600)
     finally:
         await instance.aclose()
-    assert result["engine"] == "text"
-    assert saved["engine"] == "text" and saved.get("representation") != "markdown-source"
+    assert result["engine"] == "plain-text"
+    assert saved["engine"] == "plain-text" and saved.get("representation") != "markdown-source"
 
 
 @pytest.mark.parametrize("content,mime", [(b"# Broken\xff", "text/markdown"),
@@ -196,8 +196,8 @@ async def test_unsupported_or_invalid_markdown_is_not_saved_by_scrape(settings, 
 
 
 @pytest.mark.parametrize("failure,expected", [
-    (CrawlerNetworkError("robots.txt disallows this URL.", url=URL), "robots_disallowed"),
-    (CrawlerNetworkError("URL or redirect left the requested crawl scope.", url="https://elsewhere.example.test/x"), "redirect_out_of_scope"),
+    (CrawlerNetworkError("robots.txt disallows this URL.", url=URL, code="robots_disallowed"), "robots_disallowed"),
+    (CrawlerNetworkError("URL or redirect left the requested crawl scope.", url="https://elsewhere.example.test/x", code="redirect_out_of_scope"), "redirect_out_of_scope"),
     (ValueError("unsupported MIME"), "unsupported"),
 ])
 async def test_service_query_keeps_denial_or_unsupported_distinct_from_read(settings, failure, expected):

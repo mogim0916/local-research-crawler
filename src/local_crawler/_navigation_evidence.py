@@ -53,7 +53,7 @@ _BULLET = re.compile(r"(?:[-+*•]|\d{1,9}[.)])[ \t]+")
 _LINK = re.compile(r"(?<!!)\[([^\[\]\n]{1,512})\]\([^()\n]*+(?:\([^()\n]*+\)[^()\n]*+)*+\)|"
                    r"<https?://[^<>\s]+>|\bhttps?://\S+", re.I)
 _STATEMENT = re.compile(
-    r"(?:입니다|습니다|한다|된다|이다|です|ます)[.。]$|"
+    r"(?:[가-힣]다|です|ます)[.。]$|"
     r"\b(?:is|are|must|shall|may|opens?|closes?)\b[^.]{1,120}\.$", re.I)
 _BLOCKS = frozenset(("p", "li", "div", "br", "section", "article", "ul", "ol"))
 _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))

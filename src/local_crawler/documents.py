@@ -12,10 +12,18 @@ import re
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
+from .document_base import (
+    MAX_DOCUMENT_PAGES,
+    MAX_OUTPUT_CHARS,
+    DocumentParseError,
+    EmptyPDFTextError,
+    indexed_blocks,
+    parse_range,
+)
+from .document_formats import FORMATS
+
 MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 300
-MAX_DOCUMENT_PAGES = 3000
-MAX_DOCUMENT_CHARS = 6_000_000
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
 # pypdf's own safety defaults. Lower caps rejected common papers whose figures
@@ -28,7 +36,6 @@ MAX_PDF_FORM_PARSE_BYTES = 32 * 1024 * 1024
 MAX_DOCX_ENTRIES = 2000
 MAX_DOCX_ENTRY_BYTES = 8 * 1024 * 1024
 MAX_DOCX_EXPANDED_BYTES = 40 * 1024 * 1024
-MAX_OUTPUT_CHARS = 2_000_000
 _GLYPH_NAME_RUN = re.compile(r"(?:/[A-Z][A-Z0-9]{1,3}){3,}(?![A-Z0-9])")
 # A compact formula may have one capital operand attached to the glyph name.
 _PDF_MATH_GLYPH_END = r"(?=[A-Z]?(?:[^\w./\\-]|$))"
@@ -82,18 +89,6 @@ def _mib(size: int) -> str:
     return f"{mib:g} MiB" if mib >= 1 else f"{size} byte" + ("" if size == 1 else "s")
 
 
-class DocumentParseError(ValueError):
-    """The input cannot be safely converted by the lightweight parser."""
-
-
-class EmptyPDFTextError(DocumentParseError):
-    """No non-whitespace text was extracted from the requested PDF pages."""
-
-    def __init__(self, page_count: int):
-        super().__init__("PDF has no extractable text; it may be scanned and require OCR.")
-        self.page_count = page_count
-
-
 PDF_QUOTE_HOLD = "pdf_visual_fidelity_unverified"
 PDF_EXTRACTED_UNVERIFIED = "pdf_text_layer_unverified"
 
@@ -112,57 +107,42 @@ def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = 
     ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
-    if suffix not in {".pdf", ".docx", ".epub", ".hwpx"}:
-        raise DocumentParseError("Only .pdf, .docx, .epub and .hwpx documents are supported in Lite mode; legacy .hwp is unsupported.")
+    kind = FORMATS.get(suffix.lstrip("."))
+    if kind is None:
+        raise DocumentParseError(
+            "Only .pdf, .docx, .epub and .hwpx documents are supported in Lite mode; legacy .hwp is unsupported.", code="unsupported")
     if not isinstance(content, bytes) or not content:
-        raise DocumentParseError("Document is empty or is not a byte string.")
+        raise DocumentParseError("Document is empty or is not a byte string.", code="unsupported")
     if len(content) > max_input_bytes:
-        raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.")
+        raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.", code="too_large")
     try:
         if pages is not None and suffix != ".pdf":
-            raise DocumentParseError("pages is supported only for PDF documents.")
+            raise DocumentParseError("pages is supported only for PDF documents.", code="unsupported")
         if chapters is not None and suffix != ".epub":
-            raise DocumentParseError("chapters is supported only for EPUB documents.")
-        if suffix == ".hwpx":
-            from .hwpx import parse_hwpx
-            result = parse_hwpx(content)
-        elif suffix == ".epub":
-            from .epub import parse_epub
-            result = parse_epub(content, chapters=chapters)
-        else:
-            result = _parse_pdf(content, max_input_bytes, pages=pages) if suffix == ".pdf" else _parse_docx(content)
+            raise DocumentParseError("chapters is supported only for EPUB documents.", code="unsupported")
+        selection = {name: value for name, value in (("pages", pages), ("chapters", chapters)) if name == kind.select}
+        if kind.name == "pdf":
+            selection["max_input_bytes"] = max_input_bytes
+        result = kind.load()(content, **selection)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
                 value.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise DocumentParseError(
                 "Document text contains undecodable Unicode from its font or metadata. "
-                "No partial document was saved; consult the original document."
+                "No partial document was saved; consult the original document.", code="unsupported"
             ) from exc
         return result
     except DocumentParseError:
         raise
     except Exception as exc:
-        raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.") from exc
-
-
-def parse_range(value: str, total: int, *, window_limit: int = 300) -> tuple[int, int, str, bool]:
-    """Validate a single 1-based inclusive range, clipping the last unit only."""
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}(?:-[0-9]{1,4})?", value.strip()):
-        raise DocumentParseError("invalid_range: use N or A-B.")
-    fields = value.strip().split("-")
-    first, requested_last = int(fields[0]), int(fields[-1])
-    if not 1 <= first <= requested_last <= MAX_DOCUMENT_PAGES or requested_last - first + 1 > window_limit:
-        raise DocumentParseError(f"invalid_range: range must be within 1-3000 and at most {window_limit} units.")
-    if first > total:
-        raise DocumentParseError("invalid_range: first unit exceeds document length.")
-    last = min(requested_last, total)
-    return first, last, str(first) if first == last else f"{first}-{last}", last != requested_last
+        raise DocumentParseError(f"Could not parse {suffix} document: {type(exc).__name__}.",
+            code="unsupported") from exc
 
 
 def extract_pdf_window(content: bytes, first: int, last: int, *, max_input_bytes: int = MAX_INPUT_BYTES) -> dict:
     if type(first) is not int or type(last) is not int:
-        raise DocumentParseError("invalid_range: page numbers must be integers.")
+        raise DocumentParseError("invalid_range: page numbers must be integers.", code="unsupported")
     return parse_document_bytes(content, ".pdf", max_input_bytes=max_input_bytes, pages=f"{first}-{last}")
 
 
@@ -195,15 +175,15 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     from pypdf.errors import LimitReachedError
 
     if b"%PDF-" not in content[:1024]:
-        raise DocumentParseError("Input is not a PDF document.")
+        raise DocumentParseError("Input is not a PDF document.", code="unsupported")
     reader = PdfReader(BytesIO(content), strict=False)
     if reader.is_encrypted:
-        raise DocumentParseError("Encrypted PDF is unsupported; provide an unlocked copy.")
+        raise DocumentParseError("Encrypted PDF is unsupported; provide an unlocked copy.", code="encrypted_document")
     page_count = len(reader.pages)
     if not page_count:
-        raise DocumentParseError("PDF contains no pages.")
+        raise DocumentParseError("PDF contains no pages.", code="unsupported")
     if page_count > MAX_DOCUMENT_PAGES:
-        raise DocumentParseError(f"document_too_long: PDF exceeds {MAX_DOCUMENT_PAGES} pages.")
+        raise DocumentParseError(f"document_too_long: PDF exceeds {MAX_DOCUMENT_PAGES} pages.", code="parser_limit")
     windowed = pages is not None or page_count > MAX_PDF_PAGES
     first, last, normalized, clipped = parse_range(pages or f"1-{min(page_count, MAX_PDF_PAGES)}", page_count,
                                                    window_limit=MAX_PDF_PAGES)
@@ -227,17 +207,17 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
             stream_size = len(stream.get_data()) if stream is not None else 0
             total_stream_bytes += stream_size
             if stream_size > MAX_PDF_PAGE_STREAM_BYTES or total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
-                raise DocumentParseError("PDF content streams exceed the Lite parsing limit.")
+                raise DocumentParseError("PDF content streams exceed the Lite parsing limit.", code="parser_limit")
             baseline = _PDFBaselineDiagnostic()
             page_text = _extract_pdf_page(page, number, form_budget, visitor_text=baseline.observe)
         except LimitReachedError as exc:
             raise DocumentParseError(
                 f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
-                "No partial document was saved. The original PDF may still be valid."
+                "No partial document was saved. The original PDF may still be valid.", code="parser_limit"
             ) from exc
         output_chars += len(page_text)
         if output_chars > MAX_OUTPUT_CHARS:
-            raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.")
+            raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.", code="parser_limit")
         if number == 1:
             first_page_text = page_text
         metrics = _pdf_text_metrics(page_text)
@@ -560,28 +540,6 @@ def pdf_section_source_limits(page: dict, char_range: list[int], text: str) -> d
     }
 
 
-def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") -> tuple[str, dict]:
-    """Construct exact block offsets with explicit gaps, without parsing generated headings."""
-    pieces, index, position, previous = [], {}, 0, 0
-    for number in sorted(map(int, blocks)):
-        if number > previous + 1:
-            gap = f"[{kind}s {previous + 1}-{number - 1} not extracted]"
-            pieces.append(gap)
-            position += len(gap) + 2
-        text = blocks[str(number)]
-        index[str(number)] = [position, position + len(text)]
-        pieces.append(text)
-        position += len(text) + 2
-        previous = number
-    if previous < total:
-        pieces.append(f"[{kind}s {previous + 1}-{total} not extracted]")
-    markdown = "\n\n".join(pieces)
-    if len(markdown) > MAX_DOCUMENT_CHARS:
-        raise DocumentParseError("document_output_limit: merged document exceeds 6,000,000 characters.")
-    return markdown, index
-
-
-
 def _pdf_text_metrics(text: str) -> dict:
     """Language-independent observations, not character repairs or fidelity proof."""
     run_count = matched_characters = 0
@@ -831,14 +789,14 @@ def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = 
         raise DocumentParseError(
             f"PDF parser_limit_reached on page {number}: form XObject content exceeds the "
             f"{MAX_PDF_FORM_PARSE_BYTES // (1024 * 1024)} MiB per-document parsing limit. "
-            "No partial document was saved. The original PDF may still be valid."
+            "No partial document was saved. The original PDF may still be valid.", code="parser_limit"
         )
     if traversal.has_logged or failures:
         reason = "form XObject limit" if traversal.has_logged else failures[0]
         raise DocumentParseError(
             f"PDF parser_limit_reached or incomplete form on page {number}: {reason} "
             "skipped document content. No partial document was saved. "
-            "The original PDF may still be valid."
+            "The original PDF may still be valid.", code="parser_limit"
         )
     return text
 
@@ -854,9 +812,9 @@ def _validate_docx_zip(content: bytes) -> None:
                                      max_expanded_bytes=MAX_DOCX_EXPANDED_BYTES,
                                      max_ratio=None, reject_nested=False)
             except UnsafeZipError as exc:
-                raise DocumentParseError("DOCX " + str(exc)) from exc
+                raise DocumentParseError("DOCX " + str(exc), code=exc.code) from exc
             if not {"[Content_Types].xml", "word/document.xml"}.issubset(names):
-                raise DocumentParseError("Input is not a DOCX document package.")
+                raise DocumentParseError("Input is not a DOCX document package.", code="unsupported")
             # Validate XML bytes before python-docx opens the package. No DTDs
             # or entity declarations are needed for standard Office XML.
             for info in infos:
@@ -864,18 +822,20 @@ def _validate_docx_zip(content: bytes) -> None:
                     with archive.open(info) as entry:
                         data = entry.read(MAX_DOCX_ENTRY_BYTES + 1)
                     if len(data) > MAX_DOCX_ENTRY_BYTES:
-                        raise DocumentParseError("DOCX XML part exceeds the Lite size limit.")
+                        raise DocumentParseError("DOCX XML part exceeds the Lite size limit.", code="too_large")
                     # Removing NUL also detects UTF-16/32 markup spellings.
                     xml_upper = data.replace(b"\x00", b"").upper()
                     if b"<!DOCTYPE" in xml_upper or b"<!ENTITY" in xml_upper:
-                        raise DocumentParseError("DOCX XML contains unsupported DTD/entity declarations.")
+                        raise DocumentParseError("DOCX XML contains unsupported DTD/entity declarations.",
+                            code="unsupported")
     except BadZipFile as exc:
-        raise DocumentParseError("Input is not a valid DOCX ZIP package.") from exc
+        raise DocumentParseError("Input is not a valid DOCX ZIP package.", code="unsupported") from exc
 
 
 def _check_docx_output(size: int) -> None:
     if size > MAX_OUTPUT_CHARS:
-        raise DocumentParseError(f"Extracted text exceeds the {MAX_OUTPUT_CHARS:,}-character limit.")
+        raise DocumentParseError(f"Extracted text exceeds the {MAX_OUTPUT_CHARS:,}-character limit.",
+            code="parser_limit")
 
 
 def _table_markdown(table, output_chars: int) -> str:
@@ -1018,7 +978,7 @@ def _parse_docx(content: bytes) -> dict:
             _check_docx_output(output_chars)
             parts.append(text)
     if not parts:
-        raise DocumentParseError("DOCX has no extractable body text or tables.")
+        raise DocumentParseError("DOCX has no extractable body text or tables.", code="empty")
     markdown = "\n\n".join(parts)
     raw_core_title = document.core_properties.title
     core_title = raw_core_title.strip()

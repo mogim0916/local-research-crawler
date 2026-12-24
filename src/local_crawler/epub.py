@@ -12,8 +12,8 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from bs4 import BeautifulSoup
 
-from .documents import DocumentParseError, MAX_DOCUMENT_CHARS, indexed_blocks, parse_range
-from ._html_markdown import _SourceMarkdownConverter
+from .document_base import MAX_DOCUMENT_CHARS, DocumentParseError, indexed_blocks, parse_range
+from ._html_markdown import MarkdownWriter
 from .zip_safety import UnsafeZipError, validate_zip
 
 _EPUB = "http://www.idpf.org/2007/ops"
@@ -35,10 +35,11 @@ def _local_path(base: str, href: str) -> str:
     parts = urlsplit(href)
     decoded = unquote(parts.path)
     if parts.scheme or parts.netloc or not decoded or decoded.startswith("/") or "\\" in decoded or "\x00" in decoded:
-        raise DocumentParseError("epub_external_or_invalid_path: only internal package resources are supported.")
+        raise DocumentParseError("epub_external_or_invalid_path: only internal package resources are supported.",
+            code="unsupported")
     path = posixpath.normpath(posixpath.join(posixpath.dirname(base), decoded))
     if path in {".", ".."} or path.startswith("../") or re.match(r"^[A-Za-z]:", path):
-        raise DocumentParseError("epub_external_or_invalid_path: resource leaves the package.")
+        raise DocumentParseError("epub_external_or_invalid_path: resource leaves the package.", code="unsupported")
     return path
 
 
@@ -47,7 +48,8 @@ def _xml(archive: ZipFile, name: str):
         data = archive.read(name)
         return ET.fromstring(data, forbid_dtd=True, forbid_entities=True, forbid_external=True)
     except (KeyError, ET.ParseError, DefusedXmlException) as exc:
-        raise DocumentParseError("epub_invalid_xml: missing, unsafe or malformed package XML.") from exc
+        raise DocumentParseError("epub_invalid_xml: missing, unsafe or malformed package XML.",
+            code="unsupported") from exc
 
 
 def _tag(node) -> str:
@@ -58,7 +60,7 @@ def _text(node) -> str:
     return "".join(node.itertext()).strip()
 
 
-class _EpubConverter(_SourceMarkdownConverter):
+class _EpubConverter(MarkdownWriter):
     def convert_ruby(self, el, text, parent_tags):
         return str(el)
 
@@ -107,7 +109,7 @@ def _chapter(root, path: str) -> tuple[str, str]:
         if note.get("id"):
             anchor = soup.new_tag("a", id=note["id"])
             note.insert(0, anchor)
-    markdown = _EpubConverter(heading_style="ATX", bullets="-", escape_underscores=False).convert(str(body)).strip()
+    markdown = _EpubConverter(escape_underscores=False).convert(body).strip()
     return title, markdown
 
 
@@ -116,12 +118,12 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
         with ZipFile(BytesIO(content)) as archive:
             names = validate_zip(archive)
             if "mimetype" not in names or archive.read("mimetype") != b"application/epub+zip":
-                raise DocumentParseError("Input is not an EPUB package.")
+                raise DocumentParseError("Input is not an EPUB package.", code="unsupported")
             container = _xml(archive, "META-INF/container.xml")
             roots = [n.get("full-path") for n in container.iter() if _tag(n) == "rootfile"
                      and n.get("media-type") == "application/oebps-package+xml"]
             if not roots or not roots[0]:
-                raise DocumentParseError("epub_invalid_package: no OPF rootfile.")
+                raise DocumentParseError("epub_invalid_package: no OPF rootfile.", code="unsupported")
             opf_path = _local_path("", roots[0])
             opf = _xml(archive, opf_path)
             manifest = {}
@@ -130,10 +132,11 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                     continue
                 identity = item.get("id")
                 if not identity or identity in manifest:
-                    raise DocumentParseError("epub_invalid_package: duplicate or missing manifest id.")
+                    raise DocumentParseError("epub_invalid_package: duplicate or missing manifest id.",
+                        code="unsupported")
                 path = _local_path(opf_path, item.get("href", ""))
                 if path not in names:
-                    raise DocumentParseError("epub_invalid_package: missing manifest resource.")
+                    raise DocumentParseError("epub_invalid_package: missing manifest resource.", code="unsupported")
                 manifest[identity] = {"path": path, "media_type": item.get("media-type"),
                                       "properties": item.get("properties", "").split()}
             spine = []
@@ -141,10 +144,11 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                 if _tag(node) == "itemref":
                     item = manifest.get(node.get("idref"))
                     if not item or item["media_type"] not in {"application/xhtml+xml", "text/html"}:
-                        raise DocumentParseError("epub_unsupported_spine: spine must contain internal XHTML.")
+                        raise DocumentParseError("epub_unsupported_spine: spine must contain internal XHTML.",
+                            code="unsupported")
                     spine.append(item | {"linear": node.get("linear", "yes")})
             if not spine or len(spine) > 3000:
-                raise DocumentParseError("epub_invalid_spine: expected 1-3000 chapters.")
+                raise DocumentParseError("epub_invalid_spine: expected 1-3000 chapters.", code="unsupported")
             if "META-INF/encryption.xml" in names:
                 encryption = _xml(archive, "META-INF/encryption.xml")
                 content_paths = {item["path"] for item in spine}
@@ -152,17 +156,20 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                               if "font" in (item["media_type"] or "") or item["path"].endswith((".otf", ".ttf", ".woff"))}
                 encrypted = [node for node in encryption.iter() if _tag(node) == "EncryptedData"]
                 if not encrypted:
-                    raise DocumentParseError("drm_or_encrypted_unsupported: unknown encryption declaration.")
+                    raise DocumentParseError("drm_or_encrypted_unsupported: unknown encryption declaration.",
+                        code="encrypted_document")
                 for entry in encrypted:
                     algorithms = [node.get("Algorithm") for node in entry.iter() if _tag(node) == "EncryptionMethod"]
                     references = [node.get("URI", "") for node in entry.iter() if _tag(node) == "CipherReference"]
                     if (len(algorithms) != 1 or not references or algorithms[0] not in {
                             "http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}):
-                        raise DocumentParseError("drm_or_encrypted_unsupported: only font obfuscation is supported.")
+                        raise DocumentParseError("drm_or_encrypted_unsupported: only font obfuscation is supported.",
+                            code="encrypted_document")
                     for reference in references:
                         path = _local_path("", reference)
                         if path in content_paths or path not in font_paths:
-                            raise DocumentParseError("drm_or_encrypted_unsupported: encrypted content is unsupported.")
+                            raise DocumentParseError("drm_or_encrypted_unsupported: encrypted content is unsupported.",
+                                code="encrypted_document")
             metadata = {}
             for node in opf.iter():
                 if node.tag.startswith("{http://purl.org/dc/elements/1.1/}"):
@@ -189,7 +196,8 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                 block = f"## [Chapter {number}] {title}\n\n" + ("[linear=no]\n\n" if item["linear"] == "no" else "") + text
                 if output + len(block) > MAX_DOCUMENT_CHARS - 128:
                     if not blocks:
-                        raise DocumentParseError("document_output_limit: chapter exceeds extraction limit.")
+                        raise DocumentParseError("document_output_limit: chapter exceeds extraction limit.",
+                            code="parser_limit")
                     last = number - 1
                     break
                 output += len(block) + 2
@@ -202,7 +210,7 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                 toc.extend(navigation[path] if path in navigation else _navigation(_xml(archive, path), path))
             markdown, index = indexed_blocks(blocks, count, kind="Chapter")
             if not body_chars:
-                raise DocumentParseError("EPUB has no extractable text.")
+                raise DocumentParseError("EPUB has no extractable text.", code="empty")
             complete = len(blocks) == count
             return {"markdown": markdown, "engine": "epub", "title": (metadata.get("title") or [""])[0],
                     "authors": metadata.get("creator", []), "published_at": None,
@@ -221,4 +229,5 @@ def parse_epub(content: bytes, *, chapters: str | None = None) -> dict:
                                  "Visual layout, formulas and character fidelity have not been verified."]
                                 + (["Requested chapter range was clipped to chapter_count."] if clipped else [])}
     except (BadZipFile, UnsafeZipError, DefusedXmlException, ET.ParseError, RuntimeError) as exc:
-        raise DocumentParseError("epub_unsafe_or_invalid: " + str(exc)) from exc
+        code = exc.code if isinstance(exc, UnsafeZipError) else "unsupported"
+        raise DocumentParseError("epub_unsafe_or_invalid: " + str(exc), code=code) from exc

@@ -151,7 +151,7 @@ def test_parallel_marked_bodies_keep_inline_tex_from_the_second_article():
 def test_cards_controls_or_unrelated_stories_do_not_expand_the_original_scope(other):
     page = _extract(f"<main>{HEADING}{FIRST}{other}</main>")
     assert LEAD in page["markdown"] and "NOISE" not in page["markdown"]
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
 
 
 @pytest.mark.parametrize("main", [

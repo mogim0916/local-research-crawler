@@ -8,7 +8,8 @@ from docx import Document
 
 from local_crawler.admissions import admissions_context
 from local_crawler.config import Settings
-from local_crawler.devdocs import DevDocs, discover_docs, rank_candidates
+from local_crawler.devdocs import DevDocs, discover_docs
+from local_crawler.doc_terms import rank_candidates
 from local_crawler.document_types import document_suffix
 from local_crawler.network import CrawlerNetworkError, FetchResult
 from local_crawler.service import CrawlerService
@@ -109,7 +110,8 @@ def test_navigation_literal_targets_only_and_unique_same_origin_refresh():
     assert navigation_links(raw, ROOT)[1] == {"url": ROOT + "legacy", "source": "frame"}
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=http://127.0.0.1/">', ROOT) is None
     assert immediate_refresh(b'<meta http-equiv="refresh" content="2;url=/wait">', ROOT) is None
-    assert immediate_refresh(b'<script>location.href="/run"</script>', ROOT) is None
+    # A page without text whose whole script is this one literal: tests/test_script_forward.py has the limits.
+    assert immediate_refresh(b'<script>location.href="/run"</script>', ROOT) == ROOT + "run"
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=javascript:alert(1)">', ROOT) is None
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=/one"><meta http-equiv="refresh" content="0;url=/two">', ROOT) is None
 
@@ -210,7 +212,7 @@ async def test_html_mislabeled_binary_is_never_decoded_or_saved(tmp_path, monkey
     def forbidden(*args, **kwargs):
         raise AssertionError("Binary must not reach HTML or text decompression")
     monkeypatch.setattr("local_crawler.service._html_page", forbidden)
-    monkeypatch.setattr("local_crawler.service.decode_file", forbidden)
+    monkeypatch.setattr("local_crawler.acquire.decode_file", forbidden)
     try:
         with pytest.raises(ValueError, match="unsupported_document_format"):
             await service.scrape_url(url, mode="static")

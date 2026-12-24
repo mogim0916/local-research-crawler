@@ -62,6 +62,7 @@ async def run(root, open_mode):
                   "engine": "text", "markdown": "sentinel original 1.25 NOT 12.5. " * 50
                   + "\n<script>window.untrusted_source_executed=true</script>",
                   "authors": [], "published_at": None, "warnings": [], "links": []})
+    archive.close()  # the folder is deleted at the end
     runtime = root / "runtime"
     lock = InstanceLock(runtime)
     if not lock.acquire():

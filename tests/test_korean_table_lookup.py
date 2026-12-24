@@ -262,7 +262,7 @@ DIRECTORY = "<ul>" + "".join(
 
 async def test_only_the_table_cell_survives_a_flattened_directory():
     page, sections = await read(intro=SKIP + DIRECTORY + "<p>로그인 창</p>")
-    assert page["markdown"].startswith("본문 바로가기")
+    assert page["markdown"].startswith("[본문 바로가기](")
     assert [s["text"] for s in sections] == ["<td>7.20</td>"]
     assert sections[0]["content_sha256"] == digest(page["markdown"])
 

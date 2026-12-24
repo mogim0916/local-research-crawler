@@ -1,6 +1,15 @@
 # 현재 상태
 
-**2026-12-23 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+**2026-12-24 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-24 2.5단계 리팩터링 (브랜치 `refactor/root-causes`)
+
+- **바꾼 것:** 페이지를 얻고, 해석하고, 고르고, 쓰고, 저장하는 길을 하나로 모았다. 잘못된 전제와 고친 방식, 전후 수치는 [로드맵](ROADMAP.md)의 2.5단계에 있다.
+- **읽는 순서:** `acquire.py`(응답과 형식) → `page_source.py`(한 번만 해석) → `extraction.py`·`html_select.py`(본문 고르기) → `html_render.py`(Markdown) → `page_scrape.py`(설명·저장). 사이트맵은 `site_map_reader.py`, 요청 예산은 `read_budget.py`, 문서 형식은 `document_formats.py`에만 있다.
+- **달라진 동작:** 제목이 없는 일반 텍스트는 주소 전체 대신 파일 이름을 제목으로 쓴다(`url_filename_fallback`). v2의 `includeFrames`, `storeInCache=false`를 지원한다. v2 선택자의 `:has()`, `:hover` 같은 의사 클래스는 400으로 답한다.
+- **판정:** 기준 7개 가운데 5개 통과, 링크와 큰 페이지 응답 시간은 **미달**.
+- **검사:** 로컬 전체 테스트 16,148건 통과, 66건 건너뜀. 이 가운데 1건은 함께 돌릴 때 시간 제한(15초)에 걸려 따로 다시 돌려 통과했다. 화면 코드 테스트 58건, `smoke_transports`, `smoke_desktop` 통과.
+- **다음:** 3단계 문서 읽기와 한국어 OCR(브랜치 `feat/stage3-documents`).
 
 ## 2026-12-23 2단계 사이트 크롤과 v2 호환 API (브랜치 `feat/stage2-site-crawl`)
 

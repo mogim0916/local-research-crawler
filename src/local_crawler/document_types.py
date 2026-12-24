@@ -16,13 +16,11 @@ from urllib.parse import unquote_to_bytes, urlsplit
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
-_SUPPORTED = {"pdf", "docx", "epub", "hwpx"}
+from .document_formats import FORMATS, MIME_NAMES
+from .errors import CrawlerError
+
+# Formats that have no parser yet are named all the same, so that a reader learns what the file is.
 _MIME_FORMATS = {
-    "application/pdf": "pdf",
-    "application/epub+zip": "epub",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-    "application/hwp+zip": "hwpx",
-    "application/vnd.hancom.hwpx": "hwpx",
     "application/x-hwp": "hwp",
     "application/hwp": "hwp",
     "application/vnd.hancom.hwp": "hwp",
@@ -36,7 +34,7 @@ _MIME_FORMATS = {
     "application/zip": "zip",
     "application/x-7z-compressed": "7z",
     "application/x-rar-compressed": "rar",
-}
+} | MIME_NAMES
 _PARAMETER = re.compile(r'(?:^|;)\s*(filename\*?)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)', re.I)
 _PDF_HEADER = re.compile(br"\A[ \t\r\n\f\v]*(?:\xef\xbb\xbf[ \t\r\n\f\v]*)?%PDF-")
 
@@ -206,7 +204,7 @@ def _hint_format(url: str, content_type: str, headers: Mapping[str, str] | None)
         suffix = PurePosixPath(filename or urlsplit(url).path).suffix.lower().lstrip(".")
     except ValueError:
         return None
-    return suffix if suffix in _SUPPORTED | {"hwp", "doc", "xls", "xlsx", "ppt", "pptx", "gz", "zip"} else None
+    return suffix if suffix in FORMATS.keys() | {"hwp", "doc", "xls", "xlsx", "ppt", "pptx", "gz", "zip"} else None
 
 
 def _served_as_page(content: bytes, content_type: str) -> bool:
@@ -218,14 +216,15 @@ def _served_as_page(content: bytes, content_type: str) -> bool:
 def document_suffix(url: str, content_type: str, content: bytes,
                     headers: Mapping[str, str] | None = None) -> str | None:
     kind = _byte_format(content) or _hint_format(url, content_type, headers)
-    if kind in _SUPPORTED and _served_as_page(content, content_type):
+    if kind in FORMATS and _served_as_page(content, content_type):
         return None
-    return "." + kind if kind in _SUPPORTED else None
+    return "." + kind if kind in FORMATS else None
 
 
 def reject_unsupported_binary(content: bytes, mime: str, url: str = "",
                               headers: Mapping[str, str] | None = None) -> None:
     """Reject known unsupported downloads before generic HTML/text decoding."""
     kind = _byte_format(content) or _hint_format(url, mime, headers)
-    if kind is not None and kind not in _SUPPORTED:
-        raise ValueError(f"unsupported_document_format:{kind}: this download cannot be read as HTML or text.")
+    if kind is not None and kind not in FORMATS:
+        raise CrawlerError("this download cannot be read as HTML or text.", code="unsupported_format",
+                           diagnostic=f"unsupported_document_format:{kind}")

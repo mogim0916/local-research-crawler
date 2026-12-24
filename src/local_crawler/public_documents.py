@@ -174,7 +174,7 @@ async def _json(fetcher, endpoint, params, gate, result):
             response = await fetcher.fetch(url, respect_robots=False, scope_prefix=endpoint)
         status = getattr(response, "status_code", 200)
         if type(status) is int and not 200 <= status < 300:
-            raise CrawlerNetworkError("API returned HTTP error.", status_code=status)
+            raise CrawlerNetworkError("API returned HTTP error.", status_code=status, code="http_error")
         content = response.content
         if not isinstance(content, bytes) or not 1 <= len(content) <= _MAX_JSON_BYTES:
             raise ValueError("Invalid metadata response size")

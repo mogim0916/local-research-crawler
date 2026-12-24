@@ -6,7 +6,7 @@ import gzip
 from lxml import etree
 import pytest
 
-from local_crawler import extraction, html_tree
+from local_crawler import html_tree, page_source
 from local_crawler import service as service_module
 from local_crawler.config import Settings
 from local_crawler.html_tree import parse_decoded_html, parse_html_tree
@@ -97,7 +97,7 @@ def test_opaque_or_compressed_data_is_rejected_before_source_decoder(monkeypatch
     def fail(*args, **kwargs):
         pytest.fail("binary data reached the HTML decoder")
 
-    monkeypatch.setattr(extraction, "_decode_html", fail)
+    monkeypatch.setattr(page_source, "decode_html", fail)
     assert parse_html_tree(raw, ROOT) is None
     assert navigation_links(raw, ROOT) == []
     assert embedded_documents(raw, ROOT) == []

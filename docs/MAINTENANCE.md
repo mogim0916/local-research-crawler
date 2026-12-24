@@ -75,7 +75,7 @@ MCP·REST의 `research_web`는 기본적으로 `max_pages`만큼만 시도한다
 
 - 수집 원문·추출 결과·manifest·품질 검토·수정 근거를 보존한다. GitHub에는 전체 자료가 없으므로 clone이나 push를 자료 백업으로 취급하지 않는다.
 - `data/research-expansion/raw/`와 manifest가 참조하는 이전 replay의 page/text를 함께 보존한다. 오래된 폴더라는 이유로 통째 삭제하지 않는다.
-- 정적 HTML의 현재 공개 범위 판정 기준은 `quality.html_visibility_revision=static-html-v7`이다. 이전 추출본은 확인 가능한 보관 원본에서 다시 읽는다. 원본이 없거나 해시가 다르거나 즉시 이동이 필요한 경우 자동 인용을 보류한다. 이때 캐시가 유효하면 재검사만을 위해 외부 요청을 추가하지 않는다. 캐시가 만료되거나 `ttl_hours=0`으로 새로 읽을 때 현행 정책이 적용된다.
+- 정적 HTML의 현재 공개 범위 판정 기준은 `quality.html_visibility_revision=static-html-v9`이다. 판정은 세 단계를 거친다. `html_nesting.py`가 닫지 않은 태그를 브라우저와 같은 자리에서 닫고, `html_state.py`가 화면을 방문자가 보는 상태(스트리밍 조각의 제자리, 넓은 화면, 보이는 단추가 여는 탭·아코디언)로 맞추고, `html_styles.py`가 페이지 안의 스타일시트를 우선순위대로 읽어 가려지는 부분을 찾는다. 이전 추출본은 확인 가능한 보관 원본에서 다시 읽는다. 원본이 없거나 해시가 다르거나 즉시 이동이 필요한 경우 자동 인용을 보류한다. 이때 캐시가 유효하면 재검사만을 위해 외부 요청을 추가하지 않는다. 캐시가 만료되거나 `ttl_hours=0`으로 새로 읽을 때 현행 정책이 적용된다.
 - `read_archive`가 `legacy_html_visibility_unverified`를 반환하면 과거 추출본은 검토용으로만 열고 원본과 대조한다. `expected_content_sha256`은 필드·쪽·장 선택과 관계없이 저장된 전체 Markdown의 UTF-8 해시다.
 - `reviewed_extractions.json`은 정확한 URL·Markdown 해시에 연결된다. 달라진 출력에 판정을 자동 승계하지 않고 참조된 원문·그림도 보존한다.
 - 새 수정 결과는 별도 출력과 필요한 근거로 남긴다. 과거 원문·판정을 덮어쓰지 않으며 없는 근거는 미확인으로 둔다.

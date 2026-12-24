@@ -9,7 +9,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from test_documents import make_pdf
 
-from local_crawler import service as service_module
+from local_crawler import acquire
 from local_crawler.config import MIB, Settings
 from local_crawler.network import CrawlerNetworkError, FetchResult, normalize_url, url_in_scope
 from local_crawler.service import CrawlerService
@@ -96,7 +96,7 @@ async def test_real_korean_html_extraction_and_legacy_encoding(service, encoding
     assert "공부 자료를 수집하고" in result["markdown"]
     assert "재희" in result["authors"]
     assert "�" not in result["markdown"]
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
     assert result["cached"] is False
     assert result["final_url"] == url
     assert result["content_chars"] == len(result["markdown"])
@@ -421,14 +421,14 @@ async def test_slow_pdf_parse_does_not_block_html_extraction(service, monkeypatc
     fetcher.add(pdf_url, make_pdf("Slow document text"), "application/pdf")
     fetcher.add(html_url, article_html())
     started, release = threading.Event(), threading.Event()
-    real_parse = service_module.parse_document_bytes
+    real_parse = acquire.parse_document_bytes
 
     def slow_parse(*args, **kwargs):
         started.set()
         assert release.wait(10)
         return real_parse(*args, **kwargs)
 
-    monkeypatch.setattr(service_module, "parse_document_bytes", slow_parse)
+    monkeypatch.setattr(acquire, "parse_document_bytes", slow_parse)
     slow = asyncio.create_task(crawler._scrape(pdf_url, "static", 24))
     try:
         while not started.is_set():

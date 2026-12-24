@@ -6,7 +6,8 @@ from unicodedata import normalize
 import pytest
 
 from local_crawler import _prose_evidence
-from local_crawler.devdocs import DevDocs, index_sections
+from local_crawler.devdocs import DevDocs
+from local_crawler.doc_sections import index_sections
 from local_crawler.query_intent import build_query_plan
 
 

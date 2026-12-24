@@ -10,10 +10,13 @@ import pytest
 from local_crawler.browser import _encode_for_extraction
 from local_crawler.config import Settings
 from local_crawler.devdocs import DevDocs
-from local_crawler.extraction import HTML_VISIBILITY_REVISION, _decode_html, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_encoding import decode_html as _decode_html
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.html_encoding import HTML_ENCODING_HOLD
 from local_crawler.html_tree import parse_html_tree
 from local_crawler.markdown_source import markdown_alternates
+from local_crawler.page_source import ParsedPage
 from local_crawler.network import FetchResult, SafeFetcher, normalize_url
 from local_crawler.service import CrawlerService
 from local_crawler.site_navigation import embedded_documents, immediate_refresh
@@ -148,7 +151,7 @@ def test_mime_only_navigation_and_alternate_urls_share_decoding():
     raw = source("ASCII", head, extra='<iframe src="/짧.pdf"></iframe>').encode("cp949")
     assert immediate_refresh(raw, URL, content_type=MIME) == normalize_url(ROOT + "짧")
     assert embedded_documents(raw, URL, content_type=MIME)[0]["url"] == normalize_url(ROOT + "짧.pdf")
-    assert markdown_alternates(URL, [ROOT], html_content=raw, content_type=MIME) == [normalize_url(ROOT + "짧.md")]
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(raw, URL, MIME)) == [normalize_url(ROOT + "짧.md")]
 
 
 def test_hidden_and_access_restricted_html_do_not_supply_automatic_links():

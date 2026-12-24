@@ -4,7 +4,8 @@ from urllib.parse import urlencode
 
 import pytest
 
-from local_crawler.extraction import ExtractionError, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_dom import ExtractionError
 
 
 URL = "https://admission.example.test/admission/view.do?id=7"
@@ -180,7 +181,7 @@ def test_alert_navigation_without_body_element_is_also_rejected():
     '<script>const example = \'alert("Example");history.back();\';</script>',
 ])
 def test_alert_code_examples_and_inert_script_data_are_not_rejections(source):
-    assert extract_html_page(document(source), URL)["engine"] == "trafilatura"
+    assert extract_html_page(document(source), URL)["engine"] == "markdownify:generic"
 
 
 def test_news_article_with_alert_script_is_not_a_short_navigation_rejection():

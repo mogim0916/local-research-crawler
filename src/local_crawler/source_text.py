@@ -6,6 +6,8 @@ from pathlib import PurePosixPath
 import re
 from urllib.parse import unquote, urlsplit
 
+from .errors import CrawlerError
+
 _LANGUAGES = {
     "application/json": "json", "application/xml": "xml", "text/xml": "xml", "text/csv": "csv",
     "text/tab-separated-values": "tsv", "text/css": "css", "text/javascript": "javascript",
@@ -44,14 +46,14 @@ def _decode(content: bytes, content_type: str) -> str:
             return content.decode(name)
         except (UnicodeError, LookupError):
             continue
-    raise ValueError("Document bytes cannot be decoded as text.")
+    raise CrawlerError("Document bytes cannot be decoded as text.", code="decode_error")
 
 
 def parse_source_text(content: bytes, content_type: str, url: str) -> dict:
     """Keep every character: numbers and key order are never reformatted."""
     text = _decode(content, content_type).replace("\r\n", "\n").strip("\n")
     if not text.strip():
-        raise ValueError("The file contains no text.")
+        raise CrawlerError("The file contains no text.", code="empty")
     longest = max((len(run) for run in re.findall(r"`{3,}", text)), default=2)
     fence = "`" * (longest + 1)
     return {

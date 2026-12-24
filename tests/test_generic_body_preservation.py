@@ -1,7 +1,7 @@
 from lxml import html
 from markdown_it import MarkdownIt
 
-from local_crawler.devdocs import index_sections
+from local_crawler.doc_sections import index_sections
 from local_crawler.extraction import extract_html_page
 
 
@@ -127,7 +127,7 @@ def test_unscoped_page_keeps_density_path_and_discards_blur_and_hidden_code():
         landmark or other evidence that an entire container is source body.</p>
         <div class="blurred_page"><pre>Hidden fallback code</pre><p>Restricted value</p></div></div>"""
     )
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     assert "Hidden fallback code" not in page["markdown"]
     assert "Restricted value" not in page["markdown"]
     assert page["full_text"] is False
@@ -153,7 +153,7 @@ def test_link_lists_alone_do_not_establish_complete_authored_scope():
         <section id="next"><h2>More links</h2><p><a href="/c">Document C</a></p></section>
         </main>"""
     )
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
 
 
 

@@ -29,8 +29,10 @@ import hashlib
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from defusedxml import ElementTree
 from lxml import etree
 
+from .errors import CrawlerError
 from .jats import MAX_INPUT_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, extract_jats
 
 PMC_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
@@ -44,7 +46,7 @@ _S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 _DATASET_PREFIX = re.compile(r"PMC([1-9][0-9]{0,11})\.([1-9][0-9]{0,3})/")
 
 
-class PmcFullTextError(ValueError):
+class PmcFullTextError(CrawlerError):
     """A response is unavailable, unsafe, incomplete, or for a different work."""
 
 
@@ -103,7 +105,7 @@ async def fetch_pmc_fulltext(fetcher, url: str):
     async with _NCBI_GATE.turn():
         response = await fetcher.fetch(url, respect_robots=False, scope_prefix=PMC_EFETCH_URL)
     if pmcid_from_fulltext_url(response.url) != pmcid_from_fulltext_url(url):
-        raise PmcFullTextError("PMC full-text API returned a different request URL.")
+        raise PmcFullTextError("PMC full-text API returned a different request URL.", code="unsupported")
     return response
 
 
@@ -121,25 +123,25 @@ def _child(node, name):
 
 def _safe_envelope(content: bytes):
     if not isinstance(content, bytes) or not content or len(content) > MAX_INPUT_BYTES:
-        raise PmcFullTextError("PMC XML must contain 1 byte to 10 MiB.")
+        raise PmcFullTextError("PMC XML must contain 1 byte to 10 MiB.", code="unsupported")
     # Reject declarations even in UTF-16/32 input; an external standard DTD can
     # remain inert, but no internal entity definitions are accepted.
     if b"<!ENTITY" in content.replace(b"\x00", b"").upper():
-        raise PmcFullTextError("PMC XML entity declarations are not supported.")
+        raise PmcFullTextError("PMC XML entity declarations are not supported.", code="unsupported")
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True,
                              recover=False, huge_tree=False)
     try:
         root = etree.fromstring(content, parser)
     except (etree.XMLSyntaxError, ValueError) as exc:
-        raise PmcFullTextError("PMC API returned malformed XML.") from exc
+        raise PmcFullTextError("PMC API returned malformed XML.", code="unsupported") from exc
     stack, count = [(root, 1)], 0
     while stack:
         node, depth = stack.pop()
         count += 1
         if count > MAX_XML_NODES or depth > MAX_XML_DEPTH:
-            raise PmcFullTextError("PMC XML exceeds node or nesting limits.")
+            raise PmcFullTextError("PMC XML exceeds node or nesting limits.", code="parser_limit")
         if isinstance(node, etree._Entity):
-            raise PmcFullTextError("PMC XML contains an unresolved entity.")
+            raise PmcFullTextError("PMC XML contains an unresolved entity.", code="unsupported")
         stack.extend((child, depth + 1) for child in node)
     return root
 
@@ -157,14 +159,14 @@ def extract_pmc_efetch(content: bytes, url: str) -> dict:
     root = _safe_envelope(content)
     if _local(root) == "pmc-articleset":
         if _children(root, "error") or _children(root, "ERROR"):
-            raise PmcFullTextError("PMC API reports that this full-text record is unavailable.")
+            raise PmcFullTextError("PMC API reports that this full-text record is unavailable.", code="unsupported")
         articles = _children(root, "article")
     elif _local(root) == "article":
         articles = [root]
     else:
-        raise PmcFullTextError("PMC API did not return an article-set or article.")
+        raise PmcFullTextError("PMC API did not return an article-set or article.", code="unsupported")
     if len(articles) != 1:
-        raise PmcFullTextError("PMC full-text response must contain exactly one primary article.")
+        raise PmcFullTextError("PMC full-text response must contain exactly one primary article.", code="unsupported")
     article = articles[0]
     metadata = _child(_child(article, "front"), "article-meta")
     observed = []
@@ -174,12 +176,13 @@ def extract_pmc_efetch(content: bytes, url: str) -> dict:
             try:
                 observed.append(normalize_pmcid(value))
             except ValueError as exc:
-                raise PmcFullTextError("PMC article has an invalid primary PMCID.") from exc
+                raise PmcFullTextError("PMC article has an invalid primary PMCID.", code="unsupported") from exc
     if not observed or set(observed) != {expected}:
-        raise PmcFullTextError("PMC article identity does not match the requested PMCID.")
+        raise PmcFullTextError("PMC article identity does not match the requested PMCID.", code="unsupported")
     page = extract_jats(etree.tostring(article, encoding="utf-8", with_tail=False), url)
     if not page.get("full_text"):
-        raise PmcFullTextError("PMC XML contains no full article body prose; it was not stored as full text.")
+        raise PmcFullTextError("PMC XML contains no full article body prose; it was not stored as full text.",
+            code="empty")
     page.update(
         pmcid=expected,
         acquisition_source="pmc_eutils",
@@ -226,13 +229,11 @@ def pmc_dataset_list_url(pmcid: str) -> str:
 
 def pmc_dataset_versions(listing: bytes, pmcid: str, *, limit: int = 3) -> list[int]:
     """Version numbers (ascending) of ``pmcid`` named in a ListObjectsV2 XML response."""
-    from defusedxml import ElementTree
-
     expected = normalize_pmcid(pmcid)
     try:
         root = ElementTree.fromstring(listing)
     except Exception as exc:  # defusedxml raises several parser/forbidden-entity types
-        raise PmcFullTextError("PMC dataset listing was not valid XML.") from exc
+        raise PmcFullTextError("PMC dataset listing was not valid XML.", code="unsupported") from exc
     versions = set()
     for node in root.iter(_S3_NS + "Prefix"):
         match = _DATASET_PREFIX.fullmatch((node.text or "").strip())

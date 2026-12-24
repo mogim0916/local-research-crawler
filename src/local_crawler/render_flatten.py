@@ -11,11 +11,14 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html as lxml_html
 
+from .html_styles import hidden_elements
+from .html_tree import without_controls
 from .render_contract import FRAME_ATTRIBUTE, CapturedFrame, FlattenedHtml
+from .urls import without_credentials
 
 __all__ = ["flatten_rendered_html"]
 
@@ -27,7 +30,6 @@ MAX_FRAMES = 100
 MAX_FRAME_DEPTH = 16
 
 _SOURCE_ATTRIBUTE = "data-lrc-source"
-_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TAG_NAME = re.compile(r"[A-Za-z][^\s/<>\"'=\x00]*\Z")
 _ATTR_NAME = re.compile(r"[^\s/<>\"'=\x00]+\Z")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
@@ -142,7 +144,7 @@ def _lxml_parse(data: bytes, *, huge: bool):
 
 
 def _parse(text: str, removed: Counter):
-    text = _CONTROL.sub("", text)
+    text = without_controls(text)
     if not text.strip():
         return None
     data = text.encode("utf-8", "replace")
@@ -281,13 +283,11 @@ class _Flattener:
     # ---- stylesheet visibility ------------------------------------------------------------
     def apply_styles(self, scope) -> bool:
         """Blank what this scope's own stylesheet hides; False when that cannot be decided."""
-        from .visual_source import VisualUnavailable, _static_hidden_html_nodes
-
         if next(scope.iter("style"), None) is None:
             return True
         try:
-            hidden = _static_hidden_html_nodes(scope)
-        except (VisualUnavailable, etree.LxmlError, ValueError):
+            hidden = hidden_elements(scope)
+        except (etree.LxmlError, ValueError):
             return False
         stack = [scope]
         while stack:
@@ -562,11 +562,7 @@ def _join(base: str, value: str) -> str:
 
 def _public_url(url: str) -> str:
     """The frame's address without any user name or password."""
-    try:
-        parts = urlsplit(url)
-        return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))[:4096]
-    except ValueError:
-        return ""
+    return without_credentials(url)[:4096]
 
 
 # ---- overlays ---------------------------------------------------------------------------------

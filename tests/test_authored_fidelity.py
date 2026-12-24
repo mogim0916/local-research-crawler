@@ -4,7 +4,7 @@ from hashlib import sha256
 from lxml import html
 from markdown_it import MarkdownIt
 
-from local_crawler import extraction
+from local_crawler import extraction, html_images
 
 
 URL = "https://example.org/guide"
@@ -59,7 +59,7 @@ def test_standalone_authored_document_keeps_grid_code_scope_and_visual_limit():
 
 
 def test_embedded_image_budget_and_restricted_sources(monkeypatch):
-    monkeypatch.setattr(extraction, "_EMBEDDED_IMAGE_TOTAL_BYTES", len(PNG))
+    monkeypatch.setattr(html_images, "_EMBEDDED_IMAGE_TOTAL_BYTES", len(PNG))
     raw = _release(f"""
         <img src="data:image/svg+xml;base64,PHN2Zz4=">
         <img src="data:image/png;base64,!!">

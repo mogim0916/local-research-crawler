@@ -6,7 +6,8 @@ from unicodedata import normalize
 
 import pytest
 
-from local_crawler.extraction import _decode_html, extract_html_page
+from local_crawler.extraction import extract_html_page
+from local_crawler.html_encoding import decode_html as _decode_html
 from local_crawler.html_encoding import HTML_ENCODING_HOLD
 from test_html_encoding import KR, MIME, ROOT, TARGET, URL, UTF, service, source
 

@@ -9,8 +9,11 @@ import time
 import httpx
 import pytest
 
-from local_crawler.devdocs import DevDocs, RESPONSE_BYTES, discover_docs, index_sections, tokenize
+from local_crawler.devdocs import DevDocs, RESPONSE_BYTES, discover_docs
+from local_crawler.doc_sections import index_sections
+from local_crawler.doc_terms import tokenize
 from local_crawler.markdown_source import markdown_alternates, parse_markdown_source
+from local_crawler.page_source import ParsedPage
 from local_crawler.network import CrawlerNetworkError, FetchResult, SafeFetcher
 
 ROOT = "https://docs.example.test/docs/"
@@ -72,7 +75,7 @@ def test_alternates_require_explicit_signal_and_same_scope():
     assert markdown_alternates(URL, [ROOT]) == []
     assert markdown_alternates(URL, [ROOT], rule="append_md") == [URL + ".md"]
     links = '<link rel="alternate" type="text/markdown" href="model-config.md">'
-    assert markdown_alternates(URL, [ROOT], html_content=links.encode()) == [URL + ".md"]
+    assert markdown_alternates(URL, [ROOT], page=ParsedPage(links.encode(), URL)) == [URL + ".md"]
     assert markdown_alternates(URL, [ROOT], headers={"link": '<https://evil.test/a.md>; rel="alternate"; type="text/markdown"'}) == []
 
 
@@ -174,9 +177,9 @@ async def test_html_signalled_bad_md_keeps_original_http_validators():
 
 
 @pytest.mark.parametrize("failure,status", [
-    (CrawlerNetworkError("robots.txt disallows this URL."), "robots_disallowed"),
-    (CrawlerNetworkError("Redirect left requested crawl scope."), "redirect_out_of_scope"),
-    (CrawlerNetworkError("Response exceeds download size limit."), "too_large"),
+    (CrawlerNetworkError("robots.txt disallows this URL.", code="robots_disallowed"), "robots_disallowed"),
+    (CrawlerNetworkError("Redirect left requested crawl scope.", code="redirect_out_of_scope"), "redirect_out_of_scope"),
+    (CrawlerNetworkError("Response exceeds download size limit.", code="too_large"), "too_large"),
 ])
 async def test_denied_md_is_not_used_to_bypass_guards(failure, status):
     fetcher = Fetcher({URL + ".md": failure, URL: response(URL)})
@@ -203,7 +206,7 @@ async def test_bad_redirect_from_fake_fetcher_is_rejected():
 async def test_registered_scope_migration_rechecks_new_target_without_widening_scope():
     new_root = "https://newdocs.example.test/manual/"
     new_url = new_root + "model.md"
-    fetcher = Fetcher({URL + ".md": CrawlerNetworkError("Redirect left requested scope.", url=new_url),
+    fetcher = Fetcher({URL + ".md": CrawlerNetworkError("Redirect left requested scope.", code="redirect_out_of_scope", url=new_url),
                        new_url: response(new_url)})
     docs = DevDocs(fetcher, registry=registry(scopes=[ROOT, new_root]))
     result = await docs.query_docs("--model", site="synthetic", urls=[URL])
@@ -253,7 +256,7 @@ async def test_sections_do_not_cut_fences_or_tables_when_limited():
 
 async def test_html_alternate_denial_never_counts_as_markdown_success():
     raw = b'<html><link rel="alternate" type="text/markdown" href="model.md"><h1>Config</h1></html>'
-    fetcher = Fetcher({URL: response(URL, raw, "text/html"), ROOT + "model.md": CrawlerNetworkError("robots.txt disallows this URL.")})
+    fetcher = Fetcher({URL: response(URL, raw, "text/html"), ROOT + "model.md": CrawlerNetworkError("robots.txt disallows this URL.", code="robots_disallowed")})
     docs = DevDocs(fetcher, extract_html=lambda raw, url: {"markdown": "# Configuration\nUse --model.\n"})
     result = await docs.query_docs("--model", root_url=ROOT, urls=[URL])
     assert result["sections"][0]["representation"] == "html-extracted"

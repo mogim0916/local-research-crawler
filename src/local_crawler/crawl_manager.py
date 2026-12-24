@@ -11,16 +11,23 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from .crawl_contract import Validators
 from .crawl_engine import CrawlEngine, _TimedFetch
 from .job_store import SQLiteJobStore
+from .network import CrawlerNetworkError
 from .page_reader import ServicePageReader
+from .request_policy import RequestPolicy
 from .site_map_reader import read_sitemaps
 
 __all__ = ["JobLocks", "SavedCopies", "SiteMaps", "create_manager"]
 
 MAX_COPY_AGE_SECONDS = 720 * 3600.0
+# Sitemap files are small static files a site publishes for programs: several at a time.
+_SITEMAP_PACE = RequestPolicy(interval=0.1, parallel=4)
+_ONE_AT_A_TIME = RequestPolicy(parallel=1)       # at the ordinary interval, for a host that shows strain
+_SLOW_ANSWER_SECONDS = 5.0
 
 
 class JobLocks:
@@ -129,16 +136,33 @@ class SiteMaps(_TimedFetch):
     def __init__(self, fetcher: Any):
         self._fetcher = fetcher
 
-    async def __call__(self, origin: str, *, timeout_seconds: float = 300.0):
+    async def __call__(self, origin: str, *, timeout_seconds: float = 300.0,
+                       enough: Callable[[str], bool] | None = None):
         clock = asyncio.get_running_loop().time
         deadline = clock() + timeout_seconds    # a slow robots.txt takes its time from the files
         try:
-            _, declared = await self._fetcher.robots_rules(origin)
+            delay, declared = await self._fetcher.robots_rules(origin, policy=_SITEMAP_PACE)
         except ValueError:
-            declared = []                       # each file below meets the same robots refusal
-        listing = await read_sitemaps(self._fetcher.fetch, origin, robots_sitemaps=declared,
-                                      timeout_seconds=max(1.0, deadline - clock()))
-        entries = [{"url": entry.url, "lastmod": entry.lastmod} if entry.lastmod else {"url": entry.url}
+            delay, declared = None, []          # each file below meets the same robots refusal
+        strained: set[str | None] = set()
+
+        async def fetch(url: str):
+            host, started = urlsplit(url).hostname, clock()
+            try:
+                return await self._fetcher.fetch(
+                    url, policy=_ONE_AT_A_TIME if host in strained else _SITEMAP_PACE)
+            except CrawlerNetworkError as exc:
+                if exc.status_code in {429, 503}:
+                    strained.add(host)
+                raise
+            finally:
+                if clock() - started > _SLOW_ANSWER_SECONDS:
+                    strained.add(host)
+
+        # With a Crawl-delay one request is in flight: more would only wait, each within its own time limit.
+        listing = await read_sitemaps(fetch, origin, robots_sitemaps=declared, concurrency=1 if delay else 4,
+                                      timeout_seconds=max(1.0, deadline - clock()), enough=enough, delay=delay or 0.0)
+        entries = [{key: value for key in ("url", "lastmod", "title", "description") if (value := getattr(entry, key))}
                    for entry in listing.entries]
         return entries, list(listing.warnings)
 

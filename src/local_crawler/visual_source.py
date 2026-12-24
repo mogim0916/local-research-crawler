@@ -15,6 +15,7 @@ import struct
 from urllib.parse import urlsplit
 import zlib
 
+from .errors import CrawlerError
 from .fs_paths import path_for_io
 from .network import _is_public, normalize_url
 from .originals import OriginalStore, _is_link
@@ -40,7 +41,6 @@ _CSS_HIDE = re.compile(
 )
 _CSS_ZERO_OPACITY = re.compile(r"(?:^|;)\s*opacity\s*:\s*0(?:\.0*)?(?![.\d])\b", re.I)
 _CSS_COMMENT_MARKER = re.compile(r"/\*|\*/")
-_CSS_HIDE_CANDIDATE = re.compile(r"(?:display|visibility|opacity)\s*:|blur\(", re.I)
 _CSS_COMBINATORS = {">": "/", "+": "/following-sibling::*[1]/self::", "~": "/following-sibling::"}
 _CSS_SIMPLE = re.compile(r"(?P<tag>[a-z][\w-]*|\*)?(?P<qualifiers>(?:[.#][\w-]+|\[[\w-]+\])*)", re.I)
 _CSS_KEYFRAMES = re.compile(r"@(?:-webkit-)?keyframes\s+\S", re.I)
@@ -50,8 +50,10 @@ _RESTRICTED_HINTS = re.compile(
 )
 
 
-class VisualUnavailable(ValueError):
+class VisualUnavailable(CrawlerError):
     """A fixed client-facing reason without archive content or paths."""
+
+    code = "unsupported"
 
 
 @dataclass(frozen=True)
@@ -217,22 +219,20 @@ def _style_blocks(fragments):
         depth += 1
 
 
-def _static_hide_rules(tree, *, unconditional=False):
-    from .extraction import _body_blurred
+def _static_hide_rules(tree):
+    """Every selector that may hide something, under whatever condition. An image must match none of them."""
+    from .html_visibility import _body_blurred
 
     retained = 0
     rules = []
     for style in tree.iter("style"):
         if (style.get("type", "text/css").strip().lower() not in {"", "text/css"}
-                or (unconditional and style.get("media", "").strip().lower() not in {"", "all"})
                 or any(node.tag in {"code", "pre", "math", "template", "noscript", "textarea"}
                        for node in style.iterancestors())):
             continue
         css = style.text or ""
-        if unconditional and not _CSS_HIDE_CANDIDATE.search(css):
-            continue
         retained += len(css)
-        if retained > (4 * 1024 * 1024 if unconditional else 256 * 1024):
+        if retained > 256 * 1024:
             raise VisualUnavailable("unverified_source_scope")
         clean = []
         cursor, commenting = 0, False
@@ -244,10 +244,8 @@ def _static_hide_rules(tree, *, unconditional=False):
                 cursor = marker.end()
                 commenting = False
         if commenting:
-            if not unconditional:
-                raise VisualUnavailable("unverified_source_scope")
-        else:   # CSS ends an unclosed comment at the end of the sheet, so nothing follows it.
-            clean.append(css[cursor:])
+            raise VisualUnavailable("unverified_source_scope")
+        clean.append(css[cursor:])
         keyframe_depth = None
         for selector, declarations, depth in _style_blocks("".join(clean).split("{")):
             if keyframe_depth is not None and depth <= keyframe_depth:
@@ -256,12 +254,11 @@ def _static_hide_rules(tree, *, unconditional=False):
                 keyframe_depth = depth
             if keyframe_depth is not None:
                 continue  # Keyframe steps are animation offsets, never element selectors.
-            if not unconditional or depth == 0:
-                if (_CSS_HIDE.search(declarations) or _body_blurred(declarations)
-                        or _CSS_ZERO_OPACITY.search(declarations)):
-                    rules.extend(selector.split(","))
-                    if len(rules) > (8192 if unconditional else 512):
-                        raise VisualUnavailable("unverified_source_scope")
+            if (_CSS_HIDE.search(declarations) or _body_blurred(declarations)
+                    or _CSS_ZERO_OPACITY.search(declarations)):
+                rules.extend(selector.split(","))
+                if len(rules) > 512:
+                    raise VisualUnavailable("unverified_source_scope")
     return rules
 
 
@@ -294,32 +291,18 @@ def _static_selector_path(selector):
     return None if path.endswith(("/", "::")) else path
 
 
-_SELECTOR_TERM = re.compile(r"[.#][\w-]+")
+def _possibly_hidden(tree) -> tuple[set, list[str]]:
+    """What the page's own rules may hide, and the selectors that cannot be followed in the original tree.
 
-
-def _static_hidden_html_nodes(tree, *, uncertain=None):
-    """Locate supported unconditional hide selectors in the original tree.
-
-    Attribute-presence tests and combinators use the original relationships.
-    Pseudo selectors, declaration overrides and external rules need computed
-    style. Captured CSS animations provide no observation of a visible frame.
+    This is stricter than `html_styles`: no later rule and no condition makes an image visible again.
     """
-    hidden = set()
-    present = None
-    for selector in dict.fromkeys(_static_hide_rules(tree, unconditional=uncertain is None)):
+    hidden, uncertain = set(), []
+    for selector in dict.fromkeys(_static_hide_rules(tree)):
         if path := _static_selector_path(selector):
-            # Most rules of a framework stylesheet name classes the page never uses.
-            if present is None:
-                present = set()
-                for node in tree.iter("*"):
-                    present.update("." + token for token in node.get("class", "").split())
-                    if "id" in node.attrib:
-                        present.add("#" + node.get("id"))
-            if all(term in present for term in _SELECTOR_TERM.findall(selector)):
-                hidden.update(tree.xpath(path))
-        elif uncertain is not None:
+            hidden.update(tree.xpath(path))
+        else:
             uncertain.append(selector)
-    return hidden
+    return hidden, uncertain
 
 
 def static_png_candidate(page):
@@ -373,9 +356,7 @@ def _image_tree(raw, parent, mime, extracted):
     tree = parse_html_tree(raw, parent["final_url"], content_type=mime)
     if tree is None or extracted.get("quote_eligible") is False:
         raise VisualUnavailable("unverified_source_scope")
-    uncertain = []
-    hidden = _static_hidden_html_nodes(tree, uncertain=uncertain)
-    return extracted.get("embedded_images", []), tree, hidden, uncertain
+    return extracted.get("embedded_images", []), tree, *_possibly_hidden(tree)
 
 
 def _png_dimensions(data: bytes) -> tuple[int, int]:
@@ -483,7 +464,7 @@ def _style_can_hide(ancestry, selectors) -> bool:
 
 
 def _disclosure_image_eligible(ancestry) -> bool:
-    from .extraction import _disclosure_restricted
+    from .html_visibility import _disclosure_restricted
 
     return (
         not any(_disclosure_restricted(node) for node in ancestry)
@@ -493,7 +474,7 @@ def _disclosure_image_eligible(ancestry) -> bool:
 
 
 def _read_asset(tree, hidden, uncertain, row: dict) -> bytes:
-    from .extraction import _body_visible, _collapsed_disclosure
+    from .html_visibility import _body_visible, _collapsed_disclosure
 
     source = row["source"]
     ordinal = source["img_ordinal"]

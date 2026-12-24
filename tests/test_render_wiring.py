@@ -16,10 +16,10 @@ from fastapi.testclient import TestClient
 from fastmcp import Client
 import pytest
 
-from local_crawler import browser as browser_module, server, service as service_module
+from local_crawler import browser as browser_module, page_scrape, rendered_page, server, service as service_module
 from local_crawler.browser import BrowserUnavailable, JS_SHELL_WARNING
 from local_crawler.config import Settings
-from local_crawler.extraction import ExtractionError
+from local_crawler.html_dom import ExtractionError
 from local_crawler.network import CrawlerNetworkError
 from local_crawler.render_contract import (
     CapturedFrame, FlattenedHtml, RenderDecision, RenderOptions, Screenshot,
@@ -117,7 +117,8 @@ def make_service(tmp_path: Path, *, browser_mode: str = "on", fetcher=None, rend
 
 def replace_in_service(monkeypatch, **attrs):
     for name, value in attrs.items():
-        monkeypatch.setattr(service_module, name, value)
+        module = next(m for m in (service_module, page_scrape, rendered_page) if hasattr(m, name))
+        monkeypatch.setattr(module, name, value)
 
 
 # ---- 1. Settings --------------------------------------------------------------------------
@@ -434,7 +435,7 @@ async def test_auto_mode_uses_decide_render_even_above_500_chars(tmp_path, monke
     assert len(long_static) > 500
     calls = []
 
-    def fake_decide(html, markdown, *, url="", content_type=""):
+    def fake_decide(html, markdown, *, url="", content_type="", page=None):
         calls.append((url, len(markdown)))
         return RenderDecision(render=True, reasons=("stale_ssr_hydration",), strong=True)
 
@@ -497,7 +498,7 @@ async def test_auto_mode_reports_a_weak_clue_when_no_browser_is_available(tmp_pa
     (b"<p>sign in</p><script>go()</script>", "short", ("login_or_challenge",), False),
 ])
 def test_second_look_is_limited_to_short_pages_that_may_be_incomplete(html, markdown, reasons, expected):
-    assert service_module._worth_a_second_look(html, markdown, reasons) is expected
+    assert rendered_page.worth_a_second_look(html, markdown, reasons) is expected
 
 
 @pytest.mark.parametrize("bad_html,expected_note", [

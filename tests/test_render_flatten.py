@@ -5,6 +5,7 @@ import time
 import pytest
 from lxml import html as lxml_html
 
+from local_crawler import html_styles
 from local_crawler import render_flatten
 from local_crawler.render_contract import CapturedFrame, FlattenedHtml
 from local_crawler.render_flatten import flatten_rendered_html
@@ -126,7 +127,8 @@ def test_main_stylesheet_does_not_leak_into_shadow_tree():
     assert "shadow text" in result.html and "light hidden" not in result.html
 
 
-def test_oversized_shadow_stylesheet_drops_that_tree_and_says_so():
+def test_oversized_shadow_stylesheet_drops_that_tree_and_says_so(monkeypatch):
+    monkeypatch.setattr(html_styles, "MAX_CSS", 100_000)
     rules = "".join(f".c{i}{{display:none}}" for i in range(8200))
     result = flatten_rendered_html(doc("<p>keep</p>" + shadow(f"<style>{rules}</style><p>unknown</p>")))
     assert "unknown" not in result.html and "keep" in result.html

@@ -43,4 +43,4 @@ def test_authored_citation_and_intro_are_rendered_as_paragraphs_on_a_novel_lesso
 ])
 def test_same_markup_without_verified_excelsior_lesson_identity_uses_existing_rendering(raw, url):
     page = extract_html_page(raw, url)
-    assert "**CHECK THIS!**The example" in page["markdown"]
+    assert "**CHECK THIS!** The example" in page["markdown"]

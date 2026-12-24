@@ -8,7 +8,8 @@ from urllib.parse import unquote, urlsplit
 
 from ._research_document_links import _PRIVATE
 from ._table_source import MAX_TABLE_MARKDOWN_CHARS
-from .extraction import HTML_VISIBILITY_REVISION, MAX_LINKS, _DISCLOSURE_END, _DISCLOSURE_START
+from .html_dom import MAX_LINKS, _DISCLOSURE_END, _DISCLOSURE_START
+from .html_visibility import HTML_VISIBILITY_REVISION
 from .query_intent import _literal_parser, _parsed_tables
 from .visual_source import public_archive_url
 

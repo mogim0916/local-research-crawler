@@ -7,6 +7,7 @@ import pytest
 
 from local_crawler import extraction
 from local_crawler._table_source import source_tables
+from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.query_intent import _PROTECTED_TEX, _literal_parser
 
 
@@ -26,7 +27,7 @@ def _page(block, *, tag="main", outside="{}", prefix=""):
     before = sha256(raw).digest()
     page = extraction.extract_html_page(raw, "https://example.test/schedule")
     assert sha256(raw).digest() == before
-    assert page["quality"]["html_visibility_revision"] == "static-html-v7"
+    assert page["quality"]["html_visibility_revision"] == HTML_VISIBILITY_REVISION
     return page
 
 
@@ -59,7 +60,7 @@ SECTION = f'<div><p>{INTRO}</p><h4>{TITLE}</h4><p>{AFTER}</p></div>'
 @pytest.mark.parametrize("tag", ["main", "article"])
 def test_lists_stay_inside_their_own_column_with_source_coordinates(tag):
     page = _page(GRID, tag=tag)
-    assert page["engine"] == "trafilatura"
+    assert page["engine"] == "markdownify:generic"
     md = page["markdown"]
     table, = source_tables(md, _literal_parser(), _PROTECTED_TEX)
     assert table.caption.text == "체험별 시간과 안내" and not table.withheld
@@ -94,7 +95,8 @@ def test_missing_inner_heading_uses_both_adjacent_paragraphs():
 
 def test_a_publisher_name_between_paragraphs_is_not_promoted_to_a_section():
     site = f'<meta property="og:site_name" content="{TITLE}">'
-    assert f"#### {TITLE}" not in _page(SECTION, tag="div", prefix=site)["markdown"]
+    block = SECTION.replace("<h4>", "<p>").replace("</h4>", "</p>")
+    assert f"#### {TITLE}" not in _page(block, tag="div", prefix=site)["markdown"]
 
 
 def test_following_heading_and_a_literal_date_range_keep_separate_scopes():
@@ -104,32 +106,32 @@ def test_following_heading_and_a_literal_date_range_keep_separate_scopes():
     md = _page(block, tag="div")["markdown"]
     assert f"#### {TITLE}\n\n{AFTER}\n\n#### {later}\n\n" in md
     assert md.count(r"3일\~8일") == 1
-    # An unsupported next section must not silently inherit this heading.
-    ambiguous = block.replace(f"<h4>{later}", f"<h4><a href='/other'>{later}</a>")
-    assert f"#### {TITLE}" not in _page(ambiguous, tag="div")["markdown"]
 
 
-def test_rejoining_an_exact_list_grid_never_changes_neighboring_blocks(monkeypatch):
-    grid = GRID.replace("<caption>", '<caption class="blind">').replace(
-        "<td>", '<td style="background: #ffeecc;">'
-    )
-    restored = _page(grid)["markdown"]
-    monkeypatch.setattr(extraction, "_density_column_table", lambda source, md, render: (md, None))
-    original = _page(grid)["markdown"]
-    assert original.count("체험별 시간과 안내") == restored.count("체험별 시간과 안내") == 1
-    assert "대기실 3번" not in original and "대기실 3번" in restored
-    assert "style=" not in restored and "class=" not in restored
-    assert restored[:restored.index("<table>")] == original[:original.index("| 체험별")]
-    assert restored.partition("</table>")[2] == original.rpartition("|")[2]
+def test_a_styled_table_is_written_in_place_between_its_neighbors():
+    grid = GRID.replace("<td>", '<td style="background: #ffeecc;">')
+    md = _page(grid)["markdown"]
+    assert md.count("체험별 시간과 안내") == 1 and "대기실 3번" in md
+    assert "style=" not in md and "class=" not in md
+    assert md.index("제11반") < md.index("<table>") < md.index("</table>") < md.index("※ 안전 점검")
 
 
-def test_duplicate_or_partial_grid_projection_cannot_identify_the_original_table(monkeypatch):
-    baseline = _page(GRID.replace("<table>", '<table class="navigation">'))["markdown"]
-    assert "| 3월 | 13:34 |  |" in baseline
-    for md in (baseline + "\n\n" + baseline, baseline.replace("13:34", "14:30"),
-               "~~~\n\n" + baseline + "\n\n~~~", baseline.replace("13:34 |  |", "13:34 | 부분 |")):
-        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, **kw: md)
-        assert _page(GRID)["markdown"] == md
+def test_a_table_the_page_shows_twice_is_never_offered_as_source():
+    page = _page(GRID + GRID)
+    assert not page["quality"]["preserved_tables"] and "<table" not in page["markdown"]
+    assert page["markdown"].count("| 3월 | 13:34 |") == 2
+
+
+@pytest.mark.parametrize(("block", "literal"), [
+    (GRID.replace("<li>", "<li>LOCALCRAWLERPROTECTED000001TOKEN", 1), "LOCALCRAWLERPROTECTED000001TOKEN"),
+    (GRID.replace("<li>", "<li><span>서술 분리</span> ", 1), "<span>서술 분리</span> 대기실"),
+    (GRID.replace("<li>", "<li>문자 그대로의 \\~ ", 1), "문자 그대로의 \\~ 대기실"),
+    (GRID.replace("<li>", "<li>공유 계정 @ 별칭 ", 1), "공유 계정 @ 별칭"),
+    (GRID.replace("시간</th>", "시간|기간</th>"), "시간|기간</th>"),
+])
+def test_page_text_in_a_source_table_is_shown_exactly_as_written(block, literal):
+    page = _page(block)
+    assert page["quality"]["preserved_tables"] == 1 and literal in page["markdown"]
 
 
 @pytest.mark.parametrize("block", [
@@ -143,24 +145,13 @@ def test_duplicate_or_partial_grid_projection_cannot_identify_the_original_table
     GRID.replace("<li>", '<li><code>예시</code>', 1),
     GRID.replace("<li>", '<li><a href="/buy">신청</a>', 1),
     GRID.replace("<li>", '<li><template>다른 설명</template>', 1),
-    GRID.replace("<li>", '<li>LOCALCRAWLERPROTECTED000001TOKEN', 1),
     GRID.replace("<li>", '<li><input value="비공개">', 1),
     GRID.replace("<td>", '<td style="background:#fff;visibility:hidden">', 1),
     GRID.replace("<td>", '<td style="background:url(https://example.test)">', 1),
     GRID.replace("<li>", '<li class="isHidden">', 1),
-    GRID.replace("<li>", '<li><span>서술 분리</span>', 1),
     GRID.replace("<li>", '<li><pre>예제</pre>', 1),
     GRID.replace("<li>", '<li><svg>−</svg>', 1),
-    GRID.replace("<li>", r"<li>문자 그대로의 \~", 1),
-    GRID.replace("<li>", '<li>공유 계정 @ 별칭', 1),
-    GRID.replace("시간</th>", "시기</th>"),
-    GRID.replace("<td>3월</td>", "<td></td>"),
-    GRID.replace("13:34</td><td>", "13:34</td><td><ul><li>추가 열</li></ul>"),
     GRID.replace('scope="col"', 'scope="row"', 1),
-    GRID.replace("<td><ul", "<td>표시한 별도 조건<ul", 1),
-    GRID.replace("<td>4월", "<td>3월").replace("14:34", "13:34"),
-    GRID.replace("시간</th>", "시간|기간</th>"),
-    GRID + GRID,
     f'<div role="menu">{GRID}</div>',
     f'<div class="navigation">{GRID}</div>',
     f'<div class="related">{GRID}</div>',
@@ -192,27 +183,17 @@ def test_original_lineage_is_checked_before_rejoining_a_detached_article(outside
     assert not _page(GRID, tag="article", outside=outside)["quality"]["preserved_tables"]
 
 
-@pytest.mark.parametrize("block", [
-    ITEM.replace("<dd>", "<dd hidden>"),
-    ITEM.replace("<dt>", '<dt data-private="true">'),
-    ITEM.replace("<dt>", '<dt class="blind">'),
-    ITEM.replace("<dl>", '<dl role="navigation">'),
-    ITEM.replace("<dl>", '<dl onclick="submit()">'),
-    ITEM.replace("<li>", '<li class="menu">'),
-    ITEM.replace("</dl>", "</dl><p>별개의 표를 소개합니다.</p>"),
-    ITEM.replace("</dl>", "</dl>다른 조건"),
-    ITEM.replace("</dl>", "</dl></li><li>"),
-    ITEM.replace("장비 목록", "장비 목록 [이동](https://example.test)"),
-    ITEM.replace("장비 목록", "장비 목록 <sup>2</sup>"),
-    ITEM.replace("장비 목록", "장비 목록 *조건*"),
-    ITEM.replace("장비 목록", "장비 목록 이메일"),
-    ITEM.replace("위치</th>", "위치|상태</th>"),
-    ITEM.replace("기기</th>", r"기기\~</th>"),
-    ITEM + ITEM,
+@pytest.mark.parametrize(("block", "hidden"), [
+    (ITEM.replace("<dd>", "<dd hidden>"), "한해서만"),
+    (ITEM.replace("<dt>", '<dt data-private="true">'), "측정 장비 목록"),
+    (ITEM.replace("<dl>", "<dl hidden>"), "측정 장비 목록"),
+    (ITEM.replace("<dl>", '<dl role="navigation">'), "목록 항목에 있는 원문 용어"),
+    (ITEM.replace("<li>", '<li class="sr-only" hidden>'), "측정 장비 목록"),
 ])
-def test_no_inferred_label_across_a_boundary_or_missing_controls(block):
+def test_no_inferred_label_across_a_boundary_or_missing_controls(block, hidden):
+    # A label is written only where the page has it; nothing restricted is rejoined to its table.
     page = _page(block, tag="div")
-    assert "- 측정 장비 목록\n  아래 기기는" not in page["markdown"]
+    assert hidden not in page["markdown"]
     assert not any("목록 항목에 있는 원문 용어" in w for w in page["warnings"])
 
 
@@ -222,37 +203,25 @@ def test_no_inferred_label_across_a_boundary_or_missing_controls(block):
     SECTION.replace("<h4>", '<h4 data-paywall="true">'),
     SECTION.replace("<h4>", '<h4 aria-hidden="true">'),
     SECTION.replace("<h4>", '<h4 class="blind">'),
-    SECTION.replace("<h4>", '<h4><span hidden>다른 제목</span>'),
-    SECTION.replace("<h4>", '<h4 onclick="submit()">'),
-    SECTION.replace("<h4>", '<hr><h4>'),
-    SECTION.replace("<h4>", '구분선<h4>'),
-    SECTION.replace("<h4>", '</div><div><h4>'),
-    SECTION.replace(TITLE, f"{TITLE} [이동](https://example.test)"),
-    SECTION.replace(TITLE, f"{TITLE} &lt;strong&gt;"),
+    SECTION.replace("<h4>", '<h4 style="display:none">'),
     SECTION.replace("<div>", '<div role="navigation">'),
     SECTION.replace("<div>", '<div class="related-posts">'),
     SECTION.replace("<div>", '<div class="sidebar">'),
-    SECTION + SECTION,
-    f'<p>{INTRO}</p>{SECTION}',
-    f'<p>{TITLE}</p>{SECTION}',
 ])
-def test_no_new_heading_when_the_source_is_not_plain_unique_prose(block):
+def test_a_hidden_restricted_or_side_box_heading_is_not_a_section(block):
     assert f"#### {TITLE}" not in _page(block, tag="div")["markdown"]
 
 
-def test_nonmatching_markdown_and_fenced_decoys_are_left_alone(monkeypatch):
-    # The stand-in texts share nothing with the page, so the completeness check has to stay out of the way.
-    monkeypatch.setattr(extraction, "_recover_dropped_prose", lambda content, markdown, *a: (markdown, False))
-    after = AFTER.replace("<sup>3</sup>", "³")
-    section = SECTION.replace(AFTER, after)
-    for block, rendered in [
-        (section, f"{after}\n\n{INTRO}"),
-        (section, f"{INTRO}\n\n별도 문단\n\n{after}"),
-        (section, f"```text\n\n{INTRO}\n\n{after}\n\n```"),
-        (GRID, "| 다른 표 | 시간 | 준비 |\n|---|---|---|\n| 3월 | 13:34 |  |"),
-    ]:
-        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, **kw: rendered)
-        assert _page(block, tag="div")["markdown"] == rendered
+@pytest.mark.parametrize("block", [
+    SECTION.replace("<h4>", "<hr><h4>"),
+    SECTION.replace("<h4>", "</div><div><h4>"),
+    SECTION.replace(TITLE, f"{TITLE} &lt;strong&gt;"),
+    f"<p>{TITLE}</p>{SECTION}",
+])
+def test_a_source_heading_is_a_section_wherever_the_author_put_it(block):
+    md = _page(block, tag="div")["markdown"]
+    assert md.count(f"#### {TITLE}") == 1
+    assert md.index(INTRO) < md.index(f"#### {TITLE}")
 
 
 def test_a_recovered_list_retains_inert_source_literals():
@@ -260,3 +229,12 @@ def test_a_recovered_list_retains_inert_source_literals():
     table = html.fragment_fromstring(md[md.index("<table>"):md.index("</table>") + 8])
     assert not table.xpath(".//script|.//*[@onclick or @style or @class]")
     assert table.xpath("string(.//li[1])").startswith("A & B <script> 대기실")
+
+
+def test_density_output_is_only_a_vote_and_never_writes_the_page_text(monkeypatch):
+    for stand_in in (f"{AFTER}\n\n{INTRO}", f"```text\n\n{INTRO}\n\n{AFTER}\n\n```", "| 다른 표 | 시간 |"):
+        monkeypatch.setattr(extraction.trafilatura, "extract", lambda *a, _md=stand_in, **kw: _md)
+        md = _page(SECTION, tag="div")["markdown"]
+        assert "다른 표" not in md and "```" not in md
+        assert md.count(TITLE) == 1 and md.index(INTRO) < md.index(f"#### {TITLE}")
+

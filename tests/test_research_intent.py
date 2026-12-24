@@ -8,6 +8,7 @@ import unicodedata
 import pytest
 
 from local_crawler.config import Settings
+from local_crawler.document_base import DocumentParseError
 from local_crawler.network import CrawlerNetworkError, FetchResult
 from local_crawler.service import CrawlerService
 from pdf_factory import make_text_pdf
@@ -332,7 +333,7 @@ async def test_r2_registered_redirect_has_separate_target_and_request_budgets(ma
     service = make([])
     service.devdocs.registry = [{"id": "two-scope", "aliases": [],
         "scopes": ["https://first.example.test/docs/", "https://second.example.test/docs/"], "kind": "docs"}]
-    service.fetcher.routes[first] = CrawlerNetworkError("Redirect out of scope", url=second)
+    service.fetcher.routes[first] = CrawlerNetworkError("Redirect out of scope", url=second, code="redirect_out_of_scope")
     raw = b"# Stable guide\n\nThe stable guide preserves numerical limits and source details."
     service.fetcher.routes[second] = FetchResult(second, raw, "text/markdown", 200, {})
     result = await service.research_web("stable guide", site="two-scope", urls=[first], max_pages=1)
@@ -391,7 +392,7 @@ async def test_r2_docs_preserve_rejected_candidate_counts_without_reporting_prov
 
 async def test_r2_specific_document_failure_is_preserved(make):
     service = make([])
-    service.fetcher.routes[url("encrypted")] = ValueError("Encrypted document unsupported")
+    service.fetcher.routes[url("encrypted")] = DocumentParseError("Encrypted document unsupported", code="encrypted_document")
     result = await service.research_web("사회 운동", urls=[url("encrypted")])
     assert any(row.get("error_code") == "encrypted_document_unsupported" for row in result["failed_urls"])
 

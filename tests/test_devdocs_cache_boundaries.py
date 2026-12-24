@@ -4,8 +4,9 @@ import time
 
 import pytest
 
-from local_crawler.devdocs import DevDocs, _Budget
+from local_crawler.devdocs import DevDocs
 from local_crawler.network import CrawlerNetworkError, FetchResult
+from local_crawler.read_budget import ReadBudget
 
 ROOT = "https://docs.example.test/guide/"
 OTHER = "https://docs.example.test/reference/"
@@ -68,7 +69,7 @@ async def test_page_scope_is_validated_before_cache_or_fetch(cached):
     if cached:
         docs._pages[outside] = (time.time(), {"markdown": "# Outside\nPrivate test sentinel\n"})
     with pytest.raises(ValueError, match="scope"):
-        await docs._page(outside, [ROOT], None, 24, _Budget(fetcher, max_pages=1))
+        await docs._page(outside, [ROOT], None, 24, ReadBudget(fetcher, max_calls=1))
     assert fetcher.calls == []
 
 
@@ -126,9 +127,9 @@ async def test_narrowed_scope_keeps_valid_cached_redirect_without_network(cold):
 
 
 @pytest.mark.parametrize("failure", [
-    CrawlerNetworkError("Request exceeded its total time limit."),
-    CrawlerNetworkError("HTTP request failed (ReadTimeout)."),
-    ValueError("Request timed out while waiting for the response."),
+    CrawlerNetworkError("Request exceeded its total time limit.", code="timeout"),
+    CrawlerNetworkError("HTTP request failed (ReadTimeout).", code="timeout"),
+    CrawlerNetworkError("Request timed out while waiting for the response.", code="timeout"),
     TimeoutError("download time limit"),
 ])
 async def test_request_timeout_is_not_mislabeled_as_document_budget(failure):

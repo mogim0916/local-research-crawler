@@ -145,18 +145,18 @@ async def test_response_budget_discards_unverified_excerpts_before_damaging_alig
 
 
 def test_precomputed_alignment_reuses_exact_body_but_rechecks_a_changed_capture(monkeypatch):
-    import local_crawler.devdocs as devdocs
+    from local_crawler import doc_selection
     plan = build_query_plan("사회 운동")
     page = {"url": url("cache"), "title": "사회 운동", "markdown": SOCIAL,
             "devdocs": {"content_sha256": digest(SOCIAL), "retrieved_at": datetime.now(timezone.utc).isoformat(),
                         "representation": "markdown-source"}}
     cached = {page["url"]: {"content_sha256": digest(SOCIAL), "alignment": evaluate_document_alignment(page, plan)}}
-    actual = devdocs.evaluate_document_alignment
+    actual = doc_selection.evaluate_document_alignment
     calls = []
     def counted(*args, **kwargs):
         calls.append(args[0]["markdown"])
         return actual(*args, **kwargs)
-    monkeypatch.setattr(devdocs, "evaluate_document_alignment", counted)
+    monkeypatch.setattr(doc_selection, "evaluate_document_alignment", counted)
     reader = DevDocs(None)
     first = reader.select_sections([page], "사회 운동", plan=plan, precomputed_alignments=cached)
     assert first["sections"] and not calls

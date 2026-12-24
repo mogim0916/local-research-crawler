@@ -59,7 +59,7 @@ def test_purdue_owl_same_template_supports_another_lesson_and_visible_title():
 def test_purdue_owl_adapter_does_not_apply_to_other_urls(url):
     result = extract_html_page(RAW, url)
     assert result["quality"]["adapter"] == "generic"
-    assert result["engine"] == "trafilatura"
+    assert result["engine"] == "markdownify:generic"
 
 
 @pytest.mark.parametrize("original,replacement", [

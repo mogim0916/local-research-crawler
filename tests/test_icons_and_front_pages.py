@@ -33,6 +33,12 @@ def test_an_amount_beside_a_picture_is_still_withheld(line):
     assert "남는 항목" in page["markdown"] and page["full_text"] is False
 
 
+def test_an_icon_in_a_code_block_leaves_the_code_alone():
+    page = _page(f"<main><h1>설정</h1>{PROSE}<pre><button>{ICON}</button><code>timeout = 30{ICON}\nretries = 5</code></pre></main>")
+    assert "timeout = 30\nretries = 5" in page["markdown"] and "⟦icon⟧" not in page["markdown"]
+    assert page.get("full_text") is not False
+
+
 FRONT = ("<main><p>2026년 12월</p></main><section>" + "".join(
     f"<div><a href='/n/{n}'>공개 프로그램 소개와 일정 안내 {n}</a></div>" for n in range(40)) + "</section>")
 

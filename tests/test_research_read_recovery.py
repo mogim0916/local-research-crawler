@@ -248,9 +248,18 @@ async def test_aggregate_bytes_stop_recovery_and_keep_receipt_counts_when_candid
 
 
 async def test_logical_budget_exhaustion_prevents_next_capture(stock_service, monkeypatch):
+    budgets = []
+
+    class Budget(research.ResearchBudget):
+        def __init__(self, *args, **options):
+            super().__init__(*args, **options)
+            budgets.append(self)
+
     async def consume_remaining_budget():
-        monkeypatch.setattr(research, "MAX_REQUESTS", 1)
+        budgets[0].max_calls = 1
         return httpx.Response(404)
+
+    monkeypatch.setattr(research, "ResearchBudget", Budget)
 
     service, wires, _ = stock_service({URLS[0]: consume_remaining_budget})
     async with service.fetcher:

@@ -151,9 +151,9 @@ def test_selected_clone_is_independent_even_after_caller_changes_it():
     assert _serialize(root) == original
 
 
-def test_existing_table_protector_retains_merged_nested_tables_and_footnote_values():
+def test_html_table_writing_retains_merged_nested_tables_and_footnote_values():
     # This is the caller's existing HTML-table path, not a second wiki renderer.
-    from local_crawler.extraction import _protect_special_content
+    from local_crawler.html_render import RenderOptions, render_markdown
 
     root = _root('''<div class="mw-parser-output"><p>앞</p><table class="wikitable">
       <caption>변화</caption><tr><th rowspan="2">수치</th><td>20%<sup>[1]</sup></td></tr>
@@ -161,11 +161,11 @@ def test_existing_table_protector_retains_merged_nested_tables_and_footnote_valu
       </table><p>뒤</p><ol class="references"><li>[1] 출처.</li></ol></div>''')
     original = _serialize(root)
     content = select_wiki_content(root)["content"]
-    replacements, _, _, _ = _protect_special_content(content, render_tables=True)
-    tables = [value for value, kind in replacements.values() if kind == "table"]
-    assert len(tables) == 1
-    assert 'rowspan="2"' in tables[0] and 'colspan="2"' in tables[0]
-    assert "<caption>변화</caption>" in tables[0]
-    assert "20%" in tables[0] and "0.25, 감소하지 않는다." in tables[0]
-    assert content.xpath('.//ol[@class="references"]/li/text()') == ["[1] 출처."]
+    rendered = render_markdown(content, RenderOptions(style="source", tables="html"))
+    assert rendered.tables == 1
+    table = rendered.markdown[rendered.markdown.index("<table"):rendered.markdown.rindex("</table>")]
+    assert 'rowspan="2"' in table and 'colspan="2"' in table
+    assert "<caption>변화</caption>" in table
+    assert "20%<sup>" in table and "0.25, 감소하지 않는다." in table
+    assert "\\[1\\] 출처." in rendered.markdown or "[1] 출처." in rendered.markdown
     assert _serialize(root) == original

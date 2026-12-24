@@ -8,7 +8,7 @@ from lxml import html
 from markdown_it import MarkdownIt
 import pytest
 
-from local_crawler._html_markdown import _SourceMarkdownConverter
+from local_crawler._html_markdown import MarkdownWriter
 from local_crawler.source_kff_news import select_kff_news
 
 
@@ -44,10 +44,7 @@ def _source(*, url=URL, heading="A Reported Story", body=None, hero="", body_cla
 
 
 def _markdown(node):
-    return _SourceMarkdownConverter(
-        heading_style="ATX", bullets="-", wrap=False, keep_inline_images_in=["td"],
-        table_infer_header=False,
-    ).convert(html.tostring(node, encoding="unicode", with_tail=False)).strip()
+    return MarkdownWriter(inline_images=("td",)).convert(node).strip()
 
 
 def test_kff_body_is_separate_from_article_controls_and_preserves_source_observations():
