@@ -971,6 +971,7 @@ class CrawlerService:
                             finally:
                                 await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(),
                                                      self.devdocs._section_slot.drain())
+                                self.archive.close()
 
     def _browser_available_for_mode(self) -> tuple[bool, str | None]:
         if self.settings.browser_mode == "off" or not self.browser.enabled:

@@ -97,6 +97,7 @@ def _archive_configuration(require, folder):
         page = {"url": "https://example.invalid/selftest", "title": "Synthetic",
                 "markdown": "1.25 NOT 12.5", "engine": "synthetic", "original": original}
         archive.save(page, fetched_at=1)
+        archive.close()
         store = LibraryStore(root / "state", db, project_fingerprint(db))
         _, output = store.new_job()
         secret = "A" * 43  # Public synthetic key, never persisted in a user profile.
