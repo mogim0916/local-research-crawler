@@ -161,8 +161,8 @@ class SiteMaps(_TimedFetch):
 
         # With a Crawl-delay one request is in flight: more would only wait, each within its own time limit.
         listing = await read_sitemaps(fetch, origin, robots_sitemaps=declared, concurrency=1 if delay else 4,
-                                      timeout_seconds=max(1.0, deadline - clock()), enough=enough)
-        entries = [{"url": entry.url, "lastmod": entry.lastmod} if entry.lastmod else {"url": entry.url}
+                                      timeout_seconds=max(1.0, deadline - clock()), enough=enough, delay=delay or 0.0)
+        entries = [{key: value for key in ("url", "lastmod", "title", "description") if (value := getattr(entry, key))}
                    for entry in listing.entries]
         return entries, list(listing.warnings)
 

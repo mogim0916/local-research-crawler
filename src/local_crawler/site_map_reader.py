@@ -1,6 +1,6 @@
-"""List the pages a site announces in its sitemaps, without reading the pages.
+"""List the pages a site announces in its sitemaps, or else in /llms.txt, without reading the pages.
 
-Sitemaps are untrusted input: no DTD or entities, bounded bytes (also after gzip), files, nesting,
+Both are untrusted input: no DTD or entities, bounded bytes (also after gzip), files, nesting,
 entries and time. Whatever was read before a problem is kept, with a warning and truncated=True.
 The caller's fetch() owns address, robots and size checks on the network.
 """
@@ -20,16 +20,20 @@ from xml.parsers import expat
 import zlib
 
 from .crawl_contract import CrawlScope
+from .errors import CrawlerError, error_code
 from .network import normalize_url
 from .urls import absolute_url, ascii_host, host_relation, site_port
 
-__all__ = ["SitemapEntry", "SitemapListing", "read_sitemaps"]
+__all__ = ["MAX_LLMS_BYTES", "SitemapEntry", "SitemapListing", "llms_links", "read_sitemaps"]
 
 GUESSES = ("/sitemap.xml", "/sitemap_index.xml", "/sitemap-index.xml", "/sitemap.xml.gz",
            "/sitemap/sitemap.xml", "/sitemap/", "/sitemap.txt")
+# Looking for a file nobody announced may take this part of the whole time, and never more than the maximum.
+_GUESS_SHARE, _MAX_GUESS_SECONDS = 0.2, 20.0
 MAX_INDEX_DEPTH = 3                  # index files may be nested this deep; their urlsets are still read
 MAX_FILE_BYTES = 50 * 1024 * 1024    # the protocol's own limit for one uncompressed file
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_LLMS_BYTES = 1024 * 1024
 _MAX_ELEMENT_DEPTH = 64
 _MAX_TEXT = 8192
 _MAX_ALTERNATES = 50
@@ -39,6 +43,14 @@ _MAX_GZIP_MEMBERS = 1000          # each new member copies a chunk, so tiny memb
 _CHUNK = 64 * 1024
 _SPACE = re.compile(r"\s")
 _DECLARATION = re.compile(r"^<\?xml\s[^>]{0,500}?\?>")
+_CDATA, _CDATA_END = "<![CDATA[", "]]>"
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+# An "&" that begins none of the five entities XML knows, with the number of a character reference.
+_AMPERSAND = re.compile(r"&(?!(?:amp|lt|gt|quot|apos);)(?:#(?:([0-9]{1,7})|x([0-9A-Fa-f]{1,6}));)?")
+_MAX_REPAIRS = 200_000             # megabytes of "&" are no sitemap, and each one costs time
+_LONGEST_TOKEN = 12               # "<![CDATA[" and every reference above are shorter
+_LLMS_LINK = re.compile(r"(?<!!)\[([^\[\]\n]{1,500})\]\(((?:[^\s()]|\([^\s()]{0,500}\)){1,2000})\)"
+                        r"(?:[ \t]*:[ \t]*([^\n\[]{0,1000}))?")
 _ENCODING = re.compile(rb"<\?xml\s[^>]{0,200}?encoding\s*=\s*[\"']([A-Za-z0-9._-]{1,40})[\"']")
 
 
@@ -48,6 +60,8 @@ class SitemapEntry:
     lastmod: str | None = None                        # as written; recrawl.parse_date understands it
     flags: tuple[str, ...] = ()                       # "scheme", "www", "subdomain": differs from the start URL
     alternates: tuple[tuple[str, str], ...] = ()      # (hreflang, url), same site only
+    title: str = ""                                   # only /llms.txt has titles
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,18 +69,25 @@ class SitemapListing:
     entries: tuple[SitemapEntry, ...]
     warnings: tuple[str, ...]
     truncated: bool                                   # something announced may be missing
+    failures: tuple[tuple[str, str], ...] = ()        # (file, error code)
+    limits: tuple[str, ...] = ()                      # reached: addresses, children, depth, files, bytes, time
+    from_llms: bool = False                           # the entries come from /llms.txt
 
 
-class _NotSitemap(Exception):
-    pass
+class _NotSitemap(CrawlerError):
+    code = "unsupported"
 
 
 class _Stop(Exception):
     pass
 
 
+class _TimeUp(CrawlerError):
+    code = "timeout"
+
+
 class _Site:
-    """The start URL's site. Entries may not point anywhere else."""
+    """The start URL's site. Without a scope, entries may not point anywhere else."""
 
     def __init__(self, start_url: str):
         parts = urlsplit(start_url)
@@ -109,35 +130,48 @@ class _Collector:
         self.site, self.scope, self.limit, self.enough = site, scope, limit, enough
         self.entries: dict[str, SitemapEntry] = {}
         self.warnings: list[str] = []
+        self.failures: dict[str, str] = {}
+        self.limits: dict[str, None] = {}
+        self.from_llms = False
         self.dropped = 0
         self.truncated = False
         self.full = False
         self.foreign = self.invalid = self.outside = 0
 
-    def warn(self, message: str, *, incomplete: bool = True) -> None:
+    def warn(self, message: str, *, incomplete: bool = True, limit: str | None = None) -> None:
         self.truncated |= incomplete
+        if limit is not None:
+            self.limits[limit] = None
         if len(self.warnings) < _MAX_WARNINGS:
             self.warnings.append(message)
         else:
             self.dropped += 1
 
-    def add(self, raw: str, base: str, lastmod: str | None, alternates: Sequence[tuple[str, str]]) -> None:
+    def fail(self, url: str, exc: BaseException) -> None:
+        if len(self.failures) < _MAX_WARNINGS:
+            self.failures[url] = error_code(exc)
+        self.warn(f"{url}: 사이트맵을 읽지 못했습니다 ({_reason(exc)}).")
+
+    def add(self, raw: str, base: str, lastmod: str | None = None, alternates: Sequence[tuple[str, str]] = (),
+            title: str = "", description: str = "") -> None:
         url = _clean(raw, base)
         if url is None:
             self.invalid += 1
             return
         flags = self.site.flags(url)
-        if flags is None:
+        if self.scope is not None:
+            if self.scope.reason(url) is not None:
+                self.outside += 1
+                return
+        elif flags is None:
             self.foreign += 1
-            return
-        if self.scope is not None and self.scope.reason(url) is not None:
-            self.outside += 1
             return
         if url in self.entries:
             return
         if len(self.entries) >= self.limit:
             self.full = True
-            self.warn(f"사이트맵 주소가 상한 {self.limit}개를 넘어 나머지는 넣지 않았습니다.")
+            self.warn(f"사이트맵 주소가 상한 {self.limit}개를 넘어 나머지는 넣지 않았습니다.",
+                      limit="addresses")
             raise _Stop
         others = []
         for language, href in alternates:
@@ -145,7 +179,8 @@ class _Collector:
             if other is not None and self.site.flags(other) is not None:
                 others.append((language[:35], other))
         lastmod = (lastmod or "").strip()
-        self.entries[url] = SitemapEntry(url, lastmod if 0 < len(lastmod) <= 64 else None, flags, tuple(others))
+        self.entries[url] = SitemapEntry(url, lastmod if 0 < len(lastmod) <= 64 else None,
+                                         ("external",) if flags is None else flags, tuple(others), title, description)
         if self.enough is not None and self.enough(url):
             self.full = self.truncated = True
             raise _Stop
@@ -158,7 +193,8 @@ class _Collector:
             self.warnings.append(f"수집 범위 밖 주소 {self.outside}개를 뺐습니다.")
         if self.dropped:
             self.warnings.append(f"그 밖의 경고 {self.dropped}개는 생략했습니다.")
-        return SitemapListing(tuple(self.entries.values()), tuple(self.warnings), self.truncated)
+        return SitemapListing(tuple(self.entries.values()), tuple(self.warnings), self.truncated,
+                              tuple(self.failures.items()), tuple(self.limits), self.from_llms)
 
 
 class _Body:
@@ -276,6 +312,46 @@ def _texts(body: _Body, flags: dict[str, bool]) -> Iterator[str]:
             yield tail
 
 
+class _Repair:
+    """Make the usual slips of hand-made sitemaps readable: bare "&", unknown entities, control characters.
+
+    One pass over the text, whatever its pieces. No entity gets a meaning here: an unknown one stays the text it is.
+    """
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._held = ""
+        self._cdata = False
+
+    def feed(self, text: str, final: bool = False) -> str:
+        text, removed = _NOT_XML.subn("", text)
+        self.count += removed
+        text, self._held = self._held + text, ""
+        if not final:                       # a token may go on in the next piece
+            tail = max(0, len(text) - _LONGEST_TOKEN)
+            starts = [at for char in "&<]" if (at := text.find(char, tail)) >= 0]
+            if starts:
+                text, self._held = text[:min(starts)], text[min(starts):]
+        done, position = [], 0
+        while position < len(text):
+            mark = _CDATA_END if self._cdata else _CDATA
+            end = text.find(mark, position)
+            stop = len(text) if end < 0 else end + len(mark)
+            piece = text[position:stop]
+            done.append(piece if self._cdata else _AMPERSAND.sub(self._reference, piece))
+            self._cdata ^= end >= 0
+            position = stop
+        return "".join(done)
+
+    def _reference(self, match: re.Match[str]) -> str:
+        number = int(match[1]) if match[1] else int(match[2], 16) if match[2] else None
+        if number is not None and (number in (9, 10, 13) or 32 <= number < 0xD800 or 0xE000 <= number < 0xFFFE
+                                   or 0x10000 <= number <= 0x10FFFF):
+            return match[0]
+        self.count += 1
+        return "&amp;" if number is None else ""
+
+
 class _XML:
     """Streaming sitemap, sitemap index, RSS and Atom reader. Prefixes are matched by local name."""
 
@@ -290,6 +366,7 @@ class _XML:
         self.field: str | None = None
         self.text: list[str] = []
         self.length = 0
+        self.repair = _Repair()
         self.parser = expat.ParserCreate("utf-8")
         self.parser.buffer_text = True
         self.parser.StartDoctypeDeclHandler = self._doctype
@@ -298,6 +375,11 @@ class _XML:
         self.parser.StartElementHandler = self._start
         self.parser.EndElementHandler = self._end
         self.parser.CharacterDataHandler = self._data
+
+    def feed(self, text: str, final: bool = False) -> None:
+        self.parser.Parse(self.repair.feed(text, final).encode("utf-8"), final)
+        if self.repair.count > _MAX_REPAIRS:
+            raise _NotSitemap("잘못 쓴 XML 문자가 너무 많습니다")
 
     def _doctype(self, *args: object) -> None:
         raise _NotSitemap("DTD가 있는 문서는 읽지 않습니다")
@@ -414,7 +496,7 @@ def _parse(content: bytes, base: str, collector: _Collector, limit: int) -> tupl
                     xml = _XML(collector, base)
                     text = _DECLARATION.sub("", text, count=1)
             if xml is not None:
-                xml.parser.Parse(text.encode("utf-8"), False)
+                xml.feed(text)
             else:
                 lines = (pending + text).split("\n")
                 pending = lines.pop()
@@ -431,9 +513,9 @@ def _parse(content: bytes, base: str, collector: _Collector, limit: int) -> tupl
                     line(value)
             else:
                 xml = _XML(collector, base)
-                xml.parser.Parse(_DECLARATION.sub("", text, count=1).encode("utf-8"), False)
+                xml.feed(_DECLARATION.sub("", text, count=1))
         if xml is not None:
-            xml.parser.Parse(b"", True)
+            xml.feed("", final=True)
         elif is_text:
             # A cut-off last line would be a wrong address.
             if body.problem is None:
@@ -453,28 +535,46 @@ def _parse(content: bytes, base: str, collector: _Collector, limit: int) -> tupl
     problem = body.problem or broken
     if problem and not collector.full:
         collector.warn(f"{base}: {problem}. 그 앞까지만 읽었습니다.")
+    if xml is not None and xml.repair.count:
+        collector.warn(f"{base}: 잘못 쓴 XML 문자 {xml.repair.count}개를 고쳐 읽었습니다.", incomplete=False)
     if flags.get("wrong_encoding") or flags.get("replaced"):
         collector.warn(f"{base}: 문자 인코딩이 선언과 다르거나 깨진 글자가 있습니다.", incomplete=False)
     if xml is not None and xml.too_many_children:
-        collector.warn(f"{base}: 하위 사이트맵이 너무 많아 일부만 따라갑니다.")
+        collector.warn(f"{base}: 하위 사이트맵이 너무 많아 일부만 따라갑니다.", limit="children")
     return True, xml.children if xml is not None else [], body.size
 
 
 def _reason(exc: BaseException) -> str:
-    return str(exc)[:200] if isinstance(exc, (ValueError, _NotSitemap)) and str(exc) else type(exc).__name__
+    return str(exc)[:200] if isinstance(exc, ValueError) and str(exc) else type(exc).__name__
+
+
+def llms_links(content: bytes, base: str) -> Iterator[tuple[str, str, str]]:
+    """(URL, title, description) of each Markdown link in an llms.txt. ValueError if it is a web page or binary."""
+    text = content[:MAX_LLMS_BYTES].decode("utf-8-sig", errors="replace")
+    if text.lstrip()[:1] == "<" or "\x00" in text:
+        raise _NotSitemap("llms.txt가 텍스트가 아닙니다")
+    for match in _LLMS_LINK.finditer(text):
+        url = absolute_url(match[2].strip("<>"), base)
+        if url is not None and url != base:             # else a mail address, or a place in this file
+            yield url, match[1].strip(), (match[3] or "").strip()
 
 
 async def read_sitemaps(
     fetch: Callable[[str], Awaitable[Any]], start_url: str, *, robots_sitemaps: Sequence[str] = (),
     scope: CrawlScope | None = None, limit: int = 100_000, max_files: int = 200,
     max_bytes: int = MAX_FILE_BYTES, concurrency: int = 4, max_total_bytes: int = MAX_TOTAL_BYTES,
-    timeout_seconds: float = 300.0, enough: Callable[[str], bool] | None = None,
+    timeout_seconds: float = 300.0, enough: Callable[[str], bool] | None = None, delay: float = 0.0,
+    max_depth: int = MAX_INDEX_DEPTH, follow: Callable[[str], bool] | None = None, llms: bool = True,
 ) -> SitemapListing:
     """Read robots-declared sitemaps, else the first usual location that works, following index files.
 
+    Without a usable sitemap, the links of /llms.txt are the answer (unless llms is False). Files nobody announced
+    are looked for only within a small part of the time, at the pace the site asks for (delay, in seconds).
+
     fetch(url) returns an object with .url, .content and .content_type, or raises. The content type
     is not trusted; the bytes decide. max_bytes bounds one file after decompression. enough(url) is
-    asked about every listed address; after it returns True, nothing more is read. Raises
+    asked about every listed address; after it returns True, nothing more is read. scope decides alone which
+    addresses are listed (default: the start URL's site), follow(url) which files of an index are read. Raises
     ValueError only for an unusable start_url; other problems become warnings.
     """
     start = _clean(start_url, start_url)
@@ -492,11 +592,11 @@ async def read_sitemaps(
         result = fetch(url)
         return await result if inspect.isawaitable(result) else result
 
-    def take(url: str, depth: int, task: asyncio.Future[Any], *, quiet: bool) -> tuple[bytes, str] | None:
+    def take(url: str, task: asyncio.Future[Any], *, quiet: bool) -> tuple[bytes, str] | None:
         """(body, final URL) of a finished or abandoned request; None after a warning."""
         try:
             if task.cancelled():
-                raise ValueError("시간 초과")
+                raise _TimeUp("시간 초과")
             response = task.result()
             content = response.content
             if not isinstance(content, (bytes, bytearray)):
@@ -505,15 +605,16 @@ async def read_sitemaps(
                 raise ValueError("전체 크기 상한")
             return bytes(content), _clean(str(response.url), url) or url
         except Exception as exc:
-            if not quiet or depth > 1:
-                collector.warn(f"{url}: 사이트맵을 읽지 못했습니다 ({_reason(exc)}).")
+            if not quiet:
+                collector.fail(url, exc)
             return None
 
-    async def run(queue: deque[tuple[str, int]], *, quiet: bool) -> bool:
+    async def run(queue: deque[tuple[str, int]], *, guess_until: float | None = None) -> bool:
         """Read a queue of (url, index depth) breadth first. True if any file was a sitemap.
 
         Up to `concurrency` files are in flight; they are parsed in queue order, so the result does not depend
-        on which answer arrives first. Once the list is full, the rest is abandoned.
+        on which answer arrives first. Once the list is full, the rest is abandoned. A guess has to answer
+        before guess_until and may fail silently; the files it leads to are read like any other.
         """
         nonlocal requests, total
         success = False
@@ -528,17 +629,18 @@ async def read_sitemaps(
                 if not window:
                     break
                 url, depth, task = window[0]
+                quiet = guess_until is not None and depth == 1
                 if not task.done():
-                    await asyncio.wait([task], timeout=max(0.0, deadline - loop.time()))
+                    await asyncio.wait([task], timeout=max(0.0, (guess_until if quiet else deadline) - loop.time()))
                     if not task.done():
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
                 window.popleft()
                 if success and loop.time() >= deadline + grace:
-                    collector.warn("사이트맵 시간 상한에 도달해 남은 파일은 읽지 않았습니다.")
+                    collector.warn("사이트맵 시간 상한에 도달해 남은 파일은 읽지 않았습니다.", limit="time")
                     queue.clear()
                     break
-                answer = take(url, depth, task, quiet=quiet)
+                answer = take(url, task, quiet=quiet)
                 task = None                                  # free each body after parsing
                 if answer is None:
                     continue
@@ -547,14 +649,14 @@ async def read_sitemaps(
                     _, children, size = await asyncio.to_thread(
                         _parse, content, final, collector, min(max_bytes, max_total_bytes - total))
                 except Exception as exc:
-                    if not quiet or depth > 1:
-                        collector.warn(f"{url}: 사이트맵을 읽지 못했습니다 ({_reason(exc)}).")
+                    if not quiet:
+                        collector.fail(url, exc)
                     continue
                 total += size
                 success = True
                 visited.add(final)
-                if children and depth > MAX_INDEX_DEPTH:
-                    collector.warn(f"{final}: 색인이 {MAX_INDEX_DEPTH}단계보다 깊어 더 따라가지 않습니다.")
+                if children and depth > max_depth:
+                    collector.warn(f"{final}: 색인이 {max_depth}단계보다 깊어 더 따라가지 않습니다.", limit="depth")
                     continue
                 own_host = urlsplit(final).hostname
                 for raw in children:
@@ -562,10 +664,10 @@ async def read_sitemaps(
                     if child is None or (site.flags(child) is None and urlsplit(child).hostname != own_host):
                         collector.warn("색인의 하위 사이트맵 주소가 올바르지 않거나 다른 사이트라 건너뜁니다.")
                         continue
-                    if child in visited:
-                        continue             # a loop or a repeated listing
+                    if child in visited or follow is not None and not follow(child):
+                        continue             # a loop, a repeated listing or none the caller wants
                     if len(visited) >= max_files * 2:
-                        collector.warn("사이트맵 파일 수 상한을 넘는 하위 파일은 건너뜁니다.")
+                        collector.warn("사이트맵 파일 수 상한을 넘는 하위 파일은 건너뜁니다.", limit="files")
                         break
                     visited.add(child)
                     queue.append((child, depth + 1))
@@ -574,12 +676,34 @@ async def read_sitemaps(
                 pending.cancel()
             await asyncio.gather(*(pending for _, _, pending in window), return_exceptions=True)
         if queue and not collector.full:
-            what = "파일 수" if requests >= max_files else "전체 크기" if total >= max_total_bytes else "시간"
-            collector.warn(f"사이트맵 {what} 상한에 도달해 남은 파일은 읽지 않았습니다.")
+            what, limit = (("파일 수", "files") if requests >= max_files else
+                           ("전체 크기", "bytes") if total >= max_total_bytes else ("시간", "time"))
+            collector.warn(f"사이트맵 {what} 상한에 도달해 남은 파일은 읽지 않았습니다.", limit=limit)
             queue.clear()
         if queue or window:
             collector.truncated = True
         return success
+
+    async def read_llms(until: float) -> bool:
+        """List the links of the site's /llms.txt. True if there are any."""
+        url = _clean("/llms.txt", start)
+        if requests >= max_files or loop.time() + delay >= until:
+            collector.warn("시간이나 파일 수 상한 때문에 /llms.txt는 확인하지 못했습니다.")
+            return False
+        try:
+            async with asyncio.timeout_at(until):
+                response = await get(url)
+            base, content = _clean(str(response.url), url) or url, bytes(response.content)
+            for link, title, description in await asyncio.to_thread(lambda: list(llms_links(content, base))):
+                collector.add(link, base, title=title, description=description)
+        except _Stop:
+            pass
+        except Exception:
+            return False                    # as with every guess: most sites have none
+        if len(content) > MAX_LLMS_BYTES:
+            collector.warn(f"{url}: 크기 상한. 그 앞까지만 읽었습니다.", limit="bytes")
+        collector.from_llms = bool(collector.entries)
+        return collector.from_llms
 
     declared: deque[tuple[str, int]] = deque()
     for raw in robots_sitemaps:
@@ -593,19 +717,26 @@ async def read_sitemaps(
                 break
             visited.add(url)
             declared.append((url, 1))
-    success = await run(declared, quiet=False)
-    if not success:
-        for path in GUESSES:
-            url = _clean(path, start)
-            if url is None or url in visited:
+    if await run(declared) or collector.full:
+        return collector.listing()
+
+    allowance = min(timeout_seconds * _GUESS_SHARE, _MAX_GUESS_SECONDS)
+    until = min(deadline, loop.time() + allowance)
+    # What robots.txt names is the site's own answer: other places are not worth asking for then.
+    guesses = [] if visited else [url for path in GUESSES if (url := _clean(path, start)) is not None]
+    for position, url in enumerate(guesses):
+        # The first request waits for the site's pace too: robots.txt was read just before.
+        if requests < max_files and loop.time() + delay < until:
+            if await run(deque([(url, 1)]), guess_until=until):
+                return collector.listing()
+            if loop.time() < until:
                 continue
-            if requests >= max_files or loop.time() >= deadline:
-                collector.warn("상한에 도달해 사이트맵 위치를 모두 확인하지 못했습니다.")
-                break
-            visited.add(url)
-            if await run(deque([(url, 1)]), quiet=True):
-                success = True
-                break
-    if not success:
+        untried = ", ".join(urlsplit(address).path for address in guesses[position:])
+        collector.warn(f"사이트맵 위치를 추측해 볼 시간이 모자라 확인하지 못한 곳: {untried}", limit="time")
+        break
+
+    if llms and await read_llms(min(deadline, loop.time() + allowance / 2)):
+        collector.warn("사이트맵을 찾지 못해 사이트의 llms.txt에 적힌 링크를 사용했습니다.", incomplete=False)
+    else:
         collector.warn("사이트맵을 찾지 못했습니다.", incomplete=False)
     return collector.listing()

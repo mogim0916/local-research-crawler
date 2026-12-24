@@ -101,9 +101,6 @@ BROKEN = {
     "cut mid tag": urlset(A, B)[:-20] ,
     "cut after entry": f"<urlset><url><loc>{A}</loc></url><url><lo",
     "mismatch": f"<urlset><url><loc>{A}</loc></url></wrong>",
-    "bare ampersand": f"<urlset><url><loc>{A}</loc></url><url><loc>{B}?x=1&y=2</loc></url></urlset>",
-    "unknown entity": f"<urlset><url><loc>{A}</loc></url>&nbsp;</urlset>",
-    "control char": f"<urlset><url><loc>{A}</loc></url>\x01</urlset>",
     "junk after root": urlset(A) + "<urlset>",
     "too deep": f"<urlset><url><loc>{A}</loc></url>" + "<a>" * 100_000,
     "cut gzip": gzip.compress((urlset(A) + " " * 10 + "<!--" + "x" * 200_000).encode())[:-30],
@@ -190,9 +187,12 @@ def test_declared_sitemaps_skip_guesses_and_allow_cdn_files():
     assert site.calls == ["https://cdn.net/s.xml"]
 
 
-def test_failed_declared_sitemap_falls_back():
-    listing = read({"/sitemap.xml": urlset(A)}, robots_sitemaps=["/gone.xml"])
-    assert urls(listing) == [A] and listing.truncated
+def test_nothing_is_guessed_when_robots_names_a_sitemap():
+    site = Site({"/sitemap.xml": urlset(A), "/llms.txt": f"[b]({B})"})
+    listing = read(site, robots_sitemaps=["/gone.xml"])
+    assert site.calls == [f"{ROOT}/gone.xml", f"{ROOT}/llms.txt"]
+    assert urls(listing) == [B] and listing.truncated and listing.from_llms
+    assert listing.failures == ((f"{ROOT}/gone.xml", "unsupported"),)
 
 
 def test_guesses_stop_at_first_success():
@@ -329,3 +329,160 @@ def test_concurrency_is_bounded():
 def test_endless_gzip_members_are_cut_off():
     listing = one(gzip.compress(urlset(A).encode()) + gzip.compress(b" ") * 5000)
     assert urls(listing) == [A] and listing.truncated
+
+
+# --- slips of hand-made files ---
+
+REPAIRED = {
+    "bare ampersand": (f"{B}?x=1&y=2", f"{B}?x=1&y=2", 1),
+    "at the end": (f"{B}?x=1&", f"{B}?x=1&", 1),
+    "mixed": (f"{B}?x=1&amp;y=2&z=3&#38;w=4", f"{B}?x=1&y=2&z=3&w=4", 1),
+    "undefined entity": (f"{B}?x=1&copy;=2", f"{B}?x=1&copy;=2", 1),
+    "control character": (f"{B}\x01?x=1\x0b", f"{B}?x=1", 2),
+    "reference to a control character": (f"{B}&#0;&#x1F;&#xFFFF;?x=1", f"{B}?x=1", 3),
+    "too large reference": (f"{B}?x=&#9999999;", f"{B}?x=", 1),
+    "cdata stays literal": (f"<![CDATA[{B}?x=1&amp;y=2&z=3]]>", f"{B}?x=1&amp;y=2&z=3", 0),
+    "after cdata": (f"<![CDATA[{B}?x=1&y=2]]>&z=3", f"{B}?x=1&y=2&z=3", 1),
+    "korean": (f"{ROOT}/문서?가=1&나=2", f"{KO}?%EA%B0%80=1&%EB%82%98=2", 1),
+}
+
+
+@pytest.mark.parametrize("name", REPAIRED)
+@pytest.mark.parametrize("chunk", [7, 64 * 1024])
+def test_slips_do_not_end_the_reading(name, chunk, monkeypatch):
+    from local_crawler import site_map_reader
+
+    monkeypatch.setattr(site_map_reader, "_CHUNK", chunk)       # tokens are cut at every place
+    written, meant, count = REPAIRED[name]
+    listing = one("<!-- " + "x" * 700 + " -->" + urlset(A, written, f"{ROOT}/last"))
+    assert urls(listing) == [A, meant, f"{ROOT}/last"] and not listing.truncated
+    assert [warning.split(": ")[-1] for warning in listing.warnings] == (
+        [f"잘못 쓴 XML 문자 {count}개를 고쳐 읽었습니다."] if count else [])
+
+
+def test_slips_between_entries_and_in_an_index():
+    listing = read({"/sitemap.xml": index("/a.xml?x=1&y=2").replace("</sitemapindex>", "&nbsp;\x02</sitemapindex>"),
+                    "/a.xml?x=1&y=2": urlset(A)})
+    assert urls(listing) == [A] and not listing.truncated
+
+
+@pytest.mark.parametrize("doctype", [
+    '<!DOCTYPE u [<!ENTITY e SYSTEM "file:///etc/passwd">]>', '<!DOCTYPE u SYSTEM "http://evil.net/x.dtd">',
+    '<!DOCTYPE u [<!ENTITY e "aaaaaaaaaa"><!ENTITY f "&e;&e;&e;&e;">]>'])
+def test_repair_gives_no_entity_a_meaning(doctype):
+    listing = one(doctype + urlset(A, f"{ROOT}/&e;&f; &copy"))
+    assert listing.entries == () and any("찾지 못" in warning for warning in listing.warnings)
+
+
+@pytest.mark.parametrize("filler", ["&", "<![CDATA[", "&#", "&amp", "]]>", "\x01", "&#x0;"])
+def test_repair_takes_linear_time(filler):
+    from local_crawler.site_map_reader import _Repair
+
+    def seconds(size):
+        text, repair, started = filler * (size // len(filler)), _Repair(), time.perf_counter()
+        for at in range(0, len(text), 64 * 1024):
+            repair.feed(text[at:at + 64 * 1024])
+        repair.feed("", final=True)
+        return time.perf_counter() - started
+
+    assert min(seconds(1_200_000) for _ in range(2)) < 12 * max(0.02, min(seconds(300_000) for _ in range(2)))
+
+
+def test_endless_slips_end_the_reading():
+    started = time.monotonic()
+    listing = one(f"<urlset><url><loc>{A}</loc></url>" + "&" * 20_000_000)
+    assert urls(listing) == [A] and listing.truncated and time.monotonic() - started < 10
+
+
+# --- /llms.txt ---
+
+LLMS = f"""\ufeff# 우리 문서
+> 소개 글
+
+- [시작하기](/docs/시작.md): 처음 읽는 글
+- [상대 주소](guide/a_(b).md) 와 [둘째]({A}): 설명
+* [전체 본문](/llms-full.txt)
+- [다른 곳](https://evil.net/x)
+- [메일](mailto:a@example.com) ![그림](/logo.png) [여기](#top) [끊긴](/cut
+"""
+
+
+def test_llms_txt_stands_in_for_a_missing_sitemap():
+    site = Site({"/llms.txt": LLMS})
+    listing = read(site)
+    assert [(e.url, e.title, e.description) for e in listing.entries] == [
+        (f"{ROOT}/docs/%EC%8B%9C%EC%9E%91.md", "시작하기", "처음 읽는 글"),
+        (f"{ROOT}/guide/a_(b).md", "상대 주소", ""), (A, "둘째", "설명"), (f"{ROOT}/llms-full.txt", "전체 본문", "")]
+    assert listing.from_llms and any("llms.txt" in warning for warning in listing.warnings)
+    assert any("다른 사이트" in warning for warning in listing.warnings)
+    assert site.calls == [ROOT + path for path in (*GUESSES, "/llms.txt")]      # the full text is never fetched
+
+
+def test_llms_txt_is_not_asked_for_beside_a_sitemap():
+    site = Site({"/sitemap.xml": urlset(A), "/llms.txt": LLMS})
+    assert urls(read(site)) == [A] and f"{ROOT}/llms.txt" not in site.calls
+
+
+@pytest.mark.parametrize("body", [f"<!DOCTYPE html><p>[a]({A})</p>", f"\n <html>[a]({A})", b"", "링크가 없는 글",
+                                  b"\x89PNG\x00" + f"[a]({A})".encode(), RuntimeError("boom")])
+def test_an_answer_that_is_no_llms_txt_gives_nothing(body):
+    listing = read({"/llms.txt": body})
+    assert listing.entries == () and not listing.from_llms and listing.warnings == ("사이트맵을 찾지 못했습니다.",)
+
+
+def test_a_huge_llms_txt_is_cut_and_the_limits_hold():
+    line = f"- [글]({ROOT}/{{}}): 설명\n"
+    listing = read({"/llms.txt": "".join(line.format(i) for i in range(60_000))})
+    assert 1000 < len(listing.entries) < 60_000 and listing.truncated and "bytes" in listing.limits
+    listing = read({"/llms.txt": "".join(line.format(i) for i in range(20))}, limit=5)
+    assert len(listing.entries) == 5 and listing.from_llms and "addresses" in listing.limits
+    seen = []
+    listing = read({"/llms.txt": LLMS}, enough=lambda url: seen.append(url) or len(seen) == 2)
+    assert len(listing.entries) == 2
+
+
+@pytest.mark.parametrize("filler", ["[", "[a](", "[a](x(", "[a](/b): ", "(" * 50 + "[a", "[a](/" + "b" * 2500])
+def test_llms_links_take_bounded_time(filler):
+    from local_crawler.site_map_reader import llms_links
+
+    started = time.perf_counter()
+    list(llms_links((filler * (1_000_000 // len(filler))).encode(), ROOT + "/llms.txt"))
+    assert time.perf_counter() - started < 10
+
+
+# --- looking for files nobody announced ---
+
+def test_a_slow_pace_leaves_no_time_to_guess():
+    site = Site({"/sitemap.xml": urlset(A), "/llms.txt": LLMS})
+    listing = read(site, delay=15.0, timeout_seconds=51.0)
+    assert site.calls == [] and listing.truncated
+    assert all(path in listing.warnings[0] for path in GUESSES) and "/llms.txt" in listing.warnings[1]
+    # What robots.txt names is no guess: it is read at any pace.
+    assert urls(read(site, delay=15.0, timeout_seconds=51.0, robots_sitemaps=["/sitemap.xml"])) == [A]
+
+
+def test_a_hanging_guess_costs_only_the_allowance():
+    asked = []
+
+    async def fetch(url):
+        asked.append(url.removeprefix(ROOT))
+        if url.endswith("-index.xml"):
+            await asyncio.sleep(30)
+        if url.endswith("llms.txt"):
+            return SimpleNamespace(url=url, content=LLMS.encode(), content_type="")
+        raise ValueError("404")
+
+    started = time.monotonic()
+    listing = asyncio.run(read_sitemaps(fetch, ROOT, timeout_seconds=5.0))
+    assert time.monotonic() - started < 3 and asked == [*GUESSES[:3], "/llms.txt"] and listing.from_llms
+    assert listing.warnings[0].endswith(", ".join(GUESSES[2:]))
+
+
+def test_the_files_of_a_guessed_index_have_the_whole_time():
+    async def fetch(url):
+        if url.endswith("/u.xml"):
+            await asyncio.sleep(0.8)
+        body = index("/u.xml") if url.endswith("/sitemap.xml") else urlset(A)
+        return SimpleNamespace(url=url, content=body.encode(), content_type="")
+
+    assert urls(asyncio.run(read_sitemaps(fetch, ROOT, timeout_seconds=3.0))) == [A]
