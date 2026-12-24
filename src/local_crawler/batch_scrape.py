@@ -7,11 +7,12 @@ import time
 from urllib.parse import urlsplit
 
 from . import universal_research as research
+from ._capture_io import run_write
 from .archive import NewerCapturePreserved
 from .errors import CrawlerError, error_code
 from .browser import AUTO_SHELL_MAX_CHARS, js_shell_signals
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction
-from .page_scrape import ScrapeRequest, run_write, save_original
+from .page_scrape import ScrapeRequest, save_original
 from .response_projection import text_quote_hold
 from .network import (
     _API_SECRET_QUERY_NAMES, CrawlerNetworkError, HTTPBudget, SafeFetcher,

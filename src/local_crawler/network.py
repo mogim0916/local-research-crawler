@@ -31,7 +31,7 @@ from protego import Protego
 from .errors import CrawlerNetworkError, PartialResponseError
 from .host_traffic import KEEP_SECONDS, Connections, Hosts, HostState
 # HTTPBudget and the context adapters are imported from here by callers.
-from .request_policy import HTTPBudget, RequestPolicy, caller_policy, crawl_pace, guard_pages, guard_redirects  # noqa: F401
+from .request_policy import HTTPBudget, RequestPolicy, caller_policy, guard_redirects  # noqa: F401
 from .tls_chain import complete_chain, missing_issuer, verified_context
 from .urls import normalize_url, origin as _origin, url_in_scope
 

@@ -19,6 +19,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
+from ._capture_io import run_write
 from ._parser_workers import ParserSlot, run_parser
 from ._preserved_table import navigation_prefix, preserved_table_ranges
 from .acquire import Acquired, acquire, kind_of, represent
@@ -655,7 +656,8 @@ class DevDocs:
         # The refreshed page does not inherit the hints of the page it replaced.
         alternate = target != url and not got.navigation
         named = urlsplit(response.url if got.navigation else target).path.endswith(".md")
-        kind = kind_of(got, markdown_hint=alternate or named)
+        # Telling XML formats apart reads the whole body.
+        kind = await asyncio.to_thread(kind_of, got, markdown_hint=alternate or named)
         if alternate and kind == "html":
             raise CrawlerError("The Markdown alternate is an HTML page.", code="unsupported")
         page = await represent(got, kind, text_slot=self.text_semaphore, document_slot=self.document_semaphore,
@@ -748,7 +750,7 @@ class DevDocs:
             "canonical_url": canonical, "anchors": anchors, "attempted_urls": attempts}
         if self.save_page:
             pending = copy.deepcopy(page)
-            saved = self.save_page(acquisition.bind(pending) if acquisition else pending)
+            saved = await run_write(self.save_page, acquisition.bind(pending) if acquisition else pending)
             if isinstance(saved, dict):
                 page = saved
                 page["devdocs"]["content_sha256"] = _sha(page["markdown"])

@@ -35,7 +35,7 @@ from .html_facts import collect_links, meta_entries
 from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
 from .page_source import ParsedPage
 from .render_contract import RenderOptions
-from .request_policy import _CRAWL_PARALLEL, RequestPolicy
+from .request_policy import CRAWL_PARALLEL, RequestPolicy
 from .urls import absolute_url, retry_after_seconds
 
 MAX_TIMEOUT_SECONDS = 300.0
@@ -328,7 +328,7 @@ class ServicePageReader:
         # Seconds between requests to one host when the reads belong to a crawl; None: the ordinary pace.
         # The scheduler of the crawl bounds the requests per host then.
         self.service = service
-        self.pace = {} if crawl_interval is None else {"interval": crawl_interval, "parallel": _CRAWL_PARALLEL}
+        self.pace = {} if crawl_interval is None else {"interval": crawl_interval, "parallel": CRAWL_PARALLEL}
 
     async def crawl_delay(self, url: str) -> float | None:
         rules = getattr(self.service.fetcher, "robots_rules", None)
@@ -464,7 +464,8 @@ class ServicePageReader:
         async def capture_once(age: int):
             return await service.capture_for_crawl(url, mode=mode, max_age_seconds=age, render_options=render,
                                                    conditional=conditional, finalize=finalize,
-                                                   policy=RequestPolicy(check_page=check, **self.pace))
+                                                   policy=RequestPolicy(check_page=check, **self.pace),
+                                                   store=options.store)
 
         try:
             capture = await capture_once(max_age)

@@ -58,10 +58,12 @@ class PageOptions:
 
 
 def parse_selector(text: str) -> list[list]:
-    """A comma list of tags, .classes, #ids and [attributes], joined by a space, >, + or ~. ValueError for more."""
-    found = [_selector(part) for part in _split(text)]
+    """A comma list of tags, .classes, #ids, [attributes] and the pseudo-classes of `html_styles._pseudo_test`,
+    joined by a space, >, + or ~. ValueError for more."""
+    found = [_selector(part, pseudo=True) for part in _split(text)]
     if None in found:
-        raise ValueError("태그, .클래스, #아이디, [속성]과 그 조합(공백, >, +, ~, 쉼표)만 읽을 수 있습니다.")
+        raise ValueError("태그, .클래스, #아이디, [속성], :not(), :is(), :empty, :first-child, :nth-child() 계열과 "
+                         "그 조합(공백, >, +, ~, 쉼표)만 읽을 수 있습니다.")
     return found
 
 

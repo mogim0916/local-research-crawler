@@ -27,7 +27,7 @@ from .markdown_source import parse_markdown_source
 from .network import FetchResult, require_complete_result
 from .page_source import ParsedPage
 from .pmc_fulltext import extract_pmc_efetch
-from .site_navigation import immediate_refresh
+from .site_navigation import immediate_hop
 from .source_public_text import extract_official_plain_text
 from .source_text import parse_source_text, source_language
 
@@ -87,17 +87,18 @@ async def acquire(url: str, get: Callable[[str, int], Awaitable[FetchResult]], *
                        max_bytes - used, ParsedPage(content, response.url, response.content_type))
         if not (follow and got.is_html):
             return got
-        onward = await run_parser(slot, immediate_refresh, content, response.url,
-                                  content_type=response.content_type, page=got.page, size=len(content))
-        if onward is None:
+        hop = await run_parser(slot, immediate_hop, content, response.url,
+                               content_type=response.content_type, page=got.page, size=len(content))
+        if hop is None:
             return got
+        onward = hop["url"]
         if len(navigation) == MAX_REFRESHES:
             raise CrawlerError("HTML refresh hop limit; no page was saved.", code="redirect_error")
         if onward in visited:
             raise CrawlerError("HTML refresh loop; no page was saved.", code="redirect_error")
         if check:
             check(onward)
-        navigation.append({"from": response.url, "to": onward, "source": "meta_refresh"})
+        navigation.append({"from": response.url, "to": onward, "source": hop["source"]})
         visited.add(onward)
         target = onward
 

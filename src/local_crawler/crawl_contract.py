@@ -45,6 +45,7 @@ class ReadOptions:
     raw_html: bool = False               # keep the response body as text for the rawHtml format
     html: bool = False                   # keep the cleaned HTML
     timeout_seconds: float = 60.0
+    store: bool = True                   # False: leave no page and no original file behind
 
 
 @dataclass(frozen=True)

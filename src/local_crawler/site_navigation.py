@@ -2,11 +2,22 @@
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
+from lxml import etree
+
 from .network import normalize_url, url_in_scope
 from .page_source import ParsedPage, own_tree
 
 
 _REFRESH = '//meta[translate(@http-equiv,"REFSH","refsh")="refresh"]'
+# A whole script that does nothing but go to one literal address. Any other statement, such as an alert that the page
+# is gone, a condition or a cookie, leaves the page as it is: scripts are read here, never evaluated.
+_FORWARD = re.compile(r"""\s*(?:<!--\s*)?(?:window\.onload\s*=\s*function\s*\(\s*\)\s*(\{)\s*)?
+                          (?:(?:window|document|self|top|parent)\.){0,2}location
+                          (?:(?:\.href)?\s*=\s*|\.(?:replace|assign)\s*(\()\s*)
+                          (["'])(?P<address>[^"'\\<>\s]{1,2000})\3\s*(?(2)\))\s*;?\s*(?(1)\}\s*;?)\s*(?://\s*-->\s*)?""",
+                      re.X)
+_MAX_FORWARD_CHARS = 2500
+_NO_TEXT = frozenset(("script", "style", "noscript", "template", "title"))
 
 
 def _navigation_restricted(node):
@@ -106,16 +117,36 @@ def navigation_tree(raw: bytes, base: str, *, content_type: str = "", page: Pars
 
 def navigation_links(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> list[dict]:
     page = page or ParsedPage(raw, base, content_type)
-    # Pruning only removes nodes: a page without any hop needs no pruned copy.
-    if page.root is None or not (page.root.xpath(_REFRESH) or page.root.xpath("//frame[@src]")):
+    if page.root is None:
         return []
-    return navigation_from_tree(navigation_tree(raw, base, page=page), base)
+    forward = _script_forward(page.root)
+    # Pruning only removes nodes: a page without any hop needs no pruned copy.
+    if not (forward or page.root.xpath(_REFRESH) or page.root.xpath("//frame[@src]")):
+        return []
+    return navigation_from_tree(navigation_tree(raw, base, page=page), base, forward=forward)
 
 
-def navigation_from_tree(tree, base: str) -> list[dict]:
+def _script_forward(root) -> str | None:
+    """Where a page without any text sends its visitor by its only script."""
+    scripts = [text for node in root.iter("script") if (text := (node.text or "").strip())]
+    if len(scripts) != 1 or len(scripts[0]) > _MAX_FORWARD_CHARS or not (match := _FORWARD.fullmatch(scripts[0])):
+        return None
+    walk = etree.iterwalk(root, events=("start", "end"))
+    for event, node in walk:
+        if event == "end":
+            if node is not root and node.tail and node.tail.strip():
+                return None
+        elif node.tag in _NO_TEXT or not isinstance(node.tag, str):
+            walk.skip_subtree()
+        elif node.tag in {"frame", "iframe"} or node.text and node.text.strip():
+            return None
+    return match["address"]
+
+
+def navigation_from_tree(tree, base: str, *, forward: str | None = None) -> list[dict]:
     if tree is None:
         return []
-    links = []
+    links = [(forward, "script_location")] if forward else []
     for node in tree.xpath(_REFRESH)[:5]:
         match = re.fullmatch(r"\s*([01](?:\.0+)?)\s*;\s*url\s*=\s*(.+?)\s*", node.get("content", ""), re.I)
         if match:
@@ -134,12 +165,17 @@ def navigation_from_tree(tree, base: str) -> list[dict]:
     return found
 
 
-def immediate_refresh(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> str | None:
-    """Only a unique same-origin immediate refresh is an automatic read hop."""
-    candidates = [row["url"] for row in navigation_links(raw, base, content_type=content_type, page=page)
-                  if row["source"] == "meta_refresh"]
+def immediate_hop(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> dict | None:
+    """Only a unique same-origin address that a visitor is sent to at once is an automatic read hop."""
+    candidates = [row for row in navigation_links(raw, base, content_type=content_type, page=page)
+                  if row["source"] != "frame"]
     origin = base.split("/", 3)[:3]
-    return candidates[0] if len(candidates) == 1 and url_in_scope(candidates[0], "/".join(origin) + "/") else None
+    return candidates[0] if len(candidates) == 1 and url_in_scope(candidates[0]["url"], "/".join(origin) + "/") else None
+
+
+def immediate_refresh(raw: bytes, base: str, *, content_type: str = "", page: ParsedPage | None = None) -> str | None:
+    hop = immediate_hop(raw, base, content_type=content_type, page=page)
+    return hop and hop["url"]
 
 
 def embedded_documents(raw: bytes, base: str, *, content_type: str = "",

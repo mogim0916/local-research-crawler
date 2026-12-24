@@ -22,7 +22,8 @@ Intentional default differences from Firecrawl Cloud:
 - ``storeInCache: False``: honoured by ``/scrape`` and ``/search``; a crawl or batch refuses it, because its
   results are kept by design.
 - Selectors (``includeTags``, ``excludeTags``, ``attributes``) are tags, ``.classes``, ``#ids`` and
-  ``[attributes]`` with their combinators and commas; pseudo-classes return HTTP 400.
+  ``[attributes]`` with their combinators and commas, ``:not()``, ``:is()``, ``:empty`` and the pseudo-classes of
+  the kind ``:nth-child()``; any other, such as ``:has()`` or ``:hover``, returns HTTP 400.
 - ``creditsUsed`` is always ``0``; ``/team/credit-usage`` and
   ``/team/token-usage`` report honest local zeros.
 - ``highlights`` on ``/search``: default ``True`` is accepted using provider
@@ -33,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import copy
 import hashlib
 import json
 import math
@@ -1135,6 +1135,7 @@ def _parse_scrape_options(
         raw_html="rawHtml" in formats.names or need_tree or need_pictures,
         html="html" in formats.names or need_pictures,
         timeout_seconds=timeout_seconds,
+        store=store_in_cache,
     )
     return _ParsedScrapeOptions(
         formats=formats,
@@ -1860,18 +1861,6 @@ def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -
     return (start_url,), [], scrape_opts, scrape_source, raw_webhook
 
 
-def _without_saving(reader: Any, service: Any) -> Any:
-    """The same reader on a view of the service that leaves no page and no original file behind."""
-    view = copy.copy(service)
-    view._save_capture = lambda page, **_: page
-    if (originals := getattr(service, "originals", None)) is not None:
-        view.originals = copy.copy(originals)
-        view.originals.enabled = False
-    quiet = copy.copy(reader)
-    quiet.service = view
-    return quiet
-
-
 def build_v2_router(
     *,
     service: Any,
@@ -1911,15 +1900,14 @@ def build_v2_router(
         if not read.screenshot and urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES):
             read = replace(read, raw_html="rawHtml" in opts.formats.names, html="html" in opts.formats.names)
         # The archive keeps no HTML, so the reader fetches a page anew whenever a format needs it.
-        key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0), opts.needs_document)
+        key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0, store=True), opts.needs_document)
         in_memory = read.raw_html or read.html
         if in_memory and (page := recent.get(key, read.max_age_seconds)) is not None:
             return page
-        source = reader if opts.store else _without_saving(reader, service)
-        page = await source.read(url, read)
+        page = await reader.read(url, read)
         if opts.needs_document and page.rendered and read.mode != "dynamic":
             # Only a dynamic read hands over the document as the browser showed it.
-            page = await source.read(url, replace(read, mode="dynamic"))
+            page = await reader.read(url, replace(read, mode="dynamic"))
         if in_memory and opts.store:
             recent.put(key, page, sum(len(part or "") for part in (
                 page.markdown, page.html, page.raw_html, page.screenshot_png)) + sum(map(len, page.links)))

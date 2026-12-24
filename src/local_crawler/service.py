@@ -22,7 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import Field
 
 from .scrape_fields import ScrapeField, select_fields, validate_fields
-from ._capture_io import Acquisition, capture_publication
+from ._capture_io import Acquisition, capture_publication, run_write
 from ._parser_workers import ParserSlot, default_permits, run_parser
 from .archive import Archive
 from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
@@ -54,8 +54,7 @@ from .html_visibility import HTML_VISIBILITY_REVISION
 from .html_encoding import ambiguous_without_http, mark_encoding_limits
 from .network import SafeFetcher, guard_redirects, normalize_url, url_in_scope
 from .news import NewsSearch
-from .page_scrape import (CrawlCapture, NotModified, PageScrape, ScrapeRequest, check_ranges, extend_document,
-                          run_write)
+from .page_scrape import CrawlCapture, NotModified, PageScrape, ScrapeRequest, check_ranges, extend_document
 from .page_source import ParsedPage
 from .news_monitor import NewsMonitor
 from .request_policy import RequestPolicy
@@ -1045,17 +1044,18 @@ class CrawlerService:
     async def capture_for_crawl(self, url: str, *, mode: str = "auto", max_age_seconds: int = 0,
                                 render_options: RenderOptions | None = None,
                                 conditional: dict | None = None, finalize=None,
-                                policy: RequestPolicy | None = None) -> CrawlCapture:
+                                policy: RequestPolicy | None = None, store: bool = True) -> CrawlCapture:
         """The full page dictionary, raw response body and status of one URL, for a site crawl.
 
         The same pipeline, robots rules and archive as `scrape_url`. Auto mode may render; the
         caller's `policy` holds the scope and the pace. A 304 answer to `conditional` sets not_modified.
+        With store=False the page is only returned.
         """
         capture = CrawlCapture(conditional=dict(conditional or {}), finalize=finalize)
         ttl_hours = 0 if capture.conditional else min(max(max_age_seconds, 0) / 3600, 720)
         try:
             capture.page = await self._scrape(url, mode, ttl_hours, render_options=render_options,
-                                              crawl=capture, policy=policy)
+                                              crawl=capture, policy=policy, store=store)
         except NotModified:
             pass
         except Exception as exc:
@@ -2103,7 +2103,7 @@ class CrawlerService:
             record, status = self._bibliography_for_url(item)
             # Apply the same process-local identity boundary as reads, without
             # changing the archive during an export or inventing bibliography.
-            return self._with_capture_bibliography(page, record, status)
+            return self._citation_registry.link(page, record, status)
 
         async def resolved(item):
             result = await self.resolve_paper(item)

@@ -17,7 +17,7 @@ from local_crawler.browser import BrowserRenderer, BrowserRenderError, RawRender
 from local_crawler.config import Settings
 from local_crawler.crawl_manager import SiteMaps
 from local_crawler.errors import ERROR_CODES, error_code
-from local_crawler.network import CrawlerNetworkError, HTTPBudget, SafeFetcher, crawl_pace, guard_pages
+from local_crawler.network import CrawlerNetworkError, HTTPBudget, SafeFetcher, guard_redirects
 from local_crawler.request_policy import RequestPolicy
 from local_crawler.site_map_reader import read_sitemaps
 
@@ -106,8 +106,6 @@ async def test_crawl_delay_keeps_one_request_in_flight_whatever_the_policy_asks(
     site = Site(seconds=0.15, robots="User-agent: *\nCrawl-delay: 0.1\n")
     async with site.fetcher(interval=1.0) as fetcher:
         await all_of(fetcher, urls(3), policy=RequestPolicy(interval=0, parallel=8))
-        with crawl_pace(0):
-            await all_of(fetcher, urls(3))
     assert site.peak == 1
     assert min(site.gaps()) >= 0.1 - SLACK
 
@@ -181,11 +179,11 @@ async def test_policy_checks_run_on_every_hop_and_combine_with_the_adapters():
         return await site(request)
 
     async with SafeFetcher(interval=0, resolver=public, transport=httpx.MockTransport(handler)) as fetcher:
-        with guard_pages(note("outer")):
+        with guard_redirects(note("outer")):
             await fetcher.fetch("https://a.example/a",
                                 policy=RequestPolicy(check_page=note("page"), check_redirect=note("redirect")))
-    assert seen["page"] == seen["outer"] == ["/a", "/b", "/c"]                      # never robots.txt
-    assert seen["redirect"] == ["/rules", "/b", "/c"]                              # robots.txt redirects too
+    assert seen["page"] == ["/a", "/b", "/c"]                                      # never robots.txt
+    assert seen["redirect"] == seen["outer"] == ["/rules", "/b", "/c"]             # robots.txt redirects too
 
 
 async def test_one_chain_cannot_be_counted_against_two_budgets():

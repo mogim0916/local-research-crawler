@@ -14,7 +14,8 @@ from local_crawler.crawl_contract import ReadOptions, ReadProblem
 from local_crawler.errors import CrawlerError
 from local_crawler.network import SafeFetcher
 from local_crawler.page_reader import ServicePageReader
-from local_crawler.page_scrape import ScrapeRequest, run_write
+from local_crawler._capture_io import run_write
+from local_crawler.page_scrape import ScrapeRequest
 from local_crawler.render_contract import RenderOptions
 from local_crawler.server import create_http_app
 from local_crawler.service import CrawlerService

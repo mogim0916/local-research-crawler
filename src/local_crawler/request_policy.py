@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 # A crawl's own scheduler bounds its requests per host, so the fetcher's total concurrency is the only other bound.
-_CRAWL_PARALLEL = 64
+CRAWL_PARALLEL = 64
 
 
 @dataclass
@@ -111,26 +111,4 @@ def guard_redirects(check: Callable[[str], None]):
     The check may raise CrawlerNetworkError.
     """
     with _setting(_CALLER.get().combine(RequestPolicy(check_redirect=check))):
-        yield
-
-
-@contextmanager
-def guard_pages(check: Callable[[str], None]):
-    """Refuse page destinations of this task: every hop of `fetch`, and `check_robots`.
-
-    Unlike `guard_redirects` it also sees the first hop and never applies to robots.txt reads.
-    `check` raises CrawlerNetworkError.
-    """
-    with _setting(_CALLER.get().combine(RequestPolicy(check_page=check))):
-        yield
-
-
-@contextmanager
-def crawl_pace(interval: float):
-    """Requests of this task belong to a site crawl, whose scheduler bounds the requests per host.
-
-    They start at least `interval` seconds apart instead of the fetcher's ordinary interval, and several
-    may be in flight. A robots.txt Crawl-delay is kept as always.
-    """
-    with _setting(replace(_CALLER.get(), interval=interval, parallel=_CRAWL_PARALLEL)):
         yield

@@ -12,12 +12,12 @@ import copy
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ._capture_io import run_write
 from ._parser_workers import run_parser
 from .acquire import Acquired, acquire, kind_of, represent
 from .admissions import admissions_context
@@ -99,6 +99,7 @@ class ScrapeRequest:
     render_options: RenderOptions | None = None
     crawl: CrawlCapture | None = None
     policy: RequestPolicy | None = None                 # holds for every request of this read, the browser's included
+    store: bool = True                                  # False: this read leaves nothing behind
 
     @property
     def dynamic(self) -> bool:
@@ -170,7 +171,7 @@ class PageScrape:
         if self.link_status != "ambiguous_url" and request.bibliographic_record:
             self.record, self.link_status = request.bibliographic_record, "resolved_identifier"
         self.keeps_images = (request.include_source_images and service.originals.enabled and not request.dynamic
-                             and request.pages is None)
+                             and request.pages is None and request.store)
         self.got: Acquired | None = None                # the response the page is read from
         self.policy = {} if request.policy is None else {"policy": request.policy}
 
@@ -186,6 +187,8 @@ class PageScrape:
             return await self.visual_only({
                 "url": self.url, "final_url": self.got.response.url, "fetched_at": self.got.receipt[1].isoformat(),
                 "page_count": exc.page_count}, self.got.response)
+        if not self.request.store:
+            return page
         return await run_write(self.service._save_capture, page, fetched_at=got.receipt[1].timestamp())
 
     async def capture(self) -> tuple[dict, Acquired]:
@@ -269,16 +272,15 @@ class PageScrape:
     def _relink(self) -> dict:
         """Link the latest payload under one writer lock; its timestamp stays."""
         archive = self.service.archive
-        with archive._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with archive._write() as connection:
             row = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
                                      (self.url,)).fetchone()
             page = json.loads(row["payload"])
             if self.request.crawl_paths:
                 self.request.crawl_paths.check_cache(page)
             linked = self.service._citation_registry.link(page, self.record, self.link_status)
-            if linked != page:
-                archive._save_values(connection, _archive_values(linked, row["fetched_at"]), False, None)
+            if linked != page and self.request.store:
+                archive._store(connection, _archive_values(linked, row["fetched_at"]), False)
         linked["cached"] = True
         return annotate_reviewed_page(linked)
 
@@ -471,7 +473,7 @@ class PageScrape:
         """The bytes of a document, and of a page whose embedded pictures were asked for."""
         got = self.got
         if got.suffix:
-            if self.request.capture_only_fetcher is None:
+            if self.request.capture_only_fetcher is None and self.request.store:
                 await asyncio.to_thread(self._save_original, page, got.suffix)
             return
         if not (self.keeps_images and page.get("embedded_images")):
@@ -528,31 +530,6 @@ def _text_sha256(text: str) -> str:
 
 
 # ---- Writing ----
-
-async def run_write(function: Callable, /, *args, **kwargs):
-    """Run a write in a thread. A cancelled caller stops it before it starts, or waits for it to end.
-
-    So nothing is saved behind the back of a read that has already been given up.
-    """
-    begun = Future()
-
-    def run():
-        if begun.set_running_or_notify_cancel():
-            return function(*args, **kwargs)
-
-    worker, cancelled = asyncio.ensure_future(asyncio.to_thread(run)), None
-    while not worker.done():
-        try:
-            await asyncio.wait({worker})
-        except asyncio.CancelledError as exc:
-            if begun.cancel():
-                raise
-            cancelled = exc
-    if cancelled is not None:
-        worker.exception()      # retrieved: the cancellation is what the caller hears about
-        raise cancelled
-    return worker.result()
-
 
 def save_original(originals, page: dict, got: Acquired, suffix: str) -> None:
     response = got.response

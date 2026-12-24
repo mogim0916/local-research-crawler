@@ -110,7 +110,8 @@ def test_navigation_literal_targets_only_and_unique_same_origin_refresh():
     assert navigation_links(raw, ROOT)[1] == {"url": ROOT + "legacy", "source": "frame"}
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=http://127.0.0.1/">', ROOT) is None
     assert immediate_refresh(b'<meta http-equiv="refresh" content="2;url=/wait">', ROOT) is None
-    assert immediate_refresh(b'<script>location.href="/run"</script>', ROOT) is None
+    # A page without text whose whole script is this one literal: tests/test_script_forward.py has the limits.
+    assert immediate_refresh(b'<script>location.href="/run"</script>', ROOT) == ROOT + "run"
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=javascript:alert(1)">', ROOT) is None
     assert immediate_refresh(b'<meta http-equiv="refresh" content="0;url=/one"><meta http-equiv="refresh" content="0;url=/two">', ROOT) is None
 

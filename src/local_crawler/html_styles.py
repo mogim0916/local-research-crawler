@@ -33,6 +33,11 @@ _BLUR = re.compile(r"\bblur\s*\(\s*(?!0*\.?0*(?:[a-z]+)?\s*\))", re.I)
 _IDENT = r"(?:[a-zA-Z0-9_-]|[^\x00-\x7f]|\\[0-9a-fA-F]{1,6}+[ \t\n]?+|\\[^\n0-9a-fA-F])++"
 _COMPOUND = re.compile(rf"(\*|{_IDENT})?((?:[.#]{_IDENT}|\[[^\]\[]*\]|:root|:host)*)")
 _PART = re.compile(rf"([.#])({_IDENT})|\[\s*({_IDENT})\s*(?:([~|^$*]?=)\s*(\"[^\"]*\"|'[^']*'|{_IDENT})\s*[iIsS]?\s*)?\]")
+_PSEUDO = re.compile(r":([a-zA-Z-]+)(?:\(((?:[^()]|\([^()]*\))*)\))?")
+_CHOICE = re.compile(rf"(\*|{_IDENT})?((?:[.#]{_IDENT}|\[[^\]\[]*\]|{_PSEUDO.pattern})*)")
+_TOKEN = re.compile(rf"{_PART.pattern}|{_PSEUDO.pattern}")
+_PLACE = re.compile(r"(first|last|only|nth|nth-last)-(child|of-type)")
+_NTH = re.compile(r"\s*(?:(even)|(odd)|([+-]?\d*)n\s*(?:([+-])\s*(\d+))?|([+-]?\d+))\s*", re.I)
 _ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))")
 _STEP = re.compile(r"\s*([>+~])\s*|\s+")
 
@@ -63,6 +68,7 @@ class _Compound:
     identifier: str = ""
     classes: frozenset = frozenset()
     attributes: tuple = ()
+    tests: tuple = ()       # what pseudo-classes ask: functions of the matcher and the element
 
     def matches(self, node) -> bool:
         attrib = node.attrib
@@ -103,6 +109,26 @@ class _Matcher:
 
     def __init__(self, steps: list, budget: list):
         self.steps, self.budget, self.known = steps, budget, {}
+        self.inner, self.places = {}, {}
+
+    def fits_inner(self, node, steps: list) -> bool:
+        """The same question for a selector within this one."""
+        if (matcher := self.inner.get(id(steps))) is None:
+            matcher = self.inner[id(steps)] = _Matcher(steps, self.budget)
+        return matcher.fits(node)
+
+    def place(self, node, of_type: bool, from_end: bool) -> int:
+        """Which child of its parent an element is, counted from 1."""
+        if (parent := node.getparent()) is None:
+            return 1
+        if (places := self.places.get((parent, of_type, from_end))) is None:
+            places, counts = {}, {}
+            for child in parent.iterchildren("*", reversed=from_end):
+                kind = child.tag if of_type else ""
+                places[child] = counts[kind] = counts.get(kind, 0) + 1
+            self.budget[0] -= len(places)
+            self.places[parent, of_type, from_end] = places
+        return places[node]
 
     def fits(self, node, last: int | None = None) -> bool:
         """Whether the selector up to its part `last` means this element."""
@@ -110,7 +136,8 @@ class _Matcher:
         self.budget[0] -= 1
         if self.budget[0] < 0:
             raise ValueError("The styles of this page take too long to follow.")
-        if not self.steps[last].matches(node):
+        compound = self.steps[last]
+        if not compound.matches(node) or not all(test(self, node) for test in compound.tests):
             return False
         if not last:
             return True
@@ -330,17 +357,20 @@ def _split(prelude: str) -> list[str]:
     return [*parts, prelude[start:]]
 
 
-def _selector(text: str) -> list | None:
-    """The parts of a selector, or None when it needs more than names, classes, ids and attributes."""
+def _selector(text: str, *, pseudo: bool = False) -> list | None:
+    """The parts of a selector, or None when it needs more than names, classes, ids and attributes.
+
+    With `pseudo`, the pseudo-classes about an element's place among its siblings, :empty, :not() and :is() count too.
+    """
     text = text.strip()
     if not text or len(text) > 1024:
         return None
-    steps, at = [], 0
+    steps, at, grammar = [], 0, _CHOICE if pseudo else _COMPOUND
     while True:
-        found = _COMPOUND.match(text, at)
+        found = grammar.match(text, at)
         if found.end() == at or len(steps) > 64:
             return None
-        steps.append(_compound(found))
+        steps.append(_compound(found, pseudo))
         at = found.end()
         if steps[-1] is None or at == len(text) and ":host" in found[2]:
             return None     # it cannot be read, or means the element around this shadow tree
@@ -353,22 +383,56 @@ def _selector(text: str) -> list | None:
         at = step.end()
 
 
-def _compound(found) -> _Compound | None:
-    if _PART.sub("", found[2]) not in {"", ":root", ":host"}:
+def _compound(found, pseudo: bool) -> _Compound | None:
+    if _TOKEN.sub("", found[2]):
         return None
     tag = "" if found[1] in {None, "*"} else _plain(found[1]).lower()
-    identifier, classes, attributes = "", set(), []
-    for sign, name, attribute, operator, value in _PART.findall(found[2]):
+    identifier, classes, attributes, tests = "", set(), [], []
+    for sign, name, attribute, operator, value, kind, argument in _TOKEN.findall(found[2]):
         if sign == "#":
             identifier = _plain(name)
         elif sign == ".":
             classes.add(_plain(name))
-        else:
+        elif attribute:
             value = value[1:-1] if value[:1] in {'"', "'"} else _plain(value)
             attributes.append((_plain(attribute).lower(), operator, value))
-    if ":root" in found[2]:
-        tag = "html"
-    return _Compound(tag, identifier, frozenset(classes), tuple(attributes))
+        elif kind == "root":
+            tag = "html"
+        elif pseudo:
+            tests.append(_pseudo_test(kind.lower(), argument))
+    return None if None in tests else _Compound(tag, identifier, frozenset(classes), tuple(attributes), tuple(tests))
+
+
+def _pseudo_test(kind: str, argument: str):
+    """The question of one pseudo-class as a function of (matcher, element); None for one that is not known."""
+    if kind in {"not", "is", "where"}:
+        choices, wanted = [_selector(part, pseudo=True) for part in _split(argument)], kind != "not"
+        if None in choices:
+            return None
+        return lambda matcher, node: any(matcher.fits_inner(node, steps) for steps in choices) == wanted
+    if kind == "empty" and not argument:
+        return lambda matcher, node: not (node.text or "").strip() and not any(
+            isinstance(child.tag, str) or (child.tail or "").strip() for child in node)
+    place, formula = _PLACE.fullmatch(kind), _NTH.fullmatch(argument or "1")
+    if not place or not formula or bool(argument) != place[1].startswith("nth"):
+        return None
+    even, odd, every, sign, rest, exact = formula.groups()
+    if even or odd:
+        every, start = 2, 1 if odd else 0
+    elif exact:
+        every, start = 0, int(exact)
+    else:
+        every, start = int(every + "1" if every in {"", "+", "-"} else every), int((sign or "") + (rest or "0"))
+    ends = {"only": (False, True), "last": (True,), "nth-last": (True,)}.get(place[1], (False,))
+
+    def test(matcher, node) -> bool:
+        for from_end in ends:
+            distance = matcher.place(node, place[2] == "of-type", from_end) - start
+            if distance if not every else distance % every or distance // every < 0:
+                return False
+        return True
+
+    return test
 
 
 def _plain(name: str) -> str:

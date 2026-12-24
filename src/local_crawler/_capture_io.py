@@ -130,3 +130,28 @@ async def run_capture_write(function, /, *args, deadline, **kwargs):
             worker.exception()
         raise cancelled
     return worker.result()
+
+
+async def run_write(function, /, *args, **kwargs):
+    """Run a write in a thread. A cancelled caller stops it before it starts, or waits for it to end.
+
+    So nothing is saved behind the back of a read that has already been given up.
+    """
+    begun = Future()
+
+    def run():
+        if begun.set_running_or_notify_cancel():
+            return function(*args, **kwargs)
+
+    worker, cancelled = asyncio.ensure_future(asyncio.to_thread(run)), None
+    while not worker.done():
+        try:
+            await asyncio.wait({worker})
+        except asyncio.CancelledError as exc:
+            if begun.cancel():
+                raise
+            cancelled = exc
+    if cancelled is not None:
+        worker.exception()      # retrieved: the cancellation is what the caller hears about
+        raise cancelled
+    return worker.result()

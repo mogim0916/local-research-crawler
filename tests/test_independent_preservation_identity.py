@@ -253,7 +253,7 @@ async def test_known_final_identity_controls_fresh_and_cached_linking(crawler, c
     result = await crawler.scrape_url(REQUEST)
     if final_kind in {"different", "ambiguous", "pmid_conflict"}:
         assert result["bibliographic_link"]["status"] in {"identity_conflict", "ambiguous_url"}
-        assert result["title"] == FINAL and result["authors"] == []
+        assert (result["title"], result["title_provenance"]) == ("final", "url_filename_fallback") and result["authors"] == []
         assert not result.get("identifiers") and "year" not in result
         assert any(item["field"] == "redirect_identity" for item in result["bibliographic_conflicts"])
     else:
@@ -271,7 +271,7 @@ async def test_later_final_identity_conflict_withdraws_only_injected_cache_field
     _, timestamp = stored_row(crawler, REQUEST)
     crawler._remember_bibliography([record(FINAL, doi="10.1000/work-b")])
     second = await crawler.scrape_url(REQUEST)
-    assert second["authors"] == [] and second["title"] == FINAL
+    assert second["authors"] == [] and (second["title"], second["title_provenance"]) == ("final", "url_filename_fallback")
     assert not second.get("identifiers") and "year" not in second
     assert second["bibliographic_source"]["identifiers"]["doi"] == "10.1000/work-a"
     assert second["bibliographic_link"]["status"] == "identity_conflict"

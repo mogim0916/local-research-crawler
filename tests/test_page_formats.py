@@ -170,10 +170,41 @@ def test_clean_html_of_a_choice():
 
 # ---- Selectors ----
 
-@pytest.mark.parametrize("text", ["", "a,,b", "div >", "p:first-child", "[", "a[b", "..x", "x{y}", "!main", "a" * 1100])
+@pytest.mark.parametrize("text", ["", "a,,b", "div >", "p:hover", "p::before", "p:has(a)", "p:not()", "p:not(a:hover)", "p:not(> a)",
+                                  "p:nth-child", "p:nth-child()", "p:nth-child(x)", "p:first-child(2)", "p:empty(a)", ":host",
+                                  "p:not(a:not(b:not(c)))", "[", "a[b", "..x", "x{y}", "!main", "a" * 1100])
 def test_an_unreadable_selector_is_refused(text):
     with pytest.raises(ValueError):
         parse_selector(text)
+
+
+SIBLINGS = """<html><head></head><body><h1 id=1>a</h1><p id=2 class='x lead'>b</p><p id=3>c <b id=4></b><i id=5>d</i><b id=6>e</b></p>
+<!-- a comment --><div id=7 class=x><p id=8></p><p id=9><!-- only this --></p><p id=10> </p></div><p id=11 data-k="a:not(.x)">f</p>
+<ul id=12><li id=13>1<li id=14 class=on>2<li id=15>3<li id=16>4<li id=17>5<li id=18>6<li id=19>7</ul><div id=20><b id=21>g</b></div></body></html>"""
+
+
+@pytest.mark.parametrize("selector", [
+    ":first-child", "p:first-child", "p:last-child", "b:only-child", "i:only-of-type", "p:first-of-type", "p:last-of-type",
+    "li:nth-child(3)", "li:nth-child(2n)", "li:nth-child( 2n + 1 )", "li:nth-child(even)", "li:nth-child(odd)", "li:nth-child(-n+3)",
+    "li:nth-child(n+5)", "li:nth-child(3n-1)", "li:nth-child(0)", "li:nth-child(-2)", "li:nth-last-child(2)", "li:nth-last-child(-n+2)",
+    "p:nth-of-type(2)", "p:nth-last-of-type(1)", "b:nth-of-type(2n)", "p:not(.x)", "p:not(.x, [data-k])", ":not(li):not(p)",
+    "li:not(.on):nth-child(2n)", "li:not(:nth-child(odd))", "li:not(:first-child):not(:last-child)", ":is(h1, .x)", ":where(ul, div) > :last-child",
+    "div p:not(body p:first-child)", "p:empty", "b:empty", "li.on + li:not(.on)", "li:nth-child(2) ~ li", '[data-k="a:not(.x)"]',
+    "ul:not(.a) > li:first-child, div :nth-child(2)", "body > *:not(p)",
+])
+def test_pseudo_classes_choose_what_another_library_chooses(selector):
+    from bs4 import BeautifulSoup
+
+    expected = [node.get("id") for node in BeautifulSoup(SIBLINGS, "lxml").select(selector) if node.get("id")]
+    found = read_attributes(ParsedPage(SIBLINGS.encode(), URL), [(selector, "id")])[0]["values"]
+    assert sorted(found, key=int) == sorted(expected, key=int) and (expected or "0" in selector or "-2" in selector)
+
+
+def test_places_among_many_siblings_are_counted_once():
+    raw = ("<ul>" + "<li id=x>a</li>" * 20_000 + "</ul>").encode()
+    started = time.process_time()
+    found = read_attributes(ParsedPage(raw, URL), [("li:nth-last-child(2n+1):not(:first-child)", "id")])
+    assert len(found[0]["values"]) == 10_000 and time.process_time() - started < 5
 
 
 def test_five_thousand_selectors_are_bounded():
