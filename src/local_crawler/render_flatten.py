@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlsplit
 from lxml import etree, html as lxml_html
 
 from .html_styles import hidden_elements
+from .html_tree import without_controls
 from .render_contract import FRAME_ATTRIBUTE, CapturedFrame, FlattenedHtml
 from .urls import without_credentials
 
@@ -29,7 +30,6 @@ MAX_FRAMES = 100
 MAX_FRAME_DEPTH = 16
 
 _SOURCE_ATTRIBUTE = "data-lrc-source"
-_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TAG_NAME = re.compile(r"[A-Za-z][^\s/<>\"'=\x00]*\Z")
 _ATTR_NAME = re.compile(r"[^\s/<>\"'=\x00]+\Z")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
@@ -144,7 +144,7 @@ def _lxml_parse(data: bytes, *, huge: bool):
 
 
 def _parse(text: str, removed: Counter):
-    text = _CONTROL.sub("", text)
+    text = without_controls(text)
     if not text.strip():
         return None
     data = text.encode("utf-8", "replace")

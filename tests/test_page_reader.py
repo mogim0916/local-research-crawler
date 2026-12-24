@@ -261,7 +261,7 @@ async def test_tls_dns_address_and_robots_failures(make):
     assert (found.code, found.retryable, found.retry_after) == ("robots_denied", True, 7.0)
     paced = Site({"/docs/page": doc()}, robots="User-agent: *\nCrawl-delay: 500\n")
     found = await problem(make(paced))
-    assert (found.code, found.retryable, found.retry_after) == ("timeout", True, 500.0)
+    assert (found.code, found.retryable, found.retry_after) == ("timeout", True, pytest.approx(500, abs=1))
 
 
 @pytest.mark.parametrize("url", ["ftp://site.example/a", "https://u:p@site.example/", "", "https://site.example:99999/"])

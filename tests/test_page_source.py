@@ -128,3 +128,16 @@ def test_parser_threads_share_one_parse(counts):
         thread.join()
     assert len(roots) == 8 and all(root is roots[0] for root in roots)
     assert counts == {"decode": 1, "parse": 1}
+
+
+def test_characters_that_xml_cannot_hold_never_reach_the_tree():
+    # Newer versions of libxml2 keep them, and lxml then refuses to move the text beside them.
+    shown = "&#9;&#10;&#13;&#31;0 &#310; &#x1f600; &#553; &#65533; &#xfffd; &#xd7ff; &#57344; &#x1;f &#12."
+    body = ("<p title='a&#1;b\x02c'>가\x01나&#1;다&#x1F;라&#0031;마&#55357;&#56832;바&#xD83D;사&#65535;아&#xFFFE;자\ufffe차\x0c카</p>"
+            f"<p>{shown}</p>" + "<p>본문 문장이 충분히 길게 이어집니다.</p>" * 20)
+    page = ParsedPage(f"<html><body>{body}</body></html>".encode(), URL)
+    first, second = page.root.findall(".//p")[:2]
+    assert first.text.replace(" ", "") == "가나다라마바사아자차카" and first.get("title") == "abc"
+    assert second.text.split() == ["0", "\u0136", "\U0001f600", "\u0229", "\ufffd", "\ufffd", "\ud7ff", "\ue000", "f", "."]
+    first.text = first.text + "!"        # raises for a character that XML cannot hold
+    assert "가나다라마" in extract_html_page(page.raw, URL)["markdown"]
