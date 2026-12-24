@@ -6,10 +6,11 @@ from http import HTTPStatus
 import httpx
 import pytest
 
-from local_crawler import devdocs, universal_research as research
+from local_crawler import universal_research as research
 from local_crawler.config import Settings
 from local_crawler.errors import CrawlerError, error_code
 from local_crawler.network import CrawlerNetworkError, FetchResult, PartialResponseError, SafeFetcher
+from local_crawler.read_budget import ReadBudget
 from local_crawler.service import CrawlerService
 
 
@@ -173,10 +174,10 @@ async def test_injected_partial_body_never_reaches_the_reader(outer, status, hea
         assert not budget.responses
         assert (budget.received, budget.charged) == (5, 6)
     else:
-        docs = devdocs._Budget(Fetcher())
+        docs = ReadBudget(Fetcher(), max_calls=1)
         with pytest.raises(PartialResponseError):
-            await docs.fetch(URL, ROOT, discovery=True)
-        assert (docs.downloaded_bytes, docs.bytes) == (5, 6)
+            await docs.fetch(URL, scope_prefix=ROOT)
+        assert (docs.received, docs.charged) == (5, 6)
 
 
 @pytest.mark.parametrize(("mode", "expected"), [

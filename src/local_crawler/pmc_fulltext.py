@@ -29,6 +29,7 @@ import hashlib
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from defusedxml import ElementTree
 from lxml import etree
 
 from .errors import CrawlerError
@@ -228,8 +229,6 @@ def pmc_dataset_list_url(pmcid: str) -> str:
 
 def pmc_dataset_versions(listing: bytes, pmcid: str, *, limit: int = 3) -> list[int]:
     """Version numbers (ascending) of ``pmcid`` named in a ListObjectsV2 XML response."""
-    from defusedxml import ElementTree
-
     expected = normalize_pmcid(pmcid)
     try:
         root = ElementTree.fromstring(listing)

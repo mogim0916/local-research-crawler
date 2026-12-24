@@ -1,7 +1,7 @@
 from lxml import html
 from markdown_it import MarkdownIt
 
-from local_crawler.devdocs import index_sections
+from local_crawler.doc_sections import index_sections
 from local_crawler.extraction import extract_html_page
 
 

@@ -4,7 +4,7 @@ import unicodedata
 
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import doc_scopes, doc_sections
 
 _REQUEST = {"institution": {"한별대"}, "academic_year": {"2027"}}
 _NOTE = "절차를 설명합니다. "
@@ -13,19 +13,19 @@ _NOTE = "절차를 설명합니다. "
 @pytest.fixture
 def scanned(monkeypatch):
     calls = []
-    original = devdocs._prose_scope
+    original = doc_scopes._prose_scope
 
     def record(prefix, requested, position):
         calls.append((prefix, position))
         return original(prefix, requested, position)
 
-    monkeypatch.setattr(devdocs, "_prose_scope", record)
+    monkeypatch.setattr(doc_scopes, "_prose_scope", record)
     return calls
 
 
 def _parts(text, requested):
-    [section], _ = devdocs.index_sections(text)
-    return list(devdocs._local_partitions(text, section, {}, requested, []))
+    [section], _ = doc_sections.index_sections(text)
+    return list(doc_scopes._local_partitions(text, section, {}, requested, []))
 
 
 def test_only_last_empty_prefix_matches_without_normalizing_or_sharing(scanned):
@@ -67,9 +67,9 @@ def test_empty_string_is_checked_once_per_section_even_with_identical_headings(s
     heading = "# 안내\n\n"
     block = heading + "한별대학교 2027학년도 지원자입니다.\n\n두별대학교 2028학년도 지원자입니다.\n\n"
     text = block * 2
-    rows, _ = devdocs.index_sections(text)
+    rows, _ = doc_sections.index_sections(text)
     for row in rows:
-        parts = list(devdocs._local_partitions(text, row, {}, _REQUEST, []))
+        parts = list(doc_scopes._local_partitions(text, row, {}, _REQUEST, []))
         assert [scope.get("institution", {}).keys() for _, _, scope in parts] == [
             set(), {"한별대"}, {"두별대"},
         ]

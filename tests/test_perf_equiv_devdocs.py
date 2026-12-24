@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_crawler import devdocs
+from local_crawler import devdocs, doc_passages, doc_sections, doc_selection
 
 
 def page(markdown):
@@ -19,9 +19,9 @@ def test_section_local_structure_after_unclosed_comment(newline):
         "```", "````", "<table>", "<table>", "inside table", "</table>",
         "</table>", "| a | b |", "| --- | --- |", "# next", "일반 문장", "",
     ])
-    rows, count = devdocs.index_sections(text)
+    rows, count = doc_sections.index_sections(text)
     assert count == 0
-    assert devdocs._protected_blocks(text)[1:] == (0, 0)
+    assert doc_sections._protected_blocks(text)[1:] == (0, 0)
     assert [(row.code_count, row.table_count) for row in rows] == [(0, 0), (1, 3), (0, 0)]
     assert [row.heading_path for row in rows] == [(), ("표와 코드" + (newline if newline == "\u2028" else ""),),
                                                 ("next" + (newline if newline == "\u2028" else ""),)]
@@ -34,17 +34,18 @@ def test_recursive_exclusions_keep_original_ranges_and_skip_protected_block(monk
     wanted = "The needle is here.\n\n"
     links = "".join(f"- [menu {i}](/{i})\n" for i in range(5))
     text = prefix + protected + wanted + links + "\nAfter.\n"
-    rows, count = devdocs.index_sections(text)
+    rows, count = doc_sections.index_sections(text)
     assert count == 2
-    original = devdocs._excluded_ranges
+    original = doc_sections._excluded_ranges
     calls = []
 
     def find(value):
         calls.append(value)
         return original(value)
 
-    monkeypatch.setattr(devdocs, "_excluded_ranges", find)
-    span = devdocs._excerpt(text, rows[0], {"needle"}, 100)
+    for module in (doc_sections, doc_passages, doc_selection):
+        monkeypatch.setattr(module, "_excluded_ranges", find)
+    span = doc_passages._excerpt(text, rows[0], {"needle"}, 100)
     assert calls == [text]
     assert span[0] >= len(prefix + protected.rstrip("\n"))
     assert wanted.strip() in text[slice(*span)]
@@ -54,7 +55,7 @@ def test_recursive_exclusions_keep_original_ranges_and_skip_protected_block(monk
 def test_exact_body_ranges_reused_cold_and_warm_but_recomputed_for_edit(monkeypatch):
     body = "# First\n\nneedle passage one.\n\n" + "A" * 2100 + "\n\n# Second\n\nneedle passage two.\n"
     edited = "# First\n\nneedle passage one.\n\n" + "가" * 2100 + "\n\n# Second\n\nneedle passage two.\n"
-    original = devdocs._excluded_ranges
+    original = doc_sections._excluded_ranges
     calls = []
 
     def find(value):
@@ -62,7 +63,8 @@ def test_exact_body_ranges_reused_cold_and_warm_but_recomputed_for_edit(monkeypa
         return original(value)
 
     reader = devdocs.DevDocs(None, registry=[])
-    monkeypatch.setattr(devdocs, "_excluded_ranges", find)
+    for module in (doc_sections, doc_passages, doc_selection):
+        monkeypatch.setattr(module, "_excluded_ranges", find)
     cold = reader.select_sections([page(body)], "needle", enforce_alignment=False)
     warm = reader.select_sections([page(body)], "needle", enforce_alignment=False)
     changed = reader.select_sections([page(edited)], "needle", enforce_alignment=False)
@@ -80,12 +82,13 @@ def test_warm_index_cannot_start_excerpt_exclusions_at_deadline(monkeypatch):
     row = page("# Guide\n\nneedle passage.\n")
     assert reader.select_sections([row], "needle", enforce_alignment=False)["sections"]
     timestamps = iter([0, 0, 0, 0, 1])
-    monkeypatch.setattr(devdocs, "time", SimpleNamespace(monotonic=lambda: next(timestamps)))
+    monkeypatch.setattr(doc_selection, "time", SimpleNamespace(monotonic=lambda: next(timestamps)))
 
     def unexpected(_):
         pytest.fail("an expired excerpt started scanning exclusions")
 
-    monkeypatch.setattr(devdocs, "_excluded_ranges", unexpected)
+    for module in (doc_sections, doc_passages, doc_selection):
+        monkeypatch.setattr(module, "_excluded_ranges", unexpected)
     stopped = reader.select_sections([row], "needle", enforce_alignment=False, deadline=1)
     assert not stopped["sections"]
     assert stopped["warnings"] == ["total_timeout"]

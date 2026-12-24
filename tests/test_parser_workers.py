@@ -46,7 +46,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
     started, release = asyncio.Event(), threading.Event()
     calls = []
     loop = asyncio.get_running_loop()
-    parse = devdocs.parse_document_bytes
+    parse = acquire.parse_document_bytes
 
     def tracked(*args, **kwargs):
         calls.append(args[1])
@@ -56,9 +56,8 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
         assert release.wait(10)
         raise ValueError("late parser failure")
 
-    monkeypatch.setattr(devdocs, "parse_document_bytes", tracked)
-    monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
     monkeypatch.setattr(acquire, "parse_document_bytes", tracked)
+    monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
     if entry == "inbox":
         read = crawler.parse_document(local.name)
     elif entry == "scrape_url":

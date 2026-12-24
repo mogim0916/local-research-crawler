@@ -8,7 +8,8 @@ from docx import Document
 
 from local_crawler.admissions import admissions_context
 from local_crawler.config import Settings
-from local_crawler.devdocs import DevDocs, discover_docs, rank_candidates
+from local_crawler.devdocs import DevDocs, discover_docs
+from local_crawler.doc_terms import rank_candidates
 from local_crawler.document_types import document_suffix
 from local_crawler.network import CrawlerNetworkError, FetchResult
 from local_crawler.service import CrawlerService

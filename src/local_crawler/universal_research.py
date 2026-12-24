@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections import Counter
-from contextlib import nullcontext
 from datetime import datetime
 import hashlib
 import json
@@ -33,27 +32,38 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_json
 
+from ._korean_claim import event_quote_claim
+from ._korean_institution import conflicting_publisher
+from ._korean_passages import (
+    _CLOSED, _FOLLOWUP, _MARKUP, _REVISION, _UNAVAILABLE, _prose_rows, _sentences, korean_passage,
+)
+from ._korean_work_credit import _UNKNOWN_CREDIT
+from ._korean_year_table import _VALUE, _decimal
+from ._section_notes import _MEASUREMENT_NOTE, _PUBLICATION_DATE, adjacent_measurement_text, adjacent_note
+from .scrape_fields import _blocks
+from .visual_source import image_inventory
 from ._capture_io import run_capture_write
-from ._korean_table_grounding import _ANNUAL, _QUANTITY_PERIOD, _quantity_periods
+from ._korean_table_grounding import (
+    _ANNUAL, _EMPHASIS, _GENERIC, _QUANTITY_PERIOD, _claim, _quantity_periods, _readings, _record_tables, _unit,
+)
 from ._parser_workers import run_parser
 from ._research_document_links import MAX_HTML_BYTES, document_links, has_document_link
 from .archive import NewerCapturePreserved
 from .errors import CrawlerError, error_code
 from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD
-from .devdocs import (
-    DevDocs, _Budget as DocsBudget, _metadata_projection, _parser_error_details, _retrieval_range, _sha,
-    ADMISSION_QUERY_ALIASES,
-)
+from .devdocs import DevDocs, _metadata_projection, _parser_error_details, _retrieval_range
 from .decision_rerank import HARD_REJECT_REASONS, _needs_claim_stance
+from .doc_sections import _sha
+from .doc_selection import ADMISSION_QUERY_ALIASES
 from .document_types import document_suffix
 from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
-from .query_intent import (build_query_plan, rank_web_candidates,
-                           evaluate_document_alignment, intent_diagnostics,
-                           select_candidates_for_read, build_unverified_excerpt, can_excerpt_unverified,
-                           _comparison_query, _SUPPORT_REQUEST_RE, _STRONG_REFUTATION_RE, _YEAR_NUMBER,
-                           _EXPLICIT_CORRECTION_RE, _REFUTATION_SOURCE_RE,
-                           _NEGATED_REFUTATION_RE, _refutation_or_check_query, _strip_marked_titles,
-                           has_active_candidate_exclusion, requested_section_scope)
+from .query_intent import (
+    _EXPLICIT_CORRECTION_RE, _NEGATED_REFUTATION_RE, _REFUTATION_SOURCE_RE, _STRONG_REFUTATION_RE,
+    _SUPPORT_REQUEST_RE, _YEAR_NUMBER, _comparison_query, _mask_prose_markup_linear, _mask_ranges, _parsed_tables,
+    _refutation_or_check_query, _strip_marked_titles, build_query_plan, build_unverified_excerpt,
+    can_excerpt_unverified, evaluate_document_alignment, has_active_candidate_exclusion, intent_diagnostics,
+    rank_web_candidates, requested_section_scope, select_candidates_for_read,
+)
 from .query_formulation import formulate_provider_queries
 from ._research_handoff import add_read_hints, project_handoff, update_action
 from .discovery import KNOWN_SOURCE_ACTION
@@ -62,14 +72,12 @@ from .heritage_api import MetCollection
 from .extraction import extract_html_page
 from .html_dom import ExtractionError
 from .html_visibility import HTML_VISIBILITY_REVISION, _check_interstitial, _prune_static_html
-from .html_encoding import HTML_ENCODING_HOLD, decode_html, mark_encoding_limits
-from .html_tree import parse_decoded_html
-from .network import (
-    CrawlerNetworkError, FetchResult, download_receipt, guard_redirects, network_status_code, normalize_url,
-    require_complete_result, url_in_scope,
-)
+from .html_encoding import HTML_ENCODING_HOLD, mark_encoding_limits
+from .network import network_status_code, normalize_url, url_in_scope
+from .page_source import ParsedPage
 from .primary_archive import ARCHIVE_API, InternetArchive
 from .primary_sources import LOC_API, LibraryOfCongress
+from .read_budget import ReadBudget, _ReadStopped, metadata_only_profile
 from .response_projection import text_quote_hold
 from .review_registry import annotate_reviewed_page
 from .structured_meta import extract_structured_metadata
@@ -111,28 +119,21 @@ def _host_allowed(url, domains):
     return not domains or any(host_matches(host, item) for item in domains)
 
 
-def _policy(url, registry):
-    for entry in registry:
-        if entry.get("access_policy") == "metadata_only" and any(
-                url_in_scope(url, scope) for scope in entry.get("scopes", [])):
-            return entry
-    return None
-
-
-def _extract_research_html(raw, url, *, content_type=""):
+def _extract_research_html(raw, url, *, content_type="", page: ParsedPage | None = None):
     """Expose literal metadata if the normal reader found no usable body.
 
     The ordinary scrape_url contract is unchanged. Interstitial rejection runs
     again before this research-only fallback, and metadata never becomes a body.
     """
+    source = page or ParsedPage(raw, url, content_type)
     try:
-        page = extract_html_page(raw, url, content_type=content_type)
+        page = extract_html_page(raw, url, page=source)
         if page.get("markdown", "").strip():
             return page
     except ExtractionError:
         pass
-    decoded, encoding, warnings = decode_html(raw, url, content_type)
-    tree = parse_decoded_html(decoded)
+    encoding, warnings = copy.deepcopy(source.encoding), source.warnings
+    tree = source.copy()
     if tree is None:
         raise CrawlerError("No readable HTML body or metadata.", code="empty")
     _check_interstitial(tree, url)
@@ -159,17 +160,6 @@ def _extract_research_html(raw, url, *, content_type=""):
     return mark_encoding_limits(page)
 
 
-class _ReadStopped(CrawlerNetworkError):
-    """A known refusal, including a redirect stopped before the next hop."""
-
-    code = "source_host_stopped"
-
-    def __init__(self, url, reason):
-        stopped = reason["status"] == "source_host_stopped"
-        super().__init__(reason["status"], url=url, code="source_host_stopped" if stopped else "network_error")
-        self.reason = reason
-
-
 def _response_identity(page):
     # A legacy adapter can fill in the requested URL. A canonical link or
     # matching body hash also cannot establish where a response came from.
@@ -184,15 +174,16 @@ def _response_identity(page):
     return None
 
 
-class ResearchBudget:
-    """Meter target/discovery/API payloads; DDGS traffic is reported separately."""
-    def __init__(self, fetcher, registry, individual_limit, *, read_recovery=False):
-        self.fetcher, self.registry, self.individual_limit = fetcher, registry, individual_limit
-        self.read_recovery = read_recovery
-        self.calls = self.received = self.charged = 0
+class ResearchBudget(ReadBudget):
+    """What research may read: no host that refused before, no metadata-only profile and, with read recovery, no page
+    twice. Search traffic (DDGS) is reported separately."""
+
+    def __init__(self, fetcher, registry, individual_limit, *, read_recovery=False, deadline=None):
+        super().__init__(fetcher, max_calls=MAX_REQUESTS, max_bytes=DOWNLOAD_BYTES, max_response_bytes=individual_limit,
+                         deadline=deadline)
+        self.registry, self.read_recovery = registry, read_recovery
         self.last_response = None
-        self.seen_responses = {}
-        self.responses, self.stopped, self.failures, self.limits = {}, {}, [], []
+        self.seen_responses, self.responses = {}, {}
         # A site map can contain thousands of unread links. Skip repeated path
         # comparisons only for origins with no metadata-only scopes.
         self.policy_origins = {_origin(normalize_url(scope)) for entry in registry
@@ -200,7 +191,7 @@ class ResearchBudget:
                                for scope in entry.get("scopes", [])}
 
     def host_key(self, url):
-        host = urlsplit(url).hostname
+        host = super().host_key(url)
         # Treat known www variants as one host stop during extra read scheduling.
         return bare_host(host.rstrip(".")) if self.read_recovery and host else host
 
@@ -209,102 +200,34 @@ class ResearchBudget:
             return {"status": "source_host_stopped"}
         if url in self.seen_responses:
             return {"status": "duplicate_response_url", "duplicate_of": self.seen_responses[url]}
-        if _origin(url) in self.policy_origins and (policy := _policy(url, self.registry)):
+        if _origin(url) in self.policy_origins and (policy := metadata_only_profile(url, self.registry)):
             return {"status": "metadata_only", "profile": policy["id"]}
         return None
 
     def _check_destination(self, url):
-        if stop := self.read_stop(url):
+        if self.read_recovery and (stop := self.read_stop(url)):
             raise _ReadStopped(url, stop)
-
-    def _charge(self, value, fallback=0, reserve=0):
-        received, charged = download_receipt(value, fallback, reserve)
-        self.received += received
-        self.charged += charged
-        if self.charged >= DOWNLOAD_BYTES and "download_byte_limit" not in self.limits:
-            self.limits.append("download_byte_limit")
-        return received, charged
-
-    def cached_sitemaps(self, url):
-        method = getattr(self.fetcher, "cached_sitemaps", None)
-        return method(url) if callable(method) else []
 
     async def fetch(self, url, *, scope_prefix=None, respect_robots=True, max_bytes=None):
         clean = _url(url)
-        host = self.host_key(clean)
-        if self.read_recovery:
-            # Also applies when DocsBudget starts a new logical fetch in a
-            # second registered scope, or selects a Markdown alternate.
-            self._check_destination(clean)
-        elif _policy(clean, self.registry):
-            raise CrawlerError("metadata_only_policy: body reading is disabled for this profile.", code="unsupported")
-        if host in self.stopped:
-            raise CrawlerError("source_host_stopped: a prior access denial is not retried.", code="source_host_stopped")
+        if not self.read_recovery:
+            if metadata_only_profile(clean, self.registry):
+                raise CrawlerError("metadata_only_policy: body reading is disabled for this profile.", code="unsupported")
+            if self.host_key(clean) in self.stopped:
+                raise CrawlerError("source_host_stopped: a prior access denial is not retried.",
+                                   code="source_host_stopped")
         # Preserve only the existing fixed official metadata-API exceptions.
         # Reading a returned item/file always uses normal robots protection.
-        if not respect_robots and not any(
-                (urlsplit(clean).scheme, urlsplit(clean).netloc, urlsplit(clean).path)
-                == (urlsplit(api).scheme, urlsplit(api).netloc, urlsplit(api).path)
-                for api in (LOC_API, ARCHIVE_API)):
+        if not respect_robots and urlsplit(clean)[:3] not in (urlsplit(LOC_API)[:3], urlsplit(ARCHIVE_API)[:3]):
             raise ValueError("Only fixed primary-source metadata APIs may use that access policy.")
-        if self.calls >= MAX_REQUESTS:
-            self.limits.append("logical_request_limit")
-            raise CrawlerError("logical_request_limit", code="budget_exhausted")
-        remaining = DOWNLOAD_BYTES - self.charged
-        if remaining <= 0:
-            raise CrawlerError("download_byte_limit", code="download_byte_limit")
-        cap = min(self.individual_limit, remaining, max_bytes if max_bytes is not None else self.individual_limit)
-        self.calls += 1
-        try:
-            with guard_redirects(self._check_destination) if self.read_recovery else nullcontext():
-                result = await self.fetcher.fetch(clean, scope_prefix=scope_prefix,
-                                                  respect_robots=respect_robots, max_bytes=cap)
-            require_complete_result(result, cap)
-        except _ReadStopped as exc:
-            self._charge(exc)
-            raise
-        except Exception as exc:
-            code = error_code(exc)
-            status = network_status_code(exc)
-            received, charged = self._charge(exc, reserve=cap if code == "too_large" else 0)
-            # Only translate size rejection when the shared allowance was the
-            # binding cap. Propagate the actual receipt to any outer DocsBudget.
-            total_limit = code == "too_large" and cap == remaining and charged >= remaining
-            if total_limit:
-                code = "download_byte_limit"
-            if status in {403, 429} or code.startswith("robots") or code == "challenge":
-                self.stopped[host] = code
-                final_host = self.host_key(getattr(exc, "url", None) or clean)
-                self.stopped[final_host] = code
-            self.failures.append({"url": clean, "status": "http_" + str(status) if status else code,
-                                  "stage": "fetch",
-                                  **({"error_code": code} if status and code != "http_error" else {})})
-            if total_limit:
-                error = CrawlerNetworkError(code, url=getattr(exc, "url", None) or clean,
-                                            status_code=status, code=code)
-                error.downloaded_bytes, error.download_charge_bytes = received, charged
-                raise error from None
-            raise
-        raw = result.content
-        self._charge(result, len(raw))
-        if self.charged > DOWNLOAD_BYTES:
-            raise CrawlerError("download_byte_limit", code="download_byte_limit")
-        normalized = FetchResult(result.url, raw, result.content_type, result.status_code,
-                                 getattr(result, "headers", None) or {},
-                                 getattr(result, "downloaded_bytes", None),
-                                 getattr(result, "download_charge_bytes", None))
-        if self.read_recovery:
-            # A foreign fetcher may ignore the pre-hop guard. Refuse before
-            # parsing or replacing the first capture's original bytes. Count
-            # the already downloaded document against the page limit.
-            final = normalize_url(normalized.url)
-            if scope_prefix and not url_in_scope(final, scope_prefix):
-                raise CrawlerError("redirect_out_of_scope", code="redirect_out_of_scope")
-            if stop := self.read_stop(final):
-                raise _ReadStopped(final, {**stop, "capture_counted": True})
-        self.last_response = self.calls, normalized.url
-        self.responses[normalized.url] = normalized
-        return normalized
+        result = await super().fetch(clean, scope_prefix=scope_prefix, respect_robots=respect_robots, max_bytes=max_bytes)
+        # A foreign fetcher may ignore the pre-hop guard. Refuse before parsing or replacing the
+        # first capture's original bytes. The document was downloaded and counts against the page limit.
+        if self.read_recovery and (stop := self.read_stop(final := normalize_url(result.url))):
+            raise _ReadStopped(final, {**stop, "capture_counted": True})
+        self.last_response = self.calls, result.url
+        self.responses[result.url] = result
+        return result
 
 
 def _similar_lead(row, first):
@@ -671,9 +594,6 @@ _QUANTITY_END = re.compile(
 
 
 def _quantity_value(claim, value):
-    from ._korean_table_grounding import _unit
-    from ._korean_year_table import _VALUE, _decimal
-
     if len(value) > 64:
         return "scope"
     value = re.sub(r"^총 *(?=\d)", "", _QUANTITY_END.sub("", value).strip())
@@ -704,8 +624,6 @@ def _quantity_dates(text):
 
 def _quantity_sentences(body):
     """Keep the parent period through child headings, but not across siblings."""
-    from ._korean_passages import _sentences
-
     path = {}
     heading = ""
     for row in _sentences(body):
@@ -719,12 +637,6 @@ def _quantity_sentences(body):
 
 def _single_quantity_statement(claim, body, *, query, title, matched_spans=None):
     """Compare a measurement within its own subject and period, without quoting it."""
-    from ._korean_institution import conflicting_publisher
-    from ._korean_passages import _FOLLOWUP, _MARKUP, _REVISION, _prose_rows
-    from ._korean_table_grounding import _EMPHASIS, _GENERIC
-    from ._section_notes import _MEASUREMENT_NOTE, _PUBLICATION_DATE, adjacent_measurement_text, adjacent_note
-    from .query_intent import _mask_prose_markup_linear
-
     if (claim.bound or claim.start or claim.margin or claim.action or claim.status or not claim.unit
             or len(claim.number) > 18 or not claim.subject.endswith(("은", "는", "이", "가"))):
         return None
@@ -810,8 +722,6 @@ def _single_quantity_statement(claim, body, *, query, title, matched_spans=None)
 
 def _unread_quantity_table(claim, prose, html, tables, omitted):
     """An unsupported grid can warrant a hold, never supply a value or a quotation."""
-    from .scrape_fields import _blocks
-
     covered = {(start, end) for start, end, _, _ in tables}
     metric = _COHORT.sub("", claim.subject[:-1]).replace(" ", "")
     required = (metric, claim.year or "", *_COHORT.findall(claim.subject))
@@ -837,9 +747,6 @@ def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
     body = page.get("markdown") or ""
     if not body or len(body) > 64_000 or not re.search(r"\d", query):
         return None
-    from ._korean_table_grounding import _claim, _readings, _record_tables
-    from .query_intent import _mask_ranges, _parsed_tables
-
     request = " ".join(query.split())
     # Keep the full date for prose. A year-only table cannot settle a
     # more specific request for a particular month or day.
@@ -899,9 +806,6 @@ def _quantity_preview_limit(query, page, *, check_match, matched_spans=None):
 def _matching_deadline(query, page, plan, alignment):
     if "마감" not in query:
         return False
-    from ._korean_claim import event_quote_claim
-    from ._korean_passages import korean_passage
-
     if not event_quote_claim(" ".join(query.split())):
         return False
     passage = korean_passage(plan, page.get("markdown") or "", alignment, maximum=0)
@@ -910,9 +814,6 @@ def _matching_deadline(query, page, plan, alignment):
 
 def _negative_answer(page, plan, alignment):
     """A locally attributed closure or unknown credit can answer an open lookup."""
-    from ._korean_passages import _CLOSED, _UNAVAILABLE, korean_passage
-    from ._korean_work_credit import _UNKNOWN_CREDIT
-
     body = page.get("markdown") or ""
     # Ask for explicit attribution even when the entire source would fit.
     passage = korean_passage(plan, body, alignment, maximum=0)
@@ -1194,7 +1095,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
 
     registry = service.devdocs.registry
     budget = ResearchBudget(service.fetcher, registry, service.settings.max_download_bytes,
-                            read_recovery=read_recovery)
+                            read_recovery=read_recovery, deadline=read_deadline)
     providers, candidates, records, failed, warnings = [], [], [], [], []
     provider_attempts, provider_chain, provider_queries = [], [], []
     fallback_used = False
@@ -1222,8 +1123,6 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     # Capture first, then decide whether a discovered body belongs in the archive.
     # In particular a rejected PDF must not leave an original before validation.
     def project_images(page, saved):
-        from .visual_source import image_inventory
-
         if saved:
             try:
                 current = service.archive.get_stored(page["url"], 10**12)
@@ -1295,7 +1194,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
     async def read_candidate(row):
         url = row["url"]
         row["read_attempted"] = True
-        policy = _policy(url, registry)
+        policy = metadata_only_profile(url, registry)
         if policy:
             failed.append({"url": url, "status": "metadata_only", "stage": "policy", "profile": policy["id"]})
             return "metadata_only"
@@ -1305,8 +1204,8 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         # response. Its stop applies to subsequent requests, not that response.
         stopped_before = set(budget.stopped)
         try:
-            page, state, response = await reader._page(url, allowed, entry, ttl_hours,
-                DocsBudget(budget, max_pages=min(6, max(1, MAX_REQUESTS - budget.calls))))
+            page, state, got = await reader._page(url, allowed, entry, ttl_hours, ReadBudget(
+                budget, max_calls=min(6, max(1, budget.max_calls - budget.calls)), call_limit="page_request_limit"))
         except _ReadStopped as exc:
             return record_stop(row, exc.reason, exc.url)
         except Exception as exc:
@@ -1359,7 +1258,10 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
         if text_hold == REVIEWED_EXTRACTION_HOLD:
             row.update(snippet="", snippet_omission_reason=text_hold)
         records.append({"page": page, "requested_url": url, "cached": state == "cached",
-                        "response": response, "text_hold": text_hold})
+                        "response": got and got.response, "text_hold": text_hold,
+                        # The parsed page is large. Keep it only for the optional document links.
+                        "parsed": got.page if got and got.is_html and len(got.response.content) <= MAX_HTML_BYTES
+                                  and has_document_link(page) else None})
         return "cached" if state == "cached" else "captured"
 
     try:
@@ -1497,15 +1399,13 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                         read_stop = "page_selection_limit"
                     elif attempts >= read_attempt_limit:
                         read_stop = "read_attempt_limit"
-                    elif budget.calls >= MAX_REQUESTS:
-                        read_stop = "logical_request_limit"
-                    elif budget.charged >= DOWNLOAD_BYTES:
-                        read_stop = "download_byte_limit"
+                    else:
+                        read_stop = budget.stop_reason() or read_stop
+                    if read_stop == "total_timeout":
+                        raise TimeoutError
                     if read_stop != "candidate_pool_exhausted":
                         budget.limits.append(read_stop)
                         break
-                    if time.monotonic() >= read_deadline:
-                        raise TimeoutError
                     url = row["url"]
                     receipt = read_receipts[url] = {"url": url, "read_attempted": False}
                     if stop := budget.read_stop(url):
@@ -1738,7 +1638,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 and not page.get("quality", {}).get("cache_source_revalidation")
                 and projected["final_url"] == meta.get("response_url") and has_document_link(page)):
             identity = projected["url"], projected["content_sha256"], projected["raw_sha256"]
-            link_sources[identity] = page, record["response"]
+            link_sources[identity] = page, record["response"], record["parsed"]
         pages.append(projected)
         if merged_timed_out:
             break
@@ -2103,7 +2003,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 for key in view:
                     row.pop(key, None)
             continue
-        source, fetched = link_sources.get(identity, (None, None))
+        source, fetched, parsed = link_sources.get(identity, (None, None, None))
         if not source:
             continue
         try:
@@ -2116,7 +2016,7 @@ async def research_web(service, query, *, urls=None, root_url=None, site=None, c
                 if not fetched or fetched.url != row["final_url"]:
                     continue
                 raw, mime = fetched.content, fetched.content_type
-            links = await cpu(document_links, source, raw, mime, parser_slot=service._text_sem)
+            links = await cpu(document_links, source, raw, mime, parsed=parsed, parser_slot=service._text_sem)
         except (ValueError, TypeError, OSError, TimeoutError):
             continue
         for link in links:
