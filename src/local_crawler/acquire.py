@@ -57,12 +57,13 @@ class Acquired:
 
 async def acquire(url: str, get: Callable[[str, int], Awaitable[FetchResult]], *, max_bytes: int, slot,
                   check: Callable[[str], None] | None = None, received: Callable[[], object] = lambda: None,
-                  seen: Iterable[str] = ()) -> Acquired:
+                  seen: Iterable[str] = (), follow: bool = True) -> Acquired:
     """The response for `url` after at most three immediate refreshes, all under one allowance of bytes.
 
     `get(address, limit)` makes one request; every refresh is a fresh one, with robots.txt, address and redirect checks.
     `check(address)` refuses what this caller may not read. It sees every refresh target and every final address.
-    An address in `seen` counts as visited: coming back to it is a loop.
+    An address in `seen` counts as visited: coming back to it is a loop. The answer of an official API is final:
+    with follow=False its text is never searched for a refresh.
     """
     visited, navigation, used, target = {url, *seen}, [], 0, url
     while True:
@@ -84,7 +85,7 @@ async def acquire(url: str, get: Callable[[str, int], Awaitable[FetchResult]], *
         got = Acquired(response, receipt, navigation,
                        document_suffix(response.url, response.content_type, content, response.headers), mime,
                        max_bytes - used, ParsedPage(content, response.url, response.content_type))
-        if not got.is_html:
+        if not (follow and got.is_html):
             return got
         onward = await run_parser(slot, immediate_refresh, content, response.url,
                                   content_type=response.content_type, page=got.page)

@@ -288,22 +288,6 @@ class _Call:
     pacing_left: float = 0.0
 
 
-class _BindsCaller:
-    """A method that takes the current task's adapter policy when it is looked up, not only when it is called.
-
-    The browser renderer takes `check_robots` when it builds its navigation gate and calls it from the browser's
-    own tasks, which do not have the context of the page read.
-    """
-
-    def __init__(self, function):
-        self.function = function
-
-    def __get__(self, instance, owner=None):
-        if instance is None:
-            return self.function
-        return partial(self.function, instance, bound=caller_policy())
-
-
 @dataclass(frozen=True)
 class _RobotsPolicy:
     parser: Protego
@@ -991,10 +975,7 @@ class SafeFetcher:
             raise CrawlerNetworkError("Fetcher is closed.", code="network_error")
         await self._public_ip(url)
 
-    @_BindsCaller
-    async def check_robots(
-        self, url: str, *, policy: RequestPolicy | None = None, bound: RequestPolicy | None = None,
-    ) -> None:
+    async def check_robots(self, url: str, *, policy: RequestPolicy | None = None) -> None:
         """Raise CrawlerNetworkError unless the host is public and robots.txt allows the URL.
 
         Same policy, cache and pacing allowance as the first hop of `fetch`, but no page
@@ -1002,9 +983,7 @@ class SafeFetcher:
         """
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.", code="network_error")
-        if bound is None or bound == RequestPolicy():
-            bound = caller_policy()
-        policy = bound.combine(policy)
+        policy = caller_policy().combine(policy)
         if policy.check_page is not None:
             policy.check_page(url)
         clean = normalize_url(url)

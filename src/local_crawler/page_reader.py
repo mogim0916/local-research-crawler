@@ -17,7 +17,6 @@ import socket
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -33,9 +32,10 @@ from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
 from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
 from .html_facts import collect_links, meta_entries
-from .network import ROBOT_AGENT, CrawlerNetworkError, crawl_pace, guard_pages, normalize_url
+from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
 from .page_source import ParsedPage
 from .render_contract import RenderOptions
+from .request_policy import _CRAWL_PARALLEL, RequestPolicy
 from .urls import absolute_url, retry_after_seconds
 
 MAX_TIMEOUT_SECONDS = 300.0
@@ -216,7 +216,7 @@ def robots_directives(values: list[str], *, header: bool = False) -> set[str]:
     return found
 
 
-def _parse_html(page: ParsedPage):
+def _parsed(page: ParsedPage):
     """The page's shared tree, failing loudly where nothing can be read."""
     page.text       # binary and document bytes raise their own ValueError
     if page.root is None:
@@ -224,10 +224,9 @@ def _parse_html(page: ParsedPage):
     return page.root
 
 
-def _document_facts(body: bytes, url: str, content_type: str, *, page: ParsedPage | None = None) -> dict:
+def _document_facts(page: ParsedPage) -> dict:
     """Links, images, canonical, meta robots and metadata of one whole HTML document."""
-    page = page or ParsedPage(body, url, content_type)
-    root = _parse_html(page)
+    root = _parsed(page)
     base = page.base_url
     links, links_cut = collect_links((node.get("href", "") for node in root.iter("a", "area")),
                                      lambda href: _absolute(href, base),
@@ -277,10 +276,9 @@ def _document_facts(body: bytes, url: str, content_type: str, *, page: ParsedPag
             "canonical_url": canonical, "robots": sorted(robots_directives(robots)), "metadata": metadata}
 
 
-def _clean_html(body: bytes, url: str, content_type: str, *, page: ParsedPage | None = None) -> str:
+def _clean_html(page: ParsedPage) -> str:
     """The body without scripts, hidden blocks and handlers, with absolute addresses."""
-    page = page or ParsedPage(body, url, content_type)
-    root = copy.deepcopy(_parse_html(page))
+    root = copy.deepcopy(_parsed(page))
     drop = root.xpath("//script|//style|//noscript|//template|//iframe|//object|//embed|//meta|//link|//base"
                       "|//*[@hidden]|//*[contains(translate(@style,' ',''),'display:none')]")
     for node in drop:
@@ -292,7 +290,7 @@ def _clean_html(body: bytes, url: str, content_type: str, *, page: ParsedPage | 
                 del node.attrib[name]
         for name in ("href", "src"):
             if (value := node.get(name)) is not None:
-                target = _absolute(value, url)
+                target = _absolute(value, page.url)
                 if target:
                     node.set(name, target)
                 elif not value.startswith("#"):
@@ -301,9 +299,9 @@ def _clean_html(body: bytes, url: str, content_type: str, *, page: ParsedPage | 
     return lxml_html.tostring(content if content is not None else root, encoding="unicode")
 
 
-def _page_facts(body: bytes, url: str, content_type: str) -> dict:
+def _page_facts(page: ParsedPage) -> dict:
     try:
-        return _document_facts(body, url, content_type)
+        return _document_facts(page)
     except (ValueError, etree.LxmlError, RecursionError):
         return {"failed": True}
 
@@ -328,7 +326,9 @@ class ServicePageReader:
 
     def __init__(self, service, *, crawl_interval: float | None = None):
         # Seconds between requests to one host when the reads belong to a crawl; None: the ordinary pace.
-        self.service, self.crawl_interval = service, crawl_interval
+        # The scheduler of the crawl bounds the requests per host then.
+        self.service = service
+        self.pace = {} if crawl_interval is None else {"interval": crawl_interval, "parallel": _CRAWL_PARALLEL}
 
     async def crawl_delay(self, url: str) -> float | None:
         rules = getattr(self.service.fetcher, "robots_rules", None)
@@ -366,9 +366,8 @@ class ServicePageReader:
             except ValueError:
                 raise _problem("unsupported", detail="주소 형식이 올바르지 않습니다.") from None
             check(clean)
-            with guard_pages(check), (nullcontext() if self.crawl_interval is None else crawl_pace(self.crawl_interval)):
-                async with asyncio.timeout(seconds) as deadline:
-                    return await self._read(clean, options, validators, check)
+            async with asyncio.timeout(seconds) as deadline:
+                return await self._read(clean, options, validators, check)
         except ReadProblem:
             raise
         except Exception as exc:        # CancelledError is not an Exception and passes through
@@ -381,16 +380,15 @@ class ServicePageReader:
 
     async def _add_links(self, problem: ReadProblem, capture, check) -> None:
         """A menu, frameset or image page has no text to keep, but its links still lead on."""
-        body = getattr(capture, "body", None) or getattr(capture, "source_body", None)
-        if not body or not capture.final_url:
+        document = getattr(capture, "document", None)
+        if document is None:
             return
         mime = capture.content_type.split(";", 1)[0].strip().lower()
-        if mime and mime not in _HTML_TYPES:
-            return
         try:
             check(capture.final_url)
-            facts = await run_parser(self.service._text_sem, _page_facts, body, capture.final_url,
-                                     capture.content_type)
+            facts = {}
+            if not mime or mime in _HTML_TYPES:
+                facts = await run_parser(self.service._text_sem, _page_facts, document)
         except Exception:
             return
         header = {str(key).lower(): value for key, value in capture.headers.items()}.get("x-robots-tag", "")
@@ -435,8 +433,7 @@ class ServicePageReader:
             mime = capture.content_type.split(";", 1)[0].strip().lower()
             document = page.get("engine") in _DOCUMENT_TYPES
             is_html = not document and (rendered or mime in _HTML_TYPES)
-            facts = await run_parser(service._text_sem, _page_facts, capture.body, capture.final_url,
-                                     capture.content_type) if is_html else {}
+            facts = await run_parser(service._text_sem, _page_facts, capture.document) if is_html else {}
             if not is_html or facts.get("failed"):
                 if facts.get("failed"):
                     extra["warning"] = "HTML 구조를 다시 읽지 못해 링크 목록이 불완전할 수 있습니다."
@@ -458,16 +455,16 @@ class ServicePageReader:
                 facts["sitemap_lastmod"] = _clean_text(validators.sitemap_lastmod, 64)
             page["crawl_read"] = facts
             if not document:
-                source = capture.source_body if capture.source_body is not None else capture.body
                 if options.raw_html:
-                    extra["raw_html"] = decode_html(source, capture.final_url)[0]
+                    source = capture.source_body if capture.source_body is not None else capture.document.raw
+                    extra["raw_html"] = (await asyncio.to_thread(decode_html, source, capture.final_url))[0]
                 if options.html and is_html:
-                    extra["html"] = await run_parser(service._text_sem, _clean_html, capture.body,
-                                                     capture.final_url, capture.content_type)
+                    extra["html"] = await run_parser(service._text_sem, _clean_html, capture.document)
 
         async def capture_once(age: int):
             return await service.capture_for_crawl(url, mode=mode, max_age_seconds=age, render_options=render,
-                                                   conditional=conditional, finalize=finalize)
+                                                   conditional=conditional, finalize=finalize,
+                                                   policy=RequestPolicy(check_page=check, **self.pace))
 
         try:
             capture = await capture_once(max_age)
@@ -494,12 +491,12 @@ class ServicePageReader:
                                       content_sha256=validators.content_sha256, fetched_at=time.time()),
                 content_sha256=validators.content_sha256 or "", bytes_downloaded=capture.bytes_downloaded,
                 warnings=tuple(warnings))
-        return self._page_read(url, options, capture, check, extra, warnings)
+        check(page.get("final_url") or url)     # a saved copy may have been redirected elsewhere
+        return await asyncio.to_thread(self._page_read, url, options, capture, extra, warnings)
 
-    def _page_read(self, url, options, capture, check, extra, warnings) -> PageRead:
+    def _page_read(self, url, options, capture, extra, warnings) -> PageRead:
         page = capture.page
         final_url = page.get("final_url") or url
-        check(final_url)                    # a saved copy may have been redirected elsewhere
         facts = page.get("crawl_read") if isinstance(page.get("crawl_read"), dict) else {}
         warnings += [_clean_text(item) for item in (page.get("warnings") or [])[:20]]
         if "warning" in extra:

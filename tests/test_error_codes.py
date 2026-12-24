@@ -18,13 +18,15 @@ from local_crawler.errors import (ERROR_CODES, PROVIDER_ERROR_CODES, CrawlerErro
                                   PartialResponseError, error_code)
 from local_crawler.fulltext_sources import OfficialSourceError
 from local_crawler.html_dom import ExtractionError
+from local_crawler.rendered_page import is_final_error
 
 PACKAGE = Path(local_crawler.__file__).parent
 # Their first argument is a provider's own code, not a message.
 PROVIDER_CLASSES = {"OfficialSourceError", "_OfficialFetchError"}
 READS_ERRORS = """service devdocs documents document_base epub hwpx markdown_source jats heritage_api docc
 pmc_fulltext fulltext_sources universal_research batch_scrape browser archive visual_source html_visibility html_dom
-crawl_contract page_reader document_types render_contract render_decision render_egress render_flatten""".split()
+crawl_contract page_reader document_types render_contract render_decision render_egress render_flatten acquire page_scrape
+rendered_page""".split()
 # The only places that may read a message: a library (or, for the pacing wait, network.py) says it nowhere else.
 READS_WORDING = {("browser", "_is_download_start"), ("browser", "_page_is_gone"), ("page_reader", "_pacing_wait"),
                  ("archive", "_korean_infix_rows")}
@@ -195,7 +197,7 @@ def test_page_reason_of_statuses_browsers_and_causes():
 ])
 def test_retry_and_official_source_decisions_follow_the_code(code, final, official):
     exc = CrawlerError("HTTP 403 robots time limit", code=code)
-    assert service._is_non_retryable_static_error(exc) is final
+    assert is_final_error(exc) is final
     assert service._failure_reason(exc) == official
 
 

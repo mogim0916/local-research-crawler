@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from local_crawler import devdocs, markdown_source, service as service_module, universal_research
+from local_crawler import acquire, devdocs, markdown_source, service as service_module, universal_research
 from local_crawler._parser_workers import ParserSlot, default_permits, run_parser
 from test_service import article_html, make_pdf, service as service
 
@@ -58,6 +58,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
 
     monkeypatch.setattr(devdocs, "parse_document_bytes", tracked)
     monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
+    monkeypatch.setattr(acquire, "parse_document_bytes", tracked)
     if entry == "inbox":
         read = crawler.parse_document(local.name)
     elif entry == "scrape_url":

@@ -47,6 +47,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from functools import partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -59,6 +60,7 @@ from .errors import CrawlerError, error_code
 from .html_encoding import browser_charset
 from .html_tree import parse_decoded_html, parse_html_tree
 from .network import USER_AGENT, PartialResponseError, normalize_url, require_complete_response
+from .request_policy import RequestPolicy
 from .render_contract import (
     FRAME_ATTRIBUTE, CapturedFrame, Egress, EgressSession, RenderOptions, Screenshot,
 )
@@ -2833,8 +2835,12 @@ class BrowserRenderer:
         }
         return session, proxy
 
-    async def render(self, url: str, options: RenderOptions | None = None) -> RenderedPage:
-        """Render one public page. ValueError subclasses carry caller-safe messages."""
+    async def render(self, url: str, options: RenderOptions | None = None, *,
+                     policy: RequestPolicy | None = None) -> RenderedPage:
+        """Render one public page. ValueError subclasses carry caller-safe messages.
+
+        `policy` holds for every navigation of the page, also for those that the browser starts in its own tasks.
+        """
         self.require_enabled()
         if self._closed:
             raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
@@ -2846,20 +2852,21 @@ class BrowserRenderer:
             raise TypeError("options must be a RenderOptions instance or None.")
 
         clean = normalize_url(url)
+        check_robots = self.fetcher.check_robots if policy is None else partial(self.fetcher.check_robots, policy=policy)
         task = asyncio.current_task()
         if task is not None:
             self._active_tasks.add(task)
         try:
             try:
-                return await self._render_one(clean, opts)
+                return await self._render_one(clean, opts, check_robots)
             except BrowserDisconnected:
                 # Usually another page hung or crashed the shared browser. Read once more in a new one.
-                return await self._render_one(clean, opts)
+                return await self._render_one(clean, opts, check_robots)
         finally:
             if task is not None:
                 self._active_tasks.discard(task)
 
-    async def _render_one(self, clean: str, opts: RenderOptions) -> RenderedPage:
+    async def _render_one(self, clean: str, opts: RenderOptions, check_robots) -> RenderedPage:
         limits = self.limits
         if opts.screenshot is not None:
             # Allow images and fonts for this render only without mutating shared limits.
@@ -2869,7 +2876,7 @@ class BrowserRenderer:
             if self._closed:
                 raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
             # Public-address and robots checks come first; a refusal never starts a browser.
-            await self.fetcher.check_robots(clean)
+            await check_robots(clean)
             await self._pace_host(clean)
             if self._closed:
                 raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
@@ -2889,7 +2896,7 @@ class BrowserRenderer:
                 gate = RenderGate(
                     clean, limits,
                     check_public=self.fetcher.assert_public_host,
-                    check_robots=self.fetcher.check_robots,
+                    check_robots=check_robots,
                     include_frames=opts.include_frames,
                 )
                 started = time.monotonic()
