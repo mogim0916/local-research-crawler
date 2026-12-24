@@ -88,7 +88,7 @@ async def acquire(url: str, get: Callable[[str, int], Awaitable[FetchResult]], *
         if not (follow and got.is_html):
             return got
         onward = await run_parser(slot, immediate_refresh, content, response.url,
-                                  content_type=response.content_type, page=got.page)
+                                  content_type=response.content_type, page=got.page, size=len(content))
         if onward is None:
             return got
         if len(navigation) == MAX_REFRESHES:
@@ -147,14 +147,15 @@ def kind_of(got: Acquired, *, article: Callable | None = None, markdown_hint: bo
 async def represent(got: Acquired, kind: str, *, text_slot, document_slot, max_bytes: int, article: Callable | None = None,
                     pages: str | None = None, chapters: str | None = None, extract_html: Callable = extract_html_page) -> dict:
     """The page record that the reader for `kind` makes of the bytes. The record is the caller's to complete."""
+    size = len(got.response.content)
     if kind == "document":
         return await run_parser(document_slot, parse_document_bytes, got.response.content, got.suffix,
-                                max_input_bytes=max_bytes, pages=pages, chapters=chapters)
+                                max_input_bytes=max_bytes, pages=pages, chapters=chapters, size=size)
     if kind == "html":
-        return await run_parser(text_slot, _read_html, got, extract_html)
+        return await run_parser(text_slot, _read_html, got, extract_html, size=size)
     if kind == "article":
-        return await run_parser(text_slot, _read_article, got, article or extract_jats)
-    return await run_parser(text_slot, _READERS[kind], got)
+        return await run_parser(text_slot, _read_article, got, article or extract_jats, size=size)
+    return await run_parser(text_slot, _READERS[kind], got, size=size)
 
 
 def _read_html(got: Acquired, extract: Callable) -> dict:

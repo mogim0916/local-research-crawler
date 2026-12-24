@@ -23,7 +23,7 @@ from pydantic import Field
 
 from .scrape_fields import ScrapeField, select_fields, validate_fields
 from ._capture_io import Acquisition, capture_publication
-from ._parser_workers import ParserSlot, run_parser
+from ._parser_workers import ParserSlot, default_permits, run_parser
 from .archive import Archive
 from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
 from .bibliography import CitationRegistry, bibliographic_snapshot
@@ -863,7 +863,8 @@ class CrawlerService:
                                               contact=settings.crawler_contact)
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
         self._document_sem = ParserSlot()
-        self._text_sem = ParserSlot()
+        # Several at once, so that a small page need not wait for a large one. Their trees take many times these bytes.
+        self._text_sem = ParserSlot(default_permits(), max_bytes=24 * MIB)
         # Optional headless Chromium (off unless CRAWLER_BROWSER=auto|on); started lazily on first use.
         self._has_injected_driver = browser_driver_factory is not None
         # Every browser connection goes through a proxy that connects only to checked addresses.
