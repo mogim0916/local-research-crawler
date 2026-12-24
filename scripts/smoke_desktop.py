@@ -53,6 +53,7 @@ def smoke(root: Path):
     archive.save({"url": "https://example.org/isolated", "title": "Isolated sentinel",
                   "markdown": "desktop sentinel body " * 40, "engine": "text",
                   "authors": [], "published_at": None, "links": [], "warnings": []})
+    archive.close()  # the folder is deleted at the end
     runtime, bootstrap = root / "state", root / "bootstrap.json"
     bootstrap_code = ("import site,runpy;site.addsitedir(" + repr(sysconfig.get_paths()["purelib"])
                       + ");runpy.run_module('local_crawler.desktop',run_name='__main__')")
