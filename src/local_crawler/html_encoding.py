@@ -60,6 +60,16 @@ def _codec(label: str) -> str:
     return {"cp1252": "windows-1252", "euc_kr": "euc-kr", "utf_8": "utf-8"}.get(key, key)
 
 
+def declared_codec(label: str) -> str | None:
+    """The codec of the character set that a server or a file names, or None if it is no usual one.
+
+    Every declared name goes through here: Python also knows codecs that need hours for a few megabytes (punycode).
+    UTF-16 is told by its first bytes; a name that could be read as ASCII is wrong about it.
+    """
+    name = _codec(label)
+    return None if name == "unsupported" else name
+
+
 def _mime_charset(content_type: str) -> str | None:
     """Accept one complete charset parameter on an HTML MIME type only."""
     if not content_type or len(content_type) > 4096 or re.search(r"[^\x20-\x7e\t]", content_type):

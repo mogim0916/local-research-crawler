@@ -33,6 +33,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from .originals import EXTENSIONS
+
 _MAGIC = b"LRCARCH\x00\x01"
 _CHUNK = 1024 * 1024
 _ITERATIONS = 600_000
@@ -457,7 +459,7 @@ def _references(payload, references, invalid):
             if "sha256" in value and "ext" in value:
                 sha, ext, size = value.get("sha256"), value.get("ext"), value.get("size")
                 if (isinstance(sha, str) and _HEX.fullmatch(sha)
-                        and ext in ("pdf", "docx", "epub", "hwpx", "bin") and type(size) is int and size >= 0):
+                        and ext in EXTENSIONS and type(size) is int and size >= 0):
                     if value.get("stored") is True:
                         references.add((f"originals/{sha[:2]}/{sha}.{ext}", size))
                 else:

@@ -31,7 +31,8 @@ from protego import Protego
 from .errors import CrawlerNetworkError, PartialResponseError
 from .host_traffic import KEEP_SECONDS, Connections, Hosts, HostState
 # HTTPBudget and the context adapters are imported from here by callers.
-from .request_policy import HTTPBudget, RequestPolicy, caller_policy, guard_redirects  # noqa: F401
+from .request_policy import (HTTPBudget, RequestPolicy, allow_large_documents, caller_policy,  # noqa: F401
+                             guard_redirects)
 from .tls_chain import complete_chain, missing_issuer, verified_context
 from .urls import normalize_url, origin as _origin, url_in_scope
 
@@ -39,6 +40,8 @@ USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 PARALLEL = 2      # requests in flight on one host, unless a policy says otherwise
+LARGE_DOCUMENT_SECONDS = 60.0       # for one that is larger than a page may be, with the wait for room
+_SNIFF_BYTES = 4096
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 # Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
@@ -142,6 +145,29 @@ def _inflate_gzip(data: bytes | bytearray, limit: int, url: str, status_code: in
         raise CrawlerNetworkError("Compressed response is incomplete.", url=url,
                                   status_code=status_code, code="decode_error")
     return output
+
+
+def _is_document_start(start: bytes, url: str, headers: Mapping[str, str], compressed: bool) -> bool:
+    """Whether a body that begins like this is a document that can be opened here.
+
+    A ZIP or OLE file names its kind far from its start: there the type, the name or the first member has to do.
+    A table of plain text has no mark at all, only its type or name. Everything else shows itself.
+    """
+    from .document_types import document_suffix
+
+    if compressed:
+        try:
+            start = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(start, _SNIFF_BYTES)
+        except zlib.error:
+            return False
+    start, content_type = bytes(start[:_SNIFF_BYTES]), headers.get("content-type", "")
+    container = start.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
+    if container and start[30:].startswith((b"[Content_Types].xml", b"mimetype", b"_rels/.rels")):
+        return True
+    if container:
+        return document_suffix(url, content_type, b"", headers) is not None
+    return document_suffix("", "", start) is not None or (
+        not start.lstrip().startswith(b"<") and document_suffix(url, content_type, start, headers) in {".csv", ".tsv"})
 
 
 def contact_user_agent(contact: str) -> str:
@@ -681,7 +707,11 @@ class SafeFetcher:
                                         "Server ignored identity encoding; compressed response rejected.",
                                         url=url, status_code=failure_status, code="decode_error")
                                 length = _declared_size(response.headers.get("content-length", ""), max_bytes)
-                                if length is not None and length > max_bytes and response.status_code != 304:
+                                large = length is not None and length > max_bytes and response.status_code != 304
+                                # Only the page itself, without a cap of its caller, may turn out a large document.
+                                may_grow = (call.policy.large_document if response.status_code == 200
+                                            and download_state is not None and download_state.limit is None else None)
+                                if large and may_grow is None:
                                     if download_state is not None:
                                         # No body was read. Reserve the allowed size
                                         # conservatively rather than treating a rejected
@@ -701,7 +731,26 @@ class SafeFetcher:
                                     if budget is not None:
                                         budget.received += len(chunk)
                                         budget.charged += len(chunk)
-                                    if len(content) + len(chunk) > max_bytes:
+                                    size = len(content) + len(chunk)
+                                    if may_grow and (size > max_bytes or large and size >= _SNIFF_BYTES):
+                                        # What has arrived decides, not what the header promised.
+                                        room, may_grow = may_grow, None
+                                        start = bytes(content[:_SNIFF_BYTES]) + chunk[:_SNIFF_BYTES]
+                                        if _is_document_start(start, url, response.headers, compressed):
+                                            if call.deadline is not None:
+                                                call.deadline.reschedule(
+                                                    asyncio.get_running_loop().time() + LARGE_DOCUMENT_SECONDS)
+                                            max_bytes = max(max_bytes, await room())
+                                            if budget is not None:
+                                                left = budget.max_body_bytes - budget.charged
+                                                max_bytes = min(max_bytes, size + max(left, 0))
+                                            large = (length := _declared_size(
+                                                response.headers.get("content-length", ""), max_bytes)
+                                            ) is not None and length > max_bytes
+                                        if large:
+                                            raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
+                                                                      status_code=failure_status, code="too_large")
+                                    if size > max_bytes:
                                         raise CrawlerNetworkError("Response exceeds download size limit.", url=url,
                                                                   status_code=failure_status, code="too_large")
                                     content.extend(chunk)

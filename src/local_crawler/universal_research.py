@@ -56,7 +56,8 @@ from .decision_rerank import HARD_REJECT_REASONS, _needs_claim_stance
 from .doc_sections import _sha
 from .doc_selection import ADMISSION_QUERY_ALIASES
 from .document_types import document_suffix
-from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
+from .document_formats import is_pdf_extraction
+from .documents import PDF_QUOTE_HOLD, pdf_quotation_limits
 from .query_intent import (
     _EXPLICIT_CORRECTION_RE, _NEGATED_REFUTATION_RE, _REFUTATION_SOURCE_RE, _STRONG_REFUTATION_RE,
     _SUPPORT_REQUEST_RE, _YEAR_NUMBER, _comparison_query, _mask_prose_markup_linear, _mask_ranges, _parsed_tables,

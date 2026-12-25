@@ -237,6 +237,7 @@ function documentView(parent, value, wrapper, op, args, selection) {
   } else if (selection?.hold || quotationHeld(value)) {
     parts.push(node("p", selection?.hold || "자동 인용 보류 · 추출 상태와 원문을 대조하세요.", "notice"));
   }
+  if (value.ocr?.notice) parts.push(node("p", value.ocr.notice, "notice"));
   const archived = op === "read_archive";
   const url = (archived && args.url) || value.url || wrapper?.url;
   const next = node("div",undefined,"actions");
@@ -273,12 +274,13 @@ function documentView(parent, value, wrapper, op, args, selection) {
       nextParts.push(button(label, () => run("read_archive", request, context)));
     }
   }
-  const extract=(r)=>{if(url.startsWith("file:")){const name=op==="inbox_parse"?args.name:decodeURIComponent(new URL(url).pathname.split("/").pop());run("inbox_parse",{name,...r});}else run("parse_document",{url_or_path:url,...r});};
+  const extract=(range)=>{const r=args.pdf_mode&&!range.chapters?{...range,pdf_mode:args.pdf_mode}:range;if(url.startsWith("file:")){const name=op==="inbox_parse"?args.name:decodeURIComponent(new URL(url).pathname.split("/").pop());run("inbox_parse",{name,...r});}else run("parse_document",{url_or_path:url,...r});};
   for(const kind of ["pages","chapters"]){
     const missing=value["missing_"+kind];
     const requested=missing?.length ? (missing[0]===missing[missing.length-1]?String(missing[0]):missing[0]+"-"+missing[missing.length-1]) : value["next_extraction_"+kind] || (op!=="read_archive" ? value["next_"+kind] : null);
     if(url && requested)nextParts.push(button((kind==="pages"?"PDF 쪽 추출 · ":"EPUB 장 추출 · ")+requested,()=>extract({[kind]:requested})));
   }
+  if(url && value.ocr?.next_pages)nextParts.push(button("글자 인식 이어서 하기 · "+value.ocr.next_pages+"쪽",()=>extract({pages:value.ocr.next_pages})));
   if(url && !selection?.unverified && !selection?.hold && !selection?.sentence && !quotationHeld(value))nextParts.push(button("인용 내보내기",()=>run("export_citations",{items:[wrapper?.paper?selectedId(wrapper.paper):url],format:citationFormat()}),"quiet"));
   if (nextParts.length) next.append(...nextParts);
   parts.push(next); details(sink,"수집·구조·품질 정보",{original:value.original,coverage, content_sha256:value.content_sha256,page_window:value.page_window,chapter_window:value.chapter_window,fetched_at:value.fetched_at,bibliographic_link:value.bibliographic_link,quality:value.quality});
@@ -520,7 +522,7 @@ function attachmentLeads(data, args, target) {
       if (link?.content_read !== false || link.discovery_basis !== "static_html_anchor_href" ||
           !inResearchScope(url,args) || url.length > 1024 || /[?#]/.test(url) || shown.has(url) ||
           new URL(url).origin !== new URL(from).origin) continue;
-      const extension = /\.(pdf|docx|epub|hwpx)$/i.exec(new URL(url).pathname)?.[1].toLowerCase();
+      const extension = /\.([a-z0-9]{2,5})$/i.exec(new URL(url).pathname)?.[1].toLowerCase();
       if (!extension || extension !== link.format_hint) continue;
       shown.add(url);
       const item = node("div",undefined,"reader-item");
@@ -1144,10 +1146,12 @@ readerMode();
 function docScope(){const a={};if($("docs-root").value)a.root_url=$("docs-root").value;else if($("docs-site").value)a.site=$("docs-site").value;return a;}
 $("docs-form").addEventListener("submit",e=>{e.preventDefault();const a={...docScope(),...intentArgs("docs"),query:$("docs-query").value};const urls=$("docs-urls").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(urls.length)a.urls=urls;run("query_docs",a);});
 $("docs-map").addEventListener("click",()=>run("map_docs",{...docScope(),filter:$("docs-query").value,limit:100}));$("docs-registry").addEventListener("click",()=>run("map_docs",{}));
-function rangeArgs(){const a={};optional(a,"pages",$("document-pages").value);optional(a,"chapters",$("document-chapters").value);return a;}
+function rangeArgs(){const a={};optional(a,"pages",$("document-pages").value);optional(a,"chapters",$("document-chapters").value);const mode=$("document-pdf-mode").value;optional(a,"pdf_mode",mode==="auto"?"":mode);return a;}
 $("document-form").addEventListener("submit",e=>{e.preventDefault();if(!$("document-url").value){error("문서 URL을 입력하세요.");return;}run("parse_document",{url_or_path:$("document-url").value,...rangeArgs()});});
-$("inbox-list").addEventListener("click",async()=>{try{const d=await api("inbox_list");clear($("inbox-files"));const opts=[];for(const name of d.files||[]){const o=node("option",name);o.value=name;opts.push(o);}if(!opts.length)opts.push(node("option","선택할 문서가 없습니다."));$("inbox-files").append(...opts);}catch(e){error(e.message);}});
+$("inbox-list").addEventListener("click",async()=>{try{const d=await api("inbox_list");clear($("inbox-files"));const opts=[];for(const name of d.files||[]){const o=node("option",name);o.value=name;opts.push(o);}if(!opts.length)opts.push(node("option","선택할 문서가 없습니다."));$("inbox-files").append(...opts);$("inbox-note").textContent=d.note||"";}catch(e){error(e.message);}});
 $("inbox-parse").addEventListener("click",()=>run("inbox_parse",{name:$("inbox-files").value,...rangeArgs()}));$("inbox-open").addEventListener("click",()=>run("open_inbox",{}));
+async function ocrAction(op){try{const d=await api(op);$("ocr-message").textContent=d.message;$("ocr-install").hidden=!d.can_install;}catch(e){error(e.message);}}
+$("ocr-status").addEventListener("click",()=>ocrAction("ocr_status"));$("ocr-install").addEventListener("click",()=>{$("ocr-install").hidden=true;$("ocr-message").textContent="글자 인식 모델을 내려받고 있습니다. 몇 분 걸릴 수 있습니다…";ocrAction("ocr_install").finally(()=>ocrAction("ocr_status"));});
 $("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
 $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});

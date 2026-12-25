@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import types
 
 import pytest
 
@@ -68,3 +69,14 @@ def test_bootstrap_failure_does_not_echo_exception_secrets(entry, monkeypatch, c
     monkeypatch.setattr(entry, "normal", fail)
     assert entry.main() == 1
     assert "synthetic-secret-do-not-log" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("switch,module", [("--ocr-worker", "ocr_worker"), ("--pdf-layout-worker", "pdf_layout_worker")])
+def test_the_app_runs_its_own_workers_without_starting_the_window(entry, monkeypatch, switch, module):
+    seen = []
+    worker = types.ModuleType(module)
+    worker.main = lambda arguments: seen.append(arguments) or 5
+    monkeypatch.setitem(sys.modules, f"local_crawler.{module}", worker)
+    monkeypatch.setattr(entry, "normal", lambda _argv: pytest.fail("The window was opened"))
+    monkeypatch.setattr(sys, "argv", ["app.exe", switch, "C:/모델 폴더", "2"])
+    assert entry.main() == 5 and seen == [["C:/모델 폴더", "2"]]

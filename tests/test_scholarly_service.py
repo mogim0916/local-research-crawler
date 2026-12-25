@@ -173,7 +173,7 @@ async def test_landing_followups_are_unique_and_share_the_three_attempt_budget(c
     urls = [f"https://publisher.example/article/{i}" for i in range(5)]
     calls = []
 
-    async def scrape(url, mode, ttl_hours):
+    async def scrape(url, mode, ttl_hours, **options):
         calls.append(url)
         return {"full_text": False, "engine": "fixture", "markdown": "Only metadata",
                 "content_scope": "abstract_metadata_or_references",
@@ -194,7 +194,7 @@ async def test_metadata_candidate_does_not_stop_other_resolved_bodies(crawler):
         return {"results": [{"fulltext_urls": [{"url": landing, "format": "html"},
                                                 {"url": body, "format": "html"}]}]}
 
-    async def scrape(url, mode, ttl_hours):
+    async def scrape(url, mode, ttl_hours, **options):
         if url == landing:
             return {"full_text": False, "content_scope": "abstract_metadata_or_references"}
         return {"engine": "trafilatura", "markdown": "Observed body. " * 700, "url": url}
@@ -207,7 +207,7 @@ async def test_metadata_candidate_does_not_stop_other_resolved_bodies(crawler):
 
 
 async def test_known_unusable_extraction_is_not_successfully_read(crawler):
-    async def scrape(url, mode, ttl_hours):
+    async def scrape(url, mode, ttl_hours, **options):
         return {"engine": "pypdf", "markdown": "/GX/GX/GX", "full_text": False,
                 "content_scope": "suspect_text_extraction",
                 "quality": {"body_usable": False, "body_usable_reasons": ["glyph_name_runs"]}}

@@ -46,6 +46,13 @@ class ReadOptions:
     html: bool = False                   # keep the cleaned HTML
     timeout_seconds: float = 60.0
     store: bool = True                   # False: leave no page and no original file behind
+    pdf_mode: str = "auto"               # auto, fast or ocr
+    pdf_seconds: float = 20.0            # for the reading of one PDF, OCR included; the time limit of the page also holds
+    pdf_max_pages: int | None = None
+    pdf_pages: bool = False              # metadata["pdfPages"]: where the text of each page stands in the Markdown
+    pdf_blocks: bool = False             # metadata["pdfBlocks"]: every block with its place on the page
+    read_pdf: bool = True                # False: such a file is refused
+    read_images: bool = True
 
 
 @dataclass(frozen=True)

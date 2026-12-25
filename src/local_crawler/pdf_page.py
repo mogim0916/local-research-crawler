@@ -7,15 +7,17 @@ from contextlib import suppress
 from datetime import datetime
 from hashlib import sha256
 import os
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import sys
 
 from . import _pdf_page_worker as worker
+from ._pdf_access import open_reader
+from .document_base import DocumentParseError
+from .document_formats import is_pdf_extraction
 from .documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, MAX_PDF_PAGES, PDF_QUOTE_HOLD, parse_range
 from .document_types import _PDF_HEADER
+from .native_process import KEPT_ENVIRONMENT, command
 from .visual_source import (
     SHA256_PATTERN, SourceImage, VisualUnavailable, _png_dimensions, _read_regular,
     checked_image, public_archive_url, unavailable, verified_acquisition,
@@ -33,7 +35,7 @@ def _capture(page, originals, max_bytes, *, key, capture_sha256=None, acquisitio
         raise VisualUnavailable("capture_not_found")
     if not isinstance(page, dict):
         raise VisualUnavailable("unverified_capture")
-    if not raw_only and page.get("engine") != "pypdf":
+    if not raw_only and not is_pdf_extraction(page):
         raise VisualUnavailable("unsupported_source_format")
     if key != page.get("url"):
         raise VisualUnavailable("unverified_capture")
@@ -150,20 +152,23 @@ def visual_only_response(archive, originals, max_bytes, key, page, pages, *, res
             "page_window": window}
 
 
+def _unlocked(raw):
+    try:
+        return open_reader(raw)[1]
+    except DocumentParseError:
+        raise VisualUnavailable("encrypted_document_unsupported") from None
+    except Exception:       # the renderer tells what is wrong with the file
+        return False
+
+
 def _command():
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "--pdf-page-worker"]
-    # Ignore user site, environment and working directory. Select exactly the
-    # package containing this service, including for a source checkout.
-    bootstrap = ("import sys; sys.path.insert(0, sys.argv[1]); "
-                 "from local_crawler._pdf_page_worker import main; sys.exit(main())")
-    return [sys.executable, "-I", "-B", "-c", bootstrap, str(Path(__file__).resolve().parents[1])]
+    return command("_pdf_page_worker", "--pdf-page-worker")
 
 
-async def _communicate(process, raw, number, count):
+async def _communicate(process, raw, number, count, unlocked):
     try:
         with suppress(BrokenPipeError, ConnectionResetError):
-            process.stdin.write(worker.REQUEST.pack(number, count))
+            process.stdin.write(worker.REQUEST.pack(number, count, unlocked))
             process.stdin.write(raw)
             await process.stdin.drain()
         process.stdin.close()
@@ -192,8 +197,8 @@ async def _communicate(process, raw, number, count):
             await process.wait()
 
 
-async def _render(raw, number, count):
-    env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
+async def _render(raw, number, count, unlocked=False):
+    env = {k: v for k, v in os.environ.items() if k.upper() in KEPT_ENVIRONMENT}
     try:
         async with asyncio.timeout(_RENDER_TIMEOUT):
             process = await asyncio.create_subprocess_exec(
@@ -201,7 +206,7 @@ async def _render(raw, number, count):
                 stderr=asyncio.subprocess.DEVNULL, env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
-            output = await _communicate(process, raw, number, count)
+            output = await _communicate(process, raw, number, count, unlocked)
     except TimeoutError:
         raise VisualUnavailable("pdf_render_timeout") from None
     except (OSError, NotImplementedError):
@@ -239,7 +244,7 @@ async def read_pdf_page(archive, originals, max_bytes, url, capture_sha256, acqu
         raw, parent, count = await asyncio.to_thread(current)
         if page_number > count:
             raise VisualUnavailable("page_out_of_range")
-        png, width, height, reduced = await _render(raw, page_number, count)
+        png, width, height, reduced = await _render(raw, page_number, count, await asyncio.to_thread(_unlocked, raw))
         # Do not deliver stale pixels if a refresh or raw replacement raced the worker.
         _, latest, latest_count = await asyncio.to_thread(current)
         if latest != parent or latest_count != count:

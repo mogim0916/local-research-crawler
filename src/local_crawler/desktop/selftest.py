@@ -47,6 +47,15 @@ def _epub():
     return output.getvalue()
 
 
+def _docx():
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_STORED) as archive:
+        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Synthetic document: 1.25 NOT 12.5.</w:t></w:r></w:p></w:body></w:document>')
+    return output.getvalue()
+
+
 def _server_configurations(require, folder):
     """Load frozen dynamic protocols without serving, sockets, env or a real DB."""
     from ..config import Settings
@@ -199,6 +208,7 @@ def _run_self_test():
 
     with network_guard():
         from .. import __version__
+        from ..document_formats import FORMATS
         from ..documents import parse_document_bytes
         from ..extraction import extract_html_page
         from ..server import TOOL_NAMES
@@ -208,7 +218,6 @@ def _run_self_test():
         import feedparser
         import httpx
         import ssl
-        from docx import Document
         root = files("local_crawler")
         for name in ("sources.json", "reviewed_extractions.json", "news_outlets.json", "devdocs_sites.json"):
             require(bool(json.loads(root.joinpath(name).read_text(encoding="utf-8"))), name)
@@ -228,11 +237,7 @@ def _run_self_test():
         backend = _server_configurations(require, Path.cwd())
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
-        doc = Document()
-        doc.add_paragraph("Synthetic document: 1.25 NOT 12.5.")
-        output = BytesIO()
-        doc.save(output)
-        parsed = parse_document_bytes(output.getvalue(), ".docx")
+        parsed = parse_document_bytes(_docx(), ".docx")
         require("1.25 NOT 12.5" in parsed["markdown"], "docx")
         epub = parse_document_bytes(_epub(), ".epub", chapters="1-2")
         require(epub["markdown"].index("Synthetic two") < epub["markdown"].index("Synthetic one"), "epub_spine")
@@ -251,6 +256,8 @@ def _run_self_test():
                                   "synthetic-test-password") == connection, "activation_crypto")
         _archive_configuration(require, Path.cwd())
         if is_frozen():
+            require("xlsx" in FORMATS, "sheets")
+            require(all(callable(item.load()) for item in FORMATS.values()), "document_parsers")
             from .tunnel import bundled_runtime, verify_runtime
             require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
 

@@ -16,19 +16,11 @@ from urllib.parse import unquote_to_bytes, urlsplit
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
-from .document_formats import FORMATS, MIME_NAMES
+from .document_formats import BY_SUFFIX, KNOWN, MIME_NAMES, why_unsupported
 from .errors import CrawlerError
+from .ole_file import MAGIC as _OLE, OleFile
 
-# Formats that have no parser yet are named all the same, so that a reader learns what the file is.
 _MIME_FORMATS = {
-    "application/x-hwp": "hwp",
-    "application/hwp": "hwp",
-    "application/vnd.hancom.hwp": "hwp",
-    "application/msword": "doc",
-    "application/vnd.ms-excel": "xls",
-    "application/vnd.ms-powerpoint": "ppt",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
     "application/gzip": "gzip",
     "application/x-gzip": "gzip",
     "application/zip": "zip",
@@ -36,6 +28,10 @@ _MIME_FORMATS = {
     "application/x-rar-compressed": "rar",
 } | MIME_NAMES
 _PARAMETER = re.compile(r'(?:^|;)\s*(filename\*?)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)', re.I)
+_ODF_KINDS = {b"text": "odt", b"text-template": "odt", b"spreadsheet": "ods", b"spreadsheet-template": "ods",
+              b"presentation": "odp", b"presentation-template": "odp"}
+_OLD_KINDS = {"hwp3": ", a document of Hangul 3.0 or older,", "ppt95": ", a presentation of PowerPoint 95 or older,",
+              "msg": ", an Outlook message,"}
 _PDF_HEADER = re.compile(br"\A[ \t\r\n\f\v]*(?:\xef\xbb\xbf[ \t\r\n\f\v]*)?%PDF-")
 
 
@@ -125,12 +121,16 @@ def _zip_format(content: bytes) -> str:
             if len(package.infolist()) > 10_000:
                 return "zip"
             names = set(package.namelist())
-            if "xl/workbook.xml" in names:
-                return "xlsx"
-            if "ppt/presentation.xml" in names:
-                return "pptx"
-            if {"[Content_Types].xml", "word/document.xml"} <= names:
-                return "docx"
+            if "[Content_Types].xml" in names:
+                for part, kind in (("xl/workbook.xml", "xlsx"), ("xl/workbook.bin", "xlsb"), ("ppt/presentation.xml", "pptx"),
+                                   ("word/document.xml", "docx")):
+                    if part in names:
+                        return kind
+                # Some writers number the main part: "word/document2.xml".
+                folders = {name.split("/", 1)[0] for name in names if "/" in name}
+                for folder, kind in (("word", "docx"), ("xl", "xlsx"), ("ppt", "pptx")):
+                    if folder in folders:
+                        return kind
             if "mimetype" in names:
                 item = package.getinfo("mimetype")
                 if item.file_size <= 100 and item.compress_size <= 1024 and not item.flag_bits & 1:
@@ -138,12 +138,31 @@ def _zip_format(content: bytes) -> str:
                         marker = stream.read(101).strip()
                     if marker == b"application/epub+zip":
                         return "epub"
+                    if marker.startswith(b"application/vnd.oasis.opendocument."):
+                        return _ODF_KINDS.get(marker.rpartition(b".")[2], "zip")
                     if marker == b"application/hwp+zip" and names & {
                             "Contents/content.hpf", "META-INF/container.xml"}:
                         return "hwpx"
     except (BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, ZlibError):
         pass
     return "zip"
+
+
+def _picture_format(content: bytes) -> str | None:
+    """The suffix of a picture that can be read with OCR, by its first bytes."""
+    for signature, kind in ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"),
+                            (b"II*\x00", "tif"), (b"MM\x00*", "tif"), (b"\x00\x00\x00\x0cjP  \r\n\x87\n", "jp2"),
+                            (b"\xff\x4f\xff\x51", "j2k")):
+        if content.startswith(signature):
+            return kind
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "webp"
+    if content[4:12] in {b"ftypavif", b"ftypavis"}:
+        return "avif"
+    # "BM" alone also starts ordinary words: the header must give its own size and the offset of the pixels.
+    if content.startswith(b"BM") and len(content) > 30 and content[6:10] == bytes(4) and content[14] in {12, 40, 52, 56, 64, 108, 124}:
+        return "bmp"
+    return None
 
 
 def _byte_format(content: bytes) -> str | None:
@@ -153,22 +172,25 @@ def _byte_format(content: bytes) -> str | None:
         return "pdf"
     if content.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
         return _zip_format(content)
-    if content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-        # OLE alone does not prove which legacy office format it contains.
-        return "hwp_or_ole"
+    if content.startswith(_OLE):
+        try:
+            return OleFile(content).kind
+        except CrawlerError:
+            return "ole"
+    if content.startswith(b"{\\rtf"):
+        return "rtf"
+    if (picture := _picture_format(content)) is not None:
+        return picture
     for signature, kind in (
-        (b"HWP Document File", "hwp"), (b"\x1f\x8b", "gzip"), (b"BZh", "bzip2"),
+        (b"HWP Document File", "hwp3"), (b"\x1f\x8b", "gzip"), (b"BZh", "bzip2"),
         (b"\xfd7zXZ\x00", "xz"), (b"7z\xbc\xaf\x27\x1c", "7z"),
         (b"Rar!\x1a\x07", "rar"), (b"\x28\xb5\x2f\xfd", "zstd"),
-        (b"\x89PNG\r\n\x1a\n", "image"), (b"\xff\xd8\xff", "image"),
-        (b"GIF87a", "image"), (b"GIF89a", "image"),
-        (b"II*\x00", "image"), (b"MM\x00*", "image"),
         (b"%!PS", "postscript"), (b"\x7fELF", "executable"),
     ):
         if content.startswith(signature):
             return kind
     if content.startswith(b"RIFF"):
-        return "image" if content[8:12] == b"WEBP" else "media"
+        return "media"
     if len(content) >= 12 and content[4:8] == b"ftyp":
         return "media"
     sample = content[:4096]
@@ -190,6 +212,7 @@ def _byte_format(content: bytes) -> str | None:
     return None
 
 
+_HTML_BODY = re.compile(br"\A(?:\xef\xbb\xbf)?\s*(?:<!--.{0,300}?-->\s*)?<(?:!doctype\s+html|html|head|meta|style|table|div|body)\b", re.I | re.S)
 _HTML_START = re.compile(br"\A(?:\xef\xbb\xbf)?\s*(?:<!--.{0,300}?-->\s*)?<(?:!doctype\s+html|html)[\s>]", re.I | re.S)
 
 
@@ -204,7 +227,17 @@ def _hint_format(url: str, content_type: str, headers: Mapping[str, str] | None)
         suffix = PurePosixPath(filename or urlsplit(url).path).suffix.lower().lstrip(".")
     except ValueError:
         return None
-    return suffix if suffix in FORMATS.keys() | {"hwp", "doc", "xls", "xlsx", "ppt", "pptx", "gz", "zip"} else None
+    # Pictures are known by their bytes only: "/wiki/File:Map.png" is a page.
+    return suffix if suffix in {"gz", "zip"} or suffix in KNOWN and KNOWN[suffix].name != "image" else None
+
+
+def _format(url: str, content_type: str, content: bytes, headers: Mapping[str, str] | None) -> str | None:
+    kind = _byte_format(content)
+    if kind is not None:
+        return kind
+    kind = _hint_format(url, content_type, headers)
+    # Many sites deliver a web page as an old Word or Excel file, because Office opens it all the same.
+    return None if kind in {"doc", "xls"} and _HTML_BODY.match(content[:1024]) else kind
 
 
 def _served_as_page(content: bytes, content_type: str) -> bool:
@@ -215,16 +248,18 @@ def _served_as_page(content: bytes, content_type: str) -> bool:
 
 def document_suffix(url: str, content_type: str, content: bytes,
                     headers: Mapping[str, str] | None = None) -> str | None:
-    kind = _byte_format(content) or _hint_format(url, content_type, headers)
-    if kind in FORMATS and _served_as_page(content, content_type):
-        return None
-    return "." + kind if kind in FORMATS else None
+    """The suffix, with its dot, of a document that can be opened here; None for everything else."""
+    kind = _format(url, content_type, content, headers)
+    return "." + kind if kind in BY_SUFFIX and not _served_as_page(content, content_type) else None
 
 
 def reject_unsupported_binary(content: bytes, mime: str, url: str = "",
                               headers: Mapping[str, str] | None = None) -> None:
     """Reject known unsupported downloads before generic HTML/text decoding."""
-    kind = _byte_format(content) or _hint_format(url, mime, headers)
-    if kind is not None and kind not in FORMATS:
-        raise CrawlerError("this download cannot be read as HTML or text.", code="unsupported_format",
-                           diagnostic=f"unsupported_document_format:{kind}")
+    kind = _format(url, mime, content, headers)
+    if kind == "encrypted":
+        raise CrawlerError("this Office document needs a password.", code="encrypted_document")
+    if kind is not None and kind not in BY_SUFFIX:
+        raise CrawlerError(why_unsupported("." + kind) if kind in KNOWN else
+                           f"this download{_OLD_KINDS.get(kind, '')} cannot be read as HTML or text.",
+                           code="unsupported_format", diagnostic=f"unsupported_document_format:{kind}")

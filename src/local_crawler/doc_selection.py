@@ -25,6 +25,7 @@ from .doc_sections import (
     _excluded_ranges, _index_sections_full, _indexed_text, _protected_blocks, _repeated_heading_starts, _sha,
 )
 from .doc_tables import _table_windows
+from .document_formats import is_pdf_extraction
 from .doc_terms import _TOKEN, _matching_tokens, _quoted_identifiers, _ranking_tokens
 from .korean_match import auxiliary_matches, auxiliary_terms
 from .query_intent import (
@@ -152,7 +153,7 @@ def select_sections(loaded, query, *, indexes, archived=False, max_sections=6, m
                 markdown, rows, scope, selection_ranges(markdown), roles))
         table_rows, table_ranges = (), ()
         if (page.get("content_kind") not in {"plain_text", "metadata_observation"}
-                and page.get("engine") != "pypdf" and (_HTML_TABLE.search(markdown) or pipe_tables)):
+                and not is_pdf_extraction(page) and (_HTML_TABLE.search(markdown) or pipe_tables)):
             # An unresolved year/row intersection cannot be replaced by
             # the whole grid or nearby prose scored on the table's terms.
             if document_context[page["url"]].get("table_condition_unbound") == "matrix_scope":
@@ -578,7 +579,7 @@ def select_sections(loaded, query, *, indexes, archived=False, max_sections=6, m
             "match_kinds": kinds,
             "table_structure": ("source_cell" if "cell_text_sha256" in section.table_evidence else "source_row")
                 if table_row else (
-                "not_reconstructed" if page.get("engine") == "pypdf" else "source_extraction"),
+                "not_reconstructed" if is_pdf_extraction(page) else "source_extraction"),
             "anchor": {"verified": bool(anchor), "id": anchor}, **meta, **scope_data,
             **({"inline_api_references": references} if references else {}),
             **({"table_evidence": section.table_evidence} if table_row else {}),

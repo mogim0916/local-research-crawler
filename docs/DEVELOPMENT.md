@@ -10,7 +10,7 @@
 | `scholarly.py`, `providers/` | 학술 색인 검색과 식별자 확인 |
 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | 범위 안의 개발 문서 탐색·구간 검색·출처·버전 |
 | `extraction.py`, `source_*.py`, `jats.py`, `documents.py` | 본문·구조 추출 |
-| `epub.py`, `zip_safety.py`, `originals.py` | EPUB 장·ZIP 보호·불변 원본 보존 |
+| `epub.py`, `xml_package.py`, `originals.py` | EPUB 장·ZIP/XML 보호(모든 ZIP 문서 공용)·불변 원본 보존 |
 | `hwpx.py`, `docc.py`, `document_types.py`, `site_navigation.py`, `admissions.py` | 제한 HWPX·공개 Apple DocC·첨부 형식·명시 이동·입학 표지 관찰 |
 | `citations_export.py`, `citation_graph.py` | 서지 내보내기·OpenAlex 1단계 탐색 |
 | `archive.py`, `response_projection.py` | SQLite FTS5 보관, 응답 구간 제한 |

@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 MIB = 1024 * 1024
 DEFAULT_DOWNLOAD_MB = 10
+DEFAULT_DOCUMENT_MB = 50       # as Firecrawl
 MAX_DOWNLOAD_MB = 64
 DEFAULT_DECISIONS_MODEL = "gpt-6-luna"
 DEFAULT_DECISIONS_BASE_URL = "https://api.openai.com/v1"
@@ -48,7 +49,8 @@ class Settings:
     sec_contact_email: str = field(default="", repr=False)
     crawler_contact: str = field(default="", repr=False)
     webhook_secret: str = field(default="", repr=False)     # signs /v2 webhooks
-    max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB
+    max_download_bytes: int = DEFAULT_DOWNLOAD_MB * MIB         # a web page, JSON and everything else
+    max_document_bytes: int = DEFAULT_DOCUMENT_MB * MIB         # a document file; never less than the above
     # Optional headless Chromium rendering: off (default), auto, or on.
     # `browser` stays a bool after __post_init__ for existing callers and current browser.py.
     browser: bool | str | None = None
@@ -93,9 +95,11 @@ class Settings:
             raise ValueError("CRAWLER_JOBS_PATH must differ from CRAWLER_DB_PATH.")
         if self.profile not in {"lite", "full"}:
             raise ValueError("CRAWLER_PROFILE must be lite or full.")
-        if (type(self.max_download_bytes) is not int
-                or not MIB <= self.max_download_bytes <= MAX_DOWNLOAD_MB * MIB):
-            raise ValueError(f"max_download_bytes must be 1 to {MAX_DOWNLOAD_MB} MiB.")
+        for name in ("max_download_bytes", "max_document_bytes"):
+            value = getattr(self, name)
+            if type(value) is not int or not MIB <= value <= MAX_DOWNLOAD_MB * MIB:
+                raise ValueError(f"{name} must be 1 to {MAX_DOWNLOAD_MB} MiB.")
+        object.__setattr__(self, "max_document_bytes", max(self.max_document_bytes, self.max_download_bytes))
         if (type(self.browser_concurrency) is not int
                 or not 1 <= self.browser_concurrency <= MAX_BROWSER_CONCURRENCY):
             raise ValueError(
@@ -198,13 +202,13 @@ class Settings:
         )
 
     @staticmethod
-    def _download_bytes_from_env(raw: str) -> int:
-        raw = raw.strip()
+    def _size_from_env(name: str, default: int) -> int:
+        raw = os.getenv(name, "").strip()
         if not raw:
-            return DEFAULT_DOWNLOAD_MB * MIB
+            return default * MIB
         # isdecimal() rejects signs, decimals and non-ASCII digit lookalikes that int() would accept.
         if not (raw.isascii() and raw.isdecimal()) or not 1 <= int(raw) <= MAX_DOWNLOAD_MB:
-            raise ValueError(f"CRAWLER_MAX_DOWNLOAD_MB must be an integer from 1 to {MAX_DOWNLOAD_MB}.")
+            raise ValueError(f"{name} must be an integer from 1 to {MAX_DOWNLOAD_MB}.")
         return int(raw) * MIB
 
     @staticmethod
@@ -328,7 +332,8 @@ class Settings:
             scholarly_contact_email=os.getenv("SCHOLARLY_CONTACT_EMAIL", "").strip(),
             sec_contact_email=os.getenv("SEC_CONTACT_EMAIL", "").strip(),
             crawler_contact=os.getenv("CRAWLER_CONTACT", "").strip(),
-            max_download_bytes=cls._download_bytes_from_env(os.getenv("CRAWLER_MAX_DOWNLOAD_MB", "")),
+            max_download_bytes=cls._size_from_env("CRAWLER_MAX_DOWNLOAD_MB", DEFAULT_DOWNLOAD_MB),
+            max_document_bytes=cls._size_from_env("CRAWLER_MAX_DOCUMENT_MB", DEFAULT_DOCUMENT_MB),
             browser=(browser_mode != "off"),
             browser_mode=browser_mode,
             browser_executable=os.getenv("CRAWLER_BROWSER_EXECUTABLE", "").strip(),

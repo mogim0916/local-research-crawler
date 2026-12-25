@@ -273,7 +273,7 @@ async def test_actual_hwpx_budget_keeps_limits_with_every_returned_source():
 
     # Original Astra R2 input: five 9,471-byte HWPX parser outputs, 3,262 chars.
     text = "모집요강: 지원 자격과 원문 조건을 반드시 확인하십시오. " + "가나다라마바 사아자차카타파하. " * 190
-    raw = make_hwpx([paragraph(text)])
+    raw = make_hwpx([paragraph(text) + "<hp:p><hp:run><hp:pic/></hp:run></hp:p>"])
     urls = [ROOT + f"guide{i}.hwpx" for i in range(5)]
     saved = {}
 
@@ -288,7 +288,7 @@ async def test_actual_hwpx_budget_keeps_limits_with_every_returned_source():
     assert "response_byte_limit" in result["warnings"]
     for section in result["sections"]:
         page = next(page for page in result["pages"] if page["url"] == section["url"])
-        assert page["full_text"] is False
+        assert page.get("full_text") is not True
         assert page["extraction_quality"]["status"] == "limited"
         assert page["warnings"] == saved[section["url"]]["warnings"]
         assert page["extraction_quality"] == saved[section["url"]]["quality"]

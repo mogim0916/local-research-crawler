@@ -8,7 +8,8 @@ import json
 import re
 
 from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD, has_reviewed_extraction_hold
-from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD, is_pdf_extraction
+from .document_formats import is_pdf_extraction
+from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD
 from .html_encoding import HTML_ENCODING_HOLD, encoding_held
 
 

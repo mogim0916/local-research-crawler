@@ -1,28 +1,33 @@
-"""Bounded, text-only PDF and DOCX extraction for the Lite profile.
+"""The one door to all document parsers, and what a PDF gives: checks, page texts (`pdf_pages`), quality signals.
 
-This parser does not run OCR, macros, external links, or an office application.
-PDF layout is intentionally kept as page-separated text rather than inferred tables.
+No parser runs macros, follows external links or starts an office application.
 """
 
 from __future__ import annotations
 
-from io import BytesIO
+from bisect import bisect_right
+from collections import Counter
+from itertools import accumulate
 from math import isfinite
 import re
 import unicodedata
-from zipfile import BadZipFile, ZipFile
 
+from ._pdf_access import layer_test, open_reader
 from .document_base import (
     MAX_DOCUMENT_PAGES,
     MAX_OUTPUT_CHARS,
     DocumentParseError,
     EmptyPDFTextError,
+    PdfOptions,
+    first_run,
     indexed_blocks,
     parse_range,
 )
-from .document_formats import FORMATS
+from .document_formats import BY_SUFFIX, is_pdf_extraction, why_unsupported
+from .ocr import UNVERIFIED
+from .pdf_pages import PdfPage, read_pages
 
-MAX_INPUT_BYTES = 10 * 1024 * 1024
+MAX_INPUT_BYTES = 50 * 1024 * 1024       # as Firecrawl; callers may allow less
 MAX_PDF_PAGES = 300
 MAX_PDF_PAGE_STREAM_BYTES = 8 * 1024 * 1024
 MAX_PDF_TOTAL_STREAM_BYTES = 32 * 1024 * 1024
@@ -33,9 +38,6 @@ MAX_PDF_STREAM_PARSE_TOKENS = 2_000_000
 # pypdf parses a form again at every invocation, so per-page caps alone let a
 # tiny PDF repeat one heavy form for hours. Bound parsed form bytes per document.
 MAX_PDF_FORM_PARSE_BYTES = 32 * 1024 * 1024
-MAX_DOCX_ENTRIES = 2000
-MAX_DOCX_ENTRY_BYTES = 8 * 1024 * 1024
-MAX_DOCX_EXPANDED_BYTES = 40 * 1024 * 1024
 _GLYPH_NAME_RUN = re.compile(r"(?:/[A-Z][A-Z0-9]{1,3}){3,}(?![A-Z0-9])")
 # A compact formula may have one capital operand attached to the glyph name.
 _PDF_MATH_GLYPH_END = r"(?=[A-Z]?(?:[^\w./\\-]|$))"
@@ -79,9 +81,6 @@ _PDF_SPLIT_DIAERESIS = re.compile(r"(?<!\w)[A-Za-z]{2,30}¨[ \t]{1,3}[A-Za-z]{3,
 _PDF_LEGACY_THRESHOLDS = {"minimum_suspicious_c1_controls_per_page": 5,
                           "minimum_latin_letter_occurrences_per_page": 12,
                           "minimum_distinct_latin_letters_per_page": 3}
-_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
-_WORD_FILENAME_TITLE = re.compile(r"Microsoft Word\s+-\s+.+\.docx", re.IGNORECASE)
-_DOCX_MATERIAL_TEXT_MIN_CHARS = 40
 
 
 def _mib(size: int) -> str:
@@ -93,36 +92,30 @@ PDF_QUOTE_HOLD = "pdf_visual_fidelity_unverified"
 PDF_EXTRACTED_UNVERIFIED = "pdf_text_layer_unverified"
 
 
-def is_pdf_extraction(page: dict) -> bool:
-    """Identify the parsed representation, independent of its URL suffix."""
-    return page.get("engine") == "pypdf" or page.get("content_scope") == "pdf_text_unverified"
-
-
 def parse_document_bytes(content: bytes, suffix: str, *, max_input_bytes: int = MAX_INPUT_BYTES,
-                         pages: str | None = None, chapters: str | None = None) -> dict:
-    """Extract a PDF/DOCX into Markdown and explicit extraction metadata.
+                         pages: str | None = None, chapters: str | None = None, pdf: PdfOptions = PdfOptions()) -> dict:
+    """Turn a document into Markdown and explicit extraction metadata.
 
     ``suffix`` is an extension, for example ``.pdf``. Empty or image-only
     documents raise rather than returning an apparent successful empty result.
     ``max_input_bytes`` is the operator-configured size limit; all other limits are fixed.
     """
     suffix = suffix.lower().strip()
-    kind = FORMATS.get(suffix.lstrip("."))
+    kind = BY_SUFFIX.get(suffix.lstrip("."))
     if kind is None:
-        raise DocumentParseError(
-            "Only .pdf, .docx, .epub and .hwpx documents are supported in Lite mode; legacy .hwp is unsupported.", code="unsupported")
+        raise DocumentParseError(why_unsupported(suffix), code="unsupported")
     if not isinstance(content, bytes) or not content:
         raise DocumentParseError("Document is empty or is not a byte string.", code="unsupported")
     if len(content) > max_input_bytes:
         raise DocumentParseError(f"Document exceeds the {_mib(max_input_bytes)} input limit.", code="too_large")
     try:
-        if pages is not None and suffix != ".pdf":
+        if pages is not None and kind.select != "pages":
             raise DocumentParseError("pages is supported only for PDF documents.", code="unsupported")
-        if chapters is not None and suffix != ".epub":
+        if chapters is not None and kind.select != "chapters":
             raise DocumentParseError("chapters is supported only for EPUB documents.", code="unsupported")
         selection = {name: value for name, value in (("pages", pages), ("chapters", chapters)) if name == kind.select}
         if kind.name == "pdf":
-            selection["max_input_bytes"] = max_input_bytes
+            selection |= {"max_input_bytes": max_input_bytes, "options": pdf}
         result = kind.load()(content, **selection)
         try:
             for value in [result["markdown"], result.get("title", ""), *result.get("authors", [])]:
@@ -146,7 +139,8 @@ def extract_pdf_window(content: bytes, first: int, last: int, *, max_input_bytes
     return parse_document_bytes(content, ".pdf", max_input_bytes=max_input_bytes, pages=f"{first}-{last}")
 
 
-def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages: str | None = None) -> dict:
+def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages: str | None = None,
+               options: PdfOptions = PdfOptions()) -> dict:
     from pypdf import apply_configuration
 
     # pypdf >= 6.21.4 provides ContextVar-scoped limits. They are restored on
@@ -167,73 +161,95 @@ def _parse_pdf(content: bytes, max_input_bytes: int = MAX_INPUT_BYTES, *, pages:
         xform_maximum_invocations_per_extraction=MAX_PDF_FORM_INVOCATIONS_PER_PAGE,
         jbig2dec_binary=None,
     ):
-        return _extract_pdf(content) if pages is None else _extract_pdf(content, pages=pages)
+        return _extract_pdf(content, options, pages)
 
 
-def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
-    from pypdf import PdfReader
-    from pypdf.errors import LimitReachedError
+class _PlainText:
+    """The text of single pages by pypdf, in this process: under limits for the page and for the whole document.
 
+    These bounds are not a substitute for an isolated parser with a hard memory and time limit, so only a page that the
+    layout reader could not read is read here.
+    """
+
+    def __init__(self, reader):
+        self.reader, self.stream_bytes, self.forms, self.baselines = reader, 0, _FormParseBudget(), {}
+
+    def __call__(self, number: int) -> str:
+        from pypdf.errors import LimitReachedError
+        page = self.reader.pages[number - 1]
+        baseline = _PDFBaselineDiagnostic()
+        try:
+            if layer_test(self.reader) is not None:
+                raise DocumentParseError(f"PDF 안에 꺼진 레이어가 있어 {number}쪽에서 보이는 글자만 가려낼 수 없습니다.",
+                                         code="unsupported")
+            stream = page.get_contents()
+            size = len(stream.get_data()) if stream is not None else 0
+            self.stream_bytes += size
+            if size > MAX_PDF_PAGE_STREAM_BYTES or self.stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
+                raise DocumentParseError("PDF content streams exceed the Lite parsing limit.", code="parser_limit")
+            text = _extract_pdf_page(page, number, self.forms, visitor_text=baseline.observe)
+            text.encode("utf-8")
+        except LimitReachedError as exc:
+            raise DocumentParseError(
+                f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
+                "The original PDF may still be valid.", code="parser_limit") from exc
+        except UnicodeEncodeError as exc:
+            raise DocumentParseError(
+                f"The text of page {number} contains undecodable Unicode from its font. "
+                "Consult the original document.", code="unsupported") from exc
+        except DocumentParseError:
+            raise
+        except Exception as exc:
+            raise DocumentParseError(f"Could not parse page {number}: {type(exc).__name__}.", code="unsupported") from exc
+        self.baselines[number] = baseline.status
+        return text
+
+
+def _extract_pdf(content: bytes, options: PdfOptions, pages: str | None) -> dict:
     if b"%PDF-" not in content[:1024]:
         raise DocumentParseError("Input is not a PDF document.", code="unsupported")
-    reader = PdfReader(BytesIO(content), strict=False)
-    if reader.is_encrypted:
-        raise DocumentParseError("Encrypted PDF is unsupported; provide an unlocked copy.", code="encrypted_document")
+    reader, unlocked = open_reader(content)
     page_count = len(reader.pages)
     if not page_count:
         raise DocumentParseError("PDF contains no pages.", code="unsupported")
     if page_count > MAX_DOCUMENT_PAGES:
         raise DocumentParseError(f"document_too_long: PDF exceeds {MAX_DOCUMENT_PAGES} pages.", code="parser_limit")
-    windowed = pages is not None or page_count > MAX_PDF_PAGES
     first, last, normalized, clipped = parse_range(pages or f"1-{min(page_count, MAX_PDF_PAGES)}", page_count,
                                                    window_limit=MAX_PDF_PAGES)
-    extracted_count = last - first + 1
-    page_blocks = {}
-
-    parts: list[str] = []
-    empty_pages: list[int] = []
-    page_metrics: list[dict] = []
-    first_page_text = ""
-    total_stream_bytes = 0
-    output_chars = 0
-    form_budget = _FormParseBudget()
-    for number in range(first, last + 1):
-        page = reader.pages[number - 1]
-        # Check aggregate content as well as the per-decoder limits above.
-        # Parsing still occurs in-process; these bounds are not a substitute
-        # for an isolated parser with a hard memory/time limit for hostile files.
-        try:
-            stream = page.get_contents()
-            stream_size = len(stream.get_data()) if stream is not None else 0
-            total_stream_bytes += stream_size
-            if stream_size > MAX_PDF_PAGE_STREAM_BYTES or total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES:
-                raise DocumentParseError("PDF content streams exceed the Lite parsing limit.", code="parser_limit")
-            baseline = _PDFBaselineDiagnostic()
-            page_text = _extract_pdf_page(page, number, form_budget, visitor_text=baseline.observe)
-        except LimitReachedError as exc:
-            raise DocumentParseError(
-                f"PDF parser_limit_reached on page {number}: {str(exc)[:250]} "
-                "No partial document was saved. The original PDF may still be valid.", code="parser_limit"
-            ) from exc
-        output_chars += len(page_text)
-        if output_chars > MAX_OUTPUT_CHARS:
-            raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.", code="parser_limit")
-        if number == 1:
-            first_page_text = page_text
-        metrics = _pdf_text_metrics(page_text)
-        metrics.update(page_number=number, signal_codes=_pdf_quality_signals(metrics, per_page=True),
-                       baseline_visit_status=baseline.status)
-        page_metrics.append(metrics)
-        page_blocks[str(number)] = f"## Page {number}\n\n{page_text}"
-        if not page_text:
-            empty_pages.append(number)
-            continue
-        parts.append(f"## Page {number}\n\n{page_text}")
-
-    if not parts:
+    plain_text = _PlainText(reader)
+    every, ocr = read_pages(content, first, last, options, plain_text, unlocked=unlocked)
+    sizes = list(accumulate(len(page.text) for page in every))
+    fitting = max(1, bisect_right(sizes, MAX_OUTPUT_CHARS))
+    if fitting < len(every):                    # the rest is for the next call
+        every, last = every[:fitting], every[fitting - 1].number
+        normalized = f"{first}-{last}"
+    found = [page for page in every if page.reader]
+    if not any(page.text for page in found):
+        for page in every:
+            if page.problem and ocr is None:
+                raise page.problem
         raise EmptyPDFTextError(page_count)
-    warnings = ["PDF text extraction does not reconstruct complex tables, mathematical layout or figures, "
-                "and does not perform OCR. Verify equations and diagrams against the original PDF."]
+    if sizes[0] > MAX_OUTPUT_CHARS:
+        raise DocumentParseError("Extracted text exceeds the 2,000,000-character limit.", code="parser_limit")
+    # A page that nothing could read is a gap in the document, not an empty page.
+    windowed = pages is not None or len(found) < page_count
+    page_metrics = []
+    for page in found:
+        metrics = _pdf_text_metrics(page.text)
+        metrics.update(page_number=page.number, signal_codes=_pdf_quality_signals(metrics, per_page=True), reader=page.reader,
+                       baseline_visit_status=plain_text.baselines[page.number] if page.reader == "pypdf"
+                       else "not_applicable")
+        if page.reader == "ocr":
+            metrics["ocr_confidence"] = page.facts["ocr_confidence"]
+        page_metrics.append(metrics)
+    page_blocks = {str(page.number): f"## Page {page.number}\n\n{page.text}" for page in found}
+    parts = [page_blocks[str(page.number)] for page in found if page.text]
+    empty_pages = [page.number for page in found if not page.text]
+    first_page_text = found[0].text if found[0].number == 1 else ""
+    warnings = _reading_warnings(every, ocr)
+    if fitting < len(sizes):
+        warnings.append(f"The text of the later pages is over the {MAX_OUTPUT_CHARS:,}-character limit of one reading; "
+                        f"it ends after page {last}.")
     if empty_pages:
         warnings.append("No text found on PDF pages: " + ", ".join(map(str, empty_pages)) + ".")
     metadata = reader.metadata
@@ -297,7 +313,7 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     if cover_only:
         reasons.insert(0, "cover_metadata_only")
         warnings.append("Only a HAL repository cover page yielded text; later pages yielded no text. "
-                        "This extraction does not establish collection of the article body. OCR was not performed.")
+                        "This extraction does not establish collection of the article body.")
     if any(reason.startswith("severe_") for reason in reasons):
         warnings.append("Strong character-quality signals require review of the rendered PDF before this "
                         "extraction is used as full text. Extracted characters are retained without guessed repairs.")
@@ -315,7 +331,7 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
     blocked = bool(reasons)
     result = {
         "markdown": markdown,
-        "engine": "pypdf",
+        "engine": "pypdf" if all(page.reader == "pypdf" for page in found) else "pdf_layout",
         "extraction_status": PDF_EXTRACTED_UNVERIFIED,
         "title": str(title).strip() if title else "",
         "title_provenance": "PDF metadata /Title" if title else None,
@@ -335,7 +351,7 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
                     "math_layout_verified": False, "text_fidelity_verified": False,
                     "body_usable": False if blocked else None, "body_usable_reasons": reasons,
                     "text_page_count": len(parts), "empty_text_pages": empty_pages,
-                    "text_page_coverage_ratio": round(len(parts) / extracted_count, 6),
+                    "text_page_coverage_ratio": round(len(parts) / len(found), 6),
                     "page_coverage_verified": False,
                     "coverage_status": "pages_without_extracted_text" if empty_pages else "text_on_every_page_unverified",
                     "text_metrics": quality_metrics,
@@ -370,20 +386,91 @@ def _extract_pdf(content: bytes, *, pages: str | None = None) -> dict:
                     }},
         "warnings": warnings,
     }
+    if ocr is not None:
+        result["ocr"] = ocr
+    if options.blocks:
+        result["blocks"] = [block for page in found for block in page.blocks]
     if windowed:
         if clipped:
             result["warnings"].append("Requested last page exceeds page_count and was clipped.")
         result["markdown"], result["page_index"] = indexed_blocks(page_blocks, page_count, kind="Page")
         result.update(page_window=normalized, windows=[normalized],
-                      coverage={"status": "complete" if extracted_count == page_count else "partial",
-                                "extracted": extracted_count, "total": page_count,
-                                "ratio": round(extracted_count / page_count, 6)},
-                      next_pages=(f"{last + 1}-{min(last + MAX_PDF_PAGES, page_count)}"
-                                  if last < page_count else None))
-        result["quality"]["document_coverage_ratio"] = round(extracted_count / page_count, 6)
-        if extracted_count < page_count:
+                      coverage={"status": "complete" if len(found) == page_count else "partial",
+                                "extracted": len(found), "total": page_count,
+                                "ratio": round(len(found) / page_count, 6)},
+                      next_pages=_next_pages(every, last, page_count))
+        result["quality"]["document_coverage_ratio"] = round(len(found) / page_count, 6)
+        if len(found) < page_count:
             result["full_text"] = False
     return result
+
+
+def _next_pages(pages: list[PdfPage], last: int, page_count: int) -> str | None:
+    """What to ask for next: first the pages of this range that the time did not reach, then those behind it."""
+    late = [page.number for page in pages if not page.reader and page.problem and page.problem.code == "timeout"]
+    if late:
+        return first_run(late)
+    return f"{last + 1}-{min(last + MAX_PDF_PAGES, page_count)}" if last < page_count else None
+
+
+# What the layout reader says about a page, and what a reader of the text has to know about it.
+_PAGE_FACTS = (
+    ("hidden_characters", "Text that a reader of the page cannot see (invisible, or in the colour of its ground) was left out"),
+    ("characters_outside", "Text outside the visible area of the page was left out"),
+    ("characters_left_out", "The text is incomplete, because the page has too many characters"),
+    ("blocks_left_out", "The text is incomplete, because the page has too many characters"),
+    ("layout_cut_short", "Columns and tables were not looked for on the whole page, because the time ended"),
+    ("uncertain_tables", "Ruled areas that were no clear table are given as lines of text"),
+    ("pictured_characters", "The page shows pictures of this text; the text itself comes from the invisible letters that the "
+                            "file lays over them"),
+    ("ocr_layer_characters", "The text comes from the text recognition (OCR) of the scanner that made the file; "
+                             "letters and numbers can be wrong"),
+)
+
+
+def _on_pages(numbers: list[int]) -> str:
+    return " (pages " + ", ".join(map(str, numbers[:20])) + (f" and {len(numbers) - 20} more" if len(numbers) > 20 else "") + ")"
+
+
+def _reading_warnings(pages: list[PdfPage], ocr: dict | None) -> list[str]:
+    """How the text was won, and what is missing or doubtful because of that."""
+    by_reader = {name: [page for page in pages if page.reader == name] for name in ("pdf_layout", "pypdf", "ocr", "")}
+    warnings = []
+    if by_reader["pdf_layout"]:
+        warnings.append("Columns, headings and tables were reconstructed from the places of the characters and are unverified: "
+                        "a value can stand in the wrong cell. Mathematical layout and figures are not reconstructed. "
+                        "Verify tables, equations and diagrams against the original PDF.")
+    if by_reader["pypdf"]:
+        warnings.append("These pages were read without their layout, so columns, tables, equations and figures are not "
+                        "reconstructed" + _on_pages([page.number for page in by_reader["pypdf"]]) + ".")
+    for text in dict.fromkeys(text for _, text in _PAGE_FACTS):
+        names = [name for name, own in _PAGE_FACTS if own == text]
+        numbers = [page.number for page in by_reader["pdf_layout"] if any(page.facts.get(name) for name in names)]
+        if numbers:
+            warnings.append(text + _on_pages(numbers) + ".")
+    broken = [page.number for page in pages if page.state == "broken_text" and page.reader != "ocr"]
+    if broken:
+        warnings.append("Fonts without a character map: many letters could not be decoded" + _on_pages(broken) + ".")
+    if by_reader[""]:
+        unread = [page.number for page in by_reader[""]]
+        reasons = dict.fromkeys(str(page.problem) for page in by_reader[""] if page.problem)
+        warnings.append("Pages that could not be read" + _on_pages(unread) + ". " + " ".join(list(reasons)[:3]))
+    if by_reader["ocr"]:
+        numbers = [page.number for page in by_reader["ocr"]]
+        warnings.append(UNVERIFIED + _pages_in_korean(numbers))
+        if doubtful := [page for page in by_reader["ocr"] if page.facts["ocr_notes"]]:
+            warnings += [f"{page.number}쪽: {note}" for page in doubtful[:5] for note in page.facts["ocr_notes"]]
+            if len(doubtful) > 5:
+                warnings.append("글자를 확실히 읽지 못한 곳이 더 있습니다" + _pages_in_korean(
+                    [page.number for page in doubtful[5:]]) + ".")
+    if ocr is not None and (left := ocr["pages_not_read"]):
+        warnings.append(f"글자 인식(OCR)이 필요하지만 읽지 못한 쪽이 있습니다{_pages_in_korean(left)}. {ocr['reason']}"
+                        + (f" 이어서 읽으려면 pages에 {first_run(left)}을(를) 지정하세요." if ocr["status"] == "partial" else ""))
+    return warnings
+
+
+def _pages_in_korean(numbers: list[int]) -> str:
+    return " (" + ", ".join(map(str, numbers[:20])) + (f" 외 {len(numbers) - 20}쪽" if len(numbers) > 20 else "쪽") + ")"
 
 
 def document_index(page: dict, *, chapters: bool = False) -> dict:
@@ -391,7 +478,7 @@ def document_index(page: dict, *, chapters: bool = False) -> dict:
     key = "chapter_index" if chapters else "page_index"
     if isinstance(page.get(key), dict):
         return page[key]
-    if chapters or page.get("engine") != "pypdf" or not page.get("page_text_metrics"):
+    if chapters or not is_pdf_extraction(page) or not page.get("page_text_metrics"):
         return {}
     index, position, text = {}, 0, page.get("markdown", "")
     for item in page["page_text_metrics"]:
@@ -463,6 +550,18 @@ def _pdf_page_spans(page: dict, markdown: str, total: int) -> dict[int, tuple[in
     return spans
 
 
+def _layout_limits(page: dict) -> list[str]:
+    """What the text of these pages cannot show, by the readers it came from. Old saved pages do not name theirs."""
+    metrics = page.get("page_text_metrics")
+    readers = {item.get("reader", "pypdf") for item in metrics if isinstance(item, dict)} if isinstance(metrics, list) else set()
+    limits = {"page_text_layer_only": "ocr" not in readers, "ocr_text_unverified": "ocr" in readers,
+              "tables_not_reconstructed": "pypdf" in readers or not readers,
+              "table_structure_unverified": bool(readers - {"pypdf"}), "figures_raster_not_extracted": True,
+              "no_ocr": "ocr" not in readers, "reading_order_unverified": True, "visibility_unverified": True,
+              "forms_unverified": True}
+    return [name for name, holds in limits.items() if holds]
+
+
 def _pdf_source_observations(page: dict) -> tuple[dict, dict[int, tuple[int, int, int]]]:
     """Report extraction coverage independently of visual fidelity or claim relevance."""
     markdown = page["markdown"]
@@ -484,8 +583,7 @@ def _pdf_source_observations(page: dict) -> tuple[dict, dict[int, tuple[int, int
         "pages_without_text_layer": empty[:16] if spans else None,
         "pages_without_text_layer_omitted_count": max(0, len(empty) - 16) if spans else None,
         "pages_without_text_layer_basis": "empty_extracted_text",
-        "layout_limits": ["page_text_layer_only", "tables_not_reconstructed", "figures_raster_not_extracted", "no_ocr",
-                          "reading_order_unverified", "visibility_unverified", "forms_unverified"],
+        "layout_limits": _layout_limits(page),
         "raster_presence": "unverified",
         "title_provenance": title_provenance,
         "title_visually_verified": False,
@@ -554,19 +652,22 @@ def _pdf_text_metrics(text: str) -> dict:
                 and len(set(match[0])) >= _DINGBAT_THRESHOLDS["minimum_distinct_characters_per_run"]):
             mixed_dingbat_runs += 1
             mixed_dingbat_characters += length
+    signs = Counter(text)
+    c1 = {char: count for char, count in signs.items() if 0x80 <= ord(char) <= 0x9f}
+    c1_spaces = sum(count for char, count in c1.items() if char.isspace())
     counts = {
         "text_characters": len(text),
-        "replacement_characters": text.count("\ufffd"),
-        "control_characters": sum(ord(char) < 32 and char not in "\t\r\n" for char in text),
+        "replacement_characters": signs["\ufffd"],
+        "control_characters": sum(count for char, count in signs.items() if ord(char) < 32 and char not in "\t\r\n"),
         "glyph_name_characters": matched_characters,
         "glyph_name_runs": run_count,
-        "unassigned_codepoints": sum(unicodedata.category(char) == "Cn" for char in text),
+        "unassigned_codepoints": sum(count for char, count in signs.items() if unicodedata.category(char) == "Cn"),
         "dingbat_characters": dingbat_characters,
         "mixed_dingbat_run_characters": mixed_dingbat_characters,
         "mixed_dingbat_runs": mixed_dingbat_runs,
-        "c1_control_characters": sum(0x80 <= ord(char) <= 0x9f for char in text),
-        "c1_whitespace_characters": sum(0x80 <= ord(char) <= 0x9f and char.isspace() for char in text),
-        "suspicious_c1_control_characters": sum(0x80 <= ord(char) <= 0x9f and not char.isspace() for char in text),
+        "c1_control_characters": sum(c1.values()),
+        "c1_whitespace_characters": c1_spaces,
+        "suspicious_c1_control_characters": sum(c1.values()) - c1_spaces,
         "legacy_latin_letter_occurrences": len(_PDF_LEGACY_LATIN.findall(text)),
         "legacy_latin_distinct_letters": len(set(_PDF_LEGACY_LATIN.findall(text))),
         "split_diaeresis_words": sum(8 <= len(match[0].replace("¨", "").replace(" ", "")
@@ -799,212 +900,3 @@ def _extract_pdf_page(page, number: int, form_budget: _FormParseBudget | None = 
             "The original PDF may still be valid.", code="parser_limit"
         )
     return text
-
-
-def _validate_docx_zip(content: bytes) -> None:
-    try:
-        with ZipFile(BytesIO(content)) as archive:
-            from .zip_safety import UnsafeZipError, validate_zip
-            infos = archive.infolist()
-            try:
-                names = validate_zip(archive, max_entries=MAX_DOCX_ENTRIES,
-                                     max_entry_bytes=MAX_DOCX_ENTRY_BYTES,
-                                     max_expanded_bytes=MAX_DOCX_EXPANDED_BYTES,
-                                     max_ratio=None, reject_nested=False)
-            except UnsafeZipError as exc:
-                raise DocumentParseError("DOCX " + str(exc), code=exc.code) from exc
-            if not {"[Content_Types].xml", "word/document.xml"}.issubset(names):
-                raise DocumentParseError("Input is not a DOCX document package.", code="unsupported")
-            # Validate XML bytes before python-docx opens the package. No DTDs
-            # or entity declarations are needed for standard Office XML.
-            for info in infos:
-                if info.filename.lower().endswith((".xml", ".rels")):
-                    with archive.open(info) as entry:
-                        data = entry.read(MAX_DOCX_ENTRY_BYTES + 1)
-                    if len(data) > MAX_DOCX_ENTRY_BYTES:
-                        raise DocumentParseError("DOCX XML part exceeds the Lite size limit.", code="too_large")
-                    # Removing NUL also detects UTF-16/32 markup spellings.
-                    xml_upper = data.replace(b"\x00", b"").upper()
-                    if b"<!DOCTYPE" in xml_upper or b"<!ENTITY" in xml_upper:
-                        raise DocumentParseError("DOCX XML contains unsupported DTD/entity declarations.",
-                            code="unsupported")
-    except BadZipFile as exc:
-        raise DocumentParseError("Input is not a valid DOCX ZIP package.", code="unsupported") from exc
-
-
-def _check_docx_output(size: int) -> None:
-    if size > MAX_OUTPUT_CHARS:
-        raise DocumentParseError(f"Extracted text exceeds the {MAX_OUTPUT_CHARS:,}-character limit.",
-            code="parser_limit")
-
-
-def _table_markdown(table, output_chars: int) -> str:
-    rows = []
-    columns = cell_chars = 0
-    for row in table.rows:
-        cells = []
-        for cell in row.cells:
-            value = cell.text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>").strip()
-            cells.append(value)
-            cell_chars += len(value)
-            if value:
-                _check_docx_output(output_chars + cell_chars)
-        columns = max(columns, len(cells))
-        rows.append(cells)
-        if cell_chars:
-            # Rows are padded to the widest row. Count both header lines
-            # and each data row's newline, separators and outer pipes.
-            header = 9 * columns + 3
-            row_markup = 3 * columns + 2
-            _check_docx_output(output_chars + cell_chars + header + len(rows) * row_markup)
-    if not cell_chars:
-        return ""
-    # A blank Markdown header preserves all source rows as data instead of
-    # pretending the document's first row was necessarily a header.
-    lines = ["| " + " | ".join([""] * columns) + " |", "| " + " | ".join(["---"] * columns) + " |"]
-    for row in rows:
-        lines.append("| " + " | ".join(row + [""] * (columns - len(row))) + " |")
-    return "\n".join(lines)
-
-
-def _docx_text_box_quality(document, markdown: str) -> dict | None:
-    """Check substantive text in standalone boxes and equivalent alternatives."""
-    from docx.oxml.ns import qn
-    from docx.text.paragraph import Paragraph
-
-    text_box_tag = qn("w:txbxContent")
-    paragraph_tag, hidden_tag = qn("w:p"), qn("w:vanish")
-    ignored_ancestors = {qn("w:del"), qn("w:moveFrom"), text_box_tag}
-    alternate_tag = _MC + "AlternateContent"
-    groups: dict = {}
-    confirmed: list[tuple[str, ...]] = []
-    ambiguous = set()
-    for box in document.element.body.iter(text_box_tag):
-        ancestors = list(box.iterancestors())
-        if any(parent.tag in ignored_ancestors for parent in ancestors):
-            continue
-        paragraphs = []
-        for paragraph in box.iterchildren(paragraph_tag):
-            if any(node.get(qn("w:val")) not in {"0", "false", "off"} for node in paragraph.iter(hidden_tag)):
-                continue
-            if text := " ".join(Paragraph(paragraph, None).text.split()):
-                paragraphs.append(text)
-        if not paragraphs:
-            continue
-        alternates = [index for index, parent in enumerate(ancestors) if parent.tag == alternate_tag]
-        if not alternates:
-            confirmed.append(tuple(paragraphs))
-        elif len(alternates) == 1:
-            index = alternates[0]
-            branch = ancestors[index - 1] if index else box
-            groups.setdefault(ancestors[index], {}).setdefault(branch, []).append(tuple(paragraphs))
-        else:
-            ambiguous.add(ancestors[alternates[-1]])
-
-    equivalent = 0
-    for alternate, contents in groups.items():
-        branches = list(alternate)
-        tags = {branch.tag for branch in branches}
-        sequences = [contents.get(branch, []) for branch in branches]
-        if (alternate not in ambiguous and tags == {_MC + "Choice", _MC + "Fallback"}
-                and sum(branch.tag == _MC + "Fallback" for branch in branches) == 1
-                and all(sequence == sequences[0] for sequence in sequences)):
-            confirmed.extend(sequences[0])
-            equivalent += 1
-        else:
-            ambiguous.add(alternate)
-    if not confirmed and not ambiguous:
-        return None
-
-    # The existing Markdown conversion escapes literal table separators
-    # and represents table cell line breaks with <br>.
-    plain = " ".join(markdown.replace("\\|", "|").replace("<br>", " ").casefold().split())
-    missing = sum(len(text) >= _DOCX_MATERIAL_TEXT_MIN_CHARS and any(c.isalnum() for c in text)
-                  and text.casefold() not in plain for box in confirmed for text in box)
-    return {"source_part": str(document.part.partname), "logical_nonempty_boxes": len(confirmed),
-            "equivalent_alternate_content_groups": equivalent, "ambiguous_alternate_content_groups": len(ambiguous),
-            "missing_material_paragraphs": missing, "material_paragraph_min_chars": _DOCX_MATERIAL_TEXT_MIN_CHARS}
-
-
-def _docx_display_title(paragraph) -> str:
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-
-    if paragraph is None:
-        return ""
-    value = paragraph.text.strip()
-    if not (5 <= len(value) <= 120) or "\n" in value or "\t" in value:
-        return ""
-    if paragraph.style.name == "Title":
-        return value
-    visible = [run for run in paragraph.runs if run.text.strip()]
-    if (paragraph.alignment == WD_ALIGN_PARAGRAPH.RIGHT and visible
-            and "".join(run.text for run in paragraph.runs).strip() == value
-            and all(run.font.size is not None and run.font.size.pt >= 20 and run.font.hidden is not True
-                    for run in visible)):
-        return value
-    return ""
-
-
-def _parse_docx(content: bytes) -> dict:
-    from docx import Document
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-
-    _validate_docx_zip(content)
-    document = Document(BytesIO(content))
-    parts: list[str] = []
-    output_chars = 0
-    first_heading = ""
-    leading_paragraph = None
-    for block in document.iter_inner_content():
-        text = ""
-        if isinstance(block, Paragraph):
-            text = block.text.strip()
-            if not text:
-                continue
-            if not parts:
-                leading_paragraph = block
-            style_name = block.style.name if block.style is not None else ""
-            match = re.fullmatch(r"Heading ([1-9])", style_name or "")
-            if style_name == "Title" or match:
-                if not first_heading:
-                    first_heading = text
-                level = min(int(match[1]), 6) if match else 1
-                text = "#" * level + " " + text
-        elif isinstance(block, Table):
-            text = _table_markdown(block, output_chars + (2 if parts else 0))
-        if text:
-            output_chars += len(text) + (2 if parts else 0)
-            _check_docx_output(output_chars)
-            parts.append(text)
-    if not parts:
-        raise DocumentParseError("DOCX has no extractable body text or tables.", code="empty")
-    markdown = "\n\n".join(parts)
-    raw_core_title = document.core_properties.title
-    core_title = raw_core_title.strip()
-    title = core_title or first_heading
-    provenance = "DOCX core properties dc:title" if core_title else "DOCX styled body heading" if first_heading else None
-    warnings = ["DOCX extraction includes body paragraphs and simple tables; images, headers, footers, comments, nested tables, and tracked changes are not rendered."]
-    if _WORD_FILENAME_TITLE.fullmatch(core_title) and (display_title := _docx_display_title(leading_paragraph)):
-        title, provenance = display_title, "DOCX leading display title"
-        warnings.append("The embedded title is a Microsoft Word filename. The displayed title comes from the opening body paragraph.")
-    box_quality = _docx_text_box_quality(document, markdown)
-    reasons = []
-    if box_quality:
-        warnings.append("DOCX body text boxes have source layout and positioning that are unavailable in the Markdown.")
-        if box_quality["missing_material_paragraphs"]:
-            reasons.append("docx_body_text_box_omission")
-            warnings.append("Body text boxes contain material absent from the extracted text. Review the original DOCX.")
-        if box_quality["ambiguous_alternate_content_groups"]:
-            warnings.append("DOCX text box compatibility branches vary. Review their content in the original DOCX.")
-    return {
-        "markdown": markdown,
-        "engine": "python-docx",
-        "title": title, "title_provenance": provenance,
-        "docx_core_title": raw_core_title,
-        **({"quality": {"status": "needs_review", "method": "heuristic", "text_fidelity_verified": False,
-                        "body_usable": False if reasons else None, "body_usable_reasons": reasons,
-                        "docx_text_boxes": box_quality}} if box_quality else {}),
-        **({"full_text": False, "content_scope": "suspect_text_extraction"} if reasons else {}),
-        "warnings": warnings,
-    }

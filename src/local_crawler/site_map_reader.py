@@ -21,6 +21,7 @@ import zlib
 
 from .crawl_contract import CrawlScope
 from .errors import CrawlerError, error_code
+from .html_encoding import declared_codec
 from .network import normalize_url
 from .urls import absolute_url, ascii_host, host_relation, site_port
 
@@ -270,14 +271,8 @@ def _choose_encoding(head: bytes) -> tuple[str, bool]:
     match = _ENCODING.search(head[:512])
     declared, wrong = "utf-8", False
     if match:
-        try:
-            info = codecs.lookup(match.group(1).decode("ascii"))
-            # Refuse byte transforms (base64, zlib) and codecs that make no sense for a file read as ASCII so far.
-            if not getattr(info, "_is_text_encoding", True) or info.name.startswith(("utf-16", "utf-32", "utf-7")):
-                raise LookupError
-            declared = "cp949" if info.name == "euc_kr" else info.name
-        except LookupError:
-            wrong = True
+        declared = declared_codec(match.group(1).decode("ascii"))
+        declared, wrong = "cp949" if declared == "euc-kr" else declared or "utf-8", declared is None
 
     def fits(codec: str) -> bool:
         try:

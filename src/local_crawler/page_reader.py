@@ -23,17 +23,21 @@ from urllib.parse import urlsplit
 from lxml import etree, html as lxml_html
 
 from ._parser_workers import run_parser
+from ._pdf_access import COPYING_FORBIDDEN
 from .archive import NewerCapturePreserved
 from .browser import BrowserUnavailable
 from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, PageRead, ReadOptions,
                              ReadProblem, Validators)
 from .devdocs import CachedHTMLScopeUnavailable
-from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
+from .document_base import PdfOptions
+from .document_formats import BY_ENGINE, KNOWN, LINK_SUFFIXES as DOCUMENT_SUFFIXES, is_pdf_extraction, why_unsupported
 from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
 from .html_facts import collect_links, meta_entries
 from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
 from .page_source import ParsedPage
+from .page_scrape import OCR_UNAVAILABLE, UNWANTED_FORMAT
+from .pdf_reading import empty_pdf_message, ocr_notice, ocr_state, pdf_facts
 from .render_contract import RenderOptions
 from .request_policy import CRAWL_PARALLEL, RequestPolicy
 from .urls import absolute_url, retry_after_seconds
@@ -46,12 +50,6 @@ MAX_VALUE_CHARS = 2000
 MAX_METADATA_KEYS = 64
 MAX_METADATA_BYTES = 32 * 1024
 _HTML_TYPES = {"text/html", "application/xhtml+xml"}
-_DOCUMENT_TYPES = {
-    "pypdf": "application/pdf",
-    "python-docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "epub": "application/epub+zip",
-    "hwpx": "application/hwp+zip",
-}
 _DIRECTIVE = re.compile(r"[a-z][a-z_-]{0,39}")
 _VALUED_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
 
@@ -149,6 +147,8 @@ _REASONS = {
     "navigation_refused": ("network", False, _BROWSER_FAILED),
     "browser_disconnected": ("internal", True, "브라우저 연결이 끊어졌습니다."),
     "browser_unavailable": ("unsupported", False, "브라우저를 사용할 수 없습니다."),
+    "encrypted_document": ("unsupported", False, "암호로 보호된 문서입니다."),
+    "parser_limit": ("unsupported", False, "문서가 처리 한도를 넘습니다."),
     "newer_capture_preserved": ("internal", True, ""),
 }
 
@@ -160,6 +160,15 @@ def _from_code(exc: CrawlerError) -> ReadProblem:
             return _problem("login", status=status)
         return _problem("http_error", status=status, retryable=_transient_status(status))
     reason, retryable, detail = _REASONS.get(code, ("unsupported", False, ""))
+    token, _, kind = exc.diagnostic.partition(":")
+    if token == "unsupported_document_format" and kind in KNOWN:
+        detail = why_unsupported("." + kind)
+    elif token == UNWANTED_FORMAT:
+        detail = "요청이 이 파일 형식을 읽지 않도록 했습니다."
+    elif token == OCR_UNAVAILABLE:
+        detail = ocr_state()["reason"]
+    elif token == COPYING_FORBIDDEN:
+        detail = "작성자가 글자 복사를 금지한 PDF입니다."
     return _problem(reason, retryable=retryable, detail=detail)
 
 
@@ -276,6 +285,12 @@ def _document_facts(page: ParsedPage) -> dict:
             "canonical_url": canonical, "robots": sorted(robots_directives(robots)), "metadata": metadata}
 
 
+def _document_type(page: dict, mime: str) -> str:
+    """By the reader that opened it: servers name many documents wrongly. One reader opens all kinds of pictures."""
+    known = BY_ENGINE[page["engine"]].mimes
+    return mime if mime in known else known[0]
+
+
 def _clean_html(page: ParsedPage) -> str:
     """The body without scripts, hidden blocks and handlers, with absolute addresses."""
     root = copy.deepcopy(_parsed(page))
@@ -360,6 +375,7 @@ class ServicePageReader:
         seconds = options.timeout_seconds
         seconds = min(seconds, MAX_TIMEOUT_SECONDS) if seconds > 0 else 0.0   # NaN ends at once
         deadline = None
+        ends = time.monotonic() + seconds
         try:
             try:
                 clean = normalize_url(url)
@@ -367,13 +383,15 @@ class ServicePageReader:
                 raise _problem("unsupported", detail="주소 형식이 올바르지 않습니다.") from None
             check(clean)
             async with asyncio.timeout(seconds) as deadline:
-                return await self._read(clean, options, validators, check)
+                return await self._read(clean, options, validators, check, ends)
         except ReadProblem:
             raise
         except Exception as exc:        # CancelledError is not an Exception and passes through
             if deadline is not None and deadline.expired():
                 raise _problem("timeout", retryable=True) from None
             problem = _classify(exc, refused)
+            if error_code(exc) == "pdf_no_extracted_text":
+                problem = _problem("empty", detail=await asyncio.to_thread(empty_pdf_message, options.pdf_mode))
             if problem.code == "empty":
                 await self._add_links(problem, getattr(exc, "crawl_capture", None), check)
             raise problem from None
@@ -395,7 +413,7 @@ class ServicePageReader:
         problem.links, problem.final_url = tuple(facts.get("links", ())), capture.final_url
         problem.robots_directives = frozenset(facts.get("robots", ())) | robots_directives([header], header=True)
 
-    async def _read(self, url: str, options: ReadOptions, validators: Validators | None, check) -> PageRead:
+    async def _read(self, url: str, options: ReadOptions, validators: Validators | None, check, ends: float) -> PageRead:
         service, warnings = self.service, []
         mode, max_age = options.mode, max(int(options.max_age_seconds), 0)
         render = None
@@ -423,15 +441,17 @@ class ServicePageReader:
         if validators is not None:
             conditional = {name: value for name, value in (("etag", validators.etag),
                                                            ("last_modified", validators.last_modified)) if value}
-        if options.raw_html or options.html or options.screenshot:
+        if options.raw_html or options.html or options.screenshot or options.pdf_blocks:
             max_age = 0         # these are not kept in the saved copy
         extra: dict = {}
+        pdf = PdfOptions(options.pdf_mode, options.pdf_blocks, options.pdf_seconds)
+        refuse = frozenset(name for name, wanted in (("pdf", options.read_pdf), ("image", options.read_images)) if not wanted)
 
         async def finalize(page: dict, capture) -> None:
             check(capture.final_url)        # before anything from outside the job is saved
             rendered = page.get("rendering") == "browser"
             mime = capture.content_type.split(";", 1)[0].strip().lower()
-            document = page.get("engine") in _DOCUMENT_TYPES
+            document = page.get("engine") in BY_ENGINE
             is_html = not document and (rendered or mime in _HTML_TYPES)
             facts = await run_parser(service._text_sem, _page_facts, capture.document) if is_html else {}
             if not is_html or facts.get("failed"):
@@ -448,12 +468,14 @@ class ServicePageReader:
             # A 304 of the server's shell says nothing about a rendered page or an HTML refresh target.
             checkable = not rendered and not capture.navigated and capture.status_code == 200
             facts.update(status_code=capture.status_code, rendered=rendered,
-                         content_type=_DOCUMENT_TYPES.get(page.get("engine")) or ("text/html" if rendered else mime),
+                         content_type=_document_type(page, mime) if document else "text/html" if rendered else mime,
                          etag=_clean_text(headers.get("etag"), 1024) or None if checkable else None,
                          last_modified=_clean_text(headers.get("last-modified"), 200) or None if checkable else None)
             if validators is not None and validators.sitemap_lastmod:
                 facts["sitemap_lastmod"] = _clean_text(validators.sitemap_lastmod, 64)
             page["crawl_read"] = facts
+            for name in ("blocks", "page_sizes"):
+                extra[name] = page.pop(name, None)      # for this answer only, never saved
             if not document:
                 if options.raw_html:
                     source = capture.source_body if capture.source_body is not None else capture.document.raw
@@ -465,7 +487,8 @@ class ServicePageReader:
             return await service.capture_for_crawl(url, mode=mode, max_age_seconds=age, render_options=render,
                                                    conditional=conditional, finalize=finalize,
                                                    policy=RequestPolicy(check_page=check, **self.pace),
-                                                   store=options.store)
+                                                   store=options.store, pdf=pdf, deadline=ends,
+                                                   first_pages=options.pdf_max_pages, refuse=refuse)
 
         try:
             capture = await capture_once(max_age)
@@ -476,7 +499,7 @@ class ServicePageReader:
         page = capture.page
         # A copy saved by an ordinary scrape kept no menu links: read the site again.
         if page and page.get("cached") and (not isinstance(page.get("crawl_read"), dict)
-                                            and page.get("engine") not in _DOCUMENT_TYPES):
+                                            and page.get("engine") not in BY_ENGINE):
             capture = await capture_once(0)
             page = capture.page
 
@@ -513,6 +536,12 @@ class ServicePageReader:
         if page.get("next_pages") or page.get("next_chapters"):
             warnings.append("긴 문서의 앞부분만 추출했습니다.")
         metadata = dict(facts.get("metadata") or {})
+        if is_pdf_extraction(page):
+            warnings.append(ocr_notice(page))
+            metadata |= pdf_facts(page | {"markdown": markdown}, most=options.pdf_max_pages, spans=options.pdf_pages)
+            if options.pdf_blocks:
+                metadata["pdfBlocks"] = {"items": extra.get("blocks") or [], "sizes": {
+                    str(number): size for number, size in (extra.get("page_sizes") or {}).items()}}
         for name, key in (("published_at", "published_at"), ("authors", "authors"), ("title", "title")):
             value = page.get(name)
             if isinstance(value, str) and value:
@@ -547,7 +576,7 @@ class ServicePageReader:
             images=_strings(facts.get("images", page.get("images")), MAX_IMAGE_LINKS),
             metadata=metadata, canonical_url=facts.get("canonical_url"),
             robots_directives=frozenset(facts.get("robots") or ()),
-            content_type=facts.get("content_type") or _DOCUMENT_TYPES.get(engine, "text/html"),
+            content_type=facts.get("content_type") or (BY_ENGINE[engine].mimes[0] if engine in BY_ENGINE else "text/html"),
             rendered=page.get("rendering") == "browser",
             html=limited["html"], raw_html=limited["raw_html"], screenshot_png=screenshot,
             validators=Validators(etag=facts.get("etag"), last_modified=facts.get("last_modified"),

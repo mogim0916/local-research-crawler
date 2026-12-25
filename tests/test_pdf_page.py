@@ -309,7 +309,7 @@ async def test_strict_input_and_archive_checks_precede_worker(tmp_path, monkeypa
             ({"raw_sha256": "b" * 64}, "unverified_capture"),
             ({"final_url": "http://10.0.0.1/private"}, "invalid_archive_url"),
             ({"final_url": ROOT + "other.pdf"}, "unverified_capture"),
-            ({"engine": "epub"}, "unsupported_source_format"),
+            ({"engine": "epub", "content_scope": None}, "unsupported_source_format"),
             ({"original": page["original"] | {"ext": "../pdf"}}, "raw_unavailable"),
             ({"original": page["original"] | {"size": MAX_INPUT_BYTES + 1}}, "pdf_input_byte_limit"),
             ({"original": page["original"] | {"stored": False}}, "raw_unavailable"),
@@ -402,6 +402,16 @@ async def test_refresh_during_render_withholds_stale_pixels(tmp_path, monkeypatc
 async def test_native_worker_rejects_unsupported_documents(options, count, reason):
     with pytest.raises(VisualUnavailable, match="^" + reason + "$"):
         await pdf_page._render(pdf(**options) if options is not None else b"%PDF-invalid", 1, count)
+
+
+async def test_a_protected_page_is_drawn_if_everybody_may_copy_it():
+    content = pdf(password="")
+    assert pdf_page._unlocked(content) is True and pdf_page._unlocked(pdf()) is False
+    assert (await pdf_page._render(content, 1, 2, True))[1] > 0
+    with pytest.raises(VisualUnavailable, match="^encrypted_document_unsupported$"):
+        pdf_page._unlocked(pdf(password="locked"))
+    with pytest.raises(VisualUnavailable, match="^encrypted_document_unsupported$"):
+        await pdf_page._render(pdf(password="locked"), 1, 2, True)
 
 
 async def test_photo_is_rerendered_at_bounded_resolution_and_wire_size():

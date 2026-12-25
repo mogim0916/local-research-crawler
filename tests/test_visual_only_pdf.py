@@ -206,7 +206,7 @@ async def test_opt_in_rejects_local_disabled_invalid_and_unsafe_captures(tmp_pat
             with pytest.raises(ValueError):
                 await service.parse_document(url, allow_visual_only=True)
         assert not service.fetcher.calls
-        for raw, pages in ((pdf(password=""), None), (b"%PDF-invalid", None),
+        for raw, pages in ((pdf(password="locked"), None), (b"%PDF-invalid", None),
                            (image_pdf(), "2"), (make_blank_pdf(2), "1-301")):
             service.fetcher.raw = raw
             with pytest.raises(ValueError):

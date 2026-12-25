@@ -17,15 +17,17 @@ from trafilatura.utils import decode_file
 from ._parser_workers import run_parser
 from .docc import is_docc_url, parse_docc
 from .document_types import document_suffix, reject_unsupported_binary
-from .documents import parse_document_bytes
+from .document_base import DocumentParseError, PdfOptions
+from .document_formats import MIME_NAMES
 from .errors import CrawlerError
 from .extraction import extract_html_page
 from .heritage_api import is_heritage_record_url, parse_heritage_record
-from .html_encoding import html_options
+from .html_encoding import declared_codec, html_options
 from .jats import detect_xml_feed_kind, extract_jats, is_article_xml
 from .markdown_source import parse_markdown_source
 from .network import FetchResult, require_complete_result
 from .page_source import ParsedPage
+from .pdf_reading import TEXT_ONLY, read_document
 from .pmc_fulltext import extract_pmc_efetch
 from .site_navigation import immediate_hop
 from .source_public_text import extract_official_plain_text
@@ -142,16 +144,27 @@ def kind_of(got: Acquired, *, article: Callable | None = None, markdown_hint: bo
         return "text"
     if source_language(mime) is not None:
         return "source"
+    if mime in MIME_NAMES:       # not that document by its bytes, else it would have a suffix: a page served as one
+        return "html"
     raise CrawlerError(f"Unsupported content type: {mime}", code="unsupported_format")
 
 
 async def represent(got: Acquired, kind: str, *, text_slot, document_slot, max_bytes: int, article: Callable | None = None,
-                    pages: str | None = None, chapters: str | None = None, extract_html: Callable = extract_html_page) -> dict:
-    """The page record that the reader for `kind` makes of the bytes. The record is the caller's to complete."""
+                    pages: str | None = None, chapters: str | None = None, pdf: PdfOptions = TEXT_ONLY,
+                    deadline: float | None = None, extract_html: Callable = extract_html_page) -> dict:
+    """The page record that the reader for `kind` makes of the bytes. The record is the caller's to complete.
+
+    `deadline` (time.monotonic) bounds the reading of a document.
+    """
     size = len(got.response.content)
     if kind == "document":
-        return await run_parser(document_slot, parse_document_bytes, got.response.content, got.suffix,
-                                max_input_bytes=max_bytes, pages=pages, chapters=chapters, size=size)
+        try:
+            return await read_document(document_slot, got.response.content, got.suffix, max_input_bytes=max_bytes,
+                                       pages=pages, chapters=chapters, pdf=pdf, deadline=deadline)
+        except DocumentParseError as exc:
+            if exc.code != "not_a_table":
+                raise
+            kind = "source"      # an address ending in .csv whose text has no columns
     if kind == "html":
         return await run_parser(text_slot, _read_html, got, extract_html, size=size)
     if kind == "article":
@@ -199,11 +212,11 @@ def _read_text(got: Acquired) -> dict:
 def _decode_text(response: FetchResult) -> str:
     """By the charset the server declares, else UTF-8, else the best guess."""
     declared = _CHARSET.search(response.content_type)
-    for name in (declared[1] if declared else None, "utf-8-sig"):
+    for name in (declared_codec(declared[1]) if declared else None, "utf-8-sig"):
         try:
             if name:
                 return response.content.decode(name)
-        except (UnicodeError, LookupError):
+        except UnicodeError:
             continue
     return decode_file(response.content)
 

@@ -1,6 +1,14 @@
 # 현재 상태
 
-**2026-12-24 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+**2026-12-25 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+
+## 2026-12-25 3단계 문서 읽기와 글자 인식 (브랜치 `feat/stage3-documents`)
+
+- **추가:** HWP, DOC, PPT, XLS·XLSX·XLSB, ODT·ODS·ODP, PPTX, RTF, CSV·TSV, 이미지 읽기. 한국어·영어 글자 인식(선택 설치 `ocr`). PDF는 글자의 좌표로 단, 제목, 표를 다시 짠다. 읽을 수 있는 형식은 [README](../README.md#읽을-수-있는-문서)에 있다.
+- **구조:** 형식마다 `parse(bytes) -> dict` 하나이며 목록은 `document_formats.py`에만 있다. 공용 부품은 `document_base.py`(결과와 한도), `xml_package.py`(ZIP·XML 보호), `ole_file.py`(옛 오피스 파일), `native_process.py`(PDFium과 OCR을 돌리는 별도 프로세스)다. PDF는 `documents.py` → `pdf_pages.py`(쪽마다 알맞은 방법 고르기) → `pdf_layout.py`·`ocr*.py` 순서다.
+- **판정:** 기준 4개의 수치는 [로드맵](ROADMAP.md)의 3단계에 있다.
+- **검사:** 로컬 전체 테스트 16,889건 통과, 68건 건너뜀. 이 가운데 2건은 함께 돌릴 때 시간 제한에 걸려 따로 다시 돌려 통과했다. 화면 코드 테스트 60건, 실제 글자 인식으로 돌린 테스트 205건, 실제 전송(stdio·HTTP)과 데스크톱 앱 확인, 공식 Firecrawl SDK 19개 항목 통과. 설치용 앱은 시험 빌드의 자체 검사를 통과했다(공식 터널 파일은 대역을 써서 확인하지 못했다).
+- **다음:** 4단계 구조화 추출(브랜치 `feat/stage4-extraction`).
 
 ## 2026-12-24 2.5단계 리팩터링 (브랜치 `refactor/root-causes`)
 

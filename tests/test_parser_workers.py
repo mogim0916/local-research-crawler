@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from local_crawler import acquire, devdocs, markdown_source, service as service_module, universal_research
-from local_crawler._parser_workers import ParserSlot, default_permits, run_parser
+from local_crawler import devdocs, markdown_source, pdf_reading, service as service_module, universal_research
+from local_crawler._parser_workers import ParserSlot, default_permits, only_waiting, run_parser
 from test_service import article_html, make_pdf, service as service
 
 ROOT = "https://example.test/"
@@ -38,6 +38,7 @@ def observe_queue(monkeypatch, slot):
 @pytest.mark.parametrize("entry", ["research_web", "query_docs", "scrape_url", "inbox"])
 async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch, entry):
     crawler, fetcher = service
+    crawler._document_sem._permits = 1          # so that a second document has to wait
     raw = make_pdf("Study results")
     fetcher.add(PDF, raw, "application/pdf")
     fetcher.add(HTML, article_html())
@@ -46,7 +47,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
     started, release = asyncio.Event(), threading.Event()
     calls = []
     loop = asyncio.get_running_loop()
-    parse = acquire.parse_document_bytes
+    parse = pdf_reading.parse_document_bytes
 
     def tracked(*args, **kwargs):
         calls.append(args[1])
@@ -56,8 +57,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
         assert release.wait(10)
         raise ValueError("late parser failure")
 
-    monkeypatch.setattr(acquire, "parse_document_bytes", tracked)
-    monkeypatch.setattr(service_module, "parse_document_bytes", tracked)
+    monkeypatch.setattr(pdf_reading, "parse_document_bytes", tracked)
     if entry == "inbox":
         read = crawler.parse_document(local.name)
     elif entry == "scrape_url":
@@ -82,7 +82,7 @@ async def test_cancelled_pdf_keeps_slot_across_entry_points(service, monkeypatch
         assert crawler.archive.get_stored(PDF, 3600) is None
     finally:
         release.set()
-    assert "Study results" in (await asyncio.wait_for(crawler.parse_document(PDF), 3))["markdown"]
+    assert "Study results" in (await asyncio.wait_for(crawler.parse_document(PDF), 30))["markdown"]
     assert calls == [".pdf", ".pdf"]
     assert crawler.archive.get_stored(local.as_uri(), 3600) is None
     await crawler.aclose()
@@ -162,7 +162,7 @@ async def test_cancelled_scrape_shares_html_slot_and_close_drains_worker(service
             pending = asyncio.create_task(read("연구 자료", root_url=ROOT, urls=[HTML], ttl_hours=0))
             await asyncio.wait_for(attempted.wait(), 3)
             await cancel_promptly(pending)
-        assert "Other work" in (await asyncio.wait_for(crawler.parse_document(PDF), 3))["markdown"]
+        assert "Other work" in (await asyncio.wait_for(crawler.parse_document(PDF), 30))["markdown"]
         assert fetcher.downloaded.count(HTML) == 3
         assert calls == ["scrape"]
         close = asyncio.create_task(crawler.aclose())
@@ -445,3 +445,29 @@ async def test_a_size_is_ignored_by_an_injected_semaphore():
 def test_default_permits_follow_the_processor(monkeypatch, cores, text):
     monkeypatch.setattr("os.cpu_count", lambda: cores)
     assert default_permits() == text and default_permits(documents=True) == 2
+
+
+@pytest.mark.parametrize("make", [lambda: ParserSlot(max_bytes=100), lambda: asyncio.Semaphore(1)], ids=["slot", "semaphore"])
+@pytest.mark.asyncio
+async def test_a_parser_that_only_waits_lets_the_next_one_begin(make):
+    slot, answered = make(), threading.Event()
+
+    def recognise():
+        only_waiting()
+        only_waiting()                      # said twice, given back once
+        assert answered.wait(5)
+        return "scan"
+
+    scan = asyncio.create_task(run_parser(slot, recognise, size=90))
+    assert await asyncio.wait_for(run_parser(slot, lambda: "text", size=90), 5) == "text"
+    answered.set()
+    assert await scan == "scan"
+    # One place again, and not two.
+    gate, running = threading.Event(), []
+    calls = [asyncio.create_task(run_parser(slot, lambda: (running.append(1), gate.wait(5)))) for _ in range(2)]
+    await asyncio.sleep(0.1)
+    assert len(running) == 1
+    gate.set()
+    await asyncio.gather(*calls)
+    only_waiting()                          # outside a parser: nothing to give back
+    assert not slot.locked()

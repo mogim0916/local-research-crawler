@@ -57,7 +57,7 @@ def test_unwrapping_does_not_admit_login_or_challenge(body, title):
         extract_html_page(document(body, title), URL)
 
 
-@pytest.mark.parametrize("extension", ["pdf", "docx", "epub", "hwp", "hwpx"])
+@pytest.mark.parametrize("extension", ["pdf", "docx", "docm", "doc", "epub", "hwp", "hwpx", "pptx"])
 def test_extensionless_downloads_report_explicit_label_as_unverified_hint(extension):
     page = extract_html_page(document(f'<p>{PROSE}</p><a href="/download.do?id=7">'
                                       f'2027학년도 모집요강.{extension}</a>'), URL)
@@ -66,9 +66,15 @@ def test_extensionless_downloads_report_explicit_label_as_unverified_hint(extens
     assert resource["type"] == resource["format_hint"] == extension
     assert resource["format_hint_source"] == "link_label"
     assert resource["format_verified"] is False and resource["downloaded"] is False
-    if extension == "hwp":
-        assert resource["parser_support"] == "unsupported"
-        assert resource["unsupported_reason"] == "legacy_hwp_not_supported"
+    assert "parser_support" not in resource
+
+
+def test_a_download_without_its_optional_reader_says_so(monkeypatch):
+    monkeypatch.setattr("local_crawler.html_links.BY_SUFFIX", {})
+    page = extract_html_page(document(f'<p>{PROSE}</p><a href="/download.do?id=7">명단.xlsx</a>'), URL)
+    resource, = page["resources"]
+    assert resource["type"] == "xlsx" and resource["parser_support"] == "unsupported"
+    assert resource["unsupported_reason"] == "optional_packages_missing"
 
 
 @pytest.mark.parametrize("key", ["fileName", "fname", "furl"])
