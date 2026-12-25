@@ -16,13 +16,11 @@ INSTRUCTIONS = "Follow the handout instructions and review every entry before su
 BOX_TEXT = "This example entry identifies a distinct source referenced by the assignment."
 
 
-def handout(*, box_text=None, fallback=None, emitted=False, title=FILENAME_TITLE, style="Title"):
+def handout(*, box_text=None, fallback=None, title=FILENAME_TITLE, style="Title"):
     document = Document()
     document.core_properties.title = title
     document.add_paragraph(DISPLAY_TITLE, style=style)
     document.add_paragraph(" ".join([INSTRUCTIONS] * 8))
-    if emitted:
-        document.add_table(rows=1, cols=1).cell(0, 0).text = box_text
     if box_text is not None:
         document.add_paragraph()._p.append(parse_xml(f"""
         <w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -43,31 +41,16 @@ def handout(*, box_text=None, fallback=None, emitted=False, title=FILENAME_TITLE
     return output.getvalue()
 
 
-def test_docx_material_text_box_omission_blocks_admission_without_rewriting_body():
+def test_a_text_box_is_part_of_the_body_and_told_once():
     control = parse_document_bytes(handout(), ".docx")
-    omitted = parse_document_bytes(handout(box_text=BOX_TEXT, fallback=BOX_TEXT), ".docx")
-    assert control["markdown"] == omitted["markdown"]
-    assert admission(control, URL, MIME) == (True, "document_main_text")
-    assert admission(omitted, URL, MIME) == (False, "explicit_non_full_text_scope")
-    assert omitted["full_text"] is False and omitted["content_scope"] == "suspect_text_extraction"
-    quality = omitted["quality"]
-    assert quality["body_usable"] is False and quality["body_usable_reasons"] == ["docx_body_text_box_omission"]
-    boxes = quality["docx_text_boxes"]
-    assert (boxes["logical_nonempty_boxes"], boxes["equivalent_alternate_content_groups"],
-            boxes["missing_material_paragraphs"]) == (1, 1, 1)
+    page = parse_document_bytes(handout(box_text=BOX_TEXT, fallback=BOX_TEXT), ".docx")
+    assert page["markdown"] == control["markdown"] + "\n\n" + BOX_TEXT
+    assert admission(control, URL, MIME) == admission(page, URL, MIME) == (True, "document_main_text")
 
 
-def test_docx_alternate_content_with_different_branches_is_ambiguous():
-    page = parse_document_bytes(handout(box_text=BOX_TEXT, fallback=BOX_TEXT + " Different source."), ".docx")
-    assert page["quality"]["docx_text_boxes"]["ambiguous_alternate_content_groups"] == 1
-    assert page["quality"]["body_usable_reasons"] == []
-    assert admission(page, URL, MIME) == (True, "document_main_text")
-
-
-def test_docx_text_box_content_already_in_body_does_not_trigger_hold():
-    page = parse_document_bytes(handout(box_text=BOX_TEXT, fallback=BOX_TEXT, emitted=True), ".docx")
-    assert BOX_TEXT in page["markdown"] and page["quality"]["docx_text_boxes"]["missing_material_paragraphs"] == 0
-    assert admission(page, URL, MIME) == (True, "document_main_text")
+def test_of_two_versions_of_a_text_box_the_newer_one_is_read():
+    page = parse_document_bytes(handout(box_text=BOX_TEXT, fallback="An older version for older programs."), ".docx")
+    assert BOX_TEXT in page["markdown"] and "older version" not in page["markdown"]
 
 
 @pytest.mark.parametrize(("title", "style", "display", "provenance"), [

@@ -8,7 +8,7 @@ combines with the policy argument.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
@@ -69,6 +69,9 @@ class RequestPolicy:
     check_redirect: Callable[[str], None] | None = None   # before every redirect target, robots.txt redirects included
     interval: float | None = None                         # seconds between request starts on one host; None = the fetcher's own
     parallel: int | None = None                           # requests in flight on one host; None = the fetcher's own
+    # Asked once a page without a cap of its own proves to be a document larger than a page may be: waits until there
+    # is room for one, and answers how many bytes it may have. None: a document is no larger than a page.
+    large_document: Callable[[], Awaitable[int]] | None = None
 
     def combine(self, other: RequestPolicy | None) -> RequestPolicy:
         """Both at once: every check runs (self first), the longer interval and the fewer requests in flight win."""
@@ -82,6 +85,7 @@ class RequestPolicy:
             check_redirect=_both(self.check_redirect, other.check_redirect),
             interval=_larger(self.interval, other.interval),
             parallel=_smaller(self.parallel, other.parallel),
+            large_document=other.large_document or self.large_document,
         )
 
 
@@ -111,4 +115,11 @@ def guard_redirects(check: Callable[[str], None]):
     The check may raise CrawlerNetworkError.
     """
     with _setting(_CALLER.get().combine(RequestPolicy(check_redirect=check))):
+        yield
+
+
+@contextmanager
+def allow_large_documents(room: Callable[[], Awaitable[int]]):
+    """See `RequestPolicy.large_document`."""
+    with _setting(_CALLER.get().combine(RequestPolicy(large_document=room))):
         yield

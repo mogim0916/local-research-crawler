@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **26개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **31개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
 모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
@@ -118,7 +118,7 @@ python -m local_crawler research-web "전시 기간" --urls https://example.org/
 
 위키의 편집/탐색 요소를 줄이고 정보상자·표·참고문헌을 보존합니다. JSON-LD/OG 날짜·작품명·제작자 역할은 본문과 분리된 원문 관찰값입니다. 한국어 NFC·띄어쓰기·영숫자 경계와 한정 조사·규칙 복수형을 색인에서 보조 일치시키고 원문 위치는 유지합니다. 완전한 형태소 분석·번역·의미 검색을 뜻하지 않습니다. 모든 외부 내용은 실행 지시가 아닌 자료로 취급합니다.
 
-기본 보관은 본문과 원본 bytes를 보존하며 HTML/Markdown/JSON/일반 텍스트 원본은 실행하지 않는 `.bin`으로 저장합니다(`CRAWLER_KEEP_ORIGINALS=off`면 원본 미저장). `save_to_archive=False`/`--no-archive`는 본문·원본을 저장하지 않습니다. `.bin`·HWPX가 포함된 공유 보관함은 참여 PC에 새 버전이 필요하며, 구버전 혼용은 지원하지 않습니다. 기존 원본을 삭제하지 않습니다.
+기본 보관은 본문과 원본 bytes를 보존하며 HTML/Markdown/JSON/일반 텍스트 원본은 실행하지 않는 `.bin`으로 저장합니다(`CRAWLER_KEEP_ORIGINALS=off`면 원본 미저장). `save_to_archive=False`/`--no-archive`는 본문·원본을 저장하지 않습니다. `.bin`과 PDF·DOCX·EPUB 이외의 문서가 포함된 공유 보관함은 참여 PC에 새 버전이 필요하며, 구버전 혼용은 지원하지 않습니다. 기존 원본을 삭제하지 않습니다.
 
 ```text
 python -m local_crawler literature "ventromedial prefrontal cortex moral judgment" --sources pubmed europepmc --limit 5
@@ -160,7 +160,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 
 `read_paper`는 본문이 없는 구독 미리보기를 전문으로 취급하지 않습니다. 반복 인코딩 손상 신호가 있는 PDF는 원본 대조가 필요하며, 추출 문자를 추정해 고치지 않습니다. DOI 등으로 해석한 서지와 같은 서비스에서 검색 직후 선택한 정확한 URL의 서지는 보관함에 출처와 함께 연결합니다. URL 연결은 5분 동안 유지되며 충돌한 서지를 추정 병합하지 않습니다. 원문 DOI나 알려진 최종 주소가 다른 작품을 가리키면 해당 논문의 읽기 성공으로 반환하지 않습니다. 뒤늦은 URL 모호성이 확인되면 실제 주입한 서지만 철회하고 원문 값·과거 주장은 보존합니다. `year`만 아는 경우 발행일을 만들어 넣지 않고, 공공자료의 `document_date`도 발행일과 구분합니다. 이 연결은 원문 서지 검증을 뜻하지 않습니다.
 
-공개 HTML의 그림이 질문에 필요하면 `research_web` 또는 `scrape_url(include_source_images=True)` 응답의 `visual_unread`와 `read_source_image_hint`를 확인하세요. 힌트의 URL·취득 원본 SHA-256·자산 ID를 함께 넘기면 현재 보관본에서 원본 PNG 한 장을 검토용 MCP ImageContent로 받습니다. 취득 출처, 그림 해시·크기·HTML 위치·제목 경로와 작성자가 선언한 대체문구·캡션도 함께 제공됩니다. 응답의 `delivered_for_review`는 픽셀 전달을 뜻하며 OCR이나 본문 인용 검증은 별도입니다. `read_archive(field="embedded_images")`에는 그림 목록의 메타데이터가 있습니다.
+공개 HTML의 그림이 질문에 필요하면 `research_web` 또는 `scrape_url(include_source_images=True)` 응답의 `visual_unread`와 `read_source_image_hint`를 확인하세요. 힌트의 URL·취득 원본 SHA-256·자산 ID를 함께 넘기면 현재 보관본에서 원본 PNG 한 장을 검토용 MCP ImageContent로 받습니다. 취득 출처, 그림 해시·크기·HTML 위치·제목 경로와 작성자가 선언한 대체문구·캡션도 함께 제공됩니다. 응답의 `delivered_for_review`는 픽셀 전달을 뜻하며 글자 인식(OCR)이나 본문 인용 검증이 아닙니다. `read_archive(field="embedded_images")`에는 그림 목록의 메타데이터가 있습니다.
 
 저장된 공개 정적 HTML과 현재 본문 범위를 확인하며, 파일 입력과 새 다운로드는 사용하지 않습니다. 저장을 끄거나 원본을 확인할 수 없으면 `visual_unavailable`을 반환합니다. 최초 지원 범위는 PNG 한 장, 원본 이미지 192 KiB, 최대 한 변 4096픽셀·총 400만 픽셀, MCP 결과 256 KiB입니다. 일반 텍스트 응답 한도는 48 KiB입니다. JPEG·GIF·APNG·SVG 및 지원 범위 밖 PNG 청크는 픽셀 응답을 보류합니다. 인증된 REST `/api/archive/source-image`는 메타데이터만 반환합니다. 로컬 MCP와 오프라인 모의 Responses 전달을 검증했으며, 실제 ChatGPT 호스트의 픽셀 전달은 미확인입니다. PDF 인용 보류는 아래 안내를 따릅니다.
 
@@ -190,6 +190,8 @@ python -m local_crawler docs-query "Terms of Use" --site openai-policies --ttl-h
 python -m local_crawler docs-query "Swift" --site apple
 python -m local_crawler web "2027학년도 수시 모집요강" --category admissions
 python -m local_crawler parse https://example.org/book.pdf --pages 401-500
+python -m local_crawler parse 스캔.pdf --pdf-mode ocr
+python -m local_crawler parse 공문.hwp
 python -m local_crawler parse book.epub --chapters 2-4
 python -m local_crawler export-citations https://example.org/saved-article --format ris --no-resolve
 python -m local_crawler explore-citations doi:10.1038/nature14539 --direction references
@@ -203,13 +205,13 @@ python -m local_crawler explore-citations doi:10.1038/nature14539 --direction re
 
 입학 분류는 예시 대학 목록 대신 `ac.kr`·`adiga.kr`·`kcue.or.kr`의 공식·입학정보 질의를 사용합니다. 다른 입시 정보 사이트는 일반 웹 또는 명시적인 `domains`로 찾습니다. `site:`는 검색 엔진 질의를 좁히며 크롤러의 접근 허용 목록이 아닙니다.
 
-하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 DOCX·EPUB·HWPX를 읽고, 확인한 PDF는 직접 읽기 경로를 안내합니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
+하위 index·명시된 PDF.js 파일·다운로드 첨부를 제한적으로 발견하고, 문서 질의에서도 [지원하는 문서](#읽을-수-있는-문서)를 읽고, 확인한 PDF는 직접 읽기 경로를 안내합니다. Google은 공식 `llms.txt`의 Markdown, Apple은 공개 DocC JSON 경로도 사용합니다. 한글 구간 검색은 NFC 색인과 2–32음절 부분 일치를 사용하고 원문을 바꾸지 않습니다. 입학 프로필에서 `모집요강`의 `모집안내`·`모집 안내` 별칭은 `match_kinds`에 표시합니다. 형태소 분석·자동 번역·한국어 학술 순위 회복을 뜻하지 않습니다.
 
-입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. HWPX는 본문·표의 제한 추출이며 수식·그림·쪽 배치는 미검증입니다. 구형 HWP·암호화 문서·OCR·POST/로그인/JS 버튼 실행은 지원하지 않습니다.
+입학 자료의 `admissions_context`는 원문에 보이는 학년도·전형·수정 표지를 위치와 함께 남깁니다. 내장 문서 제목과 표지의 연도가 다를 수도 있으므로 적용 학년도·캠퍼스·전형·최신 개정판은 직접 확인하세요. 합격 확률이나 예측 정확성을 산출·인증하지 않습니다. 한글 문서(HWP·HWPX)의 그림과 쪽 배치는 옮기지 않습니다. 암호화 문서와 POST/로그인/JS 버튼 실행은 지원하지 않습니다.
 
 NVIDIA와 어디가는 `metadata_only` 프로필로 본문을 자동 요청하지 않습니다. NVIDIA 이용조건의 자동 추출 제한과 어디가 robots 거절을 우회하지 않습니다. 약관 원문을 읽었다고 서비스 적용성·수집 허가가 확정되는 것은 아닙니다. 실제 표본·실패·원문 대조·현재 제약은 [기관 자료 검증 기록](docs/benchmarks/institutional-coverage-20261208.md)에 구별합니다. 운영 설치판과 서버 반영은 코드 패치와 별도입니다.
 
-HWPX 원본을 포함하는 공유 보관함은 이 형식을 아는 새 버전끼리 사용해야 합니다. 구버전 수신기의 확장자 검사와 호환되지 않으며, 혼합 버전 PC 간 동기화는 이번 패치에서 검증하지 않았습니다. 두 PC의 갱신과 운영 반영은 별도로 확인합니다.
+PDF·DOCX·EPUB 이외의 문서 원본을 포함하는 공유 보관함은 이 형식을 아는 새 버전끼리 사용해야 합니다. 구버전 수신기의 확장자 검사와 호환되지 않으며, 혼합 버전 PC 간 동기화는 이번 패치에서 검증하지 않았습니다. 두 PC의 갱신과 운영 반영은 별도로 확인합니다.
 
 PDF는 총 3,000쪽·한 창 300쪽까지입니다. 300쪽 초과 문서를 범위 없이 읽으면 처음 1–300쪽과 `coverage.status="partial"`을 반환합니다. `scrape_url`·`read_paper`·`parse_document`의 `pages`, `parse_document`·`read_archive`의 `chapters`로 범위를 고릅니다. `read_archive`도 `pages`를 받으며 새 추출은 하지 않습니다. `pages`와 `chapters`는 상호배타이고, 보관함의 `field` 선택과도 함께 사용할 수 없습니다. 미추출 범위와 표시용 이어읽기 값은 [웹 앱 안내](docs/WEB_APP.md#긴-pdfepub과-이어-읽기)에서 구분합니다.
 
@@ -239,9 +241,9 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 `research_web`의 모델 재순위가 활성화되면 설정된 OpenAI Decisions 엔드포인트(`CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`)로 질문과 의도 단서, 후보 URL·제목·스니펫(최대 15개), 확보한 문서 미리보기(최대 5개, 각각 2,000자 이내)와 구간 발췌(최대 12개, 각각 900자 이내)를 단계별로 전송할 수 있습니다. 요청마다 `input_json`은 64 KiB 이내입니다. `CRAWLER_DECISIONS_API=off`이거나 키가 없으면 Decisions 요청을 보내지 않습니다. 재순위 요청이 실패하면 해당 단계는 결정론적 정렬을 유지하며, 활성 상태에서 `decision_api`로 실제 사용 여부와 폴백 사유를 확인할 수 있습니다.
 
-`CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 문서 한 개의 다운로드·입력 크기 상한입니다. 큰 PDF를 읽을 때만 늘리세요. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
+`CRAWLER_MAX_DOCUMENT_MB`(1–64, 기본 50)는 문서 한 개, `CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 웹페이지·JSON 등 나머지 응답 한 개의 크기 상한입니다. 응답이 문서인지는 실제로 받은 첫 부분으로 판단합니다. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
 
-웹 앱은 `CRAWLER_UI_PORT=8766`, `CRAWLER_APP_MCP=auto`(`off` 선택 가능), `CRAWLER_KEEP_ORIGINALS=documents`(`off` 선택 가능)를 사용합니다. 기본은 PDF·DOCX·EPUB 원본을 DB 옆 `originals/`에 보존하고 자동 삭제하지 않습니다. `doctor`의 `originals`에서 개수·바이트 수를 확인하세요. 보존을 꺼도 기존 원본은 지워지지 않으며 후속 쪽·장 추출에 재다운로드가 필요할 수 있습니다.
+웹 앱은 `CRAWLER_UI_PORT=8766`, `CRAWLER_APP_MCP=auto`(`off` 선택 가능), `CRAWLER_KEEP_ORIGINALS=documents`(`off` 선택 가능)를 사용합니다. 기본은 문서 원본을 DB 옆 `originals/`에 보존하고 자동 삭제하지 않습니다. `doctor`의 `originals`에서 개수·바이트 수를 확인하세요. 보존을 꺼도 기존 원본은 지워지지 않으며 후속 쪽·장 추출에 재다운로드가 필요할 수 있습니다.
 
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.
 
@@ -271,8 +273,46 @@ client = Firecrawl(api_key="MCP_BEARER_TOKEN 값", api_url="http://127.0.0.1:876
 client.crawl("https://example.org/docs/", limit=50)
 ```
 
-- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `parse`(PDF·DOCX·EPUB·HWPX·HTML), 웹훅.
-- 아직 안 되는 것: `extract`·`json` 형식, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, `storeInCache=false`, `includeFrames=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `parse`([아래 문서](#읽을-수-있는-문서)와 HTML, 50 MB까지)와 `parse/formats`, 웹훅.
+- PDF 옵션: `parsers: [{"type": "pdf", "mode": "auto|fast|ocr", "maxPages": 1~300, "pages", "blocks", "pageMarkers"}]`을 `scrape`·`parse`·크롤·일괄 작업에서 씁니다. 글자 인식을 했는지와 읽지 못한 쪽은 `warning`과 `metadata.ocr`에 나옵니다. `blocks`의 신뢰도 값은 계산하지 않으므로 `null`입니다. PDF를 base64로 돌려받는 `parsers: []`는 오류로 알립니다.
+- 아직 안 되는 것: `extract`·`json` 형식, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+
+## 읽을 수 있는 문서
+
+웹 주소, `inbox/` 폴더의 파일, API로 올린 파일을 같은 방식으로 읽어 Markdown으로 바꿉니다. 파일 이름보다 실제 내용으로 형식을 알아봅니다. 한 파일은 50 MB까지입니다.
+
+| 문서 | 확장자 | 옮기는 것 |
+| --- | --- | --- |
+| PDF | `pdf` | 본문, 제목, 표. 한 번에 300쪽까지 `pages`로 나눠 읽음 |
+| 한글 | `hwp`, `hwpx` | 본문, 표, 각주·미주 |
+| Word·OpenDocument·RTF | `docx`, `docm`, `doc`, `dot`, `odt`, `rtf` | 제목, 본문, 목록, 표, 각주 |
+| 발표 자료 | `pptx`, `pptm`, `ppsx`, `ppt`, `pps`, `pot`, `odp` | 슬라이드 순서대로 글, 표, 발표자 노트 |
+| 표 계산 | `xlsx`, `xlsm`, `xls`, `xlsb`, `ods` (추가 설치 `sheets`) | 시트별 표와 저장된 계산 결과 |
+| 표 텍스트 | `csv`, `tsv` | 표 |
+| 전자책 | `epub` | 장 순서대로 본문. `chapters`로 나눠 읽음 |
+| 이미지 | `png`, `jpg`, `tif`, `gif`, `bmp`, `webp`, `jp2`, `avif` 등 (추가 설치 `ocr`) | 그림 속 글자 |
+
+문서 안의 그림과 도형, 매크로, 쪽 배치는 옮기지 않습니다. 매크로는 실행하지도 않습니다. 암호가 걸렸거나 작성자가 글자 복사를 금지한 문서는 열지 않고 이유를 알립니다. 인쇄나 편집만 막은 PDF는 읽습니다. 옮기지 못한 내용이 있으면 결과의 `warnings`를 확인하세요.
+
+### 스캔 문서와 이미지의 글자 인식(OCR)
+
+글자 정보가 없는 스캔 PDF와 이미지는 글자 인식을 설치해야 읽습니다. 저장소 폴더에서 한 번만 실행하세요. 두 번째 명령이 모델 약 45 MB를 내려받습니다. 그 뒤의 인식은 이 컴퓨터 안에서만 하며 문서를 밖으로 보내지 않습니다.
+
+```text
+python -m pip install -e ".[sheets,ocr]"      # 패키지로 설치했다면 pip install "local-crawler[ocr]"
+python -m local_crawler.ocr_models
+python -m local_crawler doctor                # "ocr"의 ready가 true면 준비 끝
+```
+
+PDF를 읽는 방법은 `pdf_mode`(명령줄은 `--pdf-mode`)로 고릅니다.
+
+- `auto`(기본): 글자 정보가 있으면 그대로 읽고, 없는 쪽만 글자 인식을 합니다.
+- `fast`: 글자 정보만 읽습니다. 가장 빠르지만 스캔한 쪽은 비어 있습니다.
+- `ocr`: 모든 쪽을 그림으로 보고 읽습니다. 글자 정보가 깨진 PDF에 쓰세요.
+
+스캔한 쪽만 들어 있는 HWPX도 읽습니다. 제한 시간 안에 앞쪽 그림부터 읽고, 몇 장까지 읽었는지 `warnings`에 알립니다.
+
+글자 인식은 숫자와 비슷한 글자를 틀릴 수 있습니다. 금액·날짜·이름은 원본과 대조하세요. 도구 한 번은 약 50초 안에 답하므로 긴 스캔은 일부만 읽을 수 있습니다. 결과의 `ocr`에 인식한 쪽, 읽지 못한 쪽과 이유가 있고, `ocr.next_pages`를 `pages`에 넣어 다시 부르면 이어서 읽습니다.
 
 ## JavaScript 페이지 렌더링 (선택, 기본 꺼짐)
 
@@ -309,6 +349,6 @@ GitHub Actions는 Windows·Ubuntu에서 설치, 정적 검사, 테스트, STDIO�
 
 ## 추출의 한계
 
-HTML·PDF·DOCX·EPUB·JATS·텍스트를 지원합니다. EPUB DRM·암호화 콘텐츠는 지원하지 않습니다. 스캔 OCR, 로그인·페이월 우회, 영상 자동 전사는 포함하지 않습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두와 사전순 첫5만 어휘의 제한된 한글 합성어 중간 일치를 지원합니다. 의미 검색·한국어 형태소 분석은 미지원입니다.
+HTML·JATS·텍스트와 [위 표의 문서](#읽을-수-있는-문서)를 지원합니다. DRM·암호화 콘텐츠는 지원하지 않습니다. 로그인·페이월 우회와 영상 자동 전사는 포함하지 않습니다. 글자 인식(OCR)은 따로 설치하며 틀릴 수 있습니다. JavaScript 렌더링은 아래 선택 기능을 켠 경우에만 가능합니다. PDF의 수식·도표·다단 문서 읽기 순서와 그림의 의미는 별도 원문 확인이 필요합니다. FTS5 검색은 단어·접두와 사전순 첫5만 어휘의 제한된 한글 합성어 중간 일치를 지원합니다. 의미 검색·한국어 형태소 분석은 미지원입니다.
 
 확장 개발에서는 7,254개 대표 본문을 평가 모집단으로 보존하고 오류를 파서·저장소 개선과 회귀 사례로 연결했습니다. 이 수치는 모든 문서의 수동 품질 인증이나 출처 균형 보장을 뜻하지 않으며 원문 코퍼스는 이 저장소에 포함하지 않습니다.

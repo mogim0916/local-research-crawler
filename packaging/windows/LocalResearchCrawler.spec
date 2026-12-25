@@ -11,11 +11,13 @@ datas, binaries, hiddenimports = [], [], []
 runtime_policy = runpy.run_path(str(source / "packaging/windows/runtime_ssl.py"))[
     "collect_runtime_ssl_policy"](Path(ssl.__file__))
 datas += [(item["source_path"], ".") for item in runtime_policy["policies"]]
+# Text recognition is an optional extra: the app has it if the build environment has it.
+recognition = [name for name in ("onnxruntime", "cv2", "numpy", "PIL") if find_spec(name) is not None]
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
-                "dateparser", "certifi", "docx", "jsonschema_specifications", "ddgs", "primp",
-                "fontTools", "lxml", "lupa", "docket", "burner_redis", "pypdfium2", "pypdfium2_raw"):
-    if package == "burner_redis" and find_spec(package) is None:
-        raise RuntimeError("The pinned in-process MCP task backend is missing")
+                "dateparser", "certifi", "jsonschema_specifications", "ddgs", "primp",
+                "fontTools", "lxml", "lupa", "docket", "burner_redis", "pypdfium2", "pypdfium2_raw", "python_calamine", *recognition):
+    if package in {"burner_redis", "python_calamine"} and find_spec(package) is None:
+        raise RuntimeError(f"The pinned package {package} is missing")
     data, binary, hidden = collect_all(package, include_py_files=False,
         filter_submodules=lambda name: not (name.endswith(".__main__") or ".cli" in name))
     datas += data

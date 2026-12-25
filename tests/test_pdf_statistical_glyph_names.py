@@ -47,7 +47,7 @@ def test_statistical_pdf_warning_leaves_literal_text_and_collector_admission_int
     second = "Further context for the measurement. " * 26
     texts = (first, second)
     monkeypatch.setattr("pypdf.PdfReader", lambda *args, **kwargs: SimpleNamespace(
-        pages=[StoredPage(), StoredPage()], metadata=None, is_encrypted=False,
+        pages=[StoredPage(), StoredPage()], metadata=None, is_encrypted=False, trailer={},
     ))
     monkeypatch.setattr(documents, "_extract_pdf_page", lambda page, number, *_, **__: texts[number - 1])
     parsed = documents.parse_document_bytes(b"%PDF-synthetic-stored-text", ".pdf")

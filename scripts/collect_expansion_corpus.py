@@ -26,6 +26,7 @@ from urllib.parse import urljoin, urlsplit
 from lxml import html
 
 from local_crawler.config import Settings
+from local_crawler.document_formats import BY_ENGINE
 from local_crawler.network import FetchResult, SafeFetcher, normalize_url, url_in_scope
 from local_crawler.work_families import summarize_work_families
 from local_crawler.corpus_review_overlay import apply_review_decisions
@@ -447,10 +448,8 @@ def document_type(url, mime="", engine=""):
     path = urlsplit(url).path.lower()
     if engine == "jats":
         return "jats_xml"
-    if engine == "pypdf":
-        return "pdf"
-    if engine == "python-docx":
-        return "docx"
+    if engine in BY_ENGINE:
+        return BY_ENGINE[engine].name
     if "html" in mime:
         return "html"
     if "xml" in mime:

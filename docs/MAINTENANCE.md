@@ -33,7 +33,7 @@
 | 개발 문서 탐색·구간·버전·원문 출처 | `devdocs.py`, `markdown_source.py`, `devdocs_sites.json` | `test_devdocs*.py`, `test_devdocs_integration.py`, `scripts/benchmark_devdocs.py` |
 | 기관 정책·한국 대학 입학·첨부 이동 | `devdocs.py`, `site_navigation.py`, `admissions.py`, `document_types.py` | `test_institutional_coverage.py`, `test_institutional_html.py`, `test_document_types.py` |
 | HWPX·Apple DocC·첨부 원본 | `hwpx.py`, `docc.py`, `documents.py`, `originals.py` | `test_hwpx.py`, `test_docc.py`, `test_attachment_headers.py`, `test_archive_bundle.py` |
-| PDF 쪽 창·EPUB 장·원본 재사용 | `documents.py`, `epub.py`, `zip_safety.py`, `originals.py`, `archive.py` | `test_longdoc_*.py`, `test_epub*.py`, `test_longdoc_service.py` |
+| PDF 쪽 창·EPUB 장·원본 재사용 | `documents.py`, `epub.py`, `xml_package.py`, `originals.py`, `archive.py` | `test_longdoc_*.py`, `test_epub*.py`, `test_longdoc_service.py` |
 | HAL·인용 내보내기·참고문헌/피인용 | `hal.py`, `scholarly.py`, `citations_export.py`, `citation_graph.py`, `providers/openalex.py` | `test_hal*.py`, `test_citations_export.py`, `test_citation_graph.py`, `test_expansion_interfaces.py` |
 
 ## 수정과 검사

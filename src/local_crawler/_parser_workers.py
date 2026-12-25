@@ -4,9 +4,19 @@ import asyncio
 from collections import deque
 from concurrent.futures import Future
 import os
-from threading import Lock
+from threading import Lock, local
 
 _MAX_BYTES = 64 * 1024 * 1024
+_running_here = local()
+
+
+def only_waiting() -> None:
+    """For a parser that from now on waits for another process: the next one may begin.
+
+    What it still does itself after that must be short. Outside `run_parser` this does nothing.
+    """
+    if give_back := getattr(_running_here, "give_back", None):
+        give_back()
 
 
 def default_permits(*, documents: bool = False) -> int:
@@ -107,22 +117,32 @@ async def run_parser(slot, function, /, *args, size: int = 0, **kwargs):
     sized = (size,) if size and isinstance(slot, ParserSlot) else ()
     loop = asyncio.get_running_loop()
     claimed = Future()
+    held = True
+
+    def give_back():  # by the worker thread alone, at its end or before
+        nonlocal held
+        if not held:
+            return
+        held = False
+        if isinstance(slot, ParserSlot):
+            slot.release(*sized)
+        else:
+            try:
+                loop.call_soon_threadsafe(slot.release)
+            except RuntimeError:  # The injecting loop has already exited.
+                slot.release()
 
     def run():
         # Cancellation before dispatch (including an occupied default executor)
         # returns the slot immediately. A late dispatch must then do nothing.
         if not claimed.set_running_or_notify_cancel():
             return
+        _running_here.give_back = give_back
         try:
             return function(*args, **kwargs)
         finally:
-            if isinstance(slot, ParserSlot):
-                slot.release(*sized)
-            else:
-                try:
-                    loop.call_soon_threadsafe(slot.release)
-                except RuntimeError:  # The injecting loop has already exited.
-                    slot.release()
+            _running_here.give_back = None
+            give_back()
 
     await slot.acquire(*sized)
     try:

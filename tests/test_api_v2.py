@@ -298,10 +298,10 @@ def _request(app: FastAPI, method: str, path: str, **kwargs) -> httpx.Response:
 # ---------------------------------------------------------------------------
 
 def test_body_limit_rules():
-    st = Settings(max_download_bytes=2 * MIB)
+    st = Settings(max_download_bytes=2 * MIB, max_document_bytes=2 * MIB)
     assert body_limit("/v2/parse", settings=st) == 3 * MIB
     assert body_limit("/v2/parse/", settings=st) == 3 * MIB
-    assert body_limit("/v2/parse") == 11 * MIB
+    assert body_limit("/v2/parse") == 51 * MIB
     assert body_limit("/v2/batch/scrape", settings=st) == 4 * MIB
     assert body_limit("/v2/batch/scrape/", settings=st) == 4 * MIB
     for path in (
@@ -890,7 +890,7 @@ def test_parse_reads_an_uploaded_page_without_an_address():
 
 
 def test_parse_rejects_oversize_spoofed_unsupported_and_malformed():
-    app, _, _, _, _ = _build_app(settings=Settings(max_download_bytes=1 * MIB))
+    app, _, _, _, _ = _build_app(settings=Settings(max_download_bytes=1 * MIB, max_document_bytes=1 * MIB))
 
     oversize = b"%PDF-1.4\n" + b"0" * (1 * MIB + 10)
     assert _request(app, "POST", "/v2/parse", files={"file": ("big.pdf", oversize, "application/pdf")}).status_code == 413
@@ -965,7 +965,7 @@ def test_every_unimplemented_documented_route_returns_501():
     implemented = {
         "POST /scrape", "POST /crawl", "GET /crawl/active", "GET /crawl/{id}", "DELETE /crawl/{id}",
         "GET /crawl/{id}/errors", "POST /batch/scrape", "GET /batch/scrape/{id}", "DELETE /batch/scrape/{id}",
-        "GET /batch/scrape/{id}/errors", "POST /map", "POST /search", "POST /parse",
+        "GET /batch/scrape/{id}/errors", "POST /map", "POST /search", "POST /parse", "GET /parse/formats",
         "GET /team/credit-usage", "GET /team/token-usage", "GET /team/queue-status",
     }
     stubs = {f"{method} {path}" for method, path, _ in DOCUMENTED_UNIMPLEMENTED_ROUTES}

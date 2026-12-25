@@ -272,3 +272,34 @@ test("display the Korean setting once per web response only when reported", () =
   assert.match(notices({status:"error",attempts:[failure],results:[]},"search_web"),/Yahoo.*일시/);
   assert.doesNotMatch(notices({status:"ok",attempts:[failure],results:[]},"search_web"),/Yahoo.*일시/);
 });
+
+test("a document shows what text recognition did and offers to go on in the same mode", () => {
+  const {el, render, calls} = desktop();
+  const texts = [], buttons = [];
+  (function walk(item) {
+    if (!item) return;
+    if (item.textContent) texts.push(item.textContent);
+    if (item.handlers?.click) buttons.push(item);
+    (item.children || []).forEach(walk);
+  })((render({url:"https://files.example/scan.pdf", title:"스캔", markdown:"본문", warnings:[],
+    ocr:{status:"partial", notice:"1-2쪽은 글자 인식(OCR)으로 읽었습니다.", next_pages:"3-4"}},
+    "parse_document", {url_or_path:"https://files.example/scan.pdf", pdf_mode:"ocr"}), el("results")));
+  assert.ok(texts.some(text => text.includes("글자 인식(OCR)으로 읽었습니다")));
+  const more = buttons.find(item => item.textContent.includes("3-4쪽"));
+  assert.ok(more);
+  calls.length = 0;
+  more.handlers.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {op:"parse_document",
+    args:{url_or_path:"https://files.example/scan.pdf", pages:"3-4", pdf_mode:"ocr"}});
+});
+
+test("the chosen PDF mode is sent, and automatic is not", () => {
+  const {el, calls} = desktop();
+  el("document-url").value = "https://files.example/a.hwp";
+  for (const [mode, expected] of [["auto", undefined], ["fast", "fast"]]) {
+    el("document-pdf-mode").value = mode;
+    calls.length = 0;
+    el("document-form").handlers.submit({preventDefault() {}});
+    assert.equal(calls[0].args.pdf_mode, expected);
+  }
+});

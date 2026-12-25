@@ -11,6 +11,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,12 +27,14 @@ from .bibliography import inject_bibliographic_field
 from .browser import JS_SHELL_WARNING
 from .crawl_paths import CrawlPaths
 from .devdocs import CachedHTMLScopeUnavailable
-from .document_formats import SUFFIX_TEXT, SUFFIXES as DOCUMENT_SUFFIXES
+from .document_base import PdfOptions
+from .document_formats import BY_ENGINE, BY_SUFFIX, FORMAT_TEXT, LINK_SUFFIXES as DOCUMENT_SUFFIXES, is_pdf_extraction
 from .document_types import attachment_filename
-from .documents import EmptyPDFTextError, document_index, parse_document_bytes, parse_range
+from .documents import MAX_PDF_PAGES, EmptyPDFTextError, document_index, parse_range
 from .errors import CrawlerError, error_code
-from .network import FetchResult, normalize_url, url_in_scope
+from .network import FetchResult, allow_large_documents, normalize_url, url_in_scope
 from .page_source import ParsedPage
+from .pdf_reading import BEST_EFFORT, answers, ocr_state, read_document
 from .render_contract import RenderDecision, RenderOptions
 from .render_decision import decide_render
 from .rendered_page import (compare_rendered_vs_static, describe_rendering, flatten, is_final_error,
@@ -39,8 +42,9 @@ from .rendered_page import (compare_rendered_vs_static, describe_rendering, flat
 from .request_policy import RequestPolicy
 from .review_registry import annotate_reviewed_page
 
-_DOCUMENT_ENGINES = frozenset({"pypdf", "python-docx", "epub", "hwpx"})
 
+
+UNWANTED_FORMAT, OCR_UNAVAILABLE = "unwanted_document_format", "ocr_unavailable"
 
 # ---- What is asked ----
 
@@ -92,6 +96,11 @@ class ScrapeRequest:
     bibliographic_record: dict | None = None
     pages: str | None = None
     chapters: str | None = None
+    pdf: PdfOptions = BEST_EFFORT
+    deadline: float | None = None                       # time.monotonic; a PDF gives what it has before that
+    least_seconds: float = 0.0                          # for the reading, however long the site took to answer
+    first_pages: int | None = None                      # of a PDF, when `pages` names none
+    refuse: frozenset[str] = frozenset()                # names of document formats that the caller does not want
     include_source_images: bool = False
     crawl_paths: CrawlPaths | None = None
     capture_only_fetcher: object = None                 # a metered fetcher of the caller, who also saves the result
@@ -140,7 +149,7 @@ class ScrapeRequest:
             raise ValueError("ttl_hours must be between 0 and 720.")
         clean = normalize_url(self.url)
         if self.needs_html and urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
-            raise ValueError(f"렌더링 및 렌더링 옵션은 문서 파일({SUFFIX_TEXT})에 사용할 수 없습니다.")
+            raise ValueError(f"렌더링 및 렌더링 옵션은 문서 파일({FORMAT_TEXT})에 사용할 수 없습니다.")
         if self.scope_prefix and not url_in_scope(clean, self.scope_prefix):
             raise CrawlerError("URL is outside the requested crawl scope.", code="redirect_out_of_scope")
         if self.crawl_paths:
@@ -173,6 +182,7 @@ class PageScrape:
         self.keeps_images = (request.include_source_images and service.originals.enabled and not request.dynamic
                              and request.pages is None and request.store)
         self.got: Acquired | None = None                # the response the page is read from
+        self._room = False                              # whether a large document of this read holds its place
         self.policy = {} if request.policy is None else {"policy": request.policy}
 
     async def page(self) -> dict:
@@ -193,6 +203,14 @@ class PageScrape:
 
     async def capture(self) -> tuple[dict, Acquired]:
         """The page as it is now, complete but for saving it."""
+        try:
+            return await self._capture()
+        finally:
+            if self._room:
+                self._room = False
+                self.service._large_sem.release()
+
+    async def _capture(self) -> tuple[dict, Acquired]:
         page = await (self.read_rendered() if self.request.dynamic else self.read_fetched())
         got, crawl = self.got, self.request.crawl
         self._show_crawl()
@@ -223,7 +241,7 @@ class PageScrape:
             return None
         if request.crawl_paths:
             request.crawl_paths.check_cache(cached)
-        if request.needs_html and cached.get("engine") in _DOCUMENT_ENGINES:
+        if request.needs_html and cached.get("engine") in BY_ENGINE:
             raise ValueError("렌더링 및 렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(문서 미지원).")
         stale = service.archive.stale_html_contract(cached)
         if self.keeps_images and not stale and "original" not in cached and not cached.get("visual_status"):
@@ -238,10 +256,12 @@ class PageScrape:
         if not render_options_match(cached, request.render_options, mode=request.mode,
                                     explicit=request.render_options is not None):
             return None
-        if request.allow_visual_only and cached.get("engine") != "pypdf":
+        if request.allow_visual_only and not is_pdf_extraction(cached):
             raise ValueError("allow_visual_only requires a public PDF URL.")
-        if request.document_only and cached.get("engine") not in _DOCUMENT_ENGINES:
-            raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
+        if cached.get("engine") in BY_ENGINE:
+            self._check_wanted(BY_ENGINE[cached["engine"]].name)
+        if request.document_only and cached.get("engine") not in BY_ENGINE:
+            raise ValueError(f"URL is not a supported document ({FORMAT_TEXT}).")
         if request.scope_prefix and not url_in_scope(cached.get("final_url", self.url), request.scope_prefix):
             raise CrawlerError("Cached redirect is outside the requested crawl scope.", code="redirect_out_of_scope")
         if _legacy_nature_cache(cached):
@@ -257,13 +277,19 @@ class PageScrape:
             return await self._saved_pdf(cached)
         if self.record or self.link_status == "ambiguous_url" or cached.get("final_url") != self.url:
             cached = await run_write(self._relink)
-        return await extend_document(service, cached, pages=self.pages, chapters=self.chapters)
+        return await self._extended(cached)
+
+    async def _extended(self, cached: dict) -> dict | None:
+        return await extend_document(self.service, cached, pages=self.pages, chapters=self.chapters,
+                                     pdf=self.request.pdf, deadline=self.request.deadline, named=self.request.pages is not None)
 
     def _default_window(self, cached: dict) -> None:
         """A long document is continued in the windows in which it was saved."""
         if self.pages is not None or self.chapters is not None:
             return
-        if (cached.get("engine") == "pypdf" and cached.get("page_count")
+        if is_pdf_extraction(cached) and self.request.first_pages:
+            self.pages = f"1-{min(MAX_PDF_PAGES, self.request.first_pages)}"
+        elif (is_pdf_extraction(cached) and cached.get("page_count")
                 and (cached["page_count"] > 300 or "page_index" in cached or cached.get("page_window"))):
             self.pages = f"1-{min(300, cached['page_count'])}"
         elif cached.get("engine") == "epub" and cached.get("chapter_count"):
@@ -287,7 +313,7 @@ class PageScrape:
     async def _saved_pdf(self, cached: dict) -> dict | None:
         """The selected pages of a saved PDF, or a visual hint when they hold no text."""
         try:
-            page = await extend_document(self.service, cached, pages=self.pages, chapters=self.chapters)
+            page = await self._extended(cached)
         except EmptyPDFTextError as exc:
             if exc.page_count != cached.get("page_count"):
                 raise
@@ -305,7 +331,7 @@ class PageScrape:
 
         service = self.service
         return await run_parser(service._document_sem, visual_only_response, service.archive, service.originals,
-                                service.settings.max_download_bytes, self.url, capture, self.pages, response=response)
+                                service.settings.max_document_bytes, self.url, capture, self.pages, response=response)
 
     # ---- From the web ----
 
@@ -331,10 +357,18 @@ class PageScrape:
                 return await request.crawl.fetch(fetcher, address, **options)
             return await fetcher.fetch(address, **options)
 
-        got = await acquire(self.url, get, max_bytes=service.settings.max_download_bytes, slot=service._text_sem,
-                            check=self._check_address, received=lambda: service._receipt(self.url),
-                            follow=official is None)
+        with allow_large_documents(self._room_for_large):
+            got = await acquire(self.url, get, max_bytes=service.settings.max_download_bytes, slot=service._text_sem,
+                                check=self._check_address, received=lambda: service._receipt(self.url),
+                                follow=official is None)
         return got, article
+
+    async def _room_for_large(self) -> int:
+        """Few large documents are in memory at once: this one keeps its place until it is read."""
+        if not self._room:
+            await self.service._large_sem.acquire()
+            self._room = True
+        return self.service.settings.max_document_bytes
 
     def _check_address(self, address: str) -> None:
         if self.request.scope_prefix and not url_in_scope(address, self.request.scope_prefix):
@@ -348,14 +382,20 @@ class PageScrape:
         self._show_crawl()      # a page without text may still have links
         got, error = self.got, None
         self._check_format(got.suffix)
+        if got.suffix and BY_SUFFIX[got.suffix[1:]].name == "image" and not (state := await asyncio.to_thread(ocr_state))["ready"]:
+            raise CrawlerError(state["reason"], code="unsupported_format", diagnostic=OCR_UNAVAILABLE)
+        if got.suffix == ".pdf" and self.pages is None and request.first_pages:
+            self.pages = f"1-{min(MAX_PDF_PAGES, request.first_pages)}"
+        deadline = request.deadline and max(request.deadline, time.monotonic() + request.least_seconds)
         # Telling XML formats apart reads the whole body.
         kind = await asyncio.to_thread(kind_of, got, article=article)
         if kind != "html" and request.render_options is not None and not request.crawl:
             raise ValueError("렌더링 옵션은 HTML 웹 페이지에만 사용할 수 있습니다(비HTML 응답 미지원).")
         try:
             page = await represent(got, kind, text_slot=service._text_sem, document_slot=service._document_sem,
-                                   max_bytes=service.settings.max_download_bytes, article=article,
-                                   pages=self.pages, chapters=self.chapters, extract_html=self.extract_html)
+                                   max_bytes=service.settings.max_document_bytes, article=article,
+                                   pages=self.pages, chapters=self.chapters, pdf=request.pdf, deadline=deadline,
+                                   extract_html=self.extract_html)
         except ValueError as exc:
             if kind != "html" or not self._may_render or is_final_error(exc):
                 raise
@@ -365,12 +405,19 @@ class PageScrape:
             page.setdefault("authors", [])
         return await self.maybe_render(page, error) if kind == "html" and self._may_render else page
 
+    def _check_wanted(self, name: str) -> None:
+        if name in self.request.refuse:
+            raise CrawlerError("요청이 이 파일 형식을 읽지 않도록 했습니다.", code="unsupported_format",
+                               diagnostic=UNWANTED_FORMAT)
+
     def _check_format(self, suffix: str | None) -> None:
         request = self.request
+        if suffix:
+            self._check_wanted(BY_SUFFIX[suffix[1:]].name)
         if request.allow_visual_only and suffix != ".pdf":
             raise ValueError("allow_visual_only requires a public PDF URL.")
         if request.document_only and not suffix:
-            raise ValueError("URL is not a supported PDF, DOCX, EPUB or HWPX document.")
+            raise ValueError(f"URL is not a supported document ({FORMAT_TEXT}).")
         if self.pages is not None and suffix != ".pdf" or self.chapters is not None and suffix != ".epub":
             raise ValueError("pages requires PDF; chapters requires EPUB.")
         if request.needs_html and suffix:
@@ -538,31 +585,40 @@ def save_original(originals, page: dict, got: Acquired, suffix: str) -> None:
         fetched_at=got.receipt[1].timestamp(), headers=response.headers)
 
 
-async def extend_document(service, cached: dict, *, pages: str | None = None, chapters: str | None = None) -> dict | None:
-    """Return a stored window, extract from a verified original, or None: it has to be fetched again."""
+async def extend_document(service, cached: dict, *, pages: str | None = None, chapters: str | None = None,
+                          pdf: PdfOptions = BEST_EFFORT, deadline: float | None = None, named: bool = True) -> dict | None:
+    """Return a stored window, extract from a verified original, or None: it has to be fetched again.
+
+    `named`: the caller chose these pages, so OCR goes on with those that it could not read before.
+    """
     if pages is None and chapters is None:
-        return cached
-    engine, count, suffix = (("pypdf", "page_count", ".pdf") if pages is not None
-                             else ("epub", "chapter_count", ".epub"))
-    if cached.get("engine") != engine:
+        if not is_pdf_extraction(cached) or await asyncio.to_thread(answers, cached, pdf, None):
+            return cached
+        if not cached.get("page_count"):
+            return None
+        pages, named = f"1-{min(MAX_PDF_PAGES, cached['page_count'])}", False
+    count, suffix = ("page_count", ".pdf") if pages is not None else ("chapter_count", ".epub")
+    if BY_ENGINE.get(cached.get("engine")) is not BY_SUFFIX[suffix[1:]]:
         raise ValueError("pages requires PDF; chapters requires EPUB.")
     first, last, _, _ = parse_range(pages if pages is not None else chapters, cached[count])
-    index = document_index(cached, chapters=chapters is not None)
-    if all(str(number) in index for number in range(first, last + 1)):
-        return cached
+    index, wanted = document_index(cached, chapters=chapters is not None), range(first, last + 1)
+    if all(str(number) in index for number in wanted):
+        if chapters is not None or await asyncio.to_thread(answers, cached, pdf, wanted if named else None):
+            return cached
     try:
         data = await asyncio.to_thread(service.originals.read, cached.get("original"))
     except (ValueError, OSError):
         data = None
     if data is None:
         return None
-    parsed = await run_parser(service._document_sem, parse_document_bytes, data, suffix,
-                              max_input_bytes=service.settings.max_download_bytes, pages=pages, chapters=chapters)
+    parsed = await read_document(service._document_sem, data, suffix, pdf=pdf, deadline=deadline,
+                                 max_input_bytes=service.settings.max_document_bytes, pages=pages, chapters=chapters)
     return await run_write(_merge_window, service.archive, cached, parsed)
 
 
 def _merge_window(archive, cached: dict, parsed: dict) -> dict:
-    page = copy.deepcopy(cached)
+    # How the pages of this window were read says the parser alone; the archive joins it with the other pages.
+    page = {key: copy.deepcopy(value) for key, value in cached.items() if key not in {"ocr", "pdf_modes"}}
     # Same bytes: preserve established bibliography when the parser has no
     # intrinsic value, including its injection/withdrawal provenance.
     keep = set()

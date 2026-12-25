@@ -1,497 +1,306 @@
-"""Bounded HWPX body extraction; no office runtime, OCR or resource fetching.
+"""Text of HWPX documents: the XML form of Hangul documents (KS X 6101), read into the same body as the binary form.
 
-Package/element references: Hancom's official hwpx-owpml-model, specifically
-OWPMLApi/OWPMLSerialize.cpp and OWPML/Class/{Etc/SpineType,Para/cellSpan}.cpp:
-https://github.com/hancom-io/hwpx-owpml-model/tree/1453388472c703a4b299a0834f425cdac16644b9
-This is a limited text/table reader, not an HWPX validator or page renderer.
+Element names: Hancom's hwpx-owpml-model, https://github.com/hancom-io/hwpx-owpml-model. Nothing in the file is run or
+fetched: scripts, pictures and embedded objects are never unpacked.
 """
 from __future__ import annotations
 
-from collections import Counter
-from html import escape
-from io import BytesIO
 import posixpath
 import re
-import struct
+from functools import lru_cache
 from urllib.parse import unquote, urlsplit
-from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
-from zlib import error as ZlibError
 
-from defusedxml import ElementTree as ET
-from defusedxml.common import DefusedXmlException
+from ._hwp5_records import DocInfo, Numbering
+from .document_base import MAX_SPAN, Output
+from .hwp5 import HangulBody, Paragraph, link_target
+from .ocr import parse_pictures
+from .xml_package import Package, bounded
 
-from .document_base import DocumentParseError
-from .zip_safety import UnsafeZipError, validate_zip
-
-MAX_INPUT_BYTES = 64 * 1024 * 1024
-MAX_ENTRIES = 2000
-MAX_CENTRAL_DIRECTORY_BYTES = 2 * 1024 * 1024
-MAX_ENTRY_BYTES = 8 * 1024 * 1024
-MAX_EXPANDED_BYTES = 40 * 1024 * 1024
-MAX_XML_NODES = 150_000
-MAX_XML_DEPTH = 64
-MAX_XML_CHARS = 6_000_000
-MAX_OUTPUT_CHARS = 2_000_000
 MAX_SECTIONS = 300
+MAX_LEVELS = 10
 _MIME = b"application/hwp+zip"
-_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
-_HS = "http://www.hancom.co.kr/hwpml/2011/section"
-_HH = "http://www.hancom.co.kr/hwpml/2011/head"
-# Hancom's NamespacePrefix.cpp declares the trailing slash. Keep the explicit
-# slashless variant readable too, but require one namespace throughout the OPF.
-_OPF = "http://www.idpf.org/2007/opf/"
-_OPF_VARIANTS = {_OPF, "http://www.idpf.org/2007/opf"}
-_UNSUPPORTED = {"equation", "pic", "ole", "chart", "video", "audio", "footNote", "endNote",
-                "header", "footer", "textart", "drawText", "rect", "ellipse", "polygon",
-                "curve", "line", "connectLine", "container", "switch", "fieldBegin", "fieldEnd"}
-_LAYOUT = {"secPr", "ctrlData", "linesegarray", "lineseg", "cellAddr", "cellSpan", "cellSz",
-           "cellMargin", "sz", "pos", "outMargin", "inMargin", "caption"}
-_WRAPPERS = {"sec", "p", "run", "t", "subList", "ctrl"}
+_HP, _HS, _HH = (f"{{http://www.hancom.co.kr/hwpml/2011/{name}}}" for name in ("paragraph", "section", "head"))
+_OPF = re.compile(r"\{http://www\.idpf\.org/2007/opf/?\}package")       # Hancom writes the slash
+_SECTION = re.compile(r"(?:^|/)section[0-9]+(?:\.xml)?$")
+# The number shapes of the binary form (table 41 of its description) by their names here.
+_SHAPES = {name: number for number, name in enumerate((
+    "DIGIT CIRCLED_DIGIT ROMAN_CAPITAL ROMAN_SMALL LATIN_CAPITAL LATIN_SMALL CIRCLED_LATIN_CAPITAL CIRCLED_LATIN_SMALL"
+    " HANGUL_SYLLABLE CIRCLED_HANGUL_SYLLABLE HANGUL_JAMO CIRCLED_HANGUL_JAMO HANGUL_PHONETIC IDEOGRAPH"
+    " CIRCLED_IDEOGRAPH DECAGON_CIRCLE DECAGON_CIRCLE_HANJA").split())}
+_HEADS = {"OUTLINE": 1, "NUMBER": 2, "BULLET": 3}
+_CHARS = {"lineBreak": "\n", "tab": "\t", "nbSpace": "\u00a0", "fwSpace": "\u3000", "hyphen": "-"}
+_DRAWINGS = frozenset("rect ellipse polygon curve line arc connectLine container textart unknownObject".split())
+_OBJECTS = {"pic": "image", "ole": "ole_object", "chart": "chart", "video": "video", "audio": "audio"} | dict.fromkeys(
+    "btn radioBtn checkBtn comboBox listBox edit scrollBar".split(), "form_object")
+_LEFT_OUT = {"header": "header", "footer": "footer", "hiddenComment": "hidden_comment", "pageNum": "page_number"}
+# What sets the page or marks a place, and shows no text of its own.
+_SILENT = frozenset("secPr colPr newNum pageHiding pageNumCtrl bookmark indexmark linesegarray titleMark markpenBegin"
+                    " markpenEnd insertBegin insertEnd".split())
 
 
-def _zip_metadata(content: bytes) -> bytes:
-    """Validate metadata and return a private, bounded ZipFile reading view.
-
-    Single-disk classic ZIP and ZIP64 records within the same input/entry caps
-    are supported, including small members written with force_zip64. No member
-    data is decompressed here. Count actual directory records, not just EOCD's
-    untrusted entry count. Only after validation, remove ZIP64 end-record
-    extension bytes from this private view: older CPython ZipFile assumes a
-    fixed 56-byte ZIP64 end record. Members, central records and their offsets
-    are unchanged. The caller's immutable original bytes remain untouched.
-    """
-    end = content.rfind(b"PK\x05\x06", max(0, len(content) - 65557))
-    if end < 0 or end + 22 > len(content):
-        raise DocumentParseError("missing or truncated ZIP end record.", code="unsupported_format",
-            diagnostic="hwpx_invalid_package")
-    _, disk, start_disk, disk_count, count, size, offset, comment = struct.unpack_from("<4s4H2IH", content, end)
-    if end + 22 + comment != len(content) or disk or start_disk or disk_count != count:
-        raise DocumentParseError("invalid or multi-disk ZIP end record.", code="unsupported_format",
-            diagnostic="hwpx_zip_metadata")
-    central_end = end
-    extension = None
-    locator = end - 20
-    if locator >= 0 and content[locator:locator + 4] == b"PK\x06\x07":
-        _, zip64_disk, location, disks = struct.unpack_from("<4sIQI", content, locator)
-        if zip64_disk or disks != 1:
-            raise DocumentParseError("multi-disk ZIP64 is unsupported.", code="unsupported_format",
-                diagnostic="hwpx_zip_metadata")
-        # Match CPython's prepended-data fallback without allocating a record.
-        if location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
-            location = locator - 56
-        if location < 0 or location + 56 > locator or content[location:location + 4] != b"PK\x06\x06":
-            raise DocumentParseError("invalid ZIP64 end record.", code="unsupported_format",
-                diagnostic="hwpx_zip_metadata")
-        (_, record_size, _, _, disk, start_disk, disk_count, count, size, offset) = struct.unpack_from(
-            "<4sQ2H2I4Q", content, location)
-        if (record_size < 44 or location + 12 + record_size != locator or disk or start_disk
-                or disk_count != count):
-            raise DocumentParseError("invalid ZIP64 bounds.", code="unsupported_format", diagnostic="hwpx_zip_metadata")
-        central_end = location
-        if record_size > 44:
-            extension = location, locator
-    elif count == 65535 or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:
-        raise DocumentParseError("ZIP64 end record is required.", code="unsupported_format",
-            diagnostic="hwpx_zip_metadata")
-    if count > MAX_ENTRIES or size > MAX_CENTRAL_DIRECTORY_BYTES:
-        raise DocumentParseError("too many entries or oversized central directory.", code="parser_limit",
-            diagnostic="hwpx_zip_metadata_limit")
-    start = central_end - size
-    if start < 0 or offset > start:
-        raise DocumentParseError("invalid central directory bounds.", code="unsupported_format",
-            diagnostic="hwpx_zip_metadata")
-    position, actual_count = start, 0
-    while position < central_end:
-        if position + 46 > central_end or content[position:position + 4] != b"PK\x01\x02":
-            raise DocumentParseError("malformed central directory record.", code="unsupported_format",
-                diagnostic="hwpx_zip_metadata")
-        name, extra, annotation = struct.unpack_from("<3H", content, position + 28)
-        position += 46 + name + extra + annotation
-        actual_count += 1
-        if actual_count > MAX_ENTRIES:
-            raise DocumentParseError("too many actual central directory entries.", code="parser_limit",
-                diagnostic="hwpx_zip_metadata_limit")
-        if position > central_end:
-            raise DocumentParseError("central directory record exceeds its bounds.", code="unsupported_format",
-                diagnostic="hwpx_zip_metadata")
-    if actual_count != count:
-        raise DocumentParseError("central directory entry count disagrees with EOCD.", code="unsupported_format",
-            diagnostic="hwpx_zip_metadata")
-    if extension is None:
-        return content
-    # The complete directory and ZIP64 bounds have passed all limits. Make
-    # one bounded copy, changing only record_size and dropping extension data.
-    # No global stdlib patch or version-specific ZipFile override is needed.
-    location, locator = extension
-    fixed_record = bytearray(content[location:location + 56])
-    struct.pack_into("<Q", fixed_record, 4, 44)
-    return b"".join((memoryview(content)[:location], fixed_record, memoryview(content)[locator:]))
+@lru_cache(maxsize=1024)
+def _tag(name) -> str:
+    return name.rpartition("}")[2] if isinstance(name, str) else ""
 
 
-class _BoundedInflater:
-    """Count output *before* ZipExtFile clips it to the declared file_size.
-
-    CPython's read(n) is bounded but _read1 may inflate at least 4096 bytes,
-    then clip to _left. A forged prefix CRC can conceal that overflow. Wrap
-    this member's decoder, never the process-wide zipfile factory, and lower
-    its max_length to the declared/aggregate budgets plus one detection byte.
-    """
-    def __init__(self, decoder, reader, expected: int):
-        self.decoder, self.reader, self.expected, self.produced = decoder, reader, expected, 0
-
-    def __getattr__(self, name):
-        return getattr(self.decoder, name)
-
-    def decompress(self, data, max_length=0):
-        if max_length <= 0:
-            raise DocumentParseError("an unbounded inflate was refused.", code="parser_limit",
-                diagnostic="hwpx_zip_limit")
-        limit = min(max_length, self.expected - self.produced + 1,
-                    MAX_EXPANDED_BYTES - self.reader.charged_bytes + 1)
-        result = self.decoder.decompress(data, max(1, limit))
-        self.produced += len(result)
-        self.reader.charge(len(result))
-        if self.produced > self.expected:
-            raise DocumentParseError("inflated member exceeds declared size.", code="unsupported_format",
-                diagnostic="hwpx_zip_size_mismatch")
-        return result
-
-    def flush(self):
-        # ZipExtFile calls unbounded flush() even after a truncated stream.
-        # At a real DEFLATE end-of-stream, all output has already been returned
-        # by bounded decompress(); otherwise reject without calling flush().
-        if not self.decoder.eof:
-            raise DocumentParseError("truncated DEFLATE stream.", code="unsupported_format",
-                diagnostic="hwpx_zip_size_mismatch")
-        return b""
+def _whole(value: str | None, default: int = 0, most: int = 1_000_000) -> int:
+    return min(int(value), most) if value and re.fullmatch(r"[0-9]{1,10}", value) else default
 
 
-def _tag(node) -> str:
-    return node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
-
-
-def is_hwpx(content: bytes, mime: str = "") -> bool:
-    """Sniff a bounded marker; MIME is a routing hint, never validation."""
-    if not isinstance(content, bytes) or len(content) > MAX_INPUT_BYTES:
-        return False
-    if (mime or "").split(";", 1)[0].strip().lower() in {
-            "application/hwp+zip", "application/vnd.hancom.hwpx"}:
-        if content.startswith(b"PK"):
-            try:
-                _zip_metadata(content)
-            except DocumentParseError:
-                return False
-        return True
-    try:
-        content = _zip_metadata(content)
-        with ZipFile(BytesIO(content)) as archive:
-            if len(archive.infolist()) > MAX_ENTRIES:
-                return False
-            marker = archive.getinfo("mimetype")
-            return (marker.file_size == len(_MIME) and not marker.flag_bits & 1
-                    and _Reader(archive).read("mimetype", cap=len(_MIME)) == _MIME)
-    except (BadZipFile, KeyError, OSError, EOFError, RuntimeError, ValueError, ZlibError):
-        return False
-
-
-def _path(value: str, *, base: str = "", names: set[str] | None = None) -> str:
+def _path(value: str, base: str, package: Package) -> str:
+    """The part that a reference names: from the root of the package, as Hancom writes it, or from the referring part."""
     try:
         parts = urlsplit(value)
     except ValueError as exc:
-        raise DocumentParseError("malformed package reference.", code="unsupported_format",
-            diagnostic="hwpx_invalid_path") from exc
+        raise package.error("invalid_path", "malformed package reference.") from exc
     path = unquote(parts.path)
     if (parts.scheme or parts.netloc or parts.query or parts.fragment or not path
-            or path.startswith("/") or "\\" in path or "\x00" in path or ":" in path
-            or ".." in path.split("/")):
-        raise DocumentParseError("external or escaping package reference.", code="unsupported_format",
-            diagnostic="hwpx_invalid_path")
+            or path.startswith("/") or "\\" in path or "\x00" in path or ":" in path or ".." in path.split("/")):
+        raise package.error("invalid_path", "external or escaping package reference.")
     path = posixpath.normpath(path)
-    # Hancom's writer uses package-root paths in Contents/content.hpf. Accept
-    # unambiguous relative resources too, without ever reading outside the ZIP.
     relative = posixpath.join(posixpath.dirname(base), path)
-    if names is not None and path not in names and relative in names:
-        path = relative
-    return path
+    return relative if path not in package and relative in package else path
 
 
-class _Reader:
-    def __init__(self, archive: ZipFile):
-        self.archive = archive
-        self.nodes = self.chars = self.output = self.text_chars = 0
-        self.tables = self.paragraphs = 0
-        self.unsupported: Counter = Counter()
-        self.charged_bytes = self.returned_bytes = 0
+class _Body(HangulBody):
+    def __init__(self, info: DocInfo):
+        super().__init__(info)
+        self.deleted = 0                # open marks of tracked deletions; they may span paragraphs
 
-    def charge(self, count: int) -> None:
-        self.charged_bytes += count
-        if self.charged_bytes > MAX_EXPANDED_BYTES:
-            raise DocumentParseError("cumulative expanded/read budget exceeded.", code="parser_limit",
-                diagnostic="hwpx_zip_limit")
+    def paragraphs(self, parent, *, plain: bool) -> list[str]:
+        """The blocks of a list of paragraphs: a section, or the `subList` of a cell, a box or a note."""
+        blocks = []
+        for node in parent:
+            written = Paragraph(self, plain)
+            for child in node if node.tag == _HP + "p" else (node,):
+                for item in child if child.tag == _HP + "run" else (child,):
+                    self._inline(item, written)
+            blocks += self.compose(written, _whole(node.get("paraPrIDRef"), -1), _whole(node.get("styleIDRef"), -1))
+        return blocks
 
-    def read(self, name: str, *, prefix: int | None = None, cap: int = MAX_ENTRY_BYTES) -> bytes:
-        """Read a bounded member, with actual inflation and repeated reads charged."""
-        info = self.archive.getinfo(name)
-        if (info.file_size > MAX_ENTRY_BYTES or info.file_size < 0 or info.compress_size < 0
-                or (prefix is None and info.file_size > cap)):
-            raise DocumentParseError("ZIP member exceeds the read limit.", code="parser_limit",
-                diagnostic="hwpx_zip_limit")
-        if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
-            raise DocumentParseError("only stored/DEFLATE HWPX is supported.", code="unsupported_format",
-                diagnostic="hwpx_zip_compression_unsupported")
-        if info.flag_bits & 1:
-            raise DocumentParseError("encrypted ZIP member.", code="encrypted_document",
-                diagnostic="hwpx_encrypted_unsupported")
-        if info.file_size / max(info.compress_size, 1) > 200:
-            raise DocumentParseError("ZIP member compression ratio exceeds the limit.", code="parser_limit",
-                diagnostic="hwpx_zip_limit")
-        remaining = MAX_EXPANDED_BYTES - self.charged_bytes
-        requested = min(info.file_size + 1, MAX_ENTRY_BYTES + 1, remaining + 1,
-                        prefix if prefix is not None else cap + 1)
-        if requested <= 0:
-            raise DocumentParseError("ZIP read budget exhausted.", code="parser_limit", diagnostic="hwpx_zip_limit")
-        with self.archive.open(info) as member:
-            if info.compress_type == ZIP_DEFLATED:
-                # CPython ZipExtFile exposes the decoder before the first read.
-                # Reject unknown runtimes instead of silently losing the bound.
-                decoder = getattr(member, "_decompressor", None)
-                if decoder is None:
-                    raise DocumentParseError("bounded decoder unavailable.", code="unsupported_format",
-                        diagnostic="hwpx_zip_runtime_unsupported")
-                member._decompressor = _BoundedInflater(decoder, self, info.file_size)
-            else:
-                if info.compress_size != info.file_size:
-                    raise DocumentParseError("stored ZIP sizes disagree.", code="unsupported_format",
-                        diagnostic="hwpx_zip_size_mismatch")
-                # Stored reads can prefetch ZipExtFile.MIN_READ_SIZE bytes.
-                self.charge(min(info.file_size, max(requested, member.MIN_READ_SIZE)))
-            data = member.read(requested)
-            self.returned_bytes += len(data)
-            if len(data) > MAX_ENTRY_BYTES or (prefix is None and (len(data) > cap or len(data) != info.file_size)):
-                raise DocumentParseError("ZIP member length disagrees with metadata.", code="unsupported_format",
-                    diagnostic="hwpx_zip_size_mismatch")
-            if prefix is None and info.compress_type == ZIP_DEFLATED:
-                decoder = member._decompressor
-                if (not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
-                        or getattr(member, "_compress_left", -1) != 0):
-                    raise DocumentParseError("DEFLATE stream/size is inconsistent.", code="unsupported_format",
-                        diagnostic="hwpx_zip_size_mismatch")
-            return data
-
-    def xml(self, name: str):
-        try:
-            raw = self.read(name)
-            depth = 0
-            parser = ET.iterparse(BytesIO(raw), events=("start", "end"), forbid_dtd=True,
-                                  forbid_entities=True, forbid_external=True)
-            for event, node in parser:
-                if event == "start":
-                    depth += 1
-                    self.nodes += 1
-                    if depth > MAX_XML_DEPTH or self.nodes > MAX_XML_NODES:
-                        raise DocumentParseError("XML depth or node budget exceeded.", code="parser_limit",
-                            diagnostic="hwpx_xml_limit")
-                else:
-                    self.chars += len(node.text or "") + len(node.tail or "")
-                    depth -= 1
-                    if self.chars > MAX_XML_CHARS:
-                        raise DocumentParseError("XML character budget exceeded.", code="parser_limit",
-                            diagnostic="hwpx_xml_limit")
-            return parser.root
-        except (KeyError, ET.ParseError, DefusedXmlException) as exc:
-            raise DocumentParseError("missing, malformed or unsafe XML.", code="unsupported_format",
-                diagnostic="hwpx_invalid_xml") from exc
-
-    def emit(self, text: str) -> str:
-        self.output += len(text)
-        if self.output > MAX_OUTPUT_CHARS:
-            raise DocumentParseError("extracted output is too large.", code="parser_limit",
-                diagnostic="hwpx_output_limit")
-        return text
-
-    def render(self, node, *, html: bool = False) -> str:
-        tag = _tag(node)
-        if not node.tag.startswith(("{" + _HP + "}", "{" + _HS + "}")):
-            self.unsupported["unknown_namespace"] += 1
-            return self.emit("[HWPX omitted: unknown_namespace]")
-        if tag in _LAYOUT:
-            # Captions can contain material text, unlike numeric layout data.
-            if tag == "caption" and any(_tag(n) == "t" for n in node.iter()):
-                self.unsupported["caption"] += 1
-            return ""
-        if tag in _UNSUPPORTED:
-            self.unsupported[tag] += 1
-            return self.emit(f"[HWPX omitted: {tag}]")
-        if tag == "tbl":
-            self.tables += 1
-            rows = [child for child in node if _tag(child) == "tr"]
+    def _inline(self, node, written: Paragraph) -> None:
+        name = _tag(node.tag)
+        if name == "t":
+            self._text(node, written)
+        elif name == "ctrl":
             for child in node:
-                if _tag(child) != "tr" and any(_tag(n) == "t" for n in child.iter()):
-                    self.unsupported["table_" + _tag(child)] += 1
-            if not rows:
-                self.unsupported["table_without_rows"] += 1
-            return (self.emit("<table>\n") + "".join(self.render(row, html=True) for row in rows)
-                    + self.emit("</table>" if html else "</table>\n\n"))
-        if tag == "tr":
-            for child in node:
-                if _tag(child) != "tc":
-                    self.unsupported["table_row_" + _tag(child)] += 1
-            return (self.emit("<tr>") + "".join(self.render(n, html=True) for n in node if _tag(n) == "tc")
-                    + self.emit("</tr>\n"))
-        if tag == "tc":
-            span = next((n for n in node if _tag(n) == "cellSpan"), None)
-            attributes = ""
-            if span is not None:
-                for source, target in (("rowSpan", "rowspan"), ("colSpan", "colspan")):
-                    value = span.get(source, "1")
-                    if not re.fullmatch(r"[0-9]{1,4}", value) or not 1 <= int(value) <= 1000:
-                        raise DocumentParseError("invalid cell span.", code="unsupported_format",
-                            diagnostic="hwpx_invalid_table")
-                    if int(value) > 1:
-                        attributes += f' {target}="{int(value)}"'
-            return (self.emit(f"<td{attributes}>")
-                    + "".join(self.render(n, html=True) for n in node)
-                    + self.emit("</td>"))
-        if tag in {"lineBreak", "br"}:
-            return self.emit("<br/>" if html else "\n")
-        if tag in {"tab", "fwSpace", "nbSpace"}:
-            return self.emit("\t" if tag == "tab" else "\u3000" if tag == "fwSpace" else "\u00a0")
-        if tag not in _WRAPPERS:
-            self.unsupported[tag or "unknown"] += 1
-        parts = []
-        if tag == "t":
-            self.text_chars += len(node.text or "")
-            parts.append(self.emit(escape(node.text or "", quote=False)))
+                self._inline(child, written)
+        elif name == "switch":                  # the same thing for newer and for older programs
+            for child in next((branch for branch in node if len(branch)), ()):
+                self._inline(child, written)
+        elif name == "tbl":
+            written.blocks(self._table(node, written.plain))
+        elif name in _OBJECTS or name in _DRAWINGS:
+            written.blocks(self._drawing(node, written.plain))
+        elif name == "equation":
+            script = "".join(node.itertext(_HP + "script")).strip()
+            self.equations += bool(script)
+            self.omitted["equation"] += not script
+            written.text(script and f"[수식: {script}]")
+        elif name in {"footNote", "endNote"}:
+            self.note_count += 1
+            number = self.note_count
+            written.text(self.note(self._lists(node, True), number))
+        elif name == "autoNum":
+            self._automatic(node, written)
+        elif name == "fieldBegin":
+            self._field(node, written)
+        elif name == "fieldEnd":
+            written.close_field()
+        elif name == "dutmal":                  # ruby: main text, then the text above or below it
+            main, sub = ("".join(node.itertext(_HP + part)) for part in ("mainText", "subText"))
+            written.text(f"{main}({sub})" if sub else main)
+        elif name == "compose":                 # overlapping characters
+            written.text(node.get("composeText", ""))
+        elif name in _LEFT_OUT:
+            self.omitted[_LEFT_OUT[name]] += 1
+        elif name and name not in _SILENT:
+            self.omitted["unknown_control"] += 1
+            written.blocks(self._lists(node, written.plain))
+
+    def _text(self, node, written: Paragraph) -> None:
+        def put(text: str | None) -> None:
+            if text and not self.deleted:
+                written.text(text)
+
+        put(node.text)
         for child in node:
-            parts.append(self.render(child, html=html))
-            if tag == "t" and child.tail:
-                self.text_chars += len(child.tail)
-                parts.append(self.emit(escape(child.tail, quote=False)))
-        text = "".join(parts)
-        if tag == "p":
-            self.paragraphs += 1
-            text = (self.emit("<div>") + text + self.emit("</div>")) if html else text + self.emit("\n\n")
-        return text
+            name = _tag(child.tag)
+            if name in _CHARS:
+                put(_CHARS[name])
+            elif name == "deleteBegin":
+                self.deleted += 1
+                self.omitted["deleted_text"] += 1
+            elif name == "deleteEnd":
+                self.deleted = max(0, self.deleted - 1)
+            elif name not in _SILENT:
+                self._inline(child, written)
+            put(child.tail)
+
+    def _automatic(self, node, written: Paragraph) -> None:
+        kind = node.get("numType", "")
+        if kind == "PAGE":
+            self.omitted["page_number"] += 1
+        elif kind not in {"FOOTNOTE", "ENDNOTE"}:       # the note's own number: our mark stands for it
+            form = node.find(_HP + "autoNumFormat")
+            form = {} if form is None else form
+            number = self.number(_whole(node.get("num"), 1), _SHAPES.get(form.get("type"), 0))
+            written.text(form.get("prefixChar", "") + number + form.get("suffixChar", ""))
+
+    def _field(self, node, written: Paragraph) -> None:
+        kind, address = node.get("type", ""), ""
+        if kind == "HYPERLINK":
+            command = next((item.text for item in node.iter(_HP + "stringParam") if item.get("name") == "Command"), "")
+            address = link_target(command or "")
+        elif kind == "MEMO":
+            self.omitted["memo"] += 1
+        written.open_field(address)
+
+    def _lists(self, node, plain: bool) -> list[str]:
+        return [block for part in node.iterchildren(_HP + "subList") for block in self.paragraphs(part, plain=plain)]
+
+    def _captions(self, node, plain: bool) -> tuple[list[str], list[str]]:
+        """The captions that stand before their object, and the ones behind it."""
+        before, after = [], []
+        for caption in node.iterchildren(_HP + "caption"):
+            (before if caption.get("side") in {"LEFT", "TOP"} else after).extend(self._lists(caption, plain))
+        return before, after
+
+    def _table(self, node, plain: bool) -> list[str]:
+        cells = []
+        for number, row in enumerate(node.iterchildren(_HP + "tr")):
+            for column, cell in enumerate(row.iterchildren(_HP + "tc")):
+                place, span = cell.find(_HP + "cellAddr"), cell.find(_HP + "cellSpan")
+                place, span = ({} if found is None else found for found in (place, span))
+                cells.append((_whole(place.get("rowAddr"), number), _whole(place.get("colAddr"), column),
+                              *(max(1, _whole(span.get(name), 1, MAX_SPAN + 1)) for name in ("rowSpan", "colSpan")), cell))
+        before, after = self._captions(node, plain)
+        return before + self.grid(cells, repeat_header=node.get("repeatHeader") == "1", plain=plain, read=self._lists) + after
+
+    def _drawing(self, node, plain: bool) -> list[str]:
+        """Text boxes, text art, captions; pictures, OLE objects and bare shapes are counted."""
+        name = _tag(node.tag)
+        before, after = self._captions(node, plain)
+        middle = []
+        if name in _OBJECTS:
+            self.omitted[_OBJECTS[name]] += 1
+        elif name == "textart":
+            middle = [self.take(node.get("text", "").strip())]
+        elif name == "container":
+            for child in node:
+                if _tag(child.tag) in _OBJECTS or _tag(child.tag) in _DRAWINGS:
+                    middle += self._drawing(child, plain)
+        elif (box := node.find(_HP + "drawText")) is not None:
+            middle = self._lists(box, plain)
+        else:
+            self.omitted["drawing"] += 1
+        return before + middle + after
 
 
+def _definitions(head) -> DocInfo:
+    """Numberings, bullets, paragraph shapes and style names of the header part."""
+    info = DocInfo()
+    for node in head.iter(_HH + "numbering"):
+        formats, shapes, starts = [""] * MAX_LEVELS, [0] * MAX_LEVELS, [1] * MAX_LEVELS
+        for level in node.iterchildren(_HH + "paraHead"):
+            at = _whole(level.get("level"), 1) - 1
+            if 0 <= at < MAX_LEVELS:
+                formats[at], starts[at] = level.text or "", _whole(level.get("start"), 1)
+                shapes[at] = _SHAPES.get(level.get("numFormat"), 0)
+        info.numberings[_whole(node.get("id"))] = Numbering(formats, shapes, starts)
+    for node in head.iter(_HH + "bullet"):
+        info.bullets[_whole(node.get("id"))] = node.get("char", "")
+    for node in head.iter(_HH + "paraPr"):
+        heading = node.find(_HH + "heading")
+        if heading is not None and heading.get("type") in _HEADS:
+            info.para_shapes[_whole(node.get("id"))] = (
+                _HEADS[heading.get("type")], _whole(heading.get("level"), 0, MAX_LEVELS - 1), _whole(heading.get("idRef")))
+    for node in head.iter(_HH + "style"):
+        info.styles[_whole(node.get("id"))] = node.get("name", "")
+    return info
+
+
+def _contents(package: Package) -> tuple[object, list, object]:
+    """The package document, the body sections in the order of its spine, and the header part."""
+    path = "Contents/content.hpf"
+    container = package.xml("META-INF/container.xml")
+    if container is not None:
+        roots = [node for node in container.iter("{*}rootfile")
+                 if node.get("media-type") == "application/hwpml-package+xml"]
+        if len(roots) != 1:
+            raise package.damaged("expected one package rootfile.")
+        path = _path(roots[0].get("full-path", ""), "", package)
+    root = package.xml(path)
+    if root is None or not _OPF.fullmatch(root.tag):
+        raise package.damaged("the package has no content list.")
+    space = root.tag.removesuffix("package")
+    if any(len(root.findall(space + name)) != 1 for name in ("manifest", "spine")):
+        raise package.damaged("expected one OPF manifest and spine.")
+    manifest: dict[str, str] = {}
+    for node in root.find(space + "manifest").iterchildren(space + "item"):
+        if not node.get("id") or node.get("id") in manifest:
+            raise package.error("invalid_manifest", "missing or duplicate item id.")
+        manifest[node.get("id")] = node.get("href", "")
+
+    sections, seen, head = [], set(), None
+    for reference in root.find(space + "spine").iterchildren(space + "itemref"):
+        identity = reference.get("idref")
+        if identity not in manifest or identity in seen:
+            raise package.error("invalid_spine", "missing or repeated spine resource.")
+        seen.add(identity)
+        if not manifest[identity].lower().endswith(".js"):          # some programs list their scripts here too
+            part = package.xml(_path(manifest[identity], path, package))
+            if part is None:
+                raise package.error("invalid_manifest", "missing resource.")
+            if part.tag == _HS + "sec":
+                sections.append(part)
+            elif part.tag == _HH + "head":
+                head = part
+            else:
+                raise package.error("invalid_spine", "unsupported non-section resource.")
+    declared = {identity for identity, target in manifest.items() if _SECTION.search(identity) or _SECTION.search(target)}
+    if not sections or len(sections) > MAX_SECTIONS or declared - seen:
+        raise package.error("missing_section", "declared body sections are missing from spine.")
+    if head is None and "header" in manifest:
+        head = package.xml(_path(manifest["header"], path, package))
+    if head is not None and head.get("secCnt", str(len(sections))) != str(len(sections)):
+        raise package.error("missing_section", "header section count disagrees with spine.")
+    return root, sections, head
+
+
+def _facts(root) -> dict:
+    """Title, author and times of the document."""
+    values = {node.get("name"): (node.text or "").strip() for node in root.iter("{*}meta")}
+    title = next(("".join(node.itertext()).strip() for node in root.iter("{*}title")), "")
+    times = {name: values.get(key, "") for name, key in (("saved", "ModifiedDate"), ("created", "CreatedDate"))}
+    return {"title": title if any(char.isalpha() for char in title) else "", "author": values.get("creator", "")} | {
+        name: value for name, value in times.items() if re.match(r"(?:19|20)[0-9]{2}-", value)}
+
+
+@bounded("hwpx")
 def parse_hwpx(content: bytes) -> dict:
-    """Read declared body sections in spine order, keeping raw table structure."""
-    if not isinstance(content, bytes) or not content:
-        raise DocumentParseError("expected nonempty bytes.", code="unsupported_format", diagnostic="hwpx_invalid_input")
-    if content.startswith(_OLE):
-        raise DocumentParseError("legacy_hwp_unsupported: provide HWPX or PDF instead of binary HWP.",
-            code="unsupported")
-    if len(content) > MAX_INPUT_BYTES:
-        raise DocumentParseError("HWPX exceeds the input limit.", code="parser_limit", diagnostic="hwpx_input_limit")
-    try:
-        content = _zip_metadata(content)
-        with ZipFile(BytesIO(content)) as archive:
-            names = validate_zip(archive, max_entries=MAX_ENTRIES, max_entry_bytes=MAX_ENTRY_BYTES,
-                                 max_expanded_bytes=MAX_EXPANDED_BYTES, max_ratio=200)
-            reader = _Reader(archive)
-            if "mimetype" not in names or reader.read("mimetype", cap=len(_MIME)) != _MIME:
-                raise DocumentParseError("HWPX mimetype is missing or invalid.", code="unsupported_format",
-                    diagnostic="hwpx_invalid_package")
-            for name in names:
-                # Reject disguised nested packages too. No member is unpacked.
-                if reader.read(name, prefix=4) in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}:
-                    raise DocumentParseError("nested ZIP content is unsupported.", code="unsupported_format",
-                        diagnostic="hwpx_nested_package")
-                if "encrypt" in name.lower():
-                    raise DocumentParseError("encrypted HWPX is unsupported.", code="encrypted_document",
-                        diagnostic="hwpx_encrypted_unsupported")
-            if "META-INF/manifest.xml" in names:
-                manifest_xml = reader.xml("META-INF/manifest.xml")
-                if any("encrypt" in _tag(n).lower() for n in manifest_xml.iter()):
-                    raise DocumentParseError("encrypted HWPX is unsupported.", code="encrypted_document",
-                        diagnostic="hwpx_encrypted_unsupported")
-            package_path = "Contents/content.hpf"
-            if "META-INF/container.xml" in names:
-                container = reader.xml("META-INF/container.xml")
-                roots = [n for n in container.iter() if _tag(n) == "rootfile"
-                         and n.get("media-type") == "application/hwpml-package+xml"]
-                if len(roots) != 1:
-                    raise DocumentParseError("expected one package rootfile.", code="unsupported_format",
-                        diagnostic="hwpx_invalid_package")
-                package_path = _path(roots[0].get("full-path", ""))
-            package = reader.xml(package_path)
-            opf = next((namespace for namespace in _OPF_VARIANTS
-                        if package.tag == f"{{{namespace}}}package"), None)
-            if (opf is None or len(package.findall(f"{{{opf}}}manifest")) != 1
-                    or len(package.findall(f"{{{opf}}}spine")) != 1):
-                raise DocumentParseError("expected one OPF manifest and spine.", code="unsupported_format",
-                    diagnostic="hwpx_invalid_package")
-            manifest = {}
-            for node in package.findall(f"{{{opf}}}manifest/{{{opf}}}item"):
-                identity = node.get("id")
-                path = _path(node.get("href", ""), base=package_path, names=names)
-                if not identity or identity in manifest or path not in names:
-                    raise DocumentParseError("missing resource or duplicate item id.", code="unsupported_format",
-                        diagnostic="hwpx_invalid_manifest")
-                manifest[identity] = path
-            spine = package.findall(f"{{{opf}}}spine/{{{opf}}}itemref")
-            if not spine or len(spine) > MAX_SECTIONS + 1:
-                raise DocumentParseError("missing or excessive section references.", code="unsupported_format",
-                    diagnostic="hwpx_invalid_spine")
-            sections, seen, header_counts = [], set(), []
-            for ref in spine:
-                path = manifest.get(ref.get("idref"))
-                if path is None or path in seen:
-                    raise DocumentParseError("missing or repeated spine resource.", code="unsupported_format",
-                        diagnostic="hwpx_invalid_spine")
-                seen.add(path)
-                section = reader.xml(path)
-                if section.tag == f"{{{_HS}}}sec":
-                    sections.append((path, section))
-                elif section.tag == f"{{{_HH}}}head":
-                    header_counts.append(section.get("secCnt"))
-                else:
-                    raise DocumentParseError("unsupported non-section resource.", code="unsupported_format",
-                        diagnostic="hwpx_invalid_spine")
-            declared = {path for identity, path in manifest.items()
-                        if re.fullmatch(r"section[0-9]+", identity) or re.search(r"/section[0-9]+\.xml$", path)}
-            if not sections or len(sections) > MAX_SECTIONS or declared - {path for path, _ in sections}:
-                raise DocumentParseError("declared body sections are missing from spine.", code="unsupported_format",
-                    diagnostic="hwpx_missing_section")
-            if any(count is not None and count != str(len(sections)) for count in header_counts):
-                raise DocumentParseError("header section count disagrees with spine.", code="unsupported_format",
-                    diagnostic="hwpx_missing_section")
-            text = "\n\n".join(reader.render(section).strip() for _, section in sections).strip()
-            if len(text) > MAX_OUTPUT_CHARS:
-                raise DocumentParseError("extracted output is too large.", code="parser_limit",
-                diagnostic="hwpx_output_limit")
-            if not reader.text_chars or not text:
-                raise DocumentParseError("no supported body text; OCR and graphics are unsupported.", code="empty",
-                    diagnostic="hwpx_no_text")
-            title = next(("".join(n.itertext()).strip() for n in package.iter()
-                          if _tag(n) == "title"), "")
-            ignored_scripts = sum("script" in n.lower() or n.lower().endswith((".js", ".vbs")) for n in names)
-            unsupported = dict(sorted(reader.unsupported.items()))
-            warnings = ["HWPX limited extraction: body text and source-order HTML tables only. "
-                        "Page layout, OCR, equations, drawings, notes, headers and footers are not rendered. "
-                        "Text fidelity and scientific validity have not been verified against the original."]
-            if unsupported:
-                warnings.append("Unsupported HWPX content requires original review: " + ", ".join(unsupported) + ".")
-            if ignored_scripts:
-                warnings.append("Embedded scripts/macros were ignored and never executed.")
-            quality = {"status": "limited", "method": "hwpx_text_tables_only", "text_fidelity_verified": False,
-                       "layout_preserved": False, "scientific_validity_verified": False,
-                       "section_count": len(sections), "sections_extracted": len(sections),
-                       "section_paths": [path for path, _ in sections], "paragraph_count": reader.paragraphs,
-                       "table_count": reader.tables, "unsupported_elements": unsupported,
-                       "ignored_script_members": ignored_scripts, "ocr_supported": False,
-                       "table_representation": "escaped_html_source_order_with_spans",
-                       "source_completeness_verified": False}
-            return {"engine": "hwpx", "markdown": text, "title": title, "authors": [], "links": [],
-                    "published_at": None, "title_provenance": "HWPX package title" if title else None,
-                    "warnings": warnings, "quality": quality, "extraction_quality": quality.copy(),
-                    "full_text": False, "content_scope": "limited_hwpx_body_text_tables"}
-    except DocumentParseError:
-        raise
-    except UnsafeZipError as exc:
-        raise DocumentParseError(f"{exc}", code="unsupported_format" if exc.code == "unsupported" else exc.code,
-                                 diagnostic="hwpx_unsafe_package") from exc
-    except (BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError, ValueError, ZlibError) as exc:
-        raise DocumentParseError("malformed, encrypted or unsupported package.", code="unsupported_format",
-            diagnostic="hwpx_invalid_package") from exc
+    """Read the body of an HWPX document: text, tables, notes, numbering; everything left out is counted."""
+    package = Package(content, "hwpx", sealed=True, legacy="legacy_hwp_unsupported")
+    if "mimetype" not in package or package.read("mimetype").strip() != _MIME:
+        raise package.damaged("the mimetype is missing or wrong.")
+    manifest = package.xml("META-INF/manifest.xml")
+    if any("encrypt" in name.lower() for name in package.names) or manifest is not None and any(
+            "encrypt" in _tag(node.tag).lower() for node in manifest.iter()):
+        raise package.error("encrypted_unsupported", "encrypted documents are not opened.", "encrypted_document")
+    root, sections, head = _contents(package)
+    body, output = _Body(DocInfo() if head is None else _definitions(head)), Output()
+    for section in sections:
+        settings = next(section.iter(_HP + "secPr"), None)
+        body.outline = _whole(settings.get("outlineShapeIDRef")) if settings is not None else 0
+        for block in body.paragraphs(section, plain=False) + body.note_blocks():
+            output.add(block)
+    if not output.blocks and (pictures := _pictures(package, root, sections)):
+        return parse_pictures(map(package.read, pictures), len(pictures))
+    return body.page(output, "hwpx", _facts(root), len(sections))
+
+
+def _pictures(package: Package, root, sections) -> list[str]:
+    """The parts that hold the pictures of the body, in its order."""
+    parts = {item.get("id"): item.get("href", "") for item in root.iter("{*}item")}
+    shown = dict.fromkeys(node.get("binaryItemIDRef") for section in sections for node in section.iter("{*}img"))
+    return [parts[name] for name in shown if parts.get(name) in package]

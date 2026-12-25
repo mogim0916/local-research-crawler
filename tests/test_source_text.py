@@ -32,11 +32,18 @@ async def _scrape(tmp_path, body, mime, url=URL):
     ("application/json", "json", '{"가격": 1.10, "수": 1e3, "z": 1, "a": 2}'),
     ("application/ld+json; charset=utf-8", "json", '[{"id": 1}]'),
     ("application/xml;charset=UTF-8", "xml", '<?xml version="1.0"?><dcat:Catalog xmlns:dcat="urn:x"><title>표준</title></dcat:Catalog>'),
-    ("text/csv", "csv", "이름,값\n가,1.50"),
+    ("text/x-python", "", "def f():\n    return 1.50"),
 ])
 async def test_data_files_are_kept_character_for_character(tmp_path, mime, label, body):
     page = await _scrape(tmp_path, body.encode(), mime)
     assert page["markdown"].strip() == f"```{label}\n{body}\n```"
+
+
+async def test_a_text_table_becomes_a_table_and_other_text_stays_text(tmp_path):
+    page = await _scrape(tmp_path / "a", "이름,값\n가,1.50".encode(), "text/csv", "https://data.example.org/a.csv")
+    assert page["markdown"] == "| 이름 | 값 |\n| --- | --- |\n| 가 | 1.50 |" and page["engine"] == "csv"
+    page = await _scrape(tmp_path / "b", "한 줄의 안내문입니다.".encode(), "text/csv", "https://data.example.org/b.csv")
+    assert page["markdown"] == "```csv\n한 줄의 안내문입니다.\n```"
 
 
 async def test_binary_types_and_damaged_articles_are_still_refused(tmp_path):
@@ -66,3 +73,10 @@ def test_a_document_address_that_answers_with_a_web_page_is_read_as_one():
     assert document_suffix("https://x.example/a.pdf", "application/pdf", page) == ".pdf"
     assert document_suffix("https://x.example/a.pdf", "text/html", b"not a page") == ".pdf"
     assert document_suffix("https://x.example/a.pdf", "text/html", b"%PDF-1.7 <html>") == ".pdf"
+
+
+@pytest.mark.parametrize("mime, raw", [("application/json; charset=punycode", b'{"a": "b-c"}'),
+                                       ("application/json; charset=euc-kr", '{"a": "\uad00\ub78c"}'.encode("cp949"))])
+def test_only_usual_character_sets_are_followed(mime, raw):
+    text = raw.decode("cp949")
+    assert parse_source_text(raw, mime, URL)["markdown"] == f"```json\n{text}\n```"

@@ -11,11 +11,12 @@ import tempfile
 import time
 
 from ._capture_io import current_write
+from .document_formats import KNOWN
 from .fs_paths import path_for_io
 
 # ``bin`` retains opaque web/API response bytes. It grants no parser or browser
 # rendering support; the observed MIME stays in provenance, never the filename.
-_EXTENSIONS = {"pdf", "docx", "epub", "hwpx", "bin"}
+EXTENSIONS = frozenset({"bin", *KNOWN})
 _HEADERS = {"content-type", "content-length", "etag", "last-modified", "content-disposition"}
 
 
@@ -54,7 +55,7 @@ class OriginalStore:
         self.enabled = enabled
 
     def _path(self, sha: str, ext: str) -> Path:
-        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(ext, str) or ext not in _EXTENSIONS:
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(ext, str) or ext not in EXTENSIONS:
             raise ValueError("Invalid original document reference.")
         return self.root / sha[:2] / f"{sha}.{ext}"
 
@@ -134,6 +135,6 @@ class OriginalStore:
         return content
 
     def stats(self) -> dict:
-        files = [path for path in path_for_io(self.root).glob("*/*") if path.is_file() and path.suffix[1:] in _EXTENSIONS]
+        files = [path for path in path_for_io(self.root).glob("*/*") if path.is_file() and path.suffix[1:] in EXTENSIONS]
         return {"count": len(files), "size_bytes": sum(path.stat().st_size for path in files),
                 "automatic_deletion": False}

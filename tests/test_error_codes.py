@@ -23,10 +23,11 @@ from local_crawler.rendered_page import is_final_error
 PACKAGE = Path(local_crawler.__file__).parent
 # Their first argument is a provider's own code, not a message.
 PROVIDER_CLASSES = {"OfficialSourceError", "_OfficialFetchError"}
-READS_ERRORS = """service devdocs documents document_base epub hwpx markdown_source jats heritage_api docc
+READS_ERRORS = """service devdocs documents document_base epub hwpx xml_package markdown_source jats heritage_api docc
 pmc_fulltext fulltext_sources universal_research batch_scrape browser archive visual_source html_visibility html_dom
 crawl_contract page_reader document_types render_contract render_decision render_egress render_flatten acquire page_scrape
-rendered_page""".split()
+rendered_page ole_file office97 doc97 ppt97 hwp5 _hwp5_records docx_reader odf_text rtf slides sheets pdf_layout _pdf_objects
+ocr ocr_models pdf_pages""".split()
 # The only places that may read a message: a library (or, for the pacing wait, network.py) says it nowhere else.
 READS_WORDING = {("browser", "_is_download_start"), ("browser", "_page_is_gone"), ("page_reader", "_pacing_wait"),
                  ("archive", "_korean_infix_rows")}
@@ -35,7 +36,10 @@ READS_WORDING = {("browser", "_is_download_start"), ("browser", "_page_is_gone")
 def _error_classes() -> dict[str, type]:
     for info in pkgutil.iter_modules([str(PACKAGE)]):
         if not info.name.startswith("__"):
-            importlib.import_module(f"local_crawler.{info.name}")
+            try:
+                importlib.import_module(f"local_crawler.{info.name}")
+            except ModuleNotFoundError as exc:      # only a part of the package may do without the optional ones
+                assert exc.name in {"cv2", "numpy", "onnxruntime", "PIL"}, exc
     found, pending = {}, [CrawlerError]
     while pending:
         cls = pending.pop()

@@ -30,7 +30,8 @@ from .doc_sections import _sha
 from .doc_selection import ADMISSION_QUERY_ALIASES, select_sections
 from .doc_terms import _matching_tokens, _ranking_tokens, rank_candidates
 from .document_types import attachment_filename, document_suffix, reject_unsupported_binary
-from .documents import PDF_QUOTE_HOLD, is_pdf_extraction, pdf_quotation_limits
+from .document_formats import KNOWN, is_pdf_extraction
+from .documents import PDF_QUOTE_HOLD, pdf_quotation_limits
 from .errors import CrawlerError, error_code
 from .extraction import extract_html_page
 from .korean_match import AUXILIARY_WEIGHT, auxiliary_terms
@@ -56,8 +57,9 @@ SITEMAP_SECONDS = 60                 # of the 90 for one discovery; the start pa
 _SITEMAP_LIMITS = {"addresses": "sitemap_url_limit", "children": "sitemap_child_limit", "files": "sitemap_child_limit",
                    "depth": "sitemap_depth_limit", "bytes": "discovery_byte_limit", "time": "total_timeout"}
 _DOC_LINK_EXT_RE = re.compile(r"\.(?:hwp|xlsx?|pptx?|zip|png|jpe?g|gif|mp4|md|mdx|json|jsonl|txt|xml)$", re.I)
-_DOC_TITLE_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)(?:$|[\s)])", re.I)
-_DOC_QUERY_EXT_RE = re.compile(r"\.(?:pdf|docx|epub|hwpx|hwp)$", re.I)
+_DOC_NAMES = "|".join(suffix for suffix, item in KNOWN.items() if item.name != "image")
+_DOC_TITLE_EXT_RE = re.compile(rf"\.(?:{_DOC_NAMES})(?:$|[\s)])", re.I)
+_DOC_QUERY_EXT_RE = re.compile(rf"\.(?:{_DOC_NAMES})$", re.I)
 
 
 def _now() -> str:

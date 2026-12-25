@@ -5,6 +5,7 @@ import unicodedata
 
 from ._korean_activity import _TIME_FIELD
 from ._korean_institution import _SEPARATOR, _mentions, conflicting_publisher, parse_guide_question
+from .document_formats import is_pdf_extraction
 from .query_intent import (
     PreparedText, _CLOCK, _CORRECTION, _SCHEDULE_CLOSED, _SOURCE_PARTICLES, _UNCONFIRMED_LABEL,
 )
@@ -49,7 +50,7 @@ def has_program_notice(request, plan, page, document, selected):
     if (document.get("support_level") not in {"strong", "moderate"} or document.get("denied_only_terms")
             or document.get("reason") == "decision_semantic_alignment"
             or page.get("content_kind") in {"metadata_observation", "collection_record", "plain_text"}
-            or page.get("engine") == "pypdf" or len(page["markdown"]) > 64_000):
+            or is_pdf_extraction(page) or len(page["markdown"]) > 64_000):
         return False
     title = unicodedata.normalize("NFC", str(page.get("title") or ""))
     body = page["markdown"]

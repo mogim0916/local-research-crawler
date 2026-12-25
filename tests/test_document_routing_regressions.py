@@ -106,22 +106,26 @@ def test_central_directory_byte_budget_precedes_zip_allocation(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["docx", "hwpx"])
-def test_other_package_identity_routes_to_its_own_smaller_parser_budget(kind):
+@pytest.mark.parametrize("count", [2001, 10_000, 10_001])
+def test_router_and_package_reader_share_one_entry_budget(kind, count):
     if kind == "hwpx":
-        content = make_hwpx(extra={f"Contents/assets/{i}.txt": b"fixture" for i in range(1998)})
+        content = make_hwpx(extra={f"Contents/assets/{i}.txt": b"fixture" for i in range(count - 3)})
     else:
         output = BytesIO()
         with ZipFile(output, "w") as archive:
             archive.writestr("[Content_Types].xml", b"placeholder")
             archive.writestr("word/document.xml", b"placeholder")
-            for index in range(1999):
+            for index in range(count - 2):
                 archive.writestr(f"word/assets/{index}.txt", b"fixture")
         content = output.getvalue()
     with ZipFile(BytesIO(content)) as archive:
-        assert len(archive.infolist()) == 2001
-    assert document_suffix(ROOT + "download", "text/html", content) == "." + kind
-    with pytest.raises(DocumentParseError, match="entries"):
-        parse_document_bytes(content, "." + kind)
+        assert len(archive.infolist()) == count
+    assert document_suffix(ROOT + "download", "text/html", content) == ("." + kind if count <= 10_000 else None)
+    if count > 10_000:
+        with pytest.raises(DocumentParseError, match="entries"):
+            parse_document_bytes(content, "." + kind)
+    elif kind == "hwpx":
+        assert "지원할 수 없다" in parse_document_bytes(content, ".hwpx")["markdown"]
 
 
 def test_hwpx_container_root_is_a_routing_hint_and_parser_validates_it():

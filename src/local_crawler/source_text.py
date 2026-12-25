@@ -7,6 +7,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from .errors import CrawlerError
+from .html_encoding import declared_codec
 
 _LANGUAGES = {
     "application/json": "json", "application/xml": "xml", "text/xml": "xml", "text/csv": "csv",
@@ -40,11 +41,11 @@ def _decode(content: bytes, content_type: str) -> str:
             return content.decode(name)
     declared = _CHARSET.search(content_type)
     inside = _XML_ENCODING.match(content[:400])
-    names = [declared[1] if declared else "", inside[1].decode("ascii") if inside else "", "utf-8", "cp949"]
-    for name in filter(None, names):
+    names = [declared_codec(label) for label in (declared and declared[1], inside and inside[1].decode("ascii")) if label]
+    for name in filter(None, (*names, "utf-8", "cp949")):
         try:
             return content.decode(name)
-        except (UnicodeError, LookupError):
+        except UnicodeError:
             continue
     raise CrawlerError("Document bytes cannot be decoded as text.", code="decode_error")
 

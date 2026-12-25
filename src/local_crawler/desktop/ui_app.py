@@ -249,7 +249,7 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
                 raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
             body = await object_body(request)
             async with gate, total:
-                if local_action and operation in {"inbox_list", "inbox_parse", "open_logs", "open_inbox", "connection_export",
+                if local_action and operation in {"inbox_list", "inbox_parse", "ocr_status", "ocr_install", "open_logs", "open_inbox", "connection_export",
                                                   "archive_cancel", "archive_resolve"}:
                     return await local_action(operation, body)
                 result, status = await proxy.call(operation, body)

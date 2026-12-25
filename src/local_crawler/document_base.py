@@ -18,6 +18,21 @@ MAX_DOCUMENT_PAGES = 3000
 MAX_DOCUMENT_CHARS = 6_000_000
 MAX_OUTPUT_CHARS = 2_000_000
 MAX_SPAN = 1000
+PDF_MODES = ("auto", "fast", "ocr")
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOptions:
+    """How a PDF is read: "fast" from its text alone, "ocr" from pictures of its pages, "auto" by OCR only where a page
+    has no usable text and OCR is installed."""
+
+    mode: str = "auto"
+    blocks: bool = False           # also list every block with its place on the page
+    seconds: float = 120.0         # for the whole call; the result names the pages that did not fit
+
+    def __post_init__(self):
+        if self.mode not in PDF_MODES or not 0 < self.seconds <= 3600:
+            raise ValueError("Unknown PDF mode or time limit.")
 
 
 class DocumentParseError(CrawlerError):
@@ -47,6 +62,17 @@ def parse_range(value: str, total: int, *, window_limit: int = 300) -> tuple[int
         raise DocumentParseError("invalid_range: first unit exceeds document length.", code="unsupported")
     last = min(requested_last, total)
     return first, last, str(first) if first == last else f"{first}-{last}", last != requested_last
+
+
+def first_run(numbers: Iterable[int], limit: int = 300) -> str | None:
+    """The range to ask for next: the first unbroken run of these units. A longer one would read some of them again."""
+    left = sorted(set(numbers))
+    if not left:
+        return None
+    last = left[0]
+    while last + 1 - left[0] < min(limit, len(left)) and left[last + 1 - left[0]] == last + 1:
+        last += 1
+    return str(last) if last == left[0] else f"{left[0]}-{last}"
 
 
 def indexed_blocks(blocks: dict[str, str], total: int, *, kind: str = "Page") -> tuple[str, dict]:

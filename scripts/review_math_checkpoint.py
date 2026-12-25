@@ -76,7 +76,7 @@ def main():
             out["pdf_glyph_name_character_ratio"] = round(sum(map(len, glyph_runs)) / max(len(body), 1), 5)
             out["references_first_output"] = bool(re.match(r"\s*#{1,6}\s+References\b", body, re.I))
             raw_path = resolve(row["raw_path"])
-            if page.get("engine") == "pypdf":
+            if page.get("engine") in {"pypdf", "pdf_layout"}:
                 raw = raw_path.read_bytes()
                 try:
                     physical_count = len(PdfReader(raw_path).pages)

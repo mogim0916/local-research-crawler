@@ -63,6 +63,7 @@ COMPLETE = {
     "leading space": "\n\n   " + DECL.format("UTF-8") + urlset(A, B),
     "latin1 declared": (DECL.format("ISO-8859-1") + "<!--é-->" + urlset(A, B)).encode("latin-1"),
     "euc-kr declared": (DECL.format("EUC-KR") + "<!--한글-->" + urlset(A, B)).encode("cp949"),
+    "slow codec declared": DECL.format("punycode") + urlset(A, B),
     "single quotes": "<?xml version='1.0' encoding='utf-8'?>" + urlset(A, B),
     "cdata": urlset(f"<![CDATA[{A}]]>", f"<![CDATA[{B}]]>"),
     "spaces in loc": urlset(f"\n  {A}\n  ", f" {B} "),

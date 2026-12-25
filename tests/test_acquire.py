@@ -107,7 +107,7 @@ JATS = b"<article><front><article-meta/></front><body><p>Text</p></body></articl
 @pytest.mark.parametrize(("path", "content", "mime", "kind"), [
     ("/a", TEXT, "text/html", "html"), ("/a", TEXT, "", "html"), ("/a", TEXT, "application/xhtml+xml", "html"),
     ("/a", "# T", "text/markdown", "markdown"), ("/a", "T", "text/plain", "text"), ("/a", '{"a":1}', "application/json", "source"),
-    ("/a", "a,b", "text/csv", "source"), ("/a", JATS, "application/xml", "article"), ("/a", "<data/>", "text/xml", "source"),
+    ("/a", "a,b", "text/csv", "document"), ("/a", JATS, "application/xml", "article"), ("/a", "<data/>", "text/xml", "source"),
     ("/a", "<rss version='2.0'><channel/></rss>", "application/xml", "feed"),
 ])
 def test_the_bytes_and_their_type_choose_the_reader(path, content, mime, kind):
@@ -145,7 +145,7 @@ def test_an_extractor_of_two_arguments_still_works():
 
 @pytest.mark.parametrize(("raw", "mime", "text"), [
     ("관람 안내".encode("euc-kr"), "text/plain; charset=euc-kr", "관람 안내"), ("관람 안내".encode(), "text/plain", "관람 안내"),
-    (b"\xef\xbb\xbfa", "text/plain; charset=unknown-8", "a"),
+    (b"\xef\xbb\xbfa", "text/plain; charset=unknown-8", "a"), (b"a-b", "text/plain; charset=punycode", "a-b"),
 ])
 def test_plain_text_follows_the_declared_charset(raw, mime, text):
     page = make(read({"/a": response("/a", raw, mime)})[0])

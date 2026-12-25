@@ -1,6 +1,8 @@
 """Inbox/UI boundary regressions using temporary files, PDF bytes and no network."""
 
+import asyncio
 import os
+import time
 
 from fastapi.testclient import TestClient
 import pytest
@@ -273,3 +275,57 @@ def test_ui_rejects_origin_or_session_before_local_action(inbox_ui, operation, k
     result = client.post(f"/ui/api/{operation}", json={"name": "sample.pdf"} if operation == "inbox_parse" else {}, headers=headers)
     assert result.status_code == expected
     assert calls == []
+
+
+def ocr_with(monkeypatch, *, missing=(), ready=False):
+    state = {"ready": ready, "reason": "설치: pip install x", "missing_packages": list(missing), "models": [{"size": 45_000_000}]}
+    monkeypatch.setattr(local_actions, "ocr_state", lambda: state)
+    return state
+
+
+async def test_ocr_models_are_downloaded_only_on_the_button_and_once(inbox, monkeypatch):
+    state, runs = ocr_with(monkeypatch), []
+
+    def download():
+        runs.append(1)
+        time.sleep(0.2)
+        state["ready"] = True
+        return 0
+
+    monkeypatch.setattr(local_actions.ocr_models, "main", download)
+    seen = await inbox("ocr_status", {})
+    assert seen["can_install"] and "45 MB" in seen["message"] and not runs
+    first = asyncio.create_task(inbox("ocr_install", {}))
+    await asyncio.sleep(0.05)
+    with pytest.raises(ProxyError) as busy:
+        await inbox("ocr_install", {})
+    assert busy.value.status == 409
+    assert (await first)["ready"] and runs == [1]
+    assert (await inbox("ocr_install", {}))["ready"] and runs == [1]
+
+
+async def test_the_app_says_when_its_build_cannot_recognise_text(inbox, monkeypatch):
+    ocr_with(monkeypatch, missing=["onnxruntime"])
+    monkeypatch.setattr(local_actions.ocr_models, "main", lambda: pytest.fail("Nothing may be downloaded"))
+    assert "pip install x" in (await inbox("ocr_status", {}))["message"]
+    monkeypatch.setattr(local_actions, "is_frozen", lambda: True)
+    seen = await inbox("ocr_status", {})
+    assert not seen["can_install"] and "배포본" in seen["message"] and "pip" not in seen["message"]
+    with pytest.raises(ProxyError) as refused:
+        await inbox("ocr_install", {})
+    assert refused.value.status == 409
+
+
+async def test_a_failed_download_is_told(inbox, monkeypatch):
+    ocr_with(monkeypatch)
+    monkeypatch.setattr(local_actions.ocr_models, "main", lambda: 1)
+    with pytest.raises(ProxyError, match="내려받지 못했습니다"):
+        await inbox("ocr_install", {})
+
+
+async def test_the_pdf_mode_is_checked_before_reading(inbox):
+    path = document(inbox)
+    with pytest.raises(ProxyError) as refused:
+        await inbox("inbox_parse", {"name": path.name, "pdf_mode": "best"})
+    assert refused.value.status == 422
+    assert "marker" in (await inbox("inbox_parse", {"name": path.name, "pdf_mode": "fast"}))["markdown"]

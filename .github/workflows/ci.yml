@@ -42,7 +42,7 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - name: Install project and development dependencies
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,sheets]"
       - name: Lint
         run: python -m ruff check src tests
       - name: Check coordinator SQL and desktop UI logic
@@ -124,7 +124,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install project and development dependencies
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,sheets]"
       - name: Run a third of the tests
         run: python scripts/test_part.py ${{ matrix.part }}/3 -q
 

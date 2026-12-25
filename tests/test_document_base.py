@@ -1,8 +1,11 @@
 import pytest
 
 from local_crawler._table_source import source_tables
-from local_crawler.document_base import MAX_OUTPUT_CHARS, Cell, DocumentParseError, Output, document_page, table_markdown
-from local_crawler.document_formats import FORMATS, SUFFIXES
+from local_crawler.document_base import (
+    MAX_OUTPUT_CHARS, Cell, DocumentParseError, Output, document_page, first_run, table_markdown,
+)
+from local_crawler import document_formats
+from local_crawler.document_formats import BY_ENGINE, BY_SUFFIX, FORMATS, KNOWN, SUFFIXES
 from local_crawler.document_types import document_suffix
 from local_crawler.documents import parse_document_bytes
 from local_crawler.query_intent import _PROTECTED_TEX, _literal_parser
@@ -53,9 +56,23 @@ def test_a_result_names_what_it_left_out_and_is_never_empty():
 
 
 def test_the_format_table_is_the_only_list_of_formats():
-    assert {".pdf", ".docx", ".epub", ".hwpx"} <= set(SUFFIXES)
+    assert {".pdf", ".docx", ".doc", ".hwp", ".hwpx", ".odt", ".rtf", ".epub", ".pptx", ".ppt", ".odp", ".csv"} <= set(SUFFIXES)
+    assert len(KNOWN) == sum(len(item.suffixes) for item in {id(item): item for item in KNOWN.values()}.values())
     for item in FORMATS.values():
         assert callable(item.load())
-        assert document_suffix("https://example.org/f", item.mimes[0], b"plain text without any signature") == "." + item.name
-    with pytest.raises(DocumentParseError, match="legacy .hwp is unsupported"):
-        parse_document_bytes(b"x", ".hwp")
+        assert all(BY_ENGINE[engine] is item for engine in item.engines) and all(BY_SUFFIX[suffix] is item for suffix in item.suffixes)
+        # A picture is known by its bytes only.
+        found = document_suffix("https://example.org/f", item.mimes[0], b"plain text without any signature")
+        assert found == (None if item.name == "image" else "." + item.name)
+    with pytest.raises(DocumentParseError, match=r"\.xyz is not a supported document\. Supported: PDF, DOCX, DOC, HWP, HWPX"):
+        parse_document_bytes(b"x", ".xyz")
+
+
+def test_the_range_to_ask_for_next_holds_only_missing_units():
+    assert [first_run(numbers) for numbers in ([], [7], [9, 4, 5, 8], range(3, 900))] == [None, "7", "4-5", "3-302"]
+
+
+def test_a_missing_optional_package_is_named(monkeypatch):
+    kind = KNOWN["xlsx"]
+    monkeypatch.setattr(document_formats, "FORMATS", {name: item for name, item in FORMATS.items() if name != kind.name})
+    assert document_formats.why_unsupported(".xlsx") == '.xlsx files need optional packages: pip install "local-crawler[sheets]".'

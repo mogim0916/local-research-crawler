@@ -53,6 +53,12 @@ def main():
     if sys.argv[1:] == ["--pdf-page-worker"]:
         from local_crawler._pdf_page_worker import main as render_one
         return render_one()
+    if sys.argv[1:2] == ["--ocr-worker"]:
+        from local_crawler.ocr_worker import main as recognise
+        return recognise(sys.argv[2:])
+    if sys.argv[1:2] == ["--pdf-layout-worker"]:
+        from local_crawler.pdf_layout_worker import main as read_layout
+        return read_layout(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "self-test":
         for stream in ("stdout", "stderr"):
             if getattr(sys, stream) is None:

@@ -4,7 +4,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import pytest
 
 from local_crawler.documents import DocumentParseError, parse_document_bytes
-from local_crawler.epub import is_epub
+from local_crawler.document_types import document_suffix
 from local_crawler.response_projection import project_archive_response
 from scripts.generate_synthetic_epub import make_epub
 
@@ -20,7 +20,7 @@ def replace_part(content, name, replacement):
 @pytest.mark.parametrize("version", [2, 3])
 def test_epub_metadata_spine_toc_and_window(version):
     content = make_epub(version=version, linear_no=2)
-    assert is_epub(content)
+    assert document_suffix("https://example.org/x", "", content) == ".epub"
     page = parse_document_bytes(content, ".epub", chapters="2-3")
     assert page["title"] == f"합성 EPUB {version}" and page["authors"] == ["Fixture Author"]
     assert page["epub_metadata"]["language"] == ["ko"]
@@ -43,6 +43,13 @@ def test_epub_structure_code_table_notes_and_original_characters():
     assert "[1](#n1)" in text and '<a id="n1"></a>' in text and "Note: not a correction." in text
     assert "<ruby>漢<rt>한</rt></ruby>" in text
     assert page["coverage"]["status"] == "complete"
+
+
+@pytest.mark.parametrize("name, codec", [("EUC-KR", "cp949"), ("punycode", "utf-8")])       # Python needs hours for the second
+def test_epub_page_in_its_declared_encoding(name, codec):
+    page = f'<?xml version="1.0" encoding="{name}"?><html><body><p>관람 안내 a-b</p></body></html>'.encode(codec)
+    content = replace_part(make_epub(chapters=1), "OPS/text/c1.xhtml", page)
+    assert "관람 안내 a-b" in parse_document_bytes(content, ".epub")["markdown"]
 
 
 @pytest.mark.parametrize("name", ["../escape", "/absolute", "C:/drive", "x\\bad", "OPS/../bad", "OPS/TEXT/C1.XHTML", "inside.zip"])

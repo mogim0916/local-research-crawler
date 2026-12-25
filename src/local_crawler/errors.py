@@ -15,7 +15,7 @@ ERROR_CODES = frozenset({
     "download_byte_limit", "budget_exhausted",
     # what the content is
     "empty", "js_shell", "unsupported", "unsupported_format", "parser_limit", "encrypted_document",
-    "pdf_no_extracted_text", "cached_html_source_scope_unavailable",
+    "pdf_no_extracted_text", "not_a_table", "cached_html_source_scope_unavailable",
     # the optional browser, and the archive
     "browser_error", "browser_unavailable", "browser_disconnected", "navigation_refused", "newer_capture_preserved",
 })

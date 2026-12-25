@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 from contextlib import nullcontext, suppress
+from dataclasses import replace
 from functools import partial
 from itertools import zip_longest
 from types import SimpleNamespace
@@ -35,13 +36,13 @@ from .config import MAX_DOWNLOAD_MB, MIB, Settings
 from .corpus_review_overlay import has_reviewed_extraction_hold, with_reviewed_extraction_hold
 from .crawl_dedupe import PageUrlPolicy
 from .crawl_paths import CrawlPaths, PathPrefixes, site_link
-from .document_formats import SUFFIX_TEXT, SUFFIXES as DOCUMENT_SUFFIXES
+from .document_formats import BY_ENGINE, FORMAT_TEXT, LINK_SUFFIXES, SUFFIXES as DOCUMENT_SUFFIXES, is_pdf_extraction, why_unsupported
 from .documents import (
     PDF_EXTRACTED_UNVERIFIED,
     PDF_QUOTE_HOLD,
-    is_pdf_extraction,
-    parse_document_bytes,
 )
+from .document_base import PDF_MODES, EmptyPDFTextError, PdfOptions
+from .document_types import document_suffix, reject_unsupported_binary
 from .originals import OriginalStore
 from .devdocs import CachedHTMLScopeUnavailable, DevDocs, discover_docs
 from .citations_export import export_citations as _export_citations
@@ -56,6 +57,7 @@ from .network import SafeFetcher, guard_redirects, normalize_url, url_in_scope
 from .news import NewsSearch
 from .page_scrape import CrawlCapture, NotModified, PageScrape, ScrapeRequest, check_ranges, extend_document
 from .page_source import ParsedPage
+from .pdf_reading import BEST_EFFORT, empty_pdf_message, ocr_summary, read_document
 from .news_monitor import NewsMonitor
 from .request_policy import RequestPolicy
 from .research import ArxivSearch
@@ -104,10 +106,18 @@ def _read_file(path: Path, limit: int) -> bytes:
         return stream.read(limit)
 
 
+def _pdf_options(mode) -> PdfOptions:
+    if mode not in PDF_MODES:
+        raise ValueError(f"pdf_mode must be one of: {', '.join(PDF_MODES)}.")
+    return PdfOptions(mode)
+
+
 def _document_response(page, *, pages=None, chapters=None, pdf_view=None):
     """A window response excludes archive gap markers; archive text stays intact."""
+    if ocr := ocr_summary(page):
+        pdf_view = (pdf_view or {}) | {"ocr": ocr}
     if pages is None and chapters is None:
-        if (page.get("engine") == "pypdf" and page.get("page_count")
+        if (is_pdf_extraction(page) and page.get("page_count")
                 and (page.get("page_count", 0) > 300 or "page_index" in page or page.get("page_window"))):
             pages = f"1-{min(300, page['page_count'])}"
         elif page.get("engine") == "epub" and page.get("chapter_count"):
@@ -178,7 +188,7 @@ def _historical_html_response(page, offset=0, max_chars=40000, *, field=None, pa
 
 
 def _bounded_page(page: dict, max_chars: int = 60000) -> dict:
-    result = {k: v for k, v in page.items() if k not in {"links", "crawl_read"}}
+    result = {k: v for k, v in page.items() if k not in {"links", "crawl_read", "pdf_modes"}}
     for field in ("document_captures", "document_revisions", "page_revisions"):
         if field in result:
             history = result.pop(field)
@@ -232,6 +242,9 @@ def _fulltext_sources_module():
 # the budget is only checked between attempts, so one slow fetch can overrun it by its own limit.
 READ_MAX_ATTEMPTS = 6
 READ_BUDGET_SECONDS = 75.0
+# A PDF tool answers with the pages it has read by then, and says how to go on. The rest of a call takes seconds.
+PDF_TOOL_SECONDS = 50.0
+LEAST_READING_SECONDS = 20.0       # also when a slow site has used up most of that time
 # Asking an official-source module for extra candidates must not stall reading.
 OFFICIAL_CANDIDATES_TIMEOUT_SECONDS = 20.0
 
@@ -593,8 +606,9 @@ def _current_doc_profile(page):
     # A later parse_document of identical PDF/EPUB bytes can add units
     # without supplying a new DevDocs profile. Only the current window's
     # acquisition and merged body can be cited; never reuse older validators.
-    index, ext = {"pypdf": ("page_index", "pdf"), "epub": ("chapter_index", "epub")}.get(
-        page["engine"], (None, None))
+    kind = BY_ENGINE.get(page["engine"])
+    index, ext = {"pages": ("page_index", "pdf"), "chapters": ("chapter_index", "epub")}.get(
+        kind.select if kind else "", (None, None))
     final = page.get("final_url", page["url"])
     raw = page.get("raw_sha256")
     original = page.get("original", {})
@@ -854,14 +868,16 @@ class CrawlerService:
         self.settings = settings
         self.allow_local_files = allow_local_files
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
-        self.archive = _SourceArchive(settings.db_path, self.originals, settings.max_download_bytes)
+        self.archive = _SourceArchive(settings.db_path, self.originals, settings.max_document_bytes)
         self._acquired = partial(Acquisition, self.archive.path)
         self.fetcher = fetcher or SafeFetcher(max_bytes=settings.max_download_bytes,
                                               concurrency=6 if settings.profile == "lite" else 12,
                                               sec_contact_email=settings.sec_contact_email,
                                               contact=settings.crawler_contact)
         # Separate gates: a slow PDF/DOCX parse must not stall HTML/XML/text extraction.
-        self._document_sem = ParserSlot()
+        self._document_sem = ParserSlot(default_permits(documents=True))
+        # Documents larger than a page may be: each holds its place from the download until it is saved.
+        self._large_sem = ParserSlot(2)
         # Several at once, so that a small page need not wait for a large one. Their trees take many times these bytes.
         self._text_sem = ParserSlot(default_permits(), max_bytes=24 * MIB)
         # Optional headless Chromium (off unless CRAWLER_BROWSER=auto|on); started lazily on first use.
@@ -1044,18 +1060,18 @@ class CrawlerService:
     async def capture_for_crawl(self, url: str, *, mode: str = "auto", max_age_seconds: int = 0,
                                 render_options: RenderOptions | None = None,
                                 conditional: dict | None = None, finalize=None,
-                                policy: RequestPolicy | None = None, store: bool = True) -> CrawlCapture:
+                                policy: RequestPolicy | None = None, store: bool = True, **options) -> CrawlCapture:
         """The full page dictionary, raw response body and status of one URL, for a site crawl.
 
         The same pipeline, robots rules and archive as `scrape_url`. Auto mode may render; the
         caller's `policy` holds the scope and the pace. A 304 answer to `conditional` sets not_modified.
-        With store=False the page is only returned.
+        With store=False the page is only returned. `options` are the other fields of `ScrapeRequest`.
         """
         capture = CrawlCapture(conditional=dict(conditional or {}), finalize=finalize)
         ttl_hours = 0 if capture.conditional else min(max(max_age_seconds, 0) / 3600, 720)
         try:
             capture.page = await self._scrape(url, mode, ttl_hours, render_options=render_options,
-                                              crawl=capture, policy=policy, store=store)
+                                              crawl=capture, policy=policy, store=store, **options)
         except NotModified:
             pass
         except Exception as exc:
@@ -1068,23 +1084,28 @@ class CrawlerService:
                          fields: list[ScrapeField] | None = None,
                          wait_for_selector: str | None = None, wait_ms: int | None = None,
                          scroll: bool | None = None, include_frames: bool | None = None,
-                         mobile: bool | None = None) -> dict:
-        """Read a public web page or PDF and save it locally (up to 60,000 chars; use read_archive for more).
+                         mobile: bool | None = None,
+                         pdf_mode: Literal["auto", "fast", "ocr"] = "auto") -> dict:
+        """Read a public web page or document and save it locally (up to 60,000 chars; use read_archive for more).
 
         mode=dynamic renders JavaScript; mode=auto retries strong JS shells.
         Optional wait_for_selector, wait_ms, scroll, include_frames and mobile apply only when rendering
         HTML (rejected with mode=static, documents, pages or include_source_images).
         ttl_hours=0 refreshes. include_source_images=True exposes saved static PNG hints.
         fields selects current HTML metadata, links, tables and/or markdown within 48 KiB.
+        pdf_mode: auto (OCR of scanned pages), fast (no OCR) or ocr. Go on with pages=ocr.next_pages.
         """
+        pdf = _pdf_options(pdf_mode)
         render_options = _build_render_options(
             wait_for_selector, wait_ms, scroll, include_frames, mobile
         )
         if fields is not None:
             validate_fields(fields, pages, include_source_images)
         try:
-            page = await self._scrape(url, mode, ttl_hours, pages=pages, include_source_images=include_source_images,
-                                      render_options=render_options)
+            page = await self._explained(pdf_mode, self._scrape(
+                url, mode, ttl_hours, pages=pages, include_source_images=include_source_images,
+                render_options=render_options, pdf=pdf, deadline=time.monotonic() + PDF_TOOL_SECONDS,
+                least_seconds=LEAST_READING_SECONDS))
         except CachedHTMLScopeUnavailable as exc:
             page = _historical_html_response(exc.cached, pages=pages)
         if fields is not None:
@@ -1107,8 +1128,8 @@ class CrawlerService:
         if type(full_page) is not bool or type(mobile) is not bool:
             raise ValueError("full_page and mobile must be booleans.")
         clean = public_archive_url(url)
-        if urlsplit(clean).path.lower().endswith(DOCUMENT_SUFFIXES):
-            raise ValueError(f"문서 파일({SUFFIX_TEXT})은 capture_page로 촬영할 수 없습니다.")
+        if urlsplit(clean).path.lower().endswith(LINK_SUFFIXES):
+            raise ValueError(f"문서 파일({FORMAT_TEXT})은 capture_page로 촬영할 수 없습니다.")
         self._require_browser_available()
         options = RenderOptions(screenshot="full" if full_page else "viewport", mobile=mobile)
         if not isinstance(self.browser, BrowserRenderer):
@@ -1184,8 +1205,9 @@ class CrawlerService:
 
     async def parse_document(self, url_or_path: str, pages: str | None = None,
                              chapters: str | None = None,
-                             allow_visual_only: Annotated[bool, Field(strict=True)] = False) -> dict:
-        """Read PDF/DOCX/EPUB/HWPX from a public URL or inbox; preserve the original bytes.
+                             allow_visual_only: Annotated[bool, Field(strict=True)] = False,
+                             pdf_mode: Literal["auto", "fast", "ocr"] = "auto") -> dict:
+        """Read a document ({FORMAT_TEXT}) from a public URL or inbox; preserve the original bytes.
 
         Local paths work only through local CLI/stdio. HTTP accepts public URLs only.
         pages/chapters choose a window of at most 300 units. next_offset continues
@@ -1194,15 +1216,18 @@ class CrawlerService:
         For a saved public PDF, use read_pdf_page_hint.arguments for offline visual comparison.
         With original retention enabled, set allow_visual_only=true for a public PDF to keep
         the original and get a visual hint even if the selected pages have no text.
-        A visual_only result has no extracted body. No OCR is performed.
-        HWPX extracts text/tables with limited coverage; legacy HWP is unsupported.
+        A visual_only result has no extracted body.
+        pdf_mode: auto reads scanned pages by OCR if installed; fast uses the text layer only; ocr reads all as pictures.
+        OCR can misread digits: check them. If "ocr" lists pages_not_read, continue with pages=ocr.next_pages.
         """
         check_ranges(pages, chapters)
+        pdf, deadline = _pdf_options(pdf_mode), time.monotonic() + PDF_TOOL_SECONDS
         if type(allow_visual_only) is not bool:
             raise ValueError("allow_visual_only must be a boolean.")
         if urlsplit(url_or_path).scheme.lower() in {"http", "https"}:
-            page = await self._scrape(url_or_path, "static", 24, document_only=True,
-                                      pages=pages, chapters=chapters, allow_visual_only=allow_visual_only)
+            page = await self._explained(pdf_mode, self._scrape(
+                url_or_path, "static", 24, document_only=True, pages=pages, chapters=chapters,
+                allow_visual_only=allow_visual_only, pdf=pdf, deadline=deadline, least_seconds=LEAST_READING_SECONDS))
             if allow_visual_only and page.get("status") == "visual_only" and "markdown" not in page:
                 return page
             return await self._public_document_response(page, pages=pages, chapters=chapters)
@@ -1217,27 +1242,45 @@ class CrawlerService:
         path = candidate.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("문서를 CRAWLER_DOCUMENT_ROOT(inbox) 안에 넣고 파일명을 지정하세요.")
-        if path.suffix.lower() not in DOCUMENT_SUFFIXES:
-            raise ValueError("Only PDF, DOCX, EPUB and HWPX files are supported; legacy HWP is unsupported.")
-        data = await asyncio.to_thread(_read_file, path, self.settings.max_download_bytes + 1)
+        async with self._large_sem:
+            return await self._explained(pdf_mode, self._parse_inbox_file(path, pages, chapters, pdf, deadline))
+
+    async def _explained(self, pdf_mode: str, reading):
+        """The result of `reading`; a PDF without text fails with what the reader can do about it."""
+        try:
+            return await reading
+        except EmptyPDFTextError as exc:
+            exc.args = (await asyncio.to_thread(empty_pdf_message, pdf_mode),)
+            raise
+
+    async def _parse_inbox_file(self, path: Path, pages: str | None, chapters: str | None, pdf: PdfOptions,
+                                deadline: float) -> dict:
+        limit, named = self.settings.max_document_bytes, path.suffix.lower()
+        data = await asyncio.to_thread(_read_file, path, limit + 1)
         acquisition, fetched_at = self._receipt(path.as_uri())
-        if len(data) > self.settings.max_download_bytes:
-            raise CrawlerError(f"Document exceeds the {self.settings.max_download_bytes / MIB:g} MiB input limit.",
-                code="too_large")
+        if len(data) > limit:
+            raise CrawlerError(f"Document exceeds the {limit / MIB:g} MiB input limit.", code="too_large")
+        # The bytes say what a file is, its name only where they cannot.
+        suffix = document_suffix(path.as_uri(), "", data) or (named if named in DOCUMENT_SUFFIXES else None)
+        if suffix is None:
+            reject_unsupported_binary(data, "", path.as_uri())
+            raise ValueError(why_unsupported(named))
         cached = await asyncio.to_thread(self.archive.get_stored, path.as_uri(), 10**12)
-        if cached and (pages is not None or chapters is not None):
+        # A text is read again, as the reader may have become better since; OCR needs seconds for every page.
+        by_ocr = cached and (cached.get("ocr") or cached.get("engine") == "ocr")
+        if by_ocr or cached and (pages is not None or chapters is not None):
             if (cached.get("original") or {}).get("sha256") == hashlib.sha256(data).hexdigest():
-                extended = await extend_document(self, cached, pages=pages, chapters=chapters)
+                extended = await extend_document(self, cached, pages=pages, chapters=chapters, pdf=pdf, deadline=deadline)
                 if extended is not None:
                     return _document_response(extended, pages=pages, chapters=chapters)
-        page = await run_parser(self._document_sem, parse_document_bytes, data, path.suffix.lower(),
-                                max_input_bytes=self.settings.max_download_bytes, pages=pages, chapters=chapters)
+        page = await read_document(self._document_sem, data, suffix, pdf=pdf, deadline=deadline,
+                                   max_input_bytes=limit, pages=pages, chapters=chapters)
         if not page.get("markdown", "").strip():
-            raise CrawlerError("추출할 텍스트가 없습니다. 스캔 PDF에는 OCR이 필요합니다.", code="empty")
+            raise CrawlerError("추출할 텍스트가 없습니다.", code="empty")
         page.update(url=path.as_uri(), title=page.get("title") or path.name,
                     published_at=None, cached=False, fetched_at=fetched_at.isoformat())
         page["original"] = await asyncio.to_thread(
-            self.originals.save, data, path.suffix.lower(), url=path.as_uri(), fetched_at=fetched_at.timestamp())
+            self.originals.save, data, suffix, url=path.as_uri(), fetched_at=fetched_at.timestamp())
         page = acquisition.bind(await asyncio.to_thread(annotate_reviewed_page, page))
         page = await run_write(self._save_capture, page, fetched_at=fetched_at.timestamp())
         return _document_response(page, pages=pages, chapters=chapters)
@@ -1664,6 +1707,7 @@ class CrawlerService:
     async def read_paper(
         self, identifier: str, sources: list[str] | None = None, ttl_hours: int = 24,
         refresh: bool = False, pages: str | None = None,
+        pdf_mode: Literal["auto", "fast", "ocr"] = "auto",
     ) -> dict:
         """Read and archive a selected scholarly identifier or public full-text URL.
 
@@ -1679,8 +1723,10 @@ class CrawlerService:
         windows are extracted. next_extraction_pages identifies missing extraction;
         next_offset continues text within the selected range via read_archive. refresh
         bypasses the metadata cache; ttl_hours=0 also refetches document bytes.
+        pdf_mode: auto reads scanned pages by OCR if installed; fast uses the text layer only; ocr reads all as pictures.
         """
         check_ranges(pages)
+        pdf = replace(_pdf_options(pdf_mode), seconds=BEST_EFFORT.seconds)     # for each of the attempts
         if not isinstance(identifier, str) or not 1 <= len(identifier.strip()) <= 4096:
             raise ValueError("identifier must contain 1 to 4096 characters.")
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 0 <= ttl_hours <= 720:
@@ -1890,7 +1936,7 @@ class CrawlerService:
                 extra["fetch_override"] = fetch_override
             for variant in _url_variants(candidate["url"]):
                 try:
-                    page = await self._scrape(variant, "static", ttl_hours, **extra)
+                    page = await self._scrape(variant, "static", ttl_hours, pdf=pdf, **extra)
                     used = variant
                     break
                 except (ValueError, OSError) as exc:
@@ -1919,9 +1965,9 @@ class CrawlerService:
                        chars=len(page.get("markdown", "")))
                 continue
             assessment = page
-            partial_pdf = (page.get("engine") == "pypdf"
+            partial_pdf = (is_pdf_extraction(page)
                            and page.get("coverage", {}).get("status") == "partial")
-            window_pdf = (page.get("engine") == "pypdf"
+            window_pdf = (is_pdf_extraction(page)
                           and (partial_pdf or pages is not None or page.get("page_count", 0) > 300))
             if window_pdf:
                 # full_text=False also represents incomplete page coverage.
@@ -2054,13 +2100,13 @@ class CrawlerService:
         """Read relevant source sections within any public site's root_url or optional profile.
 
         Works for wikis, games, culture, arts, history and institutional/docs pages.
-        Supports HTML/Markdown/PDF/DOCX/EPUB/HWPX. Prefer signalled source Markdown.
+        Supports HTML/Markdown/{FORMAT_TEXT}. Prefer signalled source Markdown.
         PDF text-layer captures return source limits and a direct reading hint.
         Return exact source character offsets,
         headings, URL, retrieval time, hashes, HTTP validators and version labels.
         Evidence is source text, not verification of its claims. Response <=48 KiB.
         Policy/service applicability, latest admission edition and admission predictions
-        need separate review. HWPX text/tables are limited; legacy HWP is unsupported.
+        need separate review.
         No credentials, login bypass or paywall/robots bypass; cache reads are offline.
         Preserve conversational meaning in query or context/must_include/exclude_terms/
         entity_type. Never strip context down to a bare homonym when retrying.
@@ -2177,6 +2223,8 @@ class CrawlerService:
         pdf_view = None
         if field is None and is_pdf_extraction(page) and key.startswith(("https://", "http://")):
             pdf_view = self._pdf_page_view(page, pages, current=True)
+        if field is None and (ocr := ocr_summary(page)):
+            pdf_view = (pdf_view or {}) | {"ocr": ocr}
         projected = project_archive_response(page, offset, max_chars, field=field, pages=pages, chapters=chapters,
                                              expected_content_sha256=expected_content_sha256, pdf_view=pdf_view)
         if self.archive.stale_html_contract(page):
@@ -2193,7 +2241,7 @@ class CrawlerService:
                     "url", "final_url", "fetched_at", "engine", "original", "page_count")):
                 return {"visual_status": "visual_unavailable", "visual_reason": "capture_changed"}
             page = stored
-        return pdf_page_view(page, self.originals, self.settings.max_download_bytes, pages)
+        return pdf_page_view(page, self.originals, self.settings.max_document_bytes, pages)
 
     async def _public_document_response(self, page, *, pages=None, chapters=None):
         pdf_view = None
@@ -2207,7 +2255,7 @@ class CrawlerService:
         from .pdf_page import read_pdf_page
 
         async with self._document_sem:
-            return await read_pdf_page(self.archive, self.originals, self.settings.max_download_bytes,
+            return await read_pdf_page(self.archive, self.originals, self.settings.max_document_bytes,
                                        url, capture_sha256, acquisition_sha256, page_number, pixels=pixels)
 
     async def read_source_image(self, url: str, capture_sha256: str, asset_id: str, *, pixels: bool = False):

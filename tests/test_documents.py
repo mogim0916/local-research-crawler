@@ -9,7 +9,7 @@ from pypdf import PdfReader, PdfWriter, get_configuration
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
                           NameObject, NumberObject)
 
-from local_crawler import documents
+from local_crawler import documents, pdf_layout_worker, xml_package
 from local_crawler.documents import DocumentParseError, parse_document_bytes
 
 
@@ -31,6 +31,12 @@ def make_pdf(*texts: str | None, encrypted: bool = False) -> bytes:
     return buffer.getvalue()
 
 
+@pytest.fixture
+def plain_reader(monkeypatch):
+    """The reader without positions alone, as if the layout reader could not read any page."""
+    monkeypatch.setattr(pdf_layout_worker, "read_layout", lambda *args, **options: {})
+
+
 def docx_bytes(document) -> bytes:
     buffer = BytesIO()
     document.save(buffer)
@@ -40,7 +46,7 @@ def docx_bytes(document) -> bytes:
 def test_pdf_extracts_page_order_title_and_blank_page_warning():
     result = parse_document_bytes(make_pdf("First page", None, "Third page"), ".PDF")
     assert result["title"] == "Research sample"
-    assert result["engine"] == "pypdf"
+    assert result["engine"] == "pdf_layout"
     assert result["markdown"].index("First page") < result["markdown"].index("Third page")
     assert "## Page 3" in result["markdown"]
     assert any("pages: 2" in warning for warning in result["warnings"])
@@ -70,7 +76,7 @@ def test_pdf_metadata_author_and_quality_do_not_invent_publication_date():
 
 
 def test_encrypted_pdf_fails_clearly():
-    with pytest.raises(DocumentParseError, match="Encrypted"):
+    with pytest.raises(DocumentParseError, match="암호를 입력"):
         parse_document_bytes(make_pdf("Private", encrypted=True), ".pdf")
 
 
@@ -83,13 +89,23 @@ def test_pdf_page_limit(monkeypatch):
     assert "Two" not in result["markdown"]
 
 
-def test_pdf_stream_limit(monkeypatch):
+def test_text_over_the_limit_of_one_reading_comes_with_the_next(monkeypatch):
+    monkeypatch.setattr(documents, "MAX_OUTPUT_CHARS", 9)
+    result = parse_document_bytes(make_pdf("One", "Two", "Three", "Four"), ".pdf")
+    assert (result["page_window"], result["next_pages"], result["full_text"]) == ("1-2", "3-4", False)
+    assert "Two" in result["markdown"] and "Three" not in result["markdown"]
+    assert any("it ends after page 2" in warning for warning in result["warnings"])
+    with pytest.raises(DocumentParseError, match="character limit"):
+        parse_document_bytes(make_pdf("One page is too long"), ".pdf")
+
+
+def test_pdf_stream_limit(plain_reader, monkeypatch):
     monkeypatch.setattr(documents, "MAX_PDF_PAGE_STREAM_BYTES", 10)
     with pytest.raises(DocumentParseError, match="content streams"):
         parse_document_bytes(make_pdf("Long enough"), ".pdf")
 
 
-def test_pdf_compressed_stream_limit_restores_configuration(monkeypatch):
+def test_pdf_compressed_stream_limit_restores_configuration(plain_reader, monkeypatch):
     writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf("x" * 1000))))
     writer.pages[0].compress_content_streams()
     buffer = BytesIO()
@@ -126,7 +142,7 @@ def make_form_pdf(invocations: int, *, pages: int = 1, padding: int = 0) -> byte
     return buffer.getvalue()
 
 
-def test_pdf_form_limit_rejects_partial_text_even_when_logging_disabled(monkeypatch):
+def test_pdf_form_limit_rejects_partial_text_even_when_logging_disabled(plain_reader, monkeypatch):
     content = make_form_pdf(documents.MAX_PDF_FORM_INVOCATIONS_PER_PAGE + 1)
     monkeypatch.setattr(logging.getLogger("pypdf._page"), "disabled", True)
     # The public parser returns text after dropping the final form; the crawler
@@ -139,7 +155,7 @@ def test_pdf_form_limit_rejects_partial_text_even_when_logging_disabled(monkeypa
     assert get_configuration() is prior_configuration
 
 
-def test_pdf_form_boundary_matches_public_parser_and_concurrent_failure_is_isolated():
+def test_pdf_form_boundary_matches_public_parser_and_concurrent_failure_is_isolated(plain_reader):
     cap = documents.MAX_PDF_FORM_INVOCATIONS_PER_PAGE
     good, limited = make_form_pdf(cap), make_form_pdf(cap + 1)
     expected = PdfReader(BytesIO(good)).pages[0].extract_text().strip()
@@ -160,7 +176,7 @@ def test_pdf_figure_scale_form_count_is_readable():
     assert result["markdown"].count("Repeated form text") == 1200
 
 
-def test_pdf_repeated_heavy_form_is_bounded_per_document(monkeypatch):
+def test_pdf_repeated_heavy_form_is_bounded_per_document(plain_reader, monkeypatch):
     # pypdf re-parses a form at every invocation. Each page stays under the
     # per-page count cap, but the second page exhausts the document budget.
     content = make_form_pdf(4, pages=2, padding=200)
@@ -176,15 +192,16 @@ def test_pdf_repeated_heavy_form_is_bounded_per_document(monkeypatch):
             parsed.append((number, budget.parsed_bytes))
 
     monkeypatch.setattr(documents, "_extract_pdf_page", counting)
-    with pytest.raises(DocumentParseError, match="page 2: form XObject content exceeds"):
-        parse_document_bytes(content, ".pdf")
+    result = parse_document_bytes(content, ".pdf")
+    assert result["coverage"]["extracted"] == 1 and "[Pages 2-2 not extracted]" in result["markdown"]
+    assert any("page 2: form XObject content exceeds" in warning for warning in result["warnings"])
     # Counting stops at the first form beyond the budget; nothing is parsed after it.
     assert parsed == [(1, form_bytes * 4), (2, form_bytes * 7)]
     monkeypatch.setattr(documents, "MAX_PDF_FORM_PARSE_BYTES", form_bytes * 8)
     assert parse_document_bytes(content, ".pdf")["markdown"].count("Repeated form text") == 8
 
 
-def test_pdf_nested_form_decoder_limit_cannot_silently_drop_text(monkeypatch):
+def test_pdf_nested_form_decoder_limit_cannot_silently_drop_text(plain_reader, monkeypatch):
     writer = PdfWriter(clone_from=PdfReader(BytesIO(make_form_pdf(1))))
     form = writer.pages[0]["/Resources"]["/XObject"]["/Form1"]
     form.set_data(b"BT /F1 12 Tf 72 700 Td (" + b"x" * 1000 + b") Tj ET")
@@ -199,7 +216,7 @@ def test_pdf_nested_form_decoder_limit_cannot_silently_drop_text(monkeypatch):
         parse_document_bytes(buffer.getvalue(), ".pdf")
 
 
-def test_pdf_invalid_unicode_cmap_is_explicit_parse_failure():
+def test_pdf_invalid_unicode_cmap_is_explicit_parse_failure(plain_reader):
     writer = PdfWriter(clone_from=PdfReader(BytesIO(make_pdf("x"))))
     cmap = DecodedStreamObject()
     cmap.set_data(b"""/CIDInit /ProcSet findresource begin
@@ -232,7 +249,7 @@ def test_docx_preserves_paragraph_and_table_order():
     document.add_paragraph("표 이후 문장")
     result = parse_document_bytes(docx_bytes(document), ".docx")
     assert result["title"] == "연구 노트"
-    assert result["engine"] == "python-docx"
+    assert result["engine"] == "docx"
     assert "# 실험 결과" in result["markdown"]
     assert result["markdown"].index("표 이전") < result["markdown"].index("항목") < result["markdown"].index("표 이후")
     assert r"A\|B" in result["markdown"]
@@ -251,7 +268,7 @@ def test_empty_docx_table_is_not_successful():
         parse_document_bytes(docx_bytes(document), ".docx")
 
 
-@pytest.mark.parametrize("content,suffix,pattern", [(b"hello", ".txt", "Only"), (b"", ".pdf", "empty"), (b"<html>not pdf</html>", ".pdf", "not a PDF"), (b"not a zip", ".docx", "valid DOCX")])
+@pytest.mark.parametrize("content,suffix,pattern", [(b"hello", ".txt", "not a supported document"), (b"", ".pdf", "empty"), (b"<html>not pdf</html>", ".pdf", "not a PDF"), (b"not a zip", ".docx", "valid DOCX")])
 def test_invalid_inputs(content, suffix, pattern):
     with pytest.raises(DocumentParseError, match=pattern):
         parse_document_bytes(content, suffix)
@@ -264,16 +281,16 @@ def test_input_limit_states_the_configured_size():
     assert "Limit text" in parse_document_bytes(content, ".pdf", max_input_bytes=3 * 1024 * 1024)["markdown"]
 
 
-def test_default_input_limit_is_ten_mib(monkeypatch):
-    assert documents.MAX_INPUT_BYTES == 10 * 1024 * 1024
-    with pytest.raises(DocumentParseError, match="10 MiB input limit"):
+def test_default_input_limit_is_fifty_mib():
+    assert documents.MAX_INPUT_BYTES == 50 * 1024 * 1024
+    with pytest.raises(DocumentParseError, match="50 MiB input limit"):
         parse_document_bytes(b"%PDF-1.7" + b"0" * documents.MAX_INPUT_BYTES, ".pdf")
 
 
 def test_configured_input_limit_sets_declared_stream_limit(monkeypatch):
     seen = []
     monkeypatch.setattr(documents, "_extract_pdf",
-                        lambda content: seen.append(get_configuration().maximum_declared_stream_length) or
+                        lambda content, options, pages: seen.append(get_configuration().maximum_declared_stream_length) or
                         {"markdown": "text", "title": "", "authors": []})
     parse_document_bytes(b"%PDF-synthetic", ".pdf", max_input_bytes=40 * 1024 * 1024)
     parse_document_bytes(b"%PDF-synthetic", ".pdf")
@@ -281,7 +298,7 @@ def test_configured_input_limit_sets_declared_stream_limit(monkeypatch):
 
 
 def test_docx_compressed_expansion_limit(monkeypatch):
-    monkeypatch.setattr(documents, "MAX_DOCX_ENTRY_BYTES", 1024)
+    monkeypatch.setattr(xml_package, "MAX_PART_BYTES", 1024)
     buffer = BytesIO()
     with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")

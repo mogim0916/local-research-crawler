@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from weakref import finalize
 
 from ._capture_io import current_write
+from .document_formats import BY_ENGINE
 from .errors import CrawlerError
 from .review_registry import annotate_reviewed_page, may_have_review_hold
 
@@ -38,7 +39,7 @@ def _legacy_nature_cache(page: dict) -> bool:
     parts = urlsplit(page.get("final_url") or page.get("url") or "")
     return ((parts.hostname or "").lower() in {"nature.com", "www.nature.com"}
             and parts.path.startswith("/articles/")
-            and page.get("engine") not in {"pypdf", "python-docx", "jats"}
+            and page.get("engine") not in {*BY_ENGINE, "jats"}
             and not page.get("scholarly_landing") and not page.get("content_scope")
             and not page.get("cache_revalidation")
             and bool(_LEGACY_NATURE_PREVIEW.search(page.get("markdown", ""))))
@@ -147,11 +148,12 @@ def _document_content_changed(previous: dict, current: dict) -> bool:
     """Distinguish replaced text from added units and empty generated headings."""
     if previous.get("markdown") == current.get("markdown"):
         return False
-    if previous.get("engine") not in {"pypdf", "epub"} or previous.get("engine") != current.get("engine"):
+    kind = BY_ENGINE.get(previous.get("engine"))
+    if kind is None or not kind.select or previous.get("engine") != current.get("engine"):
         return True
     from .documents import document_index
     try:
-        chapters = previous["engine"] == "epub"
+        chapters = kind.select == "chapters"
         old_index = document_index(previous, chapters=chapters)
         new_index = document_index(current, chapters=chapters)
         if not old_index or not new_index or not old_index.keys() <= new_index.keys():
@@ -521,9 +523,11 @@ class Archive:
         A late window from identical bytes may add missing units, but cannot
         replace existing units or take ownership of acquisition metadata.
         """
+        from .document_base import first_run
         from .documents import (DocumentParseError, indexed_blocks, document_index,
                                 _pdf_quality_signals, _pdf_math_glyph_diagnostic,
                                 _pdf_statistical_glyph_diagnostic, _pdf_text_metrics)
+        from .pdf_reading import merged_reading
 
         original = page.get("original") or {}
         digest = original.get("sha256")
@@ -551,7 +555,7 @@ class Archive:
                 blocks[key] = text[span[0]:span[1]] or f"## {kind} {int(key)}\n\n"
             return blocks
 
-        incoming = blocks_from(page)
+        incoming, reading = blocks_from(page), page
         with self._write() as connection:
             prior = connection.execute("SELECT payload, fetched_at FROM archive_pages WHERE url = ?",
                                        (page.get("url"),)).fetchone()
@@ -583,6 +587,9 @@ class Archive:
                     records_key: [item for item in page.get(records_key, []) if str(item[unit_key]) in incoming],
                 }
             merged = dict(previous) | page if same else dict(page)
+            # What another window says about its own pages stays true.
+            merged = {key: value for key, value in merged.items() if key not in {"ocr", "pdf_modes"}} | merged_reading(
+                previous if same else None, reading, map(int, incoming))
             if same:
                 for number, block in incoming.items():
                     if number in blocks and blocks[number] != block:
@@ -602,11 +609,7 @@ class Archive:
             missing = [number for number in range(1, total + 1) if str(number) not in blocks]
             next_key = "next_pages" if kind == "Page" else "next_chapters"
             if missing:
-                first = missing[0]
-                last = first
-                while last + 1 in missing and last - first + 1 < 300:
-                    last += 1
-                merged[next_key] = str(first) if first == last else f"{first}-{last}"
+                merged[next_key] = first_run(missing)
                 merged["full_text"] = False
             else:
                 merged[next_key] = None

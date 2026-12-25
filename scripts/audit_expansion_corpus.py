@@ -538,7 +538,7 @@ def audit_row(row, root=ROOT, archive=None):
                             "source_body_xref_callouts_not_in_markdown_links"]:
                     if result["source_comparison"].get(key, {}).get("count"):
                         result["review_signals"].append("jats_" + key)
-            elif row.get("document_type") == "pdf" or page.get("engine") == "pypdf":
+            elif row.get("document_type") == "pdf" or page.get("engine") in {"pypdf", "pdf_layout"}:
                 result["source_comparison"] = pdf_diagnostics(data["raw"], page)
                 for key in ["missing_page_markers", "repeated_page_markers", "out_of_range_page_markers"]:
                     if result["source_comparison"].get(key):

@@ -5,7 +5,8 @@ empty temporary project with another interpreter, so nothing of an installed cop
 
     python scripts/smoke_sdk.py --server-python path/to/python
 
-Reads two public practice sites that invite automated reading (toscrape.com) and example.com, a few pages each.
+Reads two public practice sites that invite automated reading (toscrape.com), example.com and one public form in PDF,
+a few pages each.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+PDF = "https://www.irs.gov/pub/irs-pdf/fw9.pdf"       # a public form of several pages
 QUOTES, BOOKS, PLAIN = "https://quotes.toscrape.com/", "https://books.toscrape.com/", "https://example.com/"
 
 
@@ -47,9 +49,26 @@ def wait_ready(port: int, process: subprocess.Popen, seconds: float = 60) -> Non
     raise SystemExit("The server did not start in time.")
 
 
+def small_pdf(pages: int) -> bytes:
+    """A PDF whose pages say "Uploaded page N"."""
+    kids = " ".join(f"{4 + 2 * at} 0 R" for at in range(pages))
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", f"<</Type/Pages/Count {pages}/Kids[{kids}]>>",
+               "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    for at in range(pages):
+        text = f"BT /F1 12 Tf 72 720 Td (Uploaded page {at + 1}) Tj ET"
+        objects += [f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents {5 + 2 * at} 0 R>>",
+                    f"<</Length {len(text)}>>stream\n{text}\nendstream"]
+    body, places = "%PDF-1.4\n", ["0000000000 65535 f \n"]
+    for number, value in enumerate(objects, 1):
+        places.append(f"{len(body):010} 00000 n \n")
+        body += f"{number} 0 obj\n{value}\nendobj\n"
+    return (f"{body}xref\n0 {len(places)}\n{''.join(places)}trailer<</Size {len(places)}/Root 1 0 R>>\n"
+            f"startxref\n{len(body)}\n%%EOF").encode()
+
+
 def checks(client):
     """(name, call, test of the answer). Every call is one a program written for Firecrawl makes."""
-    from firecrawl.v2.types import ScrapeOptions
+    from firecrawl.v2.types import ParseOptions, PDFParser, ScrapeOptions
 
     def page(doc):
         return bool(doc.markdown) and bool(doc.metadata) and doc.metadata.status_code == 200
@@ -84,13 +103,29 @@ def checks(client):
         [PLAIN, QUOTES, QUOTES + "page/2/"], formats=["markdown"], poll_interval=1, wait_timeout=180), (
         lambda r: r.status == "completed" and len(r.data) == 3 and all(page(doc) for doc in r.data))
 
-    def upload():
+    def upload(name, content, **options):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "note.html"
-            path.write_text("<html><head><title>Note</title></head><body><article><h1>Note</h1><p>"
-                            + "The uploaded paragraph is read locally. " * 12 + "</p></article></body></html>", "utf-8")
-            return client.parse(str(path))
-    yield "parse an upload", upload, lambda r: "uploaded paragraph" in r.markdown
+            path = Path(folder) / name
+            path.write_bytes(content)
+            return client.parse(str(path), options=ParseOptions(**options)) if options else client.parse(str(path))
+    note = ("<html><head><title>Note</title></head><body><article><h1>Note</h1><p>"
+            + "The uploaded paragraph is read locally. " * 12 + "</p></article></body></html>").encode()
+    yield "parse an upload", lambda: upload("note.html", note), lambda r: "uploaded paragraph" in r.markdown
+    yield "parse a table", lambda: upload("stock.csv", "이름,수량\n사과,3\n배,4\n".encode()), lambda r: "사과" in r.markdown
+    yield "parse a pdf with options", lambda: upload("a.pdf", small_pdf(3), formats=["markdown"], timeout=60_000, parsers=[
+        PDFParser(mode="fast", max_pages=2, pages=True, page_markers=True)]), (
+        lambda r: r.markdown.startswith("Uploaded page 1") and "<!-- page 2 -->" in r.markdown and "page 3" not in r.markdown
+        and [(item.page_number, item.markdown) for item in r.pages] == [(1, "Uploaded page 1"), (2, "Uploaded page 2")]
+        and r.metadata.num_pages == 2)
+    yield "parse a pdf with blocks", lambda: upload("a.pdf", small_pdf(1), parsers=[PDFParser(blocks=True)]), (
+        lambda r: [item.page_number for item in r.blocks] == [1])
+    yield "parse an unknown file", lambda: upload("a.exe", b"MZ" + bytes(500)), None
+    yield "parse formats", lambda: client.get_parse_formats(), lambda r: "hwp" in repr(r) and "docx" in repr(r)
+    yield "scrape a pdf with options", lambda: client.scrape(PDF, formats=["markdown"], timeout=120_000, parsers=[
+        PDFParser(mode="auto", max_pages=2, pages=True, blocks=True, page_markers=True)]), (
+        lambda r: page(r) and "Taxpayer" in r.markdown and "<!-- page 2 -->" in r.markdown and len(r.pages) == 2
+        and len(r.blocks) == 2 and r.metadata.num_pages == 2)
+    yield "scrape a pdf without the parser", lambda: client.scrape(PDF, formats=["markdown"], parsers=["image"]), None
     yield "search", lambda: client.search("python programming language", limit=3), (
         lambda r: bool(r.web) and all(item.url.startswith("http") for item in r.web))
 

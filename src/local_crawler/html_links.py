@@ -7,12 +7,18 @@ import re
 from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, urlsplit
 
+from .document_formats import BY_SUFFIX, KNOWN
 from .html_dom import MAX_LINKS, MAX_RESOURCES, _absolute_url, _first
 from .html_facts import collect_links
 from .scholarly_landing import classify_scholarly_landing
 from .site_navigation import prune_navigation
 from .source_kff_news import is_kff_documentcloud_embed
 from .source_research_square import select_research_square
+
+_DOCUMENTS = frozenset(suffix for suffix, item in KNOWN.items() if item.name != "image")
+_OTHER_DOCUMENTS = frozenset("." + suffix for suffix in _DOCUMENTS - {"pdf"})
+_FILE_NAME = re.compile(r"\.(" + "|".join(sorted(_DOCUMENTS, key=len, reverse=True)) + r")(?=$|[\s)\]}>'\"])", re.I)
+
 
 def _resource_type(url: str, label: str, base: str, adapter: str) -> str | None:
     parsed = urlsplit(url)
@@ -22,7 +28,7 @@ def _resource_type(url: str, label: str, base: str, adapter: str) -> str | None:
         return "transcript"
     if suffix == ".pdf" or (parsed.hostname == "arxiv.org" and parsed.path.startswith("/pdf/")):
         return "pdf"
-    if suffix in {".docx", ".zip"}:
+    if suffix == ".zip" or suffix in _OTHER_DOCUMENTS:
         return suffix[1:]
     if suffix in {".mp4", ".webm", ".mov", ".m4v"} or parsed.hostname in {
         "youtube.com", "www.youtube.com", "youtu.be", "vimeo.com", "player.vimeo.com",
@@ -58,9 +64,8 @@ def _resource_type(url: str, label: str, base: str, adapter: str) -> str | None:
 
 def _attachment_hint(anchor, url: str, label: str) -> dict | None:
     """Describe an explicit filename hint, without certifying downloaded bytes."""
-    formats = {"pdf", "docx", "epub", "hwp", "hwpx"}
     suffix = PurePosixPath(urlsplit(url).path).suffix.lower().lstrip(".")
-    if suffix in formats:
+    if suffix in _DOCUMENTS:
         candidates = [("url_path", "." + suffix)]
     else:
         candidates = [("download_attribute", anchor.get("download", "")), ("link_label", label)]
@@ -75,13 +80,13 @@ def _attachment_hint(anchor, url: str, label: str) -> dict | None:
             }:
                 candidates.append(("url_query_filename", value))
     for source, value in candidates:
-        match = re.search(r"\.(pdf|docx|epub|hwpx|hwp)(?=$|[\s)\]}>'\"])", value, re.I)
+        match = _FILE_NAME.search(value)
         if match:
             kind = match.group(1).lower()
             hint = {"type": kind, "format_hint": kind, "format_hint_source": source,
                     "format_verified": False, "downloaded": False}
-            if kind == "hwp":
-                hint.update(parser_support="unsupported", unsupported_reason="legacy_hwp_not_supported")
+            if kind not in BY_SUFFIX:
+                hint.update(parser_support="unsupported", unsupported_reason="optional_packages_missing")
             return hint
     return None
 

@@ -8,11 +8,9 @@ Intentional default differences from Firecrawl Cloud:
   blocking. Locally ``True`` is accepted because extraction/flattening strips
   known ad, chrome and cookie-banner markup (not EasyList network filtering);
   ``blockAds: False`` is refused because cleaning cannot be disabled per request.
-- ``parsers``: Firecrawl defaults to ``["pdf", "image"]``. Locally only
-  text-based PDF parsing (``pypdf``, no OCR) is available; image OCR is not.
-  The exact documented default ``["pdf", "image"]`` is accepted (with a warning
-  that OCR is unavailable), whereas explicitly asking for ``["image"]`` or PDF
-  ``mode: "ocr"`` returns HTTP 400.
+- ``parsers``: as documented (default ``["pdf", "image"]``), except that ``[]`` (a PDF as base64) and ``maxPages``
+  above 300 return HTTP 400. OCR is an optional installation: ``["image"]`` and PDF ``mode: "ocr"`` return HTTP 400
+  without it, and ``auto`` tells in ``warning`` and ``metadata.ocr`` which pages of a scan it could not read.
 - ``waitFor``: Firecrawl allows 0..60,000 ms; local rendering caps waits at
   ``render_contract.MAX_WAIT_MS`` (30,000 ms).
 - ``maxAge``: Defaults to 172,800,000 ms (2 days), silently capped at 7 days
@@ -57,7 +55,9 @@ from fastapi.routing import APIRoute
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
-from .config import DEFAULT_DOWNLOAD_MB, MAX_DOWNLOAD_MB, MIB, Settings
+from ._parser_workers import ParserSlot
+from .api_v2_pdf import block_list, join_pages, page_list, page_texts
+from .config import DEFAULT_DOCUMENT_MB, MIB, Settings
 from .crawl_contract import (
     ACTIVE,
     MAX_DISCOVERY_DEPTH,
@@ -72,14 +72,17 @@ from .crawl_contract import (
     ReadOptions,
     ReadProblem,
 )
-from .document_formats import SUFFIXES as DOCUMENT_SUFFIXES
+from .document_base import PDF_MODES, PdfOptions
+from .document_formats import FORMAT_TEXT, KNOWN, LINK_SUFFIXES, is_pdf_extraction
 from .document_types import document_suffix, reject_unsupported_binary
-from .documents import EmptyPDFTextError, MAX_PDF_PAGES, document_index, parse_document_bytes
+from .documents import EmptyPDFTextError, MAX_PDF_PAGES
+from .errors import CrawlerError
 from .extraction import extract_html_page
 from .html_dom import ExtractionError
 from .network import CrawlerNetworkError, normalize_url
 from .page_formats import PageOptions, link_texts, parse_selector, read_attributes, write_page
 from .page_source import ParsedPage
+from .pdf_reading import empty_pdf_message, ocr_notice, ocr_state, pdf_facts, read_document
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
 from .webhooks import (
     WebhookConfig,
@@ -101,6 +104,7 @@ MAX_DEFAULT_AGE_MS = 172_800_000  # 2 days
 MAX_AGE_CAP_MS = 7 * 24 * 3600 * 1000  # 7 days
 MAX_TIMEOUT_MS = 300_000
 MIN_TIMEOUT_MS = 1000
+JOB_PDF_SECONDS = 20.0
 MAX_PATTERNS = 64
 MAX_PATTERN_CHARS = 500
 MAX_TAG_SELECTORS = 50
@@ -118,8 +122,6 @@ MAX_MAP_LIMIT = 100_000
 MAX_JSON_DEPTH = 20
 MAX_HINT_CHARS = 128
 
-_SUPPORTED_PARSE_EXTENSIONS = frozenset({*DOCUMENT_SUFFIXES, ".html"})
-_PARSE_FORMATS_NOTE = "지원 형식: " + ", ".join((*DOCUMENT_SUFFIXES, ".html"))
 _HTML_UPLOAD_EXTENSIONS = frozenset({".html", ".htm", ".xhtml"})
 _HTML_UPLOAD_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _UPLOAD_BASE = "https://upload.invalid/"        # an uploaded page has no address; its relative links stay relative
@@ -138,21 +140,13 @@ _WORD_RE = re.compile(r"\w+")
 _UNSAFE_URL_PATH_CHARS = ("%", "..", "\\")
 
 
-def _parse_file_limit(settings: Settings | None) -> int:
-    if settings is None:
-        return DEFAULT_DOWNLOAD_MB * MIB
-    raw = getattr(settings, "parse_max_bytes", None)
-    if type(raw) is int and raw > 0:
-        return min(raw, MAX_DOWNLOAD_MB * MIB)
-    return int(settings.max_download_bytes)
-
-
 def body_limit(path: str, *, settings: Settings | None = None) -> int:
     """Return the maximum HTTP request body size (bytes) for a v2 route.
 
     Integrators should pass the incoming request path to this helper before
     applying the default 64 KiB middleware cap so ``/v2/batch/scrape`` and
     ``/v2/parse`` can accept larger payloads while keeping every route bounded.
+    ``/v2/parse`` checks its limit itself while it writes the upload to disk.
     """
     if not isinstance(path, str) or any(tok in path for tok in _UNSAFE_URL_PATH_CHARS):
         return DEFAULT_BODY_LIMIT
@@ -160,7 +154,7 @@ def body_limit(path: str, *, settings: Settings | None = None) -> int:
         return DEFAULT_BODY_LIMIT
     clean = path.rstrip("/") if path != "/" else "/"
     if clean == "/v2/parse":
-        return _parse_file_limit(settings) + MULTIPART_OVERHEAD_BYTES
+        return (settings.max_document_bytes if settings else DEFAULT_DOCUMENT_MB * MIB) + MULTIPART_OVERHEAD_BYTES
     if clean == "/v2/batch/scrape":
         return BATCH_BODY_LIMIT
     return DEFAULT_BODY_LIMIT
@@ -455,7 +449,6 @@ OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
 DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/crawl/params-preview",
      "자연어 prompt 기반 크롤 옵션 미리보기는 로컬 LLM 미지원으로 제공하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
-    ("GET", "/parse/formats", "NOT_SUPPORTED_YET"),
     ("GET", "/scrape/{jobId}", "NOT_SUPPORTED_YET"),
     ("POST", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
     ("DELETE", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
@@ -756,10 +749,13 @@ class _FormatSpec:
 
 @dataclass(frozen=True)
 class _ParserSpec:
-    pdf_pages: bool = False
-    pdf_page_markers: bool = False
-    pdf_max_pages: int | None = None
-    default_image_ocr_warning: bool = False
+    mode: str = "auto"
+    pages: bool = False
+    page_markers: bool = False
+    blocks: bool = False
+    max_pages: int | None = None
+    read_pdf: bool = True
+    read_images: bool = True
 
 
 @dataclass(frozen=True)
@@ -774,6 +770,10 @@ class _ParsedScrapeOptions:
     remove_base64_images: bool
     store: bool
     read: ReadOptions
+
+    def clean(self, text: str) -> str:
+        return _postprocess_markdown(text, remove_base64_images=self.remove_base64_images,
+                                     include_links=self.formats.include_links, include_images=self.formats.include_images)
 
     @property
     def needs_document(self) -> bool:
@@ -919,100 +919,48 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
     )
 
 
-def _parse_parsers(raw: Any, *, allow_pdf_extras: bool, prefix: str = "parsers") -> _ParserSpec:
+def _parse_parsers(raw: Any, *, prefix: str = "parsers") -> _ParserSpec:
     if raw is None:
         return _ParserSpec()
-    if not isinstance(raw, list) or not raw:
-        raise _V2APIError(400, f"'{prefix}'는 비어 있지 않은 배열이어야 합니다.", code="BAD_REQUEST")
+    if not isinstance(raw, list):
+        raise _V2APIError(400, f"'{prefix}'는 배열이어야 합니다.", code="BAD_REQUEST")
+    if not raw:
+        raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}': []): 문서를 base64로 돌려주지 않습니다.", code="BAD_REQUEST")
     if len(raw) > 4:
         raise _V2APIError(400, f"'{prefix}' 항목이 너무 많습니다.", code="BAD_REQUEST")
 
-    # Documented Firecrawl default is ["pdf", "image"]; accept the exact default
-    # while declining explicit image-only OCR requests.
-    saw_pdf = False
-    saw_image = False
-    pdf_pages = False
-    pdf_page_markers = False
-    pdf_max_pages: int | None = None
-    is_exact_default = (
-        len(raw) == 2
-        and all(isinstance(item, str) for item in raw)
-        and set(raw) == {"pdf", "image"}
-    )
-
+    named, pdf = set(), {}
     for entry in raw:
-        if isinstance(entry, str):
-            p_type = entry
-            opts: Mapping[str, Any] = {}
-        elif isinstance(entry, dict):
-            p_type = entry.get("type")
-            if not isinstance(p_type, str):
-                raise _V2APIError(400, f"'{prefix}' 객체 항목에 문자열 'type'이 필요합니다.", code="BAD_REQUEST")
-            opts = entry
-        else:
-            raise _V2APIError(400, f"'{prefix}' 항목은 문자열 또는 객체여야 합니다.", code="BAD_REQUEST")
+        options = {"type": entry} if isinstance(entry, str) else entry
+        if not isinstance(options, dict) or not isinstance(kind := options.get("type"), str):
+            raise _V2APIError(400, f"'{prefix}' 항목은 문자열 또는 문자열 'type'이 있는 객체여야 합니다.", code="BAD_REQUEST")
+        if kind not in {"pdf", "image"}:
+            raise _V2APIError(400, f"지원하지 않는 parser입니다 ('{prefix}.{kind}').", code="BAD_REQUEST")
+        known = {"type", "mode", "maxPages", "pages", "blocks", "pageMarkers"} if kind == "pdf" else {"type"}
+        if extra := set(options) - known:
+            raise _V2APIError(400, f"'{prefix}.{kind}'에 알 수 없는 필드: {', '.join(sorted(extra))}", code="BAD_REQUEST")
+        named.add(kind)
+        if kind == "pdf":
+            pdf = {name: value for name, value in options.items() if value is not None}
 
-        if p_type == "image":
-            extra = set(opts.keys()) - {"type"}
-            if extra:
-                raise _V2APIError(400, f"'{prefix}.image'에 알 수 없는 필드: {', '.join(sorted(extra))}",
-                                  code="BAD_REQUEST")
-            saw_image = True
-            if not is_exact_default:
-                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.image'): 이미지 OCR은 지원하지 않습니다.",
-                                  code="BAD_REQUEST")
-        elif p_type == "pdf":
-            saw_pdf = True
-            extra = set(opts.keys()) - {"type", "mode", "maxPages", "pages", "blocks", "pageMarkers"}
-            if extra:
-                raise _V2APIError(400, f"'{prefix}.pdf'에 알 수 없는 필드: {', '.join(sorted(extra))}",
-                                  code="BAD_REQUEST")
-            mode = opts.get("mode", "auto")
-            if mode not in {"fast", "auto"}:
-                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.mode'): OCR 모드는 지원하지 않습니다.",
-                                  code="BAD_REQUEST")
-            if opts.get("blocks") not in (None, False):
-                raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.blocks').", code="BAD_REQUEST")
-            if "pages" in opts:
-                if not _is_bool(opts["pages"]):
-                    raise _V2APIError(400, f"'{prefix}.pdf.pages'는 boolean이어야 합니다.", code="BAD_REQUEST")
-                if opts["pages"] and not allow_pdf_extras:
-                    raise _V2APIError(400, f"지원하지 않는 옵션입니다 ('{prefix}.pdf.pages'): /v2/parse에서만 지원합니다.",
-                                      code="BAD_REQUEST")
-                pdf_pages = opts["pages"]
-            if "pageMarkers" in opts:
-                if not _is_bool(opts["pageMarkers"]):
-                    raise _V2APIError(400, f"'{prefix}.pdf.pageMarkers'는 boolean이어야 합니다.", code="BAD_REQUEST")
-                if opts["pageMarkers"] and not allow_pdf_extras:
-                    raise _V2APIError(
-                        400,
-                        f"지원하지 않는 옵션입니다 ('{prefix}.pdf.pageMarkers'): /v2/parse에서만 지원합니다.",
-                        code="BAD_REQUEST",
-                    )
-                pdf_page_markers = opts["pageMarkers"]
-            if opts.get("maxPages") is not None:
-                mp = opts["maxPages"]
-                if not _is_int(mp) or not 1 <= mp <= 10_000:
-                    raise _V2APIError(400, f"'{prefix}.pdf.maxPages'는 1..10000 정수여야 합니다.", code="BAD_REQUEST")
-                if not allow_pdf_extras:
-                    raise _V2APIError(
-                        400,
-                        f"지원하지 않는 옵션입니다 ('{prefix}.pdf.maxPages'): /v2/parse에서만 지원합니다.",
-                        code="BAD_REQUEST",
-                    )
-                pdf_max_pages = mp
-        else:
-            raise _V2APIError(400, f"지원하지 않는 parser입니다 ('{prefix}.{p_type}').", code="BAD_REQUEST")
+    mode, most = pdf.get("mode", "auto"), pdf.get("maxPages")
+    if mode not in PDF_MODES:
+        raise _V2APIError(400, f"'{prefix}.pdf.mode'는 {', '.join(PDF_MODES)} 중 하나여야 합니다.", code="BAD_REQUEST")
+    for name in ("pages", "blocks", "pageMarkers"):
+        if not _is_bool(pdf.get(name, False)):
+            raise _V2APIError(400, f"'{prefix}.pdf.{name}'는 boolean이어야 합니다.", code="BAD_REQUEST")
+    if most is not None and (not _is_int(most) or not 1 <= most <= MAX_PDF_PAGES):
+        raise _V2APIError(400, f"'{prefix}.pdf.maxPages'는 1..{MAX_PDF_PAGES} 정수여야 합니다(로컬 한도).", code="BAD_REQUEST")
+    return _ParserSpec(mode=mode, pages=pdf.get("pages", False), page_markers=pdf.get("pageMarkers", False),
+                       blocks=pdf.get("blocks", False), max_pages=most, read_pdf="pdf" in named,
+                       read_images="image" in named)
 
-    if not saw_pdf and not is_exact_default:
-        raise _V2APIError(400, f"'{prefix}'는 최소 'pdf'를 포함해야 합니다.", code="BAD_REQUEST")
 
-    return _ParserSpec(
-        pdf_pages=pdf_pages,
-        pdf_page_markers=pdf_page_markers,
-        pdf_max_pages=pdf_max_pages,
-        default_image_ocr_warning=saw_image and is_exact_default,
-    )
+async def _check_ocr(parsers: _ParserSpec, *, prefix: str = "parsers") -> None:
+    """Refuse a request that asks for OCR by name where OCR is not installed."""
+    asked = "pdf.mode" if parsers.mode == "ocr" else "image" if not parsers.read_pdf else None
+    if asked and not (ocr := await asyncio.to_thread(ocr_state))["ready"]:
+        raise _V2APIError(400, f"지금은 쓸 수 없는 옵션입니다 ('{prefix}.{asked}'): {ocr['reason']}", code="OCR_UNAVAILABLE")
 
 
 def _parse_scrape_options(
@@ -1025,7 +973,7 @@ def _parse_scrape_options(
     _validate_against_rules(body, rules, prefix=prefix)
 
     formats = _parse_formats(body.get("formats"), allowed=_SUPPORTED_FORMATS, prefix=f"{prefix}formats")
-    parsers = _parse_parsers(body.get("parsers"), allow_pdf_extras=False, prefix=f"{prefix}parsers")
+    parsers = _parse_parsers(body.get("parsers"), prefix=f"{prefix}parsers")
 
     only_main = body.get("onlyMainContent", True)
     if not _is_bool(only_main):
@@ -1136,6 +1084,14 @@ def _parse_scrape_options(
         html="html" in formats.names or need_pictures,
         timeout_seconds=timeout_seconds,
         store=store_in_cache,
+        pdf_mode=parsers.mode,
+        # A job reads many pages: only who asks for OCR waits as long as the page may take.
+        pdf_seconds=JOB_PDF_SECONDS if for_job and parsers.mode != "ocr" else timeout_seconds,
+        pdf_max_pages=parsers.max_pages,
+        pdf_pages=True,
+        pdf_blocks=parsers.blocks,
+        read_pdf=parsers.read_pdf,
+        read_images=parsers.read_images,
     )
     return _ParsedScrapeOptions(
         formats=formats,
@@ -1254,21 +1210,30 @@ def _write_formats(data: dict[str, Any], page: PageRead, opts: _ParsedScrapeOpti
         raise _V2APIError(400, "CSS 선택자가 이 페이지에서 너무 많은 비교를 요구합니다. 더 단순한 선택자를 사용하세요.",
                           code="BAD_REQUEST") from None
     if "markdown" in spec.names:
-        data["markdown"] = _postprocess_markdown(
-            markdown,
-            remove_base64_images=opts.remove_base64_images,
-            include_links=spec.include_links,
-            include_images=spec.include_images,
-        )
+        data["markdown"] = opts.clean(markdown)
     if "html" in spec.names:
         data["html"] = html
+
+
+def _add_pdf_parts(data: dict[str, Any], metadata: dict[str, Any], texts: list[tuple[int, str]], parsers: _ParserSpec,
+                   clean: Callable[[str], str], warnings: list[str]) -> None:
+    """`pages` and `blocks` of a PDF, if they were asked for."""
+    found = metadata.pop("pdfBlocks", None)
+    if parsers.pages:
+        data["pages"] = page_list(texts, clean)
+    if parsers.blocks and found is None:
+        warnings.append("저장된 사본에는 blocks가 없습니다. minAge 없이 다시 요청하세요.")
+    elif parsers.blocks:
+        data["blocks"] = block_list(texts, found, metadata.get("ocr") or {}, data.get("markdown", ""), clean)
 
 
 def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions) -> dict[str, Any]:
     spec = opts.formats
     warnings = list(page.warnings)
-    if opts.parsers.default_image_ocr_warning and page.content_type.lower().startswith("image/"):
-        warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
+    metadata = _build_metadata(page)
+    texts = page_texts(page.markdown, metadata)
+    if texts is not None:
+        page = replace(page, markdown=join_pages(texts, markers=opts.parsers.page_markers))
     data: dict[str, Any] = {}
     if "links" in spec.names:
         data["links"] = list(page.links)
@@ -1286,7 +1251,9 @@ def _format_page_read(page: PageRead, opts: _ParsedScrapeOptions) -> dict[str, A
             data["screenshot"] = None
             warnings.append("스크린샷을 캡처하지 못했습니다(브라우저 비활성 또는 캡처 미제공).")
 
-    data["metadata"] = _build_metadata(page)
+    data["metadata"] = metadata
+    if texts is not None:
+        _add_pdf_parts(data, metadata, texts, opts.parsers, opts.clean, warnings)
     if warnings:
         data["warning"] = "; ".join(dict.fromkeys(w for w in warnings if w))
     return data
@@ -1333,9 +1300,17 @@ def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] 
         result.pop("rawHtml", None)     # kept for the choices below only
     if not isinstance(doc.get("markdown"), str):
         return result
+    metadata = dict(meta)
+    texts = page_texts(doc["markdown"], metadata)
+    if texts is not None:
+        warnings = [doc.get("warning")]
+        result |= {"markdown": opts.clean(join_pages(texts, markers=opts.parsers.page_markers)), "metadata": metadata}
+        _add_pdf_parts(result, metadata, texts, opts.parsers, opts.clean, warnings)
+        if any(warnings):
+            result["warning"] = "; ".join(filter(None, warnings))
+        return result
     if not opts.needs_document:
-        result["markdown"] = _postprocess_markdown(doc["markdown"], remove_base64_images=opts.remove_base64_images,
-                                                   include_links=spec.include_links, include_images=spec.include_images)
+        result["markdown"] = opts.clean(doc["markdown"])
         return result
     page = PageRead(
         url=str(meta.get("sourceURL") or ""), final_url=str(meta.get("url") or meta.get("sourceURL") or ""),
@@ -1397,9 +1372,13 @@ def _lookup_archive_cache(service: Any, url: str, *, min_age_ms: int, max_age_ms
     return cached
 
 
-def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any]) -> PageRead:
+def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any], max_pages: int | None) -> PageRead:
     markdown = str(cached.get("markdown", ""))
-    meta = cached.get("metadata") if isinstance(cached.get("metadata"), Mapping) else {}
+    meta = dict(cached["metadata"]) if isinstance(cached.get("metadata"), Mapping) else {}
+    warnings = list(cached.get("warnings") or ())
+    if is_pdf_extraction(cached):
+        meta |= pdf_facts(cached, most=max_pages, spans=True)
+        warnings.append(ocr_notice(cached))
     return PageRead(
         url=url,
         final_url=str(cached.get("final_url") or cached.get("url") or url),
@@ -1412,7 +1391,7 @@ def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any]) -> PageRead:
         content_type=str(cached.get("content_type") or "text/html"),
         html=cached.get("html"),
         raw_html=cached.get("raw_html"),
-        warnings=tuple(cached.get("warnings") or ()),
+        warnings=tuple(warnings),
         content_sha256=hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
     )
 
@@ -1894,13 +1873,15 @@ def build_v2_router(
         return config
 
     recent = _Remembered(MAX_REMEMBERED_CHARS)
+    large_slot = getattr(service, "_large_sem", None) or ParserSlot(2)
+    document_slot = getattr(service, "_document_sem", None) or ParserSlot()
 
     async def read_page(url: str, opts: _ParsedScrapeOptions) -> PageRead:
         read = opts.read
-        if not read.screenshot and urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES):
+        if not read.screenshot and urlsplit(url).path.lower().endswith(LINK_SUFFIXES):
             read = replace(read, raw_html="rawHtml" in opts.formats.names, html="html" in opts.formats.names)
         # The archive keeps no HTML, so the reader fetches a page anew whenever a format needs it.
-        key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0, store=True), opts.needs_document)
+        key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0, pdf_seconds=0.0, store=True), opts.needs_document)
         in_memory = read.raw_html or read.html
         if in_memory and (page := recent.get(key, read.max_age_seconds)) is not None:
             return page
@@ -1925,7 +1906,8 @@ def build_v2_router(
             )
             if cached is None:
                 raise _V2APIError(404, "조건에 맞는 캐시 데이터가 없습니다.", code="SCRAPE_NO_CACHED_DATA")
-            return await asyncio.to_thread(_format_page_read, _archive_dict_to_page_read(url, cached), opts)
+            return await asyncio.to_thread(_format_page_read, _archive_dict_to_page_read(
+                url, cached, opts.parsers.max_pages), opts)
 
         async with asyncio.timeout(opts.timeout_seconds):
             page = await read_page(url, opts)
@@ -1938,6 +1920,7 @@ def build_v2_router(
     async def scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/scrape", settings=settings))
         opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, for_job=False)
+        await _check_ocr(opts.parsers)
         url = _validate_public_url(body.get("url"), field_name="url")
         data = await scrape_one(url, opts)
         return JSONResponse({"success": True, "data": data})
@@ -1949,6 +1932,7 @@ def build_v2_router(
     async def start_crawl(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/crawl", settings=settings))
         urls, _, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=False)
+        await _check_ocr(scrape_opts.parsers)
 
         include_paths = _validate_regex_list(body.get("includePaths"), "includePaths") if body.get("includePaths") is not None else ()
         exclude_paths = _validate_regex_list(body.get("excludePaths"), "excludePaths") if body.get("excludePaths") is not None else ()
@@ -2089,6 +2073,7 @@ def build_v2_router(
     async def start_batch_scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/batch/scrape", settings=settings))
         urls, invalid_urls, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=True)
+        await _check_ocr(scrape_opts.parsers)
 
         max_conc = body.get("maxConcurrency")
         if max_conc is not None and (not _is_int(max_conc) or not 1 <= max_conc <= 64):
@@ -2298,6 +2283,7 @@ def build_v2_router(
                     for_job=False,
                     prefix="scrapeOptions.",
                 )
+                await _check_ocr(scrape_opts.parsers, prefix="scrapeOptions.parsers")
 
         warnings: list[str] = []
         effective_limit = min(limit, LOCAL_SEARCH_MAX_LIMIT)
@@ -2382,17 +2368,14 @@ def build_v2_router(
     # ------------------------------------------------------------------
     @router.post("/parse")
     async def parse_file(request: Request) -> JSONResponse:
-        file_limit = _parse_file_limit(settings)
-        total_limit = body_limit("/v2/parse", settings=settings)
+        file_limit = settings.max_document_bytes
         temp_file, filename, content_type, raw_options = await _parse_multipart_upload(
-            request,
-            max_total_bytes=total_limit,
-            max_file_bytes=file_limit,
-        )
+            request, max_total_bytes=body_limit("/v2/parse", settings=settings), max_file_bytes=file_limit)
         try:
             _validate_against_rules(raw_options, PARSE_OPTION_RULES)
             _parse_formats(raw_options.get("formats"), allowed=_PARSE_SUPPORTED_FORMATS, prefix="formats")
-            parsers = _parse_parsers(raw_options.get("parsers"), allow_pdf_extras=True, prefix="parsers")
+            parsers = _parse_parsers(raw_options.get("parsers"))
+            await _check_ocr(parsers)
             remove_b64 = raw_options.get("removeBase64Images", True)
             if not _is_bool(remove_b64):
                 raise _V2APIError(400, "'removeBase64Images'는 boolean이어야 합니다.", code="BAD_REQUEST")
@@ -2402,106 +2385,83 @@ def build_v2_router(
             if not _is_int(raw_timeout) or not MIN_TIMEOUT_MS <= raw_timeout <= MAX_TIMEOUT_MS:
                 raise _V2APIError(400, f"'timeout'은 {MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}ms 정수여야 합니다.",
                                   code="BAD_REQUEST")
-            timeout_seconds = raw_timeout / 1000.0
-
-            content = temp_file.read(file_limit + 1)
-            if len(content) > file_limit:
-                raise _V2APIError(413, "업로드 파일이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
-
-            detected = document_suffix(filename, content_type, content)
-            if detected is None and (PurePosixPath(filename).suffix.lower() in _HTML_UPLOAD_EXTENSIONS
-                                     or content_type.split(";", 1)[0].strip().lower() in _HTML_UPLOAD_TYPES):
-                detected = ".html"
-            if detected is None:
-                ext = PurePosixPath(filename).suffix.lower() or "(없음)"
-                raise _V2APIError(
-                    400,
-                    f"지원하지 않는 파일 형식입니다 ({ext}). {_PARSE_FORMATS_NOTE}",
-                    code="UNSUPPORTED_FILE_TYPE",
-                )
-            if detected not in _SUPPORTED_PARSE_EXTENSIONS:
-                raise _V2APIError(
-                    400,
-                    f"지원하지 않는 파일 형식입니다 ({detected}). {_PARSE_FORMATS_NOTE}",
-                    code="UNSUPPORTED_FILE_TYPE",
-                )
-
-            if detected == ".pdf" and parsers.pdf_max_pages is not None and parsers.pdf_max_pages > MAX_PDF_PAGES:
-                raise _V2APIError(
-                    400,
-                    f"'parsers.pdf.maxPages'는 로컬에서 최대 {MAX_PDF_PAGES}쪽까지 지원합니다.",
-                    code="BAD_REQUEST",
-                )
-            pages_arg = f"1-{parsers.pdf_max_pages}" if (detected == ".pdf" and parsers.pdf_max_pages) else None
+            deadline = time.monotonic() + raw_timeout / 1000.0
+            async with asyncio.timeout(raw_timeout / 1000.0):
+                await large_slot.acquire()          # until then the upload waits on the disk, not in memory
             try:
-                async with asyncio.timeout(timeout_seconds):
-                    parsed = await (asyncio.to_thread(_parse_html_upload, content, filename) if detected == ".html"
-                                    else asyncio.to_thread(parse_document_bytes, content, detected,
-                                                           max_input_bytes=file_limit, pages=pages_arg))
-            except EmptyPDFTextError:
-                raise _V2APIError(
-                    400,
-                    "PDF에서 추출할 텍스트가 없습니다. 스캔본에는 OCR이 필요하며 로컬에서는 지원하지 않습니다.",
-                    code="EMPTY_DOCUMENT",
-                ) from None
-            except ValueError as exc:       # unreadable document or page; the messages name formats, never content
-                raise _V2APIError(400, str(exc), code="PARSE_ERROR") from None
-
-            raw_markdown = str(parsed.get("markdown", ""))
-            markdown = raw_markdown
-            warnings = list(parsed.get("warnings") or ())
-            if detected == ".pdf":
-                warnings.append("PDF 텍스트는 시각적 원문 대조 전 추출본입니다.")
-            if parsers.default_image_ocr_warning:
-                warnings.append("이미지 OCR은 로컬에서 지원되지 않습니다.")
-
-            pdf_pages_list: list[dict[str, Any]] = []
-            if detected == ".pdf" and (parsers.pdf_page_markers or parsers.pdf_pages):
-                page_index = document_index(parsed)
-                if page_index:
-                    ordered = sorted(
-                        ((int(k), span) for k, span in page_index.items()
-                         if str(k).isdigit() and isinstance(span, (list, tuple)) and len(span) == 2),
-                        key=lambda pair: pair[0],
-                    )
-                    for page_num, (start, end) in ordered:
-                        if 0 <= start <= end <= len(raw_markdown):
-                            pdf_pages_list.append({"pageNumber": page_num, "markdown": raw_markdown[start:end]})
-                if parsers.pdf_page_markers and pdf_pages_list:
-                    parts = [pdf_pages_list[0]["markdown"]]
-                    for entry in pdf_pages_list[1:]:
-                        parts.append(f"\n\n---\n\n<!-- page {entry['pageNumber']} -->\n\n{entry['markdown']}")
-                    markdown = "".join(parts)
-
-            if remove_b64:
-                markdown = _postprocess_markdown(
-                    markdown,
-                    remove_base64_images=True,
-                    include_links=True,
-                    include_images=True,
-                )
-
-            meta: dict[str, Any] = {
-                "title": str(parsed.get("title") or filename),
-                "sourceFile": filename,
-                "contentType": content_type,
-            }
-            coverage = parsed.get("coverage")
-            if isinstance(coverage, Mapping) and isinstance(coverage.get("extracted"), int):
-                meta["numPages"] = coverage["extracted"]
-            elif isinstance(parsed.get("page_count"), int):
-                meta["numPages"] = parsed["page_count"]
-            if isinstance(parsed.get("page_count"), int):
-                meta["totalPages"] = parsed["page_count"]
-
-            data: dict[str, Any] = {"markdown": markdown, "metadata": meta}
-            if detected == ".pdf" and parsers.pdf_pages:
-                data["pages"] = pdf_pages_list
-            if warnings:
-                data["warning"] = "; ".join(dict.fromkeys(str(w) for w in warnings if w))
-            return JSONResponse({"success": True, "data": data})
+                parsed, suffix = await read_upload(temp_file.read(), filename, content_type, parsers, deadline)
+            finally:
+                large_slot.release()
         finally:
             temp_file.close()
+
+        def clean(text: str) -> str:
+            return _postprocess_markdown(text, remove_base64_images=remove_b64, include_links=True, include_images=True)
+
+        meta: dict[str, Any] = {"title": str(parsed.get("title") or filename), "sourceFile": filename,
+                                "contentType": content_type}
+        warnings, texts = list(parsed.get("warnings") or ()), None
+        if suffix == ".pdf":
+            meta |= pdf_facts(parsed, spans=True)
+            meta["pdfBlocks"] = {"items": parsed.get("blocks") or [], "sizes": {
+                str(number): size for number, size in parsed.get("page_sizes", {}).items()}}
+            warnings += ["PDF 텍스트는 시각적 원문 대조 전 추출본입니다.", ocr_notice(parsed)]
+            texts = page_texts(parsed["markdown"], meta)
+        elif isinstance(parsed.get("page_count"), int):
+            meta["numPages"] = meta["totalPages"] = parsed["page_count"]
+        text = parsed["markdown"] if texts is None else join_pages(texts, markers=parsers.page_markers)
+        data: dict[str, Any] = {"markdown": clean(text), "metadata": meta}
+        if texts is not None:
+            _add_pdf_parts(data, meta, texts, parsers, clean, warnings)
+        if any(warnings):
+            data["warning"] = "; ".join(dict.fromkeys(str(w) for w in warnings if w))
+        return JSONResponse({"success": True, "data": data})
+
+    async def read_upload(content: bytes, filename: str, content_type: str, parsers: _ParserSpec,
+                          deadline: float) -> tuple[dict[str, Any], str]:
+        """The page record of an uploaded file and the suffix of what it is."""
+        # Windows calls every CSV file an Excel file: where the bytes do not tell, the name is worth more than the type.
+        suffix = document_suffix(filename, "", content) or document_suffix(filename, content_type, content)
+        extension = PurePosixPath(filename).suffix.lower()
+        try:
+            if suffix is None and (extension in _HTML_UPLOAD_EXTENSIONS or content_type in _HTML_UPLOAD_TYPES):
+                if len(content) > settings.max_download_bytes:
+                    raise _V2APIError(413, "업로드한 HTML이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    return await asyncio.to_thread(_parse_html_upload, content, filename), ".html"
+            if suffix is None:
+                try:
+                    reject_unsupported_binary(content, content_type, filename)
+                    reason = f"{extension or '(확장자 없음)'}. 지원 형식: {FORMAT_TEXT}, HTML"
+                except CrawlerError as exc:
+                    reason = str(exc)
+                raise _V2APIError(400, f"지원하지 않는 파일 형식입니다: {reason}", code="UNSUPPORTED_FILE_TYPE")
+            name = KNOWN[suffix[1:]].name
+            if name == "pdf" and not parsers.read_pdf or name == "image" and not parsers.read_images:
+                raise _V2APIError(400, f"'parsers'에 '{name}'가 없어 이 파일을 읽지 않았습니다.", code="UNSUPPORTED_FILE_TYPE")
+            pages = f"1-{parsers.max_pages}" if suffix == ".pdf" and parsers.max_pages else None
+            return await read_document(
+                document_slot, content, suffix, pdf=PdfOptions(parsers.mode, parsers.blocks, MAX_TIMEOUT_MS / 1000),
+                deadline=deadline, max_input_bytes=settings.max_document_bytes, pages=pages), suffix
+        except EmptyPDFTextError:
+            raise _V2APIError(400, await asyncio.to_thread(empty_pdf_message, parsers.mode),
+                              code="EMPTY_DOCUMENT") from None
+        except ValueError as exc:       # unreadable document or page; the messages name formats, never content
+            if isinstance(exc, CrawlerError) and exc.code == "timeout":
+                raise TimeoutError from None
+            raise _V2APIError(400, str(exc), code="PARSE_ERROR") from None
+
+    @router.get("/parse/formats")
+    async def parse_formats() -> JSONResponse:
+        ocr = (await asyncio.to_thread(ocr_state))["ready"]
+        rows = [{"format": item.name, "kind": "image" if item.name == "image" else "document",
+                 "extensions": ["." + suffix for suffix in item.suffixes], "mimeTypes": list(item.mimes),
+                 "available": item.available() and (item.name != "image" or ocr)}
+                for item in dict.fromkeys(KNOWN.values())]
+        rows.append({"format": "html", "kind": "document", "extensions": sorted(_HTML_UPLOAD_EXTENSIONS),
+                     "mimeTypes": sorted(_HTML_UPLOAD_TYPES), "available": True})
+        return JSONResponse({"success": True, "data": {"formats": rows}},
+                            headers={"Cache-Control": "private, max-age=3600"})
 
     # ------------------------------------------------------------------
     # Team status routes (honest local values)

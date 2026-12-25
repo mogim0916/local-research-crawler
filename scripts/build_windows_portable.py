@@ -79,8 +79,8 @@ def main():
         "--distpath", str(output / "dist"), "--workpath", str(output / "build"),
         str(source / "packaging/windows/LocalResearchCrawler.spec")])
     bundle = output / "dist/LocalResearchCrawler"
+    sys.path.insert(0, str(source / "src"))
     if args.tunnel_release:
-        sys.path.insert(0, str(source / "src"))
         from local_crawler.desktop.tunnel import runtime_manifest, verify_runtime
         release = args.tunnel_release.resolve(strict=True)
         verify_runtime(release)

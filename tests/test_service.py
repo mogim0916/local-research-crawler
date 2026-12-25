@@ -9,7 +9,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from test_documents import make_pdf
 
-from local_crawler import acquire
+from local_crawler import pdf_reading
 from local_crawler.config import MIB, Settings
 from local_crawler.network import CrawlerNetworkError, FetchResult, normalize_url, url_in_scope
 from local_crawler.service import CrawlerService
@@ -354,7 +354,8 @@ async def test_configured_limit_reaches_url_parsing_and_message(tmp_path):
     fetcher = FakeFetcher()
     url = "https://example.com/big.pdf"
     fetcher.add(url, padded_pdf(MIB + 1), "application/pdf")
-    small = CrawlerService(Settings(db_path=tmp_path / "small.db", max_download_bytes=MIB), fetcher=fetcher)
+    small = CrawlerService(Settings(db_path=tmp_path / "small.db", max_download_bytes=MIB,
+                                    max_document_bytes=MIB), fetcher=fetcher)
     with pytest.raises(ValueError, match=r"Document exceeds the 1 MiB input limit\."):
         await small._scrape(url, "static", 24)
     # The default 10 MiB would have accepted the same bytes, so the setting is what gates this read.
@@ -374,7 +375,8 @@ async def test_inbox_uses_configured_limit_in_message_and_parser(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir()
     (inbox / "big.pdf").write_bytes(padded_pdf(MIB + 1))
-    small = CrawlerService(Settings(db_path=tmp_path / "s.db", document_root=inbox, max_download_bytes=MIB),
+    small = CrawlerService(Settings(db_path=tmp_path / "s.db", document_root=inbox, max_download_bytes=MIB,
+                                    max_document_bytes=MIB),
                            fetcher=FakeFetcher())
     with pytest.raises(ValueError, match=r"exceeds the 1 MiB input limit"):
         await small.parse_document("big.pdf")
@@ -421,14 +423,14 @@ async def test_slow_pdf_parse_does_not_block_html_extraction(service, monkeypatc
     fetcher.add(pdf_url, make_pdf("Slow document text"), "application/pdf")
     fetcher.add(html_url, article_html())
     started, release = threading.Event(), threading.Event()
-    real_parse = acquire.parse_document_bytes
+    real_parse = pdf_reading.parse_document_bytes
 
     def slow_parse(*args, **kwargs):
         started.set()
         assert release.wait(10)
         return real_parse(*args, **kwargs)
 
-    monkeypatch.setattr(acquire, "parse_document_bytes", slow_parse)
+    monkeypatch.setattr(pdf_reading, "parse_document_bytes", slow_parse)
     slow = asyncio.create_task(crawler._scrape(pdf_url, "static", 24))
     try:
         while not started.is_set():

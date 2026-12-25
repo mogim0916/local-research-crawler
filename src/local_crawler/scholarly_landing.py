@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+from .document_formats import is_pdf_extraction
 from .network import normalize_url
 
 
@@ -638,7 +639,7 @@ def assess_fulltext_body(page: dict) -> dict:
     sections = section_headings(markdown)
     base["sections"] = sections
     reviewable = chars >= FULLTEXT_REVIEWABLE_MIN_CHARS
-    if page.get("engine") == "pypdf":
+    if is_pdf_extraction(page):
         pages = page.get("page_count") if isinstance(page.get("page_count"), int) else 1
         if pages >= FULLTEXT_PDF_MIN_PAGES and chars >= FULLTEXT_PDF_MIN_CHARS:
             return {**base, "accepted": True, "kind": "pdf", "evidence": "pdf_pages_and_text",
