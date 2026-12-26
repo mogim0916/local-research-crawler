@@ -6,6 +6,7 @@ import ast
 import asyncio
 import contextvars
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -67,10 +68,31 @@ async def all_of(fetcher, addresses, **values):
     return await asyncio.gather(*(fetcher.fetch(url, **values) for url in addresses))
 
 
+@asynccontextmanager
+async def longest_stall():
+    """How long the event loop stood still at worst. That delays a request that has already been given its start."""
+    worst = [0.0]
+
+    async def watch():
+        while True:
+            before = time.monotonic()
+            await asyncio.sleep(0.001)
+            worst[0] = max(worst[0], time.monotonic() - before)
+
+    task = asyncio.create_task(watch())
+    try:
+        yield worst
+    finally:
+        task.cancel()
+
+
 async def test_starts_keep_their_interval_under_load_and_two_are_in_flight_in_order():
-    site = Site(seconds=0.2)
-    async with site.fetcher(interval=0.05, concurrency=6) as fetcher:
-        await all_of(fetcher, urls(8))
+    for _ in range(6):
+        site = Site(seconds=0.2)
+        async with site.fetcher(interval=0.05, concurrency=6) as fetcher, longest_stall() as stall:
+            await all_of(fetcher, urls(8))
+        if min(site.gaps()) >= 0.05 - SLACK or stall[0] < SLACK:
+            break       # otherwise the computer stood still: measure again
     assert min(site.gaps()) >= 0.05 - SLACK
     assert site.peak == 2
     assert [path for _, path, _ in site.starts] == [f"/{index}" for index in range(8)]   # first come, first served
