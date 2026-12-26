@@ -212,6 +212,7 @@ def test_a_second_process_shares_the_file_and_its_hard_end_loses_nothing(tmp_pat
                                  fetched_at=time.time())
             archive.save_capture(page | {"url": "https://example.org/a", "markdown": f"both {n}"},
                                  fetched_at=time.time())
+        sys.stdin.readline()        # the other process has saved everything: only now keep the file locked
         connection = archive._write()
         connection.__enter__().execute("DELETE FROM archive_pages")
         print("ready", flush=True)
@@ -221,6 +222,8 @@ def test_a_second_process_shares_the_file_and_its_hard_end_loses_nothing(tmp_pat
     try:
         for n in range(40):
             archive.save_capture(page(f"parent{n}", f"parent {n}"), fetched_at=time.time())
+        child.stdin.write("\n")
+        child.stdin.flush()
         assert child.stdout.readline().strip() == "ready"
         child.communicate("x", timeout=20)
     finally:
