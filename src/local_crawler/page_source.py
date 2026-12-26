@@ -12,7 +12,7 @@ from lxml import html
 from .document_types import document_suffix, reject_unsupported_binary
 from .html_encoding import decode_html
 from .html_state import parse_page
-from .network import normalize_url
+from .urls import normalize_url
 
 
 class ParsedPage:
@@ -80,6 +80,11 @@ class ParsedPage:
             return normalize_url(urljoin(self.url, href))
         except ValueError:
             return self.url
+
+
+def parse_html_tree(raw: bytes, url: str, *, content_type: str = "") -> html.HtmlElement | None:
+    """Decode HTML consistently with extraction; never decompress binary input."""
+    return ParsedPage(raw, url, content_type).root
 
 
 def own_tree(page: ParsedPage | None, raw: bytes, url: str, content_type: str = "") -> html.HtmlElement | None:

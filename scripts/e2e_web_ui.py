@@ -18,7 +18,8 @@ import secrets
 from local_crawler.archive import Archive
 from local_crawler.config import Settings
 from local_crawler.desktop.host import DesktopHost
-from local_crawler.desktop.instance import InstanceLock, write_control_key
+from local_crawler.desktop.instance import write_control_key
+from local_crawler.desktop.instance_lock import InstanceLock
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService

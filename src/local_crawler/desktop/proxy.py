@@ -8,16 +8,7 @@ import httpx
 from pydantic import ValidationError
 
 from .logs import Redactor
-
-_SERVER = None
-
-
-def _server_module():
-    global _SERVER
-    if _SERVER is None:
-        from .. import server
-        _SERVER = server
-    return _SERVER
+from .verified_transport import ProxyError, VerifiedBackendTransport
 
 
 def _contains_secret_in_value(value: object, redactor: Redactor) -> bool:
@@ -66,6 +57,7 @@ _OPERATIONS = {
     "query_docs": ("/api/docs/query", "DocsQueryInput", 120),
     "export_citations": ("/api/citations/export", "CitationExportInput", 120),
     "explore_citations": ("/api/citations/explore", "CitationExploreInput", 120),
+    "extract_data": ("/api/extract-data", "ExtractDataInput", 320),
     "start_crawl": ("/api/crawl-jobs/start", "StartCrawlInput", 60),
     "crawl_status": ("/api/crawl-jobs/status", "CrawlStatusInput", 30),
     "cancel_crawl": ("/api/crawl-jobs/cancel", "CancelCrawlInput", 30),
@@ -73,12 +65,6 @@ _OPERATIONS = {
     "crawl_documents": ("/api/crawl-jobs/documents", "CrawlDocumentsInput", 60),
     "crawl_page": ("/api/crawl-jobs/page", "CrawlPageInput", 30),
 }
-
-
-class ProxyError(ValueError):
-    def __init__(self, message: str, status: int = 502):
-        super().__init__(message)
-        self.status = status
 
 
 class OperationProxy:
@@ -91,7 +77,6 @@ class OperationProxy:
         if identity is not None:
             if transport is not None:
                 raise ValueError("Verified backend transport cannot be replaced")
-            from .verified_transport import VerifiedBackendTransport
             transport = VerifiedBackendTransport(port, identity, connection_state)
         self.client = httpx.AsyncClient(
             base_url=self.base, trust_env=False, follow_redirects=False, transport=transport,
@@ -100,7 +85,9 @@ class OperationProxy:
                      "Accept": "application/json"})
 
     async def call(self, operation: str, params: dict) -> tuple[object, int]:
-        server = _server_module()
+        # Defer loading server models until the first operation.
+        from .. import server
+
         spec = _OPERATIONS.get(operation)
         if spec is None or operation not in (*server.TOOL_NAMES, *server.APP_OPERATIONS):
             raise ProxyError("지원하지 않는 작업입니다.", 404)

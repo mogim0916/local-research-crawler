@@ -17,9 +17,10 @@ from .document_base import DocumentParseError
 from .document_formats import is_pdf_extraction
 from .documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, MAX_PDF_PAGES, PDF_QUOTE_HOLD, parse_range
 from .document_types import _PDF_HEADER
+from .errors import VisualUnavailable
 from .native_process import KEPT_ENVIRONMENT, command
 from .visual_source import (
-    SHA256_PATTERN, SourceImage, VisualUnavailable, _png_dimensions, _read_regular,
+    SHA256_PATTERN, SourceImage, _png_dimensions, _read_regular,
     checked_image, public_archive_url, unavailable, verified_acquisition,
 )
 

@@ -16,7 +16,7 @@ from local_crawler.crawl_contract import ACTIVE, CrawlRequest, ReadOptions, Read
 from local_crawler.crawl_dedupe import PageUrlPolicy
 from local_crawler.crawl_engine import CrawlEngine
 from local_crawler.crawl_manager import JobLocks, SavedCopies, SiteMaps, create_manager
-from local_crawler.job_store import SQLiteJobStore
+from local_crawler.job_store import JobStoreClosedError, SQLiteJobStore
 from local_crawler.network import SafeFetcher
 from local_crawler.page_reader import ServicePageReader
 from local_crawler.request_policy import CRAWL_PARALLEL, RequestPolicy
@@ -93,6 +93,63 @@ def test_resume_frees_the_leases_of_a_dead_process(tmp_path):
     assert store.finish(job.id, "completed")
     assert not store.resume(job.id) and not store.pause(job.id)
     assert store.get(job.id).expires_at >= clock[0] + 100     # results stay a full TTL after the end
+
+
+async def test_resume_releases_lock_if_job_expires_between_list_and_lock(tmp_path, monkeypatch):
+    clock = SimClock()
+    store = FakeJobStore(clock)
+    job = store.create("crawl", {}, ttl_seconds=60, max_pages=10)
+    locks = JobLocks(tmp_path)
+    engine = CrawlEngine(store, FakeReader(clock, None), locks=locks)
+    monkeypatch.setattr(store, "get", lambda job_id: None)
+    try:
+        assert await engine.resume_interrupted() == 0
+        other = JobLocks(tmp_path)
+        try:
+            assert other.acquire(job.id)
+        finally:
+            other.release(job.id)
+    finally:
+        await engine.aclose()
+        locks.release(job.id)
+
+
+async def test_bad_extraction_options_do_not_leave_an_active_job():
+    clock = SimClock()
+    store = FakeJobStore(clock)
+    engine = CrawlEngine(store, FakeReader(clock, None), policy_factory=FakePolicy)
+    try:
+        with pytest.raises(ValueError):
+            await engine.start(CrawlRequest("batch", ("https://example.com/",), read=ReadOptions(keep_tree=True)))
+        assert await engine.active() == []
+        from local_crawler.api_v2 import _V2APIError
+
+        with pytest.raises(_V2APIError):
+            await engine.start(CrawlRequest(
+                "batch", ("https://example.com/",), read=ReadOptions(keep_tree=True),
+                extra={"scrapeOptions": {"formats": [{"type": "no_such_format"}]}},
+            ))
+        assert await engine.active() == []
+    finally:
+        await engine.aclose()
+
+
+async def test_factory_manager_releases_only_its_own_store_on_shutdown(tmp_path):
+    service = CrawlerService(settings_for(tmp_path), allow_local_files=False)
+    try:
+        manager = create_manager(service.settings, service)
+        assert await manager.recent(1) == []
+        await manager.aclose()
+        await manager.aclose()
+        with pytest.raises(JobStoreClosedError):
+            manager._store.list()
+        # A caller-supplied store may be shared by another manager or handed on after shutdown.
+        with SQLiteJobStore(service.settings.crawl_jobs_path) as borrowed:
+            engine = CrawlEngine(borrowed, ServicePageReader(service))
+            await engine.aclose()
+            assert borrowed.list() == []
+    finally:
+        await service.aclose()
 
 
 async def test_two_servers_share_jobs_and_the_second_takes_over(site, tmp_path):

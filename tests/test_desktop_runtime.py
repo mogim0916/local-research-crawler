@@ -7,7 +7,8 @@ import pytest
 
 from local_crawler.config import Settings
 from local_crawler.desktop.identity import project_fingerprint
-from local_crawler.desktop.instance import (InstanceLock, atomic_json, process_created,
+from local_crawler.desktop.instance_lock import InstanceLock
+from local_crawler.desktop.instance import (atomic_json, process_created,
                                             read_state, write_control_key)
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.session import ControlRequests

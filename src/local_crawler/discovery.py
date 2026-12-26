@@ -31,10 +31,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from ._korean_institution import named_source_index
-from .network import USER_AGENT, _is_public, normalize_url
+from .network import USER_AGENT
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 from .query_formulation import _QUOTES
-from .urls import host_matches, retry_after_seconds
+from .urls import _is_public, host_matches, normalize_url, retry_after_seconds
 
 KNOWN_SOURCE_ACTION = (
     "With an independently known public source in scope, call research_web once with the same "

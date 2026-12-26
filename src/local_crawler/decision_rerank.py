@@ -21,6 +21,7 @@ import httpx
 from ._parser_workers import ParserSlot, run_parser
 from ._section_notes import _DIVIDER, pipe_caption, table_unit_span
 from .config import Settings
+from .model_provider import InvalidBody, read_json_object
 from .query_intent import (
     QUOTATION_CONFLICTS,
     _marked_title_quote_terms,
@@ -267,32 +268,6 @@ def _estimate_cost_usd(input_tokens: int, cached_tokens: int) -> float:
 def _usage_tokens(value: Any) -> int:
     # Token telemetry is an integer count, bounded well beyond model input limits.
     return value if type(value) is int and 0 <= value <= 1_000_000_000 else 0
-
-
-class _InvalidResponse(ValueError):
-    pass
-
-
-async def _read_decision_body(response: httpx.Response) -> dict[str, Any]:
-    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
-        raise _InvalidResponse("unexpected_encoding")
-    size = response.headers.get("content-length", "").strip()
-    if size.isascii() and size.isdecimal():
-        digits = size.lstrip("0")
-        if digits and (len(digits) > len(str(MAX_RESPONSE_JSON_BYTES)) or int(digits) > MAX_RESPONSE_JSON_BYTES):
-            raise _InvalidResponse("response_too_large")
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        if len(body) + len(chunk) > MAX_RESPONSE_JSON_BYTES:
-            raise _InvalidResponse("response_too_large")
-        body.extend(chunk)
-    try:
-        parsed = json.loads(body)
-    except (ValueError, RecursionError):
-        raise _InvalidResponse("invalid_response") from None
-    if not isinstance(parsed, dict):
-        raise _InvalidResponse("invalid_response")
-    return parsed
 
 
 def _query_intent_payload(plan: Any) -> dict[str, Any]:
@@ -1086,7 +1061,7 @@ class DecisionReranker:
                             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
                         trace.fallback_reasons.append(f"http_{status}")
                         return None
-                    body = await _read_decision_body(response)
+                    body = await read_json_object(response, MAX_RESPONSE_JSON_BYTES)
                     trace.record_usage(body.get("usage"), stage=stage)
                     awaiting_usage = False
             if self._closed:
@@ -1097,8 +1072,9 @@ class DecisionReranker:
         except (TimeoutError, httpx.TimeoutException):
             trace.fallback_reasons.append("deadline_exceeded" if client is None else "timeout")
             return None
-        except _InvalidResponse as error:
-            trace.fallback_reasons.append(str(error))
+        except InvalidBody as error:
+            reason = str(error)
+            trace.fallback_reasons.append("invalid_response" if reason.startswith("invalid_json") else reason)
             return None
         except (httpx.HTTPError, OSError):
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS

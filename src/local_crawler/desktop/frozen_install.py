@@ -18,7 +18,7 @@ from .installation import (
     EXECUTABLE, MANIFEST, MAX_BYTES, _files, _manifest_id, _relative,
     default_install_root, install_bundle, verify_bundle,
 )
-from .instance import InstanceLock
+from .instance_lock import InstanceLock
 from .shortcuts import _matches
 
 _MARKER = "Local Research Crawler Frozen v1 "

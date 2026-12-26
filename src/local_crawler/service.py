@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import nullcontext, suppress
+from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import replace
 from functools import partial
 from itertools import zip_longest
@@ -26,7 +26,7 @@ from .scrape_fields import ScrapeField, select_fields, validate_fields
 from ._capture_io import Acquisition, capture_publication, run_write
 from ._parser_workers import ParserSlot, default_permits, run_parser
 from .archive import Archive
-from .errors import PROVIDER_ERROR_CODES, CrawlerError, error_code
+from .errors import PROVIDER_ERROR_CODES, CrawlerError, VisualUnavailable, error_code
 from .bibliography import CitationRegistry, bibliographic_snapshot
 from .browser import (BrowserRenderer, BrowserUnavailable, DISABLED_MESSAGE,
                       INSTALL_HINT, browser_status)
@@ -504,7 +504,7 @@ def _capture_png_dimensions(data: bytes) -> tuple[int, int]:
     """Lightweight PNG validation for bounded CLI file output larger than the MCP wire cap."""
     import struct
     import zlib
-    from .visual_source import PNG_SIGNATURE, VisualUnavailable
+    from .visual_source import PNG_SIGNATURE
 
     if len(data) < 33 or not data.startswith(PNG_SIGNATURE):
         raise VisualUnavailable("invalid_png")
@@ -866,6 +866,11 @@ class CrawlerService:
     def __init__(self, settings: Settings, *, allow_local_files: bool = True, fetcher=None,
                  browser_driver_factory=None, browser_egress=None, decision_transport=None, web_search_transport=None):
         self.settings = settings
+        self.extraction_model = None
+        if settings.llm == "on":
+            from .extraction_formats import ExtractionModel
+
+            self.extraction_model = ExtractionModel(settings)
         self.allow_local_files = allow_local_files
         self.originals = OriginalStore(settings.db_path, enabled=settings.keep_originals == "documents")
         self.archive = _SourceArchive(settings.db_path, self.originals, settings.max_document_bytes)
@@ -964,30 +969,27 @@ class CrawlerService:
             return save(page, fetched_at=fetched_at, require_current=True, earlier_on_tie=earlier)
 
     async def aclose(self):
-        try:
-            await self.scholarly.aclose()
-        finally:
-            try:
-                await self.browser.aclose()
-            finally:
-                try:
-                    if self._browser_egress is not None:
-                        with suppress(Exception):
-                            await self._browser_egress.aclose()
-                finally:
-                    try:
-                        await self.decision_reranker.aclose()
-                    finally:
-                        try:
-                            # Search adapters may replace self.discovery without owning the provider.
-                            await self._owned_discovery.aclose()
-                        finally:
-                            try:
-                                await self.fetcher.aclose()
-                            finally:
-                                await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(),
-                                                     self.devdocs._section_slot.drain())
-                                self.archive.close()
+        async def drain_parsers():
+            await asyncio.gather(self._document_sem.drain(), self._text_sem.drain(), self.devdocs._section_slot.drain())
+
+        async def close_egress():
+            if self._browser_egress is not None:
+                with suppress(Exception):
+                    await self._browser_egress.aclose()
+
+        # Registration is in reverse close order. Each client gets its turn even when a close raises.
+        async with AsyncExitStack() as stack:
+            stack.callback(self.archive.close)
+            stack.push_async_callback(drain_parsers)
+            stack.push_async_callback(self.fetcher.aclose)
+            # Search adapters may replace self.discovery without owning the provider.
+            stack.push_async_callback(self._owned_discovery.aclose)
+            stack.push_async_callback(self.decision_reranker.aclose)
+            stack.push_async_callback(close_egress)
+            stack.push_async_callback(self.browser.aclose)
+            stack.push_async_callback(self.scholarly.aclose)
+            if self.extraction_model is not None:
+                stack.push_async_callback(self.extraction_model.aclose)
 
     def _browser_available_for_mode(self) -> tuple[bool, str | None]:
         if self.settings.browser_mode == "off" or not self.browser.enabled:
@@ -1121,7 +1123,7 @@ class CrawlerService:
                            pixels: bool = False, max_png_bytes: int | None = None):
         """Capture one public web page as a PNG screenshot for visual review (not archived)."""
         from .visual_source import (
-            MAX_IMAGE_BYTES, SourceImage, VisualUnavailable, _png_dimensions,
+            MAX_IMAGE_BYTES, SourceImage, _png_dimensions,
             checked_image, public_archive_url, unavailable,
         )
 
@@ -2260,7 +2262,7 @@ class CrawlerService:
 
     async def read_source_image(self, url: str, capture_sha256: str, asset_id: str, *, pixels: bool = False):
         """Read one bounded original PNG from the current authenticated public-web archive."""
-        from .visual_source import VisualUnavailable, public_archive_url, read_source_image, unavailable
+        from .visual_source import public_archive_url, read_source_image, unavailable
 
         try:
             key = public_archive_url(url)

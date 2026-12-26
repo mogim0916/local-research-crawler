@@ -11,6 +11,7 @@ import importlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections import Counter
 from functools import wraps
@@ -45,6 +46,7 @@ _ERROR_KO = {
 }
 # Reason keys belong to the engine; unknown ones are shown as they are rather than guessed.
 _NOTE_KO = {
+    "model_budget": "오늘 모델 사용 한도에 도달해 이후 페이지는 모델 없이 읽음",
     "duplicate": "같은 내용의 페이지", "duplicate_url": "같은 주소", "duplicate_content": "같은 내용의 페이지",
     "out_of_scope": "수집 범위 밖", "excluded": "제외 조건", "exclude_paths": "제외 조건",
     "not_included": "포함 조건에 없음", "include_paths": "포함 조건에 없음", "robots_denied": "robots.txt 제한",
@@ -219,6 +221,30 @@ class CrawlTools:
         return job
 
     @_guarded
+    async def extract_data(self, *, urls: list[str], schema: dict | None = None, prompt: str = "",
+                           system_prompt: str = "", max_seconds: float = 45) -> dict:
+        """공개 주소 1~10개(경로 아래는 /*)에서 값을 찾아 근거와 함께 돌려주며, null은 원문에서 확인하지 못한 값입니다.
+        missing에 필드별 이유가 나오고, 기다리는 시간이 지나면 job_id로 crawl_status에서 결과를 확인할 수 있습니다.
+        """
+        from .extraction_job import extract_request
+
+        if not isinstance(urls, list) or not 1 <= len(urls) <= 10:
+            raise _Problem("invalid_request", "urls에 추출할 주소를 1~10개 넣어 주세요.")
+        if type(max_seconds) not in (int, float) or not 0 <= max_seconds <= 300:
+            raise _Problem("invalid_request", "max_seconds는 0~300초여야 합니다.")
+        deadline = time.monotonic() + max_seconds
+        try:
+            request = extract_request(
+                [_url(url, f"urls[{i}]") for i, url in enumerate(urls)], schema=schema, prompt=prompt,
+                system_prompt=system_prompt, partial=True, ttl_seconds=self.ttl_seconds)
+            job = await self.manager.start(request)
+        except ValueError as exc:
+            raise _Problem("invalid_request", str(exc)) from None
+        if max_seconds and job.status in ACTIVE:
+            await self.manager.wait(job.id, max(0, deadline - time.monotonic()))
+        return await self.crawl_status(job_id=job.id, limit=0)
+
+    @_guarded
     async def start_crawl(
         self, *, url: str | None = None, urls: list[str] | None = None,
         include_paths: list[str] | None = None, exclude_paths: list[str] | None = None,
@@ -298,7 +324,15 @@ class CrawlTools:
             answer["job_error"] = _clean(job.error, 500)
         if job.counts.failed or job.status == "failed":
             answer["failures"] = await self._failures(job_id)
-        if limit:
+        if job.kind == "extract":
+            if job.status == "completed":
+                answer.update(job.extraction["answer"])
+                if _size(answer) > MAX_ANSWER_BYTES:
+                    answer.update(evidence=[], missing=[], truncated=True,
+                                  warnings=["표시 한도를 넘어 근거와 누락 내역을 생략했습니다. 필드를 나눠 요청하세요."])
+                if _size(answer) > MAX_ANSWER_BYTES:
+                    answer.update(data=None, warnings=["표시 한도를 넘었습니다. 주소나 필드를 나눠 요청하세요."])
+        elif limit:
             rows, next_after = await self._rows(answer, job_id, after, limit)
             answer.update(results=rows, after=after, next_after=next_after)
         self._fit(answer)

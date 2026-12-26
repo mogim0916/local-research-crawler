@@ -11,7 +11,8 @@ import pytest
 from local_crawler.config import Settings
 from local_crawler.desktop import __main__ as launcher, connection, managed, tunnel
 from local_crawler.desktop.identity import project_fingerprint
-from local_crawler.desktop.instance import InstanceLock, native_request
+from local_crawler.desktop.instance import native_request
+from local_crawler.desktop.instance_lock import InstanceLock
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.ownership import SharedOwnership
 from local_crawler.desktop.profile import ConnectionSettings, PrivateProfileStore, export_activation

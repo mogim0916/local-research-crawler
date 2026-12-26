@@ -2286,10 +2286,17 @@ async def test_request_and_engine_validation_bounds() -> None:
 
 
 @pytest.mark.asyncio
-async def test_corrupt_stored_job_request_does_not_block_healthy_resume() -> None:
+@pytest.mark.parametrize("bad_request", [
+    {"kind": "crawl", "urls": ["http://127.0.0.1/"]},
+    CrawlRequest("crawl", ("https://bad.example/",), read=ReadOptions(keep_tree=True)).to_json(),
+    CrawlRequest("extract", ("https://bad.example/",), limit=1, extra={"roots": []}).to_json(),
+    CrawlRequest("batch", ("https://bad.example/",), read=ReadOptions(keep_tree=True),
+                 extra={"scrapeOptions": {"formats": [{"type": "no_such_format"}]}}).to_json(),
+])
+async def test_corrupt_stored_job_request_does_not_block_healthy_resume(bad_request) -> None:
     clock = SimClock()
     store = FakeJobStore(clock)
-    bad = store.create("crawl", {"kind": "crawl", "urls": ["http://127.0.0.1/"]}, ttl_seconds=60, max_pages=10)
+    bad = store.create(bad_request["kind"], bad_request, ttl_seconds=60, max_pages=10)
     good_req = CrawlRequest(kind="batch", urls=("https://good.example/1",))
     good = store.create("batch", good_req.to_json(), ttl_seconds=60, max_pages=10)
     store.add(good.id, [("https://good.example/1", "good.example/1", 0)])

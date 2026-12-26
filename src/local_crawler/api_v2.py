@@ -78,12 +78,18 @@ from .document_types import document_suffix, reject_unsupported_binary
 from .documents import EmptyPDFTextError, MAX_PDF_PAGES
 from .errors import CrawlerError
 from .extraction import extract_html_page
+from .extraction_formats import (
+    BUDGET_NOTICE, MODEL_FORMATS, Format, JobExtraction, add_answers, add_warning, check_enabled, parse_format,
+)
+from .extraction_job import MAX_EXTRACT_PAGES, client_answer, extract_request
+from .model_provider import ModelProblem
 from .html_dom import ExtractionError
 from .network import CrawlerNetworkError, normalize_url
 from .page_formats import PageOptions, link_texts, parse_selector, read_attributes, write_page
 from .page_source import ParsedPage
 from .pdf_reading import empty_pdf_message, ocr_notice, ocr_state, pdf_facts, read_document
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
+from .source_text import parse_source_text
 from .webhooks import (
     WebhookConfig,
     WebhookDispatcher,
@@ -236,6 +242,10 @@ class _V2Route(APIRoute):
                 return _error_response(status, detail, code=code, headers=exc.headers)
             except ReadProblem as exc:
                 return _read_problem_response(exc)
+            except ModelProblem as exc:
+                code = "MODEL_TIMEOUT" if exc.code == "timeout" else exc.code.upper()
+                status = {"MODEL_OFF": 400, "MODEL_BUDGET": 429, "MODEL_TIMEOUT": 408, "MODEL_REFUSED": 422}
+                return _error_response(status.get(code, 502), str(exc), code=code)
             except (TimeoutError, asyncio.TimeoutError):
                 return _error_response(408, "요청 제한 시간을 초과했습니다.", code="SCRAPE_TIMEOUT")
             except ValueError as exc:
@@ -434,6 +444,15 @@ PARSE_OPTION_RULES: dict[str, _OptionRule] = {
     **_COMMON_HINTS,
 }
 
+EXTRACT_OPTION_RULES = {
+    **{k: _supported() for k in ("urls", "schema", "prompt", "systemPrompt", "showSources", "allowExternalLinks",
+                                   "scrapeOptions", "ignoreInvalidURLs")},
+    "enableWebSearch": _default_only(False, "추출 중 웹 검색은 지원하지 않습니다. urls에 주소를 넣어 주세요."),
+    "agent": _unsupported("agent는 지원하지 않습니다."),
+    "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
+    **_COMMON_HINTS,
+}
+
 OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
     "scrape": SCRAPE_ENDPOINT_RULES,
     "scrapeOptions": SCRAPE_OPTION_RULES,
@@ -442,18 +461,17 @@ OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
     "map": MAP_OPTION_RULES,
     "search": SEARCH_OPTION_RULES,
     "parse": PARSE_OPTION_RULES,
+    "extract": EXTRACT_OPTION_RULES,
 }
 
 # Every documented v2 (method, path) pair from the public OpenAPI spec that is
 # not yet implemented locally; registered explicitly so each responds with 501.
 DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/crawl/params-preview",
-     "자연어 prompt 기반 크롤 옵션 미리보기는 로컬 LLM 미지원으로 제공하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
+     "자연어 prompt 기반 크롤 옵션 미리보기는 지원하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
     ("GET", "/scrape/{jobId}", "NOT_SUPPORTED_YET"),
     ("POST", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
     ("DELETE", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
-    ("POST", "/extract", "NOT_SUPPORTED_YET"),
-    ("GET", "/extract/{id}", "NOT_SUPPORTED_YET"),
     ("GET", "/agent", "NOT_SUPPORTED_YET"),
     ("POST", "/agent", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
@@ -495,8 +513,8 @@ DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/team/web-bot-auth/verify", "NOT_SUPPORTED_YET"),
 )
 
-_SUPPORTED_FORMATS = frozenset({"markdown", "html", "rawHtml", "links", "images", "screenshot", "attributes"})
-_PARSE_SUPPORTED_FORMATS = frozenset({"markdown"})
+_SUPPORTED_FORMATS = MODEL_FORMATS | frozenset({"markdown", "html", "rawHtml", "links", "images", "screenshot", "attributes"})
+_PARSE_SUPPORTED_FORMATS = MODEL_FORMATS | frozenset({"markdown"})
 
 
 # ---------------------------------------------------------------------------
@@ -745,6 +763,7 @@ class _FormatSpec:
     links_with_text: bool = False
     screenshot_mode: Literal["viewport", "full"] | None = None
     attributes: tuple[tuple[str, str], ...] = ()
+    extraction: tuple[Format, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -770,6 +789,7 @@ class _ParsedScrapeOptions:
     remove_base64_images: bool
     store: bool
     read: ReadOptions
+    selection: Mapping[str, Any]
 
     def clean(self, text: str) -> str:
         return _postprocess_markdown(text, remove_base64_images=self.remove_base64_images,
@@ -796,6 +816,7 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
     links_with_text = False
     screenshot_mode: Literal["viewport", "full"] | None = None
     attributes: list[tuple[str, str]] = []
+    extraction: list[Format] = []
 
     for entry in raw:
         if isinstance(entry, str):
@@ -816,7 +837,12 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
         seen.add(fmt_type)
         names.append(fmt_type)
 
-        if fmt_type == "markdown":
+        if fmt_type in MODEL_FORMATS:
+            fmt = parse_format(fmt_type, opts)
+            if any(other.key == fmt.key for other in extraction):
+                raise ValueError("question과 query는 같은 answer 필드를 사용해 함께 요청할 수 없습니다.")
+            extraction.append(fmt)
+        elif fmt_type == "markdown":
             extra = set(opts.keys()) - {"type", "includeLinks", "includeImages", "sourcePreference"}
             if extra:
                 raise _V2APIError(400, f"'{prefix}.markdown'에 알 수 없는 필드: {', '.join(sorted(extra))}",
@@ -916,6 +942,7 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
         links_with_text=links_with_text,
         screenshot_mode=screenshot_mode,
         attributes=tuple(attributes),
+        extraction=tuple(extraction),
     )
 
 
@@ -1080,7 +1107,7 @@ def _parse_scrape_options(
         wait_ms=wait_ms,
         mobile=mobile,
         screenshot=formats.screenshot_mode,
-        raw_html="rawHtml" in formats.names or need_tree or need_pictures,
+        raw_html="rawHtml" in formats.names or (need_tree and not formats.extraction) or need_pictures,
         html="html" in formats.names or need_pictures,
         timeout_seconds=timeout_seconds,
         store=store_in_cache,
@@ -1092,6 +1119,7 @@ def _parse_scrape_options(
         pdf_blocks=parsers.blocks,
         read_pdf=parsers.read_pdf,
         read_images=parsers.read_images,
+        keep_tree=bool(formats.extraction),
     )
     return _ParsedScrapeOptions(
         formats=formats,
@@ -1104,6 +1132,7 @@ def _parse_scrape_options(
         remove_base64_images=remove_b64,
         store=store_in_cache,
         read=read,
+        selection={k: body[k] for k in ("onlyMainContent", "includeTags", "excludeTags", "includeFrames") if k in body},
     )
 
 
@@ -1154,6 +1183,8 @@ def _document_of(page: PageRead, *, shell: bool, choose: bool) -> ParsedPage | N
     that hide text: it may place pictures in a known text, but nobody may `choose` text from it."""
     if page.content_type.partition(";")[0].strip().lower() not in {"", *_HTML_UPLOAD_TYPES}:
         return None
+    if page.document is not None:
+        return page.document
     source = page.raw_html if not shell else None if choose else page.html
     raw = (source or "").encode("utf-8", "replace")
     if not raw or len(raw) > MAX_RESULT_BYTES:
@@ -1286,19 +1317,42 @@ class _Remembered:
 _job_formats = _Remembered(MAX_REMEMBERED_CHARS // 2)
 
 
+def prepare_job_formats(raw: Mapping, budget) -> JobExtraction:
+    """Select from the actual browser document before the task releases it. Only plain data is stored."""
+    opts = _parse_scrape_options(raw, rules=SCRAPE_OPTION_RULES, for_job=True)
+
+    def write(doc, page):
+        if opts.needs_document and page.document is not None:
+            warnings = []
+            try:
+                _write_formats(doc, page, opts, warnings, shell=False)
+            except _V2APIError as exc:
+                warnings.append(exc.message)
+                if opts.page.narrows:
+                    doc["markdown"] = ""
+                    doc.pop("html", None)
+            add_warning(doc, *warnings)
+
+    return JobExtraction(opts.formats.extraction, opts.selection, budget, write)
+
+
 def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] | None) -> dict[str, Any]:
     """One stored result of a job, already in Firecrawl's shape, with the formats that its options ask for."""
     result = dict(doc)
     try:
         opts = _parse_scrape_options(raw_opts or {}, rules=SCRAPE_OPTION_RULES, for_job=True)
-    except _V2APIError:         # a job of an older version
+    except (_V2APIError, ValueError):         # a job of an older version
         return result
     spec = opts.formats
     meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
     local = meta.get("localCrawler") if isinstance(meta.get("localCrawler"), Mapping) else {}
+    if spec.extraction:
+        for name in ("links", "images", "markdown"):
+            if name not in spec.names:
+                result.pop(name, None)
     if "rawHtml" not in spec.names:
         result.pop("rawHtml", None)     # kept for the choices below only
-    if not isinstance(doc.get("markdown"), str):
+    if not isinstance(result.get("markdown"), str):
         return result
     metadata = dict(meta)
     texts = page_texts(doc["markdown"], metadata)
@@ -1309,7 +1363,7 @@ def _format_stored_document(doc: Mapping[str, Any], raw_opts: Mapping[str, Any] 
         if any(warnings):
             result["warning"] = "; ".join(filter(None, warnings))
         return result
-    if not opts.needs_document:
+    if spec.extraction or not opts.needs_document:
         result["markdown"] = opts.clean(doc["markdown"])
         return result
     page = PageRead(
@@ -1402,7 +1456,9 @@ def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any], max_pages: i
 
 def _parse_html_upload(content: bytes, filename: str) -> dict[str, Any]:
     reject_unsupported_binary(content, "text/html", filename)
-    page = extract_html_page(content, _UPLOAD_BASE)
+    document = ParsedPage(content, _UPLOAD_BASE)
+    page = extract_html_page(content, _UPLOAD_BASE, page=document)
+    page["document"] = document
     page["markdown"] = page["markdown"].replace(_UPLOAD_BASE, "/")
     if page.get("title") == _UPLOAD_BASE:
         page["title"] = None
@@ -1757,6 +1813,8 @@ def _job_status_payload(
         payload["warning"] = "작업이 일시 중지되어 재개를 기다리고 있습니다."
     elif job.error:
         payload["warning"] = job.error
+    if job.notes.get("model_budget"):
+        payload["warning"] = BUDGET_NOTICE
     return payload
 
 
@@ -1872,6 +1930,7 @@ def build_v2_router(
             raise _V2APIError(400, f"webhook 대상 주소가 차단되었습니다: {exc}", code="BAD_REQUEST") from None
         return config
 
+    model = getattr(service, "extraction_model", None) if settings.llm == "on" else None
     recent = _Remembered(MAX_REMEMBERED_CHARS)
     large_slot = getattr(service, "_large_sem", None) or ParserSlot(2)
     document_slot = getattr(service, "_document_sem", None) or ParserSlot()
@@ -1882,19 +1941,20 @@ def build_v2_router(
             read = replace(read, raw_html="rawHtml" in opts.formats.names, html="html" in opts.formats.names)
         # The archive keeps no HTML, so the reader fetches a page anew whenever a format needs it.
         key = (url, replace(read, max_age_seconds=0, timeout_seconds=0.0, pdf_seconds=0.0, store=True), opts.needs_document)
-        in_memory = read.raw_html or read.html
+        in_memory = read.raw_html or read.html or read.keep_tree
         if in_memory and (page := recent.get(key, read.max_age_seconds)) is not None:
             return page
         page = await reader.read(url, read)
-        if opts.needs_document and page.rendered and read.mode != "dynamic":
+        if opts.needs_document and page.document is None and page.rendered and read.mode != "dynamic":
             # Only a dynamic read hands over the document as the browser showed it.
             page = await reader.read(url, replace(read, mode="dynamic"))
         if in_memory and opts.store:
             recent.put(key, page, sum(len(part or "") for part in (
-                page.markdown, page.html, page.raw_html, page.screenshot_png)) + sum(map(len, page.links)))
+                page.markdown, page.html, page.raw_html, page.screenshot_png)) + sum(map(len, page.links))
+                       + (len(page.document.raw) * 12 if page.document is not None else 0))
         return page
 
-    async def scrape_one(url: str, opts: _ParsedScrapeOptions) -> dict[str, Any]:
+    async def get_page(url: str, opts: _ParsedScrapeOptions) -> PageRead:
         if opts.min_age_ms is not None:
             cached = await asyncio.to_thread(
                 _lookup_archive_cache,
@@ -1906,12 +1966,19 @@ def build_v2_router(
             )
             if cached is None:
                 raise _V2APIError(404, "조건에 맞는 캐시 데이터가 없습니다.", code="SCRAPE_NO_CACHED_DATA")
-            return await asyncio.to_thread(_format_page_read, _archive_dict_to_page_read(
-                url, cached, opts.parsers.max_pages), opts)
+            return _archive_dict_to_page_read(url, cached, opts.parsers.max_pages)
+        return await read_page(url, opts)
 
-        async with asyncio.timeout(opts.timeout_seconds):
-            page = await read_page(url, opts)
-            return await asyncio.to_thread(_format_page_read, page, opts)
+    async def scrape_one(url: str, opts: _ParsedScrapeOptions, *, until: float = math.inf) -> dict[str, Any]:
+        deadline = min(until, time.monotonic() + opts.timeout_seconds)
+        async with asyncio.timeout(deadline - time.monotonic()):
+            page = await get_page(url, opts)
+            if opts.formats.extraction and page.document is None and page.raw_html:
+                page = replace(page, document=_document_of(
+                    page, shell=page.rendered and opts.read.mode != "dynamic", choose=True))
+            data = await asyncio.to_thread(_format_page_read, page, opts)
+        await add_answers(data, page, opts.selection, opts.formats.extraction, model, deadline)
+        return data
 
     # ------------------------------------------------------------------
     # POST /v2/scrape
@@ -1920,6 +1987,7 @@ def build_v2_router(
     async def scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/scrape", settings=settings))
         opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, for_job=False)
+        check_enabled(opts.formats.extraction, model)
         await _check_ocr(opts.parsers)
         url = _validate_public_url(body.get("url"), field_name="url")
         data = await scrape_one(url, opts)
@@ -1932,6 +2000,7 @@ def build_v2_router(
     async def start_crawl(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/crawl", settings=settings))
         urls, _, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=False)
+        check_enabled(scrape_opts.formats.extraction, model)
         await _check_ocr(scrape_opts.parsers)
 
         include_paths = _validate_regex_list(body.get("includePaths"), "includePaths") if body.get("includePaths") is not None else ()
@@ -2073,6 +2142,7 @@ def build_v2_router(
     async def start_batch_scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/batch/scrape", settings=settings))
         urls, invalid_urls, scrape_opts, scrape_source, raw_webhook = _validate_crawl_request_fields(body, is_batch=True)
+        check_enabled(scrape_opts.formats.extraction, model)
         await _check_ocr(scrape_opts.parsers)
 
         max_conc = body.get("maxConcurrency")
@@ -2089,6 +2159,7 @@ def build_v2_router(
 
         batch_req = CrawlRequest(
             kind="batch",
+            deduplicate_similar=not scrape_opts.formats.extraction,
             urls=urls,
             limit=len(urls),
             max_concurrency=max_conc,
@@ -2283,6 +2354,7 @@ def build_v2_router(
                     for_job=False,
                     prefix="scrapeOptions.",
                 )
+                check_enabled(scrape_opts.formats.extraction, model)
                 await _check_ocr(scrape_opts.parsers, prefix="scrapeOptions.parsers")
 
         warnings: list[str] = []
@@ -2334,21 +2406,19 @@ def build_v2_router(
             sem = asyncio.Semaphore(MAX_SEARCH_SCRAPE_CONCURRENCY)
 
             async def enrich(row: dict[str, Any]) -> None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    warnings.append(f"시간 초과로 본문 읽기를 생략했습니다: {row['url']}")
-                    return
                 async with sem:
+                    if time.monotonic() >= deadline:
+                        warnings.append(f"시간 초과로 본문 읽기를 생략했습니다: {row['url']}")
+                        return
                     try:
                         checked = _validate_public_url(row["url"])
-                        async with asyncio.timeout(min(remaining, scrape_opts.timeout_seconds)):
-                            scraped = await scrape_one(checked, scrape_opts)
+                        scraped = await scrape_one(checked, scrape_opts, until=deadline)
                         for key, val in scraped.items():
                             if key != "warning":
                                 row[key] = val
                         if scraped.get("warning"):
                             warnings.append(str(scraped["warning"]))
-                    except (_V2APIError, ReadProblem, TimeoutError, asyncio.TimeoutError) as exc:
+                    except (_V2APIError, ReadProblem, ModelProblem, TimeoutError) as exc:
                         warnings.append(f"결과 페이지 읽기 실패({row['url']}): {exc}")
 
             await asyncio.gather(*(enrich(row) for row in web_items))
@@ -2373,7 +2443,8 @@ def build_v2_router(
             request, max_total_bytes=body_limit("/v2/parse", settings=settings), max_file_bytes=file_limit)
         try:
             _validate_against_rules(raw_options, PARSE_OPTION_RULES)
-            _parse_formats(raw_options.get("formats"), allowed=_PARSE_SUPPORTED_FORMATS, prefix="formats")
+            spec = _parse_formats(raw_options.get("formats"), allowed=_PARSE_SUPPORTED_FORMATS)
+            check_enabled(spec.extraction, model)
             parsers = _parse_parsers(raw_options.get("parsers"))
             await _check_ocr(parsers)
             remove_b64 = raw_options.get("removeBase64Images", True)
@@ -2410,11 +2481,17 @@ def build_v2_router(
         elif isinstance(parsed.get("page_count"), int):
             meta["numPages"] = meta["totalPages"] = parsed["page_count"]
         text = parsed["markdown"] if texts is None else join_pages(texts, markers=parsers.page_markers)
-        data: dict[str, Any] = {"markdown": clean(text), "metadata": meta}
+        data: dict[str, Any] = {"metadata": meta}
+        if "markdown" in spec.names:
+            data["markdown"] = clean(text)
         if texts is not None:
             _add_pdf_parts(data, meta, texts, parsers, clean, warnings)
         if any(warnings):
             data["warning"] = "; ".join(dict.fromkeys(str(w) for w in warnings if w))
+        if spec.extraction:
+            page = PageRead("", "", 200, title=meta["title"], markdown=text, content_type=content_type,
+                            document=parsed.get("document"))
+            await add_answers(data, page, raw_options, spec.extraction, model, deadline)
         return JSONResponse({"success": True, "data": data})
 
     async def read_upload(content: bytes, filename: str, content_type: str, parsers: _ParserSpec,
@@ -2429,6 +2506,12 @@ def build_v2_router(
                     raise _V2APIError(413, "업로드한 HTML이 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
                 async with asyncio.timeout(deadline - time.monotonic()):
                     return await asyncio.to_thread(_parse_html_upload, content, filename), ".html"
+            if suffix is None and extension == ".txt":
+                if len(content) > settings.max_download_bytes:
+                    raise _V2APIError(413, "업로드한 텍스트가 허용 크기를 초과했습니다.", code="PAYLOAD_TOO_LARGE")
+                reject_unsupported_binary(content, "text/plain", filename)
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    return await asyncio.to_thread(parse_source_text, content, "text/plain", filename), ".txt"
             if suffix is None:
                 try:
                     reject_unsupported_binary(content, content_type, filename)
@@ -2451,6 +2534,51 @@ def build_v2_router(
                 raise TimeoutError from None
             raise _V2APIError(400, str(exc), code="PARSE_ERROR") from None
 
+    @router.post("/extract")
+    async def start_extract(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/extract", settings=settings))
+        _validate_against_rules(body, EXTRACT_OPTION_RULES)
+        if body.get("agent") is not None:
+            raise ValueError("추출에 agent는 지원하지 않습니다.")
+        for key in ("ignoreInvalidURLs", "allowExternalLinks", "showSources"):
+            if key in body and not _is_bool(body[key]):
+                raise ValueError(f"'{key}'는 boolean이어야 합니다.")
+        urls = body.get("urls")
+        if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_EXTRACT_PAGES:
+            raise ValueError("'urls'에 추출할 공개 주소를 1~100개 넣어 주세요.")
+        valid, invalid = [], []
+        for i, url in enumerate(urls):
+            try:
+                valid.append(_validate_public_url(url, f"urls[{i}]"))
+            except _V2APIError:
+                if not body.get("ignoreInvalidURLs"):
+                    raise
+                invalid.append(str(url)[:512])
+        options = body.get("scrapeOptions", {})
+        if not isinstance(options, dict) or "formats" in options:
+            raise ValueError("'scrapeOptions'는 formats를 제외한 객체여야 합니다.")
+        opts = _parse_scrape_options(options, rules=SCRAPE_OPTION_RULES, for_job=True, prefix="scrapeOptions.")
+        job_request = extract_request(
+            valid, schema=body.get("schema"), prompt=body.get("prompt"), system_prompt=body.get("systemPrompt"),
+            show_sources=body.get("showSources", False), external=body.get("allowExternalLinks", False),
+            options=options, read=opts.read, ttl_seconds=settings.job_ttl_hours * 3600)
+        check_enabled((Format("json", schema=body.get("schema")),), model)
+        await _check_ocr(opts.parsers)
+        job = await manager.start(job_request)
+        result = {"success": True, "id": job.id, "status": "processing", "expiresAt": _iso_utc(job.expires_at)}
+        if invalid:
+            result["invalidURLs"] = invalid
+        return JSONResponse(result)
+
+    @router.get("/extract/{id}")
+    async def get_extract(id: str) -> JSONResponse:
+        job = await manager.status(_validate_uuid(id))
+        if job is None or job.kind != "extract":
+            raise _V2APIError(404, "추출 작업을 찾을 수 없습니다.", code="NOT_FOUND")
+        status = "processing" if job.status in ACTIVE else job.status
+        return JSONResponse({"success": True, "id": job.id, "status": status,
+                             "expiresAt": _iso_utc(job.expires_at), **client_answer(job)})
+
     @router.get("/parse/formats")
     async def parse_formats() -> JSONResponse:
         ocr = (await asyncio.to_thread(ocr_state))["ready"]
@@ -2458,6 +2586,8 @@ def build_v2_router(
                  "extensions": ["." + suffix for suffix in item.suffixes], "mimeTypes": list(item.mimes),
                  "available": item.available() and (item.name != "image" or ocr)}
                 for item in dict.fromkeys(KNOWN.values())]
+        rows.append({"format": "txt", "kind": "document", "extensions": [".txt"],
+                     "mimeTypes": ["text/plain"], "available": True})
         rows.append({"format": "html", "kind": "document", "extensions": sorted(_HTML_UPLOAD_EXTENSIONS),
                      "mimeTypes": sorted(_HTML_UPLOAD_TYPES), "available": True})
         return JSONResponse({"success": True, "data": {"formats": rows}},

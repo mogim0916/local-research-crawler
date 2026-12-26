@@ -35,7 +35,7 @@ _LENGTH = re.compile(r"\s*(\d{1,5})(?:\.\d*)?\s*(?:px)?\s*$", re.I)
 _ORNAMENT = re.compile(r"(?<![a-z])(?:icons?|ico|spacer|trackingpixel|1x1|sprite|emoji)(?![a-z])"
                        r"| (?:blank|pixel|transparent|bullet)[\W\d_]*(?:\.[a-z]+)?$", re.I)
 _ICON_SIZE = 32
-_CONTROLS = ("script", "style", "noscript", "template", "input", "select", "textarea", "button", "iframe", "frame", "object", "embed",
+_CONTROLS = ("script", "style", "noscript", "template", "input", "select", "textarea", "iframe", "frame", "object", "embed",
              "link", "meta", "base")
 # Parts that Markdown can only write inside their own kind of box.
 _BOXES = {"li": "ul", "tr": "table", "thead": "table", "tbody": "table", "tfoot": "table", "caption": "table"}
@@ -175,6 +175,8 @@ def _visible_body(root, url: str, base: str):
             _drop(node)
     for node in list(body.iter("form", "label")):
         node.drop_tag()
+    for node in body.iter("button"):    # a label that a visitor reads, set apart from its neighbours
+        node.tag, node.text, node.tail = "span", " " + (node.text or ""), " " + (node.tail or "")
     for node in body.iter("a", "img"):
         name = "href" if node.tag == "a" else "src"
         if (value := node.get(name)) is None or node.tag == "a" and value.strip() == "":

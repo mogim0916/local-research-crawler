@@ -149,6 +149,19 @@ def _strict(raw: bytes, name: str) -> tuple[str, str] | None:
         return None
 
 
+def _despite_damage(raw: bytes, declared: dict) -> tuple[str, str, str] | None:
+    """As browsers do: a few broken bytes, often a comment in another encoding, do not refute what the page declares."""
+    for source, label in declared.items():
+        if label not in {"unsupported", "invalid"}:
+            name = "cp949" if label == "euc-kr" else label
+            text = raw.decode(name, errors="replace")
+            first, *rest = text.split("<!--")
+            shown = first + "".join(part.partition("-->")[2] for part in rest)
+            if 20 * shown.count("\ufffd") <= len(shown) - len(shown.encode("ascii", "ignore")):
+                return text, name, source
+    return None
+
+
 def _legacy_preview(raw: bytes) -> tuple[str, str]:
     # Disable signature searches inside arbitrary text (including fake metas).
     # A strict decoding of a statistical guess is still inspection-only.
@@ -222,6 +235,9 @@ def decode_html(raw: bytes, url: str, content_type: str = "") -> tuple[str, dict
                 if "\ufffd" in text:
                     issues.append("replacement_decode")
                 warnings.append("문자셋이 없는 Stanford SEE 구형 대본은 UTF-8 검증 실패 후 Windows-1252로 해석했습니다.")
+            elif damaged := _despite_damage(raw, declared):
+                text, name, source = damaged
+                issues.append("replacement_decode")
             else:
                 (text, name), source = _legacy_preview(raw), "detector"
                 issues.append("unconfirmed_encoding")

@@ -21,6 +21,7 @@
 | SEC·공공문서·뉴스 검색 | `filings.py`, `public_documents.py`, `news.py`, `discovery.py` | `test_filings.py`, `test_public_documents.py`, `test_news.py` |
 | 인문 원전 후보·소장 언어/자료 유형 | `primary_sources.py`, `primary_archive.py`, `service.py` | `test_primary_sources.py`, `test_primary_archive.py`, `test_primary_source_interfaces.py` |
 | 타임아웃·취소·접근 제한 | `network.py` | `test_network.py`, `test_owned_network_transport.py` |
+| v2·MCP·CLI 구조화 추출과 작업 복구 | `extraction_formats.py`, `extraction_job.py`, `structured_extract.py`, `model_provider.py`, `crawl_engine.py`, `job_store.py` | `test_extraction_http.py`, `test_structured_extract.py`, `scripts/smoke_sdk.py --only extraction` |
 | HTML 본문·제목·날짜·자료원 | `extraction.py`, `source_*.py`, `sources.py` | `test_extraction.py`, `test_source_*.py`, `test_sources.py` |
 | JATS 목록·표·인용·그림 참조 | `jats.py` | `test_jats*.py` |
 | PDF·DOCX 누락·글리프 | `documents.py` | `test_documents.py`, `test_pdf_*.py`, `test_docx_source_quality.py` |
@@ -42,6 +43,7 @@
 - 자료원 추가는 접근 조건·공식 API·본문 경로를 확인한다. 후보 등록, 메타데이터 확보, 본문 저장, 원문 대조는 각각 다른 결과다.
 - 파서는 보존 원문과 저장 결과를 대조해 일반 규칙을 수정한다. 필요한 원문만 별도 출력에 재처리하고 누락·순서·경고를 비교한다.
 - fixture의 출처·변형은 [NOTICE](../tests/fixtures/NOTICE.md)에 남긴다. 원문 수치·수식·부정어를 임의 교정하지 않는다.
+- 추출은 `ServicePageReader`가 만든 메모리상의 HTML 트리를 재사용한다. 일괄·크롤 작업은 확인한 답과 페이지를 한 트랜잭션에 저장한다. 추출 전용 작업은 v2 DB의 일괄 큐, 요청의 `kind=extract`와 `engine_state`(필드 계획 또는 최종 답)를 쓴다. 완료한 쪽은 다시 호출하지 않는다. 결과를 저장하기 전에 중단되면 외부 서버가 이미 처리한 호출에도 재개 시 다시 비용이 들 수 있다.
 - 도구 변경 시 `TOOL_NAMES`, CLI/REST, 입력 명세, 사용 안내와 도구 수를 가정한 검사를 함께 확인한다.
 - `scripts/smoke_transports.py`는 합성 보관함으로 실제 STDIO·루프백 HTTP를 검사한다. pytest 통과와 별개다.
 - `scripts/stress_public_reading.py --rounds 12`는 격리한 합성 응답으로 취소·부분 응답·저장 순서를 반복한다. `scripts/eval_korean_quotations.py`는 고정 한국어 인용 60건의 일치와 노출을 센다. [판정과 한계](benchmarks/CRAWLER_RELIABILITY.md)를 함께 확인한다.

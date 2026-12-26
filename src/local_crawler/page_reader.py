@@ -34,6 +34,7 @@ from .document_formats import BY_ENGINE, KNOWN, LINK_SUFFIXES as DOCUMENT_SUFFIX
 from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
 from .html_facts import collect_links, meta_entries
+from .html_visibility import restricted_metadata
 from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
 from .page_source import ParsedPage
 from .page_scrape import OCR_UNAVAILABLE, UNWANTED_FORMAT
@@ -266,6 +267,8 @@ def _document_facts(page: ParsedPage) -> dict:
             if key in {"robots", ROBOT_AGENT.lower()}:
                 robots.append(value)
             elif key in {"description", "keywords"} or key.startswith(("og:", "article:")):
+                if restricted_metadata(node):
+                    continue
                 if key == "article:tag":
                     tags = metadata.setdefault(key, [])
                     if len(tags) < 20:
@@ -441,7 +444,7 @@ class ServicePageReader:
         if validators is not None:
             conditional = {name: value for name, value in (("etag", validators.etag),
                                                            ("last_modified", validators.last_modified)) if value}
-        if options.raw_html or options.html or options.screenshot or options.pdf_blocks:
+        if options.raw_html or options.html or options.screenshot or options.pdf_blocks or options.keep_tree:
             max_age = 0         # these are not kept in the saved copy
         extra: dict = {}
         pdf = PdfOptions(options.pdf_mode, options.pdf_blocks, options.pdf_seconds)
@@ -476,6 +479,8 @@ class ServicePageReader:
             page["crawl_read"] = facts
             for name in ("blocks", "page_sizes"):
                 extra[name] = page.pop(name, None)      # for this answer only, never saved
+            if options.keep_tree and is_html:
+                extra["document"] = capture.document
             if not document:
                 if options.raw_html:
                     source = capture.source_body if capture.source_body is not None else capture.document.raw
@@ -579,6 +584,7 @@ class ServicePageReader:
             content_type=facts.get("content_type") or (BY_ENGINE[engine].mimes[0] if engine in BY_ENGINE else "text/html"),
             rendered=page.get("rendering") == "browser",
             html=limited["html"], raw_html=limited["raw_html"], screenshot_png=screenshot,
+            document=extra.get("document"),
             validators=Validators(etag=facts.get("etag"), last_modified=facts.get("last_modified"),
                                   content_sha256=digest, fetched_at=fetched_at),
             warnings=tuple(dict.fromkeys(item for item in warnings if item)),

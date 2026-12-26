@@ -36,3 +36,6 @@ docs/research/expansion/optimization/*
 !docs/research/expansion/reviews/
 docs/research/expansion/reviews/*
 !docs/research/expansion/reviews/evaluation-contract.json
+
+# Temporary integration handoff
+/WORKER_REPORT.md

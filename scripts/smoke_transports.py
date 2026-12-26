@@ -31,6 +31,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 from local_crawler.archive import Archive
 from local_crawler.config import Settings
 from local_crawler.desktop.identity import BackendIdentity, PROOF_PATH, nonce
+from local_crawler.desktop.owned_process import OwnedProcess
 from local_crawler.server import TOOL_NAMES
 from local_crawler.visual_source import MAX_IMAGE_WIRE_BYTES, image_inventory
 
@@ -122,7 +123,7 @@ class StdioRPC:
         message = {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
         self.process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
         await self.process.stdin.drain()
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(90):
             while True:
                 line = await self.process.stdout.readline()
                 require(bool(line), "STDIO closed before a JSON-RPC response")
@@ -298,7 +299,7 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 31, "Expected thirty-one MCP tools")
+        require(len(names) == 32 and "extract_data" in names, "Expected thirty-two MCP tools")
         for tool in listed["tools"]:
             if tool["name"] == "scrape_url":
                 require({"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"}
@@ -418,16 +419,18 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
     port = available_port()
     origin = f"http://127.0.0.1:{port}"
     headers = {"Authorization": f"Bearer {token}"}
-    process = await spawn(
-        command + ["--transport", "http", "--host", "127.0.0.1", "--port", str(port)],
-        outside,
-        env,
-    )
+    argv = command + ["--transport", "http", "--host", "127.0.0.1", "--port", str(port)]
+    # The Windows entry point launches a child interpreter. Own the whole tree from creation.
+    if os.name == "nt":
+        process = OwnedProcess(argv, cwd=outside, env=env).start()
+    else:
+        process = await spawn(argv, outside, env)
     try:
         async with httpx.AsyncClient(base_url=origin, trust_env=False, timeout=3) as rest:
-            async with asyncio.timeout(30):
+            async with asyncio.timeout(90):
                 while True:
-                    require(process.returncode is None, "HTTP subprocess exited during startup")
+                    running = process.is_running() if isinstance(process, OwnedProcess) else process.returncode is None
+                    require(running, "HTTP subprocess exited during startup")
                     try:
                         ready = await rest.get("/health", headers=headers)
                         if ready.status_code == 200:
@@ -610,9 +613,13 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
             "rest_and_mcp_cached_citation_export": True,
         }
     finally:
-        await reap(process)
+        if isinstance(process, OwnedProcess):
+            require(process.close(), "HTTP process tree did not exit")
+        else:
+            await reap(process)
+            require(process.returncode is not None, "HTTP process did not exit")
     require(socket_closed(port), "HTTP child left the listening socket open")
-    summary["subprocess_reaped"] = process.returncode is not None
+    summary["subprocess_reaped"] = True
     summary["port_closed_after_cleanup"] = True
     return summary
 

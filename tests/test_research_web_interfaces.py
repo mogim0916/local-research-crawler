@@ -18,7 +18,8 @@ import pytest
 from local_crawler import server
 from local_crawler.config import Settings
 from local_crawler.desktop.logs import Redactor
-from local_crawler.desktop.proxy import OperationProxy, _OPERATIONS, ProxyError
+from local_crawler.desktop.proxy import OperationProxy, _OPERATIONS
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.service import CrawlerService, QueryEntityType, ResearchWebSource
 
 TOKEN = "public-web-synthetic-interface-token-at-least-32"

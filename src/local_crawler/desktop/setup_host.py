@@ -18,7 +18,7 @@ from .host import _OwnedServer, bounded_browser_open, notify_background
 from .identity import APP, build_id, project_fingerprint
 from .instance import atomic_json, process_created
 from .profile import ActivationProfile, _json, import_activation, import_activation_profile
-from .proxy import ProxyError
+from .verified_transport import ProxyError
 from .session import Sessions
 from .sockets import reserve_socket
 from .ui_app import create_ui_app

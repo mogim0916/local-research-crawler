@@ -377,7 +377,13 @@ async def test_mcp_tools_schema_and_calls(tmp_path):
     service = CrawlerService(settings_at(tmp_path), fetcher=NoNetwork())
     async with Client(server.build_mcp_with_jobs(service, CrawlTools(manager))) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
-        assert len(tools) == 31 and set(tools) == set(server.TOOL_NAMES)
+        assert len(tools) == 32 and set(tools) == set(server.TOOL_NAMES)
+        extract = tools["extract_data"]
+        assert "null" in extract.description and "missing" in extract.description
+        assert extract.inputSchema["properties"]["urls"]["maxItems"] == 10
+        job = await client.call_tool("extract_data", {"urls": ["https://a.example/"], "prompt": "가격",
+                                                       "max_seconds": 0})
+        assert job.data["job_id"] in manager.jobs
         start = tools["start_crawl"]
         assert "crawl_docs" in start.description and start.annotations.openWorldHint is True
         assert tools["crawl_status"].annotations.readOnlyHint is True

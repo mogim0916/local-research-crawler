@@ -195,7 +195,8 @@ def main(argv=None) -> int:
         gui = gui and not args.no_dialogs and args.open_mode != "none"
         from ..config import Settings
         from .identity import project_fingerprint
-        from .instance import InstanceLock, native_request, runtime_directory
+        from .instance import native_request, runtime_directory
+        from .instance_lock import InstanceLock
         from .logs import configure_logging
         if (args.ui_port is not None and not 0 <= args.ui_port <= 65535
                 or not 0 <= args.backend_port <= 65535):

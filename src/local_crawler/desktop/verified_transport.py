@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 
-import httpcore
 import httpx
 
-from .identity import PROOF_PATH, nonce
+
+class ProxyError(ValueError):
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
 
 
 class VerifiedBackendTransport(httpx.AsyncBaseTransport):
@@ -20,7 +23,11 @@ class VerifiedBackendTransport(httpx.AsyncBaseTransport):
         self.port, self.identity, self.connection_state = port, identity, connection_state
 
     async def handle_async_request(self, request):
-        from .proxy import ProxyError
+        # Only verified requests need HTTP Core and FastAPI.
+        import httpcore
+
+        from .identity import PROOF_PATH, nonce
+
         base = f"http://127.0.0.1:{self.port}"
         if (request.url.scheme != "http" or request.url.host != "127.0.0.1"
                 or (request.url.port or 80) != self.port):

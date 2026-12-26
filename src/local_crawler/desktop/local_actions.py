@@ -10,7 +10,7 @@ from ..document_base import PDF_MODES
 from ..document_formats import FORMAT_TEXT, SUFFIXES
 from ..pdf_reading import ocr_state
 from .packaging import is_frozen
-from .proxy import ProxyError
+from .verified_transport import ProxyError
 
 
 class _NoNetwork:

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .identity import sign, ui_authority, valid_nonce
 from .instance import control_proof_payload
-from .proxy import ProxyError
+from .verified_transport import ProxyError
 from .session import ControlRequests, SessionCapacityError, Sessions, _digest
 
 _HEADERS = {

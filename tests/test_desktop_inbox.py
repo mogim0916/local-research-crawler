@@ -11,7 +11,7 @@ from local_crawler.archive import Archive
 from local_crawler.config import Settings
 from local_crawler.desktop import local_actions
 from local_crawler.desktop.local_actions import LocalActions
-from local_crawler.desktop.proxy import ProxyError
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.desktop.session import Sessions
 from local_crawler.desktop.ui_app import create_ui_app
 from pdf_factory import make_text_pdf

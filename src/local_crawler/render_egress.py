@@ -38,7 +38,8 @@ from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
 
-from .network import Resolver, _is_public, _resolve, connectable_addresses
+from .network import Resolver, _resolve, connectable_addresses
+from .urls import _is_public
 
 __all__ = ["DEFAULT_ALLOWED_PORTS", "EgressProxy", "EgressSessionHandle"]
 

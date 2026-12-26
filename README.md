@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **31개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **32개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
 모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
@@ -142,6 +142,7 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 공개 URL·HTML 항목 선택·문서 읽기 | `scrape_url`, `parse_document` |
 | 질문 없이 지정 URL 1~5개 읽기 | `batch_scrape` |
 | 같은 사이트 경로 포함·제외 수집(50쪽까지, 바로 응답) | `crawl_docs` |
+| 페이지에서 값과 근거 추출 | `extract_data` |
 | 사이트 전체·긴 URL 목록 수집 작업(이어 하기 가능) | `start_crawl`, `crawl_status`, `cancel_crawl`, `list_crawl_jobs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 보관된 공개 HTML의 내장 PNG·PDF 한 쪽 검토 | `read_source_image`, `read_pdf_page` |
@@ -273,9 +274,33 @@ client = Firecrawl(api_key="MCP_BEARER_TOKEN 값", api_url="http://127.0.0.1:876
 client.crawl("https://example.org/docs/", limit=50)
 ```
 
-- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `parse`([아래 문서](#읽을-수-있는-문서)와 HTML, 50 MB까지)와 `parse/formats`, 웹훅.
+- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `extract`(시작·상태), `parse`([아래 문서](#읽을-수-있는-문서)는 50 MB, HTML·TXT는 기본 10 MB까지)와 `parse/formats`, 웹훅.
 - PDF 옵션: `parsers: [{"type": "pdf", "mode": "auto|fast|ocr", "maxPages": 1~300, "pages", "blocks", "pageMarkers"}]`을 `scrape`·`parse`·크롤·일괄 작업에서 씁니다. 글자 인식을 했는지와 읽지 못한 쪽은 `warning`과 `metadata.ocr`에 나옵니다. `blocks`의 신뢰도 값은 계산하지 않으므로 `null`입니다. PDF를 base64로 돌려받는 `parsers: []`는 오류로 알립니다.
-- 아직 안 되는 것: `extract`·`json` 형식, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+- 아직 안 되는 것: 주소 없는 추출·추출 중 웹 검색, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+
+### 근거가 있는 값 추출하기
+
+```python
+schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+page = client.scrape("https://example.org/", formats=[{"type": "json", "schema": schema}])
+print(page.json, page.warning)
+```
+
+추출 모델의 기본값은 `CRAWLER_LLM=off`입니다. 이때는 추출을 위해 페이지를 외부로 보내지 않습니다. 페이지에 게시자가 넣은 구조화 자료에서 이름이 맞는 필드만 채웁니다. v2에서 모델이 필요한 형식은 `MODEL_OFF`로 거절합니다. 스키마를 준 `json`은 먼저 페이지에서 찾고, 값을 모두 확인할 수 없으면 단일 요청은 오류를, 크롤·일괄 작업은 경고를 돌려줍니다. MCP의 `extract_data`는 확인한 값까지 돌려줍니다.
+
+모델을 쓰려면 프로젝트 설정에 `CRAWLER_LLM=on`을 넣고 서버를 다시 시작하세요. 기본 OpenAI 서버에는 `OPENAI_API_KEY`가 필요합니다. 입력과 출력 토큰에 따라 요금이 들며 하루 예상 비용 한도는 기본 1달러입니다(`CRAWLER_LLM_DAILY_USD`, UTC 기준). 요청한 항목이 절반 이상 비면 빈 항목만 한 번 더 물으므로 한 쪽에 두 번 호출할 수 있습니다. `python -m local_crawler model-usage`로 사용량을 봅니다. 이 컴퓨터에서 Ollama를 쓴다면 `CRAWLER_LLM_BASE_URL=http://127.0.0.1:11434/v1`과 `CRAWLER_LLM_MODEL`에 설치한 구조화 출력 지원 모델 이름을 지정하세요. 로컬 호출 비용은 0달러로 기록합니다.
+
+모델이 켜져 있고 추출을 요청한 경우에만 해당 모델 서버로 공개 페이지의 주소·제목·선택한 글·구조화 자료, 업로드에서 읽은 글, 요청 문장과 스키마를 보냅니다. `null`은 근거를 확인하지 못했거나 형식에 맞지 않아 비운 값입니다. `metadata.evidence`는 근거, `metadata.missing`은 빠진 이유입니다. `said`는 검증되지 않은 모델 응답입니다. 원문에 있다는 것만으로 사실이 입증되지는 않습니다.
+
+| v2 요청 | 지원하는 입력과 결과 |
+| --- | --- |
+| `scrape`, `batch/scrape`, `parse`의 `formats`와 `crawl`, `search`의 `scrapeOptions.formats` | `summary`는 요약, `json`은 `schema` 또는 `prompt`로 추출한 값, `question`은 `question`에 대한 `answer`, `highlights`는 `query`와 관련된 원문입니다. `query` 형식은 `prompt`와 `mode`(`freeform`·`directQuote`)를 받아 `answer`로 답합니다. |
+| 본문 범위 | 값·질문은 공개 화면 전체, 요약·인용은 본문을 기본으로 읽습니다. `onlyMainContent`나 선택자를 지정하면 그 범위를 사용합니다. 문서는 전체를 읽습니다. |
+| `POST /v2/extract`, `GET /v2/extract/{id}` | `urls`의 주소와 `/*` 경로를 합쳐 최대 100쪽을 읽고 하나의 결과로 합칩니다. `schema` 또는 `prompt`, `systemPrompt`, `showSources`, `ignoreInvalidURLs`, `allowExternalLinks`, `formats`를 뺀 `scrapeOptions`를 받습니다. `sources`의 키는 JSON 포인터입니다. |
+
+명령줄에서는 `python -m local_crawler extract https://example.org/ --schema fields.json`처럼 씁니다. 표준 입력은 `--schema -`, 문장 요청은 `--prompt "도시 이름을 찾아 주세요"`입니다. MCP와 인증된 REST(`POST /api/extract-data`)에서는 주소를 최대 10개 넣습니다. 기본 45초 안에 끝나지 않으면 `job_id`로 `crawl_status`를 호출하세요.
+
+여러 쪽을 읽는 작업은 저장한 답을 재사용합니다. 외부 모델이 처리한 직후 답을 저장하기 전에 프로그램이 중단되면, 재개하면서 같은 호출에 요금이 다시 들 수 있습니다. 실제 페이지 150쪽에서 잰 [정확도](docs/ROADMAP.md#4단계)도 참고하세요.
 
 ## 읽을 수 있는 문서
 

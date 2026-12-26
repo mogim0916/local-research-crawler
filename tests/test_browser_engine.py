@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 import struct
 import threading
 import time
@@ -378,6 +379,9 @@ async def launch_options():
     """Keep production chromium_sandbox=True when possible; fall back inside outer OS sandboxes."""
     from local_crawler.browser import BrowserUnavailable
 
+    # Inside an outer OS sandbox the version probe may succeed while every renderer fails.
+    if os.environ.get("CRAWLER_TEST_CHROME_BARE") == "1":
+        return {"chromium_sandbox": False}
     driver = PlaywrightDriver()
     try:
         await driver.version()

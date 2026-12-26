@@ -25,7 +25,8 @@ from local_crawler.documents import MAX_DOCUMENT_PAGES, MAX_INPUT_BYTES, PDF_QUO
 from local_crawler.fs_paths import path_for_io
 from local_crawler.network import FetchResult
 from local_crawler.service import CrawlerService
-from local_crawler.visual_source import MAX_IMAGE_WIRE_BYTES, PNG_SIGNATURE, VisualUnavailable
+from local_crawler.errors import VisualUnavailable
+from local_crawler.visual_source import MAX_IMAGE_WIRE_BYTES, PNG_SIGNATURE
 from pdf_factory import make_text_pdf
 
 ROOT = "https://public.example.test/"

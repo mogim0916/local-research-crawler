@@ -287,6 +287,20 @@ def test_exact_retry_short_and_unmodified_pages():
     assert p.duplicate_of(page("https://a.kr/6", text, not_modified=True)) is None
 
 
+def test_extraction_uses_the_same_identity_after_replaying_stored_pages():
+    from local_crawler.crawl_engine import _stored_page
+
+    first = "https://example.org/one"
+    digest = hashlib.sha256(b"first source").hexdigest()
+    replay = _stored_page({"markdown": EN, "metadata": {
+        "url": first, "sourceURL": first, "localCrawler": {"extractionSourceSha256": digest}}})
+    policy = PageUrlPolicy()
+    assert policy.duplicate_of(replay) is None
+    assert policy.duplicate_of(page("https://example.org/two", EN, canonical=first,
+                                    extraction_source_sha256="a" * 64)) is None
+    assert policy.duplicate_of(page("https://example.org/three", EN, extraction_source_sha256=digest)) == first
+
+
 def test_canonical_is_only_a_hint():
     base = EN * 2
     changed = base + " Extra note for printing copies of this page today please"

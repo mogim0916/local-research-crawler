@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from .profile import _safe_path, export_activation
-from .proxy import ProxyError
+from .verified_transport import ProxyError
 
 
 def managed_paths():

@@ -328,7 +328,8 @@ async def test_mcp_and_rest_and_cli_scrape_render_options(tmp_path, monkeypatch,
 
     async with Client(build_mcp(service)) as client:
         tools = await client.list_tools()
-        assert len(tools) == len(TOOL_NAMES) == 31
+        assert len(tools) == len(TOOL_NAMES) == 32
+        assert any(t.name == "extract_data" for t in tools)
         scrape_tool = next(t for t in tools if t.name == "scrape_url")
         assert {"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"} <= set(
             scrape_tool.inputSchema["properties"]

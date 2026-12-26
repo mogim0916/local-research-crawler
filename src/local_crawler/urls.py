@@ -244,11 +244,29 @@ def _parse_noncanonical_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return ipaddress.IPv4Address((address << last_bits) | values[-1])
 
 
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _is_public(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if not ip.is_global or ip.is_multicast:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        # Reject transition addresses rather than trusting embedded IPv4 targets.
+        if ip.ipv4_mapped or ip.sixtofour or ip.teredo:
+            return False
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            return False
+    return True
+
+
 @lru_cache(maxsize=2048)
 def is_internal_host(host: str) -> bool:
     """True for localhost names and non-public IP literals, obfuscated spellings included (no DNS lookup)."""
-    from .network import _is_public      # network imports this module
-
     clean = host.rstrip(".").lower()
     if not clean or clean == "localhost" or clean.endswith(".localhost"):
         return True

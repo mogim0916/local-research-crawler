@@ -13,7 +13,8 @@ from local_crawler.config import Settings
 from local_crawler.desktop import __main__ as launcher
 from local_crawler.desktop import connection, host, managed, profile, tunnel
 from local_crawler.desktop.identity import build_id, nonce, project_fingerprint, sign
-from local_crawler.desktop.instance import (InstanceLock, atomic_json, control_proof_payload,
+from local_crawler.desktop.instance_lock import InstanceLock
+from local_crawler.desktop.instance import (atomic_json, control_proof_payload,
                                             native_request, process_created, write_control_key)
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.ownership import OwnershipAuthenticationRejected

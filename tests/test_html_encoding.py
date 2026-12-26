@@ -14,9 +14,8 @@ from local_crawler.extraction import extract_html_page
 from local_crawler.html_encoding import decode_html as _decode_html
 from local_crawler.html_visibility import HTML_VISIBILITY_REVISION
 from local_crawler.html_encoding import HTML_ENCODING_HOLD
-from local_crawler.html_tree import parse_html_tree
 from local_crawler.markdown_source import markdown_alternates
-from local_crawler.page_source import ParsedPage
+from local_crawler.page_source import ParsedPage, parse_html_tree
 from local_crawler.network import FetchResult, SafeFetcher, normalize_url
 from local_crawler.service import CrawlerService
 from local_crawler.site_navigation import embedded_documents, immediate_refresh

@@ -42,7 +42,7 @@ class _Formatter(logging.Formatter):
 class _Rotator(RotatingFileHandler):
     """Close between writes so simultaneous launcher clients can rotate on Windows."""
     def emit(self, record):
-        from .instance import InstanceLock
+        from .instance_lock import InstanceLock
         lock = InstanceLock(Path(self.baseFilename).parent / ".rotation")
         acquired = False
         try:

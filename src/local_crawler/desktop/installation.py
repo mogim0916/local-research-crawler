@@ -14,7 +14,7 @@ import secrets
 import shutil
 
 from .. import __version__
-from .instance import InstanceLock
+from .instance_lock import InstanceLock
 
 MANIFEST = "release-manifest.json"
 EXECUTABLE = "LocalResearchCrawler.exe"

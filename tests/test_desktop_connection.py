@@ -5,7 +5,7 @@ import pytest
 
 from local_crawler.desktop import connection
 from local_crawler.desktop.profile import ConnectionSettings, import_activation
-from local_crawler.desktop.proxy import ProxyError
+from local_crawler.desktop.verified_transport import ProxyError
 
 
 async def test_explicit_export_contains_only_encrypted_connection_fields():

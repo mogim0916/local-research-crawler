@@ -11,7 +11,8 @@ from local_crawler.config import Settings
 from local_crawler.desktop.identity import BackendIdentity, PROOF_PATH, nonce, sign, verify_backend
 from local_crawler.desktop.instance import control_proof_payload
 from local_crawler.desktop.logs import Redactor
-from local_crawler.desktop.proxy import OperationProxy, ProxyError
+from local_crawler.desktop.proxy import OperationProxy
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.desktop.session import Sessions
 from local_crawler.desktop.ui_app import create_ui_app
 from local_crawler.server import TOOL_NAMES, create_http_app

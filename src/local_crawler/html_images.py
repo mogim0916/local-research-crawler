@@ -12,6 +12,7 @@ from .html_body import _prune_generic_body
 from .html_dom import MAX_IMAGES, _HEADING_TAG, _IMAGE_SOURCE_ATTRS, _SPACE, _absolute_url, _classes, _first, _text
 from .html_visibility import _body_visible, _collapsed_disclosure
 from .source_springer_html import figure_caption_nodes
+from .source_visibility import _disclosure_image_eligible
 
 _EMBEDDED_IMAGE_MAX_BYTES = 1024 * 1024
 _EMBEDDED_IMAGE_TOTAL_BYTES = 4 * _EMBEDDED_IMAGE_MAX_BYTES
@@ -100,8 +101,6 @@ def _embedded_image_inventory(root, scope, raw: bytes, url: str, *, retained=Non
         disclosure = _collapsed_disclosure(node) if disclosures is not None else None
         path = headings
         if disclosure is not None:
-            from .visual_source import _disclosure_image_eligible
-
             if (retained is None or retained.get(disclosure) not in disclosures
                     or not _disclosure_image_eligible((node, *node.iterancestors()))):
                 continue
