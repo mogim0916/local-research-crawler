@@ -392,14 +392,16 @@ class PageUrlPolicy:
             return None
         url = page.final_url or page.url
         own = {_digest(self.key(url)), _digest(self.key(page.url))}
-        exact = _digest(markdown, 16)
+        # Equal main text can hide different structured data, navigation and selected fields.
+        source = page.extraction_source_sha256
+        exact = _digest("source:" + source if source else markdown, 16)
         found = self._exact.get(exact)
         if found is not None:
             _, stored_key, earlier = self._read(found)
             return None if stored_key in own else earlier
         if any(key in self._keys for key in own):
             return None              # a retry or a re-read of a page already recorded
-        text = _analyse(page.title, markdown) if len(markdown) <= MAX_TEXT_CHARS else None
+        text = _analyse(page.title, markdown) if not source and len(markdown) <= MAX_TEXT_CHARS else None
         if text is not None:
             found = self._canonical_match(page, url, text)
             if found is None and self.deduplicate_similar and text.shingles >= MIN_NEAR_SHINGLES:

@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
 
-from local_crawler import network, tls_chain
+from local_crawler import network, tls_chain, urls
 from local_crawler.network import CrawlerNetworkError, SafeFetcher
 
 HOST = "museum.example"
@@ -85,7 +85,7 @@ async def _read(monkeypatch, tmp_path, leaf, *, trusted, offered):
     monkeypatch.setattr(tls_chain, "verified_context", context)
     monkeypatch.setattr(network, "verified_context", context)
     monkeypatch.setattr(tls_chain, "_download", download)
-    monkeypatch.setattr(network, "_is_public", lambda address: True)
+    monkeypatch.setattr(urls, "_is_public", lambda address: True)
     server = await asyncio.start_server(answer, "127.0.0.1", 0, ssl=server_context)
     port = server.sockets[0].getsockname()[1]
     fetcher = SafeFetcher(interval=0, resolver=resolve, timeout=10)

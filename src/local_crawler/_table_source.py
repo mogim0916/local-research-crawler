@@ -9,9 +9,10 @@ from html.parser import HTMLParser
 from itertools import groupby
 import re
 
+from .errors import VisualUnavailable
 from .html_visibility import _body_chrome, _body_restricted, _disclosure_restricted
 from .html_tree import parse_decoded_html
-from .visual_source import VisualUnavailable, _static_hide_rules, _style_can_hide
+from .source_visibility import _static_hide_rules, _style_can_hide
 
 TABLE_MARKUP = re.compile(r"<table(?=[\s/>])", re.I)
 MAX_TABLE_MARKDOWN_CHARS = 2 * 1024 * 1024

@@ -30,6 +30,7 @@ from .document_base import PDF_MODES
 from .document_formats import FORMAT_TEXT
 from .crawl_tools import CrawlTools, ERROR_STATUS, build_manager, export_job
 from .documents import MAX_DOCUMENT_PAGES
+from .model_provider import ModelLedger, ModelProvider
 from .network import diagnose_dns, proxy_environment_configured
 from .originals import OriginalStore
 from .pdf_reading import ocr_state
@@ -50,8 +51,8 @@ TOOL_NAMES = ("scrape_url", "batch_scrape", "crawl_docs", "search_news", "search
               "search_archive", "read_archive", "read_pdf_page", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
               "export_citations", "explore_citations", "research_web", "read_source_image",
-              "capture_page", "start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs")
-CRAWL_TOOL_NAMES = ("start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs")
+              "capture_page", "start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs", "extract_data")
+CRAWL_TOOL_NAMES = ("start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs", "extract_data")
 # Desktop-app operations that are REST only: full page text is too large to offer a model.
 APP_OPERATIONS = ("crawl_documents", "crawl_page")
 CRAWL_JOB_VERBS = ("start", "resume", "status", "cancel", "list", "export")
@@ -275,9 +276,10 @@ def build_mcp_with_jobs(service: CrawlerService, crawl: CrawlTools) -> FastMCP:
 
     visuals = {"read_source_image": read_source_image, "read_pdf_page": read_pdf_page,
                "capture_page": capture_page}
-    crawl_models = {"start_crawl": StartCrawlInput, "crawl_status": CrawlStatusInput,
+    crawl_models = {"extract_data": ExtractDataInput, "start_crawl": StartCrawlInput, "crawl_status": CrawlStatusInput,
                     "cancel_crawl": CancelCrawlInput, "list_crawl_jobs": ListCrawlJobsInput}
-    crawl_hints = {"start_crawl": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    crawl_hints = {"extract_data": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+                   "start_crawl": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
                    "crawl_status": {"readOnlyHint": True, "openWorldHint": False},
                    "cancel_crawl": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
                                     "openWorldHint": False},
@@ -635,6 +637,15 @@ JobId = Annotated[str, Field(min_length=1, max_length=64)]
 ResultCursor = Annotated[int, Field(ge=0, le=2**53, strict=True)]
 
 
+class ExtractDataInput(Input):
+    model_config = ConfigDict(serialize_by_alias=True)
+    urls: list[BoundedIdentifier] = Field(min_length=1, max_length=10)
+    schema_: dict | None = Field(None, alias="schema")
+    prompt: str = Field("", max_length=12000)
+    system_prompt: str = Field("", max_length=12000)
+    max_seconds: float = Field(45, ge=0, le=300, strict=True)
+
+
 class StartCrawlInput(Input):
     url: str | None = Field(default=None, min_length=1, max_length=4096,
                             description="Start page of a site crawl. Give url or urls, not both.")
@@ -870,6 +881,10 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
         # Stable codes become HTTP statuses so REST clients and the app see a failure as one.
         return JSONResponse(value, status_code=ERROR_STATUS.get(value.get("code"), 200))
 
+    @app.post("/api/extract-data", operation_id="extract_data")
+    async def extract_data(body: ExtractDataInput):
+        return crawl_reply(await crawl_jobs.extract_data(**body.model_dump(by_alias=True)))
+
     @app.post("/api/crawl-jobs/start", operation_id="start_crawl")
     async def start_crawl(body: StartCrawlInput):
         return crawl_reply(await crawl_jobs.start_crawl(**body.model_dump()))
@@ -976,6 +991,26 @@ async def _run_crawl_job(args, settings: Settings, *, poll_seconds: float = 2.0)
     try:
         manager = build_manager(settings, service)
         tools = CrawlTools(manager, ttl_seconds=settings.job_ttl_hours * 3600)
+        if args.verb == "extract":
+            schema = None
+            if args.schema:
+                if args.schema == "-":
+                    raw = getattr(sys.stdin, "buffer", sys.stdin).read(65537)
+                else:
+                    with Path(args.schema).open("rb") as file:
+                        raw = file.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("스키마는 64 KiB까지 읽을 수 있습니다.")
+                try:
+                    schema = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise ValueError("스키마 파일에 올바른 JSON을 넣어 주세요.") from None
+                if not isinstance(schema, dict):
+                    raise ValueError("스키마는 JSON 객체여야 합니다.")
+            result = await tools.extract_data(urls=args.urls, schema=schema, prompt=args.prompt)
+            if "error" in result:
+                raise ValueError(result["error"])
+            return result
         if args.verb == "export":
             return await export_job(tools, args.job_id, args.output, args.format)
         if args.verb in ("start", "resume"):
@@ -1029,6 +1064,8 @@ def main() -> None:
     doctor = commands.add_parser("doctor", help="Check local configuration; --network also checks DNS, TCP and TLS only, no HTTP")
     doctor.add_argument("--network", action="store_true",
                         help="Also resolve official API hostnames and test TCP and TLS (DNS, TCP and TLS only, no HTTP)")
+    model_usage = commands.add_parser("model-usage", help="언어 모델의 날짜별 호출 수와 예상 비용을 표시합니다.")
+    model_usage.add_argument("--days", type=int, choices=range(1, 401), default=30, metavar="1-400")
     sources = commands.add_parser("sources")
     sources.add_argument("topic", nargs="?", default="")
     sources.add_argument("--limit", type=int, default=20)
@@ -1180,6 +1217,11 @@ def main() -> None:
     pdf_page.add_argument("--capture-sha256", required=True)
     pdf_page.add_argument("--acquisition-sha256", required=True)
     pdf_page.add_argument("--page-number", required=True, type=int, help="One-based page in PDF order")
+    extract = commands.add_parser("extract", help="공개 페이지에서 근거가 있는 값을 찾아 JSON으로 출력합니다.")
+    extract.set_defaults(verb="extract")
+    extract.add_argument("urls", nargs="+", metavar="URL")
+    extract.add_argument("--schema", metavar="FILE|-", help="JSON 스키마 파일 또는 표준 입력(-)")
+    extract.add_argument("--prompt", default="", help="추출할 필드와 조건")
     crawl = commands.add_parser("crawl")
     crawl.add_argument("start_url")
     crawl.add_argument("--url-prefix", default="")
@@ -1249,6 +1291,7 @@ def main() -> None:
                       "openai_key_configured": bool(settings.openai_api_key),
                       "openai_web_search_mode": settings.openai_web_search,
                       "openai_web_search_enabled": settings.openai_web_search_active,
+                      "language_model": ModelProvider(settings).state(),
                       "web_search_policy": settings.web_search_policy,
                       "ddgs_search_mode": settings.ddgs_search,
                       "ddgs_search_enabled": settings.ddgs_search == "on",
@@ -1261,7 +1304,13 @@ def main() -> None:
                 report["network"] = asyncio.run(network_report())
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return
-        if args.command == "crawl-job":
+        if args.command == "model-usage":
+            print(json.dumps({"database": str(settings.model_usage_path), "day_zone": "UTC",
+                              "daily_limit_usd": settings.llm_daily_usd,
+                              "days": ModelLedger(settings.model_usage_path).days(args.days) if settings.llm == "on" else []},
+                             ensure_ascii=False, indent=2))
+            return
+        if args.command in ("crawl-job", "extract"):
             try:
                 print(json.dumps(asyncio.run(_run_crawl_job(args, settings)), ensure_ascii=False, indent=2))
             except KeyboardInterrupt:

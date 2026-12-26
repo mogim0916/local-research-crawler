@@ -7,7 +7,8 @@ import pytest
 from local_crawler.config import Settings
 from local_crawler.desktop.identity import BackendIdentity, sign
 from local_crawler.desktop.logs import Redactor
-from local_crawler.desktop.proxy import OperationProxy, ProxyError
+from local_crawler.desktop.proxy import OperationProxy
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.server import TOOL_NAMES
 
 

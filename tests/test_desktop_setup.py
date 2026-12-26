@@ -15,7 +15,7 @@ from local_crawler.desktop.identity import project_fingerprint
 from local_crawler.desktop.instance import native_request, write_control_key
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.profile import ConnectionSettings, export_activation
-from local_crawler.desktop.proxy import ProxyError
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.desktop.setup_host import SetupHost, SetupProxy, _FinishSetup
 from local_crawler.desktop.ui_app import create_ui_app
 

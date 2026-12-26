@@ -38,11 +38,3 @@ def parse_decoded_html(decoded: str, *, comments: bool = False) -> html.HtmlElem
         return html.document_fromstring(without_controls(decoded).encode("utf-8"), parser=parser)
     except (etree.LxmlError, ValueError, TypeError):
         return None
-
-
-def parse_html_tree(raw: bytes, url: str, *, content_type: str = "") -> html.HtmlElement | None:
-    """Decode HTML consistently with extraction; never decompress binary input."""
-    # Lazy: page_source parses with the function above.
-    from .page_source import ParsedPage
-
-    return ParsedPage(raw, url, content_type).root

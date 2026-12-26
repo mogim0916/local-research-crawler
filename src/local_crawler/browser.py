@@ -58,7 +58,8 @@ from lxml.html import HtmlElement
 from .config import MIB, Settings
 from .errors import CrawlerError, error_code
 from .html_encoding import browser_charset
-from .html_tree import parse_decoded_html, parse_html_tree
+from .html_tree import parse_decoded_html
+from .page_source import parse_html_tree
 from .network import USER_AGENT, PartialResponseError, normalize_url, require_complete_response
 from .request_policy import RequestPolicy
 from .render_contract import (

@@ -18,7 +18,8 @@ from .identity import APP, BackendIdentity, build_id, project_fingerprint, verif
 from .instance import atomic_json, process_created
 from .local_actions import LocalActions
 from .ownership import OwnershipAuthenticationRejected, OwnershipBusy, OwnershipLost, OwnershipUnavailable
-from .proxy import OperationProxy, ProxyError
+from .proxy import OperationProxy
+from .verified_transport import ProxyError
 from .session import Sessions
 from .sockets import reserve_socket
 from .ui_app import create_ui_app

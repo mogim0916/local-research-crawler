@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_crawler.desktop import connection, profile
-from local_crawler.desktop.instance import InstanceLock
+from local_crawler.desktop.instance_lock import InstanceLock
 
 
 _SPEC = importlib.util.spec_from_file_location(

@@ -38,7 +38,9 @@ def frozen_build_id(root: Path, executable: Path) -> str:
         valid = False
     if not valid or not executable.is_file():
         raise ValueError("설치 파일의 빌드 정보가 올바르지 않습니다.")
+    # Finding the workspace needs no installer.
     from .installation import release_manifest
+
     release = release_manifest(executable.parent)
     if release.get("source_commit") != data["source_commit"] or release.get("source_build_id") != data["source_build_id"]:
         raise ValueError("설치 파일과 배포 목록의 빌드 정보가 다릅니다.")

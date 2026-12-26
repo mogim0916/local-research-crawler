@@ -9,7 +9,8 @@ import pytest
 from local_crawler import html_tree, page_source
 from local_crawler import service as service_module
 from local_crawler.config import Settings
-from local_crawler.html_tree import parse_decoded_html, parse_html_tree
+from local_crawler.html_tree import parse_decoded_html
+from local_crawler.page_source import parse_html_tree
 from local_crawler.network import FetchResult, normalize_url
 from local_crawler.service import CrawlerService
 from local_crawler.site_navigation import embedded_documents, immediate_refresh, navigation_links

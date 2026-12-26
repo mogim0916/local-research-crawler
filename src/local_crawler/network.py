@@ -14,6 +14,7 @@ import ipaddress
 import math
 import os
 import re
+import socket
 import ssl
 import time
 import zlib
@@ -28,6 +29,7 @@ import httpcore
 import httpx
 from protego import Protego
 
+from . import errors, urls
 from .errors import CrawlerNetworkError, PartialResponseError
 from .host_traffic import KEEP_SECONDS, Connections, Hosts, HostState
 # HTTPBudget and the context adapters are imported from here by callers.
@@ -60,19 +62,6 @@ _PROXY_UNSUPPORTED = (
 _SEC_EMAIL_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}"
 )
-_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
-_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
-
-
-def _caused_by_certificate_failure(exc: BaseException) -> bool:
-    """Whether a certificate verification failure sits a few levels down the chain."""
-    for _ in range(6):
-        if isinstance(exc, ssl.SSLCertVerificationError):
-            return True
-        exc = exc.__cause__ or exc.__context__
-        if exc is None:
-            return False
-    return False
 
 
 def proxy_environment_configured() -> bool:
@@ -153,6 +142,7 @@ def _is_document_start(start: bytes, url: str, headers: Mapping[str, str], compr
     A ZIP or OLE file names its kind far from its start: there the type, the name or the first member has to do.
     A table of plain text has no mark at all, only its type or name. Everything else shows itself.
     """
+    # Load the document registry only when inspecting a download.
     from .document_types import document_suffix
 
     if compressed:
@@ -198,37 +188,9 @@ def sec_user_agent(contact_email: str) -> str:
     return f"{USER_AGENT} {email}"
 
 
-_NETWORK_CODES = frozenset({
-    "dns_error", "non_public_destination", "redirect_error", "redirect_out_of_scope",
-    "robots_pacing_limit", "robots_disallowed", "robots_unavailable", "decode_error",
-    "timeout", "tls_error", "network_error", "http_error", "partial_response", "too_large", "download_byte_limit",
-    "invalid_public_url",
-})
-
-
 def network_status_code(exc: BaseException) -> int | None:
     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
     return int(status) if isinstance(status, int) and 100 <= status <= 599 else None
-
-
-def network_error_code(exc: BaseException) -> str | None:
-    """Return only fixed public codes. Older fetchers may have no structured cause."""
-    if isinstance(exc, PartialResponseError):
-        return "partial_response"
-    if isinstance(exc, CrawlerNetworkError):
-        code = getattr(exc, "code", None)
-        return code if type(code) is str and code in _NETWORK_CODES else None
-    if isinstance(exc, httpx.HTTPError):
-        if isinstance(exc, httpx.TimeoutException):
-            return "timeout"
-        if isinstance(exc, httpx.DecodingError):
-            return "decode_error"
-        if isinstance(exc, httpx.TooManyRedirects):
-            return "redirect_error"
-        if isinstance(exc, httpx.HTTPStatusError):
-            return "http_error"
-        return "tls_error" if _caused_by_certificate_failure(exc) else "network_error"
-    return None
 
 
 def _declared_size(length: str, bound: int) -> int | None:
@@ -321,22 +283,6 @@ class _RobotsPolicy:
     delay: float = 0.0
 
 
-def _is_public(address: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return False
-    if not ip.is_global or ip.is_multicast:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address):
-        # Reject transition addresses rather than trusting embedded IPv4 targets.
-        if ip.ipv4_mapped or ip.sixtofour or ip.teredo:
-            return False
-        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
-            return False
-    return True
-
-
 def connectable_addresses(answer: Sequence[str]) -> list[str]:
     """The addresses of one DNS answer we may connect to: none as soon as one of them is not public.
 
@@ -350,10 +296,10 @@ def connectable_addresses(answer: Sequence[str]) -> list[str]:
             ip = ipaddress.ip_address(address)
         except ValueError:
             return []
-        if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN:
-            if not _is_public(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))):
+        if isinstance(ip, ipaddress.IPv6Address) and ip in urls._NAT64_WELL_KNOWN:
+            if not urls._is_public(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))):
                 return []
-        elif _is_public(address):
+        elif urls._is_public(address):
             own.append(address)
         else:
             return []
@@ -361,8 +307,6 @@ def connectable_addresses(answer: Sequence[str]) -> list[str]:
 
 
 async def _resolve(host: str, port: int) -> Sequence[str]:
-    import socket
-
     records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return list(dict.fromkeys(str(record[4][0]) for record in records))
 
@@ -768,7 +712,7 @@ class SafeFetcher:
                                     kept_headers["retry-after"] = response.headers["retry-after"][:100]
                                 disposition = response.headers.get("content-disposition")
                                 if disposition is not None:
-                                    from .document_types import safe_attachment_header
+                                    from .document_types import safe_attachment_header  # attachments only
                                     if safe_attachment_header(disposition):
                                         kept_headers["content-disposition"] = disposition
                                 result = FetchResult(url, bytes(content), response.headers.get("content-type", ""),
@@ -783,7 +727,7 @@ class SafeFetcher:
                         retried = True
         except httpx.HTTPError as exc:
             message = f"HTTP request failed ({type(exc).__name__})."
-            code = network_error_code(exc)
+            code = errors.network_error_code(exc)
             failure_status = failure_status or network_status_code(exc)
             if code == "tls_error":
                 message = (
@@ -885,7 +829,7 @@ class SafeFetcher:
                                                    max_bytes=512 * 1024)
                     except CrawlerNetworkError as exc:
                         budget = call.policy.budget
-                        if budget is None and network_error_code(exc) not in {"partial_response", "too_large"}:
+                        if budget is None and errors.network_error_code(exc) not in {"partial_response", "too_large"}:
                             raise
                         # Policy transfers are metered separately. A rejected policy
                         # must not reserve a full document's logical download allowance.

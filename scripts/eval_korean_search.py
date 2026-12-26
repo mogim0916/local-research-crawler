@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from local_crawler.discovery import _PROVIDER_OUTCOMES, WebDiscovery, normalize_domains
-from local_crawler.network import _is_public, normalize_url
+from local_crawler.urls import _is_public, normalize_url
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "docs" / "benchmarks"
 HASHES = {

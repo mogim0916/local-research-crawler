@@ -172,9 +172,15 @@ def create_manager(settings: Any, service: Any) -> CrawlEngine:
     path = Path(settings.crawl_jobs_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     copies = SavedCopies(service.archive)
-    return CrawlEngine(
-        SQLiteJobStore(path), ServicePageReader(service, crawl_interval=settings.crawl_interval_ms / 1000),
-        sitemap_fetch=SiteMaps(service.fetcher), validators_lookup=copies.validators,
-        document_by_hash=copies.document, locks=JobLocks(path.with_name(path.name + "-locks")),
-        max_concurrency=settings.max_concurrency, per_host=settings.per_host_concurrency,
-    )
+    store = SQLiteJobStore(path)
+    try:
+        return CrawlEngine(
+            store, ServicePageReader(service, crawl_interval=settings.crawl_interval_ms / 1000),
+            close_store=store.close, model=getattr(service, "extraction_model", None),
+            sitemap_fetch=SiteMaps(service.fetcher), validators_lookup=copies.validators,
+            document_by_hash=copies.document, locks=JobLocks(path.with_name(path.name + "-locks")),
+            max_concurrency=settings.max_concurrency, per_host=settings.per_host_concurrency,
+        )
+    except BaseException:
+        store.close()
+        raise

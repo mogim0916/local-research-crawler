@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-ERROR_CODES = frozenset({
-    # reaching the host
-    "dns_error", "non_public_destination", "tls_error", "timeout", "network_error", "partial_response",
+_NETWORK_CODES = frozenset({
+    "dns_error", "non_public_destination", "redirect_error", "redirect_out_of_scope",
+    "robots_pacing_limit", "robots_disallowed", "robots_unavailable", "decode_error",
+    "timeout", "tls_error", "network_error", "http_error", "partial_response", "too_large", "download_byte_limit",
     "invalid_public_url",
-    # what the host answered
-    "http_error", "redirect_error", "redirect_out_of_scope", "decode_error", "too_large",
-    # what we may not read
-    "robots_disallowed", "robots_unavailable", "robots_pacing_limit", "challenge", "login_required", "access_denied",
-    "rejection_page", "source_host_stopped",
-    # limits of the whole call, not of this page
-    "download_byte_limit", "budget_exhausted",
+})
+
+ERROR_CODES = frozenset({
+    *_NETWORK_CODES,
+    "challenge", "login_required", "access_denied", "rejection_page", "source_host_stopped",
+    "budget_exhausted",
     # what the content is
     "empty", "js_shell", "unsupported", "unsupported_format", "parser_limit", "encrypted_document",
     "pdf_no_extracted_text", "not_a_table", "cached_html_source_scope_unavailable",
+    # the language model, not the page
+    "model_off", "model_budget", "model_unavailable", "model_refused", "model_cut_off", "model_invalid",
     # the optional browser, and the archive
     "browser_error", "browser_unavailable", "browser_disconnected", "navigation_refused", "newer_capture_preserved",
 })
@@ -55,6 +57,12 @@ class CrawlerError(ValueError):
         return self.code
 
 
+class VisualUnavailable(CrawlerError):
+    """A fixed client-facing reason without archive content or paths."""
+
+    code = "unsupported"
+
+
 class CrawlerNetworkError(CrawlerError):
     """An unsafe, unavailable, disallowed, or oversized resource."""
 
@@ -83,6 +91,37 @@ class PartialResponseError(CrawlerNetworkError):
         return "partial_response"
 
 
+def network_error_code(exc: BaseException) -> str | None:
+    """Return only fixed public codes. Older fetchers may have no structured cause."""
+    if isinstance(exc, PartialResponseError):
+        return "partial_response"
+    if isinstance(exc, CrawlerNetworkError):
+        code = getattr(exc, "code", None)
+        return code if type(code) is str and code in _NETWORK_CODES else None
+    # Document parsers can report their own errors without loading the HTTP stack.
+    import ssl
+    import httpx
+
+    if isinstance(exc, httpx.HTTPError):
+        if isinstance(exc, httpx.TimeoutException):
+            return "timeout"
+        if isinstance(exc, httpx.DecodingError):
+            return "decode_error"
+        if isinstance(exc, httpx.TooManyRedirects):
+            return "redirect_error"
+        if isinstance(exc, httpx.HTTPStatusError):
+            return "http_error"
+        # HTTP libraries may wrap the certificate failure several layers deep.
+        for _ in range(6):
+            if isinstance(exc, ssl.SSLCertVerificationError):
+                return "tls_error"
+            exc = exc.__cause__ or exc.__context__
+            if exc is None:
+                break
+        return "network_error"
+    return None
+
+
 def error_code(exc: BaseException) -> str:
     """The reason of any failure: the typed code, else what the exception's type alone says. Never its text."""
     if isinstance(exc, CrawlerError):
@@ -91,8 +130,6 @@ def error_code(exc: BaseException) -> str:
         return "timeout"
     if isinstance(exc, UnicodeDecodeError):
         return "decode_error"
-    from .network import network_error_code  # network imports this module; it knows httpx
-
     if code := network_error_code(exc):
         return code
     return "unsupported" if isinstance(exc, ValueError) else "network_error"

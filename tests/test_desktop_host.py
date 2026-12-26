@@ -148,7 +148,7 @@ async def test_reused_backend_replaced_by_unknown_listener_never_gets_bearer(tmp
         await asyncio.wait_for(external, 15)
         listener.close()
         replacement = await asyncio.start_server(unknown, "127.0.0.1", port)
-        from local_crawler.desktop.proxy import ProxyError
+        from local_crawler.desktop.verified_transport import ProxyError
         with pytest.raises(ProxyError) as error:
             await host.proxy.call("search_archive", {"query": "synthetic"})
         assert error.value.status == 502 and host.backend_connected is False

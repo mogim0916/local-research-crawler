@@ -167,7 +167,7 @@ async def test_http_operation_proxy_returns_503_then_200_without_running_rejecte
 
 async def test_host_local_parse_unavailable_is_503_and_does_not_call_parser(tmp_path, monkeypatch):
     from local_crawler.desktop import host as module
-    from local_crawler.desktop.proxy import ProxyError
+    from local_crawler.desktop.verified_transport import ProxyError
 
     async def reject():
         raise OwnershipUnavailable("synthetic secret")
@@ -241,7 +241,7 @@ async def test_gui_transient_or_unclear_claim_does_not_offer_credential_import(t
     import sys
     from local_crawler.config import Settings
     from local_crawler.desktop import __main__ as launcher, connection, host, profile, tunnel, winapi
-    from local_crawler.desktop.instance import InstanceLock
+    from local_crawler.desktop.instance_lock import InstanceLock
     from local_crawler.desktop.logs import configure_logging
     from local_crawler.desktop.profile import ClaimState, ConnectionSettings
 
@@ -292,7 +292,7 @@ async def test_manual_connection_repair_uses_same_lock_and_preserves_claim(tmp_p
     import sys
     from local_crawler.config import Settings
     from local_crawler.desktop import __main__ as launcher, connection, host, profile, setup_host, tunnel
-    from local_crawler.desktop.instance import InstanceLock
+    from local_crawler.desktop.instance_lock import InstanceLock
     from local_crawler.desktop.logs import configure_logging
 
     credentials = SimpleNamespace(coordinator_service_token="s" * 40, coordinator_api_key="a" * 40,

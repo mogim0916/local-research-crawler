@@ -152,6 +152,13 @@ def _body_access_limited(node) -> bool:
     )
 
 
+def restricted_metadata(node) -> bool:
+    """Metadata need not be displayed, but it cannot override an explicit access boundary."""
+    return _body_access_limited(node) or any(
+        parent.attrib and _body_access_limited(parent) for parent in node.iterancestors()
+    )
+
+
 def _body_blurred(style: str) -> bool:
     # Only admit a reset in simple declaration lists. Quoted text, comments or
     # nested CSS can contain lookalike declarations which do not apply.
@@ -344,12 +351,11 @@ HTML_VISIBILITY_REVISION = "static-html-v9"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):
-    # Avoid loading the style helpers, or traversing the full DOM in Python,
-    # for ordinary pages with no embedded stylesheet.
-    if next(root.iter("style"), None) is None:
-        return None
+    # Remove protected declarations before the reader or a fallback parser can use them.
+    # The original tree still records access declarations and robots directives.
     try:
-        hidden = hidden_elements(root)
+        hidden = hidden_elements(root) if next(root.iter("style"), None) is not None else set()
+        hidden.update(node for node in root.iter("meta", "script") if restricted_metadata(node))
     except ValueError:
         raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.",
             code="parser_limit") from None

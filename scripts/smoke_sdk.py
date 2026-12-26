@@ -6,7 +6,7 @@ empty temporary project with another interpreter, so nothing of an installed cop
     python scripts/smoke_sdk.py --server-python path/to/python
 
 Reads two public practice sites that invite automated reading (toscrape.com), example.com and one public form in PDF,
-a few pages each.
+a few pages each. Use --only extraction for the isolated extraction checks (no external sites or models).
 """
 from __future__ import annotations
 
@@ -130,29 +130,79 @@ def checks(client):
         lambda r: bool(r.web) and all(item.url.startswith("http") for item in r.web))
 
 
+def extraction_checks(client):
+    from firecrawl.v2.methods.extract import wait_extract
+    from firecrawl.v2.types import ScrapeOptions
+    from pydantic import BaseModel
+
+    class City(BaseModel):
+        name: str
+
+    url = "https://books.example/start"
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+    fmt = {"type": "json", "schema": schema}
+    city = {"name": "서울"}
+    yield "json dict", lambda: client.scrape(url, formats=[fmt]), lambda r: r.json == city
+    yield "json Pydantic", lambda: client.scrape(url, formats=[{"type": "json", "schema": City}]), (
+        lambda r: r.json == city or r.json == City(**city))
+    yield "summary", lambda: client.scrape(url, formats=["summary"]), lambda r: r.summary == "서울"
+    yield "question", lambda: client.scrape(url, formats=[{"type": "question", "question": "도시?"}]), (
+        lambda r: r.answer == "서울")
+    yield "highlights", lambda: client.scrape(url, formats=[{"type": "highlights", "query": "도시"}]), (
+        lambda r: "도시 서울" in r.highlights)
+    yield "json batch", lambda: client.batch_scrape(
+        [url, "https://books.example/second"], formats=[fmt], poll_interval=1, wait_timeout=30), (
+        lambda r: r.status == "completed" and {d.json["name"] for d in r.data} == {"서울", "東京"})
+    yield "json crawl", lambda: client.crawl(
+        url, limit=1, sitemap="skip", scrape_options=ScrapeOptions(formats=[fmt]), poll_interval=1, timeout=30), (
+        lambda r: r.status == "completed" and r.data[0].json == city)
+
+    def start_and_wait():
+        job = client.start_extract([url], schema=schema, show_sources=True)
+        current = client.get_extract_status(job.id)
+        return current, wait_extract(client._v2_client.http_client, job.id, poll_interval=1, timeout=30)
+
+    yield "extract start status wait", start_and_wait, (
+        lambda r: r[0].status in {"processing", "completed"} and r[1].status == "completed" and r[1].data == city
+        and r[1].sources["/name"] == [url] and r[1].tokens_used and r[1].credits_used == 0 and r[1].expires_at)
+    yield "extract prompt", lambda: client.extract([url], prompt="도시", poll_interval=1, timeout=30), (
+        lambda r: r.status == "completed" and r.data == city)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--server-python", default=sys.executable, help="interpreter that has local_crawler")
     parser.add_argument("--only", nargs="*", help="names of single checks")
     args = parser.parse_args()
+    results = {}
+    if not args.only or "extraction" in args.only:
+        run(args, results, extraction_checks)
+    if not args.only or set(args.only) - {"extraction"}:
+        run(args, results, checks)
+    passed = bool(results) and all(row["ok"] for row in results.values())
+    print(json.dumps({"ok": passed, "checks": len(results)}))
+    return 0 if passed else 1
+
+
+def run(args, results, cases):
     from firecrawl import Firecrawl
 
     token, port = secrets.token_urlsafe(24), free_port()
-    results = {}
     with tempfile.TemporaryDirectory(prefix="lc-sdk-", ignore_cleanup_errors=True) as folder:
         env = {name: value for name, value in os.environ.items()
                if not name.startswith(("CRAWLER_", "MCP_", "OPENAI_", "FIRECRAWL_"))}
         env.update(MCP_BEARER_TOKEN=token, PYTHONUTF8="1", PYTHONPATH=str(ROOT / "src"))
         with open(Path(folder) / "server.log", "wb") as log:
+            command = ([str(ROOT / "tests" / "extraction_server.py"), str(port)] if cases is extraction_checks else
+                       ["-m", "local_crawler", "--project-dir", folder, "--transport", "http", "--port", str(port)])
             process = subprocess.Popen(
-                [args.server_python, "-m", "local_crawler", "--project-dir", folder, "--transport", "http",
-                 "--port", str(port)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                [args.server_python, *command], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             try:
-                wait_ready(port, process)
+                wait_ready(port, process, seconds=100)
                 client = Firecrawl(api_key=token, api_url=f"http://127.0.0.1:{port}")
-                for name, call, test in checks(client):
-                    if args.only and name not in args.only:
+                for name, call, test in cases(client):
+                    if cases is checks and args.only and name not in args.only:
                         continue
                     began = time.monotonic()
                     try:
@@ -173,9 +223,6 @@ def main() -> int:
                     process.wait(15)
         if not all(row["ok"] for row in results.values()):
             print((Path(folder) / "server.log").read_text("utf-8", "replace")[-3000:], file=sys.stderr)
-    passed = bool(results) and all(row["ok"] for row in results.values())
-    print(json.dumps({"ok": passed, "checks": len(results)}))
-    return 0 if passed else 1
 
 
 if __name__ == "__main__":

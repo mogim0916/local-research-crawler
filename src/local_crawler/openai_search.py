@@ -9,7 +9,6 @@ import asyncio
 from collections import Counter
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
 import math
 import re
 from threading import Lock
@@ -18,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .model_provider import MODEL_PRICES, QUOTA_CODES, InvalidBody, read_json_object
 from .network import normalize_url
 from .provider_health import ProviderResult
 from .urls import retry_after_seconds
@@ -25,17 +25,7 @@ from .urls import retry_after_seconds
 _ENDPOINT = "https://api.openai.com/v1/responses"
 _BACKEND = "openai_responses"
 _MAX_BODY = 2 * 1024 * 1024
-_MODEL_RATES = {
-    "gpt-6-luna": (0.10, 0.01, 0.50),
-    "gpt-6.2-sol": (2.00, 0.10, 10.00),
-    "gpt-6.2-astra": (8.00, 0.40, 40.00),
-}
 _SEARCH_USD = 0.01
-_QUOTA_CODES = frozenset({
-    "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
-    "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
-    "organization_usage_limit_exceeded",
-})
 _RESPONSE_STATUSES = frozenset({
     "completed", "failed", "in_progress", "incomplete", "cancelled", "queued",
 })
@@ -134,7 +124,7 @@ def _billing(payload: dict, requested_model: str, observed: int) -> tuple[dict, 
     }
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("output_tokens")
-    rates = _MODEL_RATES.get(requested_model)
+    rates = MODEL_PRICES.get(requested_model)
     if rates is None or input_tokens is None or output_tokens is None:
         return metadata, None
     usable_count = requests is not None and (requests > 0 or not observed)
@@ -168,9 +158,9 @@ def _error_hash(value) -> str | None:
 
 def _http_error(status: int, payload: dict, retry_after: str | None) -> ProviderResult:
     error = _object(payload.get("error"))
-    code = _choice(error.get("code"), _QUOTA_CODES)
+    code = _choice(error.get("code"), QUOTA_CODES)
     if code == "unknown":
-        code = _choice(error.get("type"), _QUOTA_CODES)
+        code = _choice(error.get("type"), QUOTA_CODES)
     if status in {401, 403}:
         outcome, classification = "auth_error", "authentication_or_permission"
     elif status in {402, 429} and code != "unknown":
@@ -187,33 +177,6 @@ def _http_error(status: int, payload: dict, retry_after: str | None) -> Provider
         error_message_sha256=_error_hash(error.get("message")), retry_after_s=retry,
         metadata={"http_status": status, "cost_uncertain": True},
     )
-
-
-class _InvalidBody(ValueError):
-    pass
-
-
-async def _read_json(response: httpx.Response) -> dict:
-    # Reject unexpected encodings before HTTPX decodes them, including compressed bombs.
-    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
-        raise _InvalidBody("unexpected_encoding")
-    size = response.headers.get("content-length", "")
-    if size.isascii() and size.isdecimal():
-        digits = size.lstrip("0")
-        if len(digits) > 7 or (digits and int(digits) > _MAX_BODY):
-            raise _InvalidBody("response_too_large")
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        if len(body) + len(chunk) > _MAX_BODY:
-            raise _InvalidBody("response_too_large")
-        body.extend(chunk)
-    try:
-        payload = json.loads(body)
-    except (ValueError, UnicodeError, RecursionError):
-        raise _InvalidBody("invalid_json") from None
-    if not isinstance(payload, dict):
-        raise _InvalidBody("invalid_json_object")
-    return payload
 
 
 def _source_url(value, api_key: str) -> str | None:
@@ -455,8 +418,8 @@ class OpenAIWebSearch:
                     if 300 <= status < 400:
                         return _http_error(status, {}, None)
                     try:
-                        payload = await _read_json(response)
-                    except _InvalidBody as error:
+                        payload = await read_json_object(response, _MAX_BODY)
+                    except InvalidBody as error:
                         if response.is_success:
                             return _result(
                                 "invalid_response", dispatched=True, error_type="InvalidResponse",

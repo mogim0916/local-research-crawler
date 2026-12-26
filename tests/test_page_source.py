@@ -6,7 +6,7 @@ import threading
 import pytest
 from lxml import etree, html
 
-from local_crawler import html_tree, page_source
+from local_crawler import page_source
 from local_crawler.extraction import extract_html_page
 from local_crawler.html_dom import ExtractionError
 from local_crawler.page_reader import _clean_html, _document_facts
@@ -92,7 +92,7 @@ def test_unreadable_input_fails_as_it_always_did(raw):
     assert page.root is None and page.copy() is None and page.base_url == URL
     assert immediate_refresh(raw, URL, page=page) is None
     assert navigation_links(raw, URL) == []
-    assert html_tree.parse_html_tree(raw, URL) is None
+    assert page_source.parse_html_tree(raw, URL) is None
     with pytest.raises(ValueError):     # ExtractionError is a ValueError
         extract_html_page(raw, URL, page=page)
     with pytest.raises((ValueError, etree.LxmlError)):

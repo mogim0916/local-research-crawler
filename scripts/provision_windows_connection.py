@@ -90,7 +90,7 @@ def _receipt(settings) -> dict:
 def provision(values, *, overwrite=False, generate_app_key=False, tunnel_config: Path | None = None):
     """Persist explicit settings, optionally creating a key held only in memory/DPAPI."""
     from local_crawler.desktop.connection import managed_paths
-    from local_crawler.desktop.instance import InstanceLock
+    from local_crawler.desktop.instance_lock import InstanceLock
     from local_crawler.desktop.profile import ConnectionSettings, PrivateProfileStore
 
     if (type(overwrite) is not bool or type(generate_app_key) is not bool
@@ -139,7 +139,7 @@ def provision(values, *, overwrite=False, generate_app_key=False, tunnel_config:
 def report_key_digest():
     """Report the already stored key digest without changing settings or ownership."""
     from local_crawler.desktop.connection import managed_paths
-    from local_crawler.desktop.instance import InstanceLock
+    from local_crawler.desktop.instance_lock import InstanceLock
     from local_crawler.desktop.profile import PrivateProfileStore, _safe_path
 
     private, runtime = managed_paths()

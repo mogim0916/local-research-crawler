@@ -24,7 +24,7 @@ import unicodedata
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -48,6 +48,8 @@ from .crawl_contract import (
     UrlPolicy,
     Validators,
 )
+from .extraction_formats import JobBudget, JobExtraction
+from .extraction_job import MAX_EXTRACT_PAGES, ExtractJob
 from .urls import CONTROL_CHARACTER, ascii_host, bare_host, host_relation, is_internal_host, site_port
 
 __all__ = ["CompiledScope", "CrawlEngine"]
@@ -594,7 +596,11 @@ def _compile_patterns(patterns: Sequence[str], label: str) -> tuple[re.Pattern[s
 
 
 def _validate_request(request: CrawlRequest) -> None:
-    if request.kind not in ("crawl", "batch"):
+    if request.kind == "extract" and not (1 <= len(request.urls) <= request.limit <= MAX_EXTRACT_PAGES):
+        raise ValueError("extract 작업은 최대 100쪽입니다.")
+    if request.read.keep_tree and not isinstance(request.extra.get("scrapeOptions"), Mapping):
+        raise ValueError("추출에 필요한 페이지 읽기 설정이 없습니다.")
+    if request.kind not in ("crawl", "batch", "extract"):
         raise ValueError(f"지원하지 않는 작업 종류입니다: {request.kind!r}")
     if request.kind == "crawl" and len(request.urls) != 1:
         raise ValueError("crawl 작업은 시작 URL을 정확히 1개 지정해야 합니다.")
@@ -657,6 +663,10 @@ class CompiledScope:
                 raise ValueError(f"허용되지 않거나 잘못된 URL입니다 ({err}): {raw!r}")
             parsed_seeds.append(parsed)
 
+        self.roots = ()
+        if request.kind == "extract":
+            self.roots = tuple(CompiledScope(replace(request, kind="crawl", urls=(url,)))
+                               for url in request.extra["roots"])
         self._seeds = tuple(parsed_seeds)
         self._start = parsed_seeds[0]
         self.start_url = self._start.normalized
@@ -671,6 +681,11 @@ class CompiledScope:
                 # Start URL is always read even when include/exclude patterns reject it.
                 self.start_url_overrode_patterns = True
                 self.notes = ("start_url_pattern_override",)
+
+    def traversal(self, url: str) -> CompiledScope | None:
+        if self.kind == "crawl":
+            return self
+        return next((scope for scope in self.roots if not scope.is_external(url) and scope.reason(url) is None), None)
 
     def _is_start_identity(self, parsed: _ParsedUrl) -> bool:
         if parsed.apex != self._start.apex:
@@ -736,8 +751,8 @@ class CompiledScope:
         parsed, err = _parse_url(url)
         if parsed is None:
             return err or "invalid_url"
-        if self.kind == "batch":
-            # Batch reads explicit public URLs and allows safe public redirects.
+        if self.kind != "crawl":
+            # Explicit public URLs allow safe public redirects. Traversals use their own narrower scope.
             return None
 
         rel = self._host_relation(parsed)
@@ -819,6 +834,8 @@ class _JobState:
     last_error_code: str | None = None
     workers: set[asyncio.Task[None]] = field(default_factory=set)
     had_reused_or_skipped_unchanged: bool = False
+    extraction: JobExtraction | ExtractJob | None = None
+    answering: int = 0
 
 
 def _json_safe(value: Any, *, depth: int = 0) -> Any:
@@ -897,11 +914,13 @@ def _stored_page(doc: Mapping[str, Any]) -> PageRead | None:
         return None
     canonical = local.get("canonicalUrl") if isinstance(local, Mapping) else None
     title, markdown = meta.get("title"), doc.get("markdown")
+    source = local.get("extractionSourceSha256") if isinstance(local, Mapping) else None
     return PageRead(
         url, final_url, 200,
         title=title if isinstance(title, str) else "",
         markdown=markdown if isinstance(markdown, str) else "",
         canonical_url=canonical if isinstance(canonical, str) else None,
+        extraction_source_sha256=source if isinstance(source, str) else "",
     )
 
 
@@ -1015,6 +1034,8 @@ class CrawlEngine:
         validators_lookup: Callable[[str], Any] | None = None,
         document_by_hash: Callable[[str], Any] | None = None,
         locks: Any = None,
+        close_store: Callable[[], None] | None = None,
+        model=None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -1052,7 +1073,9 @@ class CrawlEngine:
             raise ValueError("circuit/snapshot 한도는 1 이상이어야 합니다.")
 
         self._store = store
+        self._close_store = close_store  # Only a factory owning the store should supply this.
         self._reader = reader
+        self._model = model
         self._policy_factory = policy_factory or _lazy_default_policy_factory
         self._revisit = revisit
         self._revisit_resolved = revisit is not None
@@ -1213,6 +1236,17 @@ class CrawlEngine:
         doc = cb(content_sha256)
         return doc if isinstance(doc, Mapping) else None
 
+    def _extraction(self, request, record):
+        if request.kind != "extract" and not request.read.keep_tree:
+            return None
+        budget = JobBudget(self._model, record.notes, lambda: self._safe_note(record.id, "model_budget"))
+        if request.kind == "extract":
+            return ExtractJob(record, budget, self._store)
+        # Only jobs with v2 formats need the HTTP option parser, including on CLI resume.
+        from .api_v2 import prepare_job_formats
+
+        return prepare_job_formats(request.extra["scrapeOptions"], budget)
+
     def _seed_initial_urls(self, job: _JobState) -> None:
         if job.request.kind == "crawl":
             if job.request.sitemap == "only":
@@ -1266,12 +1300,19 @@ class CrawlEngine:
 
         if self._locks is not None and not self._locks.acquire(record.id):
             return self._store.get(record.id) or record     # another process already picked it up
+        try:
+            extraction = self._extraction(request, record)
+        except Exception:
+            self._store.finish(record.id, "failed", error="작업의 추출 설정을 읽을 수 없습니다.")
+            self._forget(record.id)
+            raise
         job = _JobState(
             job_id=record.id,
             request=request,
             scope=scope,
             policy=policy,
             concurrency_limit=self._effective_job_concurrency(request),
+            extraction=extraction,
             needs_sitemap=(
                 request.kind == "crawl"
                 and request.sitemap in ("include", "only")
@@ -1402,15 +1443,17 @@ class CrawlEngine:
             if self._locks is not None and callable(resume):
                 resume(record.id)
             # The lock may have been waited for: another process can have changed or ended the job.
-            record = self._store.get(record.id)
+            locked_id = record.id
+            record = self._store.get(locked_id)
             if record is None or record.status not in ACTIVE:
-                if record is not None and self._locks is not None:
-                    self._locks.release(record.id)
+                if self._locks is not None:
+                    self._locks.release(locked_id)
                 continue
             try:
                 request = CrawlRequest.from_json(record.request)
                 scope = CompiledScope(request)
                 policy = self._policy_factory(request)
+                extraction = self._extraction(request, record)
             except Exception:
                 self._store.finish(
                     record.id, "failed", error="저장된 작업 요청을 복원할 수 없습니다."
@@ -1418,7 +1461,8 @@ class CrawlEngine:
                 self._forget(record.id)
                 continue
 
-            await self._restore_policy(record, scope, policy, request.deduplicate_similar)
+            if request.kind != "extract":
+                await self._restore_policy(record, scope, policy, request.deduplicate_similar)
 
             # Without the mark the former process died before the list was stored; adding again is harmless.
             needs_sitemap = (
@@ -1435,6 +1479,7 @@ class CrawlEngine:
                 policy=policy,
                 concurrency_limit=self._effective_job_concurrency(request),
                 needs_sitemap=needs_sitemap,
+                extraction=extraction,
             )
             if request.sitemap != "only" and record.counts.total < (
                 1 if request.kind == "crawl" else len(scope.seed_urls)
@@ -1748,6 +1793,8 @@ class CrawlEngine:
         self._jobs.clear()
         self._running_jobs.clear()
         self._pending_jobs.clear()
+        if self._close_store is not None:
+            await asyncio.to_thread(self._close_store)
 
     # --- Scheduler internals ---
 
@@ -1954,11 +2001,23 @@ class CrawlEngine:
             await asyncio.gather(sleep_task, wake_task, return_exceptions=True)
             raise
 
+    async def _merge_extraction(self, job: _JobState) -> None:
+        try:
+            try:
+                error = await asyncio.to_thread(job.extraction.finish)
+            except Exception:
+                error = "저장된 페이지의 추출 결과를 합치지 못했습니다."
+            if not job.cancelled and not self._closing:
+                self._store.finish(job.job_id, "failed" if error else "completed", error=error)
+        finally:
+            job.answering -= 1
+            self._signal()
+
     def _finish_job_if_done(self, job: _JobState) -> bool:
         if job.cancelled:
             self._forget(job.job_id)
             return True
-        if job.needs_sitemap or job.sitemap_task is not None or job.in_flight > 0:
+        if job.needs_sitemap or job.sitemap_task is not None or job.in_flight or job.answering:
             return False
         record = self._store.get(job.job_id)
         if record is None or record.status not in ACTIVE:
@@ -1976,6 +2035,12 @@ class CrawlEngine:
             final_status = "failed"
             detail = f" ({job.last_error_code})" if job.last_error_code else ""
             error_msg = f"모든 페이지 읽기에 실패했습니다{detail}."
+        elif job.request.kind == "extract":
+            job.answering += 1
+            worker = asyncio.create_task(self._merge_extraction(job))
+            job.workers.add(worker)
+            worker.add_done_callback(job.workers.discard)
+            return False
         else:
             final_status = "completed"
 
@@ -2052,7 +2117,8 @@ class CrawlEngine:
                     self._start_sitemap_if_needed(job)
                     if self._global_in_flight >= self._max_concurrency:
                         break
-                    if job.in_flight >= job.concurrency_limit:
+                    # Keep a bounded queue of trees while the model works. Other jobs can still read.
+                    if job.in_flight >= job.concurrency_limit or job.answering >= 4:
                         continue
                     if now < job.next_allowed_at:
                         consider(job.next_allowed_at)
@@ -2189,11 +2255,22 @@ class CrawlEngine:
         origin_state: _OriginState,
         need_robots_delay: bool,
     ) -> None:
+        deadline = time.monotonic() + job.request.read.timeout_seconds
         current = asyncio.current_task()
         assert current is not None
         renew_task = asyncio.create_task(
             self._renew_loop(task, current), name=f"crawl-renew-{job.job_id}-{task.seq}"
         )
+        answering = False
+
+        def release_read():
+            host_state.in_flight -= 1
+            job.in_flight -= 1
+            self._global_in_flight -= 1
+            if host_state.circuit_probing and host_state.in_flight == 0:
+                host_state.circuit_probing = False
+            self._signal()
+
         try:
             if need_robots_delay:
                 try:
@@ -2230,7 +2307,15 @@ class CrawlEngine:
             if req_gap > 0:
                 job.next_allowed_at = max(job.next_allowed_at, launch_now + req_gap)
 
-            await self._execute_read(job, task, host_key, host_state)
+            read = await self._execute_read(job, task, host_key, host_state)
+            if read is not None:
+                page, prior, reused = read
+                if job.extraction:
+                    # Keep renewing this lease, without holding a network slot or a host's permit.
+                    answering = True
+                    job.answering += 1
+                    release_read()
+                await self._complete_page(job, task, page, prior_validators=prior, reused_doc=reused, deadline=deadline)
         except asyncio.CancelledError:
             # Cancelled by cancel(), aclose(), or lost lease: do not touch the store.
             return
@@ -2238,7 +2323,7 @@ class CrawlEngine:
             if not job.cancelled and not self._closing:
                 self._record_internal_failure(job, task)
         finally:
-            if need_robots_delay:
+            if need_robots_delay and not answering:
                 origin_state.fetching = False
                 host_state.delay_pending = False
             renew_task.cancel()
@@ -2246,13 +2331,11 @@ class CrawlEngine:
                 await renew_task
             except asyncio.CancelledError:
                 pass
-            host_state.in_flight -= 1
-            job.in_flight -= 1
-            self._global_in_flight -= 1
-            if host_state.circuit_probing and host_state.in_flight == 0:
-                # If probing was cancelled before resolving, keep circuit open slightly longer.
-                host_state.circuit_probing = False
-            self._signal()
+            if answering:
+                job.answering -= 1
+                self._signal()
+            else:
+                release_read()
 
     async def _plan_incremental(
         self, job: _JobState, task: Task
@@ -2295,7 +2378,8 @@ class CrawlEngine:
 
     async def _execute_read(
         self, job: _JobState, task: Task, host_key: str, host_state: _HostState
-    ) -> None:
+    ) -> tuple[PageRead, Validators | None, Mapping | None] | None:
+        scope = job.scope.traversal(task.url) or job.scope
         decision, prior_validators = await self._plan_incremental(job, task)
         if decision == "skip":
             # The page is not read again, but the pages it links to still belong to the job.
@@ -2314,7 +2398,7 @@ class CrawlEngine:
             cond_validators = Validators(sitemap_lastmod=job.sitemap_lastmod[task.key])
         try:
             page = await self._reader.read(
-                task.url, job.request.read, scope=job.scope, validators=cond_validators
+                task.url, job.request.read, scope=scope, validators=cond_validators
             )
         except asyncio.CancelledError:
             raise
@@ -2343,7 +2427,7 @@ class CrawlEngine:
             if reused_doc is None:
                 try:
                     page = await self._reader.read(
-                        task.url, job.request.read, scope=job.scope, validators=None
+                        task.url, job.request.read, scope=scope, validators=None
                     )
                 except asyncio.CancelledError:
                     raise
@@ -2355,7 +2439,7 @@ class CrawlEngine:
                     return
 
         # Defense in depth: verify final_url stays inside scope even for buggy readers.
-        final_reason = job.scope.reason(page.final_url)
+        final_reason = scope.reason(page.final_url)
         if final_reason is not None:
             self._handle_read_problem(
                 job,
@@ -2372,7 +2456,7 @@ class CrawlEngine:
             return
 
         self._record_host_success(host_state)
-        self._complete_page(job, task, page, prior_validators=prior_validators, reused_doc=reused_doc)
+        return page, prior_validators, reused_doc
 
     def _record_host_success(self, host_state: _HostState) -> None:
         host_state.connect_failures = 0
@@ -2585,6 +2669,8 @@ class CrawlEngine:
             },
         }
 
+        if page.extraction_source_sha256:
+            meta["localCrawler"]["extractionSourceSha256"] = page.extraction_source_sha256
         doc: dict[str, Any] = {
             "markdown": page.markdown,
             "links": list(page.links[:MAX_LINKS_PER_PAGE]),
@@ -2661,7 +2747,8 @@ class CrawlEngine:
         *,
         reused_doc: Mapping[str, Any] | None,
     ) -> list[tuple[str, str, int]]:
-        if job.request.kind == "batch" or job.request.sitemap == "only":
+        scope = job.scope.traversal(task.url)
+        if scope is None or job.request.sitemap == "only":
             return []
 
         if reused_doc is not None:
@@ -2681,7 +2768,7 @@ class CrawlEngine:
 
         if not links:
             return []
-        if job.scope.is_external(page.final_url) or job.scope.is_external(task.url):
+        if scope.is_external(page.final_url) or scope.is_external(task.url):
             self._safe_note(job.job_id, "external_links_not_followed", len(links))
             return []
         if "nofollow" in directives or "none" in directives:
@@ -2705,7 +2792,7 @@ class CrawlEngine:
             if not isinstance(link, str) or not link:
                 omissions["invalid_url"] = omissions.get("invalid_url", 0) + 1
                 continue
-            s_reason = job.scope.reason(link)
+            s_reason = scope.reason(link)
             if s_reason is not None:
                 omissions[s_reason] = omissions.get(s_reason, 0) + 1
                 continue
@@ -2766,7 +2853,7 @@ class CrawlEngine:
             return None
         return _STATE_HEADER.pack(job.snapshot_pages) + bytes(snap)
 
-    def _complete_page(
+    async def _complete_page(
         self,
         job: _JobState,
         task: Task,
@@ -2774,12 +2861,15 @@ class CrawlEngine:
         *,
         prior_validators: Validators | None,
         reused_doc: Mapping[str, Any] | None,
+        deadline: float,
     ) -> None:
         if reused_doc is None:
             directives = {d.lower() for d in page.robots_directives}
             if "noindex" in directives or "none" in directives:
                 self._safe_note(job.job_id, "noindex")
             if job.request.deduplicate_similar:
+                if job.extraction and page.document is not None:
+                    page = replace(page, extraction_source_sha256=hashlib.sha256(page.document.raw).hexdigest())
                 try:
                     dup_of = job.policy.duplicate_of(page)
                 except Exception:
@@ -2821,17 +2911,30 @@ class CrawlEngine:
             else:
                 change_status = "new"
 
-        doc = self._build_document(
-            job,
-            task,
-            page,
-            validators=validators,
-            change_status=change_status,
-            reused_doc=reused_doc,
-        )
+        if job.request.kind == "extract":
+            doc = {"url": page.final_url, "order": task.seq}
+        else:
+            doc = self._build_document(job, task, page, validators=validators, change_status=change_status,
+                                       reused_doc=reused_doc)
+        if job.extraction:
+            await job.extraction.add(doc, page, deadline)
+            if job.cancelled or self._closing:
+                return
+            if job.request.kind != "extract":
+                doc = self._bound_document_size(doc)
+            if _doc_byte_size(doc) > MAX_RESULT_BYTES:
+                warning = "추출 결과가 저장 한도를 넘었습니다. 필드를 나눠 요청하세요."
+                if job.request.kind == "extract":
+                    doc = {"url": page.final_url, "order": task.seq, "warning": warning}
+                else:
+                    doc = self._build_document(job, task, page, validators=validators, change_status=change_status,
+                                               reused_doc=reused_doc)
+                    doc.update({fmt.key: None for fmt in job.extraction.formats}, warning=warning)
+                    doc = self._bound_document_size(doc)
+
         discovered = self._extract_discovered(job, task, page, reused_doc=reused_doc)
-        now = self._clock()
-        state_bytes = self._maybe_snapshot(job, now)
+        # An in-flight model call may own a deduplication key but no committed page yet.
+        state_bytes = None if job.extraction else self._maybe_snapshot(job, self._clock())
         before_total = None
         if discovered and not job.limit_noted:
             rec = self._store.get(job.job_id)

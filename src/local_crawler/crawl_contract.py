@@ -14,15 +14,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from .errors import CrawlerError
+
+if TYPE_CHECKING:
+    from .page_source import ParsedPage
 
 __all__ = ["ACTIVE", "CrawlManager", "CrawlRequest", "CrawlScope", "JobCounts", "JobKind", "JobRecord", "JobStatus", "JobStore",
            "PageRead", "PageReader", "ReadOptions", "ReadProblem", "ResultPage", "Task", "TaskError",
            "UrlPolicy", "Validators"]
 
-JobKind = Literal["crawl", "batch"]
+JobKind = Literal["crawl", "batch", "extract"]
 # Firecrawl's public words. "paused" is ours: the process stopped and the job waits to be resumed.
 JobStatus = Literal["scraping", "paused", "completed", "failed", "cancelled"]
 ACTIVE: tuple[JobStatus, ...] = ("scraping", "paused")
@@ -53,6 +56,7 @@ class ReadOptions:
     pdf_blocks: bool = False             # metadata["pdfBlocks"]: every block with its place on the page
     read_pdf: bool = True                # False: such a file is refused
     read_images: bool = True
+    keep_tree: bool = False             # reuse the visible document for extraction during this read
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,8 @@ class PageRead:
     warnings: tuple[str, ...] = ()
     content_sha256: str = ""             # of the full Markdown, UTF-8
     bytes_downloaded: int = 0
+    document: ParsedPage | None = field(default=None, repr=False, compare=False)
+    extraction_source_sha256: str = ""   # exact source for jobs that also read outside the main text
 
 
 # A page problem's codes, in the vocabulary of errors.ERROR_CODES.
@@ -239,6 +245,7 @@ class JobRecord:
     counts: JobCounts
     error: str | None = None
     notes: Mapping[str, int] = field(default_factory=dict)      # reason -> count (skips, limits)
+    extraction: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -282,6 +289,8 @@ class JobStore(Protocol):
     def note(self, job_id: str, reason: str, count: int = 1) -> None: ...
 
     def state(self, job_id: str) -> bytes | None: ...
+
+    def save_extraction(self, job_id: str, state: Mapping) -> bool: ...
 
     def finish(self, job_id: str, status: JobStatus, *, error: str | None = None) -> bool:
         """Move an active job to a final status. A final status never changes again."""

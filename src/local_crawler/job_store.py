@@ -64,7 +64,7 @@ MAX_LIST_LIMIT = 10_000
 MAX_LEASE_LIMIT = 10_000
 MAX_RESULT_LIMIT = 10_000
 
-_VALID_KINDS: frozenset[str] = frozenset(("crawl", "batch"))
+_VALID_KINDS: frozenset[str] = frozenset(("crawl", "batch", "extract"))
 _VALID_STATUSES: frozenset[str] = frozenset(("scraping", "paused", "completed", "failed", "cancelled"))
 _ACTIVE_STATUSES: frozenset[str] = frozenset(ACTIVE)
 _FINAL_STATUSES: frozenset[str] = _VALID_STATUSES - _ACTIVE_STATUSES
@@ -857,9 +857,14 @@ class SQLiteJobStore:
             failed=int(row["failed_count"]),
             skipped=int(row["skipped_count"]),
         )
+        # The v2 database distinguishes site traversal from a queue of seeds. An extract uses
+        # the latter, with its own logical kind in the request and JSON in the engine state slot.
+        extract = row["kind"] == "batch" and request.get("kind") == "extract"
+        state = row["engine_state"] if extract else None
         return JobRecord(
             id=str(row["id"]),
-            kind=row["kind"],
+            kind="extract" if extract else row["kind"],
+            extraction=_decode_strict_json(state, label="extraction") if state else {},
             status=row["status"],
             request=request,
             created_at=float(row["created_at"]),
@@ -966,7 +971,8 @@ class SQLiteJobStore:
         ttl_seconds: float,
         max_pages: int,
     ) -> JobRecord:
-        if kind not in _VALID_KINDS:
+        if (kind not in _VALID_KINDS or not isinstance(request, Mapping)
+                or (kind == "extract") != (request.get("kind") == "extract")):
             raise ValueError(f"Unsupported job kind: {kind!r}.")
         ttl = _check_finite_number(ttl_seconds, "ttl_seconds", min_value=0.0)
         if not _is_int(max_pages) or max_pages < 0 or max_pages > MAX_JOB_PAGES:
@@ -983,7 +989,7 @@ class SQLiteJobStore:
                 "INSERT INTO jobs "
                 "(id, kind, status, request_json, created_at, updated_at, expires_at, max_pages) "
                 "VALUES (?, ?, 'scraping', ?, ?, ?, ?, ?)",
-                (job_id, kind, request_text, now, now, expires_at, max_pages),
+                (job_id, "batch" if kind == "extract" else kind, request_text, now, now, expires_at, max_pages),
             )
             return JobRecord(
                 id=job_id,
@@ -1438,6 +1444,12 @@ class SQLiteJobStore:
             )
 
         self._run_write(_tx)
+
+    def save_extraction(self, job_id: str, state: Mapping) -> bool:
+        raw = _encode_strict_json(state, max_bytes=MAX_RESULT_BYTES, label="extraction")
+        return self._run_write(lambda conn: conn.execute(
+            "UPDATE jobs SET engine_state = ? WHERE id = ? AND status IN ('scraping', 'paused') AND purging = 0",
+            (raw, job_id)).rowcount == 1)
 
     def state(self, job_id: str) -> bytes | None:
         if not isinstance(job_id, str) or not job_id:

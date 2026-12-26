@@ -6,7 +6,7 @@ import secrets
 import httpx
 import pytest
 
-from local_crawler.desktop.proxy import ProxyError
+from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.desktop.session import SessionCapacityError, Sessions, _digest
 from local_crawler.desktop.ui_app import create_ui_app
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -22,6 +23,13 @@ DEFAULT_DECISIONS_TIMEOUT = 6.0
 DEFAULT_OPENAI_WEB_SEARCH_MODEL = "gpt-6-luna"
 DEFAULT_OPENAI_WEB_SEARCH_DAILY_CAP = 200
 DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT = 20.0
+DEFAULT_LLM_MODEL = "gpt-6-luna"
+DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
+OPENAI_HOST = "api.openai.com"
+DEFAULT_LLM_DAILY_USD = 1.0
+MAX_LLM_USD = 1000.0            # a day, and per million tokens
+LLM_EFFORTS = ("none", "low", "medium", "high")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_BROWSER_CONCURRENCY = 3
 MAX_BROWSER_CONCURRENCY = 6
 # Crawl jobs: (default, maximum)
@@ -29,6 +37,14 @@ CRAWL_CONCURRENCY = (8, 64)
 CRAWL_PER_HOST = (2, 8)
 CRAWL_TTL_HOURS = (24, 720)
 CRAWL_INTERVAL_MS = (250, 60_000)
+_VISIBLE_ASCII = re.compile(r"[!-~]+")
+_DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
+_PRICE_FORM = ("CRAWLER_LLM_PRICE must be input/cached/output in US dollars per million tokens, such as 0.10/0.01/0.50, "
+               f"each from 0 to {MAX_LLM_USD:g}.")
+
+
+def _usd(value) -> bool:
+    return type(value) in (int, float) and 0 <= value <= MAX_LLM_USD
 
 
 @dataclass(frozen=True)
@@ -71,6 +87,14 @@ class Settings:
     openai_web_search_timeout_seconds: float = DEFAULT_OPENAI_WEB_SEARCH_TIMEOUT
     web_search_policy: str = "fallback"
     ddgs_search: str = "on"
+    # The model that fills schemas and writes summaries. OPENAI_API_KEY goes to api.openai.com only, llm_api_key elsewhere.
+    llm: str = "off"
+    llm_base_url: str = DEFAULT_LLM_BASE_URL
+    llm_model: str = DEFAULT_LLM_MODEL
+    llm_api_key: str = field(default="", repr=False)
+    llm_effort: str = "low"
+    llm_daily_usd: float = DEFAULT_LLM_DAILY_USD
+    llm_price: tuple[float, float, float] | None = None     # USD per million input, cached and output tokens
     jobs_path: Path | None = None       # None: jobs.db beside the archive
     max_concurrency: int = CRAWL_CONCURRENCY[0]
     per_host_concurrency: int = CRAWL_PER_HOST[0]
@@ -81,6 +105,10 @@ class Settings:
     def crawl_jobs_path(self) -> Path:
         # Resolved here, not stored, so replace(settings, db_path=...) moves the default along.
         return self.jobs_path or self.db_path.with_name("jobs.db")
+
+    @property
+    def model_usage_path(self) -> Path:
+        return self.db_path.with_name("model-usage.db")
 
     def __post_init__(self):
         for value, name, (_, maximum) in (
@@ -93,6 +121,8 @@ class Settings:
                 raise ValueError(f"{name} must be an integer from 1 to {maximum}.")
         if self.jobs_path is not None and Path(self.jobs_path).resolve() == Path(self.db_path).resolve():
             raise ValueError("CRAWLER_JOBS_PATH must differ from CRAWLER_DB_PATH.")
+        if self.model_usage_path.resolve() in {Path(self.db_path).resolve(), Path(self.crawl_jobs_path).resolve()}:
+            raise ValueError("CRAWLER_DB_PATH and CRAWLER_JOBS_PATH must not be named model-usage.db.")
         if self.profile not in {"lite", "full"}:
             raise ValueError("CRAWLER_PROFILE must be lite or full.")
         for name in ("max_download_bytes", "max_document_bytes"):
@@ -146,16 +176,18 @@ class Settings:
             object.__setattr__(self, "decisions_api", "on" if self.decisions_api else "off")
         elif not isinstance(self.decisions_api, str) or self.decisions_api not in {"auto", "on", "off"}:
             raise ValueError("CRAWLER_DECISIONS_API must be auto, on, or off.")
-        if (not isinstance(self.decisions_model, str)
-                or not 1 <= len(self.decisions_model) <= 64
-                or not all(33 <= ord(char) <= 126 for char in self.decisions_model)):
-            raise ValueError("CRAWLER_DECISIONS_MODEL must contain 1..64 printable ASCII characters without spaces.")
-        if not isinstance(self.decisions_base_url, str):
-            raise ValueError("CRAWLER_DECISIONS_BASE_URL must be a URL string.")
-        normalized_base = self.decisions_base_url.strip().rstrip("/")
-        if normalized_base != self.decisions_base_url:
-            object.__setattr__(self, "decisions_base_url", normalized_base)
-        self._validate_decisions_base_url(normalized_base)
+        for name, limit in (("decisions_model", 64), ("openai_web_search_model", 64), ("llm_model", 200)):
+            model = getattr(self, name)
+            if not isinstance(model, str) or len(model) > limit or not _VISIBLE_ASCII.fullmatch(model):
+                raise ValueError(
+                    f"CRAWLER_{name.upper()} must contain 1..{limit} printable ASCII characters without spaces."
+                )
+        for name in ("decisions_base_url", "llm_base_url"):
+            base = getattr(self, name)
+            if not isinstance(base, str):
+                raise ValueError(f"CRAWLER_{name.upper()} must be a URL string.")
+            object.__setattr__(self, name, base := base.strip().rstrip("/"))
+            self._validate_base_url(base, f"CRAWLER_{name.upper()}")
         if (type(self.decisions_timeout_seconds) is bool
                 or not isinstance(self.decisions_timeout_seconds, (int, float))
                 or not math.isfinite(self.decisions_timeout_seconds)
@@ -164,6 +196,7 @@ class Settings:
         for field_name, env_name in (
             ("openai_web_search", "CRAWLER_OPENAI_WEB_SEARCH"),
             ("ddgs_search", "CRAWLER_DDGS_SEARCH"),
+            ("llm", "CRAWLER_LLM"),
         ):
             mode = getattr(self, field_name)
             if type(mode) is bool:
@@ -172,33 +205,51 @@ class Settings:
                 raise ValueError(f"{env_name} must be on or off.")
         if not isinstance(self.web_search_policy, str) or self.web_search_policy not in {"fallback", "parallel"}:
             raise ValueError("CRAWLER_WEB_SEARCH_POLICY must be fallback or parallel.")
-        if (not isinstance(self.openai_web_search_model, str)
-                or not 1 <= len(self.openai_web_search_model) <= 64
-                or not all(33 <= ord(char) <= 126 for char in self.openai_web_search_model)):
-            raise ValueError(
-                "CRAWLER_OPENAI_WEB_SEARCH_MODEL must contain 1..64 printable ASCII characters without spaces."
-            )
         if (type(self.openai_web_search_daily_cap) is not int
                 or not 1 <= self.openai_web_search_daily_cap <= 10000):
             raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_DAILY_CAP must be an integer from 1 to 10000.")
         timeout = self.openai_web_search_timeout_seconds
         if (type(timeout) is bool or not isinstance(timeout, (int, float)) or not 0.5 <= timeout <= 25.0):
             raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT must be a finite number from 0.5 to 25.0.")
+        if not isinstance(self.llm_api_key, str) or (self.llm_api_key and not _VISIBLE_ASCII.fullmatch(self.llm_api_key)):
+            raise ValueError("CRAWLER_LLM_API_KEY must contain printable ASCII characters without spaces.")
+        for key in (self.llm_api_key, self.openai_api_key):
+            if key and (key == self.llm_model or (len(key) >= 8 and (
+                    key in self.llm_model or key in self.llm_base_url))):
+                raise ValueError("CRAWLER_LLM_MODEL and CRAWLER_LLM_BASE_URL must not contain an API key.")
+        if self.llm_api_key and self.llm_api_key == self.openai_api_key and (
+                urlsplit(self.llm_base_url).hostname != OPENAI_HOST):
+            raise ValueError("CRAWLER_LLM_API_KEY must differ from OPENAI_API_KEY for other hosts.")
+        if self.llm_effort not in LLM_EFFORTS:
+            raise ValueError("CRAWLER_LLM_EFFORT must be none, low, medium, or high.")
+        if not _usd(self.llm_daily_usd):
+            raise ValueError(f"CRAWLER_LLM_DAILY_USD must be a number from 0 to {MAX_LLM_USD:g}.")
+        price = self.llm_price
+        if price is not None and not (isinstance(price, tuple) and len(price) == 3 and all(map(_usd, price))):
+            raise ValueError(_PRICE_FORM)
 
     @staticmethod
-    def _validate_decisions_base_url(value: str) -> None:
-        if not value or any(ord(char) <= 32 or ord(char) >= 127 for char in value):
-            raise ValueError("CRAWLER_DECISIONS_BASE_URL must be a valid https:// or loopback http:// URL.")
-        parts = urlsplit(value)
-        host = (parts.hostname or "").lower()
-        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-            raise ValueError("CRAWLER_DECISIONS_BASE_URL must not contain credentials, query strings, or fragments.")
+    def _validate_base_url(value: str, env_name: str) -> None:
+        if not _VISIBLE_ASCII.fullmatch(value) or len(value) > 2048 or "\\" in value:
+            raise ValueError(f"{env_name} must be a valid https:// or loopback http:// URL.")
+        try:
+            parts = urlsplit(value)
+            host = parts.hostname or ""
+            if parts.port == 0 or parts.netloc.endswith(":"):
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"{env_name} must be a valid https:// or loopback http:// URL.") from None
+        if parts.username is not None or "?" in value or "#" in value:
+            raise ValueError(f"{env_name} must not contain credentials, query strings, or fragments.")
+        authority = parts.netloc.rsplit(":", 1)[0] if parts.port else parts.netloc
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\]", authority):
+            raise ValueError(f"{env_name} must have a valid host.")
         if parts.scheme == "https" and host:
             return
-        if parts.scheme == "http" and host in {"127.0.0.1", "localhost"}:
+        if parts.scheme == "http" and host in LOOPBACK_HOSTS:
             return
         raise ValueError(
-            "CRAWLER_DECISIONS_BASE_URL must use https:// (or http://127.0.0.1 / http://localhost for local tests)."
+            f"{env_name} must use https:// (or http:// for 127.0.0.1, localhost and [::1], this computer)."
         )
 
     @staticmethod
@@ -311,6 +362,20 @@ class Settings:
         except ValueError:
             raise ValueError("CRAWLER_OPENAI_WEB_SEARCH_TIMEOUT must be a finite number from 0.5 to 25.0.") from None
 
+    @staticmethod
+    def _usd_from_env(raw: str, default: float) -> float:
+        # The plain notation only: float() would also take "1_000", "nan" and other scripts' digits.
+        raw = raw.strip()
+        return default if not raw else float(raw) if _DECIMAL.fullmatch(raw) else math.nan
+
+    @classmethod
+    def _llm_price_from_env(cls, raw: str) -> tuple[float, ...] | None:
+        if not raw.strip():
+            return None
+        if raw.count("/") != 2:
+            raise ValueError(_PRICE_FORM)
+        return tuple(cls._usd_from_env(part, math.nan) for part in raw.split("/"))
+
     @classmethod
     def from_env(cls) -> "Settings":
         # The explicit .env in the working directory avoids loading unrelated parent projects.
@@ -361,6 +426,13 @@ class Settings:
             ),
             web_search_policy=os.getenv("CRAWLER_WEB_SEARCH_POLICY", "").strip() or "fallback",
             ddgs_search=os.getenv("CRAWLER_DDGS_SEARCH", "").strip() or "on",
+            llm=os.getenv("CRAWLER_LLM", "").strip().lower() or "off",
+            llm_base_url=os.getenv("CRAWLER_LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL,
+            llm_model=os.getenv("CRAWLER_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL,
+            llm_api_key=os.getenv("CRAWLER_LLM_API_KEY", "").strip(),
+            llm_effort=os.getenv("CRAWLER_LLM_EFFORT", "").strip().lower() or "low",
+            llm_daily_usd=cls._usd_from_env(os.getenv("CRAWLER_LLM_DAILY_USD", ""), DEFAULT_LLM_DAILY_USD),
+            llm_price=cls._llm_price_from_env(os.getenv("CRAWLER_LLM_PRICE", "")),
             webhook_secret=os.getenv("CRAWLER_WEBHOOK_SECRET", "").strip(),
             jobs_path=(Path(raw).resolve() if (raw := os.getenv("CRAWLER_JOBS_PATH", "").strip()) else None),
             max_concurrency=cls._crawl_number_from_env("CRAWLER_MAX_CONCURRENCY", CRAWL_CONCURRENCY),
