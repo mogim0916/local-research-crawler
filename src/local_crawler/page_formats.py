@@ -227,7 +227,7 @@ def _written(content, url: str) -> str:
     return render_markdown(content, RenderOptions(document_url=normalize_url(url))).markdown
 
 
-def write_page(page: ParsedPage, options: PageOptions, *, markup: bool = False) -> dict:
+def write_page(page: ParsedPage, options: PageOptions, *, markup: bool = False, details: dict | None = None) -> dict:
     """{"markdown", "html" if `markup`, "warnings"} of one page. ExtractionError for a page that is no page,
     ValueError for selectors that take too long."""
     tree = page.copy()
@@ -248,7 +248,10 @@ def write_page(page: ParsedPage, options: PageOptions, *, markup: bool = False) 
     main, result = None, {}
     if options.only_main and not options.include:
         try:
-            main = extract_html_page(page.raw, page.url, page=_with_tree(page, tree))["markdown"]
+            article = extract_html_page(page.raw, page.url, page=_with_tree(page, tree))
+            main = article["markdown"]
+            if details is not None:
+                details.update(article)
         except ExtractionError as exc:
             if exc.code != "empty":
                 raise

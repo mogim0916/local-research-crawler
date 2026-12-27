@@ -1201,7 +1201,7 @@ class EgressProxy:
         else:
             client_keep_alive = b"keep-alive" in conn_tokens or b"keep-alive" in proxy_conn_tokens
 
-        extra_strip = conn_tokens | {b"expect"}
+        extra_strip = conn_tokens | {b"expect", b"content-length"}
         forwarded_headers = _filter_headers(headers, extra_strip)
         # Canonicalize Host and disable upstream keep-alive so every request pins afresh.
         forwarded_headers = [(name, value) for name, value in forwarded_headers if name.lower() != b"host"]

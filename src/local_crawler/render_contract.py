@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from .page_actions import MAX_ACTIONS, MAX_SELECTOR_CHARS, MAX_WAIT_MS, Action
+
 __all__ = ["CapturedFrame", "Egress", "EgressSession", "FRAME_ATTRIBUTE", "FlattenedHtml",
            "RenderDecision", "RenderOptions", "Screenshot"]
 
@@ -21,9 +23,6 @@ __all__ = ["CapturedFrame", "Egress", "EgressSession", "FRAME_ATTRIBUTE", "Flatt
 # attribute; its value is the decimal CapturedFrame.index. Open shadow roots are serialised as
 # declarative <template shadowrootmode="open"> children of their host element.
 FRAME_ATTRIBUTE = "data-lrc-frame"
-
-MAX_WAIT_MS = 30_000
-MAX_SELECTOR_CHARS = 500
 
 
 @dataclass(frozen=True)
@@ -35,6 +34,9 @@ class RenderOptions:
     include_frames: bool = True            # capture public, robots-allowed iframes
     screenshot: Literal["viewport", "full"] | None = None
     mobile: bool = False
+    actions: tuple[Action, ...] = ()
+    allow_writes: bool = False
+    sign_in: Mapping | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if type(self.wait_ms) is not int or not 0 <= self.wait_ms <= MAX_WAIT_MS:
@@ -47,14 +49,21 @@ class RenderOptions:
             raise ValueError("screenshot must be viewport or full.")
         if any(type(value) is not bool for value in (self.scroll, self.include_frames, self.mobile)):
             raise ValueError("scroll, include_frames and mobile must be booleans.")
+        if type(self.allow_writes) is not bool:
+            raise ValueError("allow_writes에는 참 또는 거짓을 지정해 주세요.")
+        if (not isinstance(self.actions, tuple) or len(self.actions) > MAX_ACTIONS
+                or not all(isinstance(action, Action) for action in self.actions)):
+            raise ValueError("actions에는 해석한 작업 목록을 지정해 주세요.")
+        if self.sign_in is not None and not isinstance(self.sign_in, Mapping):
+            raise ValueError("로그인 프로필의 저장 상태가 올바르지 않습니다.")
 
 
 @dataclass(frozen=True)
 class CapturedFrame:
     """One child document. Nested frames carry their parent's index."""
     index: int
-    url: str
-    html: str
+    url: str = field(repr=False)
+    html: str = field(repr=False)
     parent: int | None = None   # None: the frame element is in the main document
 
 
@@ -65,6 +74,7 @@ class Screenshot:
     height: int
     full_page: bool
     truncated: bool = False     # the page was taller than the capture limit
+    format: str = "png"
 
 
 @dataclass(frozen=True)

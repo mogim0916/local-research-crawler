@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from weakref import finalize
 
 from ._capture_io import current_write
+from .crawl_contract import is_private
 from .document_formats import BY_ENGINE
 from .errors import CrawlerError
 from .review_registry import annotate_reviewed_page, may_have_review_hold
@@ -112,7 +113,13 @@ def _archive_fetched_at(fetched_at: float | None) -> float:
     return fetched_at
 
 
+def _require_public(page: dict) -> None:
+    if is_private(page):
+        raise ValueError("로그인한 페이지는 보관함에 저장할 수 없습니다.")
+
+
 def _archive_values(page: dict, fetched_at: float) -> tuple:
+    _require_public(page)
     for field in ("url", "title", "markdown", "engine"):
         if not isinstance(page.get(field), str):
             raise ValueError(f"{field} must be a string.")
@@ -453,6 +460,7 @@ class Archive:
 
     def save_visual_pdf(self, capture: dict, *, fetched_at: float) -> None:
         """Record a raw acquisition without creating or changing an extracted page."""
+        _require_public(capture)
         stamp = _archive_fetched_at(fetched_at)
         payload = json.dumps(capture, ensure_ascii=False, allow_nan=False)
         with self._write() as connection:
@@ -529,6 +537,7 @@ class Archive:
                                 _pdf_statistical_glyph_diagnostic, _pdf_text_metrics)
         from .pdf_reading import merged_reading
 
+        _require_public(page)
         original = page.get("original") or {}
         digest = original.get("sha256")
         if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):

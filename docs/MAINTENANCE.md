@@ -11,6 +11,8 @@
 
 | 증상 | 모듈 | 관련 검사 |
 | --- | --- | --- |
+| 화면 조작·이어 읽기·로그인 | `page_actions.py`, `page_session.py`, `page_tools.py`, `page_privacy.py`, `signed_state.py`, `login_window.py`, `login_profiles.py` | `test_page_actions.py`, `test_page_boundaries.py`, `test_login_*.py`, `test_pages_interfaces.py`, `test_pages_cli.py` |
+| 본문 변경·예약·알림 | `page_tracking.py`, `page_changes.py`, `monitor_tools.py`, `watch_schedule.py`, `watch_store.py`, `watch_runner.py` | `test_public_page_history.py`, `test_watch_*.py`, `test_monitor_*.py`, `test_desktop_monitor_login.py` |
 | 범용 질문·검색/읽기/보관·예산·실패 구분 | `universal_research.py`, `service.py` | `test_universal_research.py`, `test_research_web_interfaces.py`, `scripts/eval_universal.py` |
 | 검색 맥락·다의어·후보/문서/구간 정렬 | `query_intent.py`, `devdocs.py`, `universal_research.py` | `test_query_intent.py`, `test_research_intent*.py`, `test_eval_intent_scale.py`, `scripts/eval_intent_scale.py` |
 | Decisions API 의미 재순위·모호성 해소(기본 `auto`, scale v2) | `decision_rerank.py`, `universal_research.py`, `config.py` | `test_decision_rerank.py`, `test_eval_intent_scale.py`, `docs/benchmarks/universal-intent-scale-v2/` |
@@ -87,6 +89,8 @@ MCP·REST의 `research_web`는 기본적으로 `max_pages`만큼만 시도한다
 ## DB와 운영 경계
 
 - 메인 DB 대신 별도 임시 DB에서 수정 사항을 확인한다. 운영 반영에는 일관된 SQLite 백업을 사용하며 실행 중인 DB를 단순 복사·동기화하지 않는다.
+- 일회성 비교 사본(`<보관함 이름>.changes.db`), 예약과 확인 기록(`monitors.db`), 로그인 상태(`login-profiles`)는 보관함과 분리한다. 로그인 상태는 현재 PC와 계정에만 두고, 폴더 전체를 동기화하거나 지원 자료로 내보내지 않는다. 예약을 관리하는 일반 서버가 여러 개여도 한 번에 하나만 실행 권한을 가진다. 공유 실행 모드에서는 자동 예약을 시작하지 않는다. 모니터 저장소 버전 3은 개별 확인마다 마지막 실행 권한 갱신 시점을 남긴다. 이전 버전을 열 때 완료한 사본을 유지한다.
+- 로그인 상태로 읽은 페이지에는 비공개 표시를 유지한다. 공개 읽기·경로 탐색·작업 재개·보관·모델 호출 전에 표시를 확인한다. 중단된 확인은 다음 확인의 근거로 쓰지 않는다. 오류를 재현할 때는 실제 로그인 상태와 웹훅 대신 임시 폴더와 모의 응답을 사용한다.
 - import 전후 본문·payload·취득 시각·FTS, 더 최신인 자료와 대상 밖 행의 보존을 확인한다.
 - 코드 변경은 실행 중인 HTTP·STDIO 서버에 자동 반영되지 않는다. 필요한 재시작은 소유 프로세스를 확인하고 `pwsh` 실행 안내를 따른다.
 - 앱 재시작은 앱이 소유한 서버만 갱신한다. 8765의 미확인·구버전 서버에는 토큰을 보내거나 종료하지 않는다. 신원 증명 뒤 같은 TCP 연결에서 재사용한 외부 서버와 터널의 갱신은 별도다. 원격 새 도구에는 서버 재시작과 ChatGPT Plugins Refresh가 필요하다.

@@ -13,7 +13,7 @@ Safety model (the same principles as the static fetcher, adapted to a real brows
   to public addresses only (the fetcher's resolver and `_is_public` rule), images/media/fonts are
   not fetched unless a screenshot is requested for that render, popups are refused, WebSockets are
   closed, speculation/prerender/prefetch/preconnect are disabled, downloads are refused, dialogs
-  are dismissed, permissions denied, and request count, response bytes, frames, scroll and time
+  are handled without user interaction, permissions denied, and request count, response bytes, frames, scroll and time
   are capped.
 * When an `Egress` proxy is supplied to `BrowserRenderer`, each render opens a dedicated session
   with `bypass: "<-loopback>"` so Chromium cannot bypass DNS pinning or reach loopback directly;
@@ -37,6 +37,7 @@ import asyncio
 import base64
 import importlib.util
 import inspect
+import math
 import os
 import re
 import shutil
@@ -46,7 +47,7 @@ import sys
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -61,11 +62,15 @@ from .html_encoding import browser_charset
 from .html_tree import parse_decoded_html
 from .page_source import parse_html_tree
 from .network import USER_AGENT, PartialResponseError, normalize_url, require_complete_response
+from .page_actions import (
+    SENSITIVE_FIELD_JS, Action, ActionResults, ScrapedState, run_actions, temporary_handles,
+)
 from .request_policy import RequestPolicy
+from .signed_state import SignedState
 from .render_contract import (
     FRAME_ATTRIBUTE, CapturedFrame, Egress, EgressSession, RenderOptions, Screenshot,
 )
-from .urls import same_document
+from .urls import registered_domain, same_document
 
 __all__ = [
     "BrowserDriver", "BrowserRenderError", "BrowserRenderer", "BrowserUnavailable",
@@ -94,7 +99,8 @@ RENDER_WARNING = (
 # Resource types the page may not fetch. Document navigation is never in this set.
 DEFAULT_BLOCKED_RESOURCE_TYPES = frozenset(
     {"image", "media", "font", "texttrack", "ping", "cspviolationreport"})
-_ALLOWED_METHODS = frozenset({"GET", "HEAD", "POST", "OPTIONS"})
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _SETTLE_RESOURCE_TYPES = frozenset({"document", "script", "xhr", "fetch"})
 _MIN_CONCURRENCY = 1
 _MAX_CONCURRENCY = 16
@@ -184,6 +190,11 @@ class RenderLimits:
     viewport: tuple[int, int] = (1280, 800)
     mobile_viewport: tuple[int, int] = (390, 844)
     blocked_resource_types: frozenset[str] = DEFAULT_BLOCKED_RESOURCE_TYPES
+    actions_seconds: float = 20.0
+
+    def __post_init__(self):
+        if not math.isfinite(self.actions_seconds) or self.actions_seconds <= 0:
+            raise ValueError("actions_seconds에는 유한한 양수를 지정해 주세요.")
 
     @property
     def deadline(self) -> float:
@@ -204,10 +215,10 @@ class RequestInfo:
 @dataclass
 class RawRender:
     """What a driver returns for one page."""
-    html: str
-    final_url: str
+    html: str = field(repr=False)
+    final_url: str = field(repr=False)
     status: int | None = None
-    headers: Mapping[str, str] = field(default_factory=dict)
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     settled: bool = True
     frames: tuple[CapturedFrame, ...] = ()
     screenshot: Screenshot | None = None
@@ -215,12 +226,14 @@ class RawRender:
     selector_found: bool | None = None
     frames_omitted: Mapping[str, int] = field(default_factory=dict)
     scrolled: bool = False
+    actions: ActionResults | None = None
+    sign_in: Mapping | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class RenderedPage:
-    html: bytes
-    final_url: str
+    html: bytes = field(repr=False)
+    final_url: str = field(repr=False)
     settled: bool
     seconds: float
     requests: int
@@ -233,6 +246,8 @@ class RenderedPage:
     selector_found: bool | None = None
     frames_omitted: Mapping[str, int] = field(default_factory=dict)
     scrolled: bool = False
+    actions: ActionResults | None = None
+    sign_in: Mapping | None = field(default=None, repr=False)
 
 
 class BrowserDriver(Protocol):
@@ -359,10 +374,25 @@ class RenderGate:
         # Message for a refused main-frame navigation (robots, non-public redirect, or loop).
         self.main_block: str | None = None
         self.main_block_code = "navigation_refused"
+        self.allow_writes = False
+        self.touched = False    # an action has clicked, typed or run something
+        self.recovered: RawRender | None = None
+        self.private = False
+
+    def permits_method(self, method: str, url: str) -> bool:
+        # Many pages load their own content by POST, for every visitor. Once an action has touched the page, a POST may
+        # be what that action set off.
+        if method in _READ_METHODS or (method == "POST" and not self.touched):
+            return True
+        if not self.allow_writes or method not in _WRITE_METHODS:
+            return False
+        start, target = urlsplit(self.start_url).hostname, urlsplit(url).hostname
+        return bool(start and target and registered_domain(start) == registered_domain(target))
 
     def _block(self, message: str, code: str = "navigation_refused") -> None:
         """Why the main navigation was refused: what to tell the caller, and the reason as a code."""
-        self.main_block, self.main_block_code = message, code
+        self.main_block = "로그인 프로필의 이동 요청이 차단되었습니다." if self.private else message
+        self.main_block_code = code
 
     def _stop(self, reason: str) -> None:
         self.limits_hit.add(reason)
@@ -407,7 +437,7 @@ class RenderGate:
             return "scheme"
         if not parts.hostname or parts.username is not None or parts.password is not None:
             return "invalid_url"
-        if info.method.upper() not in _ALLOWED_METHODS:
+        if not self.permits_method(info.method, info.url):
             return "method"
         if info.is_main_navigation:
             self.main_navigations += 1
@@ -901,7 +931,7 @@ _INIT_SCRIPT = f"""(() => {{
   }} catch (_) {{}}
 
   // One-shot timers often draw or replace the text a moment after loading. Remember the few that
-  // the page starts early; chains and later timers are ignored, so polling cannot hold the reader.
+  // the page starts early or just after an action. Ignore long chains such as polling.
   try {{
     const realSet = window.setTimeout, realClear = window.clearTimeout;
     let generation = 0;
@@ -989,6 +1019,57 @@ _INIT_SCRIPT = f"""(() => {{
   installObserver();
   document.addEventListener("DOMContentLoaded", () => stripSpeculation(document), {{ once: true }});
 }})();"""
+
+# Only a real click can use a new-window link. Send the navigation through the tab's normal route.
+_ACTION_LINKS_JS = """(() => {
+  const block = window.open;
+  const sensitive = """ + SENSITIVE_FIELD_JS + """;
+  // A keydown handler may move focus after the caller's target was checked.
+  for (const type of ["keydown", "keypress", "beforeinput"]) {
+    addEventListener(type, event => {
+      const el = event.composedPath()[0];
+      if (!el || !(sensitive(el) || (el.form && sensitive(el.form)))) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      try { top.document[Symbol.for("lrc.pageState")].blockedField = true; } catch {}
+    }, true);
+  }
+  let click;
+  const target = value => {
+    try {
+      const url = new URL(value, document.baseURI);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) return url.href;
+    } catch {}
+  };
+  window.open = function(value) {
+    if (!click || !click.eventPhase || window.event !== click) return block();
+    click = null;
+    const href = value && target(value);
+    if (!href) return block();
+    location.assign(href);
+    return null;
+  };
+  addEventListener("click", event => {
+    click = event.isTrusted ? event : null;
+    const path = event.composedPath();
+    if (path.some(n => n.matches?.("input[type=file]"))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    const link = path.find(n => n.matches?.("a[href],area[href]"));
+    if (!link) return;
+    const name = link.getAttribute("target") || document.querySelector("base[target]")?.target;
+    const popup = name && !["_self","_parent","_top"].includes(name.toLowerCase());
+    if (link.protocol === "javascript:" || (popup && (!click || !target(link.getAttribute("href"))))) {
+      event.preventDefault();
+      block();
+    } else if (popup) {
+      link.setAttribute("target", "_self");
+    }
+  }, true);
+})();"""
+
 
 _SETTLE_PROBE_JS = f"""(opts) => {{
   const checkLoading = !opts || opts.checkLoading !== false;
@@ -1271,7 +1352,7 @@ _WAIT_MEDIA_JS = """async (opts) => {
 
 # Text that the page itself does not show on screen (print versions, duplicates, off-screen traps) is
 # marked `hidden`, which the extractor already leaves out. Panels a reader can open stay readable.
-_MARK_HIDDEN_JS = """() => {
+_MARK_HIDDEN_JS = """(changed) => {
   const OPENABLE = /tab|accordion|collaps|panel|faq|answer|toggle|expand|more|fold|drop|slide|swiper|detail|content|답변|펼/i;
   const deadline = performance.now() + 400;
   const controlled = new Set();
@@ -1297,7 +1378,10 @@ _MARK_HIDDEN_JS = """() => {
         const own = [el.id, typeof el.className === "string" ? el.className : "", el.getAttribute("role") || ""].join(" ");
         const openable = OPENABLE.test(own) || (el.id && controlled.has(el.id)) || el.closest("details")
           || el.hasAttribute("aria-labelledby") || /^(DD|TR|TD|TBODY)$/.test(tag);
-        if (!openable) { el.setAttribute("hidden", ""); marked++; }
+        if (!openable && !el.hasAttribute("hidden")) {
+          if (changed) changed.push(el);
+          el.setAttribute("hidden", ""); marked++;
+        }
         let next = walker.nextSibling();   // nothing below a hidden element needs its own mark
         while (!next && walker.parentNode()) next = walker.nextSibling();
         el = next;
@@ -1425,6 +1509,25 @@ _SERIALIZE_DOM_JS = """(maxHtmlBytes) => {
 }"""
 
 
+_LIVE_DOM_JS = """limit => {
+    const changed = [];
+    try {
+        (""" + _MARK_HIDDEN_JS + """)(changed);
+        const result = (""" + _SERIALIZE_DOM_JS + """)(limit);
+        const state = document[Symbol.for("lrc.pageState")];
+        if (state) state.startedAt = performance.now();
+        if (state?.blockedField) {
+            result.blockedField = true;
+            state.blockedField = false;
+        }
+        if (!result.hasShadow && !result.tooLarge) result.html = document.documentElement.outerHTML;
+        return result;
+    } finally {
+        for (const el of changed) el.removeAttribute("hidden");
+    }
+}"""
+
+
 # ---- Helpers for cleanup and lifecycle -----------------------------------------------------
 
 async def _quietly(awaitable) -> bool:
@@ -1458,20 +1561,34 @@ async def _run_cleanup(awaitable, timeout: float = 5.0) -> bool:
             return False
 
 
-def _kill_driver_process_tree(playwright: Any) -> None:
-    """Last-resort teardown if `browser.close()` and `playwright.stop()` hang or fail."""
+def _close_driver_transport(playwright: Any, *, force: bool) -> None:
+    """Release our driver pipes before the event loop closes, even if stop() timed out."""
     with suppress(Exception):
-        proc = playwright._impl_obj._connection._transport._proc
+        manager = playwright.stop.__self__
+        owner = getattr(manager, "_client", None) or manager._connection
+        proc = owner._transport._proc
         pid = getattr(proc, "pid", None)
-        if not isinstance(pid, int) or pid <= 0 or getattr(proc, "returncode", None) is not None:
-            return
-        if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
-            )
-        else:
-            proc.kill()
+        try:
+            if force and isinstance(pid, int) and pid > 0 and proc.returncode is None:
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                    )
+                else:
+                    proc.kill()
+        finally:
+            if force or proc.returncode is not None:
+                proc._transport.close()
+
+
+def _protocol_debug() -> bool:
+    # The driver inherits DEBUG at launch. Python's transport also checks DEBUGP per message.
+    debug = os.environ.get("DEBUG", "")
+    logger = getattr(sys.modules.get("playwright._impl._utils.debug_logger"), "debug_logger", None)
+    return bool("DEBUGP" in os.environ or os.getenv("PWDEBUG") or os.getenv("SSLKEYLOGFILE")
+                or "pw:" in debug or "*" in debug
+                or (logger and logger.is_enabled("channel")))
 
 
 @dataclass(eq=False)
@@ -1479,6 +1596,7 @@ class _BrowserInstance:
     playwright: Any
     browser: Any
     generation: int
+    protocol_debug: bool = field(default_factory=_protocol_debug)
     renders_started: int = 0
     active_renders: int = 0
     retired: bool = False
@@ -1559,6 +1677,9 @@ class PlaywrightDriver:
                     options["executable_path"] = discovered["executable"]
             options.update(self._launch_options)
             browser = await playwright.chromium.launch(**options)
+        except asyncio.CancelledError:
+            await self._dispose_raw(browser, playwright, force=True)
+            raise
         except NotImplementedError as exc:
             await self._dispose_raw(browser, playwright, force=True)
             raise BrowserUnavailable(
@@ -1591,10 +1712,9 @@ class PlaywrightDriver:
             if not await _run_cleanup(browser.close(), timeout=3.0):
                 clean = False
         if playwright is not None:
-            if not await _run_cleanup(playwright.stop(), timeout=3.0):
+            if not await _run_cleanup(playwright.stop(), timeout=5.0):
                 clean = False
-            if force or not clean:
-                _kill_driver_process_tree(playwright)
+            _close_driver_transport(playwright, force=force or not clean)
 
     async def _dispose_instance(self, inst: _BrowserInstance, *, force: bool = False) -> None:
         if inst.closing:
@@ -1604,7 +1724,6 @@ class PlaywrightDriver:
         await self._dispose_raw(inst.browser, inst.playwright, force=force or inst.disconnected)
 
     async def _acquire_instance(self) -> _BrowserInstance:
-        to_close: list[_BrowserInstance] = []
         async with self._lock:
             inst = self._current
             if inst is not None:
@@ -1619,7 +1738,7 @@ class PlaywrightDriver:
                         inst.disconnect_event.set()
                     self._current = None
                     if inst.active_renders == 0:
-                        to_close.append(inst)
+                        await self._dispose_instance(inst, force=inst.disconnected)
                     else:
                         self._retiring.add(inst)
                     inst = None
@@ -1628,8 +1747,6 @@ class PlaywrightDriver:
                 self._current = inst
             inst.renders_started += 1
             inst.active_renders += 1
-        for old in to_close:
-            await self._dispose_instance(old, force=old.disconnected)
         return inst
 
     async def _release_instance(self, inst: _BrowserInstance, *, broken: bool = False) -> None:
@@ -1682,13 +1799,13 @@ class PlaywrightDriver:
 
     async def _wait_for_settle(
         self, page, gate: RenderGate, limits: RenderLimits, *,
-        inflight: dict[str, tuple[float, tuple[str, str, str] | None]],
+        inflight: dict[int, tuple[float, tuple[str, str, str] | None]],
         polling_endpoints: set[tuple[str, str, str]],
-        soft_deadline: float, max_wait: float,
+        soft_deadline: float, max_wait: float, pending_until=None,
     ) -> tuple[bool, str, int, str]:
         """Wait for DOM quietness, tracked in-flight requests, and loading indicators to clear."""
         started = time.monotonic()
-        settle_cap = min(soft_deadline, started + max(0.05, max_wait))
+        settle_cap = quiet_cap = min(soft_deadline, started + max(0.05, max_wait))
         min_wait = min(limits.min_settle_seconds, max(0.0, max_wait * 0.5))
         quiet_needed = min(limits.quiet_seconds, max(0.05, max_wait * 0.7))
         long_poll_age = min(limits.long_poll_seconds, max(0.5, max_wait * 0.6))
@@ -1705,6 +1822,12 @@ class PlaywrightDriver:
             now = time.monotonic()
             if gate.stop_reason:
                 return False, "limit_stopped", popups_seen, last_url
+            # Only an outstanding request can extend the short post-action DOM wait.
+            if pending_until:
+                until = pending_until(started)
+                if until > now:
+                    quiet_cap = max(quiet_cap, now + 0.25)
+                settle_cap = min(soft_deadline, max(quiet_cap, until))
             if now >= settle_cap:
                 if now >= soft_deadline:
                     return False, "deadline", popups_seen, last_url
@@ -1728,7 +1851,7 @@ class PlaywrightDriver:
             except TimeoutError:
                 # A busy page, or one moving to its next address. Ask again while time is left.
                 last_change_at = time.monotonic()
-                if last_change_at < min(settle_cap, soft_deadline):
+                if pending_until or last_change_at < min(settle_cap, soft_deadline):
                     continue
                 return False, "deadline" if last_change_at >= soft_deadline else "settle_timeout", popups_seen, last_url
             except Exception as exc:
@@ -1777,10 +1900,14 @@ class PlaywrightDriver:
                             )
                             if isinstance(check, dict):
                                 last_loading = check.get("loadingReason")
-                    if not last_loading:
+                    if not last_loading and (not pending_until or pending_until(started) <= time.monotonic()):
                         return True, "quiet", popups_seen, last_url
 
-            sleep_for = min(0.12, max(0.02, settle_cap - time.monotonic()))
+            # Probe when the quiet interval ends instead of adding another polling interval.
+            now = time.monotonic()
+            quiet_at = max(started + min_wait, last_change_at + quiet_needed)
+            pause = min(0.12, quiet_at - now) if quiet_at > now else 0.12
+            sleep_for = max(0.02, min(pause, settle_cap - now))
             stopper = asyncio.ensure_future(gate.stopped.wait())
             sleeper = asyncio.ensure_future(asyncio.sleep(sleep_for))
             try:
@@ -1949,9 +2076,13 @@ class PlaywrightDriver:
         return scrolled
 
     async def _serialize_frame_html(
-        self, frame, max_bytes: int, soft_deadline: float,
+        self, frame, max_bytes: int, soft_deadline: float, *, live=False,
     ) -> tuple[str | None, bool]:
         """Serialize one frame; an oversized one is tried again without scripts and inlined media."""
+        if live:
+            snap = await asyncio.wait_for(frame.evaluate(_LIVE_DOM_JS, max_bytes),
+                                          timeout=min(3.0, max(0.05, soft_deadline - time.monotonic())))
+            return snap["html"], snap["tooLarge"]
         html, too_large = await self._serialize_frame_once(frame, max_bytes, soft_deadline)
         remaining = soft_deadline - time.monotonic()
         if not too_large or remaining <= 0.5:
@@ -1990,13 +2121,13 @@ class PlaywrightDriver:
 
     async def _capture_frames_and_main(
         self, page, gate: RenderGate, limits: RenderLimits, options: RenderOptions,
-        tainted_frames: dict[Any, str], soft_deadline: float,
+        tainted_frames: dict[Any, str], soft_deadline: float, *, handles, live=False,
     ) -> tuple[str, tuple[CapturedFrame, ...], dict[str, int]]:
         """Mark eligible iframes bottom-up so every parent HTML references its captured children."""
         omitted: Counter[str] = Counter()
         if not options.include_frames:
             main_html, too_large = await self._serialize_frame_html(
-                page.main_frame, limits.max_html_bytes, soft_deadline)
+                page.main_frame, limits.max_html_bytes, soft_deadline, live=live)
             if too_large:
                 raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
             if main_html is None:
@@ -2039,6 +2170,7 @@ class PlaywrightDriver:
                     continue
                 try:
                     elem = await asyncio.wait_for(child.frame_element(), timeout=1.0)
+                    handles.append(elem)
                     meta = await asyncio.wait_for(
                         elem.evaluate(
                             "(el) => { const r = el.getBoundingClientRect(); return {"
@@ -2114,7 +2246,7 @@ class PlaywrightDriver:
         for idx, child, url, parent_idx, _depth, elem in sorted(entries, key=lambda item: item[4], reverse=True):
             try:
                 frame_html, too_large = await self._serialize_frame_html(
-                    child, limits.max_frame_bytes, soft_deadline)
+                    child, limits.max_frame_bytes, soft_deadline, live=live)
             except Exception:
                 frame_html, too_large = None, False
                 omitted["detached"] += 1
@@ -2157,7 +2289,7 @@ class PlaywrightDriver:
 
         # Serialize main document last so every surviving FRAME_ATTRIBUTE is present.
         main_html, too_large = await self._serialize_frame_html(
-            page.main_frame, limits.max_html_bytes, soft_deadline)
+            page.main_frame, limits.max_html_bytes, soft_deadline, live=live)
         if too_large:
             raise BrowserRenderError("렌더링된 HTML이 크기 한도를 넘습니다.", code="too_large")
         if main_html is None:
@@ -2168,6 +2300,7 @@ class PlaywrightDriver:
 
     async def _capture_screenshot(
         self, page, gate: RenderGate, limits: RenderLimits, mode: str, soft_deadline: float,
+        *, action: Action | None = None, handle=None, cdp=None,
     ) -> Screenshot | None:
         remaining = soft_deadline - time.monotonic()
         if remaining < 0.2 or gate.stop_reason:
@@ -2188,16 +2321,26 @@ class PlaywrightDriver:
             return None
 
         full_page = mode == "full"
-        max_h_for_pixels = max(1, limits.max_screenshot_pixels // vw)
-        allowed_h = min(limits.max_screenshot_height, max_h_for_pixels)
-        truncated = False
-
-        if full_page:
-            capture_h = min(dh, allowed_h)
-            truncated = dh > allowed_h
-        else:
-            capture_h = min(vh, allowed_h)
-            truncated = vh > allowed_h
+        fmt = action.format if action and action.format else "png"
+        quality = action.quality if action and fmt != "png" else None
+        x = y = 0
+        height = dh if full_page else vh
+        if action and action.clip:
+            x, y, vw, height = action.clip
+        if handle:
+            box = await handle.bounding_box()
+            if not box:
+                return None
+            offset = await page.evaluate("() => [window.scrollX, window.scrollY]")
+            x, y = box["x"] + offset[0], box["y"] + offset[1]
+            vw, height = box["width"], box["height"]
+        vw, height = math.ceil(vw), math.ceil(height)
+        if not 0 < vw <= limits.max_screenshot_pixels:
+            return None
+        capture_h = min(height, limits.max_screenshot_height, limits.max_screenshot_pixels // vw)
+        truncated = height > capture_h
+        if action and action.clip and truncated:
+            return None
 
         # Wait for fonts and images within a bounded share of the remaining deadline.
         media_wait = min(limits.screenshot_wait_seconds, max(0.05, soft_deadline - time.monotonic() - 0.5))
@@ -2214,26 +2357,28 @@ class PlaywrightDriver:
                 gate.limits_hit.add("deadline")
                 return None
             try:
-                if full_page:
-                    png = await asyncio.wait_for(
-                        page.screenshot(
-                            type="png", full_page=True,
-                            clip={"x": 0, "y": 0, "width": vw, "height": capture_h},
-                            animations="disabled",
-                        ),
-                        timeout=min(4.0, remaining),
-                    )
+                clip = {"x": max(0, x), "y": max(0, y), "width": vw, "height": capture_h}
+                document = full_page or handle is not None or bool(action and action.clip)
+                if fmt == "webp":
+                    if not document:
+                        clip["x"], clip["y"] = await page.evaluate("() => [window.scrollX, window.scrollY]")
+                    response = await asyncio.wait_for(cdp.send("Page.captureScreenshot", {
+                        "format": fmt, "quality": quality or 80, "clip": {**clip, "scale": 1},
+                        "captureBeyondViewport": True,
+                    }), timeout=min(4.0, remaining))
+                    data = base64.b64decode(response["data"])
                 else:
-                    kwargs: dict[str, Any] = {"type": "png", "full_page": False, "animations": "disabled"}
-                    if truncated:
-                        kwargs["clip"] = {"x": 0, "y": 0, "width": vw, "height": capture_h}
-                    png = await asyncio.wait_for(page.screenshot(**kwargs), timeout=min(4.0, remaining))
+                    data = await asyncio.wait_for(page.screenshot(
+                        type=fmt, quality=quality, full_page=document, clip=clip if document or truncated else None,
+                        animations="disabled" if not action or action.settle_animations else "allow",
+                    ), timeout=min(4.0, remaining))
             except Exception:
                 return None
-            if len(png) <= limits.max_screenshot_bytes:
-                parsed = _png_dimensions(png)
-                w, h = parsed if parsed else (vw, capture_h)
-                return Screenshot(png=png, width=w, height=h, full_page=full_page, truncated=truncated)
+            if len(data) <= limits.max_screenshot_bytes:
+                w, h = _png_dimensions(data) or (vw, capture_h)
+                if h > limits.max_screenshot_height or w * h > limits.max_screenshot_pixels:
+                    return None
+                return Screenshot(data, w, h, full_page, truncated, fmt)
             if capture_h <= vh:
                 gate.limits_hit.add("screenshot_bytes")
                 return None
@@ -2246,440 +2391,18 @@ class PlaywrightDriver:
         options: RenderOptions | None = None, *, proxy: Mapping[str, str] | None = None,
     ) -> RawRender:
         opts = options or RenderOptions()
+        async with self.open_page(gate, limits, opts, proxy=proxy) as tab:
+            return await tab.start(url)
+
+    @asynccontextmanager
+    async def open_page(self, gate, limits, options, *, proxy, persistent=False):
         inst = await self._acquire_instance()
-        from playwright.async_api import Error as PlaywrightError
-        from playwright.async_api import TimeoutError as PlaywrightTimeout
-
         started = time.monotonic()
-        serialize_reserve = (
-            min(1.5, max(0.25, limits.grace_seconds * 0.4)) if limits.deadline > 0.6 else 0.0
-        )
-        soft_deadline = started + max(0.05, limits.deadline - serialize_reserve)
-        width, height = limits.mobile_viewport if opts.mobile else limits.viewport
-
-        context_kwargs: dict[str, Any] = {
-            "user_agent": self._user_agent,
-            "viewport": {"width": width, "height": height},
-            "service_workers": "block",
-            "accept_downloads": False,
-            "permissions": [],
-            "java_script_enabled": True,
-            "ignore_https_errors": False,
-            "device_scale_factor": 1,
-        }
-        if opts.mobile:
-            context_kwargs["is_mobile"] = True
-            context_kwargs["has_touch"] = True
-        if proxy is not None:
-            context_kwargs["proxy"] = dict(proxy)
-
-        context = None
+        tab = _GuardedPage(self, inst, gate, limits, options, persistent)
         broken = False
-        accounting: set[asyncio.Task] = set()
-        pending_nav_checks: set[asyncio.Task] = set()
-        inflight: dict[str, tuple[float, tuple[str, str, str] | None]] = {}
-        req_id_by_obj: dict[int, str] = {}
-        req_seq = 0
-        endpoint_counts: Counter[tuple[str, str, str]] = Counter()
-        polling_endpoints: set[tuple[str, str, str]] = set()
-        dom_loaded = False
-        tainted_frames: dict[Any, str] = {}
-        latest_main_status: int | None = None
-        latest_main_headers: dict[str, str] = {}
-        download_started = False
-
-        def track_task(coro) -> asyncio.Task:
-            task = asyncio.ensure_future(coro)
-            accounting.add(task)
-            task.add_done_callback(accounting.discard)
-            return task
-
-        async def await_nav_checks(timeout: float = 1.5) -> None:
-            if not pending_nav_checks:
-                return
-            tasks = list(pending_nav_checks)
-            pending_nav_checks.clear()
-            with suppress(Exception, TimeoutError):
-                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
-
         try:
-            setup_timeout = min(15.0, max(1.0, soft_deadline - time.monotonic()))
-            context = await asyncio.wait_for(inst.browser.new_context(**context_kwargs), timeout=setup_timeout)
-            page = await asyncio.wait_for(context.new_page(), timeout=setup_timeout)
-            await page.add_init_script(_INIT_SCRIPT)
-
-            page.on("dialog", lambda dialog: track_task(_quietly(dialog.dismiss())))
-
-            def on_popup(popup) -> None:
-                if popup is not page:
-                    gate.record_blocked("popup")
-                    track_task(_quietly(popup.close(run_before_unload=False)))
-
-            def on_download(download) -> None:
-                nonlocal download_started
-                download_started = True
-                gate.record_blocked("download")
-                track_task(_quietly(download.cancel()))
-
-            context.on("page", on_popup)
-            page.on("download", on_download)
-
-            async def on_route(route) -> None:
-                request = route.request
-                purpose = (
-                    request.headers.get("sec-purpose") or request.headers.get("purpose") or ""
-                ).lower()
-                if "prerender" in purpose:
-                    gate.record_blocked("prerender")
-                    with suppress(Exception):
-                        await route.abort("blockedbyclient")
-                    return
-                if "prefetch" in purpose:
-                    gate.record_blocked("prefetch")
-                    with suppress(Exception):
-                        await route.abort("blockedbyclient")
-                    return
-                is_main = False
-                is_subframe = False
-                frame_depth = 0
-                try:
-                    frame = request.frame
-                    if frame.page is page and request.is_navigation_request():
-                        parent = frame.parent_frame
-                        if parent is None:
-                            is_main = True
-                        else:
-                            is_subframe = True
-                            cur = parent
-                            while cur is not None and frame_depth <= limits.max_frame_depth + 1:
-                                frame_depth += 1
-                                cur = cur.parent_frame
-                except Exception:
-                    is_main = False
-                    is_subframe = False
-                reason = await gate.decide(RequestInfo(
-                    url=request.url, resource_type=request.resource_type,
-                    method=request.method, is_main_navigation=is_main,
-                    is_subframe=is_subframe, frame_depth=frame_depth,
-                ))
-                with suppress(Exception):
-                    if reason is None:
-                        await route.continue_()
-                    else:
-                        if is_subframe:
-                            tainted_frames[request.frame] = reason
-                        await route.abort("blockedbyclient")
-
-            await context.route("**/*", on_route)
-            with suppress(Exception):  # Playwright >= 1.48
-                await context.route_web_socket(
-                    "**/*",
-                    lambda ws: (gate.record_blocked("websocket"), track_task(_quietly(ws.close())))[1],
-                )
-
-            def on_request(request) -> None:
-                nonlocal req_seq
-                rtype = request.resource_type
-                if rtype not in _SETTLE_RESOURCE_TYPES:
-                    return
-                if request.method.upper() in {"HEAD", "OPTIONS"}:
-                    return
-                if _is_poll_or_analytics_url(request.url):
-                    return
-                ep = _normalized_endpoint(request.url)
-                if dom_loaded and rtype in {"xhr", "fetch"} and ep is not None:
-                    endpoint_counts[ep] += 1
-                    if endpoint_counts[ep] >= 2:
-                        polling_endpoints.add(ep)
-                        return
-                req_seq += 1
-                key = f"r{req_seq}"
-                req_id_by_obj[id(request)] = key
-                inflight[key] = (time.monotonic(), ep)
-
-            def clear_request(request) -> None:
-                key = req_id_by_obj.pop(id(request), None)
-                if key is not None:
-                    inflight.pop(key, None)
-
-            def on_response(response) -> None:
-                nonlocal latest_main_status, latest_main_headers
-                declared = response.headers.get("content-length", "")
-                if declared.isdecimal():
-                    gate.check_declared_size(int(declared))
-                ctype = (response.headers.get("content-type") or "").lower()
-                if ctype.startswith("text/event-stream"):
-                    clear_request(response.request)
-                req = response.request
-                with suppress(Exception):
-                    is_nav = req.is_navigation_request()
-                    frame = req.frame
-                    if is_nav and frame.page is page and frame.parent_frame is None:
-                        latest_main_status = response.status
-                        latest_main_headers = dict(response.headers)
-                    # Check 30x redirect targets because Playwright's context.route skips server redirects.
-                    location = response.headers.get("location")
-                    if 300 <= response.status < 400 and location:
-                        target = urljoin(response.url, location)
-                        if is_nav and frame.page is page and frame.parent_frame is None:
-                            task = track_task(gate.check_navigation_target(target, is_main=True))
-                            pending_nav_checks.add(task)
-                        elif is_nav and frame.page is page and frame.parent_frame is not None:
-                            async def check_sub(f=frame, t=target):
-                                sub_reason = await gate.check_navigation_target(t, is_main=False, is_subframe=True)
-                                if sub_reason:
-                                    tainted_frames[f] = sub_reason
-                            task = track_task(check_sub())
-                            pending_nav_checks.add(task)
-
-            async def account(request) -> None:
-                sizes = await request.sizes()
-                gate.add_response_bytes(int(sizes.get("responseBodySize", 0) or 0))
-
-            # `on_response` sees a redirect only while the browser already follows it. Pausing the
-            # document at its response stage means a refused target is never requested at all.
-            cdp = await asyncio.wait_for(context.new_cdp_session(page), timeout=setup_timeout)
-            tree = await asyncio.wait_for(cdp.send("Page.getFrameTree"), timeout=setup_timeout)
-            main_frame_id = tree["frameTree"]["frame"]["id"]
-
-            async def undeclared_utf8(event) -> dict | None:
-                """The same response, labelled UTF-8, if its bytes are UTF-8 and nothing says so (Chromium misreads it)."""
-                headers = event.get("responseHeaders") or []
-                values = {h["name"].lower(): h["value"] for h in headers}
-                ctype, size = values.get("content-type", ""), values.get("content-length", "")
-                if (event.get("responseStatusCode") != 200 or "charset" in ctype.lower()
-                        or ctype.split(";")[0].strip().lower() not in {"text/html", ""}
-                        or not size.isdecimal() or int(size) > 2 * MIB):
-                    return None
-                raw = await cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
-                body = base64.b64decode(raw["body"]) if raw.get("base64Encoded") else raw["body"].encode()
-                if b"charset" in body[:4096].lower() or body[:2] in {b"\xff\xfe", b"\xfe\xff"} or body.isascii():
-                    return None
-                try:
-                    body.decode("utf-8")
-                except UnicodeDecodeError:
-                    return None
-                skip = {"content-type", "content-length", "content-encoding", "transfer-encoding"}
-                return {"responseHeaders": [h for h in headers if h["name"].lower() not in skip] + [
-                            {"name": "Content-Type", "value": "text/html; charset=utf-8"}],
-                        "body": base64.b64encode(body).decode()}
-
-            async def guard_redirect(event) -> None:
-                reason = None
-                if 300 <= int(event.get("responseStatusCode") or 0) < 400:
-                    location = next((h["value"] for h in event.get("responseHeaders", [])
-                                     if h["name"].lower() == "location"), "")
-                    if location:
-                        is_main = event.get("frameId") == main_frame_id
-                        reason = "invalid_url"   # stays set if the check itself fails
-                        with suppress(Exception):
-                            reason = await gate.check_navigation_target(
-                                urljoin(event["request"]["url"], location),
-                                is_main=is_main, is_subframe=not is_main)
-                corrected = None
-                if reason is None:
-                    with suppress(Exception):
-                        corrected = await undeclared_utf8(event)
-                with suppress(Exception):   # the page may be gone by now
-                    if reason:
-                        await cdp.send("Fetch.failRequest", {
-                            "requestId": event["requestId"], "errorReason": "BlockedByClient"})
-                    elif corrected:
-                        await cdp.send("Fetch.fulfillRequest", {
-                            "requestId": event["requestId"], "responseCode": 200, **corrected})
-                    else:
-                        await cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
-
-            cdp.on("Fetch.requestPaused", lambda event: track_task(guard_redirect(event)))
-            await asyncio.wait_for(cdp.send("Fetch.enable", {"patterns": [
-                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}]}),
-                timeout=setup_timeout)
-
-            context.on("request", on_request)
-            context.on("response", on_response)
-            context.on("requestfailed", clear_request)
-            context.on(
-                "requestfinished",
-                lambda request: (clear_request(request), track_task(_quietly(account(request))))[1],
-            )
-
-            # Start racing against browser disconnect so affected renders fail fast.
-            goto_budget = min(limits.navigation_seconds, max(0.2, soft_deadline - time.monotonic()))
-            goto_task = asyncio.ensure_future(
-                page.goto(url, wait_until="domcontentloaded", timeout=goto_budget * 1000))
-            disc_task = asyncio.ensure_future(inst.disconnect_event.wait())
-            goto_timed_out = False
-            response = None
-            try:
-                done, _ = await asyncio.wait({goto_task, disc_task}, return_when=asyncio.FIRST_COMPLETED)
-                if disc_task in done and inst.disconnected:
-                    goto_task.cancel()
-                    raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
-                response = goto_task.result()
-            except PlaywrightTimeout:
-                goto_timed_out = True
-            except PlaywrightError as exc:
-                if gate.main_block:
-                    raise _refused_navigation(gate) from exc
-                if download_started or _is_download_start(exc):
-                    raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error") from exc
-                if inst.disconnected:
-                    raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from exc
-                raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.", code="browser_error") from exc
-            finally:
-                disc_task.cancel()
-                if not goto_task.done():
-                    goto_task.cancel()
-
-            dom_loaded = True
-            await await_nav_checks()
-            if gate.main_block:
-                raise _refused_navigation(gate)
-            if download_started:
-                raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error")
-
-            status = latest_main_status if latest_main_status is not None else (
-                response.status if response is not None else None)
-            headers: dict[str, str] = dict(latest_main_headers)
-            if response is not None and not headers:
-                with suppress(Exception):
-                    headers = await asyncio.wait_for(response.all_headers(), timeout=1.0)
-
-            if goto_timed_out:
-                cur_url = str(page.url or "")
-                usable = False
-                if cur_url.startswith(("http://", "https://")):
-                    with suppress(Exception):
-                        text_len = await asyncio.wait_for(
-                            page.evaluate("() => document.body ? (document.body.textContent || '').trim().length : 0"),
-                            timeout=min(1.0, max(0.15, soft_deadline - time.monotonic())),
-                        )
-                        usable = int(text_len or 0) > 0
-                if not usable:
-                    raise BrowserRenderError(
-                        f"페이지가 {limits.navigation_seconds:g}초 안에 열리지 않았습니다.", code="timeout")
-                gate.limits_hit.add("deadline")
-                html, frames, frames_omitted = await self._capture_frames_and_main(
-                    page, gate, limits, opts, tainted_frames, soft_deadline + max(0.1, serialize_reserve))
-                return RawRender(
-                    html=html, final_url=cur_url, status=status, headers=headers,
-                    settled=False, frames=frames, settle_reason="deadline",
-                    selector_found=False if opts.wait_for_selector else None,
-                    frames_omitted=frames_omitted, scrolled=False,
-                )
-
-            # Settle phase with DOM quietness, in-flight requests, and loading indicator checks.
-            settle_budget = min(limits.settle_seconds, max(0.05, soft_deadline - time.monotonic()))
-            settled, settle_reason, popups_seen, last_url = await self._wait_for_settle(
-                page, gate, limits, inflight=inflight, polling_endpoints=polling_endpoints,
-                soft_deadline=soft_deadline, max_wait=settle_budget,
-            )
-            if popups_seen:
-                gate.record_blocked("popup", popups_seen)
-
-            await await_nav_checks()
-            if gate.main_block:
-                raise _refused_navigation(gate)
-
-            # A scripted move may have just started the next document: do not save its empty shell.
-            if not settled and not gate.stop_reason and (left := soft_deadline - time.monotonic()) > 0.3:
-                with suppress(PlaywrightError, TimeoutError):
-                    await asyncio.wait_for(
-                        page.wait_for_load_state("domcontentloaded"), timeout=min(5.0, left - 0.2))
-
-            # Optional bounded scrolling for lazy content, followed by a brief re-settle.
-            scrolled = False
-            if opts.scroll and not gate.stop_reason and time.monotonic() < soft_deadline - 0.3:
-                scrolled = await self._bounded_scroll(page, gate, limits, soft_deadline)
-                if scrolled and not gate.stop_reason and time.monotonic() < soft_deadline - 0.15:
-                    resettle_budget = min(3.0, limits.settle_seconds, max(0.1, soft_deadline - time.monotonic()))
-                    re_settled, re_reason, popups2, last_url2 = await self._wait_for_settle(
-                        page, gate, limits, inflight=inflight, polling_endpoints=polling_endpoints,
-                        soft_deadline=soft_deadline, max_wait=resettle_budget,
-                    )
-                    if popups2 > popups_seen:
-                        gate.record_blocked("popup", popups2 - popups_seen)
-                    if last_url2:
-                        last_url = last_url2
-                    if not re_settled:
-                        settled = False
-                        settle_reason = re_reason
-                snapshot = getattr(page, "_lrc_initial_snapshot", None)
-                if snapshot:
-                    with suppress(Exception):
-                        await asyncio.wait_for(
-                            page.evaluate(_RESTORE_INITIAL_JS, snapshot),
-                            timeout=min(1.5, max(0.2, soft_deadline - time.monotonic())),
-                        )
-
-            # Optional selector wait inside the same overall deadline.
-            selector_found: bool | None = None
-            if opts.wait_for_selector is not None:
-                selector_found, sel_reason = await self._wait_for_selector(
-                    page, opts.wait_for_selector, gate, soft_deadline)
-                if not selector_found and sel_reason:
-                    settled = False
-                    settle_reason = sel_reason
-
-            # Optional extra fixed wait inside the same overall deadline.
-            if opts.wait_ms > 0:
-                left = soft_deadline - time.monotonic()
-                target_wait = opts.wait_ms / 1000.0
-                if left <= 0.02:
-                    settled = False
-                    settle_reason = "deadline"
-                else:
-                    actual_wait = min(target_wait, left)
-                    stopper = asyncio.ensure_future(gate.stopped.wait())
-                    disconnect = asyncio.ensure_future(inst.disconnect_event.wait())
-                    sleeper = asyncio.ensure_future(asyncio.sleep(actual_wait))
-                    try:
-                        done, _ = await asyncio.wait(
-                            {stopper, disconnect, sleeper}, return_when=asyncio.FIRST_COMPLETED)
-                        if disconnect in done and inst.disconnected:
-                            raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
-                        if target_wait > left or stopper in done:
-                            settled = False
-                            settle_reason = "limit_stopped" if gate.stop_reason else "deadline"
-                    finally:
-                        stopper.cancel()
-                        disconnect.cancel()
-                        sleeper.cancel()
-
-            await await_nav_checks()
-            # Re-check final URL (catches history.pushState / replaceState client-side route changes).
-            final_url = str(page.url or last_url or url)
-            if final_url.startswith(("http://", "https://")):
-                reason = await gate.check_navigation_target(final_url, is_main=True)
-                if reason or gate.main_block:
-                    raise _refused_navigation(gate, reason)
-            elif gate.main_block:
-                raise _refused_navigation(gate)
-            else:
-                raise BrowserRenderError("브라우저가 유효한 웹 페이지에 머물지 않았습니다.", code="browser_error")
-
-            if latest_main_status is not None:
-                status = latest_main_status
-                headers = dict(latest_main_headers)
-
-            if not settled and settle_reason == "deadline":
-                gate.limits_hit.add("deadline")
-
-            # Optional screenshot (captures after DOM settles, images/fonts allowed for this render).
-            screenshot: Screenshot | None = None
-            if opts.screenshot is not None and not gate.stop_reason:
-                screenshot = await self._capture_screenshot(
-                    page, gate, limits, opts.screenshot, soft_deadline)
-
-            capture_deadline = max(soft_deadline, time.monotonic() + 0.1) + max(0.2, serialize_reserve)
-            html, frames, frames_omitted = await self._capture_frames_and_main(
-                page, gate, limits, opts, tainted_frames, capture_deadline)
-            return RawRender(
-                html=html, final_url=final_url, status=status, headers=headers,
-                settled=settled, frames=frames, screenshot=screenshot,
-                settle_reason=settle_reason, selector_found=selector_found,
-                frames_omitted=frames_omitted, scrolled=scrolled,
-            )
+            await tab.setup(proxy)
+            yield tab
         except BrowserRenderError:
             if inst.disconnected:
                 broken = True
@@ -2699,16 +2422,689 @@ class PlaywrightDriver:
                 raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from None
             raise
         finally:
-            for task in list(accounting):
+            for task in list(tab.accounting):
                 task.cancel()
-            if context is not None:
-                if not await _run_cleanup(context.close(), timeout=2.5):
+            if tab.context is not None:
+                if not await _run_cleanup(tab.context.close(), timeout=2.5):
                     broken = True
             await self._release_instance(inst, broken=broken)
 
 
+class _GuardedPage:
+    """One context, one gate, one set of lifetime counters for all visits to this tab."""
+
+    def __init__(self, driver, inst, gate, limits, options, persistent):
+        self.driver, self.inst, self.gate = driver, inst, gate
+        self.limits, self.options = limits, options
+        self.persistent = persistent
+        self.interactive = persistent or bool(options.actions)
+        self.context = self.page = self.cdp = None
+        self.accounting: set[asyncio.Task] = set()
+        self.pending_nav_checks: set[asyncio.Task] = set()
+        self.inflight = {}
+        self.main_requests = set()
+        self.action_started = 0.0
+        self.polling_endpoints = set()
+        self.endpoint_counts = Counter()
+        self.tainted_frames = {}
+        self.dom_loaded = self.download_started = False
+        self.status = None
+        self.headers = {}
+        self.settled = self.scrolled = False
+        self.settle_reason = ""
+        self.selector_found = None
+        self.last_url = gate.start_url
+        self.checkpoint: RawRender | None = None
+        self.refused_document = False
+        self.abandoned = self.in_actions = False
+        self.refused = ""
+        self.dialogs: list[str] = []
+        self.typed: set[str] = set()
+        gate.private = options.sign_in is not None
+        self.private: SignedState | None = None
+        self.checked_generation = -1
+        self.history_changes = 0
+        self.reserve = min(1.5, max(0.25, limits.grace_seconds * 0.4)) if limits.deadline > 0.6 else 0.0
+        self.soft_deadline = time.monotonic() + max(0.05, limits.deadline - self.reserve)
+        self.gone = asyncio.Event()
+
+    def protect(self, raw: RawRender):
+        clean = self.private.clean
+        # Reject challenges on the original text. Filtering must never hide the reason to stop.
+        if detect_challenge(raw.html, raw.status, raw.headers):
+            raise BrowserRenderError("봇 확인 화면에서는 작업을 계속하지 않습니다.", code="challenge")
+        raw.sign_in = self.private.latest
+        raw.headers = {k: v for k, v in raw.headers.items() if k.lower() in {
+            "content-length", "content-range", "content-encoding", "content-type", "cf-mitigated"}}
+        raw.final_url = clean(raw.final_url)
+        raw.html = clean(raw.html)
+        raw.frames = tuple(replace(f, url=clean(f.url), html=clean(f.html)) for f in raw.frames)
+        if raw.actions:
+            raw.actions = replace(
+                raw.actions,
+                outcomes=tuple(replace(o, detail=clean(o.detail)) for o in raw.actions.outcomes),
+                scrapes=tuple(ScrapedState(clean(s.url), _encode_for_extraction(clean(s.html.decode())))
+                              for s in raw.actions.scrapes),
+            )
+
+    def _check_debug(self):
+        if self.options.sign_in is not None and (self.inst.protocol_debug or _protocol_debug()):
+            raise BrowserRenderError("프로토콜 디버그 기록을 끈 후 로그인 프로필을 사용해 주세요.", code="browser_error")
+
+    async def refresh_state(self):
+        if self.private:
+            self._check_debug()
+            await asyncio.to_thread(self.private.remember, await self.context.storage_state())
+
+    def redact(self, detail: str) -> str:
+        for text in self.typed:
+            detail = detail.replace(text, "…")
+        return detail
+
+    def track(self, coro):
+        task = asyncio.ensure_future(coro)
+        self.accounting.add(task)
+        task.add_done_callback(self.accounting.discard)
+        return task
+
+    async def await_nav_checks(self):
+        while self.pending_nav_checks:
+            tasks, self.pending_nav_checks = self.pending_nav_checks, set()
+            await asyncio.wait_for(asyncio.gather(*tasks), 2)
+
+    def _history(self, frame):
+        url = frame.url
+        main = frame is self.page.main_frame
+        if url in ("about:blank", "about:srcdoc") and not main:
+            return
+
+        async def check():
+            reason = await self.gate.check_navigation_target(url, is_main=main, is_subframe=not main)
+            if reason and not main:
+                self.tainted_frames[frame] = reason
+
+        self.history_changes += 1
+        if self.history_changes > self.limits.max_decisions:
+            self.gate._stop("request_cap")
+        elif not self.gate.stop_reason:
+            self.pending_nav_checks.add(self.track(check()))
+
+    async def _dialog(self, dialog):
+        if self.in_actions and len(self.dialogs) < 5:
+            message = dialog.message[:240] if self.options.sign_in is None else "…"
+            self.dialogs.append(f"{dialog.type}({message})")
+        if dialog.type in ("alert", "beforeunload") or self.gate.allow_writes:
+            await dialog.accept()
+        else:
+            await dialog.dismiss()
+
+    async def setup(self, proxy):
+        opts, limits, gate = self.options, self.limits, self.gate
+        inst, soft_deadline = self.inst, self.soft_deadline
+        width, height = limits.mobile_viewport if opts.mobile else limits.viewport
+
+        context_kwargs: dict[str, Any] = {
+            "user_agent": self.driver._user_agent,
+            "viewport": {"width": width, "height": height},
+            "service_workers": "block",
+            "accept_downloads": False,
+            "permissions": [],
+            "java_script_enabled": True,
+            "ignore_https_errors": False,
+            "device_scale_factor": 1,
+        }
+        if opts.mobile:
+            context_kwargs["is_mobile"] = True
+            context_kwargs["has_touch"] = True
+        if proxy is not None:
+            context_kwargs["proxy"] = dict(proxy)
+
+        if opts.sign_in is not None:
+            self._check_debug()
+            self.private = await asyncio.to_thread(SignedState, opts.sign_in)
+            context_kwargs["storage_state"] = dict(opts.sign_in)
+        track_task = self.track
+        tainted_frames, inflight = self.tainted_frames, self.inflight
+        polling_endpoints = self.polling_endpoints
+        endpoint_counts = self.endpoint_counts
+        setup_timeout = min(15.0, max(1.0, soft_deadline - time.monotonic()))
+        context = self.context = await asyncio.wait_for(inst.browser.new_context(**context_kwargs), timeout=setup_timeout)
+        page = self.page = await asyncio.wait_for(context.new_page(), timeout=setup_timeout)
+        await page.add_init_script(_INIT_SCRIPT + (_ACTION_LINKS_JS if self.interactive else ""))
+
+        page.on("dialog", lambda dialog: track_task(_quietly(self._dialog(dialog))))
+        if self.interactive:
+            page.on("close", lambda _: self.gone.set())
+            page.on("crash", lambda _: self.gone.set())
+            page.on("framenavigated", self._history)
+
+        def on_popup(popup) -> None:
+            if popup is not page:
+                gate.record_blocked("popup")
+                track_task(_quietly(popup.close(run_before_unload=False)))
+
+        def on_download(download) -> None:
+            self.download_started = True
+            if self.in_actions:
+                self.refused = "refused_navigation"
+            gate.record_blocked("download")
+            track_task(_quietly(download.cancel()))
+
+        context.on("page", on_popup)
+        page.on("download", on_download)
+
+        async def on_route(route) -> None:
+            request = route.request
+            purpose = (
+                request.headers.get("sec-purpose") or request.headers.get("purpose") or ""
+            ).lower()
+            if "prerender" in purpose:
+                gate.record_blocked("prerender")
+                with suppress(Exception):
+                    await route.abort("blockedbyclient")
+                return
+            if "prefetch" in purpose:
+                gate.record_blocked("prefetch")
+                with suppress(Exception):
+                    await route.abort("blockedbyclient")
+                return
+            is_main = False
+            is_subframe = False
+            frame_depth = 0
+            try:
+                frame = request.frame
+                if frame.page is page and request.is_navigation_request():
+                    parent = frame.parent_frame
+                    if parent is None:
+                        is_main = True
+                    else:
+                        is_subframe = True
+                        cur = parent
+                        while cur is not None and frame_depth <= limits.max_frame_depth + 1:
+                            frame_depth += 1
+                            cur = cur.parent_frame
+            except Exception:
+                is_main = False
+                is_subframe = False
+            reason = await gate.decide(RequestInfo(
+                url=request.url, resource_type=request.resource_type,
+                method=request.method, is_main_navigation=is_main,
+                is_subframe=is_subframe, frame_depth=frame_depth,
+            ))
+            with suppress(Exception):
+                if reason is None:
+                    await route.continue_()
+                else:
+                    if is_main:
+                        self.refused_document = True
+                    if self.in_actions and reason in ("request_cap", "navigation_limit", "frame_cap", "frame_depth"):
+                        self.refused = "limit"
+                    elif self.in_actions and (reason == "method" or is_main):
+                        self.refused = "refused_method" if reason == "method" else "refused_navigation"
+                    if is_subframe:
+                        tainted_frames[request.frame] = reason
+                    await route.abort("blockedbyclient")
+
+        await context.route("**/*", on_route)
+        with suppress(Exception):  # Playwright >= 1.48
+            await context.route_web_socket(
+                "**/*",
+                lambda ws: (gate.record_blocked("websocket"), track_task(_quietly(ws.close())))[1],
+            )
+
+        def on_request(request) -> None:
+            rtype = request.resource_type
+            if rtype not in _SETTLE_RESOURCE_TYPES:
+                return
+            if request.method.upper() in {"HEAD", "OPTIONS"}:
+                return
+            if request.redirected_from is not None:
+                clear_request(request.redirected_from)
+            main = False
+            if rtype == "document":
+                with suppress(Exception):  # A navigation may start before Playwright knows its frame.
+                    main = request.frame == page.main_frame
+            if not main and _is_poll_or_analytics_url(request.url):
+                return
+            ep = _normalized_endpoint(request.url)
+            if self.dom_loaded and rtype in {"xhr", "fetch"} and ep is not None:
+                endpoint_counts[ep] += 1
+                if endpoint_counts[ep] >= 2:
+                    polling_endpoints.add(ep)
+                    return
+            key = id(request)
+            if main:
+                self.main_requests.add(key)
+            inflight[key] = (time.monotonic(), ep)
+
+        def clear_request(request) -> None:
+            key = id(request)
+            self.main_requests.discard(key)
+            inflight.pop(key, None)
+
+        def on_response(response) -> None:
+            declared = response.headers.get("content-length", "")
+            if declared.isdecimal():
+                gate.check_declared_size(int(declared))
+            ctype = (response.headers.get("content-type") or "").lower()
+            if ctype.startswith("text/event-stream"):
+                clear_request(response.request)
+            req = response.request
+            with suppress(Exception):
+                is_nav = req.is_navigation_request()
+                frame = req.frame
+                if is_nav and frame.page is page and frame.parent_frame is None:
+                    self.status = response.status
+                    self.headers = dict(response.headers)
+                # Check 30x redirect targets because Playwright's context.route skips server redirects.
+                location = response.headers.get("location")
+                if 300 <= response.status < 400 and location:
+                    target = urljoin(response.url, location)
+                    if is_nav and frame.page is page and frame.parent_frame is None:
+                        task = track_task(gate.check_navigation_target(target, is_main=True))
+                        self.pending_nav_checks.add(task)
+                    elif is_nav and frame.page is page and frame.parent_frame is not None:
+                        async def check_sub(f=frame, t=target):
+                            sub_reason = await gate.check_navigation_target(t, is_main=False, is_subframe=True)
+                            if sub_reason:
+                                tainted_frames[f] = sub_reason
+                        task = track_task(check_sub())
+                        self.pending_nav_checks.add(task)
+
+        async def account(request) -> None:
+            sizes = await request.sizes()
+            gate.add_response_bytes(int(sizes.get("responseBodySize", 0) or 0))
+
+        # `on_response` sees a redirect only while the browser already follows it. Pausing the
+        # document at its response stage means a refused target is never requested at all.
+        cdp = self.cdp = await asyncio.wait_for(context.new_cdp_session(page), timeout=setup_timeout)
+        tree = await asyncio.wait_for(cdp.send("Page.getFrameTree"), timeout=setup_timeout)
+        main_frame_id = tree["frameTree"]["frame"]["id"]
+
+        async def undeclared_utf8(event) -> dict | None:
+            """The same response, labelled UTF-8, if its bytes are UTF-8 and nothing says so (Chromium misreads it)."""
+            headers = event.get("responseHeaders") or []
+            values = {h["name"].lower(): h["value"] for h in headers}
+            ctype, size = values.get("content-type", ""), values.get("content-length", "")
+            if (event.get("responseStatusCode") != 200 or "charset" in ctype.lower()
+                    or ctype.split(";")[0].strip().lower() not in {"text/html", ""}
+                    or not size.isdecimal() or int(size) > 2 * MIB):
+                return None
+            raw = await cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
+            body = base64.b64decode(raw["body"]) if raw.get("base64Encoded") else raw["body"].encode()
+            if b"charset" in body[:4096].lower() or body[:2] in {b"\xff\xfe", b"\xfe\xff"} or body.isascii():
+                return None
+            try:
+                body.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+            skip = {"content-type", "content-length", "content-encoding", "transfer-encoding"}
+            return {"responseHeaders": [h for h in headers if h["name"].lower() not in skip] + [
+                        {"name": "Content-Type", "value": "text/html; charset=utf-8"}],
+                    "body": base64.b64encode(body).decode()}
+
+        async def guard_redirect(event) -> None:
+            reason = None
+            document = event["resourceType"] == "Document"
+            if 300 <= int(event.get("responseStatusCode") or 0) < 400:
+                location = next((h["value"] for h in event.get("responseHeaders", [])
+                                 if h["name"].lower() == "location"), "")
+                if location:
+                    is_main = document and event.get("frameId") == main_frame_id
+                    reason = "invalid_url"
+                    with suppress(Exception):
+                        request = event["request"]
+                        target = urljoin(request["url"], location.replace(chr(92), "/"))
+                        status, method = event["responseStatusCode"], request["method"]
+                        if status == 303 or (status in (301, 302) and method == "POST"):
+                            method = "GET"
+                        if not gate.permits_method(method, target):
+                            gate.record_blocked("method")
+                            reason = "method"
+                            self.refused = "refused_method"
+                        elif document:
+                            reason = await gate.check_navigation_target(target, is_main=is_main, is_subframe=not is_main)
+                        else:
+                            reason = await gate.decide(RequestInfo(target, method=method))
+                    if is_main and reason:
+                        self.refused_document = True
+                        self.refused = self.refused or "refused_navigation"
+            corrected = None
+            if reason is None and document:
+                with suppress(Exception):
+                    corrected = await undeclared_utf8(event)
+            with suppress(Exception):   # the page may be gone by now
+                if reason:
+                    await cdp.send("Fetch.failRequest", {
+                        "requestId": event["requestId"], "errorReason": "BlockedByClient"})
+                elif corrected:
+                    await cdp.send("Fetch.fulfillRequest", {
+                        "requestId": event["requestId"], "responseCode": 200, **corrected})
+                else:
+                    await cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+
+        cdp.on("Fetch.requestPaused", lambda event: track_task(guard_redirect(event)))
+        await asyncio.wait_for(cdp.send("Fetch.enable", {"patterns": [
+            {"urlPattern": "*", "requestStage": "Response",
+             **({} if self.interactive else {"resourceType": "Document"})}]}),
+            timeout=setup_timeout)
+
+        context.on("request", on_request)
+        context.on("response", on_response)
+        context.on("requestfailed", clear_request)
+        context.on(
+            "requestfinished",
+            lambda request: (clear_request(request), track_task(_quietly(account(request))))[1],
+        )
+
+
+    async def start(self, url):
+        await self.navigate(url)
+        opts = self.options
+        actions = None
+        if opts.actions:
+            actions = await self.act(opts.actions, {}, opts.allow_writes, self.limits.actions_seconds)
+        return await self.capture(actions)
+
+    async def navigate(self, url):
+        from playwright.async_api import Error as PlaywrightError
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+        page, gate, limits, inst = self.page, self.gate, self.limits, self.inst
+        soft_deadline, opts = self.soft_deadline, self.options
+        # Start racing against browser disconnect so affected renders fail fast.
+        goto_budget = min(limits.navigation_seconds, max(0.2, soft_deadline - time.monotonic()))
+        goto_task = asyncio.ensure_future(
+            page.goto(url, wait_until="domcontentloaded", timeout=goto_budget * 1000))
+        disc_task = asyncio.ensure_future(inst.disconnect_event.wait())
+        goto_timed_out = False
+        response = None
+        try:
+            done, _ = await asyncio.wait({goto_task, disc_task}, return_when=asyncio.FIRST_COMPLETED)
+            if disc_task in done and inst.disconnected:
+                goto_task.cancel()
+                raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
+            response = goto_task.result()
+        except PlaywrightTimeout:
+            goto_timed_out = True
+        except PlaywrightError as exc:
+            if gate.main_block:
+                raise _refused_navigation(gate) from exc
+            if self.download_started or _is_download_start(exc):
+                raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error") from exc
+            if inst.disconnected:
+                raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.") from exc
+            raise BrowserRenderError("브라우저가 페이지를 열지 못했습니다.", code="browser_error") from exc
+        finally:
+            disc_task.cancel()
+            if not goto_task.done():
+                goto_task.cancel()
+
+        self.dom_loaded = True
+        await self.await_nav_checks()
+        if gate.main_block:
+            raise _refused_navigation(gate)
+        if self.download_started:
+            raise BrowserRenderError("다운로드 응답은 렌더링하지 않습니다.", code="browser_error")
+
+        if response is not None and self.status is None:
+            self.status = response.status
+            self.headers = dict(response.headers)
+        if goto_timed_out:
+            cur_url = str(page.url or "")
+            usable = False
+            if cur_url.startswith(("http://", "https://")):
+                with suppress(Exception):
+                    text_len = await asyncio.wait_for(
+                        page.evaluate("() => document.body ? (document.body.textContent || '').trim().length : 0"),
+                        timeout=min(1.0, max(0.15, soft_deadline - time.monotonic())),
+                    )
+                    usable = int(text_len or 0) > 0
+            if not usable:
+                raise BrowserRenderError(
+                    f"페이지가 {limits.navigation_seconds:g}초 안에 열리지 않았습니다.", code="timeout")
+            gate.limits_hit.add("deadline")
+            self.settle_reason = "deadline"
+            self.selector_found = False if opts.wait_for_selector else None
+            self.last_url = cur_url
+            return
+
+        await self.settle()
+        await self.await_nav_checks()
+        if gate.main_block:
+            raise _refused_navigation(gate)
+
+        # A scripted move may have just started the next document: do not save its empty shell.
+        if not self.settled and not gate.stop_reason and (left := soft_deadline - time.monotonic()) > 0.3:
+            with suppress(PlaywrightError, TimeoutError):
+                await asyncio.wait_for(
+                    page.wait_for_load_state("domcontentloaded"), timeout=min(5.0, left - 0.2))
+
+        # Optional bounded scrolling for lazy content, followed by a brief re-settle.
+        if opts.scroll and not gate.stop_reason and time.monotonic() < soft_deadline - 0.3:
+            self.scrolled = await self.driver._bounded_scroll(page, gate, limits, soft_deadline)
+            if self.scrolled and not gate.stop_reason and time.monotonic() < soft_deadline - 0.15:
+                await self.settle(resettle=True)
+            snapshot = getattr(page, "_lrc_initial_snapshot", None)
+            if snapshot:
+                with suppress(Exception):
+                    await asyncio.wait_for(
+                        page.evaluate(_RESTORE_INITIAL_JS, snapshot),
+                        timeout=min(1.5, max(0.2, soft_deadline - time.monotonic())),
+                    )
+
+        # Optional selector wait inside the same overall deadline.
+        if opts.wait_for_selector is not None:
+            self.selector_found, sel_reason = await self.driver._wait_for_selector(
+                page, opts.wait_for_selector, gate, soft_deadline)
+            if not self.selector_found and sel_reason:
+                self.settled = False
+                self.settle_reason = sel_reason
+
+        # Optional extra fixed wait inside the same overall deadline.
+        if opts.wait_ms > 0:
+            left = soft_deadline - time.monotonic()
+            target_wait = opts.wait_ms / 1000.0
+            if left <= 0.02:
+                self.settled = False
+                self.settle_reason = "deadline"
+            else:
+                actual_wait = min(target_wait, left)
+                stopper = asyncio.ensure_future(gate.stopped.wait())
+                disconnect = asyncio.ensure_future(inst.disconnect_event.wait())
+                sleeper = asyncio.ensure_future(asyncio.sleep(actual_wait))
+                try:
+                    done, _ = await asyncio.wait(
+                        {stopper, disconnect, sleeper}, return_when=asyncio.FIRST_COMPLETED)
+                    if disconnect in done and inst.disconnected:
+                        raise BrowserDisconnected("브라우저 연결이 끊어져 렌더링에 실패했습니다.")
+                    if target_wait > left or stopper in done:
+                        self.settled = False
+                        self.settle_reason = "limit_stopped" if gate.stop_reason else "deadline"
+                finally:
+                    stopper.cancel()
+                    disconnect.cancel()
+                    sleeper.cancel()
+
+        await self.await_nav_checks()
+        self.last_url = await self.checked_url()
+
+    def _pending_until(self, started):
+        if self.main_requests:
+            return started + 10
+        if any(start >= self.action_started and endpoint not in self.polling_endpoints
+               for start, endpoint in self.inflight.values()):
+            return started + 4
+        return 0
+
+    async def settle(self, *, after_action=False, resettle=False):
+        limits = self.limits
+        deadline = self.soft_deadline
+        if after_action:
+            limits = replace(limits, quiet_seconds=min(0.1, limits.quiet_seconds), min_settle_seconds=0.08)
+            deadline = time.monotonic() + 10
+            # Leave time in the 1.5 s DOM budget for the final probe and action check.
+            budget = min(limits.settle_seconds, 1.35)
+        else:
+            budget = min(limits.settle_seconds, 3 if resettle else limits.settle_seconds,
+                         max(0.05, deadline - time.monotonic()))
+        wait = self.driver._wait_for_settle(
+            self.page, self.gate, limits, inflight=self.inflight, polling_endpoints=self.polling_endpoints,
+            soft_deadline=deadline, max_wait=budget, pending_until=self._pending_until if after_action else None)
+        if after_action:
+            task = asyncio.create_task(wait)
+            watchers = [asyncio.create_task(event.wait()) for event in (self.gate.stopped, self.gone)]
+            try:
+                await asyncio.wait([task, *watchers], return_when=asyncio.FIRST_COMPLETED)
+                if self.gone.is_set():
+                    self.refused = self.refused or "refused_navigation"
+                    return
+                if self.gate.stop_reason:
+                    return
+                settled, reason, popups, _ = await task
+                if self.main_requests:
+                    raise TimeoutError
+            finally:
+                if self.main_requests or self.gone.is_set():
+                    self.abandoned = True
+                for pending in [task, *watchers]:
+                    pending.cancel()
+                await asyncio.gather(task, *watchers, return_exceptions=True)
+        else:
+            settled, reason, popups, _ = await wait
+        if not resettle or not settled:
+            self.settled, self.settle_reason = settled, reason
+        if popups > self.gate.blocked["popup"]:
+            self.gate.record_blocked("popup", popups - self.gate.blocked["popup"])
+
+    async def checked_url(self):
+        gate = self.gate
+        final_url = self.page.url
+        reason = await gate.check_navigation_target(final_url, is_main=True)
+        if reason or gate.main_block:
+            raise _refused_navigation(gate, reason)
+        return final_url
+
+    async def check(self, *, checkpoint=False):
+        await self.await_nav_checks()
+        if self.refused:
+            return self.refused
+        try:
+            url = await self.checked_url()
+        except BrowserRenderError:
+            return "refused_navigation"
+        if self.gate.stop_reason:
+            return "limit"
+
+        # Capture the approved document before dispatch. A blocked navigation can replace it
+        # with chrome-error:// and going back or reloading might submit the form again.
+        generation = self.history_changes
+        if checkpoint:
+            await self.refresh_state()
+        html = await self.page.main_frame.evaluate(_LIVE_DOM_JS, self.limits.max_html_bytes)
+        if html["tooLarge"]:
+            return "limit"
+        if self.history_changes != generation or self.page.url != url:
+            return "refused_navigation"
+        text = html["html"]
+        if detect_challenge(text, self.status, self.headers):
+            self.last_url = url
+            return "challenge"
+        if self.status and self.status >= 400:
+            return "refused_navigation"
+        self.last_url = url
+        if html.get("blockedField"):
+            return "refused_field"
+        if checkpoint:
+            self.endpoint_counts.clear()
+            self.action_started = time.monotonic()
+            self.checked_generation = generation
+            self.checkpoint = RawRender(text, url, self.status, self.headers, settled=False,
+                                        selector_found=self.selector_found, scrolled=self.scrolled)
+        return ""
+
+    async def challenge(self, frame):
+        html = await frame.evaluate(_LIVE_DOM_JS, self.limits.max_frame_bytes)
+        if html["tooLarge"]:
+            return "limit"
+        return "challenge" if detect_challenge(html["html"], None, {}) else ""
+
+    async def act(self, actions, refs, allow_writes, seconds):
+        start = time.monotonic()
+        self._check_debug()
+        self.in_actions = True
+        self.checkpoint = None
+        self.refused_document = False
+        self.refused = ""
+        try:
+            return await run_actions(self, actions, refs=refs, allow_writes=allow_writes, seconds=seconds)
+        finally:
+            self.in_actions = False
+            self.soft_deadline += time.monotonic() - start
+
+    async def scrape(self):
+        from .page_actions import _Failure
+
+        html, too_large = await self.driver._serialize_frame_html(
+            self.page.main_frame, self.limits.max_html_bytes, time.monotonic() + 4, live=True)
+        # Keep signed snapshots as UTF-8 until we know the final storage values.
+        data = (html or "").encode() if self.private else _encode_for_extraction(html or "")
+        if too_large or html is None or len(data) > self.limits.max_html_bytes:
+            raise _Failure("limit")
+        return ScrapedState(self.page.url, data)
+
+    async def capture(self, actions):
+        self._check_debug()
+        raw = await self._capture(actions)
+        self.checkpoint = None
+        if self.private:
+            await self.refresh_state()
+            await asyncio.to_thread(self.protect, raw)
+        return raw
+
+    async def _capture(self, actions):
+        opts, limits, gate, page = self.options, self.limits, self.gate, self.page
+        reason = actions.outcomes[-1].problem if actions and actions.outcomes else ""
+        left_page = self.refused_document or gate.main_block or page.url != self.last_url
+        if self.abandoned or reason == "challenge" or (reason and left_page):
+            self.abandoned = True
+            if reason in ("refused_navigation", "refused_method") and self.checkpoint:
+                gate.recovered = replace(self.checkpoint, actions=actions, settle_reason=reason)
+                return gate.recovered
+            return RawRender("", self.last_url, settled=False, settle_reason=reason, actions=actions,
+                             sign_in=opts.sign_in, selector_found=self.selector_found, scrolled=self.scrolled)
+        if self.interactive:
+            self.last_url = await self.checked_url()
+        soft_deadline = self.soft_deadline
+        if not self.settled and self.settle_reason == "deadline":
+            gate.limits_hit.add("deadline")
+
+        # Optional screenshot (captures after DOM settles, images/fonts allowed for this render).
+        screenshot: Screenshot | None = None
+        if opts.screenshot is not None and not gate.stop_reason:
+            if not self.private:
+                screenshot = await self.driver._capture_screenshot(
+                    page, gate, limits, opts.screenshot, soft_deadline)
+            else:
+                gate.record_blocked("private_state")
+
+        capture_deadline = max(soft_deadline, time.monotonic() + 0.1) + max(0.2, self.reserve)
+        async with temporary_handles() as handles:
+            html, frames, frames_omitted = await self.driver._capture_frames_and_main(
+                page, gate, limits, opts, self.tainted_frames, capture_deadline, handles=handles, live=self.persistent)
+        if self.interactive:
+            await self.await_nav_checks()
+            self.last_url = await self.checked_url()
+        return RawRender(actions=actions,
+            html=html, final_url=self.last_url, status=self.status, headers=self.headers,
+            settled=self.settled, frames=frames, screenshot=screenshot,
+            settle_reason=self.settle_reason, selector_found=self.selector_found,
+            frames_omitted=frames_omitted, scrolled=self.scrolled,
+        )
+
+
 def _active_inflight_count(
-    inflight: dict[str, tuple[float, tuple[str, str, str] | None]],
+    inflight: dict[int, tuple[float, tuple[str, str, str] | None]],
     polling_endpoints: set[tuple[str, str, str]],
     now: float,
     long_poll_age: float,
@@ -2861,88 +3257,92 @@ class BrowserRenderer:
             try:
                 return await self._render_one(clean, opts, check_robots)
             except BrowserDisconnected:
+                if opts.actions:
+                    raise  # An action may already have submitted data.
                 # Usually another page hung or crashed the shared browser. Read once more in a new one.
                 return await self._render_one(clean, opts, check_robots)
         finally:
             if task is not None:
                 self._active_tasks.discard(task)
 
-    async def _render_one(self, clean: str, opts: RenderOptions, check_robots) -> RenderedPage:
+    @asynccontextmanager
+    async def visit(self, clean, opts, check_robots):
         limits = self.limits
-        if opts.screenshot is not None:
-            # Allow images and fonts for this render only without mutating shared limits.
+        if opts.screenshot or any(a.kind in ("screenshot", "pdf") for a in opts.actions):
             limits = replace(limits, blocked_resource_types=limits.blocked_resource_types - {"image", "font"})
-
-        async with self._sem:
-            if self._closed:
-                raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
-            # Public-address and robots checks come first; a refusal never starts a browser.
+        if self._closed:
+            raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
+        # Public-address and robots checks come first; a refusal never starts a browser.
+        try:
             await check_robots(clean)
-            await self._pace_host(clean)
-            if self._closed:
-                raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
+        except ValueError as exc:
+            if opts.sign_in is not None:
+                raise BrowserRenderError("로그인 프로필의 이동 요청이 차단되었습니다.", code=_refusal_code(exc)) from None
+            raise
+        await self._pace_host(clean)
+        if self._closed:
+            raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
 
-            session: EgressSession | None = None
-            proxy: dict[str, str] | None = None
-            session_bytes = 0
-            session_refused: dict[str, int] = {}
-            render_exc: BaseException | None = None
+        session: EgressSession | None = None
+        proxy: dict[str, str] | None = None
+        try:
+            if self._egress is not None:
+                session, proxy = await self._open_egress_session(limits.max_total_bytes)
+            gate = RenderGate(
+                clean, limits,
+                check_public=self.fetcher.assert_public_host,
+                check_robots=check_robots,
+                include_frames=opts.include_frames,
+            )
+            yield self._get_driver(), gate, proxy, session
+        except BrowserRenderError as exc:
+            if session and session.refused:
+                codes = ", ".join(f"{k} {v}건" for k, v in sorted(session.refused.items()) if v > 0)
+                exc.args = (f"{exc.args[0]} (프록시 차단: {codes})",)
+            raise
+        finally:
+            if session is not None:
+                await _run_cleanup(session.aclose(), timeout=5.0)
+
+    async def _render_one(self, clean: str, opts: RenderOptions, check_robots) -> RenderedPage:
+        async with self._sem, self.visit(clean, opts, check_robots) as (driver, gate, proxy, session):
+            limits = gate.limits
+            budget = limits.deadline + (limits.actions_seconds if opts.actions else 0)
+            accepts_options, accepts_proxy = _driver_accepts_kwargs(driver)
+            if proxy is not None and not accepts_proxy:
+                raise BrowserRenderError("이 브라우저 드라이버는 프록시 설정을 지원하지 않습니다.", code="browser_error")
+            started = time.monotonic()
             try:
-                if self._egress is not None:
-                    session, proxy = await self._open_egress_session(limits.max_total_bytes)
-                driver = self._get_driver()
-                accepts_options, accepts_proxy = _driver_accepts_kwargs(driver)
-                if proxy is not None and not accepts_proxy:
-                    raise BrowserRenderError("이 브라우저 드라이버는 프록시 설정을 지원하지 않습니다.", code="browser_error")
-                gate = RenderGate(
-                    clean, limits,
-                    check_public=self.fetcher.assert_public_host,
-                    check_robots=check_robots,
-                    include_frames=opts.include_frames,
-                )
-                started = time.monotonic()
-                try:
-                    async with asyncio.timeout(limits.deadline):
-                        if accepts_options and accepts_proxy:
-                            raw = await driver.render(clean, gate, limits, options=opts, proxy=proxy)
-                        elif accepts_options:
-                            raw = await driver.render(clean, gate, limits, options=opts)
-                        else:
-                            raw = await driver.render(clean, gate, limits)
-                except TimeoutError:
-                    reset = getattr(driver, "reset", None)
-                    if callable(reset):
-                        await _run_cleanup(reset(), timeout=5.0)
-                    raise BrowserRenderError(
-                        f"렌더링이 {limits.deadline:g}초 한도를 넘겨 중단했습니다.", code="timeout") from None
-                except ValueError as exc:
-                    if gate.main_block:
-                        raise _refused_navigation(gate) from exc
-                    raise
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    raise BrowserRenderError(
-                        f"브라우저 렌더링에 실패했습니다({type(exc).__name__}).", code="browser_error") from None
-                seconds = time.monotonic() - started
-            except BaseException as exc:
-                render_exc = exc
+                async with asyncio.timeout(budget):
+                    if accepts_options and accepts_proxy:
+                        raw = await driver.render(clean, gate, limits, options=opts, proxy=proxy)
+                    elif accepts_options:
+                        raw = await driver.render(clean, gate, limits, options=opts)
+                    else:
+                        raw = await driver.render(clean, gate, limits)
+            except TimeoutError:
+                reset = getattr(driver, "reset", None)
+                if callable(reset):
+                    await _run_cleanup(reset(), timeout=5.0)
+                raise BrowserRenderError(
+                    f"렌더링이 {budget:g}초 한도를 넘겨 중단했습니다.", code="timeout") from None
+            except (BrowserRenderError, BrowserUnavailable) as exc:
+                if gate.main_block:
+                    raise _refused_navigation(gate) from exc
                 raise
-            finally:
-                if session is not None:
-                    with suppress(Exception):
-                        session_bytes = max(0, int(session.bytes_received))
-                    with suppress(Exception):
-                        session_refused = {
-                            str(k): int(v) for k, v in dict(session.refused).items() if int(v) > 0
-                        }
-                    await _run_cleanup(session.aclose(), timeout=5.0)
-                if isinstance(render_exc, BrowserRenderError) and session_refused:
-                    # Enrich failure with refusal reason codes (never credentials).
-                    codes = ", ".join(f"{k} {v}건" for k, v in sorted(session_refused.items()))
-                    render_exc.args = (f"{render_exc.args[0]} (프록시 차단: {codes})",)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                raise BrowserRenderError(
+                    f"브라우저 렌더링에 실패했습니다({type(exc).__name__}).", code="browser_error") from None
+            return self.result(raw, gate, session, time.monotonic() - started)
 
-        if gate.main_block:
+    @staticmethod
+    def result(raw: RawRender, gate, session, seconds: float) -> RenderedPage:
+        limits, clean = gate.limits, gate.start_url
+        session_bytes = session.bytes_received if session else 0
+        session_refused = session.refused if session else {}
+        if gate.main_block and raw is not gate.recovered and (not raw.actions or raw.html):
             raise _refused_navigation(gate)
         reason = detect_challenge(raw.html, raw.status, raw.headers)
         if reason:
@@ -2984,6 +3384,7 @@ class BrowserRenderer:
             frames=tuple(raw.frames), screenshot=raw.screenshot,
             settle_reason=raw.settle_reason, selector_found=raw.selector_found,
             frames_omitted=dict(raw.frames_omitted), scrolled=bool(raw.scrolled),
+            actions=raw.actions, sign_in=raw.sign_in,
         )
 
     async def probe(self) -> dict:

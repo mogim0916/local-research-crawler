@@ -10,8 +10,10 @@ from urllib.parse import parse_qs
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from ..request_json import parse_json
 from .identity import sign, ui_authority, valid_nonce
 from .instance import control_proof_payload
+from .local_actions import LOGIN_FIELDS
 from .verified_transport import ProxyError
 from .session import ControlRequests, SessionCapacityError, Sessions, _digest
 
@@ -123,6 +125,7 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
     control = ControlRequests(control_key)
     total = asyncio.Semaphore(6)
     per_session: dict[str, asyncio.Semaphore] = {}
+    login_attempts: dict[str, str] = {}
     assets = Path(assets_root) if assets_root is not None else Path(__file__).parent / "static"
     asset_cache: dict[Path, tuple[int, int, bytes]] = {}
     favicon_path = Path(__file__).parent / "assets/app.ico"
@@ -138,7 +141,7 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
 
     async def object_body(request):
         try:
-            value = await request.json()
+            value = parse_json((await request.body()).decode("utf-8-sig"), depth=32)
         except (ValueError, UnicodeError, RecursionError):
             raise ProxyError("JSON 입력을 확인하세요.", 400) from None
         if not isinstance(value, dict):
@@ -215,6 +218,25 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
             raise ProxyError("시작 코드가 만료되거나 이미 사용됐습니다. 앱 아이콘을 다시 누르세요.", 401)
         return {"session": token}
 
+    async def login(operation, body, owner):
+        if local_action is None or operation not in LOGIN_FIELDS:
+            raise ProxyError("지원하지 않는 로그인 작업입니다.", 404)
+        if (set(body) != LOGIN_FIELDS[operation] or
+                ("attempt_id" in body and not isinstance(body["attempt_id"], str))):
+            raise ProxyError("로그인 작업의 입력 항목을 확인하세요.", 422)
+        if "attempt_id" in body and login_attempts.get(owner) != body["attempt_id"]:
+            raise ProxyError("로그인을 시작한 화면에서 확인해 주세요.", 403)
+        value = await local_action(operation, body)
+        if operation == "login_open":
+            login_attempts[owner] = value["attempt_id"]
+        elif "attempt_id" in body and (operation != "login_status" or value["state"] != "open"):
+            if login_attempts.get(owner) == body["attempt_id"]:
+                login_attempts.pop(owner, None)
+        response = JSONResponse(value)
+        if len(response.body) > 4 * 1024 * 1024:
+            raise ProxyError("비공개 읽기 결과가 화면 표시 한도를 넘었습니다.", 502)
+        return response
+
     @app.post("/ui/api/{operation}")
     async def operation(operation: str, request: Request):
         token = request.headers.get("x-lrc-session")
@@ -244,11 +266,14 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
             for old in list(per_session):
                 if _digest(old) not in active:
                     per_session.pop(old, None)
+                    login_attempts.pop(_digest(old), None)
             gate = per_session.setdefault(token, asyncio.Semaphore(3))
             if gate.locked() or total.locked():
                 raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
             body = await object_body(request)
             async with gate, total:
+                if operation.startswith("login_"):
+                    return await login(operation, body, _digest(token))
                 if local_action and operation in {"inbox_list", "inbox_parse", "ocr_status", "ocr_install", "open_logs", "open_inbox", "connection_export",
                                                   "archive_cancel", "archive_resolve"}:
                     return await local_action(operation, body)

@@ -32,6 +32,8 @@ function clear(e) { e.replaceChildren(); }
 function error(message) { if(appStopped)return;const e=$("error");e.textContent=String(message);e.hidden=false;e.tabIndex=-1;e.focus({preventScroll:true});e.scrollIntoView({block:"center"}); }
 function switchPane(name) {
   if (appStopped) return;
+  if (activePane === "login" && name !== "login") leaveLogin();
+  if (activePane === "monitors") { monitorEpoch++; monitorBusy = false; }
   renderSeq++;
   readingList = null;
   activePane = name;
@@ -43,6 +45,8 @@ function switchPane(name) {
   clear(results);
   $("error").hidden = true;
   if (name === "crawl") crawlJobsOpen(); else crawlJobsStop();
+  if (name === "login" && !loginAttempt) refreshProfiles();
+  if (name === "monitors") refreshMonitors();
 }
 function button(text, action, cls="secondary") { const e = node("button", text, cls); e.type = "button"; e.addEventListener("click", action); return e; }
 function external(parent, raw, label) {
@@ -56,14 +60,26 @@ function external(parent, raw, label) {
 }
 function details(parent, label, value) { if (value === undefined || value === null) return; const d = node("details"); d.append(node("summary", label), node("pre", JSON.stringify(value, null, 2))); parent.append(d); }
 function warning(parent, values) { if (!values) return; for (const text of (Array.isArray(values) ? values : [values]).slice(0,12)) parent.append(node("p", typeof text === "string" ? text : JSON.stringify(text), "warning")); }
-async function api(op, args={}, quiet=false) {
+async function api(op, args={}, quiet=false, keepalive=false) {
   if (!token) throw new Error("앱 아이콘을 다시 눌러 연구실을 여세요.");
   // Polling must not flash the activity line or dismiss an error the user is still reading.
   if (!quiet) { pending++; $("activity").textContent = "자료를 확인하고 있습니다…"; $("error").hidden = true; }
   try {
-    let r;try{r=await fetch("/ui/api/" + encodeURIComponent(op), {method:"POST", headers:{"Content-Type":"application/json","X-LRC-Session":token}, body:JSON.stringify(args), credentials:"omit"});}catch(_){if(!appStopped)$("connection").textContent="연결 끊김";throw new Error("앱 서버에 연결할 수 없어요. 종료된 화면이라면 바탕화면·시작 메뉴의 앱 아이콘으로 다시 열어 주세요.");}
-    const data = await r.json();
-    if (!r.ok) { if (r.status === 401) { token = null; sessionStorage.removeItem(sessionKey); } throw new Error(data.error || "작업을 완료하지 못했습니다."); }
+    let r;try{r=await fetch("/ui/api/" + encodeURIComponent(op), {method:"POST", headers:{"Content-Type":"application/json","X-LRC-Session":token}, body:JSON.stringify(args), credentials:"omit", keepalive});}catch(_){if(!appStopped)$("connection").textContent="연결 끊김";throw new Error("앱 서버에 연결할 수 없어요. 종료된 화면이라면 바탕화면·시작 메뉴의 앱 아이콘으로 다시 열어 주세요.");}
+    let data;
+    try { data = await r.json(); }
+    catch (_) { throw new Error("앱에서 받은 응답을 읽지 못했습니다. 다시 시도해 주세요."); }
+    if (!r.ok) {
+      if (r.status === 401) {
+        token = null;
+        sessionStorage.removeItem(sessionKey);
+        if (activePane === "login") {
+          leaveLogin(false);
+          error("앱 세션이 만료되었습니다. 앱 아이콘을 다시 누르세요.");
+        }
+      }
+      throw new Error(data.error || "작업을 완료하지 못했습니다.");
+    }
     return data;
   } finally { if (!quiet) pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
 }
@@ -301,7 +317,7 @@ function intentNotice(data, target=results) {
 // Reject credentials and obvious local targets before turning source text into
 // a link. The server independently checks DNS, redirects and access policy.
 const secretQuery = /^(?:api_key|apikey|access_token|authorization|token|key|x-api-key|x_api_key|password|passwd|secret|sessionid|auth|sig|signature|x-(?:amz|goog)-(?:signature|credential))$/i;
-function publicDocumentUrl(raw) {
+function publicDocumentUrl(raw, allowQuery = false) {
   if (typeof raw !== "string" || raw.length > 4096 || !/^https?:\/\/[^/?#]+/i.test(raw) ||
       /[\s\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(raw) || /[@%]/.test(raw.split("/")[2].split(/[?#]/)[0])) return null;
   try {
@@ -312,7 +328,7 @@ function publicDocumentUrl(raw) {
       if (!/^\[[23][0-9a-f]{3}:/.test(host) || /^\[(?:2002:|2001:(?::|db8:))/.test(host)) return null;
     } else if (!host.includes(".") || host.includes("..") || /\.(?:localhost|local|internal|lan|home|arpa|onion)$/.test(host) ||
         /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.1[89]|22[4-9]|2[34]\d|25\d)\.[\d.]+$/.test(host)) return null;
-    for (let key of url.searchParams.keys()) {
+    if (!allowQuery) for (let key of url.searchParams.keys()) {
       for (let i=0; i<5 && key.includes("%"); i++) key = decodeURIComponent(key);
       if (secretQuery.test(key)) return null;
     }
@@ -893,6 +909,7 @@ function buildRenderNodes(sink, data, op, args, selection) {
   details(sink,"자료원·검색 진단", {status:data.status,sources:!Array.isArray(data.sources)?data.sources:undefined,routing:data.routing,match_diagnostics:data.match_diagnostics,discovery:data.discovery,attempts:op === "search_web" ? data.attempts : undefined,truncated:data.truncated});
 }
 function render(data, op, args={}, selection) {
+  if (data?.private || op?.startsWith("login_")) return;
   if (op === "read_archive" && !matchesSelection(data, args, selection)) {
     error("보관한 추출문이나 요청한 구간을 확인할 수 없어 표시하지 않았어요.");
     return;
@@ -952,10 +969,14 @@ async function refreshStatus() {
         document.querySelectorAll(".pane form button,.pane form input,.pane form select,.pane form textarea").forEach(e=>{e.disabled=disabled;});
         webMode();
         readerMode();
+        if (disabled && activePane === "login") leaveLogin(false);
+        if (!disabled && activePane === "login") refreshProfiles();
+        if (!disabled && activePane === "monitors") refreshMonitors();
       }
       $("shutdown").textContent=["archive_pending","archive_error"].includes(status.status)?"화면 닫고 복구 기록 보존":"앱 종료";
       if(status.status==="stopped"){showShutdown();return;}
     }
+    if (activePane === "monitors") monitorControls();
     $("connection-export-form").hidden = status.connection_transfer_available !== true;
     const validDeviceLabel = status.shared_execution && /^크롤러 PC-[0-9a-f]{4}$/.test(status.device_label || "") ? status.device_label : null;
     const statusCardKey = JSON.stringify([status.status, status.version, status.backend_connected, status.backend_mode, status.ui_port, status.backend_port, status.browser_rendering, status.openai_decisions, status.openai_decisions_mode, status.openai_web_search, status.openai_web_search_mode, status.ddgs_search, status.web_search_policy, status.tunnel_checked, status.tunnel_ready, status.shared_execution, validDeviceLabel, status.keys_configured]);
@@ -1155,8 +1176,417 @@ $("ocr-status").addEventListener("click",()=>ocrAction("ocr_status"));$("ocr-ins
 $("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
 $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
-function showShutdown(){appStopped=true;readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
-$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
+function showShutdown(){appStopped=true;leaveLogin(false);readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
+$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;if(activePane==="login")leaveLogin();try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
+// A private result lives only in its own pane. It never goes through run(), render() or readingList.
+let loginProfiles = [], loginAvailable = false, loginBusy = false;
+let loginAttempt = null, loginTimer = null, loginEpoch = 0, privateRead = 0;
+function clearPrivate() {
+  privateRead++;
+  $("login-private").hidden = true;
+  $("login-title").textContent = $("login-text").textContent = "";
+}
+function stopLoginPolling() {
+  if (loginTimer !== null) clearTimeout(loginTimer);
+  loginTimer = null;
+}
+function leaveLogin(cancel = true) {
+  loginEpoch++;
+  stopLoginPolling();
+  clearPrivate();
+  const attempt = loginAttempt;
+  loginAttempt = null;
+  loginProfiles = [];
+  loginAvailable = loginBusy = false;
+  $("login-name").value = $("login-url").value = $("login-read-url").value = "";
+  $("login-info").textContent = $("login-note").textContent = "";
+  clear($("login-profile"));
+  clear($("login-problems"));
+  loginControls();
+  if (cancel && attempt) api("login_cancel", {attempt_id:attempt}, true, true).catch(()=>{});
+}
+globalThis.addEventListener?.("pagehide", () => { if (activePane === "login") leaveLogin(); });
+globalThis.addEventListener?.("pageshow", event => {
+  if (event.persisted && activePane === "login" && !appStopped) refreshProfiles();
+});
+function loginControls() {
+  const busy = loginBusy || appStopped || (status?.archive_sync && status.status !== "ready");
+  const waiting = Boolean(loginAttempt);
+  $("login-form").hidden = waiting;
+  $("login-window").hidden = !waiting;
+  $("login-read-form").hidden = waiting || !loginAvailable || !loginProfiles.length;
+  for (const id of ["login-create","login-name","login-url","login-profile","login-read-url","login-read","login-delete"])
+    $(id).disabled = Boolean(busy || waiting || !loginAvailable);
+  $("login-finish").disabled = $("login-cancel").disabled = Boolean(busy || !waiting);
+  $("login-refresh").disabled = Boolean(busy || waiting);
+}
+function profileInfo() {
+  const selected = loginProfiles.find(p=>p.id === $("login-profile").value);
+  const when = t => t ? new Date(t*1000).toLocaleString("ko-KR") : "정보 없음";
+  $("login-info").textContent = selected ? [
+    selected.site, "만든 날 " + when(selected.created_at), "최근 사용 " + when(selected.used_at),
+    "만료 " + when(selected.expires_at),
+  ].join(" · ") : "";
+  return selected;
+}
+function loginCurrent(epoch) { return loginEpoch === epoch && !appStopped && activePane === "login"; }
+async function loginWork(work) {
+  if (loginBusy || activePane !== "login" || appStopped || (status?.archive_sync && status.status !== "ready")) return;
+  const epoch = loginEpoch;
+  loginBusy = true;
+  loginControls();
+  try { await work(epoch); }
+  catch (e) {
+    if (loginCurrent(epoch)) {
+      $("login-note").textContent = "로그인 작업을 마치지 못했어요.";
+      error(e.message);
+    }
+  } finally {
+    if (loginCurrent(epoch)) { loginBusy = false; loginControls(); }
+  }
+}
+async function loadProfiles(epoch, select, message) {
+  const data = await api("login_list");
+  if (!loginCurrent(epoch)) return;
+  loginAvailable = data.available === true;
+  loginProfiles = loginAvailable ? data.profiles : [];
+  const list = $("login-profile");
+  clear(list);
+  for (const p of loginProfiles) {
+    const option = node("option", p.name + " · " + p.site);
+    option.value = p.id;
+    list.append(option);
+  }
+  list.value = loginProfiles.find(p=>p.id === select)?.id || loginProfiles[0]?.id || "";
+  profileInfo();
+  clear($("login-problems"));
+  warning($("login-problems"), data.problems);
+  $("login-note").textContent = !loginAvailable ?
+    "Windows 계정의 보호 기능(DPAPI)을 사용할 수 없어 프로필을 만들거나 읽을 수 없습니다." :
+    message || (loginProfiles.length ? "저장된 프로필 " + loginProfiles.length + "개" : "저장된 프로필이 없습니다.");
+}
+function refreshProfiles() {
+  clearPrivate();
+  return loginWork(epoch=>loadProfiles(epoch, $("login-profile").value));
+}
+function pollLogin(epoch, id) {
+  stopLoginPolling();
+  loginTimer = setTimeout(async () => {
+    loginTimer = null;
+    if (!loginCurrent(epoch) || id !== loginAttempt || loginBusy) return;
+    try {
+      const result = await api("login_status", {attempt_id:id}, true);
+      if (!loginCurrent(epoch) || id !== loginAttempt || loginBusy) return;
+      if (result.state === "open") {
+        $("login-note").textContent = "로그인 창이 열려 있습니다. 완료 후 직접 저장하세요.";
+        pollLogin(epoch, id);
+        return;
+      }
+      loginAttempt = null;
+      const label = {timed_out:"로그인 시간이 지나 창을 닫았습니다. 다시 시작해 주세요.",
+        saved:"프로필을 저장했습니다.", cancelled:"저장하지 않고 취소했습니다.",failed:"로그인 창을 열거나 저장하지 못했습니다."};
+      $("login-note").textContent = label[result.state] || label.failed;
+      if (result.detail) $("login-note").textContent += " " + result.detail;
+      loginControls();
+      if (result.state === "saved") await loginWork(e=>loadProfiles(e, result.profile_id, label.saved));
+      else $("login-create").focus();
+    } catch (e) {
+      if (loginCurrent(epoch) && id === loginAttempt && !loginBusy) {
+        $("login-note").textContent = "로그인 창 상태를 확인하지 못했습니다. " + e.message;
+        if (token) pollLogin(epoch, id);
+      }
+    }
+  }, 2000);
+}
+$("login-refresh").addEventListener("click", refreshProfiles);
+$("login-profile").addEventListener("change", () => {
+  clearPrivate(); $("login-read-url").value = ""; profileInfo();
+});
+$("login-clear").addEventListener("click", () => {
+  clearPrivate(); $("login-read-url").value = ""; $("login-read-url").focus();
+});
+$("login-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (!loginAvailable || loginAttempt) return;
+  const name = $("login-name").value.trim(), url = publicDocumentUrl($("login-url").value.trim(), true);
+  if (!name || !url) { error("프로필 이름과 로그인할 사이트 주소를 입력하세요."); return; }
+  clearPrivate();
+  return loginWork(async epoch => {
+    $("login-note").textContent = "로그인 전용 창을 여는 중입니다.";
+    const {attempt_id} = await api("login_open", {url,name});
+    if (!loginCurrent(epoch)) {
+      if (!appStopped) await api("login_cancel", {attempt_id}, true, true);
+      return;
+    }
+    loginAttempt = attempt_id;
+    $("login-name").value = $("login-url").value = "";
+    $("login-note").textContent = "별도 창에서 로그인한 뒤 완료를 눌러 주세요.";
+    loginControls();
+    $("login-step").focus();
+    pollLogin(epoch, attempt_id);
+  });
+});
+async function endLogin(save) {
+  if (!loginAttempt || loginBusy) return;
+  const current = loginEpoch;
+  await loginWork(async epoch => {
+    stopLoginPolling();
+    try {
+      const answer = await api(save ? "login_finish" : "login_cancel", {attempt_id:loginAttempt});
+      if (!loginCurrent(epoch)) return;
+      loginAttempt = null;
+      if (save) await loadProfiles(epoch, answer.profile.id, "프로필을 저장했습니다.");
+      else $("login-note").textContent = "로그인 창을 닫았습니다. 저장하지 않았습니다.";
+    } finally {
+      if (loginCurrent(epoch) && loginAttempt) pollLogin(epoch, loginAttempt);
+    }
+  });
+  if (loginCurrent(current) && !loginAttempt) $(save ? "login-profile" : "login-create").focus();
+}
+$("login-finish").addEventListener("click", () => endLogin(true));
+$("login-cancel").addEventListener("click", () => endLogin(false));
+$("login-delete").addEventListener("click", () => {
+  const profile = profileInfo();
+  if (!profile || !confirm(profile.name+" · "+profile.site+" 프로필을 이 PC에서 삭제할까요?")) return;
+  clearPrivate();
+  return loginWork(async epoch => {
+    const result = await api("login_delete", {profile_id:profile.id});
+    if (loginCurrent(epoch)) {
+      $("login-read-url").value = "";
+      await loadProfiles(epoch, null, result.deleted ? "프로필을 삭제했습니다." : "이미 사라진 프로필입니다.");
+    }
+  });
+});
+$("login-read-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (loginBusy || loginAttempt || !loginAvailable) return;
+  clearPrivate();
+  const profile = profileInfo(), url = publicDocumentUrl($("login-read-url").value.trim(), true);
+  const host = url && new URL(url).hostname.replace(/\.$/,"");
+  if (!profile || !url || (host !== profile.site && !host.endsWith("." + profile.site))) {
+    error("선택한 프로필과 같은 사이트의 주소를 입력하세요.");
+    return;
+  }
+  const serial = privateRead;
+  return loginWork(async epoch => {
+    const data = await api("login_read", {profile_id:profile.id, url});
+    if (!loginCurrent(epoch) || serial !== privateRead || $("login-profile").value !== profile.id) return;
+    if (data.private !== true || typeof data.markdown !== "string") throw new Error("비공개 결과를 확인할 수 없습니다.");
+    $("login-title").textContent = data.title || "비공개 본문";
+    $("login-text").textContent = [data.warning, data.markdown].filter(Boolean).join("\n\n");
+    $("login-private").hidden = false;
+    $("login-title").focus();
+  });
+});
+
+// Public monitors always use the ordinary authenticated backend proxy.
+let monitorEdit = null, monitorEpoch = 0, monitorBusy = false, monitorOffset = 0;
+const monitorState = {active:"예약됨",paused:"일시정지",running:"확인 중",completed:"완료",partial:"일부 실패",
+  failed:"실패",skipped_overlap:"이미 확인 중이어서 건너뜀",same:"같음",changed:"변경",new:"처음 발견",
+  removed:"삭제",error:"확인 실패"};
+const monitorCall = (operation, params) => api("manage_monitors", {operation,params});
+function monitorCurrent(epoch) { return monitorEpoch === epoch && !appStopped && activePane === "monitors"; }
+function monitorControls() {
+  const disabled = Boolean(monitorBusy || appStopped || (status?.archive_sync && status.status !== "ready"));
+  document.querySelectorAll("#pane-monitors button, #monitor-form input, #monitor-form select, #monitor-form textarea")
+    .forEach(e => { e.disabled = disabled; });
+  $("monitor-managed").hidden = !status?.shared_execution;
+  const crawl = $("monitor-type").value === "crawl";
+  $("monitor-crawl").disabled = $("monitor-crawl").hidden = !crawl;
+}
+async function monitorWork(work) {
+  if (monitorBusy || appStopped || activePane !== "monitors" || (status?.archive_sync && status.status !== "ready")) return;
+  const epoch = monitorEpoch;
+  monitorBusy = true;
+  monitorControls();
+  $("monitor-note").textContent = "";
+  try { await work(epoch); }
+  catch (e) { if (monitorCurrent(epoch)) { $("monitor-note").textContent = ""; error(e.message); } }
+  finally { if (monitorCurrent(epoch)) { monitorBusy = false; monitorControls(); } }
+}
+function monitorEditor(m = null) {
+  monitorEdit = m;
+  const target = m?.targets[0], options = target?.crawlOptions || {};
+  const advanced = Boolean(m && (m.targets.length !== 1 || target.urls || target.scrapeOptions || options.regexOnFullURL));
+  $("monitor-heading").textContent = m ? "모니터 수정" : "새 모니터";
+  $("monitor-save").textContent = m ? "변경 사항 저장" : "모니터 만들기";
+  $("monitor-reset").hidden = !m;
+  $("monitor-name").value = m?.name || "";
+  $("monitor-target").disabled = $("monitor-target").hidden = advanced;
+  $("monitor-advanced").hidden = !advanced;
+  $("monitor-url").value = target?.url || "";
+  $("monitor-type").value = target?.type || "scrape";
+  $("monitor-limit").value = options.limit ?? (m ? 200 : 10);
+  $("monitor-depth").value = options.maxDiscoveryDepth ?? options.maxDepth ?? (m ? 5 : 1);
+  $("monitor-include").value = (options.includePaths || []).join("\n");
+  $("monitor-exclude").value = (options.excludePaths || []).join("\n");
+  $("monitor-schedule").value = m?.schedule.cron || "매일 9시";
+  $("monitor-timezone").value = m?.schedule.timezone || "";
+  $("monitor-notice").checked = Boolean(m?.notice);
+  monitorControls();
+  if (m) $("monitor-name").focus();
+}
+function monitorConfig() {
+  const name = $("monitor-name").value.trim(), value = $("monitor-schedule").value.trim();
+  const timezone = $("monitor-timezone").value.trim();
+  if (!name || !value) throw new Error("이름과 확인 일정을 입력하세요.");
+  const kind = /^[\d*][\d*/,-]*(?:\s+[\w*/,-]+){4}$/.test(value) ? "cron" : "text";
+  const config = {name, schedule:{[kind]:value}, notice:$("monitor-notice").checked};
+  if (timezone) config.schedule.timezone = timezone;
+  if ($("monitor-target").hidden) return config;
+  const url = publicDocumentUrl($("monitor-url").value.trim(), true);
+  if (!url) throw new Error("공개 웹 주소를 입력하세요.");
+  const target = {type:$("monitor-type").value,url}, previous = monitorEdit?.targets[0];
+  if (previous?.type === target.type && previous.url === url) target.id = previous.id;
+  if (target.type === "crawl") {
+    const opts = {limit:number("monitor-limit"),maxDiscoveryDepth:number("monitor-depth")};
+    for (const [key,id] of [["includePaths","monitor-include"],["excludePaths","monitor-exclude"]]) {
+      const patterns = lines(id);
+      if (patterns.length) opts[key] = patterns;
+    }
+    target.crawlOptions = opts;
+  }
+  config.targets = [target];
+  return config;
+}
+function monitorWhen(when, timezone) {
+  if (!when) return "없음";
+  try { return new Date(when).toLocaleString("ko-KR", {timeZone:timezone}); }
+  catch (_) { return when; }
+}
+function monitorSummary(s) {
+  return [s.totalPages+"쪽", "새 페이지 "+(s.new||0), "변경 "+(s.changed||0), "삭제 "+(s.removed||0),
+    "같음 "+(s.same||0), "실패 "+(s.error||0)].join(" · ");
+}
+function monitorButton(m, label, action) {
+  const control = button(label, action);
+  control.setAttribute("aria-label",label+" · "+m.name);
+  return control;
+}
+function monitorCard(m) {
+  const card = node("article",undefined,"subcard"), paused = m.status === "paused";
+  const zone = m.schedule.timezone, first = m.targets[0];
+  const urls = m.targets.flatMap(t=>t.urls || [t.url]);
+  const scope = (first.type === "crawl" ? "경로 " : "페이지 ") + urls[0] + (urls.length>1 ? " 외 "+(urls.length-1)+"개" : "");
+  card.append(node("h3",m.name), node("p",scope,"reader-address"),
+    node("p",(m.currentCheckId?"확인 중":monitorState[m.status])+" · "+m.schedule.cron+" · "+zone+
+      (m.notice?" · Windows 알림":"")),
+    node("p","최근 "+monitorWhen(m.lastRunAt,zone)+" · 다음 "+monitorWhen(m.nextRunAt,zone)));
+  if (m.lastCheckSummary) card.append(node("p",monitorSummary(m.lastCheckSummary)));
+  const actions = node("div",undefined,"actions");
+  const control = (label, action) => monitorButton(m,label,action);
+  actions.append(control("지금 확인",()=>monitorWork(epoch=>monitorChecks(epoch,m,true))),
+    control("최근 확인",()=>monitorWork(epoch=>monitorChecks(epoch,m))),
+    control("수정",()=>monitorEditor(m)),
+    control(paused?"다시 시작":"일시정지",()=>monitorWork(async epoch=>{
+      await monitorCall("update",{monitor_id:m.id,config:{status:paused?"active":"paused"}});
+      if (monitorCurrent(epoch)) await monitorList(epoch,monitorOffset);
+    })),
+    control("삭제",()=> {
+      if (!confirm(m.name+" 모니터와 확인 기록을 삭제할까요?")) return;
+      return monitorWork(async epoch=>{
+        await monitorCall("delete",{monitor_id:m.id});
+        if (!monitorCurrent(epoch)) return;
+        if (monitorEdit?.id === m.id) monitorEditor();
+        await monitorList(epoch,0,"모니터와 확인 기록을 삭제했습니다.");
+      });
+    }));
+  card.append(actions);
+  return card;
+}
+async function monitorList(epoch, offset=0, message="") {
+  const {monitors} = await monitorCall("list",{offset,limit:11});
+  if (!monitorCurrent(epoch)) return;
+  monitorOffset = offset;
+  const list = $("monitor-list");
+  clear(list); clear($("monitor-history")); clear($("monitor-diff"));
+  $("monitor-note").textContent = message;
+  if (!monitors.length) list.append(node("p","표시할 모니터가 없습니다.","empty"));
+  for (const m of monitors.slice(0,10)) list.append(monitorCard(m));
+  const page = next => monitorWork(e=>monitorList(e,next));
+  if (offset) list.append(button("이전 모니터",()=>page(offset-10)));
+  if (monitors.length>10) list.append(button("다음 모니터",()=>page(offset+10)));
+}
+function monitorFocus(box) {
+  box.focus({preventScroll:true});
+  box.scrollIntoView({block:"start"});
+}
+async function monitorChecks(epoch,m,runNow=false,offset=0) {
+  const history = $("monitor-history");
+  clear(history); clear($("monitor-diff"));
+  if (runNow) {
+    $("monitor-note").textContent = m.name+" 페이지를 확인 중입니다.";
+    const {check} = await monitorCall("run",{monitor_id:m.id});
+    if (!monitorCurrent(epoch)) return;
+    $("monitor-note").textContent = m.name+" · "+(monitorState[check.status] || "확인 기록을 살펴보세요.");
+  }
+  const {checks} = await monitorCall("checks",{monitor_id:m.id,offset,limit:11});
+  if (!monitorCurrent(epoch)) return;
+  history.append(node("h2",m.name+" · 최근 확인"),node("p","표시 시간대 "+m.schedule.timezone,"small"));
+  if (!checks.length) history.append(node("p","아직 확인한 기록이 없습니다.","empty"));
+  for (const check of checks.slice(0,10)) {
+    const box = node("article",undefined,"subcard");
+    const when = monitorWhen(check.startedAt || check.createdAt,m.schedule.timezone);
+    const state = monitorState[check.status] || "확인 중";
+    box.append(node("h3",when+" · "+(check.trigger==="manual"?"직접 확인":"예약 확인")+" · "+state),
+      node("p",monitorSummary(check.summary)));
+    if (check.error) box.append(node("p",check.error,"warning"));
+    if (check.notificationStatus === "failed") box.append(node("p","알림 전송에 실패했습니다. Windows 알림과 웹훅 설정을 확인하세요.","warning"));
+    const diff = button("페이지별 차이",()=>monitorWork(e=>monitorDiff(e,m,check.id)));
+    diff.setAttribute("aria-label",when+" 페이지별 차이");
+    box.append(diff);
+    history.append(box);
+  }
+  const page = next => monitorWork(e=>monitorChecks(e,m,false,next));
+  if (offset) history.append(button("이전 기록",()=>page(offset-10)));
+  if (checks.length>10) history.append(button("다음 기록",()=>page(offset+10)));
+  monitorFocus(history);
+}
+async function monitorDiff(epoch,m,id,offset=0,back=[]) {
+  const {check,next} = await monitorCall("check",{monitor_id:m.id,check_id:id,offset,limit:10});
+  if (!monitorCurrent(epoch)) return;
+  const target = $("monitor-diff");
+  clear(target);
+  target.append(node("h2","페이지별 차이"),node("p",m.name+" · "+monitorWhen(check.startedAt || check.createdAt,m.schedule.timezone)));
+  if (!check.pages.length) target.append(node("p",check.error || "표시할 페이지가 없습니다.","empty"));
+  for (const page of check.pages) {
+    const box = node("article",undefined,"subcard");
+    box.append(node("h3",(monitorState[page.status] || "확인 중")+(page.statusCode?" · HTTP "+page.statusCode:"")),
+      node("p",page.url,"reader-address"));
+    if (page.error) box.append(node("p",page.error,"warning"));
+    if (page.judgment) box.append(node("p","목표 판정 · "+page.judgment.reason));
+    if (page.diff?.text) {
+      const diff = node("pre",page.diff.text);
+      diff.tabIndex = 0;
+      box.append(node("p","− 이전 내용 · + 새 내용"),diff);
+    }
+    if (page.diff?.json && !Array.isArray(page.diff.json) && Object.keys(page.diff.json).length)
+      details(box,"필드별 차이",page.diff.json);
+    if (page.metadata?.ignored?.length) details(box,"변경에서 제외한 차이",page.metadata.ignored);
+    target.append(box);
+  }
+  if (back.length) target.append(button("이전 페이지",()=>monitorWork(e=>monitorDiff(e,m,id,back.at(-1),back.slice(0,-1)))));
+  if (Number.isInteger(next) && next>offset)
+    target.append(button("다음 페이지",()=>monitorWork(e=>monitorDiff(e,m,id,next,[...back,offset]))));
+  monitorFocus(target);
+}
+function refreshMonitors() { return monitorWork(e=>monitorList(e,monitorOffset)); }
+$("monitor-type").addEventListener("change",monitorControls);
+$("monitor-reset").addEventListener("click",()=>monitorEditor());
+$("monitor-refresh").addEventListener("click",refreshMonitors);
+$("monitor-form").addEventListener("submit",event=>{
+  event.preventDefault();
+  return monitorWork(async epoch=>{
+    const config = monitorConfig();
+    if (monitorEdit) await monitorCall("update",{monitor_id:monitorEdit.id,config});
+    else await monitorCall("create",{config});
+    if (!monitorCurrent(epoch)) return;
+    const start = monitorEdit ? monitorOffset : 0;
+    monitorEditor();
+    await monitorList(epoch,start,"모니터를 저장했습니다.");
+  });
+});
+
 // Site crawl jobs. Every title, address and message below is untrusted text and only reaches textContent.
 const jobsKey = "lrc-crawl-job";
 const activeJob = new Set(["scraping","paused"]);

@@ -6,7 +6,8 @@ empty temporary project with another interpreter, so nothing of an installed cop
     python scripts/smoke_sdk.py --server-python path/to/python
 
 Reads two public practice sites that invite automated reading (toscrape.com), example.com and one public form in PDF,
-a few pages each. Use --only extraction for the isolated extraction checks (no external sites or models).
+a few pages each. Use --only extraction actions sessions monitor for isolated checks with synthetic pages,
+a browser stand-in and a loopback model. The action-site suite separately exercises a real browser.
 """
 from __future__ import annotations
 
@@ -169,6 +170,60 @@ def extraction_checks(client):
         lambda r: r.status == "completed" and r.data == city)
 
 
+def page_checks(client):
+    base = "https://books.example/"
+    screen = base + "screen"
+    click = {"type": "click", "selector": "#go"}
+
+    def tracked():
+        fmt = {"type": "changeTracking", "tag": "주간", "modes": ["git-diff"]}
+        return [client.scrape(base + "east", formats=["markdown", fmt]).change_tracking for _ in range(2)]
+
+    yield "actions", lambda: client.scrape(screen, actions=[click, {"type": "scrape"}]), (
+        lambda r: "둘째 화면" in r.markdown and "둘째 화면" in r.actions["scrapes"][0]["markdown"]
+        and [v["kind"] for v in r.actions["outcomes"] if v["ok"]] == ["click", "scrape"])
+    yield "actions changeTracking", tracked, (
+        lambda r: [s["changeStatus"] for s in r] == ["new", "same"] and r[1]["previousScrapeAt"])
+
+    def session():
+        session = client.browser(ttl=180, activity_ttl=90)
+        try:
+            first = client.browser_execute(session.id, json.dumps({"url": screen}), timeout=20)
+            active = client.list_browsers(status="active").sessions
+            second = client.interact(session.id, code=json.dumps([click]))
+        finally:
+            closed = client.delete_browser(session.id)
+        return (session.success and not session.cdp_url and not session.live_view_url
+                and "첫 화면" in json.loads(first.output)["markdown"]
+                and [s.id for s in active] == [session.id] and not active[0].cdp_url
+                and "둘째 화면" in json.loads(second.output)["markdown"] and closed.success
+                and not client.list_browsers(status="active").sessions)
+
+    yield "sessions", session, bool
+
+    def monitor():
+        urls = [base + "east", base + "west"]
+        item = client.create_monitor(name="도서관", schedule={"text": "매일 9시", "timezone": "Asia/Seoul"},
+                                     targets=[{"type": "scrape", "urls": urls}])
+        try:
+            listed = client.list_monitors(limit=1, offset=0)
+            updated = client.update_monitor(item.id, name="평일 안내")
+            check = client.run_monitor(item.id)
+            detail = client.get_monitor_check(item.id, check.id, limit=1, status="new")
+            history = client.list_monitor_checks(item.id, limit=1)
+            saved = client.get_monitor(item.id)
+        finally:
+            deleted = client.delete_monitor(item.id)
+        return (item.schedule.cron and [m.id for m in listed] == [item.id] and deleted
+                and updated.name == saved.name == "평일 안내" and saved.last_run_at
+                and check.status == "completed" and check.summary.new == 2 and history[0].id == check.id
+                and len(detail.pages) == 2 and {p.url for p in detail.pages} == set(urls)
+                and all(p.status == "new" for p in detail.pages) and detail.next is None
+                and not client.list_monitors())
+
+    yield "monitor", monitor, bool
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--server-python", default=sys.executable, help="interpreter that has local_crawler")
@@ -177,7 +232,10 @@ def main() -> int:
     results = {}
     if not args.only or "extraction" in args.only:
         run(args, results, extraction_checks)
-    if not args.only or set(args.only) - {"extraction"}:
+    page_groups = {"actions", "sessions", "monitor"}
+    if not args.only or set(args.only) & page_groups:
+        run(args, results, page_checks)
+    if not args.only or set(args.only) - {"extraction"} - page_groups:
         run(args, results, checks)
     passed = bool(results) and all(row["ok"] for row in results.values())
     print(json.dumps({"ok": passed, "checks": len(results)}))
@@ -193,8 +251,12 @@ def run(args, results, cases):
                if not name.startswith(("CRAWLER_", "MCP_", "OPENAI_", "FIRECRAWL_"))}
         env.update(MCP_BEARER_TOKEN=token, PYTHONUTF8="1", PYTHONPATH=str(ROOT / "src"))
         with open(Path(folder) / "server.log", "wb") as log:
-            command = ([str(ROOT / "tests" / "extraction_server.py"), str(port)] if cases is extraction_checks else
-                       ["-m", "local_crawler", "--project-dir", folder, "--transport", "http", "--port", str(port)])
+            if cases is checks:
+                command = ["-m", "local_crawler", "--project-dir", folder, "--transport", "http", "--port", str(port)]
+            else:
+                command = [str(ROOT / "tests" / "extraction_server.py"), str(port)]
+                if cases is page_checks:
+                    command.append("--pages")
             process = subprocess.Popen(
                 [args.server_python, *command], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -203,6 +265,8 @@ def run(args, results, cases):
                 client = Firecrawl(api_key=token, api_url=f"http://127.0.0.1:{port}")
                 for name, call, test in cases(client):
                     if cases is checks and args.only and name not in args.only:
+                        continue
+                    if cases is page_checks and args.only and name.split()[0] not in args.only:
                         continue
                     began = time.monotonic()
                     try:

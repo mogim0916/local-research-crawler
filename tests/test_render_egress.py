@@ -963,6 +963,13 @@ async def test_keep_alive_multiple_targets_bodies_no_body_and_header_stripping()
                 st, _, _, body = await read_http_response(r)
                 assert st == 200 and body == b"abcde"
 
+                w.write(b"POST http://a.test/upload HTTP/1.1\r\nHost: a.test\r\nProxy-Authorization: " + auth
+                        + b"\r\nContent-Length: 5\r\n\r\na\x00bcd")
+                await w.drain()
+                st, _, _, body = await read_http_response(r)
+                assert st == 200 and body == b"a\x00bcd"
+                assert [v for k, v in seen[-1]["headers"] if k == "content-length"] == ["5"]
+
                 # 5. EOF-delimited body closes client socket.
                 w.write(b"GET http://a.test/eof HTTP/1.1\r\nHost: a.test\r\nProxy-Authorization: " + auth + b"\r\n\r\n")
                 await w.drain()

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import sys
 import sysconfig
@@ -41,6 +42,15 @@ def isolated_environment():
             env.pop(key, None)
     env["PYTHONUTF8"] = "1"
     return env
+
+
+def check_monitor_owner(project, expected):
+    path = project / "data" / "monitors.db"
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
+    try:
+        assert db.execute("SELECT count(*) FROM scheduler").fetchone()[0] == expected
+    finally:
+        db.close()
 
 
 def smoke(root: Path):
@@ -105,6 +115,23 @@ def smoke(root: Path):
                               "Origin": ui}).status_code == 403
             health = client.get(backend + "/health", headers={"Authorization": "Bearer " + token})
             assert set(health.json()["tools"]) == set(TOOL_NAMES)
+            profiles = client.post(ui + "/ui/api/login_list", json={}, headers=headers)
+            assert profiles.status_code == 200 and profiles.json()["profiles"] == []
+            assert "no-store" in profiles.headers["cache-control"] and token not in profiles.text
+            # Only paused configurations. This check must never start a network read or native notification.
+            endpoint = ui + "/ui/api/manage_monitors"
+            config = {"name": "시험 안내", "targets": [{"type": "scrape", "url": "https://example.org/isolated"}],
+                      "schedule": {"text": "평일 9시", "timezone": "Asia/Seoul"}, "status": "paused"}
+            created = client.post(endpoint, json={"operation": "create", "params": {"config": config}}, headers=headers)
+            assert created.status_code == 200 and created.json()["monitor"]["nextRunAt"] is None
+            monitor = created.json()["monitor"]
+            check_monitor_owner(project, 1)
+            listed = client.post(endpoint, json={"operation": "list", "params": {}}, headers=headers)
+            assert listed.json()["monitors"] == [monitor]
+            removed = client.post(endpoint, json={"operation": "delete", "params": {"monitor_id": monitor["id"]}},
+                                  headers=headers)
+            assert removed.json()["deleted"] is True
+            checks.update(local_profiles="passed", monitor_controls="passed")
             found = client.post(ui + "/ui/api/search_archive", json={"query": "sentinel"}, headers=headers)
             assert found.status_code == 200 and "Isolated sentinel" in found.text
             read = client.post(ui + "/ui/api/read_archive", json={"url": "https://example.org/isolated"},
@@ -131,6 +158,8 @@ def smoke(root: Path):
             stopped = client.post(ui + "/ui/api/shutdown", json={}, headers=headers)
             assert stopped.status_code == 200
         assert child.wait(timeout=18) == 0, "Desktop host failed to shut down"
+        check_monitor_owner(project, 0)
+        checks["schedule_lifecycle"] = "passed"
         assert not (runtime / "control.key").exists()
         assert process_created(owner_state["pid"]) != owner_state["process_created"]
         with httpx.Client(trust_env=False, timeout=1) as client:

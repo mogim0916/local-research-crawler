@@ -463,14 +463,14 @@ _SHARED_APP, _, _, _, _ = _build_app()
 
 
 @pytest.mark.parametrize("endpoint,payload,expected_name", [
-    ("/v2/scrape", {"url": "https://example.com", "actions": [{"type": "click", "selector": "a"}]}, "actions"),
+    ("/v2/scrape", {"url": "https://example.com", "actions": [{"type": "click"}]}, "actions"),
     ("/v2/scrape", {"url": "https://example.com", "headers": {"Cookie": "a=b"}}, "headers"),
     ("/v2/scrape", {"url": "https://example.com", "proxy": "enhanced"}, "proxy"),
     ("/v2/scrape", {"url": "https://example.com", "location": {"country": "KR"}}, "location"),
     ("/v2/scrape", {"url": "https://example.com", "formats": ["json"]}, "json"),
     ("/v2/scrape", {"url": "https://example.com", "formats": ["summary"]}, "summary"),
     ("/v2/scrape", {"url": "https://example.com", "formats": [{"type": "question", "question": "q"}]}, "question"),
-    ("/v2/scrape", {"url": "https://example.com", "formats": ["changeTracking"]}, "changeTracking"),
+    ("/v2/scrape", {"url": "https://example.com", "formats": [{"type": "changeTracking", "modes": ["other"]}]}, "changeTracking"),
     ("/v2/scrape", {"url": "https://example.com", "formats": ["branding"]}, "branding"),
     ("/v2/scrape", {"url": "https://example.com", "formats": [{"type": "markdown", "sourcePreference": ["markdown-direct"]}]}, "sourcePreference"),
     ("/v2/scrape", {"url": "https://example.com", "formats": [{"type": "images", "detailed": True}]}, "detailed"),
@@ -963,6 +963,11 @@ def test_every_unimplemented_documented_route_returns_501():
     asyncio.run(run())
 
     implemented = {
+        "GET /monitor", "POST /monitor", "GET /monitor/{monitorId}", "PATCH /monitor/{monitorId}",
+        "DELETE /monitor/{monitorId}", "POST /monitor/{monitorId}/run", "GET /monitor/{monitorId}/checks",
+        "GET /monitor/{monitorId}/checks/{checkId}",
+        "POST /scrape/{jobId}/interact", "DELETE /scrape/{jobId}/interact", "POST /interact", "GET /interact",
+        "POST /interact/{sessionId}/execute", "DELETE /interact/{sessionId}",
         "POST /scrape", "POST /crawl", "GET /crawl/active", "GET /crawl/{id}", "DELETE /crawl/{id}",
         "GET /crawl/{id}/errors", "POST /batch/scrape", "GET /batch/scrape/{id}", "DELETE /batch/scrape/{id}",
         "GET /batch/scrape/{id}/errors", "POST /extract", "GET /extract/{id}",
