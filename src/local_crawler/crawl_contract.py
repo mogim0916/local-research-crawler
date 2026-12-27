@@ -57,6 +57,7 @@ class ReadOptions:
     read_pdf: bool = True                # False: such a file is refused
     read_images: bool = True
     keep_tree: bool = False             # reuse the visible document for extraction during this read
+    include_frames: bool = True
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,19 @@ class PageRead:
     bytes_downloaded: int = 0
     document: ParsedPage | None = field(default=None, repr=False, compare=False)
     extraction_source_sha256: str = ""   # exact source for jobs that also read outside the main text
+    private: bool = False
+
+
+def is_private(page: PageRead | Mapping) -> bool:
+    """Check both the captured page and metadata preserved by readers and imports."""
+    def marked(values):
+        return isinstance(values, Mapping) and (bool(values.get("private")) or values.get("sign_in") is not None)
+
+    if isinstance(page, PageRead):
+        return page.private or marked(page.metadata)
+    crawl = page.get("crawl_read")
+    return (marked(page) or marked(page.get("metadata")) or marked(crawl)
+            or (isinstance(crawl, Mapping) and marked(crawl.get("metadata"))))
 
 
 # A page problem's codes, in the vocabulary of errors.ERROR_CODES.

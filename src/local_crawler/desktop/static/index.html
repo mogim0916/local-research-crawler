@@ -14,6 +14,8 @@
     <nav aria-label="연구 메뉴">
       <button data-pane="web" class="selected">웹 탐구</button>
       <button data-pane="reader">주소로 읽기</button>
+      <button data-pane="login">로그인해서 읽기</button>
+      <button data-pane="monitors">변경 확인</button>
       <button data-pane="research">학술 탐색</button>
       <button data-pane="crawl">사이트 수집</button>
       <button data-pane="docs">개발 문서</button>
@@ -51,6 +53,88 @@
         </form>
         <p id="web-cost" class="small" hidden></p>
         <div class="row"><button id="list-sources" class="secondary">자료원 목록</button><button id="list-news" class="secondary">뉴스 매체 목록</button></div>
+      </section>
+      <section id="pane-login" class="pane" hidden>
+        <p class="eyebrow">이 PC에서만</p><h1>로그인해서 읽기</h1>
+        <p class="intro">로그인은 따로 열리는 창에서 직접 하세요. 이 화면에 비밀번호나 인증 코드, 비밀 키가 담긴 주소를 넣지 마세요.
+          프로필은 이 PC의 Windows 계정으로 보호해 저장합니다.</p>
+        <div class="row"><button id="login-refresh" type="button" class="secondary">프로필 새로고침</button>
+          <span id="login-note" role="status"></span></div>
+        <div id="login-problems"></div>
+        <form class="subcard" id="login-form" autocomplete="off">
+          <h2>프로필 만들기</h2>
+          <div class="row">
+            <label>프로필 이름<input id="login-name" required maxlength="100" placeholder="예를 들어 내 도서관"></label>
+            <label class="grow">로그인할 사이트 주소<input id="login-url" type="url" required maxlength="4096"
+              spellcheck="false" placeholder="https://example.org/login"></label>
+            <button id="login-create" disabled>로그인 창 열기</button>
+          </div>
+        </form>
+        <section id="login-window" class="subcard" hidden aria-labelledby="login-step">
+          <h2 id="login-step" tabindex="-1">별도 창에서 로그인하세요</h2>
+          <p>사이트와 계정을 확인한 뒤 직접 로그인하고 이 화면으로 돌아오세요. 10분이 지나거나 취소하면 창을 닫고 저장하지 않습니다.</p>
+          <div class="row"><button id="login-finish" type="button">로그인 완료 · 저장</button>
+            <button id="login-cancel" class="secondary" type="button">취소하고 창 닫기</button></div>
+        </section>
+        <form class="subcard" id="login-read-form" autocomplete="off" hidden>
+          <h2>내 프로필로 읽기</h2>
+          <label>사용할 프로필<select id="login-profile" required></select></label>
+          <p id="login-info"></p>
+          <label>같은 사이트의 페이지 주소<input id="login-read-url" type="url" required maxlength="4096"
+            spellcheck="false" autocomplete="off" placeholder="https://example.org/"></label>
+          <p>본문은 이 화면에만 표시합니다. 보관함이나 동기화, 모델, 변경 확인과 내보내기에 쓰지 않습니다. 메뉴를 바꾸면 본문이 사라집니다.</p>
+          <div class="row"><button id="login-read">비공개로 읽기</button>
+            <button id="login-delete" type="button" class="quiet">선택한 프로필 삭제</button></div>
+        </form>
+        <article id="login-private" class="subcard" hidden translate="no">
+          <div class="row"><h2 id="login-title" tabindex="-1"></h2>
+            <button id="login-clear" class="secondary" type="button">화면에서 지우기</button></div>
+          <pre id="login-text" tabindex="0" aria-label="비공개 본문"></pre>
+        </article>
+      </section>
+      <section id="pane-monitors" class="pane" hidden>
+        <p class="eyebrow">공개 페이지</p><h1>변경 확인</h1>
+        <p class="intro">공개된 본문을 매번 새로 읽고 지난번과 비교합니다. 일정에 맞춘 확인은 이 PC에서 예약 실행을 지원하는 앱이나 서버가 실행 중일 때만 작동합니다.</p>
+        <p class="notice" id="monitor-managed" hidden>공유 실행 모드에서는 자동으로 확인하지 않습니다. 필요할 때 ‘지금 확인’을 누르세요.</p>
+        <form id="monitor-form" class="subcard" autocomplete="off">
+          <h2 id="monitor-heading">새 모니터</h2>
+          <label>이름<input id="monitor-name" required maxlength="200" placeholder="모집 요강"></label>
+          <fieldset id="monitor-target">
+            <legend>확인할 범위</legend>
+            <div class="row">
+              <label>대상<select id="monitor-type"><option value="scrape">한 페이지</option><option value="crawl">같은 경로의 여러 페이지</option></select></label>
+              <label class="grow">공개 주소<input id="monitor-url" type="url" required maxlength="4096"
+                spellcheck="false" placeholder="https://example.org/guide"></label>
+            </div>
+            <fieldset id="monitor-crawl" hidden disabled>
+              <legend>경로 안에서 링크 따라가기</legend>
+              <div class="row">
+                <label>최대 페이지 수<input id="monitor-limit" type="number" min="1" max="200" required value="10"></label>
+                <label>최대 깊이<input id="monitor-depth" type="number" min="0" max="10" required value="1"></label>
+              </div>
+              <p>시작 페이지는 한 쪽으로 세고 깊이는 0입니다. 그 아래 경로를 정규식으로 지정할 수 있습니다. 한 줄에 하나씩 넣으세요.</p>
+              <div class="row">
+                <label class="grow">포함할 경로<textarea id="monitor-include" rows="2" maxlength="4000" placeholder="^/guide/"></textarea></label>
+                <label class="grow">제외할 경로<textarea id="monitor-exclude" rows="2" maxlength="4000" placeholder="/draft"></textarea></label>
+              </div>
+            </fieldset>
+          </fieldset>
+          <p id="monitor-advanced" hidden>여러 대상 또는 추가 읽기 옵션이 있어 확인 범위를 그대로 유지합니다.</p>
+          <div class="row">
+            <label class="grow">확인 일정<input id="monitor-schedule" value="매일 9시" maxlength="256" required aria-describedby="monitor-guide"></label>
+            <label>시간대<input id="monitor-timezone" placeholder="이 PC의 시간대" maxlength="96" list="monitor-zones"></label>
+            <datalist id="monitor-zones"><option value="Asia/Seoul"></option><option value="UTC"></option><option value="America/New_York"></option></datalist>
+          </div>
+          <p id="monitor-guide">‘30분마다’, ‘평일 오전 9시’, ‘매주 월요일 14시’ 또는 5칸 cron 식을 입력하세요. 최소 간격은 5분입니다.</p>
+          <label class="check"><input id="monitor-notice" type="checkbox">새 페이지, 변경 또는 삭제를 Windows 알림으로 받기</label>
+          <div class="row"><button id="monitor-save">모니터 만들기</button>
+            <button id="monitor-reset" class="secondary" type="button" hidden>수정 취소</button></div>
+        </form>
+        <div class="row"><h2>내 모니터</h2><button id="monitor-refresh" class="secondary" type="button">목록 새로고침</button></div>
+        <p id="monitor-note" role="status"></p>
+        <div id="monitor-list"></div>
+        <section id="monitor-history" tabindex="-1" aria-label="최근 확인 기록"></section>
+        <section id="monitor-diff" tabindex="-1" aria-label="페이지별 차이"></section>
       </section>
       <section id="pane-reader" class="pane" hidden>
         <p class="eyebrow">READ BY URL</p>

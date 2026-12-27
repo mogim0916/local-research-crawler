@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .crawl_contract import PageRead
+from .crawl_contract import PageRead, is_private
 from .html_dom import ExtractionError
 from .model_provider import ModelProblem, ModelProvider
 from .page_facts import page_facts
@@ -91,6 +91,8 @@ def check_enabled(formats: tuple[Format, ...], model) -> None:
 
 def sources(page: PageRead, options: Mapping, formats: tuple[Format, ...]) -> dict[str, Source]:
     """The reader already wrote the main text. Write a different selection at most once per view."""
+    if is_private(page):
+        raise ValueError("로그인한 페이지는 추출 자료로 사용할 수 없습니다.")
     tree = page.document
     facts = page_facts(tree) if tree is not None else ()
     include, exclude = tuple(options.get("includeTags") or ()), tuple(options.get("excludeTags") or ())

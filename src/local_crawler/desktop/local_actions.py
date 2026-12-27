@@ -1,4 +1,4 @@
-"""Explicit UI-only access to the configured inbox, never arbitrary paths."""
+"""UI-only operations for this PC. Login state never passes through the backend."""
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +11,98 @@ from ..document_formats import FORMAT_TEXT, SUFFIXES
 from ..pdf_reading import ocr_state
 from .packaging import is_frozen
 from .verified_transport import ProxyError
+
+
+LOGIN_FIELDS = {
+    "login_list": set(), "login_open": {"url", "name"}, "login_status": {"attempt_id"},
+    "login_finish": {"attempt_id"}, "login_cancel": {"attempt_id"}, "login_delete": {"profile_id"},
+    "login_read": {"profile_id", "url"},
+}
+
+
+def _profile(value):
+    if (not all(isinstance(value.get(k), str) for k in ("id", "name", "site"))
+            or any(value.get(k) is not None and type(value[k]) not in (int, float)
+                   for k in ("created_at", "used_at", "expires_at"))):
+        raise ProxyError("저장된 프로필 목록을 확인할 수 없습니다.", 502)
+    return {k: value.get(k) for k in ("id", "name", "site", "created_at", "used_at", "expires_at")}
+
+
+def _login_view(operation, value):
+    # Allowlist even the reply. Future fields such as action results do not belong in the UI.
+    if operation == "login_read":
+        if value.get("private") is not True or not all(isinstance(value.get(k), str) for k in ("url", "title", "markdown")):
+            raise ProxyError("비공개 읽기 결과를 확인할 수 없습니다.", 502)
+        result = {key: value[key] for key in ("private", "url", "title", "markdown")}
+        if isinstance(value.get("warning"), str):
+            result["warning"] = value["warning"]
+        return result
+    if operation == "login_list":
+        problems = value.get("problems", [])
+        if not isinstance(problems, list) or not all(isinstance(item, str) for item in problems):
+            raise ProxyError("프로필 상태를 확인할 수 없습니다.", 502)
+        return {"available": value["available"] is True, "profiles": [_profile(p) for p in value["profiles"]],
+                "problems": problems}
+    if operation == "login_finish":
+        return {"profile": _profile(value["profile"])}
+    keys = {"login_open": ("attempt_id",), "login_status": ("state", "profile_id", "site", "detail"),
+            "login_delete": ("deleted",), "login_cancel": ("cancelled",)}
+    result = {k: value[k] for k in keys[operation]}
+    if any(type(v) not in (str, bool) for v in result.values()):
+        raise ProxyError("로그인 창 상태를 확인할 수 없습니다.", 502)
+    return result
+
+
+class LoginActions:
+    """One local client for the lifetime of the host, independent of the active archive."""
+
+    def __init__(self, settings, factory):
+        self.settings, self.factory = settings, factory
+        self.client = None
+        self._calls = set()
+        self._closed = False
+
+    async def __call__(self, operation, body):
+        if self._closed:
+            raise ProxyError("로그인 창을 닫고 있습니다.", 503)
+        if operation not in LOGIN_FIELDS or set(body) != LOGIN_FIELDS[operation] or any(
+                not isinstance(v, str) or not v.strip() or len(v) > 8192 for v in body.values()):
+            raise ProxyError("로그인 작업의 입력 항목을 확인하세요.", 422)
+        if self.client is None:
+            try:
+                factory = self.factory
+                if factory is None:
+                    from ..page_tools import LocalPages
+                    factory = LocalPages
+                self.client = factory(self.settings)
+            except Exception:
+                raise ProxyError("로그인 기능을 시작하지 못했습니다. 이 PC의 Windows 보호 설정을 확인하세요.", 503) from None
+        try:
+            task = asyncio.create_task(self.client.call(operation, body))
+            self._calls.add(task)
+            try:
+                value = await task
+            finally:
+                self._calls.discard(task)
+        except ValueError as exc:
+            # LocalPages returns a safe Korean message (no URLs, storage or credentials).
+            raise ProxyError(str(exc), 400) from None
+        except Exception:
+            raise ProxyError("이 PC에서 로그인 작업을 완료할 수 없습니다.", 503) from None
+        return _login_view(operation, value)
+
+    async def aclose(self):
+        self._closed = True
+        if self.client is not None:
+            client, self.client = self.client, None
+            calls = list(self._calls)
+            for task in calls:
+                task.cancel()
+            # Some browser calls can only finish once their window has closed.
+            try:
+                await client.aclose()
+            finally:
+                await asyncio.gather(*calls, return_exceptions=True)
 
 
 class _NoNetwork:

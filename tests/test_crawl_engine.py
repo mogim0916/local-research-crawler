@@ -2638,3 +2638,55 @@ async def test_a_huge_sitemap_neither_blocks_other_work_nor_is_read_beyond_the_l
     await asyncio.sleep(0.05)
     assert len(checked) <= seen + 2
     await engine.aclose()
+
+
+@pytest.mark.asyncio
+async def test_discovery_discards_titles_and_links_from_a_private_reader() -> None:
+    clock = SimClock()
+    start = "https://example.org/"
+    signed = PageRead(start, start, 200, title="private-marker", links=(start + "private-marker",), private=True)
+    reader = FakeReader(clock, lambda *_: signed)
+    engine = CrawlEngine(FakeJobStore(clock), reader, policy_factory=FakePolicy)
+    try:
+        items, warnings = await engine.discover(CrawlRequest(kind="crawl", urls=(start,), sitemap="skip"))
+        assert not items and any("login" in w for w in warnings)
+        assert "private-marker" not in str(warnings)
+    finally:
+        await engine.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["private", "private_304", "private_retry", "stored_private"])
+async def test_jobs_never_follow_or_reuse_marked_pages(scenario) -> None:
+    clock = SimClock()
+    start = "https://example.org/"
+    hidden = start + "private-marker"
+    saved = {"markdown": "private-marker", "links": [hidden], "metadata": {"private": True}}
+    digest = hashlib.sha256(b"private-marker").hexdigest()
+    store = FakeJobStore(clock, validators_map={start: Validators(etag='"v1"', content_sha256=digest)},
+                         docs_by_hash={digest: saved} if scenario == "stored_private" else {})
+
+    def read(url, options, scope, validators):
+        if validators is not None and scenario != "private":
+            return PageRead(url, url, 304, not_modified=True, private=scenario == "private_304")
+        if scenario == "stored_private":
+            return _page(url, markdown="public data")
+        return PageRead(url, url, 200, markdown="private-marker", links=(hidden,), metadata={"sign_in": {}})
+
+    reader = FakeReader(clock, read)
+    engine = CrawlEngine(store, reader, policy_factory=FakePolicy, clock=clock, sleep=clock.sleep,
+                         revisit=lambda *a, **kw: "conditional")
+    try:
+        job = await engine.start(CrawlRequest(kind="crawl", urls=(start,), incremental=True, sitemap="skip"))
+        await clock.run_until(lambda: store.get(job.id).status not in ACTIVE)
+        record = _assert_accounting(store, job.id)
+        docs = store.results(job.id).documents
+        errors = store.errors(job.id)
+        assert reader.calls_by_url == {start: 2 if scenario in ("private_retry", "stored_private") else 1}
+        assert "private-marker" not in repr((record, docs, errors))
+        if scenario == "stored_private":
+            assert not errors and docs[0]["markdown"] == "public data"
+        else:
+            assert not docs and len(errors) == 1 and errors[0].code == "login"
+    finally:
+        await engine.aclose()

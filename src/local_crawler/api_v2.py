@@ -71,6 +71,7 @@ from .crawl_contract import (
     PageReader,
     ReadOptions,
     ReadProblem,
+    is_private,
 )
 from .document_base import PDF_MODES, PdfOptions
 from .document_formats import FORMAT_TEXT, KNOWN, LINK_SUFFIXES, is_pdf_extraction
@@ -83,12 +84,18 @@ from .extraction_formats import (
 )
 from .extraction_job import MAX_EXTRACT_PAGES, client_answer, extract_request
 from .model_provider import ModelProblem
+from .monitor_routes import install_monitor_routes
 from .html_dom import ExtractionError
 from .network import CrawlerNetworkError, normalize_url
 from .page_formats import PageOptions, link_texts, parse_selector, read_attributes, write_page
+from .page_interaction import PageProblem, bounded, fields, options, safe_errors, url_of
+from .page_privacy import redact_links
 from .page_source import ParsedPage
+from .page_tools import pages
+from .page_tracking import Tracking, eligible, fresh, parse_tracking, require_public, track
 from .pdf_reading import empty_pdf_message, ocr_notice, ocr_state, pdf_facts, read_document
 from .render_contract import MAX_SELECTOR_CHARS, MAX_WAIT_MS
+from .request_json import parse_json
 from .source_text import parse_source_text
 from .webhooks import (
     WebhookConfig,
@@ -125,7 +132,6 @@ MAX_SEARCH_SCRAPE_CONCURRENCY = 3
 MAX_WEBHOOK_OBSERVERS = 64
 MAX_SKIP = 10_000_000
 MAX_MAP_LIMIT = 100_000
-MAX_JSON_DEPTH = 20
 MAX_HINT_CHARS = 128
 
 _HTML_UPLOAD_EXTENSIONS = frozenset({".html", ".htm", ".xhtml"})
@@ -198,6 +204,8 @@ def _read_problem_response(exc: ReadProblem) -> JSONResponse:
         "too_large": (413, "PAYLOAD_TOO_LARGE"),
         "robots_denied": (403, "ROBOTS_DENIED"),
         "not_public": (403, "URL_NOT_ALLOWED"),
+        "restricted": (403, "ACCESS_DENIED"),
+        "incomplete": (400, "INCOMPLETE_PAGE"),
         "login": (401, "AUTH_REQUIRED"),
         "challenge": (403, "BOT_CHALLENGE"),
         "out_of_scope": (400, "BAD_REQUEST"),
@@ -248,6 +256,11 @@ class _V2Route(APIRoute):
                 return _error_response(status.get(code, 502), str(exc), code=code)
             except (TimeoutError, asyncio.TimeoutError):
                 return _error_response(408, "요청 제한 시간을 초과했습니다.", code="SCRAPE_TIMEOUT")
+            except PageProblem as exc:
+                if exc.code in ("challenge", "robots_denied", "robots_disallowed", "login", "login_required"):
+                    code = {"robots_disallowed": "robots_denied", "login_required": "login"}.get(exc.code, exc.code)
+                    return _read_problem_response(ReadProblem(str(exc), code=code))
+                return _error_response(400, str(exc), code="BAD_REQUEST")
             except ValueError as exc:
                 return _error_response(400, str(exc), code="BAD_REQUEST")
             except Exception:
@@ -331,7 +344,7 @@ SCRAPE_OPTION_RULES: dict[str, _OptionRule] = {
     "headers": _unsupported("임의 요청 헤더(headers) 전송은 보안상 지원하지 않습니다."),
     "viewport": _unsupported("사용자 지정 viewport 설정은 아직 지원하지 않습니다."),
     "colorScheme": _unsupported("colorScheme 에뮬레이션은 아직 지원하지 않습니다."),
-    "actions": _unsupported("브라우저 actions 자동화는 지원하지 않습니다."),
+    "actions": _unsupported("actions는 단일 페이지 /v2/scrape에서만 사용할 수 있습니다."),
     "location": _unsupported("프록시 location 지정은 지원하지 않습니다."),
     "profile": _unsupported("영구 브라우저 profile은 지원하지 않습니다."),
     "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
@@ -342,6 +355,9 @@ SCRAPE_OPTION_RULES: dict[str, _OptionRule] = {
 SCRAPE_ENDPOINT_RULES: dict[str, _OptionRule] = {
     "url": _supported(),
     **SCRAPE_OPTION_RULES,
+    "actions": _supported(),
+    "allowWrites": _supported(),
+    "keepSession": _supported(),
     "alexandria": _unsupported("Alexandria 외부 도구 호출은 지원하지 않습니다."),
     "domainTools": _default_only(False, "domainTools 매칭은 지원하지 않습니다."),
     "toolDetail": _default_only(None, "toolDetail은 domainTools 미지원으로 사용할 수 없습니다."),
@@ -470,26 +486,12 @@ DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/crawl/params-preview",
      "자연어 prompt 기반 크롤 옵션 미리보기는 지원하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
     ("GET", "/scrape/{jobId}", "NOT_SUPPORTED_YET"),
-    ("POST", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
-    ("DELETE", "/scrape/{jobId}/interact", "NOT_SUPPORTED_YET"),
     ("GET", "/agent", "NOT_SUPPORTED_YET"),
     ("POST", "/agent", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
     ("DELETE", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}/trace", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}/snapshots/{snapshotId}", "NOT_SUPPORTED_YET"),
-    ("GET", "/monitor", "NOT_SUPPORTED_YET"),
-    ("POST", "/monitor", "NOT_SUPPORTED_YET"),
-    ("GET", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
-    ("PATCH", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
-    ("DELETE", "/monitor/{monitorId}", "NOT_SUPPORTED_YET"),
-    ("POST", "/monitor/{monitorId}/run", "NOT_SUPPORTED_YET"),
-    ("GET", "/monitor/{monitorId}/checks", "NOT_SUPPORTED_YET"),
-    ("GET", "/monitor/{monitorId}/checks/{checkId}", "NOT_SUPPORTED_YET"),
-    ("GET", "/interact", "NOT_SUPPORTED_YET"),
-    ("POST", "/interact", "NOT_SUPPORTED_YET"),
-    ("POST", "/interact/{sessionId}/execute", "NOT_SUPPORTED_YET"),
-    ("DELETE", "/interact/{sessionId}", "NOT_SUPPORTED_YET"),
     ("GET", "/browser/profiles", "NOT_SUPPORTED_YET"),
     ("POST", "/search/{jobId}/feedback", "NOT_SUPPORTED_YET"),
     ("GET", "/search/developer", "NOT_SUPPORTED_YET"),
@@ -529,30 +531,6 @@ def _is_bool(value: Any) -> bool:
     return type(value) is bool
 
 
-def _check_json_depth(value: Any, depth: int = 0) -> None:
-    if depth > MAX_JSON_DEPTH:
-        raise _V2APIError(400, "JSON 중첩 깊이가 허용 범위를 초과했습니다.", code="BAD_REQUEST")
-    if isinstance(value, dict):
-        for item in value.values():
-            _check_json_depth(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_json_depth(item, depth + 1)
-
-
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, val in pairs:
-        if key in obj:
-            raise ValueError(f"Duplicate JSON key: {key}")
-        obj[key] = val
-    return obj
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"Invalid JSON constant: {token}")
-
-
 def _decode_json_object(raw: bytes, *, context: str = "request") -> dict[str, Any]:
     if not raw or not raw.strip():
         raise _V2APIError(400, f"빈 {context} 본문입니다.", code="BAD_REQUEST")
@@ -561,16 +539,11 @@ def _decode_json_object(raw: bytes, *, context: str = "request") -> dict[str, An
     except UnicodeDecodeError:
         raise _V2APIError(400, "요청 본문은 올바른 UTF-8이어야 합니다.", code="BAD_REQUEST") from None
     try:
-        data = json.loads(
-            text,
-            object_pairs_hook=_no_duplicate_keys,
-            parse_constant=_reject_json_constant,
-        )
-    except (ValueError, RecursionError) as exc:
-        raise _V2APIError(400, f"올바르지 않은 JSON입니다: {exc}", code="BAD_REQUEST") from None
+        data = parse_json(text)
+    except ValueError:
+        raise _V2APIError(400, "올바르지 않은 JSON입니다.", code="BAD_REQUEST") from None
     if not isinstance(data, dict):
         raise _V2APIError(400, "요청 JSON 최상위 값은 객체여야 합니다.", code="BAD_REQUEST")
-    _check_json_depth(data)
     return data
 
 
@@ -764,6 +737,7 @@ class _FormatSpec:
     screenshot_mode: Literal["viewport", "full"] | None = None
     attributes: tuple[tuple[str, str], ...] = ()
     extraction: tuple[Format, ...] = ()
+    tracking: Tracking | None = None
 
 
 @dataclass(frozen=True)
@@ -817,6 +791,7 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
     screenshot_mode: Literal["viewport", "full"] | None = None
     attributes: list[tuple[str, str]] = []
     extraction: list[Format] = []
+    tracking = None
 
     for entry in raw:
         if isinstance(entry, str):
@@ -830,6 +805,8 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
         else:
             raise _V2APIError(400, f"'{prefix}' 항목은 문자열 또는 객체여야 합니다.", code="BAD_REQUEST")
 
+        if fmt_type == "change_tracking":
+            fmt_type = "changeTracking"
         if fmt_type not in allowed:
             raise _V2APIError(400, f"지원하지 않는 format입니다 ('{prefix}.{fmt_type}').", code="BAD_REQUEST")
         if fmt_type in seen:
@@ -837,7 +814,9 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
         seen.add(fmt_type)
         names.append(fmt_type)
 
-        if fmt_type in MODEL_FORMATS:
+        if fmt_type == "changeTracking":
+            tracking = parse_tracking(opts)
+        elif fmt_type in MODEL_FORMATS:
             fmt = parse_format(fmt_type, opts)
             if any(other.key == fmt.key for other in extraction):
                 raise ValueError("question과 query는 같은 answer 필드를 사용해 함께 요청할 수 없습니다.")
@@ -942,7 +921,7 @@ def _parse_formats(raw: Any, *, allowed: frozenset[str], prefix: str = "formats"
         links_with_text=links_with_text,
         screenshot_mode=screenshot_mode,
         attributes=tuple(attributes),
-        extraction=tuple(extraction),
+        extraction=tuple(extraction), tracking=tracking,
     )
 
 
@@ -997,9 +976,12 @@ def _parse_scrape_options(
     for_job: bool,
     prefix: str = "",
 ) -> _ParsedScrapeOptions:
+    if rules is not SCRAPE_ENDPOINT_RULES and "actions" in body:
+        raise PageProblem("actions는 단일 페이지 /v2/scrape에서만 사용할 수 있습니다.")
     _validate_against_rules(body, rules, prefix=prefix)
 
-    formats = _parse_formats(body.get("formats"), allowed=_SUPPORTED_FORMATS, prefix=f"{prefix}formats")
+    allowed = _SUPPORTED_FORMATS | {"changeTracking"} if rules is SCRAPE_ENDPOINT_RULES else _SUPPORTED_FORMATS
+    formats = _parse_formats(body.get("formats"), allowed=allowed, prefix=f"{prefix}formats")
     parsers = _parse_parsers(body.get("parsers"), prefix=f"{prefix}parsers")
 
     only_main = body.get("onlyMainContent", True)
@@ -1106,6 +1088,7 @@ def _parse_scrape_options(
         wait_for_selector=wait_for_selector,
         wait_ms=wait_ms,
         mobile=mobile,
+        include_frames=page.frames,
         screenshot=formats.screenshot_mode,
         raw_html="rawHtml" in formats.names or (need_tree and not formats.extraction) or need_pictures,
         html="html" in formats.names or need_pictures,
@@ -1210,7 +1193,7 @@ def _write_formats(data: dict[str, Any], page: PageRead, opts: _ParsedScrapeOpti
     """Fill in every format that is made from the page's text or tree."""
     spec = opts.formats
     markdown, html = page.markdown, page.html if page.html is not None else page.raw_html or ""
-    wants_text = "markdown" in spec.names or "html" in spec.names
+    wants_text = "markdown" in spec.names or "html" in spec.names or spec.tracking is not None
     pictures = "markdown" in spec.names and spec.include_images and page.raw_html is not None
     document = _document_of(page, shell=shell, choose=opts.needs_document) if opts.needs_document or pictures else None
     if spec.links_with_text:
@@ -1240,7 +1223,7 @@ def _write_formats(data: dict[str, Any], page: PageRead, opts: _ParsedScrapeOpti
     except ValueError:
         raise _V2APIError(400, "CSS 선택자가 이 페이지에서 너무 많은 비교를 요구합니다. 더 단순한 선택자를 사용하세요.",
                           code="BAD_REQUEST") from None
-    if "markdown" in spec.names:
+    if "markdown" in spec.names or spec.tracking:
         data["markdown"] = opts.clean(markdown)
     if "html" in spec.names:
         data["html"] = html
@@ -1427,6 +1410,8 @@ def _lookup_archive_cache(service: Any, url: str, *, min_age_ms: int, max_age_ms
 
 
 def _archive_dict_to_page_read(url: str, cached: Mapping[str, Any], max_pages: int | None) -> PageRead:
+    if is_private(cached):
+        raise PageProblem("로그인한 페이지는 캐시에서 제공하지 않습니다.")
     markdown = str(cached.get("markdown", ""))
     meta = dict(cached["metadata"]) if isinstance(cached.get("metadata"), Mapping) else {}
     warnings = list(cached.get("warnings") or ())
@@ -1898,6 +1883,103 @@ def _validate_crawl_request_fields(body: Mapping[str, Any], *, is_batch: bool) -
     return (start_url,), [], scrape_opts, scrape_source, raw_webhook
 
 
+
+async def _read_operation(request: Request, *, max_bytes: int) -> dict:
+    """A client may tag every POST and PATCH, even an otherwise empty request."""
+    body = await _read_json_body(request, max_bytes=max_bytes)
+    if "origin" in body:
+        _validate_hint("origin", body.pop("origin"))
+    return body
+
+
+def _command(body):
+    """The SDK always labels code with a language, even when it carries JSON."""
+    if "prompt" in body:
+        raise PageProblem("자연어로 브라우저를 조작할 수 없습니다. actions를 지정해 주세요.")
+    if "code" in body:
+        fields(body, ("code",), ("language", "timeout", "allowWrites"))
+        if body.pop("language", "json") not in ("bash", "python", "node", "json"):
+            raise PageProblem("지원하지 않는 language입니다. JSON 작업만 사용할 수 있습니다.")
+        code = body.pop("code")
+        try:
+            if not isinstance(code, str):
+                raise ValueError
+            payload = parse_json(code)
+        except ValueError:
+            raise PageProblem("프로그램은 실행할 수 없습니다. code에는 JSON 작업만 입력해 주세요.") from None
+        if isinstance(payload, list):
+            payload = {"actions": payload}
+        if not isinstance(payload, dict) or payload.keys() & body.keys():
+            raise PageProblem("code에는 중복 항목 없는 작업 객체나 목록을 입력해 주세요.")
+        body.update(payload)
+    fields(body, (), ("url", "actions", "allowWrites", "mobile", "includeFrames", "timeout"))
+    if "timeout" in body and not _is_int(body["timeout"]):
+        raise PageProblem("timeout은 1~300초의 정수로 지정해 주세요.")
+    aliases = {"allowWrites": "allow_writes", "includeFrames": "include_frames", "timeout": "seconds"}
+    return {aliases.get(k, k): v for k, v in body.items()}
+
+
+def _browser_routes(router, service):
+    @router.post("/browser")
+    @router.post("/interact")
+    async def create_browser(request: Request):
+        body = await _read_operation(request, max_bytes=DEFAULT_BODY_LIMIT)
+        if body.pop("streamWebView", False) is not False or body.pop("blockAds", True) is not True:
+            raise PageProblem("실시간 화면 공유와 광고 정제 해제는 지원하지 않습니다.")
+        ttl, idle = body.pop("ttl", 300), body.pop("activityTtl", 120)
+        command = _command(body) if body else None
+        if command is not None and "url" not in command:
+            raise PageProblem("브라우저를 열며 작업하려면 url을 지정해 주세요.")
+        with safe_errors():
+            controller = pages(service)
+            key = controller.create(ttl, idle)
+            data = dict(success=True, id=key, expiresAt=_iso_utc(time.time() + ttl))
+            try:
+                if command:
+                    data["output"] = await execute(controller, key, command)
+                return JSONResponse(bounded(data), headers={"Cache-Control": "no-store"})
+            except BaseException:
+                await controller.close(key)
+                raise
+
+    @router.get("/browser")
+    @router.get("/interact")
+    async def list_browsers(request: Request):
+        args = request.query_params
+        status = args.get("status", "active")
+        if set(args) - {"status"} or len(args.getlist("status")) > 1 or status not in ("active", "destroyed"):
+            raise PageProblem("status에는 active 또는 destroyed를 지정해 주세요.")
+        controller = pages(service)
+        live = controller.active()
+        rows = live if status == "active" else controller.destroyed
+        data = dict(success=True, sessions=[dict(
+            id=row["session_id"], status=status, createdAt=_iso_utc(row["created_at"]),
+            lastActivity=_iso_utc(row["last_activity"]), streamWebView=False, cdpUrl="", liveViewUrl="",
+            pending=row["pending"], expiresIn=row["expires_in"]) for row in rows])
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    async def execute(controller, key, command):
+        result = await controller.execute(key, command)
+        return json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+    @router.post("/browser/{session_id}/execute")
+    @router.post("/interact/{session_id}/execute")
+    @router.post("/scrape/{session_id}/interact")
+    async def execute_browser(session_id: str, request: Request):
+        command = _command(await _read_operation(request, max_bytes=DEFAULT_BODY_LIMIT))
+        with safe_errors():
+            output = await execute(pages(service), session_id, command)
+            return JSONResponse(bounded(dict(success=True, output=output)), headers={"Cache-Control": "no-store"})
+
+    @router.delete("/browser/{session_id}")
+    @router.delete("/interact/{session_id}")
+    @router.delete("/scrape/{session_id}/interact")
+    async def delete_browser(session_id: str):
+        closed = (await pages(service).call("close", {"session_id": session_id}))["closed"]
+        data = dict(success=True, status="destroyed" if closed else "not_found", closed=closed)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
 def build_v2_router(
     *,
     service: Any,
@@ -1908,6 +1990,8 @@ def build_v2_router(
 ) -> APIRouter:
     """Build the Firecrawl v2 compatible FastAPI router with prefix ``/v2``."""
     router = APIRouter(prefix="/v2", route_class=_V2Route)
+    _browser_routes(router, service)
+    install_monitor_routes(router, service=service, reader=reader, settings=settings, read_json=_read_operation)
     secret = str(getattr(settings, "webhook_secret", "") or "")
     fetcher_resolver = getattr(getattr(service, "fetcher", None), "_resolver", None)
     dispatcher = webhook_dispatcher or WebhookDispatcher(secret=secret, resolver=fetcher_resolver)
@@ -1945,9 +2029,11 @@ def build_v2_router(
         if in_memory and (page := recent.get(key, read.max_age_seconds)) is not None:
             return page
         page = await reader.read(url, read)
+        require_public(page)
         if opts.needs_document and page.document is None and page.rendered and read.mode != "dynamic":
             # Only a dynamic read hands over the document as the browser showed it.
             page = await reader.read(url, replace(read, mode="dynamic"))
+            require_public(page)
         if in_memory and opts.store:
             recent.put(key, page, sum(len(part or "") for part in (
                 page.markdown, page.html, page.raw_html, page.screenshot_png)) + sum(map(len, page.links))
@@ -1973,6 +2059,7 @@ def build_v2_router(
         deadline = min(until, time.monotonic() + opts.timeout_seconds)
         async with asyncio.timeout(deadline - time.monotonic()):
             page = await get_page(url, opts)
+            require_public(page)
             if opts.formats.extraction and page.document is None and page.raw_html:
                 page = replace(page, document=_document_of(
                     page, shell=page.rendered and opts.read.mode != "dynamic", choose=True))
@@ -1986,12 +2073,104 @@ def build_v2_router(
     @router.post("/scrape")
     async def scrape(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/scrape", settings=settings))
+        if body.keys() & {"actions", "allowWrites", "keepSession"}:
+            fields(body, ("url",), SCRAPE_ENDPOINT_RULES)
         opts = _parse_scrape_options(body, rules=SCRAPE_ENDPOINT_RULES, for_job=False)
         check_enabled(opts.formats.extraction, model)
         await _check_ocr(opts.parsers)
-        url = _validate_public_url(body.get("url"), field_name="url")
-        data = await scrape_one(url, opts)
-        return JSONResponse({"success": True, "data": data})
+        keep = body.get("keepSession", False)
+        if not _is_bool(keep) or not _is_bool(body.get("allowWrites", False)):
+            raise PageProblem("keepSession과 allowWrites는 참 또는 거짓이어야 합니다.")
+        if "allowWrites" in body and "actions" not in body:
+            raise PageProblem("allowWrites에는 actions가 필요합니다.")
+        live = keep or "actions" in body
+        tracking = opts.formats.tracking
+        # maxAge is an upper bound. A fresh read meets it even when the SDK sets it by default.
+        if (live or tracking) and opts.min_age_ms is not None:
+            raise PageProblem("작업과 변경 비교는 새로 읽어야 하므로 minAge를 사용할 수 없습니다.")
+        if live and (tracking or "parsers" in body):
+            raise PageProblem("브라우저 작업은 변경 비교, 문서 파서와 함께 사용할 수 없습니다.")
+        if tracking and tracking.extraction and model is None:
+            raise ModelProblem("구조화 변경 비교에는 CRAWLER_LLM=on 설정이 필요합니다.", code="model_off")
+        if not (live or tracking):
+            data = await scrape_one(_validate_public_url(body.get("url")), opts)
+            return JSONResponse({"success": True, "data": data})
+
+        url = url_of(body.get("url"))
+
+        async def tracking_page():
+            page = await fresh(reader, url, opts.read)
+            if page.document is None and page.raw_html:
+                page = replace(page, document=_document_of(page, shell=page.rendered and opts.read.mode != "dynamic",
+                                                           choose=True))
+            if opts.needs_document and page.document is None:
+                raise PageProblem("비교할 본문 범위를 확인하지 못했습니다.")
+            return page
+
+        def tracking_text(page, data):
+            if not opts.page.narrows and page.document is not None:
+                return opts.clean(page.markdown)
+            return data.get("markdown", page.markdown)
+
+        async def reread():
+            page = await tracking_page()
+            formatted = await asyncio.to_thread(_format_page_read, page, opts)
+            return page, tracking_text(page, formatted)
+
+        deadline, started = time.monotonic() + opts.timeout_seconds, time.time_ns()
+        key = None
+        try:
+            async with asyncio.timeout(opts.timeout_seconds):
+                if live:
+                    with safe_errors():
+                        render = options(dict(actions=body.get("actions", []), allow_writes=body.get("allowWrites", False),
+                                              mobile=opts.read.mobile, include_frames=opts.page.frames))
+                        render = replace(render, wait_for_selector=opts.read.wait_for_selector, wait_ms=opts.read.wait_ms,
+                                         screenshot=opts.read.screenshot)
+                        controller = pages(service)
+                        key = controller.create() if keep else None
+                        result = await controller.capture(url, render, key=key, timeout=opts.timeout_seconds)
+                        page = result.page
+                    opts = replace(opts, read=replace(opts.read, mode="dynamic"))
+                else:
+                    page = await tracking_page()
+                require_public(page)
+                # Inspect the selected text before extraction even when only a model format was requested.
+                names = opts.formats.names
+                if live and opts.page.narrows and "markdown" not in names:
+                    opts = replace(opts, formats=replace(opts.formats, names=(*names, "markdown")))
+                data = await asyncio.to_thread(_format_page_read, page, opts)
+                if live:
+                    data["actions"] = result.extra["actions"]
+                    add_warning(data, result.extra.get("warning", ""))
+                    if body.get("storeInCache") is True:
+                        add_warning(data, "브라우저 작업 결과는 저장하거나 재사용하지 않습니다.")
+                    if keep:
+                        data["metadata"]["scrapeId"] = key
+                        data.update({k: result.extra[k] for k in ("elements", "expires_in", "closed")})
+                markdown = tracking_text(page, data) if tracking else data.get("markdown", page.markdown)
+                if "markdown" not in names:
+                    data.pop("markdown", None)
+                if tracking:
+                    eligible(page, markdown)
+                if live and not markdown.strip():
+                    if not result.extra.get("warning"):
+                        add_warning(data, "작업 후 읽을 수 있는 본문이 없습니다. 작업 결과를 확인해 주세요.")
+                else:
+                    problem = await add_answers(data, page, opts.selection, opts.formats.extraction, model, deadline)
+                if tracking:
+                    if problem:
+                        raise problem
+                    data["changeTracking"] = await track(
+                        settings, page, tracking, started, deadline, read=opts.read, options=opts.page,
+                        links=opts.formats.include_links, store=opts.store, markdown=markdown, model=model, response=data,
+                        reread=reread)
+                    data = redact_links(data)
+                return JSONResponse(bounded({"success": True, "data": data}), headers={"Cache-Control": "no-store"})
+        except BaseException:
+            if key:
+                await controller.close(key)
+            raise
 
     # ------------------------------------------------------------------
     # Crawl routes (static paths MUST precede /crawl/{id})

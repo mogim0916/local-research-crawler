@@ -20,6 +20,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import struct
 import zlib
 from datetime import UTC, datetime
@@ -283,6 +284,14 @@ def check_reading(name, data):
                 "Selected HTML fields did not retain archive identity")
 
 
+async def check_page_tools(call):
+    for name, key in (("interact_page", "sessions"), ("manage_monitors", "monitors")):
+        result = await call(name, {"operation": "list", "params": {}})
+        require(result == {key: []}, "Initial list of public operations is not empty")
+        blocked = await call(name, {"operation": "list", "params": {"profile_id": "local-only"}})
+        require(blocked.get("error") and "local-only" not in str(blocked), "Private input was not rejected safely")
+
+
 async def stdio_check(command, outside, env, image_args, limited_args, pdf_args) -> dict:
     process = await spawn(command + ["--transport", "stdio"], outside, env, stdio=True)
     try:
@@ -299,7 +308,9 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 32 and "extract_data" in names, "Expected thirty-two MCP tools")
+        require(len(names) == 34 and {"extract_data", "interact_page", "manage_monitors"} <= set(names),
+                "Expected thirty-four MCP tools")
+        await check_page_tools(rpc.tool)
         for tool in listed["tools"]:
             if tool["name"] == "scrape_url":
                 require({"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"}
@@ -359,6 +370,7 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
             "archive_read": True,
             "pdf_page_pixels": True,
             "reading_checks": list(OFFLINE_CHECKS),
+            "public_operations_and_private_rejection": True,
             "cached_scrape": True,
             "source_catalogue": True,
             "resource_listing": True,
@@ -383,9 +395,14 @@ def available_port() -> int:
 
 
 def socket_closed(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.5)
-        return probe.connect_ex(("127.0.0.1", port)) != 0
+    """Windows can release the socket of an ended process a moment later on a busy computer."""
+    for _ in range(20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) != 0:
+                return True
+        time.sleep(0.25)
+    return False
 
 
 def http_client_factory(**kwargs):
@@ -474,12 +491,19 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
             sources = await rest.post("/api/sources", headers=headers, json={"limit": 2})
             require(bool(sources.json()["sources"]), "REST source catalogue missing")
             for endpoint in ("/api/docs/map", "/api/docs/query", "/api/citations/export", "/api/citations/explore",
-                             "/api/web/research", "/api/capture-page"):
+                             "/api/web/research", "/api/capture-page", "/api/page", "/api/monitors", "/v2/monitor"):
                 require((await rest.post(endpoint, json={})).status_code == 401,
                         "New REST endpoint authentication was bypassed")
             require((await rest.post("/api/capture-page", headers=headers | {"Origin": "https://untrusted.example"},
                                      json={"url": FIXTURE_URL})).status_code == 403,
                     "Capture REST accepted browser origin")
+            for path, key in (("/api/page", "sessions"), ("/api/monitors", "monitors")):
+                listing = await rest.post(path, headers=headers, json={"operation": "list", "params": {}})
+                require(listing.status_code == 200 and listing.json() == {key: []}, "REST public listing failed")
+                private = await rest.post(path, headers=headers, json={"operation": "login_list", "params": {}})
+                require(private.status_code == 422, "REST private operation was accepted")
+            monitors = await rest.get("/v2/monitor", headers=headers)
+            require(monitors.json() == {"success": True, "data": []}, "Monitor wire listing failed")
             cap_denied = await rest.post("/api/capture-page", headers=headers, json={"url": FIXTURE_URL})
             require(cap_denied.status_code == 400, "Disabled browser capture_page was accepted")
             mapped = await rest.post("/api/docs/map", headers=headers, json={})
@@ -542,6 +566,11 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
                 if tool.name in {"search_literature", "resolve_paper", "read_paper"}:
                     require("refresh" in tool.inputSchema["properties"],
                             "HTTP research metadata refresh parameter missing")
+
+            async def call(name, args):
+                return (await mcp.call_tool(name, args)).data
+
+            await check_page_tools(call)
             image = await mcp.call_tool("read_source_image", image_args)
             pdf = await mcp.call_tool("read_pdf_page", pdf_args)
             check_pdf({"content": [item.model_dump() for item in pdf.content],
@@ -592,6 +621,7 @@ async def http_check(command, outside, env, token, image_args, limited_args, pdf
             **visual,
             "pdf_page_pixels": True,
             "reading_checks": list(OFFLINE_CHECKS),
+            "public_operations_and_private_rejection": True,
             "tool_count": len(listed),
             "bearer_required": True,
             "incorrect_bearer_rejected": True,

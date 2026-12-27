@@ -36,6 +36,7 @@ _OPERATIONS = {
     "batch_scrape": ("/api/batch-scrape", "BatchScrapeInput", 90),
     "crawl_docs": ("/api/crawl", "CrawlInput", 600),
     "search_news": ("/api/news", "NewsInput", 90),
+    "manage_monitors": ("/api/monitors", "MonitorInput", 630),
     "monitor_news": ("/api/news/monitor", "MonitorNewsInput", 120),
     "list_news_outlets": ("/api/news/outlets", "NewsOutletsInput", 15),
     "search_papers": ("/api/papers", "PaperInput", 90),

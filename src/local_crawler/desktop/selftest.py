@@ -212,6 +212,7 @@ def _run_self_test():
         from ..documents import parse_document_bytes
         from ..extraction import extract_html_page
         from ..server import TOOL_NAMES
+        from ..watch_schedule import parse_schedule
         from .identity import build_id
         from .packaging import is_frozen
         import certifi
@@ -226,8 +227,11 @@ def _run_self_test():
         for name in ("desktop/setup_static/index.html", "desktop/setup_static/app.js", "desktop/setup_static/app.css"):
             require(bool(root.joinpath(name).read_bytes()), name)
         require(len(TOOL_NAMES) == len(set(TOOL_NAMES)) and {
-            "research_web", "read_source_image", "read_pdf_page", "batch_scrape",
+            "research_web", "read_source_image", "read_pdf_page", "batch_scrape", "interact_page", "manage_monitors",
         } <= set(TOOL_NAMES), "tool_catalogue")
+        seoul = parse_schedule({"text": "매일 9시", "timezone": "Asia/Seoul"})
+        utc = parse_schedule({"cron": "0 0 * * *", "timezone": "UTC"})
+        require(seoul.next_after(0) == utc.next_after(0) == 86400, "monitor_timezones")
         context = ssl.create_default_context(cafile=certifi.where())
         require(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname,
                 "verified_tls_context")

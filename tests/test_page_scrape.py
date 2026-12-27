@@ -218,3 +218,22 @@ def test_pages_are_linked_while_searches_add_records():
     for thread in threads:
         thread.join(10)
     assert not failures and len(registry) == 256
+
+
+async def test_unexpected_signed_render_is_a_non_retryable_login_error(make, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    service = make({})
+    url = SITE + "/members"
+    rendered = SimpleNamespace(sign_in={"cookies": ["private-marker"]}, html=b"private-marker")
+    monkeypatch.setattr(service.browser, "enabled", True)
+    monkeypatch.setattr(service.browser, "render", AsyncMock(return_value=rendered))
+    with pytest.raises(CrawlerError) as first:
+        await service.scrape_url(url, mode="dynamic")
+    with pytest.raises(ReadProblem) as second:
+        await ServicePageReader(service).read(url, ReadOptions(mode="dynamic"))
+    assert first.value.error_code == "login_required"
+    assert second.value.code == "login" and not second.value.retryable
+    assert "private-marker" not in repr((first.value, second.value))
+    assert service.archive.get(url, 1000) is None

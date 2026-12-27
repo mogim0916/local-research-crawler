@@ -41,12 +41,14 @@ from .crawl_contract import (
     JobStore,
     PageRead,
     PageReader,
+    ReadOptions,
     ReadProblem,
     ResultPage,
     Task,
     TaskError,
     UrlPolicy,
     Validators,
+    is_private,
 )
 from .extraction_formats import JobBudget, JobExtraction
 from .extraction_job import MAX_EXTRACT_PAGES, ExtractJob
@@ -1234,7 +1236,14 @@ class CrawlEngine:
         if cb is None:
             return None
         doc = cb(content_sha256)
-        return doc if isinstance(doc, Mapping) else None
+        return doc if isinstance(doc, Mapping) and not is_private(doc) else None
+
+    async def _read_public(self, url: str, options: ReadOptions, **context: Any) -> PageRead:
+        """Check the mark before link discovery, validator reuse, extraction or storage."""
+        page = await self._reader.read(url, options, **context)
+        if is_private(page):
+            raise ReadProblem("로그인한 페이지는 공개 수집에 사용할 수 없습니다.", code="login")
+        return page
 
     def _extraction(self, request, record):
         if request.kind != "extract" and not request.read.keep_tree:
@@ -1670,7 +1679,7 @@ class CrawlEngine:
                 return None
             try:
                 page = await asyncio.wait_for(
-                    self._reader.read(scope.start_url, request.read, scope=scope), timeout=timeout)
+                    self._read_public(scope.start_url, request.read, scope=scope), timeout=timeout)
             except ReadProblem as exc:
                 add_warning(f"시작 페이지를 읽지 못했습니다 ({exc.code}).")
                 return (None, exc.links, exc.robots_directives) if exc.code == "empty" else None
@@ -2397,7 +2406,7 @@ class CrawlEngine:
             # Nothing to ask the server; the reader keeps the date with the saved copy.
             cond_validators = Validators(sitemap_lastmod=job.sitemap_lastmod[task.key])
         try:
-            page = await self._reader.read(
+            page = await self._read_public(
                 task.url, job.request.read, scope=scope, validators=cond_validators
             )
         except asyncio.CancelledError:
@@ -2426,7 +2435,7 @@ class CrawlEngine:
                     reused_doc = None
             if reused_doc is None:
                 try:
-                    page = await self._reader.read(
+                    page = await self._read_public(
                         task.url, job.request.read, scope=scope, validators=None
                     )
                 except asyncio.CancelledError:

@@ -16,7 +16,7 @@ import uvicorn
 
 from .host import _OwnedServer, bounded_browser_open, notify_background
 from .identity import APP, build_id, project_fingerprint
-from .instance import atomic_json, process_created
+from .instance import STARTUP_SECONDS, atomic_json, process_created
 from .profile import ActivationProfile, _json, import_activation, import_activation_profile
 from .verified_transport import ProxyError
 from .session import Sessions
@@ -136,8 +136,8 @@ class _FinishSetup:
 class SetupHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, store, *,
                  open_mode="default", bootstrap_out=None, browser_opener=bounded_browser_open,
-                 notify=None, ui_port=None, startup_timeout=20, repair=False):
-        if not 0 < startup_timeout <= 20:
+                 notify=None, ui_port=None, startup_timeout=STARTUP_SECONDS, repair=False):
+        if not 0 < startup_timeout <= STARTUP_SECONDS:
             raise ValueError("Invalid startup timeout")
         self.settings, self.folder, self.key = settings, Path(folder), control_key
         self.logger, self.redactor = logger, redactor

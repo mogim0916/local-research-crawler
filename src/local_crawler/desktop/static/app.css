@@ -48,3 +48,27 @@
 #job-rows .reader-item{border-top:1px solid var(--border);padding:12px 0}
 #job-rows .reader-item h4{margin:0;font-size:14px}
 @media(max-width:530px){#jobs-form button{width:100%}#job-detail{padding:14px}}
+#pane-login,#pane-monitors{min-width:0;overflow-wrap:anywhere}
+#pane-login :is(label,select,input,button,h2),#pane-monitors :is(label,select,input,button,h2){min-width:0;max-width:100%}
+#pane-login button,#pane-monitors button{white-space:normal}
+#pane-login .row,#pane-monitors .row{align-items:end}
+#pane-login form>label,#monitor-form>label{display:block;margin:12px 0}
+#pane-login pre,#pane-monitors pre,#pane-monitors .reader-address{unicode-bidi:plaintext}
+#pane-login :focus-visible,#pane-monitors :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#pane-login .warning,#pane-monitors .warning{color:#913830}
+#login-note,#monitor-note{color:var(--accent);font-size:14px}
+#login-private{border-left:4px solid var(--accent)}
+#login-private h2,#monitor-history h3,#monitor-list h3,#monitor-diff h3{margin:0;unicode-bidi:plaintext}
+#monitor-target,#monitor-crawl{border:0;min-width:0;margin:16px 0;padding:0}
+#monitor-form legend{font-size:14px;font-weight:650;padding:0}
+#monitor-form .check{display:flex;align-items:center;gap:8px;min-height:32px}
+#monitor-form .check input{width:16px;height:16px;accent-color:var(--accent)}
+#monitor-list article,#monitor-history article,#monitor-diff article{margin:12px 0}
+#monitor-list .reader-address,#monitor-diff .reader-address{color:var(--accent)}
+#monitor-history,#monitor-diff,#login-private{scroll-margin-top:18px}
+@media(max-width:530px){
+  #pane-login .row>*,#pane-monitors .row>*{flex:1 1 100%}
+  #pane-login button,#pane-monitors button{flex-grow:1}
+  #pane-login .subcard,#pane-monitors .subcard{padding:14px}
+}
+@media print{#pane-login{display:none!important}}

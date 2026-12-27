@@ -15,8 +15,8 @@ import httpx
 import uvicorn
 
 from .identity import APP, BackendIdentity, build_id, project_fingerprint, verify_backend
-from .instance import atomic_json, process_created
-from .local_actions import LocalActions
+from .instance import STARTUP_SECONDS, atomic_json, process_created
+from .local_actions import LOGIN_FIELDS, LocalActions, LoginActions
 from .ownership import OwnershipAuthenticationRejected, OwnershipBusy, OwnershipLost, OwnershipUnavailable
 from .proxy import OperationProxy
 from .verified_transport import ProxyError
@@ -85,8 +85,8 @@ class DesktopHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, *,
                  ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
                  browser_opener=bounded_browser_open, notify=None, service_factory=None,
-                 startup_timeout=20, managed=None, tunnel=None, connection_action=None,
-                 archive_sync=None):
+                 startup_timeout=STARTUP_SECONDS, managed=None, tunnel=None, connection_action=None,
+                 archive_sync=None, local_pages_factory=None):
         from .. import __version__
         self.version = __version__
         self.settings, self.folder, self.key = settings, folder, control_key
@@ -101,12 +101,14 @@ class DesktopHost:
         self.bootstrap_out = bootstrap_out
         self.browser_opener, self.notify = browser_opener, notify
         self.service_factory = service_factory
+        self._login = LoginActions(settings, local_pages_factory)
+        self._login_quiesced = True
         self.managed, self.tunnel, self.connection_action = managed, tunnel, connection_action
         if (managed is None) != (tunnel is None):
             raise ValueError("공유 실행 권한과 앱 연결을 함께 준비하세요.")
         if archive_sync is not None and managed is None:
             raise ValueError("자동 보관함은 공유 실행 권한과 함께 준비하세요.")
-        if not 0 < startup_timeout <= 20:
+        if not 0 < startup_timeout <= STARTUP_SECONDS:
             raise ValueError("Invalid startup timeout")
         self.startup_timeout = startup_timeout
         self.owned_service = None
@@ -275,8 +277,11 @@ class DesktopHost:
             return await self.connection_action(operation, body)
         if self.archive_sync and self.state["state"] != "ready" and operation != "open_logs":
             raise ProxyError("보관함 준비가 끝난 뒤 다시 시도하세요.", 503)
-        action = LocalActions(self.active_settings, self.folder / "logs")
-        if operation == "inbox_parse" and self.managed:
+        login = operation in LOGIN_FIELDS
+        if login and (self.state["state"] != "ready" or self.stop_event.is_set()):
+            raise ProxyError("앱이 준비된 뒤 로그인 작업을 시작하세요.", 503)
+        action = self._login if login else LocalActions(self.active_settings, self.folder / "logs")
+        if (login or operation == "inbox_parse") and self.managed:
             entered = False
             try:
                 async with self.managed.gate.admitted():
@@ -287,6 +292,14 @@ class DesktopHost:
                     raise
                 raise ProxyError("실행 권한을 확인하지 못해 이 요청을 받지 않았습니다. 앱 상태를 확인하세요.", 503) from None
         return await action(operation, body)
+
+    async def _close_login(self):
+        try:
+            await self._login.aclose()
+        except Exception:
+            self._login_quiesced = False
+            self.logger.warning("login_close_failed")
+        return self._login_quiesced
 
     async def _verify_shared(self):
         try:
@@ -425,6 +438,7 @@ class DesktopHost:
             self.archive_error = (str(exc) if isinstance(exc, (ArchiveSyncError, OwnershipBusy)) else
                                   "보관함 준비 또는 앱 실행을 완료하지 못했습니다. 기존 자료와 복구 기록은 보존합니다.")
             self.state["state"] = "archive_error"
+            await self._close_login()
             self._save_archive_state()
             if self._ui_count and not self.stop_event.is_set():
                 await self.stop_event.wait()
@@ -449,9 +463,9 @@ class DesktopHost:
         self.managed.block()
         self.state["state"] = "stopping"
         self._save_archive_state()
-        quiesced = True
+        quiesced = await self._close_login()
         if self.managed.gate is not None:
-            quiesced = await self.managed.gate.drained(timeout=.25 if self.system_shutdown else 12)
+            quiesced = await self.managed.gate.drained(timeout=.25 if self.system_shutdown else 12) and quiesced
         try:
             quiesced = await self.tunnel.stop() and quiesced
         except Exception:
@@ -626,17 +640,17 @@ class DesktopHost:
                 await self._cleanup_resources()
 
     async def _cleanup_resources(self):
-        quiesced = True
         if self.managed:
             self.managed.block()
         self.state["state"] = "stopping"
+        quiesced = await self._close_login()
         try:
             self._save_state()
         except OSError:
             self.logger.warning("stopping_state_write_failed")
         if self.tunnel:
             try:
-                quiesced = await self.tunnel.stop()
+                quiesced = await self.tunnel.stop() and quiesced
             except Exception:
                 quiesced = False
                 self.logger.warning("managed_tunnel_stop_unconfirmed")

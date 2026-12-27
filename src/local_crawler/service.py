@@ -987,6 +987,12 @@ class CrawlerService:
             stack.push_async_callback(self.decision_reranker.aclose)
             stack.push_async_callback(close_egress)
             stack.push_async_callback(self.browser.aclose)
+            if controller := getattr(self, "_pages", None):
+                stack.push_async_callback(controller.aclose)
+            # The Windows host can close its service directly when server shutdown was interrupted.
+            watch = getattr(self, "_monitor_controller", None)
+            if watch is not None and not watch.closed:
+                stack.push_async_callback(watch.aclose)
             stack.push_async_callback(self.scholarly.aclose)
             if self.extraction_model is not None:
                 stack.push_async_callback(self.extraction_model.aclose)
@@ -1140,6 +1146,8 @@ class CrawlerService:
             if callable(getattr(self.fetcher, "assert_public_host", None)):
                 await self.fetcher.assert_public_host(clean)
         rendered = await self.browser.render(clean, options)
+        if getattr(rendered, "sign_in", None) is not None:
+            raise ValueError("로그인한 페이지는 화면을 내보낼 수 없습니다.")
         shot = getattr(rendered, "screenshot", None)
         raw_png = getattr(shot, "png", None) if shot is not None else None
         base_meta = {

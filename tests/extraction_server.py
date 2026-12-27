@@ -136,6 +136,12 @@ if __name__ == "__main__":
         model.token = os.environ["MCP_BEARER_TOKEN"]
         model.visits, model.pages = [], {"/second": html("東京")}
         service = synthetic_service(Path.cwd(), model)
+        if "--pages" in sys.argv[2:]:
+            from page_fixture import install_browser_fixture
+
+            install_browser_fixture(service)
+            for path, place in (("/east", "동쪽"), ("/west", "서쪽")):
+                model.pages[path] = f"<html><main><h1>{place} 도서관</h1><p>" + "이번 주에는 매일 문을 엽니다. " * 30 + "</p></main></html>"
         manager = create_manager(service.settings, service)
         app = server.create_http_app(service.settings, service, manager=manager)
         uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

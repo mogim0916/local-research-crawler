@@ -27,7 +27,7 @@ from ._pdf_access import COPYING_FORBIDDEN
 from .archive import NewerCapturePreserved
 from .browser import BrowserUnavailable
 from .crawl_contract import (MAX_LINKS_PER_PAGE, MAX_RESULT_BYTES, CrawlScope, PageRead, ReadOptions,
-                             ReadProblem, Validators)
+                             ReadProblem, Validators, is_private)
 from .devdocs import CachedHTMLScopeUnavailable
 from .document_base import PdfOptions
 from .document_formats import BY_ENGINE, KNOWN, LINK_SUFFIXES as DOCUMENT_SUFFIXES, is_pdf_extraction, why_unsupported
@@ -175,7 +175,8 @@ def _from_code(exc: CrawlerError) -> ReadProblem:
 
 def _classify(exc: BaseException, refused: list[str]) -> ReadProblem:
     """The stable code of a pipeline failure. It is decided by type and code; exception text is never read."""
-    if refused and error_code(exc) == "navigation_refused":
+    # A driver can abort on the gate refusal before returning a navigation result.
+    if refused and error_code(exc) in ("navigation_refused", "browser_error"):
         return _problem("out_of_scope")
     current: BaseException | None = exc
     for _ in range(6):
@@ -423,10 +424,12 @@ class ServicePageReader:
         is_document = urlsplit(url).path.lower().endswith(DOCUMENT_SUFFIXES)
         if is_document and mode == "dynamic":
             mode = "auto"
-        if options.wait_for_selector is not None or options.wait_ms or options.mobile or options.screenshot:
+        if (options.wait_for_selector is not None or options.wait_ms or options.mobile or options.screenshot
+                or (mode == "dynamic" and not options.include_frames)):
             try:
                 render = RenderOptions(wait_for_selector=options.wait_for_selector, wait_ms=options.wait_ms,
-                                       mobile=options.mobile, screenshot=options.screenshot)
+                                       mobile=options.mobile, screenshot=options.screenshot,
+                                       include_frames=options.include_frames)
             except (ValueError, TypeError):
                 raise _problem("unsupported", detail="렌더링 옵션이 올바르지 않습니다.") from None
         if render is not None and (mode == "static" or is_document):
@@ -525,6 +528,8 @@ class ServicePageReader:
 
     def _page_read(self, url, options, capture, extra, warnings) -> PageRead:
         page = capture.page
+        if is_private(page):
+            raise _problem("login")
         final_url = page.get("final_url") or url
         facts = page.get("crawl_read") if isinstance(page.get("crawl_read"), dict) else {}
         warnings += [_clean_text(item) for item in (page.get("warnings") or [])[:20]]
@@ -541,6 +546,8 @@ class ServicePageReader:
         if page.get("next_pages") or page.get("next_chapters"):
             warnings.append("긴 문서의 앞부분만 추출했습니다.")
         metadata = dict(facts.get("metadata") or {})
+        if page.get("full_text") is False:
+            metadata["full_text"] = False
         if is_pdf_extraction(page):
             warnings.append(ocr_notice(page))
             metadata |= pdf_facts(page | {"markdown": markdown}, most=options.pdf_max_pages, spans=options.pdf_pages)

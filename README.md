@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **32개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **34개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
 모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
@@ -24,6 +24,8 @@ pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
 .\.venv\Scripts\python.exe -m local_crawler doctor
 .\.venv\Scripts\python.exe -m local_crawler sources --limit 3
 ```
+
+**화면 조작과 로그인**도 쓰려면 위 설치 명령에 `-Browser`를 추가합니다. 이 옵션으로 Playwright와 Chromium을 설치한 뒤 `CRAWLER_BROWSER=on`으로 켭니다. 기본 휴대용 실행 파일에는 Playwright가 빠져 있습니다. 예약 확인과 일반 본문 읽기는 브라우저 없이도 쓸 수 있습니다.
 
 `-Python`에는 설치된 Python 실행 파일 경로를 넣습니다. 설정 스크립트는 `.venv`와 로컬 `.env`를 만들고, `.env`가 없을 때 HTTP용 임의 토큰을 생성합니다. 기존 설정은 덮어쓰지 않습니다.
 
@@ -143,6 +145,8 @@ python -m local_crawler public-documents "education" --sources worldbank federal
 | 질문 없이 지정 URL 1~5개 읽기 | `batch_scrape` |
 | 같은 사이트 경로 포함·제외 수집(50쪽까지, 바로 응답) | `crawl_docs` |
 | 페이지에서 값과 근거 추출 | `extract_data` |
+| 공개 화면 조작·이어서 읽기·이전 사본과 비교 | `interact_page` |
+| 공개 페이지의 변경 확인 예약과 기록 조회 | `manage_monitors` |
 | 사이트 전체·긴 URL 목록 수집 작업(이어 하기 가능) | `start_crawl`, `crawl_status`, `cancel_crawl`, `list_crawl_jobs` |
 | 저장 자료 검색·구간 읽기 | `search_archive`, `read_archive` |
 | 보관된 공개 HTML의 내장 PNG·PDF 한 쪽 검토 | `read_source_image`, `read_pdf_page` |
@@ -274,9 +278,91 @@ client = Firecrawl(api_key="MCP_BEARER_TOKEN 값", api_url="http://127.0.0.1:876
 client.crawl("https://example.org/docs/", limit=50)
 ```
 
-- 되는 것: `scrape`, `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `extract`(시작·상태), `parse`([아래 문서](#읽을-수-있는-문서)는 50 MB, HTML·TXT는 기본 10 MB까지)와 `parse/formats`, 웹훅.
+- `scrape`(화면 작업·변경 비교 포함), `interact`·`browser`(JSON 작업), `monitor`(공개 페이지·경로), `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `extract`(시작·상태), `parse`([아래 문서](#읽을-수-있는-문서)는 50 MB, HTML·TXT는 기본 10 MB까지)와 `parse/formats`, 웹훅을 지원합니다.
 - PDF 옵션: `parsers: [{"type": "pdf", "mode": "auto|fast|ocr", "maxPages": 1~300, "pages", "blocks", "pageMarkers"}]`을 `scrape`·`parse`·크롤·일괄 작업에서 씁니다. 글자 인식을 했는지와 읽지 못한 쪽은 `warning`과 `metadata.ocr`에 나옵니다. `blocks`의 신뢰도 값은 계산하지 않으므로 `null`입니다. PDF를 base64로 돌려받는 `parsers: []`는 오류로 알립니다.
-- 아직 안 되는 것: 주소 없는 추출·추출 중 웹 검색, `actions`·`interact`, `monitor`, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+- 주소 없는 추출·추출 중 웹 검색, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`는 지원하지 않습니다. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+
+### 공개 페이지를 이어 보기
+
+[브라우저 렌더링](#javascript-페이지-렌더링-선택-기본-꺼짐)을 켜고 사용합니다. MCP `interact_page`와 인증 REST `POST /api/page`는 같은 `operation`과 `params`를 받습니다. 아래 요청은 버튼을 누른 뒤 읽을 수 있는 본문과 중간 결과를 돌려줍니다.
+
+```json
+{"operation":"read","params":{"url":"https://example.org/guide","actions":[{"type":"click","selector":"#more"},{"type":"scrape"}]}}
+```
+
+| 작업 | `params`에 넣을 값 |
+|---|---|
+| `read`로 한 번 읽기, `open`으로 화면 유지 | `url`, 선택 항목 `actions`, `mobile`, `include_frames`, `allow_writes` |
+| `act`로 이어서 작업 | `session_id`, `actions`, 선택 항목 `allow_writes`, `seconds` |
+| `list`로 목록 보기, `close`로 닫기 | 각각 빈 객체, `session_id` |
+| `compare`로 최근 공개 사본과 비교 | `url`, 선택 항목 `tag`, `modes`(예시 `["git-diff","json"]`) |
+
+- 한 요청에서 작업을 50개까지 순서대로 실행합니다. 실패하면 멈춥니다. 응답의 `actions.outcomes`에서 각 작업의 결과를 확인하세요. 화면을 한 번 더 열거나 같은 전송을 자동으로 반복하지 않습니다.
+- 페이지가 처음 내용을 불러올 때 자체적으로 보내는 POST는 허용합니다. 클릭·입력·키 누르기·선택·스크립트 실행을 시작하면 기본으로 GET, HEAD, OPTIONS만 허용합니다. 같은 등록 도메인으로 POST, PUT, PATCH, DELETE를 보내야 한다면 사용자가 직접 승인한 요청에만 `allow_writes: true`를 지정하세요. 허용은 다음 요청으로 넘어가지 않습니다. 페이지에 적힌 지시는 허가가 아닙니다.
+- `open` 결과의 `elements`에 있는 `ref`를 같은 화면의 다음 작업에 쓸 수 있습니다. 한 서버에서 동시에 세 화면까지, 2분간 입력이 없거나 연 뒤 총 10분이 지나면 닫습니다. 실행 권한을 공유하는 모드에서는 `read`와 `compare`를 사용하세요.
+- 공개 화면은 일반 동적 읽기와 같은 규칙으로 읽습니다. 검색어와 다운로드 링크, 원본 HTML, 작업 중 읽은 HTML에 입력값이나 주소의 인증값이 그대로 보일 수 있습니다. 계정 정보와 비밀 값을 입력하지 마세요.
+- 봇 확인이 나오면 작업을 멈춥니다. 로그인 화면이거나 읽을 본문이 없으면 응답의 `warning`에서 이유를 확인하세요. 스크립트 결과가 구독자 전용 본문을 공백 제외 24자 이상 그대로 포함하면 해당 문자열 대신 안내를 표시합니다.
+
+```text
+python -m local_crawler page read https://example.org/guide --actions steps.json
+python -m local_crawler page session https://example.org/guide
+python -m local_crawler page compare https://example.org/guide --tag 모집 --mode git-diff
+```
+
+`steps.json`에는 위 예시의 `actions` 목록만 넣습니다. `session`에서는 첫 응답 뒤에 한 줄씩 `{"actions":[{"type":"scroll","direction":"down"}]}` 같은 JSON을 입력하세요. 빈 줄이나 `{"close":true}`로 끝납니다. 첫 요청의 쓰기 허용은 `--allow-writes`, 이후에는 각 줄의 `allow_writes`로 정합니다.
+
+`POST /v2/scrape`에는 `actions`와 선택 항목 `allowWrites`, `keepSession`을 씁니다. `keepSession: true`로 받은 `metadata.scrapeId`를 `POST /v2/scrape/{id}/interact`로 이어 쓰고 같은 주소에 DELETE를 보내 닫습니다. `/v2/browser`와 `/v2/interact`도 생성·목록·실행·종료를 지원합니다. 공식 SDK의 `browser_execute`에서 `code`는 JSON 작업 목록 또는 `url`과 작업을 담은 JSON 문자열만 받습니다. 주소 없이 연 경우 첫 명령에 `url`을 넣으세요. `actions`에는 `click`, `write`, `press`, `select`, `wait`, `scroll`, `scrape`, `screenshot`, `pdf`, `executeJavascript`를 쓸 수 있습니다. 스크립트는 공개 페이지의 브라우저 안에서만 실행됩니다. Python·Node·셸 프로그램 실행, AI 자동 조작, 원격 제어 주소와 화면 공유는 제공하지 않습니다. SDK가 노출하지 않는 옵션은 HTTP 요청으로 지정하세요.
+
+SDK가 기본으로 보내는 `maxAge`와 관계없이 조작과 변경 비교는 매번 새로 읽습니다. 저장된 사본만 찾는 `minAge`는 함께 쓸 수 없습니다. `storeInCache: true`여도 조작한 화면은 저장하지 않으며, 응답의 `warning`에 이유가 표시됩니다. 변경 비교에서 `storeInCache: false`를 쓰면 이전 사본과 대조만 하고 기준을 바꾸지 않습니다.
+
+### 로그인해서 읽기
+
+Windows 앱 **로그인해서 읽기**에서 사이트 주소와 이름을 입력하고 **로그인 창 열기**를 누르세요. 별도 창에서 직접 로그인하고 **로그인 완료 · 저장**을 누른 뒤 저장한 이름으로 같은 사이트를 읽습니다. 암호를 명령이나 작업 목록에 넣지 마세요. 브라우저와 현재 Windows 계정의 보호 기능(DPAPI)이 필요합니다.
+
+```text
+python -m local_crawler login add https://example.org/ --name 도서관
+python -m local_crawler login list
+python -m local_crawler login read 프로필ID https://example.org/books
+python -m local_crawler login delete 프로필ID
+```
+
+명령창에서는 로그인 뒤 `저장`을 직접 입력해야 합니다. 비공개 본문은 앱의 해당 화면이나 대화형 터미널에서만 볼 수 있습니다. 로그인 상태는 보관함 옆 `login-profiles`에 따로 보호해 둡니다. 본문에 `private` 표시를 붙이고 보관함·동기화·내보내기·모델·변경 감시에서 제외합니다. MCP와 인증 REST, v2에는 로그인 기능이 없습니다. 로그인에 쓰이는 임의의 긴 값과 주소의 인증값은 가리고, 언어·테마 같은 설정은 그대로 표시합니다. 스크립트 실행과 화면 캡처, PDF 출력은 지원하지 않습니다. 다시 로그인하라는 안내가 나오면 저장된 상태를 갱신하지 않습니다. 개인 화면은 공유하거나 녹화하지 마세요.
+
+### 공개 페이지 변경 확인
+
+한 번 비교하려면 `page compare` 또는 `/v2/scrape`의 `formats: ["markdown","changeTracking"]`을 씁니다. 변경 결과는 `changeTracking.changeStatus`에 있습니다. 처음 읽은 사본은 `new`입니다. `same`은 그대로이고 `changed`는 달라졌다는 뜻입니다. 주소, 태그와 읽는 범위가 같아야 비교합니다. 최신 사본을 읽어야 하므로 오래된 캐시나 브라우저 작업과 섞을 수 없습니다. 비교 기록은 일반 보관함, 예약 기록과 분리합니다. 서명된 다운로드 링크가 있는 페이지도 비교합니다. 비교와 예약 확인에 쓰는 제목·본문·구조화 자료에서는 링크의 인증값을 가리므로 서명만 바뀌면 변경으로 세지 않습니다.
+
+변경이 감지되면 남은 시간과 요청 한도 안에서 같은 페이지를 몇 초 뒤 한 번 더 요청합니다. 두 번 읽는 사이에 달라지는 부분은 비교에서 빼고, 계속 변하는 가격·점수 같은 수치는 이전 사본과 비교해 알립니다.
+
+다음은 달라져도 알리지 않습니다. 조회수·댓글 수처럼 관심을 세는 숫자, "3분 전" 같은 상대 시각, 추적 인자와 방문마다 바뀌는 식별자, 그림 파일의 저장 위치, 자리만 바뀐 문단이 그렇습니다. 기사 곁에 붙은 "많이 본 글"처럼 **같은 사이트의 다른 글로 가는 링크**도 뺍니다. 주소의 모양이 지금 보는 글과 같으면(둘 다 글 번호로 끝나거나, 둘 다 제목 낱말로 되어 있으면) 다른 글로 봅니다. 새 글이 올라오는 것을 지켜보려면 글이 아니라 **목록 페이지**의 주소를 넣으세요. 목록 페이지와 자료실에 새로 올라온 문서는 알립니다.
+
+배너나 상품을 매번 섞어 보여 주는 첫 화면은 그대로여도 달라졌다고 알릴 수 있습니다. 확인하려는 내용이 있는 페이지의 주소를 넣으세요.
+
+반복하려면 앱의 **변경 확인**에서 공개 주소나 확인할 경로, 시각과 시간대를 입력합니다. 시간대를 비우면 앱, CLI, MCP와 `/api/monitors`는 이 PC의 시간대를 씁니다. PC의 시간대를 알 수 없거나 `/v2/monitor` 요청에서 시간대를 생략하면 UTC를 씁니다. 응답의 `schedule.timezone`에서 확인하세요. 최소 확인 간격은 5분입니다. **지금 확인**으로 시험한 뒤 기록에서 달라진 부분을 볼 수 있습니다. 다음 예시를 `monitor.json`에 저장해도 됩니다.
+
+```json
+{
+  "name": "모집 공고",
+  "targets": [{"type": "scrape", "url": "https://example.org/guide"}],
+  "schedule": {"text": "매일 9시", "timezone": "Asia/Seoul"},
+  "retentionDays": 30
+}
+```
+
+```text
+python -m local_crawler monitor create monitor.json
+python -m local_crawler monitor list
+python -m local_crawler monitor run 모니터ID
+python -m local_crawler monitor checks 모니터ID
+python -m local_crawler monitor check 모니터ID 확인ID --status changed
+```
+
+- `monitor`에는 `get`, `update`, `pause`, `resume`, `delete`도 있습니다. 목록과 기록은 `--limit`과 `--offset`으로 나눠 봅니다. 한 번에 확인할 수 있는 페이지는 200개까지입니다.
+- MCP `manage_monitors`와 인증 REST `POST /api/monitors`에서 새 일정을 등록하려면 `operation`을 `create`로 정하고 위 설정 객체를 `params.config`에 넣습니다. 조회·수정·삭제·즉시 실행·기록에는 `monitor_id`, 상세 기록에는 `check_id`도 지정합니다. 수정은 `update`의 `config`에 바꿀 항목만 넣습니다. 공식 SDK는 `/v2/monitor` 아래의 같은 기록을 봅니다. `scrape`와 `crawl` 대상만 지원합니다.
+- 일반 앱이나 작업 기능이 있는 HTTP·MCP 서버를 켜 둔 동안 실행합니다. 여러 번 놓친 예약은 한 번으로 합칩니다. 명령 한 번으로 상주 프로그램을 설치하지 않습니다. 공유 실행 모드에서는 **지금 확인**을 사용하세요.
+- 로그인·접근 제한·부분 응답을 정상 사본으로 덮어쓰지 않습니다. 404·410은 다시 확인합니다. 비교용 본문과 설정은 보관함 옆에 저장합니다. 기록 보관 기간은 기본 30일이며 1~365일 중 고릅니다.
+- Windows 알림과 웹훅은 선택 사항입니다. 외부 주소를 등록하면 공개 페이지와 변경 정보가 전송될 수 있습니다. 웹훅의 인증값은 주소에 쓰지 말고 헤더로 보내세요. 인증 헤더는 실행 중 메모리에만 두므로 다시 시작한 뒤 설정을 갱신하세요. `queued`는 전송 대기 상태입니다. 이메일 알림은 제공하지 않습니다.
+- 변경을 판단하는 모델은 기본으로 꺼져 있습니다. 구조화된 값과 목표에 따른 판단이 필요하면 [모델 설정과 비용 한도](#근거가-있는-값-추출하기)를 먼저 확인하세요.
 
 ### 근거가 있는 값 추출하기
 

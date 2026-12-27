@@ -22,7 +22,7 @@ from ._capture_io import run_write
 from ._parser_workers import run_parser
 from .acquire import Acquired, acquire, kind_of, represent
 from .admissions import admissions_context
-from .archive import _archive_values, _legacy_nature_cache
+from .archive import _archive_values, _legacy_nature_cache, _require_public
 from .bibliography import inject_bibliographic_field
 from .browser import JS_SHELL_WARNING
 from .crawl_paths import CrawlPaths
@@ -136,6 +136,8 @@ class ScrapeRequest:
         if self.render_options is not None:
             if not isinstance(self.render_options, RenderOptions):
                 raise ValueError("render_options must be a RenderOptions instance.")
+            if self.render_options.sign_in is not None or self.render_options.actions or self.render_options.allow_writes:
+                raise ValueError("일반 수집에 로그인 상태나 브라우저 작업을 사용할 수 없습니다.")
             if (self.mode == "static" or self.scope_prefix or self.document_only or windowed
                     or self.include_source_images or capture_only or self.allow_visual_only):
                 raise ValueError(
@@ -212,6 +214,7 @@ class PageScrape:
 
     async def _capture(self) -> tuple[dict, Acquired]:
         page = await (self.read_rendered() if self.request.dynamic else self.read_fetched())
+        _require_public(page)
         got, crawl = self.got, self.request.crawl
         self._show_crawl()
         if not page.get("markdown", "").strip():
@@ -488,6 +491,8 @@ class PageScrape:
         if request.dynamic and crawl and crawl.conditional:
             await crawl.fetch(service.fetcher, self.url, **self.policy)
         rendered = await service.browser.render(self.url, request.render_options, **self.policy)
+        if getattr(rendered, "sign_in", None) is not None:
+            raise CrawlerError("로그인한 페이지는 일반 수집에 사용할 수 없습니다.", code="login_required")
         receipt = service._receipt(self.url)
         if crawl:
             crawl.screenshot = getattr(rendered, "screenshot", None)
