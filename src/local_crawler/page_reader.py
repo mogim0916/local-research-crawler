@@ -469,24 +469,29 @@ class ServicePageReader:
                 if options.html and is_html:
                     extra["html"] = await run_parser(service._text_sem, _clean_html, capture.document)
 
-        async def capture_once(age: int):
+        async def capture_once(age: int, store: bool = options.store):
             return await service.capture_for_crawl(url, mode=mode, max_age_seconds=age, render_options=render,
                                                    conditional=conditional, finalize=finalize,
                                                    policy=RequestPolicy(check_page=check, **self.pace),
-                                                   store=options.store, pdf=pdf, deadline=ends,
+                                                   store=store, pdf=pdf, deadline=ends,
                                                    first_pages=options.pdf_max_pages, refuse=refuse)
+
+        async def capture_again():
+            try:
+                return await capture_once(0)
+            except NewerCapturePreserved:
+                # Another read of this URL saved a later copy again. The archive keeps that one; this one is only returned.
+                return await capture_once(0, store=False)
 
         try:
             capture = await capture_once(max_age)
-        except CachedHTMLScopeUnavailable:
-            capture = await capture_once(0)
-        except NewerCapturePreserved:
-            capture = await capture_once(0)     # another read of this URL saved first
+        except (CachedHTMLScopeUnavailable, NewerCapturePreserved):
+            capture = await capture_again()
         page = capture.page
         # A copy saved by an ordinary scrape kept no menu links: read the site again.
         if page and page.get("cached") and (not isinstance(page.get("crawl_read"), dict)
                                             and page.get("engine") not in BY_ENGINE):
-            capture = await capture_once(0)
+            capture = await capture_again()
             page = capture.page
 
         if capture.not_modified:

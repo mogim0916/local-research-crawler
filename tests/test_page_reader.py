@@ -473,6 +473,23 @@ async def test_concurrent_reads_keep_their_own_scope(make):
     assert all(item.markdown for item in results[2:])
 
 
+async def test_a_read_that_others_keep_overtaking_still_returns_its_page(make, monkeypatch):
+    site = Site({"/docs/page": doc()})
+    reader = make(site)
+    save, tries = reader.service._save_capture, []
+
+    def overtaken(page, *, fetched_at):
+        tries.append(fetched_at)
+        save(page, fetched_at=fetched_at + 60)          # what a later read of the same address saves in the meantime
+        return save(page, fetched_at=fetched_at)
+
+    monkeypatch.setattr(reader.service, "_save_capture", overtaken)
+    page = await reader.read(URL, ReadOptions())
+    assert page.markdown.startswith("# Guide")
+    assert len(tries) == 2 and site.paths().count("/docs/page") == 3
+    assert reader.service.archive.get_stored(URL, 10**12)["markdown"] == page.markdown
+
+
 async def test_crawl_delay_and_sitemaps(make):
     robots = "User-agent: *\nCrawl-delay: 2\nSitemap: https://site.example/s.xml\nSitemap: junk\n"
     site = Site(robots=robots)
