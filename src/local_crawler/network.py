@@ -23,6 +23,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Literal
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import httpcore
@@ -42,9 +43,12 @@ USER_AGENT = "LocalResearchCrawler/0.3 (+personal-study-use)"
 ROBOT_AGENT = "LocalResearchCrawler"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 PARALLEL = 2      # requests in flight on one host, unless a policy says otherwise
+HTTP_CONNECT_SECONDS = 5.0
+HTTPS_PROBE_SECONDS = 3.0
 LARGE_DOCUMENT_SECONDS = 60.0       # for one that is larger than a page may be, with the wait for room
 _SNIFF_BYTES = 4096
 Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
+_Origin = tuple[str, str, int]
 _SEC_HOSTS = {"www.sec.gov", "data.sec.gov"}
 # Keyed API routes: (host, path prefix) -> the one request header that may carry the key.
 # A fixed table in code, never configuration or tool input.
@@ -275,6 +279,26 @@ class _Call:
     deadline: asyncio.Timeout | None = None
     pacing_left: float = 0.0
     search_dispatch: Callable[[], None] | None = None
+    first_error: CrawlerNetworkError | None = None
+
+
+class _NoResponse(CrawlerNetworkError):
+    """A transport failure before the server answered, distinct from a broken body."""
+
+    retry_http = False
+
+
+def _observe_http(stream: httpcore.AsyncNetworkStream, received: asyncio.Event) -> None:
+    """HTTPX has no response object for a status line followed by truncated headers."""
+    read = stream.read
+
+    async def observed_read(max_bytes, timeout=None):
+        data = await read(max_bytes, timeout=timeout)
+        if data:
+            received.set()
+        return data
+
+    stream.read = observed_read
 
 
 async def _search_trace(event, info):
@@ -453,7 +477,9 @@ class SafeFetcher:
         self._chains: OrderedDict[str, ssl.SSLContext | None] = OrderedDict()
         self._hosts = Hosts(concurrency)
         self._connections = Connections()
-        self._robots: OrderedDict[tuple[str, str, int], _RobotsPolicy] = OrderedDict()
+        self._robots: OrderedDict[_Origin, _RobotsPolicy] = OrderedDict()
+        # None while the first HTTPS request is pending, then the expiry of its robots policy.
+        self._https_only: OrderedDict[str, float | None] = OrderedDict()
         self._closed = False
 
     def _new_transport(self, context: ssl.SSLContext | None = None) -> httpx.AsyncHTTPTransport:
@@ -480,13 +506,17 @@ class SafeFetcher:
         previous_trace = request.extensions.get("trace")
         had_trace = "trace" in request.extensions
         track_tls = request.url.scheme == "https"
+        track_http = not track_tls and request.url.port is None
 
         async def trace(event, info):
             nonlocal bootstrap_stream
             if event in {"connection.connect_tcp.complete", "connection.start_tls.complete"}:
                 stream = info.get("return_value")
                 if isinstance(stream, httpcore.AsyncNetworkStream):
-                    bootstrap_stream = stream
+                    if track_http:
+                        _observe_http(stream, received)
+                    else:
+                        bootstrap_stream = stream
             if previous_trace is not None:
                 await previous_trace(event, info)
             if event == "connection.start_tls.complete":
@@ -499,14 +529,22 @@ class SafeFetcher:
 
         async with self._connections.lease(key, create, lambda: bootstrap_stream) as (transport, used):
             request.extensions["reused_connection"] = used
-            if track_tls:
+            if track_http:
+                # One lease at a time. Keep only the byte marker across reuses, never a previous request.
+                if not used:
+                    transport.http_received = asyncio.Event()
+                received = transport.http_received
+                received.clear()
+            if track_tls or track_http:
                 # HTTPX's public trace exposes the TCP stream before TLS finishes.
                 # A cancelled handshake can leave it outside the pool's ownership.
                 request.extensions["trace"] = trace
             try:
                 yield transport
             finally:
-                if track_tls:
+                if track_http:
+                    request.extensions["answered"] = received.is_set()
+                if track_tls or track_http:
                     if had_trace:
                         request.extensions["trace"] = previous_trace
                     else:
@@ -567,27 +605,35 @@ class SafeFetcher:
     async def _request_once(
         self, url: str, max_bytes: int, call: _Call, **options,
     ) -> tuple[FetchResult, str | None]:
+        plain = url.startswith("http://") and urlsplit(url).port is None
         try:
-            return await self._request_attempt(url, max_bytes, call, **options)
+            return await self._request_attempt(url, max_bytes, call, short_connect=plain, **options)
         except CrawlerNetworkError as exc:
-            if exc.code != "tls_error" or self._transport is not None or not missing_issuer(exc):
+            if isinstance(exc, _NoResponse) and exc.retry_http:
+                call.first_error = exc
+            elif exc.code == "tls_error" and self._transport is None and missing_issuer(exc):
+                _, host, port = _origin(url)
+                if host in self._chains:
+                    raise
+                if len(self._chains) >= 256:
+                    self._chains.popitem(last=False)
+                self._chains[host] = None
+                address = await self._public_ip(url)
+                self._chains[host] = await complete_chain(host, address, port, self._public_ip, self.user_agent)
+                if self._chains[host] is None:
+                    raise
+            else:
                 raise
-            _, host, port = _origin(url)
-            if host in self._chains:
-                raise
-            if len(self._chains) >= 256:
-                self._chains.popitem(last=False)
-            self._chains[host] = None
-            address = await self._public_ip(url)
-            self._chains[host] = await complete_chain(host, address, port, self._public_ip, self.user_agent)
-            if self._chains[host] is None:
-                raise
-        return await self._request_attempt(url, max_bytes, call, **options)
+        result = await self._request_attempt(url, max_bytes, call, **options)
+        if plain:
+            call.first_error = None
+        return result
 
     async def _request_attempt(
         self, url: str, max_bytes: int, call: _Call, *, authorization: str | None = None,
         user_agent: str | None = None, extra_headers: Mapping[str, str] | None = None,
         download_state: _DownloadState | None = None, cookies: _ChainCookies | None = None,
+        short_connect: bool = False,
     ) -> tuple[FetchResult, str | None]:
         cookie = cookies.header(url) if cookies is not None else ""
         budget = call.policy.budget
@@ -602,7 +648,8 @@ class SafeFetcher:
             if not declared_agent:
                 raise CrawlerNetworkError("SEC requests require SEC_CONTACT_EMAIL.", code="network_error")
         address = await self._public_ip(url)
-        authenticated_failure = None
+        retry_http = False
+        response = None
         failure_status = None
         try:
             async with self._hosts.slot(original.host, partial(self._pace, url, call.policy),
@@ -626,6 +673,9 @@ class SafeFetcher:
                         **({"trace": _search_trace} if call.search_dispatch is not None else {}),
                     },
                 )
+                known = self._robots.get(_origin(url)) if short_connect else None
+                if short_connect and (known is None or known.expires <= time.monotonic()):
+                    request.extensions["timeout"]["connect"] = min(HTTP_CONNECT_SECONDS, self.timeout / 4)
                 retried = False
                 while True:
                     # Again after the wait: another request of the same budget may have used it up meanwhile.
@@ -730,11 +780,21 @@ class SafeFetcher:
                                 return result, response.headers.get("location")
                             finally:
                                 await response.aclose()
+                    except httpx.ConnectTimeout:
+                        # Probe the pinned IP within the same slot. No HTTP bytes are sent by the probe.
+                        if short_connect and response is None and not (budget and budget.stop_reason()):
+                            try:
+                                async with asyncio.timeout(min(HTTPS_PROBE_SECONDS, self.timeout / 4)):
+                                    await _tcp_connect(address, 443)
+                            except OSError:
+                                retry_http = True  # give slow HTTP the remainder of this call's deadline
+                        raise
                     except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
                         # The server closed a kept connection before it answered: once more, on a new one.
                         # An authenticated search may already be billable. Only discovery can retry
                         # it, within its two-attempt limit and with another visible receipt.
-                        if (retried or response is not None or not request.extensions.get("reused_connection")
+                        if (retried or response is not None or request.extensions.get("answered")
+                                or not request.extensions.get("reused_connection")
                                 or call.search_dispatch is not None):
                             raise
                         retried = True
@@ -752,24 +812,66 @@ class SafeFetcher:
             elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and proxy_environment_configured():
                 # Direct TCP is often blocked on proxy-only networks; say why this can't work.
                 message += _PROXY_UNSUPPORTED
-            if authorization or extra_headers or cookie or declared_agent != USER_AGENT:
-                # An upstream exception may retain the request, including headers.
-                # Raise outside this except block to avoid retaining it as context.
-                authenticated_failure = CrawlerNetworkError(message, url=url, status_code=failure_status, code=code)
+            if call.first_error is not None:
+                unanswered = isinstance(exc, (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError))
             else:
-                raise CrawlerNetworkError(message, url=url, status_code=failure_status, code=code) from exc
-        raise authenticated_failure
+                unanswered = short_connect and isinstance(exc, (
+                    httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError,
+                    httpx.RemoteProtocolError, httpx.WriteError, httpx.ReadTimeout,
+                ))
+            if unanswered and response is None and failure_status is None and not request.extensions.get("answered"):
+                failure = _NoResponse(message, url=url, code=code)
+                failure.retry_http = retry_http
+            else:
+                failure = CrawlerNetworkError(message, url=url, status_code=failure_status, code=code)
+            if not (authorization or extra_headers or cookie or declared_agent != USER_AGENT):
+                raise failure from exc
+        # An upstream exception may retain the request, including headers.
+        raise failure
+
+    def _known_https(self, url: str) -> bool:
+        if not url.startswith("http://"):
+            return False
+        _, host, port = _origin(url)
+        expires = self._https_only.get(host, 0)
+        return port == 80 and (expires is None or expires > time.monotonic())
+
+    def _prefer_https(self, host: str, expires: float | None) -> None:
+        self._https_only[host] = expires
+        self._https_only.move_to_end(host)
+        if len(self._https_only) > 256:
+            self._https_only.popitem(last=False)
 
     async def _chain(
-        self, url: str, call: _Call, *, respect_robots: bool, max_bytes: int,
+        self, url: str, call: _Call, *, kind: Literal["page", "robots", "check"],
+        respect_robots: bool = True, max_bytes: int = 0,
         scope_prefix: str | None = None,
         download_state: _DownloadState | None = None,
         conditional: Mapping[str, str] | None = None,
-    ) -> FetchResult:
+    ) -> tuple[FetchResult, list[_Origin]] | tuple[str, _RobotsPolicy]:
+        """Return a download and the origins whose robots.txt it read, or just the checked URL and its rules."""
         seen: set[tuple[str, str]] = set()
+        origins: list[_Origin] = []
         cookies = _ChainCookies()
         current = normalize_url(url)
         scope = normalize_url(scope_prefix) if scope_prefix is not None else None
+        # A rules lookup for sitemaps asks for no page access. A browser preflight does.
+        check_page = kind == "page" or (kind == "check" and respect_robots)
+        read_rules = kind == "check" or (kind == "page" and respect_robots)
+        upgraded_host = None
+
+        async def request(target: str, hop: int) -> tuple[FetchResult, str | None]:
+            remaining = max_bytes
+            if download_state is not None and download_state.limit is not None:
+                remaining = min(remaining, download_state.limit - download_state.charged)
+                if remaining <= 0:
+                    raise CrawlerNetworkError("Response exceeds download size limit.", url=target, code="too_large")
+            # A date says nothing about another resource, so it stays on the address that was asked.
+            headers = {name: value for name, value in (conditional or {}).items()
+                       if not hop or name != "If-Modified-Since"}
+            return await self._request_once(
+                target, remaining, call, download_state=download_state, cookies=cookies, extra_headers=headers)
+
         for hop in range(self.max_redirects + 1):
             if scope is not None and not url_in_scope(current, scope):
                 raise CrawlerNetworkError("URL or redirect left the requested crawl scope.",
@@ -781,39 +883,57 @@ class SafeFetcher:
                 try:
                     check(current)
                 except CrawlerNetworkError:
-                    if download_state is not None:
+                    if kind != "robots":
                         raise
                     # The policy URL redirected, not the requested page. It
                     # cannot establish that the page duplicates an earlier one.
                     raise CrawlerNetworkError("robots.txt redirect denied by policy.",
                                               url=url, code="robots_unavailable") from None
-            if download_state is not None and call.policy.check_page is not None:
+            if check_page and call.policy.check_page is not None:
                 call.policy.check_page(current)     # after the redirect: a caller may have admitted its target there
             seen.add(visit)
-            if respect_robots:
-                await self._check_robots(current, call)
-            remaining = max_bytes
-            if download_state is not None and download_state.limit is not None:
-                remaining = min(remaining, download_state.limit - download_state.charged)
-                if remaining <= 0:
-                    raise CrawlerNetworkError("Response exceeds download size limit.", url=current, code="too_large")
-            options = {}
-            if conditional:
-                # A date says nothing about another resource, so it stays on the address that was asked.
-                headers = {name: value for name, value in conditional.items()
-                           if not hop or name != "If-Modified-Since"}
-                if headers:
-                    options["extra_headers"] = headers
-            result, location = await self._request_once(
-                current, remaining, call, download_state=download_state, cookies=cookies, **options)
-            if result.status_code not in REDIRECT_CODES:
-                return result
-            if not location:
-                raise CrawlerNetworkError("Redirect has no Location header.", url=current, code="redirect_error")
+            location = None
+            upgrade = self._known_https(current)
+            try:
+                if read_rules and not upgrade:
+                    rules = await self._robots_policy(current, call)
+                    if rules is None:      # another request discovered the closed port while we waited
+                        upgrade = True
+                    else:
+                        if upgraded_host:
+                            self._prefer_https(upgraded_host, rules.expires)
+                        if respect_robots and not rules.parser.can_fetch(current, ROBOT_AGENT):
+                            raise CrawlerNetworkError("robots.txt disallows this URL.",
+                                                      url=current, code="robots_disallowed")
+                        if kind == "check":
+                            return current, rules
+                if not upgrade:
+                    result, location = await request(current, hop)
+                    # A skipped HTTP hop and a redirect to a different path or query establish no policy there.
+                    if kind == "robots" and httpx.URL(current).raw_path == b"/robots.txt":
+                        origins.append(_origin(current))
+                    if upgraded_host:
+                        if not read_rules:
+                            self._prefer_https(upgraded_host, time.monotonic() + self.robots_ttl)
+                        call.first_error = None
+                        upgraded_host = None
+                    if result.status_code not in REDIRECT_CODES:
+                        return result, origins
+                    if not location:
+                        raise CrawlerNetworkError("Redirect has no Location header.", url=current, code="redirect_error")
+            except _NoResponse as exc:
+                # On an unreachable robots port redirect the page, so scope is checked before any HTTPS GET.
+                if call.first_error or (kind == "robots" and not hop) or _origin(exc.url) != _origin(current):
+                    raise
+                exc.url = current
+                call.first_error = exc
+                upgraded_host = _origin(current)[1]
+                self._prefer_https(upgraded_host, None)
             if hop == self.max_redirects:
                 raise CrawlerNetworkError("Too many redirects.", url=current, code="redirect_error")
             try:
-                current = normalize_url(urljoin(current, location))
+                target = urljoin(current, location) if location else current.replace("http:", "https:", 1)
+                current = normalize_url(target)
             except ValueError:
                 # urljoin itself can reject malformed IPv6/authority syntax.
                 # Route the error through fetch's accounting and never echo an
@@ -821,12 +941,7 @@ class SafeFetcher:
                 raise CrawlerNetworkError("Redirect URL is invalid.", url=current, code="redirect_error") from None
         raise AssertionError("Unreachable redirect state")
 
-    async def _check_robots(self, url: str, call: _Call) -> None:
-        policy = await self._robots_policy(url, call)
-        if not policy.parser.can_fetch(url, ROBOT_AGENT):
-            raise CrawlerNetworkError("robots.txt disallows this URL.", url=url, code="robots_disallowed")
-
-    async def _robots_policy(self, url: str, call: _Call) -> _RobotsPolicy:
+    async def _robots_policy(self, url: str, call: _Call) -> _RobotsPolicy | None:
         key = _origin(url)
         # Validate before looking at the policy so cached robots never bypass DNS checks.
         await self._public_ip(url)
@@ -834,13 +949,16 @@ class SafeFetcher:
         state.users += 1
         try:
             async with state.robots_lock:
+                if self._known_https(url):
+                    return None
                 policy = self._robots.get(key)
                 if policy is None or policy.expires <= time.monotonic():
                     origin_url = httpx.URL(url).copy_with(path="/robots.txt", query=None, fragment=None)
                     try:
-                        result = await self._chain(str(origin_url), call, respect_robots=False,
-                                                   max_bytes=512 * 1024)
+                        result, origins = await self._chain(str(origin_url), call, kind="robots", max_bytes=512 * 1024)
                     except CrawlerNetworkError as exc:
+                        if isinstance(exc, _NoResponse) or (call.first_error and exc.code == "dns_error"):
+                            raise
                         budget = call.policy.budget
                         if budget is None and errors.network_error_code(exc) not in {"partial_response", "too_large"}:
                             raise
@@ -860,19 +978,32 @@ class SafeFetcher:
                             url=url, status_code=result.status_code, code="robots_unavailable",
                             retry_after=result.headers.get("retry-after"),
                         )
-                    crawl_delay = parser.crawl_delay(ROBOT_AGENT) or 0
-                    rate = parser.request_rate(ROBOT_AGENT)
-                    delay = max(float(crawl_delay), rate.seconds / rate.requests if rate and rate.requests else 0.0)
-                    policy = _RobotsPolicy(parser, time.monotonic() + self.robots_ttl, delay)
-                    self._robots[key] = policy
-                    # Include a newly discovered Crawl-delay before the first page fetch.
-                    state.next_request = max(state.next_request, time.monotonic() + delay)
-                    while len(self._robots) > 256:
-                        self._robots.popitem(last=False)
+                    policy = self._store_robots(key, origins, parser)
                 self._robots.move_to_end(key)
+                while len(self._robots) > 256:
+                    self._robots.popitem(last=False)
                 return policy
         finally:
             state.users -= 1
+
+    def _store_robots(self, key: _Origin, origins: list[_Origin], parser: Protego) -> _RobotsPolicy:
+        """Publish the completed policy without awaiting or taking a second host's lock."""
+        crawl_delay = parser.crawl_delay(ROBOT_AGENT) or 0
+        rate = parser.request_rate(ROBOT_AGENT)
+        delay = max(float(crawl_delay), rate.seconds / rate.requests if rate and rate.requests else 0.0)
+        now = time.monotonic()
+        policy = _RobotsPolicy(parser, now + self.robots_ttl, delay)
+        # A redirect cannot change another origin's unexpired rules or pacing.
+        updates = [origin for origin in origins
+                   if origin == key or origin not in self._robots or self._robots[origin].expires <= now]
+        if delay:
+            for host in {origin[1] for origin in updates}:
+                state = self._host_state(host)
+                state.next_request = max(state.next_request, now + delay)
+        for origin in updates:
+            self._robots[origin] = policy
+            self._robots.move_to_end(origin)
+        return policy
 
     def cached_sitemaps(self, url: str) -> list[str]:
         """Return same-origin hints from an unexpired robots cache, without I/O.
@@ -898,11 +1029,22 @@ class SafeFetcher:
     @asynccontextmanager
     async def _timed(self, url: str, policy: RequestPolicy) -> AsyncIterator[_Call]:
         """The total time limit of one public call, extended by its pacing waits."""
+        call = _Call(policy, pacing_left=self.max_pacing_wait)
         try:
             async with asyncio.timeout(self.timeout) as deadline:
-                yield _Call(policy, deadline, self.max_pacing_wait)
-        except TimeoutError as exc:
-            raise CrawlerNetworkError("Request exceeded its total time limit.", url=url, code="timeout") from exc
+                call.deadline = deadline
+                yield call
+        except (TimeoutError, CrawlerNetworkError) as exc:
+            if call.first_error and (isinstance(exc, (TimeoutError, _NoResponse)) or exc.code == "dns_error"):
+                raise call.first_error from None
+            if isinstance(exc, TimeoutError):
+                raise CrawlerNetworkError("Request exceeded its total time limit.", url=url, code="timeout") from exc
+            raise
+        finally:
+            if call.first_error is not None:
+                host = _origin(call.first_error.url)[1]
+                if self._https_only.get(host) is None:
+                    self._https_only.pop(host, None)
 
     async def robots_rules(
         self, url: str, *, policy: RequestPolicy | None = None,
@@ -916,7 +1058,7 @@ class SafeFetcher:
             raise CrawlerNetworkError("Fetcher is closed.", code="network_error")
         clean = normalize_url(url)
         async with self._timed(clean, caller_policy().combine(policy)) as call:
-            rules = await self._robots_policy(clean, call)
+            _, rules = await self._chain(clean, call, kind="check", respect_robots=False)
         sitemaps: list[str] = []
         for raw in rules.parser.sitemaps:
             if len(sitemaps) >= 50:
@@ -953,8 +1095,8 @@ class SafeFetcher:
         downloaded = _DownloadState(limit=effective_limit if max_bytes is not None else None)
         try:
             async with self._timed(url, caller_policy().combine(policy)) as call:
-                result = await self._chain(
-                    url, call, respect_robots=respect_robots, max_bytes=effective_limit,
+                result, _ = await self._chain(
+                    url, call, kind="page", respect_robots=respect_robots, max_bytes=effective_limit,
                     scope_prefix=scope_prefix, download_state=downloaded, conditional=conditional,
                 )
                 # 304 is an answer only to a question this call asked.
@@ -981,20 +1123,18 @@ class SafeFetcher:
             raise CrawlerNetworkError("Fetcher is closed.", code="network_error")
         await self._public_ip(url)
 
-    async def check_robots(self, url: str, *, policy: RequestPolicy | None = None) -> None:
-        """Raise CrawlerNetworkError unless the host is public and robots.txt allows the URL.
+    async def check_robots(self, url: str, *, policy: RequestPolicy | None = None) -> str:
+        """Return the checked navigation URL, or raise unless the host is public and robots.txt allows it.
 
         Same policy, cache and pacing allowance as the first hop of `fetch`, but no page
         is requested. The optional browser renderer calls it before it navigates.
         """
         if self._closed:
             raise CrawlerNetworkError("Fetcher is closed.", code="network_error")
-        policy = caller_policy().combine(policy)
-        if policy.check_page is not None:
-            policy.check_page(url)
         clean = normalize_url(url)
-        async with self._timed(clean, policy) as call:
-            await self._check_robots(clean, call)
+        async with self._timed(clean, caller_policy().combine(policy)) as call:
+            checked, _ = await self._chain(clean, call, kind="check")
+            return checked
 
     async def _api(
         self, url: str, *, route: str = "API", http_error: str = "HTTP {} while fetching API resource.", **options,

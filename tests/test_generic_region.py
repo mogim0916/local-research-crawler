@@ -43,7 +43,7 @@ def test_a_related_card_inside_a_body_box_stays_out():
 
 
 def test_a_long_first_article_is_still_the_page():
-    root = parse_decoded_html(f"<body><article id=a>{STORY}{STORY}</article><article id=b>{STORY * 9}</article></body>")
+    root = parse_decoded_html(f"<body><article id=a>{STORY}{STORY}</article><article id=b><h2>다른 소식</h2>{STORY * 9}</article></body>")
     assert _generic_region(root).get("id") == "a"
 
 

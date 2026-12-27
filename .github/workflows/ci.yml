@@ -126,7 +126,8 @@ jobs:
       - name: Install project and development dependencies
         run: python -m pip install -e ".[dev,sheets]"
       - name: Run a third of the tests
-        run: python scripts/test_part.py ${{ matrix.part }}/3 -q
+        # A test that hangs shows where it stands before the job is cut off without a word.
+        run: python scripts/test_part.py ${{ matrix.part }}/3 -q -o faulthandler_timeout=300
 
   browser:
     name: Real Chrome page reader (${{ matrix.shard }}/3)

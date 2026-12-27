@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import chain
 from statistics import median
 
@@ -305,7 +306,7 @@ def _gibberish(frames: list) -> bool:
 def _visible(page: PageObjects, facts: Counter) -> list:
     """The glyphs a reader sees. Text laid invisibly over a picture is the text layer of a scan and counts as seen."""
     left, bottom, right, top = page.box
-    shown, columns = [], defaultdict(list)
+    shown, columns, pictured = [], defaultdict(list), None
     hiding: dict[tuple, list] = {}
     for glyph in page.glyphs:
         run = glyph.run
@@ -326,9 +327,9 @@ def _visible(page: PageObjects, facts: Counter) -> list:
                 facts["hidden_characters"] += glyph.ink
                 continue
             facts["ocr_layer_characters"] += glyph.ink
-        elif run.color and run.color[3] == 0 and covered(
-                [box for box in page.images if box[3] - box[1] <= 4 * run.size], (x, y)):
-            facts["pictured_characters"] += glyph.ink       # exporters draw text as small pictures if they lack the font
+        elif run.color and run.color[3] == 0 and (
+                pictured := _pictured_lines(page) if pictured is None else pictured).get(_line_key(glyph), _nowhere)((x, y)):
+            facts["pictured_characters"] += glyph.ink
         elif run.color and (run.color[3] == 0 or _same_as_ground(run.color, (x, y), page, hiding)):
             facts["hidden_characters"] += glyph.ink
             continue
@@ -347,6 +348,37 @@ def _visible(page: PageObjects, facts: Counter) -> list:
                 glyphs[0].run.angle = 270.0
                 facts["vertical_characters"] += len(glyphs)
     return shown
+
+
+def _line_key(glyph) -> tuple:
+    angle = round(glyph.run.angle) % 360
+    return angle, round((glyph.x if angle % 180 == 90 else glyph.y) / max(0.25 * glyph.run.size, 0.5))
+
+
+def _nowhere(_point: tuple) -> bool:
+    return False
+
+
+def _pictured_lines(page: PageObjects) -> dict:
+    """Where transparent letters lie on a picture of themselves, by line.
+
+    Exporters draw text as shapes or small pictures if it has a colour gradient or a font they lack, and lay the
+    letters over it. A comma or a bracket is too plain to tell from any other shape: it follows the rest of its line.
+    """
+    lines = defaultdict(list)
+    for glyph in page.glyphs:
+        run = glyph.run
+        if glyph.ink and not run.off and run.color and run.color[3] == 0:
+            lines[_line_key(glyph)].append(glyph)
+    places = {}
+    for key, glyphs in lines.items():
+        low, high = min(glyph.box[1] for glyph in glyphs), max(glyph.box[3] for glyph in glyphs)
+        boxes = [box for box in chain(page.images, page.drawn)
+                 if box[3] - box[1] <= 4 * glyphs[0].run.size and box[1] <= high and low <= box[3]]
+        if boxes:
+            on = sum(covered(boxes, ((glyph.box[0] + glyph.box[2]) / 2, (glyph.box[1] + glyph.box[3]) / 2)) for glyph in glyphs)
+            places[key] = (lambda _point: True) if on > 0.6 * len(glyphs) else partial(covered, boxes)
+    return places
 
 
 def _same_as_ground(color: tuple, point: tuple, page: PageObjects, hiding: dict) -> bool:

@@ -149,4 +149,5 @@ class ProviderHealth:
                 state.open_until = now + cooldown
                 state.cooldown_s = float(cooldown)
                 state.generation += 1
+                return "open", state.cooldown_s       # now + 300 - now can be 299.9999999999999
             return self._snapshot(state, now)

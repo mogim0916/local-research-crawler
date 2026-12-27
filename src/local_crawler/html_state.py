@@ -15,7 +15,7 @@ from html.entities import html5, name2codepoint
 
 from lxml import etree, html
 
-from .html_dom import MOTION_MARKS, OPENED, _drop, _prose_size
+from .html_dom import MOTION_MARKS, OPENED, SPEAKS, _drop, _prose_size
 from .html_nesting import standard_nesting
 from .html_styles import hidden_elements
 from .html_tree import parse_decoded_html
@@ -45,15 +45,15 @@ def parse_page(decoded: str, *, xhtml: bool = False) -> html.HtmlElement | None:
         _open_shadow_roots(root)
     _drop_player_fallbacks(root)
     # HTML parsers normalize attribute case. No marker from the document is authoritative.
-    etree.strip_attributes(root, OPENED)
+    etree.strip_attributes(root, OPENED, SPEAKS)
     if "isAccessibleForFree" in decoded:
         _trust_free_access(root)
     _show_frame(root)
     _apply_screen_width(root)
     if "opacity" in decoded:
         _finish_entrances(root)
-    if "aria-" in decoded or "data-state" in decoded:
-        _open_panels(root)
+    opening = _open_panels(root) if "aria-" in decoded or "data-state" in decoded else set()
+    _mark_speaking_buttons(root, opening)
     return root
 
 
@@ -294,9 +294,9 @@ def _role(node) -> str:
     return node.get("role", "").strip().lower()
 
 
-def _open_panels(root) -> None:
-    """Show what a tab or an accordion button opens. Menus, dialogs and other popups stay closed."""
-    named, controls = {}, []
+def _open_panels(root) -> set:
+    """Show what a tab or an accordion button opens, and return those controls. Menus and popups stay closed."""
+    named, controls, opening = {}, [], set()
     for node in root.xpath("//*[@id or @aria-controls or @aria-expanded or @data-state or @role='tab']|//button"):
         if "id" in node.attrib:
             named.setdefault(node.get("id"), node)
@@ -330,9 +330,39 @@ def _open_panels(root) -> None:
         for panel in panels:
             if panel is not None and _is_panel(panel):
                 _open(panel)
+                if _prose_size(panel):
+                    opening.add(control)
     if seen_tab:
         for panel in root.xpath("//*[@role='tabpanel']"):
             _open(panel)
+    return opening
+
+
+_ACCORDION = re.compile(r"accordion|collaps|expand|toggle|faq|question|spoiler", re.I)
+_BUTTON_WORDS = re.compile(
+    r"(?:(?:read|show|view|see|load|learn)\s+)?(?:more|less|all)(?:\s+\w+)?|(?:expand|collapse|open|close)(?:\s+all)?|toggle\b.*|menu"
+    r"|(?:더|모두|전체|자세히|상세)\s*(?:보기|읽기|펼치기|접기)|더보기|펼치기|펼쳐\s*보기|접기|열기|닫기|자세히|메뉴"
+    r"|もっと(?:見る|読む)|すべて(?:見る|表示)|閉じる|開く|展开|收起|查看更多|更多", re.I)
+
+
+def _mark_speaking_buttons(root, opening: set) -> None:
+    """The question above an answer and a card that can be clicked are buttons on many pages. Their words are text."""
+    for button in list(root.iter("button")):
+        words = " ".join(button.text_content().split())
+        if (len(words) < 2 or button.get("type", "").strip().lower() in {"submit", "reset"} or _role(button)
+                or button.get("aria-haspopup", "false").strip().lower() != "false" or _BUTTON_WORDS.fullmatch(words)
+                or not _offered(button)):
+            continue
+        parent = button.getparent()
+        titled = parent.tag in _HEADING_TAGS
+        answer = next((parent if titled else button).itersiblings("*"), None)
+        title = (button in opening or titled
+                 or _ACCORDION.search(button.get("class", "")) is not None and answer is not None
+                 and _is_panel(answer) and _prose_size(answer) > 0)
+        if title:
+            button.set(SPEAKS, "title")
+        elif len(words) >= 60 or button.xpath(".//h1|.//h2|.//h3|.//h4|.//h5|.//h6|.//p|.//a[@href]"):
+            button.set(SPEAKS, "card")
 
 
 def _open(panel) -> None:

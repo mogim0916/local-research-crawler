@@ -49,6 +49,8 @@ _LINK_TARGET = re.compile(r"\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
 
 # Set by html_state on what a visible control opens; a stylesheet that hides it does not count.
 OPENED = "data-local-crawler-opened"
+# Set by html_state on a button whose words are text: "title" of what it opens, or a "card" of its own.
+SPEAKS = "data-local-crawler-speaks"
 MOTION_MARKS = ("data-aos", "data-w-id", "data-framer-appear-id", "data-animate", "data-animation", "data-sal",
                 "data-reveal", "data-motion")
 
@@ -64,6 +66,11 @@ def _prose_size(node, *, links: bool = False) -> int:
                 size += len((child.tail or "").strip())
                 stack.append(child)
     return size
+
+
+def _carries_on(article) -> bool:
+    """A further part of a long story is long itself and has no headline; the next story has its own."""
+    return _prose_size(article) >= 2 * _REGION_PROSE and not article.xpath(".//h1|.//h2|.//h3")
 
 
 def _plain_size(markdown: str) -> int:

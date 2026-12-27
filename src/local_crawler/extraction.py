@@ -18,7 +18,7 @@ from ._navigation_evidence import html_navigation_only
 from .html_body import _authored_body_copy, _prune_generic_body, _prune_recovered_structure
 from .html_dom import (
     ExtractionError, MAX_IMAGES, MAX_LINKS, MAX_RESOURCES, _BODY_HEADING, _HEADING_INLINE,
-    _REGION_PROSE, _SPACE, _absolute_url, _classes, _drop, _first,
+    _REGION_PROSE, _SPACE, SPEAKS, _absolute_url, _classes, _drop, _first,
     _form_visible_text, _login_form, _plain_size, _text,
 )
 from .html_encoding import invalid_reference_probe, mark_encoding_limits
@@ -631,7 +631,26 @@ def _drop_controls(reading: _Reading) -> None:
         for node in list(content.xpath(".//label")):
             node.drop_tag()
     for node in list(content.xpath(".//button")):
-        node.drop_tag() if "video-player-tag" in node.get("class", "").split() else node.drop_tree()
+        if "video-player-tag" in node.get("class", "").split():
+            node.drop_tag()
+        elif adapter == "generic" and SPEAKS in node.attrib:
+            _button_text(node)
+        else:
+            node.drop_tree()
+
+
+def _button_text(button) -> None:
+    """Turn a button that carries content into that content."""
+    if button.attrib[SPEAKS] == "title":
+        for picture in button.xpath(".//svg|.//img"):
+            _drop(picture)
+    for name in set(button.attrib) - {"id", "lang", "dir", "style"}:
+        del button.attrib[name]
+    if button.xpath(f"ancestor::*[{_BODY_HEADING}]"):
+        button.tag = "span"
+    else:
+        parts = f"{_BODY_HEADING} or self::p or self::div or self::ul or self::ol or self::table"
+        button.tag = "div" if button.xpath(f".//*[{parts}]") else "strong"
 
 
 def _read_pictures(reading: _Reading):

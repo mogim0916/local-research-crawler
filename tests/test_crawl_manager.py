@@ -175,6 +175,40 @@ async def test_two_servers_share_jobs_and_the_second_takes_over(site, tmp_path):
         await two.aclose()
 
 
+async def test_crawl_from_silent_http_origin_discovers_relative_https_links(tmp_path):
+    sent = []
+
+    async def resolve(host, port):
+        return ["93.184.216.34"]
+
+    def reply(request):
+        sent.append((request.url.scheme, request.url.path))
+        if request.url.scheme == "http":
+            raise httpx.ConnectError("refused")
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /docs/private")
+        body = ("<p>이 자료에서는 지구의 자전과 공전을 설명합니다.</p>" * 10 +
+                "<a href='moon'>달</a><a href='private'>비공개</a>" if request.url.path == "/docs/"
+                else "<p>달의 위상은 태양과 달과 지구가 이루는 각에 따라 달라집니다.</p>" * 10)
+        return httpx.Response(200, text=f"<article>{body}</article>", headers={"Content-Type": "text/html"})
+
+    fetcher = SafeFetcher(interval=0, transport=httpx.MockTransport(reply), resolver=resolve)
+    service = CrawlerService(settings_for(tmp_path), fetcher=fetcher)
+    manager = create_manager(service.settings, service)
+    try:
+        start = "http://library.example/docs/"
+        job = await manager.start(CrawlRequest("crawl", (start,), limit=4, sitemap="skip", read=STATIC))
+        assert (await finished(manager, job.id, 10)).status == "completed"
+        docs = await documents(manager, job.id)
+        assert {doc["metadata"]["url"] for doc in docs} == {
+            "https://library.example/docs/", "https://library.example/docs/moon"}
+        assert sent == [("http", "/robots.txt"), ("https", "/robots.txt"),
+                        ("https", "/docs/"), ("https", "/docs/moon")]
+    finally:
+        await manager.aclose()
+        await service.aclose()
+
+
 async def test_incremental_crawl_reuses_pages_saved_by_the_last_one(site, tmp_path):
     service = service_for(site, tmp_path)
     manager = create_manager(service.settings, service)

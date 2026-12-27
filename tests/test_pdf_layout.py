@@ -263,6 +263,27 @@ def test_transparent_text_counts_only_over_a_picture_of_itself():
     assert layout.facts["pictured_characters"] == len("Shownasapicture") and layout.facts["hidden_characters"] == len("SECRET")
 
 
+def test_transparent_text_over_letters_drawn_as_shapes_is_seen():
+    def finish(writer):
+        writer.pages[0]["/Resources"][name("ExtGState")] = DictionaryObject({
+            name("Clear"): DictionaryObject({name("ca"): FloatObject(0)})})
+
+    def shape(x, y, width, corners):
+        # A jagged outline as tall as a line of text, in the coordinates of the page (from the bottom).
+        steps = [(x + width * i / corners, 792 - y + (8 if i % 2 else 0)) for i in range(corners + 1)]
+        path = f"{x} {792 - y} m " + " ".join(f"{a:.2f} {b:.2f} l" for a, b in steps[1:]) + " h f"
+        return path.encode()
+
+    page = Page()
+    for x in range(72, 200, 30):
+        page.raw(shape(x, 100, 28, 24))
+    page.raw(shape(72, 300, 110, 6))
+    page.raw(b"q /Clear gs").text(72, 100, "Terms (of use) apply.").text(72, 300, "SECRET").text(72, 400, "SECRET").raw(b"Q")
+    layout = one(page, finish=finish)
+    assert "Terms (of use) apply." in layout.markdown and "SECRET" not in layout.markdown
+    assert layout.facts["pictured_characters"] == len("Terms(ofuse)apply.")
+
+
 def test_text_states():
     scan = Page().picture(0, 0, 612, 792)
     layered = Page().picture(0, 0, 612, 792)
