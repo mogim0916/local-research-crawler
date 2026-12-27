@@ -435,18 +435,18 @@ async def test_page_deadline_includes_processing(tmp_path, monkeypatch, stage):
         if stage == "reader":
             # Even an injected reader that suppresses cancellation cannot start extraction late.
             try:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(2.5)
             except asyncio.CancelledError:
                 pass
         return page
 
     def select(*args):
-        gate.wait(0.4)
+        gate.wait(4)
         return {"markdown": page.markdown}
 
     async def extract(self, model, source, *, seconds):
         budgets.append(seconds)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(2.5)
         return SimpleNamespace(data={"city": "서울"}, evidence=["서울"], missing=[])
 
     from local_crawler.extraction_formats import Format
@@ -458,11 +458,11 @@ async def test_page_deadline_includes_processing(tmp_path, monkeypatch, stage):
     ctrl = monitors(s, reader=reader)
     options = {"includeTags": ["p"]} if stage == "selection" else {"formats": [CITY_FORMAT]}
     try:
-        mid = await create(ctrl.call, targets=[dict(TARGET, scrapeOptions={"timeout": 100, **options})])
+        mid = await create(ctrl.call, targets=[dict(TARGET, scrapeOptions={"timeout": 1000, **options})])
         check = await detail(ctrl.call, mid)
         assert check["status"] == "failed" and "시간" in check["pages"][0]["error"]
         if stage == "json":
-            assert len(budgets) == 1 and 0 < budgets[0] <= 0.1
+            assert len(budgets) == 1 and 0 < budgets[0] < 1.001     # a difference of two clock readings is rounded
         else:
             assert not budgets
         s.extraction_model.ask.assert_not_awaited()
@@ -544,18 +544,18 @@ async def test_page_deadline_is_shared_with_judgment(tmp_path):
 
     async def judge(*, seconds, **kwargs):
         budgets.append(seconds)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(3)
         raise ValueError("late")
 
     s.extraction_model = SimpleNamespace(ask=judge)
     ctrl = monitors(s, reader=reader)
     try:
-        target = dict(TARGET, scrapeOptions={"timeout": 120})
+        target = dict(TARGET, scrapeOptions={"timeout": 1000})
         mid = await create(ctrl.call, targets=[target], goal="모집 기간", judgeEnabled=True)
         assert (await detail(ctrl.call, mid))["summary"]["new"] == 1
         reader.pages[URL] = "접수 기간은 4월입니다."
         check = await detail(ctrl.call, mid)
-        assert len(budgets) == 1 and 0 < budgets[0] <= 0.12
+        assert len(budgets) == 1 and 0 < budgets[0] < 1.001
         assert check["status"] == "failed" and "시간" in check["pages"][0]["error"]
         assert "diff" not in check["pages"][0] and "judgment" not in check["pages"][0]
         reader.pages.clear()
