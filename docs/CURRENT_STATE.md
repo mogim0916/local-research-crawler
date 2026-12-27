@@ -10,6 +10,7 @@
 - **접속:** `http` 주소가 전혀 답하지 않으면 `https`로 한 번 시도한다. 한 글자라도 답이 오면 바꾸지 않는다. `SafeFetcher._chain`의 `kind`가 쪽 읽기, robots.txt 읽기, 규칙 확인을 구분하고, `check_robots`는 실제로 열어도 되는 주소를 돌려준다. 시험은 `tests/test_network_upgrade.py`와 `tests/test_network_robots.py`에 있다.
 - **판정:** 실제 1,000건에서 본문을 읽은 쪽은 650건으로 Firecrawl Local(676건)에 못 미친다. 정책상 읽지 않는 쪽을 빼면 650건 대 643건이다.
 - **검사:** 전체 시험 18,968건 통과, 69건 건너뜀, 예상된 실패 1건. 새 환경에 설치한 프로그램으로 MCP·REST·v2·명령창·앱과 공식 SDK 35건을 확인했다.
+- **Windows 앱:** 묶음에 브라우저와 글자 인식을 골라 넣을 수 있다(`scripts/build_windows_portable.py --extra browser --extra ocr`). 정식 빌드가 자체 검사 48항목을 통과했다. 설치된 앱은 바꾸지 않았고, 관리 터널 연결은 새 묶음으로 확인하지 않았다.
 - 30일 실사용, 실제 계정 로그인, 검색 공급자 키, 운영 설치판 반영은 사용자가 할 일로 남는다.
 
 ## 2026-12-27 6단계 심층 조사·검색·전환 도구 (브랜치 `feat/stage6-research`)
