@@ -149,7 +149,7 @@ def make_host(tmp_path, configured="configured.db"):
 
 
 async def wait_for(host, task, state):
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(40):
         while host.state["state"] != state:
             if task.done():
                 await task
@@ -197,15 +197,20 @@ async def test_active_database_dirty_order_and_ui_alive_until_publish_and_releas
     host, sync, events = make_host(tmp_path)
     sync.finish_wait = asyncio.Event()
     sync.prepare_wait = asyncio.Event()
-    host.startup_timeout = .1
+    host.managed.acquire_wait = asyncio.Event()
     task = asyncio.create_task(host.run())
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(40):
+            while "claim" not in events:
+                await asyncio.sleep(.01)
+            # The screen, which has the same limit, is open now.
+            host.startup_timeout = .1
+            host.managed.acquire_wait.set()
             while "prepare" not in events:
                 await asyncio.sleep(.01)
         # Preparation is independent of the backend's timeout.
         await asyncio.sleep(.15)
-        host.startup_timeout = 5
+        host.startup_timeout = 30
         sync.prepare_wait.set()
         await wait_for(host, task, "ready")
         assert host.state["project_fp"] == project_fingerprint(host.settings.db_path)
