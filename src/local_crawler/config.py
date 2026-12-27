@@ -104,7 +104,10 @@ class Settings:
     llm_effort: str = "low"
     llm_daily_usd: float = DEFAULT_LLM_DAILY_USD
     llm_price: tuple[float, float, float] | None = None     # USD per million input, cached and output tokens
-    jobs_path: Path | None = None       # None: jobs.db beside the archive
+    jobs_path: Path | None = None       # None: jobs.db in the folder below
+    # Folder of the files that stay on this PC. None: beside the archive. The installed app sets it, because
+    # its archive gets a new folder whenever another PC has saved a newer one.
+    local_dir: Path | None = None
     max_concurrency: int = CRAWL_CONCURRENCY[0]
     per_host_concurrency: int = CRAWL_PER_HOST[0]
     job_ttl_hours: int = CRAWL_TTL_HOURS[0]
@@ -114,14 +117,17 @@ class Settings:
     kakao_rest_api_key: str = field(default="", repr=False)
     brave_search_api_key: str = field(default="", repr=False)
 
+    def local_path(self, name: str) -> Path:
+        # Resolved here, not stored, so replace(settings, db_path=...) moves the default along.
+        return (self.local_dir or self.db_path.parent) / name
+
     @property
     def crawl_jobs_path(self) -> Path:
-        # Resolved here, not stored, so replace(settings, db_path=...) moves the default along.
-        return self.jobs_path or self.db_path.with_name("jobs.db")
+        return self.jobs_path or self.local_path("jobs.db")
 
     @property
     def model_usage_path(self) -> Path:
-        return self.db_path.with_name("model-usage.db")
+        return self.local_path("model-usage.db")
 
     def __post_init__(self):
         other_keys = [getattr(self, name) for name in OTHER_CREDENTIALS]

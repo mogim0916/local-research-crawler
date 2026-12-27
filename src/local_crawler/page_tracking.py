@@ -104,7 +104,7 @@ _NOT_HISTORY = "변경 기록 전용 파일과 저장소 버전을 확인해 주
 
 def _history_path(settings):
     archive = Path(settings.db_path)
-    path = archive.with_name(archive.stem + ".changes.db")
+    path = settings.local_path(archive.stem + ".changes.db")
     reserved = {p.resolve() for p in (archive, settings.crawl_jobs_path, settings.model_usage_path,
                                        settings.crawl_jobs_path.with_name("webhooks.db"))}
     for suffix in ("", "-journal", "-wal", "-shm"):

@@ -45,8 +45,10 @@ _MAX_TOTAL = 32 * 1024 ** 3
 _MAX_ROW = 256 * _CHUNK
 _FAILURE = "Invalid archive bundle or password."
 _HEX = re.compile(r"[0-9a-f]{64}")
+# Every kind that the original store writes: one that is missing here would keep
+# the whole archive from being saved when the app closes.
 _ORIGINAL = re.compile(
-    r"originals/([0-9a-f]{2})/([0-9a-f]{64})\.(pdf|docx|epub|hwpx|bin)"
+    r"originals/([0-9a-f]{2})/([0-9a-f]{64})\.(" + "|".join(sorted(EXTENSIONS)) + ")"
     r"(?:\.json|\.capture-([0-9a-f]{64})\.json)?"
 )
 _ORIGINAL_TEMP = re.compile(r"originals/[0-9a-f]{2}/\.original-[a-z0-9_]{8}")

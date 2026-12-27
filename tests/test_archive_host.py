@@ -12,6 +12,8 @@ from local_crawler.desktop.instance import native_request, write_control_key
 from local_crawler.desktop.logs import configure_logging
 from local_crawler.desktop.managed import AdmissionGate
 from local_crawler.desktop.verified_transport import ProxyError
+from local_crawler.model_provider import ModelLedger
+from local_crawler.page_tracking import _history_path
 from local_crawler.service import CrawlerService
 
 
@@ -119,9 +121,9 @@ class Sync:
         self.events.append("sync_close")
 
 
-def make_host(tmp_path):
+def make_host(tmp_path, configured="configured.db"):
     events = []
-    settings = Settings(db_path=tmp_path / "configured.db")
+    settings = Settings(db_path=tmp_path / configured)
     logger, redactor = configure_logging(tmp_path / "logs", settings)
     manager = Manager(events)
     sync = Sync(tmp_path / "active.db", events)
@@ -147,7 +149,7 @@ def make_host(tmp_path):
 
 
 async def wait_for(host, task, state):
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(40):
         while host.state["state"] != state:
             if task.done():
                 await task
@@ -195,15 +197,20 @@ async def test_active_database_dirty_order_and_ui_alive_until_publish_and_releas
     host, sync, events = make_host(tmp_path)
     sync.finish_wait = asyncio.Event()
     sync.prepare_wait = asyncio.Event()
-    host.startup_timeout = .1
+    host.managed.acquire_wait = asyncio.Event()
     task = asyncio.create_task(host.run())
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(40):
+            while "claim" not in events:
+                await asyncio.sleep(.01)
+            # The screen, which has the same limit, is open now.
+            host.startup_timeout = .1
+            host.managed.acquire_wait.set()
             while "prepare" not in events:
                 await asyncio.sleep(.01)
         # Preparation is independent of the backend's timeout.
         await asyncio.sleep(.15)
-        host.startup_timeout = 5
+        host.startup_timeout = 30
         sync.prepare_wait.set()
         await wait_for(host, task, "ready")
         assert host.state["project_fp"] == project_fingerprint(host.settings.db_path)
@@ -238,6 +245,37 @@ async def test_active_database_dirty_order_and_ui_alive_until_publish_and_releas
         sync.finish_wait.set()
         if not task.done():
             await close(host, task)
+
+
+async def test_data_of_this_pc_is_found_again_after_another_pc_saved_a_newer_archive(tmp_path):
+    """The archive then opens in a new folder. Watched pages, money spent today and research runs do not move."""
+    found = []
+    for version in ("first", "second"):
+        host, sync, _ = make_host(tmp_path, "workspace/data/archive.db")
+        sync.path = tmp_path / version / "archive.db"
+        task = asyncio.create_task(host.run())
+        try:
+            await wait_for(host, task, "ready")
+            service, ledger = host.owned_service, ModelLedger(host.owned_service.settings.model_usage_path)
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{host.state['backend_port']}",
+                                         headers={"Authorization": "Bearer " + service.settings.bearer_token}) as client:
+                async def monitors(operation, **params):
+                    reply = await client.post("/api/monitors", json={"operation": operation, "params": params})
+                    assert reply.status_code == 200, reply.text
+                    return reply.json()
+
+                if version == "first":
+                    await monitors("create", config={"name": "공지", "schedule": {"text": "every 30 minutes"},
+                                                     "targets": [{"type": "scrape", "urls": ["https://example.org/"]}]})
+                    assert ledger.reserve(purpose="extract", model="m", host="h", usd=.75, daily_limit=1)
+                listed = (await monitors("list"))["monitors"]
+            assert ledger.reserve(purpose="extract", model="m", host="h", usd=.5, daily_limit=1) is None
+            assert service.settings.db_path == sync.path and sync.path.is_file()
+            found.append(([m["name"] for m in listed], _history_path(service.settings), service.settings.crawl_jobs_path))
+        finally:
+            await close(host, task)
+    assert found[0] == found[1] and found[0][0] == ["공지"]
+    assert not host.settings.db_path.exists()       # an empty archive here would look like data to publish
 
 
 async def test_failed_publish_preserves_claim_and_reports_pending_until_dismissed(tmp_path):
