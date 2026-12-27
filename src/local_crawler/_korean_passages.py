@@ -24,11 +24,13 @@ from ._korean_claim import (
     ticket_rule,
 )
 from ._korean_institution import _WORK_DELIMITERS, _WORK_MARK
+from ._korean_table_layout import _measure
 from ._korean_work_credit import (
     _CREDIT_REFERENCE, _CREDIT_TITLE, _OPEN_ROLE, creator_relation, credit_occurrence, literary_attribution,
     missing_credit, multiple_roles,
 )
 from ._korean_work_facts import REVISION_LEAD
+from ._section_notes import _DIVIDER
 from .query_language import _QUOTE_PARTICLES
 
 
@@ -829,7 +831,6 @@ def _slots(text):
 
 def _spoken_unit(unit):
     if unit in {"㎡", "㎥", "제곱미터", "세제곱미터"}:
-        from ._korean_year_table import _measure
         return _measure(unit)[1]
     return _UNITS.get(unit, unit)
 
@@ -1387,7 +1388,6 @@ class _Scan:
             matches, seen = [], {}
             pipe_table = False
             if "|" in body:
-                from ._section_notes import _DIVIDER
                 pipe_table = _DIVIDER.search(body)
             for idx, row in _checked(rows, expired):
                 if pipe_table and "|" in row.text:

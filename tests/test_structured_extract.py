@@ -216,6 +216,22 @@ async def test_a_field_that_names_its_unit_is_counted_in_it():
     assert listed.data == {"millions": [1.5, 2]}
 
 
+@pytest.mark.parametrize("name,page,value,right", [
+    ("display_inches", "| 디스플레이 | 159.3mm / 2340×1080 |", 159.3, False), ("weight_kg", "Weight: 214 g", 214, False),
+    ("distance_km", "3.1 miles away", 3.1, False), ("storage_gb", "1TB 모델", 1, False),
+    ("price_usd", "출고가 599,000원", 599000, False), ("price_krw", "From $599.", 599, False), ("price_usd", "HK$599", 599, False),
+    ("price_eur", "£20 for all", 20, False), ("duration_minutes", "상영 시간 2시간", 2, False),
+    ("trial_days", "a 1-month trial", 1, False), ("trial_months", "14일간 무료", 14, False), ("high_celsius", "최고 95°F", 95, False),
+    ("display_inches", "159.3mm (6.3 inches)", 6.3, True), ("display_inches", "6.3형 화면", 6.3, True),
+    ("weight_kg", "0.214 kg (214 g)", .214, True), ("price_usd", "US$599 (899,000원)", 599, True),
+    ("price_krw", "125만 4,000원", 1254000, True), ("duration_hours", "3일 24시간", 24, True), ("min_age", "18 years or older", 18, True),
+    ("price_per_month", "$120 a year", 120, True), ("max_hours", "정원 40 초과", 40, True), ("class_dates_in_months", "2027년 1월 5일", 5, True), ("quarter_months", "3분기", 3, True),
+])
+async def test_a_figure_in_another_measure_is_no_value(name, page, value, right):
+    result = await extract(page, obj(**{name: NUM}), {name: v(value)})
+    assert result.data == {name: value if right else None}
+
+
 @pytest.mark.parametrize("page,value", [
     ("摄影师汪芜生辞世", "汪芜生"), ("東京都のホテル", "東京都"), ("제품 v2.2.1 공개", "2.2.1"), ("KBS에서 방송", "KBS"),
     ("이민호에게 물었다", "이민호"), ("Institute'sAqueduct Atlas", "Aqueduct Atlas"), (r"수용 인원 2\~4인", "2~4인"),

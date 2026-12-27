@@ -171,6 +171,8 @@ class DesktopHost:
                 "openai_web_search": self.settings.openai_web_search_active,
                 "openai_web_search_mode": self.settings.openai_web_search,
                 "web_search_policy": self.settings.web_search_policy,
+                "keyed_search_providers": list(self.settings.keyed_search_providers),
+                "llm_enabled": self.settings.llm == "on",
                 "ddgs_search": self.settings.ddgs_search == "on",
                 "ddgs_search_mode": self.settings.ddgs_search,
                 "browser_rendering": self.settings.browser}

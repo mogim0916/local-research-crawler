@@ -63,7 +63,7 @@ def _excluded(node):
     )
 
 
-def _cards(parent, *, in_card=False):
+def _cards(parent, *, in_card=False, in_block=False):
     for item in parent.iterchildren("section", "div"):
         classes = _classes(item)
         if _excluded(item):
@@ -76,6 +76,11 @@ def _cards(parent, *, in_card=False):
             # A following organic section can sit beside the description
             # or thumbnail. Never interpret the image or snippet as a card.
             yield from _cards(item)
+        elif (item.tag == "section" and {"dd", "s-dd"} <= classes
+              or in_block and item.tag == "div" and "grp" in classes):
+            # Yahoo never closes its block of related searches: the organic
+            # sections after it are inside. Its own entries are no sections.
+            yield from _cards(item, in_block=True)
 
 
 def _one(node, *path):

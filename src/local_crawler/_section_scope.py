@@ -3,7 +3,8 @@
 from collections import defaultdict
 import re
 
-from .query_intent import _comparison_query, positive_index_text, scope_labels
+from ._query_scope import scope_labels
+from .query_polarity import positive_index_text
 
 
 # A quoted title, destination or inline example is not a change of subject.
@@ -38,7 +39,7 @@ def source_labels(text, kinds, offset=0):
 def comparison_pairs(plan, requested):
     """Only bind repeated groups explicitly given together, never a cross product."""
     axes = [kind for kind, values in requested.items() if len(values) == 2]
-    if len(axes) < 2 or not _comparison_query(plan):
+    if len(axes) < 2 or not plan.comparison_requested:
         return ()
     occurrences = defaultdict(list)
     for kind, value, span in scope_labels(plan.raw_query, axes):
@@ -89,7 +90,7 @@ def requested_roles(plan):
     }
     for pair in _ROLE_PAIRS:
         sides = wanted.intersection(pair)
-        if len(sides) == 1 or len(sides) == 2 and _comparison_query(plan):
+        if len(sides) == 1 or len(sides) == 2 and plan.comparison_requested:
             return pair, sides
     return None
 

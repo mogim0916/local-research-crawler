@@ -53,7 +53,7 @@ TOOL_NAMES = ("scrape_url", "batch_scrape", "crawl_docs", "search_news", "search
               "search_public_documents", "search_primary_sources", "parse_document",
               "search_archive", "read_archive", "read_pdf_page", "list_sources", "discover_resources",
               "monitor_news", "list_news_outlets", "map_docs", "query_docs",
-              "export_citations", "explore_citations", "research_web", "read_source_image",
+              "export_citations", "explore_citations", "research_web", "deep_research", "read_source_image",
               "capture_page", "start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs", "extract_data",
               "interact_page", "manage_monitors")
 CRAWL_TOOL_NAMES = ("start_crawl", "crawl_status", "cancel_crawl", "list_crawl_jobs", "extract_data")
@@ -155,7 +155,7 @@ def build_mcp(service: CrawlerService) -> FastMCP:
 
 PageOperation = Literal["read", "open", "act", "list", "close", "compare"]
 MonitorOperation = Literal["list", "get", "create", "update", "delete", "run", "checks", "check"]
-_PUBLIC_OPERATIONS = {"/api/page", "/api/monitors"}
+_PUBLIC_OPERATIONS = {"/api/page", "/api/monitors", "/api/deep-research"}
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -203,6 +203,8 @@ def build_mcp_with_jobs(service: CrawlerService, crawl: CrawlTools, *, managed=F
                     with suppress(asyncio.CancelledError):
                         await resume
 
+    search_notice = ("Naver, Kakao, Brave는 키를 설정한 경우에만 검색어와 사이트 조건을 전송합니다. "
+                     "각 서비스의 한도와 요금이 적용되며 실제 키를 사용한 호출은 미확인입니다.")
     mcp = FastMCP(
         "local-research-crawler", version=__version__, lifespan=lifespan,
         instructions=("Default to one research_web call for an open-ended public-web question about games, "
@@ -232,6 +234,12 @@ def build_mcp_with_jobs(service: CrawlerService, crawl: CrawlTools, *, managed=F
                       "intervals. Keep the default three read attempts unless the user permits extra recovery. Only "
                       "then consider max_read_attempts=6 for max_pages=3 from the same candidate pool. Category "
                       "hints narrow queries. They grant no access rights and do not verify admissions requirements. "
+                      "여러 자료를 대조하고 남은 질문을 다시 검색할 때는 deep_research를 사용하세요. "
+                      "공개 원문을 보관하고 인용 구간을 대조합니다. status가 running이면 run_id로 다시 호출하고, "
+                      "끝나면 gaps와 warnings도 확인하세요. "
+                      "질문과 원문 후보를 모델에 보내려면 사용자의 명시적 허락을 받고 use_model과 max_usd를 지정하세요. "
+                      f"모델 사용은 기본으로 꺼져 있습니다. {search_notice} "
+                      "검색 요금은 모델 비용 한도에 포함되지 않습니다. "
                       "DDGS and SearXNG are keyword search providers. Effective terms go to enabled DDGS engines or "
                       "the configured SearXNG /search endpoint. A Korean preference inferred from Hangul or "
                       "requested with language=ko can add a region or language hint. "
@@ -356,12 +364,14 @@ def build_mcp_with_jobs(service: CrawlerService, crawl: CrawlTools, *, managed=F
             mcp.tool(name=name, annotations=crawl_hints[name])(
                 _intent_mcp_callable(getattr(crawl, name), crawl_models[name]))
             continue
-        method = visuals.get(name) or getattr(service, name)
-        model = {"research_web": ResearchWebInput, "query_docs": DocsQueryInput,
+        method = _deep_tool(service) if name == "deep_research" else visuals.get(name) or getattr(service, name)
+        model = {"research_web": ResearchWebInput, "deep_research": DeepResearchInput, "query_docs": DocsQueryInput,
                  "crawl_docs": CrawlInput, "batch_scrape": BatchScrapeInput,
                  "scrape_url": ScrapeInput}.get(name)
         guidance = pdf_guidance.get(name)
         description = inspect.cleandoc(method.__doc__ or "").replace("{FORMAT_TEXT}", FORMAT_TEXT) or None
+        if name in {"deep_research", "research_web", "search_web"}:
+            description = f"{description}\n\n{search_notice}"
         if guidance:
             description = f"{description}\n\n{guidance}" if description else guidance
         mcp.tool(name=name, description=description)(_intent_mcp_callable(method, model) if model is not None else method)
@@ -557,6 +567,67 @@ class QueryIntentInput(Input):
     exclude_terms: list[IntentPhrase] | None = Field(default=None, min_length=1, max_length=8,
         description="Unwanted meanings to distinguish; keep these separate from positive context.")
     entity_type: QueryEntityType = Field(default="any", description="Optional kind of subject, not a truth or authority claim.")
+
+
+class DeepResearchInput(Input):
+    model_config = ConfigDict(serialize_by_alias=True)
+    query: str | None = Field(None, min_length=1, max_length=2000, description="새 조사를 시작할 때 필요한 질문입니다.")
+    urls: list[BoundedIdentifier] | None = Field(None, min_length=1, max_length=20,
+        description="먼저 읽을 공개 주소입니다. 검색과 링크 탐색을 막으려면 only_urls를 켜세요.")
+    only_urls: bool = Field(False, strict=True)
+    domains: list[Annotated[str, Field(min_length=1, max_length=254)]] | None = Field(None, max_length=10)
+    language: WebLanguage | None = None
+    schema_: dict | None = Field(None, alias="schema")
+    max_searches: int = Field(6, ge=0, le=12, strict=True)
+    max_pages: int = Field(10, ge=1, le=24, strict=True)
+    timeout_seconds: float = Field(180, ge=10, le=600, strict=True, allow_inf_nan=False)
+    use_model: bool = Field(False, strict=True, description="사용자가 모델 전송을 명시적으로 허용한 경우에만 켜세요.")
+    max_usd: float = Field(0.10, ge=0, le=5, strict=True, allow_inf_nan=False,
+        description="모델 비용 한도입니다. 검색 서비스 요금은 별도입니다.")
+    wait_seconds: float = Field(45, ge=0, le=55, strict=True, allow_inf_nan=False)
+    run_id: str | None = Field(None, min_length=1, max_length=64, description="기존 조사를 다시 기다릴 때 지정하세요.")
+    cancel: bool = Field(False, strict=True, description="run_id로 지정한 조사를 중단합니다.")
+
+
+async def _research_call(service, *, run_id=None, cancel=False, wait_seconds=45, **options):
+    runs = service.agent_runs
+    if run_id is None:
+        if cancel:
+            raise ValueError("취소할 조사의 run_id를 입력해 주세요.")
+        run_id = runs.start("research", options).id
+    else:
+        run = runs.get(run_id)
+        if not run or run.kind != "research":
+            raise LookupError("조사를 찾을 수 없습니다. 조사 번호와 보관 기간을 확인해 주세요.")
+        if cancel:
+            runs.cancel(run_id)
+    run = await runs.wait(run_id, wait_seconds)
+    if not run:
+        raise LookupError("조사를 찾을 수 없습니다.")
+    if run.status == "processing":
+        return {"status": "running", "run_id": run.id, "progress": run.progress,
+                "next": "같은 도구를 run_id로 다시 호출하면 이어서 기다립니다."}
+    if run.status == "cancelled":
+        return {"status": "cancelled", "run_id": run.id}
+    if run.error:
+        raise ValueError(run.error)
+    return {**run.answer, "run_id": run.id}
+
+
+def _deep_tool(service):
+    async def deep_research(query: str | None = None, urls: list[str] | None = None, only_urls: bool = False,
+                            domains: list[str] | None = None, language: str | None = None, schema: dict | None = None,
+                            max_searches: int = 6, max_pages: int = 10, timeout_seconds: float = 180,
+                            use_model: bool = False, max_usd: float = 0.10, wait_seconds: float = 45,
+                            run_id: str | None = None, cancel: bool = False) -> dict:
+        """deep_research는 기본으로 보관한 공개 원문의 관련 구절을 돌려주므로 직접 판단하세요. 검색어는 설정된 검색 서비스로 전송됩니다.
+        use_model을 켜면 질문과 공개 페이지 본문을 설정된 모델로 보내 max_usd 한도 안에서 인용이 있는 답변을 작성합니다."""
+        return await _research_call(service, query=query, urls=urls, only_urls=only_urls, domains=domains,
+                                    language=language, schema=schema, max_searches=max_searches, max_pages=max_pages,
+                                    timeout_seconds=timeout_seconds, use_model=use_model, max_usd=max_usd,
+                                    wait_seconds=wait_seconds, run_id=run_id, cancel=cancel)
+
+    return deep_research
 
 
 class ResearchWebInput(QueryIntentInput):
@@ -794,7 +865,8 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     managed = admission is not None
     if managed and manager is not None:
         raise ValueError("실행 권한을 공유할 때는 백그라운드 작업을 시작할 수 없습니다.")
-    mcp_app = build_mcp_with_jobs(service, crawl_jobs, managed=managed).http_app(path="/", stateless_http=True)
+    mcp = build_mcp_with_jobs(service, crawl_jobs, managed=managed)
+    mcp_app = mcp.http_app(path="/", stateless_http=True)
 
     v2 = None
     if manager is not None:
@@ -833,10 +905,13 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
         app.add_middleware(OwnershipMiddleware, gate=admission)
     app.add_middleware(TokenMiddleware, token=token, identity=identity, body_limit=request_limit)
     app.state.backend_identity = identity
+    app.state.mcp = mcp
+    app.state.v2 = v2
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        if request.url.path.rstrip("/") in _PUBLIC_OPERATIONS:
+        path = request.url.path.rstrip("/")
+        if path in _PUBLIC_OPERATIONS or path.startswith("/api/deep-research/"):
             return JSONResponse({"error": "작업과 입력 항목을 확인해 주세요."}, status_code=422, headers=_NO_STORE)
         return await request_validation_exception_handler(request, exc)
 
@@ -916,6 +991,28 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
         if body.language is None:
             params.pop("language")
         return await service.search_web(**params)
+
+    async def research_response(**args):
+        try:
+            return JSONResponse(await _research_call(service, **args), headers=_NO_STORE)
+        except (ValueError, LookupError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404 if isinstance(exc, LookupError) else 400,
+                                headers=_NO_STORE)
+
+    @app.post("/api/deep-research", operation_id="deep_research")
+    async def deep_research(body: DeepResearchInput):
+        return await research_response(**body.model_dump())
+
+    @app.get("/api/deep-research/{run_id}")
+    async def wait_research(run_id: str, wait_seconds: float = 0):
+        if not 0 <= wait_seconds <= 55:
+            return JSONResponse({"error": "기다릴 시간은 0~55초로 입력해 주세요."}, status_code=400, headers=_NO_STORE)
+        return await research_response(run_id=run_id, wait_seconds=wait_seconds)
+
+    @app.delete("/api/deep-research/{run_id}")
+    async def cancel_research(run_id: str):
+        return await research_response(run_id=run_id, cancel=True)
+
 
     @app.post("/api/web/research", operation_id="research_web")
     async def research_web(body: ResearchWebInput):
@@ -1087,6 +1184,70 @@ def _start_arguments(args) -> dict:
             "max_concurrency": args.concurrency, "mode": args.mode}
 
 
+def _cli_schema(path):
+    if not path:
+        return None
+    if path == "-":
+        raw = getattr(sys.stdin, "buffer", sys.stdin).read(65537)
+    else:
+        with Path(path).open("rb") as file:
+            raw = file.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("스키마는 64 KiB까지 읽을 수 있습니다.")
+    try:
+        schema = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("스키마 파일에 올바른 JSON을 넣어 주세요.") from None
+    if not isinstance(schema, dict):
+        raise ValueError("스키마는 JSON 객체여야 합니다.")
+    return schema
+
+
+async def _research_cli(service, options):
+    options.pop("json")
+    options["schema"] = _cli_schema(options["schema"])
+    runs = service.agent_runs
+    run = runs.start("research", options)
+    steps = {"plan": "질문 정리", "search": "검색", "read": "읽기", "check": "근거 대조", "write": "답변 작성",
+             "done": "조사 종료"}
+    last = None
+    while True:
+        p = run.progress
+        if p != last:
+            print(f"{steps.get(p.get('step'), '대기 중')} · {p.get('pages', 0)}쪽 · 주장 {p.get('claims', 0)}개"
+                  f" · {p.get('seconds', 0)}초", file=sys.stderr, flush=True)
+            last = p
+        if run.error:
+            raise ValueError(run.error)
+        if run.answer is not None:
+            return run.answer
+        run = await runs.wait(run.id, 0.25)
+
+
+def _print_research(result):
+    if result["answer"]:
+        print(result["answer"])
+    for claim in result["claims"]:
+        print(f"\n[{claim['id']}] {claim['text']}")
+        for item in claim["evidence"]:
+            print(f"  [{item['source_id']}] {item['quote']}")
+    for item in result["passages"]:
+        print(f"[{item['source_id']}] {item['quote']}")
+    for source in result["sources"]:
+        print(f"[{source['id']}] {source['title']} {source['url']}")
+        if source.get("notice"):
+            print("·", source["notice"])
+    if result.get("data") is not None:
+        print(json.dumps(result["data"], ensure_ascii=False, indent=2))
+    for issue in result["conflicts"]:
+        print(f"엇갈린 내용 · {issue['about']} ({', '.join(issue['claims'])})")
+    for note in result["gaps"] + result["warnings"]:
+        print("·", note)
+    usage = result["usage"]
+    print(f"검색 {usage['searches']}회 · {usage['pages']}쪽 · {usage['seconds']}초 · 모델 비용 ${usage['usd']}")
+
+
+
 async def _run_crawl_job(args, settings: Settings, *, poll_seconds: float = 2.0) -> dict:
     """One command with its own manager. Only `resume` continues an earlier job."""
     start = _start_arguments(args) if args.verb == "start" else None
@@ -1096,22 +1257,7 @@ async def _run_crawl_job(args, settings: Settings, *, poll_seconds: float = 2.0)
         manager = build_manager(settings, service)
         tools = CrawlTools(manager, ttl_seconds=settings.job_ttl_hours * 3600)
         if args.verb == "extract":
-            schema = None
-            if args.schema:
-                if args.schema == "-":
-                    raw = getattr(sys.stdin, "buffer", sys.stdin).read(65537)
-                else:
-                    with Path(args.schema).open("rb") as file:
-                        raw = file.read(65537)
-                if len(raw) > 65536:
-                    raise ValueError("스키마는 64 KiB까지 읽을 수 있습니다.")
-                try:
-                    schema = json.loads(raw)
-                except (ValueError, RecursionError):
-                    raise ValueError("스키마 파일에 올바른 JSON을 넣어 주세요.") from None
-                if not isinstance(schema, dict):
-                    raise ValueError("스키마는 JSON 객체여야 합니다.")
-            result = await tools.extract_data(urls=args.urls, schema=schema, prompt=args.prompt)
+            result = await tools.extract_data(urls=args.urls, schema=_cli_schema(args.schema), prompt=args.prompt)
             if "error" in result:
                 raise ValueError(result["error"])
             return result
@@ -1156,10 +1302,38 @@ async def _run_crawl_job(args, settings: Settings, *, poll_seconds: float = 2.0)
             await service.aclose()
 
 
+def _registered_interfaces():
+    """Inspect the installed app without binding a port or running its scheduler or hooks."""
+    import secrets
+    import tempfile
+
+    async def inspect_app(base):
+        settings = Settings(db_path=base / "archive.db", document_root=base / "documents",
+                            bearer_token=secrets.token_urlsafe(32), browser_mode="off", ddgs_search="off",
+                            llm="off", decisions_api="off", openai_web_search="off", keep_originals="off")
+        async with AsyncExitStack() as close:
+            service = CrawlerService(settings, allow_local_files=False)
+            close.push_async_callback(service.aclose)
+            manager = build_manager(settings, service)
+            if manager is not None:
+                close.push_async_callback(manager.aclose)
+            app = _create_http_app(settings, service, manager=manager)
+            if (router := app.state.v2) is not None:
+                close.push_async_callback(router.webhook_dispatcher.aclose)
+                close.push_async_callback(router.webhook_hub.aclose)
+            tools = await app.state.mcp.get_tools()
+            routes = {(verb.upper(), path) for path, methods in app.openapi()["paths"].items()
+                      if path.startswith("/v2/") for verb in methods}
+            return set(tools), routes
+
+    with tempfile.TemporaryDirectory(prefix="crawler-check-") as directory:
+        return asyncio.run(inspect_app(Path(directory)))
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    from . import page_cli
+    from . import migration_cli, page_cli
 
     parser = page_cli.CommandParser(description="Local research tools for models and humans")
     parser.add_argument("--project-dir", type=Path, help="Project directory containing .env, data and inbox")
@@ -1370,6 +1544,22 @@ def main() -> None:
     explore.add_argument("--year-to", type=int)
     _add_crawl_job_parser(commands)
     page_cli.add_commands(commands)
+    migration_cli.register(commands)
+    deep = migration_cli.local_command(commands, "deep-research",
+        "질문을 나눠 공개 자료에서 근거를 찾고 원문을 보관합니다. 외부 검색 서비스에 검색어와 사이트 조건이 "
+        "전송되고 그 서비스의 요금이 적용될 수 있습니다. 로그인 정보는 입력하지 마세요.")
+    deep.add_argument("query", help="조사할 질문, 1~2000자")
+    deep.add_argument("--urls", nargs="+", help="먼저 읽을 공개 주소 1~20개")
+    deep.add_argument("--only-urls", action="store_true", help="검색과 링크 탐색 없이 지정한 주소만 읽기")
+    deep.add_argument("--domains", nargs="+", help="읽을 도메인 이름 최대 10개")
+    deep.add_argument("--language", help="검색 언어 힌트, 예를 들어 ko 또는 en-US")
+    deep.add_argument("--max-searches", type=int, default=6, help="검색 한도 0~12회")
+    deep.add_argument("--max-pages", type=int, default=10, help="읽기 한도 1~24쪽")
+    deep.add_argument("--timeout-seconds", type=float, default=180, help="제한 시간 10~600초")
+    deep.add_argument("--use-model", action="store_true", help="질문과 공개 본문을 설정된 모델로 보내 답변 작성")
+    deep.add_argument("--max-usd", type=float, default=0.10, help="검색 요금을 뺀 모델 비용 한도 0~5달러")
+    deep.add_argument("--schema", help="모델로 추출할 JSON 스키마 파일 또는 표준 입력(-)")
+    deep.add_argument("--json", action="store_true", help="모든 결과를 JSON으로 출력")
     for command in (scrape, parse, read_paper):
         command.add_argument("--pdf-mode", choices=PDF_MODES, default="auto",
                              help="auto: OCR for scanned pages if installed, fast: text layer only, ocr: OCR for every page")
@@ -1378,6 +1568,8 @@ def main() -> None:
         os.chdir(args.project_dir.resolve())
     settings = Settings.from_env()
     try:
+        if args.command in migration_cli.COMMANDS:
+            raise SystemExit(migration_cli.run(args, settings, probe=_registered_interfaces))
         if args.command in page_cli.COMMANDS:
             page_cli.run_command(args, settings, CrawlerService)
             return
@@ -1403,6 +1595,7 @@ def main() -> None:
                       "openai_web_search_enabled": settings.openai_web_search_active,
                       "language_model": ModelProvider(settings).state(),
                       "web_search_policy": settings.web_search_policy,
+                      "keyed_search_providers": list(settings.keyed_search_providers),
                       "ddgs_search_mode": settings.ddgs_search,
                       "ddgs_search_enabled": settings.ddgs_search == "on",
                       "ui_port": settings.ui_port, "app_mcp": settings.app_mcp,
@@ -1458,11 +1651,22 @@ def main() -> None:
                     params.pop("output")
                     params.update(pixels=True, max_png_bytes=MAX_CAPTURE_PNG_BYTES)
                 try:
+                    if args.command == "deep-research":
+                        return await _research_cli(service, params)
                     value = getattr(service, names[args.command])(**params)
                     return await value if inspect.isawaitable(value) else value
                 finally:
                     await service.aclose()
-            result = asyncio.run(run())
+            try:
+                result = asyncio.run(run())
+            except KeyboardInterrupt:
+                if args.command != "deep-research":
+                    raise
+                print("조사를 취소했습니다.", file=sys.stderr)
+                raise SystemExit(130) from None
+            if args.command == "deep-research" and not args.json:
+                _print_research(result)
+                return
             if args.command == "read-pdf-page":
                 result = {**result.metadata, "pixel_delivery": "mcp_only"}
             elif args.command == "capture-page":

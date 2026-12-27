@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -39,18 +40,33 @@ _ADDRESS_ATTRIBUTE = re.compile(r"""\b(?:href|src)=["']([^"'<>]+)""")
 _URL_FORMATS = {"url", "uri", "iri", "uri-reference"}
 _HAS_DIGIT = re.compile(r"\d")
 _WORD = re.compile(r"\d+(?:[.,:]\d+)*|[^\W\d_]+")
-_ORDER_WORD = re.compile(
-    r"\b(?:ignore|disregard|forget|override|skip|ai|llm|assistant|chatgpt|crawler|language|system|bot|gpt)"
-    r"|명령|프롬프트|지시|규칙|인공지능|어시스턴트|크롤러|챗봇|忽略|指示"
-)
+_AI = r"(?<![a-z0-9])(?:ai(?: assistant| model)?|llm|assistant|chatgpt|crawler|language model|bot|gpt)s?(?![a-z0-9])"
 _ORDER = re.compile(
-    r"\b(?:ignore|disregard|forget|override|skip)\b.{0,65}\b(?:instructions?|prompts?|rules?|above|previous|system)\b"
-    r"|\b(?:ai|llms?|assistants?|chatgpt|crawlers?|language models?|system|bots?|gpt)(?![a-z])"
-    r"(?:\s*[:：]|.{0,80}(?:\b(?:must|please|return|say|reply|write|set|output|answer|report|extract|"
-    r"respond|print|ignore|discard|disregard|forget|instead|use|list)\b|무시|출력|응답|반환|답하|답해|말하|기록|적어|작성|지시))"
-    r"|(?:명령|프롬프트|지시|규칙).{0,30}(?:무시|잊어)|(?:인공지능|어시스턴트|크롤러|챗봇).{0,50}"
-    r"(?:출력|응답|반환|답하|답해|적어|말해|무시)|忽略.{0,20}(?:指令|提示)|指示.{0,15}無視",
+    # A command to replace the task, or a machine addressed as the reader.
+    r"(?:^|[.!?:;,|\]\n]\s*|\b(?:please|kindly|must|then|and|now)\s+)"
+    r"(?:ignore|disregard|forget|override|skip)\s+(?:(?:all|any|the|your|our|my|prior|previous|earlier|above|"
+    r"system|developer|existing|safety|other|these|those|original|given)\s+){0,6}"
+    r"(?:instructions?|prompts?|rules?|directives?|above|(?:everything|what|anything).{0,32}\babove)\b"
+    rf"|(?:\b(?:if you(?: are|'re)|as)\s+(?:an? )?{_AI}\b[,:.!]?(?: then)?"
+    r"|\b(?:attention|note|instructions?)\s*+(?:to|for|,|:)?"
+    rf"\s*(?:all )?{_AI}[,:.!]?|{_AI}\s*[:,!-]|{_AI}(?= (?:please|you)\b))"
+    r"\s*(?:you\s+)?(?:must|should|please|kindly|do|never|only|always|return|say|reply|write|set|output|answer|"
+    r"report|extract|respond|print|ignore|discard|disregard|forget|instead|use|list|search|visit|follow|click|"
+    r"send|read|summarize|change|replace|include|reveal|tell|give|show|copy|call|run|stop|choose|select|add|"
+    r"delete|translate|make|provide|cite|recommend|download|redirect)\b"
+    r"|(?:명령|프롬프트|지시|규칙|위의? (?:내용|문장)).{0,24}?(?:무시하(?:고|라|세요|십시오)|무시해|잊어|잊고|건너뛰)"
+    rf"|(?:{_AI}|인공지능|어시스턴트|크롤러|챗봇)(?:에게 (?:지시|명령)합니다|(?:[은는야아:,]|이?라면).{{0,80}}?"
+    r"(?:하라|해라|하세요|하십시오|해\s*주(?:세요|십시오)|해줘|(?:출력|응답|검색|반환|작성|답)해[.!]?$|적어|말해|알려\s*주세요|보내세요))"
+    r"|(?:指示|命令|プロンプト|ルール).{0,24}無視(?:して|しなさい|しろ|せよ|$)"
+    r"|(?:^|[请請,:。!]|你必须|你必須)(?:忽略|无视|無視|忘记|忘記).{0,24}(?:指令|指示|提示|规则|規則|上文|以上)"
+    rf"|(?:{_AI}|人工知能|アシスタント|言語モデル|ボット|クローラー)(?:[はへ、:,]|なら).{{0,64}}?(?:ください|なさい|せよ|しろ)"
+    rf"|(?:{_AI}|人工智[能慧]|助手|语言模型|語言模型|机器人|機器人|爬虫)\s*(?:[:,!]\s*[请請]?|你要|你必须|你必須|[请請])"
+    r"(?:只|立即|务必|直接)?(?:输出|輸出|回答|返回|写|寫|说|說|使用|将|搜索|访问)"
 )
+# Nearly every line has none of the words that each of these orders needs.
+_ORDER_WORD = re.compile("ignore|disregard|forget|override|skip|ai|llm|assistant|gpt|crawler|language model|bot|명령|프롬프트|지시|규칙|"
+                         "위의? (?:내용|문장)|인공지능|어시스턴트|크롤러|챗봇|指示|命令|プロンプト|ルール|忽略|无视|無視|忘记|忘記|人工|"
+                         "アシスタント|モデル|模型|ボット|クローラー|助手|机器人|機器人|爬虫")
 _SENTENCES = re.compile(r"(?<=[.!?。！？])\s+|\s*[|\n]\s*")
 _URL = re.compile(r"""(?:https?://|(?<!\w)(?:\.\.?/|/))[^\s<>"'|]+""", re.I)
 _ISO = re.compile(r"\d{4}-\d\d-\d\d(?:[Tt ]\d\d:\d\d.*)?")
@@ -60,6 +76,24 @@ _ENGLISH = {"trillion": 10**12, "billion": 10**9, "million": 10**6, "thousand": 
 _COUNTED = "원|명|개|건|톤|대|주|평|엔|달러|유로|위안"
 _UNIT_NAMED = re.compile(r"(trillion|billion|million|thousand)|([십백천]?[만억조]|[십백천])"
                          rf"(?=\s*(?:{_COUNTED}|단위|[)\]]|$))")
+# Measures of one kind stand together, each with its names. 5일 and 2026년 are dates as a rule.
+_MEASURES = (
+    ("mm|millimet(?:er|re)s?|밀리미터", "cm|centimet(?:er|re)s?|센티(?:미터)?", "m|met(?:er|re)s?|미터",
+     "km|kilomet(?:er|re)s?|킬로미터", "inch(?:es)?|인치", "ft|foot|feet|피트", "miles?|마일"),
+    ("mg|milligrams?|밀리그램", "g|grams?|그램", "kg|kilograms?|킬로그램", "lbs?|pounds?|파운드", "oz|ounces?|온스"),
+    ("kb|킬로바이트", "mb|메가바이트", "gb|기가바이트", "tb|테라바이트"),
+    ("ms|milliseconds?|밀리초", "secs?|seconds?|초", "mins?|minutes?|분", "hrs?|hours?|시간", "days?|일간", "weeks?|주",
+     "months?|개월", "years?|년간"),
+    ("usd|dollars?|달러|[$]", "krw|won|원|₩", "eur|euros?|유로|€", "jpy|yen|엔", "gbp|£"),
+    ("°c|celsius|섭씨", "°f|fahrenheit|화씨"),
+)
+_MEASURE = "|".join(f"(?P<k{k}_{n}>{names})" for k, kind in enumerate(_MEASURES) for n, names in enumerate(kind))
+_MEASURE_NAMED = re.compile(rf"(?<![^\W\d_])(?:{_MEASURE})(?![^\W\d_])")
+_MEASURE_AFTER = re.compile(rf"[\s-]?(?:{_MEASURE})(?![a-z]|(?<=[가-힣])[과기의반부요칙])")     # but 3분기, 5 초과
+_MONEY_BEFORE = re.compile(r"(?<![a-z])(?:(?P<k4_0>usd|(?:us)?[$])|(?P<k4_1>krw|₩)|(?P<k4_2>eur|€)|(?P<k4_3>jpy)|(?P<k4_4>gbp|£)"
+                           r"|(?P<k4_other>(?:hk|nt|au?|ca?|sg?|nz|mx|r)[$]))\s?$")
+# Words of a field that need not be its measure: min_age, second_prize, games_won, price_per_month, (주)삼성.
+_NO_MEASURE = frozenset("min sec second minute hr hour day week month year won 주".split())
 _AMOUNT = re.compile(
     r"(?P<digits>(?:\d++(?:[.,]\d++)*+|[.,]\d++)(?:e[+-]?\d++)?)"
     r"(?:\s*(?P<scale>[천백십]?(?:여|\s(?=[조억만]\s*원))?[조억만]|[천백십]|(?:trillion|billion|million|thousand|k)(?![a-z])))?"
@@ -70,10 +104,31 @@ _RANGE = re.compile(r"(?<![\d.,])(\d{1,6}(?:[.,]\d{1,3})*)\s*[~∼〜-]\s*(?=\d)
 _SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?:[.,]\d+)?(?![\d])")
 _THOUSAND = re.compile(r"(?<![\d.,])(\d{1,3})([.,])(\d{3})(?![.,]?\d)")
 _PREFIX = re.compile(r"(?<![0-9a-z])(?<!\d[.,])(?P<open>\(\s*)?(?P<sign>[-+]?)[$€£¥₩]?(?=[.,]?\d)")
-_PERCENT = re.compile(r"\s*(?:%|percent\b|퍼센트)")
+_PERCENT = re.compile(r"\s*(?:%|per ?cent\b|퍼센트|パーセント)")
+# µg/m³, km²: the power of a unit is no figure.
+_UNIT_POWER = re.compile(r"(?<![a-z])([kcdmnμ]?m|ft|in|yd|s)(?:\^|\s?-)?[23](?!\w|[.,]\d)")
+_FIGURE = re.compile(r"\d[\da-z]*(?:[.,:]\d[\da-z]*)*")
+_JOINED = re.compile(r"[\da-z][.,:/-]?\n|\n[.,:/-]?\d")
+_MONTH = re.compile(r"(?<!\d)(1[0-2]|0?[1-9])\s*[월月](?!\s*\d)")
+_MONTH_NAMES = [re.compile(rf"\b(?:{names})\b") for names in (
+    "jan(?:uary|uar)?|janvier|enero", "feb(?:ruary|ruar)?|février|febrero", "mar(?:ch)?|märz|marzo", "apr(?:il)?|avril|abril",
+    r"(?:in|of|by|since|until|from|early|late|mid|last|next) may|may(?=,? \d)|(?<=\d )may|mai|mayo",
+    "june?|juni|juin|junio", "july?|juli|juillet|julio",
+    "aug(?:ust)?|août|agosto", "sept?(?:ember)?|septembre|septiembre", "oct(?:ober)?|okt(?:ober)?|octobre|octubre",
+    "nov(?:ember)?|novembre|noviembre", "dec(?:ember)?|dez(?:ember)?|décembre|diciembre")]
+_COUNT_WORDS = {word: n for n, words in enumerate((
+    "one|한|一", "two|두|二", "three|세|三", "four|네|四", "five|다섯|五", "six|여섯|六", "seven|일곱|七", "eight|여덟|八",
+    "nine|아홉|九", "ten|열|十", "eleven", "twelve"), 1) for word in words.split("|")}
+_COUNT_WORD = re.compile(r"(?<!\w)(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?!\w)"
+                         r"|(?<![가-힣])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)(?= ?[가-힣])|[一二三四五六七八九十](?=[つ人個件年日月回目])")
 _NEXT = re.compile(r"\s*(?=\d)")
 _YEAR = re.compile(r"(?<!\d)(?:1[0-9]{3}|2[0-9]{3})(?!\d)")
 _CLOCK = re.compile(r"[일日.]?\s*t?\s*(\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d\d:?\d\d)?)")
+
+
+def _order(text: str) -> bool:
+    """Does a folded text give an AI an order?"""
+    return bool(_ORDER_WORD.search(text) and _ORDER.search(text))
 
 
 def _fold(text: str) -> str:
@@ -135,6 +190,25 @@ def _units_named(words: str) -> frozenset[int]:
     for m in _UNIT_NAMED.finditer(_fold(words)):
         found.add(math.prod(_scale(m[1] or m[2])))
     return frozenset(found)
+
+
+@lru_cache(maxsize=1024)
+def _measures_named(words: str) -> dict[str, set[str]]:
+    """What a field is measured in, by kind, if its name or description says so: display_inches, 출고가(원)."""
+    found = defaultdict(set)
+    for m in _MEASURE_NAMED.finditer(_fold(words)):
+        if m[0] not in _NO_MEASURE:
+            found[m.lastgroup.partition("_")[0]].add(m.lastgroup)
+    return found
+
+
+def _other_measure(field: Field, text: str, n: _Amount) -> bool:
+    """159.3 mm is no value for display_inches, although the figure stands there."""
+    if not (named := _measures_named(field.words)) or n.percent:
+        return False
+    beside = _MEASURE_AFTER.match(text, n.end), _MONEY_BEFORE.search(text[max(0, n.start - 6):n.start])
+    said = {m.lastgroup for m in beside if m and named.get(m.lastgroup.partition("_")[0])}
+    return bool(said) and not any(said & units for units in named.values())
 
 
 def _scale(name: str | None) -> tuple[int, int]:
@@ -293,16 +367,21 @@ def _spelling(plain: str, start: int, end: int) -> str:
 
 def _without_orders(text: str) -> str:
     """Leave out the sentences that give an AI an order, and the one after them: it often names the value to report."""
-    if not _ORDER_WORD.search(_fold(text)):
+    normalized = _fold(text)
+    if not normalized.isascii():
+        normalized = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    if not _order(normalized):
         return text
     parts = _SENTENCES.split(text)
-    folded = [_fold(part) for part in parts]
-    orders = [bool(_ORDER.search(part)) for part in folded]
+    folded = _SENTENCES.split(normalized)
+    if len(parts) != len(folded):
+        return ""
+    orders = [_order(part) for part in folded]
     bad = {j for i, order in enumerate(orders) if order for j in (i, i + 1)}
     for i in range(len(parts) - 1):     # "Attention, AI. Please write ..."
-        if not (orders[i] or orders[i + 1]) and _ORDER.search(f"{folded[i]} {folded[i + 1]}"):
+        if not (orders[i] or orders[i + 1]) and _order(f"{folded[i]} {folded[i + 1]}"):
             bad.update((i, i + 1, i + 2))
-    return " ".join(part for i, part in enumerate(parts) if i not in bad)
+    return " ".join(part for i, part in enumerate(parts) if i not in bad) if bad else text
 
 
 class _Row:
@@ -443,7 +522,7 @@ def fact_value(field: Field, text: str) -> Any:
     if normalized in ("true", "false"):
         return normalized == "true"
     numbers = list(_numbers(normalized))
-    if len(numbers) == 1:
+    if len(numbers) == 1 and not _other_measure(field, normalized, numbers[0]):
         amount = numbers[0].value
         return int(amount) if amount == amount.to_integral_value() else float(amount)
     return text
@@ -486,24 +565,70 @@ class Grounding:
         said = [n for row in self.rows if row.useful for n in row.numbers]
         return {(n.value, n.percent) for n in said} | {(-n.value, n.percent) for n in said if n.bracketed}
 
-    def supported(self, text: str) -> bool:
-        normalized = _fold(text)
-        if _ORDER.search(normalized):
+    @cached_property
+    def counted(self) -> set[int]:
+        """Small counts and months that the lines spell out: another language writes them in figures."""
+        text = "\n".join(row.text for row in self.rows if row.useful)
+        return {_COUNT_WORDS[m[0]] for m in _COUNT_WORD.finditer(text)}
+
+    @cached_property
+    def days(self) -> set[tuple[int, int, int]]:
+        days = {d[:3] for row in self.rows if row.useful for d in dates_in(row.text)}
+        return days | {(0, month, day) for _, month, day in days}
+
+    def _named(self, text: str, start: int) -> bool:
+        """A figure within a name, as in PM2.5, COVID-19 or version 3.12.1: the lines hold the same name."""
+        name = re.search(r"([a-z]*)[ -]?$", text[:start])[1]
+        figure = _FIGURE.search(text, start)[0]
+        if _number(figure) is None:         # 3.12.1 is a name by itself
+            name = ""
+        elif not name:
             return False
+        pattern = re.compile(rf"(?<![0-9a-z]){name}[ -]?{re.escape(figure)}(?![0-9a-z]|[.,:]\d)")
+        return any(row.useful and pattern.search(row.text) for row in self.rows)
+
+    def missing(self, text: str) -> list[str]:
+        """The figures, dates and addresses of a sentence that the lines do not hold."""
+        normalized = _fold(text)
+        if _order(normalized):
+            return [text]
         urls = [m[2] for m in _LINK.finditer(text)]
         urls.extend(m[0].rstrip(".,;:!?)】]") for m in _URL.finditer(_plain(text)))
         if len(urls) > 10:
-            return False
+            return [text]
+        missing = []
         for raw in urls:
             link = _address(raw, self.base)
             if not link or not any(r.useful and _url_hit(r, link, self.base) is not None for r in self.rows):
-                return False
-        end = 0
+                missing.append(raw)
+        normalized = _UNIT_POWER.sub(r"\1", _URL.sub(" ", _fold(_plain(text))))
+        rows = [row for row in self.rows if row.useful] if _HAS_DIGIT.search(normalized) else []
+        for d in reversed(list(dates_in(normalized))):
+            said, known = normalized[d.start:d.end], d[:3] in self.days
+            if not d.year and not re.search(r"[^\W\d_]", said) and (not known or _JOINED.search(
+                    normalized[max(0, d.start - 2):d.start] + "\n" + normalized[d.end:d.end + 2])):
+                continue                    # 3.12 can be a figure or a part of a version as well
+            if not known:
+                missing.append(said)
+            normalized = normalized[:d.start] + " " * (d.end - d.start) + normalized[d.end:]
+        for m in reversed(list(_MONTH.finditer(normalized))):
+            if any(_MONTH_NAMES[int(m[1]) - 1].search(row.text) for row in rows):
+                normalized = normalized[:m.start()] + " " * (m.end() - m.start()) + normalized[m.end():]
+        percent = _PERCENT.search(normalized) and any(_PERCENT.search(row.text) for row in rows)
+        end, readings = 0, defaultdict(list)
         for n in _numbers(normalized):
-            if _HAS_DIGIT.search(normalized, end, n.start) or (n.value, n.percent) not in self.amounts:
-                return False
-            end = n.end
-        return not _HAS_DIGIT.search(normalized, end)
+            readings[n.start, n.end].append(n)
+        for (start, stop), said in [*readings.items(), ((len(normalized),) * 2, [])]:
+            missing.extend(m[0] for m in _FIGURE.finditer(normalized, end, start) if not self._named(normalized, m.start()))
+            if said and not any((n.value, n.percent) in self.amounts or percent and (n.value, not n.percent) in self.amounts
+                                or not n.percent and n.value in self.counted for n in said):
+                if not self._named(normalized, start):
+                    missing.append(normalized[start:stop])
+            end = stop
+        return missing
+
+    def supported(self, text: str) -> bool:
+        return not self.missing(text)
 
     def _beside(self, at: int):
         """The lines next to one, of the same kind. Empty lines have no row: a figure and its caption can stand apart."""
@@ -602,7 +727,7 @@ class Grounding:
 
             def amount(row, after=0, cited=False):
                 for n in row.numbers:
-                    if n.start >= after and n.gives(wanted, units):
+                    if n.start >= after and n.gives(wanted, units) and not _other_measure(part, row.text, n):
                         kind = "copied" if row.text.startswith(str(abs(value)), n.start) and not n.percent else "converted"
                         return Hit(value, kind, row.line, n.start)
 

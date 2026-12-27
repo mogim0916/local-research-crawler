@@ -347,14 +347,14 @@ def _record_visible(node):
     ))
 
 
-HTML_VISIBILITY_REVISION = "static-html-v9"
+HTML_VISIBILITY_REVISION = "static-html-v10"
 
 
 def _prune_static_html(root, *, preserve_gaps=False):
     # Remove protected declarations before the reader or a fallback parser can use them.
     # The original tree still records access declarations and robots directives.
     try:
-        hidden = hidden_elements(root) if next(root.iter("style"), None) is not None else set()
+        hidden = hidden_elements(root)
         hidden.update(node for node in root.iter("meta", "script") if restricted_metadata(node))
     except ValueError:
         raise ExtractionError("Embedded HTML visibility could not be checked within its static limits.",

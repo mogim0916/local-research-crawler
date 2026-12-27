@@ -12,7 +12,6 @@ import copy
 import hashlib
 import json
 import math
-import re
 import socket
 import sqlite3
 import time
@@ -33,7 +32,7 @@ from .document_base import PdfOptions
 from .document_formats import BY_ENGINE, KNOWN, LINK_SUFFIXES as DOCUMENT_SUFFIXES, is_pdf_extraction, why_unsupported
 from .errors import CrawlerError, error_code
 from .html_encoding import decode_html
-from .html_facts import collect_links, meta_entries
+from .html_facts import MAX_VALUE_CHARS, collect_links, meta_entries, robots_directives
 from .html_visibility import restricted_metadata
 from .network import ROBOT_AGENT, CrawlerNetworkError, normalize_url
 from .page_source import ParsedPage
@@ -47,12 +46,9 @@ MAX_TIMEOUT_SECONDS = 300.0
 MAX_RETRY_AFTER_SECONDS = 3600.0
 MAX_LINK_CHARS = 1024 * 1024        # all links of one page together; they are stored with the saved copy
 MAX_IMAGE_LINKS = 1000
-MAX_VALUE_CHARS = 2000
 MAX_METADATA_KEYS = 64
 MAX_METADATA_BYTES = 32 * 1024
 _HTML_TYPES = {"text/html", "application/xhtml+xml"}
-_DIRECTIVE = re.compile(r"[a-z][a-z_-]{0,39}")
-_VALUED_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
 
 _MESSAGES = {
     "robots_denied": "robots.txt 규칙 때문에 이 주소는 읽지 않습니다.",
@@ -208,25 +204,6 @@ def _absolute(raw: str, base: str) -> str | None:
     return absolute_url(raw, base) if raw and not raw.startswith("#") else None
 
 
-def robots_directives(values: list[str], *, header: bool = False) -> set[str]:
-    """Directives of meta robots contents, or of X-Robots-Tag where a name may limit them to one agent."""
-    found: set[str] = set()
-    for value in values:
-        ours = True
-        for part in value[:MAX_VALUE_CHARS].lower().split(","):
-            name, colon, rest = part.strip().partition(":")
-            name = name.strip()
-            if colon and name in _VALUED_DIRECTIVES:
-                continue
-            if colon and header:
-                # "otherbot: noindex, nofollow" addresses the rest of the list to that agent.
-                ours = name in {"robots", ROBOT_AGENT.lower()}
-                name = rest.strip()
-            if ours and _DIRECTIVE.fullmatch(name) and len(found) < 32:
-                found.update({"noindex", "nofollow"} if name == "none" else {name})
-    return found
-
-
 def _parsed(page: ParsedPage):
     """The page's shared tree, failing loudly where nothing can be read."""
     page.text       # binary and document bytes raise their own ValueError
@@ -235,7 +212,7 @@ def _parsed(page: ParsedPage):
     return page.root
 
 
-def _document_facts(page: ParsedPage) -> dict:
+def _document_facts(page: ParsedPage, *, for_quote: bool = False) -> dict:
     """Links, images, canonical, meta robots and metadata of one whole HTML document."""
     root = _parsed(page)
     base = page.base_url
@@ -286,7 +263,8 @@ def _document_facts(page: ParsedPage) -> dict:
     while len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > MAX_METADATA_BYTES:
         metadata.popitem()
     return {"links": links, "links_truncated": links_cut, "images": list(images),
-            "canonical_url": canonical, "robots": sorted(robots_directives(robots)), "metadata": metadata}
+            "canonical_url": canonical, "robots": sorted(robots_directives(robots, for_quote=for_quote)),
+            "metadata": metadata}
 
 
 def _document_type(page: dict, mime: str) -> str:

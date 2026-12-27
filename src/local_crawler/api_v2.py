@@ -56,6 +56,7 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
 from ._parser_workers import ParserSlot
+from .agent_runs import EFFORTS, Run, research_url
 from .api_v2_pdf import block_list, join_pages, page_list, page_texts
 from .config import DEFAULT_DOCUMENT_MB, MIB, Settings
 from .crawl_contract import (
@@ -463,10 +464,21 @@ PARSE_OPTION_RULES: dict[str, _OptionRule] = {
 EXTRACT_OPTION_RULES = {
     **{k: _supported() for k in ("urls", "schema", "prompt", "systemPrompt", "showSources", "allowExternalLinks",
                                    "scrapeOptions", "ignoreInvalidURLs")},
-    "enableWebSearch": _default_only(False, "추출 중 웹 검색은 지원하지 않습니다. urls에 주소를 넣어 주세요."),
+    "enableWebSearch": _supported(),
     "agent": _unsupported("agent는 지원하지 않습니다."),
     "threatProtection": _unsupported("threatProtection 재정의는 지원하지 않습니다."),
     **_COMMON_HINTS,
+}
+
+AGENT_OPTION_RULES = {
+    **_COMMON_HINTS,
+    **{key: _supported() for key in ("prompt", "schema", "urls", "strictConstrainToURLs", "model", "effort",
+                                     "maxCredits")},
+    "mode": _default_only("extract", "채팅은 지원하지 않습니다. 새 조사로 시작해 주세요."),
+    "zeroDataRetention": _default_only(False, "조사 결과는 이 PC에 일정 기간 저장됩니다."),
+    "webhook": _default_only(None, "에이전트 알림 전송은 지원하지 않습니다. 조사 번호로 상태를 확인해 주세요."),
+    **{key: _default_only(None, "에이전트 조사에서 지원하지 않습니다.")
+       for key in ("threadId", "exchange", "location", "threatProtection")},
 }
 
 OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
@@ -478,6 +490,7 @@ OPTION_TABLES: dict[str, dict[str, _OptionRule]] = {
     "search": SEARCH_OPTION_RULES,
     "parse": PARSE_OPTION_RULES,
     "extract": EXTRACT_OPTION_RULES,
+    "agent": AGENT_OPTION_RULES,
 }
 
 # Every documented v2 (method, path) pair from the public OpenAPI spec that is
@@ -486,10 +499,6 @@ DOCUMENTED_UNIMPLEMENTED_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/crawl/params-preview",
      "자연어 prompt 기반 크롤 옵션 미리보기는 지원하지 않습니다. 명시적 /v2/crawl 옵션을 사용하세요."),
     ("GET", "/scrape/{jobId}", "NOT_SUPPORTED_YET"),
-    ("GET", "/agent", "NOT_SUPPORTED_YET"),
-    ("POST", "/agent", "NOT_SUPPORTED_YET"),
-    ("GET", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
-    ("DELETE", "/agent/{jobId}", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}/trace", "NOT_SUPPORTED_YET"),
     ("GET", "/agent/{jobId}/snapshots/{snapshotId}", "NOT_SUPPORTED_YET"),
     ("GET", "/browser/profiles", "NOT_SUPPORTED_YET"),
@@ -1980,6 +1989,64 @@ def _browser_routes(router, service):
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
+def _has_value(value):
+    if isinstance(value, dict):
+        return any(map(_has_value, value.values()))
+    if isinstance(value, list):
+        return any(map(_has_value, value))
+    return value is not None and value != ""
+
+
+def _agent_status(run: Run):
+    # The SDK accepts only processing, completed and failed for agents, including in lists.
+    if run.status == "cancelled" and run.kind == "agent":
+        return "failed"
+    if run.answer:
+        if run.options.get("schema") is not None:
+            return "completed" if _has_value(run.answer.get("data")) else "failed"
+        if not run.answer["claims"]:
+            return "failed"
+    return run.status
+
+
+def _run_response(run: Run):
+    answer = run.answer or {}
+    usage = answer.get("usage", {})
+    status = _agent_status(run)
+    payload = dict(success=True, id=run.id, status=status, expiresAt=_iso_utc(run.expires), creditsUsed=0)
+    warnings = list(answer.get("warnings", []))
+    if run.kind == "agent":
+        payload.update(model=usage.get("model") or run.meta["model"], effort=run.meta["effort"],
+                       sources=answer.get("sources", []))
+        if run.meta["requested_model"]:
+            warnings.append("요청한 모델 이름 대신 이 PC에 설정된 모델을 사용했습니다.")
+        if answer:
+            payload["stopReason"] = answer["stop_reason"]
+    else:
+        payload["tokensUsed"] = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+    if run.error:
+        payload["error"] = run.error
+    elif status == "failed":
+        reason = " ".join(answer["gaps"] + warnings) or answer["stop_reason"]
+        payload["error"] = f"근거가 있는 답이나 값을 찾지 못했습니다. {reason}"
+    elif status == "completed":
+        if run.options.get("schema") is not None:
+            payload["data"] = answer["data"]
+        else:
+            payload["data"] = {key: answer[key] for key in ("answer", "claims", "sources", "gaps", "conflicts")}
+        if run.meta.get("show_sources"):
+            if run.options.get("schema") is not None:
+                payload["sources"] = answer.get("data_sources") or {}
+            else:
+                cited = {e["source_id"] for claim in answer["claims"] for e in claim["evidence"]}
+                payload["sources"] = {"/answer": [s["url"] for s in answer["sources"] if s["id"] in cited]}
+        if answer["status"] == "partial" or answer["gaps"]:
+            warnings.append("질문의 일부만 확인했습니다. " + " ".join(answer["gaps"]))
+    if warnings:
+        payload.update(warnings=warnings, warning=" ".join(warnings))
+    return JSONResponse(payload)
+
+
 def build_v2_router(
     *,
     service: Any,
@@ -2713,26 +2780,101 @@ def build_v2_router(
                 raise TimeoutError from None
             raise _V2APIError(400, str(exc), code="PARSE_ERROR") from None
 
+    def start_investigation(body, kind, urls):
+        effort = body.get("effort", "medium")
+        if not isinstance(effort, str) or effort not in EFFORTS:
+            raise ValueError("effort는 low, medium, high 중 하나여야 합니다.")
+        strict = body.get("strictConstrainToURLs", False)
+        if not _is_bool(strict):
+            raise ValueError("strictConstrainToURLs에 참 또는 거짓을 넣어 주세요.")
+        if "model" in body and (not isinstance(body["model"], str) or not body["model"].strip()):
+            raise ValueError("모델 이름을 문자열로 입력해 주세요.")
+        prompt, schema = body.get("prompt"), body.get("schema")
+        if kind == "extract" and urls and schema and prompt is None:
+            prompt = "지정한 자료와 웹 검색 결과에서 스키마에 맞는 값을 찾아 주세요."
+        parse_format("json", {"schema": schema, "prompt": prompt})
+        check_enabled((Format("json"),), model)
+        options = dict(query=prompt, schema=schema, urls=urls, use_model=True, only_urls=strict, **EFFORTS[effort])
+        meta = dict(model=settings.llm_model, requested_model="model" in body, effort=effort,
+                    show_sources=body.get("showSources", False))
+        run = service.agent_runs.start(kind, options, meta=meta)
+        return JSONResponse(dict(success=True, id=run.id, status="processing", expiresAt=_iso_utc(run.expires)))
+
+    @router.post("/agent")
+    async def start_agent(request: Request) -> JSONResponse:
+        body = await _read_json_body(request, max_bytes=body_limit("/v2/agent", settings=settings))
+        _validate_against_rules(body, AGENT_OPTION_RULES)
+        return start_investigation(body, "agent", body.get("urls"))
+
+    @router.get("/agent")
+    async def list_agents(request: Request) -> JSONResponse:
+        cursor = request.query_params.get("before")
+        if cursor is not None and (len(cursor) > 16 or not cursor.isascii() or not cursor.isdecimal()):
+            raise ValueError("before는 밀리초 단위의 유닉스 시각이어야 합니다.")
+        runs = service.agent_runs.list(int(cursor) / 1000 if cursor else None, 21, kind="agent")
+        agents = []
+        for run in runs[:20]:
+            opts = run.options
+            actual = (run.answer or {}).get("usage", {}).get("model") or run.meta["model"]
+            options = dict(prompt=opts["query"], urls=opts["urls"], schema=opts["schema"],
+                           model=actual, effort=run.meta["effort"])
+            agents.append(dict(id=run.id, status=_agent_status(run), createdAt=_iso_utc(run.created),
+                               targetHint=opts["query"][:120], options=options))
+        payload = dict(success=True, agents=agents)
+        if len(runs) > 20:
+            payload["next"] = _absolute_url(request, query=f"before={round(runs[19].created * 1000)}")
+        return JSONResponse(payload)
+
+    def find_agent(key):
+        run = service.agent_runs.get(_validate_uuid(key))
+        if not run or run.kind != "agent":
+            raise _V2APIError(404, "에이전트 조사를 찾을 수 없습니다.", code="NOT_FOUND")
+        return run
+
+    @router.get("/agent/{jobId}")
+    async def get_agent(jobId: str) -> JSONResponse:
+        return _run_response(find_agent(jobId))
+
+    @router.delete("/agent/{jobId}")
+    async def cancel_agent(jobId: str) -> JSONResponse:
+        service.agent_runs.cancel(find_agent(jobId).id)
+        return JSONResponse({"success": True})
+
+    @router.get("/agent/threads/{thread_id}")
+    async def agent_thread(thread_id: str) -> JSONResponse:
+        return _error_response(501, "에이전트 대화 기록은 지원하지 않습니다.", code="NOT_SUPPORTED_YET")
+
     @router.post("/extract")
     async def start_extract(request: Request) -> JSONResponse:
         body = await _read_json_body(request, max_bytes=body_limit("/v2/extract", settings=settings))
         _validate_against_rules(body, EXTRACT_OPTION_RULES)
         if body.get("agent") is not None:
             raise ValueError("추출에 agent는 지원하지 않습니다.")
-        for key in ("ignoreInvalidURLs", "allowExternalLinks", "showSources"):
+        for key in ("ignoreInvalidURLs", "allowExternalLinks", "showSources", "enableWebSearch"):
             if key in body and not _is_bool(body[key]):
                 raise ValueError(f"'{key}'는 boolean이어야 합니다.")
         urls = body.get("urls")
+        searching = body.get("enableWebSearch") or urls is None or urls == []
+        if searching and (body.get("systemPrompt") or body.get("scrapeOptions") or body.get("allowExternalLinks")):
+            raise ValueError("검색 추출에서는 systemPrompt, scrapeOptions, allowExternalLinks를 지정할 수 없습니다.")
+        if searching and (urls is None or urls == []):
+            return start_investigation(body, "extract", None)
         if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_EXTRACT_PAGES:
             raise ValueError("'urls'에 추출할 공개 주소를 1~100개 넣어 주세요.")
         valid, invalid = [], []
         for i, url in enumerate(urls):
             try:
+                if searching:
+                    research_url(url)
                 valid.append(_validate_public_url(url, f"urls[{i}]"))
             except _V2APIError:
                 if not body.get("ignoreInvalidURLs"):
                     raise
                 invalid.append(str(url)[:512])
+        if searching:
+            if any(url.endswith("/*") for url in valid):
+                raise ValueError("/* 경로를 순회하려면 enableWebSearch를 꺼 주세요.")
+            return start_investigation(body, "extract", valid)
         options = body.get("scrapeOptions", {})
         if not isinstance(options, dict) or "formats" in options:
             raise ValueError("'scrapeOptions'는 formats를 제외한 객체여야 합니다.")
@@ -2751,8 +2893,12 @@ def build_v2_router(
 
     @router.get("/extract/{id}")
     async def get_extract(id: str) -> JSONResponse:
-        job = await manager.status(_validate_uuid(id))
+        job_id = _validate_uuid(id)
+        job = await manager.status(job_id)
         if job is None or job.kind != "extract":
+            run = service.agent_runs.get(job_id)
+            if run and run.kind == "extract":
+                return _run_response(run)
             raise _V2APIError(404, "추출 작업을 찾을 수 없습니다.", code="NOT_FOUND")
         status = "processing" if job.status in ACTIVE else job.status
         return JSONResponse({"success": True, "id": job.id, "status": status,

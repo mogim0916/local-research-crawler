@@ -1,0 +1,650 @@
+[
+ {
+  "id": "k01",
+  "language": "ko",
+  "kind": "policy",
+  "query": "2026년과 2027년의 최저임금은 시간당 얼마이고, 월 209시간으로 환산하면 각각 얼마인가요?",
+  "points": [
+   "2026년 시간급",
+   "2027년 시간급",
+   "2026년 월 환산액",
+   "2027년 월 환산액"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k02",
+  "language": "ko",
+  "kind": "compare",
+  "query": "청년도약계좌와 청년미래적금은 가입 대상과 납입 기간, 정부 지원 방식이 어떻게 다른가요?",
+  "points": [
+   "가입 대상의 차이",
+   "납입 기간의 차이",
+   "정부 지원 방식의 차이"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k03",
+  "language": "ko",
+  "kind": "policy",
+  "query": "국민연금 보험료율은 2026년부터 해마다 어떻게 오르고, 소득대체율은 얼마로 바뀌나요?",
+  "points": [
+   "2026년 보험료율",
+   "해마다 오르는 폭과 최종 보험료율",
+   "바뀐 소득대체율"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k04",
+  "language": "ko",
+  "kind": "fact",
+  "query": "KTX 승차권을 출발 전과 출발 후에 취소하면 위약금이 각각 얼마인가요?",
+  "points": [
+   "출발 전 시점별 위약금",
+   "출발 후 위약금",
+   "평일과 주말의 차이"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k05",
+  "language": "ko",
+  "kind": "compare",
+  "query": "한국어능력시험(TOPIK)의 종이 시험과 인터넷 기반 시험(IBT)은 어떻게 다르고, 성적은 얼마 동안 유효한가요?",
+  "points": [
+   "종이 시험과 IBT의 차이",
+   "성적 유효 기간"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k06",
+  "language": "ko",
+  "kind": "policy",
+  "query": "2026년 전기승용차 구매 보조금에서 전액을 받는 차량 가격 기준은 얼마이고, 전환지원금은 누가 얼마나 받나요?",
+  "points": [
+   "전액 지원 가격 기준",
+   "전환지원금 대상",
+   "전환지원금 금액"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k07",
+  "language": "ko",
+  "kind": "schema",
+  "query": "경복궁의 관람 시간과 휴궁일, 관람료, 무료 관람 대상을 알려 주세요.",
+  "points": [
+   "관람 시간",
+   "휴궁일",
+   "관람료",
+   "무료 관람 대상"
+  ],
+  "options": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "hours": {
+      "type": "array",
+      "description": "기간별 관람 시간",
+      "items": {
+       "type": "object",
+       "properties": {
+        "period": {
+         "type": "string"
+        },
+        "hours": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "period",
+        "hours"
+       ]
+      }
+     },
+     "closed_day": {
+      "type": "string",
+      "description": "정기 휴궁일"
+     },
+     "adult_fee_krw": {
+      "type": "integer",
+      "description": "어른 관람료(원)"
+     },
+     "free_visitors": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "무료 관람 대상"
+     }
+    },
+    "required": [
+     "hours",
+     "closed_day",
+     "adult_fee_krw",
+     "free_visitors"
+    ]
+   }
+  }
+ },
+ {
+  "id": "k08",
+  "language": "ko",
+  "kind": "language",
+  "query": "한글 맞춤법에서 '되'와 '돼'는 어떻게 구분해서 쓰나요? 국립국어원의 설명을 근거로 알려 주세요.",
+  "points": [
+   "'돼'가 '되어'의 준말이라는 설명",
+   "구분하는 방법이나 예"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k09",
+  "language": "ko",
+  "kind": "policy",
+  "query": "우리나라에서 드론을 날리려면 무게에 따라 어떤 신고와 조종 자격이 필요한가요?",
+  "points": [
+   "신고가 필요한 무게 기준",
+   "조종 자격의 종류와 무게 기준",
+   "비행 승인이나 금지 구역"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k10",
+  "language": "ko",
+  "kind": "news",
+  "query": "누리호 4차 발사는 언제 어떤 결과였고, 5차 발사는 언제로 계획되었거나 진행되었나요?",
+  "points": [
+   "4차 발사 날짜",
+   "4차 발사 결과",
+   "5차 발사 일정이나 결과"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k11",
+  "language": "ko",
+  "kind": "fact",
+  "query": "서울 공공자전거 따릉이의 일일권과 정기권 요금, 시간을 넘겼을 때의 추가 요금은 얼마인가요?",
+  "points": [
+   "일일권 요금",
+   "정기권 요금",
+   "추가 요금"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k12",
+  "language": "ko",
+  "kind": "policy",
+  "query": "육아휴직 급여의 월 상한액은 기간별로 얼마이고, 6+6 부모육아휴직제는 무엇인가요?",
+  "points": [
+   "기간별 월 상한액",
+   "6+6 부모육아휴직제의 내용"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k13",
+  "language": "ko",
+  "kind": "tech",
+  "query": "PostgreSQL 18에 새로 들어간 비동기 I/O와 uuidv7() 함수는 무엇이고, 비동기 I/O는 어떤 설정으로 조절하나요?",
+  "points": [
+   "비동기 I/O의 내용",
+   "io_method 설정",
+   "uuidv7()의 내용"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k14",
+  "language": "ko",
+  "kind": "howto",
+  "query": "한라산에서 탐방 예약이 필요한 코스는 어디이고, 예약은 언제 어떻게 하나요?",
+  "points": [
+   "예약이 필요한 코스",
+   "예약 방법",
+   "예약할 수 있는 시기나 인원"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k15",
+  "language": "ko",
+  "kind": "compare",
+  "query": "5세대 실손의료보험은 4세대와 자기부담률과 비급여 보장이 어떻게 다른가요?",
+  "points": [
+   "자기부담률의 차이",
+   "비급여 보장의 차이",
+   "출시 시기나 적용 대상"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k16",
+  "language": "ko",
+  "kind": "howto",
+  "query": "여권을 온라인으로 재발급 신청할 수 있는 사람은 누구이고, 10년짜리 전자여권 수수료는 얼마인가요?",
+  "points": [
+   "온라인 신청 대상",
+   "신청 경로",
+   "10년 전자여권 수수료"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k17",
+  "language": "ko",
+  "kind": "urls",
+  "query": "이 두 문서에 따르면 파이썬의 asyncio.gather와 asyncio.TaskGroup은 작업 하나가 실패했을 때 어떻게 다르게 동작하나요?",
+  "points": [
+   "gather에서 실패했을 때의 동작",
+   "TaskGroup에서 실패했을 때의 동작"
+  ],
+  "options": {
+   "urls": [
+    "https://docs.python.org/ko/3/library/asyncio-task.html",
+    "https://peps.python.org/pep-0654/"
+   ],
+   "only_urls": true
+  }
+ },
+ {
+  "id": "k18",
+  "language": "ko",
+  "kind": "schema",
+  "query": "국내에서 판매하는 갤럭시 S26 시리즈의 기종별 화면 크기와 배터리 용량, 출고가를 정리해 주세요.",
+  "points": [
+   "기종 목록",
+   "화면 크기",
+   "배터리 용량",
+   "출고가"
+  ],
+  "options": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "display_inches": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "battery_mah": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "price_krw": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "description": "가장 작은 저장 용량의 국내 출고가(원)"
+        }
+       },
+       "required": [
+        "name",
+        "display_inches",
+        "battery_mah",
+        "price_krw"
+       ]
+      }
+     }
+    },
+    "required": [
+     "models"
+    ]
+   }
+  }
+ },
+ {
+  "id": "k19",
+  "language": "ko",
+  "kind": "science",
+  "query": "김치 섭취가 체중이나 장내 미생물에 준 영향을 살핀 인체 연구 결과를 두 건 이상 찾아 비교해 주세요.",
+  "points": [
+   "첫 연구의 대상과 결과",
+   "둘째 연구의 대상과 결과",
+   "두 연구의 비교나 한계"
+  ],
+  "options": {}
+ },
+ {
+  "id": "k20",
+  "language": "ko",
+  "kind": "howto",
+  "query": "공공데이터포털에서 오픈 API 활용신청을 하면 승인과 이용 기간, 하루 호출 한도는 어떻게 정해지나요?",
+  "points": [
+   "승인 방식",
+   "이용 기간",
+   "개발 계정의 하루 호출 한도"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e01",
+  "language": "en",
+  "kind": "tech",
+  "query": "What changed about the free-threaded build in Python 3.14, and how much slower is single-threaded code there than in the default build?",
+  "points": [
+   "official support status",
+   "single-threaded slowdown",
+   "how to get the build"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e02",
+  "language": "en",
+  "kind": "compare",
+  "query": "How do the free plans of Cloudflare Workers and Vercel Functions compare in requests, CPU time and duration limits?",
+  "points": [
+   "Workers request limit",
+   "Workers CPU time limit",
+   "Vercel request or invocation limit",
+   "Vercel CPU or duration limit"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e03",
+  "language": "en",
+  "kind": "science",
+  "query": "What did the SURMOUNT-5 trial find when it compared tirzepatide with semaglutide for weight loss?",
+  "points": [
+   "number of participants or design",
+   "weight loss with tirzepatide",
+   "weight loss with semaglutide",
+   "adverse events or discontinuation"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e04",
+  "language": "en",
+  "kind": "policy",
+  "query": "When do the EU AI Act's obligations for general-purpose AI models and for high-risk systems apply, and has the Digital Omnibus changed those dates?",
+  "points": [
+   "date for general-purpose AI models",
+   "original date for high-risk systems",
+   "effect or status of the Digital Omnibus"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e05",
+  "language": "en",
+  "kind": "tech",
+  "query": "How do HTTP/2 and HTTP/3 differ in connection setup and head-of-line blocking?",
+  "points": [
+   "connection setup of HTTP/2",
+   "connection setup of HTTP/3",
+   "head-of-line blocking in each"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e06",
+  "language": "en",
+  "kind": "fact",
+  "query": "When did Bulgaria and Romania fully join the Schengen Area, and how many countries belong to it now?",
+  "points": [
+   "date of full membership",
+   "what changed on that date",
+   "number of countries"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e07",
+  "language": "en",
+  "kind": "tech",
+  "query": "How does SQLite's WAL mode let readers and writers work at the same time, and which limitations does its documentation name?",
+  "points": [
+   "readers and writers",
+   "single writer",
+   "limitations such as network filesystems"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e08",
+  "language": "en",
+  "kind": "science",
+  "query": "What did NASA's Europa Clipper do during its Mars flyby, and when will it reach Jupiter?",
+  "points": [
+   "date of the Mars flyby",
+   "what was tested",
+   "arrival at Jupiter"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e09",
+  "language": "en",
+  "kind": "policy",
+  "query": "What will the EU's ETIAS travel authorisation cost, who needs it, and when does it start?",
+  "points": [
+   "fee and exemptions",
+   "who needs it",
+   "start date"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e10",
+  "language": "en",
+  "kind": "compare",
+  "query": "How do Backblaze B2 and Wasabi compare in storage price, egress rules and minimum storage duration?",
+  "points": [
+   "B2 storage price",
+   "Wasabi storage price",
+   "egress rules of each",
+   "minimum storage duration of Wasabi"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e11",
+  "language": "en",
+  "kind": "science",
+  "query": "How much vitamin D per day do the US National Academies and the UK NHS recommend for adults, and what upper limits do they give?",
+  "points": [
+   "US recommended amount",
+   "UK recommended amount",
+   "upper limits"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e12",
+  "language": "en",
+  "kind": "news",
+  "query": "What is the timeline of Let's Encrypt's move to shorter certificate lifetimes, and what must users change?",
+  "points": [
+   "dates of the steps",
+   "new lifetimes",
+   "what users must change"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e13",
+  "language": "en",
+  "kind": "compare",
+  "query": "Under which licences were Llama 4, Gemma 3 and Qwen3 released, and what limits do they place on commercial use?",
+  "points": [
+   "Llama 4 licence and limit",
+   "Gemma 3 licence and limit",
+   "Qwen3 licence"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e14",
+  "language": "en",
+  "kind": "schema",
+  "query": "What are the opening hours, weekly closing day and individual ticket prices of the Louvre?",
+  "points": [
+   "opening hours",
+   "closing day",
+   "ticket price for EEA visitors",
+   "ticket price for other visitors"
+  ],
+  "options": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "opening_hours": {
+      "type": "string"
+     },
+     "closed_on": {
+      "type": "string"
+     },
+     "ticket_eur_eea": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "description": "Individual ticket for visitors from the European Economic Area, in euros"
+     },
+     "ticket_eur_other": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "description": "Individual ticket for visitors from outside the European Economic Area, in euros"
+     }
+    },
+    "required": [
+     "opening_hours",
+     "closed_on",
+     "ticket_eur_eea",
+     "ticket_eur_other"
+    ]
+   }
+  }
+ },
+ {
+  "id": "e15",
+  "language": "en",
+  "kind": "tech",
+  "query": "When did sidecar containers become stable in Kubernetes, and how do they differ from ordinary init containers?",
+  "points": [
+   "version in which they became stable",
+   "restartPolicy: Always",
+   "difference in lifecycle"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e16",
+  "language": "en",
+  "kind": "policy",
+  "query": "What age checks does the UK Online Safety Act require since July 2025, and what penalties can Ofcom impose?",
+  "points": [
+   "who must check ages",
+   "accepted methods or 'highly effective'",
+   "maximum fine",
+   "other enforcement"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e17",
+  "language": "en",
+  "kind": "news",
+  "query": "What caused the blackout on the Iberian Peninsula in April 2025 according to the official reports?",
+  "points": [
+   "who reported",
+   "the cause",
+   "what the reports recommend or the sequence"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e18",
+  "language": "en",
+  "kind": "urls",
+  "query": "According to these pages, how do the MIT licence and the Apache License 2.0 differ on patents and on what must be passed on with copies?",
+  "points": [
+   "patent grant in Apache 2.0",
+   "MIT says nothing about patents",
+   "what must be passed on"
+  ],
+  "options": {
+   "urls": [
+    "https://opensource.org/license/mit",
+    "https://www.apache.org/licenses/LICENSE-2.0"
+   ],
+   "only_urls": true
+  }
+ },
+ {
+  "id": "e19",
+  "language": "en",
+  "kind": "howto",
+  "query": "Who can renew a US passport online, what does it cost, and how long does it take?",
+  "points": [
+   "eligibility",
+   "cost",
+   "processing time"
+  ],
+  "options": {}
+ },
+ {
+  "id": "e20",
+  "language": "en",
+  "kind": "schema",
+  "query": "List the current Raspberry Pi 5 variants by memory size with their official prices in US dollars.",
+  "points": [
+   "memory sizes",
+   "price of each"
+  ],
+  "options": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "variants": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "memory_gb": {
+         "type": "integer"
+        },
+        "price_usd": {
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "memory_gb",
+        "price_usd"
+       ]
+      }
+     }
+    },
+    "required": [
+     "variants"
+    ]
+   }
+  }
+ }
+]

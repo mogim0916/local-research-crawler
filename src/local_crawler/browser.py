@@ -9,6 +9,7 @@ Safety model (the same principles as the static fetcher, adapted to a real brows
 
 * robots.txt is checked for the page URL, again for every main-frame navigation (redirects,
   meta refresh, script navigations, history changes), and for every captured http/https iframe.
+  With `CRAWLER_BROWSER_ROBOTS=all` it is checked for everything else that the page loads as well.
 * Every request the page makes is intercepted. Only http/https is allowed, the host must resolve
   to public addresses only (the fetcher's resolver and `_is_public` rule), images/media/fonts are
   not fetched unless a screenshot is requested for that render, popups are refused, WebSockets are
@@ -26,9 +27,9 @@ Safety model (the same principles as the static fetcher, adapted to a real brows
 
 KNOWN LIMITATION (when no `Egress` proxy is configured): Chromium resolves DNS itself, so the
 connection is not pinned to the address validated in the request handler (DNS rebinding risk).
-Playwright's `context.route` only intercepts the initial hop, so document redirects are paused and
-checked through CDP before they are followed. Redirects of subresources are not: without an `Egress`
-proxy they could reach a private address. `CrawlerService` always supplies one.
+Playwright's `context.route` only intercepts the initial hop, so redirects are paused and checked
+through CDP before they are followed: those of documents always, those of subresources only during
+actions or with the stricter robots rule. `CrawlerService` always supplies the proxy.
 """
 
 from __future__ import annotations
@@ -353,11 +354,12 @@ class RenderGate:
         self, start_url: str, limits: RenderLimits, *,
         check_public: Callable[[str], Awaitable[None]],
         check_robots: Callable[[str], Awaitable[None]],
-        include_frames: bool = False,
+        include_frames: bool = False, robots_for_all: bool = False,
     ):
         self.start_url = start_url
         self.limits = limits
         self.include_frames = include_frames
+        self.robots_for_all = robots_for_all
         self._check_public = check_public
         self._check_robots = check_robots
         self._hosts: dict[tuple[str, str, int | None], asyncio.Future[bool]] = {}
@@ -481,15 +483,17 @@ class RenderGate:
                         str(exc) if isinstance(exc, ValueError) else "Navigation was refused.", _refusal_code(exc))
                     return "navigation_refused"
             self.approved_urls.add(clean)
-        elif info.resource_type == "document" and info.is_subframe:
+        elif (frame := info.resource_type == "document" and info.is_subframe) or self.robots_for_all:
             if clean is None:
                 return "invalid_url"
             try:
                 await self._check_robots(info.url)
             except Exception:
-                return "frame_robots"  # subframe refusal never blocks the main page
-            self.frames_allowed += 1
-            self.approved_urls.add(clean)
+                # Refuse only this request. A subresource never grants navigation approval.
+                return "frame_robots" if frame else "resource_robots"
+            if frame:
+                self.frames_allowed += 1
+                self.approved_urls.add(clean)
         return None
 
     async def check_navigation_target(
@@ -2715,8 +2719,8 @@ class _GuardedPage:
             sizes = await request.sizes()
             gate.add_response_bytes(int(sizes.get("responseBodySize", 0) or 0))
 
-        # `on_response` sees a redirect only while the browser already follows it. Pausing the
-        # document at its response stage means a refused target is never requested at all.
+        # Playwright's response notification is too late to prevent the next hop. Pausing a response means
+        # that a refused target is never requested at all.
         cdp = self.cdp = await asyncio.wait_for(context.new_cdp_session(page), timeout=setup_timeout)
         tree = await asyncio.wait_for(cdp.send("Page.getFrameTree"), timeout=setup_timeout)
         main_frame_id = tree["frameTree"]["frame"]["id"]
@@ -2786,7 +2790,7 @@ class _GuardedPage:
         cdp.on("Fetch.requestPaused", lambda event: track_task(guard_redirect(event)))
         await asyncio.wait_for(cdp.send("Fetch.enable", {"patterns": [
             {"urlPattern": "*", "requestStage": "Response",
-             **({} if self.interactive else {"resourceType": "Document"})}]}),
+             **({} if self.interactive or gate.robots_for_all else {"resourceType": "Document"})}]}),
             timeout=setup_timeout)
 
         context.on("request", on_request)
@@ -3293,6 +3297,7 @@ class BrowserRenderer:
                 check_public=self.fetcher.assert_public_host,
                 check_robots=check_robots,
                 include_frames=opts.include_frames,
+                robots_for_all=self.settings.browser_robots == "all",
             )
             yield self._get_driver(), gate, proxy, session
         except BrowserRenderError as exc:

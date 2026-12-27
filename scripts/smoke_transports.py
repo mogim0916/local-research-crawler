@@ -260,6 +260,7 @@ def check_pdf(response, args):
 
 
 OFFLINE_CHECKS = {
+    "deep_research": ("/api/deep-research", {"query": "가상 연구소 연구원 수", "max_searches": 0}),
     "search_web": ("/api/web/search", {"query": "가상 연구소 XR-2", "language": "ko-KR"}),
     "batch_scrape": ("/api/batch-scrape", {"urls": ["file:///unread.pdf"], "save_to_archive": False}),
     "crawl_docs": ("/api/crawl", {"start_url": FIXTURE_URL, "max_depth": 0,
@@ -269,7 +270,13 @@ OFFLINE_CHECKS = {
 
 
 def check_reading(name, data):
-    if name == "search_web":
+    if name == "deep_research":
+        usage = data["usage"]
+        require(data["status"] == "evidence" and data["stop_reason"] == "search_limit"
+                and not (data["answer"] or data["claims"] or data["sources"] or data["passages"] or data["gaps"])
+                and all(usage[key] == 0 for key in ("pages", "searches", "model_requests", "usd")),
+                "Deep research exceeded a zero search budget or reported unsupported evidence")
+    elif name == "search_web":
         require(data["metadata_only"] and not data["attempts"] and not data["results"]
                 and data["status"] == "error" and data["effective_query"] == "가상 연구소 XR-2",
                 "Search hint did not respect the disabled providers")
@@ -308,8 +315,8 @@ async def stdio_check(command, outside, env, image_args, limited_args, pdf_args)
         listed = await rpc.request("tools/list", {})
         names = sorted(tool["name"] for tool in listed["tools"])
         require(names == sorted(TOOL_NAMES), "STDIO tool catalogue mismatch")
-        require(len(names) == 34 and {"extract_data", "interact_page", "manage_monitors"} <= set(names),
-                "Expected thirty-four MCP tools")
+        require(len(names) == 35 and {"extract_data", "interact_page", "manage_monitors", "deep_research"} <= set(names),
+                "Expected thirty-five MCP tools")
         await check_page_tools(rpc.tool)
         for tool in listed["tools"]:
             if tool["name"] == "scrape_url":

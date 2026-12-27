@@ -23,9 +23,9 @@ FORM = _document(f'<main><form name="searchForm">{CONTROLS}{BULLETIN}</form></ma
     b"<title>", OG_TITLE + b"<title>")
 
 
-def seed(service, raw, old, *, original="saved", final=START):
+def seed(service, raw, old, *, original="saved", final=START, revision="static-html-v6"):
     stamp = datetime.now(UTC)
-    old["quality"]["html_visibility_revision"] = "static-html-v6"
+    old["quality"]["html_visibility_revision"] = revision
     old.update(url=START, final_url=final, fetched_at=stamp.isoformat())
     if original != "absent":
         old["original"] = service.originals.save(
@@ -39,6 +39,25 @@ def seed(service, raw, old, *, original="saved", final=START):
     }
     service.archive.save_capture(old, fetched_at=stamp.timestamp())
     return service.archive.get_stored(START, 3600)
+
+
+async def test_old_free_notice_is_rechecked_before_reusing_a_protected_section(make):
+    service = make([])
+    key = "Locked archive passage"
+    raw = ('<html><head><title>Public introduction</title>'
+           '<script type="application/ld+json">{"isAccessibleForFree":true}</script></head>'
+           '<body><article><h1>Introduction</h1><p>Visitors can see the schedule at the entrance. '
+           'The museum posts the dates in advance for school groups and other visitors.</p>'
+           f'<p data-paywall="true">{key}.</p></article></body></html>').encode()
+    old = extract_html_page(raw.replace(b' data-paywall="true"', b""), START, content_type=MIME)
+    saved = seed(service, raw, old, revision="static-html-v9")
+    assert key in saved["markdown"]
+    fresh = await service.scrape_url(START)
+    assert "Visitors" in fresh["markdown"] and key not in fresh["markdown"]
+    assert not service.read_archive(START)["quote_eligible"]
+    hit, = service.search_archive(key)
+    assert hit["excerpt"] is None and not hit["quote_eligible"]
+    assert service.archive.get_stored(START, 3600) == saved and not service.fetcher.calls
 
 
 @pytest.mark.parametrize("raw,previous,query,answer", [

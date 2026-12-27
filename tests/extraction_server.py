@@ -48,7 +48,21 @@ class Replies:
                 return 403, {}
             match = re.search(r"^\[(\d+)\] .*?도시 ([^\s.]+)", data.replace("도시 안내", "안내"), re.M)
             at, name = match.groups() if match else (None, None)
-            if kind == "schema":
+            if kind.startswith("research_"):
+                payload = json.loads(data)
+                result = {
+                    "research_plan": {"questions": ["도시 이름은?"], "queries": ["도시 안내"]},
+                    "research_choose": {"rows": [1]},
+                    "research_note": {"statements": [
+                        {"question": 1, "text": line, "at": [mark]}
+                        for mark, line in re.findall(r"^\[(\d+)\] (도시 \S+)$", payload.get("page", ""), re.M)
+                    ], "follow": []},
+                    "research_judge": {"checks": [dict(id=i, lacks="", ok=True) for i in payload.get("statements", {})]},
+                    "research_review": {"answered": [1], "queries": [], "conflicts": []},
+                    "research_write": {"sentences": [{"text": c["text"], "at": [c["id"]]}
+                                                      for c in payload.get("claims", [])]},
+                }[kind]
+            elif kind == "schema":
                 result = {"fields": [{"name": "name", "type": "string", "description": "도시", "columns": []}]}
             elif kind == "extract":
                 result = {key: {"v": name if key == "name" else "근거없는말", "at": at}
@@ -122,6 +136,15 @@ def synthetic_service(folder, model, *, enabled=True):
     return CrawlerService(settings, fetcher=fetcher)
 
 
+def agent_fixture(service, model):
+    async def search(*args, **kwargs):
+        return {"status": "ok", "results": [{"url": URL, "title": "도시 안내"}]}
+
+    service.discovery.search = search
+    model.hold = "/slow"
+    model.pages["/start"] = "<html><main><h1>도시 안내</h1><p>도시 서울</p></main></html>"
+
+
 if __name__ == "__main__":
     import os
     from pathlib import Path
@@ -143,5 +166,7 @@ if __name__ == "__main__":
             for path, place in (("/east", "동쪽"), ("/west", "서쪽")):
                 model.pages[path] = f"<html><main><h1>{place} 도서관</h1><p>" + "이번 주에는 매일 문을 엽니다. " * 30 + "</p></main></html>"
         manager = create_manager(service.settings, service)
+        if "--agent" in sys.argv[2:]:
+            agent_fixture(service, model)
         app = server.create_http_app(service.settings, service, manager=manager)
         uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

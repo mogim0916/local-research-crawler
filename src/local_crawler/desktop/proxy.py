@@ -31,6 +31,19 @@ def _contains_secret_in_value(value: object, redactor: Redactor) -> bool:
     return False
 
 
+def _deep_args(params):
+    from ..agent_runs import EFFORTS
+
+    if "run_id" in params:
+        if not params.keys() - {"run_id", "cancel"} and params["run_id"]:
+            return dict(params, wait_seconds=0)
+    elif not params.keys() - {"query", "urls", "only_urls", "domains", "language", "effort", "use_model"}:
+        effort = params.get("effort", "medium")
+        if isinstance(effort, str) and effort in EFFORTS:
+            return {**{k: v for k, v in params.items() if k != "effort"}, **EFFORTS[effort], "wait_seconds": 0}
+    raise ProxyError("심층 조사 입력 항목을 확인하세요.", 422)
+
+
 _OPERATIONS = {
     "scrape_url": ("/api/scrape", "ScrapeInput", 180),
     "batch_scrape": ("/api/batch-scrape", "BatchScrapeInput", 90),
@@ -45,6 +58,7 @@ _OPERATIONS = {
     "read_paper": ("/api/literature/read", "ReadPaperInput", 180),
     "search_web": ("/api/web/search", "WebInput", 90),
     "research_web": ("/api/web/research", "ResearchWebInput", 180),
+    "deep_research": ("/api/deep-research", "DeepResearchInput", 15),
     "search_filings": ("/api/filings/search", "FilingsInput", 90),
     "search_public_documents": ("/api/public-documents/search", "PublicDocumentsInput", 90),
     "search_primary_sources": ("/api/primary-sources/search", "PrimarySourcesInput", 90),
@@ -94,8 +108,9 @@ class OperationProxy:
             raise ProxyError("지원하지 않는 작업입니다.", 404)
         path, model_name, seconds = spec
         model = getattr(server, model_name)
+        deep = operation == "deep_research"
         try:
-            arguments = model.model_validate(params).model_dump()
+            arguments = model.model_validate(_deep_args(params) if deep else params).model_dump(exclude_unset=deep)
         except ValidationError as exc:
             # Pydantic's error dictionaries can echo sensitive user input.
             fields = sorted({str(e["loc"][0]) if str(e["loc"][0]) in model.model_fields

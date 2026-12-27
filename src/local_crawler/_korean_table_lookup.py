@@ -15,12 +15,14 @@ from ._korean_table_grounding import (
     _ONLY_SUPPORT, _UNAVAILABLE, _UNIT_LABEL, _Reading, _ambiguous_label, _basis_note, _compatible_subject,
     _consume_label, _note_allows, _record_key, _record_note, _source_location, _unit,
 )
-from ._korean_table_layout import Measurement
-from ._korean_year_table import _NUMBER, _TABLE, TableEvidence, _decimal
+from ._korean_table_layout import (
+    Measurement, TableEvidence, _NUMBER, _TABLE, _UNIT_NAMES, _axis_label, _decimal, _measurement_pipes,
+)
 from ._section_notes import (
     _DIVIDER, _pipe_source, adjacent_measurement_text, adjacent_note, ambiguous_table_context, pipe_caption,
     table_unit_span,
 )
+from .scrape_fields import _mask_ranges, _parsed_tables
 
 
 _SESSION = re.compile(r"(?<!\d)(?:제 *)?([1-9]\d{0,2}) *(기|회(?:차)?|차)(?![가-힣]{3})")
@@ -154,18 +156,13 @@ def _shape(table):
 
 
 def _sources(body, tables):
-    from .query_intent import _parsed_tables
-    from .scrape_fields import _pipe_tables
-
     sources = list((_parsed_tables(body) if tables is None else tables) or ())
-    if "|" in body and body.count("|") <= 8192 and not re.search(r"\r(?!\n)", body):
-        omitted = []
-        for item in _pipe_tables(body.replace(r"\~", " ~"), omitted):
-            span = item["start"], item["end"]
-            if any(t.span[0] < span[1] and span[0] < t.span[1] for t in sources):
-                continue
-            lines = body[slice(*span)].splitlines(keepends=True)
-            sources.append(_pipe_source(body, span, lines, pipe_caption(lines), lookup=True))
+    for item in _measurement_pipes(body, [], limit=8192):
+        span = item["start"], item["end"]
+        if any(t.span[0] < span[1] and span[0] < t.span[1] for t in sources):
+            continue
+        lines = body[slice(*span)].splitlines(keepends=True)
+        sources.append(_pipe_source(body, span, lines, pipe_caption(lines), lookup=True))
     return sorted(sources, key=lambda t: t.span)
 
 
@@ -231,8 +228,6 @@ def _written_year(match):
 @lru_cache(maxsize=64)
 def _matrix_amount(unit):
     """Offsets apply only to exact numeric assertions. Never rescale an open request."""
-    from ._table_focus import _UNIT_NAMES
-
     symbol = _UNIT_NAMES.get(unit, unit).replace(" ", "")
     scales = next((group for group in _DECIMAL_UNITS if symbol in group), {symbol: 0})
     offsets = {u: n - scales[symbol] for u, n in scales.items()}
@@ -675,8 +670,6 @@ def _compatible_units(text, expected):
 
 def _qualified_field(text, table, choice):
     """Preserve a modifier between the last axis and the metric in a local annotation."""
-    from ._preserved_table import _axis_label
-
     if not choice.axes or not table.caption:
         return choice.field
     label = _axis_label(choice.axes[0]).search(text)
@@ -912,8 +905,6 @@ def table_lookup(query, body, tables, prior):
             found.append((table, row, choice))
     if not found:
         if matrix:
-            from .query_intent import _mask_ranges
-
             # Independent prose may state another subject's measurement.
             # It must survive as a lead without borrowing a table value.
             outside = _mask_ranges(body, [t.span for t in sources])

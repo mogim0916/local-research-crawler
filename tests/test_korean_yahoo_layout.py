@@ -114,6 +114,24 @@ def test_thumbnail_group_may_contain_next_card_but_does_not_supply_a_result(cont
     assert [r.title for r in rows] == ["입학 전형 안내", "둘째"][:count]
 
 
+@pytest.mark.parametrize(("block", "count"), [
+    ('<section class="dd mi6 s-dd AlsoTry_M"><div class="grp grp-alsoTry">{}</div></section>', 3),
+    ('<section class="dd mi6 s-dd AlsoTry_M" hidden><div class="grp grp-alsoTry">{}</div></section>', 1),
+    ('<section class="dd mi6 s-dd"><div class="grp"><div class="itm">{}</div></div></section>', 1),
+    ('<div class="grp grp-alsoTry">{}</div>', 1),
+])
+def test_results_after_the_block_of_related_searches(block, count):
+    from ddgs.engines.yahoo import Yahoo
+
+    from local_crawler._ddgs_yahoo import _mobile
+
+    third = card(LINK.replace("guide", "events"), "셋째").replace("dd fst", "dd lst")
+    second = card(LINK.replace("guide", "news"), "둘째", after_description=third)
+    related = f'<h3 class="title">관련 검색어</h3><a class="s-title" href="{LINK}">입학 일정</a>'
+    rows = _mobile(Yahoo().extract_tree(page(card(after_description=block.format(related + second)))))
+    assert [r.title for r in rows] == ["입학 전형 안내", "둘째", "셋째"][:count]
+
+
 @pytest.mark.parametrize("cause", ["temporary", "plain", "hidden", "echo", "unrelated"])
 async def test_only_an_explicit_temporary_error_heading_is_reported(offline, cause):
     message = "We had temporary problems searching for web pages. Search again"
@@ -189,8 +207,7 @@ async def test_concurrent_english_and_korean_workers_do_not_share_the_parser(off
     korean, english = await asyncio.gather(
         service.search("입학", language="ko"), service.search("입학", language="en")
     )
-    assert [row["url"] for row in korean["results"]] == [TARGET]
-    assert english["results"] == []
+    assert [row["url"] for row in korean["results"]] == [row["url"] for row in english["results"]] == [TARGET]
     assert sum(host == "search.yahoo.com" for _, host, _ in offline.calls) == 2
     assert Yahoo.extract_results is original
 

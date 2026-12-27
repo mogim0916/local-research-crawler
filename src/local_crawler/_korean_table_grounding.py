@@ -7,13 +7,18 @@ from unicodedata import normalize
 
 from ._korean_claim import EVENT_CHECK, QUOTE, _OPEN
 from ._korean_institution import _CAUTION, conflicting_publisher
-from ._korean_table_layout import INDEX_LABEL, compact_measurement, long_reference, physical_record, record_grid
-from ._korean_year_table import (
-    _CONDITIONAL, _DECLARED_STATUS, _DISPUTE, _FIELD, _ITEM, _MEASURE, _NUMBER, _ROW, _STATUS, _TABLE, _VALUE,
-    _WIDE_ALT_DEC_RE, _WIDE_ALT_VAL_RE, _WIDE_SUMMARY_HEAD_RE, _YEAR_CELL, _YEAR_HEADER, _decimal,
-    _iter_plain_tables, _measure,
-    _norm_ws, _unit_key, TableEvidence,
+from ._korean_table_layout import (
+    INDEX_LABEL, TableEvidence, _CONDITIONAL, _DECLARED_STATUS, _DISPUTE, _FIELD, _ITEM, _MEASURE, _NUMBER,
+    _ROW, _STATUS, _TABLE, _VALUE, _WIDE_ALT_DEC_RE, _WIDE_ALT_VAL_RE, _WIDE_SUMMARY_HEAD_RE, _YEAR_CELL,
+    _YEAR_HEADER, _axis_label, _decimal, _iter_plain_tables, _measure, _norm_ws, _num_token_regex, _unit_key,
+    compact_measurement, long_reference, physical_record, record_grid,
 )
+from ._section_notes import (
+    _BASIS, _CONDITION, _GENERAL_MEASURE, _MEASUREMENT_NOTE, _NOTE, _PUBLICATION_DATE, _pipe_source,
+    adjacent_measurement_text, adjacent_note, ambiguous_table_context, mentions_label, pipe_caption, table_unit_span,
+)
+from .query_language import _YEAR_LABEL
+from .scrape_fields import _mask_ranges, _parsed_tables
 
 
 # A package does not specify the number of individual objects in it.
@@ -136,8 +141,6 @@ def _claim(query, *, table=False):
     Prose decision checks consume support claims only. The table reader also
     uses the same subject to look up an open question or a contrary figure.
     """
-    from .query_intent import _YEAR_LABEL
-
     if len(query) > 500 or not re.search(r"\d", query) or re.search(r"환산|계산|변환|달라도|상관없이", query):
         return None
     query = _norm_ws(normalize("NFC", query))
@@ -216,8 +219,6 @@ def _claim(query, *, table=False):
 
 
 def _consume_label(text, name):
-    from ._preserved_table import _axis_label
-
     if (not name or len(name) > 80 or not re.fullmatch(r"[\w ]+", name)
             or name.replace(" ", "") not in text.replace(" ", "")):
         return None
@@ -466,8 +467,6 @@ def _record_scope(claim, caption, heading):
 
 
 def _readings(claim, text, tables, *, prose=False, periods=frozenset(), title=""):
-    from ._section_notes import adjacent_note, ambiguous_table_context, table_unit_span
-
     labels = list(re.finditer(r"(?m)^ {0,3}(#{1,6}) +(.+)$", text))
     idx = 0
     path = {}
@@ -504,8 +503,6 @@ def _readings(claim, text, tables, *, prose=False, periods=frozenset(), title=""
 
 
 def _record_tables(text, tables=None):
-    from .query_intent import _parsed_tables
-
     if tables is None:
         tables = _parsed_tables(text)
     plain, omitted = _iter_plain_tables(text, tables)
@@ -619,8 +616,6 @@ def may_select_record(plan):
 
 
 def _reported_units(text):
-    from ._section_notes import _PUBLICATION_DATE
-
     text = _PUBLICATION_DATE.sub("", text)
     return {unit for pattern in (_FIGURE, _WIDE_ALT_VAL_RE, _NOTE_VALUE) for m in pattern.finditer(text)
             if text[m.end():m.end() + 1] not in ("²", "³", "^", "/")
@@ -634,9 +629,6 @@ def _note_subject(text):
 
 def _basis_note(text, reading):
     """A scale or partial reporting window may apply to the entire series."""
-    from ._section_notes import _BASIS, _GENERAL_MEASURE, _NOTE
-    from ._table_focus import mentions_label
-
     if not _BASIS.search(text):
         return False
     words = _NOTE.sub("", _note_subject(text), count=1).strip()
@@ -660,9 +652,6 @@ def _compatible_subject(claim, grid, record, note):
 
 def _clause_subject(claim, grid, record, note):
     """Check explicit field names even if the competing field is absent from this grid."""
-    from ._section_notes import _PUBLICATION_DATE
-    from ._table_focus import mentions_label
-
     note = _PUBLICATION_DATE.sub("", note)
     if any(year != claim.year for year in _CAPTION_YEAR.findall(note)):
         return False
@@ -727,9 +716,6 @@ def _record_note(claim, grid, record, note):
 
 def _outside_context(body, start, end, claim, grid, reading):
     """A nearby condition or countervalue is context, not an inferred footnote."""
-    from ._section_notes import _CONDITION, _MEASUREMENT_NOTE, _NOTE, adjacent_measurement_text
-    from ._table_focus import mentions_label
-
     selected = None
     edge = reading.unit_line[0] if reading.unit_line else start
     for prior, position in ((False, end), (True, edge)):
@@ -779,8 +765,6 @@ _CORRECTION_LABEL = re.compile(r"^[※†‡ ]*(?:정정문?|수정|정오표) *
 
 def _note_allows(text, unit, original, assertion, refute):
     """Citing a withdrawn figure is relevant to a challenge, not a replacement."""
-    from ._section_notes import _PUBLICATION_DATE
-
     # Compare the written unit by the same key as the cell. Searching for
     # the normalized spelling alone would miss a different count in 매 or ㎡.
     expected = (_unit(unit) or unit) if isinstance(unit, str) else unit
@@ -893,7 +877,6 @@ def _possibly_table_only(claim, outside, plain):
     # unrelated table on the same page as a condition on that paragraph.
     keys = {word[:2] for word in claim.subject.split() if len(word) >= 2}
     if claim.number:
-        from ._korean_year_table import _num_token_regex
         value = re.compile(_num_token_regex(_decimal(claim.number)))
         for line in outside.splitlines():
             if (not line.lstrip().startswith(("#", "※", "†", "‡")) and not _CONTEXT_CHANGE.search(line)
@@ -926,8 +909,6 @@ def _single_package_measure(grid, target):
 
 def _unreadable_lookup(claim, body, tables):
     """An open annual question still needs an interpretable field and date."""
-    from .query_intent import _mask_ranges
-
     if not tables or not claim.year or claim.direction != "open":
         return False
     if claim.year in _mask_ranges(body, sorted(t.span for t in tables)):
@@ -944,9 +925,6 @@ def _unreadable_lookup(claim, body, tables):
 
 def quantity_evidence(query, body, tables, title):
     """Do not turn an incomplete table match into a contradiction or a positive."""
-    from ._section_notes import _pipe_source, adjacent_note, pipe_caption
-    from .query_intent import _mask_ranges, _parsed_tables
-
     if not (claim := _claim(query, table=True)):
         return TableEvidence()
     if tables is None:

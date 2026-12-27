@@ -15,6 +15,10 @@ _EOL = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _BREAKS = str.maketrans({c: " " for c in _EOL})
 _MARK = re.compile(r"\[\s*[sS]?\d+\s*\]")
 _SEPARATOR = re.compile(r" *+\|?+ *+:?-++:? *+(?:\| *+:?-++:? *+)*+\|? *+")
+_TABLE_EDGE = re.compile(r"\s*</?table\b")
+_ROWSPAN = re.compile(r'rowspan="?(\d{1,4})')
+_FIRST_CELL = re.compile(r"[^<]*(?:<(?!t[dh]\b)[^<]*)*<t[dh]\b[^>]*>(.*?)(?:</t[dh]>|<t[dh]\b|$)", re.S)
+_CELL = re.compile(r"\s*(?:<tr[^>]*>\s*)?<t[dh]\b")
 
 
 def _escape(text: str) -> str:
@@ -72,6 +76,65 @@ def halves(lines: list[Line]) -> list[list[Line]]:
             break
     head = _table_head(lines, mid)
     return [lines[:mid], (head if len(head) < mid else []) + lines[mid:]]
+
+
+def _table_rows(lines: list[Line], at: int) -> list[list[Line]]:
+    """The rows of a table down to the one that holds a line. In HTML, a cell often has a line of its own."""
+    top = next((i for i in range(at, max(-1, at - 3000), -1) if _TABLE_EDGE.match(lines[i].text)), None)
+    if top is None or top < at and "</" in lines[top].text.lstrip()[:2]:
+        top = at
+        while "|" in lines[top].text and top and "|" in lines[top - 1].text and lines[top].number - lines[top - 1].number == 1:
+            top -= 1
+        return [[line] for line in lines[top:at + 1]] if top < at else []
+    rows = [[]]
+    for i in range(top, len(lines)):
+        if "<tr" in lines[i].text:
+            if i > at:
+                break
+            rows.append([])
+        rows[-1].append(lines[i])
+        if i >= at and ("</tr" in lines[i].text or i - at > 200):
+            break
+    return rows
+
+
+def _without_tags(text: str) -> str:
+    return re.sub(r"<[^>]*>", "", text).strip()
+
+
+def _unnamed(row: list[Line]) -> bool:
+    text = "\n".join(line.text for line in row)
+    if match := _FIRST_CELL.match(text):
+        return not _without_tags(match[1])
+    return text.strip().startswith("|") and not text.strip()[1:].split("|")[0].strip()
+
+
+def _cell(row: list[Line], at: int) -> list[Line]:
+    """The line where a cell begins, and the next one if the text of the cell only starts there."""
+    return row[at:at + (1 if _without_tags(row[at].text) else 2)]
+
+
+def table_context(lines: list[Line], at: int) -> tuple[list[Line], list[Line]]:
+    """The table row that a line belongs to, and what the row takes for granted: the head of the table and the cells
+    above that name a group of rows. Outside of a table, the line alone."""
+    rows = _table_rows(lines, at)
+    if not rows:
+        return [lines[at]], []
+    row = rows.pop()
+    head = 2 if "<" not in row[0].text else next(
+        (i for i, r in enumerate(rows) if i > 1 and not any("<th" in line.text for line in r)), len(rows))
+    frame = [line for r in rows[:head] for line in r][:60]
+    unnamed = _unnamed(row)
+    for distance, above in enumerate(reversed(rows[head:]), 1):
+        for i, line in enumerate(above):
+            if (span := _ROWSPAN.search(line.text)) and int(span[1]) > distance:
+                frame += _cell(above, i)
+        if unnamed and not _unnamed(above):
+            frame += _cell(above, next((i for i, line in enumerate(above) if _CELL.match(line.text)), 0))
+            unnamed = False
+        if distance > 60:
+            break
+    return row, frame
 
 
 def prepare(source: Source, warnings: list[str]) -> list[list[Line]]:

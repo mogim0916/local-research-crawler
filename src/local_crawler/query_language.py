@@ -9,6 +9,8 @@ import re
 import unicodedata
 from itertools import islice
 
+from .korean_match import auxiliary_terms, compiled_aux_pattern
+
 _LEX = re.compile(r"(?<![\w-])(?i:1[ \t]*million|1m|1000000|1,000,000)(?!\w)|"
                   r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*(?:['’][A-Za-z]+)*|"
                   r"-?\d[\d,]*(?:\.\d+)?(?:[A-Za-z가-힣]+)?(?:['’]s)?|[^\W_]+")
@@ -143,3 +145,142 @@ def literal_variants(raw, *, protected=False) -> tuple[str, ...]:
             forms.append(term[:-1] + "ies" if term.endswith("y") and term[-2] not in "aeiou" else (
                 term + "es" if term.endswith(("ch", "sh", "x", "z")) else term + "s"))
     return tuple(dict.fromkeys(forms))[:4]
+
+
+_YEAR_NUMBER = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_YEAR_LABEL = re.compile(
+    r"(?<!\S)(?P<year>(?:19|20)\d{2})(?:년도?(?:에는?|의|은)?)?(?=\s|$|[.,?？](?:\s|$))"
+)
+_YEAR_REFERENCE = re.compile(
+    r"\b(?:published|publication|posted|updated|issued|effective|released|copyright"
+    r"|academic|edition|model|code|id|named|titled)\b|게시|발행|발효|시행|적용|공고일|등록일"
+    r"|모델|코드|명칭|학년도|\d{1,2}월|[©“”‘’《》『』\x22\x60\[\]]|(?<!\w)'"
+)
+_YEAR_RANGE_OR_EXCLUSION = re.compile(
+    r"\b(?:since|before|after|until|through|onwards?|except|excluding)\b"
+    r"|\bnot(?: in)?\s+(?=(?:19|20)\d{2})"
+    r"|이전|이후|부터|까지|제외|말고|빼고"
+)
+
+
+def _single_year_label(text):
+    """Only a freestanding, unambiguous year can distinguish parallel headings."""
+    mark = _YEAR_LABEL.search(text)
+    if (mark and len(set(_YEAR_NUMBER.findall(text))) == 1
+            and not _YEAR_RANGE_OR_EXCLUSION.search(text) and not _YEAR_REFERENCE.search(text)):
+        return mark["year"]
+
+
+_HAS_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
+_HAS_HANGUL_RE = re.compile(r"[가-힣]")
+# Conservative evidence strength only, not morphological rewriting. In
+# particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
+# must remain discoverable without certifying 사회/운동 as whole concepts.
+_SOURCE_PARTICLES = (r"(?:들)?(?:으로부터|로부터|에게서|한테서|으로서|으로써|로서|로써|"
+    r"께서|께|에게|한테|에서|에선|까지|부터|보다|처럼|으로|로|에|을|를|이|가|와|과|랑|의)?"
+    r"(?:은|는|도|만|부터|까지|조차|마저|라도){0,2}(?:의)?")
+_SOURCE_PREDICATES = (r"이라는|이란|라는|란|이다|입니다|이었다|였다|이고|이며|이지만|이라고|이라면|"
+    r"이나|이든|인지|인가|하다|한다|하는|하며|하고|하지만|해서|했다|해요|하세요")
+_RIGHT_END = rf"(?=$|[^\w]|(?:{_SOURCE_PARTICLES}|{_SOURCE_PREDICATES})(?!\w))"
+
+
+def _normalized(value):
+    return unicodedata.normalize("NFC", value).casefold()
+
+
+@lru_cache(maxsize=1024)
+def _pattern(term):
+    term = _normalized(term)
+    if term in {"1m", "1000000", "1,000,000", "1 million"}:
+        return r"(?<!\w)(?:1m|1000000|1,000,000|1\s+million)(?!\w)"
+    pattern = r"[ \t]{0,4}".join(re.escape(part) for part in term.split())
+    if _HAS_ASCII_ALNUM_RE.search(term) and not _HAS_HANGUL_RE.search(term):
+        pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
+    if term.startswith("\\"):
+        pattern = r"(?<!\\)" + pattern
+    if term.endswith("\\"):
+        pattern += r"(?!\\)"
+    return pattern
+
+
+@lru_cache(maxsize=1024)
+def _compiled_pattern(term):
+    return re.compile(_pattern(term))
+
+
+@lru_cache(maxsize=1024)
+def _compiled_right_pattern(pattern):
+    return re.compile("(?:" + pattern + ")" + _RIGHT_END)
+
+
+def _forms(term, plan):
+    normalized = _normalized(term)
+    return plan._alias_lookup.get(normalized, (normalized,)) if plan else (normalized,)
+
+
+def _patterns(term, plan, *, right_bounded=False):
+    parts = term.split()
+    part_forms = tuple(_forms(part, plan) for part in parts) if len(parts) > 1 else ()
+    return _compiled_patterns(_forms(term, plan), part_forms, bool(_HAS_HANGUL_RE.search(term)), right_bounded)
+
+
+@lru_cache(maxsize=1024)
+def _compiled_patterns(forms, part_forms, hangul, right_bounded):
+    # Keys contain only the exact term and component forms, never input text.
+    patterns = []
+    if part_forms:
+        options = ["(?:" + "|".join(re.escape(form) for form in variants) + ")" for variants in part_forms]
+        pattern = r"[ \t]{0,4}".join(options)
+        if not hangul and not right_bounded:
+            pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
+        if forms[0].startswith("\\"):
+            pattern = r"(?<!\\)" + pattern
+        if forms[0].endswith("\\"):
+            pattern += r"(?!\\)"
+        patterns.append(_compiled_right_pattern(pattern) if right_bounded else re.compile(pattern))
+    compile_aux = _compiled_right_pattern if right_bounded else compiled_aux_pattern
+    for form in forms:
+        patterns.append(_compiled_right_pattern(_pattern(form)) if right_bounded else _compiled_pattern(form))
+        compact = "".join(form.split())
+        patterns.extend(compile_aux(aux.pattern) for aux in auxiliary_terms(form)
+                        if "".join(aux.literal.split()) == compact)
+    return tuple(dict.fromkeys(patterns))
+
+
+def _match_spans(text, term, plan=None, *, limit=32, normalized=False, right_bounded=False):
+    """Shared bounded positions in NFC/casefold text; never source offsets."""
+    normalized = text if normalized else _normalized(text)
+    patterns = _patterns(term, plan, right_bounded=right_bounded)
+    if limit == 1:
+        first = min((match.span() for pattern in patterns if (match := pattern.search(normalized))), default=None)
+        return [first] if first is not None else []
+    found = {match.span() for pattern in patterns for match in islice(pattern.finditer(normalized), limit)}
+    return sorted(found)[:limit]
+
+
+def _contains(text, term, plan=None, *, normalized=False):
+    text = text if normalized else _normalized(text)
+    return any(pattern.search(text) for pattern in _patterns(term, plan))
+
+
+def _must_match_term(term):
+    """Use outer quotes as delimiters while preserving the caller's term."""
+    closing_quote = {'"': '"', "'": "'", "“": "”", "‘": "’"}.get(term[0])
+    if closing_quote and term.endswith(closing_quote) and (inner := term[1:-1].strip()):
+        return inner
+    return term
+
+
+def _matched(text, terms, plan=None, *, normalized=False):
+    text = text if normalized else _normalized(text)
+    return [term for term in terms if _contains(text, term, plan, normalized=True)]
+
+
+def _quorum(size):
+    return min(2, size)
+
+
+def _enough(matched, plan):
+    # Minimum positive lexical evidence, never an arbitrary first-word gate.
+    return len(matched) >= _quorum(len(plan.core_terms)) and (
+        len(plan.core_terms) < 3 or any(char.isalpha() for term in matched for char in term))

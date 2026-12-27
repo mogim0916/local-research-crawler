@@ -22,9 +22,16 @@ _MAX_NESTING = 64
 
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
 _BRACE = re.compile(r"([{}])")
-_INTERESTING = re.compile(r"(?:display|visibility|opacity|filter)\s*:", re.I)
+_INTERESTING = re.compile(
+    r"(?:display|visibility|opacity|filter|height|width|overflow(?:-[xy])?|font-size|position|left|top)\s*:", re.I)
 _DECLARATION = re.compile(
-    r"(?:^|(?<=;))\s*(display|visibility|content-visibility|opacity|(?:-webkit-)?filter)\s*:\s*([^;]*)", re.I)
+    r"(?:^|(?<=;))\s*(display|visibility|content-visibility|opacity|(?:-webkit-)?filter"
+    r"|(?:(?:min|max)-)?(?:width|height)|overflow(?:-[xy])?|font-size|position|left|top)\s*:\s*([^;]*)", re.I)
+# A zero extent or a negative offset can hide an element only together with other properties.
+_BOX_HINT = re.compile(r"(?:height|width)\s*:\s*[-+]?[.0]|(?:left|top)\s*:\s*-|/\*", re.I)
+_ZERO = re.compile(r"[-+]?(?:0+(?:\.0+)?|\.0+)(?:%|px|r?em|v[hw]|ch|ex|pt|pc|in|mm|cm)?")
+_MODIFIERS = {"overflow-x", "overflow-y", "position", "min-height", "min-width", "font-size", "boxless", "inline"}
+_BOX = _MODIFIERS | {"width", "height", "max-width", "max-height", "left", "top"}
 _MOTION = re.compile(r"(?:^|(?<=;))\s*(?:-webkit-)?(?:transform|translate|scale|rotate|transition|will-change)"
                      r"[\w-]*\s*:", re.I)      # not animation: nobody saw its last frame
 _OVERLAY = re.compile(r"(?:^|(?<=;))\s*(?:position\s*:\s*(?:absolute|fixed)|pointer-events\s*:\s*none)", re.I)
@@ -100,7 +107,7 @@ class _Rule:
     steps: list             # [compound, sign, compound, …], the element itself last
     layer: float            # its place among the layers: rules outside every layer come last
     weight: tuple           # specificity and order
-    states: dict            # property -> (important, hides)
+    states: dict            # property -> (important, active)
     enters: bool            # it starts transparent and is set to move
 
 
@@ -274,31 +281,44 @@ class _Rules:
                 raise ValueError("The page holds too many CSS rules to read.")
 
     def hidden(self) -> set:
-        hiding = [rule for rule in self.rules if any(hides for _, hides in rule.states.values())]
-        if not hiding:
-            return set()
-        best = {}
-        index, budget = _Index.of(self.root.iter("*")), [_MAX_STEPS]
-        for rule in hiding:
-            matcher = _Matcher(rule.steps, budget)
-            for node in index.candidates(rule.steps[-1]):
-                if matcher.fits(node):
-                    _keep_stronger(best.setdefault(node, {}), rule)
-        if not best:
-            return set()
-        index = _Index.of(best)
+        hiding, other = [], []
         for rule in self.rules:
-            if any(not hides for _, hides in rule.states.values()):
+            if any(active and name not in _MODIFIERS for name, (_, active) in rule.states.items()):
+                hiding.append(rule)
+            else:
+                other.append(rule)
+        best = {node: {} for node in self.root.xpath("descendant-or-self::*[@style]")
+                if _BOX_HINT.search(node.get("style"))}
+        budget = [_MAX_STEPS]
+        if hiding:
+            index = _Index.of(self.root.iter("*"))
+            for rule in hiding:
                 matcher = _Matcher(rule.steps, budget)
                 for node in index.candidates(rule.steps[-1]):
                     if matcher.fits(node):
-                        _keep_stronger(best[node], rule)
+                        _keep_stronger(best.setdefault(node, {}), rule)
+        if not best:
+            return set()
+        index = _Index.of(best)
+        for rule in other:
+            matcher = _Matcher(rule.steps, budget)
+            for node in index.candidates(rule.steps[-1]):
+                if matcher.fits(node):
+                    _keep_stronger(best[node], rule)
         hidden = set()
         for node, found in best.items():
-            for name, (important, hides) in _states(node.get("style", "")).items():
-                if name in found and not hides and (important or not found[name][0][0]):
-                    del found[name]     # the element's own style shows it
-            causes = {name: enters for name, (_, hides, enters) in found.items() if hides}
+            for name, (important, hides) in _states(_COMMENT.sub("", node.get("style", ""))).items():
+                if name in found and found[name][0][0] and not important:
+                    continue
+                if name in _BOX:
+                    found[name] = ((important,), hides, False)
+                elif not hides:
+                    found.pop(name, None)  # the element's own style shows it
+            active = {name for name, (_, enabled, _) in found.items() if enabled}
+            if _concealed_box(active):
+                hidden.add(node)
+                continue
+            causes = {name: found[name][2] for name in active - _BOX}
             if "display" not in causes and "filter" not in causes:
                 if not causes or (causes.keys() <= {"opacity", "visibility"} and "opacity" in causes and all(causes.values())
                                   or any(name in node.attrib for name in MOTION_MARKS)
@@ -317,8 +337,24 @@ def _keep_stronger(found: dict, rule: _Rule) -> None:
             found[name] = (weight, hides, rule.enters)
 
 
+def _concealed_box(flags: set[str]) -> bool:
+    """Whether a box is off the screen or cut to nothing for good.
+
+    One closed side is not enough: that is an answer still folded up, or a picture whose padding gives its height.
+    """
+    if "boxless" in flags:
+        return False
+    if "position" in flags and ("top" in flags or "left" in flags):
+        return True
+    if "inline" in flags and "position" not in flags:
+        return False
+    closed = [f"overflow-{axis}" in flags and f"min-{size}" not in flags and (size in flags or f"max-{size}" in flags)
+              for axis, size in (("x", "width"), ("y", "height"))]
+    return all(closed) or (any(closed) and "font-size" in flags)
+
+
 def _states(declarations: str) -> dict:
-    """What a list of declarations says about visibility: property -> (important, hides)."""
+    """Each property activates or clears a visibility condition, in declaration order."""
     states = {}
     for name, value in _DECLARATION.findall(declarations):
         name, value = name.lower().removeprefix("-webkit-"), value.strip().lower()
@@ -326,7 +362,28 @@ def _states(declarations: str) -> dict:
         value = value.partition("!")[0].strip()
         if important < states.get(name, (False,))[0]:
             continue
-        if name == "display":
+        if name == "overflow":
+            parts = value.split(None, 2)
+            if len(parts) in {1, 2}:
+                for axis, mode in (("overflow-x", parts[0]), ("overflow-y", parts[-1])):
+                    if important or not states.get(axis, (False,))[0]:
+                        states[axis] = (important, mode in {"hidden", "clip"})
+            continue
+        if name.startswith("overflow-"):
+            hides = value in {"hidden", "clip"}
+        elif name == "position":
+            hides = value in {"absolute", "fixed"}
+        elif name in {"left", "top"}:
+            # Same cutoff as the browser's computed-style check.
+            offset = re.fullmatch(r"-([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(px|r?em)", value)
+            hides = bool(offset and (_pixels(offset[1], offset[2]) or 0) >= 1000)
+        elif name.startswith("min-"):
+            hides = value not in {"initial", "auto", "unset"} and not _ZERO.fullmatch(value)
+        elif name in _BOX:
+            hides = bool(_ZERO.fullmatch(value))
+        elif name == "display":
+            states["boxless"] = (important, value == "contents")
+            states["inline"] = (important, value == "inline")
             hides = value == "none"
         elif name == "visibility":
             hides = value in {"hidden", "collapse"}

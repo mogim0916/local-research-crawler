@@ -29,6 +29,7 @@ function desktop() {
   el("web-query").value = "museum history";
   el("reader-mode").value = "batch_scrape";
   const context = vm.createContext({
+    clearTimeout() {},
     document: {createElement: element, createTextNode: element, getElementById: el, querySelectorAll: () => []},
     sessionStorage: {getItem: () => null}, URL, location: {href: "http://localhost/"},
   });

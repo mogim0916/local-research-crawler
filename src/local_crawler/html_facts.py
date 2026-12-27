@@ -1,4 +1,4 @@
-"""Dates, authors and identifiers the page states about itself."""
+"""Page metadata, robots directives and link collection."""
 
 from __future__ import annotations
 
@@ -9,7 +9,43 @@ from datetime import date, datetime
 
 from .html_dom import _SPACE, _text
 from .html_visibility import _record_visible
+from .network import ROBOT_AGENT
 from .scholarly import canonical_doi
+
+MAX_VALUE_CHARS = 2000
+MAX_DIRECTIVES = 32
+_DIRECTIVE = re.compile(r"[a-z][a-z_-]{0,39}")
+_VALUED_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
+
+
+def robots_directives(values: list[str], *, header: bool = False, for_quote: bool = False) -> set[str]:
+    """Directives of meta robots contents, or of X-Robots-Tag where a name may limit them to one agent."""
+    found: set[str] = set()
+    for value in values:
+        if for_quote and len(value) >= MAX_VALUE_CHARS:
+            found.add("nosnippet")     # the reader or fetcher may have dropped a restriction
+        ours = True
+        for part in value[:MAX_VALUE_CHARS].lower().split(","):
+            name, colon, rest = part.strip().partition(":")
+            name = name.strip()
+            if colon and header and name not in _VALUED_DIRECTIVES:
+                # "otherbot: noindex, nofollow" addresses the rest of the list to that agent.
+                ours = name in {"robots", ROBOT_AGENT.lower()}
+                name = rest.strip()
+                colon = ""
+                if for_quote:
+                    name, colon, rest = name.partition(":")
+                    name = name.strip()
+            if colon and name in _VALUED_DIRECTIVES:
+                if for_quote and ours and name == "max-snippet" and rest.strip() != "-1":
+                    found.add("nosnippet")    # evidence must be an intact passage
+                continue
+            if for_quote and len(found) >= MAX_DIRECTIVES:
+                found.add("nosnippet")
+            if ours and _DIRECTIVE.fullmatch(name) and len(found) < MAX_DIRECTIVES:
+                found.update({"noindex", "nofollow"} if name == "none" else {name})
+    return found
+
 
 def meta_entries(nodes, attributes: tuple[str, ...]):
     """(lowercase key, raw content) of meta elements; the first non-empty attribute names the key."""

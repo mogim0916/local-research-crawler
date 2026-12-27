@@ -17,6 +17,8 @@ import json
 import re
 import threading
 import time
+from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -31,9 +33,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from ._korean_institution import named_source_index
+from .config import SEARCH_CREDENTIALS
 from .network import USER_AGENT
 from .provider_health import ProviderHealth, ProviderResult, SearchProvider, bounded_retry_after
 from .query_formulation import _QUOTES
+from .search_providers import SEARCH_NOTICE, contains_search_secret, search_warning
 from .urls import _is_public, host_matches, normalize_url, retry_after_seconds
 
 KNOWN_SOURCE_ACTION = (
@@ -47,12 +51,13 @@ _SEARCH_TIMEOUT = 12.0
 _DISCOVERY_TIMEOUT = 25.0
 _HEDGE_DELAY = 6.0
 _DISPATCHED = ContextVar("search_request_dispatched", default=False)
-_KOREAN_DDGS: ContextVar[dict | None] = ContextVar("korean_ddgs", default=None)
+_DDGS_NOTES: ContextVar[dict | None] = ContextVar("ddgs_notes", default=None)
 _SEARX_LANGUAGE: ContextVar[str | None] = ContextVar("searx_language", default=None)
 # DDGS 9.16 shuffles auto and groups Yahoo and DuckDuckGo together.
 # Select a single member of that group alongside independent sources.
-# DDGS still controls engine priorities and execution.
-_KOREAN_BACKEND = "yahoo,startpage,wikipedia"
+# DDGS still controls engine priorities and execution. Its other engines refuse requests from a program or leave them
+# unanswered until our own time limit: auto took 11 to 12 of the 12 seconds for what these three find in two.
+_DDGS_BACKEND = "yahoo,startpage,wikipedia"
 _KOREAN_REGION = "kr-ko"
 _HANGUL = re.compile(r"[\u1100-\u11ff\u3131-\u318e\ua960-\ua97c가-힣\ud7b0-\ud7fb]")
 _SITE_OPERATOR = re.compile(r"(?<!\w)site:[^\s()]+", re.IGNORECASE)
@@ -344,6 +349,7 @@ def _legacy_failure(exc: Exception) -> ProviderResult:
 
 _SUCCESS = frozenset({"ok", "empty"})
 _PROVIDER_OUTCOMES = _SUCCESS | {
+    "blocked",
     "ratelimited",
     "timeout",
     "busy_local",
@@ -552,6 +558,7 @@ class WebDiscovery:
         profile="lite",
         searxng_url="",
         openai_provider: SearchProvider | None = None,
+        keyed_providers: Mapping[str, SearchProvider] | None = None,
         ddgs_search="on",
         discovery_policy="fallback",
     ):
@@ -580,20 +587,33 @@ class WebDiscovery:
         self.searxng_url = searxng_url
         self._http_slots = asyncio.Semaphore(2)
         self._openai_provider = openai_provider
+        keyed = {} if keyed_providers is None else keyed_providers
+        if not isinstance(keyed, Mapping) or any(
+            name not in SEARCH_CREDENTIALS or getattr(engine, "name", None) != name
+            for name, engine in keyed.items()
+        ):
+            raise ValueError("인증 검색 공급자 이름과 설정을 확인하세요.")
+        self._keyed_providers = {name: keyed[name] for name in SEARCH_CREDENTIALS if name in keyed}
+        if contains_search_secret(self._keyed_providers.values(), self.searxng_url):
+            raise ValueError("SearXNG 주소에 인증값을 포함할 수 없습니다.")
         self._ddgs_search = ddgs_search
         self._policy = discovery_policy
 
     async def aclose(self) -> None:
-        if self._openai_provider is not None:
-            await self._openai_provider.aclose()
+        async with AsyncExitStack() as stack:
+            for engine in self._keyed_providers.values():
+                stack.push_async_callback(engine.aclose)
+            if self._openai_provider is not None:
+                stack.push_async_callback(self._openai_provider.aclose)
 
-    def _providers(self) -> list[str]:
+    def _providers(self, allow_model: bool = True) -> list[str]:
         providers = []
         if self.profile == "full" and self.searxng_url:
             providers.append("searxng")
         elif self.profile == "lite" and self._ddgs_search == "on":
             providers.append("ddgs")
-        if self._openai_provider is not None:
+        providers.extend(self._keyed_providers)
+        if allow_model and self._openai_provider is not None:
             providers.append("openai_web_search")
         if self.searxng_url and "searxng" not in providers:
             providers.append("searxng")
@@ -608,11 +628,11 @@ class WebDiscovery:
         from ddgs import DDGS
 
         # Capture the task-local choice before crossing the worker-thread boundary.
-        metadata = _KOREAN_DDGS.get()
+        metadata = _DDGS_NOTES.get()
         observed = {}
-        options = (
-            {"region": _KOREAN_REGION, "backend": _KOREAN_BACKEND} if metadata is not None else {}
-        )
+        options = {"backend": _DDGS_BACKEND}
+        if region := (metadata or {}).get("configured_region"):
+            options["region"] = region
 
         # Admission is process-wide and nonblocking. A timed-out/cancelled Python
         # thread cannot be killed safely, so its slot stays occupied until it exits.
@@ -623,7 +643,7 @@ class WebDiscovery:
             from ._ddgs_yahoo import yahoo_mobile_layout
 
             client = DDGS(timeout=10)
-            with yahoo_mobile_layout(client if options else None, _MAX_RESPONSE, observed=observed):
+            with yahoo_mobile_layout(client, _MAX_RESPONSE, observed=observed):
                 rows = client.text(query, max_results=min(limit * 3, 60), **options)
             # Do not turn an empty mapping or string into a successful empty search.
             if isinstance(rows, (dict, str, bytes)):
@@ -702,12 +722,16 @@ class WebDiscovery:
         return client.stream(*args, **kwargs)
 
     async def _dispatch(self, provider: str, query: str, run: _SearchRun) -> ProviderResult:
-        if provider == "openai_web_search":
-            return await self._openai_provider.search(
+        engine = self._openai_provider if provider == "openai_web_search" else self._keyed_providers.get(provider)
+        if engine is not None:
+            language = run.language
+            if language is None and provider in self._keyed_providers and _prefer_korean(None, run.raw_query, query):
+                language = "ko"
+            return await engine.search(
                 query,
                 min(run.limit * 3, 60),
                 deadline=run.deadline,
-                language=run.language,
+                language=language,
                 context=run.context,
             )
         engine = self._search_searxng if provider == "searxng" else self._search_ddgs
@@ -716,8 +740,7 @@ class WebDiscovery:
             raise ValueError("Search provider returned an invalid result list.")
         return ProviderResult(results=rows)
 
-    @staticmethod
-    def _candidates(provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], dict]:
+    def _candidates(self, provider: str, rows: list[dict], run: _SearchRun) -> tuple[list[dict], dict]:
         # Account for each examined row once, before merging providers or applying the output limit.
         candidates = {}
         rows = rows[:60]
@@ -726,7 +749,17 @@ class WebDiscovery:
             if not isinstance(item, dict):
                 counts["invalid"] += 1
                 continue
-            candidate = _candidate(item, provider, run.category)
+            try:
+                candidate = _candidate(item, provider, run.category)
+            except (AssertionError, ValueError, IndexError):
+                # Malformed markup or dates can also fail in the stdlib parsers.
+                if provider not in self._keyed_providers:
+                    raise
+                candidate = None
+            if candidate and self._keyed_providers and contains_search_secret(
+                self._keyed_providers.values(), *candidate.values()
+            ):
+                candidate = None
             if candidate is None:
                 relative = _relative_link(_result_url(item, provider))
                 counts["relative_url" if relative else "invalid"] += 1
@@ -749,7 +782,7 @@ class WebDiscovery:
         health = ProviderHealth(self._health_identity(provider))
         attempt = dict(
             provider=provider,
-            backend="auto" if provider == "ddgs" else None,
+            backend="ordered" if provider == "ddgs" else None,
             query_role=role,
             effective_query=query,
             t_offset_ms=round(1000 * (started - run.started), 3),
@@ -764,15 +797,14 @@ class WebDiscovery:
         )
         korean_ddgs = run.korean_ddgs(provider, query)
         searx_language = None
-        if korean_ddgs:
+        if provider in self._keyed_providers:
+            attempt["provider_metadata"] = {"notice": SEARCH_NOTICE}
+        elif provider == "ddgs":
             # These are configured arguments, not a trace of individual engine requests.
-            attempt.update(
-                backend="korean_ordered",
-                provider_metadata={
-                    "configured_backend": _KOREAN_BACKEND,
-                    "configured_region": _KOREAN_REGION,
-                },
-            )
+            attempt["provider_metadata"] = {"configured_backend": _DDGS_BACKEND}
+            if korean_ddgs:
+                attempt["backend"] = "korean_ordered"
+                attempt["provider_metadata"]["configured_region"] = _KOREAN_REGION
         elif provider == "searxng" and _prefer_korean(run.language, run.raw_query, query):
             searx_language = "ko"
             attempt["provider_metadata"] = {"configured_language": searx_language}
@@ -798,7 +830,7 @@ class WebDiscovery:
 
         dispatch_token = _DISPATCHED.set(False)
         searx_token = _SEARX_LANGUAGE.set(searx_language)
-        ddgs_token = _KOREAN_DDGS.set(attempt.get("provider_metadata") if korean_ddgs else None)
+        ddgs_token = _DDGS_NOTES.set(attempt.get("provider_metadata") if provider == "ddgs" else None)
         outcome = "cancelled"
         retry_after = None
         budget = asyncio.timeout(max(0.0, run.deadline - time.monotonic()))
@@ -864,7 +896,7 @@ class WebDiscovery:
                     attempt["provider_metadata"] = safe_metadata
         finally:
             attempt["request_dispatched"] |= _DISPATCHED.get()
-            _KOREAN_DDGS.reset(ddgs_token)
+            _DDGS_NOTES.reset(ddgs_token)
             _SEARX_LANGUAGE.reset(searx_token)
             _DISPATCHED.reset(dispatch_token)
             breaker, delay = health.finish(admission, outcome, retry_after)
@@ -946,8 +978,11 @@ class WebDiscovery:
         deadline: float | None = None,
         language: str | None = None,
         context: str | None = None,
+        allow_model: bool = True,
     ) -> dict:
         started = time.monotonic()
+        if type(allow_model) is not bool:
+            raise ValueError("allow_model에는 참 또는 거짓을 지정하세요.")
         raw = _query_text(query, 500 if queries is None else 2000)
         if queries is None:
             variants = [raw]
@@ -971,7 +1006,9 @@ class WebDiscovery:
         presets = [{"name": name, "domain": domain} for name, domain in sources]
         suffix = _site_suffix(requested or [entry["domain"] for entry in presets])
         effective_query = variants[0] + suffix
-        providers = self._providers()
+        if contains_search_secret(self._keyed_providers.values(), raw, *variants, suffix, context, language):
+            raise ValueError("검색어와 검색 조건에 인증값을 포함할 수 없습니다.")
+        providers = self._providers(allow_model)
         source = providers[0] if providers else "searxng" if self.profile == "full" else None
         scope_note = (
             "Explicit domains replace category site: operators and restrict returned URLs to those hosts "
@@ -1063,6 +1100,9 @@ class WebDiscovery:
         if not results:
             output["recovery"] = {"suggested_actions": [KNOWN_SOURCE_ACTION]}
         for row in failed:
+            if row["provider"] in self._keyed_providers:
+                output["warnings"].append(search_warning(row))
+                continue
             reason = row["error_type"]
             reason = f" ({reason})" if reason else ""
             if (
@@ -1095,6 +1135,8 @@ class WebDiscovery:
             output["warnings"].append(
                 f"Omitted {run.invalid} invalid search results including {relative} relative URLs."
             )
+        if any(name in self._keyed_providers for name in chain):
+            output["warnings"].append(SEARCH_NOTICE)
         return output
 
 

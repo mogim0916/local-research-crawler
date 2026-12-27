@@ -102,6 +102,26 @@ def smoke(root: Path):
             status_response = client.post(ui + "/ui/api/status", json={}, headers=headers)
             assert status_response.status_code == 200
             assert status_response.json()["backend_mode"] == "owned_ephemeral"
+            assert status_response.json()["keyed_search_providers"] == []
+            deep = ui + "/ui/api/deep_research"
+            # No name server knows a host under .invalid: the run ends without a page and without a search.
+            question = {"query": "문헌 자료 조사", "urls": ["https://research.invalid/"], "only_urls": True}
+
+            def investigate(**extra):
+                answer = client.post(deep, json=question | extra, headers=headers)
+                for _ in range(300):
+                    if answer.status_code != 200 or answer.json()["status"] != "running":
+                        break
+                    time.sleep(0.1)
+                    answer = client.post(deep, json={"run_id": answer.json()["run_id"]}, headers=headers)
+                return answer
+
+            denied_model = investigate(use_model=True)
+            assert denied_model.status_code == 400 and "CRAWLER_LLM" in denied_model.text, denied_model.text
+            offline = investigate()
+            assert offline.status_code == 200 and offline.json()["status"] == "evidence", offline.text
+            assert all(offline.json()["usage"][k] == 0 for k in ("searches", "model_requests", "usd"))
+            assert not offline.json()["sources"] and not offline.json()["answer"]
             assert token not in status_response.text
             for asset in ("/", "/app.js", "/app.css", "/favicon.ico"):
                 asset_response = client.get(ui + asset)

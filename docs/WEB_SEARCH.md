@@ -3,6 +3,7 @@
 ## 질문에 맞는 도구
 
 - 공개 웹의 개방형 질문은 `research_web` 한 번으로 시작합니다. 게임·서브컬처·대중문화·예술·역사·교육·기술·정책 등에서 후보를 찾고, 그중 선택한 공개 페이지를 읽어 관련 구간과 출처를 반환합니다. `category=all`과 기본 웹 발견에는 등록 사이트 목록이 필요 없습니다.
+- 여러 질문 중 근거를 찾지 못한 부분을 다시 검색하려면 [`deep_research`](../README.md#여러-자료를-대조하는-심층-조사)를 쓰세요. 이 도구는 보관한 원문에서 다시 확인한 구간과 출처를 제공합니다. 아래 `research_web`의 설정·응답과 구분하세요.
 - 이미 알고 있는 공개 URL의 본문은 `scrape_url`로 읽습니다. 질문 없이 1~5개의 지정 페이지를 읽을 때는 `batch_scrape`를 사용합니다. 여러 URL을 이미 골랐다면 `research_web(urls=[…])`에 넘겨 질문과 관련된 구간을 찾습니다. 사이트 안에서 탐색하려면 `root_url` 또는 `map_docs`와 `query_docs`를 사용합니다.
 - 학술 논문은 `search_literature`로 찾고 필요하면 `resolve_paper`와 `read_paper`를 사용합니다. 제목과 초록을 확보한 상태와 논문 본문을 읽은 상태를 구별합니다.
 - ‘운동’의 뜻이 앞 대화에서 정해졌다면 그 단서를 유지합니다. 예를 들어 사회운동을 찾을 때 `query="운동"`, `context="시민운동·집단행동"`, `must_include=["사회 운동"]`, `exclude_terms=["헬스장"]`처럼 줄 수 있습니다. `context`에는 원하는 뜻을, `must_include`에는 원문에서 꼭 확인할 개념을, `exclude_terms`에는 빼려는 뜻을 넣습니다. 영화·장소처럼 자료의 대상 유형이 알려졌다면 `entity_type`도 쓸 수 있습니다.
@@ -66,8 +67,8 @@ python -m local_crawler research-web "국립국어원에서 설명하는 며칠�
 - MCP·REST의 `search_web`와 `research_web`에서 모두 `language`를 생략하거나 `ko`, `ko-KR`처럼 지정할 수 있습니다. 일반 웹 검색은 원래 질문과 실제 검색어의 한글을 살핍니다. 따옴표 안의 한글 예시나 `site:` 뒤의 한글 도메인만으로는 자동 선택하지 않습니다. 다른 언어를 지정하면 한국어 우선 설정을 끕니다. 질문 번역이나 결과 언어 필터는 적용하지 않습니다.
 - 한국어로 `government` 또는 `university`를 선택하면 기존 검색 대상에 각각 `go.kr`, `ac.kr`을 더합니다. [한국인터넷정보센터의 도메인 구분](https://www.krnic.or.kr/jsp/resources/domainInfo/krDomainInfo.jsp)을 참고한 검색어 단서입니다. 특정 기관 안에서만 찾으려면 `domains`를 직접 지정하세요. 이때는 분야별 기본 도메인을 대체하고, 검색 결과의 주소도 다시 걸러 냅니다.
 - 일반 한국어 검색에서 같은 호스트가 앞자리를 채우면 DDGS가 돌려준 다른 사이트를 먼저 보여 줄 수 있습니다. `provider_local_rank`가 원래 순위입니다. `research_web`은 같은 제목과 경로의 모바일·PC 후보가 겹치면 관련 있는 다른 사이트를 먼저 읽을 수 있습니다. 미룬 주소도 후보로 남습니다. 같은 본문이라는 판정은 하지 않습니다.
-- `search_web`의 `attempts`, `research_web`의 `discovery.attempts`에서 시도별 `request_dispatched`, `outcome`, `provider_metadata`를 함께 보세요. 한국어 DDGS 설정은 `backend="korean_ordered"`, `configured_region="kr-ko"`, `configured_backend="yahoo,startpage,wikipedia"`로 기록합니다. 여러 엔진이 작동할 수 있고 지역 설정을 반영하지 않는 엔진도 있습니다. 이미 연결한 SearXNG에는 [검색 API](https://docs.searxng.org/dev/search_api.html)의 `language=ko`를 보내고 `configured_language="ko"`를 기록합니다.
-- `yahoo_temporary_error`는 서비스의 일시 오류 안내를 확인한 경우입니다. `yahoo_section_candidates`는 같은 응답에서 추가 형식을 읽어 얻은 필터 전 개수이고, `host_diversified`는 실제로 호스트 순서를 바꾼 경우에 기록합니다. 후보 수나 언어 설정만으로 본문이 질문에 답하는지는 알 수 없습니다.
+- `search_web`의 `attempts`, `research_web`의 `discovery.attempts`에서 시도별 `request_dispatched`, `outcome`, `provider_metadata`를 함께 보세요. DDGS에는 모든 언어에서 `configured_backend="yahoo,startpage,wikipedia"`를 지정합니다. 나머지 엔진은 프로그램의 요청을 거절하거나 응답하지 않아 검색 전체가 시간 제한에 걸리곤 했습니다. 한국어 설정은 `backend="korean_ordered"`와 `configured_region="kr-ko"`로, 다른 언어는 `backend="ordered"`로 기록합니다. 여러 엔진이 작동할 수 있고 지역 설정을 반영하지 않는 엔진도 있습니다. 이미 연결한 SearXNG에는 [검색 API](https://docs.searxng.org/dev/search_api.html)의 `language=ko`를 보내고 `configured_language="ko"`를 기록합니다.
+- `yahoo_temporary_error`는 서비스의 일시 오류 안내를 확인한 경우입니다. `yahoo_section_candidates`는 언어와 관계없이 같은 응답에서 추가 형식을 읽어 얻은 필터 전 개수이고, `host_diversified`는 실제로 호스트 순서를 바꾼 경우에 기록합니다. 후보 수나 언어 설정만으로 본문이 질문에 답하는지는 알 수 없습니다.
 
 ### 기관을 지목한 질문
 
@@ -90,12 +91,19 @@ python -m local_crawler research-web "국립국어원에서 설명하는 며칠�
 
 | 경로 | 활성 조건과 전송 범위 |
 | --- | --- |
-| DDGS | Lite의 일반 웹 발견에서 기본 `on`입니다. 후보를 찾기 위해 DDGS가 선택하는 검색 엔진에 유효 검색어를 보내며, 한국어 우선일 때 지역 힌트와 엔진 목록을 지정합니다. |
+| DDGS | Lite의 일반 웹 발견에서 기본 `on`입니다. 후보를 찾기 위해 DDGS로 Yahoo·Startpage·Wikipedia에 유효 검색어를 보내며, 한국어 우선일 때 지역 힌트를 더합니다. |
 | SearXNG | 운영자가 지정한 `SEARXNG_URL`의 `/search`로 유효 검색어와 검색 옵션을 보냅니다. 한국어 우선이면 언어 힌트를 포함합니다. 설정한 경우 Full에서 먼저 사용하고 Lite에서 보조 경로로 사용할 수 있습니다. |
+| Naver 웹 검색 | 로컬 설정 `CRAWLER_NAVER_CLIENT_ID`와 `CRAWLER_NAVER_CLIENT_SECRET`이 모두 필요합니다. `openapi.naver.com/v1/search/webkr.json`, `X-Naver-Client-Id`·`X-Naver-Client-Secret`, `query`·`display`로 묻고 `items`를 읽습니다. |
+| Kakao 웹 검색 | 로컬 설정 `CRAWLER_KAKAO_REST_API_KEY`가 필요합니다. `dapi.kakao.com/v2/search/web`, `Authorization`의 `KakaoAK` 방식, `query`·`size`로 묻고 `documents`를 읽습니다. |
+| Brave 웹 검색 | 로컬 설정 `CRAWLER_BRAVE_SEARCH_API_KEY`가 필요합니다. `api.search.brave.com/res/v1/web/search`, `X-Subscription-Token`, `q`·`count`와 국가·언어로 묻고 `web.results`를 읽습니다. |
 | OpenAI Responses 웹 검색 | `CRAWLER_OPENAI_WEB_SEARCH=on`과 기존 `OPENAI_API_KEY`가 있어야 사용할 수 있습니다. 고정된 `https://api.openai.com/v1/responses`에 유효 검색어와 선택적 긍정 맥락·언어를 보냅니다. 로컬 파일·보관함·수집한 원문은 이 호출의 전송 범위에서 제외합니다. 구조화된 검색 출처와 URL 인용을 정규화된 주소로 합치고 인용에 등장한 후보를 먼저 둡니다. `provider_return_order`와 `provider_citation_order`는 각각 원래 URL을 중복 제거한 목록(검색 출처 다음에 새 인용 URL을 추가)과 구조화된 인용 목록에서의 위치입니다. 최종 후보 순위는 달라질 수 있습니다. 모델이 생성한 답변 문장은 근거에 포함하지 않습니다. |
 | OpenAI Decisions 의미 재순위 | `research_web`에서 `CRAWLER_DECISIONS_API=auto`(기본값) 또는 `on`과 키가 있으면 사용할 수 있습니다. 설정된 `CRAWLER_DECISIONS_BASE_URL` 아래 `/decisions`로 질의와 의도 단서, 후보 제목·URL·스니펫, 크기를 제한한 원문 미리보기와 구간 발췌를 단계별로 보낼 수 있습니다. `decision_api`에서 실제 사용과 폴백을 확인합니다. |
 
-Wikipedia는 별도 자동 발견 공급자로 추가하지 않았습니다. 공개 Wikipedia 문서가 웹 검색 후보로 잡히거나 직접 URL로 주어지면, 다른 공개 원문처럼 수집 보호를 적용해 해당 URL을 읽습니다. 직접 URL이나 사이트 범위에서 원문을 읽을 때도 조건을 충족하면 Decisions 재순위가 작동할 수 있습니다.
+**Naver·Kakao·Brave**의 주소와 요청·응답 형식은 2026년 12월 27일에 공식 문서와 대조했습니다. 실제 키로 호출해 보지는 않았습니다. 호출 제한·이용 약관·요금은 각 서비스의 안내를 확인하세요. 각 인증값은 해당 서비스의 고정 HTTPS 주소로만 보냅니다. 인증값을 질문에 붙이지 마세요. 인증값 설정만으로 기본 검색 경로에 참여할 수 있고, 검색어와 사이트 조건이 전송되며 호출마다 요금이 발생할 수 있습니다.
+
+기본 전환 방식에서는 Lite의 DDGS 또는 Full의 SearXNG 다음에 설정된 Naver, Kakao, Brave를 차례로 시도할 수 있습니다. 병렬 검색은 처음부터 여러 곳에 질문을 보낼 수 있습니다. 검색 한 번을 실제 전송 한 건으로 계산하지 마세요. `deep_research`의 `max_usd`에는 검색료가 들어가지 않습니다. 이 도구에서 `urls`를 지정하고 모델을 쓰지 않거나 `only_urls=true`를 함께 지정하면 검색 서비스로 질문을 보내지 않습니다. 모델 사용을 허용했다면 지정 주소에서 읽은 인용 후보와 질문은 해당 모델의 입력이 될 수 있습니다.
+
+Wikipedia는 DDGS가 함께 묻는 엔진 가운데 하나이며, 별도 자동 발견 공급자로 추가하지 않았습니다. 공개 Wikipedia 문서가 웹 검색 후보로 잡히거나 직접 URL로 주어지면, 다른 공개 원문처럼 수집 보호를 적용해 해당 URL을 읽습니다. `research_web`로 직접 URL이나 사이트 범위에서 원문을 읽을 때도 조건을 충족하면 Decisions 재순위가 작동할 수 있습니다.
 
 DDGS는 내부에서 여러 검색 엔진을 시도할 수 있습니다. DDGS가 빈 결과와 오류를 구별할 수 없는 신호를 내면 `ambiguous_empty_or_error`로 보고합니다. `CRAWLER_DDGS_SEARCH`는 일반 웹 발견 설정입니다. 뉴스 검색의 DDGS 경로는 별도입니다.
 
@@ -113,7 +121,7 @@ CRAWLER_WEB_SEARCH_POLICY=fallback
 CRAWLER_DECISIONS_API=off
 ```
 
-`OPENAI_API_KEY`는 기존 자격증명을 사용합니다. 위 예시로 OpenAI만 쓰는 발견을 구성하려면 `SEARXNG_URL`도 비워 둡니다. `search_web`의 웹 후보 발견에도 같은 공급자 설정이 적용됩니다. 기본 `fallback`은 필요할 때 다음 공급자를 시도하며 `parallel`은 구성된 공급자의 병렬 경로를 선택합니다. 기본 `doctor`와 데스크톱 상태 카드에서 모드와 활성 여부를 확인할 수 있습니다. 이 표시는 설정 상태이며 실제 호출 결과는 발견 시도 기록에서 확인합니다.
+`OPENAI_API_KEY`는 기존 자격증명을 사용합니다. 위 예시로 OpenAI만 쓰는 발견을 구성하려면 `SEARXNG_URL`과 위의 Naver·Kakao·Brave 인증 설정도 비워 둡니다. `search_web`의 웹 후보 발견에도 같은 공급자 설정이 적용됩니다. 기본 `fallback`은 필요할 때 다음 공급자를 시도하며 `parallel`은 구성된 공급자의 병렬 경로를 선택합니다. 기본 `doctor`와 데스크톱 상태 카드에서 모드와 활성 여부를 확인할 수 있습니다. 이 표시는 설정 상태이며 실제 호출 결과는 발견 시도 기록에서 확인합니다.
 
 선택형 Responses 검색의 `gpt-6-luna` 요청은 `reasoning.effort=none`을 명시합니다. 다른 모델을 지정하면 해당 모델의 기본 추론 설정을 따릅니다.
 

@@ -377,8 +377,8 @@ async def test_mcp_tools_schema_and_calls(tmp_path):
     service = CrawlerService(settings_at(tmp_path), fetcher=NoNetwork())
     async with Client(server.build_mcp_with_jobs(service, CrawlTools(manager))) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
-        assert len(tools) == 34 and set(tools) == set(server.TOOL_NAMES)
-        assert {"interact_page", "manage_monitors"} <= tools.keys()
+        assert len(tools) == 35 and set(tools) == set(server.TOOL_NAMES)
+        assert {"interact_page", "manage_monitors", "deep_research"} <= tools.keys()
         extract = tools["extract_data"]
         assert "null" in extract.description and "missing" in extract.description
         assert extract.inputSchema["properties"]["urls"]["maxItems"] == 10

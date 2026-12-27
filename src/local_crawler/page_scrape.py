@@ -467,10 +467,15 @@ class PageScrape:
             return _warned(page, *notes)
         static = self.got
         try:
-            candidate = await self.read_rendered(static_chars=len(markdown.strip()), decision=decision)
-            accepted, _, note = await asyncio.to_thread(compare_rendered_vs_static, page, candidate)
+            async with asyncio.timeout(None if error is not None or decision.strong else self._time_to_render()) as limit:
+                candidate = await self.read_rendered(static_chars=len(markdown.strip()), decision=decision)
+                accepted, _, note = await asyncio.to_thread(compare_rendered_vs_static, page, candidate)
             if accepted:
                 return candidate
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            note = "시간이 모자라 브라우저 렌더링을 마치지 못했고 정적 추출을 유지했습니다."
         except ValueError as exc:
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
         self.got = static
@@ -478,6 +483,13 @@ class PageScrape:
             raise CrawlerError(f"{error} ({note})", code=error_code(error)) from error
         page["rendering"] = "static"
         return _warned(page, note)
+
+    def _time_to_render(self) -> float | None:
+        """For the caller who gave the whole read a time limit: rendering must not cost the text that is already here."""
+        if self.request.crawl is None or self.request.deadline is None:
+            return None
+        left = self.request.deadline - time.monotonic()
+        return left - min(3.0, 0.2 * left)
 
     def _look_again(self, markdown: str) -> tuple[RenderDecision, bool]:
         response = self.got.response

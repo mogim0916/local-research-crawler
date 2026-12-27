@@ -5,13 +5,6 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "local_crawler"
-# Only these modules may participate in the remaining query cycle.
-QUERY_CYCLE = {
-    "_korean_passages", "_korean_table_grounding", "_korean_table_layout", "_korean_table_lead",
-    "_korean_table_lookup", "_korean_work_credit", "_korean_year_table", "_preserved_table",
-    "_prose_evidence", "_research_handoff", "_section_notes", "_section_scope", "_table_focus",
-    "query_intent", "scrape_fields",
-}
 
 
 class _Imports(ast.NodeVisitor):
@@ -75,7 +68,7 @@ def _cycles(graph):
 
 
 def test_no_import_cycles():
-    cycles = [", ".join(sorted(group)) for group in _cycles(_graph(ROOT)) if not group <= QUERY_CYCLE]
+    cycles = [", ".join(sorted(group)) for group in _cycles(_graph(ROOT))]
     assert not cycles, "Import cycles:\n" + "\n".join(sorted(cycles))
 
 

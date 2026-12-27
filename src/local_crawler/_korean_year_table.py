@@ -4,34 +4,31 @@ from decimal import Decimal
 import re
 from typing import NamedTuple
 
-from ._korean_claim import QUOTE, _OPEN
+from ._korean_claim import QUOTE, _OPEN, split_fenced_and_blockquotes
 from ._korean_institution import _CAUTION
+from ._korean_table_grounding import quantity_evidence
+from ._korean_table_layout import (
+    TableEvidence, _CONDITIONAL, _DECLARED_STATUS, _DISPUTE, _FIELD, _ITEM, _KEY, _MEASURE, _NUMBER,
+    _ROW, _STATUS, _TABLE, _VALUE, _WIDE_ALT_DEC_RE, _WIDE_ALT_VAL_RE, _WIDE_BASE_UNITS, _WIDE_SUMMARY_HEAD_RE,
+    _WIDE_UNITS,
+    _YEAR_CELL, _YEAR_HEADER, _axis_label, _decimal, _iter_plain_tables, _measure, _norm_ws, _num_token_regex,
+    _plain_grid, _unit_key,
+)
+from ._korean_table_lookup import table_lookup
+from .query_language import _YEAR_LABEL, _single_year_label
+from .scrape_fields import _parsed_tables, _pipe_tables
 
 
-_TABLE = re.compile(r"(?<!\w)표(?:의|를|에|에서|에는|에서는|로|상)?(?!\w)")
 _OTHER_REQUEST = re.compile(
     r"상태|여부|사유|이유|\b왜\b|과정|오류|불일치|상반기|하반기|"
     r"확인|진위|반례|는지|맞[나아]|[됐혔왔]나|되었나|(?:정정|수정)\s*이?전|환산|변환|계산|바꿔|바꾸|"
     r"각각|그리고|또는|및|[,·/]|(?<!단위)(?<!연도)(?:과|(?<!가져)와)\s(?! *비고(?:를)?(?!\w))"
 )
 _AMOUNT = r"(?:값|수치|치|수량|숫자|인원|금액|건수)"
-_YEAR_HEADER = re.compile(r"(?:(?:등록|집계|조사|기준|보고|수집|발생|회계|통계|측정|관측|실적) *)?(?:연도|년도)")
-_YEAR_CELL = re.compile(r"([0-9]{4})(?: *년도?)?")
-_STATUS = re.compile(r"(?:(?:처리|집계|검토|확정|자료|검증) *)?상태|(?:확정|유효) *여부")
 _UNCONFIRMED = re.compile(
     r"무효(?: *처리)?|미 *(?:확정|집계)|잠정(?:치)?|취소|철회|폐기|보류|(?:집계|정정|검토) *중"
 )
 
-# Compare the written scale for the same count unit. A different measure,
-# an implied unit or a value with more than one spelling is inconclusive.
-_UNIT = (
-    r"(?:(?P<scale>(?:십|백|천)?(?:만|억|조)|십|백|천) *)?"
-    r"(?P<unit>명|원|건|개|회|장|매|권|부|점|대|톤|가구|세대|마리|그루)"
-)
-_MEASURE = r"(?:[십백천만억조]{1,2} +)?[가-힣A-Za-z%㎡㎥²³]{1,10}"
-_FIELD = re.compile(rf"([가-힣 ·]{{2,60}}?)(?: *\( *(?:단위 *[:：] *)?({_MEASURE}) *\))?")
-_NUMBER = r"[+−-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?"
-_VALUE = re.compile(rf"(?P<number>{_NUMBER})(?: *(?P<unit>{_MEASURE}))?")
 _OTHER_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d{2}년)\d")
 
 
@@ -48,8 +45,6 @@ def _other_evidence(outside):
 
 
 def _html_table(body, tables):
-    from .query_intent import _parsed_tables
-
     if tables is None:
         tables = _parsed_tables(body)
     if not tables or len(tables) != 1:
@@ -67,8 +62,6 @@ def _html_table(body, tables):
 
 
 def _single_table(body, tables):
-    from .scrape_fields import _pipe_tables
-
     if tables or "<" in body:
         return _html_table(body, tables)
     if body.count("|") > 1024 or re.search(r"\r(?!\n)", body):
@@ -104,7 +97,6 @@ def _year_row(rows, year):
     return found
 
 
-_ITEM = re.compile(r"(?:항목|구분|지표|대상|강좌|과목|강의|행사|프로그램)(?:명)?")
 _RESULT = re.compile(
     r"(?:(?:측정|집계|조사|관측|산출|기록)[ ·]*){0,2}(?:결과|값|치|량|수치|수량|실적|건수|합계)"
 )
@@ -165,20 +157,6 @@ def _note_conflict(note, label, final, claim):
     return None
 
 
-def _measure(token):
-    from ._table_focus import _UNIT_NAMES
-
-    if count := re.fullmatch(_UNIT, token):
-        return count["unit"], count["scale"]
-    symbol = _UNIT_NAMES.get(token, token)
-    symbol = {"㎡": "m²", "제곱미터": "m²", "㎥": "m³", "세제곱미터": "m³"}.get(symbol, symbol)
-    for family in (("mm", "cm", "m", "km"), ("mm²", "cm²", "m²", "km²"), ("mm³", "cm³", "m³", "km³"),
-                   ("g", "kg"), ("mL", "L"), ("ms", "s", "min", "h")):
-        if symbol in family:
-            return family, symbol
-    return (symbol, None) if symbol in _UNIT_NAMES.values() else None
-
-
 class _Request(NamedTuple):
     subject: str
     unit: str | None = None
@@ -215,9 +193,6 @@ def _request(query):
 
 def _select_row(request, year, field, header, rows):
     """Return one row and the condition left after accounting for both axes."""
-    from ._preserved_table import _axis_label
-    from ._table_focus import _KEY
-
     subject = request.subject
     annual = _YEAR_HEADER.fullmatch(header[0])
     if year:
@@ -289,7 +264,6 @@ def _row_conflict(request, header, row, field_unit, claim):
     return _note_conflict(note, row[0], request.final, claim) if note else None
 
 
-_ROW = re.compile(r"(?<!\w)(?:행|줄|(?:실적|집계|통계)표)(?:을|를|의|에|에서|이|은|만)?(?!\w)")
 _CLASSIFIED = re.compile(
     r"(?<!\w)(\d{4}) *년도?(?:의|에는?)? +([가-힣][가-힣 ]{1,79}?) +"
     rf"(확정|정정|수정|최종)(?:된|한)? *(?:{_AMOUNT}|실적|결과)(?:[이가은는을를])? +"
@@ -309,22 +283,10 @@ _DECLARED = re.compile(
     rf"|으?로 +(?:(확정)(?:된|(?:됐|되었)(?:다는|다고|음[을이]?))|{_WRITTEN})"
     r"|[을를]? +(?P<action>[가-힣]{2,16})(?:[한된]|[했됐]다[는고]))(?!\w)"
 )
-_DECLARED_STATUS = re.compile(
-    r"(?<!\w)(확정|잠정|최종)(?:된|한| *(?:치|값|수치)(?:[은는이가의]|으?로)?)?(?!\w)"
-)
 _EVIDENCE = re.compile(r"근거|증거|보여|나타내|뒷받침|입증|명시|적힌|기재|표시|기록|나온")
-_DISPUTE = re.compile(
-    r"틀리|틀린|틀렸|다르|반대|잘못|아닐|반박|반증|반론|부정|거짓|검증|검토|의혹|의문|대비|맞[는을]"
-)
-
-
-def _decimal(text):
-    return Decimal(text.replace(",", "").replace("−", "-"))
 
 
 def _claim_year(query, quantity):
-    from .query_intent import _single_year_label
-
     # Ignore only the bound quantity (which can contain a comma or resemble
     # a year). A second amount, another year or a counterexample is ambiguous.
     rest = query[:quantity.start()] + " " + query[quantity.end():]
@@ -362,9 +324,6 @@ def _classified_request(query):
 
 def _declared_request(query, columns, year_header):
     """Bind the actual value header, leaving the complete item name, not a substring."""
-    from ._preserved_table import _axis_label
-    from .query_intent import _YEAR_LABEL
-
     amount = _DECLARED.search(query)
     if (not amount or not (unit := _measure(amount[2])) or not (year := _claim_year(query, amount))
             or _OPEN.search(query) or re.search(r"인지|여러|모든|없", query)):
@@ -451,8 +410,6 @@ class _Columns(NamedTuple):
 
 
 def _classified_columns(header, rows):
-    from ._table_focus import _KEY
-
     years = [i for i, name in enumerate(header)
              if _YEAR_HEADER.fullmatch(name) or re.fullmatch(r"[가-힣]{2,16} *연도", name)]
     states = [i for i, name in enumerate(header) if _STATUS.fullmatch(name)
@@ -513,11 +470,6 @@ def _parallel_label(item, other, labels):
     key = "".join(expected)
     return (left not in right and right not in left
             and all(name.endswith(expected[-1]) and name not in key and key not in name for name in labels))
-
-
-def _unit_key(unit):
-    """Canonical comparison key treating 장 and 매 as synonymous without changing display text."""
-    return ("장" if unit[0] == "매" else unit[0], unit[1])
 
 
 def _classified_conflict(query, header, rows):
@@ -639,10 +591,6 @@ def _classified_conflict(query, header, rows):
     return None
 
 
-_WIDE_UNITS = (
-    r"(?:(?:십|백|천)?(?:만|억|조)\s*|십\s*|백\s*|천\s*)?"
-    r"(?:원|명|건|개|회|장|매|권|부|점|대|톤|가구|세대|마리|그루|세|층|분|시간|일|개월|년|%|%p|km|m|cm|mm|kg|g|L|mL|곳|개소|석)"
-)
 _WIDE_Q_RE = re.compile(
     r"(?:^|\s)(?P<year>(?:19|20)\d{2})\s*(?:년(?:도)?)?\s+"
     r"(?P<col>[^?\n|<>]{2,36}?)\s*(?:값이|수치가|수량이|금액이|인원이)\s+"
@@ -653,16 +601,8 @@ _WIDE_VAL_RE = re.compile(rf"^\s*(?P<num>{_NUMBER})\s*(?P<unit>{_WIDE_UNITS})?\s
 _WIDE_PROSE_CHANGE_RE = re.compile(
     r"정정|수정|잠정|무효|변경|취소|철회|폐기|보류|미확정|미집계|오기|오류|예정|추정"
 )
-_WIDE_SUMMARY_HEAD_RE = re.compile(
-    r"최다|최대|최소|순위|상위|대표|우승|수상|1위|선정|(?:합계|소계|총계)(?![가-힣])"
-)
-_CONDITIONAL = re.compile(r"(?:승인|허가) *시|(?:승인|허가|선정) *조건|조건부|승인된 *경우")
 _WIDE_NON_METRIC_COL_RE = re.compile(r"비고|상태|구분|단계|지역|권역|지점|기관|분기|반기|월|항목|분류|유형")
 _WIDE_SIGN_WORD_RE = re.compile(r"증가|감소|상승|하락|플러스|마이너스")
-
-
-def _norm_ws(text):
-    return " ".join((text or "").split())
 
 
 def _norm_wide_unit(unit):
@@ -674,36 +614,7 @@ def _norm_wide_unit(unit):
     return text
 
 
-def _num_token_regex(decimal_val):
-    """Match the same numeric value in prose across comma/sign spelling variants."""
-    plain = format(abs(decimal_val), "f").rstrip("0").rstrip(".") if "." in format(abs(decimal_val), "f") else format(abs(decimal_val), "f")
-    if not plain:
-        plain = "0"
-    int_part, _, frac_part = plain.partition(".")
-    if len(int_part) >= 4:
-        # Allow either ungrouped digits (1000) or comma-grouped (1,000).
-        rev = int_part[::-1]
-        grouped = ",".join(rev[i : i + 3] for i in range(0, len(rev), 3))[::-1]
-        int_pat = rf"(?:{re.escape(int_part)}|{re.escape(grouped)})"
-    else:
-        int_pat = re.escape(int_part)
-    frac_pat = rf"\.{re.escape(frac_part)}0*" if frac_part else r"(?:\.0+)?"
-    return rf"(?<![0-9.])[+−-]?{int_pat}{frac_pat}(?![0-9.])"
-
-
-_WIDE_BASE_UNITS = {
-    "원": "money", "명": "people", "건": "count", "개": "count", "회": "freq",
-    "장": "sheet", "매": "sheet", "권": "vol", "부": "copy", "점": "point",
-    "대": "unit", "톤": "weight", "가구": "house", "세대": "house",
-    "마리": "animal", "그루": "tree", "세": "age", "층": "floor",
-    "분": "time", "시간": "time", "일": "day", "개월": "month", "년": "year",
-    "%": "pct", "%p": "pct", "km": "len", "m": "len", "cm": "len", "mm": "len",
-    "kg": "weight", "g": "weight", "L": "vol_liq", "mL": "vol_liq",
-    "곳": "place", "개소": "place", "석": "seat",
-}
 _WIDE_UNIT_SCALE_RE = re.compile(r"^(?:(?:십|백|천)?(?:만|억|조)|십|백|천)")
-_WIDE_ALT_VAL_RE = re.compile(rf"(?<![0-9.])(?P<num>{_NUMBER})\s*(?P<unit>{_WIDE_UNITS})(?![0-9A-Za-z])")
-_WIDE_ALT_DEC_RE = re.compile(r"(?<![0-9.~∼～–\-])(?:\d{1,3}(?:,\d{3})+|\d+\.\d+)(?![0-9.~∼～–\-년쪽)\]])")
 
 
 def _wide_unit_family(unit):
@@ -744,59 +655,6 @@ def _has_alt_stem_value(text, stem_pat, qunit_family):
     return False
 
 
-def _plain_grid(table, *, compact=True):
-    """Require ordinary, visible one-to-one column associations."""
-    if table.withheld or table.quoted or len(table.rows) < 2:
-        return None
-    width = len(table.rows[0].cells)
-    if width < 2:
-        return None
-    grid = []
-    for i, row in enumerate(table.rows):
-        if (not row.available or len(row.cells) != width or row.header != (i == 0)
-                or row.group[0] == "tfoot"):
-            return None
-        for j, c in enumerate(row.cells):
-            if (not c.quote_span or c.rowspan != 1 or c.colspan != 1 or c.headers is not None
-                    or (i and j and c.header and c.scope != "row")
-                    or c.scope not in ("", "row" if i else "col")):
-                return None
-        grid.append([_norm_ws(c.text) if compact else c.text for c in row.cells])
-    return grid
-
-
-def _iter_plain_tables(prose_body, tables=None):
-    from .query_intent import _parsed_tables
-    from ._section_notes import pipe_caption
-    from .scrape_fields import _pipe_tables
-
-    out = []
-    html_tables = (_parsed_tables(prose_body) if tables is None else tables) or []
-    for t in html_tables:
-        if grid := _plain_grid(t):
-            out.append((t.span[0], t.span[1], t.caption.text if t.caption else "", grid))
-    omitted = []
-    if prose_body.count("|") <= 4096 and not re.search(r"\r(?!\n)", prose_body):
-        # The HTML adapter escapes range tildes. Preserve offsets and re-read
-        # each actual value from the unmodified source below.
-        for pt in _pipe_tables(prose_body.replace(r"\~", " ~"), omitted):
-            if len(pt["rows"]) < 2:
-                continue
-            width = len(pt["rows"][0]["cells"])
-            if width < 2:
-                continue
-            grid = [[_norm_ws(prose_body[slice(*cell["span"])]) for cell in row["cells"]] for row in pt["rows"]]
-            if all(len(row) == width for row in grid):
-                span = (pt["start"], pt["end"])
-                if not any(s <= span[0] and span[1] <= e for s, e, _, _ in out):
-                    caption = ""
-                    if pipe_caption(pt["source"].splitlines()):
-                        caption = grid[0][0]
-                        grid = [grid[1], *grid[3:]]
-                    out.append((span[0], span[1], caption, grid))
-    return out, bool(omitted)
-
-
 def _heading_above(text, pos):
     for line in reversed(text[:pos].splitlines()):
         s = line.strip()
@@ -810,8 +668,6 @@ def _heading_above(text, pos):
 
 def _wide_annual_conflict(query, body, tables):
     """Conservative exact (year, column_header) lookup across multi-column annual tables."""
-    from ._korean_claim import split_fenced_and_blockquotes
-
     del tables  # Re-parse prose_body so table spans always match prose_body coordinates.
     match = _WIDE_Q_RE.search(query)
     if not match or re.search(r"[?？]", query):
@@ -931,8 +787,6 @@ def _literal_conflict(query: str, body: str, tables) -> str | None:
             return reason
         if (not _UNCONFIRMED.search(query) and _TABLE.search(query)
                 and not _OTHER_REQUEST.search(query) and (request := _request(query))):
-            from .query_intent import _single_year_label
-
             year = _single_year_label(query)
             if len(re.findall(r"\d+", query)) == (1 if year else 0):
                 field = _FIELD.fullmatch(header[1])
@@ -947,15 +801,6 @@ def _literal_conflict(query: str, body: str, tables) -> str | None:
     return _wide_annual_conflict(query, body, tables)
 
 
-class TableEvidence(NamedTuple):
-    """A quotation mismatch, an unresolved condition, or one bound source row."""
-
-    conflict: str | None = None
-    unresolved: str | None = None
-    row_key: str | None = None
-    location: dict | None = None
-
-
 def year_table_evidence(query: str, body: str, *, tables=None, title="") -> TableEvidence:
     if len(query) > 500 or len(body) > 512_000:
         return TableEvidence()
@@ -964,7 +809,6 @@ def year_table_evidence(query: str, body: str, *, tables=None, title="") -> Tabl
         # bound on whole-document conflict checks, even for exact figures.
         if ((tables or "|" in body) and sum(len(t.rows) for t in tables or ()) <= 1024
                 and body.count("|") <= 4096):
-            from ._korean_table_grounding import quantity_evidence
             record = quantity_evidence(query, body, tables, title)
             if record.row_key:
                 return record._replace(unresolved=record.unresolved or "long_document")
@@ -976,12 +820,8 @@ def year_table_evidence(query: str, body: str, *, tables=None, title="") -> Tabl
         return TableEvidence()
     if has_table and (conflict := _literal_conflict(query, body, tables)):
         return TableEvidence(conflict=conflict)
-    from ._korean_table_grounding import quantity_evidence
-
     record = quantity_evidence(query, body, tables, title)
     if has_table and not record.conflict:
-        from ._korean_table_lookup import table_lookup
-
         return table_lookup(query, body, tables, record)
     return record
 

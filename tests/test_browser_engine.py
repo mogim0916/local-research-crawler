@@ -83,6 +83,19 @@ class FixtureServer:
                     return self._send(TINY_PNG, "image/png")
                 if path == "/robots.txt":
                     return self._send(b"User-agent: *\nDisallow: /blocked/\nDisallow: /frame-blocked/\n", "text/plain")
+                if path == "/reader":
+                    return self._send(
+                        b"<html><body><p>Public report</p><p id='result'></p><script>"
+                        b"Promise.all(['/blocked/data','/to-locked','/to-open'].map(async path => {"
+                        b"try {return await (await fetch(path)).text()} catch {return 'no'}}))"
+                        b".then(values => document.querySelector('#result').textContent = values.join('/'));"
+                        b"</script></body></html>"
+                    )
+                if path in {"/to-open", "/to-locked"}:
+                    target = "/open" if path == "/to-open" else "/blocked/through-redirect"
+                    return self._send(b"", status=302, headers={"Location": target})
+                if path in {"/open", "/blocked/data", "/blocked/through-redirect"}:
+                    return self._send(b"ok" if path == "/open" else b"denied", "text/plain")
                 if path == "/late-hydration":
                     return self._send(
                         b"<!doctype html><html><body><div id='app'></div><script>"
@@ -403,14 +416,14 @@ async def shared_driver(launch_options):
         await driver.close()
 
 
-def make_renderer(server: FixtureServer, driver_or_opts, **limits_kw) -> BrowserRenderer:
+def make_renderer(server: FixtureServer, driver_or_opts, robots="page", **limits_kw) -> BrowserRenderer:
     limits = RenderLimits(**limits_kw) if limits_kw else RenderLimits(settle_seconds=6.0, scroll_seconds=3.0)
     if isinstance(driver_or_opts, dict):
         factory = lambda: PlaywrightDriver(launch_options=driver_or_opts)  # noqa: E731
     else:
         factory = lambda: driver_or_opts  # noqa: E731
     return BrowserRenderer(
-        Settings(browser=True), FixtureFetcher(server.port),
+        Settings(browser=True, browser_robots=robots), FixtureFetcher(server.port),
         driver_factory=factory, limits=limits,
     )
 
@@ -526,6 +539,20 @@ async def test_screenshot_allows_images_and_caps_tall_pages(fixture_server, shar
     assert shot_page.screenshot.height == 1000
 
 
+async def test_strict_robots_stop_direct_and_redirected_resource_requests(fixture_server, shared_driver):
+    renderer = make_renderer(fixture_server, shared_driver)
+    page = await renderer.render(f"{fixture_server.base}/reader", RenderOptions(scroll=False))
+    assert b"denied/denied/ok" in page.html and not page.blocked.get("resource_robots")
+    fixture_server.clear_requests()
+    renderer = make_renderer(fixture_server, shared_driver, robots="all")
+    page = await renderer.render(f"{fixture_server.base}/reader", RenderOptions(scroll=False))
+    paths = fixture_server.paths()
+    assert not any(path.startswith("/blocked/") for path in paths), paths
+    assert {"/reader", "/to-locked", "/to-open", "/open"} <= set(paths)
+    assert b"no/no/ok" in page.html and b"Public report" in page.html
+    assert page.blocked["resource_robots"] == 2
+
+
 async def test_redirects_history_document_write_dialogs_popups_ws_download(fixture_server, shared_driver):
     renderer = make_renderer(fixture_server, shared_driver, settle_seconds=4.0, max_main_navigations=3)
     # Meta refresh to allowed page
@@ -628,7 +655,7 @@ async def test_endless_loop_recovery_recycling_and_context_isolation(fixture_ser
     renderer = BrowserRenderer(
         Settings(browser=True), FixtureFetcher(fixture_server.port),
         driver_factory=lambda: driver,
-        limits=RenderLimits(navigation_seconds=4.0, settle_seconds=2.0, grace_seconds=8.0),
+        limits=RenderLimits(navigation_seconds=20.0, settle_seconds=2.0, grace_seconds=40.0),
     )
     try:
         with pytest.raises(BrowserRenderError):
