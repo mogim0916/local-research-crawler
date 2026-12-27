@@ -477,6 +477,8 @@ class PageScrape:
                 raise
             note = "시간이 모자라 브라우저 렌더링을 마치지 못했고 정적 추출을 유지했습니다."
         except ValueError as exc:
+            if not markdown.strip() and error_code(exc) in ("challenge", "login_required"):
+                raise                                   # this is why there is no text, not that the page is empty
             note = f"브라우저 렌더링 재시도에 실패해 정적 추출을 유지했습니다: {exc}"
         self.got = static
         if error is not None:

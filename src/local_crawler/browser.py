@@ -584,6 +584,9 @@ _CHALLENGE_TITLES = (
     "security verification", "are you a robot", "ddos protection",
 )
 _CAPTCHA_WIDGET = re.compile(r"hcaptcha|g-recaptcha|cf-turnstile|geetest|arkoselabs", re.I)
+# Imperva answers 200 with its own page, a check for humans or a block notice, in one frame with this address.
+# Its script "/_Incapsula_Resource?SWJIYLWA=" says nothing: every page that it protects has it.
+_IMPERVA_PAGE = re.compile(r"/_Incapsula_Resource\?SWUDNSAI=", re.I)
 _HIDDEN_OPEN = re.compile(r"<(script|style|noscript)\b", re.I)
 _HIDDEN_CLOSE = {name: re.compile(rf"</{name}\s*>", re.I) for name in ("script", "style", "noscript")}
 _TITLE_OPEN, _TITLE_CLOSE = re.compile(r"<title", re.I), re.compile(r"</title>", re.I)
@@ -636,6 +639,8 @@ def detect_challenge(html: str, status: int | None, headers: Mapping[str, str]) 
     if _CAPTCHA_WIDGET.search(html) and visible < 1500 and (status is None or status >= 400
                                                           or visible < 600):
         return "CAPTCHA widget on a near-empty page"
+    if visible < 1500 and _IMPERVA_PAGE.search(html):
+        return "Imperva check or block page"
     return None
 
 

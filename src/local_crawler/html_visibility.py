@@ -54,6 +54,26 @@ _BODY_CHROME_TAGS = {
 }
 
 
+# What a protection service shows in place of the site's own page, known by an address in its markup:
+# Imperva's check or block page (as a frame, or put in place of the frame by our browser), and Amazon's robot check.
+_CHECK_PAGE = ('//iframe[contains(@src,"/_Incapsula_Resource?SWUDNSAI=")]'
+               '|//*[contains(@data-lrc-source,"/_Incapsula_Resource?SWUDNSAI=")]'
+               '|//form[contains(@action,"/errors/validateCaptcha")]')
+# Any other check is known by three things together: a CAPTCHA, words that ask for a person, and nowhere to type.
+# Contact and sign-up forms have the CAPTCHA and often the words, but also a field.
+_CAPTCHA = ('//*[contains(concat(" ",normalize-space(@class)," ")," cf-turnstile ")'
+            ' or contains(concat(" ",normalize-space(@class)," ")," h-captcha ")'
+            ' or contains(concat(" ",normalize-space(@class)," ")," g-recaptcha ")]'
+            '|//*[self::script or self::iframe][contains(@src,"challenges.cloudflare.com/turnstile/")'
+            ' or contains(@src,"hcaptcha.com/") or contains(@src,"/recaptcha/")]')
+_FIELD = ('//textarea|//select|//input[not(@type) or contains(" text email search tel url password number file ",'
+          'concat(" ",translate(@type,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")," "))]')
+_ASKS_FOR_A_PERSON = re.compile(
+    r"\b(?:verify|verifying|confirm|confirming|check|checking|test|testing|prove|make sure|whether)\b"
+    r"[^.!?]{0,60}\b(?:human|robot|bot)\b|\bnot a (?:ro)?bot\b|\b(?:complete|solve)\b[^.!?]{0,30}\bcaptcha\b"
+    r"|로봇이 아닙니다|사람인지")
+
+
 def _check_interstitial(root, url: str) -> None:
     if (urlsplit(url).hostname or "").lower() == "unblock.federalregister.gov":
         # Cloud/datacenter networks are redirected here instead of to the document.
@@ -87,7 +107,8 @@ def _check_interstitial(root, url: str) -> None:
     stripped_title = normalized_title.strip(" .!…")
     exact_check_title = bool(re.fullmatch(
         r"(?:just a moment|checking your browser|verify you are human|security verification"
-        r"|making sure you're not a bot)"
+        r"|making sure you're not a bot|pardon our interruption|human verification|robot check"
+        r"|(?:additional )?security check(?: is)?(?: required)?)"
         r"(?:\s*[-–—|]\s*(?:recaptcha|hcaptcha|cloudflare|turnstile|anubis|ddos protection))?",
         stripped_title,
     ))
@@ -96,9 +117,13 @@ def _check_interstitial(root, url: str) -> None:
         "checking your browser", "verifying you are human", "verify you are human",
         "enable javascript and cookies", "enable cookies to continue",
         "making sure you're not a bot", "ensure the security of your connection",
+        "made us think you were a bot", "confirm you are human", "confirm you are a human",
+        "you're not a robot", "you are not a robot",
     ))
-    if (exact_check_title and explicit_check_body and len(visible_body) < 2000
-            and not any(len(_text(node)) >= 300 for node in substantive)):
+    asks_for_a_person = (len(visible_body) < 1000 and _ASKS_FOR_A_PERSON.search(visible_body_lower)
+                         and root.xpath(_CAPTCHA) and not root.xpath(_FIELD))
+    if (((exact_check_title and explicit_check_body) or asks_for_a_person or root.xpath(_CHECK_PAGE))
+            and len(visible_body) < 2000 and not any(len(_text(node)) >= 300 for node in substantive)):
         raise ExtractionError("Recognized browser/human verification page; no article was extracted.", code="challenge")
     if has_password and login_title and not any(len(_text(node)) >= 300 for node in substantive) and sum(
             _prose_size(node) for node in root.xpath("//body//*[self::p or self::td or self::li or self::dd]"

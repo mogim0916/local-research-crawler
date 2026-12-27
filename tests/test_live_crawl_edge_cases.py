@@ -115,6 +115,62 @@ def test_vendor_suffixed_browser_check_without_script_marker_is_rejected():
     assert error_code(excinfo.value) == "challenge"
 
 
+IMPERVA = "/_Incapsula_Resource?SWUDNSAI=31&amp;incident_id=1-2"
+CHECK = ('<main><h1>Additional check</h1><p>Our systems saw many automated visits.</p><div class="h-captcha"></div>'
+         f"<p>{'Please complete the step above so that we know a person is visiting this website. ' * 9}</p></main>")
+
+
+@pytest.mark.parametrize("raw", [
+    _html(f'<div data-lrc-source="https://example.org{IMPERVA}">{CHECK}</div>'),       # as our browser puts frames into the page
+    _html(f'<iframe id="main-iframe" src="{IMPERVA}">Request unsuccessful. Incident ID: 1-2</iframe>'),
+    _html('<h4>Enter the characters you see below</h4><form action="/errors/validateCaptcha"><input name="field"></form>',
+          title="Shop"),
+    _html("<h1>Pardon Our Interruption</h1><p>Something about your browser made us think you were a bot.</p>",
+          title="Pardon Our Interruption"),
+    _html("<p>Let\u2019s confirm you are human. Complete the security check before continuing.</p>", title="Human Verification"),
+    _html("<p>Sorry, we just need to make sure you\u2019re not a robot.</p>", title="Robot Check"),
+    _html("<p>Please confirm you are human to go on.</p>", title="Additional security check is required"),
+    # a check that a site runs itself, under the site's own name
+    _html("<h1>City Library Collections</h1><h2>Verifying that you're human...</h2><p>It will refresh with the content you "
+          'requested.</p><form action="/challenge" method="post"><div class="cf-turnstile"></div>'
+          '<input type="hidden" name="destination" value="/maps/"></form>', title="Verifying Connection"),
+    _html('<h1>City Library</h1><p>Please prove that you are not a robot.</p><div id="box"></div>', title="City Library",
+          head='<script src="https://js.hcaptcha.com/1/api.js"></script>'),
+    _html('<h1>시립 도서관</h1><p>계속하려면 사람인지 확인해 주세요.</p><div class="g-recaptcha"></div>', title="시립 도서관"),
+])
+def test_check_pages_of_protection_services_are_never_read_as_the_site(raw):
+    with pytest.raises(ExtractionError, match="verification") as excinfo:
+        extract_html_page(raw, "https://example.org/doc")
+    assert error_code(excinfo.value) == "challenge"
+
+
+@pytest.mark.parametrize("title,extra", [
+    ("Human verification", "<p>The form says: confirm you are human.</p>"),
+    ("Field notes", f'<iframe src="https://maps.example{IMPERVA}"></iframe>'),
+    ("Field notes", f'<div data-lrc-source="https://maps.example{IMPERVA}">Request unsuccessful.</div>'),
+])
+def test_a_real_page_that_mentions_or_embeds_a_check_is_read(title, extra):
+    page = extract_html_page(_html(f"<main><h1>{title}</h1><p>{PROSE * 2}</p>{extra}</main>", title=title), "https://example.org/a")
+    assert "proof-of-work gates" in page["markdown"]
+
+
+@pytest.mark.parametrize("text,head", [
+    ("This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+     '<script src="https://www.google.com/recaptcha/api.js"></script>'),
+    ("The band wrote the song I Am Not a Robot in one evening.", ""),
+])
+def test_a_short_page_is_read_when_only_one_sign_of_a_check_is_there(text, head):
+    raw = _html(f"<main><h1>Notes</h1><p>The old mill opens again in May.</p><p>{text}</p></main>", title="Notes", head=head)
+    assert "opens again in May" in extract_html_page(raw, "https://example.org/notes")["markdown"]
+
+
+def test_a_short_contact_page_with_a_captcha_form_is_read():
+    raw = _html("<main><h1>Contact</h1><p>Our office in the old mill is open on weekdays from nine to five.</p>"
+                "<p>Write to us with this form. Please confirm you are human before you send it.</p>"
+                '<form action="/send"><textarea></textarea><div class="h-captcha"></div></form></main>', title="Contact us")
+    assert "open on weekdays" in extract_html_page(raw, "https://example.org/contact")["markdown"]
+
+
 @pytest.mark.parametrize(
     "title,head",
     [

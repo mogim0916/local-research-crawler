@@ -1,6 +1,6 @@
 # 현재 상태
 
-**2026-12-27 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
+**2026-12-28 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
 ## 2026-12-27 최종 회귀 검사 (브랜치 `fix/final-regression`)
 
@@ -8,7 +8,8 @@
 - **본문 고르기:** 이어지는 `<article>`을 끝까지 읽고(`html_select.py`의 `_later_parts`, `html_regions.py`의 `_continued`), 토론이 본문이면 댓글을 남기고, 글이 든 버튼은 글로 옮긴다(`html_state.py`가 표시하고 `extraction.py`가 바꾼다). 이름 뒤에 번호가 붙은 상자는 메뉴로 보지 않는다. 시험은 `tests/test_lost_passages.py`에 있다.
 - **PDF:** 자기 글자 모양이나 작은 그림 위에 놓인 투명한 글자는 보이는 글이다(`pdf_layout.py`의 `_pictured_lines`). 그 밖의 투명한 글자는 지금까지처럼 숨긴 글로 다룬다.
 - **접속:** `http` 주소가 전혀 답하지 않으면 `https`로 한 번 시도한다. 한 글자라도 답이 오면 바꾸지 않는다. `SafeFetcher._chain`의 `kind`가 쪽 읽기, robots.txt 읽기, 규칙 확인을 구분하고, `check_robots`는 실제로 열어도 되는 주소를 돌려준다. 시험은 `tests/test_network_upgrade.py`와 `tests/test_network_robots.py`에 있다.
-- **판정:** 실제 1,000건에서 본문을 읽은 쪽은 650건으로 Firecrawl Local(676건)에 못 미친다. 정책상 읽지 않는 쪽을 빼면 650건 대 643건이다.
+- **확인 화면:** 사람인지 묻는 화면을 본문으로 저장하던 결함을 고쳤다. 규칙은 `html_visibility.py`의 `_check_interstitial`(저장 직전, 정적·브라우저 공통)과 `browser.py`의 `detect_challenge`(브라우저를 멈출 때)에 있다. 정적 응답에 글이 없고 브라우저에서 확인 화면이나 로그인 화면을 만나면 그 이유를 그대로 알린다(`page_scrape.py`의 `maybe_render`).
+- **판정:** 실제 1,000건에서 본문을 읽은 쪽은 650건으로 Firecrawl Local(676건)에 못 미친다. 정책상 읽지 않는 쪽을 빼면 650건 대 643건이다. 처음 보는 124쪽의 눈가림 비교는 48승 49패 27무로 사실상 대등하지만 기준에는 한 쪽 모자란다.
 - **검사:** 전체 시험 18,968건 통과, 69건 건너뜀, 예상된 실패 1건. 새 환경에 설치한 프로그램으로 MCP·REST·v2·명령창·앱과 공식 SDK 35건을 확인했다.
 - **Windows 앱:** 묶음에 브라우저와 글자 인식을 골라 넣을 수 있다(`scripts/build_windows_portable.py --extra browser --extra ocr`). 정식 빌드가 자체 검사 48항목을 통과했다. 설치된 앱은 바꾸지 않았고, 관리 터널 연결은 새 묶음으로 확인하지 않았다.
 - 30일 실사용, 실제 계정 로그인, 검색 공급자 키, 운영 설치판 반영은 사용자가 할 일로 남는다.

@@ -188,6 +188,7 @@ def test_do_not_render(name):
     doc('<div id="root"></div><form><input type="PASSWORD"></form>', head="<title>로그인</title>"),
     doc("<div>Checking your browser</div>", head="<title>Just a moment...</title>"),
     doc('<div class="g-recaptcha"></div>'),
+    doc('<iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31&amp;incident_id=1-2">Unsuccessful</iframe>'),
     doc('<form id="challenge-form"></form><script src="/cdn-cgi/challenge-platform/x.js"></script>',
         head="<title>Attention Required!</title>"),
 ])
