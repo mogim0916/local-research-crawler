@@ -67,6 +67,13 @@ def test_fractional_clock_preserves_retry_window_until_single_probe(handles):
     assert first.finish(probe, "timeout") == ("open", 600)
 
 
+def test_a_pause_that_just_began_is_told_in_full(handles):
+    first, _, clock = handles
+    clock.now = 212.022
+    assert clock.now + 300 - clock.now < 300        # the clock of a machine that was just started
+    assert settle(first, "ratelimited") == ("open", 300)
+
+
 def test_consecutive_failures_and_local_admission_do_not_inflate_breaker(handles):
     first, second, _ = handles
     for outcome in (
