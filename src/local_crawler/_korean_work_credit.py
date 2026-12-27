@@ -10,6 +10,7 @@ from ._korean_work_facts import (
     DENIED_VALUE, REVISION_LEAD, WorkEvidence, _EDITION, _requested, attribute_evidence, contrast, edition_name, retracts,
 )
 from .query_polarity import denied_spans
+from .scrape_fields import _mask_ranges, _parsed_tables
 
 _TITLE = re.compile(r"([〈《「『])([^〈〉《》「」『』\n]{1,120})([〉》」』])(?=[은는이가을를의에\s.]|$)")
 _PREFIX = re.compile(
@@ -628,8 +629,6 @@ def protected_work_title(query, source, body, checking):
         # Allow that reading only when the visible tables account for all
         # excluded non-whitespace. A hidden neighbour can also match the claim.
         if checking and html and not source_mentions and not (_CREDIT_REFERENCE.search(query) or _requested(query)):
-            from .query_intent import _mask_ranges, _parsed_tables
-
             tables = _parsed_tables(source)
             if tables and all(t.rows and not t.withheld and not t.quoted for t in tables):
                 spans = sorted(t.span for t in tables)

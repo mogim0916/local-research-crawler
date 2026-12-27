@@ -5,7 +5,9 @@ import re
 from unicodedata import normalize
 
 from ._section_scope import source_labels
-from ._table_focus import mentions_label, named_pipe_fields
+from ._table_source import Caption, Cell, Row, Table
+
+_ACADEMIC_HEADER = re.compile(r"학년도|[学學]年度?|academic[ \t]+year", re.I)
 
 _NOTE_TITLE = re.compile(
     r" {0,3}#{1,6}[ \t]+(?:(?:제출|서류)[ \t]*)?"
@@ -51,6 +53,11 @@ _CAPTION_TAG = re.compile(r"<caption(?=[\s/>])", re.I)
 _LINK_LABEL = re.compile(r"\[([^\[\]<>*\x60\\\n]{1,180})\]\(https?://[^\s<>\"()@]{1,1024}\)", re.I)
 _BRACKET_LABEL = re.compile(r"(?:\*[^*<>\[\]]{1,32}\* *)?\[[가-힣A-Za-z0-9 ]{1,24}\]")
 _AXES = {"institution", "academic_year", "admission_round", "program", "version", "edition_year"}
+
+
+def mentions_label(text, label):
+    name = normalize("NFC", label.strip())
+    return len(name) >= 2 and name in text and bool(re.search(r"(?<!\w)" + re.escape(name), text))
 
 
 def table_unit_span(text, position, lower=0):
@@ -317,8 +324,6 @@ def pipe_atoms(text, blocks, limit):
 
 def academic_pipe_tables(text, tokens, plan):
     """Recognize top-level plain year tables before the document can be rejected."""
-    from ._table_focus import _ACADEMIC_HEADER
-
     # CommonMark treats a pipe table as a paragraph. Its token map excludes
     # fenced examples, quotes, indented code and nested list items.
     offsets = [0]
@@ -370,8 +375,6 @@ def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False, 
     Bind only tables that carry scope labels or named fields. A simple table and
     a note underneath a single scoped heading can remain one literal span.
     """
-    from ._table_source import Table
-
     body = text[start:end]
     if not body.lstrip(" ").startswith("|") or not _DIVIDER.search(body):
         return None
@@ -380,16 +383,14 @@ def scoped_pipe_table(text, start, end, requested, terms, plan, *, bound=False, 
         return Table(span, withheld=(span,))
     lines = body.splitlines(keepends=True)
     title = pipe_caption(lines)
-    if (not bound and not next(source_labels(body, requested), None) and not named_pipe_fields(lines, terms, plan)
-            and not (title and named_pipe_fields(lines[2:], terms, plan))):
+    if (not bound and not next(source_labels(body, requested), None) and not plan._names_pipe_fields(lines, terms)
+            and not (title and plan._names_pipe_fields(lines[2:], terms))):
         return None
     return _pipe_source(text, span, lines, title, lookup=lookup)
 
 
 def _pipe_source(text, span, lines, title, *, lookup=False):
     """Locate actual cell spans for both document and excerpt validation."""
-    from ._table_source import Caption, Cell, Row, Table
-
     start, end = span
     body = text[start:end]
     # The HTML adapter escapes range tildes. Only mask for this syntax check.

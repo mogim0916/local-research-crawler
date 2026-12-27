@@ -6,7 +6,7 @@ empty temporary project with another interpreter, so nothing of an installed cop
     python scripts/smoke_sdk.py --server-python path/to/python
 
 Reads two public practice sites that invite automated reading (toscrape.com), example.com and one public form in PDF,
-a few pages each. Use --only extraction actions sessions monitor for isolated checks with synthetic pages,
+a few pages each. Use --only extraction agent actions sessions monitor for isolated checks with synthetic pages,
 a browser stand-in and a loopback model. The action-site suite separately exercises a real browser.
 """
 from __future__ import annotations
@@ -170,6 +170,34 @@ def extraction_checks(client):
         lambda r: r.status == "completed" and r.data == city)
 
 
+def agent_checks(client):
+    url = "https://books.example/start"
+    schema = {"type": "object", "properties": {"name": {"type": "string", "description": "도시 이름"}}}
+    prompt = "도시 안내에 나온 도시 이름은 무엇인가요?"
+    yield "agent", lambda: client.agent(
+        prompt=prompt, urls=[url], schema=schema, strict_constrain_to_urls=True, effort="low",
+        max_credits=1, poll_interval=1, timeout=30), (
+        lambda r: r.status == "completed" and r.data == {"name": "서울"} and r.effort == "low"
+        and r.model and r.credits_used == 0 and r.expires_at)
+
+    def cancel():
+        started = client.start_agent(prompt=prompt, urls=["https://books.example/slow"], strict_constrain_to_urls=True)
+        current = client.get_agent_status(started.id)
+        stopped = client.cancel_agent(started.id)
+        return started, current, stopped, client.get_agent_status(started.id)
+
+    yield "agent start status cancel", cancel, (
+        lambda r: r[0].status == r[1].status == "processing" and r[2] and r[3].status == "failed"
+        and "취소" in r[3].error)
+    yield "agent list", lambda: client.list_agents(), (
+        lambda r: r.success and [a.status for a in r.agents] == ["failed", "completed"]
+        and r.agents[1].options.prompt == prompt)
+    yield "extract without urls", lambda: client.extract(
+        urls=None, prompt=prompt, schema=schema, show_sources=True, poll_interval=1, timeout=30), (
+        lambda r: r.status == "completed" and r.data == {"name": "서울"} and r.sources["/name"] == [url])
+
+
+
 def page_checks(client):
     base = "https://books.example/"
     screen = base + "screen"
@@ -232,10 +260,12 @@ def main() -> int:
     results = {}
     if not args.only or "extraction" in args.only:
         run(args, results, extraction_checks)
+    if not args.only or "agent" in args.only:
+        run(args, results, agent_checks)
     page_groups = {"actions", "sessions", "monitor"}
     if not args.only or set(args.only) & page_groups:
         run(args, results, page_checks)
-    if not args.only or set(args.only) - {"extraction"} - page_groups:
+    if not args.only or set(args.only) - {"extraction", "agent"} - page_groups:
         run(args, results, checks)
     passed = bool(results) and all(row["ok"] for row in results.values())
     print(json.dumps({"ok": passed, "checks": len(results)}))
@@ -255,6 +285,8 @@ def run(args, results, cases):
                 command = ["-m", "local_crawler", "--project-dir", folder, "--transport", "http", "--port", str(port)]
             else:
                 command = [str(ROOT / "tests" / "extraction_server.py"), str(port)]
+                if cases is agent_checks:
+                    command.append("--agent")
                 if cases is page_checks:
                     command.append("--pages")
             process = subprocess.Popen(

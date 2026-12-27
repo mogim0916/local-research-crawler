@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
 
@@ -38,6 +38,14 @@ CRAWL_PER_HOST = (2, 8)
 CRAWL_TTL_HOURS = (24, 720)
 CRAWL_INTERVAL_MS = (250, 60_000)
 _VISIBLE_ASCII = re.compile(r"[!-~]+")
+SEARCH_CREDENTIALS = {
+    "naver": ("naver_client_id", "naver_client_secret"),
+    "kakao": ("kakao_rest_api_key",),
+    "brave": ("brave_search_api_key",),
+}
+SEARCH_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}")
+OTHER_CREDENTIALS = ("openai_api_key", "llm_api_key", "openalex_api_key", "semantic_scholar_api_key",
+                     "kci_api_key", "springer_nature_api_key", "core_api_key", "bearer_token", "webhook_secret")
 _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 _PRICE_FORM = ("CRAWLER_LLM_PRICE must be input/cached/output in US dollars per million tokens, such as 0.10/0.01/0.50, "
                f"each from 0 to {MAX_LLM_USD:g}.")
@@ -73,6 +81,7 @@ class Settings:
     browser_mode: str | None = None
     browser_executable: str = ""
     browser_concurrency: int = DEFAULT_BROWSER_CONCURRENCY
+    browser_robots: str = "page"     # all: robots.txt also for the scripts and data that a rendered page loads
     ui_port: int = 8766
     app_mcp: str = "auto"
     keep_originals: str = "documents"
@@ -100,6 +109,10 @@ class Settings:
     per_host_concurrency: int = CRAWL_PER_HOST[0]
     job_ttl_hours: int = CRAWL_TTL_HOURS[0]
     crawl_interval_ms: int = CRAWL_INTERVAL_MS[0]
+    naver_client_id: str = field(default="", repr=False)
+    naver_client_secret: str = field(default="", repr=False)
+    kakao_rest_api_key: str = field(default="", repr=False)
+    brave_search_api_key: str = field(default="", repr=False)
 
     @property
     def crawl_jobs_path(self) -> Path:
@@ -111,6 +124,18 @@ class Settings:
         return self.db_path.with_name("model-usage.db")
 
     def __post_init__(self):
+        other_keys = [getattr(self, name) for name in OTHER_CREDENTIALS]
+        for fields in SEARCH_CREDENTIALS.values():
+            for name in fields:
+                value = getattr(self, name)
+                if type(value) is not str or (value and not SEARCH_TOKEN.fullmatch(value)):
+                    raise ValueError(f"CRAWLER_{name.upper()}에는 공백 없는 ASCII 인증값을 1~1024자로 입력하세요.")
+                if value and value in other_keys:
+                    raise ValueError(f"CRAWLER_{name.upper()}에 다른 서비스의 인증값을 재사용할 수 없습니다.")
+                if value and any(isinstance(text, str) and value in unquote(text)
+                                 for text in (self.crawler_contact, self.searxng_url)):
+                    raise ValueError("CRAWLER_CONTACT와 SEARXNG_URL에 검색 인증값을 포함할 수 없습니다.")
+            other_keys.extend(getattr(self, name) for name in fields)
         for value, name, (_, maximum) in (
             (self.max_concurrency, "CRAWLER_MAX_CONCURRENCY", CRAWL_CONCURRENCY),
             (self.per_host_concurrency, "CRAWLER_PER_HOST_CONCURRENCY", CRAWL_PER_HOST),
@@ -135,6 +160,8 @@ class Settings:
             raise ValueError(
                 f"CRAWLER_BROWSER_CONCURRENCY must be an integer from 1 to {MAX_BROWSER_CONCURRENCY}."
             )
+        if self.browser_robots not in {"page", "all"}:
+            raise ValueError("CRAWLER_BROWSER_ROBOTS must be page or all.")
         raw_browser, raw_mode = self.browser, self.browser_mode
         if raw_mode is not None:
             if type(raw_mode) is bool:
@@ -285,6 +312,11 @@ class Settings:
         return bool(self.decisions_api in {"auto", "on"} and self.openai_api_key)
 
     @property
+    def keyed_search_providers(self) -> tuple[str, ...]:
+        """Names only, safe for the local installation and desktop status reports."""
+        return tuple(name for name, fields in SEARCH_CREDENTIALS.items() if all(getattr(self, key) for key in fields))
+
+    @property
     def openai_web_search_active(self) -> bool:
         return bool(self.openai_web_search == "on" and self.openai_api_key)
 
@@ -405,6 +437,7 @@ class Settings:
             browser_concurrency=cls._browser_concurrency_from_env(
                 os.getenv("CRAWLER_BROWSER_CONCURRENCY", "")
             ),
+            browser_robots=os.getenv("CRAWLER_BROWSER_ROBOTS", "").strip().lower() or "page",
             ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
             app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
             keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",
@@ -426,6 +459,10 @@ class Settings:
             ),
             web_search_policy=os.getenv("CRAWLER_WEB_SEARCH_POLICY", "").strip() or "fallback",
             ddgs_search=os.getenv("CRAWLER_DDGS_SEARCH", "").strip() or "on",
+            naver_client_id=os.getenv("CRAWLER_NAVER_CLIENT_ID", ""),
+            naver_client_secret=os.getenv("CRAWLER_NAVER_CLIENT_SECRET", ""),
+            kakao_rest_api_key=os.getenv("CRAWLER_KAKAO_REST_API_KEY", ""),
+            brave_search_api_key=os.getenv("CRAWLER_BRAVE_SEARCH_API_KEY", ""),
             llm=os.getenv("CRAWLER_LLM", "").strip().lower() or "off",
             llm_base_url=os.getenv("CRAWLER_LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL,
             llm_model=os.getenv("CRAWLER_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL,

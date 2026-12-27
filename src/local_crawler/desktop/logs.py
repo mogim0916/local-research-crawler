@@ -100,9 +100,10 @@ class _Stream:
 def configure_logging(folder: Path, settings, *, role="host", redactor=None,
                       redirect_stdout=False, redirect_stderr=False):
     folder.mkdir(parents=True, exist_ok=True)
-    values = [getattr(settings, f.name) for f in fields(settings)
-              if any(part in f.name for part in ("api_key", "bearer_token", "contact_email"))]
-    redactor = redactor or Redactor(values)
+    redactor = redactor or Redactor()
+    for field in fields(settings):
+        if not field.repr:
+            redactor.add(getattr(settings, field.name))
     logger = logging.getLogger("local_crawler.desktop")
     logger.setLevel(logging.INFO)
     logger.propagate = False

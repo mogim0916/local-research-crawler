@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
-from extraction_server import JSON, QUESTION, QUOTES, URL, html, model_server, synthetic_service
+from extraction_server import JSON, QUESTION, QUOTES, URL, agent_fixture, html, model_server, synthetic_service
 from local_crawler.crawl_manager import create_manager
 from local_crawler.server import create_http_app
 
@@ -41,6 +41,22 @@ def model():
 async def client(tmp_path, model):
     async with application(tmp_path, model) as http:
         yield http
+
+
+@pytest.mark.parametrize("route", ["/v2/agent", "/v2/extract"])
+async def test_agent_fixture_uses_the_reader_and_loopback_model(client, model, route):
+    agent_fixture(model.service, model)
+    body = {"prompt": "도시 이름은?", "schema": JSON["schema"]}
+    if route == "/v2/agent":
+        body.update(urls=[URL], strictConstrainToURLs=True)
+    else:
+        body["showSources"] = True
+    key = (await client.post(route, json=body)).json()["id"]
+    row = await model.service.agent_runs.wait(key, 30)
+    assert row.answer["claims"] and row.answer["data_sources"] == {"/name": [URL]}
+    result = (await client.get(route + "/" + key)).json()
+    assert result["status"] == "completed" and result["data"] == {"name": "서울"}
+    assert {"research_note", "research_judge", "extract"} <= {kind for kind, *_ in model.requests}
 
 
 async def scrape(client, *formats, **kwargs):
@@ -299,7 +315,7 @@ async def test_kill_and_resume_committed_json_once(tmp_path, model):
 
 async def test_extract_validates_before_read_and_plans_once(client, model):
     path = "/v2/extract"
-    for invalid in [{"urls": []}, {"urls": [URL] * 101}, {"agent": {}}, {"enableWebSearch": True},
+    for invalid in [{"urls": [], "prompt": ""}, {"urls": [URL] * 101}, {"agent": {}}, {"enableWebSearch": 1},
                     {"scrapeOptions": {"formats": []}}, {"schema": {"type": "bad"}}, {"urls": ["file:///a"]}]:
         response = await client.post(path, json={"urls": [URL], "prompt": "도시", **invalid})
         assert response.status_code == 400, response.text

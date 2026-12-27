@@ -5,7 +5,7 @@ mentions are local lexical heuristics, not a linguistic safety guarantee.
 """
 
 from dataclasses import dataclass, field
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import Counter
 from datetime import date
 from functools import cached_property, lru_cache
@@ -17,9 +17,10 @@ import string
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
+from .config import SEARCH_CREDENTIALS
 from .html_tree import parse_decoded_html
 from ._korean_activity import activity_conflict, deadline_time_conflict, marked_notices
-from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict
+from ._korean_claim import eligibility_conflict, event_quote_claim, marked_quote_conflict, strip_fenced_and_blockquotes
 from ._korean_passages import (
     _ASSERTION, _DENIAL_REQUEST, _NUMERIC_TILDE, _protected_ranges, korean_passage, visible_work_passage,
 )
@@ -28,16 +29,27 @@ from ._korean_institution import (
     parse_word_question, parse_work_question, record_mismatch, word_source_title,
 )
 from ._korean_work_credit import WorkEvidence, author_lookup, marked_credits, protected_work_title, work_evidence
-from ._korean_year_table import TableEvidence, year_table_evidence
-from ._korean_table_grounding import COMPARE_RECORD, may_select_record
+from ._korean_table_grounding import COMPARE_RECORD, asks_for_annual_record, contains_record, may_select_record
+from ._korean_table_layout import TableEvidence, _KEY
+from ._korean_year_table import year_table_evidence
+from ._prose_evidence import heading_lead
+from ._section_notes import academic_pipe_tables
+from ._table_focus import table_scope_labels
+from ._table_source import MAX_TABLE_MARKDOWN_CHARS, TableVisibility, visible_cells
 from .korean_match import auxiliary_terms, compiled_aux_pattern, _source_ranges
 from .query_language import (
-    _LIGHT_VERB_ENDINGS, query_tokens, quoted_literals, is_request_word, literal_variants,
+    _HAS_HANGUL_RE, _LIGHT_VERB_ENDINGS, _SOURCE_PARTICLES, _YEAR_LABEL, _YEAR_NUMBER, _YEAR_RANGE_OR_EXCLUSION,
+    _YEAR_REFERENCE, _compiled_right_pattern, _contains, _enough, _forms, _match_spans, _matched, _must_match_term,
+    _normalized, _patterns, _quorum, _single_year_label, is_request_word, literal_variants, query_tokens, quoted_literals,
 )
-from .query_polarity import denied_spans, MAX_DENIED_SPANS
+from .query_polarity import (
+    MAX_DENIED_SPANS, _DOCUMENT_NON_COVERAGE, _HEADING_LINE_RE, PolarityIndex, _support,
+    matched_query_terms, positive_index_text,
+)
 from ._navigation_evidence import requests_navigation, text_navigation_only
 from ._query_scope import observed_scope, resolve_scope, scope_labels as scope_labels
 from ._research_handoff import add_read_hints
+from .scrape_fields import _PROTECTED_TEX, _TABLE_TAG, _literal_parser, _mask_ranges, _parsed_tables
 
 ENTITY_TYPES = frozenset(("any", "film_tv", "game", "book_comics", "music", "art_heritage",
                           "place", "person_org", "concept_event"))
@@ -50,46 +62,25 @@ _GRAMMAR = frozenset(("에", "의", "에서", "관련", "대한", "무엇", "알
 _DEFINITION_MARKERS = frozenset(("뜻", "의미", "무엇", "설명", "알려줘", "뭐"))
 _TOKEN = re.compile(r"--[\w-]+|[A-Za-z_][\w]*(?:[.:-][\w-]+)*|\d[\d,]*(?:\.\d+)?(?:[MmKk])?|[^\W_]+")
 _SYMBOL_LITERAL = re.compile(rf"[{re.escape(string.punctuation)}]")
+_QUOTED_PROSE = re.compile(r'(?m)^[ \t]{0,3}>[^\n]*|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<!\w)\'[^\'\n]*\'(?!\w)')
 _MARKUP = re.compile(r"[\\&<\x60~$*_\[\]|]|(?m:^(?: {4}|\t| {0,3}[#>+=-]| {0,3}[0-9]{1,9}[.)]))")
 _COMPLEX_INLINE = re.compile(r"[\\&<>\x60~$*_\[\]|\x00-\x09\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
 _BLOCK_START = re.compile(r"(?:[ #+=-]|[0-9]{1,9}[.)])")
 _SIMPLE_ATX = re.compile(r"#{1,6} +")
-_TABLE_TAG = re.compile(r"<table(?=[\s/>])", re.I)
 _NON_PROSE_TAGS = frozenset(("code", "pre", "math", "sup", "sub", "script", "style",
                              "template", "textarea", "head", "iframe", "img"))
 _HEADING_TAGS = frozenset(f"h{level}" for level in range(1, 7))
 _BLOCK_TAGS = _HEADING_TAGS | {"p", "div", "article", "section", "details", "summary", "aside",
                               "li", "dt", "dd", "blockquote", "figure", "figcaption"}
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
-_PROTECTED_TEX = re.compile(
-    r"\\\((?:(?!\\[()])[^\n])+\\\)|\\\[[ \t]*\n(?:(?!\\[\[\]])[\s\S])*\\\]"
-    r"|\$\$(?:(?!\$\$)[\s\S])+\$\$|(?<![\w$])\$[^\n$]{1,2000}\$(?![\w$])"
-)
 _SHORT_HANGUL = re.compile(r"[가-힣]{1,2}\Z")
 _SHORT_HANGUL_2 = re.compile(r"[가-힣]{2}")
 _HANGUL_2_80_RE = re.compile(r"[가-힣]{2,80}")
 _CONTRACTION_RE = re.compile(r"\b[A-Za-z]+n['’]t\b")
-_HAS_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
-_HAS_HANGUL_RE = re.compile(r"[가-힣]")
 _COMPARISON_RE = re.compile(r"비교|차이|구별|대조|다른\s*점|\b(?:compare|comparison|differences?|versus|vs)\b")
-_HEADING_LINE_RE = re.compile(r"(?m)^ {0,3}\#{1,6}[^\n]*")
 # ATX closing hashes need preceding whitespace. In "## C#" the hash is
 # part of the literal, whereas "## C# ###" has a closing sequence as well.
 _ATX_HEADING_RE = re.compile(r"(?m)^ {0,3}(#{1,6})[ \t]++([^\r\n]*?[^ \t\r\n])(?:[ \t]++#+)?[ \t]*+\r?$")
-_YEAR_NUMBER = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
-_YEAR_LABEL = re.compile(
-    r"(?<!\S)(?P<year>(?:19|20)\d{2})(?:년도?(?:에는?|의|은)?)?(?=\s|$|[.,?？](?:\s|$))"
-)
-_YEAR_REFERENCE = re.compile(
-    r"\b(?:published|publication|posted|updated|issued|effective|released|copyright"
-    r"|academic|edition|model|code|id|named|titled)\b|게시|발행|발효|시행|적용|공고일|등록일"
-    r"|모델|코드|명칭|학년도|\d{1,2}월|[©“”‘’《》『』\x22\x60\[\]]|(?<!\w)'"
-)
-_YEAR_RANGE_OR_EXCLUSION = re.compile(
-    r"\b(?:since|before|after|until|through|onwards?|except|excluding)\b"
-    r"|\bnot(?: in)?\s+(?=(?:19|20)\d{2})"
-    r"|이전|이후|부터|까지|제외|말고|빼고"
-)
 _SYMBOL_LABEL = re.compile(r"(?<!\w)(?P<stem>[a-z][a-z0-9_]{0,31})[#+]{1,3}(?![a-z0-9_#+])")
 _LABEL_MARKER = re.compile(_YEAR_LABEL.pattern + "|" + _SYMBOL_LABEL.pattern)
 # A negated or unavailable label cannot earn extra ranking credit.
@@ -98,15 +89,6 @@ _UNCONFIRMED_LABEL = re.compile(
     r"아님|아니|아닌|아닙|아냐|없[음는어습다]|않[음는아습다]|미(?:제공|발표|공개|등록|확정|발행)"
     r"|안\s*(?:함|됨)|\b(?:unavailable|missing|not)\b"
 )
-# Conservative evidence strength only, not morphological rewriting. In
-# particular 인/적/장/화 are not endings here: 사회인/사회적/운동장/운동화
-# must remain discoverable without certifying 사회/운동 as whole concepts.
-_SOURCE_PARTICLES = (r"(?:들)?(?:으로부터|로부터|에게서|한테서|으로서|으로써|로서|로써|"
-    r"께서|께|에게|한테|에서|에선|까지|부터|보다|처럼|으로|로|에|을|를|이|가|와|과|랑|의)?"
-    r"(?:은|는|도|만|부터|까지|조차|마저|라도){0,2}(?:의)?")
-_SOURCE_PREDICATES = (r"이라는|이란|라는|란|이다|입니다|이었다|였다|이고|이며|이지만|이라고|이라면|"
-    r"이나|이든|인지|인가|하다|한다|하는|하며|하고|하지만|해서|했다|해요|하세요")
-_RIGHT_END = rf"(?=$|[^\w]|(?:{_SOURCE_PARTICLES}|{_SOURCE_PREDICATES})(?!\w))"
 _SCHEMA_TYPES = {
     "movie": "film_tv", "tvseries": "film_tv", "tvepisode": "film_tv", "video.movie": "film_tv",
     "videogame": "game", "videogameseries": "game", "book": "book_comics", "comicseries": "book_comics",
@@ -122,51 +104,8 @@ _SCHEMA_TYPES = {
     "video.tv_show": "film_tv", "video.episode": "film_tv", "met.collection_record": "art_heritage"}
 # WebDiscovery assigns one-based ranks. Structured discovery batches assign
 # their own zero-based ranks before they are merged with web candidates.
-_FIRST_PROVIDER_RANK = {"ddgs": 1, "searxng": 1, "openai_web_search": 1,
+_FIRST_PROVIDER_RANK = {"ddgs": 1, "searxng": 1, "openai_web_search": 1, **dict.fromkeys(SEARCH_CREDENTIALS, 1),
                         "met": 0, "loc": 0, "internetarchive": 0, "site_map": 0}
-_QUOTED_PROSE = re.compile(r'(?m)^[ \t]{0,3}>[^\n]*|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<!\w)\'[^\'\n]*\'(?!\w)')
-_DOCUMENT_NON_COVERAGE = re.compile(
-    r"(?m)(?:^|(?<=[.!?。]))[^\S\n]*"
-    r"(?:this[ \t]+(?:article|document|guide|page|report|paper)[ \t]+"
-    r"(?:does[ \t]+not|doesn['’]t|will[ \t]+not)[ \t]+"
-    r"(?:cover|discuss|explain|address|include|describe|teach)\b[ \t]+(?P<en>[^\n.!?。]{1,160})|"
-    r"(?:이|본|해당)(?:(?:[ \t]+[가-힣a-z0-9_]{1,20}){1,2}[ \t]+|[ \t]*)"
-    r"(?:안내서?|글|문서|자료|설명|장|절|수업|페이지|보고서|기사|리뷰|가이드|포스트|블로그|칼럼|강의|영상|콘텐츠|해설)"
-    r"(?:에서는|은|는)[ \t]+(?P<ko>[^\n.!?。]{1,160}?)"
-    r"(?:[ \t]+(?:(?:전혀|일절|별로|그다지|따로|별도로|결코|아예)[ \t]+){0,2}"
-    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지|언급하지)[ \t]+않"
-    r"(?!(?:(?:는|았|었)?다고[ \t]+(?:볼|할|말할|단정할|보기|말하기)[ \t]*(?:수는?[ \t]*없|어렵|힘들)|"
-    r"(?:는|았|었)?다는[ \t]+(?:말|주장|지적|해석|판단)(?:은|는|이|가)[ \t]*(?:사실이[ \t]*아[니닙]|틀[리렸]|맞지[ \t]*않|어렵)|"
-    r"는[ \t]+(?:것|건|거)(?:은|는|이|가)?[ \t]*아[니닙]))|"
-    r"(?:과|와)(?:는|도)?[ \t]+(?:(?:전혀|아무런?|별|크게|직접적인?)[ \t]+){0,2}"
-    r"(?:(?:관계(?:가|는|도)?|관련(?:이|은|도)?)[ \t]*없(?:습니다|어요|아요|다|으며|으나|고|음)|"
-    r"무관(?:합니다|해요|하다|하며|하고|함))(?=$|[\s.,;!?。])))"
-)
-
-
-def _normalized(value):
-    return unicodedata.normalize("NFC", value).casefold()
-
-
-def _protected_tex(state, silent):
-    match = _PROTECTED_TEX.match(state.src, state.pos, state.posMax)
-    if match is None:
-        return False
-    if not silent:
-        state.push("code_inline", "code", 0)
-    state.pos = match.end()
-    return True
-
-
-@lru_cache(maxsize=1)
-def _literal_parser():
-    # Supplied in the runtime by FastMCP's Rich requirement and pinned in
-    # the Windows lock. No request text lives on the shared parser.
-    from markdown_it import MarkdownIt
-
-    parser = MarkdownIt("commonmark")
-    parser.inline.ruler.before("escape", "crawler_protected_tex", _protected_tex)
-    return parser
 
 
 def _simple_visible_markdown(text):
@@ -225,8 +164,6 @@ def _visible_markdown(text, *, reference_url="", references=None, scope_only=Fal
                 column = len(value.rsplit("\n", 1)[-1]) if newlines else column + len(value)
 
     def append_table(node, public):
-        from ._table_source import MAX_TABLE_MARKDOWN_CHARS, TableVisibility, visible_cells
-
         nonlocal table_visibility
         append("\n\x00\n")
         # Document scope is resolved separately from source-bound cells and
@@ -321,7 +258,7 @@ def _inline_api_reference(node, paragraph, source_url):
         return None
     # Standalone label/linked code and headings do not establish a proposition.
     prose = " ".join([paragraph.text or "", *(child.tail or "" for child in paragraph)])
-    if len(_tokens(prose)) < 5 or not re.search(r"[.!?。！？]\s*$", prose):
+    if len(query_tokens(prose)) < 5 or not re.search(r"[.!?。！？]\s*$", prose):
         return None
     return symbol
 
@@ -364,10 +301,6 @@ def _hints(value, name, maximum):
     if not isinstance(value, list) or not 1 <= len(value) <= maximum:
         raise ValueError(f"{name} must contain 1..{maximum} strings.")
     return tuple(dict.fromkeys(_validated(item, name, 80).strip() for item in value))
-
-
-def _tokens(value):
-    return query_tokens(value)
 
 
 def _core(tokens, maximum, *, preserve=()):
@@ -526,6 +459,27 @@ class QueryPlan:
     def _symbol_phrases(self):
         return frozenset(term for term in quoted_literals(self.raw_query) if _SYMBOL_LITERAL.search(term))
 
+    def _allows_heading_lead(self, body, lead):
+        if not (self.must_include or self.exclude_terms):
+            return True
+        view = PreparedText(lead, markdown=True).literal_view
+        return not _exclusions(body, self)[0] and all(
+            _required_evidence(view, _must_match_term(t), self) for t in self.must_include
+        )
+
+    def _label_terms(self, terms):
+        hints = {_must_match_term(term) for term in self.must_include}
+        return set(terms) | ((hints | set(self.context_terms)) - set(self.exclude_terms))
+
+    def _names_pipe_fields(self, lines, terms):
+        """Preserve a contiguous key + value + note when there are no competing values."""
+        fields = lines[0].strip().strip("|").split("|")
+        if len(lines) == 3 and len(fields) == 2 and _KEY.fullmatch(fields[0].strip()):
+            return False
+        if 500 < sum(map(len, lines)) <= 64_000 and "연도" in lines[0] and asks_for_annual_record(self.raw_query):
+            return True
+        return bool(matched_query_terms(lines[0], self, self._label_terms(terms)))
+
     def as_dict(self):
         return {"raw_query": self.raw_query, "core_terms": list(self.core_terms),
             "core_phrases": list(self.core_phrases), "context_terms": list(self.context_terms),
@@ -556,9 +510,9 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
     if tokens is not None and any(not isinstance(item, str) for item in islice(tokens, 128)):
         raise ValueError("tokens must contain strings.")
     # Compatibility-only argument: ranker expansions are not independent ideas.
-    base = _tokens(query)[:128]
+    base = query_tokens(query)[:128]
     quoted = quoted_literals(query)
-    explicit_tokens = {term for phrase in quoted for term in _tokens(phrase)}
+    explicit_tokens = {term for phrase in quoted for term in query_tokens(phrase)}
     core = _core(base, 32, preserve=explicit_tokens)
     if not core and base:
         # Standalone grammar words can also be exact programming identifiers.
@@ -567,16 +521,16 @@ def build_query_plan(query, *, context=None, must_include=None, exclude_terms=No
                                           and not is_request_word(term)))[:32]
         core = non_request or tuple(dict.fromkeys(_normalized(term).strip() for term in base
                                                 if isinstance(term, str) and 0 < len(term.strip()) <= 80))[:32]
-    context_core = _core(_tokens(context or ""), 8)
+    context_core = _core(query_tokens(context or ""), 8)
     must, exclude = _hints(must_include, "must_include", 6), _hints(exclude_terms, "exclude_terms", 8)
-    raw_core = [token for token in _tokens(query) if token in core]
+    raw_core = [token for token in query_tokens(query) if token in core]
     phrases = tuple(dict.fromkeys([*quoted, *(" ".join(pair) for pair in zip(raw_core, raw_core[1:]))]))[:8]
     explicit = bool(context or must or exclude or entity_type != "any" or scoped or quoted)
     clarity = "explicit" if explicit else "multi_term" if len(core) >= 2 else "ambiguous_bare"
     provider = " ".join(query.split())
     whitespace_folded = provider != query
     if len(core) == 1 and (context_core or must):
-        additions = [term for term in (*context_core, *_core(_tokens(" ".join(must)), 8)) if not _contains(provider, term)]
+        additions = [term for term in (*context_core, *_core(query_tokens(" ".join(must)), 8)) if not _contains(provider, term)]
         for term in list(dict.fromkeys(additions))[:2]:
             provider += " " + term
     term_aliases = dict(_alias_table((query, context or "", *must, *exclude)))
@@ -608,94 +562,6 @@ def _alias_map(term_aliases: tuple) -> dict[str, tuple[str, ...]]:
     return dict(term_aliases)
 
 
-@lru_cache(maxsize=1024)
-def _pattern(term):
-    term = _normalized(term)
-    if term in {"1m", "1000000", "1,000,000", "1 million"}:
-        return r"(?<!\w)(?:1m|1000000|1,000,000|1\s+million)(?!\w)"
-    pattern = r"[ \t]{0,4}".join(re.escape(part) for part in term.split())
-    if _HAS_ASCII_ALNUM_RE.search(term) and not _HAS_HANGUL_RE.search(term):
-        pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
-    if term.startswith("\\"):
-        pattern = r"(?<!\\)" + pattern
-    if term.endswith("\\"):
-        pattern += r"(?!\\)"
-    return pattern
-
-
-@lru_cache(maxsize=1024)
-def _compiled_pattern(term):
-    return re.compile(_pattern(term))
-
-
-@lru_cache(maxsize=1024)
-def _compiled_right_pattern(pattern):
-    return re.compile("(?:" + pattern + ")" + _RIGHT_END)
-
-
-def _forms(term, plan):
-    normalized = _normalized(term)
-    return plan._alias_lookup.get(normalized, (normalized,)) if plan else (normalized,)
-
-
-def _patterns(term, plan, *, right_bounded=False):
-    parts = term.split()
-    part_forms = tuple(_forms(part, plan) for part in parts) if len(parts) > 1 else ()
-    return _compiled_patterns(_forms(term, plan), part_forms, bool(_HAS_HANGUL_RE.search(term)), right_bounded)
-
-
-@lru_cache(maxsize=1024)
-def _compiled_patterns(forms, part_forms, hangul, right_bounded):
-    # Keys contain only the exact term and component forms, never input text.
-    patterns = []
-    if part_forms:
-        options = ["(?:" + "|".join(re.escape(form) for form in variants) + ")" for variants in part_forms]
-        pattern = r"[ \t]{0,4}".join(options)
-        if not hangul and not right_bounded:
-            pattern = r"(?<![a-z0-9_])" + pattern + r"(?![a-z0-9_])"
-        if forms[0].startswith("\\"):
-            pattern = r"(?<!\\)" + pattern
-        if forms[0].endswith("\\"):
-            pattern += r"(?!\\)"
-        patterns.append(_compiled_right_pattern(pattern) if right_bounded else re.compile(pattern))
-    compile_aux = _compiled_right_pattern if right_bounded else compiled_aux_pattern
-    for form in forms:
-        patterns.append(_compiled_right_pattern(_pattern(form)) if right_bounded else _compiled_pattern(form))
-        compact = "".join(form.split())
-        patterns.extend(compile_aux(aux.pattern) for aux in auxiliary_terms(form)
-                        if "".join(aux.literal.split()) == compact)
-    return tuple(dict.fromkeys(patterns))
-
-
-def _match_spans(text, term, plan=None, *, limit=32, normalized=False, right_bounded=False):
-    """Shared bounded positions in NFC/casefold text; never source offsets."""
-    normalized = text if normalized else _normalized(text)
-    patterns = _patterns(term, plan, right_bounded=right_bounded)
-    if limit == 1:
-        first = min((match.span() for pattern in patterns if (match := pattern.search(normalized))), default=None)
-        return [first] if first is not None else []
-    found = {match.span() for pattern in patterns for match in islice(pattern.finditer(normalized), limit)}
-    return sorted(found)[:limit]
-
-
-def _contains(text, term, plan=None, *, normalized=False):
-    text = text if normalized else _normalized(text)
-    return any(pattern.search(text) for pattern in _patterns(term, plan))
-
-
-def _must_match_term(term):
-    """Use outer quotes as delimiters while preserving the caller's term."""
-    closing_quote = {'"': '"', "'": "'", "“": "”", "‘": "’"}.get(term[0])
-    if closing_quote and term.endswith(closing_quote) and (inner := term[1:-1].strip()):
-        return inner
-    return term
-
-
-def _matched(text, terms, plan=None, *, normalized=False):
-    text = text if normalized else _normalized(text)
-    return [term for term in terms if _contains(text, term, plan, normalized=True)]
-
-
 def _right_bounded_match(text, term, plan):
     return any(pattern.search(text) for pattern in _patterns(term, plan, right_bounded=True))
 
@@ -721,7 +587,7 @@ def _weak_short_terms(text, terms, plan, *, normalized=False):
             if core != term:
                 context_phrases.extend((term + " " + core, core + " " + term))
     for phrase in dict.fromkeys([whole, *plan.core_phrases, *context_phrases]):
-        if len(_tokens(phrase)) < 2:
+        if len(query_tokens(phrase)) < 2:
             continue
         contained = [term for term in weak if _contains(phrase, term, plan)]
         if contained and _right_bounded_match(text, phrase, plan):
@@ -841,32 +707,16 @@ def scope_title_matches(label, titles):
     return {title for title in titles if " " + title + " " in text}
 
 
-class PreparedText:
+class PreparedText(PolarityIndex):
     """Request-local normalized index with sparse denial/heading coordinates.
 
     No global text cache and no replacement of the preserved source. Positive
     masking is lazy; support checks need neither a prose nor a denied copy.
     """
     def __init__(self, text, *, markdown=False, heading_lines=None, literal_source=None, _observations=None):
-        self.normalized = _normalized(text)
+        super().__init__(text, heading_lines=heading_lines, _observations=_observations)
         self._markdown = literal_source if literal_source is not None else text if markdown else None
-        self._heading_lines = heading_lines
-        observations = denied_spans(self.normalized) if _observations is None else _observations
-        self.ranges = []
-        self.non_coverage_ranges = []
-        self.sense_negation_ranges = []
-        for left, right, kind in observations:
-            if self.ranges and left <= self.ranges[-1][1]:
-                self.ranges[-1] = (self.ranges[-1][0], max(right, self.ranges[-1][1]))
-            else:
-                self.ranges.append((left, right))
-            target = self.non_coverage_ranges if kind == "non_coverage" else self.sense_negation_ranges
-            if target and left <= target[-1][1]:
-                target[-1] = (target[-1][0], max(right, target[-1][1]))
-            else:
-                target.append((left, right))
-        self._ends = [right for _, right in self.ranges]
-        self.complete = len(observations) < MAX_DENIED_SPANS
+        self.complete = self.observation_count < MAX_DENIED_SPANS
         self._sense_relaxed = False
 
     def relax_sense_negation_spans(self, allowed_spans):
@@ -892,17 +742,6 @@ class PreparedText:
         view._sense_relaxed = True
         return view
 
-    @cached_property
-    def headings(self):
-        if self._heading_lines is None:
-            return [match.span() for match in _HEADING_LINE_RE.finditer(self.normalized)]
-        offset, headings = 0, []
-        for number, visible in enumerate(self.normalized.split("\n")):
-            if number in self._heading_lines:
-                headings.append((offset, offset + len(visible)))
-            offset += len(visible) + 1
-        return headings
-
     @property
     def literal_view(self):
         return self._rendered_literal_view or self
@@ -917,39 +756,6 @@ class PreparedText:
     @cached_property
     def schedule_prose(self):
         return _visible_markdown(self.normalized, scope_only=True, schedule=True)
-
-    @cached_property
-    def _heading_starts(self):
-        return [left for left, _ in self.headings]
-
-    def denied(self, start, end):
-        index = bisect_right(self._ends, start)
-        return index < len(self.ranges) and self.ranges[index][0] < end
-
-    def heading(self, start, end):
-        index = bisect_left(self._heading_starts, end) - 1
-        return index >= 0 and self.headings[index][1] > start
-
-    @cached_property
-    def positive(self):
-        if not self.ranges:
-            return self.normalized
-        fragments, cursor = [], 0
-        for left, right in self.ranges:
-            fragments.extend((self.normalized[cursor:left], " " * (right - left)))
-            cursor = right
-        fragments.append(self.normalized[cursor:])
-        return "".join(fragments)
-
-    @cached_property
-    def prose_positive(self):
-        if not self.headings:
-            return self.positive
-        return _HEADING_LINE_RE.sub(lambda match: " " * len(match.group()), self.positive)
-
-    @cached_property
-    def denied_text(self):
-        return "\n\x00\n".join(self.normalized[left:right] for left, right in self.ranges)
 
     @cached_property
     def authored_denial_ranges(self):
@@ -980,34 +786,9 @@ class PreparedText:
             authored.extend(ranges)
         return authored
 
-    def __getitem__(self, name):
-        return getattr(self, name)
-
 
 def _polarity_view(text, *, markdown=False):
     return text if isinstance(text, PreparedText) else PreparedText(text, markdown=markdown)
-
-
-def _support(view, terms, plan):
-    if not view.ranges:
-        return _matched(view.normalized, terms, plan, normalized=True), []
-    positive, denied_only = [], []
-    for term in terms:
-        spans = _match_spans(view.normalized, term, plan, normalized=True)
-        affirmative = [span for span in spans if not view.denied(*span)]
-        # A homonym heading alone cannot cancel a prose topic denial.
-        if any(not view.heading(*span) for span in affirmative):
-            positive.append(term)
-        elif _contains(view.denied_text, term, plan, normalized=True):
-            # A capped positional sample must not hide a later affirmative
-            # definition after many denials or repeated headings.
-            if _contains(view.prose_positive, term, plan, normalized=True):
-                positive.append(term)
-            else:
-                denied_only.append(term)
-        elif affirmative:
-            positive.append(term)
-    return positive, denied_only
 
 
 # Match the entire list and its own interval, never the isolated syllable 수.
@@ -1222,43 +1003,12 @@ def _required_evidence(view, term, plan):
     return heading_match and not denied_match
 
 
-def positive_index_text(text, plan, *, view=None):
-    """Same-length NFC view for scoring; not a source replacement."""
-    if _comparison_query(plan):
-        if view is not None:
-            return view.normalized
-        return text.normalized if isinstance(text, PreparedText) else _normalized(text)
-    return (view if view is not None else _polarity_view(text))["positive"]
-
-
-def matched_query_terms(text, plan, terms=None, *, view=None):
-    """Original concept labels supported outside topical-denial-only text."""
-    terms = plan.core_terms if terms is None else terms
-    if _comparison_query(plan):
-        if view is not None:
-            return _matched(view.normalized, terms, plan, normalized=True)
-        if isinstance(text, PreparedText):
-            return _matched(text.normalized, terms, plan, normalized=True)
-        return _matched(text, terms, plan)
-    return _support(view if view is not None else _polarity_view(text), terms, plan)[0]
-
-
 def first_query_match_position(text, plan, terms=None):
     """Original source offset of positive evidence, including NFC/NFD maps."""
     indexed = positive_index_text(text, plan)
     spans = [span for term in (plan.core_terms if terms is None else terms)
              for span in _match_spans(indexed, term, plan, limit=1, normalized=True)]
     return _source_ranges(text, [min(spans)])[0][0] if spans else None
-
-
-def _quorum(size):
-    return min(2, size)
-
-
-def _enough(matched, plan):
-    # Minimum positive lexical evidence, never an arbitrary first-word gate.
-    return len(matched) >= _quorum(len(plan.core_terms)) and (
-        len(plan.core_terms) < 3 or any(char.isalpha() for term in matched for char in term))
 
 
 def _phrase(view, plan, *, weak_terms):
@@ -1950,33 +1700,11 @@ def can_excerpt_unverified(alignment):
         and alignment.get("reason") in _GAP_EXCERPT_REASONS)
 
 
-def _parsed_tables(markdown):
-    if "<" not in markdown or not _TABLE_TAG.search(markdown):
-        return ()
-    from ._table_source import source_tables
-
-    return source_tables(markdown, _literal_parser(), _PROTECTED_TEX)
-
-
 def _restricted_table_ranges(markdown, tables, *, whole_table=False):
     if tables is None:
         return ((0, len(markdown)),)
     return tuple(sorted(span for table in tables if table.withheld
                         for span in ((table.span,) if whole_table else table.withheld)))
-
-
-def _mask_ranges(markdown, ranges):
-    if not ranges:
-        return markdown
-    parts, cursor = [], 0
-    for start, end in ranges:
-        if end > cursor:
-            parts.append(markdown[cursor:start])
-            # Keep positions and line boundaries of the stored representation.
-            parts.append(re.sub(r"[^\r\n]", " ", markdown[max(cursor, start):end]))
-            cursor = end
-    parts.append(markdown[cursor:])
-    return "".join(parts)
 
 
 _HIDDEN_HTML_FAST_RE = re.compile(
@@ -2263,7 +1991,6 @@ def build_unverified_excerpt(page, alignment, plan, *, archive_saved=False, omis
         if prose is None or not work_evidence(plan.raw_query, prose[start:end]).bound:
             return None
     if table_key := alignment.get("table_row_key"):
-        from ._korean_table_grounding import contains_record
         if not contains_record(plan.raw_query, text[start:end], table_key,
                                source=alignment.get("table_record"), span=(start, end)):
             return None
@@ -2292,8 +2019,6 @@ def _document_mismatches(plan, body, page, tables):
     headings = set()
     if page.get("content_kind") != "plain_text" and _MARKUP.search(body):
         if "academic_year" in scope.wanted and "|" in body and "---" in body and "<" not in body:
-            from ._section_notes import academic_pipe_tables
-
             bound = tuple(academic_pipe_tables(body, _literal_parser().parse(body), plan))
             if bound:
                 # Compare row-specific years separately from independent prose.
@@ -2304,8 +2029,6 @@ def _document_mismatches(plan, body, page, tables):
     labels = observed_scope(body, scope.kinds)
     blocked = set()
     if tables:
-        from ._table_focus import table_scope_labels
-
         fields, subjects = table_scope_labels(tables, plan)
         # A general heading by itself cannot rescue an explicitly conflicting
         # table. Retain the possibility of independent authored prose, though.
@@ -2330,14 +2053,6 @@ def _section_mismatches(scope, text, headings):
         labels.update(observed_scope(heading, scope.kinds))
     labels.update(observed_scope(text, scope.kinds))
     return bool(scope.mismatches(labels))
-
-
-def _single_year_label(text):
-    """Only a freestanding, unambiguous year can distinguish parallel headings."""
-    mark = _YEAR_LABEL.search(text)
-    if (mark and len(set(_YEAR_NUMBER.findall(text))) == 1
-            and not _YEAR_RANGE_OR_EXCLUSION.search(text) and not _YEAR_REFERENCE.search(text)):
-        return mark["year"]
 
 
 def _opposed_heading(heading, alternatives, view, plan, *, ancestor=False):
@@ -2885,7 +2600,6 @@ def _prose_only_for_title_quote(body: str, tables, *, markdown: bool = True) -> 
         return body
     if tables is None:
         return None
-    from ._korean_claim import strip_fenced_and_blockquotes
     all_table_spans = tuple(sorted(table.span for table in tables))
     no_tables = _mask_ranges(body, all_table_spans) if all_table_spans else body
     cleaned = strip_fenced_and_blockquotes(no_tables, markdown=True)
@@ -2994,7 +2708,7 @@ def _marked_title_quote_terms(plan) -> tuple[str, ...]:
     tail = " ".join(query[titles[0].end():].split())
     if not tail or len(tail) > 80 or not _TITLE_QUOTE_TAIL_RE.fullmatch(tail):
         return ()
-    title_tokens = {_normalized(tok) for tok in _tokens(titles[0][2])}
+    title_tokens = {_normalized(tok) for tok in query_tokens(titles[0][2])}
     if not title_tokens:
         return ()
     terms = tuple(term for term in plan.core_terms if term in title_tokens)
@@ -3419,8 +3133,8 @@ def evaluate_document_alignment(page, plan, *, expired=None):
                       and not any(_contains(term, core, plan) and _contains(core, term, plan) for core in plan.core_terms)]
     context_ok = bool(set(context) & set(discriminating))
     must_extra = any(original not in must_missing
-        and not _weak_short_terms(must_view.positive, _tokens(term), plan, normalized=True)
-        and any(word not in plan.core_terms and word not in _GRAMMAR for word in _tokens(term))
+        and not _weak_short_terms(must_view.positive, query_tokens(term), plan, normalized=True)
+        and any(word not in plan.core_terms and word not in _GRAMMAR for word in query_tokens(term))
         for original, term in must_terms)
     strong_exclusion_context = (len(plan.core_terms) >= 2 and _enough(matched, plan)
                                 or compact_match or context_ok or must_extra or signal["match"] in {"match", "mixed"})
@@ -3631,7 +3345,6 @@ def evaluate_document_alignment(page, plan, *, expired=None):
             eligible, level, reason = False, "mismatch", "topical_denial_conflict"
     if (eligible and markdown and not tables and len(body) > 500
             and page.get("content_kind") not in {"metadata_observation", "collection_record"}):
-        from ._prose_evidence import heading_lead
         if lead := heading_lead(body, 0, len(body), plan):
             level, reason = "weak", "heading_only_match"
             body_positive = lead.body_terms
@@ -3717,7 +3430,6 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
     if document_alignment.get("work_condition") and not credit.bound:
         eligible = False
     if table_key := document_alignment.get("table_row_key"):
-        from ._korean_table_grounding import contains_record
         if not protected or not contains_record(plan.raw_query, text, table_key,
                 source=document_alignment.get("table_record"), span=source_span, evidence=table_evidence):
             eligible = False
@@ -3757,7 +3469,7 @@ def section_alignment(text, heading_path, plan, document_alignment, *, token_cou
         multiplier *= .6
     if weak_short:
         multiplier *= .35
-    if not protected and (token_count or len(_tokens(text))) < 15 and coverage < 1:
+    if not protected and (token_count or len(query_tokens(text))) < 15 and coverage < 1:
         multiplier *= .45
     section_window = (
         32 if len(plan.core_terms) == 2 and _all_short_hangul(plan.core_terms, plan)
@@ -3791,7 +3503,7 @@ def _candidate_title_terms(candidates, plan, candidate_terms):
         key = (title, snippet)
         terms = candidate_terms.get(key) if candidate_terms is not None else None
         if terms is None:
-            terms = frozenset(_core(_tokens(title + " " + snippet), 16))
+            terms = frozenset(_core(query_tokens(title + " " + snippet), 16))
             if candidate_terms is not None and len(candidate_terms) < 30:
                 candidate_terms[key] = terms
         yield terms - core_terms

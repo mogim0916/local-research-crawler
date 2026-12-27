@@ -436,6 +436,14 @@ async def test_timeout_during_rendering(make):
     assert (await problem(reader, options=ReadOptions(timeout_seconds=0.2))).code == "timeout"
 
 
+async def test_text_that_is_already_here_survives_a_rendering_that_takes_too_long(make):
+    driver = Driver(doc("<p>Much more text.</p>" * 90), delay=30)
+    reader = make(Site({"/docs/page": doc("<p>A short notice.</p><script src=/a.js></script>")}), driver=driver)
+    found = await reader.read(URL, ReadOptions(timeout_seconds=3))
+    assert driver.renders == 1 and "A short notice." in found.markdown and not found.rendered
+    assert any("시간이 모자라" in warning for warning in found.warnings)
+
+
 async def test_cancellation_is_not_swallowed_and_the_reader_still_works(make):
     started = asyncio.Event()
 
@@ -463,6 +471,23 @@ async def test_concurrent_reads_keep_their_own_scope(make):
     assert results[0].final_url == SITE + "/b/1"
     assert isinstance(results[1], ReadProblem) and results[1].code == "out_of_scope"
     assert all(item.markdown for item in results[2:])
+
+
+async def test_a_read_that_others_keep_overtaking_still_returns_its_page(make, monkeypatch):
+    site = Site({"/docs/page": doc()})
+    reader = make(site)
+    save, tries = reader.service._save_capture, []
+
+    def overtaken(page, *, fetched_at):
+        tries.append(fetched_at)
+        save(page, fetched_at=fetched_at + 60)          # what a later read of the same address saves in the meantime
+        return save(page, fetched_at=fetched_at)
+
+    monkeypatch.setattr(reader.service, "_save_capture", overtaken)
+    page = await reader.read(URL, ReadOptions())
+    assert page.markdown.startswith("# Guide")
+    assert len(tries) == 2 and site.paths().count("/docs/page") == 3
+    assert reader.service.archive.get_stored(URL, 10**12)["markdown"] == page.markdown
 
 
 async def test_crawl_delay_and_sitemaps(make):

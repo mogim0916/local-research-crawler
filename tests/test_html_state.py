@@ -163,6 +163,121 @@ def test_a_paywall_class_is_a_leftover_only_where_the_page_is_declared_free(decl
     assert ("The museum opens at ten" in markdown) is shown
 
 
+@pytest.mark.parametrize("mark", ['class="restricted"', 'class="Paywall-Content wide"', 'class="subscriber-only"', "data-paywall"])
+def test_a_page_declared_free_is_read_whatever_its_parts_are_called(mark):
+    # As on a newspaper whose template calls the whole article, declaration included, "full-access restricted".
+    script = '<script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":true}</script>'
+    part = f"<main {mark}>%s<h1>Guide</h1><p>Lead.</p>{STORY}</main>"
+    assert "The museum opens at ten" in _markdown(part % script)
+    assert "The museum opens at ten" not in _markdown(part % "")
+    # On a part of the article the mark means what it says, but for the class of Google's own example.
+    kept = _markdown(f"<main>{script}<h1>Guide</h1>{STORY}<section {mark}><p>The notes for members.</p></section></main>")
+    assert "The museum opens at ten" in kept and "for members" not in kept
+    assert "for members" in _markdown(f'<main>{script}<h1>Guide</h1>{STORY}<p class="paywall">The notes for members.</p></main>')
+
+
+INTRO = "<p>" + "The public catalogue lists several exhibitions and visitor information. " * 5 + "</p>"
+
+
+@pytest.mark.parametrize("notice", [
+    '{"hasPart":{"isAccessibleForFree":true}}',
+    '{"@type":"Product","isAccessibleForFree":true}',
+    '{"isAccessibleForFree":true,"isAccessibleForFree":true}',
+    '{"isAccessibleForFree":true,"hasPart":{"isAccessibleFor\\u0046ree":false}}',
+    '{"isAccessibleForFree":true,"hasPart":{"https://schema.org/isAccessibleForFree":false}}',
+    '{"isAccessibleForFree":true, broken}',
+    '{"isAccessibleForFree":true,"x":"' + "x" * 260_000 + '"}',
+], ids=["other-item", "free-product", "duplicate", "escape", "qualified", "invalid", "oversized"])
+def test_free_access_requires_a_valid_page_wide_declaration(notice):
+    script = f'<script type="application/ld+json">{notice}</script>'
+    body = _markdown(f'{script}<article>{INTRO}<div class="paywall">{STORY}</div></article>')
+    assert "public catalogue" in body and "The museum opens at ten" not in body
+
+
+@pytest.mark.parametrize("other", [
+    '<meta itemprop="isAccessibleForFree" content="false">',
+    '<meta property="isAccessibleForFree" content="false">',
+    '<style>.paywall p {display:none}</style>',
+    '<style>.paywall p {opacity:0}</style>',
+    '<meta name="isAccessibleForFree" content="false">',
+])
+def test_a_general_free_notice_cannot_override_a_separate_restriction(other):
+    script = '<script type="application/ld+json">{"isAccessibleForFree":true}</script>'
+    body = _markdown(f'{script}{other}<article>{INTRO}<div class="paywall">{STORY}</div></article>')
+    assert "public catalogue" in body and "The museum opens at ten" not in body
+
+
+@pytest.mark.parametrize("attrs", [
+    'type="application/ld+json" data-private',
+    'type="text/ld+json-example"',
+    'type="application/ld+json" hidden',
+])
+def test_a_private_or_inert_script_cannot_grant_access_to_another_region(attrs):
+    script = f'<script {attrs}>{{"isAccessibleForFree":true}}</script>'
+    body = _markdown(f'{script}<article>{INTRO}<div class="paywall">{STORY}</div></article>')
+    assert "public catalogue" in body and "The museum opens at ten" not in body
+
+
+@pytest.mark.parametrize("attr", ["data-local-crawler-opened", "DATA-LOCAL-CRAWLER-OPENED"])
+def test_a_page_cannot_mark_a_paid_region_as_already_open(attr):
+    head = ('<script type="application/ld+json">{"isAccessibleForFree":true}</script>'
+            '<style>.paywall {display:none}</style>')
+    body = _markdown(f'{head}<article>{INTRO}<div class="paywall" {attr}>{STORY}</div></article>')
+    assert "public catalogue" in body and "The museum opens at ten" not in body
+
+
+@pytest.mark.parametrize("css,style,shown", [
+    ("", "height:0;overflow:hidden;font-size:0", False),
+    ("", "HEIGHT:0px;WIDTH:0em;overflow:clip", False),
+    ("", "overflow:visible hidden;max-height:0.0px;font-size:0px", False),
+    ("", "position:fixed;top:-2400px", False),
+    (".note{position:absolute}", "left:-3200px", False),
+    (".note{height:0!important;font-size:0} section{overflow:hidden}", "height:4em", False),
+    (".note{overflow-y:hidden;font-size:0}", "height:0", False),
+    (".note{max-height:0;max-width:0;overflow:clip}", "", False),
+    ("", "height:0;overflow:visible;font-size:0", True),
+    ("", "height:0;font-size:0;overflow:hidden;overflow-y:visible", True),
+    ("", "width:0;height:0;overflow:auto", True),
+    ("", "display:contents;overflow:hidden;height:0;width:0", True),
+    ("", "height:0;min-height:6em;overflow:hidden;font-size:0", True),
+    (".note{max-height:0;overflow:clip;font-size:0}", "font-size:1em", True),
+    (".note{overflow:hidden!important;height:0;width:0}", "height:auto!important", True),
+    ("@media print{.note{height:0;width:0;overflow:hidden}}", "", True),
+    # An answer still folded up, and a frame that gets its height from the padding.
+    (".note{height:0;overflow:hidden;transition:height .3s}", "", True),
+    ("", "max-height:0;overflow:hidden", True),
+    (".note{overflow:hidden;position:relative;height:0;padding-top:56.25%}", "", True),
+    ("", "position:absolute;left:-10px", True),
+    ("", "left:-1600px", True),
+])
+def test_a_clipped_or_offscreen_box_is_not_public_text(css, style, shown):
+    sheet = f"<style>{css}</style>" if css else ""
+    article = f'<article>{INTRO}<section class="note" style="{style}">{STORY}</section></article>'
+    text = _markdown(sheet + article)
+    assert "The public catalogue" in text
+    assert ("The museum opens at ten" in text) is shown
+
+
+@pytest.mark.parametrize("head,attrs", [
+    ("<style>.marker{display:none}</style>", 'class="marker"'),
+    ("<style>.marker{height:0;width:0;overflow:hidden}</style>", 'class="marker"'),
+    ("", 'style="position:fixed;top:-2000px"'),
+])
+def test_a_free_notice_inside_a_concealed_section_cannot_unlock_the_story(head, attrs):
+    script = '<script type="application/ld+json">{"isAccessibleForFree":true}</script>'
+    body = _markdown(f'{head}<section {attrs}>{script}</section><article>{INTRO}'
+                     f'<div class="paywall">{STORY}</div></article>')
+    assert "public catalogue" in body and "The museum opens at ten" not in body
+
+
+def test_an_unrelated_hidden_element_does_not_change_the_public_story():
+    head = ('<style>.nav {display:none}</style>'
+            '<script type="application/ld+json">{"isAccessibleForFree":true}</script>')
+    body = _markdown(f'{head}<div class="nav"><p>nav links</p></div><article>{INTRO}'
+                     f'<div class="paywall">{STORY}</div></article>')
+    assert "The museum opens at ten" in body and "nav links" not in body
+
+
 def test_character_names_of_html5_are_read_outside_scripts():
     root = parse_page("<html><body><p>&lbrace;bank&rbrace; &lt;b&gt; &LT;i&GT; &nbsp;&apos;x&apos; &unknown;</p>"
                       '<script>var a="&lbrace;"</script></body></html>')

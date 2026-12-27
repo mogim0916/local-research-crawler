@@ -1,5 +1,6 @@
 """Opt-in views of one HTML extraction. No fetching or archive writes here."""
 
+from functools import lru_cache
 from hashlib import sha256
 import json
 import re
@@ -7,10 +8,9 @@ from typing import Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 from ._research_document_links import _PRIVATE
-from ._table_source import MAX_TABLE_MARKDOWN_CHARS
+from ._table_source import MAX_TABLE_MARKDOWN_CHARS, source_tables
 from .html_dom import MAX_LINKS, _DISCLOSURE_END, _DISCLOSURE_START
 from .html_visibility import HTML_VISIBILITY_REVISION
-from .query_intent import _literal_parser, _parsed_tables
 from .visual_source import public_archive_url
 
 ScrapeField = Literal["metadata", "links", "tables", "markdown"]
@@ -21,6 +21,54 @@ _METADATA = ("title", "authors", "published_at", "updated_at", "engine", "fetche
 # an absolute URL with userinfo or a query, even across the response boundary.
 _URL_RUN = re.compile(r'https?://[^\s<>"]*', re.I)
 _INLINE = re.compile(r"(?<![!\\])\[([^\[\]\n\\]{1,200})\]\((https?://[^()\s<>]{1,2048})\)")
+
+
+_TABLE_TAG = re.compile(r"<table(?=[\s/>])", re.I)
+_PROTECTED_TEX = re.compile(
+    r"\\\((?:(?!\\[()])[^\n])+\\\)|\\\[[ \t]*\n(?:(?!\\[\[\]])[\s\S])*\\\]"
+    r"|\$\$(?:(?!\$\$)[\s\S])+\$\$|(?<![\w$])\$[^\n$]{1,2000}\$(?![\w$])"
+)
+
+
+def _protected_tex(state, silent):
+    match = _PROTECTED_TEX.match(state.src, state.pos, state.posMax)
+    if match is None:
+        return False
+    if not silent:
+        state.push("code_inline", "code", 0)
+    state.pos = match.end()
+    return True
+
+
+@lru_cache(maxsize=1)
+def _literal_parser():
+    # Supplied in the runtime by FastMCP's Rich requirement and pinned in
+    # the Windows lock. No request text lives on the shared parser.
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark")
+    parser.inline.ruler.before("escape", "crawler_protected_tex", _protected_tex)
+    return parser
+
+
+def _parsed_tables(markdown):
+    if "<" not in markdown or not _TABLE_TAG.search(markdown):
+        return ()
+    return source_tables(markdown, _literal_parser(), _PROTECTED_TEX)
+
+
+def _mask_ranges(markdown, ranges):
+    if not ranges:
+        return markdown
+    parts, cursor = [], 0
+    for start, end in ranges:
+        if end > cursor:
+            parts.append(markdown[cursor:start])
+            # Keep positions and line boundaries of the stored representation.
+            parts.append(re.sub(r"[^\r\n]", " ", markdown[max(cursor, start):end]))
+            cursor = end
+    parts.append(markdown[cursor:])
+    return "".join(parts)
 
 
 def _private_url(text):

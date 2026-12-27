@@ -423,6 +423,65 @@ async def test_page_deadline_cancels_ignoring_reader(pair):
     assert check["status"] == "failed" and "시간" in check["pages"][0]["error"]
 
 
+async def test_early_cancellation_cannot_publish_a_monitor_read(pair):
+    call, reader = pair
+    mid = await create(call)
+
+    async def cancelled(url, options, *, scope):
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            return PageRead(url, url, 200, markdown="취소한 페이지입니다.")
+
+    reader.read = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        await detail(call, mid)
+    reader.read = Reader().read
+    assert (await detail(call, mid))["summary"]["new"] == 1
+
+
+@pytest.mark.parametrize("timer", ["page", "reader"])
+async def test_reader_return_after_early_timeout_cannot_start_extraction(tmp_path, monkeypatch, timer):
+    # A timer can fire up to a clock tick before its numerical deadline. Trigger it without a wall-clock race.
+    reader, s = Reader(), service(tmp_path, llm="on")
+    s.extraction_model = SimpleNamespace(ask=AsyncMock())
+    alarms = []
+    original = asyncio.timeout_at
+
+    def remember(when):
+        alarm = original(when)
+        alarms.append(alarm)
+        return alarm
+
+    async def cancelled(url, options, *, scope):
+        alarm = alarms[-2 if timer == "page" else -1]
+        alarm.reschedule(asyncio.get_running_loop().time())
+        try:
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            return PageRead(url, url, 200, markdown="도시: 서울", document=object())
+
+    from local_crawler.extraction_formats import Format
+
+    reader.read = cancelled
+    run = AsyncMock(side_effect=AssertionError("extraction after cancellation"))
+    monkeypatch.setattr(Format, "run", run)
+    monkeypatch.setattr(monitor_tools, "sources", lambda page, *args: {"json": page})
+    monkeypatch.setattr(asyncio, "timeout_at", remember)
+    ctrl = monitors(s, reader=reader)
+    try:
+        target = dict(TARGET, scrapeOptions={"timeout": 3000, "formats": [CITY_FORMAT]})
+        mid = await create(ctrl.call, targets=[target])
+        check = await detail(ctrl.call, mid)
+        assert any(alarm.expired() for alarm in alarms)
+        run.assert_not_awaited()
+        assert check["status"] == "failed" and "시간" in check["pages"][0]["error"]
+        assert "snapshot" not in check["pages"][0]
+    finally:
+        await ctrl.aclose()
+
+
 @pytest.mark.parametrize("stage", ["reader", "selection", "json"])
 async def test_page_deadline_includes_processing(tmp_path, monkeypatch, stage):
     reader, s = Reader(), service(tmp_path, llm="on")

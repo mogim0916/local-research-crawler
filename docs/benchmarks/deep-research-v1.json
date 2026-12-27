@@ -1,0 +1,1568 @@
+{
+  "version": "deep-research-v1",
+  "tasks": [
+    {
+      "id": "ko-01",
+      "language": "ko",
+      "query": "새벽에 솔개항에서 섬으로 출근합니다. 2026년 겨울 평일 첫배가 언제 떠나고, 안개가 짙으면 어떤 기준으로 결항하나요?",
+      "pages": [
+        {
+          "url": "https://solgae.test/winter",
+          "title": "솔개항 2026년 겨울 여객선 운항표",
+          "snippet": "매표소 개장 시각과 섬 노선의 첫 출항 안내입니다.",
+          "body": "해가 짧아지는 12월부터 이듬해 2월까지 겨울 시간표를 적용합니다. 2026년 겨울 솔개항에서 섬으로 가는 평일 첫배는 오전 6시 35분에 출항합니다. 매표소는 출발 20분 전에 문을 엽니다."
+        },
+        {
+          "url": "https://harbour.test/fog",
+          "title": "안개와 솔개항 출항 통제",
+          "snippet": "항만 관제실이 공지한 겨울철 시정 관측 기준입니다.",
+          "body": "등대와 방파제 끝 두 곳에서 수평 시정을 잽니다. 솔개항 관제실은 안개로 시정이 500미터 미만이면 여객선 운항을 취소합니다. 정상 운항으로 돌아오면 대합실에서 안내 방송을 합니다."
+        },
+        {
+          "url": "https://oldpier.test/tables",
+          "title": "솔개항 2025년 겨울 첫배와 막배",
+          "snippet": "작년 통근선은 오전 6시 10분부터 다녔습니다.",
+          "body": "2025년 겨울 평일 첫배는 오전 6시 10분에 섬으로 떠났습니다. 선착장 보수 전에 발행한 운항표이므로 이번 겨울에는 쓸 수 없습니다."
+        },
+        {
+          "url": "https://crew.test/log",
+          "title": "솔개항 첫배 결항 기록",
+          "snippet": "선원 전용 항해 일지의 출항 통계입니다.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "평일 출항 시각",
+          "url": "https://solgae.test/winter",
+          "evidence": "2026년 겨울 솔개항에서 섬으로 가는 평일 첫배는 오전 6시 35분에 출항합니다."
+        },
+        {
+          "name": "시정 기준과 조치",
+          "url": "https://harbour.test/fog",
+          "evidence": "솔개항 관제실은 안개로 시정이 500미터 미만이면 여객선 운항을 취소합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-02",
+      "language": "ko",
+      "query": "들꽃도서관에서 빌린 씨앗으로 농사를 지었는데 수확이 없었어요. 씨앗을 사서 갚아야 할까요? 내년에 다시 빌릴 때 낼 자료도 궁금합니다.",
+      "pages": [
+        {
+          "url": "https://deul.test/seed",
+          "title": "들꽃도서관 씨앗 대출과 반납",
+          "snippet": "토종 채소를 기르고 돌려주는 순환 서가의 이용 규정입니다.",
+          "body": "도서관은 해마다 봄에 마을에서 거둔 종자를 나눕니다. 시판 품종이 서가에 섞이지 않도록 포장지에 밭의 위치를 적습니다. 들꽃도서관은 수확에 실패한 이용자에게 씨앗을 사서 반납하라고 요구하지 않습니다. 이듬해 씨앗을 다시 빌리려면 수확 여부와 관계없이 재배 일지 한 장을 제출해야 합니다."
+        },
+        {
+          "url": "https://field.test/loans",
+          "title": "들꽃도서관 농기구 대여 안내",
+          "snippet": "분실한 도구는 같은 규격의 물품으로 갚습니다.",
+          "body": "농기구는 씨앗 서가 옆 창구에서 빌립니다. 대여한 모종삽을 잃어버리면 같은 크기의 새 삽을 사서 반납해야 합니다."
+        },
+        {
+          "url": "https://garden.test/diary",
+          "title": "텃밭에서 수확한 씨앗 보관하기",
+          "snippet": "웃자란 열매로 씨앗을 받는 가을 농사 기록입니다.",
+          "body": "오이는 노랗게 익은 뒤에 씨를 받습니다. 씨앗을 말린 날과 채집 장소를 적어 두면 다음 해에 도움이 됩니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "흉작 때 보충 의무",
+          "url": "https://deul.test/seed",
+          "evidence": "들꽃도서관은 수확에 실패한 이용자에게 씨앗을 사서 반납하라고 요구하지 않습니다."
+        },
+        {
+          "name": "다음 대출 서류",
+          "url": "https://deul.test/seed",
+          "evidence": "이듬해 씨앗을 다시 빌리려면 수확 여부와 관계없이 재배 일지 한 장을 제출해야 합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-03",
+      "language": "ko",
+      "query": "은하구가 발표한 2025년 여름 옥상 정원 냉각 효과는 무엇과 비교한 수치인가요? 밤에도 같은 효과가 확인됐다고 볼 수 있나요?",
+      "pages": [
+        {
+          "url": "https://gardenlab.test/raw",
+          "title": "은하구 옥상 정원의 밤 기온",
+          "snippet": "측정망 원자료와 보정 전 시간별 표입니다.",
+          "blocked": true
+        },
+        {
+          "url": "https://eunha.test/summer",
+          "title": "은하구 2025년 여름 옥상 정원 관측 결과",
+          "snippet": "구청 환경과가 열화상 사진을 다시 분석했습니다.",
+          "body": "정원을 만든 뒤에는 이전과 같은 각도에서 바닥을 촬영했습니다. 은하구의 2025년 여름 조사에서 정원 옥상의 한낮 표면 온도는 인접한 콘크리트 옥상보다 평균 4도 낮았습니다. 조사 대상은 높이가 비슷한 공공 건물 여섯 동입니다."
+        },
+        {
+          "url": "https://climate.test/notes",
+          "title": "옥상 정원 냉각 효과를 해석할 때",
+          "snippet": "은하구의 여름 조사를 검토한 기후연구회가 관측 시간과 한계를 설명합니다.",
+          "body": "기후연구회는 표면 온도와 실내 공기 온도를 구별해 읽을 것을 권합니다. 기후연구회에 따르면 은하구는 주간에만 촬영했으므로 야간 냉각 효과는 확인되지 않았습니다. 연구회는 내년 조사에 자동 온도계를 추가하자고 제안했습니다."
+        },
+        {
+          "url": "https://eunha.test/indoor",
+          "title": "은하구 청사 여름 실내 온도 조사",
+          "snippet": "2024년 에어컨 설정을 바꾼 뒤 기록한 온도입니다.",
+          "body": "지난해 여름 실내 온도는 전년보다 1도 올랐습니다. 정원을 조성하기 전에 진행한 청사 에너지 조사입니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "비교 대상과 표면 온도 차이",
+          "url": "https://eunha.test/summer",
+          "evidence": "은하구의 2025년 여름 조사에서 정원 옥상의 한낮 표면 온도는 인접한 콘크리트 옥상보다 평균 4도 낮았습니다."
+        },
+        {
+          "name": "야간 관측의 한계",
+          "url": "https://climate.test/notes",
+          "evidence": "기후연구회에 따르면 은하구는 주간에만 촬영했으므로 야간 냉각 효과는 확인되지 않았습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-04",
+      "language": "ko",
+      "query": "물길문화재단의 두 공지를 대조해 주세요. 가을 강변 공연이 비로 취소되면 사전 예매권 환불은 어떻게 되고 무료 셔틀은 다니나요?",
+      "urls": [
+        "https://waterarts.test/refunds",
+        "https://waterarts.test/bus.txt",
+        "https://waterarts.test/spring"
+      ],
+      "pages": [
+        {
+          "url": "https://waterarts.test/refunds",
+          "title": "가을 강변 공연 예매 약관",
+          "snippet": "공연을 주최하는 재단의 판매 공지입니다.",
+          "body": "좌석 번호는 결제한 순서대로 문자로 전송됩니다. 물길문화재단은 우천으로 가을 강변 공연을 취소하면 사전 예매 대금 전액을 원래 결제 수단으로 자동 환불합니다. 개인 사정에 따른 취소는 전날 오후까지만 받습니다."
+        },
+        {
+          "url": "https://waterarts.test/bus.txt",
+          "title": "가을 강변 공연 셔틀 알림",
+          "snippet": "정류장과 결행 정보를 확인하세요.",
+          "body": "정상 공연일에는 역 북쪽 광장에서 출발합니다. 우천으로 강변 공연이 취소된 날에는 무료 셔틀도 운행하지 않습니다."
+        },
+        {
+          "url": "https://waterarts.test/spring",
+          "title": "봄 실내 공연의 교통편",
+          "snippet": "야외 무대를 사용하지 않는 봄 행사의 약도입니다.",
+          "body": "봄 공연장은 역에서 걸어서 십 분 거리입니다. 봄 행사에서는 비가 와도 예정대로 셔틀을 운행합니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "우천 취소 환불 방법",
+          "url": "https://waterarts.test/refunds",
+          "evidence": "물길문화재단은 우천으로 가을 강변 공연을 취소하면 사전 예매 대금 전액을 원래 결제 수단으로 자동 환불합니다."
+        },
+        {
+          "name": "취소일 셔틀 운행 여부",
+          "url": "https://waterarts.test/bus.txt",
+          "evidence": "우천으로 강변 공연이 취소된 날에는 무료 셔틀도 운행하지 않습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-05",
+      "language": "ko",
+      "query": "햇살공방의 도자기 가마 지원이 4월부터 달라졌다는 글을 봤습니다. 2026년 4월 개인 작가가 적용받는 월 한도와 공동 작업실의 예외를 알려 주세요.",
+      "pages": [
+        {
+          "url": "https://haetsal.test/draft",
+          "title": "가마 지원 개편안 의견 수렴",
+          "snippet": "개인 작가 월 네 번을 제안한 초안입니다.",
+          "body": "지난 겨울에는 가마를 한 달에 네 번까지 쓸 수 있게 하자는 의견이 나왔습니다. 이번 의견 수렴 결과를 토대로 지원 횟수를 정할 예정입니다."
+        },
+        {
+          "url": "https://haetsal.test/notice",
+          "title": "햇살공방 2026년 가마 사용료 지원 확정",
+          "snippet": "4월 접수분부터 달라지는 개인 작가 지원 기준입니다.",
+          "body": "처음 신청하는 분은 작업 사진 한 장을 등록해 주세요. 햇살공방은 2026년 4월부터 개인 작가의 가마 사용료를 월 세 차례까지 지원합니다. 다 쓰지 못한 횟수는 다음 달로 넘길 수 없습니다."
+        },
+        {
+          "url": "https://kiln.test/shared",
+          "title": "공동 작업실의 햇살공방 가마 신청",
+          "snippet": "공방연합회가 새 지원 공고 중 단체에 관한 조항을 정리했습니다.",
+          "body": "작업실 대표가 한 번에 명단을 보냅니다. 공동 작업실은 2026년 4월 개편 뒤에도 소속 인원과 무관하게 작업실당 월 두 차례만 가마 지원을 받습니다. 대표 교체는 접수처에 먼저 알려야 합니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "개인 지원의 적용일과 횟수",
+          "url": "https://haetsal.test/notice",
+          "evidence": "햇살공방은 2026년 4월부터 개인 작가의 가마 사용료를 월 세 차례까지 지원합니다."
+        },
+        {
+          "name": "공동 작업실 한도 예외",
+          "url": "https://kiln.test/shared",
+          "evidence": "공동 작업실은 2026년 4월 개편 뒤에도 소속 인원과 무관하게 작업실당 월 두 차례만 가마 지원을 받습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-06",
+      "language": "ko",
+      "query": "가온천 산책로가 다시 열리면서 자전거도 다닐 수 있게 됐나요? 북안이 열리는 날짜와 남안의 통행 제한을 구분해 주세요.",
+      "pages": [
+        {
+          "url": "https://gaon.test/south",
+          "title": "가온천 남안 자전거 통행 안내",
+          "snippet": "남안 산책로에서는 어린이와 보행자의 이동이 많습니다.",
+          "body": "남안에는 유치원과 연결된 작은 다리가 세 곳 있습니다. 가온천 남안 산책로에서는 재개장 뒤에도 자전거에서 내려 끌고 가야 합니다. 입구 두 곳에 자전거 거치대를 설치했습니다."
+        },
+        {
+          "url": "https://riverpress.test/works",
+          "title": "가온천 산책로 북안과 남안 공사 예정표",
+          "snippet": "처음에는 전 구간을 8월에 열 계획이었습니다.",
+          "body": "장마가 시작되기 전에는 8월 개장을 목표로 했습니다. 이후 두 차례의 침수로 북안 공사 일정은 다시 정하기로 했습니다."
+        },
+        {
+          "url": "https://gaon.test/north",
+          "title": "가온천 북안 산책로 재개장 공지",
+          "snippet": "통행 재개일과 자전거를 탈 수 있는 구간을 안내합니다.",
+          "body": "목재 난간을 교체하고 둔치로 내려가는 경사로를 완성했습니다. 가온천 북안 산책로는 2026년 9월 12일에 다시 열리며 표시된 겸용 구간에서만 자전거를 탈 수 있습니다. 새 구간의 표시는 바닥에 파란 원으로 그렸습니다."
+        },
+        {
+          "url": "https://cycleclub.test/map",
+          "title": "가온천 자전거 동호회 지도",
+          "snippet": "회원들이 붙인 우회로 표지입니다.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "남안에서 자전거 이용 조건",
+          "url": "https://gaon.test/south",
+          "evidence": "가온천 남안 산책로에서는 재개장 뒤에도 자전거에서 내려 끌고 가야 합니다."
+        },
+        {
+          "name": "북안 재개장과 허용 범위",
+          "url": "https://gaon.test/north",
+          "evidence": "가온천 북안 산책로는 2026년 9월 12일에 다시 열리며 표시된 겸용 구간에서만 자전거를 탈 수 있습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-07",
+      "language": "ko",
+      "query": "오래된 사진을 달빛기록관에 맡기려 합니다. 2025년 기증 기준에서 원본을 넘기지 않고도 참여할 수 있는 방법은 무엇인가요?",
+      "domains": [
+        "dalbit.test"
+      ],
+      "pages": [
+        {
+          "url": "https://dalbit.test/collect",
+          "title": "달빛기록관 2025년 마을 사진 기증 기준",
+          "snippet": "기록관의 원본 보존 방식과 복제본 접수를 안내합니다.",
+          "body": "사진 뒷면의 글씨와 사진관 도장도 마을의 역사를 살리는 단서입니다. 담당자가 양면을 고해상도로 촬영한 뒤 기증자가 붙인 설명과 함께 보관합니다. 달빛기록관의 2025년 기준에 따르면 원본은 스캔 직후 돌려받고 디지털 사본만 기증할 수 있습니다. 방문이 어려운 경우 순회 수집일에 동네 회관으로 가져오셔도 됩니다."
+        },
+        {
+          "url": "https://dalbit.test/prize",
+          "title": "달빛기록관 마을 사진 공모전",
+          "snippet": "수상작 원본 제출에 관한 유의 사항입니다.",
+          "body": "사진전 상금은 결과 발표 후 한 달 안에 보냅니다. 수상자는 전시를 위해 인화 원본을 두 달간 맡겨야 합니다."
+        },
+        {
+          "url": "https://postcard.test/photos",
+          "title": "마을 풍경 엽서의 제작 과정",
+          "snippet": "달빛기록관이 보관한 사진으로 엽서를 만들었습니다.",
+          "body": "엽서에 실린 사진은 기증자가 따로 사용을 허락한 작품입니다. 뒷면에는 시장 골목의 옛 이름을 적었습니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "대여 후 반환과 사본 기증",
+          "url": "https://dalbit.test/collect",
+          "evidence": "달빛기록관의 2025년 기준에 따르면 원본은 스캔 직후 돌려받고 디지털 사본만 기증할 수 있습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-08",
+      "language": "ko",
+      "query": "한빛시 공영주차장에서 전기차 충전 할인을 받으려면 최소 몇 분을 충전해야 하나요? 할인을 중복해서 받을 수 있는지도 시청과 주차공단 안내로 확인해 주세요.",
+      "pages": [
+        {
+          "url": "https://hanbit.test/energy",
+          "title": "한빛시 전기차 충전 할인 시행 안내",
+          "snippet": "시청 교통과가 직영 공영주차장의 할인 신청 방법을 알립니다.",
+          "body": "차량 번호를 충전기에 입력하면 정산기에 기록이 전달됩니다. 한빛시청은 공영주차장에서 전기차를 15분 이상 충전한 경우에만 충전 할인을 적용합니다. 민간 시설은 운영자에게 별도로 문의하세요."
+        },
+        {
+          "url": "https://spark.test/rates",
+          "title": "한빛시 급속 충전 요금 할인",
+          "snippet": "회원 카드로 결제할 때의 충전 단가입니다.",
+          "body": "이 행사는 충전 전력 요금을 낮추는 행사입니다. 충전기 주변의 주차 요금은 운영사가 따로 받습니다."
+        },
+        {
+          "url": "https://parkcorp.test/faq",
+          "title": "공영주차장 전기차 할인 중복 문의",
+          "snippet": "한빛시 주차공단이 정산 과정에서 받은 질문을 모았습니다.",
+          "body": "할인 대상이 여럿이면 정산 화면에 각각의 예상 금액이 표시됩니다. 한빛시 주차공단에 따르면 충전 할인은 다른 주차 할인과 중복되지 않으며 가장 큰 할인 한 가지만 적용됩니다. 출차 뒤에 할인 항목을 바꾸려면 영수증을 보관해 두세요."
+        }
+      ],
+      "facts": [
+        {
+          "name": "최소 충전 시간",
+          "url": "https://hanbit.test/energy",
+          "evidence": "한빛시청은 공영주차장에서 전기차를 15분 이상 충전한 경우에만 충전 할인을 적용합니다."
+        },
+        {
+          "name": "중복 불가와 선택 기준",
+          "url": "https://parkcorp.test/faq",
+          "evidence": "한빛시 주차공단에 따르면 충전 할인은 다른 주차 할인과 중복되지 않으며 가장 큰 할인 한 가지만 적용됩니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-09",
+      "language": "ko",
+      "query": "보내 드린 백로습지 조사 자료에서 2024년 번식 쌍 수와 조사 구역을 확인하고, 전년과 단순 비교하기 어려운 이유를 찾아 주세요.",
+      "urls": [
+        "https://egret.test/field",
+        "https://egret.test/comparison",
+        "https://egret.test/winter"
+      ],
+      "pages": [
+        {
+          "url": "https://egret.test/field",
+          "title": "백로습지 번식 조사 현장 기록",
+          "snippet": "둥지 중복을 피하려고 관찰 지점을 나눴습니다.",
+          "body": "번식기에 새가 놀라지 않도록 둑 위에서 망원경으로 성조의 교대 행동을 관찰했습니다. 2024년 백로습지 동쪽 갈대밭과 서쪽 모래섬에서 확인한 번식 개체는 모두 38쌍입니다. 같은 둥지를 두 번 확인해도 한 쌍으로 기록했습니다."
+        },
+        {
+          "url": "https://egret.test/comparison",
+          "title": "연도별 조사 구역 설명",
+          "snippet": "생태연구소의 연간 보고서 부록입니다.",
+          "body": "갈대밭의 관찰선은 예전과 같습니다. 2023년에는 서쪽 모래섬을 조사하지 않아 2024년의 합계와 직접 비교할 수 없습니다. 연도별 변화를 보려면 동쪽 갈대밭의 기록만 따로 살펴야 합니다."
+        },
+        {
+          "url": "https://egret.test/winter",
+          "title": "겨울철새 동시 조사",
+          "snippet": "번식기와는 다른 기록입니다.",
+          "body": "지난 겨울에는 먹이를 찾으러 온 새를 한 마리씩 셌습니다. 번식 조사에서는 이 수를 사용하지 않았습니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "구역과 번식 쌍 수",
+          "url": "https://egret.test/field",
+          "evidence": "2024년 백로습지 동쪽 갈대밭과 서쪽 모래섬에서 확인한 번식 개체는 모두 38쌍입니다."
+        },
+        {
+          "name": "비교 제한의 근거",
+          "url": "https://egret.test/comparison",
+          "evidence": "2023년에는 서쪽 모래섬을 조사하지 않아 2024년의 합계와 직접 비교할 수 없습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-10",
+      "language": "ko",
+      "query": "누리번역기 3판에서 무료로 내려받은 사전은 인터넷이 끊겨도 쓸 수 있나요? 발음 듣기까지 되는지 사용 설명서로 확인하고 싶어요.",
+      "pages": [
+        {
+          "url": "https://nuri.test/second",
+          "title": "누리번역기 2판 사전 열기",
+          "snippet": "이전 버전에서 제공하던 음성 묶음입니다.",
+          "body": "2판에서는 유료 음성 묶음을 설치한 뒤 인터넷 연결 없이도 발음을 들을 수 있었습니다. 3판으로 옮길 때 음성 묶음은 복사되지 않습니다."
+        },
+        {
+          "url": "https://nuri.test/manual",
+          "title": "누리번역기 3판 사용 설명서",
+          "snippet": "무료 사전 설치, 인터넷과 발음 듣기에 관한 설명입니다.",
+          "body": "기차로 여행할 때는 출발 전에 필요한 언어를 고르세요. 누리번역기 3판에서 미리 내려받은 무료 사전은 인터넷 연결 없이도 뜻을 검색할 수 있습니다. 3판의 발음 듣기는 음성을 서버에서 가져오므로 인터넷이 끊기면 사용할 수 없습니다. 화면 위 구름 모양이 사라지면 사전 설치가 끝난 것입니다."
+        },
+        {
+          "url": "https://speak.test/beta",
+          "title": "누리번역기 발음 듣기 시험판",
+          "snippet": "실험 기능 안내 게시물입니다.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "무료 사전의 오프라인 범위",
+          "url": "https://nuri.test/manual",
+          "evidence": "누리번역기 3판에서 미리 내려받은 무료 사전은 인터넷 연결 없이도 뜻을 검색할 수 있습니다."
+        },
+        {
+          "name": "발음 기능의 접속 조건",
+          "url": "https://nuri.test/manual",
+          "evidence": "3판의 발음 듣기는 음성을 서버에서 가져오므로 인터넷이 끊기면 사용할 수 없습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-11",
+      "language": "ko",
+      "query": "푸른별 전파관측소가 공개한 7월 전파 잡음 자료를 내려받으려 합니다. 기록 간격과 시간대를 알려 주시고, 측정이 끊긴 구간의 0을 실제 관측값으로 봐도 되는지 확인해 주세요.",
+      "pages": [
+        {
+          "url": "https://blueorb.test/data",
+          "title": "푸른별 전파관측소 7월 자료 안내",
+          "snippet": "잡음 세기를 비교하려는 분을 위한 표 읽는 법입니다.",
+          "body": "혼선을 줄이려고 모든 안테나의 시계를 밤마다 다시 맞춥니다. 푸른별 전파관측소의 7월 전파 잡음 표에는 30초 간격의 기록이 세계협정시로 표시됩니다. 파일 이름에는 관측을 시작한 날짜가 들어갑니다."
+        },
+        {
+          "url": "https://wave.test/chart",
+          "title": "푸른별 관측 자료로 만든 도표",
+          "snippet": "잡음의 하루 평균을 한국 시각으로 그린 차트입니다.",
+          "body": "여러 지역의 관측을 한눈에 보도록 그래프를 만들었습니다. 시간 축은 한국 시각이며 원자료의 시각을 바꿔 표시했습니다."
+        },
+        {
+          "url": "https://blueorb.test/quality.txt",
+          "title": "7월 전파 잡음 자료의 결측값",
+          "snippet": "측정이 끊긴 구간을 다루는 품질 메모입니다.",
+          "body": "7월 파일에서 측정 중단 구간에 적힌 0은 결측 표시이므로 실제 잡음 세기로 해석하면 안 됩니다. 평균을 낼 때 이 행은 빼 주세요."
+        }
+      ],
+      "facts": [
+        {
+          "name": "기록 주기와 시간 기준",
+          "url": "https://blueorb.test/data",
+          "evidence": "푸른별 전파관측소의 7월 전파 잡음 표에는 30초 간격의 기록이 세계협정시로 표시됩니다."
+        },
+        {
+          "name": "결측 부호의 의미",
+          "url": "https://blueorb.test/quality.txt",
+          "evidence": "7월 파일에서 측정 중단 구간에 적힌 0은 결측 표시이므로 실제 잡음 세기로 해석하면 안 됩니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-12",
+      "language": "ko",
+      "query": "다람숲 목재 장터에서 산 나무로 만든 의자를 학교 행사에서 팔고 싶습니다. 재료 할인 조건에 따라 판매가 허용되는지와 장터에 돌려줘야 할 것을 확인해 주세요.",
+      "pages": [
+        {
+          "url": "https://daram.test/market",
+          "title": "다람숲 목재 장터 학생 할인 약정",
+          "snippet": "학교 행사에 쓸 재료비 지원 안내입니다.",
+          "body": "장터의 목재는 공원에서 잘라낸 나무를 말린 것입니다. 학생들은 학교 이름으로 할인 신청서를 냅니다. 다람숲 장터에서 학생 할인을 받은 목재로 만든 제품은 학교 행사에서도 판매할 수 없습니다. 작품은 정원 전시용으로 쓰거나 동아리에서 보관해 주세요."
+        },
+        {
+          "url": "https://daram.test/return",
+          "title": "할인 목재 사용 뒤 남은 재료 처리",
+          "snippet": "다람숲 목재 장터의 반납 기준과 운반 방법입니다.",
+          "body": "반납 재료는 가구 수리 교실에서 다시 씁니다. 학생 할인으로 받은 목재 중 길이가 40센티미터 이상인 자투리는 장터에 돌려줘야 합니다. 짧은 조각은 학교에서 자유롭게 쓰셔도 됩니다."
+        },
+        {
+          "url": "https://oak.test/crafts",
+          "title": "다람숲 학교 의자 바자회",
+          "snippet": "판매한 의자의 수익금을 이웃과 나눴습니다.",
+          "body": "이번 행사에서는 정가로 구입한 소나무로 만든 의자를 팔았습니다. 다음 장터는 가을 학교 축제에서 열립니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "판매 금지의 적용 범위",
+          "url": "https://daram.test/market",
+          "evidence": "다람숲 장터에서 학생 할인을 받은 목재로 만든 제품은 학교 행사에서도 판매할 수 없습니다."
+        },
+        {
+          "name": "돌려줄 재료의 범위",
+          "url": "https://daram.test/return",
+          "evidence": "학생 할인으로 받은 목재 중 길이가 40센티미터 이상인 자투리는 장터에 돌려줘야 합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-13",
+      "language": "ko",
+      "query": "별무리극장의 토요일 자막 상영을 처음 이용합니다. 화면에 자막이 나오는 건지, 별도 장치를 언제까지 빌려야 하는지 알고 싶어요.",
+      "pages": [
+        {
+          "url": "https://stargroup.test/sat",
+          "title": "별무리극장 토요일 자막 상영 이용법",
+          "snippet": "장치를 대여하는 안내소는 2층에 있습니다.",
+          "body": "큰 화면 아래에 자막이 겹치지 않도록 좌석마다 작은 받침대를 설치했습니다. 별무리극장 토요일 상영의 자막은 공용 화면에 나오지 않고 좌석에 끼우는 개인 장치에 표시됩니다. 음량 버튼은 사용하지 않습니다. 토요일 자막 장치 대여는 상영 시작 10분 전에 마감합니다. 끝나면 장치를 안내소에 돌려주세요."
+        },
+        {
+          "url": "https://stargroup.test/friday",
+          "title": "금요일 자막 영화제 안내",
+          "snippet": "특별 상영회에서는 모두 같은 화면을 봅니다.",
+          "body": "금요일 특별전에서는 화면 하단에 한국어 자막을 넣습니다. 좌석마다 개인 자막 장치를 빌릴 필요는 없습니다."
+        },
+        {
+          "url": "https://stargroup.test/sound",
+          "title": "토요일 음성 해설 수신기",
+          "snippet": "매표소에서 이어폰을 대여합니다.",
+          "body": "음성 해설 기기는 신분증을 맡기면 대여할 수 있습니다. 자막 장치와 달리 극장 1층에서 받아 가세요."
+        }
+      ],
+      "facts": [
+        {
+          "name": "자막 표시 방식",
+          "url": "https://stargroup.test/sat",
+          "evidence": "별무리극장 토요일 상영의 자막은 공용 화면에 나오지 않고 좌석에 끼우는 개인 장치에 표시됩니다."
+        },
+        {
+          "name": "대여 마감",
+          "url": "https://stargroup.test/sat",
+          "evidence": "토요일 자막 장치 대여는 상영 시작 10분 전에 마감합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-14",
+      "language": "ko",
+      "query": "강돌조합 소식지와 감사 자료를 읽고, 작년 적자를 메우려고 출자금을 늘렸다는 설명이 맞는지 알려 주세요. 2025년 결산 금액과 조합이 밝힌 실제 증자 목적을 인용해 주세요.",
+      "urls": [
+        "https://gangdol.test/audit",
+        "https://gangdol.test/share"
+      ],
+      "pages": [
+        {
+          "url": "https://gangdol.test/audit",
+          "title": "강돌조합 2025 회계연도 감사",
+          "snippet": "정기 총회에서 승인한 결산 의견입니다.",
+          "body": "작은 창고를 빌려주면서 임대 수입이 늘었고 겨울 수리비는 예산 안에서 집행했습니다. 감사 보고서에 따르면 강돌조합은 2025년에 820만 원의 순이익을 냈습니다. 아직 조합원에게 나누지 않은 금액이 포함돼 있습니다."
+        },
+        {
+          "url": "https://gangdol.test/share",
+          "title": "강돌조합 증자 안내문",
+          "snippet": "조합 이사회가 출자금 증액을 제안한 배경입니다.",
+          "body": "기존 창고에는 포장한 물품을 내보낼 공간이 부족합니다. 강돌조합 이사회는 이번 출자금 증액의 목적이 적자 보전이 아니라 공동 배송장 마련이라고 밝혔습니다. 새로 출자할지는 각 조합원이 정합니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "손익 방향과 액수",
+          "url": "https://gangdol.test/audit",
+          "evidence": "감사 보고서에 따르면 강돌조합은 2025년에 820만 원의 순이익을 냈습니다."
+        },
+        {
+          "name": "조합이 밝힌 증자 이유",
+          "url": "https://gangdol.test/share",
+          "evidence": "강돌조합 이사회는 이번 출자금 증액의 목적이 적자 보전이 아니라 공동 배송장 마련이라고 밝혔습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-15",
+      "language": "ko",
+      "query": "모래빛 해변 야영장의 2026년 성수기 예약 절차를 정리해 주세요. 추첨 신청 마감일, 당첨자 결제 기한, 남은 자리 배정 방식이 필요합니다.",
+      "pages": [
+        {
+          "url": "https://sands.test/notice",
+          "title": "모래빛 해변 야영장 2026년 성수기 추첨 공고",
+          "snippet": "여름 야영 구역과 온라인 접수 일정을 공지합니다.",
+          "body": "올해는 해송 숲을 보호하기 위해 모래사장 쪽 열 곳을 쉬게 합니다. 모래빛 해변 야영장 2026년 성수기 추첨 신청은 5월 18일 오후 6시에 마감합니다. 신청 순서는 추첨에 영향을 주지 않습니다."
+        },
+        {
+          "url": "https://sands.test/payment",
+          "title": "성수기 야영장 당첨자 결제 절차",
+          "snippet": "모래빛 해변 관리소의 2026년 이용료 수납 안내입니다.",
+          "body": "신청한 전화번호로 당첨 문자가 옵니다. 2026년 성수기 야영장 당첨자는 당첨 통보 다음 날 정오까지 이용료를 결제해야 합니다. 입금자와 예약자의 성명이 다르면 전화로 알려주세요."
+        },
+        {
+          "url": "https://coast.test/open",
+          "title": "모래빛 해변 야영장 잔여석 배정",
+          "snippet": "구청이 성수기 추첨 뒤에 남은 자리의 접수 방식을 변경했습니다.",
+          "body": "지난해까지는 빈 자리마다 예비 당첨자에게 연락했습니다. 2026년에는 모래빛 해변 성수기 추첨 뒤 남은 자리를 온라인 선착순으로 배정합니다. 현장에서는 대기 명단을 받지 않습니다."
+        },
+        {
+          "url": "https://coast.test/quiet",
+          "title": "모래빛 해변 야영장 비수기 예약",
+          "snippet": "비수기에는 원하는 날짜를 바로 고를 수 있습니다.",
+          "body": "가을에는 추첨을 거치지 않고 당일 현장에서 이용료를 냅니다. 야영장 사무실은 오후 여덟 시까지 엽니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "추첨 신청 마감",
+          "url": "https://sands.test/notice",
+          "evidence": "모래빛 해변 야영장 2026년 성수기 추첨 신청은 5월 18일 오후 6시에 마감합니다."
+        },
+        {
+          "name": "당첨자 결제 기한",
+          "url": "https://sands.test/payment",
+          "evidence": "2026년 성수기 야영장 당첨자는 당첨 통보 다음 날 정오까지 이용료를 결제해야 합니다."
+        },
+        {
+          "name": "올해 남은 자리 배정",
+          "url": "https://coast.test/open",
+          "evidence": "2026년에는 모래빛 해변 성수기 추첨 뒤 남은 자리를 온라인 선착순으로 배정합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-16",
+      "language": "ko",
+      "query": "한결박물관이 공개한 고지도 사진을 전시 도록에 싣고 싶어요. 무료 배포 도록에 허용된 해상도와 표기해야 할 출처 정보를 알려 주세요.",
+      "domains": [
+        "hangyeol.test"
+      ],
+      "pages": [
+        {
+          "url": "https://hangyeol.test/map",
+          "title": "한결박물관 고지도 사진 이용 조건",
+          "snippet": "무료 배포 도록과 유료 출판물의 이용 허가가 다릅니다.",
+          "body": "다음 조건은 박물관이 직접 촬영한 고지도 사진에만 적용합니다. 소장자가 따로 있는 기탁품은 이미지 번호 앞에 별을 붙였습니다. 무료로 배포하는 전시 도록에는 긴 변이 1800픽셀 이하인 한결박물관 고지도 사진을 실을 수 있습니다. 도록의 사진 설명에는 한결박물관 명칭과 해당 지도의 소장 번호를 함께 적어야 합니다. 유료 도록의 경우 발행 전에 문서로 승인을 받으세요."
+        },
+        {
+          "url": "https://hangyeol.test/poster",
+          "title": "고지도 전시 포스터 인쇄",
+          "snippet": "홍보용 고해상도 사진을 제작한 과정입니다.",
+          "body": "길을 지나는 분들도 지명을 읽을 수 있도록 긴 변이 6000픽셀인 파일로 포스터를 인쇄했습니다. 전시가 끝나면 포스터를 교육용으로 보관합니다."
+        },
+        {
+          "url": "https://assets.test/master",
+          "title": "한결박물관 원본 사진 묶음",
+          "snippet": "도록 편집실의 내부 자료입니다.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "무료 배포 때 크기 제한",
+          "url": "https://hangyeol.test/map",
+          "evidence": "무료로 배포하는 전시 도록에는 긴 변이 1800픽셀 이하인 한결박물관 고지도 사진을 실을 수 있습니다."
+        },
+        {
+          "name": "출처 표시 요소",
+          "url": "https://hangyeol.test/map",
+          "evidence": "도록의 사진 설명에는 한결박물관 명칭과 해당 지도의 소장 번호를 함께 적어야 합니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-17",
+      "language": "ko",
+      "query": "소리뜰 국악단이 복원한 산조 악보에서 빠진 대목은 누구의 연주를 참고했고, 추정해 넣은 음은 어떻게 구별하나요?",
+      "pages": [
+        {
+          "url": "https://ear.test/review",
+          "title": "소리뜰 국악단 산조 복원 공연 후기",
+          "snippet": "관객이 들은 이번 연주와 음반의 차이입니다.",
+          "body": "지난달 공연에서는 박준하 명인의 녹음이 막간에 흘러나왔습니다. 해설자는 이 녹음이 복원 악보와 다른 계보에 속한다고 소개했습니다."
+        },
+        {
+          "url": "https://soritteul.test/history",
+          "title": "소리뜰 국악단 산조 악보 복원 일지",
+          "snippet": "찢어진 악보의 빈 곳을 채울 때 사용한 연주 자료입니다.",
+          "body": "마지막 장의 종이가 떨어져 나가면서 장단 두 개가 사라졌습니다. 소리뜰 국악단은 산조 악보에서 빠진 대목을 복원할 때 이다연 명인의 1968년 실황 연주를 참고했습니다. 남아 있는 필사본과 같은 조율을 쓴 녹음이었습니다."
+        },
+        {
+          "url": "https://scores.test/marks",
+          "title": "복원 산조 악보 범례",
+          "snippet": "소리뜰 국악단과 편집자가 정한 기호를 설명합니다.",
+          "body": "손가락 번호는 줄 아래에 작은 숫자로 붙입니다. 소리뜰 산조 악보에서 편집자가 추정해 넣은 음은 음표의 머리만 점선 원으로 둘러 표시했습니다. 원본에 있던 연필 표시는 회색으로 옮겼습니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "참고한 연주와 시기",
+          "url": "https://soritteul.test/history",
+          "evidence": "소리뜰 국악단은 산조 악보에서 빠진 대목을 복원할 때 이다연 명인의 1968년 실황 연주를 참고했습니다."
+        },
+        {
+          "name": "추정음 표시 방법",
+          "url": "https://scores.test/marks",
+          "evidence": "소리뜰 산조 악보에서 편집자가 추정해 넣은 음은 음표의 머리만 점선 원으로 둘러 표시했습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-18",
+      "language": "ko",
+      "query": "마루역 보관함에 접이식 자전거를 하룻밤 맡길 수 있을까요? 역의 현행 안내에서 포장 조건과 연속 보관 시간 제한을 찾아 주세요.",
+      "pages": [
+        {
+          "url": "https://maru.test/locker.txt",
+          "title": "마루역 대형 보관함 이용 안내",
+          "snippet": "접이식 자전거와 밤샘 보관에 적용되는 규정입니다.",
+          "body": "승강장 입구의 대형 보관함은 자정에 비우지 않습니다. 마루역 대형 보관함에는 접이식 자전거를 완전히 접어 전용 가방에 넣은 경우에만 맡길 수 있습니다. 밤을 넘겨 보관할 수 있지만 연속 보관은 36시간으로 제한됩니다."
+        },
+        {
+          "url": "https://maru.test/train",
+          "title": "접이식 자전거 열차 탑승 수칙",
+          "snippet": "마루역 출발 열차 안에서의 보관 방법입니다.",
+          "body": "기차 안에서는 접은 자전거의 바퀴를 묶어 짐칸에 올립니다. 일부 객차의 짐칸은 사용하지 못하므로 승무원에게 문의하세요."
+        },
+        {
+          "url": "https://pedal.test/hub",
+          "title": "마루역 자전거 보관소",
+          "snippet": "역 광장 옆 무인 거치대의 시간 제한을 알립니다.",
+          "body": "야외 자전거 거치대는 선착순입니다. 철거 공지를 붙인 뒤에도 일주일 넘게 방치된 자전거는 관리소로 옮깁니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "보관 형태와 포장",
+          "url": "https://maru.test/locker.txt",
+          "evidence": "마루역 대형 보관함에는 접이식 자전거를 완전히 접어 전용 가방에 넣은 경우에만 맡길 수 있습니다."
+        },
+        {
+          "name": "야간 허용과 최장 시간",
+          "url": "https://maru.test/locker.txt",
+          "evidence": "밤을 넘겨 보관할 수 있지만 연속 보관은 36시간으로 제한됩니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-19",
+      "language": "ko",
+      "query": "정정 공지를 반영해서 푸른봉 기상대의 6월 누적 강수량을 알려 주세요. 처음 발표보다 값이 달라진 이유도 궁금합니다.",
+      "urls": [
+        "https://summit.test/june",
+        "https://summit.test/update.txt"
+      ],
+      "pages": [
+        {
+          "url": "https://summit.test/june",
+          "title": "푸른봉 기상대 6월 월보 초판",
+          "snippet": "월말 집계를 마친 뒤 처음 배포한 월보입니다.",
+          "body": "푸른봉의 6월 누적 강수량은 잠정 132밀리미터로 집계됐습니다. 자동 집계값은 장비 점검 결과에 따라 바뀔 수 있습니다."
+        },
+        {
+          "url": "https://summit.test/update.txt",
+          "title": "푸른봉 기상대 월보 정정 공지",
+          "snippet": "6월 수치와 정정 원인입니다.",
+          "body": "푸른봉 기상대는 6월 누적 강수량을 126밀리미터로 정정합니다. 계측기 교체일에 중복으로 입력한 6밀리미터를 집계에서 뺐습니다. 초판 월보를 인용하신 분은 수정본을 확인해 주세요."
+        }
+      ],
+      "facts": [
+        {
+          "name": "정정된 강수량",
+          "url": "https://summit.test/update.txt",
+          "evidence": "푸른봉 기상대는 6월 누적 강수량을 126밀리미터로 정정합니다."
+        },
+        {
+          "name": "수정 사유",
+          "url": "https://summit.test/update.txt",
+          "evidence": "계측기 교체일에 중복으로 입력한 6밀리미터를 집계에서 뺐습니다."
+        }
+      ]
+    },
+    {
+      "id": "ko-20",
+      "language": "ko",
+      "query": "초롱시 순환버스 시범 운행의 성공 기준은 무엇이었고 실제로 달성했나요? 시의 목표와 시민평가단이 보고한 평일 실적을 구분해 주세요.",
+      "pages": [
+        {
+          "url": "https://chorong.test/goal",
+          "title": "초롱시 순환버스 시범 운행 계획",
+          "snippet": "노선 연장 여부를 정할 때 쓸 평일 성공 기준입니다.",
+          "body": "기존 마을버스가 닿지 않던 산단과 도서관을 새 노선으로 잇습니다. 초롱시는 순환버스의 평일 하루 평균 승차 인원이 400명 이상이면 시범 운행 목표를 달성한 것으로 정했습니다. 주말은 지역 축제의 영향이 커서 비교에서 뺐습니다."
+        },
+        {
+          "url": "https://riders.test/report",
+          "title": "시민평가단의 초롱시 순환버스 운행 평가",
+          "snippet": "검표 기록을 바탕으로 계산한 평일 실적입니다.",
+          "body": "평가단은 한 달 동안 매일 막차가 떠난 뒤 검표 단말기 수치를 받아 기록했습니다. 시민평가단은 초롱시 순환버스의 평일 승차 인원이 하루 평균 376명으로 시의 목표에 미치지 못했다고 보고했습니다. 비가 온 날에도 정상 운행한 노선은 집계에 넣었습니다."
+        },
+        {
+          "url": "https://chorong.test/festival",
+          "title": "축제 주말 순환버스 이용 실적",
+          "snippet": "초롱시가 공개한 축제 이틀의 수송 기록입니다.",
+          "body": "축제 기간에는 하루 평균 620명이 순환버스를 이용했습니다. 임시 정류장에서 승차한 관광객이 평소보다 많았습니다."
+        }
+      ],
+      "facts": [
+        {
+          "name": "시가 정한 성공 기준",
+          "url": "https://chorong.test/goal",
+          "evidence": "초롱시는 순환버스의 평일 하루 평균 승차 인원이 400명 이상이면 시범 운행 목표를 달성한 것으로 정했습니다."
+        },
+        {
+          "name": "평가단의 실적과 판정",
+          "url": "https://riders.test/report",
+          "evidence": "시민평가단은 초롱시 순환버스의 평일 승차 인원이 하루 평균 376명으로 시의 목표에 미치지 못했다고 보고했습니다."
+        }
+      ]
+    },
+    {
+      "id": "en-01",
+      "language": "en",
+      "query": "Is the increase in Red Fen moth counts in the 2025 bulletin evidence of a population boom? Give the reported change and the survey team's caution about sampling.",
+      "pages": [
+        {
+          "url": "https://redfen.test/bulletin",
+          "title": "Red Fen moth counts in 2025",
+          "snippet": "The reserve's annual bulletin compares spring records with last year.",
+          "body": "Volunteers opened the traps at first light and released each moth into the shade after identification. The Red Fen spring moth count rose from 640 in 2024 to 910 in 2025. Most captures came from the wet meadow just beyond the footbridge."
+        },
+        {
+          "url": "https://fenclub.test/method",
+          "title": "Survey team notes on the Red Fen moth count",
+          "snippet": "The team explains a change in sampling effort between seasons.",
+          "body": "Four batteries failed on the coldest night, but the remaining units kept working. The Red Fen survey team doubled the number of traps in 2025 and says the higher catch alone cannot establish population growth. Next year the team will also publish a series for the original traps."
+        },
+        {
+          "url": "https://butterflies.test/news",
+          "title": "Red Fen sees a boom in blue butterflies",
+          "snippet": "School groups logged a record number of sightings on the reserve.",
+          "body": "A warm spell in July brought a second flight of blue butterflies. Staff counted adults in flight along the path without setting any traps."
+        },
+        {
+          "url": "https://redfen.test/ring",
+          "title": "Red Fen moth trap records",
+          "snippet": "Nightly catch sheets for registered volunteers.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "Change in catch",
+          "url": "https://redfen.test/bulletin",
+          "evidence": "The Red Fen spring moth count rose from 640 in 2024 to 910 in 2025."
+        },
+        {
+          "name": "Sampling caveat and inference",
+          "url": "https://fenclub.test/method",
+          "evidence": "The Red Fen survey team doubled the number of traps in 2025 and says the higher catch alone cannot establish population growth."
+        }
+      ]
+    },
+    {
+      "id": "en-02",
+      "language": "en",
+      "query": "I'm budgeting for a small bakery at Linden Market. What is the 2026 Saturday stall fee for a first-time trader, and does it cover power for an oven?",
+      "pages": [
+        {
+          "url": "https://linden.test/daily",
+          "title": "Linden Market 2026 casual trader charges",
+          "snippet": "A guide to Saturday pitches for first-time traders and returning vendors.",
+          "body": "Casual traders set up on the cobbled side of the hall. Please bring your own weights to keep the canopy in place if the wind picks up. In 2026 a first-time trader pays 28 pounds for a Saturday stall at Linden Market. The charge includes one folding table and space behind the counter for two people. Power for a bakery oven is not included in the Saturday stall fee and must be booked separately. Our electrician checks each plug before opening."
+        },
+        {
+          "url": "https://linden.test/annual",
+          "title": "Linden Market annual leases",
+          "snippet": "What permanent food counters pay for their stalls on Saturdays.",
+          "body": "Permanent traders pay a monthly lease of 320 pounds. Electricity for ovens and refrigeration is included in all year-round food counter leases."
+        },
+        {
+          "url": "https://bakerlane.test/permit",
+          "title": "Licensing a bakery at Linden Market",
+          "snippet": "The borough explains its first-time registration process.",
+          "body": "Our team will inspect your kitchen and help you label the loaves on your first visit. A food permit is free of charge but does not reserve a stall."
+        }
+      ],
+      "facts": [
+        {
+          "name": "First Saturday cost",
+          "url": "https://linden.test/daily",
+          "evidence": "In 2026 a first-time trader pays 28 pounds for a Saturday stall at Linden Market."
+        },
+        {
+          "name": "Oven power exclusion",
+          "url": "https://linden.test/daily",
+          "evidence": "Power for a bakery oven is not included in the Saturday stall fee and must be booked separately."
+        }
+      ]
+    },
+    {
+      "id": "en-03",
+      "language": "en",
+      "query": "Which parts of the 1908 Bayglass lighthouse lens are original, and who made the replacements fitted in the 2023 restoration?",
+      "pages": [
+        {
+          "url": "https://bayglass.test/lamp",
+          "title": "Lighting the Bayglass tower in 1908",
+          "snippet": "A shipyard history of the first light station and its suppliers.",
+          "body": "The original lighthouse lamp was made by South Quay Brass. The keepers cleaned it at noon every day and trimmed the wick before sunset."
+        },
+        {
+          "url": "https://glassworks.test/order",
+          "title": "Bayglass lighthouse restoration order book",
+          "snippet": "A local glassworks describes its work on the lens for the 2023 restoration.",
+          "body": "The order called for matching the faint green tint in the surviving glass. We mixed three batches before a test strip looked right under a warm lamp. North Hook Glass cast the two replacement side prisms fitted to the Bayglass lens in 2023. The shop kept one spare blank for future repairs."
+        },
+        {
+          "url": "https://bayglass.test/catalog",
+          "title": "Bayglass lighthouse lens conservation record",
+          "snippet": "An inventory of the original glass still mounted in the tower.",
+          "body": "Each year visitors ask which pieces a keeper in the early days would recognise. Only the central bullseye and the upper ring of the Bayglass lighthouse lens survive from 1908. Salt had clouded the lower edges of several pieces before the tower closed."
+        },
+        {
+          "url": "https://glassworks.test/orders",
+          "title": "Bayglass lens workshop invoices",
+          "snippet": "Payment details from the restoration file.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "Replacement parts and maker",
+          "url": "https://glassworks.test/order",
+          "evidence": "North Hook Glass cast the two replacement side prisms fitted to the Bayglass lens in 2023."
+        },
+        {
+          "name": "Surviving elements",
+          "url": "https://bayglass.test/catalog",
+          "evidence": "Only the central bullseye and the upper ring of the Bayglass lighthouse lens survive from 1908."
+        }
+      ]
+    },
+    {
+      "id": "en-04",
+      "language": "en",
+      "query": "Using the supplied field notes, explain why the two readings for the depth of Lake Ibis on 3 May differ. Which value refers to the water column alone?",
+      "urls": [
+        "https://ibis.test/log",
+        "https://depth.test/reduction.txt"
+      ],
+      "pages": [
+        {
+          "url": "https://ibis.test/log",
+          "title": "Lake Ibis sounding log for 3 May",
+          "snippet": "A notebook from the floating laboratory.",
+          "body": "The crew lowered a marked line through a hole in the ice near the white buoy. The first mark on the line was level with the top of the ice. On 3 May our 8.4 metre sounding at Lake Ibis included 0.6 metres of ice above the water. The anchor had not drifted since the position check at dawn."
+        },
+        {
+          "url": "https://depth.test/reduction.txt",
+          "title": "Lake Ibis corrected station readings",
+          "snippet": "The laboratory explains the reference level used in its release.",
+          "body": "For 3 May the lab reports a water column of 7.8 metres at Lake Ibis after subtracting the ice thickness. Distances in this series start at the underside of the ice."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Total depth and included layer",
+          "url": "https://ibis.test/log",
+          "evidence": "On 3 May our 8.4 metre sounding at Lake Ibis included 0.6 metres of ice above the water."
+        },
+        {
+          "name": "Water depth after correction",
+          "url": "https://depth.test/reduction.txt",
+          "evidence": "For 3 May the lab reports a water column of 7.8 metres at Lake Ibis after subtracting the ice thickness."
+        }
+      ]
+    },
+    {
+      "id": "en-05",
+      "language": "en",
+      "query": "Has the Narrow Type foundry changed what a studio can do with the Finch font since license version 1? I need the old and new rules for embedding it in an ebook I sell.",
+      "pages": [
+        {
+          "url": "https://narrow.test/v2",
+          "title": "Finch font license version 2 from Narrow Type",
+          "snippet": "Commercial ebook embedding under the current studio terms.",
+          "body": "Our studio license covers the named user and a second computer used for travel. Version 2 of the Finch studio license permits embedding in ebooks offered for sale only if readers cannot extract the font file. A typesetter working for a different studio needs a separate seat."
+        },
+        {
+          "url": "https://narrow.test/v1",
+          "title": "Finch version 1 license archive",
+          "snippet": "The retired Narrow Type studio agreement for ebook publishers.",
+          "body": "This text remains available for studios that have not renewed their license. Version 1 of the Finch studio license allowed embedding in free ebooks but prohibited embedding in ebooks sold to readers. Printed books were covered by the standard reproduction clause."
+        },
+        {
+          "url": "https://finchpress.test/faq",
+          "title": "Preparing an ebook cover with Finch",
+          "snippet": "A designer talks about converting a title into outlines.",
+          "body": "The finished cover is a single image. No font file travels with it, so readers need a separate copy of Finch if they want to set their own text in it."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Current permission and condition",
+          "url": "https://narrow.test/v2",
+          "evidence": "Version 2 of the Finch studio license permits embedding in ebooks offered for sale only if readers cannot extract the font file."
+        },
+        {
+          "name": "Former sales restriction",
+          "url": "https://narrow.test/v1",
+          "evidence": "Version 1 of the Finch studio license allowed embedding in free ebooks but prohibited embedding in ebooks sold to readers."
+        }
+      ]
+    },
+    {
+      "id": "en-06",
+      "language": "en",
+      "query": "Can I use the commuter ticket to take a kayak on the Rill Canal water bus in August? Check both the seasonal rule and the fare exception for folding kayaks.",
+      "pages": [
+        {
+          "url": "https://rill.test/prices",
+          "title": "Rill Canal water bus commuter fares",
+          "snippet": "The fare office explains when a folding kayak counts as hand luggage.",
+          "body": "Commuter tickets cover a seat in the main cabin on any scheduled sailing. A folding kayak packed in a closed bag travels free on a Rill Canal commuter ticket. Staff can lend you a label so the bag is easy to find at the end of the trip."
+        },
+        {
+          "url": "https://boathire.test/rill",
+          "title": "Summer kayak hire on the Rill Canal",
+          "snippet": "The boatyard rents rigid and folding kayaks in August.",
+          "body": "Bookings for hire open in March. You can return a rigid kayak to any of the three staffed docks before dusk."
+        },
+        {
+          "url": "https://rill.test/summer",
+          "title": "Rill Canal summer water bus boarding rules",
+          "snippet": "A seasonal restriction on kayak carriage protects the escape route.",
+          "body": "There is less deck space in summer because the afternoon boats carry an extra bench. From June through August the Rill Canal water bus accepts folding kayaks only and does not carry rigid kayaks. The crew will help passengers stow bulky bags below the rear seats."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Fare exception and packaging",
+          "url": "https://rill.test/prices",
+          "evidence": "A folding kayak packed in a closed bag travels free on a Rill Canal commuter ticket."
+        },
+        {
+          "name": "Seasonal exception and ban",
+          "url": "https://rill.test/summer",
+          "evidence": "From June through August the Rill Canal water bus accepts folding kayaks only and does not carry rigid kayaks."
+        }
+      ]
+    },
+    {
+      "id": "en-07",
+      "language": "en",
+      "query": "For Stone Orchard's public cider pressing day, what's the maximum amount of fruit one family may bring and which windfalls will the team reject?",
+      "pages": [
+        {
+          "url": "https://orchard.test/families",
+          "title": "Stone Orchard public pressing day",
+          "snippet": "Fruit limits for families and how we sort windfalls.",
+          "body": "We press the fruit in small batches and share the juice at the end of the day. The volunteers on the scales will ask for a family name and put it on each crate. Each family may bring up to 25 kilograms of apples to Stone Orchard on public pressing day. A small bruise is fine. The pressing team rejects windfalls with broken skin or visible mould. Leave damaged apples in the compost bay behind the sorting shed."
+        },
+        {
+          "url": "https://orchard.test/members",
+          "title": "Members pressing rota at Stone Orchard",
+          "snippet": "A separate pressing day for growers with a season share.",
+          "body": "Each member may bring two full sacks of apples on the private pressing day. We weigh the harvest after sorting and set aside the largest fruit for exhibition."
+        },
+        {
+          "url": "https://townpress.test/fruit",
+          "title": "Fruit collection for the cider festival",
+          "snippet": "Families collect windfalls for the town's apple sculpture.",
+          "body": "There is no limit on how much fruit one household may donate to the sculpture. All the apples will be composted after the closing ceremony."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Family maximum",
+          "url": "https://orchard.test/families",
+          "evidence": "Each family may bring up to 25 kilograms of apples to Stone Orchard on public pressing day."
+        },
+        {
+          "name": "Rejected windfalls",
+          "url": "https://orchard.test/families",
+          "evidence": "The pressing team rejects windfalls with broken skin or visible mould."
+        }
+      ]
+    },
+    {
+      "id": "en-08",
+      "language": "en",
+      "query": "I'm citing an auction price for the Harbor Quilt. What did the buyer actually pay including the premium, in what currency, and why is the museum label lower?",
+      "pages": [
+        {
+          "url": "https://quilt.test/label",
+          "title": "Harbor Quilt acquisition label",
+          "snippet": "A curator explains the price displayed in the textile gallery.",
+          "body": "Our collection labels use the amount announced in the saleroom, so visitors can compare objects sold under different fee schedules. The museum lists the Harbor Quilt at 12000 Canadian dollars because its label records the hammer price without the buyer premium. We retained the printed catalogue in the study room."
+        },
+        {
+          "url": "https://looms.test/preview",
+          "title": "Harbor Quilt auction preview",
+          "snippet": "Dealer estimates before the sale opened.",
+          "body": "Dealers expected a price near 9000 US dollars before the sale. The catalogue pictured the maker's initials on the reverse of the quilt."
+        },
+        {
+          "url": "https://harborlots.test/settled",
+          "title": "Harbor Quilt final auction result",
+          "snippet": "The auction house publishes the total paid by the buyer.",
+          "body": "All winning bids for the November textile sale have now settled. The Harbor Quilt buyer paid 13800 Canadian dollars in total including the auction premium. The auction house has permission to publish the sale amount but will keep the bidder's name private."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Label price and exclusion",
+          "url": "https://quilt.test/label",
+          "evidence": "The museum lists the Harbor Quilt at 12000 Canadian dollars because its label records the hammer price without the buyer premium."
+        },
+        {
+          "name": "Total paid and currency",
+          "url": "https://harborlots.test/settled",
+          "evidence": "The Harbor Quilt buyer paid 13800 Canadian dollars in total including the auction premium."
+        }
+      ]
+    },
+    {
+      "id": "en-09",
+      "language": "en",
+      "query": "Read these notices for a runner entering the Ridge Relay. Does an adult need to accompany a 16-year-old on the night leg, and what proof of age is accepted at check-in?",
+      "urls": [
+        "https://relay.test/legs",
+        "https://timing.test/check",
+        "https://relay.test/day"
+      ],
+      "pages": [
+        {
+          "url": "https://relay.test/legs",
+          "title": "Ridge Relay night safety rules",
+          "snippet": "Eligibility on the final ridge crossing.",
+          "body": "The night leg starts with a steep path through the old quarry. Reflective vests are provided at the handover point. Ridge Relay runners aged 16 or 17 must stay with an adult teammate throughout the night leg. The two runners check in together at every gate."
+        },
+        {
+          "url": "https://timing.test/check",
+          "title": "Ridge Relay check-in desk",
+          "snippet": "Identity documents for junior runners.",
+          "body": "Bring the registration email so we can look up the race number. For Ridge Relay runners under 18 the desk accepts a passport or a school card showing a date of birth as proof of age. Staff will return the document as soon as the wristband is fitted."
+        },
+        {
+          "url": "https://relay.test/day",
+          "title": "Ridge Relay daytime rules",
+          "snippet": "The shorter valley stage starts at noon.",
+          "body": "Runners aged 16 may tackle the valley stage without an escort. The stage closes two hours before sunset."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Night escort requirement",
+          "url": "https://relay.test/legs",
+          "evidence": "Ridge Relay runners aged 16 or 17 must stay with an adult teammate throughout the night leg."
+        },
+        {
+          "name": "Acceptable proof of age",
+          "url": "https://timing.test/check",
+          "evidence": "For Ridge Relay runners under 18 the desk accepts a passport or a school card showing a date of birth as proof of age."
+        }
+      ]
+    },
+    {
+      "id": "en-10",
+      "language": "en",
+      "query": "Does version 4 of the Driftwood tide app send my coordinates to the forecast office when I choose a station by hand? What location information does the office receive in that mode?",
+      "domains": [
+        "driftwood.test"
+      ],
+      "pages": [
+        {
+          "url": "https://driftwood.test/privacy",
+          "title": "Driftwood tide app version 4 privacy notice",
+          "snippet": "How manual station selection changes the location information sent to the forecast office.",
+          "body": "You can browse the station list even if the phone has no location permission. We remember the last station on your device so its forecast appears first when you return. When you choose a station by hand in Driftwood version 4 the app does not send your coordinates to the forecast office. In manual mode the forecast office receives only the selected tide station code as location information. Clear the saved station in settings before lending someone your phone."
+        },
+        {
+          "url": "https://driftwood.test/gps",
+          "title": "Driftwood automatic tide station finder",
+          "snippet": "A description of the optional nearby station mode.",
+          "body": "Automatic selection rounds the phone coordinates before sending them to the forecast office to find nearby gauges. This feature needs location permission."
+        },
+        {
+          "url": "https://forecast.test/data",
+          "title": "Driftwood station request log",
+          "snippet": "A restricted view of recent requests to the forecast office.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "No coordinate transfer in manual mode",
+          "url": "https://driftwood.test/privacy",
+          "evidence": "When you choose a station by hand in Driftwood version 4 the app does not send your coordinates to the forecast office."
+        },
+        {
+          "name": "Information actually transmitted",
+          "url": "https://driftwood.test/privacy",
+          "evidence": "In manual mode the forecast office receives only the selected tide station code as location information."
+        }
+      ]
+    },
+    {
+      "id": "en-11",
+      "language": "en",
+      "query": "I saw a claim that Pine Step's new brick kiln cut fuel use by a third. What did the independent test actually measure, and was the saving per brick or per firing?",
+      "pages": [
+        {
+          "url": "https://pinestep.test/launch",
+          "title": "Pine Step opens a new brick kiln",
+          "snippet": "The maker describes hoped-for fuel savings.",
+          "body": "In our design brief we set out to cut fuel use by a third. We can now fit more bricks in a single firing and have asked the county laboratory to check our estimates."
+        },
+        {
+          "url": "https://claylab.test/test",
+          "title": "Independent fuel test at Pine Step brickworks",
+          "snippet": "The county laboratory reports its comparison with the old kiln.",
+          "body": "All firings used clay from the same quarry. The team waited until the chambers cooled before counting bricks that passed inspection. The county laboratory measured a 19 percent reduction in fuel per saleable brick with the new Pine Step kiln. Fuel use per firing at Pine Step did not fall because the new kiln carried a larger load. The comparisons cover five production days in March."
+        },
+        {
+          "url": "https://pinestep.test/power",
+          "title": "Pine Step workshop power figures",
+          "snippet": "Electricity use after a change of lighting.",
+          "body": "The workshop used a third less electricity after replacing its lamps. Meters in this building do not cover the brick kilns across the yard."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Measured saving and basis",
+          "url": "https://claylab.test/test",
+          "evidence": "The county laboratory measured a 19 percent reduction in fuel per saleable brick with the new Pine Step kiln."
+        },
+        {
+          "name": "Per firing interpretation",
+          "url": "https://claylab.test/test",
+          "evidence": "Fuel use per firing at Pine Step did not fall because the new kiln carried a larger load."
+        }
+      ]
+    },
+    {
+      "id": "en-12",
+      "language": "en",
+      "query": "Which edition of the Kestrel bus map is suitable for step-free trips to the marina after the bridge works, and where should wheelchair users get off?",
+      "pages": [
+        {
+          "url": "https://kestrel.test/maps",
+          "title": "Kestrel bus map editions and step-free routes",
+          "snippet": "The transit office identifies the first map updated after the bridge works.",
+          "body": "The print date appears in the white square below the key. Use the October 2026 edition of the Kestrel bus map for step-free trips to the marina after the bridge works. Earlier maps still show the temporary walkway along the south bank."
+        },
+        {
+          "url": "https://access.test/marina",
+          "title": "Wheelchair access to Kestrel marina from the bus",
+          "snippet": "A route check by the access panel after the bridge reopened.",
+          "body": "The footpath from the bridge has three steps where it joins the old quay. Wheelchair users travelling by bus to Kestrel marina should get off at Rope Street and follow the level path beside the canal. The path has benches at both ends."
+        },
+        {
+          "url": "https://kestrel.test/detour",
+          "title": "Temporary bus stop during bridge works",
+          "snippet": "An earlier travel notice about access to the marina.",
+          "body": "While the bridge is closed, leave the bus at Net Yard for the temporary step-free walkway. This stop will be removed when the bridge reopens."
+        },
+        {
+          "url": "https://kestrel.test/review",
+          "title": "Kestrel map draft for next spring",
+          "snippet": "Internal review of the marina stop names.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "Applicable edition",
+          "url": "https://kestrel.test/maps",
+          "evidence": "Use the October 2026 edition of the Kestrel bus map for step-free trips to the marina after the bridge works."
+        },
+        {
+          "name": "Accessible stop and route",
+          "url": "https://access.test/marina",
+          "evidence": "Wheelchair users travelling by bus to Kestrel marina should get off at Rope Street and follow the level path beside the canal."
+        }
+      ]
+    },
+    {
+      "id": "en-13",
+      "language": "en",
+      "query": "What should a renter on one of Moss Borough's community plots expect to pay for water during the summer restriction? I want to know how much is included, the charge for excess use and whether evening watering is allowed.",
+      "pages": [
+        {
+          "url": "https://moss.test/terms",
+          "title": "Moss Borough community plots rental terms",
+          "snippet": "The summer water allowance for renters is part of the annual fee.",
+          "body": "The meter by the gate serves only the numbered plot on its cover. Please note its reading when you take over a plot. Rent for a Moss Borough community plot includes 600 litres of water per month during the summer restriction. Unused water does not roll over into another month."
+        },
+        {
+          "url": "https://mosswater.test/bills",
+          "title": "Water bills for Moss Borough community plots",
+          "snippet": "The water cooperative sets the summer excess charge.",
+          "body": "The cooperative reads plot meters on the last working day of the month. During summer restrictions Moss Borough plot renters pay 40 cents per 100 litres above their monthly water allowance. The bill is sent to the lead renter."
+        },
+        {
+          "url": "https://moss.test/times",
+          "title": "Community plot watering hours this summer",
+          "snippet": "Evening watering during the restriction in Moss Borough.",
+          "body": "We have heard from renters who cannot get to the plots before work. Evening watering on Moss Borough community plots is allowed only after 8 pm while the summer restriction is in force. Close the tap before you leave the site."
+        },
+        {
+          "url": "https://mosswater.test/home",
+          "title": "Moss Borough household water restriction",
+          "snippet": "Watering lawns at home is prohibited in the evening.",
+          "body": "The household restriction covers front and back lawns. Community plots are billed under a separate agreement and follow the borough's garden schedule."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Included quantity and period",
+          "url": "https://moss.test/terms",
+          "evidence": "Rent for a Moss Borough community plot includes 600 litres of water per month during the summer restriction."
+        },
+        {
+          "name": "Excess charge and unit",
+          "url": "https://mosswater.test/bills",
+          "evidence": "During summer restrictions Moss Borough plot renters pay 40 cents per 100 litres above their monthly water allowance."
+        },
+        {
+          "name": "Evening rule",
+          "url": "https://moss.test/times",
+          "evidence": "Evening watering on Moss Borough community plots is allowed only after 8 pm while the summer restriction is in force."
+        }
+      ]
+    },
+    {
+      "id": "en-14",
+      "language": "en",
+      "query": "A caption describes the print in our packet as a 1932 portrait by Ruth Halley. Check who made the image, what the date refers to and when this print was produced.",
+      "urls": [
+        "https://portrait.test/file",
+        "https://paper.test/edition",
+        "https://portrait.test/cards"
+      ],
+      "pages": [
+        {
+          "url": "https://portrait.test/file",
+          "title": "Ruth Halley portrait catalogue entry",
+          "snippet": "An entry based on the photographer's notebook.",
+          "body": "Halley sat near a tall window in the typesetting room. The type cases cast a faint grid of shadows behind her. Ellen Voss photographed Ruth Halley in 1932, the year the original negative was exposed. The notebook lists Halley as the subject and her sister as a visitor."
+        },
+        {
+          "url": "https://paper.test/edition",
+          "title": "Print room worksheet for the Halley portrait",
+          "snippet": "A record of the later edition.",
+          "body": "The print of the Halley portrait in this packet was produced in 1974 from the preserved negative. A blue stamp on the back identifies the edition."
+        },
+        {
+          "url": "https://portrait.test/cards",
+          "title": "Postcards sold at the Halley exhibition",
+          "snippet": "A set of reproductions issued by the gallery.",
+          "body": "A series of postcards came out in 1982 for a touring exhibition. The shop printed them from a colour photograph of the framed work."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Photographer and date of exposure",
+          "url": "https://portrait.test/file",
+          "evidence": "Ellen Voss photographed Ruth Halley in 1932, the year the original negative was exposed."
+        },
+        {
+          "name": "Date of the physical print",
+          "url": "https://paper.test/edition",
+          "evidence": "The print of the Halley portrait in this packet was produced in 1974 from the preserved negative."
+        }
+      ]
+    },
+    {
+      "id": "en-15",
+      "language": "en",
+      "query": "Does a cancellation at the South Loom shared studio count against my weaving hours if a train strike stops me travelling? Check the notice period and the exception for strikes announced at short notice.",
+      "pages": [
+        {
+          "url": "https://southloom.test/book",
+          "title": "South Loom shared studio cancellation policy",
+          "snippet": "How the studio counts weaving hours after a cancellation.",
+          "body": "The loom needs time to settle after a warp change, so we leave a gap between bookings. South Loom deducts the booked weaving hours for cancellations made less than 24 hours before the session. The receptionist can confirm your remaining balance."
+        },
+        {
+          "url": "https://trains.test/users",
+          "title": "Rail passengers and South Loom events",
+          "snippet": "The station shares advice for travellers during a train strike.",
+          "body": "On strike days there are no rail replacement buses for the last two evening trains. Ask the venue before buying a taxi voucher."
+        },
+        {
+          "url": "https://southloom.test/strike",
+          "title": "Train strike exception for South Loom bookings",
+          "snippet": "A studio notice about strikes announced at short notice.",
+          "body": "The exception applies to loom sessions as well as induction appointments. South Loom restores weaving hours if a train strike is announced within 24 hours of the session and the weaver sends the service cancellation notice. Send the notice to reception with your booking number."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Ordinary deadline and consequence",
+          "url": "https://southloom.test/book",
+          "evidence": "South Loom deducts the booked weaving hours for cancellations made less than 24 hours before the session."
+        },
+        {
+          "name": "Strike exception and evidence",
+          "url": "https://southloom.test/strike",
+          "evidence": "South Loom restores weaving hours if a train strike is announced within 24 hours of the session and the weaver sends the service cancellation notice."
+        }
+      ]
+    },
+    {
+      "id": "en-16",
+      "language": "en",
+      "query": "Are repair costs in the 2026 Dry Dock housing index adjusted for inflation? Specify the price year and whether volunteer labour is assigned a cash value.",
+      "domains": [
+        "drydock.test"
+      ],
+      "pages": [
+        {
+          "url": "https://drydock.test/index",
+          "title": "Dry Dock housing index 2026 methods",
+          "snippet": "How the index treats inflation, repair invoices and volunteer labour.",
+          "body": "Owners send us receipts for roof, window and gutter repairs. Each receipt is assigned to the month the work finished, even when the bill was paid the following year. The 2026 Dry Dock housing index adjusts repair costs for inflation and expresses them in 2022 prices. The price series is published with the annual tables. Volunteer labour is recorded in hours but is not assigned a cash value in the repair index. We keep these hours to estimate the demand for training places."
+        },
+        {
+          "url": "https://drydock.test/grants",
+          "title": "Dry Dock repair grant budget for 2026",
+          "snippet": "A guide to including volunteer time in an application.",
+          "body": "The grant panel values volunteer labour at the regional hourly wage. This amount counts toward the local contribution but cannot be claimed as a cash payment."
+        },
+        {
+          "url": "https://docknews.test/houses",
+          "title": "House prices near Dry Dock in 2026",
+          "snippet": "The property exchange reviews its housing sales index.",
+          "body": "Prices shown in this sales index are the amounts paid at the time of purchase. The exchange has not adjusted them for inflation."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Inflation basis",
+          "url": "https://drydock.test/index",
+          "evidence": "The 2026 Dry Dock housing index adjusts repair costs for inflation and expresses them in 2022 prices."
+        },
+        {
+          "name": "Unpaid work treatment",
+          "url": "https://drydock.test/index",
+          "evidence": "Volunteer labour is recorded in hours but is not assigned a cash value in the repair index."
+        }
+      ]
+    },
+    {
+      "id": "en-17",
+      "language": "en",
+      "query": "When the Alder Tunnel closes for the October inspection, what hours will affect walkers and how much farther is the signed detour on foot?",
+      "pages": [
+        {
+          "url": "https://alder.test/works",
+          "title": "Alder Tunnel October inspection hours",
+          "snippet": "The path authority lists the closure times for walkers.",
+          "body": "The engineers need to see the roof without light from the entrances. The Alder Tunnel is closed to walkers from 7 pm to 5 am on the nights of 12 and 13 October. The path warden will check both entrances before the work starts."
+        },
+        {
+          "url": "https://walkers.test/route",
+          "title": "Walking the signed Alder Tunnel detour",
+          "snippet": "The trail association measured the length of the route past the quarry.",
+          "body": "We used a survey wheel to compare the two routes between the same pair of gates. The signed walking detour adds 1.7 kilometres to the usual route through the Alder Tunnel. Follow the white arrows at the fork above the old stone yard."
+        },
+        {
+          "url": "https://alder.test/cars",
+          "title": "October road detour near Alder Tunnel",
+          "snippet": "Directions for drivers during the inspection.",
+          "body": "Road traffic will be diverted through the village for two nights. Drivers should allow for an extra 6 kilometres on the return trip."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Closure dates and hours",
+          "url": "https://alder.test/works",
+          "evidence": "The Alder Tunnel is closed to walkers from 7 pm to 5 am on the nights of 12 and 13 October."
+        },
+        {
+          "name": "Additional distance",
+          "url": "https://walkers.test/route",
+          "evidence": "The signed walking detour adds 1.7 kilometres to the usual route through the Alder Tunnel."
+        }
+      ]
+    },
+    {
+      "id": "en-18",
+      "language": "en",
+      "query": "From the two Sky Thread release notes, tell me whether the offline star chart in release 2.1 covers the southern sky and what I must download before leaving home.",
+      "urls": [
+        "https://skythread.test/old",
+        "https://skythread.test/new.txt"
+      ],
+      "pages": [
+        {
+          "url": "https://skythread.test/old",
+          "title": "Sky Thread 2.0 notes",
+          "snippet": "The first release with an offline chart.",
+          "body": "The offline chart in release 2.0 shows the northern sky only. Our team is still checking the southern catalogue against observations."
+        },
+        {
+          "url": "https://skythread.test/new.txt",
+          "title": "Sky Thread 2.1 release notes",
+          "snippet": "Changes to the chart and installation instructions.",
+          "body": "Sky Thread 2.1 extends the offline star chart to the southern sky. To use the southern chart away from the network, download the South Atlas pack while you are still online. Existing northern charts will stay on your device."
+        }
+      ],
+      "facts": [
+        {
+          "name": "New coverage",
+          "url": "https://skythread.test/new.txt",
+          "evidence": "Sky Thread 2.1 extends the offline star chart to the southern sky."
+        },
+        {
+          "name": "Required download and timing",
+          "url": "https://skythread.test/new.txt",
+          "evidence": "To use the southern chart away from the network, download the South Atlas pack while you are still online."
+        }
+      ]
+    },
+    {
+      "id": "en-19",
+      "language": "en",
+      "query": "For a research note about Wren Spit erosion, how fast did the western shore retreat over the last survey interval, and does the survey attribute that change to the ferry wake?",
+      "pages": [
+        {
+          "url": "https://wren.test/map",
+          "title": "Wren Spit western shore survey results",
+          "snippet": "The latest mapping interval ended in 2025.",
+          "body": "The mapping crew followed the high water line with a receiver mounted on a pole. A second crew repeated the walk at the end of the season to check how the wet sand affected the readings. Between 2020 and 2025 the western shore of Wren Spit retreated by an average of 0.8 metres per year. The position of the eastern shore varied little over the same interval."
+        },
+        {
+          "url": "https://islandmail.test/wake",
+          "title": "Wren Spit residents question ferry wake",
+          "snippet": "A petition suggests ferry traffic is responsible for erosion.",
+          "body": "Local residents blame the afternoon ferry for the loss of sand at the western shore. They have asked the council to put a speed limit on the channel."
+        },
+        {
+          "url": "https://coastgroup.test/limits",
+          "title": "Survey authors on causes of Wren Spit erosion",
+          "snippet": "The team responds to questions about the ferry wake.",
+          "body": "Storm records are available from a nearby island but no wave gauge was operating beside the ferry channel. The Wren Spit survey authors say their observations cannot separate ferry wake effects from storm damage and do not attribute the retreat to the ferry. A new gauge is due to be installed next spring."
+        },
+        {
+          "url": "https://wren.test/readings",
+          "title": "Raw survey readings for Wren Spit",
+          "snippet": "The survey crew's project folder.",
+          "blocked": true
+        }
+      ],
+      "facts": [
+        {
+          "name": "Interval and rate",
+          "url": "https://wren.test/map",
+          "evidence": "Between 2020 and 2025 the western shore of Wren Spit retreated by an average of 0.8 metres per year."
+        },
+        {
+          "name": "Limits of attribution",
+          "url": "https://coastgroup.test/limits",
+          "evidence": "The Wren Spit survey authors say their observations cannot separate ferry wake effects from storm damage and do not attribute the retreat to the ferry."
+        }
+      ]
+    },
+    {
+      "id": "en-20",
+      "language": "en",
+      "query": "A volunteer says that every glass container can go into the Old Mill deposit scheme. Which bottles qualify for a refund, and where does the council say to take chipped ones?",
+      "pages": [
+        {
+          "url": "https://millreturns.test/terms",
+          "title": "Old Mill bottle deposit scheme",
+          "snippet": "Refund eligibility for returnable glass containers.",
+          "body": "The deposit pays for washing and inspection before each refill. The shop scans the mark under the neck to identify the bottler. Only intact glass drink bottles bearing the Old Mill return mark qualify for a deposit refund. Staff cannot accept jars or unmarked bottles even if they are the same size."
+        },
+        {
+          "url": "https://milltown.test/glass",
+          "title": "Council guidance for chipped Old Mill bottles",
+          "snippet": "How to dispose of damaged glass outside the deposit scheme.",
+          "body": "Do not leave damaged glass on the pavement beside a shop collection crate. The council asks residents to take chipped Old Mill bottles to the glass bay at East Yard recycling centre. A member of staff will help unload larger boxes."
+        },
+        {
+          "url": "https://millreturns.test/crate",
+          "title": "Returning Old Mill delivery crates",
+          "snippet": "The shop accepts every crate supplied with an order.",
+          "body": "Customers can return any of our delivery crates on the next round. Leave empty crates by the gate with a note for the driver."
+        }
+      ],
+      "facts": [
+        {
+          "name": "Eligible bottles",
+          "url": "https://millreturns.test/terms",
+          "evidence": "Only intact glass drink bottles bearing the Old Mill return mark qualify for a deposit refund."
+        },
+        {
+          "name": "Council destination",
+          "url": "https://milltown.test/glass",
+          "evidence": "The council asks residents to take chipped Old Mill bottles to the glass bay at East Yard recycling centre."
+        }
+      ]
+    }
+  ]
+}

@@ -35,6 +35,11 @@ _SCALAR = re.compile(r"([\w가-힣一-龥]{1,24}\s*[:：]\s*)[$₩€¥]?\d[\d.,
 
 
 def remaining_seconds(deadline):
+    # A loop timer can fire one clock tick early. A reader that swallowed the cancellation
+    # must not be able to spend the apparent remainder or publish a new snapshot.
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
     seconds = deadline - asyncio.get_running_loop().time()
     if seconds <= 0:
         raise TimeoutError
@@ -154,7 +159,7 @@ class WatchRunner:
                         copy = await self.read(dict(target), remaining_seconds(deadline))
                     except ReadProblem as problem:
                         copy = problem
-                remaining_seconds(deadline)
+                    remaining_seconds(deadline)
                 if isinstance(copy, MonitorReading):
                     copy, code, links = copy.copy, copy.status_code, copy.links
                 if isinstance(copy, ReadProblem):

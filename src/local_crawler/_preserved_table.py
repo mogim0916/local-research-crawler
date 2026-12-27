@@ -6,14 +6,17 @@ import re
 from unicodedata import normalize
 
 from ._korean_institution import _CAUTION, _SOURCE, conflicting_publisher
-from ._table_focus import _UNIT_NAMES, mentions_label, table_context_text
+from ._korean_table_layout import _UNIT_NAMES, _axis_label
+from ._navigation_evidence import _SUBSTANTIVE, protected_statement
+from ._section_notes import mentions_label
+from ._table_focus import table_context_text
 from ._table_source import (
     MAX_TABLE_MARKDOWN_CHARS, TableVisibility, _MarkupLimit, _TableMarkup, source_tables,
 )
 from .html_encoding import decode_html
 from .html_render import labelled_table_html
 from .html_tree import parse_decoded_html
-from .query_intent import _PROTECTED_TEX, _literal_parser
+from .scrape_fields import _PROTECTED_TEX, _literal_parser
 
 
 TABLE_NOTICE = "[병합 셀이 있는 원문 표 — 행·열 관계 확인 필요]\n"
@@ -65,8 +68,6 @@ def navigation_prefix(tree, introduction):
     Require a source link for each occurrence and stop before the first
     unmatched line, including any modal text or article heading.
     """
-    from ._navigation_evidence import _SUBSTANTIVE, protected_statement
-
     entries = list(_directory_entries(introduction))
     if (len(entries) < 2 or not re.fullmatch(r"본문 *바로 *가기", entries[0][0])
             or not re.fullmatch(r"(?:대|주|전체)?메뉴 *바로 *가기", entries[1][0])):
@@ -244,12 +245,6 @@ _TABLE_REFERENCE = re.compile(
     r"(?<!\w)(?:(?:이|본|위|아래|해당)\s*표(?:의|는|가|를)?(?!\w)|표\s*전체|모든\s*(?:값|수치|지점))"
 )
 _BASIS = re.compile(rf"(?<!\w)({_TOKEN})\s*(?:기준|단위|로\s*(?:표기|계산|기재))")
-
-
-def _axis_label(name):
-    # Permit spaces within Korean fields and particles after a complete name.
-    return re.compile(r"(?<!\w)" + r" *".join(map(re.escape, name.replace(" ", "")))
-                      + r"(?:의|은|는|이|가|을|를|도|만|에서|와|과)?(?!\w)")
 
 
 def _measurement_revision(text, table, headers, context):

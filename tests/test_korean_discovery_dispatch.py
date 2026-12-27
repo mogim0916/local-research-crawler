@@ -119,9 +119,9 @@ async def test_explicit_other_language_or_incidental_hangul_keeps_defaults(ddgs,
         query, language=language, category="admissions", limit=20
     )
     effective = query + " (site:ac.kr OR site:adiga.kr OR site:kcue.or.kr)"
-    ddgs.return_value.text.assert_called_once_with(effective, max_results=60)
+    ddgs.return_value.text.assert_called_once_with(effective, max_results=60, backend=BACKEND)
     (attempt,) = answer["attempts"]
-    assert attempt["backend"] == "auto" and "provider_metadata" not in attempt
+    assert attempt["backend"] == "ordered" and attempt["provider_metadata"] == {"configured_backend": BACKEND}
 
 
 async def test_simultaneous_language_overrides_do_not_leak_between_workers(ddgs):
@@ -131,10 +131,10 @@ async def test_simultaneous_language_overrides_do_not_leak_between_workers(ddgs)
         discovery.search("같은 질문", language="en-US", limit=2),
     )
     assert korean["attempts"][0]["backend"] == "korean_ordered"
-    assert english["attempts"][0]["backend"] == "auto"
+    assert english["attempts"][0]["backend"] == "ordered"
     assert ddgs.return_value.text.call_count == 2
     ddgs.return_value.text.assert_has_calls(
-        [call("같은 질문", max_results=3, **OPTIONS), call("같은 질문", max_results=6)],
+        [call("같은 질문", max_results=3, **OPTIONS), call("같은 질문", max_results=6, backend=BACKEND)],
         any_order=True,
     )
 
@@ -154,14 +154,14 @@ async def test_research_reports_formulated_terms_and_actual_dispatch(ddgs, make_
     finally:
         await service.aclose()
     effective = '"Orion  API" site:example.test'
-    options = {} if language == "en" else OPTIONS
+    options = {"backend": BACKEND} if language == "en" else OPTIONS
     ddgs.return_value.text.assert_called_once_with(effective, max_results=30, **options)
     assert answer["status"] == "no_results" and not service.fetcher.calls
     assert answer["routing"]["provider_queries"] == [effective]
     assert answer["routing"]["language_hint"] == language
     (attempt,) = answer["discovery"]["attempts"]
     assert attempt["outcome"] == "empty" and attempt["request_dispatched"]
-    assert attempt["backend"] == ("korean_ordered" if options else "auto")
+    assert attempt["backend"] == ("korean_ordered" if options is OPTIONS else "ordered")
     assert len(json.dumps(answer, ensure_ascii=False).encode()) <= 48 * 1024
 
 
@@ -211,7 +211,7 @@ async def test_korean_rate_limit_preserves_shared_breaker_and_dispatch_receipts(
     assert "private-rate-limit-marker" not in json.dumps(limited)
     (next_attempt,) = blocked["attempts"]
     assert next_attempt["outcome"] == "skipped_open_circuit"
-    assert not next_attempt["request_dispatched"] and next_attempt["backend"] == "auto"
+    assert not next_attempt["request_dispatched"] and next_attempt["backend"] == "ordered"
 
 
 async def test_relative_only_batch_keeps_counts_and_configured_fallback(ddgs):

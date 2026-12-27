@@ -3,9 +3,13 @@
 import re
 from unicodedata import normalize
 
-from .query_language import query_tokens
-from .query_intent import _comparison_query, _forms, _must_match_term, matched_query_terms
+from ._korean_table_grounding import bound_record, may_select_record
+from ._korean_table_layout import _KEY, _UNIT_NAMES, compact_measurement
+from ._korean_table_lookup import lookup_measurement
 from ._query_scope import academic_year_key, observed_scope, scope_labels
+from ._section_notes import _ACADEMIC_HEADER, mentions_label
+from .query_language import _forms, query_tokens
+from .query_polarity import matched_query_terms
 
 
 _QUESTION = re.compile(
@@ -13,14 +17,6 @@ _QUESTION = re.compile(
     r"대조|구별|compare|comparison|differences?|versus|vs"
 )
 # Only relax unanswered measurement words for a named row/column intersection.
-# Unit symbols are case sensitive. Never convert the number or its scale.
-_UNIT_NAMES = {
-    "초": "s", "분": "min", "시간": "h", "밀리초": "ms",
-    "미터": "m", "센티미터": "cm", "밀리미터": "mm", "킬로미터": "km",
-    "그램": "g", "킬로그램": "kg", "리터": "L", "밀리리터": "mL",
-    "퍼센트": "%", "원": "원", "명": "명", "개": "개", "건": "건",
-    "회": "회", "일": "일", "개월": "개월", "년": "년",
-}
 _SYMBOLS = set(_UNIT_NAMES) | set(_UNIT_NAMES.values())
 _QUANTITY = re.compile(
     r"(?<!\w)(?:몇\s*(?P<unit>[a-zA-Z가-힣%]+?)(?:이야|야|인가요|인가|입니까|인지|이죠|죠|예요|이에요)?"
@@ -55,24 +51,11 @@ def _quantity_question(query):
     return terms, _UNIT_NAMES.get(unit, unit)
 
 
-# Never infer a row key from position alone.
-_ACADEMIC_HEADER = re.compile(r"학년도|[学學]年度?|academic[ \t]+year", re.I)
 _YEAR_HEADER = re.compile(r"연도|년도|회계[ \t]*연도|(?:fiscal[ \t]+)?year", re.I)
-_KEY = re.compile(
-    r"구분|(?:[가-힣]+\s*)?대상|지원자|신청자|분류|항목|유형|종류|"
-    r"(?:대학|기관|지역|지점|부서|품목|팀|도시|국가|부문|제품|회사|학교)(?:명)?|"
-    r"category|group|item|type|name|team|region|country|city|product|location",
-    re.I,
-)
 _NUMBER = re.compile(r"[\s+−–\-.,%₩$€0-9※†‡]+(?:원|명|개|건)?")
 _UNIT = re.compile(r"단위|units?", re.I)
 _MARK = re.compile(r"[※†‡]|\*+")
 _SEPARATOR = "\n\x00\n"
-
-
-def _label_terms(terms, plan):
-    hints = {_must_match_term(term) for term in plan.must_include}
-    return set(terms) | ((hints | set(plan.context_terms)) - set(plan.exclude_terms))
 
 
 def _field_matches(text, plan, terms):
@@ -86,23 +69,16 @@ def _field_matches(text, plan, terms):
     )
 
 
-def mentions_label(text, label):
-    name = normalize("NFC", label.strip())
-    return len(name) >= 2 and name in text and bool(re.search(r"(?<!\w)" + re.escape(name), text))
-
-
 def needs_binding(table, terms, plan):
     """A named field must not fall back to the whole undifferentiated HTML block."""
     if not table.rows:
         return False
     if table.caption and not plan.scope_request.kinds and not plan.must_include and not plan.exclude_terms:
-        from ._korean_table_grounding import bound_record
-        from ._korean_table_layout import compact_measurement
         # Preserve the complete matrix for a general assertion when it fits.
         # Oversized tables and ones with attached notes are managed separately.
         if (record := bound_record(plan.raw_query, table, whole=True)) and not compact_measurement(table, record):
             return False
-    terms = _label_terms(terms, plan)
+    terms = plan._label_terms(terms)
     if table.caption and matched_query_terms(table.caption.text, plan, terms):
         return True
     for row in table.rows:
@@ -129,18 +105,6 @@ def has_text_values(table):
         for row in table.rows
         for cell in row.cells
     )
-
-
-def named_pipe_fields(lines, terms, plan):
-    """Preserve a contiguous key + value + note when there are no competing values."""
-    fields = lines[0].strip().strip("|").split("|")
-    if len(lines) == 3 and len(fields) == 2 and _KEY.fullmatch(fields[0].strip()):
-        return False
-    if 500 < sum(map(len, lines)) <= 64_000 and "연도" in lines[0]:
-        from ._korean_table_grounding import asks_for_annual_record
-        if asks_for_annual_record(plan.raw_query):
-            return True
-    return bool(matched_query_terms(lines[0], plan, _label_terms(terms, plan)))
 
 
 def bare_number_row(actual, headers, hits):
@@ -234,7 +198,7 @@ class TableFocus:
     """
 
     def __init__(self, layout, table, heading, lead, terms, plan, note_text, unit_line="", *, location=None):
-        compare = _comparison_query(plan)
+        compare = plan.comparison_requested
         self.plan = plan
         self.topics = {
             term[:-1] if compare and re.fullmatch(r"[가-힣]{2,}(?:과|와)", term) else term
@@ -249,7 +213,7 @@ class TableFocus:
         self.labels = {}
         self.mentioned = set()
         self.columns = set(layout.columns)
-        wanted = _label_terms(self.topics, plan)
+        wanted = plan._label_terms(self.topics)
         note_text = normalize("NFC", note_text)
         year_columns = [
             h
@@ -345,16 +309,12 @@ class TableFocus:
         self.requires_note = False
         self.missing_note = False
         if location and location.get("lookup_columns"):
-            from ._korean_table_lookup import lookup_measurement
-
             self.measurement = lookup_measurement(layout, location)
             self.active = True
             self.key_header = self.year_header = None
             self.missing_note = self.measurement is None
             return
         if table.span[1] - table.span[0] <= 512_000 and len(table.rows) <= 1024:
-            from ._korean_table_grounding import bound_record, may_select_record
-            from ._korean_table_layout import compact_measurement
             if may_select_record(plan) and (location or table.span[1] - table.span[0] > 500 or plan.scope_request.kinds
                                             or note_text or unit_line or any(
                                                 _MARK.search(c.text) for row in table.rows for c in row.cells)):
@@ -612,7 +572,7 @@ def table_scope_labels(tables, plan):
     # A reference table sharing just a recipient cannot cancel a mismatch in
     # the named recipient + subject. Keep distinct explicit comparison targets.
     result, subjects = {}, set()
-    compare = _comparison_query(plan)
+    compare = plan.comparison_requested
     for hits, labels in groups.items():
         if not compare and any(hits < other for other in groups):
             continue

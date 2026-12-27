@@ -1,13 +1,17 @@
 """Bounded lexical observations of topical denial, never semantic truth.
 
-Input is already NFC/casefold text. Returned offsets refer to that exact input;
+denied_spans expects NFC/casefold text. Returned offsets refer to that exact input;
 normalizing source text or mapping these offsets back to source is the caller's
 responsibility. A result of MAX_DENIED_SPANS entries may be incomplete: callers
 must expose this conservative saturation signal instead of certifying coverage.
 """
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
+from functools import cached_property
 import re
+
+from .query_language import _contains, _match_spans, _matched, _normalized
 
 MAX_CLAUSE_CHARS = 400
 MAX_DENIED_SPANS = 4096
@@ -306,3 +310,138 @@ def denied_spans(normalized_text: str) -> list[tuple[int, int, str]]:
             if len(result) == MAX_DENIED_SPANS:
                 return result
     return result
+
+
+_HEADING_LINE_RE = re.compile(r"(?m)^ {0,3}\#{1,6}[^\n]*")
+_DOCUMENT_NON_COVERAGE = re.compile(
+    r"(?m)(?:^|(?<=[.!?。]))[^\S\n]*"
+    r"(?:this[ \t]+(?:article|document|guide|page|report|paper)[ \t]+"
+    r"(?:does[ \t]+not|doesn['’]t|will[ \t]+not)[ \t]+"
+    r"(?:cover|discuss|explain|address|include|describe|teach)\b[ \t]+(?P<en>[^\n.!?。]{1,160})|"
+    r"(?:이|본|해당)(?:(?:[ \t]+[가-힣a-z0-9_]{1,20}){1,2}[ \t]+|[ \t]*)"
+    r"(?:안내서?|글|문서|자료|설명|장|절|수업|페이지|보고서|기사|리뷰|가이드|포스트|블로그|칼럼|강의|영상|콘텐츠|해설)"
+    r"(?:에서는|은|는)[ \t]+(?P<ko>[^\n.!?。]{1,160}?)"
+    r"(?:[ \t]+(?:(?:전혀|일절|별로|그다지|따로|별도로|결코|아예)[ \t]+){0,2}"
+    r"(?:다루지|설명하지|해설하지|논하지|포함하지|제공하지|언급하지)[ \t]+않"
+    r"(?!(?:(?:는|았|었)?다고[ \t]+(?:볼|할|말할|단정할|보기|말하기)[ \t]*(?:수는?[ \t]*없|어렵|힘들)|"
+    r"(?:는|았|었)?다는[ \t]+(?:말|주장|지적|해석|판단)(?:은|는|이|가)[ \t]*(?:사실이[ \t]*아[니닙]|틀[리렸]|맞지[ \t]*않|어렵)|"
+    r"는[ \t]+(?:것|건|거)(?:은|는|이|가)?[ \t]*아[니닙]))|"
+    r"(?:과|와)(?:는|도)?[ \t]+(?:(?:전혀|아무런?|별|크게|직접적인?)[ \t]+){0,2}"
+    r"(?:(?:관계(?:가|는|도)?|관련(?:이|은|도)?)[ \t]*없(?:습니다|어요|아요|다|으며|으나|고|음)|"
+    r"무관(?:합니다|해요|하다|하며|하고|함))(?=$|[\s.,;!?。])))"
+)
+
+
+class PolarityIndex:
+    """Normalized text with bounded denial and heading coordinates for lexical matching."""
+
+    def __init__(self, text, *, heading_lines=None, _observations=None):
+        self.normalized = _normalized(text)
+        self._heading_lines = heading_lines
+        observations = denied_spans(self.normalized) if _observations is None else _observations
+        self.ranges = []
+        self.non_coverage_ranges = []
+        self.sense_negation_ranges = []
+        for left, right, kind in observations:
+            target = self.non_coverage_ranges if kind == "non_coverage" else self.sense_negation_ranges
+            for ranges in (self.ranges, target):
+                if ranges and left <= ranges[-1][1]:
+                    ranges[-1] = (ranges[-1][0], max(right, ranges[-1][1]))
+                else:
+                    ranges.append((left, right))
+        self._ends = [right for _, right in self.ranges]
+        self.observation_count = len(observations)
+
+    @cached_property
+    def headings(self):
+        if self._heading_lines is None:
+            return [match.span() for match in _HEADING_LINE_RE.finditer(self.normalized)]
+        offset, headings = 0, []
+        for number, visible in enumerate(self.normalized.split("\n")):
+            if number in self._heading_lines:
+                headings.append((offset, offset + len(visible)))
+            offset += len(visible) + 1
+        return headings
+
+    @cached_property
+    def _heading_starts(self):
+        return [left for left, _ in self.headings]
+
+    def denied(self, start, end):
+        index = bisect_right(self._ends, start)
+        return index < len(self.ranges) and self.ranges[index][0] < end
+
+    def heading(self, start, end):
+        index = bisect_left(self._heading_starts, end) - 1
+        return index >= 0 and self.headings[index][1] > start
+
+    @cached_property
+    def positive(self):
+        if not self.ranges:
+            return self.normalized
+        fragments, cursor = [], 0
+        for left, right in self.ranges:
+            fragments.extend((self.normalized[cursor:left], " " * (right - left)))
+            cursor = right
+        fragments.append(self.normalized[cursor:])
+        return "".join(fragments)
+
+    @cached_property
+    def prose_positive(self):
+        if not self.headings:
+            return self.positive
+        return _HEADING_LINE_RE.sub(lambda match: " " * len(match.group()), self.positive)
+
+    @cached_property
+    def denied_text(self):
+        return "\n\x00\n".join(self.normalized[left:right] for left, right in self.ranges)
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
+def _support(view, terms, plan):
+    if not view.ranges:
+        return _matched(view.normalized, terms, plan, normalized=True), []
+    positive, denied_only = [], []
+    for term in terms:
+        spans = _match_spans(view.normalized, term, plan, normalized=True)
+        affirmative = [span for span in spans if not view.denied(*span)]
+        # A homonym heading alone cannot cancel a prose topic denial.
+        if any(not view.heading(*span) for span in affirmative):
+            positive.append(term)
+        elif _contains(view.denied_text, term, plan, normalized=True):
+            # A capped positional sample must not hide a later affirmative
+            # definition after many denials or repeated headings.
+            if _contains(view.prose_positive, term, plan, normalized=True):
+                positive.append(term)
+            else:
+                denied_only.append(term)
+        elif affirmative:
+            positive.append(term)
+    return positive, denied_only
+
+
+def _index(text):
+    return text if isinstance(text, PolarityIndex) else PolarityIndex(text)
+
+
+def positive_index_text(text, plan, *, view=None):
+    """Same-length NFC view for scoring; not a source replacement."""
+    if plan.comparison_requested:
+        if view is not None:
+            return view.normalized
+        return text.normalized if isinstance(text, PolarityIndex) else _normalized(text)
+    return (view if view is not None else _index(text))["positive"]
+
+
+def matched_query_terms(text, plan, terms=None, *, view=None):
+    """Original concept labels supported outside topical-denial-only text."""
+    terms = plan.core_terms if terms is None else terms
+    if plan.comparison_requested:
+        if view is not None:
+            return _matched(view.normalized, terms, plan, normalized=True)
+        if isinstance(text, PolarityIndex):
+            return _matched(text.normalized, terms, plan, normalized=True)
+        return _matched(text, terms, plan)
+    return _support(view if view is not None else _index(text), terms, plan)[0]

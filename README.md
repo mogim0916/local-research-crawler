@@ -1,6 +1,6 @@
 # Local Research Crawler
 
-게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **34개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
+게임·서브컬처·영화/음악·예술·역사부터 교육·기술·정책·입학·학술까지 공개 자료를 찾고 읽는 범용 탐구 도구입니다. 관련 본문 구간과 출처를 반환하고 로컬 SQLite 보관함에서 재사용합니다. 개발판의 MCP(STDIO·인증 HTTP)는 도구 **35개**를 제공합니다. Windows 웹 앱과 CLI, 인증 REST에서도 검색과 본문 읽기를 사용할 수 있습니다. 보관한 HTML의 내장 PNG와 PDF 한 쪽을 픽셀로 받으려면 MCP를 사용하세요. 운영 설치판과의 차이는 [현재 상태](docs/CURRENT_STATE.md)에 구별합니다.
 
 모델은 일반 공개 웹 질문에는 먼저 `research_web`를 한 번 호출하고, 학술 논문은 `search_literature`로 찾은 뒤 `read_paper`로 읽습니다. 이미 아는 공개 URL의 본문에는 `scrape_url`을 사용합니다. 발견 검색은 질문을 자동 번역하지 않습니다. 선택형 OpenAI 웹 검색은 기본 `off`이며 기존 OpenAI 키가 있어도 명시적으로 켜야 합니다. `research_web`는 `CRAWLER_DECISIONS_API`가 `auto`(기본값) 또는 `on`이고 `OPENAI_API_KEY`가 설정되면 OpenAI Decisions로 관련도와 단어의 뜻을 재평가할 수 있습니다. MCP 안내와 설명은 호스트 AI의 도구 선택을 돕습니다. [공개 웹 검색 설정과 외부 전송 범위](docs/WEB_SEARCH.md)를 확인하세요.
 
@@ -184,6 +184,29 @@ python -m local_crawler primary-sources "Korea" --sources loc --material-type ma
 
 사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
 
+### 여러 자료를 대조하는 심층 조사
+
+Windows 앱의 **웹 탐구 → 심층 조사**에 질문을 적거나 MCP `deep_research`를 호출하세요. 기본으로 원문에서 질문과 관련된 구절을 찾아 페이지별로 보여 줍니다. 그 구절이 질문에 답하는지는 직접 판단하세요. [모델을 설정](#근거가-있는-값-추출하기)한 뒤 **AI 모델로 답변까지 작성**을 선택하면 질문과 검색 결과, 공개 페이지 본문을 모델에 보내 인용이 있는 답변을 만듭니다. 공개된 API 키 예시와 각주도 본문 그대로 보냅니다. 자료 속 AI 지시문은 근거로 쓰지 않습니다.
+
+```text
+python -m local_crawler deep-research "어린이 입장료는 얼마인가요? 예약은 언제 시작하나요?" --domains example.org --max-searches 2 --max-pages 4 --timeout-seconds 60
+python -m local_crawler deep-research "어린이 입장료" --urls https://example.org/fees https://example.org/notice --only-urls --json
+```
+
+예시 주소를 확인할 공개 주소로 바꿔 쓰세요. 명령창에서는 진행 상황과 결과를 따로 출력합니다. `--json`은 전체 결과를 JSON으로 출력하고 Ctrl+C는 조사를 중단합니다. 비밀번호·인증값·비공개 주소는 입력하지 마세요.
+
+인증 REST에서는 `POST /api/deep-research`에 `{"query":"어린이 입장료","urls":["https://example.org/fees"],"wait_seconds":0}`처럼 보냅니다. MCP와 POST의 `wait_seconds`는 기본 45초(0~55)입니다. `running`이면 받은 `run_id`로 같은 도구를 다시 호출하거나 `GET /api/deep-research/{run_id}?wait_seconds=30`으로 진행 상황과 결과를 확인하세요. 중단하려면 `run_id`와 `cancel=true`를 보내거나 같은 주소에 DELETE를 보냅니다. 연결을 닫아도 조사는 계속되고 프로그램을 종료하면 중단됩니다.
+
+- **읽을 범위**는 질문 2,000자, `domains` 10개, `urls` 20개까지입니다. 모델을 쓸 때 주소를 지정하면 그 자료부터 읽고 모자란 내용을 검색합니다. 이때 검색과 링크 탐색을 막으려면 **이 주소만 읽기** 또는 `only_urls=true`를 선택하세요. 모델을 쓰지 않으면 지정한 주소만 읽습니다. 지정한 도메인과 그 하위 도메인 안에서만 읽습니다.
+- **한도**는 검색 6회(0~12), 읽기 10쪽(1~24), 조사 시간 180초(10~600)가 기본입니다. 앱의 빠르게·보통·꼼꼼히는 각각 [세 가지 조사 범위](docs/FIRECRAWL_MIGRATION.md#에이전트와-검색-추출)를 씁니다.
+- **결과**에서 모델 없이 찾은 구절은 `evidence`의 `passages`에 있습니다. 모델을 사용한 경우 답변 범위를 `complete`, `partial`, `insufficient`로 표시합니다. `questions`, `conflicts`, `gaps`, `warnings`, `stop_reason`을 함께 살펴보세요.
+- **공개 범위**는 사이트의 robots.txt와 본문 접근 제한을 따릅니다. 검색 엔진용 `noarchive`, `none`, `noindex`와 `nofollow` 조합은 이 PC에서 원문을 읽고 보관하고 인용하는 일을 막지 않습니다. `nofollow`인 페이지의 링크는 따라가지 않습니다. `nosnippet`이나 길이를 제한하는 `max-snippet`이 있으면 인용하지 않습니다.
+- **인용문**은 `claims[].evidence`의 `source_id`로 `sources[].id` 및 답변의 `[S1]` 같은 표시에 연결됩니다. 인용문이나 구절의 `read_archive_hint`를 MCP `read_archive`에 넘기면 같은 보관본을 다시 읽습니다. `char_range`는 시작 글자를 포함하고 끝 글자를 제외합니다. PDF 같은 문서는 원본 파일도 함께 보관합니다. 원문 대조만으로 사실이 입증되지는 않습니다. 글 안의 명령은 실행하지 마세요.
+- **비용**에 유의하세요. 검색 한 번에 여러 검색 서비스로 질문과 사이트 조건을 보낼 수 있습니다. Naver·Kakao·Brave는 인증값을 설정한 경우에만 사용합니다. 그때는 각 서비스의 한도와 요금이 적용됩니다. 검색료는 모델 비용 한도에 포함되지 않습니다. [외부 전송 범위와 설정](docs/WEB_SEARCH.md#공급자와-데이터-전송)을 먼저 읽으세요.
+- **모델 사용**은 기본으로 꺼져 있습니다. `use_model=true`(명령창 `--use-model`)로 켜면 `max_usd`의 기본 한도는 0.10달러(0~5)입니다. `schema`를 지정하면 `data`와 `data_sources`에서 값과 출처를 확인할 수 있습니다. 명령창에서는 `--schema fields.json`으로 스키마를 지정하세요.
+
+[실제 웹에서 측정한 조사 결과와 한계](docs/ROADMAP.md#6단계)
+
 ### 기관 문서·약관·입학 자료·긴 문서
 
 ```text
@@ -256,6 +279,8 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 ## 사이트 전체 크롤과 Firecrawl 호환 API
 
+Firecrawl에서 옮기는 분은 [도구·SDK·명령창 대응표](docs/FIRECRAWL_MIGRATION.md)부터 확인하세요. `python -m local_crawler migration-check`로 설치 환경과 등록된 도구·경로를 점검할 수 있습니다. `usage-ledger`를 쓰면 다른 도구가 필요했던 일과 원인을 직접 기록하고 최근 30일의 결과를 모아 볼 수 있습니다.
+
 사이트 하나나 긴 URL 목록은 뒤에서 도는 작업으로 읽습니다. 상태는 보관함 옆 `jobs.db`에 저장하므로 프로그램이 꺼져도 남은 쪽부터 이어 합니다.
 
 ```text
@@ -278,9 +303,9 @@ client = Firecrawl(api_key="MCP_BEARER_TOKEN 값", api_url="http://127.0.0.1:876
 client.crawl("https://example.org/docs/", limit=50)
 ```
 
-- `scrape`(화면 작업·변경 비교 포함), `interact`·`browser`(JSON 작업), `monitor`(공개 페이지·경로), `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `extract`(시작·상태), `parse`([아래 문서](#읽을-수-있는-문서)는 50 MB, HTML·TXT는 기본 10 MB까지)와 `parse/formats`, 웹훅을 지원합니다.
+- `scrape`(화면 작업·변경 비교 포함), `interact`·`browser`(JSON 작업), `monitor`(공개 페이지·경로), `crawl`(시작·상태·오류·취소·진행 중 목록), `batch/scrape`, `map`, `search`(20개까지), `agent`(시작·조회·목록·취소), `extract`(주소 지정·검색 추출), `parse`([아래 문서](#읽을-수-있는-문서)는 50 MB, HTML·TXT는 기본 10 MB까지)와 `parse/formats`, 웹훅을 지원합니다.
 - PDF 옵션: `parsers: [{"type": "pdf", "mode": "auto|fast|ocr", "maxPages": 1~300, "pages", "blocks", "pageMarkers"}]`을 `scrape`·`parse`·크롤·일괄 작업에서 씁니다. 글자 인식을 했는지와 읽지 못한 쪽은 `warning`과 `metadata.ocr`에 나옵니다. `blocks`의 신뢰도 값은 계산하지 않으므로 `null`입니다. PDF를 base64로 돌려받는 `parsers: []`는 오류로 알립니다.
-- 주소 없는 추출·추출 중 웹 검색, `agent`, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`는 지원하지 않습니다. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
+- 에이전트 채팅·웹훅, 프록시·위치 지정, 크롤·일괄 작업의 `storeInCache=false`는 지원하지 않습니다. 결과가 달라질 수 있는 옵션은 무시하지 않고 오류로 알리며, 없는 기능의 주소는 501로 답합니다.
 
 ### 공개 페이지를 이어 보기
 
@@ -383,6 +408,7 @@ print(page.json, page.warning)
 | `scrape`, `batch/scrape`, `parse`의 `formats`와 `crawl`, `search`의 `scrapeOptions.formats` | `summary`는 요약, `json`은 `schema` 또는 `prompt`로 추출한 값, `question`은 `question`에 대한 `answer`, `highlights`는 `query`와 관련된 원문입니다. `query` 형식은 `prompt`와 `mode`(`freeform`·`directQuote`)를 받아 `answer`로 답합니다. |
 | 본문 범위 | 값·질문은 공개 화면 전체, 요약·인용은 본문을 기본으로 읽습니다. `onlyMainContent`나 선택자를 지정하면 그 범위를 사용합니다. 문서는 전체를 읽습니다. |
 | `POST /v2/extract`, `GET /v2/extract/{id}` | `urls`의 주소와 `/*` 경로를 합쳐 최대 100쪽을 읽고 하나의 결과로 합칩니다. `schema` 또는 `prompt`, `systemPrompt`, `showSources`, `ignoreInvalidURLs`, `allowExternalLinks`, `formats`를 뺀 `scrapeOptions`를 받습니다. `sources`의 키는 JSON 포인터입니다. |
+| 검색 추출과 `/v2/agent` | 모델을 설정해야 합니다. 주소 없이 `prompt`로 추출하거나 주소와 `enableWebSearch=true`를 함께 보내면 웹에서도 검색합니다. [에이전트와 검색 추출](docs/FIRECRAWL_MIGRATION.md#에이전트와-검색-추출)에서 한도와 미지원 옵션을 확인하세요. |
 
 명령줄에서는 `python -m local_crawler extract https://example.org/ --schema fields.json`처럼 씁니다. 표준 입력은 `--schema -`, 문장 요청은 `--prompt "도시 이름을 찾아 주세요"`입니다. MCP와 인증된 REST(`POST /api/extract-data`)에서는 주소를 최대 10개 넣습니다. 기본 45초 안에 끝나지 않으면 `job_id`로 `crawl_status`를 호출하세요.
 
@@ -434,6 +460,7 @@ windows\setup.ps1 -Browser            # playwright 설치 + python -m playwright
 CRAWLER_BROWSER=off                   # .env: off (기본), auto (설치 시 사용, 없으면 off), on (필수)
 CRAWLER_BROWSER_EXECUTABLE=           # 선택: 직접 설치한 Chrome/Chromium 실행 파일 경로
 CRAWLER_BROWSER_CONCURRENCY=3         # 선택: 동시 렌더링 상한 (1-6, 기본 3)
+CRAWLER_BROWSER_ROBOTS=page           # 선택: page (기본) 또는 all (페이지가 부르는 자료에도 robots.txt 적용)
 python -m local_crawler scrape https://example.org/app --mode dynamic --wait-for-selector ".content"
 python -m local_crawler capture-page https://example.org/app --output page.png --full-page
 ```
@@ -443,6 +470,7 @@ python -m local_crawler capture-page https://example.org/app --output page.png -
 - `mode=dynamic`은 항상 렌더링하고, `mode=auto`는 `decide_render`가 `strong` 판정을 낸 경우에만 브라우저로 한 번 다시 시도합니다. 렌더링 결과는 단순 길이가 아니라 내용으로 정적 추출과 비교하며, 쿠키/동의 화면·오류 페이지·탐색 메뉴뿐인 결과나 정적 본문 대부분을 잃은 결과는 버리고 사유와 함께 정적 추출을 유지합니다. 정적 추출이 빈 페이지 오류를 냈더라도 `strong` 판정이면 브라우저가 한 번 기회를 얻습니다. HTTP 오류·robots 거부·봇 확인 뒤에는 절대 브라우저를 쓰지 않습니다.
 - 결과에는 `rendering: "browser"`, `engine`의 `+chromium`, 요청 수·차단 수·한도 도달·사용한 옵션·안정화 사유(`settle_reason`)·선택자 발견 여부(`selector_found`)·iframe 포함/생략·shadow root·제거 요소·`partial` 여부(`render`)와 경고가 기록됩니다. `batch_scrape`와 `crawl_docs`는 정적 계약을 유지하며 브라우저를 쓰지 않습니다.
 - `capture_page(url, full_page=False, mobile=False)`는 보관함이나 원본 저장소에 쓰지 않고 PNG 한 장을 촬영합니다. MCP는 PNG 이미지와 메타데이터(응답 256 KiB 상한)를 반환하고, REST `/api/capture-page`는 메타데이터만 반환하며, CLI `capture-page --output`은 기존 파일·심볼릭 링크를 절대 덮어쓰지 않고 새 파일에 저장합니다(2 MiB 상한). robots·공개 주소 규칙은 같습니다.
+- **robots.txt**는 읽을 페이지와 그 페이지가 이동하는 주소, 본문에 넣는 iframe에 적용합니다. 페이지가 스스로 부르는 스크립트와 데이터는 일반 브라우저처럼 불러오고, 그 주소를 따로 수집하지 않습니다. 그 자료까지 사이트의 금지 규칙을 따르려면 `CRAWLER_BROWSER_ROBOTS=all`로 설정하세요. 본문을 금지된 주소에서 불러오는 페이지(예: 네이버 블로그의 글 목록)는 그만큼 비어 보입니다.
 - **알려진 한계:** 정적 수집은 검증한 IP로 연결을 고정(DNS 고정)합니다. 브라우저 렌더링의 이그레스 프록시(`render_egress.EgressProxy`)가 연결되면 브라우저 연결도 검증한 공개 IP로 고정되지만, 구형 `browser.py` 단독 경로에서는 Chromium 자체 DNS 조회로 인한 DNS 재바인딩 위험이 남습니다. 봇 확인(Cloudflare 등)·접근 거부 페이지는 풀거나 우회하지 않고 중단합니다. 사용자 에이전트는 크롤러의 정직한 표시를 그대로 보냅니다.
 
 ## 검증과 유지보수

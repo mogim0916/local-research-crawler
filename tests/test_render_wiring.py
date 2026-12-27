@@ -184,6 +184,17 @@ def test_browser_concurrency_dataclass_validation(value):
         Settings(browser_concurrency=value)
 
 
+def test_browser_robots_setting(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRAWLER_BROWSER_ROBOTS", raising=False)
+    assert Settings.from_env().browser_robots == Settings().browser_robots == "page"
+    monkeypatch.setenv("CRAWLER_BROWSER_ROBOTS", " ALL ")
+    assert Settings.from_env().browser_robots == "all"
+    monkeypatch.setenv("CRAWLER_BROWSER_ROBOTS", "none")
+    with pytest.raises(ValueError, match="CRAWLER_BROWSER_ROBOTS"):
+        Settings.from_env()
+
+
 # ---- 2. off mode & auto browser detection / doctor ----------------------------------------
 
 async def test_off_mode_never_renders_or_creates_egress(tmp_path, monkeypatch):
@@ -328,8 +339,10 @@ async def test_mcp_and_rest_and_cli_scrape_render_options(tmp_path, monkeypatch,
 
     async with Client(build_mcp(service)) as client:
         tools = await client.list_tools()
-        assert len(tools) == len(TOOL_NAMES) == 34
-        assert any(t.name == "extract_data" for t in tools)
+        names = {t.name for t in tools}
+        assert len(tools) == len(TOOL_NAMES) == len(names) == 35
+        assert names == set(TOOL_NAMES)
+        assert {"extract_data", "interact_page", "manage_monitors", "deep_research"} <= names
         scrape_tool = next(t for t in tools if t.name == "scrape_url")
         assert {"wait_for_selector", "wait_ms", "scroll", "include_frames", "mobile"} <= set(
             scrape_tool.inputSchema["properties"]

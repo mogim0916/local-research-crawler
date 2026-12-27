@@ -11,6 +11,7 @@ from .corpus_review_overlay import REVIEWED_EXTRACTION_HOLD, has_reviewed_extrac
 from .document_formats import is_pdf_extraction
 from .documents import PDF_EXTRACTED_UNVERIFIED, PDF_QUOTE_HOLD
 from .html_encoding import HTML_ENCODING_HOLD, encoding_held
+from .html_facts import MAX_DIRECTIVES, MAX_VALUE_CHARS, robots_directives
 
 
 ARCHIVE_RESPONSE_MAX_BYTES = 48 * 1024
@@ -152,6 +153,50 @@ def text_quote_hold(page: dict) -> str | None:
     return None
 
 
+def _archive_robots(values: object) -> set[str]:
+    """A truncated or malformed declaration cannot grant permission to quote."""
+    if values is None:
+        return set()
+    if isinstance(values, str):
+        values = (values,)
+    if not isinstance(values, (list, tuple, set, frozenset)) or len(values) > MAX_DIRECTIVES:
+        return {"nosnippet"}
+    rules: set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str) or len(raw) >= MAX_VALUE_CHARS:
+            return {"nosnippet"}
+        rules.update(robots_directives([raw], for_quote=True))
+        rules.update(re.split(r"[,\s]+", raw.strip().lower()))
+        if len(rules) > MAX_DIRECTIVES:
+            return {"nosnippet"}
+    return rules
+
+
+def source_quote_restricted(page: dict) -> bool:
+    """Check source restrictions on the full record before reducing it to a compact view."""
+    rules: set[str] = set()
+    for record in (page, page.get("crawl_read", {})):
+        if not isinstance(record, dict):
+            return True
+        for info in (record, record.get("quality", {}), record.get("metadata", {}), record.get("source_limits", {})):
+            if not isinstance(info, dict):
+                return True
+            if (any(info.get(key) for key in ("metadata_only", "restricted", "blocked", "hidden", "stale",
+                                              "paywall", "paywalled", "challenge", "login_required", "ocr", "quote_hold",
+                                              "navigation_only", "quote_omission_reason", "historical_source"))
+                    or any(info.get(key, True) is not True for key in ("full_text", "body_usable", "quote_eligible"))
+                    or info.get("content_kind") in {"metadata_observation", "metadata_only", "collection_record"}):
+                return True
+            # crawl_read uses 'robots'. Older records may store a list or a combined string.
+            for field in ("robots", "robots_directives"):
+                if field not in info:
+                    continue
+                rules.update(_archive_robots(info[field]))
+                if len(rules) > MAX_DIRECTIVES or "nosnippet" in rules:
+                    return True
+    return False
+
+
 def _quality_summary(quality: dict) -> dict:
     summary: dict = {}
     cur_size = 2
@@ -223,6 +268,11 @@ def _body_metadata(page: dict) -> tuple[dict, list[str]]:
         cur_size = _size(header)
     elif hold := text_quote_hold(page):
         header.update(quote_eligible=False, quote_omission_reason=hold)
+        cur_size = _size(header)
+    elif source_quote_restricted(page):
+        # The same text digest can outlive its permission to quote. Never trim this signal.
+        header["quote_eligible"] = False
+        header.setdefault("quote_omission_reason", "source_quote_hold")
         cur_size = _size(header)
     if isinstance(page.get("quality"), dict):
         quality = _quality_summary(page["quality"])

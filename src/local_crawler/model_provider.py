@@ -67,6 +67,35 @@ class ModelProblem(CrawlerError):
     code = "model_unavailable"
 
 
+class _Disconnected(ModelProblem):
+    pass
+
+
+@dataclass
+class ModelBudget:
+    """Calls on one event loop share a ceiling. Reserve before yielding to another caller."""
+
+    maximum: float
+    reserved: float = 0.
+    spent: float = 0.
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def hold(self, most, priced):
+        if (type(self.maximum) not in (int, float) or not math.isfinite(self.maximum)
+                or (self.maximum == 0 and priced) or not 0 <= self.spent + self.reserved + most <= self.maximum):
+            raise ModelProblem("이번 조사에 남은 비용 한도로는 모델을 부를 수 없습니다.", code="budget_exhausted")
+        self.reserved += most
+
+    def record(self, usd, usage):
+        self.requests += 1
+        self.spent += usd
+        if usage:
+            self.input_tokens += usage.input
+            self.output_tokens += usage.output
+
+
 class InvalidBody(ValueError):
     """The message is a fixed token."""
 
@@ -355,8 +384,8 @@ class ModelProvider:
         return self._client
 
     async def ask(self, *, purpose: str, instructions: str, data: str, schema: Mapping, max_output_tokens: int,
-                  seconds: float) -> ModelAnswer:
-        """The JSON that `schema` asks for, or ModelProblem. `purpose` is a short name for the ledger."""
+                  seconds: float, budget: ModelBudget | None = None) -> ModelAnswer:
+        """Reserve the worst case against both the caller's and the daily limit."""
         if problem := self._obstacle():
             raise problem
         if type(seconds) not in (float, int) or not 0 < seconds <= 86400:
@@ -374,29 +403,53 @@ class ModelProvider:
             raise ModelProblem("모델에 보낼 요청을 JSON으로 만들 수 없습니다.", code="model_invalid") from None
         if len(body) > MAX_REQUEST_BYTES:
             raise ModelProblem("모델에 한 번에 보내기에는 내용이 너무 깁니다.")
+        # A token is at least one byte, so the bytes are the most tokens the input can have.
+        most = self._usd(_Usage(len(body) + _FRAME_TOKENS, 0, max_output_tokens), reserve=True)
         try:
             async with asyncio.timeout(expires - time.monotonic()), self._slots:
-                client = await self._open()
-                if self._closed:
-                    raise _closed_problem()
-                # A token is at least one byte, so the bytes are the most tokens the input can have.
-                most = self._usd(_Usage(len(body) + _FRAME_TOKENS, 0, max_output_tokens), reserve=True)
-                try:
-                    entry = await asyncio.to_thread(self._ledger.reserve, purpose=purpose, model=self._model,
-                                                    host=self._host, usd=most, daily_limit=self._daily_limit,
-                                                    expires=expires)
-                except TimeoutError:
-                    raise
-                except (sqlite3.Error, OSError):
-                    raise _ledger_problem() from None
-                if entry is None:
-                    raise self._over_budget()
-                return await _Call(self._ledger, entry, most, self._usd).run(
-                    client, self._endpoint, body, model=self._model, expires=expires)
+                for wait in (*_RETRY_WAITS, None):
+                    if budget:
+                        budget.hold(most, any(self._price))
+                    try:
+                        client = await self._open()
+                        if self._closed:
+                            raise _closed_problem()
+                        call = await self._reserve(purpose, most, expires, budget)
+                        return await call.run(client, self._endpoint, body, model=self._model, expires=expires)
+                    except _Disconnected:
+                        # A lost response might have been billed. A retry needs a fresh reservation.
+                        if not budget or wait is None or time.monotonic() + wait >= expires:
+                            raise
+                    finally:
+                        if budget:
+                            budget.reserved = max(0., budget.reserved - most)
+                    await asyncio.sleep(wait)
         except TimeoutError:
             raise ModelProblem("모델이 정해진 시간 안에 답하지 않았습니다.") from None
         except OSError:
             raise ModelProblem("모델 서버에 연결할 수 없습니다.") from None
+
+    async def _reserve(self, purpose, most, expires, budget):
+        worker = asyncio.create_task(asyncio.to_thread(
+            self._ledger.reserve, purpose=purpose, model=self._model, host=self._host,
+            usd=most, daily_limit=self._daily_limit, expires=expires))
+        try:
+            try:
+                entry = await asyncio.shield(worker)
+            except asyncio.CancelledError as cancelled:
+                # A thread can still commit after its waiter is cancelled. Nothing was sent.
+                try:
+                    if (entry := await worker) is not None:
+                        await asyncio.to_thread(self._ledger.settle, entry, usd=0., usage=None, outcome="cancelled")
+                finally:
+                    raise cancelled
+        except TimeoutError:
+            raise
+        except (sqlite3.Error, OSError):
+            raise _ledger_problem() from None
+        if entry is None:
+            raise self._over_budget()
+        return _Call(self._ledger, entry, most, self._usd, budget)
 
     async def aclose(self) -> None:
         self._closed = True
@@ -416,29 +469,41 @@ def _closed_problem() -> ModelProblem:
 class _Call:
     """One reserved call with its retries. However it ends, the ledger learns what it cost at most."""
 
-    def __init__(self, ledger: ModelLedger, entry: int, reserved: float, price: Callable[[_Usage], float]):
+    def __init__(self, ledger: ModelLedger, entry: int, reserved: float, price: Callable[[_Usage], float], budget):
+        self._budget = budget
         self._ledger, self._entry, self._price = ledger, entry, price
         self._reserved = reserved
         self._usd = 0.0             # nothing has been sent yet
         self._usage: _Usage | None = None
 
     async def run(self, client, endpoint: httpx.URL, body: bytes, *, model: str, expires: float) -> ModelAnswer:
-        # Cancelled and interrupted requests keep their reservation without waiting for a database lock.
         try:
             payload = await self._send(client, endpoint, body, expires)
             data = _answer_data(payload)
         except ModelProblem as problem:
             await self._settle(problem.error_code)
             raise
+        except BaseException:
+            if self._budget:
+                await self._settle("interrupted")
+            raise
         await self._settle("ok")
         usage = self._usage or _Usage(0, 0, 0)
         return ModelAnswer(data, model, usage.input, usage.cached, usage.output, self._usd)
 
     async def _settle(self, outcome):
+        worker = asyncio.create_task(asyncio.to_thread(
+            self._ledger.settle, self._entry, usd=self._usd, usage=self._usage, outcome=outcome))
         try:
-            await asyncio.to_thread(self._ledger.settle, self._entry, usd=self._usd, usage=self._usage, outcome=outcome)
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await worker
+            raise
         except (sqlite3.Error, OSError) as exc:
             _log.warning("model_ledger_not_settled type=%s", type(exc).__name__)
+        finally:
+            if self._budget:
+                self._budget.record(self._usd, self._usage)
 
     async def _send(self, client, endpoint: httpx.URL, body: bytes, expires: float) -> dict:
         for default_wait in (*_RETRY_WAITS, None):
@@ -466,6 +531,8 @@ class _Call:
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._usd = 0.0
                 raise ModelProblem("모델 서버에 연결할 수 없습니다. CRAWLER_LLM_BASE_URL을 확인하세요.") from None
+            except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, ConnectionError):
+                raise _Disconnected("모델 서버와의 연결이 끊겼습니다.") from None
             except (httpx.HTTPError, httpx.InvalidURL, OSError):
                 raise ModelProblem("모델 서버와의 연결이 끊겼습니다.") from None
             problem = _http_problem(status, name)

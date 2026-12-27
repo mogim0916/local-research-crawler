@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from html import unescape
+from typing import TYPE_CHECKING
 
 from lxml import etree
 
@@ -15,7 +16,9 @@ from .html_dom import _SPACE
 from .html_facts import meta_entries
 from .html_styles import hidden_elements
 from .html_visibility import _body_restricted, _disclosure_restricted, restricted_metadata
-from .page_source import ParsedPage
+
+if TYPE_CHECKING:
+    from .page_source import ParsedPage
 
 MAX_FACTS = 200
 MAX_VALUE = 300
@@ -93,7 +96,7 @@ class _Facts:
         if not self.limited:
             return tuple((self.all[0] + self.all[1])[:MAX_FACTS])
         # On a restricted page even attribution must come from outside a concealed region.
-        hidden = hidden_elements(root) if next(root.iter("style"), None) is not None else set()
+        hidden = hidden_elements(root)
         return tuple(fact for fact, origin in self.public[0] + self.public[1]
                      if origin is None or not any(_hidden(p, hidden) for p in origin.iterancestors()
                                                   if p.tag != "head"))[:MAX_FACTS]
@@ -158,10 +161,7 @@ def _objects(raw: str, decoder: json.JSONDecoder) -> list:
     return values
 
 
-def _json_ld(root, facts: _Facts):
-    # Preserve number spelling, including significant trailing zeroes and exponents.
-    decoder = json.JSONDecoder(parse_float=str, parse_int=str, parse_constant=_invalid_number,
-                               object_pairs_hook=facts.object)
+def _scripts(root, facts: _Facts):
     budget = 4 * _MAX_SCRIPT
     count = 0
     for script in root.iter("script"):
@@ -176,6 +176,14 @@ def _json_ld(root, facts: _Facts):
         if len(raw) > _MAX_SCRIPT:
             facts.limited = True
             continue
+        yield script, raw
+
+
+def _json_ld(root, facts: _Facts):
+    # Preserve number spelling, including significant trailing zeroes and exponents.
+    decoder = json.JSONDecoder(parse_float=str, parse_int=str, parse_constant=_invalid_number,
+                               object_pairs_hook=facts.object)
+    for script, raw in _scripts(root, facts):
         escaped = False
         try:
             items = _objects(raw, decoder)
@@ -259,7 +267,7 @@ def _microdata(root, facts: _Facts):
             continue
         if hidden is None:
             try:
-                hidden = hidden_elements(root) if next(root.iter("style"), None) is not None else set()
+                hidden = hidden_elements(root)
             except ValueError:
                 facts.limited = True
                 return
@@ -268,6 +276,31 @@ def _microdata(root, facts: _Facts):
         value = _micro_value(node, hidden)
         for prop in props:
             facts.add((*path, prop), value, "microdata")
+
+
+def declares_free_page(root, hidden: set) -> bool:
+    """A positive declaration must identify the page. A restriction anywhere takes precedence."""
+    facts = _Facts()
+    declared = False
+    try:
+        for script, raw in _scripts(root, facts):
+            # A damaged or ambiguous script may supply facts but cannot grant access.
+            item = json.loads(raw, object_pairs_hook=facts.object, parse_constant=_invalid_number)
+            claim = item.get("isAccessibleForFree") if isinstance(item, dict) else None
+            if claim is not True and (not isinstance(claim, str) or claim.lower() != "true"):
+                continue
+            if "@type" in item and not _type_name(item["@type"]).lower().endswith(("article", "webpage")):
+                continue
+            if not any(node in hidden or _body_restricted(node, authored=True)
+                       for node in (script, *script.iterancestors())):
+                declared = True
+        if not declared or facts.limited:
+            return False
+        _metadata(root, facts)
+        _microdata(root, facts)
+        return not facts.limited
+    except (ValueError, RecursionError, etree.LxmlError):
+        return False
 
 
 def page_facts(page: ParsedPage) -> tuple[Fact, ...]:

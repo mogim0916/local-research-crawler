@@ -17,7 +17,9 @@ from lxml import etree, html
 
 from .html_dom import MOTION_MARKS, OPENED, _drop, _prose_size
 from .html_nesting import standard_nesting
+from .html_styles import hidden_elements
 from .html_tree import parse_decoded_html
+from .page_facts import declares_free_page
 
 _HIDDEN_CLASSES = frozenset(("hidden", "is-hidden", "d-none", "display-none", "display_none"))
 _HIDDEN_STYLE = re.compile(r"(?:^|(?<=;))\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)"
@@ -42,14 +44,14 @@ def parse_page(decoded: str, *, xhtml: bool = False) -> html.HtmlElement | None:
     if "shadowrootmode" in decoded:
         _open_shadow_roots(root)
     _drop_player_fallbacks(root)
+    # HTML parsers normalize attribute case. No marker from the document is authoritative.
+    etree.strip_attributes(root, OPENED)
     if "isAccessibleForFree" in decoded:
         _trust_free_access(root)
     _show_frame(root)
     _apply_screen_width(root)
     if "opacity" in decoded:
         _finish_entrances(root)
-    if OPENED in decoded:
-        etree.strip_attributes(root, OPENED)
     if "aria-" in decoded or "data-state" in decoded:
         _open_panels(root)
     return root
@@ -198,22 +200,43 @@ def _show_frame(root) -> None:
             _uncover(node)
 
 
-_FREE = re.compile(r"""["']isAccessibleForFree["']\s*:\s*["']?(\w+)""")
 _PAYWALL_CLASSES = frozenset(("paywall", "paywall-content", "subscriber-only", "subscription-only", "restricted"))
 
 
+def _hold_most_text(root, marked) -> bool:
+    apart = {node for top in root.iter("head", "script", "style", "template", "noscript", "nav", "aside", "footer")
+             for node in top.iter()}
+    inside, size = {node for top in marked for node in top.iter()}, [0, 0]
+    for node in root.iter("*"):
+        for text, owner in ((node.text, node), (node.tail, node.getparent())):
+            if text and owner is not None and owner not in apart:
+                size[owner in inside] += len(text.strip())
+    return size[True] > size[False]
+
+
 def _trust_free_access(root) -> None:
-    """Where the publisher declares the whole page free, a class named after the paywall is only a leftover."""
-    answers = [answer.lower() for script in root.iter("script")
-               if "ld+json" in script.get("type", "").lower() for answer in _FREE.findall(script.text or "")]
-    if not answers or set(answers) != {"true"}:
+    """Where the publisher declares the whole page free, the class 'paywall' is only a leftover, and so is any such mark
+    around the article or most of its text. Another mark on a lesser part stays: that part can be for subscribers."""
+    marked = [node for node in root.xpath("//*[@data-paywall or @class]")
+              if "data-paywall" in node.attrib or not _PAYWALL_CLASSES.isdisjoint(node.get("class").lower().split())]
+    if not marked:
         return
-    for node in root.xpath("//*[@data-paywall or contains(@class,'paywall') or contains(@class,'subscri')"
-                           " or contains(@class,'restricted')]"):
-        node.attrib.pop("data-paywall", None)
-        classes = node.get("class", "").split()
-        if not _PAYWALL_CLASSES.isdisjoint(map(str.lower, classes)):
-            node.set("class", " ".join(name for name in classes if name.lower() not in _PAYWALL_CLASSES))
+    around = set(marked) if _hold_most_text(root, marked) else {
+        node for part in root.xpath("//h1 | //script[contains(., 'isAccessibleForFree')]") for node in part.iterancestors()}
+    before, old = hidden_elements(root), {node: dict(node.attrib) for node in marked}
+    for node in marked:
+        whole = node in around or node.tag in {"html", "body", "main", "article"}
+        if whole:
+            node.attrib.pop("data-paywall", None)
+        if classes := node.get("class"):
+            node.set("class", " ".join(name for name in classes.split() if name.lower() not in (
+                _PAYWALL_CLASSES if whole else {"paywall"})))
+    # Removing a class can also disable selectors on other elements. Preserve the whole visibility set.
+    if not declares_free_page(root, before) or (
+            next(root.iter("style"), None) is not None and hidden_elements(root) != before):
+        for node, attributes in old.items():
+            node.attrib.clear()
+            node.attrib.update(attributes)
 
 
 # The display that Tailwind and Bootstrap utilities give in a window 1280 px wide, by the steps it has reached.

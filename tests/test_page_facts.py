@@ -155,6 +155,21 @@ def test_hidden_ancestors_and_descendants_never_become_public(attr):
     assert page_facts(doc) == (Fact("Article.author", "공개", "microdata"),)
 
 
+@pytest.mark.parametrize("style", ["width:0;height:0;overflow:clip", "position:absolute;left:-3000px"])
+def test_clipped_microdata_without_a_stylesheet_never_becomes_a_fact(style):
+    doc = page(f'''<section itemscope itemtype="https://schema.org/Article">
+                     <div style="{style}"><span itemprop="name">숨긴 이름</span></div>
+                     <span itemprop="author">공개</span>
+                   </section>''')
+    assert page_facts(doc) == (Fact("Article.author", "공개", "microdata"),)
+
+
+def test_one_closed_side_alone_does_not_hide_a_page_fact():
+    doc = page("""<section itemscope itemtype="https://schema.org/Article">
+        <div style="width:0;overflow:clip"><span itemprop="name">기사 제목</span></div></section>""")
+    assert page_facts(doc) == (Fact("Article.name", "기사 제목", "microdata"),)
+
+
 def test_prose_fields_are_excluded_at_every_depth_from_every_source():
     article = {"@type": "Article", "articleBody": "secret", "review": {"reviewBody": "secret"},
                "transcript": [{"name": "secret"}], "text": {"@value": "secret"}, "name": "제목"}

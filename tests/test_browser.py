@@ -228,9 +228,9 @@ def real_fetcher():
     return fetcher
 
 
-def gate_for(fetcher, start=URL, limits=None, robots=_ok):
+def gate_for(fetcher, start=URL, limits=None, robots=_ok, **options):
     return RenderGate(start, limits or RenderLimits(), check_public=fetcher.assert_public_host,
-                      check_robots=robots)
+                      check_robots=robots, **options)
 
 
 @pytest.mark.parametrize("url", [
@@ -719,6 +719,32 @@ def robots_fetcher(robots_body, resolver_table=None, status=200):
         return httpx.Response(200, text="page")
 
     return SafeFetcher(transport=httpx.MockTransport(handler), resolver=resolver, interval=0), seen
+
+
+@pytest.mark.parametrize("kind", ["script", "stylesheet", "xhr", "fetch", "other"])
+async def test_strict_robots_cover_resources_without_refusing_the_main_document(kind):
+    fetcher, seen = robots_fetcher("User-agent: *\nDisallow: /locked/\nAllow: /locked/public/\n")
+    async with fetcher:
+        gate = gate_for(fetcher, robots=fetcher.check_robots)
+        assert not await gate.decide(RequestInfo("https://app.example/locked/data?q=1", kind))
+        assert not seen, "by default only the page, its navigations and frames"
+        gate = gate_for(fetcher, robots=fetcher.check_robots, robots_for_all=True)
+        gate.allow_writes = True
+        for method in ("GET", "POST"):
+            assert not await gate.decide(RequestInfo("https://app.example/locked/public/a", kind, method))
+            reason = await gate.decide(RequestInfo("https://app.example/locked/data?q=1", kind, method))
+            assert reason == "resource_robots"
+    assert seen == ["/robots.txt"]
+    assert gate.blocked == {"resource_robots": 2} and not gate.main_block and not gate.approved_urls
+
+
+async def test_resource_policy_unavailable_does_not_disclose_the_url():
+    fetcher, _ = robots_fetcher("", status=503)
+    async with fetcher:
+        gate = gate_for(fetcher, robots=fetcher.check_robots, robots_for_all=True)
+        gate.private = True
+        assert await gate.decide(RequestInfo("https://public.test/data?private=id", "xhr")) == "resource_robots"
+    assert "private" not in str(gate.summary()) and not gate.main_block
 
 
 async def test_check_robots_uses_the_products_rules_without_fetching_the_page():

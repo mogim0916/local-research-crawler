@@ -5,11 +5,8 @@ from typing import NamedTuple
 import unicodedata
 
 from ._navigation_evidence import arrow_pointers, literal_statement, pointer_subject, protected_statement
-from .query_intent import (
-    PreparedText, _comparison_query, _DOCUMENT_NON_COVERAGE, _enough, _exclusions,
-    _matched, _must_match_term, _required_evidence,
-)
-from .query_polarity import KO_NOT_PUBLISHED
+from .query_language import _enough, _matched
+from .query_polarity import KO_NOT_PUBLISHED, _DOCUMENT_NON_COVERAGE
 
 
 _TITLE = re.compile(
@@ -129,7 +126,7 @@ def _notice(sentence, plan):
         if not pointer:
             return ()
         return _matched(pointer, plan.core_terms, plan, normalized=True) or None
-    if _comparison_query(plan) or _CONTRAST.search(sentence):
+    if plan.comparison_requested or _CONTRAST.search(sentence):
         return None
     # Acknowledging a question supports a claim about its receipt, not an
     # answer to that question. Keep explicit claims and mixed clauses intact.
@@ -193,7 +190,7 @@ def heading_lead(text, left, right, plan):
     a failed constraint. None keeps ordinary selection and clipping unchanged.
     """
     if (not 500 < right - left <= 65_536 or not plan.core_terms or plan.navigation_requested
-            or _comparison_query(plan) or plan.scope_request.kinds):
+            or plan.comparison_requested or plan.scope_request.kinds):
         return None
     title = _TITLE.match(text, left, right)
     if not title or _STRUCTURE.search(text, title.end(), right):
@@ -220,11 +217,8 @@ def heading_lead(text, left, right, plan):
     if len(body_terms) == len(plan.core_terms):
         return None
     # A required term in the heading alone cannot justify a new passage.
-    if plan.must_include or plan.exclude_terms:
-        view = PreparedText(lead, markdown=True).literal_view
-        if (_exclusions(body, plan)[0]
-                or not all(_required_evidence(view, _must_match_term(t), plan) for t in plan.must_include)):
-            return _HeadingLead(left, [])
+    if not plan._allows_heading_lead(body, lead):
+        return _HeadingLead(left, [])
     return _HeadingLead(end, body_terms)
 
 

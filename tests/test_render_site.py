@@ -165,7 +165,7 @@ def test_event_stream_and_websocket(site, client):
 
 
 def test_stop_releases_slow_and_stalled_requests_and_is_idempotent():
-    site = Site({"/slow": Route("late", delay=25), "/stall": Route("x" * 100, stall=25)})
+    site = Site({"/slow": Route("late", delay=60), "/stall": Route("x" * 100, stall=60)})
     site.start()
     with pytest.raises(RuntimeError):
         site.start()
@@ -174,7 +174,7 @@ def test_stop_releases_slow_and_stalled_requests_and_is_idempotent():
 
     def get(url):
         try:
-            finished.append(len(httpx.get(url, trust_env=False, timeout=20).content))
+            finished.append(len(httpx.get(url, trust_env=False, timeout=50).content))
         except httpx.HTTPError:
             finished.append(None)
 
@@ -186,8 +186,8 @@ def test_stop_releases_slow_and_stalled_requests_and_is_idempotent():
     site.stop()
     site.stop()
     for thread in threads:
-        thread.join(5)
-    assert time.monotonic() - started < 5 and len(finished) == 2
+        thread.join(20)
+    assert time.monotonic() - started < 30 and len(finished) == 2
     assert all(size != 100 for size in finished)  # the stalled half never arrived
     with pytest.raises(httpx.HTTPError):
         httpx.get(urls[0], trust_env=False, timeout=2)

@@ -274,6 +274,13 @@ class _Call:
     # None on the API routes, whose one flat limit includes pacing waits.
     deadline: asyncio.Timeout | None = None
     pacing_left: float = 0.0
+    search_dispatch: Callable[[], None] | None = None
+
+
+async def _search_trace(event, info):
+    # httpcore may log response headers (including reflected secrets) and exception details at DEBUG.
+    if event.endswith("receive_response_headers.complete") or event.endswith(".failed"):
+        info.clear()
 
 
 @dataclass(frozen=True)
@@ -616,6 +623,7 @@ class SafeFetcher:
                     extensions={
                         "sni_hostname": original.host,
                         "timeout": {name: self.timeout for name in ("connect", "read", "write", "pool")},
+                        **({"trace": _search_trace} if call.search_dispatch is not None else {}),
                     },
                 )
                 retried = False
@@ -631,6 +639,8 @@ class SafeFetcher:
                             if budget is not None:
                                 budget.requests += 1
                                 max_bytes = min(max_bytes, budget.max_body_bytes - budget.charged)
+                            if call.search_dispatch is not None:
+                                call.search_dispatch()
                             response = await transport.handle_async_request(request)
                             try:
                                 # A denial must still stop the host if its body cannot be read.
@@ -722,7 +732,10 @@ class SafeFetcher:
                                 await response.aclose()
                     except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
                         # The server closed a kept connection before it answered: once more, on a new one.
-                        if retried or response is not None or not request.extensions.get("reused_connection"):
+                        # An authenticated search may already be billable. Only discovery can retry
+                        # it, within its two-attempt limit and with another visible receipt.
+                        if (retried or response is not None or not request.extensions.get("reused_connection")
+                                or call.search_dispatch is not None):
                             raise
                         retried = True
         except httpx.HTTPError as exc:
@@ -761,8 +774,6 @@ class SafeFetcher:
             if scope is not None and not url_in_scope(current, scope):
                 raise CrawlerNetworkError("URL or redirect left the requested crawl scope.",
                                           url=current, code="redirect_out_of_scope")
-            if download_state is not None and call.policy.check_page is not None:
-                call.policy.check_page(current)
             visit = current, cookies.header(current)
             if visit in seen:
                 raise CrawlerNetworkError("Redirect loop detected.", url=current, code="redirect_error")
@@ -776,6 +787,8 @@ class SafeFetcher:
                     # cannot establish that the page duplicates an earlier one.
                     raise CrawlerNetworkError("robots.txt redirect denied by policy.",
                                               url=url, code="robots_unavailable") from None
+            if download_state is not None and call.policy.check_page is not None:
+                call.policy.check_page(current)     # after the redirect: a caller may have admitted its target there
             seen.add(visit)
             if respect_robots:
                 await self._check_robots(current, call)
@@ -1113,6 +1126,48 @@ class SafeFetcher:
             raise CrawlerNetworkError("Invalid API URL.", code="network_error") from None
 
         return await self._api(clean, extra_headers={allowed_header: header_value})
+
+    async def fetch_search_api(
+        self, name: str, query: str, limit: int, *, credentials: dict[str, str], on_dispatch: Callable[[], None],
+        language: str | None = None,
+    ) -> bytes:
+        """One request to one exact search endpoint. No cookies, redirects or certificate downloads, and no robots
+        check, as for every API route: Naver forbids crawlers its whole API host and gives keys for this very use."""
+        from .search_providers import SEARCH_BODY_LIMIT, search_request
+
+        if self._closed or not callable(on_dispatch):
+            raise CrawlerNetworkError("외부 검색 요청을 시작할 수 없습니다.", code="network_error")
+        url, headers = search_request(name, query, limit, credentials, self.user_agent, language)
+        call = _Call(caller_policy(), search_dispatch=on_dispatch)
+        try:
+            async with asyncio.timeout(self.timeout):
+                if call.policy.check_page is not None:
+                    call.policy.check_page(url)
+                result, _ = await self._request_attempt(
+                    url, min(self.max_bytes, SEARCH_BODY_LIMIT), call, extra_headers=headers,
+                )
+                status = result.status_code
+                if status != 200:
+                    raise CrawlerNetworkError(
+                        "외부 검색 요청이 거절되었습니다.", status_code=status, code="http_error",
+                        retry_after=result.headers.get("retry-after"),
+                    )
+                if result.content_type.partition(";")[0].strip().lower() != "application/json":
+                    raise CrawlerNetworkError("검색 응답이 JSON 형식이 아닙니다.", code="decode_error")
+                return result.content
+        except asyncio.CancelledError:
+            failure = asyncio.CancelledError()
+        except TimeoutError:
+            failure = CrawlerNetworkError("외부 검색 시간이 초과되었습니다.", code="timeout")
+        except CrawlerNetworkError as exc:
+            failure = CrawlerNetworkError(
+                "외부 검색 요청을 완료할 수 없습니다.", code=exc.error_code, status_code=network_status_code(exc),
+                retry_after=urls.retry_after_seconds(exc.retry_after, cap=300),
+            )
+        except Exception:
+            failure = CrawlerNetworkError("외부 검색 연결에 실패했습니다.", code="network_error")
+        # An exception from a transport can hold the authenticated request, even as its context.
+        raise failure
 
     async def fetch_sec_api(self, url: str, *, contact_email: str = "") -> FetchResult:
         """Read only SEC's official company index and submissions JSON files.

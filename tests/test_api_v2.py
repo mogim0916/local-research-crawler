@@ -971,6 +971,7 @@ def test_every_unimplemented_documented_route_returns_501():
         "POST /scrape", "POST /crawl", "GET /crawl/active", "GET /crawl/{id}", "DELETE /crawl/{id}",
         "GET /crawl/{id}/errors", "POST /batch/scrape", "GET /batch/scrape/{id}", "DELETE /batch/scrape/{id}",
         "GET /batch/scrape/{id}/errors", "POST /extract", "GET /extract/{id}",
+        "POST /agent", "GET /agent", "GET /agent/{jobId}", "DELETE /agent/{jobId}",
         "POST /map", "POST /search", "POST /parse", "GET /parse/formats",
         "GET /team/credit-usage", "GET /team/token-usage", "GET /team/queue-status",
     }
