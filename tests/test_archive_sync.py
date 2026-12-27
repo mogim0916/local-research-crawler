@@ -14,7 +14,7 @@ from local_crawler.desktop.archive_sync import ArchiveSync, ArchiveSyncError
 from local_crawler.desktop.identity import project_fingerprint
 from local_crawler.desktop.library import LibraryError, LibraryStore
 from local_crawler.desktop.profile import ArchiveCredentials
-from local_crawler.originals import OriginalStore
+from local_crawler.originals import EXTENSIONS, OriginalStore
 from test_archive_bundle import _raw_rows, sample as _sample
 
 sample = _sample
@@ -175,6 +175,22 @@ def test_replica_roundtrip_then_original_pc_reopens_latest(sample, tmp_path):
         assert _raw_rows(selected) == latest
         assert _files(selected) == _files(active)
         assert a.db.exists() and _raw_rows(a.db) != latest
+    asyncio.run(scenario())
+
+
+def test_every_kind_of_document_is_saved_on_close_and_reaches_the_other_pc(sample, tmp_path):
+    async def scenario():
+        a, remote = await _seed(sample, tmp_path)
+        store = OriginalStore(a.db)
+        kept = {ext: store.save(b"synthetic " + ext.encode(), ext, url="https://example.org/file." + ext, fetched_at=3)
+                for ext in sorted(EXTENSIONS)}
+        assert ArchiveSync._has_originals(store.root, core._Budget(None, None, 60, 0))
+        assert await a.sync.finish() is True
+        assert a.sync.can_release and a.library.load()["phase"] == "clean"
+        b = _peer(tmp_path, "b", remote=remote)
+        copies = OriginalStore(await b.sync.prepare())
+        assert {ext: copies.read(reference) for ext, reference in kept.items()} == {
+            ext: b"synthetic " + ext.encode() for ext in EXTENSIONS}
     asyncio.run(scenario())
 
 

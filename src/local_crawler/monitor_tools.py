@@ -62,7 +62,7 @@ def _validate(operation, params):
 
 def _store_path(settings):
     archive = Path(settings.db_path)
-    path = archive.with_name("monitors.db")
+    path = settings.local_path("monitors.db")
     protected = [archive, getattr(settings, "crawl_jobs_path", None), getattr(settings, "model_usage_path", None)]
     if path.is_symlink() or any(p and (Path(p).resolve() == path.resolve()
                                        or (path.exists() and Path(p).exists() and path.samefile(p))) for p in protected):

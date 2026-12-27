@@ -378,7 +378,7 @@ class DesktopHost:
 
             async def prepare():
                 path = await self.archive_sync.prepare()
-                self.active_settings = replace(self.settings, db_path=path)
+                self.active_settings = replace(self.settings, db_path=path, local_dir=self.settings.db_path.parent)
 
             if not await self._until_stop(prepare):
                 return

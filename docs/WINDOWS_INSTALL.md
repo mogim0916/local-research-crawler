@@ -24,6 +24,15 @@ Windows 로그아웃·종료·재시작 때는 짧은 자원 정리만 시도하
 
 JavaScript로 그리는 페이지 읽기, 화면 캡처, 화면 조작, 로그인은 브라우저 구성 요소를 넣어 만든 배포본에서만 된다. 브라우저 자체는 들어 있지 않으며 이 PC에 설치된 Chrome을 쓴다. 작업 폴더의 `.env`에 `CRAWLER_BROWSER=auto`를 넣고 앱을 다시 시작하면 켜진다. 구성 요소가 없는 배포본에는 나중에 더할 수 없다.
 
+## 앱에서 되지 않는 일
+
+앱은 한 번에 한 PC만 실행하도록 권한을 나누어 쓰므로, 화면 뒤에서 오래 도는 작업을 맡지 않는다. 다음은 Python으로 설치한 서버나 명령창에서 쓴다.
+
+- 사이트 전체를 모으는 작업(`start_crawl`과 **사이트 수집** 화면). 50쪽까지는 앱에서도 `crawl_docs`로 모은다.
+- Firecrawl과 같은 모양의 `/v2` 주소.
+- 정해 둔 시간에 저절로 하는 변경 확인. **지금 확인**은 앱에서도 된다.
+- 공개 페이지를 여러 번에 나누어 조작하기(`interact_page`의 `open`, `act`). 한 번에 끝나는 읽기는 앱에서도 된다.
+
 ## 컴퓨터를 바꿀 때
 
 공유 실행 권한을 확인하기 전에는 관리 대상 서버·터널을 시작하지 않는다. 다른 PC가 사용 중이면 현재 PC의 시작을 거절하고, 기존 인증으로 읽기 전용 상태를 한 번만 확인해 허용된 형식의 보유 기기명(`크롤러 PC-xxxx`)이 확인된 경우에만 안내에 표시한다. 조회 실패·시간 초과·확인 중 반납·비정상 응답이면 일반 안내를 유지하며, 상태 조회로 권한을 부여하거나 잠금을 풀지 않는다. 이 PC와 같은 이름의 기록이 보이면 다른 PC의 이름 중복이나 이전 실행 기록일 수 있음을 함께 안내한다. 기존 PC의 앱에서 **앱 종료**로 저장을 마친 다음 새 PC의 아이콘을 누른다. 같은 PC에서 아이콘을 다시 누르면 이미 열린 앱을 사용한다.
@@ -42,6 +51,7 @@ JavaScript로 그리는 페이지 읽기, 화면 캡처, 화면 조작, 로그�
 | --- | --- |
 | 버전별 프로그램 | `%LOCALAPPDATA%\Programs\LocalResearchCrawler\app-<배포 ID>` |
 | 이 PC의 작업 폴더 | `%LOCALAPPDATA%\LocalResearchCrawler\workspace` |
+| 이 PC에만 두는 자료(변경 확인, 비교용 사본, 모델 비용, 조사 기록, 로그인 상태) | `%LOCALAPPDATA%\LocalResearchCrawler\workspace\data` |
 | 사용자별 보호 연결·기기·복구 상태 | `%LOCALAPPDATA%\LocalResearchCrawler\private` |
 | 실행 잠금·앱 상태·로그 | `%LOCALAPPDATA%\LocalResearchCrawler\managed-runtime` |
 
