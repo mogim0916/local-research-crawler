@@ -22,7 +22,7 @@ from local_crawler.desktop.instance import process_created
 from local_crawler.server import TOOL_NAMES
 
 
-def wait_file(path: Path, child: subprocess.Popen, seconds=25):
+def wait_file(path: Path, child: subprocess.Popen, seconds=100):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if path.exists():

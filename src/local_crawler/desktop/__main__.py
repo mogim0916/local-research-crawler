@@ -78,10 +78,10 @@ async def _run_host_with_windows_shutdown(host, args, logger):
 async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     from .host import DesktopHost, bounded_browser_open
     from .identity import project_fingerprint
-    from .instance import atomic_json, native_request, write_control_key
+    from .instance import STARTUP_SECONDS, atomic_json, native_request, write_control_key
     from .logs import configure_logging
     # Shared startup includes coordinator/tunnel readiness as well as the UI.
-    deadline = time.monotonic() + (100 if args.managed else 30)
+    deadline = time.monotonic() + STARTUP_SECONDS + 10
     fp = project_fingerprint(settings.db_path)
     repair = args.action == "repair-connection"
     while True:

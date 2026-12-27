@@ -13,6 +13,8 @@ import httpx
 
 from .identity import APP, bounded_json, build_id, nonce, project_fingerprint, sign, valid_nonce, verify
 
+STARTUP_SECONDS = 90      # on a busy computer the imports alone can take half a minute
+
 
 def process_created(pid: int) -> str | None:
     if type(pid) is not int or pid <= 0:

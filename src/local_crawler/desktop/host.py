@@ -15,7 +15,7 @@ import httpx
 import uvicorn
 
 from .identity import APP, BackendIdentity, build_id, project_fingerprint, verify_backend
-from .instance import atomic_json, process_created
+from .instance import STARTUP_SECONDS, atomic_json, process_created
 from .local_actions import LOGIN_FIELDS, LocalActions, LoginActions
 from .ownership import OwnershipAuthenticationRejected, OwnershipBusy, OwnershipLost, OwnershipUnavailable
 from .proxy import OperationProxy
@@ -85,7 +85,7 @@ class DesktopHost:
     def __init__(self, settings, folder: Path, control_key: bytes, logger, redactor, *,
                  ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
                  browser_opener=bounded_browser_open, notify=None, service_factory=None,
-                 startup_timeout=20, managed=None, tunnel=None, connection_action=None,
+                 startup_timeout=STARTUP_SECONDS, managed=None, tunnel=None, connection_action=None,
                  archive_sync=None, local_pages_factory=None):
         from .. import __version__
         self.version = __version__
@@ -108,7 +108,7 @@ class DesktopHost:
             raise ValueError("공유 실행 권한과 앱 연결을 함께 준비하세요.")
         if archive_sync is not None and managed is None:
             raise ValueError("자동 보관함은 공유 실행 권한과 함께 준비하세요.")
-        if not 0 < startup_timeout <= 20:
+        if not 0 < startup_timeout <= STARTUP_SECONDS:
             raise ValueError("Invalid startup timeout")
         self.startup_timeout = startup_timeout
         self.owned_service = None

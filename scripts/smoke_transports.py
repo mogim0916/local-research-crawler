@@ -20,6 +20,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import struct
 import zlib
 from datetime import UTC, datetime
@@ -394,9 +395,14 @@ def available_port() -> int:
 
 
 def socket_closed(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.5)
-        return probe.connect_ex(("127.0.0.1", port)) != 0
+    """Windows can release the socket of an ended process a moment later on a busy computer."""
+    for _ in range(20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) != 0:
+                return True
+        time.sleep(0.25)
+    return False
 
 
 def http_client_factory(**kwargs):
