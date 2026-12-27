@@ -11,11 +11,11 @@ datas, binaries, hiddenimports = [], [], []
 runtime_policy = runpy.run_path(str(source / "packaging/windows/runtime_ssl.py"))[
     "collect_runtime_ssl_policy"](Path(ssl.__file__))
 datas += [(item["source_path"], ".") for item in runtime_policy["policies"]]
-# Text recognition is an optional extra: the app has it if the build environment has it.
-recognition = [name for name in ("onnxruntime", "cv2", "numpy", "PIL") if find_spec(name) is not None]
+# Text recognition and the browser are optional extras: the app has them if the build environment has them.
+extras = [name for name in ("onnxruntime", "cv2", "numpy", "PIL", "playwright") if find_spec(name) is not None]
 for package in ("local_crawler", "fastmcp", "mcp", "trafilatura", "courlan", "htmldate",
                 "dateparser", "certifi", "jsonschema_specifications", "ddgs", "primp",
-                "fontTools", "lxml", "lupa", "docket", "burner_redis", "pypdfium2", "pypdfium2_raw", "python_calamine", *recognition):
+                "fontTools", "lxml", "lupa", "docket", "burner_redis", "pypdfium2", "pypdfium2_raw", "python_calamine", *extras):
     if package in {"burner_redis", "python_calamine"} and find_spec(package) is None:
         raise RuntimeError(f"The pinned package {package} is missing")
     data, binary, hidden = collect_all(package, include_py_files=False,
@@ -32,7 +32,7 @@ datas = [item for item in datas if not item[0].replace("\\", "/").endswith("/dir
 a = Analysis([str(source / "packaging/windows/app_entry.py")],
     pathex=[str(source / "src")], binaries=binaries, datas=datas,
     hiddenimports=sorted(set(hiddenimports)), hookspath=[], hooksconfig={},
-    runtime_hooks=[], excludes=["playwright", "tkinter"], noarchive=False, optimize=0)
+    runtime_hooks=[], excludes=["tkinter"], noarchive=False, optimize=0)
 # Metadata hooks may add it again after collect_all. Never ship pip's local path.
 a.datas = [item for item in a.datas if not item[0].replace("\\", "/").endswith("/direct_url.json")]
 if not any(item[0].replace("\\", "/").startswith("burner_redis/")

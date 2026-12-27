@@ -5,7 +5,9 @@ from contextlib import ExitStack, contextmanager
 import asyncio
 from datetime import UTC, datetime
 import hashlib
+from importlib import import_module
 from importlib.resources import files
+from importlib.util import find_spec
 from io import BytesIO
 import json
 import os
@@ -262,6 +264,12 @@ def _run_self_test():
         if is_frozen():
             require("xlsx" in FORMATS, "sheets")
             require(all(callable(item.load()) for item in FORMATS.values()), "document_parsers")
+            if find_spec("playwright") is not None:         # an optional part, like the next one
+                driver = files("playwright") / "driver"
+                require((driver / "node.exe").is_file() and (driver / "package/cli.js").is_file(), "browser_driver")
+            if find_spec("onnxruntime") is not None:
+                from ..ocr import PACKAGES
+                require(all(import_module(name) for name in PACKAGES), "text_recognition")
             from .tunnel import bundled_runtime, verify_runtime
             require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
 
