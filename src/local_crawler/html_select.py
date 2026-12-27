@@ -17,7 +17,7 @@ import trafilatura
 from lxml import html as lxml_html
 
 from .html_dom import (
-    _DISCLOSURE_ATTRIBUTE, _REGION_PROSE, _SPACE, _drop, _heading_level, _prose_size, _text,
+    _DISCLOSURE_ATTRIBUTE, _REGION_PROSE, _SPACE, _carries_on, _drop, _heading_level, _prose_size, _text,
 )
 from .html_facts import _meta_values
 from .html_visibility import (
@@ -36,7 +36,8 @@ _UNSEEN_CLASSES = {"blind", "hidden", "is-hidden"}           # how publishers hi
 _MARK_START = 0x20000                                      # rare, printable: the library strips private-use characters
 _CHROME_WORD = re.compile(
     r"(?<![a-z])(?:share|social|sns|related|recommend(?:ed|ations?)?|breadcrumbs?|paginat\w*|pager|comments?|cookies?"
-    r"|newsletter|subscribe|sidebar|advert\w*|toolbar|print|login|menu|nav)(?![a-z])", re.I)
+    r"|newsletter|subscribe|sidebar|advert\w*|toolbar|print|login|menu|nav)(?![a-z]|\d{3})", re.I)
+_COMMENT_WORD = re.compile(r"(?<![a-z])comments?(?![a-z]|\d{3})", re.I)
 _SKIP_CLASSES = {
     "skip-link", "skip-links", "skip-nav", "skipnav", "skip-to-content", "skiplink", "skipmenu", "skip-menu",
     "a11y-skip", "accessibility-skip",
@@ -211,6 +212,10 @@ def _site_chrome(content) -> set:
     return found
 
 
+def _name(node) -> str:
+    return f"{node.get('class') or ''} {node.get('id') or ''}"
+
+
 def _totals(content, runs) -> dict:
     """Characters outside links under each node that holds text."""
     totals = defaultdict(int)
@@ -225,13 +230,16 @@ def _totals(content, runs) -> dict:
 def _mark_chrome(content, runs, totals) -> None:
     """Menus and side columns. A box that holds most of the page's words is its layout, whatever it is called."""
     chrome, known, half = _site_chrome(content), {}, totals[content] / 2
+    comments = {node for node in totals if _COMMENT_WORD.search(_name(node))}
+    if sum(totals[node] for node in comments if comments.isdisjoint(node.iterancestors())) < half:
+        comments = set()        # else the page is a discussion, and the comments are what it says
 
     def inside(node):
         if node is None or node is content:
             return False
         if node not in known:
-            words = f"{node.get('class') or ''} {node.get('id') or ''}"
-            named = node.tag == "aside" or (node.tag not in {"main", "article"} and _CHROME_WORD.search(words))
+            named = (node.tag == "aside"
+                     or node.tag not in {"main", "article"} and node not in comments and _CHROME_WORD.search(_name(node)))
             known[node] = node in chrome or bool(named) and totals.get(node, 0) < half or inside(node.getparent())
         return known[node]
 
@@ -246,6 +254,20 @@ def _mark_chrome(content, runs, totals) -> None:
 
     for run in runs:
         run.chrome, run.menu = inside(run.node), menu(run.node)
+
+
+def _later_parts(runs, votes) -> set[int]:
+    """The runs of further articles that carry on the chosen one."""
+    parts = defaultdict(list)
+    for index, run in enumerate(runs):
+        article = next((node for node in (run.node, *run.node.iterancestors()) if node.tag == "article"), None)
+        if article is not None and not run.chrome and 5 * run.linked <= 4 * run.size:
+            parts[article].append(index)
+    if all(votes.isdisjoint(indexes) for indexes in parts.values()):
+        return set()
+    return {index for article, indexes in parts.items()
+            if votes.isdisjoint(indexes) and not _CHROME_WORD.search(_name(article)) and _carries_on(article)
+            for index in indexes}
 
 
 def _link_lists(content, runs) -> set:
@@ -434,6 +456,11 @@ def select_text(content, url: str, *, root, title: str, whole_page: bool = False
         return 5 * size >= 4 * prose if arranged else 2 * size >= prose or (size >= 1500 and 8 * size >= prose)
 
     votes = _vote(content, runs, url)
+    votes |= _later_parts(runs, votes)
+    if votes and all(runs[index].chrome for index in votes):
+        # Only side boxes were chosen. What the page itself says stands beside them.
+        votes |= {index for index, run in enumerate(runs)
+                  if not run.chrome and (10 * run.linked < 9 * run.size or run.node.tag in _HEADINGS)}
     wide = listing = False
     if not settled:
         size = sum(runs[index].size for index in votes)

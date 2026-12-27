@@ -2803,7 +2803,8 @@ class _GuardedPage:
 
 
     async def start(self, url):
-        await self.navigate(url)
+        # Persistent tabs are opened by a session holding the caller's original URL.
+        await self.navigate(self.gate.start_url if self.persistent else url)
         opts = self.options
         actions = None
         if opts.actions:
@@ -3278,7 +3279,7 @@ class BrowserRenderer:
             raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
         # Public-address and robots checks come first; a refusal never starts a browser.
         try:
-            await check_robots(clean)
+            clean = await check_robots(clean) or clean
         except ValueError as exc:
             if opts.sign_in is not None:
                 raise BrowserRenderError("로그인 프로필의 이동 요청이 차단되었습니다.", code=_refusal_code(exc)) from None
@@ -3286,6 +3287,12 @@ class BrowserRenderer:
         await self._pace_host(clean)
         if self._closed:
             raise BrowserUnavailable("브라우저 렌더러가 닫혀 있습니다.")
+
+        async def check_navigation(url):
+            # Only the initial navigation can be retargeted. HTTPS rules never authorize a browser's HTTP request.
+            checked = await check_robots(url)
+            if checked and checked != normalize_url(url):
+                raise ValueError("이 주소는 HTTPS로만 확인할 수 있습니다.")
 
         session: EgressSession | None = None
         proxy: dict[str, str] | None = None
@@ -3295,7 +3302,7 @@ class BrowserRenderer:
             gate = RenderGate(
                 clean, limits,
                 check_public=self.fetcher.assert_public_host,
-                check_robots=check_robots,
+                check_robots=check_navigation,
                 include_frames=opts.include_frames,
                 robots_for_all=self.settings.browser_robots == "all",
             )
@@ -3311,7 +3318,7 @@ class BrowserRenderer:
 
     async def _render_one(self, clean: str, opts: RenderOptions, check_robots) -> RenderedPage:
         async with self._sem, self.visit(clean, opts, check_robots) as (driver, gate, proxy, session):
-            limits = gate.limits
+            clean, limits = gate.start_url, gate.limits
             budget = limits.deadline + (limits.actions_seconds if opts.actions else 0)
             accepts_options, accepts_proxy = _driver_accepts_kwargs(driver)
             if proxy is not None and not accepts_proxy:

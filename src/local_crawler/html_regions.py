@@ -12,7 +12,7 @@ from lxml import html as lxml_html
 from .html_body import _article_header_parts, _body_heading, _heading_matches_title, _matches_document_heading
 from .html_dom import (
     _ARTICLE_BODY_CLASSES, _BODY_HEADING, _HEADING_INLINE, _HEADING_TAG, _REGION_PROSE, _SPACE, _TABLE_ELEMENTS,
-    _classes, _drop, _first, _form_visible_text, _login_form, _login_marker, _prose_size, _search_or_login_form,
+    _carries_on, _classes, _drop, _first, _form_visible_text, _login_form, _login_marker, _prose_size, _search_or_login_form,
     _text,
 )
 from .html_sites import _nikl_header, _prepare_nikl, _purdue_owl_lesson_body, _rmit_lesson_body
@@ -48,7 +48,11 @@ def _generic_region(root):
         return first
     if articles and _one_of_many(first, articles):
         box, around = first.getparent(), main if main is not None else body
-        return box if 2 * _prose_size(box) >= _prose_size(around) else around   # else they are cards on a wider page
+        inside, whole = _prose_size(box), _prose_size(around)
+        # Else they are cards on a wider page: most of it, or paragraphs of its own, stand beside them.
+        return box if 2 * inside >= whole and (main is None or whole - inside < 2 * _REGION_PROSE) else around
+    if (together := _continued(first, articles)) is not None:
+        return together
     size = _prose_size(first)
     if size >= 1500:
         return first
@@ -65,8 +69,10 @@ def _generic_region(root):
         if richer(_prose_size(whole)):
             return whole
         # Front pages keep their words inside links; an empty first box is not the page either.
-        seen = _prose_size(first, links=True)
-        return whole if _prose_size(whole, links=True) >= max(600, 5 * seen) else first
+        seen, around = _prose_size(first, links=True), _prose_size(whole, links=True)
+        cards = [article for article in articles if article.get("class") == first.get("class")
+                 and main in article.iterancestors() and _prose_size(article, links=True)] if whole is main else ()
+        return whole if around >= (max(40, 3 * seen) if len(cards) > 2 else max(600, 5 * seen)) else first
     siblings = [other for article, other in zip(articles, sizes, strict=True)
                 if article.getparent() is first.getparent() and size / 4 <= other < 4 * size]
     # A listing repeats similar cards side by side; one of them is not the page.
@@ -89,6 +95,20 @@ def _one_of_many(first, articles) -> bool:
     heading = _first(first.xpath("(.//h1|.//h2|.//h3)[1]"))
     heading = _letters(heading.text_content()) if heading is not None else ""
     return not (len(heading) >= 4 and (heading in title or len(title) >= 4 and title in heading))
+
+
+def _continued(first, articles):
+    """What holds all parts of a long text, or None if it stands in one article."""
+    if first.tag != "article" or _prose_size(first) < 2 * _REGION_PROSE:
+        return None
+    parts = [article for article in articles if article is not first and first not in article.iterancestors()
+             and _carries_on(article) and not any(
+                 _NON_DOCUMENT_PANEL.search(f"{node.get('class') or ''} {node.get('id') or ''}")
+                 for node in (article, *article.iterancestors()) if node.tag not in {"body", "html"})]
+    if not parts:
+        return None
+    around = [set(article.iterancestors()) for article in parts]
+    return next((node for node in first.iterancestors() if all(node in nodes for nodes in around)), None)
 
 
 def _letters(text: str) -> str:
@@ -531,7 +551,7 @@ def _generic_body_scope(root, selected, title):
 _RECOVERY_TABLE_ROWS = "./tr|./thead/tr|./tbody/tr|./tfoot/tr"
 _NON_DOCUMENT_PANEL = re.compile(
     r"(?<![a-z])(?:comments?|repl(?:y|ies)|reviews?|feedback|profile|account|menu|nav|related|"
-    r"recommend(?:ed|ations?)?|carousel|search[-_]?results?)(?:$|[^a-z])|댓글|답글|검색\s*결과", re.I,
+    r"recommend(?:ed|ations?)?|carousel|search[-_]?results?)(?:$|[^a-z\d]|\d(?!\d\d))|댓글|답글|검색\s*결과", re.I,
 )
 _ACCOUNT_FIELD = re.compile(
     r"이름|성명|학번|전화번호|연락처|이메일|아이디|비밀번호|주민등록|생년월일|계좌번호|"

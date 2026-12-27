@@ -334,6 +334,29 @@ async def test_scope_error_fails_closed_and_outer_guard_still_works(make):
 SHELL = "<!doctype html><html><head><title>App</title></head><body><div id=root></div><script src=/a.js></script></body></html>"
 
 
+@pytest.mark.parametrize("mode", ["static", "auto", "dynamic"])
+async def test_https_only_page_is_read_and_rendered_at_its_checked_address(make, mode):
+    start = URL.replace("https:", "http:")
+    body = doc(PROSE + "<a href='next'>다음</a>")
+    site = Site({"/docs/page": SHELL if mode == "auto" else body})
+    sent = []
+
+    async def reply(request):
+        sent.append((request.url.scheme, request.url.path))
+        if request.url.scheme == "http" and (mode != "auto" or request.url.path != "/robots.txt"):
+            raise httpx.ReadError("reset")
+        return await site(request)
+
+    driver = Driver(body)
+    reader = make(reply, driver=driver)
+    page = await reader.read(start, ReadOptions(mode=mode))
+    assert (page.url, page.final_url, page.links) == (start, URL, (SITE + "/docs/next",))
+    assert page.rendered == (mode != "static")
+    assert driver.renders == int(page.rendered)
+    assert ("https", "/robots.txt") in sent
+    assert sent.count(("http", "/docs/page")) == int(mode == "auto")
+
+
 async def test_auto_mode_renders_and_reads_links_of_the_rendered_document(make):
     driver = Driver(doc(PROSE + "<nav><a href='/docs/made-by-script'>s</a></nav>"))
     site = Site({"/docs/page": (200, HTML | {"etag": '"shell"', "x-robots-tag": "noindex"}, SHELL.encode())})

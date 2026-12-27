@@ -182,6 +182,8 @@ python -m local_crawler primary-sources "Korea" --sources loc --material-type ma
 
 긴 Latin 단어에서 `Schr¨ odinger`처럼 분리된 분음 부호가 있는 경우에는 제한된 후보에서 실제 저장 문자열을 확인한 뒤 `split_diaeresis`로 추가할 수 있습니다. 저장 원문과 색인은 바꾸지 않으며 후보 수·검토량 상한 때문에 뒤쪽 일치는 놓칠 수 있습니다.
 
+HTTP 기본 포트(80)에서 응답을 전혀 받지 못하면 같은 주소를 HTTPS로 한 번 시도하며, 이때도 수집 범위와 HTTPS 사이트의 robots.txt를 확인합니다.
+
 사이트가 robots.txt로 요청 간격(Crawl-delay)을 요구하면 그만큼 기다립니다. 이 대기는 요청당 최대 30초까지 20초 네트워크 제한과 별도로 계산되므로 arXiv PDF(15초)나 PLOS(30초)처럼 느린 응답은 정상입니다. 더 긴 간격이 필요하면 요청을 보내지 않고 재시도 시점을 알려 줍니다.
 
 ### 여러 자료를 대조하는 심층 조사

@@ -24,6 +24,7 @@ MAX_GLYPHS = 200_000
 MAX_OBJECTS = 60_000
 MAX_SEGMENTS = 4000
 MAX_HOLES = 64
+MANY_CORNERS = 20           # more than a frame with round corners has
 MAX_FORM_DEPTH = 12
 MAX_LINKS = 2000
 MAX_WIDGETS = 2000
@@ -86,6 +87,7 @@ class PageObjects:
     lines: list = field(default_factory=list)      # painted straight lines: x0, y0, x1, y1
     fills: list = field(default_factory=list)      # painted areas: left, bottom, right, top, color
     curves: list = field(default_factory=list)     # bounds of what is neither
+    drawn: list = field(default_factory=list)      # bounds of painted areas with many corners, such as letters
     images: list = field(default_factory=list)
     links: list = field(default_factory=list)      # (rect, address)
     tags: dict = field(default_factory=dict)       # marked content id -> Tag
@@ -550,6 +552,8 @@ def _read_path(item, matrix, result: PageObjects) -> None:
     own = raw.FS_MATRIX()
     raw.FPDFPageObj_GetMatrix(item, own)
     whole = _multiply(_tuple(own), matrix)
+    if filled and box and count > MANY_CORNERS:
+        result.drawn.append(box)
     x, y = ctypes.c_float(), ctypes.c_float()
     part: list = []
     parts, curved = [part], count > MAX_SEGMENTS

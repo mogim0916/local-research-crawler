@@ -293,7 +293,11 @@ def run(args, results, cases):
                 [args.server_python, *command], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             try:
-                wait_ready(port, process, seconds=100)
+                try:
+                    wait_ready(port, process, seconds=100)
+                except SystemExit:
+                    print((Path(folder) / "server.log").read_text("utf-8", "replace")[-3000:], file=sys.stderr)
+                    raise
                 client = Firecrawl(api_key=token, api_url=f"http://127.0.0.1:{port}")
                 for name, call, test in cases(client):
                     if cases is checks and args.only and name not in args.only:

@@ -164,7 +164,7 @@ _UNQUOTABLE_CELL_CONTENT = frozenset("a code kbd samp".split())     # a labelled
 _CHROME_WORDS = frozenset(
     "menu nav navigation gnb lnb snb footer sidebar related recommend recommended recommendations drawer breadcrumb"
     " collapse collapsed toggle toggled blind hidden popup modal sitemap".split())
-_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+(?!\d{3})")      # "menu4849" is the number of a page
 
 
 def _chrome_named(node) -> bool:
