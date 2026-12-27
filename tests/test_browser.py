@@ -431,6 +431,9 @@ async def test_refused_main_navigation_reports_the_reason():
 
 
 CF = '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>'
+IMPERVA = '<script src="/_Incapsula_Resource?SWJIYLWA=1a2b"></script>'      # on every page that Imperva protects
+IMPERVA_PAGE = ('<iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31&amp;incident_id=1-2">'
+                "Request unsuccessful. Incident ID: 1-2</iframe>")
 
 
 @pytest.mark.parametrize("html,status,headers", [
@@ -439,6 +442,7 @@ CF = '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></sc
     ("<html><head><title>x</title></head><body>hi</body></html>", 403, {"CF-Mitigated": "challenge"}),
     ("<html><body><form id=\"challenge-form\"></form>" + CF + "</body></html>", 503, {}),
     ("<html><body><div class=\"g-recaptcha\"></div><p>Please verify</p></body></html>", 200, {}),
+    ("<html><head>" + IMPERVA + "</head><body>" + IMPERVA_PAGE + "</body></html>", 200, {}),
 ])
 async def test_bot_challenges_stop_the_render_and_are_never_solved(html, status, headers):
     driver = FakeDriver(html=html, status=status, headers=headers)
@@ -462,6 +466,8 @@ def test_ordinary_pages_with_bot_management_scripts_or_captcha_forms_are_not_cha
     html = page_html(long_text, head=CF) + '<div class="g-recaptcha"></div>'
     assert detect_challenge(html, 200, {}) is None
     assert detect_challenge(page_html(long_text, title="Just a moment of silence"), 200, {}) is None
+    assert detect_challenge("<html><head>" + IMPERVA + "</head><body><p>Short page.</p></body></html>", 200, {}) is None
+    assert detect_challenge(page_html(long_text) + IMPERVA_PAGE, 200, {}) is None
 
 
 # ---- extraction handoff -----------------------------------------------------------------------

@@ -68,7 +68,7 @@ _AD_FRAME = re.compile(
     r"|facebook\.com/plugins|platform\.twitter|/ads?[/.?_-]|adserver|analytics|player", re.I)
 _BODY_FRAME_NAME = re.compile(r"main|content|body|cont|article|post|view", re.I)
 _CHALLENGE_MARKS = re.compile(
-    r"""/cdn-cgi/challenge-platform/|id=["']challenge-form|cf-chl|hcaptcha|g-recaptcha|cf-turnstile|geetest|arkoselabs""",
+    r"""/cdn-cgi/challenge-platform/|id=["']challenge-form|cf-chl|hcaptcha|g-recaptcha|cf-turnstile|geetest|arkoselabs|/_Incapsula_Resource\?SWUDNSAI=""",
     re.I)
 _PORTAL_FRAME = re.compile(r"PostView|blog\.naver|cafe\.naver|ArticleRead", re.I)
 

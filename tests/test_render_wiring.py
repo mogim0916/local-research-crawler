@@ -17,8 +17,9 @@ from fastmcp import Client
 import pytest
 
 from local_crawler import browser as browser_module, page_scrape, rendered_page, server, service as service_module
-from local_crawler.browser import BrowserUnavailable, JS_SHELL_WARNING
+from local_crawler.browser import BrowserRenderError, BrowserUnavailable, JS_SHELL_WARNING
 from local_crawler.config import Settings
+from local_crawler.errors import error_code
 from local_crawler.html_dom import ExtractionError
 from local_crawler.network import CrawlerNetworkError
 from local_crawler.render_contract import (
@@ -591,6 +592,26 @@ async def test_auto_mode_never_renders_after_non_retryable_errors_or_challenges(
     with pytest.raises(ExtractionError, match="login"):
         await service.scrape_url(URL, mode="auto")
     assert renderer.calls == []
+    await service.aclose()
+
+
+@pytest.mark.parametrize("code", ["challenge", "login_required"])
+async def test_a_check_or_login_page_in_the_browser_is_the_reason_when_the_answer_had_no_text(tmp_path, monkeypatch, code):
+    replace_in_service(monkeypatch, decide_render=lambda html, md, **kw: RenderDecision(True, ("always",), strong=True))
+
+    async def stopped(url, options):
+        raise BrowserRenderError("The browser met a page that it does not pass.", code=code)
+
+    renderer = FakeRenderer(stopped)
+    service, fetcher = make_service(tmp_path, renderer=renderer)
+    fetcher.add(URL, b'<html><head><script src="/_Incapsula_Resource?SWJIYLWA=1a2b"></script></head><body></body></html>')
+    with pytest.raises(BrowserRenderError, match="does not pass") as failure:
+        await service.scrape_url(URL, mode="auto")
+    assert error_code(failure.value) == code and len(renderer.calls) == 1
+    assert service.archive.get_stored(URL, 10**12) is None
+    fetcher.add(URL, page_html(title="Kept static").encode("utf-8"))      # text that is there stays
+    page = await service.scrape_url(URL, mode="auto")
+    assert page["title"] == "Kept static" and any("does not pass" in w for w in page["warnings"])
     await service.aclose()
 
 
