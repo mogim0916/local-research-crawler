@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 
 
@@ -18,11 +19,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--build-python", type=Path)
+    parser.add_argument("--extra", action="append", default=[], choices=("browser", "ocr"),
+                        help="Pack this optional part too; repeat the option for both")
     parser.add_argument("--tunnel-release", type=Path,
                         help="Verified public Windows tunnel release bin directory; never an env file")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Build the Windows artifact on Windows.")
+    if args.extra and args.build_python:
+        parser.error("An existing build interpreter packs the optional parts that are installed in it.")
     root = Path(__file__).resolve().parents[1]
     source_paths = ["src", "tests", "scripts", "packaging", "services", "pyproject.toml",
                     "requirements-windows.lock", "requirements-build-windows.txt"]
@@ -59,8 +64,10 @@ def main():
         if result.returncode:
             raise RuntimeError("Build step failed: " + name)
     if not args.build_python:
+        project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        extras = [need for name in args.extra for need in project["optional-dependencies"][name]]
         run("dependencies", [str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                             "-r", "requirements-windows.lock", "-r", "requirements-build-windows.txt"])
+                             "-r", "requirements-windows.lock", "-r", "requirements-build-windows.txt", *extras])
     code = ("import sys,json;sys.path.insert(0,'src');from local_crawler.desktop.identity import build_id;"
             "from local_crawler import __version__;print(json.dumps({'source_build_id':build_id(),'version':__version__}))")
     provenance = json.loads(subprocess.check_output([str(python), "-X", "utf8", "-c", code], cwd=source, env=env))

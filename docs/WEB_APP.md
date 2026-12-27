@@ -18,7 +18,7 @@ Windows의 **로컬 연구 크롤러** 아이콘을 누르면 내 PC의 서버�
 pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
 ```
 
-로그인과 화면 조작이 필요하면 위 명령에 `-Browser`를 추가하고 설정에서 `CRAWLER_BROWSER=on`을 선택합니다. 기본 휴대용 실행 파일에는 브라우저 조작 도구가 포함되지 않습니다. 일반 공개 페이지의 변경 확인에는 이 옵션이 필요 없습니다.
+로그인과 화면 조작이 필요하면 위 명령에 `-Browser`를 추가하고 설정에서 `CRAWLER_BROWSER=on`을 선택합니다. Windows 앱(휴대용 실행 파일)이라면 [브라우저를 넣어 만든 배포본](WINDOWS_INSTALL.md#브라우저가-필요한-기능)에서만 됩니다. 일반 공개 페이지의 변경 확인에는 이 옵션이 필요 없습니다.
 
 이미 설치했다면 바로가기만 추가할 수 있습니다.
 

@@ -1,6 +1,8 @@
 """Windowed bootstrap checks; fake program bytes, no installed apps/processes."""
+import ast
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 import types
 
@@ -80,3 +82,11 @@ def test_the_app_runs_its_own_workers_without_starting_the_window(entry, monkeyp
     monkeypatch.setattr(entry, "normal", lambda _argv: pytest.fail("The window was opened"))
     monkeypatch.setattr(sys, "argv", ["app.exe", switch, "C:/모델 폴더", "2"])
     assert entry.main() == 5 and seen == [["C:/모델 폴더", "2"]]
+
+
+@pytest.mark.parametrize(("start", "says", "omits"), (("", "pip install", "배포본"), ("sys.frozen = True; ", "배포본", "pip install")))
+def test_only_an_installation_from_packages_is_told_to_install_packages(start, says, omits):
+    code = f"import sys; {start}from local_crawler.browser import INSTALL_HINT; print(ascii(INSTALL_HINT))"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
+    hint = ast.literal_eval(done.stdout)
+    assert says in hint and omits not in hint

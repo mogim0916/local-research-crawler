@@ -81,6 +81,8 @@ __all__ = [
 ]
 
 INSTALL_HINT = (
+    "Windows 앱에서는 브라우저를 넣어 만든 배포본과 이 PC의 Chrome이 있어야 합니다."
+    if getattr(sys, "frozen", False) else
     "설치: 가상환경에서 `python -m pip install -e \".[browser]\"` 후 "
     "`python -m playwright install chromium` (Windows는 `windows/setup.ps1 -Browser`)."
 )

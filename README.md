@@ -25,7 +25,7 @@ pwsh -File .\windows\setup.ps1 -Python 'C:\path\to\python.exe' -AppShortcuts
 .\.venv\Scripts\python.exe -m local_crawler sources --limit 3
 ```
 
-**화면 조작과 로그인**도 쓰려면 위 설치 명령에 `-Browser`를 추가합니다. 이 옵션으로 Playwright와 Chromium을 설치한 뒤 `CRAWLER_BROWSER=on`으로 켭니다. 기본 휴대용 실행 파일에는 Playwright가 빠져 있습니다. 예약 확인과 일반 본문 읽기는 브라우저 없이도 쓸 수 있습니다.
+**화면 조작과 로그인**도 쓰려면 위 설치 명령에 `-Browser`를 추가합니다. 이 옵션으로 Playwright와 Chromium을 설치한 뒤 `CRAWLER_BROWSER=on`으로 켭니다. Windows 앱(휴대용 실행 파일)에서는 [브라우저를 넣어 만든 배포본](docs/WINDOWS_INSTALL.md#브라우저가-필요한-기능)과 PC에 설치된 Chrome이 필요합니다. 예약 확인과 일반 본문 읽기는 브라우저 없이도 쓸 수 있습니다.
 
 `-Python`에는 설치된 Python 실행 파일 경로를 넣습니다. 설정 스크립트는 `.venv`와 로컬 `.env`를 만들고, `.env`가 없을 때 HTTP용 임의 토큰을 생성합니다. 기존 설정은 덮어쓰지 않습니다.
 
