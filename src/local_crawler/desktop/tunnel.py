@@ -103,28 +103,32 @@ class ManagedTunnel:
                                    backend_port, self._health_file)
         self.process = factory(args, env=env, cwd=Path(args[0]).parent)
         await asyncio.to_thread(self.process.start)
-        client = self._client or httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=2)
         try:
             async with asyncio.timeout(timeout):
                 while self.is_running():
-                    if self._health_file.exists():
-                        try:
-                            if self._health_file.is_symlink() or self._health_file.stat().st_size > 256:
-                                raise ValueError
-                            origin = _health_origin(self._health_file.read_bytes())
-                            response = await client.get(origin + "/readyz")
-                            if response.status_code == 200:
-                                self.ready = True
-                                return
-                        except (httpx.HTTPError, ValueError, OSError, UnicodeError):
-                            pass
+                    if await self.check_ready():
+                        return
                     await asyncio.sleep(.2)
                 raise ValueError("앱의 원격 연결이 종료됐습니다. 연결 설정을 확인하세요.")
         except TimeoutError:
             raise ValueError("앱의 원격 연결 준비 시간이 초과됐습니다.") from None
-        finally:
-            if self._client is None:
-                await client.aclose()
+
+    async def check_ready(self):
+        try:
+            if not self.is_running() or self._health_file.is_symlink():
+                raise ValueError
+            with self._health_file.open("rb") as stream:
+                origin = _health_origin(stream.read(257))
+            client = self._client or httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=2)
+            try:
+                async with asyncio.timeout(2), client.stream("GET", origin + "/readyz") as response:
+                    self.ready = response.status_code == 200 and self.is_running()
+            finally:
+                if self._client is None:
+                    await client.aclose()
+        except (httpx.HTTPError, ValueError, OSError):
+            self.ready = False
+        return self.ready
 
     def is_running(self):
         return bool(self.process and self.process.is_root_running() and self.process.is_running())

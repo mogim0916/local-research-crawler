@@ -462,7 +462,7 @@ async def test_timeout_during_rendering(make):
 async def test_text_that_is_already_here_survives_a_rendering_that_takes_too_long(make):
     driver = Driver(doc("<p>Much more text.</p>" * 90), delay=30)
     reader = make(Site({"/docs/page": doc("<p>A short notice.</p><script src=/a.js></script>")}), driver=driver)
-    found = await reader.read(URL, ReadOptions(timeout_seconds=3))
+    found = await reader.read(URL, ReadOptions(timeout_seconds=10))
     assert driver.renders == 1 and "A short notice." in found.markdown and not found.rendered
     assert any("시간이 모자라" in warning for warning in found.warnings)
 

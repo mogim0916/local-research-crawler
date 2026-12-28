@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import subprocess
 import sys
 import time
@@ -414,6 +415,40 @@ def test_processes_share_one_limit(tmp_path):
                for _ in range(3)]
     assert sum(int(process.communicate(timeout=60)[0]) for process in running) == 25
     assert ModelLedger(path).spent_today() == pytest.approx(0.25)
+
+
+def test_first_reservation_retries_early_busy_only_within_deadline(tmp_path, monkeypatch):
+    path = tmp_path / "첫 장부 #1.db"
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    connect = sqlite3.connect
+    attempts = []
+
+    class Contender(sqlite3.Connection):
+        def execute(self, sql, *args):
+            try:
+                return super().execute(sql, *args)
+            except sqlite3.OperationalError as exc:
+                attempts.append(exc.sqlite_errorcode)
+                writer.rollback()
+                raise
+
+    def contend(*args, **kwargs):
+        # Force SQLite to return BUSY before the caller's deadline.
+        return connect(*args, **dict(kwargs, timeout=0, factory=Contender))
+
+    monkeypatch.setattr(sqlite3, "connect", contend)
+    ledger = ModelLedger(path)
+    params = dict(purpose="p", model="m", host="h", usd=.01, daily_limit=.01)
+    try:
+        assert ledger.reserve(**params) == 1
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises((sqlite3.OperationalError, TimeoutError)):
+            ledger.reserve(**params, expires=time.monotonic())
+        assert len(attempts) <= 2 and attempts[0] == sqlite3.SQLITE_BUSY
+    finally:
+        writer.close()
+    assert ledger.spent_today() == pytest.approx(.01)
 
 
 async def test_yesterdays_calls_do_not_count_today(tmp_path, monkeypatch):

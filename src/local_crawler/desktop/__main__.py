@@ -83,6 +83,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     # Shared startup includes coordinator/tunnel readiness as well as the UI.
     deadline = time.monotonic() + STARTUP_SECONDS + 10
     fp = project_fingerprint(settings.db_path)
+    solo_mode = args.managed and settings.app_sharing == "off"
     repair = args.action == "repair-connection"
     while True:
         if lock.acquire():
@@ -90,7 +91,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                 logger, redactor = configure_logging(folder / "logs", settings, redactor=redactor)
                 key = write_control_key(folder)
                 while True:
-                    manager = tunnel = connection_action = archive_sync = None
+                    manager = tunnel = connection_action = archive_sync = solo = None
                     if args.managed:
                         from .archive_sync import ArchiveSync
                         from .connection import ConnectionActions, managed_paths
@@ -101,7 +102,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         private, _ = managed_paths()
                         store = PrivateProfileStore(private)
                         connection = store.load_settings()
-                        if connection is None or repair:
+                        if repair or (connection is None and not solo_mode):
                             setup = SetupHost(settings, folder, key, logger, redactor, store,
                                               ui_port=args.ui_port, open_mode=args.open_mode,
                                               bootstrap_out=args.bootstrap_out,
@@ -114,22 +115,27 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                                 raise ValueError("연결 설정을 확인할 수 없습니다.")
                             key = write_control_key(folder)
                             repair = False
-                        for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
-                                       connection.tunnel_api_key):
-                            redactor.add(secret)
-                        # A neutral label avoids uploading the user's Windows name.
-                        manager = ManagedExecution(store, connection, "크롤러 PC", archive_mode=True)
-                        tunnel = ManagedTunnel(connection, folder)
-                        connection_action = ConnectionActions(
-                            connection, archive_credentials_provider=store.load_archive_credentials)
-                        archive_sync = ArchiveSync(settings, folder / "archive", store, manager,
-                                                   connection, seed=args.archive_seed)
+                        if connection is not None:
+                            for secret in (connection.coordinator_service_token, connection.coordinator_api_key,
+                                           connection.tunnel_api_key):
+                                redactor.add(secret)
+                            connection_action = ConnectionActions(
+                                connection, archive_credentials_provider=store.load_archive_credentials)
+                        if solo_mode:
+                            from .backup import Solo
+                            solo = Solo(settings, folder / "archive", store, connection)
+                        else:
+                            # A neutral label avoids uploading the user's Windows name.
+                            manager = ManagedExecution(store, connection, "크롤러 PC", archive_mode=True)
+                            tunnel = ManagedTunnel(connection, folder)
+                            archive_sync = ArchiveSync(settings, folder / "archive", store, manager,
+                                                       connection, seed=args.archive_seed)
                     host = DesktopHost(
                         settings, folder, key, logger, redactor, ui_port=args.ui_port,
                         backend_port=args.backend_port, open_mode=args.open_mode,
                         bootstrap_out=args.bootstrap_out,
                         managed=manager, tunnel=tunnel, connection_action=connection_action,
-                        archive_sync=archive_sync,
+                        archive_sync=archive_sync, solo=solo,
                         notify=lambda title, text: _notify(title, text, gui=gui))
                     from .ownership import OwnershipAuthenticationRejected
                     try:
@@ -139,7 +145,7 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
                         # Offer repair only when claim failed BEFORE any local
                         # backend/tunnel was started. Keep the fixed OS mutex and
                         # durable proof through user confirmation, import and retry.
-                        if (not args.managed or not gui or manager.confirmed
+                        if (manager is None or not gui or manager.confirmed
                                 or host.owned_service is not None):
                             raise
                         from .winapi import message

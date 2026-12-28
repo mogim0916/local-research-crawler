@@ -1,17 +1,20 @@
 """Private, bounded synchronization journal and immutable local archive caches.
 
 The caller holds the application's fixed OS mutex throughout store operations.
-This module never opens an archive database, generates archive keys, or deletes
-versions, encrypted objects, pending jobs, or recovery evidence.
+This module never generates archive keys or deletes versions, encrypted
+objects, pending jobs, or recovery evidence.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import hashlib
 import hmac
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import time
 
 from .. import archive_bundle as core
 from .. import archive_sync_bundle as codec
@@ -23,6 +26,11 @@ _MAX_MANIFEST = 64 * 1024 * 1024
 _MAX_REVISION = 2**53 - 1
 _ID = re.compile(r"[0-9a-f]{32}")
 _HASH = re.compile(r"[0-9a-f]{64}")
+_WORK = re.compile(r"\.lrc-bundle-[a-z0-9_]{8}")
+_COPY = re.compile(r"archive\.db(?:-wal|-shm|-journal)?")
+_SCRATCH = re.compile(r"[0-9a-f]{32}\.(?:encrypted|zip)|\.original-copy-[a-z0-9_]{8}")
+_OBJECT = re.compile(r"[0-9a-f]{32}\.lrc-(?:pack|snapshot)")
+_LOG = logging.getLogger("local_crawler.desktop")
 _ERROR = "보관함의 보호된 동기화 상태를 확인할 수 없습니다."
 
 
@@ -192,7 +200,17 @@ class LibraryStore:
                 os.fsync(stream.fileno())
             core._safe_path(path, exists=False, local=True)
             if replace:
-                os.replace(path_for_io(temporary), path_for_io(path))
+                # On Windows even a reader can deny replacement of sync.json.
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        os.replace(path_for_io(temporary), path_for_io(path))
+                        break
+                    except OSError as exc:
+                        left = deadline - time.monotonic()
+                        if getattr(exc, "winerror", None) not in (5, 32, 33) or left <= 0:
+                            raise
+                        time.sleep(min(.05, left))
             elif os.name == "nt":
                 os.rename(path_for_io(temporary), path_for_io(path))
             else:
@@ -256,6 +274,24 @@ class LibraryStore:
             return self._state(self._read_json(path, _MAX_STATE))
         except (OSError, ValueError, TypeError):
             _fail()
+
+    def has_versions(self):
+        """Only needed at startup when there is no journal to identify the active version."""
+        budget = core._Budget(None, None, 5, 0)
+        versions = self._path("versions")
+        with os.scandir(path_for_io(versions)) as folders:
+            for index, folder in enumerate(folders):
+                budget.check()
+                if index >= core._MAX_FILES or folder.is_symlink():
+                    _fail()
+                if folder.is_dir(follow_symlinks=False):
+                    path = core._safe_path(versions / folder.name, directory=True, local=True)
+                    try:
+                        path_for_io(path / "archive.db").lstat()
+                        return True
+                    except FileNotFoundError:
+                        pass
+        return False
 
     def save(self, state) -> None:
         try:
@@ -322,6 +358,95 @@ class LibraryStore:
             return path
         except (OSError, ValueError, TypeError):
             _fail()
+
+    def record_time(self, head):
+        """Keep the confirmed time in the existing manifest timestamp, outside the checksummed data."""
+        try:
+            when = datetime.fromisoformat(head["updated_at"])
+            if when.utcoffset() is None:
+                return None
+            timestamp = when.timestamp()
+        except (OSError, ValueError, OverflowError, TypeError, KeyError):
+            return None
+        try:
+            path = self.root / "manifests" / (_identifier(head["head_object"]) + ".json")
+            file = path_for_io(core._safe_path(path, local=True))
+            os.utime(file, (file.stat().st_atime, timestamp))
+        except (OSError, ValueError, OverflowError):
+            pass
+        return when.isoformat()
+
+    def saved_at(self, state):
+        if state["base_object"]:
+            try:
+                path = self._path("manifests", _identifier(state["base_object"]) + ".json")
+                return datetime.fromtimestamp(path_for_io(path).stat().st_mtime, UTC).isoformat()
+            except (OSError, ValueError, OverflowError):
+                pass
+        return None
+
+    def cleanup(self, area, *, cancel=None):
+        """Sweep disposable codec outputs under the app mutex, never arbitrary trees."""
+        budget = core._Budget(cancel, None, 30, 0)
+        remaining = core._MAX_FILES
+
+        def sweep(parent, kind):
+            nonlocal remaining
+            core._safe_path(parent, directory=True, local=True)
+            if kind not in {"scratch", "jobs"} and path_for_io(parent).resolve() in protected:
+                return
+            with os.scandir(path_for_io(parent)) as entries:
+                empty = True
+                for entry in entries:
+                    budget.check()
+                    remaining -= 1
+                    if remaining < 0:
+                        raise core.BundleCancelled("Cleanup limit reached.")
+                    name = entry.name
+                    path = parent / name
+                    try:
+                        if kind == "jobs" and _ID.fullmatch(name) and name != keep:
+                            sweep(path, "job")
+                        elif kind in {"scratch", "job"} and _WORK.fullmatch(name):
+                            sweep(path, "work" if kind == "scratch" else "stage")
+                        elif kind == "work" and name == "archive":
+                            sweep(path, "restore")
+                        elif kind == "restore" and name == "originals":
+                            sweep(path, "originals")
+                        elif kind == "originals" and re.fullmatch(r"[a-f0-9]{2}", name):
+                            sweep(path, "shard")
+                        elif ((kind == "job" and _OBJECT.fullmatch(name))
+                              or (kind == "stage" and name == "object")
+                              or (kind == "work" and _SCRATCH.fullmatch(name))
+                              or (kind in {"work", "restore"} and _COPY.fullmatch(name))
+                              or (kind == "shard" and core._valid_name(f"originals/{parent.name}/{name}"))):
+                            core._safe_path(path, local=True)
+                            path_for_io(path).unlink()
+                        else:
+                            empty = False
+                    except core.BundleCancelled:
+                        raise
+                    except (OSError, ValueError) as exc:
+                        empty = False
+                        _LOG.warning("archive_cleanup_failed type=%s", type(exc).__name__)
+            if empty and kind not in {"jobs", "scratch"}:
+                core._safe_path(parent, directory=True, local=True)
+                path_for_io(parent).rmdir()
+
+        if area not in {"scratch", "jobs"}:
+            raise ValueError("Unknown archive cache.")
+        try:
+            # Read the durable pointer even if the caller has an older in-memory view.
+            state = self.load()
+            # resolve() also expands Windows short names. Keep the whole enclosing job or work tree.
+            self._check_configured()
+            protected = {parent for db in (self.configured_db, self.active_db(state))
+                         for parent in path_for_io(db).resolve().parents}
+            pending = state["pending"]
+            keep = pending["job_id"] if pending else None
+            sweep(self.root / area, area)
+        except (OSError, ValueError) as exc:
+            _LOG.warning("archive_cleanup_failed type=%s", type(exc).__name__)
 
     def _manifest(self, manifest):
         if type(manifest) is not dict:

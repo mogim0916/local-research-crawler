@@ -272,6 +272,12 @@ def create_ui_app(*, port: int, state: dict, control_key: bytes, sessions: Sessi
                 raise ProxyError("진행 중인 작업이 많습니다. 잠시 뒤 다시 시도하세요.", 429)
             body = await object_body(request)
             async with gate, total:
+                if operation in {"backup_start", "backup_cancel", "local_api_key"}:
+                    if body:
+                        raise ProxyError("추가 입력 없이 요청하세요.", 422)
+                    if not local_action:
+                        raise ProxyError("이 앱에서는 사용할 수 없는 작업입니다.", 404)
+                    return await local_action(operation, body)
                 if operation.startswith("login_"):
                     return await login(operation, body, _digest(token))
                 if local_action and operation in {"inbox_list", "inbox_parse", "ocr_status", "ocr_install", "open_logs", "open_inbox", "connection_export",

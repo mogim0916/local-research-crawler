@@ -9,9 +9,10 @@ import importlib
 import json
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack, nullcontext, suppress
+from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from dataclasses import replace
 from functools import partial
 from itertools import zip_longest
@@ -670,9 +671,42 @@ class _SourceArchive(Archive):
     """Return a current source projection for automated cache consumers."""
 
     def __init__(self, path, originals, max_input_bytes):
+        self._drained = threading.Condition()
+        self._active = 0
         super().__init__(path)
         self.originals = originals
         self.max_input_bytes = max_input_bytes
+
+    @contextmanager
+    def operation(self):
+        # A cancelled request can leave a SQLite call running in the executor.
+        with self._drained:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._drained:
+                self._active -= 1
+                if not self._active:
+                    self._drained.notify_all()
+
+    @contextmanager
+    def _connect(self):
+        with self.operation(), super()._connect() as db:
+            yield db
+
+    async def aclose(self):
+        def wait():
+            with self._drained:
+                if not self._drained.wait_for(lambda: not self._active, timeout=30):
+                    raise TimeoutError("보관함 작업이 끝나지 않았습니다.")
+
+        # Disable pooling first. Later explicit reads still work and release their own file.
+        self.close()
+        with self._drained:
+            if not self._active:
+                return
+        await asyncio.to_thread(wait)
 
     def get_stored(self, url, ttl_seconds, *, inspect_text=False):
         page = super().get(url, ttl_seconds)
@@ -992,7 +1026,7 @@ class CrawlerService:
 
         # Registration is in reverse close order. Each client gets its turn even when a close raises.
         async with AsyncExitStack() as stack:
-            stack.callback(self.archive.close)
+            stack.push_async_callback(self.archive.aclose)
             stack.push_async_callback(drain_parsers)
             stack.push_async_callback(self.fetcher.aclose)
             # Search adapters may replace self.discovery without owning the provider.
@@ -1350,7 +1384,8 @@ class CrawlerService:
         When reporting outlet counts, cite the counts in summary. It covers the filtered rows,
         including enabled state, language, category, archiving permission and last check status.
         """
-        return self.news_monitor.list_outlets(language, category)
+        with self.archive.operation():
+            return self.news_monitor.list_outlets(language, category)
 
     async def search_web(
         self, query: str, limit: int = 10, domains: list[str] | None = None,

@@ -84,6 +84,7 @@ class Settings:
     browser_robots: str = "page"     # all: robots.txt also for the scripts and data that a rendered page loads
     ui_port: int = 8766
     app_mcp: str = "auto"
+    app_sharing: str = "on"
     keep_originals: str = "documents"
     # OpenAI Decisions API semantic reranking: auto (active when OPENAI_API_KEY is set), on, or off.
     decisions_api: str = "auto"
@@ -203,6 +204,8 @@ class Settings:
             raise ValueError("CRAWLER_UI_PORT must be an integer from 0 to 65535.")
         if self.app_mcp not in {"auto", "off"}:
             raise ValueError("CRAWLER_APP_MCP must be auto or off.")
+        if self.app_sharing not in {"on", "off"}:
+            raise ValueError("CRAWLER_APP_SHARING에는 on 또는 off를 입력하세요.")
         if self.keep_originals not in {"documents", "off"}:
             raise ValueError("CRAWLER_KEEP_ORIGINALS must be documents or off.")
         if type(self.decisions_api) is bool:
@@ -445,6 +448,7 @@ class Settings:
             ),
             browser_robots=os.getenv("CRAWLER_BROWSER_ROBOTS", "").strip().lower() or "page",
             ui_port=cls._ui_port_from_env(os.getenv("CRAWLER_UI_PORT", "")),
+            app_sharing=os.getenv("CRAWLER_APP_SHARING", "").strip().lower() or "on",
             app_mcp=os.getenv("CRAWLER_APP_MCP", "").strip().lower() or "auto",
             keep_originals=os.getenv("CRAWLER_KEEP_ORIGINALS", "").strip().lower() or "documents",
             decisions_api=cls._decisions_mode_from_env(os.getenv("CRAWLER_DECISIONS_API", "")),

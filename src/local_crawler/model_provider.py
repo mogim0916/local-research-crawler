@@ -14,7 +14,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -162,9 +162,20 @@ class ModelLedger:
                 expires: float = math.inf) -> int | None:
         """The number of the new entry, or None if the day's sum would pass the limit."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        timeout = min(5.0, max(0.0, expires - time.monotonic()))
+        deadline = min(expires, time.monotonic() + 10)
+        timeout = max(0.0, deadline - time.monotonic())
         with closing(sqlite3.connect(self.path, timeout=timeout, isolation_level=None)) as db:
-            db.execute("BEGIN IMMEDIATE")       # nobody else adds a call between the sum and our entry
+            # SQLite may return BUSY without running its busy handler. Retry only lock acquisition.
+            while True:
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as exc:
+                    left = deadline - time.monotonic()
+                    if exc.sqlite_errorcode & 255 != sqlite3.SQLITE_BUSY or left <= 0:
+                        raise
+                    time.sleep(min(.02, left))
+                    db.execute(f"PRAGMA busy_timeout={max(0, int((deadline - time.monotonic()) * 1000))}")
             db.execute("CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL,"
                        " day TEXT NOT NULL, purpose TEXT NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,"
                        " input_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER,"
@@ -439,8 +450,9 @@ class ModelProvider:
             except asyncio.CancelledError as cancelled:
                 # A thread can still commit after its waiter is cancelled. Nothing was sent.
                 try:
-                    if (entry := await worker) is not None:
-                        await asyncio.to_thread(self._ledger.settle, entry, usd=0., usage=None, outcome="cancelled")
+                    if (entry := await _finish_ledger(worker)) is not None:
+                        await _finish_ledger(asyncio.to_thread(
+                            self._ledger.settle, entry, usd=0., usage=None, outcome="cancelled"))
                 finally:
                     raise cancelled
         except TimeoutError:
@@ -456,6 +468,15 @@ class ModelProvider:
         async with self._opening:
             if self._client is not None:
                 await self._client.aclose()
+
+
+async def _finish_ledger(work):
+    # Even a second cancellation cannot stop SQLite once the thread has begun.
+    worker = asyncio.ensure_future(work)
+    while not worker.done():
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait({worker})
+    return worker.result()
 
 
 def _ledger_problem() -> ModelProblem:
@@ -497,7 +518,7 @@ class _Call:
         try:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
-            await worker
+            await _finish_ledger(worker)
             raise
         except (sqlite3.Error, OSError) as exc:
             _log.warning("model_ledger_not_settled type=%s", type(exc).__name__)

@@ -26,6 +26,8 @@ MAX_JSON = 1024 * 1024
 MIN_FREE_BYTES = 256 * 1024 * 1024
 _ROOT = "/api/v2/archive"
 _MESSAGE = "보관함 전송 응답 또는 암호문을 확인할 수 없습니다."
+_RETRY_DELAYS = (1, 2, 4, 8, 15, 20, 20, 20, 20)
+_COMMIT_DELAYS = (.1, .2, .3)
 
 
 class ArchiveRemoteError(OwnershipUnavailable):
@@ -38,6 +40,12 @@ class ArchiveRemoteCancelled(ArchiveRemoteError):
 
 def _fail():
     return ArchiveRemoteError(_MESSAGE)
+
+
+def _refusal(exc, attempt):
+    # Only the first response can rule out a previous request having committed.
+    exc.rejected = attempt == 0
+    return exc
 
 
 def _hex(value, length=64):
@@ -120,11 +128,13 @@ class _Budget:
         if self.progress:
             self.progress({"phase": phase, "done": done, "total": total})
 
-    async def wait(self, awaitable):
+    async def wait(self, awaitable, check=None):
         task = asyncio.ensure_future(awaitable)
         try:
             while not task.done():
                 self.check()
+                if check:
+                    check()
                 await asyncio.wait({task}, timeout=min(.05, max(0, self.deadline - time.monotonic())))
             self.check()
             return await task
@@ -136,7 +146,7 @@ class _Budget:
 
 
 class ArchiveRemote:
-    def __init__(self, settings: ConnectionSettings, claim_provider, *, client=None,
+    def __init__(self, settings: ConnectionSettings, claim_provider, check=None, *, client=None,
                  part_size=PART_SIZE):
         if not isinstance(settings, ConnectionSettings) or not callable(claim_provider):
             raise _fail()
@@ -146,6 +156,7 @@ class ArchiveRemote:
         self._authentication = {"OAI-Sites-Authorization": "Bearer " + settings.coordinator_service_token,
                                 "Authorization": "Bearer " + settings.coordinator_api_key}
         self._provider = claim_provider
+        self._check = check
         self._owns_client = client is None
         self._client = client if client is not None else httpx.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=7)
@@ -185,48 +196,57 @@ class ArchiveRemote:
     async def _request(self, method, suffix, budget, *, body=None, binary=None,
                        part_hash=None, expected_part=None, sink=None, disk_root=None):
         # Only internal suffixes, validated object IDs and integer indices reach this point.
-        for attempt in range(4):  # Initial request plus at most three idempotent retries.
+        commit = suffix == "/commit"
+        delays = _COMMIT_DELAYS if commit else _RETRY_DELAYS
+        until = time.monotonic() + 120
+        for attempt in range(len(delays) + 1):
             budget.check()
+            if self._check:
+                self._check()
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                break
             headers = self._headers()
             if part_hash is not None:
                 headers["X-LRC-Part-SHA256"] = part_hash
                 headers["Content-Type"] = "application/octet-stream"
             try:
-                result = await budget.wait(self._exchange(method, suffix, headers, body, binary,
-                                                         expected_part, sink, budget, disk_root))
-                status, value = result
+                status, value = await budget.wait(self._exchange(
+                    method, suffix, headers, body, binary, expected_part, sink, budget, disk_root, remaining), self._check)
+            except (httpx.HTTPError, TimeoutError, ConnectionError):
+                pass
+            else:
+                if status == 200:
+                    return value
                 if status in {401, 403}:
-                    raise OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다.")
+                    raise _refusal(OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다."), attempt)
                 if status == 409 and value.get("error") == "not_owned":
-                    raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
+                    raise _refusal(OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다."), attempt)
                 if status == 409 and value == {"error": "not_owned_or_conflict"}:
                     # The server combines a failed fence and CAS/object conflicts; neither
                     # an owned claim nor its loss can be inferred from this rejection.
-                    raise ArchiveRemoteError("보관함 저장 권한 또는 최신 판본 조건이 맞지 않아 요청이 거절됐습니다.")
-                if status == 429 or 500 <= status <= 599:
-                    if attempt < 3:
-                        await budget.wait(asyncio.sleep(.1 * (attempt + 1)))
-                        continue
-                    raise OwnershipUnavailable("보관함 서비스에 일시적으로 연결할 수 없습니다.")
-                if status != 200:
+                    error = ArchiveRemoteError("보관함 저장 권한 또는 최신 판본 조건이 맞지 않아 요청이 거절됐습니다.")
+                    raise _refusal(error, attempt)
+                if status != 429 and not 500 <= status <= 599:
+                    if not commit and 400 <= status < 500:
+                        raise _refusal(ArchiveRemoteError("보관함 전송 요청이 거절됐습니다."), 0)
                     raise OwnershipResponseUnclear(_MESSAGE)
-                return value
-            except (httpx.HTTPError, TimeoutError):
-                if attempt == 3:
-                    raise OwnershipUnavailable("보관함 서비스에 연결할 수 없습니다.") from None
-                await budget.wait(asyncio.sleep(.1 * (attempt + 1)))
-        raise _fail()
+            if attempt == len(delays) or time.monotonic() + delays[attempt] >= until:
+                break
+            delay = min(delays[attempt], max(0, budget.deadline - time.monotonic()))
+            await budget.wait(asyncio.sleep(delay), self._check)
+        raise OwnershipUnavailable("보관함 서비스에 일시적으로 연결할 수 없습니다.")
 
     async def _exchange(self, method, suffix, headers, body, binary, expected_part, sink,
-                        budget, disk_root):
-        timeout = 120 if binary is not None or expected_part is not None else 7
-        async with asyncio.timeout(timeout):
+                        budget, disk_root, remaining):
+        timeout = min(remaining, 120 if binary is not None or expected_part is not None else 7)
+        async with asyncio.timeout(timeout) as timer:
             async with self._client.stream(method, self._origin + _ROOT + suffix,
                                            headers=headers, json=body, content=binary,
                                            timeout=timeout, follow_redirects=False) as response:
                 status = response.status_code
                 # Error bodies are untrusted and unnecessary, except the fenced 409 code.
-                if status in {401, 403, 429} or 300 <= status < 400 or status >= 500:
+                if status >= 300 and status != 409:
                     return status, {}
                 invalid = OwnershipResponseUnclear(_MESSAGE) if status == 409 else _fail()
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -246,12 +266,17 @@ class ArchiveRemote:
                         raise _fail()
                     return status, {}
                 raw = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=65536):
-                    raw.extend(chunk)
-                    if len(raw) > MAX_JSON:
-                        raise invalid
                 try:
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        raw.extend(chunk)
+                        if len(raw) > MAX_JSON:
+                            raise invalid
                     return status, self._json(raw)
+                except (httpx.HTTPError, TimeoutError, ConnectionError, asyncio.CancelledError) as exc:
+                    # asyncio.timeout cancels the reader before converting cancellation to TimeoutError.
+                    if status == 409 and (timer.expired() or not isinstance(exc, asyncio.CancelledError)):
+                        raise invalid from None
+                    raise
                 except ArchiveRemoteError:
                     raise invalid from None
 

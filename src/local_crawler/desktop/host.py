@@ -26,6 +26,17 @@ from .ui_app import create_ui_app
 
 _OWNERSHIP_CHECK_SECONDS = 10
 _SYSTEM_SHUTDOWN_BUDGET = 1.5
+_RETRY_DELAYS = (5, 15, 60, 300)
+_TUNNEL_CHECK_SECONDS = 30
+
+
+def _backend_app(settings, service, managed, mcp_token=None):
+    from ..crawl_tools import build_manager
+    from ..server import create_http_app
+    # Background jobs would keep working outside the shared-execution gate.
+    manager = None if managed else build_manager(settings, service)
+    return create_http_app(settings, service, admission=managed.gate if managed else None, manager=manager,
+                           mcp_token=mcp_token)
 
 
 class _PreparingProxy:
@@ -86,22 +97,32 @@ class DesktopHost:
                  ui_port=None, backend_port=8765, open_mode="default", bootstrap_out=None,
                  browser_opener=bounded_browser_open, notify=None, service_factory=None,
                  startup_timeout=STARTUP_SECONDS, managed=None, tunnel=None, connection_action=None,
-                 archive_sync=None, local_pages_factory=None):
+                 archive_sync=None, local_pages_factory=None, solo=None):
         from .. import __version__
         self.version = __version__
         self.settings, self.folder, self.key = settings, folder, control_key
-        self.active_settings = settings
+        if solo and managed:
+            raise ValueError("공유 실행과 이 PC 전용 실행을 함께 사용할 수 없습니다.")
+        self.solo = solo
+        self.active_settings = solo.settings if solo else settings
+        self._solo_connection = solo.connection if solo and settings.app_mcp != "off" else None
+        self._tunnel_task = self._tunnel_key = None
+        self._tunnel_ready = self._retrying = False
         self.archive_sync = archive_sync
         self.archive_error = None
         self._ui_count = 0
         self._archive_dismiss = asyncio.Event()
         self.logger, self.redactor = logger, redactor
+        if solo and solo.connection and (credentials := solo.store.load_archive_credentials()):
+            redactor.add(credentials.secret)
+        if archive_sync:
+            archive_sync.redactor = redactor
         self.ui_port = settings.ui_port if ui_port is None else ui_port
         self.backend_port, self.open_mode = backend_port, open_mode
         self.bootstrap_out = bootstrap_out
         self.browser_opener, self.notify = browser_opener, notify
         self.service_factory = service_factory
-        self._login = LoginActions(settings, local_pages_factory)
+        self._login = LoginActions(self.active_settings, local_pages_factory)
         self._login_quiesced = True
         self.managed, self.tunnel, self.connection_action = managed, tunnel, connection_action
         if (managed is None) != (tunnel is None):
@@ -140,6 +161,15 @@ class DesktopHost:
         verification = (getattr(self.managed.gate, "verification_state", "pending")
                         if self.managed else None)
         banners = list(self.banner)
+        backup = self.solo.status() if self.solo else None
+        local_api = None
+        if self.solo:
+            base = f"http://127.0.0.1:{self.state['backend_port']}"
+            local_api = {"base_url": base, "mcp_url": base + "/mcp/"}
+            if self._retrying:
+                banners.append("ChatGPT 연결을 다시 시도하고 있습니다. 앱의 다른 기능은 그대로 쓸 수 있습니다.")
+            if backup["release_pending"] and not backup["result"]:
+                banners.append("앱이 이 PC에 온라인 보관함 사용 권한이 남았는지 계속 확인하고, 남아 있으면 돌려줍니다.")
         if verification in {"unavailable", "response_unclear"}:
             banners.append("공유 실행 권한을 일시적으로 확인하지 못했습니다. 확인에 실패한 요청은 받지 않으며, "
                            "연결이 돌아오면 다음 요청에서 다시 확인합니다.")
@@ -150,10 +180,14 @@ class DesktopHost:
                 "build_id": self.state["build_id"], "backend_mode": self.state["backend_mode"],
                 "backend_port": self.state["backend_port"], "ui_port": self.state["ui_port"],
                 "backend_connected": self.backend_connected,
-                "remote_connections_stop_with_app": self.tunnel is not None or self.state["backend_mode"] == "owned_8765",
+                "solo": self.solo is not None, "backup": backup,
+                "local_api": local_api,
+                "remote_connections_stop_with_app": self._solo_connection is not None or self.tunnel is not None
+                or (not self.solo and self.state["backend_mode"] == "owned_8765"),
                 "banners": banners, "logs": str(self.folder / "logs"),
-                "sessions": len(self.sessions.sessions), "tunnel_checked": self.tunnel is not None,
-                "tunnel_ready": bool(self.tunnel and self.tunnel.ready),
+                "sessions": len(self.sessions.sessions),
+                "tunnel_checked": self.tunnel is not None or self._solo_connection is not None,
+                "tunnel_ready": self._tunnel_ready or bool(self.tunnel and self.tunnel.ready),
                 "shared_execution": self.managed is not None,
                 "device_label": self.managed.label if self.managed else None,
                 "shared_execution_verification": verification,
@@ -180,6 +214,8 @@ class DesktopHost:
     def shutdown(self, *, system_shutdown=False):
         if system_shutdown:
             self.system_shutdown = True
+        if self.solo:
+            self.solo.cancel()
         if self.managed:
             self.managed.block()
         if self.archive_sync:
@@ -190,36 +226,36 @@ class DesktopHost:
         self.stop_event.set()
 
     async def _start_backend(self):
-        from ..crawl_tools import build_manager
-        from ..server import TOOL_NAMES, create_http_app
+        from ..server import TOOL_NAMES
         from ..service import CrawlerService
-        if self.managed:
-            configured = True
-        else:
-            try:
-                remote_token = self.settings.require_http_token()
-                configured = remote_token.isascii() and all(33 <= ord(c) <= 126 for c in remote_token)
-            except ValueError:
-                configured = False
-        port = self.backend_port if configured and self.settings.app_mcp != "off" else 0
-        active = self.active_settings if configured else replace(self.active_settings, bearer_token=secrets.token_urlsafe(48))
+        active, port = self.active_settings, self.backend_port
         if self.managed:
             # This token belongs only to this guarded server and its owned child.
-            # Never attach a managed tunnel to an unfenced external backend.
-            port = self.backend_port
-            active = replace(self.active_settings, bearer_token=secrets.token_urlsafe(48))
-        if not configured:
-            # An invalid placeholder is never an authentication credential and
-            # must not make every occurrence of a one-letter placeholder fail.
-            self.redactor.values.discard(self.settings.bearer_token)
+            active = replace(active, bearer_token=secrets.token_urlsafe(48))
+        else:
+            try:
+                token = active.require_http_token()
+                valid = all(33 <= ord(c) <= 126 for c in token) and (not self.solo or len(token) <= 4096)
+            except ValueError:
+                valid = False
+            if not valid:
+                # A one-letter placeholder must not redact every occurrence of that letter.
+                self.redactor.values.discard(active.bearer_token)
+                key = self.solo.store.load_or_create_api_key() if self.solo else secrets.token_urlsafe(48)
+                active = replace(active, bearer_token=key)
+            if active.app_mcp == "off" or not (valid or self.solo):
+                port = 0
+                self.banner.append("앱 전용 서버로 시작했습니다. 터널용 서버는 시작하지 않았습니다.")
         self.redactor.add(active.bearer_token)
-        wanted = BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)
+        if self.solo:
+            self.active_settings = active
         try:
             listener = reserve_socket(port)
         except OSError:
             if self.managed:
                 raise ValueError("기존 서버가 앱의 주소를 사용 중입니다. 기존 수동 서버와 터널을 정상 종료한 뒤 앱을 다시 여세요.") from None
-            if port and await verify_backend(port, wanted):
+            if not self.solo and port and await verify_backend(
+                    port, BackendIdentity(active.bearer_token, active.db_path, TOOL_NAMES, settings=active)):
                 self.state.update(backend_port=port, backend_mode="reused")
                 self.banner.append("신원을 확인한 기존 서버를 사용합니다. 앱을 종료해도 이 서버는 유지됩니다.")
                 return active
@@ -230,16 +266,11 @@ class DesktopHost:
         self.sockets.append(listener)
         mode = "owned_8765" if actual_port == 8765 else "owned_ephemeral"
         self.state.update(backend_port=actual_port, backend_mode=mode)
-        if not self.managed and (not configured or self.settings.app_mcp == "off"):
-            self.banner.append("앱 전용 서버로 시작했습니다. 터널용 서버는 시작하지 않았습니다.")
         service = (self.service_factory(active) if self.service_factory
                    else CrawlerService(active, allow_local_files=False))
         self.owned_service = service
-        # Background jobs would keep working outside the shared-execution gate, so managed mode has none.
-        manager = None if self.managed else build_manager(active, service)
-        app = create_http_app(active, service, admission=self.managed.gate if self.managed else None,
-                              manager=manager)
-        self._serve(app, listener)
+        mcp_token = (lambda: self._tunnel_key) if self._solo_connection else None
+        self._serve(_backend_app(active, service, self.managed, mcp_token), listener)
         return active
 
     def _serve(self, app, listener):
@@ -259,6 +290,14 @@ class DesktopHost:
         self.tasks.append(asyncio.create_task(managed_serve()))
 
     async def _local_action(self, operation, body):
+        if operation in {"backup_start", "backup_cancel", "local_api_key"}:
+            if not self.solo:
+                raise ProxyError("이 PC 전용 앱에서만 사용할 수 있습니다.", 409)
+            if self.state["state"] != "ready" or self.stop_event.is_set():
+                raise ProxyError("앱이 준비된 뒤 다시 시도해 주세요.", 409)
+            if operation == "local_api_key":
+                return {"key": self.active_settings.bearer_token}
+            return self.solo.start() if operation == "backup_start" else self.solo.cancel()
         if self.archive_sync and operation in {"archive_cancel", "archive_resolve"}:
             if operation == "archive_cancel":
                 if body:
@@ -314,6 +353,55 @@ class DesktopHost:
 
     async def _connect_tunnel(self, active):
         return await self._until_stop(lambda: self.tunnel.start(active.bearer_token, self.state["backend_port"]))
+
+    async def _maintain_tunnel(self):
+        from .tunnel import ManagedTunnel
+        tunnel, attempt = None, 0
+        while not self.stop_event.is_set():
+            try:
+                if tunnel is None:
+                    tunnel = ManagedTunnel(self._solo_connection, self.folder)
+                    self._tunnel_key = secrets.token_urlsafe(48)
+                    self.redactor.add(self._tunnel_key)
+                    if not await self._until_stop(
+                            lambda: tunnel.start(self._tunnel_key, self.state["backend_port"])):
+                        return
+                    connected = time.monotonic()
+                    self._tunnel_ready, self._retrying = True, False
+                    checked_at, failures = connected, 0
+                    while not self.stop_event.is_set() and tunnel.is_running():
+                        if time.monotonic() - checked_at >= _TUNNEL_CHECK_SECONDS:
+                            ready = await tunnel.check_ready()
+                            self._tunnel_ready, self._retrying = ready, not ready
+                            failures = 0 if ready else failures + 1
+                            if failures >= 3:
+                                break
+                            checked_at = time.monotonic()
+                        await asyncio.sleep(.25)
+                    if time.monotonic() - connected >= 600:
+                        attempt = 0
+            except Exception as exc:
+                self.logger.warning("tunnel_connection_failed type=%s", type(exc).__name__)
+            finally:
+                self._tunnel_ready, self._retrying = False, True
+                self.redactor.values.discard(self._tunnel_key)
+                self._tunnel_key = None
+                # Keep retrying stop on this exact process tree until confirmed.
+                if tunnel is not None:
+                    try:
+                        # Cancelling to_thread would lose the process exit and handle cleanup.
+                        stop = asyncio.create_task(tunnel.stop())
+                        if await asyncio.shield(stop) is True:
+                            tunnel = None
+                    except asyncio.CancelledError:
+                        await asyncio.gather(stop, return_exceptions=True)
+                        raise
+                    except Exception as exc:
+                        self.logger.warning("tunnel_stop_failed type=%s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), _RETRY_DELAYS[attempt])
+            except TimeoutError:
+                attempt = min(attempt + 1, len(_RETRY_DELAYS) - 1)
 
     async def _until_stop(self, operation):
         if self.stop_event.is_set():
@@ -587,6 +675,10 @@ class DesktopHost:
                 return
             self.state["state"] = "ready"
             self._save_state()
+            if self.solo:
+                self.solo.recover()
+            if self._solo_connection:
+                self._tunnel_task = asyncio.create_task(self._maintain_tunnel())
             self.logger.info("host_ready mode=%s", self.state["backend_mode"])
             code = self.sessions.issue()
             self.redactor.add(code)
@@ -642,6 +734,16 @@ class DesktopHost:
                 await self._cleanup_resources()
 
     async def _cleanup_resources(self):
+        if self.solo:
+            self.stop_event.set()
+            await self.solo.close(self.system_shutdown)
+            if self._tunnel_task:
+                grace = .1 if self.system_shutdown else .5
+                await asyncio.wait({self._tunnel_task}, timeout=3 * grace)
+                if not self._tunnel_task.done():
+                    self._tunnel_task.cancel()
+                    if (await asyncio.wait({self._tunnel_task}, timeout=grace))[1]:
+                        self.logger.warning("managed_tunnel_stop_unconfirmed")
         if self.managed:
             self.managed.block()
         self.state["state"] = "stopping"

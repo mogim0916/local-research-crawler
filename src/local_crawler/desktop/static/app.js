@@ -39,6 +39,7 @@ function error(message) { if(appStopped)return;const e=$("error");e.textContent=
 function switchPane(name) {
   if (appStopped) return;
   if (activePane === "login" && name !== "login") leaveLogin();
+  if (activePane === "status" && name !== "status" && status?.solo) clearLocalCopy();
   if (activePane === "monitors") { monitorEpoch++; monitorBusy = false; }
   renderSeq++;
   readingList = null;
@@ -84,6 +85,7 @@ async function api(op, args={}, quiet=false, keepalive=false) {
       if (r.status === 401) {
         token = null;
         sessionStorage.removeItem(sessionKey);
+        if (status?.solo) clearLocalCopy();
         if (activePane === "login") {
           leaveLogin(false);
           error("앱 세션이 만료되었습니다. 앱 아이콘을 다시 누르세요.");
@@ -92,7 +94,7 @@ async function api(op, args={}, quiet=false, keepalive=false) {
       throw Object.assign(new Error(data.error || "작업을 완료하지 못했습니다."),{status:r.status});
     }
     return data;
-  } finally { if (!quiet) pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; }
+  } finally { if (!quiet) { pending--; $("activity").textContent = pending ? "자료를 확인하고 있습니다…" : ""; } }
 }
 async function run(op, args, selection) { const seq = ++renderSeq; try { const data = await api(op,args); if(!appStopped && seq === renderSeq)render(data,op,args,selection); } catch (e) { if(!appStopped && seq === renderSeq)error(e.message); } }
 function optional(obj, key, value) { if (value !== "" && value !== null && value !== undefined) obj[key] = value; return obj; }
@@ -1074,17 +1076,197 @@ function render(data, op, args={}, selection) {
   if (out.length) results.append(...out);
   if (reader || (readingList && detail)) focusResults();
 }
+function setText(id, text) {
+  const field = $(id);
+  if (field.textContent !== text) field.textContent = text;
+}
+
+function connectionRows() {
+  if (status.solo) {
+    const connection = !status.tunnel_checked ? "설정하지 않음" : status.tunnel_ready ? "연결됨" : "연결하는 중";
+    return [["ChatGPT 연결", connection], ["사용 방식", "이 PC 전용"]];
+  }
+  return [
+    ["터널 상태", status.tunnel_checked ? (status.tunnel_ready ? "앱 연결 준비됨" : "연결 확인 필요") : "이 화면에서 확인하지 않음"],
+    ["컴퓨터 전환", status.shared_execution ? "다른 PC로 옮기기 전에 이 앱을 종료하세요" : "공유 연결 미설정"],
+  ];
+}
+
+function localDay(date) {
+  // Compare calendar dates, including days with a daylight saving change.
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+}
+
+function backupTime(value, relative = false) {
+  const date = new Date(value);
+  if (!value || !Number.isFinite(date.getTime())) return "시간 확인 필요";
+  const pad = n => String(n).padStart(2, "0");
+  const day = `${date.getFullYear()}년 ${date.getMonth()+1}월 ${date.getDate()}일`;
+  const time = `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (!relative) return time;
+  const days = localDay(new Date()) - localDay(date);
+  if (days < 0) return time;
+  return time + " (" + (days === 0 ? "오늘" : days === 1 ? "어제" : days + "일 전") + ")";
+}
+
+let backupAction = null;
+let lastBackupKey = null;
+
+function backupRunning() {
+  return status?.solo && (backupAction?.op === "backup_start" ||
+    ["preparing","uploading","cancelling","releasing"].includes(status.backup?.phase));
+}
+
+function backupLocked(phase) {
+  return Boolean(backupAction) || phase === "cancelling" || phase === "releasing";
+}
+
+function backupMessage({phase, done, total, result}) {
+  if (phase === "preparing") return "백업할 자료를 정리하고 있습니다. 몇 분 걸릴 수 있습니다.";
+  if (phase === "cancelling") return "백업을 멈추고 있습니다.";
+  if (phase === "uploading") {
+    const mb = bytes => Math.round(bytes / 1_000_000);
+    return `암호화한 자료를 올리고 있습니다. ${mb(done)} / ${mb(total)} MB`;
+  }
+  return result ? result.message + " · " + backupTime(result.at) : "";
+}
+
+function renderBackup() {
+  const backup = status.backup;
+  const key = JSON.stringify([backup, localDay(new Date()), Boolean(backupAction)]);
+  if (lastBackupKey === key) return;
+  lastBackupKey = key;
+  $("backup-controls").hidden = !backup.available;
+  $("backup-reason").hidden = backup.available;
+  setText("backup-reason", backup.reason || "");
+  if (!backup.available) return;
+
+  const {phase, last_saved_at, done, total, result} = backup;
+  setText("backup-last", last_saved_at ? "마지막 백업: " + backupTime(last_saved_at, true) : "아직 백업한 적이 없습니다.");
+  $("backup-message").className = phase === "idle" && result?.kind === "failed" ? "warning" : "";
+  setText("backup-message", backupMessage(backup));
+  const progress = $("backup-progress");
+  progress.hidden = phase !== "uploading";
+  if (!progress.hidden) {
+    progress.max = total;
+    progress.value = done;
+  }
+  setText("backup-action", phase === "releasing" ? "권한 반납 중" : phase === "idle" ? "지금 백업" : "백업 멈추기");
+  // Keep the same focusable control through the entire run.
+  $("backup-action").setAttribute("aria-disabled", String(backupLocked(phase)));
+}
+
+async function changeBackup(event) {
+  // A quick reply can change the label before the second click of a double-click.
+  if (event?.detail > 1) return;
+  const backup = status?.backup;
+  if (!status?.solo || appStopped || !backup?.available || backupLocked(backup.phase)) return;
+  backupAction = {op:backupRunning() ? "backup_cancel" : "backup_start", complete:false};
+  setText("backup-error", "");
+  renderBackup();
+  try {
+    await api(backupAction.op, {}, true);
+  } catch (e) {
+    setText("backup-error", e.message);
+  }
+  // A poll already in flight may still describe the state before the command.
+  backupAction.complete = true;
+  await refreshStatus();
+}
+$("backup-action").addEventListener("click", changeBackup);
+
+let copySeq = 0;
+function clearLocalCopy() {
+  copySeq++;
+  clear($("manual-copy"));
+  setText("copy-message", "");
+}
+
+async function copyLocal(kind) {
+  if (appStopped || activePane !== "status" || !status?.solo || !status.local_api) return;
+  clearLocalCopy();
+  const seq = copySeq;
+  const isKey = kind === "key";
+  let text;
+  try {
+    text = isKey ? (await api("local_api_key", {}, true)).key : status.local_api[kind + "_url"];
+  } catch (e) {
+    if (seq === copySeq) setText("copy-message", e.message);
+    return;
+  }
+  if (seq !== copySeq) return;
+  if (typeof text !== "string" || !text) {
+    setText("copy-message", "복사할 값을 받지 못했습니다. 다시 시도해 주세요.");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    if (seq === copySeq) setText("copy-message", isKey ? "키를 복사했습니다. 비밀번호처럼 다뤄 주세요." : "주소를 복사했습니다.");
+  } catch {
+    if (seq !== copySeq) return;
+    const field = node("input");
+    field.readOnly = true;
+    field.autocomplete = "off";
+    field.setAttribute("aria-label", isKey ? "API 키" : "주소");
+    field.value = text;
+    setText("copy-message", "자동으로 복사하지 못했습니다. 선택된 값을 직접 복사해 주세요.");
+    $("manual-copy").append(field);
+    field.focus();
+    field.select();
+  }
+}
+for (const kind of ["base","mcp","key"]) $("copy-" + kind).addEventListener("click", () => copyLocal(kind));
+
+function renderStatusOptions(previous) {
+  const solo = status.solo === true;
+  if (previous?.connection_transfer_available !== status.connection_transfer_available || !previous)
+    $("connection-export-form").hidden = status.connection_transfer_available !== true;
+  if (!solo && !previous?.solo) return;
+  if (solo !== previous?.solo || status.backup?.available !== previous?.backup?.available) {
+    $("backup-card").hidden = !solo;
+    const key = solo && status.backup?.available === true;
+    $("transfer-intro").hidden = $("transfer-note").hidden = key;
+    $("backup-key-intro").hidden = $("backup-key-note").hidden = !key;
+  }
+  const local = solo && status.local_api;
+  if (solo !== previous?.solo || local?.base_url !== previous?.local_api?.base_url ||
+      local?.mcp_url !== previous?.local_api?.mcp_url) {
+    clearLocalCopy();
+    $("local-api-card").hidden = !local;
+    setText("local-base", local?.base_url || "");
+    setText("local-mcp", local?.mcp_url || "");
+  }
+  if (solo) renderBackup();
+}
+
+function statusDelay() {
+  if (status?.archive_sync) return 500;
+  if (!token) return 0;
+  if (backupRunning()) return 1000;
+  if (status?.backup?.release_pending) return 10000;
+  if (status?.solo && status.tunnel_checked) return status.tunnel_ready ? 30000 : 10000;
+  return 0;
+}
+
+function shutdownMessage() {
+  if (backupRunning()) return "백업 중입니다. 종료하면 진행 중인 전송을 멈춥니다. 이미 저장된 백업은 그대로입니다. 앱을 종료할까요?";
+  return status?.remote_connections_stop_with_app ? "이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?" : "앱 서버를 종료할까요?";
+}
+
 async function refreshStatus() {
   if (statusInFlight || appStopped) return;
   statusInFlight = true;
+  const afterBackup = backupAction?.complete;
   try {
-    const quiet = activePane === "web" && $("web-kind").value === "deep_research";
+    const quiet = status?.solo || (activePane === "web" && $("web-kind").value === "deep_research");
     const nextStatus = await api("status",{},quiet);
     if (appStopped) return;
     const modelChanged = status?.llm_enabled !== nextStatus.llm_enabled;
+    const previous = status;
+    if (afterBackup) backupAction = null;
     status = nextStatus;
     if (modelChanged && deepVisible()) webSourceMode();
-    $("connection").textContent=(status.status==="ready"?"준비됨 · v"+status.version:({preparing:"보관함 준비 중",starting:"시작 중",stopping:"보관함 저장·종료 중",archive_error:"준비 확인 필요",archive_pending:"저장·반납 확인 필요",stopped:"종료됨"}[status.status]||status.status));
+    setText("connection", status.status==="ready"?"준비됨 · v"+status.version:({preparing:"보관함 준비 중",starting:"시작 중",stopping:"보관함 저장·종료 중",archive_error:"준비 확인 필요",archive_pending:"저장·반납 확인 필요",stopped:"종료됨"}[status.status]||status.status));
     const sync=status.archive_sync;
     const bannerKey = JSON.stringify(sync ? [status.status, status.banners || [], status.archive_error || null, sync.message || null, sync.unpublished_original_count || 0, sync.done || 0, sync.total || 0, Boolean(sync.conflict)] : [status.status, status.banners || []]);
     if (bannerKey !== lastBannerKey) {
@@ -1119,10 +1301,10 @@ async function refreshStatus() {
       $("shutdown").textContent=["archive_pending","archive_error"].includes(status.status)?"화면 닫고 복구 기록 보존":"앱 종료";
       if(status.status==="stopped"){showShutdown();return;}
     }
-    if (activePane === "monitors") monitorControls();
-    $("connection-export-form").hidden = status.connection_transfer_available !== true;
+    if (activePane === "monitors" && (!status.solo || !previous?.solo)) monitorControls();
+    renderStatusOptions(previous);
     const validDeviceLabel = status.shared_execution && /^크롤러 PC-[0-9a-f]{4}$/.test(status.device_label || "") ? status.device_label : null;
-    const statusCardKey = JSON.stringify([status.status, status.version, status.backend_connected, status.backend_mode, status.ui_port, status.backend_port, status.browser_rendering, status.openai_decisions, status.openai_decisions_mode, status.openai_web_search, status.openai_web_search_mode, status.ddgs_search, status.web_search_policy, status.tunnel_checked, status.tunnel_ready, status.shared_execution, validDeviceLabel, status.keys_configured, status.keyed_search_providers]);
+    const statusCardKey = JSON.stringify([status.status, status.version, status.backend_connected, status.backend_mode, status.ui_port, status.backend_port, status.browser_rendering, status.openai_decisions, status.openai_decisions_mode, status.openai_web_search, status.openai_web_search_mode, status.ddgs_search, status.web_search_policy, status.tunnel_checked, status.tunnel_ready, status.shared_execution, status.solo, validDeviceLabel, status.keys_configured, status.keyed_search_providers]);
     const ready = status.status === "ready" && Array.isArray(status.keyed_search_providers) &&
       status.keyed_search_providers.every(name => keyedProviders.includes(name));
     if (statusCardKey !== lastStatusCardKey || ready !== webSearchReady) {
@@ -1131,17 +1313,33 @@ async function refreshStatus() {
     }
     if (statusCardKey !== lastStatusCardKey) {
       lastStatusCardKey = statusCardKey;
-      const c=$("status-card");clear(c);const cardParts=[];const cardSink={append(...items){cardParts.push(...items);}};const d=node("dl");const dlParts=[];const rows=[["앱 상태",({ready:"준비됨",preparing:"보관함 준비 중",starting:"시작 중",stopping:"종료 중",archive_error:"준비 확인 필요",archive_pending:"저장·반납 확인 필요",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["의미 재순위 (Decisions API)",status.openai_decisions?(status.openai_decisions_mode==="on"?"사용":"사용 (자동)"):(status.openai_decisions_mode==="off"?"꺼짐 (비활성 설정)":"꺼짐 (OpenAI 키 미설정)")],["OpenAI 웹 검색",status.openai_web_search?"사용 (API 과금 가능)":(status.openai_web_search_mode==="on"?"꺼짐 (OpenAI 키 미설정)":"꺼짐")],["DDGS 웹 검색",status.ddgs_search?"사용":"꺼짐"],["웹 검색 정책",({fallback:"필요 시 다음 공급자",parallel:"병렬"}[status.web_search_policy]||status.web_search_policy)],["터널 상태",status.tunnel_checked?(status.tunnel_ready?"앱 연결 준비됨":"연결 확인 필요"):"이 화면에서 확인하지 않음"],["컴퓨터 전환",status.shared_execution?"다른 PC로 옮기기 전에 이 앱을 종료하세요":"공유 연결 미설정"]];if(validDeviceLabel)rows.push(["이 PC 표시",validDeviceLabel]);for(const [label,value] of rows)dlParts.push(node("dt",label),node("dd",value));d.append(...dlParts);cardParts.push(d);details(cardSink,"자료원 키 설정 여부",status.keys_configured);c.append(...cardParts);
+      const c=$("status-card");clear(c);const cardParts=[];const cardSink={append(...items){cardParts.push(...items);}};const d=node("dl");const dlParts=[];const rows=[["앱 상태",({ready:"준비됨",preparing:"보관함 준비 중",starting:"시작 중",stopping:"종료 중",archive_error:"준비 확인 필요",archive_pending:"저장·반납 확인 필요",stopped:"종료됨"}[status.status]||status.status)],["앱 버전",status.version],["백엔드 연결",(status.backend_connected===false?"연결 재확인 필요":({owned_ephemeral:"앱 전용 서버",owned_8765:"앱이 시작한 원격 연결 서버",reused:"신원을 확인한 기존 서버"}[status.backend_mode]||status.backend_mode))],["UI 주소","127.0.0.1:"+status.ui_port],["백엔드 포트",status.backend_port],["원문 자바스크립트 렌더링",status.browser_rendering?"사용":"꺼짐"],["의미 재순위 (Decisions API)",status.openai_decisions?(status.openai_decisions_mode==="on"?"사용":"사용 (자동)"):(status.openai_decisions_mode==="off"?"꺼짐 (비활성 설정)":"꺼짐 (OpenAI 키 미설정)")],["OpenAI 웹 검색",status.openai_web_search?"사용 (API 과금 가능)":(status.openai_web_search_mode==="on"?"꺼짐 (OpenAI 키 미설정)":"꺼짐")],["DDGS 웹 검색",status.ddgs_search?"사용":"꺼짐"],["웹 검색 정책",({fallback:"필요 시 다음 공급자",parallel:"병렬"}[status.web_search_policy]||status.web_search_policy)],...connectionRows()];if(validDeviceLabel)rows.push(["이 PC 표시",validDeviceLabel]);for(const [label,value] of rows)dlParts.push(node("dt",label),node("dd",value));d.append(...dlParts);cardParts.push(d);details(cardSink,"자료원 키 설정 여부",status.keys_configured);c.append(...cardParts);
     }
   } catch(e) {
     if (!appStopped) {
-      webSearchReady = false;
-      webSourceMode();
-      $("connection").textContent = shutdownRequested ? "종료 결과 미확인" : "연결 확인 필요";
+      if (webSearchReady || !status?.solo) {
+        webSearchReady = false;
+        webSourceMode();
+      }
+      setText("connection", shutdownRequested ? "종료 결과 미확인" : "연결 확인 필요");
+      if (status?.solo) {
+        // A failed background poll must not move focus away from the current task.
+        if (lastBannerKey !== null) $("banners").append(node("p", e.message, "warning"));
+        lastBannerKey = null;
+        return;
+      }
       error(shutdownRequested ? "앱 연결이 닫혔습니다. 보관함 저장·권한 반납의 완료는 확인하지 못했습니다. 다음 실행에서 복구 상태를 확인하세요." : e.message);
     }
   }
-  finally {statusInFlight = false; if(status?.archive_sync&&!appStopped){clearTimeout(statusTimer);statusTimer=setTimeout(refreshStatus,500);}}
+  finally {
+    statusInFlight = false;
+    if (!appStopped) {
+      if (statusTimer !== null) clearTimeout(statusTimer);
+      const delay = statusDelay();
+      if (backupAction?.complete && !afterBackup) await refreshStatus();
+      else statusTimer = delay ? setTimeout(refreshStatus, delay) : null;
+    }
+  }
 }
 for(const [id,label] of sources){const l=node("label"),i=node("input");i.type="checkbox";i.value=id;l.append(i,document.createTextNode(label));$("source-options").append(l);}
 document.querySelectorAll("nav button").forEach(b => {
@@ -1538,8 +1736,8 @@ $("ocr-status").addEventListener("click",()=>ocrAction("ocr_status"));$("ocr-ins
 $("archive-form").addEventListener("submit",e=>{e.preventDefault();run("search_archive",{query:$("archive-query").value,limit:20});});
 $("refresh-status").addEventListener("click",refreshStatus);$("open-logs").addEventListener("click",()=>run("open_logs",{}));
 $("connection-export-form").addEventListener("submit",async e=>{e.preventDefault();const password=$("connection-password").value;$("connection-password").value="";try{const data=await api("connection_export",{password});const url=URL.createObjectURL(new Blob([data.activation],{type:"application/octet-stream"}));const a=document.createElement("a");a.href=url;a.download=data.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(err){error(err.message);}});
-function showShutdown(){appStopped=true;leaveLogin(false);readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
-$("shutdown").addEventListener("click",async()=>{const message=status?.remote_connections_stop_with_app?"이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?":"앱 서버를 종료할까요?";if(!confirm(message))return;if(activePane==="login")leaveLogin();try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
+function showShutdown(){appStopped=true;if(status?.solo)clearLocalCopy();if(statusTimer!==null)clearTimeout(statusTimer);leaveLogin(false);readingList=null;$("connection").textContent="종료 요청됨";document.querySelectorAll(".pane").forEach(e=>{e.hidden=true;});document.querySelectorAll("button,input,select,textarea").forEach(e=>{e.disabled=true;});clear($("banners"));$("error").hidden=true;$("activity").hidden=true;clear(results);results.append(node("h1",status?.archive_error?"복구 기록을 보존하고 종료했어요":status?.archive_sync?"보관함 저장과 앱 종료를 마쳤어요":"앱 종료를 요청했어요"),node("p",status?.archive_error||"서버가 종료됩니다. 다시 사용하려면 바탕화면·시작 메뉴의 앱 아이콘으로 열어 주세요.","intro"));document.querySelector("main footer").textContent="이 탭은 닫아도 괜찮아요.";results.tabIndex=-1;results.focus({preventScroll:true});results.scrollIntoView({block:"start"});sessionStorage.removeItem(sessionKey);token=null;}
+$("shutdown").addEventListener("click",async()=>{if(!confirm(shutdownMessage()))return;if(activePane==="login")leaveLogin();try{await api("shutdown",{confirm_remote_disconnect:status?.remote_connections_stop_with_app===true});if(status?.archive_sync){shutdownRequested=true;$("connection").textContent="보관함 저장·종료 중";await refreshStatus();}else showShutdown();}catch(e){error(e.message);}});
 // A private result lives only in its own pane. It never goes through run(), render() or readingList.
 let loginProfiles = [], loginAvailable = false, loginBusy = false;
 let loginAttempt = null, loginTimer = null, loginEpoch = 0, privateRead = 0;
@@ -1567,7 +1765,7 @@ function leaveLogin(cancel = true) {
   loginControls();
   if (cancel && attempt) api("login_cancel", {attempt_id:attempt}, true, true).catch(()=>{});
 }
-globalThis.addEventListener?.("pagehide", () => { if (activePane === "login") leaveLogin(); });
+globalThis.addEventListener?.("pagehide", () => { if (activePane === "login") leaveLogin(); if (status?.solo) clearLocalCopy(); });
 globalThis.addEventListener?.("pageshow", event => {
   if (event.persisted && activePane === "login" && !appStopped) refreshProfiles();
 });

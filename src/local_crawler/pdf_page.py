@@ -234,6 +234,7 @@ async def read_pdf_page(archive, originals, max_bytes, url, capture_sha256, acqu
         if type(page_number) is not int or not 1 <= page_number <= MAX_DOCUMENT_PAGES:
             raise VisualUnavailable("invalid_page_number")
 
+        @archive.operation()
         def current():
             page = archive.get_stored(key, 10**12)
             raw_only = page is None
