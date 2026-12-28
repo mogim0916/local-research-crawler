@@ -113,6 +113,7 @@ class ManagedExecution:
         self.gate = None
         self.state = None
         self.confirmed = False
+        self._recheck = False
 
     @property
     def library(self):
@@ -136,11 +137,18 @@ class ManagedExecution:
         if self.ownership is not None:
             self.ownership.clear_archive_release()
 
-    async def acquire(self):
+    async def acquire(self, *, solo=False):
         if self.ownership is not None:
             raise ValueError("앱 실행 권한은 한 번만 준비합니다.")
         # Persist first: a response can be lost after the coordinator committed.
-        self.state = self.store.prepare_claim()
+        prior = self.store.load_claim() if solo else None
+        self.state = prior or self.store.prepare_claim()
+        if prior:
+            # A prior unanswered request can arrive even after this generation is released.
+            self._recheck = prior.phase == "claiming"
+            if not self._recheck:
+                self.state = replace(prior, phase="claiming")
+                self.store.save_claim(self.state)
         if self.label == "크롤러 PC":
             self.label += "-" + self.state.owner_id[:4]
         self.ownership = self.factory(
@@ -176,7 +184,8 @@ class ManagedExecution:
             self.state = replace(self.state, phase="releasing")
             self.store.save_claim(self.state)
             await self.ownership.release_after_stop(quiesced=True)
-            self.store.clear_claim_after_release(quiesced=True, released=True)
+            if not self._recheck:
+                self.store.clear_claim_after_release(quiesced=True, released=True)
             self.confirmed = False
             return True
         finally:

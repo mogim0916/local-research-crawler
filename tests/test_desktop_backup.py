@@ -239,7 +239,7 @@ async def test_lost_commit_ack_adopts_saved_manifest_without_resending(pc, share
     sent = list(pc.remote.uploads)
     solo = pc.reopen()
     assert solo.status()["result"] is None
-    await _run(solo, "saved")
+    await _run(solo, "unchanged")
     assert pc.remote.uploads == sent and len(pc.remote.commits) == 2
     state = pc.lib.load()
     assert state["base_object"] == pc.remote.head["head_object"] and state["pending"] is None
@@ -356,10 +356,14 @@ async def test_saved_backup_retries_in_background_without_publishing(pc, monkeyp
             assert pc.store.load_claim() and pc.solo.status()["result"]["message"] == message
             online = attempt == 5
             proceed.set()
+        assert await asyncio.wait_for(waits.get(), 3) == 60
+        assert pc.store.load_claim().phase == "releasing" and pc.remote.releases == [2]
+        assert not pc.solo.status()["release_pending"]
+        proceed.set()
         async with asyncio.timeout(3):
             while pc.store.load_claim():
                 await asyncio.sleep(0)
-        assert pc.remote.uploads == uploads and pc.remote.releases == [2]
+        assert pc.remote.uploads == uploads and pc.remote.releases == [2, 3]
         assert pc.solo.status()["result"]["kind"] == "saved"
         assert "계속" not in pc.solo.status()["result"]["message"]
         assert waits.empty()
@@ -416,8 +420,13 @@ async def test_startup_retries_without_guessing_success_and_close_waits_for_clai
         await asyncio.wait_for(reopened.close(False), 3)
     finally:
         answer.set()
-    assert calls == ["claim", "claim", "release"] and pc.store.load_claim() is None
+    assert calls == ["claim", "claim", "release"] and pc.store.load_claim().phase == "releasing"
     assert reopened.result is None and pc.remote.head["head_revision"] == 2
+    fresh = pc.reopen()
+    fresh.recover()
+    await asyncio.wait_for(fresh._recovery, 4)
+    assert calls[3:] == ["claim", "release"] and pc.store.load_claim() is None
+    assert fresh.result is None and pc.remote.head["head_revision"] == 2
 
 
 async def test_shutdown_timeout_preserves_proof_without_cancelling_claim(pc, monkeypatch):
@@ -440,7 +449,11 @@ async def test_shutdown_timeout_preserves_proof_without_cancelling_claim(pc, mon
     finally:
         answer.set()
         await asyncio.wait_for(pc.solo._recovery, 4)
-    assert pc.store.load_claim() is None and pc.remote.releases == [1]
+    assert pc.store.load_claim().proof == prior.proof and pc.remote.releases == [1]
+    fresh = pc.reopen()
+    fresh.recover()
+    await asyncio.wait_for(fresh._recovery, 4)
+    assert pc.store.load_claim() is None and pc.remote.releases == [1, 2]
 
 
 async def test_locked_claim_at_startup_is_retried_without_manual_backup(pc, monkeypatch):
@@ -459,7 +472,7 @@ async def test_locked_claim_at_startup_is_retried_without_manual_backup(pc, monk
     locked = False
     assert pc.solo.status()["release_pending"]
     await asyncio.wait_for(pc.solo._recovery, 3)
-    assert read() is None and pc.remote.releases == [1] and pc.solo.result is None
+    assert read() is None and pc.remote.releases == [1, 2] and pc.solo.result is None
 
 
 @pytest.mark.parametrize("lost_answer", [False, True])
@@ -500,6 +513,95 @@ async def test_server_confirmation_survives_journal_failure_and_repairs_on_resta
     assert pc.lib.load()["base_revision"] == 2 and not pc.lib.load()["pending"]
     assert pc.store.load_claim() is None and pc.remote.uploads == before
     assert pc.reopen().last_saved_at == stamp
+
+
+async def test_previous_confirmation_cannot_report_unsent_edits_as_saved(pc, monkeypatch):
+    _write(pc.service, 1)
+    save = pc.solo.library.save
+
+    def blocked(state):
+        if state["base_revision"] == 2:
+            raise backup.LibraryError
+        save(state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pc.solo.library, "save", blocked)
+        await _run(pc.solo, "saved")
+        before = list(pc.remote.uploads)
+        _write(pc.service, 2)
+        message = await _run(pc.solo, "failed")
+        assert "이전 백업" in message and "아직" in message
+        assert pc.remote.uploads == before and pc.store.load_claim() is None
+        assert pc.lib.load()["phase"] == "publishing"
+        assert pc.lib.load_manifest(pc.remote.head["head_object"])["database"]["archive_pages"]["count"] == 2
+    await _run(pc.solo, "saved")
+    assert pc.lib.load_manifest(pc.remote.head["head_object"])["database"]["archive_pages"]["count"] == 3
+
+
+async def test_journal_replace_survives_a_short_windows_reader(pc, monkeypatch):
+    replace = os.replace
+    attempts = []
+
+    def locked(source, target):
+        if str(target).endswith("sync.json"):
+            attempts.append(target)
+            if len(attempts) == 1:
+                error = PermissionError()
+                error.winerror = 5
+                raise error
+        replace(source, target)
+
+    _write(pc.service, 1)
+    monkeypatch.setattr(os, "replace", locked)
+    await _run(pc.solo, "saved")
+    assert len(attempts) == 3 and pc.lib.load()["base_revision"] == 2
+    assert pc.remote.releases == [1] and pc.store.load_claim() is None
+
+
+@pytest.mark.parametrize("resume", ["background", "restart", "button"])
+async def test_unanswered_claim_followed_by_one_quiet_check(pc, monkeypatch, resume):
+    request = SharedOwnership._request
+    late, waiting = [], asyncio.Queue()
+    proceed = asyncio.Event()
+
+    async def timeout(self, action, body):
+        if action == "claim" and not late:
+            late.append(body)
+            raise OwnershipUnavailable()
+        return await request(self, action, body)
+
+    async def pause(seconds):
+        waiting.put_nowait(seconds)
+        await proceed.wait()
+
+    monkeypatch.setattr(SharedOwnership, "_request", timeout)
+    monkeypatch.setattr(backup, "sleep", pause)
+    _write(pc.service, 1)
+    await _run(pc.solo, "failed")
+    assert await asyncio.wait_for(waiting.get(), 2) == 60
+    app = pc.solo
+    if resume == "restart":
+        await app.close(False)
+        app = pc.reopen()
+    message = await _run(app, "saved")
+    assert "계속" not in message and not app.status()["release_pending"]
+    assert pc.remote.releases == [1] and pc.store.load_claim().proof == late[0]["proof"]
+    assert await asyncio.wait_for(waiting.get(), 2) == 60
+    uploads = list(pc.remote.uploads)
+    # The unanswered request takes effect after the server has already released generation 1.
+    pc.remote.claims.append(late[0]["proof"])
+    if resume == "button":
+        await _run(app, "unchanged")
+    else:
+        if resume == "restart":
+            await app.close(False)
+            app = pc.reopen()
+            app.recover()
+        else:
+            proceed.set()
+        await asyncio.wait_for(app._recovery, 4)
+    assert pc.remote.releases == [1, 3] and pc.store.load_claim() is None
+    assert pc.remote.uploads == uploads and waiting.empty()
 
 
 async def test_close_stops_cleanup_after_save_and_returns_claim(pc, monkeypatch):

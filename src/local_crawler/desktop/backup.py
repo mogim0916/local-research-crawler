@@ -24,7 +24,7 @@ _LOG = logging.getLogger("local_crawler.desktop")
 _CANCELLED = "백업을 멈췄습니다. 이 PC의 자료는 그대로입니다. 온라인 저장 여부는 연결이 되면 다시 확인합니다."
 _SAVED = "온라인 보관함에 백업했습니다."
 _UNCHANGED = "새로 백업할 자료가 없습니다."
-_RESERVED = "백업은 저장됐지만 아직 이 PC만 온라인 보관함을 쓸 수 있어 앱이 권한을 돌려주려고 계속 시도하고 있습니다."
+_RESERVED = " 앱이 이 PC에 온라인 보관함 사용 권한이 남았는지 계속 확인하고, 남아 있으면 돌려줍니다."
 _RECOVERY_DELAYS = (60, 300, 900, 3600)
 
 
@@ -77,7 +77,7 @@ class Solo:
         elif store.load_archive_credentials() is None:
             self.reason = BACKUP_SETUP
         self.result = self.task = self._sync = self._recovery = self._pause = None
-        self._cancelling = self._closing = False
+        self._cancelling = self._closing = self._released = False
 
     def status(self):
         phase, done, total = "idle", 0, 0
@@ -91,11 +91,11 @@ class Solo:
                 phase, done, total = "uploading", view["done"], view["total"]
             else:
                 phase = "preparing"
-        pending = bool(self._recovery and not self._recovery.done() and not self.task)
+        pending = bool(self._recovery and not self._recovery.done() and not self.task and not self._released)
         result = self.result
         if pending and result and result["kind"] in {"saved", "unchanged"}:
-            prefix = _SAVED if result["kind"] == "saved" else _UNCHANGED
-            result = dict(result, message=_RESERVED + result["message"].removeprefix(prefix))
+            message = result["message"].replace(_SAVED, "백업은 저장됐습니다.", 1)
+            result = dict(result, message=message + _RESERVED)
         return {"available": self.reason is None, "reason": self.reason, "phase": phase,
                 "done": done, "total": total, "last_saved_at": self.last_saved_at, "result": result,
                 "release_pending": pending}
@@ -129,6 +129,8 @@ class Solo:
                 await self._publish(recover=True)
             except Exception as exc:
                 _LOG.debug("backup_recovery_deferred type=%s", type(exc).__name__)
+            if self._released:
+                attempt = 0  # One quiet follow-up after an unanswered claim.
             delayed = True
             try:
                 if self.store.load_claim() is None:
@@ -192,6 +194,8 @@ class Solo:
                     self.reason = message
                 elif self._sync and self._sync.status()["phase"] == "uploading" and not self._sync.can_release:
                     message += " 이 PC의 자료는 그대로입니다. 온라인 저장 여부는 연결이 되면 다시 확인합니다."
+                if self._sync and self._sync.previous_saved:
+                    message = "이전 백업은 저장됐지만 그 뒤에 추가한 자료는 아직 포함되지 않았습니다. " + message
         finally:
             if not self._sync or self._sync.saved is None:
                 self._result(kind, message)
@@ -216,9 +220,11 @@ class Solo:
             elif sync.saved is False:
                 self._result("unchanged", _UNCHANGED + sync.notice)
             try:
-                if not await manager.finish(quiesced=sync.can_release) and not recover:
+                self._released = await manager.finish(quiesced=sync.can_release)
+                if not self._released and not recover:
                     _LOG.warning("backup_claim_kept")
             except Exception as exc:
+                self._released = False
                 if not recover:
                     _LOG.warning("backup_claim_kept type=%s", type(exc).__name__)
             finally:

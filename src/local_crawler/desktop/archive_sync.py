@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing, suppress
+import ctypes
 import os
 from pathlib import Path
 import sqlite3
@@ -44,10 +45,22 @@ class BackupUnavailable(ArchiveSyncError):
 
 
 def _check_archive(path):
-    with core._open_file(path) as stream:
-        if stream.read(16) != b"SQLite format 3\x00":
-            raise LibraryError
     budget = core._Budget(None, None, 10, 0)
+    while True:
+        try:
+            with core._open_file(path) as stream:
+                if stream.read(16) != b"SQLite format 3\x00":
+                    raise LibraryError
+            break
+        except OSError as exc:
+            # Windows' CRT maps both sharing and byte-range locks to EACCES without winerror.
+            code = getattr(exc, "winerror", None)
+            if code is None and os.name == "nt" and isinstance(exc, PermissionError):
+                code = ctypes.GetLastError()
+            left = budget.deadline - time.monotonic()
+            if code not in (32, 33) or left <= 0:
+                raise
+            time.sleep(min(.05, left))
     for mode in ("ro", "rw"):
         try:
             # Only SQLite can roll back a hot journal. Neither mode creates a DB.
@@ -127,6 +140,7 @@ class ArchiveSync:
         self.secret = None
         self.redactor = None
         self.can_release = False
+        self.previous_saved = False
         self.saved = self.confirmed_at = None
         self.notice = ""
         self._conflict_head = None
@@ -346,15 +360,17 @@ class ArchiveSync:
                    key_id=head["key_id"], base_revision=head["head_revision"],
                    base_object=head["head_object"], phase=phase, pending=None, conflict=None)
 
-    def _settle(self, head, *, solo):
+    def _settle(self, head, *, solo, recover=False):
         """Shared startup resumes either phase. Solo never replays an old upload."""
         pending = self.state["pending"]
         if not pending or not head or head["key_id"] != self.state["key_id"]:
             return False
         if self._same(head, pending["expected_revision"] + 1, pending["snapshot"]["object_id"]):
-            # The commit is authoritative even if all local job files disappeared.
-            if solo:
+            # A previous commit settles recovery, never the result of a new backup.
+            if recover:
                 self.saved = True
+            elif solo:
+                self.previous_saved = True
             self._adopt(head, phase="running")
             return True
         if (solo and self.state["phase"] == "publishing"
@@ -571,7 +587,7 @@ class ArchiveSync:
 
     async def _claim(self):
         try:
-            await self.manager.acquire()
+            await self.manager.acquire(solo=True)
         finally:
             if self.manager.confirmed:
                 self._allow_release(self.manager.library)
@@ -582,7 +598,7 @@ class ArchiveSync:
         """Settle and return this PC's surviving claim without creating a publication."""
         self.state = self.library.load()
         head = await self._claim()
-        if self._settle(head, solo=True):
+        if self._settle(head, solo=True, recover=True):
             with suppress(LibraryError):
                 self.notice = _original_notice(await self._cpu(self.library.load_manifest, head["head_object"]))
 
@@ -601,13 +617,12 @@ class ArchiveSync:
             raise BackupUnavailable(BACKUP_SETUP)
         if head["key_id"] != credentials.key_id or self.state["key_id"] not in {None, credentials.key_id}:
             raise BackupUnavailable(BACKUP_SETUP)
-        adopted = self._settle(head, solo=True)
+        self._settle(head, solo=True)
         if not self._same(head, self.state["base_revision"], self.state["base_object"]):
             raise BackupUnavailable(BACKUP_CONFLICT)
-        return await self._save_changes(adopted=adopted)
+        return await self._save_changes()
 
-    async def _save_changes(self, *, adopted=False):
-        self.saved = None
+    async def _save_changes(self):
         previous = await self._base_manifest()
         pending = self.state["pending"]
         if pending and previous and previous["files"] and len(pending["packs"]) == len(pending["pack_ids"]):
@@ -633,7 +648,7 @@ class ArchiveSync:
         if result["changed"]:
             head = await self._publish(job, result, self.state["base_revision"])
         else:
-            self.saved = adopted
+            self.saved = False
             self._adopt(head)
         if not self.can_release:
             self._allow_release(head)

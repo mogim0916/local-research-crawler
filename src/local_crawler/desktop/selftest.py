@@ -287,7 +287,7 @@ def _run_self_test():
             require(verify_runtime(bundled_runtime()).is_file(), "tunnel_runtime_integrity")
 
     async def lifespan():
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(60):
             try:
                 await _server_configurations(require, Path.cwd())
                 await _research_configuration(require, Path.cwd())

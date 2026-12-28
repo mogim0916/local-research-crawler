@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import time
 
 from .. import archive_bundle as core
 from .. import archive_sync_bundle as codec
@@ -199,7 +200,17 @@ class LibraryStore:
                 os.fsync(stream.fileno())
             core._safe_path(path, exists=False, local=True)
             if replace:
-                os.replace(path_for_io(temporary), path_for_io(path))
+                # On Windows even a reader can deny replacement of sync.json.
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        os.replace(path_for_io(temporary), path_for_io(path))
+                        break
+                    except OSError as exc:
+                        left = deadline - time.monotonic()
+                        if getattr(exc, "winerror", None) not in (5, 32, 33) or left <= 0:
+                            raise
+                        time.sleep(min(.05, left))
             elif os.name == "nt":
                 os.rename(path_for_io(temporary), path_for_io(path))
             else:

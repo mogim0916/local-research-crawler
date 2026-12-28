@@ -169,7 +169,7 @@ class DesktopHost:
             if self._retrying:
                 banners.append("ChatGPT 연결을 다시 시도하고 있습니다. 앱의 다른 기능은 그대로 쓸 수 있습니다.")
             if backup["release_pending"] and not backup["result"]:
-                banners.append("앱이 이 PC에 남은 온라인 보관함 사용 권한을 돌려주려고 계속 시도하고 있습니다.")
+                banners.append("앱이 이 PC에 온라인 보관함 사용 권한이 남았는지 계속 확인하고, 남아 있으면 돌려줍니다.")
         if verification in {"unavailable", "response_unclear"}:
             banners.append("공유 실행 권한을 일시적으로 확인하지 못했습니다. 확인에 실패한 요청은 받지 않으며, "
                            "연결이 돌아오면 다음 요청에서 다시 확인합니다.")

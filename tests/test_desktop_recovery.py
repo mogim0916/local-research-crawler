@@ -71,6 +71,31 @@ def test_open_waits_for_short_exclusive_lock(tmp_path):
             unlock.join()
 
 
+@pytest.mark.parametrize("code", [32, 33, 5, 2])
+def test_archive_header_retries_only_sharing_and_lock_violations(tmp_path, monkeypatch, code):
+    peer = _peer(tmp_path, "잠금", remote=FakeRemote())
+    Archive(peer.db).close()
+    read = core._open_file
+    attempts = []
+
+    def locked(path):
+        if path == peer.db:
+            attempts.append(path)
+            if len(attempts) == 1:
+                error = OSError()
+                error.winerror = code
+                raise error
+        return read(path)
+
+    monkeypatch.setattr(core, "_open_file", locked)
+    if code in (32, 33):
+        assert open_archive(peer.library)[1] == peer.db and len(attempts) == 2
+    else:
+        with pytest.raises(ArchiveSyncError):
+            open_archive(peer.library)
+        assert len(attempts) == 1
+
+
 async def test_seed_rechecks_final_inventory_before_journaling(tmp_path, monkeypatch):
     peer = _peer(tmp_path, "seed", remote=FakeRemote(), seed=True)
     Archive(peer.db).close()
