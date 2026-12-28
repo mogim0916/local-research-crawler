@@ -1,4 +1,4 @@
-"""One installed PC. Only an explicit online backup takes a shared claim."""
+"""One installed PC. Only an explicit online backup publishes a snapshot."""
 from __future__ import annotations
 
 import asyncio
@@ -68,7 +68,6 @@ class Solo:
                              "기존 자료를 보호하기 위해 앱 시작을 중단했습니다.") from None
         self.settings = replace(settings, db_path=db, local_dir=settings.db_path.parent)
         self.last_saved_at = self.library.saved_at(state)
-        self._previous_save = self.last_saved_at if state["phase"] == "clean" else None
         self.reason = None
         if state["phase"] == "conflict":
             self.reason = BACKUP_CONFLICT
@@ -77,14 +76,16 @@ class Solo:
                            "CRAWLER_APP_SHARING=on으로 공유 보관함을 먼저 준비해 주세요.")
         elif store.load_archive_credentials() is None:
             self.reason = BACKUP_SETUP
-        self.result = self.task = self._sync = self._recovery = None
+        self.result = self.task = self._sync = self._recovery = self._pause = None
         self._cancelling = self._closing = False
 
     def status(self):
         phase, done, total = "idle", 0, 0
-        if self.task and not (self._sync and self._sync.saved is not None and self.result):
+        if self.task:
             view = self._sync.status() if self._sync else {}
-            if self._cancelling:
+            if self._sync and self._sync.saved is not None and self.result:
+                phase = "releasing"
+            elif self._cancelling:
                 phase = "cancelling"
             elif view.get("phase") == "uploading":
                 phase, done, total = "uploading", view["done"], view["total"]
@@ -103,37 +104,44 @@ class Solo:
         if not self.connection or self._closing or self.task or (self._recovery and not self._recovery.done()):
             return
         try:
-            claim = self.store.load_claim()
-            if claim is not None:
-                # A saved journal and a pending release survive a restart. A claim alone proves no save.
-                if not self.result and claim.phase == "releasing" and self._previous_save:
-                    self.result = {"kind": "saved", "message": _SAVED, "at": self._previous_save}
-                self._recovery = asyncio.create_task(self._recover(delayed))
+            # A confirmed commit can outlive its claim if sync.json could not be updated.
+            if self.store.load_claim() is None and (delayed or self.library.load()["phase"] != "publishing"):
+                return
         except (OSError, ValueError):
             _LOG.warning("backup_claim_unreadable")
+            delayed = True
+        self._recovery = asyncio.create_task(self._recover(delayed))
 
     async def _recover(self, delayed):
         attempt = 0
         while not self._closing and not self.task:
             if delayed:
-                await sleep(_RECOVERY_DELAYS[attempt])
+                self._pause = asyncio.create_task(sleep(_RECOVERY_DELAYS[attempt]))
+                await asyncio.wait({self._pause})
+                self._pause = None
                 attempt = min(attempt + 1, len(_RECOVERY_DELAYS) - 1)
+                if self._closing or self.task:
+                    return
+            try:
+                if delayed and self.store.load_claim() is None:
+                    return
+                # Claim and release each have a transport deadline. Never interrupt either for a new backup.
+                await self._publish(recover=True)
+            except Exception as exc:
+                _LOG.debug("backup_recovery_deferred type=%s", type(exc).__name__)
             delayed = True
             try:
                 if self.store.load_claim() is None:
                     return
-                async with asyncio.timeout(15):
-                    await self._publish(recover=True)
-                if self.store.load_claim() is None:
-                    return
-            except Exception as exc:
-                _LOG.debug("backup_recovery_deferred type=%s", type(exc).__name__)
+            except (OSError, ValueError):
+                _LOG.warning("backup_claim_unreadable")
 
     def start(self):
         if self.reason or self.task or self._closing:
             raise ProxyError(self.reason or "이미 백업하고 있습니다. 완료될 때까지 기다려 주세요.", 409)
-        if self._recovery:
-            self._recovery.cancel()
+        if self._pause:
+            self._pause.cancel()
+        self.result = None
         self._cancelling = False
         self.task = asyncio.create_task(self._run())
         return {"status": "started"}
@@ -152,18 +160,17 @@ class Solo:
 
     async def close(self, system_shutdown):
         self._closing = True
-        if self._recovery:
-            self._recovery.cancel()
+        if self._pause:
+            self._pause.cancel()
         self.cancel()
         if self._sync:
+            self._sync.cancel()
             await self._sync.drain_files()
         tasks = {task for task in (self.task, self._recovery) if task and not task.done()}
         if tasks:
             # Give a fenced release a short chance. The proof survives a slow or lost response.
             _, pending = await asyncio.wait(tasks, timeout=.3 if system_shutdown else 1.5)
-            for task in pending:
-                task.cancel()
-            if pending and (await asyncio.wait(pending, timeout=.3))[1]:
+            if pending:
                 _LOG.warning("backup_stop_unconfirmed")
 
     def _result(self, kind, message):
@@ -173,8 +180,7 @@ class Solo:
         kind, message = "cancelled", _CANCELLED
         try:
             if self._recovery:
-                # Drain cancellation before taking a fresh generation with the same proof.
-                await asyncio.gather(self._recovery, return_exceptions=True)
+                await asyncio.wait({self._recovery})
             if not self._cancelling:
                 async with asyncio.timeout(7200):
                     await self._publish()
@@ -210,8 +216,7 @@ class Solo:
             elif sync.saved is False:
                 self._result("unchanged", _UNCHANGED + sync.notice)
             try:
-                release = sync.can_release and not (recover and asyncio.current_task().cancelling())
-                if not await manager.finish(quiesced=release) and not recover:
+                if not await manager.finish(quiesced=sync.can_release) and not recover:
                     _LOG.warning("backup_claim_kept")
             except Exception as exc:
                 if not recover:

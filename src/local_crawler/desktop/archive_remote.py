@@ -211,9 +211,8 @@ class ArchiveRemote:
                 headers["X-LRC-Part-SHA256"] = part_hash
                 headers["Content-Type"] = "application/octet-stream"
             try:
-                async with asyncio.timeout(remaining):
-                    status, value = await budget.wait(self._exchange(
-                        method, suffix, headers, body, binary, expected_part, sink, budget, disk_root), self._check)
+                status, value = await budget.wait(self._exchange(
+                    method, suffix, headers, body, binary, expected_part, sink, budget, disk_root, remaining), self._check)
             except (httpx.HTTPError, TimeoutError, ConnectionError):
                 pass
             else:
@@ -239,9 +238,9 @@ class ArchiveRemote:
         raise OwnershipUnavailable("보관함 서비스에 일시적으로 연결할 수 없습니다.")
 
     async def _exchange(self, method, suffix, headers, body, binary, expected_part, sink,
-                        budget, disk_root):
-        timeout = 120 if binary is not None or expected_part is not None else 7
-        async with asyncio.timeout(timeout):
+                        budget, disk_root, remaining):
+        timeout = min(remaining, 120 if binary is not None or expected_part is not None else 7)
+        async with asyncio.timeout(timeout) as timer:
             async with self._client.stream(method, self._origin + _ROOT + suffix,
                                            headers=headers, json=body, content=binary,
                                            timeout=timeout, follow_redirects=False) as response:
@@ -273,8 +272,9 @@ class ArchiveRemote:
                         if len(raw) > MAX_JSON:
                             raise invalid
                     return status, self._json(raw)
-                except (httpx.HTTPError, TimeoutError, ConnectionError):
-                    if status == 409 and suffix != "/commit":
+                except (httpx.HTTPError, TimeoutError, ConnectionError, asyncio.CancelledError) as exc:
+                    # asyncio.timeout cancels the reader before converting cancellation to TimeoutError.
+                    if status == 409 and (timer.expired() or not isinstance(exc, asyncio.CancelledError)):
                         raise invalid from None
                     raise
                 except ArchiveRemoteError:

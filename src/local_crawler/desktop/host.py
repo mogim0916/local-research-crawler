@@ -394,7 +394,7 @@ class DesktopHost:
                         if await asyncio.shield(stop) is True:
                             tunnel = None
                     except asyncio.CancelledError:
-                        await stop
+                        await asyncio.gather(stop, return_exceptions=True)
                         raise
                     except Exception as exc:
                         self.logger.warning("tunnel_stop_failed type=%s", type(exc).__name__)

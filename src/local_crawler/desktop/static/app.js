@@ -1114,7 +1114,11 @@ let lastBackupKey = null;
 
 function backupRunning() {
   return status?.solo && (backupAction?.op === "backup_start" ||
-    ["preparing","uploading","cancelling"].includes(status.backup?.phase));
+    ["preparing","uploading","cancelling","releasing"].includes(status.backup?.phase));
+}
+
+function backupLocked(phase) {
+  return Boolean(backupAction) || phase === "cancelling" || phase === "releasing";
 }
 
 function backupMessage({phase, done, total, result}) {
@@ -1147,16 +1151,16 @@ function renderBackup() {
     progress.max = total;
     progress.value = done;
   }
-  setText("backup-action", phase === "idle" ? "지금 백업" : "백업 멈추기");
+  setText("backup-action", phase === "releasing" ? "권한 반납 중" : phase === "idle" ? "지금 백업" : "백업 멈추기");
   // Keep the same focusable control through the entire run.
-  $("backup-action").setAttribute("aria-disabled", String(Boolean(backupAction) || phase === "cancelling"));
+  $("backup-action").setAttribute("aria-disabled", String(backupLocked(phase)));
 }
 
 async function changeBackup(event) {
   // A quick reply can change the label before the second click of a double-click.
   if (event?.detail > 1) return;
   const backup = status?.backup;
-  if (!status?.solo || appStopped || !backup?.available || backupAction || backup.phase === "cancelling") return;
+  if (!status?.solo || appStopped || !backup?.available || backupLocked(backup.phase)) return;
   backupAction = {op:backupRunning() ? "backup_cancel" : "backup_start", complete:false};
   setText("backup-error", "");
   renderBackup();

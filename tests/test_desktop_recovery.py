@@ -7,6 +7,9 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
+import threading
 
 import httpx
 import pytest
@@ -15,7 +18,7 @@ from local_crawler import archive_bundle as core
 from local_crawler.archive import Archive
 from local_crawler.config import Settings
 from local_crawler.desktop.archive_remote import ArchiveRemote, ArchiveRemoteCancelled
-from local_crawler.desktop.archive_sync import ArchiveSync, ArchiveSyncError
+from local_crawler.desktop.archive_sync import ArchiveSync, ArchiveSyncError, open_archive
 from local_crawler.desktop.backup import Solo
 from local_crawler.desktop.connection import ConnectionActions
 from local_crawler.desktop.managed import ManagedExecution
@@ -23,11 +26,92 @@ from local_crawler.desktop.ownership import SharedOwnership
 from local_crawler.desktop.profile import PrivateProfileStore, import_activation_profile
 from local_crawler.originals import OriginalStore
 from test_archive_sync import FakeRemote, _peer, _restart
+from test_archive_sync_review import _wait_conflict
 from test_desktop_backup import _run, _write, imported as _imported, pc as _pc, private as _private
 from test_desktop_host import host_at, ready
 from test_desktop_solo import settings as _settings
 
 private, imported, pc, settings = _private, _imported, _pc, _settings
+
+
+@pytest.mark.parametrize("solo", [True, False])
+def test_open_recovers_uncommitted_pages_after_process_exit(tmp_path, solo):
+    peer = _peer(tmp_path, "첫 PC #1", remote=FakeRemote())
+    with closing(sqlite3.connect(peer.db)) as db, db:
+        db.executescript(core._SCHEMA_SQL)
+        db.execute("INSERT INTO archive_pages VALUES ('url','제목','原文','test',NULL,'{}',0)")
+        db.execute("INSERT INTO archive_fts VALUES ('url','제목','原文')")
+    code = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA cache_size=2")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE archive_pages SET title='unfinished', markdown=zeroblob(1000000)")
+db.execute("UPDATE archive_fts SET title='unfinished', markdown=zeroblob(1000000)")
+os._exit(0)
+"""
+    subprocess.run([sys.executable, "-c", code, str(peer.db)], timeout=15, check=True)
+    assert peer.db.with_suffix(".db-journal").stat().st_size > 512
+    assert open_archive(peer.library, solo=solo)[1] == peer.db
+    with closing(sqlite3.connect(peer.db)) as db:
+        assert db.execute("SELECT title, markdown FROM archive_pages").fetchall() == [("제목", "原文")]
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_open_waits_for_short_exclusive_lock(tmp_path):
+    peer = _peer(tmp_path, "other", remote=FakeRemote())
+    with closing(sqlite3.connect(peer.db, check_same_thread=False)) as db:
+        db.executescript(core._SCHEMA_SQL)
+        db.execute("BEGIN EXCLUSIVE")
+        unlock = threading.Timer(.75, db.rollback)
+        unlock.start()
+        try:
+            assert open_archive(peer.library, solo=True)[1] == peer.db
+        finally:
+            unlock.join()
+
+
+async def test_seed_rechecks_final_inventory_before_journaling(tmp_path, monkeypatch):
+    peer = _peer(tmp_path, "seed", remote=FakeRemote(), seed=True)
+    Archive(peer.db).close()
+    originals = OriginalStore(peer.db)
+    ref = originals.save(b"first", "pdf", url="https://example.org/first")
+    path = originals._path(ref["sha256"], ref["ext"])
+    scan = core._inventory
+
+    def moved(*args, **kwargs):
+        path.rename(tmp_path / "kept.pdf")
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(core, "_inventory", moved)
+    with pytest.raises(ArchiveSyncError, match="최초"):
+        await peer.sync.prepare()
+    assert not (peer.library.root / "sync.json").exists()
+    assert not peer.sync.remote.uploads and peer.sync.remote.head is None
+
+
+async def test_news_only_version_can_be_chosen_and_restored(pc, tmp_path):
+    peer = _peer(tmp_path, "other", remote=pc.remote)
+    with closing(sqlite3.connect(peer.db)) as db, db:
+        db.executescript(core._SCHEMA_SQL)
+        db.execute("INSERT INTO news_state VALUES ('소식',2,2,'ok',NULL)")
+    task = asyncio.create_task(peer.sync.prepare())
+    try:
+        await _wait_conflict(peer.sync, task)
+        await peer.sync.resolve_conflict("local")
+        assert await task == peer.db
+    finally:
+        peer.sync.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    reopened = _restart(peer, pc.remote)
+    await reopened.prepare()
+    await reopened.mark_running()
+    assert await reopened.finish() and reopened.can_release
+    assert pc.remote.head["head_revision"] == 2 and peer.library.load()["pending"] is None
+    path = await _peer(tmp_path, "replica", remote=pc.remote).sync.prepare()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT outlet_id FROM news_state").fetchall() == [("소식",)]
+        assert not db.execute("SELECT * FROM archive_pages").fetchall()
 
 
 @pytest.mark.parametrize("damage", ["zero", "header", "schema"])
@@ -125,6 +209,30 @@ async def test_sweep_never_deletes_live_archive_during_shared_finish(pc, tmp_pat
     assert sync.library.load_manifest(remote.head["head_object"])["database"]["archive_pages"]["count"] == 2
 
 
+async def test_shared_copy_counts_as_saved_when_its_clean_up_is_interrupted(pc, tmp_path):
+    db = Archive(tmp_path / "archive.db")
+    db.save({"url": "https://example.org/1", "title": "첫 글", "markdown": "자료", "engine": "test"})
+    db.close()
+    remote = FakeRemote()
+    sync = ArchiveSync(replace(pc.settings, db_path=db.path), tmp_path / "shared", pc.peer.profile, pc.peer.manager,
+                       None, remote=remote, seed=True)
+    await sync.prepare()
+    await sync.mark_running()
+    db = Archive(db.path)
+    db.save({"url": "https://example.org/2", "title": "둘째 글", "markdown": "原文", "engine": "test"})
+    db.close()
+    sweep = sync.library.cleanup
+
+    def interrupted(area, **options):
+        if area == "jobs" and sync.state["phase"] == "clean":
+            sync.cancel()
+        return sweep(area, **options)
+
+    sync.library.cleanup = interrupted
+    assert await sync.finish() and sync.can_release
+    assert remote.head["head_revision"] == 2 and sync.status()["phase"] == "saved"
+
+
 @pytest.mark.parametrize("temporary", [False, True])
 async def test_retake_snapshot_and_report_missing_originals(pc, tmp_path, monkeypatch, temporary):
     _write(pc.service, 1)
@@ -210,7 +318,7 @@ async def test_known_failure_has_no_pending_job_or_claim(pc, monkeypatch, failur
     assert pc.store.load_claim() is None and pc.remote.releases == [1]
 
 
-async def test_uncertain_solo_commit_is_never_replayed_on_switch_to_shared(pc, monkeypatch):
+async def test_shared_resumes_unconfirmed_publication_then_saves_later_edits(pc, monkeypatch):
     _write(pc.service, 1)
     entered = asyncio.Event()
 
@@ -226,17 +334,19 @@ async def test_uncertain_solo_commit_is_never_replayed_on_switch_to_shared(pc, m
         pc.solo.cancel()
         await asyncio.wait_for(task, 5)
     assert pc.lib.load()["pending"] and pc.store.load_claim()
-    before = list(pc.remote.uploads)
+    pending = pc.lib.load()["pending"]
     with closing(sqlite3.connect(pc.settings.db_path)) as db, db:
         db.execute("DELETE FROM archive_pages WHERE url LIKE '%/1'")
         db.execute("DELETE FROM archive_fts WHERE url LIKE '%/1'")
     _write(pc.service, 2)
     shared = _restart(pc.peer, pc.remote)
     await shared.prepare()
-    assert pc.remote.head["head_revision"] == 1 and pc.remote.uploads == before
+    assert pc.remote.head["head_object"] == pending["snapshot"]["object_id"]
     assert pc.lib.load()["pending"] is None
     await shared.mark_running()
-    assert await shared.finish() and pc.remote.head["head_revision"] == 2
+    assert await shared.finish() and pc.remote.head["head_revision"] == 3
+    assert shared.can_release
+    assert pc.lib.load_manifest(pc.remote.head["head_object"])["database"]["archive_pages"]["count"] == 2
 
 
 async def test_cancel_as_claim_is_granted_returns_slot_without_upload(pc, monkeypatch):
@@ -264,22 +374,30 @@ async def test_cancel_as_claim_is_granted_returns_slot_without_upload(pc, monkey
 
 async def test_close_waiting_for_release_reports_saved(pc, monkeypatch):
     _write(pc.service, 1)
-    entered = asyncio.Event()
+    entered, answer = asyncio.Event(), asyncio.Event()
     request = SharedOwnership._request
 
     async def delayed(self, action, body):
         if action == "release":
             entered.set()
-            await asyncio.sleep(60)
+            await asyncio.wait_for(answer.wait(), 6)
         return await request(self, action, body)
 
     monkeypatch.setattr(SharedOwnership, "_request", delayed)
     pc.solo.start()
-    await asyncio.wait_for(entered.wait(), 15)
-    assert pc.solo.status()["result"]["kind"] == "saved"
-    await asyncio.wait_for(pc.solo.close(False), 4)
-    assert pc.solo.result["kind"] == "saved" and pc.store.load_claim().phase == "releasing"
-    assert pc.remote.head["head_revision"] == 2 and pc.lib.load()["pending"] is None
+    task = pc.solo.task
+    try:
+        await asyncio.wait_for(entered.wait(), 15)
+        assert pc.solo.status()["result"]["kind"] == "saved"
+        assert pc.solo.status()["phase"] == "releasing"
+        await asyncio.wait_for(pc.solo.close(False), 4)
+        assert pc.solo.result["kind"] == "saved" and pc.store.load_claim().phase == "releasing"
+        assert pc.remote.head["head_revision"] == 2 and pc.lib.load()["pending"] is None
+    finally:
+        answer.set()
+        await asyncio.wait_for(task, 4)
+    assert pc.store.load_claim() is None and pc.remote.releases == [1]
+
 
 @pytest.mark.parametrize("committed", [True, False])
 async def test_app_recovers_old_claim_without_sending_and_stays_available(pc, tmp_path, committed):
@@ -313,21 +431,19 @@ async def test_app_recovers_old_claim_without_sending_and_stays_available(pc, tm
         await asyncio.wait_for(task, 10)
 
 
-async def test_new_backup_preempts_recovery_without_overlapping_claims(pc, tmp_path, monkeypatch):
+async def test_new_backup_waits_for_recovery_without_overlapping_claims(pc, tmp_path, monkeypatch):
     owner = ManagedExecution(pc.store, pc.store.load_settings(), "크롤러 PC", archive_mode=True)
     await owner.acquire()
     await owner.finish(quiesced=False)
-    entered, stopped = asyncio.Event(), asyncio.Event()
+    entered, answer = asyncio.Event(), asyncio.Event()
+    calls = []
     request = SharedOwnership._request
 
     async def offline(self, action, body):
-        if not entered.is_set():
+        calls.append(action)
+        if len(calls) == 1:
             entered.set()
-            try:
-                await asyncio.Future()
-            finally:
-                stopped.set()
-        assert stopped.is_set()
+            await asyncio.wait_for(answer.wait(), 5)
         return await request(self, action, body)
 
     monkeypatch.setattr(SharedOwnership, "_request", offline)
@@ -338,10 +454,14 @@ async def test_new_backup_preempts_recovery_without_overlapping_claims(pc, tmp_p
         await asyncio.wait_for(entered.wait(), 3)
         _write(app.owned_service, 1)
         pc.solo.start()
-        await asyncio.wait_for(stopped.wait(), 2)
+        await asyncio.sleep(.05)
+        assert calls == ["claim"] and not pc.solo._recovery.done()
+        answer.set()
         await asyncio.wait_for(pc.solo.task, 15)
+        assert calls == ["claim", "release", "claim", "release"] and pc.remote.releases == [2, 3]
         assert pc.solo.result["kind"] == "saved" and pc.store.load_claim() is None
     finally:
+        answer.set()
         app.shutdown()
         await asyncio.wait_for(task, 10)
 
@@ -365,20 +485,69 @@ async def test_lost_ack_shared_adopts_even_without_job_and_manifest(pc):
 
 
 @pytest.mark.parametrize("damaged", [True, False])
-async def test_solo_rebuilds_all_packs_if_base_manifest_unavailable(pc, damaged):
+async def test_solo_recovers_remote_base_and_keeps_older_originals(pc, tmp_path, damaged):
+    ref = pc.service.originals.save(b"first", "pdf", url="https://example.org/old")
+    await _run(pc.solo, "saved")
+    pc.service.originals._path(ref["sha256"], ref["ext"]).rename(tmp_path / "old.pdf")
     oid = pc.remote.head["head_object"]
     path = pc.lib.root / "manifests" / (oid + ".json")
     if damaged:
         path.write_bytes(b"broken")
     else:
         path.unlink()
-    before = len(pc.remote.uploads)
-    await _run(pc.solo, "saved")
-    assert [kind for kind, _ in pc.remote.uploads[before:]] == ["pack", "snapshot"]
-    assert pc.remote.head["head_object"] != oid and not pc.remote.downloads
+    before = list(pc.remote.uploads)
+    await _run(pc.solo, "unchanged")
+    assert pc.remote.uploads == before and pc.remote.downloads == [oid]
     if damaged:
         assert path.read_bytes() == b"broken"
+    else:
+        assert pc.lib.load_manifest(oid)
+    _write(pc.service, 1)
+    await _run(pc.solo, "saved")
+    restored = await _peer(tmp_path, "replica", remote=pc.remote).sync.prepare()
+    assert OriginalStore(restored).read(ref) == b"first"
+
+
+async def test_solo_rebuilds_all_packs_and_warns_if_verified_base_unavailable(pc, monkeypatch):
+    oid = pc.remote.head["head_object"]
+    (pc.lib.root / "manifests" / (oid + ".json")).unlink()
+    before = len(pc.remote.uploads)
+
+    async def broken(object_id, path, **kwargs):
+        path.write_bytes(b"invalid snapshot")
+
+    monkeypatch.setattr(pc.remote, "download_object", broken)
+    message = await _run(pc.solo, "saved")
+    assert "이 PC에 없는" in message and "원본" in message
+    assert [kind for kind, _ in pc.remote.uploads[before:]] == ["pack", "snapshot"]
+    assert pc.remote.head["head_object"] != oid
     await _run(pc.solo, "unchanged")
+
+
+async def test_rebuild_cannot_publish_empty_copy_or_leave_a_job_in_the_journal(pc, monkeypatch):
+    oid = pc.remote.head["head_object"]
+    (pc.lib.root / "manifests" / (oid + ".json")).unlink()
+    journal = pc.lib.root / "sync.json"
+    before = journal.read_bytes(), list(pc.remote.uploads)
+    writes = []
+    save = pc.solo.library.save
+
+    def record(state):
+        writes.append(state["phase"])
+        return save(state)
+
+    async def unavailable(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(pc.remote, "object_metadata", unavailable)
+    monkeypatch.setattr(pc.solo.library, "save", record)
+    with closing(sqlite3.connect(pc.settings.db_path)) as db, db:
+        db.execute("DELETE FROM archive_pages")
+        db.execute("DELETE FROM archive_fts")
+    (pc.settings.db_path.parent / "originals").rename(pc.settings.db_path.parent / "kept")
+    assert "하나도" in await _run(pc.solo, "failed")
+    assert not writes and (journal.read_bytes(), pc.remote.uploads) == before
+    assert pc.remote.releases == [1] and pc.store.load_claim() is None
 
 
 async def test_upload_cancel_frees_slot_and_later_backup_restores_on_new_pc(pc, tmp_path, monkeypatch):

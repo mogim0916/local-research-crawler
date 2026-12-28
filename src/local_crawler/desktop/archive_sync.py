@@ -16,9 +16,10 @@ import time
 from .. import archive_bundle as core
 from .. import archive_sync_bundle as codec
 from ..archive_key import archive_key_id, generate_archive_key
-from .archive_remote import ArchiveRemote
+from .archive_remote import ArchiveRemote, ArchiveRemoteCancelled
 from .identity import project_fingerprint
 from .library import LibraryError, LibraryStore
+from .ownership import OwnershipUnavailable
 from .profile import ArchiveCredentials
 
 
@@ -30,6 +31,8 @@ BACKUP_CONFLICT = ("온라인 보관함에 이 PC에 없는 새 자료가 있어
                    "CRAWLER_APP_SHARING=on으로 앱을 열면 사용할 자료를 고를 수 있습니다.")
 BACKUP_SETUP = ("온라인 백업을 사용하려면 CRAWLER_APP_SHARING=on으로 앱을 열어 "
                 "공유 보관함과 열쇠를 먼저 준비해 주세요.")
+_DATA_TABLES = ("archive_pages", "archive_pdf_visual", *core._NEWS_COLUMNS)
+_NO_SEED = "최초 게시할 자료가 없습니다. 빈 보관함을 정본으로 만들지 않았어요."
 
 
 class ArchiveSyncInterrupted(ArchiveSyncError):
@@ -38,6 +41,30 @@ class ArchiveSyncInterrupted(ArchiveSyncError):
 
 class BackupUnavailable(ArchiveSyncError):
     """The user must first reconcile or initialize the shared archive."""
+
+
+def _check_archive(path):
+    with core._open_file(path) as stream:
+        if stream.read(16) != b"SQLite format 3\x00":
+            raise LibraryError
+    budget = core._Budget(None, None, 10, 0)
+    for mode in ("ro", "rw"):
+        try:
+            # Only SQLite can roll back a hot journal. Neither mode creates a DB.
+            timeout = max(0, budget.deadline - time.monotonic())
+            with closing(sqlite3.connect(core._sqlite_uri(path, mode), uri=True, timeout=timeout)) as db:
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, core._MAX_ROW)
+                db.set_progress_handler(lambda: (budget.check() or 0), 1000)
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA query_only=ON")
+                if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_pages' "
+                                  "AND rootpage>0").fetchone():
+                    raise LibraryError
+                db.execute("SELECT url, title, markdown, payload FROM archive_pages LIMIT 0")
+                return
+        except sqlite3.OperationalError as exc:
+            if mode != "ro" or exc.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise
 
 
 def open_archive(library, *, solo=False):
@@ -57,14 +84,7 @@ def open_archive(library, *, solo=False):
             if state["base_revision"] or (solo and journal):
                 raise LibraryError
         else:
-            with core._open_file(path) as stream:
-                if stream.read(16) != b"SQLite format 3\x00":
-                    raise LibraryError
-            with closing(core._ro(path, core._Budget(None, None, 5, 0))) as db:
-                if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_pages' "
-                                  "AND rootpage>0").fetchone():
-                    raise LibraryError
-                db.execute("SELECT url, title, markdown, payload FROM archive_pages LIMIT 0")
+            _check_archive(path)
         return state, path
     except (OSError, ValueError, sqlite3.Error):
         raise ArchiveSyncError(
@@ -110,7 +130,6 @@ class ArchiveSync:
         self.saved = self.confirmed_at = None
         self.notice = ""
         self._conflict_head = None
-        self._conflict_manifest = None
         self._choice = asyncio.Event()
         self._choice_busy = False
         self._choice_error = False
@@ -220,7 +239,7 @@ class ArchiveSync:
             with closing(sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5)) as db:
                 db.set_progress_handler(lambda: (budget.check() or 0), 1000)
                 names = core._schema(db)
-                for name in ("archive_pages", "archive_pdf_visual", "news_items", "news_state", "news_checks"):
+                for name in _DATA_TABLES:
                     if name in names and db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
                         return True
         return ArchiveSync._has_originals(path.parent / "originals", budget)
@@ -257,11 +276,8 @@ class ArchiveSync:
         for area in ("scratch", "jobs"):
             await self._cpu(self.library.cleanup, area, cancel=self._cancel)
         job_id, folder = self.library.new_job()
-        try:
-            result = await self._cpu(codec.build_library, self.library.active_db(self.state),
-                                     folder, self.secret, previous=previous, **self._options())
-        except codec.EmptyArchive:
-            raise ArchiveSyncError(_EMPTY) from None
+        result = await self._cpu(codec.build_library, self.library.active_db(self.state),
+                                 folder, self.secret, previous=previous, **self._options())
         return job_id, result
 
     async def _base_manifest(self):
@@ -272,12 +288,17 @@ class ArchiveSync:
                 return manifest
         except LibraryError:
             self._check()
-        if self.can_release:
-            # Solo can send a full copy against the already verified head.
+        try:
+            snapshot = await self._cached_object(oid, "snapshot")
+            manifest = await self._cpu(codec.inspect_library, snapshot, self.secret, **self._options())
+        except (core.BundleCancelled, ArchiveRemoteCancelled, ArchiveSyncInterrupted):
+            raise
+        except (OSError, core.BundleError, LibraryError, ArchiveSyncError, OwnershipUnavailable):
+            self._check()
+            if not self.can_release:
+                raise
+            self.notice = " 이전 백업을 대조할 수 없어 이 PC에 없는 예전 원본은 이번 사본에서 빠졌을 수 있습니다."
             return None
-        # Shared startup needs a trusted comparison before switching versions.
-        snapshot = await self._cached_object(oid, "snapshot")
-        manifest = await self._cpu(codec.inspect_library, snapshot, self.secret, **self._options())
         if not core._fs(self.library.root / "manifests" / (oid + ".json")).exists():
             await self._cpu(self.library.save_manifest, oid, manifest)
         return manifest
@@ -317,24 +338,26 @@ class ArchiveSync:
         if restored["manifest"] != manifest:
             raise ArchiveSyncError("가져온 보관함의 검증 결과가 일치하지 않습니다.")
         await self._cpu(self.library.save_manifest, head["head_object"], manifest)
-        return version, manifest
+        return version
 
     def _adopt(self, head, *, active=None, phase="clean"):
+        self.confirmed_at = self.library.record_time(head)
         self._save(active=self.state["active"] if active is None else active,
                    key_id=head["key_id"], base_revision=head["head_revision"],
                    base_object=head["head_object"], phase=phase, pending=None, conflict=None)
-        self.confirmed_at = self.library.record_time(head)
 
-    def _settle(self, head):
-        """A new claim fences earlier attempts. Only shared retries may replay a job."""
+    def _settle(self, head, *, solo):
+        """Shared startup resumes either phase. Solo never replays an old upload."""
         pending = self.state["pending"]
         if not pending or not head or head["key_id"] != self.state["key_id"]:
             return False
         if self._same(head, pending["expected_revision"] + 1, pending["snapshot"]["object_id"]):
             # The commit is authoritative even if all local job files disappeared.
+            if solo:
+                self.saved = True
             self._adopt(head, phase="running")
             return True
-        if (self.state["phase"] == "publishing"
+        if (solo and self.state["phase"] == "publishing"
                 and self._same(head, self.state["base_revision"], self.state["base_object"])):
             self._save(phase="running", pending=None)
         return False
@@ -343,23 +366,16 @@ class ArchiveSync:
         pending = await self._cpu(self.library.make_pending, publication, job_id, expected_revision,
                                   **self._pending_options())
         base = {} if base_head is None else {
-            "key_id": base_head["key_id"], "base_revision": base_head["head_revision"],
-            "base_object": base_head["head_object"]}
+            "base_revision": base_head["head_revision"], "base_object": base_head["head_object"]}
         # Keep the old conflict durable through every cancellable file/hash step.
         # The new base and its resumable publication become visible together.
-        self._save(**base, phase="publishing", pending=pending, conflict=None)
+        self._save(**base, key_id=archive_key_id(self.secret), phase="publishing", pending=pending, conflict=None)
         return await self._send_pending(publication, expected_revision)
 
     async def _send_pending(self, publication, expected_revision):
         self._show("uploading", "이 PC의 새 자료를 안전하게 저장하고 있어요. 완료되면 PC를 바꿀 수 있어요.")
         solo = self.can_release
         try:
-            manifest = publication["manifest"]
-            if expected_revision and not codec.has_content(manifest["database"], manifest["files"]):
-                # A full rebuild or an old pending job may lack a local comparison.
-                previous = await self._base_manifest()
-                if not previous or codec.has_content(previous["database"], previous["files"]):
-                    raise ArchiveSyncError(_EMPTY)
             for obj in [*publication["packs"], publication["snapshot"]]:
                 self._check()
                 self._progress({"done": 0, "total": obj["size"]})
@@ -372,9 +388,6 @@ class ArchiveSync:
                                             publication["pack_ids"])
             if not self._same(head, expected_revision + 1, publication["snapshot"]["object_id"]):
                 raise ArchiveSyncError("공유 보관함의 저장 완료 응답을 확인하지 못했어요.")
-            # make_pending already persisted the manifest. Record the ACK before any cancellable work.
-            self._adopt(head)
-            return head
         except BaseException as exc:
             if not solo:
                 self._save(phase="pending")
@@ -383,15 +396,21 @@ class ArchiveSync:
                 self._save(phase="running", pending=None)
             # An uncertain solo commit stays 'publishing' for comparison, never replay.
             raise
+        if solo:
+            # The server's ACK stands even when the journal disk is full.
+            self.saved = True
+            self._allow_release(head)
+        self._adopt(head)
+        return head
 
     async def _conflict(self, head):
         self._hold()
         self._save(phase="conflict", pending=None, conflict={"remote_revision": head["head_revision"],
                                               "remote_object": head["head_object"], "version": None})
-        version, manifest = await self._stage(head)
+        version = await self._stage(head)
         self._save(conflict={"remote_revision": head["head_revision"],
                              "remote_object": head["head_object"], "version": version})
-        self._conflict_head, self._conflict_manifest = head, manifest
+        self._conflict_head = head
         self._show("conflict", "두 PC의 자료가 달라요. 두 판본을 모두 보존했습니다. 사용할 판본을 선택해 주세요.",
                    conflict=True)
         self._choice_error = False
@@ -425,11 +444,8 @@ class ArchiveSync:
                 # between versions; the remote copy remains in its staged version
                 # and immutable objects. Do not apply its bytes as merge rules.
                 job, result = await self._build(None)
-                if result["changed"]:
-                    head = await self._publish(job, result, head["head_revision"], base_head=head)
-                else:
-                    self._adopt(head)
-            self._conflict_head = self._conflict_manifest = None
+                await self._publish(job, result, head["head_revision"], base_head=head)
+            self._conflict_head = None
             self._choice.set()
         except BaseException:
             if self.state["phase"] == "conflict":
@@ -468,7 +484,7 @@ class ArchiveSync:
                     raise ArchiveSyncError("최초 자료가 있는 PC에서 공유 보관함을 먼저 준비해 주세요.")
                 if not await self._cpu(self._has_data, self.settings.db_path, **self._pending_options()):
                     self._allow_release(None)
-                    raise ArchiveSyncError("최초 게시할 자료가 없습니다. 빈 보관함을 정본으로 만들지 않았어요.")
+                    raise ArchiveSyncError(_NO_SEED)
                 credentials = ArchiveCredentials(generate_archive_key(), "seed_candidate")
                 if self.redactor:
                     self.redactor.add(credentials.secret)
@@ -481,13 +497,17 @@ class ArchiveSync:
                     or not await self._cpu(self._has_data, self.settings.db_path, **self._pending_options())):
                 raise ArchiveSyncError("최초 보관함의 자료 또는 열쇠를 확인하지 못해 게시하지 않았어요.")
             self.secret = credentials.secret
-            self._save(key_id=credentials.key_id)
             if self.state["pending"] is not None:
                 publication = await self._cpu(self.library.load_pending, self.state,
                                               **self._pending_options())
                 head = await self._send_pending(publication, 0)
             else:
                 job, result = await self._build(None)
+                manifest = result["manifest"]
+                database = manifest["database"]
+                if not (any(database[name]["count"] for name in _DATA_TABLES if name in database)
+                        or codec.has_content(database, manifest["files"])):
+                    raise ArchiveSyncError(_NO_SEED)
                 head = await self._publish(job, result, 0)
         else:
             if credentials is None or head["key_id"] != credentials.key_id:
@@ -497,7 +517,7 @@ class ArchiveSync:
             if self.state["key_id"] not in {None, credentials.key_id}:
                 raise ArchiveSyncError("이 PC의 보관함과 가져온 열쇠가 일치하지 않습니다.")
             self._save(key_id=credentials.key_id)
-            self._settle(head)
+            self._settle(head, solo=False)
             pending = self.state["pending"]
             if pending is not None:
                 if self._same(head, self.state["base_revision"], self.state["base_object"]):
@@ -518,16 +538,18 @@ class ArchiveSync:
                 if await self._cpu(self._has_data, self.library.active_db(self.state), **self._pending_options()):
                     await self._conflict(head)
                 else:
-                    version, _ = await self._stage(head)
-                    self._adopt(head, active=version)
+                    self._adopt(head, active=await self._stage(head))
             elif head["head_revision"] > self.state["base_revision"]:
                 previous = await self._base_manifest()
-                _, result = await self._build(previous)
-                if result["changed"]:
+                try:
+                    _, result = await self._build(previous)
+                    changed = result["changed"]
+                except codec.EmptyArchive:
+                    changed = True
+                if changed:
                     await self._conflict(head)
                 else:
-                    version, _ = await self._stage(head)
-                    self._adopt(head, active=version)
+                    self._adopt(head, active=await self._stage(head))
             else:
                 raise ArchiveSyncError("공유 보관함의 판본 순서가 일치하지 않아 자료를 바꾸지 않았어요.")
         self._check()
@@ -560,8 +582,7 @@ class ArchiveSync:
         """Settle and return this PC's surviving claim without creating a publication."""
         self.state = self.library.load()
         head = await self._claim()
-        if self._settle(head):
-            self.saved = True
+        if self._settle(head, solo=True):
             with suppress(LibraryError):
                 self.notice = _original_notice(await self._cpu(self.library.load_manifest, head["head_object"]))
 
@@ -580,12 +601,13 @@ class ArchiveSync:
             raise BackupUnavailable(BACKUP_SETUP)
         if head["key_id"] != credentials.key_id or self.state["key_id"] not in {None, credentials.key_id}:
             raise BackupUnavailable(BACKUP_SETUP)
-        adopted = self._settle(head)
+        adopted = self._settle(head, solo=True)
         if not self._same(head, self.state["base_revision"], self.state["base_object"]):
             raise BackupUnavailable(BACKUP_CONFLICT)
         return await self._save_changes(adopted=adopted)
 
     async def _save_changes(self, *, adopted=False):
+        self.saved = None
         previous = await self._base_manifest()
         pending = self.state["pending"]
         if pending and previous and previous["files"] and len(pending["packs"]) == len(pending["pack_ids"]):
@@ -593,7 +615,13 @@ class ArchiveSync:
             # conflict choice replaces them all, including first-acquisition
             # metadata that can differ for identical document bytes.
             previous = None
-        job, result = await self._build(previous)
+        try:
+            job, result = await self._build(previous)
+        except codec.EmptyArchive:
+            raise ArchiveSyncError(_EMPTY) from None
+        manifest = result["manifest"]
+        if previous is None and not codec.has_content(manifest["database"], manifest["files"]):
+            raise ArchiveSyncError(_EMPTY)
         head = await self.remote.library()
         self._check()
         if (not self._same(head, self.state["base_revision"], self.state["base_object"])
@@ -601,15 +629,18 @@ class ArchiveSync:
             if self.can_release:
                 raise BackupUnavailable(BACKUP_CONFLICT)
             raise ArchiveSyncError("공유 보관함이 바뀌었습니다. 이 PC 자료와 실행 권한을 보존합니다.")
+        self.notice += _original_notice(manifest)
         if result["changed"]:
             head = await self._publish(job, result, self.state["base_revision"])
         else:
+            self.saved = adopted
             self._adopt(head)
-        self._allow_release(head)
-        self.saved = result["changed"] or adopted
-        self.notice = _original_notice(result["manifest"])
+        if not self.can_release:
+            self._allow_release(head)
+            self.saved = result["changed"]
         self._show("saved", "최신 자료를 저장했어요. 앱이 종료되면 다른 PC에서 열 수 있어요." + self.notice)
-        await self._worker(self.library.cleanup, "jobs", cancel=self._cancel)
+        with suppress(ArchiveSyncInterrupted):  # the copy is saved; the next one sweeps what is left
+            await self._worker(self.library.cleanup, "jobs", cancel=self._cancel)
         return self.saved
 
     async def finish(self):

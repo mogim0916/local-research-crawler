@@ -199,6 +199,21 @@ test("the release warning clears after a background retry even without a tunnel"
   assert.deepEqual(ui.delays(), []);
 });
 
+test("a pending release keeps polling and disables another backup until it finishes", async () => {
+  const result = {kind:"saved", message:"백업했습니다.", at:at(1)};
+  const ui = await desktop({...solo, tunnel_checked:false, tunnel_ready:false,
+                            backup:{...idle, phase:"releasing", result}});
+  assert.deepEqual(ui.delays(), [1000]);
+  assert.match(ui.el("backup-message").textContent, /백업했습니다/);
+  assert.equal(ui.el("backup-action").attrs["aria-disabled"], "true");
+  await ui.click("backup-action");
+  assert.ok(!ui.calls.some(c => c.op.startsWith("backup_")));
+  ui.state.backup = {...idle, result};
+  await ui.tick(1000);
+  assert.deepEqual(ui.delays(), []);
+  assert.equal(ui.el("backup-action").attrs["aria-disabled"], "false");
+});
+
 test("a 409 is shown as text, and a retry during an older status request still gets a fresh poll", async () => {
   const ui = await desktop();
   const refusal = "백업할 수 없습니다. <img src='bad'> 🌱";

@@ -296,6 +296,31 @@ async def test_retry_policy_stops_if_the_conflict_body_is_interrupted(pauses):
     assert not pauses
 
 
+@pytest.mark.parametrize("commit", [False, True])
+async def test_timeout_after_409_headers_is_unclear_and_never_retried(monkeypatch, pauses, commit):
+    class Stalled(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            await asyncio.Future()
+
+    requests = []
+
+    def conflict(request):
+        requests.append(request)
+        return httpx.Response(409, stream=Stalled())
+
+    timeout = asyncio.timeout
+    monkeypatch.setattr(module.asyncio, "timeout", lambda n: timeout(.02 if n == 7 else n))
+    transport, client = remote(conflict)
+    async with client:
+        with pytest.raises(module.OwnershipResponseUnclear):
+            if commit:
+                await transport.commit(OBJECT, KEY_ID, 0, [])
+            else:
+                await transport.library()
+    assert len(requests) == 1 and not pauses
+
+
 @pytest.mark.parametrize("raw", [b"not json", b"[]", b'{"library":null,"library":null}',
                                   b'{"library":NaN}', b'{"library":null,"extra":1}',
                                   b" " * (1024 * 1024 + 1)],

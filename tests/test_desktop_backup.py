@@ -367,8 +367,11 @@ async def test_saved_backup_retries_in_background_without_publishing(pc, monkeyp
         await pc.solo.close(False)
 
 
-async def test_startup_retries_in_background_and_close_preempts_recovery(pc, monkeypatch):
+async def test_startup_retries_without_guessing_success_and_close_waits_for_claim(pc, tmp_path, monkeypatch):
     _write(pc.service, 1)
+    await _run(pc.solo, "saved")
+    confirmed = pc.solo.last_saved_at
+    _write(pc.service, 2)
     request = SharedOwnership._request
 
     async def lost_release(self, action, body):
@@ -377,21 +380,23 @@ async def test_startup_retries_in_background_and_close_preempts_recovery(pc, mon
         return await request(self, action, body)
 
     monkeypatch.setattr(SharedOwnership, "_request", lost_release)
-    await _run(pc.solo, "saved")
+    with monkeypatch.context() as patch:
+        patch.setattr(core.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+        assert "공간" in await _run(pc.solo, "failed")
+    assert pc.store.load_claim().phase == "releasing"
     await pc.solo.close(False)
     reopened = pc.reopen()
-    entered, paused, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    entered, paused, answer = asyncio.Event(), asyncio.Event(), asyncio.Event()
     calls = []
 
     async def offline(self, action, body):
         calls.append(action)
         if len(calls) == 1:
             raise OwnershipUnavailable()
-        entered.set()
-        try:
-            await asyncio.Future()
-        finally:
-            cancelled.set()
+        if action == "claim":
+            entered.set()
+            await asyncio.wait_for(answer.wait(), 4)
+        return await request(self, action, body)
 
     async def pause(seconds):
         assert seconds == 60
@@ -403,10 +408,115 @@ async def test_startup_retries_in_background_and_close_preempts_recovery(pc, mon
     try:
         await asyncio.wait_for(entered.wait(), 2)
         assert paused.is_set() and calls == ["claim", "claim"]
-        assert "계속" in reopened.status()["result"]["message"]
+        assert reopened.status()["result"] is None and reopened.status()["release_pending"]
+        assert reopened.last_saved_at == confirmed
+        app = host_at(tmp_path, pc.settings, backend_port=0, solo=reopened)
+        assert any("권한" in text and "계속" in text for text in app.status()["banners"])
+        asyncio.get_running_loop().call_later(.05, answer.set)
+        await asyncio.wait_for(reopened.close(False), 3)
     finally:
-        await asyncio.wait_for(reopened.close(False), 1)
-    assert cancelled.is_set() and pc.store.load_claim()
+        answer.set()
+    assert calls == ["claim", "claim", "release"] and pc.store.load_claim() is None
+    assert reopened.result is None and pc.remote.head["head_revision"] == 2
+
+
+async def test_shutdown_timeout_preserves_proof_without_cancelling_claim(pc, monkeypatch):
+    prior = pc.store.prepare_claim()
+    entered, answer = asyncio.Event(), asyncio.Event()
+    request = SharedOwnership._request
+
+    async def delayed(self, action, body):
+        if action == "claim":
+            entered.set()
+            await asyncio.wait_for(answer.wait(), 4)
+        return await request(self, action, body)
+
+    monkeypatch.setattr(SharedOwnership, "_request", delayed)
+    pc.solo.recover()
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait_for(pc.solo.close(True), 2)
+        assert not pc.solo._recovery.done() and pc.store.load_claim() == prior
+    finally:
+        answer.set()
+        await asyncio.wait_for(pc.solo._recovery, 4)
+    assert pc.store.load_claim() is None and pc.remote.releases == [1]
+
+
+async def test_locked_claim_at_startup_is_retried_without_manual_backup(pc, monkeypatch):
+    pc.store.prepare_claim()
+    read = pc.store.load_claim
+    locked = True
+
+    def read_claim():
+        if locked:
+            raise PermissionError
+        return read()
+
+    monkeypatch.setattr(pc.store, "load_claim", read_claim)
+    monkeypatch.setattr(backup, "_RECOVERY_DELAYS", (.01,))
+    pc.solo.recover()
+    locked = False
+    assert pc.solo.status()["release_pending"]
+    await asyncio.wait_for(pc.solo._recovery, 3)
+    assert read() is None and pc.remote.releases == [1] and pc.solo.result is None
+
+
+@pytest.mark.parametrize("lost_answer", [False, True])
+async def test_server_confirmation_survives_journal_failure_and_repairs_on_restart(pc, monkeypatch, lost_answer):
+    _write(pc.service, 1)
+    write = pc.solo.library._write
+    commit = pc.remote.commit
+    stamp = "2026-12-28T02:03:04+00:00"
+
+    async def publish(*args):
+        await commit(*args)
+        pc.remote.head["updated_at"] = stamp
+        if lost_answer:
+            raise ConnectionError
+        return await pc.remote.library()
+
+    def full(path, data, **kwargs):
+        if path.name == "sync.json" and json.loads(data)["base_revision"] == 2:
+            raise OSError(28, "disk full")
+        return write(path, data, **kwargs)
+
+    monkeypatch.setattr(pc.solo.library, "_write", full)
+    monkeypatch.setattr(pc.remote, "commit", publish)
+    if lost_answer:
+        monkeypatch.setattr(backup, "_RECOVERY_DELAYS", (.01,))
+        await _run(pc.solo, "failed")
+        await asyncio.wait_for(pc.solo._recovery, 4)
+    else:
+        await _run(pc.solo, "saved")
+    assert pc.solo.result["kind"] == "saved" and pc.remote.head["head_revision"] == 2
+    assert pc.solo.last_saved_at == stamp
+    assert pc.remote.releases == [2 if lost_answer else 1] and pc.store.load_claim() is None
+    assert pc.lib.load()["phase"] == "publishing"
+    before = list(pc.remote.uploads)
+    fresh = pc.reopen()
+    fresh.recover()
+    await asyncio.wait_for(fresh._recovery, 4)
+    assert pc.lib.load()["base_revision"] == 2 and not pc.lib.load()["pending"]
+    assert pc.store.load_claim() is None and pc.remote.uploads == before
+    assert pc.reopen().last_saved_at == stamp
+
+
+async def test_close_stops_cleanup_after_save_and_returns_claim(pc, monkeypatch):
+    _write(pc.service, 1)
+    loop, entered = asyncio.get_running_loop(), asyncio.Event()
+    stopped = []
+
+    def cleanup(area, *, cancel):
+        if area == "jobs" and pc.solo._sync.saved:
+            loop.call_soon_threadsafe(entered.set)
+            stopped.append(cancel.wait(2))
+
+    monkeypatch.setattr(pc.solo.library, "cleanup", cleanup)
+    pc.solo.start()
+    await asyncio.wait_for(entered.wait(), 15)
+    await asyncio.wait_for(pc.solo.close(False), 4)
+    assert stopped == [True] and pc.solo.result["kind"] == "saved" and pc.remote.releases == [1]
 
 
 def test_archive_key_redacted(pc, tmp_path):
@@ -655,7 +765,8 @@ async def test_cleanup_never_descends_through_a_junction_or_symlink(pc, tmp_path
         assert link.is_dir() and len(list(keep.iterdir())) == 2
 
 
-async def test_failed_shared_local_choice_does_not_mix_in_foreign_sidecars(pc, tmp_path):
+@pytest.mark.parametrize("restart", ["solo", "shared"])
+async def test_failed_shared_local_choice_does_not_mix_in_foreign_sidecars(pc, tmp_path, monkeypatch, restart):
     # Both PCs acquired the same bytes from different URLs before first sync.
     remote = pc.remote
     peer = _peer(tmp_path, "local", remote=remote)
@@ -666,6 +777,14 @@ async def test_failed_shared_local_choice_does_not_mix_in_foreign_sidecars(pc, t
                           "engine": "test", "original": ref})
     await service.aclose()
     task = asyncio.create_task(peer.sync.prepare())
+    interrupted = []
+    upload = remote.upload_object
+
+    async def observe(*args, **kwargs):
+        interrupted.append(peer.library.load())
+        await upload(*args, **kwargs)
+
+    monkeypatch.setattr(remote, "upload_object", observe)
     try:
         await _wait_conflict(peer.sync, task)
         remote.fail_commit = "before"
@@ -678,8 +797,17 @@ async def test_failed_shared_local_choice_does_not_mix_in_foreign_sidecars(pc, t
             peer.sync.cancel()
             await asyncio.gather(task, return_exceptions=True)
     remote.fail_commit = None
-    solo = Solo(settings, peer.library.root, pc.store, pc.store.load_settings())
-    await _run(solo, "saved")
+    if restart == "shared":
+        # A power cut during the first upload has no chance to run exception handlers.
+        peer.library.save(interrupted[0])
+        sync = _restart(peer, remote)
+        assert await sync.prepare() == peer.db
+        assert remote.head["head_object"] == interrupted[0]["pending"]["snapshot"]["object_id"]
+        await sync.mark_running()
+        assert await sync.finish() and sync.can_release
+    else:
+        solo = Solo(settings, peer.library.root, pc.store, pc.store.load_settings())
+        await _run(solo, "saved")
     latest = peer.library.load_manifest(remote.head["head_object"])["files"]
     assert latest.keys() == core._inventory(peer.db.parent / "originals", core._Budget(None, None, 5, 0)).keys()
 
