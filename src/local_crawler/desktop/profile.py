@@ -27,7 +27,7 @@ _AAD_V2 = b"local-research-crawler/activation/v2"
 _ITERATIONS = 600000  # Fixed PBKDF2-SHA256 cost; never read from an input file.
 _INVALID = "연결 설정 또는 보호된 상태를 확인할 수 없습니다."
 _ACTIVATION_INVALID = "활성화 파일 또는 암호를 확인할 수 없습니다."
-_PURPOSES = {"profile", "device", "claim"}
+_PURPOSES = {"profile", "device", "claim", "local-api"}
 
 
 class ProfileError(ValueError):
@@ -630,6 +630,17 @@ class PrivateProfileStore:
         or permission to abandon an uncertain claim on a different coordinator.
         """
         self.repair_profile(ActivationProfile(settings))
+
+    def load_or_create_api_key(self) -> str:
+        """This PC's key is independent of the transferable connection profile."""
+        value = self._read("local-api")
+        if value is None:
+            value = {"key": secrets.token_urlsafe(48)}
+            self._write("local-api", value)
+        _exact(value, {"key"})
+        if type(value["key"]) is not str or not re.fullmatch(r"[a-zA-Z0-9_-]{64}", value["key"]):
+            raise ProfileError(_INVALID)
+        return value["key"]
 
     def load_or_create_device(self) -> DeviceIdentity:
         """Under the OS mutex, load identity or persist a new one before any claim."""

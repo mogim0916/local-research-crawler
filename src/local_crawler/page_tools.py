@@ -9,7 +9,6 @@ from collections import deque
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 from ._parser_workers import ParserSlot, run_parser
 from .browser import BrowserRenderer
@@ -212,8 +211,8 @@ class LocalPages:
     """One trusted desktop or local CLI owner. No service, model, job or archive handle."""
 
     def __init__(self, settings, *, profiles=None, browser=None, window=None):
-        folder = Path(settings.db_path).parent / "login-profiles"
-        self.profiles = profiles if profiles is not None else LoginProfiles(folder)
+        # Sign-ins belong to this PC, not to the version of the archive that is open.
+        self.profiles = profiles if profiles is not None else LoginProfiles(settings.local_path("login-profiles"))
         self.owned = AsyncExitStack()
         if browser is None:
             fetcher = SafeFetcher(max_bytes=settings.max_download_bytes, contact=settings.crawler_contact,

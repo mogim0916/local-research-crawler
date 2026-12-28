@@ -58,31 +58,45 @@ def _docx():
     return output.getvalue()
 
 
-def _server_configurations(require, folder):
-    """Load frozen dynamic protocols without serving, sockets, env or a real DB."""
+async def _server_configurations(require, folder):
+    """Exercise the solo host's own server stack without opening any sockets."""
+    import httpx
+    import uvicorn
     from ..config import Settings
-    from ..server import TOOL_NAMES, create_http_app
+    from ..monitor_tools import monitors
+    from ..service import CrawlerService
+    from .host import _backend_app
     from .session import Sessions
     from .ui_app import create_ui_app
-    import uvicorn
 
-    async def empty(_self):
-        return {}
-
-    # This cannot read archives or perform research. It only lets the shipped
-    # FastAPI/FastMCP/Uvicorn configuration import its dynamic protocol classes.
-    service_type = type("OfflineConfigurationService", (), {name: empty for name in (*TOOL_NAMES, "aclose")})
-    settings = Settings(db_path=folder / "never-opened.db", bearer_token="synthetic-selftest-token-" * 3)
-    backend = create_http_app(settings, service_type())
-    config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
-    config.load()
-    require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
     ui = create_ui_app(port=12345, state={}, control_key=b"s" * 32, sessions=Sessions(),
                        proxy=None, get_status=lambda: {}, shutdown=lambda: None)
     config = uvicorn.Config(ui, log_config=None, access_log=False, proxy_headers=False)
     config.load()
     require(config.loaded and not list(folder.iterdir()), "uvicorn_ui_configuration")
-    return backend
+    with TemporaryDirectory(prefix="solo-", dir=folder) as tmp:
+        settings = Settings(db_path=Path(tmp) / "archive.db", app_sharing="off",
+                            bearer_token="synthetic-selftest-token-" * 3)
+        service = CrawlerService(settings, allow_local_files=False)
+        backend = _backend_app(settings, service, None)
+        config = uvicorn.Config(backend, log_config=None, access_log=False, proxy_headers=False)
+        config.load()
+        require(config.loaded and config.http_protocol_class is not None, "uvicorn_backend_configuration")
+        async with backend.router.lifespan_context(backend):
+            require(True, "mcp_backend_lifespan")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=backend), trust_env=False,
+                                         base_url="http://127.0.0.1:8765",
+                                         headers={"Authorization": "Bearer " + settings.bearer_token}) as client:
+                jobs = await client.post("/api/crawl-jobs/list", json={})
+                require(jobs.status_code == 200 and "jobs" in jobs.json(), "solo_crawl_jobs")
+                active = await client.get("/v2/crawl/active")
+                require(active.status_code == 200 and active.json()["success"], "solo_v2")
+                await asyncio.sleep(0)
+                controller = monitors(service)
+                scheduler = controller._scheduler
+                require(scheduler is not None and not scheduler.done() and controller._runner is not None,
+                        "solo_monitor_scheduler")
+        require(scheduler.done(), "mcp_backend_shutdown")
 
 
 def _archive_configuration(require, folder):
@@ -240,7 +254,6 @@ def _run_self_test():
         with httpx.Client(trust_env=False) as client:
             require(not client.is_closed, "http_client_configuration")
         require(client.is_closed, "http_client_closed")
-        backend = _server_configurations(require, Path.cwd())
         pdf = parse_document_bytes(_pdf(), ".pdf", pages="2")
         require("1.25 NOT 12.5" in pdf["markdown"] and pdf["page_window"] == "2", "pdf")
         parsed = parse_document_bytes(_docx(), ".docx")
@@ -276,9 +289,7 @@ def _run_self_test():
     async def lifespan():
         async with asyncio.timeout(10):
             try:
-                async with backend.router.lifespan_context(backend):
-                    require(True, "mcp_backend_lifespan")
-                require(True, "mcp_backend_shutdown")
+                await _server_configurations(require, Path.cwd())
                 await _research_configuration(require, Path.cwd())
             finally:
                 from docket._redis_memory import clear_memory_servers

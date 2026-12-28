@@ -49,6 +49,7 @@ jobs:
         run: >-
           node --test services/pc-lock-coordinator/core.test.mjs services/pc-lock-coordinator/archive.test.mjs
           tests/desktop-transfer.test.cjs tests/desktop-archive.test.cjs tests/desktop-read-attempts.test.cjs
+          tests/desktop-solo.test.cjs
       - name: Smoke STDIO and authenticated HTTP transports
         run: python scripts/smoke_transports.py
       - name: Smoke isolated desktop lifecycle

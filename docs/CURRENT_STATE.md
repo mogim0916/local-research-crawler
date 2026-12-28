@@ -2,13 +2,22 @@
 
 **2026-12-28 KST 갱신**. 필요한 과거 근거만 아래 경로에서 추가로 읽는다.
 
+## 2026-12-28 설치한 앱을 이 PC 전용으로 쓰기 (브랜치 `feat/this-pc-only`)
+
+- 설치한 앱은 여러 PC가 번갈아 쓰는 방식으로만 돌아서, 뒤에서 오래 도는 기능을 모두 막고 있었다. `CRAWLER_APP_SHARING=off`이면 실행 권한을 묻지 않고 사이트 전체 수집, `/v2`, 예약된 변경 확인, 여러 번에 나눈 페이지 조작을 모두 쓴다. 기본값은 지금까지와 같은 `on`이다. 사용법은 [설치 안내](WINDOWS_INSTALL.md#사용-방식-고르기)에 있다.
+- **시작:** `desktop/backup.py`의 `Solo`가 마지막으로 쓴 보관함을 연다. 기록이 가리키는 보관함이 없으면 빈 보관함을 만들지 않고 멈춘다. 서버는 공유하지 않는 앱과 같은 경로(`DesktopHost.run`)로 연다. ChatGPT 연결은 따로 돌며, 끊겨도 앱을 멈추지 않는다(`_maintain_tunnel`).
+- **온라인 백업:** `ArchiveSync.backup`은 종료할 때의 저장과 같은 코드(`_save_changes`)를 쓴다. 앱이 글을 쓰는 중에도 DB는 읽기 트랜잭션 하나로 복사하고, 원본 목록은 그사이 바뀐 하위 폴더만 다시 읽는다(`archive_bundle._inventory`). 서버에 모르는 판본이 있으면 아무것도 올리지 않는다.
+- **정리:** 저장을 마친 암호문과 중단된 작업의 임시 사본을 지운다(`LibraryStore.cleanup`). 전에는 저장할 때마다 압축한 DB만 한 파일이 이 PC에 계속 남았다.
+- **로그인 위치:** 로그인 상태는 보관함 판본이 아니라 작업 폴더의 `data`에 둔다. 두 방식에서 위치가 같다.
+- 시험은 `tests/test_desktop_solo.py`, `tests/test_desktop_backup.py`, `tests/desktop-solo.test.cjs`에 있다.
+
 ## 2026-12-28 설치한 앱에서 찾은 결함 두 건 (브랜치 `fix/archive-new-document-kinds`)
 
 - 새 앱을 실제로 설치한 뒤 공유 보관함의 저장을 시험하다 찾았다. 최종 회귀 검사에는 새 문서 종류를 넣은 저장 시험과 PC를 번갈아 쓰는 시험이 없었다.
 - **문서 종류:** 3단계에서 더한 문서(HWP, 스프레드시트, 이미지 등 확장자 34개)의 원본이 하나라도 보관되면 앱을 종료할 때 공유 보관함을 저장하지 못했다. 이제 원본 저장소가 아는 종류를 모두 저장하고 복원한다(`archive_bundle.py`의 `_ORIGINAL`). 암호를 정해 내보내는 파일도 같은 규칙을 쓴다.
 - **이 PC의 기록:** 다른 PC가 저장한 판본을 받으면 변경 확인 목록, 비교용 사본, 모델 비용 기록, 조사 기록이 앱에서 보이지 않았다. 하루 모델 비용 한도도 0에서 다시 시작했다. 이제 보관함 폴더와 상관없이 작업 폴더의 `data`에 둔다(`Settings.local_dir`).
 - **구버전과 함께 쓰기:** 구버전 앱은 새 문서 종류가 든 판본을 받지 않고 시작을 멈춘다. 자기 자료는 그대로 두며, 새 버전으로 바꾸면 이어서 열린다.
-- 시험은 `tests/test_archive_bundle.py`, `tests/test_archive_sync.py`, `tests/test_archive_host.py`에 있다. 앱에서 되지 않는 기능은 [설치 안내](WINDOWS_INSTALL.md#앱에서-되지-않는-일)에 모았다.
+- 시험은 `tests/test_archive_bundle.py`, `tests/test_archive_sync.py`, `tests/test_archive_host.py`에 있다. 앱에서 되지 않는 기능은 [설치 안내](WINDOWS_INSTALL.md#사용-방식-고르기)에 모았다.
 
 ## 2026-12-27 최종 회귀 검사 (브랜치 `fix/final-regression`)
 

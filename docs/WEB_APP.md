@@ -152,6 +152,7 @@ UI는 기본 `127.0.0.1:8766`에 열리며 점유되어 있으면 빈 임시 포
 | --- | --- |
 | `CRAWLER_UI_PORT` | `8766`. UI의 우선 포트이며 점유 시 임시 포트로 전환합니다. |
 | `CRAWLER_APP_MCP` | `auto` / `off`. `off`이면 앱이 터널용 8765 백엔드를 제공하지 않습니다. |
+| `CRAWLER_APP_SHARING` | 설치한 Windows 앱에만 적용합니다. `on`(기본)은 여러 PC가 번갈아 쓰는 방식, `off`는 이 PC 전용입니다. [사용 방식 고르기](WINDOWS_INSTALL.md#사용-방식-고르기) |
 | `CRAWLER_KEEP_ORIGINALS` | `documents` / `off`. 기본은 문서 원본 바이트를 보존해 후속 창에서 재사용합니다. |
 
 원본은 DB가 있는 폴더의 `originals/`에 내용 해시와 취득 근거를 함께 보존합니다. 자동 삭제는 하지 않으므로 디스크 사용량이 늘 수 있습니다. `python -m local_crawler doctor`의 `originals.count`, `size_bytes`, `automatic_deletion`에서 확인하세요. `off`는 이후 원본 보존을 끄며 기존 원본을 삭제하지 않습니다. 원본을 보존하지 않은 자료의 후속 추출에는 재다운로드가 필요할 수 있습니다. 보관 DB의 기존 추출 텍스트는 별개입니다.

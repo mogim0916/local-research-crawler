@@ -6,8 +6,10 @@ versions, encrypted objects, pending jobs, or recovery evidence.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import hashlib
 import hmac
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -23,6 +25,11 @@ _MAX_MANIFEST = 64 * 1024 * 1024
 _MAX_REVISION = 2**53 - 1
 _ID = re.compile(r"[0-9a-f]{32}")
 _HASH = re.compile(r"[0-9a-f]{64}")
+_WORK = re.compile(r"\.lrc-bundle-[a-z0-9_]{8}")
+_COPY = re.compile(r"archive\.db(?:-wal|-shm|-journal)?")
+_SCRATCH = re.compile(r"[0-9a-f]{32}\.(?:encrypted|zip)|\.original-copy-[a-z0-9_]{8}")
+_OBJECT = re.compile(r"[0-9a-f]{32}\.lrc-(?:pack|snapshot)")
+_LOG = logging.getLogger("local_crawler.desktop")
 _ERROR = "보관함의 보호된 동기화 상태를 확인할 수 없습니다."
 
 
@@ -322,6 +329,71 @@ class LibraryStore:
             return path
         except (OSError, ValueError, TypeError):
             _fail()
+
+    def saved_at(self, state):
+        if state["base_object"]:
+            try:
+                path = self._path("manifests", _identifier(state["base_object"]) + ".json")
+                return datetime.fromtimestamp(path_for_io(path).stat().st_mtime, UTC).isoformat()
+            except (OSError, ValueError, OverflowError):
+                pass
+        return None
+
+    def cleanup(self, area, *, cancel=None):
+        """Sweep disposable codec outputs under the app mutex, never arbitrary trees."""
+        budget = core._Budget(cancel, None, 30, 0)
+        remaining = core._MAX_FILES
+
+        def sweep(parent, kind):
+            nonlocal remaining
+            core._safe_path(parent, directory=True, local=True)
+            with os.scandir(path_for_io(parent)) as entries:
+                empty = True
+                for entry in entries:
+                    budget.check()
+                    remaining -= 1
+                    if remaining < 0:
+                        raise core.BundleCancelled("Cleanup limit reached.")
+                    name = entry.name
+                    path = parent / name
+                    try:
+                        if kind == "jobs" and _ID.fullmatch(name) and name != keep:
+                            sweep(path, "job")
+                        elif kind in {"scratch", "job"} and _WORK.fullmatch(name):
+                            sweep(path, "work" if kind == "scratch" else "stage")
+                        elif kind == "work" and name == "archive":
+                            sweep(path, "restore")
+                        elif kind == "restore" and name == "originals":
+                            sweep(path, "originals")
+                        elif kind == "originals" and re.fullmatch(r"[a-f0-9]{2}", name):
+                            sweep(path, "shard")
+                        elif ((kind == "job" and _OBJECT.fullmatch(name))
+                              or (kind == "stage" and name == "object")
+                              or (kind == "work" and _SCRATCH.fullmatch(name))
+                              or (kind in {"work", "restore"} and _COPY.fullmatch(name))
+                              or (kind == "shard" and core._valid_name(f"originals/{parent.name}/{name}"))):
+                            core._safe_path(path, local=True)
+                            path_for_io(path).unlink()
+                        else:
+                            empty = False
+                    except core.BundleCancelled:
+                        raise
+                    except (OSError, ValueError) as exc:
+                        empty = False
+                        _LOG.warning("archive_cleanup_failed type=%s", type(exc).__name__)
+            if empty and kind not in {"jobs", "scratch"}:
+                core._safe_path(parent, directory=True, local=True)
+                path_for_io(parent).rmdir()
+
+        if area not in {"scratch", "jobs"}:
+            raise ValueError("Unknown archive cache.")
+        try:
+            # Read the durable pointer even if the caller has an older in-memory view.
+            pending = self.load()["pending"] if area == "jobs" else None
+            keep = pending["job_id"] if pending else None
+            sweep(self.root / area, area)
+        except (OSError, ValueError) as exc:
+            _LOG.warning("archive_cleanup_failed type=%s", type(exc).__name__)
 
     def _manifest(self, manifest):
         if type(manifest) is not dict:

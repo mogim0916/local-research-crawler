@@ -273,6 +273,8 @@ powershell: ./windows/register-news-monitor.ps1 -At 07:30
 
 `CRAWLER_MAX_DOCUMENT_MB`(1–64, 기본 50)는 문서 한 개, `CRAWLER_MAX_DOWNLOAD_MB`(1–64, 기본 10)는 웹페이지·JSON 등 나머지 응답 한 개의 크기 상한입니다. 응답이 문서인지는 실제로 받은 첫 부분으로 판단합니다. `python -m local_crawler doctor --network`는 HTTP 요청 없이 공식 API 호스트의 DNS·TCP·TLS 연결을 점검합니다. 이 크롤러는 주소 보호(DNS 고정)를 위해 직접 연결하며 HTTP(S) 프록시나 TLS를 다시 서명하는 보안 장비의 인증서를 쓰지 않으므로, 그런 네트워크에서는 동작하지 않습니다.
 
+설치한 Windows 앱을 한 PC에서만 쓴다면 `CRAWLER_APP_SHARING=off`로 바꿉니다. 사이트 전체 수집과 `/v2`까지 앱에서 쓰고, 온라인 백업은 단추로 합니다([사용 방식 고르기](docs/WINDOWS_INSTALL.md#사용-방식-고르기)).
+
 웹 앱은 `CRAWLER_UI_PORT=8766`, `CRAWLER_APP_MCP=auto`(`off` 선택 가능), `CRAWLER_KEEP_ORIGINALS=documents`(`off` 선택 가능)를 사용합니다. 기본은 문서 원본을 DB 옆 `originals/`에 보존하고 자동 삭제하지 않습니다. `doctor`의 `originals`에서 개수·바이트 수를 확인하세요. 보존을 꺼도 기존 원본은 지워지지 않으며 후속 쪽·장 추출에 재다운로드가 필요할 수 있습니다.
 
 새 clone의 보관함은 비어 있습니다. 기존 자료를 옮길 때는 SQLite의 일관된 백업을 별도로 만들고 새 환경으로 복사하세요. 실행 중인 DB 파일을 클라우드 동기화 폴더로 공유하거나 여러 PC가 동시에 같은 파일에 쓰게 하지 마세요.

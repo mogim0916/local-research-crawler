@@ -309,6 +309,16 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         current = core._inventory(source.parent / "originals", budget, work=work,
                                   source_copies=source_copies, temporaries=temporaries)
         files = {name: dict(details) for name, details in (previous["files"].items() if previous else ())}
+        # A growing directory must not turn a locally stored reference in the
+        # pinned transaction into a "missing" entry in the online snapshot.
+        for name, _ in references:
+            if name not in current and name not in files:
+                budget.check()
+                try:
+                    core._fs(source.parent / name).lstat()
+                except FileNotFoundError:
+                    continue
+                raise BundleError("A referenced original was missed during enumeration.")
         new = {}
         for name, details in sorted(current.items()):
             if name in files:
@@ -372,8 +382,10 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         published.append(obj["path"])
         return {"changed": True, "manifest": manifest, "snapshot": obj,
                 "packs": objects, "pack_ids": pack_ids}
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         budget.check()
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            raise core.BundleDiskFull("Insufficient free disk space for database copy.") from None
         raise BundleError("Archive database validation or snapshot failed.") from None
     except BaseException:
         # Only objects created by this failed call can be removed here.

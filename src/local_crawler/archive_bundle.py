@@ -96,6 +96,10 @@ class BundleError(ValueError):
     """A bundle could not be safely produced or accepted."""
 
 
+class BundleDiskFull(BundleError):
+    """There is insufficient space for a consistent copy."""
+
+
 class BundleCancelled(BundleError):
     """The caller cancelled the operation, or its deadline expired."""
 
@@ -152,7 +156,7 @@ class _Budget:
         if (self.cancel is not None and self.cancel.is_set()) or time.monotonic() >= self.deadline:
             raise BundleCancelled("Archive operation cancelled or timed out.")
         if path is not None and shutil.disk_usage(_fs(path)).free < required + self.minimum:
-            raise BundleError("Insufficient free disk space for archive operation.")
+            raise BundleDiskFull("Insufficient free disk space for archive operation.")
         if phase and self.progress:
             self.progress({"phase": phase})
 
@@ -595,52 +599,104 @@ def _reported_temporaries(report):
     return None
 
 
+def _scan_shard(shard, budget, file_limit, temp_limit):
+    """Keep a publication race local to one directory and one attempt."""
+    _safe_path(shard, directory=True)
+    before = _fs(shard).lstat()
+    canonical, artifacts, aliases = {}, {}, {}
+    with os.scandir(_fs(shard)) as entries:
+        for entry in entries:
+            budget.check()
+            name = f"originals/{shard.name}/{entry.name}"
+            temporary = _ORIGINAL_TEMP.fullmatch(name)
+            if not temporary and not _valid_name(name):
+                raise BundleError("Unknown data in originals; export refused without discarding it.")
+            path = _normal(entry.path)
+            try:
+                info = _original_entry(path)
+            except (FileNotFoundError, PermissionError):
+                if temporary:
+                    return None  # renamed or unlinked after enumeration
+                raise
+            if temporary:
+                if temp_limit is None:
+                    raise BundleError("Unpublished original artifacts require an export report.")
+                if len(artifacts) >= temp_limit:
+                    raise BundleError("Original temporary-artifact report limit exceeded.")
+                artifacts[name] = (path, info)
+            else:
+                if len(canonical) >= file_limit:
+                    raise BundleError("Archive file count limit exceeded.")
+                canonical[name] = (path, info)
+            if info.st_nlink > 1:
+                aliases.setdefault((info.st_dev, info.st_ino), []).append(name)
+    after = _fs(shard).lstat()
+    if (before.st_dev, before.st_ino, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_mtime_ns):
+        return None
+    return canonical, artifacts, aliases
+
+
+def _recover_aliases(scan, work, budget, allow_copies):
+    # POSIX can still unlink the temporary name after the scan. Make private
+    # copies of stable legacy pairs before hashing other files in this shard.
+    canonical, artifacts, aliases = scan
+    recovered = {}
+    for name, (path, info) in canonical.items():
+        if info.st_nlink == 1:
+            continue
+        budget.check()
+        group = aliases[(info.st_dev, info.st_ino)]
+        partner = [alias for alias in group if alias in artifacts]
+        try:
+            if info.st_nlink != 2 or len(group) != 2 or len(partner) != 1 or not allow_copies:
+                raise BundleError("Unsupported original hard links; recovery is required.")
+            recovered[name] = _copy_original_alias(path, artifacts[partner[0]][0], info, work, budget)
+        except BundleCancelled:
+            raise
+        except (FileNotFoundError, BundleError):
+            current = _original_entry(path)
+            if (info.st_nlink != 2 or current.st_nlink != 1
+                    or _alias_identity(current)[:-1] != _alias_identity(info)[:-1]):
+                raise
+            for copy, _details in recovered.values():
+                _fs(copy).unlink()
+            return None
+    return recovered
+
+
 def _inventory(root, budget, *, work=None, source_copies=None, temporaries=None):
     result, total = {}, 0
-    if not os.path.lexists(_fs(root)):
+    try:
+        _fs(root).lstat()
+    except FileNotFoundError:
         return result
     _safe_path(root, directory=True, local=True)
     with os.scandir(_fs(root)) as shards:
         for shard in shards:
-            budget.check()
             if not re.fullmatch(r"[0-9a-f]{2}", shard.name):
                 raise BundleError("Unknown data in originals; export refused without discarding it.")
-            shard_path = _safe_path(_normal(shard.path), directory=True)
-            canonical, artifacts, aliases = {}, {}, {}
-            with os.scandir(_fs(shard_path)) as entries:
-                for entry in entries:
-                    budget.check()
-                    name = f"originals/{shard.name}/{entry.name}"
-                    if not _valid_name(name) and not _ORIGINAL_TEMP.fullmatch(name):
-                        raise BundleError("Unknown data in originals; export refused without discarding it.")
-                    path = _normal(entry.path)
-                    info = _original_entry(path)
-                    aliases.setdefault((info.st_dev, info.st_ino), []).append(name)
-                    if _ORIGINAL_TEMP.fullmatch(name):
-                        if temporaries is None:
-                            raise BundleError("Unpublished original artifacts require an export report.")
-                        if len(temporaries) >= _MAX_TEMPORARIES:
-                            raise BundleError("Original temporary-artifact report limit exceeded.")
-                        # A filename does not prove process ownership. Never open
-                        # these unverified artifacts, or copy/delete their bytes.
-                        temporaries.append({"name": name, "size": info.st_size, "nlink": info.st_nlink})
-                        artifacts[name] = (path, info)
-                    else:
-                        canonical[name] = (path, info)
-                    if len(canonical) + len(result) > _MAX_FILES - 2:
-                        raise BundleError("Archive file count limit exceeded.")
+            limit = None if temporaries is None else _MAX_TEMPORARIES - len(temporaries)
+            for _ in range(6):
+                budget.check()
+                scan = _scan_shard(_normal(shard.path), budget, _MAX_FILES - 2 - len(result), limit)
+                if scan is None:
+                    continue
+                recovered = _recover_aliases(scan, work, budget, work is not None and source_copies is not None)
+                if recovered is not None:
+                    break
+            else:
+                raise BundleError("Original publication did not settle during export.")
+            canonical, artifacts, _ = scan
+            if temporaries is not None:
+                # Never open, copy or remove unverified temporary files.
+                temporaries.extend({"name": name, "size": info.st_size, "nlink": info.st_nlink}
+                                   for name, (_, info) in artifacts.items())
             for name, (path, info) in canonical.items():
                 budget.check()
-                if info.st_nlink == 1:
-                    details = _hash_file(path, budget)
+                if name in recovered:
+                    source_copies[name], details = recovered[name]
                 else:
-                    group = aliases[(info.st_dev, info.st_ino)]
-                    partner = [alias for alias in group if alias in artifacts]
-                    if (info.st_nlink != 2 or len(group) != 2 or len(partner) != 1
-                            or work is None or source_copies is None):
-                        raise BundleError("Unsupported original hard links; recovery is required.")
-                    copy, details = _copy_original_alias(path, artifacts[partner[0]][0], info, work, budget)
-                    source_copies[name] = copy
+                    details = _hash_file(path, budget)
                 total += details["size"]
                 if total > _MAX_TOTAL:
                     raise BundleError("Original store exceeds the 32 GiB limit.")

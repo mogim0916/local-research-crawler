@@ -1,7 +1,7 @@
-"""Quiescent, fenced publication of one archive across managed Windows apps.
+"""Fenced publication of one archive across installed Windows apps.
 
-The journal precedes every write-capable backend. Failed publication retains the
-claim and every local version; a revision is never inferred from a timestamp.
+A pending publication is durable before upload. An uncertain commit retains
+the claim and every local version. A timestamp never determines a revision.
 """
 from __future__ import annotations
 
@@ -24,6 +24,20 @@ from .profile import ArchiveCredentials
 
 class ArchiveSyncError(ValueError):
     """User-facing status without keys, proofs, paths or remote response text."""
+
+
+BACKUP_CONFLICT = ("온라인 보관함에 이 PC에 없는 새 자료가 있어 백업하지 않았습니다. 두 자료 모두 그대로 있습니다. "
+                   "CRAWLER_APP_SHARING=on으로 앱을 열면 사용할 자료를 고를 수 있습니다.")
+BACKUP_SETUP = ("온라인 백업을 사용하려면 CRAWLER_APP_SHARING=on으로 앱을 열어 "
+                "공유 보관함과 열쇠를 먼저 준비해 주세요.")
+
+
+class ArchiveSyncInterrupted(ArchiveSyncError):
+    """The cancellation token or overall sync deadline was reached."""
+
+
+class BackupUnavailable(ArchiveSyncError):
+    """The user must first reconcile or initialize the shared archive."""
 
 
 class ArchiveSync:
@@ -74,22 +88,26 @@ class ArchiveSync:
 
     def _check(self):
         if self._cancel.is_set() or (self._deadline is not None and self._clock() >= self._deadline):
-            raise ArchiveSyncError("보관함 준비 또는 저장이 중단됐어요. 이 PC의 자료와 실행 권한을 보존합니다.")
+            raise ArchiveSyncInterrupted("보관함 준비 또는 저장이 중단됐어요. 이 PC의 자료와 실행 권한을 보존합니다.")
 
-    async def _cpu(self, function, *args, **kwargs):
-        """Do not release the app mutex while a cancelled SQLite worker lives."""
-        self._check()
+    async def _worker(self, function, *args, **kwargs):
+        """Do not release the app mutex while a cancelled file worker lives."""
         task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         try:
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
             self._cancel.set()
             while not task.done():
-                with suppress(asyncio.CancelledError):
+                with suppress(asyncio.CancelledError, Exception):
                     await asyncio.shield(task)
             with suppress(BaseException):
                 task.result()
             raise
+        return result
+
+    async def _cpu(self, function, *args, **kwargs):
+        self._check()
+        result = await self._worker(function, *args, **kwargs)
         self._check()
         return result
 
@@ -224,7 +242,6 @@ class ArchiveSync:
                    base_object=head["head_object"], phase=phase, pending=None, conflict=None)
 
     async def _publish(self, job_id, publication, expected_revision, *, base_head=None):
-        self._hold()
         pending = await self._cpu(self.library.make_pending, publication, job_id, expected_revision,
                                   **self._pending_options())
         base = {} if base_head is None else {
@@ -233,6 +250,7 @@ class ArchiveSync:
         # Keep the old conflict durable through every cancellable file/hash step.
         # The new base and its resumable publication become visible together.
         self._save(**base, phase="publishing", pending=pending, conflict=None)
+        self._hold()
         return await self._send_pending(publication, expected_revision)
 
     async def _send_pending(self, publication, expected_revision):
@@ -240,6 +258,7 @@ class ArchiveSync:
         try:
             for obj in [*publication["packs"], publication["snapshot"]]:
                 self._check()
+                self._progress({"done": 0, "total": obj["size"]})
                 await self.remote.upload_object(obj, key_id=archive_key_id(self.secret),
                                                  cancel=self._cancel, progress=self._progress)
             self._check()
@@ -421,6 +440,66 @@ class ArchiveSync:
         self._running = True
         self._show("running", "이 PC에서 자료를 사용하고 있어요. 앱 종료 시 다른 PC와 공유됩니다.")
 
+    async def backup(self):
+        """Claim a fresh generation. Never stage, merge or replace the live DB."""
+        self._deadline = self._clock() + 7200
+        await self._cpu(self.library.cleanup, "scratch", cancel=self._cancel)
+        self.state = self.library.load()
+        credentials = self.profile.load_archive_credentials()
+        if self.state["phase"] == "conflict":
+            raise BackupUnavailable(BACKUP_CONFLICT)
+        if credentials is None:
+            raise BackupUnavailable(BACKUP_SETUP)
+        self.secret = credentials.secret
+        try:
+            await self.manager.acquire()
+        finally:
+            # The claim response itself contains the fenced head. Until the
+            # first upload even a local failure leaves that revision settled.
+            if self.manager.confirmed:
+                self._allow_release(self.manager.library)
+        self._check()
+        head = self.manager.library
+        if head is None:
+            raise BackupUnavailable(BACKUP_SETUP)
+        if head["key_id"] != credentials.key_id or self.state["key_id"] not in {None, credentials.key_id}:
+            raise BackupUnavailable(BACKUP_SETUP)
+        pending = self.state["pending"]
+        adopted = pending and self._same(head, pending["expected_revision"] + 1, pending["snapshot"]["object_id"])
+        if adopted:
+            # make_pending persisted this manifest before the first send.
+            # Reuse its pack IDs even when the commit acknowledgement was lost.
+            self._adopt(head, phase="running")
+        elif not self._same(head, self.state["base_revision"], self.state["base_object"]):
+            raise BackupUnavailable(BACKUP_CONFLICT)
+        # The new generation fences off an old send. Replace its pointer
+        # atomically when the fresh publication is ready, never replay its files.
+        return await self._save_changes() or bool(adopted)
+
+    async def _save_changes(self):
+        previous = await self._cpu(self.library.load_manifest, self.state["base_object"])
+        pending = self.state["pending"]
+        if pending and previous["files"] and len(pending["packs"]) == len(pending["pack_ids"]):
+            # An incremental build keeps every prior pack. Only a whole-local
+            # conflict choice replaces them all, including first-acquisition
+            # metadata that can differ for identical document bytes.
+            previous = None
+        job, result = await self._build(previous)
+        head = await self.remote.library()
+        self._check()
+        if not self._same(head, self.state["base_revision"], self.state["base_object"]):
+            if self.can_release:
+                raise BackupUnavailable(BACKUP_CONFLICT)
+            raise ArchiveSyncError("공유 보관함이 바뀌었습니다. 이 PC 자료와 실행 권한을 보존합니다.")
+        if result["changed"]:
+            head = await self._publish(job, result, self.state["base_revision"])
+        else:
+            self._adopt(head)
+        self._allow_release(head)
+        self._show("saved", "최신 자료를 저장했어요. 앱이 종료되면 다른 PC에서 열 수 있어요.")
+        await self._worker(self.library.cleanup, "jobs", cancel=self._cancel)
+        return result["changed"]
+
     async def finish(self):
         """Caller has stopped every writer and its owned remote connection."""
         if not self._prepared:
@@ -429,18 +508,8 @@ class ArchiveSync:
         self._hold()
         try:
             self._show("preparing", "추가된 자료를 확인하고 공유 보관함에 저장하고 있어요.")
-            previous = await self._cpu(self.library.load_manifest, self.state["base_object"])
-            job, result = await self._build(previous)
-            head = await self.remote.library()
-            self._check()
-            if not self._same(head, self.state["base_revision"], self.state["base_object"]):
-                raise ArchiveSyncError("공유 보관함이 바뀌었습니다. 이 PC 자료와 실행 권한을 보존합니다.")
-            if result["changed"]:
-                head = await self._publish(job, result, self.state["base_revision"])
-            else:
-                self._adopt(head)
-            self._allow_release(head)
-            self._show("saved", "최신 자료를 저장했어요. 앱이 종료되면 다른 PC에서 열 수 있어요.")
+            await self._cpu(self.library.cleanup, "scratch", cancel=self._cancel)
+            await self._save_changes()
             return True
         except BaseException:
             self._hold()

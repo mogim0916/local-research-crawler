@@ -280,15 +280,59 @@
       <section id="pane-archive" class="pane" hidden>
         <p class="eyebrow">YOUR LOCAL LIBRARY</p><h1>모아 둔 자료를 다시 만나요</h1><p class="intro">단어 검색 후 접두 일치를 보완합니다. 긴 본문은 다음 구간·쪽·장으로 이어 읽을 수 있습니다.</p><form id="archive-form"><label for="archive-query">보관함 검색어</label><div class="searchline"><input id="archive-query" required maxlength="500"><button>보관함 찾기</button></div></form>
       </section>
-      <section id="pane-status" class="pane" hidden><p class="eyebrow">LOCAL &amp; CONNECTED</p><h1>앱 상태</h1><div id="status-card" class="subcard"></div><div class="row"><button id="refresh-status" class="secondary">상태 새로고침</button><button id="open-logs" class="quiet">로그 폴더 열기</button></div>
+      <section id="pane-status" class="pane" hidden>
+        <p class="eyebrow">LOCAL &amp; CONNECTED</p><h1>앱 상태</h1>
+        <div id="status-overview">
+          <div id="status-card" class="subcard"></div>
+          <div class="row">
+            <button id="refresh-status" class="secondary">상태 새로고침</button>
+            <button id="open-logs" class="quiet">로그 폴더 열기</button>
+          </div>
+        </div>
+        <div id="backup-card" class="subcard" hidden>
+          <h2>온라인 백업</h2>
+          <p id="backup-reason" class="warning" hidden></p>
+          <div id="backup-controls" hidden>
+            <p>보관한 글과 원본 문서를 암호화해 개인 저장소에 올립니다. 앱을 쓰는 동안에도 할 수 있습니다. 로그인 상태, 변경 확인 목록, 사이트 수집 작업의 진행 기록은 들어가지 않습니다.</p>
+            <p id="backup-last"></p>
+            <div aria-live="polite" aria-atomic="true">
+              <p id="backup-message"></p>
+              <progress id="backup-progress" aria-label="온라인 백업 진행률" hidden></progress>
+              <p id="backup-error" class="warning"></p>
+            </div>
+            <button id="backup-action" type="button">지금 백업</button>
+          </div>
+        </div>
         <form id="connection-export-form" class="subcard" hidden>
-          <h2>다른 Windows PC에서 사용하기</h2>
-          <p>연결 설정을 암호화한 파일로 내려받습니다. 새 PC에 앱을 설치하고 이 파일을 가져오세요. 보관함과 이 PC의 신원은 포함하지 않습니다.</p>
+          <div id="transfer-intro">
+            <h2>다른 Windows PC에서 사용하기</h2>
+            <p>연결 설정을 암호화한 파일로 내려받습니다. 새 PC에 앱을 설치하고 이 파일을 가져오세요. 보관함과 이 PC의 신원은 포함하지 않습니다.</p>
+          </div>
+          <div id="backup-key-intro" hidden>
+            <h2>백업을 여는 열쇠 보관하기</h2>
+            <p>이 PC가 고장 나면 온라인 백업은 이 파일과 암호가 있어야 열 수 있습니다. 내려받아 USB처럼 이 PC 밖에 보관하세요.</p>
+          </div>
           <label for="connection-password">파일을 보호할 암호 (12자 이상)</label>
           <input id="connection-password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
           <button type="submit">암호화된 연결 설정 내려받기</button>
-          <p class="small">연결 키가 포함된 개인 파일입니다. 암호와 함께 안전하게 보관하세요. PC를 바꾸기 전에는 현재 앱을 종료하세요.</p>
+          <p id="transfer-note" class="small">연결 키가 포함된 개인 파일입니다. 암호와 함께 안전하게 보관하세요. PC를 바꾸기 전에는 현재 앱을 종료하세요.</p>
+          <p id="backup-key-note" class="small" hidden>연결 키가 포함된 개인 파일입니다. 암호를 잊으면 이 파일도 열 수 없습니다.</p>
         </form>
+        <div id="local-api-card" class="subcard" hidden>
+          <h2>다른 프로그램에서 쓰기</h2>
+          <p>Firecrawl을 쓰던 프로그램에는 API 주소와 키를 아래 값으로 넣으세요. MCP를 쓰는 프로그램에는 MCP 주소와 같은 키를 넣습니다. 이 PC에서만 열리며, 앱이 켜져 있는 동안 동작합니다.</p>
+          <div class="row">
+            <div class="grow"><h3>Firecrawl 호환 주소</h3><code id="local-base"></code></div>
+            <button type="button" id="copy-base" class="quiet" aria-label="Firecrawl 호환 주소 복사">복사</button>
+          </div>
+          <div class="row">
+            <div class="grow"><h3>MCP 주소</h3><code id="local-mcp"></code></div>
+            <button type="button" id="copy-mcp" class="quiet" aria-label="MCP 주소 복사">복사</button>
+          </div>
+          <button type="button" id="copy-key" class="secondary">키 복사</button>
+          <p id="copy-message" aria-live="polite"></p>
+          <div id="manual-copy"></div>
+        </div>
       </section>
       <div id="activity" role="status" aria-live="polite"></div><div id="error" role="alert" hidden></div>
       <section id="results" aria-label="연구 결과" aria-live="polite"></section>
