@@ -14,6 +14,8 @@ from local_crawler.desktop.local_actions import LocalActions
 from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.desktop.session import Sessions
 from local_crawler.desktop.ui_app import create_ui_app
+from local_crawler.document_base import DocumentParseError
+from local_crawler.errors import CrawlerNetworkError
 from pdf_factory import make_text_pdf
 
 
@@ -290,9 +292,8 @@ async def test_ocr_models_are_downloaded_only_on_the_button_and_once(inbox, monk
         runs.append(1)
         time.sleep(0.2)
         state["ready"] = True
-        return 0
 
-    monkeypatch.setattr(local_actions.ocr_models, "main", download)
+    monkeypatch.setattr(local_actions.ocr_models, "download", download)
     seen = await inbox("ocr_status", {})
     assert seen["can_install"] and "45 MB" in seen["message"] and not runs
     first = asyncio.create_task(inbox("ocr_install", {}))
@@ -306,7 +307,7 @@ async def test_ocr_models_are_downloaded_only_on_the_button_and_once(inbox, monk
 
 async def test_the_app_says_when_its_build_cannot_recognise_text(inbox, monkeypatch):
     ocr_with(monkeypatch, missing=["onnxruntime"])
-    monkeypatch.setattr(local_actions.ocr_models, "main", lambda: pytest.fail("Nothing may be downloaded"))
+    monkeypatch.setattr(local_actions.ocr_models, "download", lambda: pytest.fail("Nothing may be downloaded"))
     assert "pip install x" in (await inbox("ocr_status", {}))["message"]
     monkeypatch.setattr(local_actions, "is_frozen", lambda: True)
     seen = await inbox("ocr_status", {})
@@ -316,11 +317,21 @@ async def test_the_app_says_when_its_build_cannot_recognise_text(inbox, monkeypa
     assert refused.value.status == 409
 
 
-async def test_a_failed_download_is_told(inbox, monkeypatch):
+@pytest.mark.parametrize(("failure", "told"), [
+    (CrawlerNetworkError("x", status_code=403, code="robots_unavailable"), r"사이트가 요청을 받지 않았습니다\(HTTP 403\)"),
+    (CrawlerNetworkError("x", code="dns_error"), "인터넷 연결을 확인"),
+    (DocumentParseError("x", code="unsupported_format"), "공개된 모델과 달라"),
+    (PermissionError(13, "x"), "저장하지 못했습니다"),
+])
+async def test_a_failed_download_tells_the_reason(inbox, monkeypatch, failure, told):
+    def download():
+        raise failure
+
     ocr_with(monkeypatch)
-    monkeypatch.setattr(local_actions.ocr_models, "main", lambda: 1)
-    with pytest.raises(ProxyError, match="내려받지 못했습니다"):
+    monkeypatch.setattr(local_actions.ocr_models, "download", download)
+    with pytest.raises(ProxyError, match=told) as failed:
         await inbox("ocr_install", {})
+    assert failed.value.status == 502
 
 
 async def test_the_pdf_mode_is_checked_before_reading(inbox):

@@ -1,8 +1,9 @@
 from hashlib import sha256
 
+import httpx
 import pytest
 
-from local_crawler import ocr_models
+from local_crawler import network, ocr_models
 from local_crawler.document_base import DocumentParseError
 from local_crawler.ocr_models import Model, install_models, models_folder
 
@@ -64,3 +65,29 @@ def test_the_folder_can_be_chosen(monkeypatch, tmp_path):
     monkeypatch.delenv("CRAWLER_OCR_MODELS")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert models_folder() == tmp_path / "LocalResearchCrawler" / "ocr-models"
+
+
+@pytest.mark.parametrize("rules", ["User-agent: *\nDisallow: /private\n", "User-agent: *\nDisallow: /\n"])
+def test_the_publishers_rules_count_and_its_file_store_needs_none(tmp_path, one_model, monkeypatch, rules):
+    """The store of the published files answers 403 to every address but the signed one, robots.txt included."""
+    asked = []
+
+    def answer(request):
+        asked.append(request.headers["host"] + request.url.path)
+        if request.headers["host"] == "example.org":
+            return (httpx.Response(200, text=rules) if request.url.path == "/robots.txt" else
+                    httpx.Response(302, headers={"location": "https://store.example.net/objects/1?signature=ok"}))
+        return httpx.Response(200, content=BODY) if request.url.query == b"signature=ok" else httpx.Response(403)
+
+    async def public(host, port):
+        return ["93.184.216.34"]
+
+    real = network.SafeFetcher
+    monkeypatch.setattr(network, "SafeFetcher", lambda **options: real(
+        transport=httpx.MockTransport(answer), resolver=public, interval=0, **options))
+    monkeypatch.setenv("CRAWLER_OCR_MODELS", str(tmp_path))
+    if "/private" in rules:
+        assert ocr_models.download() == [tmp_path / "a.onnx"] and (tmp_path / "a.onnx").read_bytes() == BODY
+        assert "store.example.net/robots.txt" not in asked
+    else:
+        assert ocr_models.main() == 1 and asked == ["example.org/robots.txt"] and not list(tmp_path.iterdir())
