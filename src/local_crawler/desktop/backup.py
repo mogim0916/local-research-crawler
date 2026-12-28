@@ -104,6 +104,8 @@ class Solo:
         if task is None:
             return
         self.cancel()
+        if self._sync:
+            await self._sync.drain_files()
         # Do not hold shutdown for a release response. The claim proof is
         # durable even if this PC must recover it on the next explicit backup.
         await asyncio.wait({task}, timeout=.1)

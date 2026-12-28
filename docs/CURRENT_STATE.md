@@ -9,6 +9,7 @@
 - **온라인 백업:** `ArchiveSync.backup`은 종료할 때의 저장과 같은 코드(`_save_changes`)를 쓴다. 앱이 글을 쓰는 중에도 DB는 읽기 트랜잭션 하나로 복사하고, 원본 목록은 그사이 바뀐 하위 폴더만 다시 읽는다(`archive_bundle._inventory`). 서버에 모르는 판본이 있으면 아무것도 올리지 않는다.
 - **정리:** 저장을 마친 암호문과 중단된 작업의 임시 사본을 지운다(`LibraryStore.cleanup`). 전에는 저장할 때마다 압축한 DB만 한 파일이 이 PC에 계속 남았다.
 - **로그인 위치:** 로그인 상태는 보관함 판본이 아니라 작업 폴더의 `data`에 둔다. 두 방식에서 위치가 같다.
+- 앱을 닫을 때 취소한 작업이 쓰던 데이터베이스까지 닫습니다. Windows에서 자체 검사 폴더를 지우거나 이전 보관함의 이름을 바꿀 때 파일이 사용 중으로 남는 문제를 고쳤습니다(`tests/test_sqlite_lifetimes.py`, `tests/test_desktop_backup.py`).
 - 시험은 `tests/test_desktop_solo.py`, `tests/test_desktop_backup.py`, `tests/desktop-solo.test.cjs`에 있다.
 
 ## 2026-12-28 설치한 앱에서 찾은 결함 두 건 (브랜치 `fix/archive-new-document-kinds`)

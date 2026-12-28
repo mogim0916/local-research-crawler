@@ -2231,7 +2231,7 @@ def build_v2_router(
                     data["changeTracking"] = await track(
                         settings, page, tracking, started, deadline, read=opts.read, options=opts.page,
                         links=opts.formats.include_links, store=opts.store, markdown=markdown, model=model, response=data,
-                        reread=reread)
+                        reread=reread, parsers=pages(service).parsers)
                     data = redact_links(data)
                 return JSONResponse(bounded({"success": True, "data": data}), headers={"Cache-Control": "no-store"})
         except BaseException:

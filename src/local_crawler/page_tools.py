@@ -186,7 +186,7 @@ class PublicPages:
 
                 fields(params, ("url",), ("tag", "modes"))
                 reader = getattr(self.service, "reader", None) or ServicePageReader(self.service)
-                return await compare_url(self.service.settings, reader, params)
+                return await compare_url(self.service.settings, reader, params, self.parsers)
             raise PageProblem("지원하지 않는 공개 페이지 작업입니다.")
 
     async def aclose(self):

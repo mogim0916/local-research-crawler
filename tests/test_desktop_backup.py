@@ -326,6 +326,34 @@ async def test_saved_copy_counts_as_saved_when_the_claim_cannot_be_given_back(pc
     assert pc.store.load_claim() is None
 
 
+async def test_close_during_snapshot_waits_for_local_database(pc, monkeypatch):
+    opened, release = threading.Event(), threading.Event()
+    handles = []
+
+    def snapshot(path, *args, cancel, **kwargs):
+        db = sqlite3.connect(path)
+        try:
+            handles.append(db)
+            opened.set()
+            assert cancel.wait(5)
+            release.wait(1)
+        finally:
+            db.close()
+        raise core.BundleCancelled
+
+    monkeypatch.setattr(codec, "build_library", snapshot)
+    pc.solo.start()
+    task = pc.solo.task
+    try:
+        assert await asyncio.to_thread(opened.wait, 10)
+        await pc.solo.close(system_shutdown=True)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            _ = handles[0].in_transaction
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 5)
+
+
 async def test_close_during_backup_never_waits_for_network(pc, tmp_path, monkeypatch):
     opened, interrupted, entered = threading.Event(), asyncio.Event(), asyncio.Event()
     app = host_at(tmp_path, pc.settings, backend_port=0, solo=pc.solo, browser_opener=lambda _: opened.wait(20))

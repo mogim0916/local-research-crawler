@@ -26,6 +26,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -319,7 +320,7 @@ class _WebhookOutbox:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.max_rows = max_rows
         self.ttl_seconds = ttl_seconds
-        with sqlite3.connect(self.path, timeout=10.0) as conn:
+        with closing(sqlite3.connect(self.path, timeout=10.0)) as conn, conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
@@ -339,7 +340,7 @@ class _WebhookOutbox:
 
     def put(self, item: _QueuedEvent) -> bool:
         now = time.time()
-        with sqlite3.connect(self.path, timeout=10.0) as conn:
+        with closing(sqlite3.connect(self.path, timeout=10.0)) as conn, conn:
             conn.execute("DELETE FROM webhook_outbox WHERE created_at < ?", (now - self.ttl_seconds,))
             count = conn.execute("SELECT COUNT(*) FROM webhook_outbox").fetchone()[0]
             if count >= self.max_rows:
@@ -356,12 +357,12 @@ class _WebhookOutbox:
         return True
 
     def delete(self, event_id: str) -> None:
-        with sqlite3.connect(self.path, timeout=10.0) as conn:
+        with closing(sqlite3.connect(self.path, timeout=10.0)) as conn, conn:
             conn.execute("DELETE FROM webhook_outbox WHERE event_id = ?", (event_id,))
 
     def load_pending(self, limit: int = 200) -> list[_QueuedEvent]:
         now = time.time()
-        with sqlite3.connect(self.path, timeout=10.0) as conn:
+        with closing(sqlite3.connect(self.path, timeout=10.0)) as conn, conn:
             conn.execute("DELETE FROM webhook_outbox WHERE created_at < ?", (now - self.ttl_seconds,))
             rows = conn.execute(
                 """

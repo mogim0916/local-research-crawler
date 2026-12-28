@@ -6,7 +6,7 @@ the claim and every local version. A timestamp never determines a revision.
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import closing, suppress
 import os
 from pathlib import Path
 import sqlite3
@@ -50,6 +50,7 @@ class ArchiveSync:
         self.seed = seed
         self._clock = clock
         self._cancel = threading.Event()
+        self._files = set()
         self._deadline = None
         self._view = {"phase": "preparing", "message": "공유 보관함을 준비하고 있어요.",
                       "done": 0, "total": 0, "conflict": False}
@@ -90,9 +91,16 @@ class ArchiveSync:
         if self._cancel.is_set() or (self._deadline is not None and self._clock() >= self._deadline):
             raise ArchiveSyncInterrupted("보관함 준비 또는 저장이 중단됐어요. 이 PC의 자료와 실행 권한을 보존합니다.")
 
+    async def drain_files(self):
+        """Wait only for local workers, which check cancellation and their own deadlines."""
+        if self._files:
+            await asyncio.wait(self._files)
+
     async def _worker(self, function, *args, **kwargs):
         """Do not release the app mutex while a cancelled file worker lives."""
         task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+        self._files.add(task)
+        task.add_done_callback(self._files.discard)
         try:
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -157,7 +165,7 @@ class ArchiveSync:
             return ArchiveSync._has_originals(path.parent / "originals", budget)
         else:
             core._safe_path(path, local=True)
-            with sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5) as db:
+            with closing(sqlite3.connect(core._sqlite_uri(path, "ro"), uri=True, timeout=5)) as db:
                 db.set_progress_handler(lambda: (budget.check() or 0), 1000)
                 names = core._schema(db)
                 for name in ("archive_pages", "archive_pdf_visual", "news_items", "news_state", "news_checks"):
@@ -517,4 +525,5 @@ class ArchiveSync:
             raise
 
     async def aclose(self):
+        await self.drain_files()
         await self.remote.aclose()

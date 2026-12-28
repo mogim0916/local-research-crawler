@@ -14,7 +14,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -439,8 +439,9 @@ class ModelProvider:
             except asyncio.CancelledError as cancelled:
                 # A thread can still commit after its waiter is cancelled. Nothing was sent.
                 try:
-                    if (entry := await worker) is not None:
-                        await asyncio.to_thread(self._ledger.settle, entry, usd=0., usage=None, outcome="cancelled")
+                    if (entry := await _finish_ledger(worker)) is not None:
+                        await _finish_ledger(asyncio.to_thread(
+                            self._ledger.settle, entry, usd=0., usage=None, outcome="cancelled"))
                 finally:
                     raise cancelled
         except TimeoutError:
@@ -456,6 +457,15 @@ class ModelProvider:
         async with self._opening:
             if self._client is not None:
                 await self._client.aclose()
+
+
+async def _finish_ledger(work):
+    # Even a second cancellation cannot stop SQLite once the thread has begun.
+    worker = asyncio.ensure_future(work)
+    while not worker.done():
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait({worker})
+    return worker.result()
 
 
 def _ledger_problem() -> ModelProblem:
@@ -497,7 +507,7 @@ class _Call:
         try:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
-            await worker
+            await _finish_ledger(worker)
             raise
         except (sqlite3.Error, OSError) as exc:
             _log.warning("model_ledger_not_settled type=%s", type(exc).__name__)

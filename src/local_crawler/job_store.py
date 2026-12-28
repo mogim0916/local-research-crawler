@@ -457,18 +457,9 @@ class _ConnHolder:
 
     def close(self) -> None:
         with self.lock:
-            conn = self.conn
-            self.conn = None
-        if conn is not None:
-            try:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            if self.conn is not None:
+                self.conn.close()
+                self.conn = None
 
     def __del__(self) -> None:
         try:
@@ -533,7 +524,6 @@ class SQLiteJobStore:
         with self._state_lock:
             self._closed = True
             holders = list(self._holders)
-            self._holders.clear()
         for holder in holders:
             holder.close()
         if hasattr(self._local, "holder"):
@@ -566,23 +556,16 @@ class SQLiteJobStore:
         return _ConnHolder(conn)
 
     def _acquire_holder(self) -> _ConnHolder:
-        holder: _ConnHolder | None = getattr(self._local, "holder", None)
-        if holder is not None and holder.conn is not None:
-            with self._state_lock:
-                if self._closed:
-                    raise JobStoreClosedError("Job store is closed.")
+        with self._state_lock:
+            if self._closed:
+                raise JobStoreClosedError("Job store is closed.")
+            holder = getattr(self._local, "holder", None)
+            if holder is None or holder.conn is None:
+                # A cancelled to_thread can still be opening the file when close() takes its snapshot.
+                holder = self._open_holder()
+                self._holders.add(holder)
+                self._local.holder = holder
             return holder
-        with self._state_lock:
-            if self._closed:
-                raise JobStoreClosedError("Job store is closed.")
-        new_holder = self._open_holder()
-        with self._state_lock:
-            if self._closed:
-                new_holder.close()
-                raise JobStoreClosedError("Job store is closed.")
-            self._holders.add(new_holder)
-        self._local.holder = new_holder
-        return new_holder
 
     def _init_schema(self, holder: _ConnHolder, *, existed: bool) -> None:
         deadline = time.monotonic() + max(self._busy_timeout_ms / 1000.0, 0.05)

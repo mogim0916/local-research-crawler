@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ._parser_workers import run_parser
 from .config import MIB
 from .crawl_contract import ReadOptions, ReadProblem, is_private
 from .extraction_formats import Format, add_answers, parse_format
@@ -190,8 +191,8 @@ def _record(settings, key, started, current, modes, store, cancelled, deadline, 
         return result
 
 
-async def track(settings, page, tracking, started, deadline, *, read, options=PageOptions(), links=True, store=True,
-                markdown=None, model=None, response=None, reread=None):
+async def track(settings, page, tracking, started, deadline, *, parsers, read, options=PageOptions(), links=True,
+                store=True, markdown=None, model=None, response=None, reread=None):
     text = page.markdown if markdown is None else markdown
     eligible(page, text)
     data = None
@@ -212,8 +213,8 @@ async def track(settings, page, tracking, started, deadline, *, read, options=Pa
     cancelled = threading.Event()
 
     async def record(confirm, again=None):
-        return await asyncio.to_thread(_record, settings, key, started, current, tracking.modes, store, cancelled,
-                                       deadline, response or {}, confirm=confirm, again=again)
+        return await run_parser(parsers, _record, settings, key, started, current, tracking.modes, store, cancelled,
+                                deadline, response or {}, confirm=confirm, again=again)
 
     try:
         result = await record(reread is not None)
@@ -238,7 +239,7 @@ async def track(settings, page, tracking, started, deadline, *, read, options=Pa
         cancelled.set()
 
 
-async def compare_url(settings, reader, params):
+async def compare_url(settings, reader, params, parsers):
     url = url_of(params["url"])
     tracking = parse_tracking({k: v for k, v in params.items() if k != "url"})
     read = ReadOptions()
@@ -249,5 +250,5 @@ async def compare_url(settings, reader, params):
             return page, page.markdown
 
         page, _ = await read_text()
-        changes = await track(settings, page, tracking, started, deadline, read=read, reread=read_text)
+        changes = await track(settings, page, tracking, started, deadline, parsers=parsers, read=read, reread=read_text)
         return bounded(dict(url=page.url, changeTracking=redact_links(changes)))
