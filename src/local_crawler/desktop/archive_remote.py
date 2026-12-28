@@ -40,6 +40,12 @@ def _fail():
     return ArchiveRemoteError(_MESSAGE)
 
 
+def _refusal(exc, attempt):
+    # Only the first response can rule out a previous request having committed.
+    exc.rejected = attempt == 0
+    return exc
+
+
 def _hex(value, length=64):
     return type(value) is str and re.fullmatch(r"[0-9a-f]{%d}" % length, value) is not None
 
@@ -196,13 +202,14 @@ class ArchiveRemote:
                                                          expected_part, sink, budget, disk_root))
                 status, value = result
                 if status in {401, 403}:
-                    raise OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다.")
+                    raise _refusal(OwnershipAuthenticationRejected("공유 연결 인증이 거절됐습니다."), attempt)
                 if status == 409 and value.get("error") == "not_owned":
-                    raise OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다.")
+                    raise _refusal(OwnershipLost("이 컴퓨터의 실행 권한이 유효하지 않습니다."), attempt)
                 if status == 409 and value == {"error": "not_owned_or_conflict"}:
                     # The server combines a failed fence and CAS/object conflicts; neither
                     # an owned claim nor its loss can be inferred from this rejection.
-                    raise ArchiveRemoteError("보관함 저장 권한 또는 최신 판본 조건이 맞지 않아 요청이 거절됐습니다.")
+                    error = ArchiveRemoteError("보관함 저장 권한 또는 최신 판본 조건이 맞지 않아 요청이 거절됐습니다.")
+                    raise _refusal(error, attempt)
                 if status == 429 or 500 <= status <= 599:
                     if attempt < 3:
                         await budget.wait(asyncio.sleep(.1 * (attempt + 1)))

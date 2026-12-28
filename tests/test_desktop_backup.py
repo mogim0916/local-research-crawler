@@ -205,15 +205,14 @@ async def test_cancel_then_restart_rebuilds_from_live_db_and_recovers_claim(pc, 
         await asyncio.wait_for(task, 4)
     assert solo.status()["result"]["kind"] == "cancelled"
     state = pc.lib.load()
-    if when == "build":
+    if when in {"build", "upload"}:
         assert remote.releases == [1] and pc.store.load_claim() is None
+        assert state["pending"] is None
     else:
         assert not remote.releases and pc.store.load_claim().phase == "owned"
-        assert state["phase"] == "pending"
+        assert state["phase"] == "publishing"
         pc.lib.cleanup("jobs")
         assert pc.lib.load_pending(state)["snapshot"]["path"].exists()
-        # A hard exit leaves the pre-send journal instead of the exception handler's phase.
-        pc.lib.save(state | {"phase": "publishing"})
     _write(pc.service, 2)
     old = state["pending"] and state["pending"]["snapshot"]["object_id"]
     await _run(pc.reopen(), "saved")
@@ -389,8 +388,8 @@ async def test_close_during_backup_never_waits_for_network(pc, tmp_path, monkeyp
         app.shutdown()
         if not task.done():
             await asyncio.wait_for(task, 5)
-    assert pc.lib.load()["pending"] and not pc.remote.releases
-    assert pc.store.load_claim().phase == "owned"
+    assert pc.lib.load()["pending"] is None and pc.remote.releases == [1]
+    assert pc.store.load_claim() is None
 
 
 def test_newly_published_temporary_is_relisted_without_hiding_damaged_files(tmp_path, monkeypatch):

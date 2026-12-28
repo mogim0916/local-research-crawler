@@ -288,6 +288,15 @@ def _write_object(work, output, kind, object_id, entries, paths, manifest, secre
     return {"object_id": object_id, "kind": kind, "path": target, **details}
 
 
+class EmptyArchive(BundleError):
+    """A previously populated library would be replaced by an empty one."""
+
+
+def has_content(database, files):
+    return bool(database["archive_pages"]["count"] or
+                any(item["size"] for name, item in files.items() if not name.endswith(".json")))
+
+
 def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
                   cancel=None, progress=None, timeout=900, min_free_bytes=256 * core._CHUNK):
     """Build changed objects, reusing old pack IDs and retaining missing files."""
@@ -298,9 +307,24 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
     scratch = core._safe_path(scratch_root, directory=True, local=True)
     if previous is not None:
         previous = _manifest(previous, kid, kind="snapshot")
-    budget.check(scratch, core._fs(source).stat().st_size, "inspect")
+    # The DB transaction and the filesystem inventory have different lifetimes.
+    # Retry a new gap or an unlink during packing, sharing one time and disk budget.
+    for attempt in range(3):
+        budget.check(scratch, core._fs(source).stat().st_size, "inspect")
+        try:
+            result = _build(source, output, scratch, budget, secret, kid, previous, retry=attempt < 2)
+            if result is not None:
+                return result
+        except FileNotFoundError:
+            if attempt == 2:
+                raise
+    raise BundleError("Original inventory did not settle.")
+
+
+def _build(source, output, scratch, budget, secret, kid, previous, *, retry):
     work = core._private_directory(scratch)
     published = []
+    references = ()
     try:
         db = work / "archive.db"
         core._snapshot(source, db, budget)
@@ -309,11 +333,14 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         current = core._inventory(source.parent / "originals", budget, work=work,
                                   source_copies=source_copies, temporaries=temporaries)
         files = {name: dict(details) for name, details in (previous["files"].items() if previous else ())}
-        # A growing directory must not turn a locally stored reference in the
-        # pinned transaction into a "missing" entry in the online snapshot.
+        if (previous and has_content(previous["database"], files) and not has_content(database, current)):
+            raise EmptyArchive
+        known_missing = {item["name"] for item in previous["originals"]["missing_referenced"]} if previous else set()
         for name, _ in references:
             if name not in current and name not in files:
                 budget.check()
+                if retry and name not in known_missing:
+                    return None
                 try:
                     core._fs(source.parent / name).lstat()
                 except FileNotFoundError:
@@ -387,10 +414,15 @@ def build_library(db_path, output_dir, secret, *, scratch_root, previous=None,
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
             raise core.BundleDiskFull("Insufficient free disk space for database copy.") from None
         raise BundleError("Archive database validation or snapshot failed.") from None
-    except BaseException:
+    except BaseException as exc:
         # Only objects created by this failed call can be removed here.
         for path in published:
             core._fs(path).unlink(missing_ok=True)
+        if retry and type(exc) is BundleError:
+            for name, _ in references:
+                budget.check()
+                if not core._fs(source.parent / name).exists():
+                    return None
         raise
     finally:
         shutil.rmtree(core._fs(work))

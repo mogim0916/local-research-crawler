@@ -27,6 +27,7 @@ from .ui_app import create_ui_app
 _OWNERSHIP_CHECK_SECONDS = 10
 _SYSTEM_SHUTDOWN_BUDGET = 1.5
 _RETRY_DELAYS = (5, 15, 60, 300)
+_TUNNEL_CHECK_SECONDS = 30
 
 
 def _backend_app(settings, service, managed):
@@ -356,7 +357,15 @@ class DesktopHost:
                         return
                     connected = time.monotonic()
                     self._tunnel_ready, self._retrying = True, False
-                    while not self.stop_event.is_set() and tunnel.ready and tunnel.is_running():
+                    checked_at, failures = connected, 0
+                    while not self.stop_event.is_set() and tunnel.is_running():
+                        if time.monotonic() - checked_at >= _TUNNEL_CHECK_SECONDS:
+                            ready = await tunnel.check_ready()
+                            self._tunnel_ready, self._retrying = ready, not ready
+                            failures = 0 if ready else failures + 1
+                            if failures >= 3:
+                                break
+                            checked_at = time.monotonic()
                         await asyncio.sleep(.25)
                     if time.monotonic() - connected >= 600:
                         attempt = 0
@@ -648,6 +657,8 @@ class DesktopHost:
                 return
             self.state["state"] = "ready"
             self._save_state()
+            if self.solo:
+                self.solo.recover()
             if self._solo_connection:
                 self._tunnel_task = asyncio.create_task(self._maintain_tunnel(active))
             self.logger.info("host_ready mode=%s", self.state["backend_mode"])

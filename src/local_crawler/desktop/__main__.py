@@ -84,8 +84,6 @@ async def _launch(args, settings, folder, lock, logger, redactor, *, gui):
     deadline = time.monotonic() + STARTUP_SECONDS + 10
     fp = project_fingerprint(settings.db_path)
     solo_mode = args.managed and settings.app_sharing == "off"
-    if solo_mode and args.archive_seed:
-        raise ValueError("공유 시작본을 지정하려면 CRAWLER_APP_SHARING=on으로 앱을 여세요.")
     repair = args.action == "repair-connection"
     while True:
         if lock.acquire():

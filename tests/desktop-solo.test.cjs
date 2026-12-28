@@ -92,7 +92,7 @@ test("older and shared servers retain transfer, tunnel, shutdown and polling beh
   assert.equal(ui.questions[1], "이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?");
 });
 
-test("solo shows the backup key instructions and polls only while a configured connection is recovering", async () => {
+test("solo refreshes a configured connection while ready and during recovery", async () => {
   const ui = await desktop({...solo, tunnel_ready:false});
   for (const id of ["backup-card","local-api-card","backup-key-intro","backup-key-note",
                     "connection-export-form","backup-controls"]) assert.equal(ui.el(id).hidden, false, id);
@@ -103,7 +103,10 @@ test("solo shows the backup key instructions and polls only while a configured c
   ui.state.tunnel_ready = true;
   await ui.tick(10000);
   assert.match(ui.card(), /ChatGPT 연결\n연결됨/);
-  assert.deepEqual(ui.delays(), []);
+  ui.state.tunnel_ready = false;
+  await ui.tick(30000);
+  assert.match(ui.card(), /ChatGPT 연결\n연결하는 중/);
+  assert.deepEqual(ui.delays(), [10000]);
   const reason = "<em>저장소를 설정하세요</em>";
   Object.assign(ui.state, {tunnel_checked:false, tunnel_ready:false, connection_transfer_available:false,
     backup:{...idle, available:false, reason}});
@@ -114,7 +117,7 @@ test("solo shows the backup key instructions and polls only while a configured c
   assert.ok(!ui.el("backup-reason").hidden);
   assert.equal(ui.el("backup-reason").textContent, reason);
   await ui.click("backup-action");
-  assert.deepEqual(ui.calls.map(c => c.op), ["status","status","status"]);
+  assert.deepEqual(ui.calls.map(c => c.op), ["status","status","status","status"]);
 });
 
 test("start, upload and cancel keep focus, preserve the password and poll across panes", async () => {
@@ -170,7 +173,7 @@ test("start, upload and cancel keep focus, preserve the password and poll across
   ui.context.switchPane("web");
   ui.state.backup = {...idle, result:{kind:"cancelled", message:"멈췄습니다.", at:at(1)}};
   await ui.tick(1000);
-  assert.deepEqual(ui.delays(), []);
+  assert.deepEqual(ui.delays(), [30000]);
   ui.context.switchPane("status");
   assert.equal(action.textContent, "지금 백업");
   assert.equal(message.textContent, "멈췄습니다. · 2026년 12월 30일 08:01");
@@ -243,7 +246,7 @@ test("a status outage during a backup retries quietly and clears the warning on 
   ui.state.backup = idle;
   await ui.tick(1000);
   assert.equal(ui.el("banners").children.length, 0);
-  assert.deepEqual(ui.delays(), []);
+  assert.deepEqual(ui.delays(), [30000]);
 });
 
 test("copy uses the running server addresses, asks for the key on demand and never inserts a copied key", async () => {
@@ -301,7 +304,7 @@ test("shutdown warns about a running backup, then closes as a local app and stop
     ui.state.backup = {...idle, phase};
     await ui.refresh();
     await ui.click("shutdown");
-    assert.equal(ui.questions.at(-1), "백업을 올리는 중입니다. 지금 종료하면 이번 백업은 저장되지 않습니다. 앱을 종료할까요?");
+    assert.equal(ui.questions.at(-1), "백업 중입니다. 종료하면 진행 중인 전송을 멈춥니다. 이미 저장된 백업은 그대로입니다. 앱을 종료할까요?");
   }
   assert.ok(ui.calls.every(c => c.op !== "shutdown"));
   ui.context.confirm = () => true;

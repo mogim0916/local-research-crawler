@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 import json
+from pathlib import Path
 import secrets
 from types import SimpleNamespace
 
@@ -23,7 +24,10 @@ from local_crawler.network import SafeFetcher
 from local_crawler.page_tools import LocalPages
 from local_crawler.service import CrawlerService
 from test_desktop_host import host_at, ready
+from test_desktop_tunnel import runtime as _runtime
 from test_page_reader import Site, URL, doc, public
+
+runtime = _runtime
 
 
 @pytest.fixture
@@ -217,15 +221,20 @@ async def test_launch_without_profile_uses_last_db_and_resumes_jobs(tmp_path, pr
         assert keys[0].encode() not in path.read_bytes()
 
 
-async def test_repair_imports_first_profile_and_seed_is_refused(tmp_path, settings, private, imported, monkeypatch):
+async def test_solo_ignores_seed_shortcut_and_repair_imports_first_profile(tmp_path, settings, private, imported, monkeypatch):
     args = launcher.parser().parse_args(["--managed", "--open", "none", "--archive-seed"])
     logger, redactor = configure_logging(tmp_path / "logs", settings)
 
     async def launch():
         return await launcher._launch(args, settings, tmp_path, InstanceLock(tmp_path), logger, redactor, gui=False)
 
-    with pytest.raises(ValueError, match="CRAWLER_APP_SHARING=on"):
-        await launch()
+    async def first(app, *_):
+        assert app.solo and app.solo.connection is None
+        assert app.managed is app.archive_sync is None
+
+    monkeypatch.setattr(launcher, "_run_host_with_windows_shutdown", first)
+    assert await launch() == 0
+    assert private.load_claim() is None and private.load_archive_credentials() is None
     args.action, args.archive_seed = "repair-connection", False
 
     async def setup(instance):
@@ -369,3 +378,71 @@ async def test_backoff_resets_after_ten_minutes_of_connection(tmp_path, private,
     monkeypatch.setattr(host, "_RETRY_DELAYS", Delays(host._RETRY_DELAYS))
     await asyncio.wait_for(app._maintain_tunnel(settings), 3)
     assert waits == [5, 15, 60, 300, 300, 5]
+
+
+async def test_running_tunnel_checks_readiness_and_only_restarts_after_three_failures(
+        tmp_path, private, imported, settings, monkeypatch, runtime):
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(host, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(host, "_RETRY_DELAYS", (.2,))
+    probes, children = [], []
+    responses = asyncio.Queue()
+
+    class Process:
+        running = False
+
+        def __init__(self, args, **kwargs):
+            assert all(not child.running for child in children)
+            children.append(self)
+            self.file = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--health.url-file=")))
+
+        def start(self):
+            self.running = True
+            self.file.write_bytes(b"http://127.0.0.1:12345")
+
+        def is_running(self):
+            return self.running
+
+        is_root_running = is_running
+
+        def stop(self, *, timeout):
+            self.running = False
+            return True
+
+        def close(self):
+            return not self.running
+
+    async def probe(request):
+        assert str(request.url) == "http://127.0.0.1:12345/readyz"
+        assert "authorization" not in request.headers
+        code = await responses.get()
+        probes.append(code)
+        return httpx.Response(code)
+
+    managed_tunnel = tunnel.ManagedTunnel
+    async with httpx.AsyncClient(transport=httpx.MockTransport(probe)) as client:
+        def create(*args):
+            return managed_tunnel(*args, process_factory=Process, client=client, runtime=runtime)
+
+        monkeypatch.setattr(tunnel, "ManagedTunnel", create)
+        solo = Solo(settings, tmp_path / "archive", private, imported)
+        app = host_at(tmp_path, settings, solo=solo)
+        app.state.update(backend_port=1234, state="ready")
+        task = asyncio.create_task(app._maintain_tunnel(replace(settings, bearer_token="x" * 48)))
+        try:
+            async with asyncio.timeout(8):
+                for i, response in enumerate([200, 503, 503, 200, 503, 503, 503], start=1):
+                    if i > 1:
+                        clock.now += 30
+                    responses.put_nowait(response)
+                    while len(probes) < i or app.status()["tunnel_ready"] != (response == 200):
+                        await asyncio.sleep(.005)
+                    assert len(children) == 1 and app.status()["status"] == "ready"
+                responses.put_nowait(200)
+                while len(children) < 2 or not app.status()["tunnel_ready"]:
+                    await asyncio.sleep(.005)
+                assert not app.status()["banners"]
+        finally:
+            app.shutdown()
+            await asyncio.wait_for(task, 3)
+    assert all(not child.running for child in children)

@@ -1,8 +1,8 @@
 """Private, bounded synchronization journal and immutable local archive caches.
 
 The caller holds the application's fixed OS mutex throughout store operations.
-This module never opens an archive database, generates archive keys, or deletes
-versions, encrypted objects, pending jobs, or recovery evidence.
+This module never generates archive keys or deletes versions, encrypted
+objects, pending jobs, or recovery evidence.
 """
 from __future__ import annotations
 
@@ -264,6 +264,24 @@ class LibraryStore:
         except (OSError, ValueError, TypeError):
             _fail()
 
+    def has_versions(self):
+        """Only needed at startup when there is no journal to identify the active version."""
+        budget = core._Budget(None, None, 5, 0)
+        versions = self._path("versions")
+        with os.scandir(path_for_io(versions)) as folders:
+            for index, folder in enumerate(folders):
+                budget.check()
+                if index >= core._MAX_FILES or folder.is_symlink():
+                    _fail()
+                if folder.is_dir(follow_symlinks=False):
+                    path = core._safe_path(versions / folder.name, directory=True, local=True)
+                    try:
+                        path_for_io(path / "archive.db").lstat()
+                        return True
+                    except FileNotFoundError:
+                        pass
+        return False
+
     def save(self, state) -> None:
         try:
             raw = _encoded(self._state(state), _MAX_STATE)
@@ -330,6 +348,23 @@ class LibraryStore:
         except (OSError, ValueError, TypeError):
             _fail()
 
+    def record_time(self, head):
+        """Keep the confirmed time in the existing manifest timestamp, outside the checksummed data."""
+        try:
+            when = datetime.fromisoformat(head["updated_at"])
+            if when.utcoffset() is None:
+                return None
+            timestamp = when.timestamp()
+        except (OSError, ValueError, OverflowError, TypeError, KeyError):
+            return None
+        try:
+            path = self.root / "manifests" / (_identifier(head["head_object"]) + ".json")
+            file = path_for_io(core._safe_path(path, local=True))
+            os.utime(file, (file.stat().st_atime, timestamp))
+        except (OSError, ValueError, OverflowError):
+            pass
+        return when.isoformat()
+
     def saved_at(self, state):
         if state["base_object"]:
             try:
@@ -347,6 +382,8 @@ class LibraryStore:
         def sweep(parent, kind):
             nonlocal remaining
             core._safe_path(parent, directory=True, local=True)
+            if kind not in {"scratch", "jobs"} and path_for_io(parent).resolve() in protected:
+                return
             with os.scandir(path_for_io(parent)) as entries:
                 empty = True
                 for entry in entries:
@@ -389,7 +426,12 @@ class LibraryStore:
             raise ValueError("Unknown archive cache.")
         try:
             # Read the durable pointer even if the caller has an older in-memory view.
-            pending = self.load()["pending"] if area == "jobs" else None
+            state = self.load()
+            # resolve() also expands Windows short names. Keep the whole enclosing job or work tree.
+            self._check_configured()
+            protected = {parent for db in (self.configured_db, self.active_db(state))
+                         for parent in path_for_io(db).resolve().parents}
+            pending = state["pending"]
             keep = pending["job_id"] if pending else None
             sweep(self.root / area, area)
         except (OSError, ValueError) as exc:

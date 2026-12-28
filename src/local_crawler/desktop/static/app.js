@@ -1239,12 +1239,12 @@ function statusDelay() {
   if (status?.archive_sync) return 500;
   if (!token) return 0;
   if (backupRunning()) return 1000;
-  if (status?.solo && status.tunnel_checked && !status.tunnel_ready) return 10000;
+  if (status?.solo && status.tunnel_checked) return status.tunnel_ready ? 30000 : 10000;
   return 0;
 }
 
 function shutdownMessage() {
-  if (backupRunning()) return "백업을 올리는 중입니다. 지금 종료하면 이번 백업은 저장되지 않습니다. 앱을 종료할까요?";
+  if (backupRunning()) return "백업 중입니다. 종료하면 진행 중인 전송을 멈춥니다. 이미 저장된 백업은 그대로입니다. 앱을 종료할까요?";
   return status?.remote_connections_stop_with_app ? "이 앱의 원격 연결도 종료될 수 있습니다. 앱을 종료할까요?" : "앱 서버를 종료할까요?";
 }
 

@@ -5,12 +5,14 @@
 ## 2026-12-28 설치한 앱을 이 PC 전용으로 쓰기 (브랜치 `feat/this-pc-only`)
 
 - 설치한 앱은 여러 PC가 번갈아 쓰는 방식으로만 돌아서, 뒤에서 오래 도는 기능을 모두 막고 있었다. `CRAWLER_APP_SHARING=off`이면 실행 권한을 묻지 않고 사이트 전체 수집, `/v2`, 예약된 변경 확인, 여러 번에 나눈 페이지 조작을 모두 쓴다. 기본값은 지금까지와 같은 `on`이다. 사용법은 [설치 안내](WINDOWS_INSTALL.md#사용-방식-고르기)에 있다.
-- **시작:** `desktop/backup.py`의 `Solo`가 마지막으로 쓴 보관함을 연다. 기록이 가리키는 보관함이 없으면 빈 보관함을 만들지 않고 멈춘다. 서버는 공유하지 않는 앱과 같은 경로(`DesktopHost.run`)로 연다. ChatGPT 연결은 따로 돌며, 끊겨도 앱을 멈추지 않는다(`_maintain_tunnel`).
-- **온라인 백업:** `ArchiveSync.backup`은 종료할 때의 저장과 같은 코드(`_save_changes`)를 쓴다. 앱이 글을 쓰는 중에도 DB는 읽기 트랜잭션 하나로 복사하고, 원본 목록은 그사이 바뀐 하위 폴더만 다시 읽는다(`archive_bundle._inventory`). 서버에 모르는 판본이 있으면 아무것도 올리지 않는다.
-- **정리:** 저장을 마친 암호문과 중단된 작업의 임시 사본을 지운다(`LibraryStore.cleanup`). 전에는 저장할 때마다 압축한 DB만 한 파일이 이 PC에 계속 남았다.
+- **시작** — 두 방식 모두 `archive_sync.open_archive`에서 기존 DB의 헤더와 자료 표를 읽기 전용으로 확인한다. 동기화 기록 없이 `archive/versions`에 보관함만 남아 있으면 새 DB를 만들지 않는다. 전용 모드에서는 바로가기의 `--archive-seed`를 무시한다.
+- **온라인 백업** — `ArchiveSync`는 모르는 판본이나 기존 자료를 빈 사본으로 바꾸는 게시를 거부한다. 저장이 확인된 시각을 표시하고, 전용 모드에서 이전 manifest를 읽을 수 없으면 전체 사본을 만든다. `archive_sync_bundle.build_library`는 복사 중 원본이 사라지면 최대 두 번 더 시도하며 결과에 빠진 원본 수를 알린다.
+- **중단과 복구** — 전용 모드에서 확정 요청 전에 멈추면 대기 기록을 지우고 권한을 돌려준다. 응답을 잃으면 다음 실행이나 백업에서 서버와 대조한다. 새로 시작한 앱은 남은 권한을 뒤에서 반납하며 자동 게시하지 않는다. 공유 모드에서 실패해 재개할 작업(`pending`)과 확정 여부만 확인할 작업(`publishing`)을 구분한다.
+- **정리** — `LibraryStore.cleanup`은 설정한 보관함과 활성 보관함, 게시 대기 중인 작업을 보존한다. 새 사본을 만들기 전에 남은 임시 사본과 참조 없는 작업 암호문을 정리한다.
+- **ChatGPT 연결** — `DesktopHost._maintain_tunnel`은 실행 중에도 약 30초마다 준비 상태를 확인한다. 세 번 연속 준비되지 않으면 연결을 다시 시작한다. 연결이 끊겨도 앱은 계속 쓸 수 있다.
 - **로그인 위치:** 로그인 상태는 보관함 판본이 아니라 작업 폴더의 `data`에 둔다. 두 방식에서 위치가 같다.
 - 앱을 닫을 때 취소한 작업이 쓰던 데이터베이스까지 닫습니다. Windows에서 자체 검사 폴더를 지우거나 이전 보관함의 이름을 바꿀 때 파일이 사용 중으로 남는 문제를 고쳤습니다(`tests/test_sqlite_lifetimes.py`, `tests/test_desktop_backup.py`).
-- 시험은 `tests/test_desktop_solo.py`, `tests/test_desktop_backup.py`, `tests/desktop-solo.test.cjs`에 있다.
+- 합성 자료로 전용 모드 백업부터 새 PC의 연결 파일 가져오기, 공유 모드 복원과 원본·검색 대조까지 확인했다(`tests/test_desktop_recovery.py` 26건 통과). 기존 시험은 `tests/test_desktop_solo.py`, `tests/test_desktop_backup.py`, `tests/desktop-solo.test.cjs`에 있다. 이 환경에서 Windows 사용자 보호(DPAPI)를 쓰는 34건은 실패했고 메모리 대역으로는 통과했다. 실제 Windows 계정에서 재확인이 필요하다.
 
 ## 2026-12-28 설치한 앱에서 찾은 결함 두 건 (브랜치 `fix/archive-new-document-kinds`)
 
