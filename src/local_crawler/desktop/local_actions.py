@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 
 from .. import ocr_models
-from ..document_base import PDF_MODES
+from ..document_base import DocumentParseError, PDF_MODES
 from ..document_formats import FORMAT_TEXT, SUFFIXES
+from ..errors import network_error_code
 from ..pdf_reading import ocr_state
 from .packaging import is_frozen
 from .verified_transport import ProxyError
@@ -130,6 +132,19 @@ def _ocr_view() -> dict:
             "message": message}
 
 
+def _download_failure(exc: Exception) -> str:
+    code, status = network_error_code(exc), getattr(exc, "status_code", None)
+    if status or code in {"robots_disallowed", "robots_unavailable"}:
+        reason = "모델을 배포하는 사이트가 요청을 받지 않았습니다" + (f"(HTTP {status})" if status else "") + ". 나중에 다시 시도하세요."
+    elif isinstance(exc, DocumentParseError):
+        reason = "받은 파일이 공개된 모델과 달라 버렸습니다. 나중에 다시 시도하세요."
+    elif isinstance(exc, OSError):
+        reason = "파일을 저장하지 못했습니다. 디스크의 빈 공간을 확인하세요."
+    else:
+        reason = "인터넷 연결을 확인하고 다시 시도하세요."
+    return "글자 인식 모델을 내려받지 못했습니다. " + reason
+
+
 class LocalActions:
     _installing = asyncio.Lock()        # one download at a time, whichever window asks
 
@@ -159,8 +174,13 @@ class LocalActions:
         if self._installing.locked():
             raise ProxyError("모델을 이미 내려받고 있습니다. 잠시 기다리세요.", 409)
         async with self._installing:
-            if await asyncio.to_thread(ocr_models.main):
-                raise ProxyError("글자 인식 모델을 내려받지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.", 502)
+            try:
+                await asyncio.to_thread(ocr_models.download)
+            except (ValueError, OSError) as exc:
+                logging.getLogger("local_crawler.desktop").warning(
+                    "ocr_download_failed type=%s code=%s status=%s", type(exc).__name__, network_error_code(exc),
+                    getattr(exc, "status_code", None))
+                raise ProxyError(_download_failure(exc), 502) from None
         return await asyncio.to_thread(_ocr_view)
 
     async def __call__(self, operation: str, body: dict):

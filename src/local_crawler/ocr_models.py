@@ -83,7 +83,8 @@ def install_models(folder: Path, *, fetch: Callable[[str, int], bytes]) -> list[
     return paths
 
 
-def main() -> int:
+def download() -> list[Path]:
+    """Bring what is missing from the publisher. Raises ValueError or OSError with the reason."""
     import asyncio
     from .network import SafeFetcher
 
@@ -91,17 +92,27 @@ def main() -> int:
         fetcher = SafeFetcher(max_bytes=max(model.size for model in MODELS) + 65536, timeout=600)
         loop = asyncio.get_running_loop()
 
+        async def get(address: str, most: int) -> bytes:
+            # The publisher's robots.txt counts. It then hands the file over to its own file store, which knows
+            # signed addresses only and answers 403 to everything else, robots.txt included.
+            await fetcher.check_robots(address)
+            return (await fetcher.fetch(address, respect_robots=False, max_bytes=most + 65536)).content
+
         def fetch(address: str, most: int) -> bytes:
             print("내려받는 중:", address, flush=True)
-            return asyncio.run_coroutine_threadsafe(fetcher.fetch(address, max_bytes=most + 65536), loop).result().content
+            return asyncio.run_coroutine_threadsafe(get(address, most), loop).result()
 
         try:
             return await asyncio.to_thread(install_models, models_folder(), fetch=fetch)
         finally:
             await fetcher.aclose()
 
+    return asyncio.run(bring())
+
+
+def main() -> int:
     try:
-        paths = asyncio.run(bring())
+        paths = download()
     except (ValueError, OSError) as exc:
         print("설치하지 못했습니다:", exc, file=sys.stderr)
         return 1
